@@ -17,6 +17,11 @@ use super::keyexpr_range_equal;
 use super::keyexpr_walk;
 use super::keyexpr_relation_dp;
 
+/// The digest of the document this unit is generated from (docs/adr/0174): a unit
+/// that names this one by its path is held to it where the two are compiled.
+#[allow(dead_code)]
+pub const SCE_DOCUMENT_DIGEST: u64 = 0x8542a43ccbca9263;
+
 #[allow(clippy::all)]
 #[allow(unused_assignments)]
 pub fn keyexpr_relation(a: &[u8], b: &[u8], relation: u8, wild_single: bool, wild_double: bool, wild_dsl: bool, bounded: bool, chunk_bound: u32) -> bool {

@@ -12,6 +12,7 @@
 //! ran) before it returns.
 
 #![cfg(all(
+    feature = "get-to-peer",
     feature = "engine-tokio",
     feature = "peer",
     feature = "query",

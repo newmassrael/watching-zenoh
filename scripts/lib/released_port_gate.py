@@ -164,6 +164,15 @@ CLASSIFIED: dict[str, tuple[str, str]] = {
         "listener's local address, so the number stays bound for as long as the test "
         "holds the pair, and nothing dials it again",
     ),
+    # The same shape as `tcp_pair` above: the gate reads the peer the dial makes as
+    # carrying the number, and what leaves the helper is the connected pair.
+    "crates/wz-runtime-tokio/src/face_pump/link.rs::stream_pair::listener": (
+        "held-elsewhere",
+        "the number is dialled once, while the listener holds it, and what leaves the "
+        "helper is the connected pair; the accepted stream inside the returned link keeps "
+        "the listener's local address, so the number stays bound for as long as the test "
+        "holds the link, and nothing dials it again",
+    ),
     "crates/wz-runtime-tokio/src/udp_pipeline.rs::"
     "udp_demux_counts_a_source_it_refuses_once_the_listener_is_gone::demux": (
         "held-elsewhere",

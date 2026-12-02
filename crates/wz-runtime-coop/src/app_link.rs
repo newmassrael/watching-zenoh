@@ -21,18 +21,24 @@
 //!
 //! # The remainder
 //!
-//! This engine's stream seam takes every byte or fails ([`StreamSocket::write`] of a stream that
-//! does not write without waiting), where the program may take part of them or none
-//! (would-block). Part of them taken is not a would-block: the program takes bytes now and will
-//! say nothing more, so the rest is offered again at once, until it has taken all of it or takes
-//! none. What it would not take is held in
-//! the transport's table ([`AppLinkTable::hold_remainder`](wz_session_core::app_link_table::AppLinkTable::hold_remainder)),
+//! The program may take part of what it is offered or none (would-block). Part of them taken is
+//! not a would-block: the program takes bytes now and will say nothing more, so the rest is
+//! offered again at once, until it has taken all of it or takes none. What it would not take is
+//! held in the transport's table
+//! ([`AppLinkTable::hold_remainder_within`](wz_session_core::app_link_table::AppLinkTable::hold_remainder_within)),
 //! behind anything held before, and offered to the program again at the start of every send and
 //! every turn of the link's loop (each read and wait), so the stream's bytes leave in order once
 //! the program is writable. The remainder is bounded by the link's queue bound, the
-//! `APP_LINK_QUEUE_BYTES` of the session that opened it ([`SessionTransport`]); past it the send
-//! fails, as a socket whose peer stopped reading does. Only this engine copies a remainder:
-//! the tokio engine's writer keeps its own offset.
+//! `APP_LINK_QUEUE_BYTES` of the session that opened it ([`SessionTransport`]): a write takes
+//! what the program takes and what the bound leaves room for behind what is held, and a write past
+//! that room takes less, as a socket's send does when its buffer is full. The writer then waits for
+//! room ([`StreamSocket::wait_writable`]) and writes the rest, so a program slower to take bytes
+//! than the session sends them holds the writer back and does not end the link. A link built
+//! without `tx-stream-owed` (the zenoh-pico preset) writes every frame so, asking no room before
+//! it, as zenoh-pico's link write waits for its socket. Only on a transport bound to a drive thread
+//! does nothing wait, since the program's events come on that thread after the call: there a write
+//! is held whole up to the bound and refused past it (zext.h, THE DRIVE OF A SESSION). Only this
+//! engine copies a remainder: the tokio engine's writer keeps its own offset.
 //!
 //! The remainder is the stream's send buffer, so the stream's room is the room left in it: a
 //! frame has room while the remainder leaves room for the largest frame within the bound, whether
@@ -65,8 +71,8 @@ use core::ffi::c_int;
 use core::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 use wz_session_core::app_link_table::{
-    AcceptRead, AppLinkKind, DatagramRead, LinkHandle, LinkInterest, OpenProgress, SendGate,
-    SendStep, StreamRead, DATAGRAM_MAX,
+    AcceptRead, AppLinkKind, DatagramRead, InboundRefusal, LinkHandle, LinkInterest, OpenProgress,
+    SendGate, SendStep, StreamRead, DATAGRAM_MAX,
 };
 use wz_session_core::app_transport::{AppTransport, SessionTransport};
 use wz_session_core::byte_cells::ByteBuf;
@@ -106,10 +112,13 @@ pub enum AppLinkError {
     Failed,
     /// The program could not take a datagram now; it was not sent.
     WouldBlock,
-    /// The remainder held for the program would pass the transport's queue bound.
+    /// On a transport bound to a drive thread, where nothing waits for the program, the remainder
+    /// held for it would pass the link's queue bound.
     Full,
     /// A socket of this kind is opened through [`AppLinks`], never bound on its own.
     NotCarried,
+    /// The link ended, and the program said why (`AppLinkTable::state_cause`).
+    Stated(wz_session_core::link::LinkCause),
 }
 
 /// Waiting on a link: parking the waiting thread until the link's wake comes (`wait_parked`),
@@ -553,8 +562,14 @@ impl Held {
     }
 
     /// Send `bytes` behind what is held, offered on from where the program stopped while it
-    /// takes part of them: what it takes none of is held for it.
-    fn send_all(&self, bytes: &[u8]) -> Result<(), AppLinkError> {
+    /// takes part of them, and hold for it what it takes none of as far as the link's bound leaves
+    /// room: how many of `bytes` were taken, sent or held. What is held is the stream's send
+    /// buffer, and a send past its room takes less, as a socket's send does when its buffer is
+    /// full: the writer waits for room ([`Self::wait_room`]) and sends the rest. On a transport
+    /// bound to a drive thread nothing waits for the program, whose events come on that thread
+    /// after this call: there the rest is held whole up to the bound and refused past it
+    /// ([`AppLinkError::Full`]), as zext.h states of a session the application drives.
+    fn send_all(&self, bytes: &[u8]) -> Result<usize, AppLinkError> {
         self.flush()?;
         let held = self
             .transport
@@ -570,12 +585,23 @@ impl Held {
                 rest = rest.get(taken..).unwrap_or_default();
             }
         }
-        if !rest.is_empty() {
+        if rest.is_empty() {
+            return Ok(bytes.len());
+        }
+        if self.transport.waits_are_looks() {
             self.transport
                 .with(|table| table.hold_remainder(self.handle, rest))
                 .map_err(|_| AppLinkError::Full)?;
+            return Ok(bytes.len());
         }
-        Ok(())
+        let kept = self
+            .transport
+            .with(|table| table.hold_remainder_within(self.handle, rest))
+            .map_err(|refusal| match refusal {
+                InboundRefusal::Full => AppLinkError::Full,
+                _ => AppLinkError::Closed,
+            })?;
+        Ok(bytes.len().saturating_sub(rest.len()).saturating_add(kept))
     }
 
     /// Offer the program one datagram, whole or not at all, as [`Self::send_once`] does. A datagram
@@ -802,9 +828,31 @@ impl StreamSocket for AppStreamSocket {
         }
     }
 
-    // Every byte is taken: what the program does not take now is held for it.
+    /// A link the program said why it failed ends with what it said.
+    fn lost_cause_of(error: &AppLinkError) -> wz_session_core::link::LostCause {
+        use wz_session_core::link::LostCause;
+        match *error {
+            AppLinkError::Stated(cause) => LostCause::Stated(cause),
+            _ => LostCause::OsError(0),
+        }
+    }
+
+    // What the program does not take now is held for it as far as the link's bound leaves room,
+    // and a write past that room takes less: the caller waits for room (`wait_writable`) and
+    // writes the rest, as it does over a socket whose send buffer is full. The write itself never
+    // waits. A link that asks for room before every frame (`WRITES_NOW` left false: what the
+    // write took into the remainder says nothing of the program taking bytes) meets a short take
+    // only when another writer filled the remainder after the question.
     fn write(&self, bytes: &[u8]) -> Result<usize, AppLinkError> {
-        self.held.send_all(bytes).map(|()| bytes.len())
+        let handle = self.held.handle;
+        self.held.send_all(bytes).map_err(|error| match error {
+            AppLinkError::Failed | AppLinkError::Closed => self
+                .held
+                .transport
+                .with(|table| table.stated_cause(handle))
+                .map_or(error, AppLinkError::Stated),
+            _ => error,
+        })
     }
 
     fn wait_readable(&self, timeout_ms: c_int) {
@@ -823,16 +871,21 @@ impl StreamSocket for AppStreamSocket {
         // A turn of the link's loop: what is held for the program is offered again.
         self.held.flush()?;
         let handle = self.held.handle;
-        let read = self
-            .held
-            .transport
-            .with(|table| table.read_stream(handle, buf, None));
+        let (read, stated) = self.held.transport.with(|table| {
+            (
+                table.read_stream(handle, buf, None),
+                table.stated_cause(handle),
+            )
+        });
         self.held.tell_drained();
-        Ok(match read {
-            StreamRead::Bytes(n) => Some(n),
-            StreamRead::Empty => None,
-            StreamRead::End => Some(0),
-        })
+        match (read, stated) {
+            (StreamRead::Bytes(n), _) => Ok(Some(n)),
+            (StreamRead::Empty, _) => Ok(None),
+            // An end the program said the cause of is a failure with that cause, not the peer's
+            // close.
+            (StreamRead::End, Some(cause)) => Err(AppLinkError::Stated(cause)),
+            (StreamRead::End, None) => Ok(Some(0)),
+        }
     }
 
     fn shutdown(&self) {
@@ -1082,13 +1135,29 @@ impl AppDatagramSocket {
         match read {
             DatagramRead::Datagram(taken) => Ok(Some(taken)),
             DatagramRead::Empty => Ok(None),
-            DatagramRead::End => Err(AppLinkError::Closed),
+            // The end of the link, with the cause the program said of it when it said one.
+            DatagramRead::End => Err(self
+                .held
+                .transport
+                .with(|table| table.stated_cause(handle))
+                .map_or(AppLinkError::Closed, AppLinkError::Stated)),
         }
     }
 }
 
 impl DatagramSocket for AppDatagramSocket {
     type Error = AppLinkError;
+
+    /// A receive that found the link's end ends the link, as a stream's does: with the cause the
+    /// program said, else as the peer's close. A failed send ends nothing.
+    fn lost_cause_of(error: &AppLinkError) -> Option<wz_session_core::link::LostCause> {
+        use wz_session_core::link::LostCause;
+        match *error {
+            AppLinkError::Stated(cause) => Some(LostCause::Stated(cause)),
+            AppLinkError::Closed => Some(LostCause::PeerClosed),
+            _ => None,
+        }
+    }
 
     // Its links are a stack of [`AppLinks`], whose waits are the transport's ([`AppWaits`]), made
     // with the stack; no stack of the platform's sockets is made of it, which is what these are.
@@ -2100,8 +2169,14 @@ mod tests {
         assert_eq!(script.sent.lock().unwrap().as_slice(), b"abcdef");
     }
 
+    /// A write past the room the link's bound leaves takes what fits and no more, and the link
+    /// lives: what is held is the stream's send buffer, and the writer waits for room as over a
+    /// socket. `write_all`, the send of a link built without `tx-stream-owed` (the zenoh-pico
+    /// preset's), then writes every byte in order once the program is writable again. Turned red
+    /// by a write that fails past the bound, which ended a session over the program's transport
+    /// whenever its peer read more slowly than it sent.
     #[test]
-    fn a_remainder_past_the_bound_fails_the_send() {
+    fn a_write_past_the_bound_takes_what_fits_and_the_rest_waits_for_room() {
         let (script, transport) = transport();
         *script.answers.lock().unwrap() = vec![ProgramSend::WouldBlock];
         let stream = AppStreamDial {
@@ -2111,7 +2186,31 @@ mod tests {
         }
         .dial(PEER)
         .unwrap();
-        assert_eq!(stream.write(b"abcdef"), Err(AppLinkError::Full));
+        let handle = stream.held.handle;
+        assert_eq!(
+            stream.write(b"abcdef"),
+            Ok(4),
+            "the bound's room, not a failure"
+        );
+        assert_eq!(held(&transport, handle), b"abcd");
+        assert_eq!(
+            stream.write(b"ef"),
+            Ok(0),
+            "no room behind a full remainder"
+        );
+        assert_eq!(
+            transport.with(|table| table.state(handle)),
+            Some(wz_session_core::app_link::AppLinkState::Blocked),
+            "the link lives, blocked"
+        );
+        let written = std::thread::scope(|scope| {
+            let writer = scope.spawn(|| stream.write_all(b"efgh"));
+            transport.event(handle, ProgramEvent::Writable).unwrap();
+            writer.join().expect("the writer")
+        });
+        assert_eq!(written, Ok(()));
+        assert_eq!(script.sent.lock().unwrap().as_slice(), b"abcdefgh");
+        assert!(!transport.with(|table| table.holds_remainder(handle)));
     }
 
     #[test]
@@ -2136,6 +2235,41 @@ mod tests {
             stream.try_read(&mut buf),
             Ok(Some(0)),
             "the end of the stream"
+        );
+    }
+
+    /// A stream the program failed with a cause reads its bytes, then ends with the cause as its
+    /// error, which the link's loss is told as; an error with no cause is a failure with no
+    /// number. Turned red by an end read as the peer's close although a cause was said.
+    #[test]
+    fn a_stream_the_program_failed_ends_with_the_cause_it_said() {
+        use wz_session_core::link::{LinkCause, LinkCauseKind, LostCause};
+        let (_script, transport) = transport();
+        let stream = AppStreamDial {
+            transport: session(&transport, 64),
+            waits: AppWaits::new(Arc::clone(&transport)),
+            open_bound: None,
+        }
+        .dial(PEER)
+        .unwrap();
+        let handle = stream.held.handle;
+        let cause = LinkCause::new(LinkCauseKind::Reset, 104);
+        transport.received(handle, b"hi", None).unwrap();
+        transport
+            .with(|table| table.state_cause(handle, cause))
+            .unwrap();
+        transport.event(handle, ProgramEvent::Closed).unwrap();
+        let mut buf = [0u8; 8];
+        assert_eq!(stream.try_read(&mut buf), Ok(Some(2)), "the bytes first");
+        let end = stream.try_read(&mut buf);
+        assert_eq!(end, Err(AppLinkError::Stated(cause)));
+        assert_eq!(
+            AppStreamSocket::lost_cause_of(&AppLinkError::Stated(cause)),
+            LostCause::Stated(cause)
+        );
+        assert_eq!(
+            AppStreamSocket::lost_cause_of(&AppLinkError::Failed),
+            LostCause::OsError(0)
         );
     }
 
@@ -2170,6 +2304,46 @@ mod tests {
             Ok(Some((2, SocketAddr::from(([192, 0, 2, 10], 7000)))))
         );
         assert_eq!(socket.try_recv(&mut buf), Ok(None));
+    }
+
+    /// A datagram link the program ends reads what it queued, then ends: with the cause the
+    /// program said, else as the peer's close, which is what the link's loss is told as. Turned
+    /// red by an end read with no cause although one was said, or a send failure read as an end.
+    #[test]
+    fn a_datagram_link_the_program_ends_ends_with_the_cause_it_said() {
+        use wz_session_core::link::{LinkCause, LinkCauseKind, LostCause};
+        let (_script, transport) = transport();
+        let cause = LinkCause::new(LinkCauseKind::Unreachable, 113);
+        for stated in [Some(cause), None] {
+            let socket = AppDatagramSocket::dial(
+                &session(&transport, 64),
+                &AppWaits::new(Arc::clone(&transport)),
+                PEER,
+            )
+            .unwrap();
+            let handle = socket.held.handle;
+            transport.received(handle, b"in", None).unwrap();
+            if let Some(cause) = stated {
+                transport
+                    .with(|table| table.state_cause(handle, cause))
+                    .unwrap();
+            }
+            transport.event(handle, ProgramEvent::Closed).unwrap();
+            let mut buf = [0u8; 8];
+            assert_eq!(
+                socket.try_recv(&mut buf),
+                Ok(Some((2, PEER))),
+                "queued first"
+            );
+            let end = socket.try_recv(&mut buf).expect_err("the link's end");
+            let told = stated.map_or(LostCause::PeerClosed, LostCause::Stated);
+            assert_eq!(AppDatagramSocket::lost_cause_of(&end), Some(told));
+        }
+        assert_eq!(
+            AppDatagramSocket::lost_cause_of(&AppLinkError::WouldBlock),
+            None,
+            "a send that could not go ends nothing"
+        );
     }
 
     #[test]
@@ -2413,11 +2587,11 @@ mod tests {
         let (_script, transport) = transport();
         let links = AppLinks::new(session(&transport, 64));
         let tcp = links.open_initiator(Locator::tcp(PEER)).expect("a stream");
-        assert!(wz_session_core::link::BoxedLinkDriver::batch_length_prefixed(&*tcp.sink));
+        assert!(wz_session_core::link::BoxedLinkDriver::batch_length_prefixed(&**tcp.sink()));
         let udp = links
             .open_initiator(Locator::udp(PEER))
             .expect("a datagram link");
-        assert!(!wz_session_core::link::BoxedLinkDriver::batch_length_prefixed(&*udp.sink));
+        assert!(!wz_session_core::link::BoxedLinkDriver::batch_length_prefixed(&**udp.sink()));
         assert!(matches!(
             links.open_initiator(Locator::tls(PEER)),
             Err(LinkOpenError::Unsupported)
@@ -2483,7 +2657,7 @@ mod tests {
             .poll()
             .expect("the dial answered")
             .expect("the link is up");
-        assert!(wz_session_core::link::BoxedLinkDriver::batch_length_prefixed(&*opened.sink));
+        assert!(wz_session_core::link::BoxedLinkDriver::batch_length_prefixed(&**opened.sink()));
         assert!(pending.poll().is_none(), "a dial answers once");
         assert!(script.closes.lock().unwrap().is_empty());
     }
@@ -2573,7 +2747,7 @@ mod tests {
             .expect("the listener stands")
             .expect("the accepted source is a link");
         assert!(
-            !wz_session_core::link::BoxedLinkDriver::batch_length_prefixed(&*opened.sink),
+            !wz_session_core::link::BoxedLinkDriver::batch_length_prefixed(&**opened.sink()),
             "an accepted source carries datagrams, each a batch"
         );
         assert!(matches!(listener.accept(), Ok(None)), "one link per source");
@@ -3403,7 +3577,7 @@ mod tests {
         let own_loop = AppLinks::new(session(&own_transport, 64));
         for (at, link) in opened(&own_transport, &own_loop).iter().enumerate() {
             assert!(
-                link.pump.input_wait().is_none(),
+                link.pump().input_wait().is_none(),
                 "CONTROL: link {at} gives its owner no wait"
             );
         }
@@ -3412,7 +3586,7 @@ mod tests {
             .expect("a stream");
         let started = Instant::now();
         for _ in 0..20 {
-            stream.pump.service();
+            stream.pump().service();
         }
         assert!(
             started.elapsed() >= Duration::from_millis(20),
@@ -3424,12 +3598,12 @@ mod tests {
         let owner = AppLinks::new(session(&transport, 64)).waited_by_owner();
         for (at, link) in opened(&transport, &owner).iter().enumerate() {
             assert!(
-                link.pump.input_wait().is_some(),
+                link.pump().input_wait().is_some(),
                 "link {at} gives its owner a wait"
             );
             let started = Instant::now();
             for _ in 0..100 {
-                link.pump.service();
+                link.pump().service();
             }
             assert!(
                 started.elapsed() < Duration::from_millis(50),
@@ -3463,8 +3637,9 @@ mod tests {
             .expect("the program answered up at once")
             .expect("the link is up");
         for opened in [stream, datagram, up] {
-            let sink: &CellOwner<dyn BoxedLinkDriver> = &opened.sink;
-            let read: CellRef<dyn SessionDatagramLink> = opened.pump.reference();
+            let sink: &CellOwner<dyn BoxedLinkDriver> = opened.sink();
+            // SAFETY: the copy is read while the opened link, which holds its sink, lives.
+            let read: CellRef<dyn SessionDatagramLink> = unsafe { opened.pump().reference() };
             assert!(
                 core::ptr::addr_eq(
                     &**sink as *const dyn BoxedLinkDriver,
@@ -3472,7 +3647,7 @@ mod tests {
                 ),
                 "the pump reads the link its sink owns"
             );
-            assert!(opened.pump.try_recv().is_none());
+            assert!(opened.pump().try_recv().is_none());
         }
     }
 
@@ -3580,6 +3755,34 @@ mod tests {
             0,
             "CONTROL: the drive thread's datagram is not counted"
         );
+        transport.release_drive(word);
+    }
+
+    /// On a transport bound to a drive thread nothing waits for the program, whose events come on
+    /// that thread after the call: a write is held whole up to the link's bound and refused past
+    /// it, as zext.h states of a session the application drives. The CONTROL is a write on the same
+    /// link before the transport is bound, which takes what fits. Turned red by a bound transport's
+    /// write that takes part, which its writer would retry on the drive thread with no event able
+    /// to come.
+    #[test]
+    fn a_write_past_the_bound_of_a_bound_transport_is_refused() {
+        let (script, transport) = bindable();
+        *script.answers.lock().unwrap() = vec![ProgramSend::WouldBlock];
+        let stream = AppStreamDial {
+            transport: session(&transport, 4),
+            waits: AppWaits::new(Arc::clone(&transport)),
+            open_bound: None,
+        }
+        .dial(PEER)
+        .unwrap();
+        assert_eq!(
+            stream.write(b"abcdef"),
+            Ok(4),
+            "CONTROL: unbound, the bound's room is taken"
+        );
+        let word = transport.bind_drive().expect("the test's thread binds");
+        assert_eq!(stream.write(b"g"), Err(AppLinkError::Full));
+        assert_eq!(held(&transport, stream.held.handle), b"abcd");
         transport.release_drive(word);
     }
 

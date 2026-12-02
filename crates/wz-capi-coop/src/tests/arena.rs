@@ -800,8 +800,8 @@ fn the_link_buffers_a_report_reads_are_the_plans_rows() {
     for config in configs {
         let plan = ArenaPlan::of(&config, &limits).expect("lays an arena out");
         let links = links_of(&config).expect("within the address space");
-        let buffers = link_buffers(links, config.max_faces, config.batch_size, &limits)
-            .expect("the plan's batch and pools");
+        let buffers =
+            link_buffers(links, config.batch_size, &limits).expect("the plan's batch and pools");
         let receive = row(&plan, "link receive buffers");
         let transmit = row(&plan, "link transmit slots");
         assert_eq!(
@@ -822,27 +822,18 @@ fn the_link_buffers_a_report_reads_are_the_plans_rows() {
     }
 }
 
-/// A report's table of chains is the session's share for each face read where it lies, the dial
-/// role's place and one for each face besides it where the session listens and reads each face
-/// where it lies, and the share alone otherwise; a count past the address space is refused as the
-/// plan is. Turned red by a report that reads the share alone where the plan multiplies it.
+/// A report's pool of chains is the session's `REASSEMBLY_CHAINS` however many links the session
+/// holds: one link, a few, and a listener's at the build's `MAX_FACES`. Turned red by a report
+/// that multiplies the pool by the links or the faces.
 #[test]
-fn a_reports_table_of_chains_is_a_share_for_each_face_read_where_it_lies() {
+fn a_reports_pool_of_chains_is_the_sessions_whatever_its_links() {
     let limits = SessionLimits::defaults();
     let batch = client_config().batch_size;
-    let report = |beside: usize| {
-        crate::arena::link_buffers(1, beside, batch, &limits).map(|buffers| buffers.chains)
+    let report = |links: usize| {
+        crate::arena::link_buffers(links, batch, &limits).map(|buffers| buffers.chains)
     };
-    let apart = cfg!(feature = "listen") && !cfg!(wz_round);
-    let places = |beside: usize| if apart { beside + 1 } else { 1 };
-    assert_eq!(report(0), Ok(caps::REASSEMBLY_CHAINS));
-    assert_eq!(report(3), Ok(caps::REASSEMBLY_CHAINS * places(3)));
-    if apart && caps::REASSEMBLY_CHAINS > 1 {
-        assert_eq!(
-            report(usize::MAX),
-            Err(ArenaRefused::TooLarge),
-            "a table past the address space"
-        );
+    for links in [1, 4, caps::MAX_FACES.saturating_add(1)] {
+        assert_eq!(report(links), Ok(caps::REASSEMBLY_CHAINS), "{links} links");
     }
 }
 
@@ -944,6 +935,37 @@ fn an_open_lays_out_a_row_for_each_group_its_config_joins() {
     assert!(
         none.rows().all(|row| row.part() != "group rows"),
         "a config that states no group lays none out: {none:?}"
+    );
+}
+
+/// The rows of the face table's peers, the groups' members, are a row of the plan apart from the
+/// table: one for each member (`MAX_GROUP_MEMBERS`) of each group the config joins, of the bytes of
+/// the table's row, and none for a config that joins no group. Turned red by member rows the plan
+/// does not lay out (the open that lends them is then refused), a count other than the groups'
+/// members (`ArenaPlan::face_peer_rows`), or a row's bytes other than the table's.
+#[cfg(all(feature = "group", wz_lent))]
+#[test]
+fn a_plan_lays_out_a_row_of_the_face_tables_peers_for_each_member_of_each_group() {
+    let groups = vec![group_join(1_024), group_join(2_048)];
+    let asked = groups.len().min(caps::MAX_TASKS);
+    let plan = ArenaPlan::of(
+        &CoopConfig {
+            groups,
+            ..client_config()
+        },
+        &SessionLimits::defaults(),
+    )
+    .expect("lays an arena out");
+    let members = asked * caps::MAX_GROUP_MEMBERS;
+    assert_eq!(plan.face_peer_rows(), members);
+    let peers = row(&plan, "face peers");
+    assert_eq!(peers.count, members);
+    assert_eq!(peers.entry_bytes, crate::engine::FACE_PEER_ROW_BYTES);
+    let none = ArenaPlan::of(&client_config(), &SessionLimits::defaults()).expect("a plan");
+    assert_eq!(none.face_peer_rows(), 0);
+    assert!(
+        none.rows().all(|row| row.part() != "face peers"),
+        "a config that joins no group lays out no row of members: {none:?}"
     );
 }
 
@@ -1780,26 +1802,14 @@ fn a_session_that_sends_each_face_its_own_leg_reserves_no_handed_places() {
     }
 }
 
-/// The faces whose reads stage their chains apart, a share of the reassembly table each: each set
-/// of face tables of a session that listens and reads each face where it lies, and one otherwise
-/// (`crate::arena::ArenaPlan::lay_out`).
-#[cfg(not(wz_on_use))]
-fn chain_shares(plan: &ArenaPlan) -> usize {
-    if cfg!(wz_round) || !cfg!(feature = "listen") {
-        1
-    } else {
-        plan.peers().sets()
-    }
-}
-
-/// The session is lent one table of reassembly buffers its links share, as many as its
-/// `REASSEMBLY_CHAINS` however many links the session may hold, each as long as the session's
-/// `PICO_FRAG_MAX_BYTES`: the build's count and length for a session that states neither, the
-/// count and the length a session lowers them to, no buffer for a session that states none, and a
-/// value over the build's refuses the plan under its own name. A report reads the same count
-/// (`link_buffers`). Turned red by a table laid out at the build's count whatever the session
-/// states, or one that grows with the links. A session whose tables take their memory on use is
-/// lent no table, each chain taking a buffer of its own (`tests::on_use`).
+/// The session is lent one pool of reassembly buffers its faces share, as many as its
+/// `REASSEMBLY_CHAINS` however many links and faces the session may hold, each as long as the
+/// session's `PICO_FRAG_MAX_BYTES`: the build's count and length for a session that states
+/// neither, the count and the length a session lowers them to, no buffer for a session that states
+/// none, and a value over the build's refuses the plan under its own name. A report reads the same
+/// count (`link_buffers`). Turned red by a table laid out at the build's count whatever the
+/// session states, or one that grows with the links or the faces. A session whose tables take
+/// their memory on use is lent no table, each chain taking a buffer of its own (`tests::on_use`).
 #[cfg(not(wz_on_use))]
 #[test]
 fn the_session_is_lent_one_table_of_reassembly_buffers_of_the_snapshots_count_and_length() {
@@ -1808,12 +1818,7 @@ fn the_session_is_lent_one_table_of_reassembly_buffers_of_the_snapshots_count_an
         ..client_config()
     };
     let built = ArenaPlan::of(&config, &SessionLimits::defaults()).expect("lays an arena out");
-    // Where the links are tasks they share the one table's chains; where each face's read stages
-    // its chains in a Router of its own (`direct`), the table holds the session's count for each
-    // face read where it lies, so the chains of one face never take another's buffers: each set
-    // of tables where the session listens, and the dial role's alone otherwise, a group's session
-    // staging its chains itself.
-    let chains = caps::REASSEMBLY_CHAINS * chain_shares(&built);
+    let chains = caps::REASSEMBLY_CHAINS;
     assert_eq!(row(&built, "reassembly buffers").count, chains);
     assert_eq!(
         row(&built, "reassembly buffers").entry_bytes,
@@ -1830,28 +1835,24 @@ fn the_session_is_lent_one_table_of_reassembly_buffers_of_the_snapshots_count_an
     .expect("lays an arena out");
     assert_eq!(
         one_link.reassembly(),
-        (
-            caps::PICO_FRAG_MAX_BYTES,
-            caps::REASSEMBLY_CHAINS * chain_shares(&one_link)
-        ),
-        "the table grows with the sets of the faces read where they lie alone"
+        built.reassembly(),
+        "the pool is the same whatever the faces"
     );
     let lowered_bytes = lowered(|l| l.select_pico_frag_max_bytes(Quota::at_most(1024)));
     let plan = ArenaPlan::of(&config, &lowered_bytes).expect("lays an arena out");
     assert_eq!(row(&plan, "reassembly buffers").entry_bytes, 1024);
     let one = lowered(|l| l.select_reassembly_chains(Quota::at_most(1)));
     let plan = ArenaPlan::of(&config, &one).expect("lays an arena out");
-    let stated = chain_shares(&plan);
+    let stated = 1;
     assert_eq!(
         plan.reassembly(),
         (caps::PICO_FRAG_MAX_BYTES, stated),
-        "the count the session states, for each face read where it lies"
+        "the count the session states"
     );
     assert_eq!(row(&plan, "reassembly buffers").count, stated);
     assert_eq!(row(&plan, "reassembly flags").count, stated);
     assert_eq!(
-        crate::arena::link_buffers(1, config.max_faces, config.batch_size, &one)
-            .map(|buffers| buffers.chains),
+        crate::arena::link_buffers(1, config.batch_size, &one).map(|buffers| buffers.chains),
         Ok(stated),
         "a report reads the plan's count"
     );
@@ -1894,11 +1895,41 @@ fn the_session_is_lent_one_table_of_reassembly_buffers_of_the_snapshots_count_an
         };
         assert_eq!(ArenaPlan::of(&config, &raised), Err(refused));
         assert_eq!(
-            crate::arena::link_buffers(1, 0, config.batch_size, &raised)
-                .map(|buffers| buffers.chains),
+            crate::arena::link_buffers(1, config.batch_size, &raised).map(|buffers| buffers.chains),
             Err(refused),
             "a report is refused as the plan is"
         );
+    }
+}
+
+/// The arena's reassembly buffers are the pool's count times a buffer's bytes, and the pool's rows
+/// take the same span, for a session of no face beside its dial role's, of a few and of the
+/// build's `MAX_FACES`. Turned red by a pool laid out for each face (`ArenaPlan::lay_out`).
+#[cfg(not(wz_on_use))]
+#[test]
+fn the_arenas_reassembly_bytes_are_the_pool_times_a_buffer_whatever_the_faces() {
+    let spans = |max_faces: usize| {
+        let config = CoopConfig {
+            max_faces,
+            ..client_config()
+        };
+        let plan = ArenaPlan::of(&config, &SessionLimits::defaults()).expect("lays an arena out");
+        let buffers = row(&plan, "reassembly buffers");
+        assert_eq!(
+            buffers.bytes(),
+            caps::REASSEMBLY_CHAINS.checked_mul(caps::PICO_FRAG_MAX_BYTES),
+            "{max_faces} faces"
+        );
+        (buffers.span(), row(&plan, "reassembly flags").span())
+    };
+    let alone = spans(0);
+    let most = if crate::arena::TAKES_FACES {
+        caps::MAX_FACES
+    } else {
+        0
+    };
+    for max_faces in [BESIDE_DIAL, most] {
+        assert_eq!(spans(max_faces), alone, "{max_faces} faces");
     }
 }
 
@@ -2449,8 +2480,8 @@ fn a_face_past_max_faces_is_not_attached() {
     });
 }
 
-/// The pico preset of the limits zenoh-pico bounds by no constant, as the generated Kconfig states
-/// it: each limit's id and the default it takes under the switch zenoh-pico's defconfig turns on.
+/// The pico preset, the bounds zenoh-pico itself has, as the generated Kconfig states it: each
+/// limit's id and the default it takes under the switch zenoh-pico's defconfig turns on.
 fn pico_preset() -> Vec<(&'static str, usize)> {
     const KCONFIG: &str = include_str!("../../../../deploy/Kconfig.limits");
     let mut presets = Vec::new();
@@ -2509,13 +2540,13 @@ fn preset_of(presets: &[(&str, usize)], id: &str) -> Option<usize> {
         .map(|(_, value)| *value)
 }
 
-/// The limits of entity tables the pico preset leaves at the build's default: zenoh-pico's own
-/// client test holds a hundred of each on one session, as many as the default admits.
+/// Limits of entity tables the pico preset states no value of, so a session of it holds the build's
+/// default of each: zenoh-pico bounds its entities by no count.
 const HELD_AT_THE_DEFAULT: [&str; 3] = ["MAX_SUBSCRIPTIONS", "MAX_QUERYABLES", "MAX_PUBLISHERS"];
 
 /// The value a session of the pico preset holds of `id`, as the generated Kconfig states it: the
-/// preset's where it states one, and the limit's default where it does not, as for a limit
-/// zenoh-pico's own tests need the whole default of.
+/// preset's where it states one, and the limit's default where it does not, as for every limit
+/// zenoh-pico bounds by no count.
 fn pico_value(id: &str) -> usize {
     const KCONFIG: &str = include_str!("../../../../deploy/Kconfig.limits");
     let mut within = false;
@@ -2539,21 +2570,37 @@ fn pico_value(id: &str) -> usize {
 }
 
 /// A session at the pico preset's limits lends each table the preset sizes as many rows as the
-/// preset states, the tables that share a limit's rows as many as their limits add up to, and an
-/// arena that is the sum of its rows' spans and smaller than the build's where the open lends the
-/// rows the preset lowers from it, no larger where a region holds them at the build's bound.
+/// preset states, every other table as many as the build's default, the tables that share a
+/// limit's rows as many as their limits add up to, and an arena that is the sum of its rows'
+/// spans and no larger than the build's: smaller where the open lends the rows of the faces the
+/// build takes beside its dial role's, which the preset's client does not. The preset states the
+/// bounds zenoh-pico has of its faces and links and none of the entity tables, which zenoh-pico
+/// bounds by no count. Turned red by a preset of an entity table, or by a table the open lends
+/// past the value its limit holds.
 #[test]
 fn the_pico_presets_arena_lends_the_presets_rows() {
     let presets = pico_preset();
+    for id in [
+        "MAX_FACES",
+        "MAX_ACCEPT_PENDING",
+        "RX_POOL_BUFFERS",
+        "TX_POOL_SLOTS",
+    ] {
+        assert!(
+            preset_of(&presets, id).is_some(),
+            "the generated Kconfig states the pico preset of {id}"
+        );
+    }
     for id in [
         "MAX_QUERIERS",
         "MAX_MATCHING_LISTENERS",
         "MAX_DECLARED_KEYEXPRS",
         "MAX_PENDING_QUERIES",
+        "KEY_ARENA_BYTES",
     ] {
         assert!(
-            preset_of(&presets, id).is_some(),
-            "the generated Kconfig states the pico preset of {id}"
+            preset_of(&presets, id).is_none(),
+            "zenoh-pico bounds {id} by no count, so the pico preset states none"
         );
     }
     let limits = pico_preset_limits();
@@ -2645,15 +2692,25 @@ fn the_pico_presets_arena_lends_the_presets_rows() {
             .try_fold(0usize, |sum, row| sum.checked_add(row.span()?)),
         "the arena is the sum of its rows' spans"
     );
-    // The open lends the rows the preset lowers from the arena, so the preset's arena is under the
-    // build's. A build of the region's form holds those rows in its region at the build's bound,
-    // which a session's preset does not lower: each row its arena still lends is no larger than
-    // the build's, and so is the arena.
+    // The open lends the rows of the faces the build takes beside its dial role's, which the
+    // preset's client takes none of, so its arena is under the build's there and no larger where
+    // the build takes no such face. A build of the region's form holds its rows in its region at
+    // the build's bound, which a session's preset does not lower: each row its arena still lends
+    // is no larger than the build's, and so is the arena.
     #[cfg(wz_lent)]
-    assert!(
-        Some(reserved) < built.reserved_bytes(),
-        "the preset's arena is under the build's"
-    );
+    {
+        if crate::arena::TAKES_FACES {
+            assert!(
+                Some(reserved) < built.reserved_bytes(),
+                "the preset's arena is under the build's"
+            );
+        } else {
+            assert!(
+                Some(reserved) <= built.reserved_bytes(),
+                "the preset's arena is not over the build's"
+            );
+        }
+    }
     #[cfg(not(wz_lent))]
     {
         for laid in plan.rows() {
@@ -2681,20 +2738,27 @@ fn the_pico_preset_stages_an_answer_to_every_entity_it_admits() {
     assert!(declares > subscribers && declares > tokens);
 }
 
-/// The pico preset admits the liveliness subscribers zenoh-pico's own advanced subscriber example
-/// holds on one session: the one its history detects late publishers with and the one the program
-/// detects publishers with. Under the preset's value two are declared and asked for; the CONTROL
-/// is the third, which the table refuses, so the preset is the bound the session is held to.
+/// A session whose limits hold two liveliness subscribers admits the two zenoh-pico's own advanced
+/// subscriber example holds on one session: the one its history detects late publishers with and
+/// the one the program detects publishers with. Two are declared and asked for; the CONTROL is the
+/// third, which the table refuses, so the lowered limit is the bound the session is held to. The
+/// pico preset states no value of it (zenoh-pico bounds its liveliness subscribers by no count),
+/// so the test lowers the build's own. Turned red by a table that admits past its limit or
+/// refuses under it.
 #[cfg(feature = "liveliness")]
 #[test]
-fn the_pico_preset_holds_an_advanced_subscribers_two_liveliness_subscribers() {
+fn a_session_held_to_two_liveliness_subscribers_holds_an_advanced_subscribers_two() {
     use wz_capi_port::{LivelinessSink, SessionEngine, WireKey};
     use wz_session_core::declare::liveliness_sample::LivelinessSample;
 
     let presets = pico_preset();
-    let preset = preset_of(&presets, "MAX_LIVELINESS_SUBSCRIPTIONS").expect("the preset states it");
-    assert_eq!(preset, 2, "z_advanced_sub holds two at once");
-    let limits = lowered(|l| l.select_max_liveliness_subscriptions(Quota::at_most(preset)));
+    assert_eq!(
+        preset_of(&presets, "MAX_LIVELINESS_SUBSCRIPTIONS"),
+        None,
+        "zenoh-pico bounds its liveliness subscribers by no count"
+    );
+    // z_advanced_sub holds two at once.
+    let limits = lowered(|l| l.select_max_liveliness_subscriptions(Quota::at_most(2)));
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let router = sim.stand_in(CatchAll::None);
@@ -2866,26 +2930,21 @@ fn the_pico_presets_arena_for_a_client_and_a_peer_is_the_notes_sum() {
         1,
         "zenoh-pico accepts one link at a time"
     );
-    // What a peer writes keeps the build's bounds: the peer decides how much it sends, and
-    // zenoh-pico takes each as it comes. What the peers write together is bounded by the session.
+    // What a peer writes keeps the build's bounds, a face's and the session's: the peer decides
+    // how much it sends, and zenoh-pico takes each from its heap as it comes, bounded by no count.
     for id in [
         "MAX_REMOTE_DECLS",
         "MAX_PEER_KEYEXPR_ALIASES",
         "MAX_INBOUND_SUB_INTERESTS",
+        "SESSION_MAX_REMOTE_DECLS",
+        "SESSION_MAX_PEER_KEYEXPR_ALIASES",
+        "SESSION_MAX_INBOUND_SUB_INTERESTS",
     ] {
         assert!(
             preset_of(&presets, id).is_none(),
             "the pico preset lowers no limit of what a peer writes, {id}"
         );
     }
-    assert_eq!(
-        (
-            preset("SESSION_MAX_REMOTE_DECLS"),
-            preset("SESSION_MAX_PEER_KEYEXPR_ALIASES"),
-            preset("SESSION_MAX_INBOUND_SUB_INTERESTS"),
-        ),
-        (32, 32, 16)
-    );
     let limits = pico_preset_limits();
     let faces = admitted_faces(&limits).expect("the preset is under the build");
     let handshakes = admitted_handshakes(&limits).expect("the preset is under the build");
@@ -2933,10 +2992,10 @@ fn the_pico_presets_arena_for_a_client_and_a_peer_is_the_notes_sum() {
         );
     }
 
-    // The pools hold the fewer of the session's limit and what the faces could hold, each at a
-    // peer's own bound: a client's one face what its tables held, and the peer's ten the
-    // preset's: it listens and dials nothing, so its dial role's face holds none.
-    let shared = |each: usize, session: &str, sets: usize| (each * sets).min(preset(session));
+    // The pools hold the fewer of the session's limit, the build's, and what the faces could hold,
+    // each at a peer's own bound: a client's one face what its tables held, and the peer's ten
+    // what ten such faces hold: it listens and dials nothing, so its dial role's face holds none.
+    let shared = |each: usize, session: &str, sets: usize| (each * sets).min(pico_value(session));
     for (plan, sets) in [(&client, 1), (&peer, faces)] {
         let pools = plan.peers().pools;
         assert_eq!(
@@ -3011,12 +3070,6 @@ fn the_pico_presets_arena_for_a_client_and_a_peer_is_the_notes_sum() {
         } else if FACE_PARTS.contains(&theirs.part()) {
             // The gets' tables, and the ends of their legs, hold the session's own once.
             ours.count / (1 + own) * (faces + own)
-        } else if !cfg!(wz_round)
-            && ["reassembly flags", "reassembly buffers"].contains(&theirs.part())
-        {
-            // Each face's read stages its chains in a Router of its own (`direct`): the table
-            // holds a share for each set of tables.
-            ours.count / client.peers().sets() * peer.peers().sets()
         } else {
             ours.count
         };
@@ -3547,34 +3600,34 @@ fn an_open_refused_at_its_drawn_zid_gives_its_arena_back_once() {
 #[cfg(feature = "udp-listen")]
 #[test]
 fn an_open_refused_at_its_ports_book_gives_its_arena_back_once() {
-    use super::{host_links, PosixLinks, LOOPBACK};
+    use super::sim::SimLinks;
     use crate::arena::{HeldPlaces, OpenStorage, PlanFrom};
     use crate::engine::heap_refused;
     use crate::{LinkCount, OpenKeyIds};
     use wz_runtime_coop::link_cells::CountKind;
     use wz_runtime_coop::session_drive::{LinkOpenError, Locator, OpenedLink, SessionLinks};
-    use wz_runtime_posix::stream::PosixTcpDial;
-    use wz_runtime_posix::{PosixClock, PosixEntropy};
 
     /// The bytes the heap refuses the ports' book.
     const BOOK_BYTES: usize = 64;
 
-    /// The host's links, whose book of udp ports the heap refuses.
-    struct BookRefused(PosixLinks);
+    /// The world's links, whose book of udp ports the heap refuses.
+    struct BookRefused(SimLinks);
 
     impl SessionLinks<LinkCount> for BookRefused {
-        type Pump = <PosixLinks as SessionLinks<LinkCount>>::Pump;
+        type Pump = <SimLinks as SessionLinks<LinkCount>>::Pump;
 
-        type Dial = <PosixLinks as SessionLinks<LinkCount>>::Dial;
+        type Dial = <SimLinks as SessionLinks<LinkCount>>::Dial;
 
-        type Group = <PosixLinks as SessionLinks<LinkCount>>::Group;
+        type Group = <SimLinks as SessionLinks<LinkCount>>::Group;
 
-        type Listener = <PosixLinks as SessionLinks<LinkCount>>::Listener;
+        type Listener = <SimLinks as SessionLinks<LinkCount>>::Listener;
 
-        type Waits = <PosixLinks as SessionLinks<LinkCount>>::Waits;
+        wz_runtime_coop::with_heap_link_seams! {
+            type Waits = <SimLinks as SessionLinks<LinkCount>>::Waits;
 
-        fn waits(&self) -> Self::Waits {
-            self.0.waits()
+            fn waits(&self) -> Self::Waits {
+                self.0.waits()
+            }
         }
 
         fn open_acceptor(
@@ -3591,8 +3644,8 @@ fn an_open_refused_at_its_ports_book_gives_its_arena_back_once() {
             self.0.open_initiator(to)
         }
 
-        // The plan lays the links' cells out by the host's links, as an open over them does.
-        const LINK_CELL_BYTES: usize = <PosixLinks as SessionLinks<LinkCount>>::LINK_CELL_BYTES;
+        // The plan lays the links' cells out by the world's links, as an open over them does.
+        const LINK_CELL_BYTES: usize = <SimLinks as SessionLinks<LinkCount>>::LINK_CELL_BYTES;
 
         fn link_cell_bytes(&self) -> usize {
             self.0.link_cell_bytes()
@@ -3603,29 +3656,32 @@ fn an_open_refused_at_its_ports_book_gives_its_arena_back_once() {
         }
     }
 
-    let recorded = Recorded::leaked();
-    let refused = CoopEngine::open_made_in(
-        BookRefused(host_links(LOOPBACK, PosixTcpDial).waited_by_owner()),
-        PosixClock,
-        PosixEntropy,
-        client_config,
-        SessionPolicy::defaults(),
-        OpenKeyIds::none(),
-        OpenStorage {
-            memory: recorded,
-            plan: PlanFrom::config(&HeldPlaces::NONE),
-        },
-    )
-    .err();
-    assert_eq!(refused, Some(OpenError::Arena(heap_refused(BOOK_BYTES))));
-    recorded.given_back_once();
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let recorded = Recorded::leaked();
+        let refused = CoopEngine::open_made_in(
+            BookRefused(sim.links()),
+            sim.clock(),
+            sim.entropy(),
+            client_config,
+            SessionPolicy::defaults(),
+            OpenKeyIds::none(),
+            OpenStorage {
+                memory: recorded,
+                plan: PlanFrom::config(&HeldPlaces::NONE),
+            },
+        )
+        .err();
+        assert_eq!(refused, Some(OpenError::Arena(heap_refused(BOOK_BYTES))));
+        recorded.given_back_once();
+    });
 }
 
 /// A plan laid out when the build is compiled is the plan an open lays out at run time, row by
-/// row: for a client of the build's limits, and for a client of the pico preset that dials as many
-/// endpoints as the build admits, the shape a build of fixed limits lays its arena out by. Turned
-/// red by a row the walk lays out at one time and not the other, or by a number of the config the
-/// shape reads apart from the one the open reads.
+/// row: for a client of the build's limits, and for a client that dials as many endpoints as the
+/// build admits and takes no face beside them, the shape a build of fixed limits lays its arena
+/// out by. Turned red by a row the walk lays out at one time and not the other, or by a number of
+/// the config the shape reads apart from the one the open reads.
 #[test]
 fn a_plan_laid_out_when_the_build_is_compiled_is_the_one_an_open_lays_out() {
     use crate::arena::PlanShape;
@@ -3649,21 +3705,21 @@ fn a_plan_laid_out_when_the_build_is_compiled_is_the_one_an_open_lays_out() {
     );
     assert_eq!(CLIENT_PLAN, at_open);
 
-    const PRESET: PlanShape =
+    const DIALER: PlanShape =
         PlanShape::dial_only(caps::MAX_STATIC_CONNECT, 1024, &SessionPolicy::defaults());
-    const PRESET_PLAN: Result<ArenaPlan, ArenaRefused> =
-        ArenaPlan::planned(PRESET, &SessionLimits::PICO_PRESET);
-    let preset = CoopConfig {
+    const DIALER_PLAN: Result<ArenaPlan, ArenaRefused> =
+        ArenaPlan::planned(DIALER, &SessionLimits::BUILD);
+    let dialer = CoopConfig {
         endpoints: vec![String::from("udp/127.0.0.1:7447"); caps::MAX_STATIC_CONNECT],
         max_faces: 0,
         accept_pending: 0,
-        limits: SessionLimits::PICO_PRESET,
+        limits: SessionLimits::BUILD,
         ..client_config()
     };
-    assert_eq!(PlanShape::of(&preset), PRESET);
-    let at_open = ArenaPlan::of(&preset, &SessionLimits::PICO_PRESET);
-    assert!(at_open.is_ok(), "CONTROL: the preset lays a client out");
-    let (Ok(at_build), Ok(at_open)) = (&PRESET_PLAN, &at_open) else {
+    assert_eq!(PlanShape::of(&dialer), DIALER);
+    let at_open = ArenaPlan::of(&dialer, &SessionLimits::BUILD);
+    assert!(at_open.is_ok(), "CONTROL: the build lays the dialer out");
+    let (Ok(at_build), Ok(at_open)) = (&DIALER_PLAN, &at_open) else {
         unreachable!("both laid out");
     };
     assert!(
@@ -3671,42 +3727,43 @@ fn a_plan_laid_out_when_the_build_is_compiled_is_the_one_an_open_lays_out() {
         "row by row: {at_build:?} against {at_open:?}"
     );
     assert_eq!(at_build.reserved_bytes(), at_open.reserved_bytes());
-    assert_eq!(PRESET_PLAN.as_ref(), Ok(at_open));
+    assert_eq!(DIALER_PLAN.as_ref(), Ok(at_open));
 }
 
-/// The rows of a client of the pico preset that dials as many endpoints as the build admits and
-/// advertises a batch of 1024 bytes, as a build of fixed limits lays them out when it is compiled.
-const fn preset_rows() -> crate::arena::ArenaRegion {
+/// The rows of a client at the build's limits, the ones a session opens at, that dials as many
+/// endpoints as the build admits and advertises a batch of 1024 bytes, as a build of fixed limits
+/// lays them out when it is compiled.
+const fn dialer_rows() -> crate::arena::ArenaRegion {
     match crate::arena::ArenaRegion::of(
         crate::arena::PlanShape::dial_only(
             caps::MAX_STATIC_CONNECT,
             1024,
             &SessionPolicy::defaults(),
         ),
-        SessionLimits::PICO_PRESET,
+        SessionLimits::BUILD,
     ) {
         Ok(region) => region,
-        Err(_) => panic!("the preset lays a client out"),
+        Err(_) => panic!("the build lays a client out"),
     }
 }
 
-/// [`preset_rows`] as a build states its region.
-static PRESET_REGION: crate::arena::ArenaRegion = preset_rows();
+/// [`dialer_rows`] as a build states its region.
+static DIALER_REGION: crate::arena::ArenaRegion = dialer_rows();
 
-/// A client of [`PRESET_REGION`]'s shape and limits that dials `dials` endpoints.
-fn preset_client(dials: usize) -> CoopConfig {
+/// A client of [`DIALER_REGION`]'s shape and limits that dials `dials` endpoints.
+fn dialer_client(dials: usize) -> CoopConfig {
     CoopConfig {
         endpoints: vec![String::from("udp/127.0.0.1:7447"); dials],
         max_faces: 0,
-        limits: SessionLimits::PICO_PRESET,
+        limits: SessionLimits::BUILD,
         ..client_config()
     }
 }
 
-/// The pico preset with one limit moved off its value: limits a region of the preset was not laid
-/// out for.
-fn other_than_preset() -> SessionLimits {
-    other_than(SessionLimits::PICO_PRESET)
+/// The build's limits with one limit moved off its value: limits a region of the build's was not
+/// laid out for.
+fn other_than_build() -> SessionLimits {
+    other_than(SessionLimits::BUILD)
 }
 
 /// `limits` with the subscribers' limit moved off its value and every other limit left as it was:
@@ -3773,23 +3830,23 @@ fn as_an_open_reads(plan: ArenaPlan) -> crate::arena::RegionPlan {
 fn a_region_lays_out_its_rows_for_its_own_shape_and_limits_alone() {
     let lay_out = |config: &CoopConfig| {
         let mut plan = ArenaPlan::vacant();
-        PRESET_REGION.lay_out_on(&mut plan, config).map(|()| plan)
+        DIALER_REGION.lay_out_on(&mut plan, config).map(|()| plan)
     };
     let most = ArenaPlan::of(
-        &preset_client(caps::MAX_STATIC_CONNECT),
-        &SessionLimits::PICO_PRESET,
+        &dialer_client(caps::MAX_STATIC_CONNECT),
+        &SessionLimits::BUILD,
     )
     .map(as_a_region_keeps);
-    assert!(most.is_ok(), "CONTROL: the preset lays a client out");
+    assert!(most.is_ok(), "CONTROL: the build lays a client out");
     assert_ne!(
-        preset_client(1).accept_pending,
+        dialer_client(1).accept_pending,
         0,
         "CONTROL: the client admits handshakes it never takes"
     );
-    assert_eq!(lay_out(&preset_client(caps::MAX_STATIC_CONNECT)), most);
-    assert_eq!(lay_out(&preset_client(1)), most);
+    assert_eq!(lay_out(&dialer_client(caps::MAX_STATIC_CONNECT)), most);
+    assert_eq!(lay_out(&dialer_client(1)), most);
     assert_eq!(
-        lay_out(&preset_client(caps::MAX_STATIC_CONNECT + 1)),
+        lay_out(&dialer_client(caps::MAX_STATIC_CONNECT + 1)),
         Err(ArenaRefused::Limit {
             limit: ArenaLimit::MaxStaticConnect,
             why: UnlentRows::OverCeiling {
@@ -3805,28 +3862,28 @@ fn a_region_lays_out_its_rows_for_its_own_shape_and_limits_alone() {
     assert_eq!(
         lay_out(&CoopConfig {
             batch_size: 512,
-            ..preset_client(1)
+            ..dialer_client(1)
         }),
         other_shape
     );
     assert_eq!(
         lay_out(&CoopConfig {
             max_faces: 1,
-            ..preset_client(1)
+            ..dialer_client(1)
         }),
         other_shape
     );
     assert_eq!(
         lay_out(&CoopConfig {
             listen: vec![String::from("tcp/127.0.0.1:7447")],
-            ..preset_client(1)
+            ..dialer_client(1)
         }),
         other_shape
     );
     assert_eq!(
         lay_out(&CoopConfig {
-            limits: other_than_preset(),
-            ..preset_client(1)
+            limits: other_than_build(),
+            ..dialer_client(1)
         }),
         Err(ArenaRefused::Limit {
             limit: ArenaLimit::LimitsDifferFromBuild,
@@ -3848,10 +3905,10 @@ fn a_region_with_the_engines_places_holds_every_row_an_open_lays_out() {
     use crate::arena::HeldPlaces;
 
     let held = HeldPlaces::handle(core::alloc::Layout::from_size_align(40, 8).expect("a layout"));
-    let config = preset_client(caps::MAX_STATIC_CONNECT);
-    let region = SimEngine::open_region(preset_rows(), held).expect("the engine's places lay out");
+    let config = dialer_client(caps::MAX_STATIC_CONNECT);
+    let region = SimEngine::open_region(dialer_rows(), held).expect("the engine's places lay out");
     let at_open =
-        plan_over::<SimLinks, SetClock>(&config, &held).expect("the preset lays a client out");
+        plan_over::<SimLinks, SetClock>(&config, &held).expect("the build lays a client out");
     region.admit(&config).expect("the region admits its own");
     let tables = ArenaPlan::planned(
         crate::arena::PlanShape::dial_only(
@@ -3859,9 +3916,9 @@ fn a_region_with_the_engines_places_holds_every_row_an_open_lays_out() {
             1024,
             &SessionPolicy::defaults(),
         ),
-        &SessionLimits::PICO_PRESET,
+        &SessionLimits::BUILD,
     )
-    .expect("the preset lays a client out");
+    .expect("the build lays a client out");
     assert!(
         region.reserved_bytes() > tables.reserved_bytes(),
         "CONTROL: the places take bytes past the tables"
@@ -3880,11 +3937,11 @@ fn a_region_whose_places_the_arena_cannot_hold_is_refused() {
 
     let over = core::alloc::Layout::from_size_align(8, ARENA_ALIGN * 2).expect("a layout");
     assert_eq!(
-        SimEngine::open_region(preset_rows(), HeldPlaces::handle(over)).err(),
+        SimEngine::open_region(dialer_rows(), HeldPlaces::handle(over)).err(),
         Some(ArenaRefused::TooLarge)
     );
     assert!(
-        SimEngine::open_region(preset_rows(), HeldPlaces::NONE).is_ok(),
+        SimEngine::open_region(dialer_rows(), HeldPlaces::NONE).is_ok(),
         "CONTROL: the region of no place of the ABI's lays out"
     );
 }
@@ -3927,10 +3984,10 @@ fn an_open_by_a_region_reserves_the_plan_its_config_lays_out_and_no_other() {
             CoopConfig {
                 endpoints: vec![format!("udp/{NOBODY_AT}")],
                 open_timeout_ms: 300,
-                limits: other_than_preset(),
-                ..preset_client(0)
+                limits: other_than_build(),
+                ..dialer_client(0)
             },
-            laid(preset_rows()),
+            laid(dialer_rows()),
         )
         .err();
         assert_eq!(
@@ -3965,12 +4022,12 @@ fn a_set_of_regions_admits_a_config_by_the_first_region_of_its_shape() {
         ))
     };
     assert_eq!(
-        preset_client(1).batch_size,
+        dialer_client(1).batch_size,
         1024,
-        "CONTROL: the preset's client advertises the first region's batch"
+        "CONTROL: the dialer advertises the first region's batch"
     );
     let kept = SimEngine::open_regions(
-        SessionLimits::PICO_PRESET,
+        SessionLimits::BUILD,
         [Err(ArenaRefused::TooLarge), client(1024), client(512)],
         HeldPlaces::NONE,
     );
@@ -3978,13 +4035,13 @@ fn a_set_of_regions_admits_a_config_by_the_first_region_of_its_shape() {
     let kept: &OpenRegions = &kept;
     let batch_of =
         |set: &OpenRegions, config: &CoopConfig| set.admitted(config).map(|r| r.shape().batch);
-    assert_eq!(batch_of(kept, &preset_client(1)), Ok(1024));
+    assert_eq!(batch_of(kept, &dialer_client(1)), Ok(1024));
     assert_eq!(
         batch_of(
             kept,
             &CoopConfig {
                 batch_size: 512,
-                ..preset_client(caps::MAX_STATIC_CONNECT)
+                ..dialer_client(caps::MAX_STATIC_CONNECT)
             }
         ),
         Ok(512)
@@ -3994,7 +4051,7 @@ fn a_set_of_regions_admits_a_config_by_the_first_region_of_its_shape() {
             kept,
             &CoopConfig {
                 batch_size: 256,
-                ..preset_client(1)
+                ..dialer_client(1)
             }
         ),
         Err(ArenaRefused::TooLarge),
@@ -4004,8 +4061,8 @@ fn a_set_of_regions_admits_a_config_by_the_first_region_of_its_shape() {
         batch_of(
             kept,
             &CoopConfig {
-                limits: other_than_preset(),
-                ..preset_client(1)
+                limits: other_than_build(),
+                ..dialer_client(1)
             }
         ),
         Err(ArenaRefused::Limit {
@@ -4014,7 +4071,7 @@ fn a_set_of_regions_admits_a_config_by_the_first_region_of_its_shape() {
         })
     );
     let laid = SimEngine::open_regions(
-        SessionLimits::PICO_PRESET,
+        SessionLimits::BUILD,
         [client(1024), client(512)],
         HeldPlaces::NONE,
     );
@@ -4025,7 +4082,7 @@ fn a_set_of_regions_admits_a_config_by_the_first_region_of_its_shape() {
             laid,
             &CoopConfig {
                 batch_size: 512,
-                ..preset_client(caps::MAX_STATIC_CONNECT + 1)
+                ..dialer_client(caps::MAX_STATIC_CONNECT + 1)
             }
         ),
         Err(ArenaRefused::Limit {
@@ -4047,10 +4104,10 @@ fn a_set_of_regions_holds_what_each_region_alone_holds() {
     use crate::arena::{HeldPlaces, OpenRegions, PlanShape};
 
     let shape = PlanShape::dial_only(caps::MAX_STATIC_CONNECT, 1024, &SessionPolicy::defaults());
-    let alone = SimEngine::open_region(preset_rows(), HeldPlaces::NONE)
+    let alone = SimEngine::open_region(dialer_rows(), HeldPlaces::NONE)
         .expect("the engine's places lay out");
     let set: &OpenRegions =
-        &SimEngine::open_regions(SessionLimits::PICO_PRESET, [Ok(shape)], HeldPlaces::NONE);
+        &SimEngine::open_regions(SessionLimits::BUILD, [Ok(shape)], HeldPlaces::NONE);
     assert_eq!(set.limits(), alone.limits());
     match set.regions() {
         [Ok(region)] => {
@@ -4070,28 +4127,28 @@ fn every_form_of_a_set_of_regions_admits_by_one_rule() {
     use crate::arena::{HeldPlaces, OpenRegions, PlanShape, RegionSet, ShapeRegion};
 
     let shape = PlanShape::dial_only(caps::MAX_STATIC_CONNECT, 1024, &SessionPolicy::defaults());
-    let alone = SimEngine::open_region(preset_rows(), HeldPlaces::NONE)
+    let alone = SimEngine::open_region(dialer_rows(), HeldPlaces::NONE)
         .expect("the engine's places lay out");
-    let sized = SimEngine::open_regions(SessionLimits::PICO_PRESET, [Ok(shape)], HeldPlaces::NONE);
+    let sized = SimEngine::open_regions(SessionLimits::BUILD, [Ok(shape)], HeldPlaces::NONE);
     let unsized_set: &OpenRegions = &sized;
     let shape_of =
         |admitted: Result<&ShapeRegion, ArenaRefused>| admitted.map(|region| *region.shape());
     assert_eq!(
-        shape_of(sized.admitted(&preset_client(1))),
+        shape_of(sized.admitted(&dialer_client(1))),
         Ok(shape),
         "CONTROL: the set admits a session of its own shape"
     );
     let sessions = [
-        preset_client(1),
-        preset_client(caps::MAX_STATIC_CONNECT),
-        preset_client(caps::MAX_STATIC_CONNECT + 1),
+        dialer_client(1),
+        dialer_client(caps::MAX_STATIC_CONNECT),
+        dialer_client(caps::MAX_STATIC_CONNECT + 1),
         CoopConfig {
             batch_size: 512,
-            ..preset_client(1)
+            ..dialer_client(1)
         },
         CoopConfig {
-            limits: other_than_preset(),
-            ..preset_client(1)
+            limits: other_than_build(),
+            ..dialer_client(1)
         },
     ];
     for config in &sessions {
@@ -4147,8 +4204,7 @@ fn an_open_by_a_set_of_regions_takes_the_region_of_its_shape() {
         assert_eq!(Some(engine.arena_bytes()), own_plan.reserved_bytes());
         drop(engine);
         drop(router);
-        // Moved off the set's own limits rather than the preset's: the config keeps the faces the
-        // set's limits admit, which the preset's may not.
+        // Moved off the set's own limits, so the config keeps the faces they admit.
         let other = || CoopConfig {
             limits: other_than(sim.config().limits),
             ..sim.config()
@@ -4340,23 +4396,20 @@ fn a_session_a_lost_link_ended_reads_closed_through_its_handle() {
     });
 }
 
-/// Where each face is read where it lies (no `wz_round`), each face's Router stages its chains
-/// apart: the reassembly table holds one face's share for each face read where it lies, and the
-/// faces are laid out a row each, of one face's read slot and send place, the dial role's among
-/// them. Only a session that listens reads a face past the dial role's where it lies: a build
-/// without `listen` has one share whatever its face table's places. The table of read slots is
-/// lent wherever the face table has places past the dial role's (`TAKES_FACES`), a group's
-/// among them, whose row holds the group's session; a build of the dial role's face alone keeps
-/// its one row inline in the engine's place. Turned red by a table of one share whatever the faces
-/// of a build that listens (`ArenaPlan::lay_out`), by a share for each place of a build that does
-/// not (`read_faces`), by a build with groups and no `listen` that lends no table, or, where the
-/// table is lent, by a table without a row for each place (`ArenaPlan::lay_direct_faces`).
-/// A session whose tables take their memory on use lays out no such row, each face being made at
-/// its place's first face, but keeps the shares: turned red there by a row laid out for them
-/// (`DIRECT_FACE_ROWS`).
+/// Where each face is read where it lies (no `wz_round`), each face's Router stages its chains in
+/// the session's one pool, which holds the session's `REASSEMBLY_CHAINS` however many faces are
+/// read where they lie, and the faces are laid out a row each, of one face's read slot and send
+/// place, the dial role's among them. The table of read slots is lent wherever the face table has
+/// places past the dial role's (`TAKES_FACES`), a group's among them, whose row holds the group's
+/// session; a build of the dial role's face alone keeps its one row inline in the engine's place.
+/// Turned red by a pool that grows with the faces (`ArenaPlan::lay_out`), by a build with groups
+/// and no `listen` that lends no table, or, where the table is lent, by a table without a row for
+/// each place (`ArenaPlan::lay_direct_faces`). A session whose tables take their memory on use
+/// lays out no such row, each face being made at its place's first face, and no pool: turned red
+/// there by a row laid out for them (`DIRECT_FACE_ROWS`).
 #[cfg(not(wz_round))]
 #[test]
-fn each_face_read_where_it_lies_is_lent_a_share_of_chain_buffers_of_its_own() {
+fn each_face_read_where_it_lies_claims_its_chains_from_the_sessions_one_pool() {
     let config = CoopConfig {
         max_faces: BESIDE_DIAL,
         ..client_config()
@@ -4369,13 +4422,12 @@ fn each_face_read_where_it_lies_is_lent_a_share_of_chain_buffers_of_its_own() {
             "CONTROL: the face table has places past the dial role's"
         );
     }
-    let read = if cfg!(feature = "listen") { sets } else { 1 };
-    assert_eq!(plan.reassembly().1, caps::REASSEMBLY_CHAINS * read);
+    assert_eq!(plan.reassembly().1, caps::REASSEMBLY_CHAINS);
     // On use each chain takes a buffer of its own, so no table of them is laid out.
     #[cfg(not(wz_on_use))]
     assert_eq!(
         row(&plan, "reassembly buffers").count,
-        caps::REASSEMBLY_CHAINS * read
+        caps::REASSEMBLY_CHAINS
     );
     #[cfg(wz_on_use)]
     assert!(plan.rows().all(|laid| laid.part() != "reassembly buffers"));
@@ -4466,11 +4518,11 @@ fn an_open_s_plan_lays_out_a_listed_plan_s_sums_and_lists_no_row() {
 #[test]
 fn a_plan_taken_on_is_the_laid_plan_whatever_it_held() {
     let laid = ArenaPlan::of(
-        &preset_client(caps::MAX_STATIC_CONNECT),
-        &SessionLimits::PICO_PRESET,
+        &dialer_client(caps::MAX_STATIC_CONNECT),
+        &SessionLimits::BUILD,
     )
-    .expect("the preset lays a client out");
-    let mut taken = ArenaPlan::of(&preset_client(1), &other_than_preset())
+    .expect("the build lays a client out");
+    let mut taken = ArenaPlan::of(&dialer_client(1), &other_than_build())
         .expect("the other limits lay a client out");
     assert_ne!(
         taken, laid,
@@ -4486,18 +4538,18 @@ fn a_plan_taken_on_is_the_laid_plan_whatever_it_held() {
 /// a layer's rows or a listed row of the plan it lays out over as it was.
 #[test]
 fn a_region_lays_its_plan_over_one_that_held_another() {
-    let config = preset_client(caps::MAX_STATIC_CONNECT);
+    let config = dialer_client(caps::MAX_STATIC_CONNECT);
     let mut vacant = ArenaPlan::vacant();
-    PRESET_REGION
+    DIALER_REGION
         .lay_out_on(&mut vacant, &config)
         .expect("the region admits a client of its own shape");
-    let mut held = ArenaPlan::of(&preset_client(1), &other_than_preset())
+    let mut held = ArenaPlan::of(&dialer_client(1), &other_than_build())
         .expect("the other limits lay a client out");
     assert_ne!(
         held, vacant,
         "CONTROL: the plan laid over differs from the region's"
     );
-    PRESET_REGION
+    DIALER_REGION
         .lay_out_on(&mut held, &config)
         .expect("the region admits a client of its own shape");
     assert_eq!(held, vacant);

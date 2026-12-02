@@ -13,6 +13,11 @@
 
 use super::key_facts_schema;
 
+/// The digest of the document this unit is generated from (docs/adr/0174): a unit
+/// that names this one by its path is held to it where the two are compiled.
+#[allow(dead_code)]
+pub const SCE_DOCUMENT_DIGEST: u64 = 0xc8d7536d89ae2274;
+
 #[allow(clippy::all)]
 #[allow(unused_assignments)]
 #[inline]

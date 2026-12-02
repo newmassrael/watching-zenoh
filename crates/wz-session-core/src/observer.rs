@@ -1529,13 +1529,18 @@ mod tests {
     // `make_outcome` wraps a message batch in a FramePayload outcome; it
     // is used by every consumer dispatch test (push / decl-subscriber /
     // cross-talk / query). Its gate is the union of those consumers'
-    // features — `switchboard` (⇒ codec-push, no consumer) is the first
+    // gates: each is handed frames, so each needs a receive to lend them
+    // through, and `switchboard` (⇒ codec-push, no consumer) is the first
     // combo that compiles this module with none of them on.
-    #[cfg(any(
-        feature = "pubsub-put",
-        feature = "declare-subscriber",
-        feature = "query-queryable",
-        feature = "liveliness-get"
+    #[cfg(all(
+        feature = "codec-frame",
+        any(feature = "session-unicast", wz_group_frames),
+        any(
+            feature = "pubsub-put",
+            feature = "declare-subscriber",
+            feature = "query-queryable",
+            feature = "liveliness-get"
+        )
     ))]
     mod fixtures {
         use crate::driver_loop::DriverLoopOutcome;
@@ -1561,13 +1566,18 @@ mod tests {
     // `push_literal` builds an owned Push carrying an inline keyexpr
     // suffix + payload. Used by the pubsub-put dispatch test AND the
     // cross-talk test (which drives all peer-declare arms), so its gate
-    // is exactly that two-consumer union.
-    #[cfg(any(
-        feature = "pubsub-put",
-        all(
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "liveliness-token"
+    // is exactly that two-consumer union, under the receive both lend
+    // their frames through.
+    #[cfg(all(
+        feature = "codec-frame",
+        any(feature = "session-unicast", wz_group_frames),
+        any(
+            feature = "pubsub-put",
+            all(
+                feature = "declare-subscriber",
+                feature = "declare-queryable",
+                feature = "liveliness-token"
+            )
         )
     ))]
     mod push_fixtures {
@@ -1601,9 +1611,13 @@ mod tests {
 
     // `declare_decl_subscriber` builds an owned peer DeclSubscriber
     // record. Used by the declare-subscriber dispatch test AND the
-    // cross-talk test; both require `declare-subscriber`, so that single
-    // feature is the gate.
-    #[cfg(feature = "declare-subscriber")]
+    // cross-talk test; both require `declare-subscriber` and the receive
+    // they lend their frames through, so that is the gate.
+    #[cfg(all(
+        feature = "declare-subscriber",
+        feature = "codec-frame",
+        any(feature = "session-unicast", wz_group_frames)
+    ))]
     mod decl_fixtures {
         use crate::transport_profile::owned::DeclareOwned;
         use wz_codecs::lent::{

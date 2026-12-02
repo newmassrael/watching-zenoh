@@ -67,6 +67,7 @@ fn a_silent_link_is_dropped_when_the_programs_time_passes_the_accept_timeout() {
     let mut session: z_owned_session_t = unsafe { std::mem::zeroed() };
     unsafe {
         let calls = zext_time_base_t {
+            struct_size: core::mem::size_of::<zext_time_base_t>(),
             context: &*time as *const AtomicU64 as *mut c_void,
             now_ns: Some(now_ns),
             drop: None,

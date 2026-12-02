@@ -34,7 +34,6 @@ unsafe extern "C" fn on_drop(_ctx: *mut c_void) {}
 /// Whether a session that listens on loopback, declares a subscriber on `demo/rx/*` and only
 /// then is dialled by a peer of `mode` hears the dialler's puts on `demo/rx/one`.
 fn the_listener_hears_a_dialler_of(mode: &std::ffi::CStr) -> bool {
-    let _program = crate::programs::admit();
     let port = free_port();
     let at = std::ffi::CString::new(format!("tcp/127.0.0.1:{port}")).unwrap();
     let heard = Arc::new(AtomicUsize::new(0));
@@ -155,11 +154,13 @@ fn the_listener_hears_a_dialler_of(mode: &std::ffi::CStr) -> bool {
 /// A dialler in peer mode, the mode a peer of a deployment dials in.
 #[test]
 fn a_listener_hears_the_puts_of_a_peer_that_dials_it() {
+    let _program = crate::programs::admit();
     assert!(the_listener_hears_a_dialler_of(c"peer"));
 }
 
 /// A dialler in client mode, pico's default.
 #[test]
 fn a_listener_hears_the_puts_of_a_client_that_dials_it() {
+    let _program = crate::programs::admit();
     assert!(the_listener_hears_a_dialler_of(c"client"));
 }

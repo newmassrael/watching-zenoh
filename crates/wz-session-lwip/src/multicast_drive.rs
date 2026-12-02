@@ -1407,8 +1407,13 @@ mod tests {
         // of the node's parameters cuts the oversize message into more than one datagram behind
         // its first JOIN, so the round trip below exercises the Fragment RX arm, not the
         // whole-Frame arm (a single frame would ride the admitted-Frame path instead).
-        let probe = GroupTransmit::<FrozenClock>::new(&self_params, None, &self_params.limits)
-            .expect("the heap takes the driver");
+        let probe = GroupTransmit::<FrozenClock>::new(
+            &self_params,
+            None,
+            &self_params.limits,
+            &wz_runtime_coop::gates::new_gates().expect("the heap has room"),
+        )
+        .expect("the heap takes the driver");
         let mut captured = Captured::default();
         let put = multicast_put_literal("demo/mc", &payload).expect("build put");
         probe.send(&mut captured, &put);
@@ -1919,7 +1924,7 @@ mod tests {
 
         std::assert_eq!(
             lost,
-            MulticastOutcome::LinkLost(LostCause::OsError),
+            MulticastOutcome::LinkLost(LostCause::OsError(0)),
             "a dropped carrier must end the loop as LinkLost, not by budget"
         );
         // R2560 — bind THIS loop's real terminal to the shared re-join
@@ -2010,7 +2015,7 @@ mod tests {
 
         std::assert_eq!(
             over_budget,
-            MulticastOutcome::LinkLost(LostCause::OsError),
+            MulticastOutcome::LinkLost(LostCause::OsError(0)),
             "the carrier is read before the budget, so a spent budget must not \
              disguise a dead link as the test guard"
         );
@@ -2064,7 +2069,7 @@ mod tests {
 
         std::assert_eq!(
             outcome,
-            MulticastOutcome::LinkLost(LostCause::OsError),
+            MulticastOutcome::LinkLost(LostCause::OsError(0)),
             "a link that could not be opened is a lost link, not a budget"
         );
         std::assert_eq!(

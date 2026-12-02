@@ -423,24 +423,47 @@ impl fmt::Display for Overflow {
 /// documentation for the contract; the short form is: a prefix is never
 /// delivered as if it were the whole, and nothing is ever allocated.
 ///
-/// Built on `heapless::String`, the repo's fixed string primitive, and not on
-/// [`crate::bounded::BoundedString`], whose bound is only advisory on the
-/// growable backing: a buffer a caller chose for its bound must hold that bound
-/// on every build.
+/// Built on [`crate::bounded::PlacedText`], the repo's fixed text whose length lies ahead of its
+/// bytes, and not on [`crate::bounded::BoundedString`], whose bound is only advisory on the
+/// growable backing: a buffer a caller chose for its bound must hold that bound on every build.
+/// What it counts lies first too, so its code is one body for every `N` (R4800).
+// `repr(C)`: the count and the text's length lie first, at the same offsets for every `N`.
 #[derive(Debug)]
+#[repr(C)]
 pub struct FixedText<const N: usize> {
-    text: heapless::String<N>,
     /// Bytes asked for since the last [`Self::clear`], whether they fit or not.
     demanded: usize,
+    text: crate::bounded::PlacedText<N>,
 }
 
 impl<const N: usize> FixedText<N> {
     /// An empty buffer. `const`, so one can sit in a `static`.
     pub const fn new() -> Self {
         Self {
-            text: heapless::String::new(),
             demanded: 0,
+            text: crate::bounded::PlacedText::new(),
         }
+    }
+
+    /// [`Self::new`] made at `place`, nothing written to its bytes: a buffer made where its holder
+    /// keeps it, with no frame of its size on the way.
+    ///
+    /// # Safety
+    /// `place` is valid for writes of a `Self` and aligned for it.
+    pub unsafe fn init_at(place: core::ptr::NonNull<Self>) {
+        let at = place.as_ptr();
+        // SAFETY: the caller's; the bytes are `MaybeUninit`, so the counts alone make it whole.
+        unsafe {
+            core::ptr::addr_of_mut!((*at).demanded).write(0);
+            crate::bounded::PlacedText::init_at(core::ptr::NonNull::new_unchecked(
+                core::ptr::addr_of_mut!((*at).text),
+            ));
+        }
+    }
+
+    /// Whether a document of `len` bytes fits, read against the room as a value (R4800).
+    pub fn fits(len: usize) -> bool {
+        len <= crate::bounded::room::<N>()
     }
 
     /// Empty the buffer and forget the refusal, ready for the next document.
@@ -461,7 +484,7 @@ impl<const N: usize> FixedText<N> {
 
     /// Whether a write was refused since the last [`Self::clear`].
     pub fn overflowed(&self) -> bool {
-        self.demanded > N
+        self.demanded > crate::bounded::room::<N>()
     }
 
     /// The refusal, if there was one.
@@ -503,7 +526,7 @@ impl<const N: usize> fmt::Write for FixedText<N> {
     #[inline(never)]
     fn write_str(&mut self, s: &str) -> fmt::Result {
         let wanted = self.demanded.saturating_add(s.len());
-        if wanted > N {
+        if wanted > crate::bounded::room::<N>() {
             // Counted, and from here on nothing is written, so the text stays a
             // prefix and `needed` stays the size the whole document needs.
             self.demanded = wanted;

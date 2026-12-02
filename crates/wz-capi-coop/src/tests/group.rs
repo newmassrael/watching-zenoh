@@ -1186,23 +1186,39 @@ mod asked {
     /// The Final a member owes a get it has no queryable for, made by its read while another
     /// thread holds its group's row's send place, is queued and neither sent nor dropped while
     /// the place is held, and leaves once that thread lets go of it: the get ends with it, long
-    /// before its deadline would end it. Turned red by a reply sent past the held place, or one
-    /// dropped or left queued once the place is free (`RowReplies`,
-    /// `CoopEngine::drain_group_replies`).
+    /// before its deadline would end it. The other member's beacons, read while the place is held,
+    /// owe the read no send, so it waits for the place at no step before the query. Turned red by
+    /// a reply sent past the held place, or one dropped or left queued once the place is free
+    /// (`RowReplies`, `CoopEngine::drain_group_replies`), or by a step that waits for the place
+    /// once a member's JOIN re-armed its due (`GroupPump::owes_sends`).
     #[cfg(all(feature = "threads", not(wz_round), not(feature = "host-sys")))]
     #[test]
     fn a_final_owed_while_the_groups_place_is_held_leaves_once_it_is_let_go() {
+        use std::sync::atomic::Ordering::Relaxed;
         use std::time::{Duration, Instant};
 
         let network = Arc::new(Network::default());
         let first = open_member(&network, 1, member_config(1, GROUP)).expect("the first joins");
         SessionDrive::start_read_task(&*first).expect("the first's read task starts");
-        let second = open_member(&network, 2, member_config(2, GROUP)).expect("the second joins");
+        // No beacon of the second's own falls due while the test runs: a step at its own beacon
+        // waits for the place before it reads (`a_beacon_due_while_the_groups_place_is_held_...`).
+        // The first beacons every 100 ms.
+        let mut config = member_config(2, GROUP);
+        config.groups[0].profile.lease_ms = 180_000;
+        config.groups[0].profile.join_interval_ms = 60_000;
+        let second = open_member(&network, 2, config).expect("the second joins");
         SessionDrive::start_read_task(&*second).expect("the second's read task starts");
         until_members_know_each_other(&first, &second);
 
         let seen = second
             .holding_the_group_place(|| {
+                let waits = second.takes.group_step_waits.load(Relaxed);
+                // Two of the first's beacons: the second reads the first of them, whose JOIN
+                // re-arms its due, before the query comes.
+                let beacons = network.beacons_of(1);
+                eventually("two beacons of the first", || {
+                    network.beacons_of(1) >= beacons + 2
+                });
                 let (issued, seen) = ask(&first, "demo/group/unserved");
                 assert_eq!(issued, Ok(1), "one leg: the group");
                 // The second reads the query and queues the Final it owes, which finds the place
@@ -1213,6 +1229,11 @@ mod asked {
                 assert!(
                     !seen.lock().unwrap().ended,
                     "no Final leaves while the group's place is held"
+                );
+                assert_eq!(
+                    second.takes.group_step_waits.load(Relaxed),
+                    waits,
+                    "no step of the second waited for the place: it owed no beacon"
                 );
                 seen
             })
@@ -2423,6 +2444,68 @@ mod woken {
         SessionDrive::close(&*member);
     }
 
+    /// A read that waits over the session's links after a read waited in a group's receive names
+    /// the group's input to that wait again first, once, and the reads after it name nothing, as no
+    /// read waited in the receive since. CONTROL: the reads before any read waited in a receive
+    /// name nothing. Turned red by a wait over the links made with the input left out of it
+    /// (`CoopEngine::pump_wait` without its `rest_groups_on_their_input`), which on Winsock waits
+    /// on an event no datagram sets, or by one that names it again at every wait.
+    #[cfg(not(wz_round))]
+    #[test]
+    fn a_wait_over_the_links_after_one_in_a_groups_receive_names_the_groups_input_once() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let (member, _stack, _transport) = open_alone(PosixClock, 1);
+        let rested = || member.takes.group_inputs_rested.load(SeqCst);
+        for _ in 0..3 {
+            SessionDrive::read(&*member, false).expect("the session is open");
+        }
+        assert_eq!(rested(), 0, "CONTROL: no read waited in a receive");
+        member.owe_group_inputs();
+        SessionDrive::read(&*member, false).expect("the session is open");
+        assert_eq!(rested(), 1, "the one group's input named again");
+        for _ in 0..3 {
+            SessionDrive::read(&*member, false).expect("the session is open");
+        }
+        assert_eq!(rested(), 1, "named once, not at every wait");
+        SessionDrive::close(&*member);
+    }
+
+    /// A read that waits in its group's receive asks after each datagram whether the session owes
+    /// it a turn of its own, off the session's due word with no take of the session's lock, at any
+    /// reading of the clock; a closed session owes the read its end, asked with no take either.
+    /// Turned red by an ask that takes the session's lock where the word is read with nothing held
+    /// (`CoopEngine::read_owed` through `CoopEngine::live`), one take a datagram, which a put of
+    /// another thread then waits behind.
+    #[cfg(not(wz_round))]
+    #[test]
+    fn a_waiting_reads_ask_for_a_turn_takes_no_lock() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let (member, _stack, _transport) = open_alone(PosixClock, 5_000);
+        // A put lets the session go, which writes its due.
+        put(&member, "demo/group/now", b"due");
+        let takes = member.takes.core.load(SeqCst);
+        let now_us = PosixClock.now_us();
+        for at in [0, now_us, u64::MAX] {
+            let _ = member.group_read_owed(at);
+        }
+        assert!(
+            member.group_read_owed(u64::MAX),
+            "every due has come by the end of the clock"
+        );
+        assert_eq!(
+            member.takes.core.load(SeqCst),
+            takes,
+            "no take of the session's lock"
+        );
+        SessionDrive::close(&*member);
+        let takes = member.takes.core.load(SeqCst);
+        assert!(
+            member.group_read_owed(0),
+            "a closed session owes the read its end"
+        );
+        assert_eq!(member.takes.core.load(SeqCst), takes, "asked with no take");
+    }
+
     /// A publisher's bare put through its write filter, on a session whose one transport is a
     /// group, goes to the group the plain way its filter's row keeps: it is answered as sent, its
     /// datagram is written before the put returns, with one take of the session and no key named
@@ -2621,6 +2704,52 @@ mod woken {
             "every write the calling thread's"
         );
         SessionDrive::close(&*member);
+    }
+
+    /// A batch window around a put on a session whose one transport is a group, as a pico program
+    /// opens and closes one around each put: the doors' ask of a transport and the window's start
+    /// and stop take the session's lock not once, and the put takes it once, its datagram written
+    /// at the stop. CONTROL: the datagram. Turned red by an ask that takes the session for a
+    /// transport its groups hold for its life (`CoopEngine::has_transport` through `live`), or a
+    /// step that takes it to read faces none of which is up (`CoopEngine::batch_all`).
+    #[cfg(not(wz_round))]
+    #[test]
+    fn a_batch_window_around_a_put_on_the_group_takes_the_session_for_the_put_alone() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let (member, stack, _transport) = open_alone(PosixClock, 5_000);
+        let base = stack.sent.lock().unwrap().len();
+        let takes = member.takes.core.load(SeqCst);
+        assert!(
+            SessionEngine::has_transport(&*member),
+            "its group is its transport"
+        );
+        assert_eq!(
+            member.batch_all(BatchStep::Start),
+            1,
+            "the group opens a window"
+        );
+        put(&member, "demo/group/window", b"one");
+        assert_eq!(stack.sent.lock().unwrap().len(), base, "held in the window");
+        assert_eq!(member.batch_all(BatchStep::Stop), 1);
+        assert!(
+            stack
+                .sent
+                .lock()
+                .unwrap()
+                .get(base)
+                .is_some_and(|datagram| datagram.ends_with(b"one")),
+            "CONTROL: written at the stop"
+        );
+        assert_eq!(
+            member.takes.core.load(SeqCst) - takes,
+            1,
+            "the put's one take, none for the doors"
+        );
+        SessionDrive::close(&*member);
+        assert!(
+            !SessionEngine::has_transport(&*member),
+            "a closed session holds none"
+        );
     }
 
     /// Puts of one size inside a batch window leave as full frames, as zenoh-pico's overflow sends
@@ -3020,6 +3149,98 @@ mod in_place {
             "the group stepped at the reading of the look before it"
         );
         SessionDrive::close(&*session);
+    }
+
+    /// A member's datagrams of one sample each, `FRAMES` of them after the member's first, read by
+    /// the program's reads: the change `count` reads off the session's counts across them. CONTROL:
+    /// every frame's sample is delivered.
+    #[cfg(not(wz_round))]
+    fn over_member_samples(count: fn(&crate::engine::Takes) -> usize) -> usize {
+        const FRAMES: u64 = 4;
+        let network = Arc::new(Network::default());
+        let session = open_member(&network, 1, member_config(1, GROUP)).expect("the member joins");
+        let heard = subscribe(&session, "demo/held/**");
+        let mut first = beacon(7);
+        first.extend_from_slice(&frame_of_puts(0, &["demo/held/0"]));
+        hand_in(&network, 1, 7, &first);
+        for _ in 0..200 {
+            if !heard.lock().unwrap().is_empty() {
+                break;
+            }
+            SessionDrive::read(&*session, false).expect("the session reads");
+        }
+        assert_eq!(
+            heard.lock().unwrap().len(),
+            1,
+            "CONTROL: the member's first put"
+        );
+        let before = count(&session.takes);
+        for sn in 1..=FRAMES {
+            hand_in(
+                &network,
+                1,
+                7,
+                &frame_of_puts(sn, &[&format!("demo/held/{sn}")]),
+            );
+            SessionDrive::read(&*session, false).expect("the session reads");
+        }
+        assert_eq!(
+            heard.lock().unwrap().len(),
+            1 + FRAMES as usize,
+            "CONTROL: every frame's sample"
+        );
+        let moved = count(&session.takes) - before;
+        SessionDrive::close(&*session);
+        moved
+    }
+
+    /// The member a group's walk names ahead of each datagram's records is handed with the lock the
+    /// group's step is made under held across it: a stream of samples from one member lets that
+    /// lock go for no event. Turned red by a step that lets its lock go and takes it again around
+    /// an event no plane reads (`DirectSink::event` without its `passed_over` branch), one release
+    /// and one take of the session's lock a datagram.
+    #[cfg(not(wz_round))]
+    #[test]
+    fn a_members_datagrams_let_the_steps_lock_go_for_no_event() {
+        assert_eq!(
+            over_member_samples(|takes| takes
+                .group_events_let_go
+                .load(std::sync::atomic::Ordering::SeqCst)),
+            0,
+            "no event of a sample's datagram let the step's lock go"
+        );
+    }
+
+    /// A member's Push is handed under the hold the group's step is made under, which its hand
+    /// lets go of before the subscriber's callback: no sample lets the step's lock go and takes
+    /// the session again for its own hand. Turned red by a Push handed as every other record is
+    /// (`DirectSink::record` without its Push arm), one release and one take a sample.
+    #[cfg(not(wz_round))]
+    #[test]
+    fn a_members_push_is_handed_under_the_steps_hold() {
+        assert_eq!(
+            over_member_samples(|takes| takes
+                .group_records_let_go
+                .load(std::sync::atomic::Ordering::SeqCst)),
+            0,
+            "no sample let the step's lock go for its hand"
+        );
+    }
+
+    /// The end of a member's frame of samples owes no drain, and is made with the lock the group's
+    /// step is made under held. Turned red by a frame's end that lets the lock go and takes it again
+    /// whatever it owes (`DirectSink::end_records` without its early end), one release and one take
+    /// a datagram.
+    #[cfg(not(wz_round))]
+    #[test]
+    fn a_members_frame_of_samples_ends_under_the_steps_hold() {
+        assert_eq!(
+            over_member_samples(|takes| takes
+                .group_frame_ends_let_go
+                .load(std::sync::atomic::Ordering::SeqCst)),
+            0,
+            "no frame's end let the step's lock go"
+        );
     }
 
     /// A JOIN asked of a session no read is under way on leaves inside the call, by a read of the

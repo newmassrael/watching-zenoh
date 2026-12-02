@@ -457,19 +457,26 @@ mod tests {
 
     /// A check over the limits a creator opens under reads each limit the case leaves unselected
     /// from them: the opening snapshot passes, and the build defaults are a difference wherever
-    /// the opening holds another value. Turned red by a check that reads the build defaults
-    /// whatever it is handed.
+    /// the opening holds another value. The opening here is the build's with its subscribers
+    /// lowered, as a creator's config states fewer. Turned red by a check that reads the build
+    /// defaults whatever it is handed.
     #[test]
     fn a_check_over_an_opening_reads_the_unselected_limits_from_it() {
         let nothing = Expected::Selected(Vec::new());
-        let opening = SessionLimits::PICO_PRESET;
         let build = SessionLimits::defaults();
+        let mut opening = SessionLimits::BUILD;
+        if opening.select_max_subscriptions(Quota::at_most(1)).is_err() {
+            // The opening is then the build's.
+            assert!(
+                MaxSubscriptions::DOMAIN.is_singleton(),
+                "only a build that keeps the subscribers to its own value refuses one"
+            );
+        }
         assert_eq!(nothing.check_session_over(&opening, &opening), Ok(()));
         assert_eq!(
             nothing.check_session_over(&build, &build),
             nothing.check_session(&build)
         );
-        // A build whose domains keep none of the preset's values opens under its own.
         if opening != build {
             assert!(nothing.check_session_over(&opening, &build).is_err());
             assert!(nothing.check_session(&opening).is_err());

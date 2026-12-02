@@ -61,8 +61,23 @@ pub(crate) struct PicoSessionExt {
     #[cfg(feature = "admin-space")]
     pub(crate) admin_space: crate::admin_space::AdminSpaceSlot,
     /// The policies the session runs under, as its open resolved them: what a door that takes a
-    /// statement a policy governs admits it by (`zext_get_to_peer`, the one such door today).
-    #[cfg(feature = "query")]
+    /// statement a policy governs admits it by (`zext_get_to_peer`, the one such door today), and
+    /// what the door that reports the session's facts states of them.
+    #[cfg(any(
+        feature = "get-to-peer",
+        all(
+            feature = "query",
+            any(
+                feature = "switch-doors",
+                feature = "e2e-sender",
+                feature = "e2e-receiver",
+                feature = "e2e-supervision",
+                feature = "instance-key",
+                feature = "message-catalog",
+                feature = "replay-cache"
+            )
+        )
+    ))]
     pub(crate) policy: SessionPolicy,
     /// The session limits the session runs under, as its open resolved them: what the door that
     /// reports the session's facts reads the bound of a querier from, in a build that has it
@@ -121,8 +136,24 @@ impl PicoSessionExt {
         #[cfg(not(feature = "advanced"))]
         let time = crate::last_timestamp::SessionTime::new();
         // The snapshot is read by the clock and by a door a policy governs: a build with neither
-        // a clock nor `query` reads none of it.
-        #[cfg(not(any(feature = "query", feature = "advanced", feature = "clock-source")))]
+        // reads none of it.
+        #[cfg(not(any(
+            feature = "advanced",
+            feature = "clock-source",
+            feature = "get-to-peer",
+            all(
+                feature = "query",
+                any(
+                    feature = "switch-doors",
+                    feature = "e2e-sender",
+                    feature = "e2e-receiver",
+                    feature = "e2e-supervision",
+                    feature = "instance-key",
+                    feature = "message-catalog",
+                    feature = "replay-cache"
+                )
+            )
+        )))]
         let _ = policy;
         // The limits are read by the door that reports the session's facts alone.
         #[cfg(not(all(
@@ -140,7 +171,7 @@ impl PicoSessionExt {
         #[cfg(feature = "connectivity")]
         let watch_id = SessionEngine::watch_face_rows(
             crate::session::EngineHold::as_ref(engine),
-            hub_watch(Connectivity::keep_in(engine)?),
+            hub_watch(Connectivity::keep_in(engine, &limits)?),
         );
         // Without the advanced plane or a registrable clock nothing stamps, so there is no clock to
         // build.
@@ -167,7 +198,21 @@ impl PicoSessionExt {
             watch: (crate::session::EngineHold::clone(engine), watch_id),
             #[cfg(feature = "admin-space")]
             admin_space: crate::admin_space::AdminSpaceSlot::new(None),
-            #[cfg(feature = "query")]
+            #[cfg(any(
+                feature = "get-to-peer",
+                all(
+                    feature = "query",
+                    any(
+                        feature = "switch-doors",
+                        feature = "e2e-sender",
+                        feature = "e2e-receiver",
+                        feature = "e2e-supervision",
+                        feature = "instance-key",
+                        feature = "message-catalog",
+                        feature = "replay-cache"
+                    )
+                )
+            ))]
             policy,
             #[cfg(all(
                 feature = "query",

@@ -306,6 +306,19 @@ DEFERRED: dict[str, str] = {
         "frames and the committed table to its own rules without building "
         "anything."
     ),
+    "capacity_text_gate.py": (
+        "it JOINED this population by importing the cost gate, whose cases and "
+        "build plan it reads. Its subject is BUILT: each case of "
+        "`deploy/capacity_text.json`, built twice with every bound limit at the "
+        "build's defaults and at an MCU image's values, read by its text "
+        "symbols. The hook builds no cdylib, so wiring it here would "
+        "either red every push or grade whatever stale artifact the target "
+        "directory happened to hold. Cost is not the reason (unmeasured): the "
+        "reason is the build. Hosted Layer C1cs runs it as a leg beside the "
+        "cost gate, and Layer C0 runs its --selftest, which holds the symbol "
+        "keys, the difference and the ratchet on synthetic input and the "
+        "committed table to its own rules without building anything."
+    ),
     "capi_c_abi_pin.py": (
         "its subject is the BUILT `libwz_capi_c.so`, one per cargo profile, "
         "and it refuses to grade without them (0.04s to say so). The hook "

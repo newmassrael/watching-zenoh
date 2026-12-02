@@ -347,6 +347,28 @@ alone_on_starve = "retry"
 alone_starve_backoff = "15m"
 alone_starve_cycles = 4
 
+# THE HOST'S MULTICAST GROUP TESTS, each a group joined on the machine's own sockets and sent to with
+# loopback on: they mean something only on a machine whose joined socket gets that datagram back, which
+# a route does not decide (a firewall's input rules dropped it on a workstation with the route), so each
+# names bx's capability `multicast-loopback` (bx RFC 0009, 4.12) and is placed only where its probe
+# hears its own datagram: `bx --command host-group`, `bx --command e18-group`. Neither says `network =
+# "deny"`: an empty network namespace has no route to a group, and the capability is probed outside it,
+# so the pair would place the run on a capable machine and fail it there. Serial, for the group space,
+# as Layer M runs the same tests.
+#
+# host-group: the cooperative engine's groups on the host's sockets (`tests::host_group`, its
+# `#[ignore]`d tests with the rest of the module), in the build that holds all three.
+[commands.host-group]
+run = "cd crates && cargo test -p wz-capi-coop --features threads,listen,group,group-host,app-transport,query,queryable --lib tests::host_group:: -- --include-ignored --test-threads=1"
+capabilities = ["multicast-loopback"]
+
+# e18-group: Layer E18's shared-memory transport cells with the group cells measured, the host's probe
+# (two upstream members handing each other a group put) run with them, and the lockable memory the
+# shared-memory segments need raised as the lane raises it.
+[commands.e18-group]
+run = "bash -c '. scripts/lib/uring-memlock.sh && uring_raise_memlock $((64 * 1024 * 1024)); cd crates && cargo test --locked --manifest-path ../conformance/differential-shm/Cargo.toml --test zenoh_transport_shm -- --include-ignored --test-threads=1'"
+capabilities = ["multicast-loopback"]
+
 # Regenerating the committed `out/**` from the SCXML sources (`scripts/regen-codegen.sh`): it builds
 # the pinned `sce-codegen` and then the xtask, which compiles `wz-session-core`, so it is a heavy
 # build that used to be refused a build machine because it writes the tree. Declared as an action,
@@ -456,7 +478,11 @@ local = "never"
 #   own ("The store" in scripts/lib/sce-codegen-oracle.sh). Unshared, every slot built the pin
 #   again, one core for most of an hour. This is the store's default place; a run that sets
 #   WZ_ORACLE_STORE or XDG_CACHE_HOME keeps it where those name.
-shared = [".debug", ".local/mn", "wz-kit-lane", ".cache/watching-zenoh/oracles/sce-codegen"]
+# - .cache/watching-zenoh/rocksdb-engine: the shared RocksDB engine the non-default test legs link
+#   (scripts/lib/rocksdb_engine.py), an entry per source, recipe and compiler, built under a lock of
+#   its own and published by rename; a valid entry is never removed.
+shared = [".debug", ".local/mn", "wz-kit-lane", ".cache/watching-zenoh/oracles/sce-codegen",
+          ".cache/watching-zenoh/rocksdb-engine"]
 
 [land]
 remote         = "origin"
@@ -467,3 +493,19 @@ derive_message = "docs: File the ledger round of the landed item"
 strategy       = "merge"
 window_floor   = 1
 window_max     = 1
+
+# THE STORE IS MERGED KEY BY KEY (bx RFC 0024, 4.5b). Under `strategy = "merge"` two items that each
+# mutate the atomic store meet in its main file, and the integrator used to settle that conflict by
+# keeping the tip's side whole: item 368 landed without the four inventory entries it added, and no
+# gate refused the smaller store (debt-land-merge-drops-store-entries). bx now refuses such a
+# conflict unless the repository declares a merge for the path. scripts/lib/atomic_store_merge.py
+# merges each map of the store per key, so both sides' additions land, and refuses by name a key
+# both sides changed differently, which returns the item as a conflict; its docstring has the rule
+# for each field. The sealed segments under docs/.atomic/ledger are not listed: a segment is sealed
+# once and rewritten whole, never appended to, and the main file pins its sha256, so git takes a
+# segment one side wrote as it stands and one both sides wrote differently is refused through the
+# main file's row for it. A change to the program merges with the base's copy of it, so such a
+# change lands as an item of its own before an item relies on it.
+[land.merge.atomic-store]
+paths  = ["docs/.atomic/workspace.atomic.json"]
+driver = "python3 scripts/lib/atomic_store_merge.py %O %A %B %P"

@@ -122,7 +122,8 @@ const LEG_PLACES: usize = crate::arena::MAX_FACE_SETS;
 const LEG_FACES: usize = LEG_PLACES + cfg!(feature = "local-queryable") as usize;
 
 /// The most legs of the session's queries held at once: a query has at most one leg on each
-/// holder, so no more than the session holds pending on every holder.
+/// holder, so no more than the session holds pending on every holder. The rows a region keeps for
+/// them and the most a plan lends them (`described::LegRows`, `described::legs_places`).
 #[cfg(feature = "query")]
 const QUERY_LEGS: usize = wz_session_core::caps::MAX_PENDING_QUERIES.saturating_mul(LEG_FACES);
 
@@ -131,6 +132,25 @@ const QUERY_LEGS: usize = wz_session_core::caps::MAX_PENDING_QUERIES.saturating_
 #[cfg(feature = "liveliness-get")]
 const SNAPSHOT_LEGS: usize =
     wz_session_core::caps::MAX_PENDING_LIVELINESS_GETS.saturating_mul(LEG_FACES);
+
+/// The bound both relations of legs are typed with: a leg for each get the session's table holds,
+/// of either kind, on each holder. Each relation is held to its own kind's legs by the rows it is
+/// lent or laid out (`QUERY_LEGS`, `SNAPSHOT_LEGS`); typed alike, the two are one type, so a
+/// walk of the legs is one body for both kinds, and the same whatever their bounds are.
+#[cfg(feature = "query")]
+const LEG_BOUND: usize =
+    wz_session_core::session_tables::PENDING_GET_ROWS.saturating_mul(LEG_FACES);
+
+#[cfg(feature = "query")]
+const _: () = assert!(
+    LEG_BOUND >= QUERY_LEGS,
+    "the relations' bound holds every query's legs"
+);
+#[cfg(feature = "liveliness-get")]
+const _: () = assert!(
+    LEG_BOUND >= SNAPSHOT_LEGS,
+    "the relations' bound holds every snapshot's legs"
+);
 
 /// The legs of the session's gets, one relation for the session, each leg keyed by the face it was
 /// asked of and chained by it from the face's row (`FaceLegs`): the session core's legs part
@@ -142,12 +162,12 @@ const SNAPSHOT_LEGS: usize =
 /// (`SessionParts::Gets`).
 #[cfg(feature = "query")]
 pub(super) type Legs =
-    CoreLegs<FaceId, PendingGetHandle, RowPolicy, QUERY_LEGS, SnapshotLegs, OwnLegsOf>;
+    CoreLegs<FaceId, PendingGetHandle, RowPolicy, LEG_BOUND, SnapshotLegs, OwnLegsOf>;
 
 /// The legs of the session's liveliness snapshots, under their Interest ids: none where the
 /// session asks no snapshot.
 #[cfg(feature = "liveliness-get")]
-pub(super) type SnapshotLegs = GetLegs<FaceId, PendingGetHandle, RowPolicy, SNAPSHOT_LEGS>;
+pub(super) type SnapshotLegs = GetLegs<FaceId, PendingGetHandle, RowPolicy, LEG_BOUND>;
 #[cfg(all(feature = "query", not(feature = "liveliness-get")))]
 pub(super) type SnapshotLegs = wz_session_core::get_legs::NoLegs;
 
@@ -213,16 +233,17 @@ impl LegFaces<FaceId> for dyn FaceSets + '_ {
 
 /// The legs of a session whose tables take their memory on use: no leg held, the queries' legs
 /// at most `rows.queries` and, with `liveliness-get`, the snapshots' at most
-/// `rows.liveliness_gets`, each taking its memory at its first leg. A leg keeps no key and states
-/// no quota (its get's row does).
+/// `rows.liveliness_gets`, each taking its memory at its first leg and held to its own kind's
+/// legs (`QUERY_LEGS`, `SNAPSHOT_LEGS`), which the relations' shared bound does not state. A leg
+/// keeps no key and states no quota (its get's row does).
 #[cfg(all(feature = "query", wz_on_use))]
 pub(super) fn counted_legs(rows: wz_session_core::slot_observer::RequesterRows) -> Legs {
     #[cfg(feature = "liveliness-get")]
-    let snapshots = GetLegs::counted(rows.liveliness_gets);
+    let snapshots = GetLegs::counted(rows.liveliness_gets.min(SNAPSHOT_LEGS));
     #[cfg(not(feature = "liveliness-get"))]
     let snapshots = wz_session_core::get_legs::NoLegs;
     Legs::of(
-        GetLegs::counted(rows.queries),
+        GetLegs::counted(rows.queries.min(QUERY_LEGS)),
         snapshots,
         OwnLegsOf::default(),
     )
@@ -403,7 +424,7 @@ pub(super) const fn snapshot_leg(interest_id: u64) -> wz_session_core::wire_id::
 /// a snapshot pending on that face from the liveliness subscribers.
 #[cfg(feature = "liveliness-get")]
 pub(super) struct SnapshotAsks<'a> {
-    snapshots: &'a GetLegs<FaceId, PendingGetHandle, RowPolicy, SNAPSHOT_LEGS>,
+    snapshots: &'a SnapshotLegs,
     chain: LegChain,
 }
 
@@ -685,8 +706,21 @@ pub(super) type FaceTable<Rec> = wz_session_core::face_table::FaceTable<
     FacePlaceStore<Rec>,
     FACE_PLACES,
     Sets,
-    wz_session_core::face_table::PeerRows<GROUP_PEERS, FACE_PLACES>,
+    FacePeerRows,
 >;
+
+/// The rows of the peers of the face table, a group's members, lying apart from the table: lent
+/// from the session's arena at the open where its tables are lent, taken at the first member where
+/// they take their memory on use. Inline, at the build's bound of every group's members, they made
+/// the table a value of tens of kilobytes that each frame of the open held while writing it.
+#[cfg(feature = "group")]
+pub(super) type FacePeerRows =
+    wz_session_core::face_table::PeerRows<GROUP_PEERS, FACE_PLACES, RowPolicy>;
+
+/// The bytes of one row of [`FacePeerRows`], which the plan counts for each it lends
+/// (`crate::arena::ArenaPart::FacePeers`).
+#[cfg(all(feature = "group", wz_lent))]
+pub(crate) const FACE_PEER_ROW_BYTES: usize = FacePeerRows::ROW_BYTES;
 
 /// The rows of the peers of the face table: the members of every group the plan counts.
 #[cfg(feature = "group")]
@@ -823,7 +857,7 @@ impl<Rec: 'static> FaceSets for FaceTable<Rec> {
 /// The places a face table holds beside a split one, as a dispatch's verdicts read their rows.
 #[cfg(any(feature = "listen", feature = "group"))]
 struct BesideSets<'a, Rec>(
-    wz_session_core::face_table::Beside<'a, FacePlace<Rec>, FacePlaceStore<Rec>, FACE_PLACES>,
+    wz_session_core::face_table::Beside<'a, FacePlace<Rec>, FacePlaceStore<Rec>>,
 );
 
 #[cfg(any(feature = "listen", feature = "group"))]
@@ -1360,6 +1394,10 @@ pub(super) struct RegistryRows {
     pub(super) app: wz_session_core::session_tables::TableRows,
     pub(super) gets: GetTables,
     pub(super) peers: FacePeers,
+    /// The rows of the face table's peers: a row for each member of each group the plan counts
+    /// (`crate::arena::ArenaPlan::face_peer_rows`).
+    #[cfg(feature = "group")]
+    pub(super) members: usize,
 }
 
 /// Where the parts of the session's state its one walk lends are written (`Self::init`): the
@@ -1419,6 +1457,15 @@ impl<Rec: 'static> PartsAt<Rec> {
         // The places of the session's table of faces: a span of one place's row and told column for
         // each, written by nothing until a face takes the place.
         let places = wz_session_core::face_table::Strided::lent(arena, rows.peers.sets(), 0)?;
+        // The rows of the groups' members, a span apart from the table of faces, which holds them
+        // by its handle to it: written by nothing until a member takes a row.
+        #[cfg(feature = "group")]
+        let members = {
+            let mut lend = TableLender::new(arena);
+            let members = FacePeerRows::lent(&mut lend, rows.members);
+            lend.finish()?;
+            members
+        };
         let PartsAt {
             app: app_at,
             #[cfg(feature = "query")]
@@ -1435,9 +1482,15 @@ impl<Rec: 'static> PartsAt<Rec> {
             #[cfg(feature = "query")]
             gets_at.as_ptr().write(Legs::default());
             departed_at.as_ptr().write(Departed::new());
-            faces_at
-                .as_ptr()
-                .write(FaceTable::made_by(places, Sets::of(sets)));
+            #[cfg(feature = "group")]
+            FaceTable::write_in(faces_at, places, Sets::of(sets), members);
+            #[cfg(not(feature = "group"))]
+            FaceTable::write_in(
+                faces_at,
+                places,
+                Sets::of(sets),
+                wz_session_core::face_table::NoPeers,
+            );
         }
         // SAFETY: each lies whole at its place, written above, and nothing else reaches any.
         let app = unsafe { &mut *app_at.as_ptr() };
@@ -3598,6 +3651,8 @@ mod tests {
                     app: rows,
                     gets: test_gets(faces),
                     peers: test_peers(faces, pools, dial),
+                    #[cfg(feature = "group")]
+                    members: GROUP_PEERS,
                 },
             )?;
             #[cfg(feature = "query")]
@@ -3650,6 +3705,21 @@ mod tests {
             pools,
             dial,
         }
+    }
+
+    /// The table of faces holds its members' rows by a handle to them and not inline: the open
+    /// writes the table in a frame, and rows inline at the build's bound of every group's members
+    /// carried tens of kilobytes through the frames of the open, on the stack of the program that
+    /// opens the session. Turned red by member rows held inline in the table.
+    #[cfg(feature = "group")]
+    #[test]
+    fn the_face_table_holds_its_members_rows_apart() {
+        let inline = FacePeerRows::ROW_BYTES * GROUP_PEERS;
+        assert!(
+            core::mem::size_of::<FaceTable<()>>() < inline,
+            "a table of {} bytes holds the {inline} of its members' rows",
+            core::mem::size_of::<FaceTable<()>>()
+        );
     }
 
     /// The counts the registry's own lines are lent for a test's registry.

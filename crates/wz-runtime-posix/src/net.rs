@@ -97,6 +97,32 @@ pub enum PosixNetError {
     Write(c_int),
 }
 
+impl PosixNetError {
+    /// The `errno` the call left, for a failure of a call that left one.
+    pub const fn errno(&self) -> Option<c_int> {
+        match *self {
+            Self::Socket(errno)
+            | Self::ReceiveTimeout(errno)
+            | Self::Bind(errno)
+            | Self::NonBlocking(errno)
+            | Self::ReuseAddr(errno)
+            | Self::ReusePort(errno)
+            | Self::Membership(errno)
+            | Self::MulticastOption(errno)
+            | Self::Listen(errno)
+            | Self::SockName(errno)
+            | Self::Send(_, errno)
+            | Self::Poll(errno)
+            | Self::Recv(errno)
+            | Self::Connect(errno)
+            | Self::NoDelay(errno)
+            | Self::PeerName(errno)
+            | Self::Write(errno) => Some(errno),
+            Self::InterfaceFamily | Self::NoPortChosen => None,
+        }
+    }
+}
+
 wz_runtime_coop::with_heap_link_seams! {
 /// What a wait on a socket asks `poll` for: input, and room as well when `room`.
 fn wait_events(room: bool) -> libc::c_short {
@@ -567,9 +593,9 @@ pub(crate) fn set_flag(fd: c_int, level: c_int, name: c_int) -> Result<(), c_int
 
 /// Make `fd` non-blocking or blocking (`fcntl(F_SETFL, O_NONBLOCK)`): the `errno` when the kernel
 /// refuses. A socket is made this way and not by a flag of `socket` or `accept4`, which Neutrino
-/// does not have: the one call is the same on both kernels, and a connection a non-blocking
-/// listener hands over is made blocking here whether the kernel's accept passed the flag on (the
-/// BSD one does) or not (Linux's). Out of line: a dial, its connection made and each port's socket
+/// does not have: the one call is the same on both kernels, and a connection a listener hands over
+/// is made non-blocking here whether the kernel's accept passed the listener's flag on (the BSD
+/// one does) or not (Linux's). Out of line: a dial, its connection made and each port's socket
 /// set it, and the two calls with their reads of `errno` are one copy.
 #[inline(never)]
 pub(crate) fn set_nonblocking(fd: c_int, on: bool) -> Result<(), c_int> {

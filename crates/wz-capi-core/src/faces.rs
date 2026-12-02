@@ -2214,32 +2214,38 @@ mod no_liveliness_tables {
 
     const _: fn(&SharedSession) -> (TokenEntry, LiveSubEntry) = |_| (TokenEntry, LiveSubEntry);
 
-    /// In a build without the liveliness plane an id names a subscriber, a queryable or nothing:
-    /// the port's undeclare retracts the subscriber its id names and lets an id no list holds be.
-    /// Turned red by a retraction that misses the subscriber, or retracts one by another's id.
-    #[test]
-    fn an_undeclare_finds_its_subscriber_where_no_liveliness_list_is_kept() {
-        let shared = SharedSession::new(
-            TokioTime::new(),
-            SessionZid::from([0x11; 16]),
-            SessionPolicy::defaults(),
-        )
-        .expect("test host entropy");
-        let no_op: SubscriberSink = Arc::new(|| Box::new(|_sample: &dyn SampleView| {}));
-        let id = shared
-            .port_subscriber("wz/no-live/sub".to_owned(), Locality::Any, no_op)
-            .expect("an id is free");
-        shared.port_retract(id + 1);
-        assert_eq!(
-            shared.lock().subs.len(),
-            1,
-            "an id no list holds retracts nothing"
-        );
-        shared.port_retract(id);
-        assert!(
-            shared.lock().subs.is_empty(),
-            "its own id retracts the subscriber"
-        );
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        /// In a build without the liveliness plane an id names a subscriber, a queryable or
+        /// nothing: the port's undeclare retracts the subscriber its id names and lets an id no
+        /// list holds be. Turned red by a retraction that misses the subscriber, or retracts one by
+        /// another's id.
+        #[test]
+        fn an_undeclare_finds_its_subscriber_where_no_liveliness_list_is_kept() {
+            let shared = SharedSession::new(
+                TokioTime::new(),
+                SessionZid::from([0x11; 16]),
+                SessionPolicy::defaults(),
+            )
+            .expect("test host entropy");
+            let no_op: SubscriberSink = Arc::new(|| Box::new(|_sample: &dyn SampleView| {}));
+            let id = shared
+                .port_subscriber("wz/no-live/sub".to_owned(), Locality::Any, no_op)
+                .expect("an id is free");
+            shared.port_retract(id + 1);
+            assert_eq!(
+                shared.lock().subs.len(),
+                1,
+                "an id no list holds retracts nothing"
+            );
+            shared.port_retract(id);
+            assert!(
+                shared.lock().subs.is_empty(),
+                "its own id retracts the subscriber"
+            );
+        }
     }
 }
 

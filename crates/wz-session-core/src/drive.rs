@@ -94,6 +94,7 @@ pub fn dispatch_link_lost<R: SessionRuntime, T: TimeSource>(
     engine: &mut SessionEngine<R, T>,
     cause: crate::link::LostCause,
 ) -> DriverLoopOutcome {
+    engine.policy().actions().note_end_cause(cause.link_cause());
     step_session(
         engine,
         crate::session_fsm_unicast::SessionFsmUnicastEvent::LinkLost,
@@ -425,11 +426,19 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
         feature = "transport-multilink"
     ))]
     use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
+    // The machine's one answer for this message: the establishment message its current step
+    // takes, `None` outside the establishment. Every check below that belongs to one step keys
+    // on it, and a handshake message reaches those checks only as that awaited message or
+    // outside the establishment (`handshake_stray::judge`).
+    #[cfg(any(feature = "codec-init-body", feature = "codec-open-body"))]
+    let state = engine.get_current_state();
+    #[cfg(any(feature = "codec-init-body", feature = "codec-open-body"))]
+    let awaited = awaited_in(state);
     // A handshake message out of its step is judged first, before any admission,
     // check or merge below can take anything from it.
     #[cfg(any(feature = "codec-init-body", feature = "codec-open-body"))]
     if let Some(message) = facts.handshake_message() {
-        if let Some(outcome) = judge_handshake_step(message, to_engine, actions, engine) {
+        if let Some(outcome) = judge_handshake_step(message, state, awaited, to_engine, actions) {
             return outcome;
         }
     }
@@ -503,9 +512,9 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
     // Unlike the silent-drop admissions below, the reject must
     // advance the FSM: hanging until the handshake timeout
     // would mislabel a non-conforming peer as a silent one.
-    // `handle_inbound` already captured the (rejected) caps
-    // into `inbound_peer_init_caps`; inert — the session is
-    // torn down before any mint reads them.
+    // A refused InitAck has recorded nothing: an Init's facts are
+    // recorded only once it is admitted
+    // (`SessionLinkActions::admit_init`), below.
     //
     // R311kj review fix — scoped to `SentInitSyn`, the ONE
     // Initiator state that awaits the InitAck (pico validates
@@ -536,8 +545,7 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
         is_ack: true, s, ..
     }) = facts
     {
-        use crate::session_fsm_unicast::SessionFsmUnicastState as S;
-        if engine.get_current_state() == S::SentInitSyn {
+        if awaited == Some(crate::handshake_stray::HandshakeMessage::InitAck) {
             if !actions.init_ack_caps_acceptable(s.map(|s| s.sn_res), s.map(|s| s.batch_size)) {
                 *to_engine = Some(E::FramingError);
                 return DriverLoopOutcome::InitAckCapsRejected;
@@ -603,13 +611,23 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
         ..
     }) = facts
     {
-        use crate::session_fsm_unicast::SessionFsmUnicastState as S;
-        if engine.get_current_state() == S::AwaitingInitSyn
+        if awaited == Some(crate::handshake_stray::HandshakeMessage::InitSyn)
             && *version != wz_codecs::wire_const::PROTOCOL_VERSION
         {
             *to_engine = Some(E::FramingError);
             return DriverLoopOutcome::InitSynVersionRejected { version: *version };
         }
+    }
+    // The Init the step takes, admitted, is recorded here and nowhere else: the peer's zid, role
+    // and sizing caps the checks and the effects below read. An Init outside the step the machine
+    // is in (a repeat under `handshake-stray-message = ignore`, one that reaches a session past
+    // its establishment) records nothing, as the machine takes nothing from it.
+    #[cfg(feature = "codec-init-body")]
+    if matches!(facts, crate::inbound::ControlFacts::Init(_))
+        && awaited.is_some()
+        && facts.handshake_message() == awaited
+    {
+        actions.admit_init(facts);
     }
     // R2772 — REBUILD the acceptor's negotiated state from the
     // cookie the peer just echoed. This is the half that makes the
@@ -932,8 +950,7 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
         is_ack: true, zid, ..
     }) = facts
     {
-        use crate::session_fsm_unicast::SessionFsmUnicastState as S;
-        if engine.get_current_state() == S::SentInitSyn
+        if awaited == Some(crate::handshake_stray::HandshakeMessage::InitAck)
             && !actions.init_ack_zid_acceptable(zid.as_deref().unwrap_or_default())
         {
             *to_engine = Some(E::FramingError);
@@ -969,17 +986,13 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
                 is_ack: true,
                 zid,
                 ..
-            }) if engine.get_current_state()
-                == crate::session_fsm_unicast::SessionFsmUnicastState::SentInitSyn =>
-            {
+            }) if awaited == Some(crate::handshake_stray::HandshakeMessage::InitAck) => {
                 actions.link_admitted(zid.as_ref())
             }
             #[cfg(all(feature = "codec-open-body", feature = "session-unicast-accept"))]
             crate::inbound::ControlFacts::Open(crate::inbound::OpenFacts {
                 is_ack: false, ..
-            }) if engine.get_current_state()
-                == crate::session_fsm_unicast::SessionFsmUnicastState::SentInitAck =>
-            {
+            }) if awaited == Some(crate::handshake_stray::HandshakeMessage::OpenSyn) => {
                 // The zid is the one the InitSyn named. It is read by the
                 // method, not here with `peer_zid()`: that copies it into a
                 // `Vec`, one allocation per accepted handshake of every
@@ -1016,11 +1029,10 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
         feature = "handshake-regions"
     ))]
     {
-        use crate::session_fsm_unicast::SessionFsmUnicastState as S;
         let sends_an_open = match facts {
             crate::inbound::ControlFacts::Init(crate::inbound::InitFacts {
                 is_ack: true, ..
-            }) => engine.get_current_state() == S::SentInitSyn,
+            }) => awaited == Some(crate::handshake_stray::HandshakeMessage::InitAck),
             // The acceptor's Open, which only a build with the accepting role is handed here.
             #[cfg(feature = "session-unicast-accept")]
             crate::inbound::ControlFacts::Open(crate::inbound::OpenFacts {
@@ -1071,7 +1083,8 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
 
 /// [`decide_unit_in`]'s first judgement of a handshake message, under the session's
 /// `handshake-stray-message` ([`crate::handshake_stray`]): `Some` is the outcome of a message the
-/// dispatch goes no further with. A message out of the establishment step the machine is in ends
+/// dispatch goes no further with, judged by the machine's `state` and the message its step takes
+/// (`awaited`, [`awaited_in`] of it). A message out of the establishment step the machine is in ends
 /// the attempt under `fail` (the event handed back is `framing.error`) and is dropped under
 /// `ignore`; under `ignore` an Init or Open that reaches an established session is dropped too,
 /// before it is admitted or merged.
@@ -1083,19 +1096,19 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
 ))]
 fn judge_handshake_step<R: SessionRuntime, T: TimeSource>(
     message: crate::handshake_stray::HandshakeMessage,
+    state: crate::session_fsm_unicast::SessionFsmUnicastState,
+    awaited: Option<crate::handshake_stray::HandshakeMessage>,
     to_engine: &mut Option<crate::session_fsm_unicast::SessionFsmUnicastEvent>,
     actions: &SessionLinkActions<R, T>,
-    engine: &SessionEngine<R, T>,
 ) -> Option<DriverLoopOutcome> {
     use crate::handshake_stray::{established_drops_silently, judge, StrayVerdict};
     use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
     use crate::session_fsm_unicast::SessionFsmUnicastState as S;
     let policy = actions.params.policy.handshake_stray_message();
-    let state = engine.get_current_state();
     if state == S::Established && established_drops_silently(policy) {
         return Some(DriverLoopOutcome::HandshakeStrayIgnored);
     }
-    match judge(awaited_in(state), message, policy) {
+    match judge(awaited, message, policy) {
         StrayVerdict::Pass => None,
         StrayVerdict::Reject => {
             *to_engine = Some(E::FramingError);
@@ -1312,6 +1325,14 @@ pub enum DatagramPath {
     /// transport message, a Fragment with no Router to stage it in, or a compressed batch inflated
     /// into a buffer of its own and its units read there.
     Copied(CopyReason),
+    /// The unit was a reliable `Fragment` that would open a chain the session's pool of chain
+    /// buffers has none free for, left unread where the link keeps its datagram, to be read on
+    /// from once a chain gives its buffer back (`ReassemblyDispatcher::start_waits_for_buffer`).
+    FragmentHeld,
+    /// The unit was a reliable `Fragment` that would open a chain the session's pool has no
+    /// buffer for, on a link that keeps no datagram to read on from: the session was closed before
+    /// the fragment's SN was judged, rather than the message lost while the link went on.
+    FragmentClosed,
     /// The unit was not read at all: the Router its session's links share was not lent to this
     /// receive (`crate::unicast_rx::RouterLend`), outside the session's step or inside another
     /// receive's call. A receive asks whether it may take input before it reads its link, so this
@@ -1386,6 +1407,22 @@ impl DatagramReader {
             false
         }
     }
+
+    /// Whether the dispatch of the datagram last lent stopped at a reliable fragment that waits
+    /// for a chain buffer (`DatagramPath::FragmentHeld`): its link keeps the datagram, and the
+    /// input is for reading again once a chain gives its buffer back, not at once. Never, with no
+    /// allocator.
+    #[inline]
+    pub fn waits_for_buffer(&self) -> bool {
+        #[cfg(feature = "alloc")]
+        {
+            self.resume.at.is_some() && self.resume.for_buffer
+        }
+        #[cfg(not(feature = "alloc"))]
+        {
+            false
+        }
+    }
 }
 
 #[cfg(feature = "codec-frame")]
@@ -1406,6 +1443,10 @@ struct DatagramResume {
     /// read, and is not admitted again.
     #[cfg(feature = "alloc")]
     at: Option<(usize, Option<usize>)>,
+    /// Whether the dispatch stopped there for a reliable fragment that waits for a chain buffer
+    /// (`DatagramPath::FragmentHeld`), and not because the host took no further record.
+    #[cfg(feature = "alloc")]
+    for_buffer: bool,
 }
 
 /// Dispatch one inbound datagram that the link LENDS, where it lies, and hand
@@ -1665,6 +1706,7 @@ fn dispatch_units<F: crate::driver_loop::EventSink + ?Sized>(
     // once after the walk: the host asked for no more before a unit, or a `Frame` stopped before
     // a record.
     let mut stop = None;
+    let mut for_buffer = false;
     // A lent datagram is read from its first unit, an empty one too; a kept one that a step read
     // to its end has nothing left. The host is asked before each unit after the first, so the
     // question closes the loop and the walk has one call of `unit_at`.
@@ -1674,6 +1716,7 @@ fn dispatch_units<F: crate::driver_loop::EventSink + ?Sized>(
             path.get_or_insert(read_by);
             if stopped {
                 stop = Some((at, Some(used)));
+                for_buffer = read_by == DatagramPath::FragmentHeld;
                 break;
             }
             if used == 0 {
@@ -1690,11 +1733,14 @@ fn dispatch_units<F: crate::driver_loop::EventSink + ?Sized>(
         }
     }
     #[cfg(feature = "alloc")]
-    if stop.is_some() {
-        resume.at = stop;
+    {
+        resume.for_buffer = for_buffer && stop.is_some();
+        if stop.is_some() {
+            resume.at = stop;
+        }
     }
     #[cfg(not(feature = "alloc"))]
-    let _ = (stop, resume);
+    let _ = (stop, for_buffer, resume);
     path.unwrap_or(DatagramPath::InPlace)
 }
 
@@ -1955,10 +2001,14 @@ where
 {
     let actions = rejoin.actions;
     match in_place_unit(unit, actions) {
-        Ok(InPlaceUnit::Fragment(head, payload_at)) => (
-            fragment_in_place(unit, head, payload_at, engine, rejoin, on_event),
-            unit.len(),
-            false,
+        Ok(InPlaceUnit::Fragment(head, payload_at)) => fragment_in_place(
+            unit,
+            head,
+            payload_at,
+            step.may_stop,
+            engine,
+            rejoin,
+            on_event,
         ),
         Ok(InPlaceUnit::Frame(head, payload_at)) => {
             let (priority, reliable) = (head.priority(), head.reliable);
@@ -1999,6 +2049,33 @@ where
     reasm: &'a mut ReassemblyDispatcher<SLOTS, CAP, S, P>,
     actions: &'a SessionLinkActions<R, T>,
     now_ms: u64,
+}
+
+/// The chain key's peer half of the fragments the link of `actions` carries: where the link's
+/// receive keys its chains by the link's peer (`ChainPeers::LINK_KEYED`), at most
+/// `PEER_KEY_MAX` bytes of its zid, and how many; otherwise the empty key, with no lock taken.
+#[cfg(feature = "reassembly")]
+fn chain_peer<R, T, P>(
+    actions: &SessionLinkActions<R, T>,
+) -> ([u8; crate::reassembly_dispatch::PEER_KEY_MAX], usize)
+where
+    R: SessionRuntime,
+    T: TimeSource,
+    P: crate::reassembly_dispatch::ChainPeers,
+{
+    let mut peer = [0u8; crate::reassembly_dispatch::PEER_KEY_MAX];
+    let peer_len = if P::LINK_KEYED {
+        actions.fact_inbound_peer_zid(|zid| {
+            let zid: &[u8] = zid.as_deref().unwrap_or(&[]);
+            for (to, from) in peer.iter_mut().zip(zid) {
+                *to = *from;
+            }
+            zid.len().min(crate::reassembly_dispatch::PEER_KEY_MAX)
+        })
+    } else {
+        0
+    };
+    (peer, peer_len)
 }
 
 /// A unit [`dispatch_datagram`] does not read as a `Frame` (a handshake message, a KeepAlive, a
@@ -2513,10 +2590,11 @@ fn fragment_in_place<
     unit: &[u8],
     head: crate::inbound::FragmentHead<crate::inbound::InPlaceExtChain>,
     payload_at: usize,
+    may_stop: bool,
     engine: &mut SessionEngine<R, T>,
     rejoin: &mut Rejoin<'_, R, T, SLOTS, CAP, S, P>,
     on_event: &mut F,
-) -> DatagramPath
+) -> (DatagramPath, usize, bool)
 where
     R: SessionRuntime,
     T: TimeSource,
@@ -2530,9 +2608,35 @@ where
     let crate::inbound::FragmentHead {
         reliable, sn, more, ..
     } = head;
+    let reasm = &mut *rejoin.reasm;
+    // Copied out of the facts first: the Router delivers a completed chain from inside the
+    // ingest, and what the delivery dispatches must not run under the facts' lock.
+    let (peer, peer_len) = chain_peer::<R, T, P>(actions);
+    let peer = peer.get(..peer_len).unwrap_or_default();
+    // What the handshake settled, read off the receive state the admitted Open wrote it in, as
+    // the copying loop's report reads it: the markers rule and the SN ring; and the session's
+    // configured message bound.
+    reasm.set_fragmentation_markers(actions.rx_fragment_markers());
+    // A reliable message is not lost for want of a reassembly buffer. Asked before the fragment's
+    // SN is judged, so a fragment left unread is judged when it is read: where the link keeps the
+    // datagram, a reliable fragment that would open a chain the session's pool has no buffer for
+    // is left unread, and the link is read on from it once a chain gives its buffer back, its
+    // input held back meanwhile. A link that keeps none (or a build with no allocator) has no
+    // place to leave it in, and reading on past it would lose the message while the link goes
+    // on: the session is closed instead, as zenoh-pico closes one whose buffer it cannot
+    // allocate, so the peer sees the link end and not a gap in a reliable channel.
+    if reliable && reasm.start_waits_for_buffer(peer, true, priority, markers.first) {
+        if may_stop {
+            return (DatagramPath::FragmentHeld, 0, true);
+        }
+        step_session(
+            engine,
+            crate::session_fsm_unicast::SessionFsmUnicastEvent::SessionClose,
+        );
+        return (DatagramPath::FragmentClosed, unit.len(), false);
+    }
     // The copying `Fragment` arm's two gates, in its order; a fragment the SN gate drops clears
     // its channel's chain, as the copying loop's report does.
-    let reasm = &mut *rejoin.reasm;
     let gates = HeadGates {
         priority,
         reliable,
@@ -2543,34 +2647,13 @@ where
         HeadAdmission::Admitted => {}
         HeadAdmission::Dropped => {
             abort_rejected_channel(reasm, actions, priority, reliable);
-            return DatagramPath::FragmentInPlace;
+            return (DatagramPath::FragmentInPlace, unit.len(), false);
         }
-        HeadAdmission::Ended => return DatagramPath::FragmentInPlace,
+        HeadAdmission::Ended => return (DatagramPath::FragmentInPlace, unit.len(), false),
     }
     on_event.fragment(crate::driver_loop::InPlaceFragment::of_head(
         unit, payload_at, &head,
     ));
-    // The chain key's peer half, for a Router that keys a link's chains by its peer, copied out of
-    // the facts first: the Router delivers a completed chain from inside the ingest, and what the
-    // delivery dispatches must not run under the facts' lock. The Router keys a chain on at most
-    // this many bytes of the zid. A Router that keys a link's chains by no peer (this link's alone,
-    // `ChainPeers::LINK_KEYED`) takes no lock for it.
-    let mut peer = [0u8; crate::reassembly_dispatch::PEER_KEY_MAX];
-    let peer_len = if P::LINK_KEYED {
-        actions.fact_inbound_peer_zid(|zid| {
-            let zid: &[u8] = zid.as_deref().unwrap_or(&[]);
-            for (to, from) in peer.iter_mut().zip(zid) {
-                *to = *from;
-            }
-            zid.len().min(crate::reassembly_dispatch::PEER_KEY_MAX)
-        })
-    } else {
-        0
-    };
-    // What the handshake settled, read off the receive state the admitted Open wrote it in, as
-    // the copying loop's report reads it: the markers rule and the SN ring; and the session's
-    // configured message bound.
-    reasm.set_fragmentation_markers(actions.rx_fragment_markers());
     reasm.set_max_message_bytes(actions.params.link_rx.max_message_size);
     let sn_mask = actions.rx_ring();
     // A rejoined message's records count nothing: its fragments were counted as they came. Held
@@ -2591,7 +2674,7 @@ where
     #[cfg(feature = "routing-namespace")]
     let face = face.with_admission(&mut admit);
     let fragment = ReassemblyFragment {
-        peer_key: peer.get(..peer_len).unwrap_or_default(),
+        peer_key: peer,
         reliable,
         sn,
         more: u8::from(more),
@@ -2623,7 +2706,7 @@ where
         feature = "codec-close",
     )))]
     crate::driver_loop::rejoin_fragment(reasm, fragment, sn_mask, now_ms, face, on_event);
-    DatagramPath::FragmentInPlace
+    (DatagramPath::FragmentInPlace, unit.len(), false)
 }
 
 /// What the in-place receive path reads at the front of a unit: an admissible
@@ -3513,8 +3596,29 @@ pub fn step_session<R: SessionRuntime, T: TimeSource>(
     engine: &mut SessionEngine<R, T>,
     event: crate::session_fsm_unicast::SessionFsmUnicastEvent,
 ) {
+    if let Some(cause) = end_cause_of(event) {
+        engine.policy().actions().note_end_cause(cause);
+    }
     engine.process_event(event);
     engine.policy().actions().carry_link_intents();
+}
+
+/// Why a session's link ends when its machine is handed `event`, for the events that end it with
+/// a cause of their own: the lease that ran out, the peer's Close, and a message this side refused,
+/// which it closes the link for. A loss of the link itself is told with its cause where it is read
+/// ([`dispatch_link_lost`]).
+fn end_cause_of(
+    event: crate::session_fsm_unicast::SessionFsmUnicastEvent,
+) -> Option<crate::link::LinkCause> {
+    use crate::link::{LinkCause, LinkCauseKind};
+    use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
+    let kind = match event {
+        E::LeaseExpired => LinkCauseKind::Timeout,
+        E::PeerClose => LinkCauseKind::ClosedByPeer,
+        E::FramingError => LinkCauseKind::Other,
+        _ => return None,
+    };
+    Some(LinkCause::new(kind, 0))
 }
 
 /// Build a session machine ([`SessionFsmUnicastMachine`]) over the generated engine-free
@@ -3592,7 +3696,7 @@ trait BuildSessionPolicy<A: SessionFsmUnicastActions + 'static> {
 /// host gives, and the constructor takes an id proven to be an XML Nmtoken when it is compiled,
 /// SCE ADR 0073). One constant, so a bad text is a compile error and the check is not in the image.
 const UNICAST_SESSION_ID: sce_rust_runtime::helpers::session_id::SessionId =
-    sce_rust_runtime::session_id!("wz-session-unicast");
+    sce_rust_runtime::session_id!("session-unicast");
 
 impl<A: SessionFsmUnicastActions + 'static> BuildSessionPolicy<A> for PolicyConstructor<true> {
     fn build(self, actions: A) -> SessionFsmUnicastPolicy<A> {
@@ -3991,5 +4095,33 @@ mod walk_frame_tests {
             [false, false],
             "CONTROL: a walk in no frame lends none"
         );
+    }
+}
+
+#[cfg(test)]
+mod end_cause_tests {
+    use super::end_cause_of;
+    use crate::link::{LinkCause, LinkCauseKind};
+    use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
+
+    /// The lease that ran out ends the link as a timeout, the peer's Close as the peer's close and
+    /// a message this side refused as another failure; an event that ends nothing tells no cause.
+    /// Turned red by an end told as another kind.
+    #[test]
+    fn an_event_that_ends_the_link_names_its_cause() {
+        assert_eq!(
+            end_cause_of(E::LeaseExpired),
+            Some(LinkCause::new(LinkCauseKind::Timeout, 0))
+        );
+        assert_eq!(
+            end_cause_of(E::PeerClose),
+            Some(LinkCause::new(LinkCauseKind::ClosedByPeer, 0))
+        );
+        assert_eq!(
+            end_cause_of(E::FramingError),
+            Some(LinkCause::new(LinkCauseKind::Other, 0))
+        );
+        assert_eq!(end_cause_of(E::LinkLost), None);
+        assert_eq!(end_cause_of(E::SessionClose), None);
     }
 }

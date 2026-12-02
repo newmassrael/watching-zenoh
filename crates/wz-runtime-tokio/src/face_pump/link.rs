@@ -161,6 +161,9 @@ struct Wake {
 }
 
 impl Wake {
+    // LINK-SOCKET-SEAM-NOT-APPLICABLE: the waker's own loopback pair, bound to 127.0.0.1 and
+    // connected to each other, which carries one byte a wake between two threads of this
+    // process and no peer's traffic; no locator names it, so it has no option to apply.
     fn new() -> io::Result<Self> {
         let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
         let sender = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
@@ -298,7 +301,7 @@ impl StreamLink {
             {
                 Ok(())
             }
-            Err(_) => Err(LostCause::OsError),
+            Err(error) => Err(crate::lost_of_io(&error)),
         }
     }
 }
@@ -319,7 +322,7 @@ impl BlockingLink for StreamLink {
                 Polled::Again => {}
                 Polled::Woken => return Waited::Woken,
                 Polled::Bound => return Waited::Bound,
-                Polled::Failed => return Waited::Lost(LostCause::OsError),
+                Polled::Failed => return Waited::Lost(LostCause::OsError(0)),
             }
         }
     }
@@ -393,7 +396,7 @@ impl BlockingLink for DatagramLink {
         let bound = Bound::new(wait_ms);
         loop {
             if self.faulted.as_ref().is_some_and(|faulted| faulted()) {
-                return Waited::Lost(LostCause::OsError);
+                return Waited::Lost(LostCause::OsError(0));
             }
             match self.wake.poll_with(handle_of(&self.socket), &bound) {
                 Polled::Readable => match self.socket.recv(&mut self.buf) {
@@ -408,12 +411,12 @@ impl BlockingLink for DatagramLink {
                     {
                         return Waited::Lost(LostCause::PeerClosed);
                     }
-                    Err(_) => return Waited::Lost(LostCause::OsError),
+                    Err(error) => return Waited::Lost(crate::lost_of_io(&error)),
                 },
                 Polled::Again => {}
                 Polled::Woken => return Waited::Woken,
                 Polled::Bound => return Waited::Bound,
-                Polled::Failed => return Waited::Lost(LostCause::OsError),
+                Polled::Failed => return Waited::Lost(LostCause::OsError(0)),
             }
         }
     }
@@ -589,7 +592,7 @@ mod tests {
             .watching(|| true);
         assert!(matches!(
             failed.wait_unit(None),
-            Waited::Lost(LostCause::OsError)
+            Waited::Lost(LostCause::OsError(_))
         ));
         let (socket, _peer) = pair();
         let mut sound = DatagramLink::new(socket)

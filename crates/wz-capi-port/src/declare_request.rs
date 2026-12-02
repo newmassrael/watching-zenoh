@@ -271,8 +271,9 @@ struct OwnDeclaration<'k> {
 impl<'k> OwnDeclaration<'k> {
     /// The declaration of `keyexpr` up to `own` on `engine`: none for an empty prefix, the
     /// caller's `held` one when it covers exactly that prefix, or one held here. Refused, holding
-    /// nothing, for a key longer than a row of the session holds, which is checked before
-    /// anything is declared so that no declaration is sent for an entity the session cannot keep.
+    /// nothing, for a key longer than a row of the session holds
+    /// ([`SessionEngine::longest_key`]), which is checked before anything is declared so that no
+    /// declaration is sent for an entity the session cannot keep.
     // Out of line: the key step of both declarations (`declare`, `declare_filtered`) is this
     // one body, which each would otherwise carry a copy of.
     #[inline(never)]
@@ -282,7 +283,7 @@ impl<'k> OwnDeclaration<'k> {
         own: OwnPrefix,
         held: Option<HeldDeclaration>,
     ) -> Result<Self, Refusal> {
-        if keyexpr.len() > wz_session_core::caps::MAX_KEYEXPR_BYTES {
+        if !engine.longest_key().admits(keyexpr.len()) {
             return Err(Refusal::KeyTooLong);
         }
         let (prefix, rest) = own.split(keyexpr);

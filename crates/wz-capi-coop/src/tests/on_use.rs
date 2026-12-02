@@ -328,7 +328,7 @@ fn an_on_use_plan_from_the_config_lays_out_no_row_of_the_tables_it_counts() {
 
 /// A session whose tables take their memory on use hands each of its reassembly Routers the length
 /// of a chain's own buffer, the session's bound on a rejoined message, and the most chains one
-/// holds open at once, its share of the chains up to those a Router stages at once
+/// holds open at once, the session's pool up to those a Router stages at once
 /// (`LENT_CHAINS`), and counts its chains and the messages kept against a table of as many
 /// buffers as the lent table the plan counts, none taken yet: the transport's tables are counted
 /// from the plan and asked of no lender. Turned red by a transport lent a table of chains on use,
@@ -345,13 +345,6 @@ fn an_on_use_sessions_chains_are_sized_by_the_plan_and_lent_no_table() {
     let plan = ArenaPlan::of(&config, &config.limits).expect("the client's limits lay a plan out");
     let (bytes, chains) = plan.reassembly();
     assert!(chains > 0, "CONTROL: the plan counts the chains");
-    // The plan's count is a share for each face read where it lies, each with a Router of its own.
-    let faces = if cfg!(wz_round) || !cfg!(feature = "listen") {
-        1
-    } else {
-        plan.peers().sets()
-    };
-    let share = chains / faces;
     let transport = plan
         .transport()
         .counted()
@@ -359,7 +352,7 @@ fn an_on_use_sessions_chains_are_sized_by_the_plan_and_lent_no_table() {
     let source = &transport.reassembly;
     assert_eq!(
         (source.bytes(), source.buffers(), source.chains()),
-        (bytes, chains, share.min(LENT_CHAINS))
+        (bytes, chains, chains.min(LENT_CHAINS))
     );
 }
 
@@ -391,8 +384,7 @@ fn an_on_use_sessions_links_take_their_batch_of_the_heap() {
         "each link takes a buffer and its slots of the session's batch"
     );
     let links = links_of(&config).expect("within the address space");
-    let report = link_buffers(links, config.max_faces, config.batch_size, &config.limits)
-        .expect("the plan's batch");
+    let report = link_buffers(links, config.batch_size, &config.limits).expect("the plan's batch");
     // A listening session's links share the outbound slots in either form: on use as a count
     // each link's own slot is sent under (`TransportRows::bound_links`).
     let transmit = if cfg!(feature = "listen") {

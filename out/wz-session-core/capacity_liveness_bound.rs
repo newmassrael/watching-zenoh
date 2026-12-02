@@ -13,6 +13,11 @@
 
 use super::capacity_quotient;
 
+/// The digest of the document this unit is generated from (docs/adr/0174): a unit
+/// that names this one by its path is held to it where the two are compiled.
+#[allow(dead_code)]
+pub const SCE_DOCUMENT_DIGEST: u64 = 0x8286e271ba991ff6;
+
 #[allow(clippy::all)]
 #[allow(unused_assignments)]
 pub fn capacity_liveness_bound(share_ppm: u32, lease_ms: u64, expire_factor: u64, busy_threads: u32, emission_ns: u64) -> u64 {

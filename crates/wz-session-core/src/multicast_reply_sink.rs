@@ -181,7 +181,7 @@ pub trait MulticastReplyEnqueue {
     /// from where it lies ([`MulticastReply::encoded`]). No default: a backing states which of
     /// the two it is once, for every kind of reply, so the kinds this crate's features build are
     /// never mirrored by the features of a crate that backs the trait, and an encoding backing
-    /// never falls back on an owned record it was not built to carry. A backing inlines it
+    /// never falls back on an owned record it has no means to carry. A backing inlines it
     /// (`#[inline(always)]`), so each of the sink's methods keeps the one kind it hands.
     fn enqueue_reply(&self, reply: MulticastReply<'_>);
 }

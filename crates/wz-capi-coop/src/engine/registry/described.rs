@@ -81,7 +81,9 @@ pub(super) const LEG_LINES: usize = 2 * GET_LEGS_LINES;
 #[cfg(feature = "query")]
 pub(super) const fn legs_places(at: usize, rows: usize) -> RegionLines<LEG_LINES> {
     let lines = RegionLines::EMPTY.with(
-        &GetLegs::<FaceId, PendingGetHandle, RowPolicy, { super::QUERY_LEGS }>::places(
+        &GetLegs::<FaceId, PendingGetHandle, RowPolicy, { super::LEG_BOUND }>::places_of::<
+            { super::QUERY_LEGS },
+        >(
             at.wrapping_add(offset_of!(Legs, queries)),
             rows.wrapping_add(offset_of!(LegRows, queries)),
             RowCount::Queries,
@@ -90,7 +92,9 @@ pub(super) const fn legs_places(at: usize, rows: usize) -> RegionLines<LEG_LINES
     );
     #[cfg(feature = "liveliness-get")]
     let lines = lines.with(
-        &GetLegs::<FaceId, PendingGetHandle, RowPolicy, { super::SNAPSHOT_LEGS }>::places(
+        &GetLegs::<FaceId, PendingGetHandle, RowPolicy, { super::LEG_BOUND }>::places_of::<
+            { super::SNAPSHOT_LEGS },
+        >(
             at.wrapping_add(offset_of!(Legs, snapshots)),
             rows.wrapping_add(offset_of!(LegRows, snapshots)),
             RowCount::LivelinessGets,

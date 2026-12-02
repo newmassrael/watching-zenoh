@@ -1074,6 +1074,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "wz-link-cause"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "windows-sys",
+]
+
+[[package]]
 name = "wz-link-lwip"
 version = "0.1.0"
 dependencies = [
@@ -1144,6 +1152,7 @@ dependencies = [
  "wz-codecs",
  "wz-ext-pubsub",
  "wz-host-net",
+ "wz-link-cause",
  "wz-node-time",
  "wz-runtime-core",
  "wz-session-core",
@@ -1164,6 +1173,7 @@ dependencies = [
  "sce-rust-runtime",
  "sha2",
  "wz-codecs",
+ "wz-link-cause",
  "wz-runtime-core",
  "zeroize",
 ]

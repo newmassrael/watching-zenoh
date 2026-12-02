@@ -13750,12 +13750,10 @@ fn declare_liveliness_subscriber_aliased_pre_established_returns_err_without_wir
         .actions()
         .send_declare_keyexpr(7, "liveliness/dev7")
         .expect("hardcoded canonical literal keyexpr");
+    // The condition under test: a session mid-handshake, the re-handshake of a reopen, which
+    // keeps the declared keyexpr and is no longer established.
+    session.actions().reset_for_reopen();
     let baseline_frames = driver.frame_count();
-    // The condition under test: the stamp of a session mid-handshake, none.
-    session
-        .actions()
-        .link
-        .fact_established_at(|slot| *slot = None);
     let err = session.declare_liveliness_subscriber_aliased(
         7,
         None,

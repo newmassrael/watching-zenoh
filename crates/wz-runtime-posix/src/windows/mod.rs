@@ -177,6 +177,31 @@ pub enum WindowsNetError {
     Write(i32),
 }
 
+impl WindowsNetError {
+    /// The Winsock code the call left, for a failure of a call that left one.
+    pub const fn code(&self) -> Option<i32> {
+        match *self {
+            Self::Startup(code)
+            | Self::Socket(code)
+            | Self::ResetReport(code)
+            | Self::Bind(code)
+            | Self::NonBlocking(code)
+            | Self::ReuseAddr(code)
+            | Self::Membership(code)
+            | Self::MulticastOption(code)
+            | Self::Listen(code)
+            | Self::SockName(code)
+            | Self::Send(_, code)
+            | Self::Recv(code)
+            | Self::Connect(code)
+            | Self::NoDelay(code)
+            | Self::PeerName(code)
+            | Self::Write(code) => Some(code),
+            Self::InterfaceFamily | Self::NoPortChosen => None,
+        }
+    }
+}
+
 /// Whether this process has started Winsock. Set once the start succeeded; two threads that
 /// both find it unset both start it, which Winsock counts and which is harmless.
 static STARTED: AtomicBool = AtomicBool::new(false);
@@ -556,14 +581,20 @@ fn answered_address(answer: &ws::ADDRINFOA, port: u16) -> Option<SocketAddr> {
 /// made and associated by that first naming and closed with the socket's value. Readiness stays
 /// level, as a poll's is: Winsock records a network event once, and again only after its
 /// re-enabling call (`recv`, `recvfrom`, `accept`, a send that found no room), which records it
-/// again at once while the condition holds. So a read resets the event right before its call
+/// again at once while the condition holds. So a read clears the event right before its call
 /// ([`Self::before_read`]), and the event is set from then on exactly while input may be queued.
-/// A socket no wait names (the slot profile's) is never associated, and its reads reset nothing.
+/// The end of a stream (`FD_CLOSE`) has no re-enabling call and is recorded once, often beside
+/// bytes still queued: the clear reads it off the socket's record and keeps it (`ended`),
+/// and the event stays set from then on, as a poll answers readable at an end until the socket
+/// closes. A socket no wait names (the slot profile's) is never associated, and its reads clear
+/// nothing.
 pub(crate) struct SocketEvent {
     /// The event, 0 until the first naming makes it.
     event: AtomicIsize,
     /// Whether the event is associated with the socket now.
     selected: AtomicBool,
+    /// Whether a clear found the end of the stream recorded, which Winsock records only once.
+    ended: AtomicBool,
 }
 
 impl SocketEvent {
@@ -572,16 +603,35 @@ impl SocketEvent {
         Self {
             event: AtomicIsize::new(0),
             selected: AtomicBool::new(false),
+            ended: AtomicBool::new(false),
         }
     }
 
-    /// Reset the event before a read of its socket, where a wait named the socket.
+    /// Clear the event before a read of `socket`, where a wait named the socket, keeping it set
+    /// once the end of the stream was recorded. The record is read and cleared with the event in
+    /// one call (`WSAEnumNetworkEvents`): a reset of the event alone would lose an end recorded
+    /// before it, which is never recorded again.
     #[inline]
-    pub(crate) fn before_read(&self) {
-        if self.selected.load(Ordering::Acquire) {
-            // SAFETY: the event is this value's own, made before `selected` was set and closed only
-            // by its drop.
-            unsafe { ws::WSAResetEvent(self.event.load(Ordering::Relaxed)) };
+    pub(crate) fn before_read(&self, socket: ws::SOCKET) {
+        if !self.selected.load(Ordering::Acquire) || self.ended.load(Ordering::SeqCst) {
+            return;
+        }
+        let event = self.event.load(Ordering::Relaxed);
+        let mut recorded = ws::WSANETWORKEVENTS::default();
+        // SAFETY: a socket the caller holds open, this value's event (made before `selected` was
+        // set and closed only by its drop), and a record live and writable for the call.
+        if unsafe { ws::WSAEnumNetworkEvents(socket, event, &mut recorded) } != 0 {
+            // Nothing was cleared: the wait stays as it was, and the read that follows answers.
+            return;
+        }
+        if recorded.lNetworkEvents as u32 & ws::FD_CLOSE != 0 {
+            self.ended.store(true, Ordering::SeqCst);
+        }
+        // Read after the clear, so a clear on another thread that found the end first and set the
+        // event before this one cleared it still leaves it set.
+        if self.ended.load(Ordering::SeqCst) {
+            // SAFETY: as above.
+            unsafe { ws::WSASetEvent(event) };
         }
     }
 
@@ -597,6 +647,27 @@ impl SocketEvent {
             return false;
         }
         self.selected.store(false, Ordering::Release);
+        true
+    }
+
+    /// Associate `socket` with its event for `mask` again, where a wait named the socket before
+    /// and [`Self::let_go`] ended the association: whether it is associated now. A socket no wait
+    /// named has no event, and none is made here.
+    #[cfg(feature = "host-multicast")]
+    pub(crate) fn select_again(&self, socket: ws::SOCKET, mask: u32) -> bool {
+        let event = self.event.load(Ordering::Acquire);
+        if event == 0 {
+            return false;
+        }
+        if self.selected.load(Ordering::Acquire) {
+            return true;
+        }
+        // SAFETY: value arguments on a socket the caller holds open and this value's event, made
+        // by the naming that came before and closed only by this value's drop.
+        if unsafe { ws::WSAEventSelect(socket, event, mask as i32) } != 0 {
+            return false;
+        }
+        self.selected.store(true, Ordering::Release);
         true
     }
 }
@@ -1154,6 +1225,31 @@ mod tests {
             let started = Instant::now();
             assert_eq!(waits.wait_ready(&mut [face_on], 5_000), 1, "the end is told");
             assert!(started.elapsed() < Duration::from_secs(2));
+            assert_eq!(face.try_read(&mut buf), Ok(Some(0)));
+        }
+
+        /// An end that comes after the bytes were read ends a quiet wait, and stays told after the
+        /// read that says so, as a poll answers readable at an end. CONTROL: the face is quiet
+        /// before the end. Turned red by a read's clear that takes the end away with the event
+        /// (the wait after the read of the end runs out).
+        #[test]
+        fn an_end_after_the_bytes_were_read_is_told_and_stays_told() {
+            let waits = WindowsWaits;
+            let (listener, port, _port_on) = named_port();
+            let (face, mut far, face_on) = quiet_face(&listener, port);
+            far.write_all(b"bytes").expect("a write");
+            assert_eq!(waits.wait_ready(&mut [face_on], 5_000), 1);
+            let mut buf = [0u8; 16];
+            assert_eq!(face.try_read(&mut buf), Ok(Some(5)));
+            assert_eq!(waits.wait_ready(&mut [face_on], 50), 0, "CONTROL: quiet");
+            drop(far);
+            assert_eq!(waits.wait_ready(&mut [face_on], 5_000), 1, "the end is told");
+            assert_eq!(face.try_read(&mut buf), Ok(Some(0)));
+            assert_eq!(
+                waits.wait_ready(&mut [face_on], 0),
+                1,
+                "the end stays told after its read"
+            );
             assert_eq!(face.try_read(&mut buf), Ok(Some(0)));
         }
     }

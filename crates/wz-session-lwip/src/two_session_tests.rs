@@ -148,23 +148,20 @@ const MEMBER_ZID: &[u8] = &[0x01, 0x02, 0x03, 0x04];
 /// The payload of the Put a drive event carries: the one a Push lent where its frame lies
 /// carries (the `IterationEvent::InPlace` the session reports for each Push).
 fn put_payloads(event: &IterationEvent<'_, '_>) -> Vec<Vec<u8>> {
+    use wz_codecs::msg_put::MsgPutExtensionsHas0x12;
+    use wz_codecs::push::PushViewVariant;
     let mut out = Vec::new();
-    match event {
-        IterationEvent::InPlace(record) => {
-            use wz_codecs::msg_put::MsgPutExtensionsHas0x12;
-            use wz_codecs::push::PushViewVariant;
-            if let Some(
-                PushViewVariant::CodecZenohMsgPut(put) | PushViewVariant::Default { body: put, .. },
-            ) = record.push().map(|push| &push.body)
-            {
-                let MsgPutExtensionsHas0x12::NotHas0x12 { payload, .. } = &put.extensions_has_0x12
-                else {
-                    panic!("an inline payload");
-                };
-                out.push(payload.into_inner().to_vec());
-            }
-        }
-        _ => {}
+    let IterationEvent::InPlace(record) = event else {
+        return out;
+    };
+    if let Some(
+        PushViewVariant::CodecZenohMsgPut(put) | PushViewVariant::Default { body: put, .. },
+    ) = record.push().map(|push| &push.body)
+    {
+        let MsgPutExtensionsHas0x12::NotHas0x12 { payload, .. } = &put.extensions_has_0x12 else {
+            panic!("an inline payload");
+        };
+        out.push(payload.into_inner().to_vec());
     }
     out
 }
@@ -215,8 +212,13 @@ impl Member {
         let params = group_params(MEMBER_ZID, lease_ms);
         Self {
             socket: bind_session_rx(link, own_port).expect("bind member"),
-            transmit: GroupTransmit::new(&params, None, &params.limits)
-                .expect("the heap takes the member's driver"),
+            transmit: GroupTransmit::new(
+                &params,
+                None,
+                &params.limits,
+                &wz_runtime_coop::gates::new_gates().expect("the heap has room"),
+            )
+            .expect("the heap takes the member's driver"),
             group: SESSION_MULTICAST_GROUP_DEFAULT,
             port: group_port,
         }

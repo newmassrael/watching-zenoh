@@ -2422,9 +2422,10 @@ mod enforcement {
             use crate::lent_control::NamedKeyexpr;
             let held = SessionLimits::defaults().max_keyexpr_bytes_held();
             let widest = crate::wire_id::ExprId::MAX;
-            assert!(NamedKeyexpr::new(widest, &at_build, held).is_ok());
-            assert!(NamedKeyexpr::new(widest, &past_build, held).is_err());
-            assert!(NamedKeyexpr::literal(&past_build, held).is_err());
+            let mut named = NamedKeyexpr::empty();
+            assert!(named.name(widest, &at_build, held).is_ok());
+            assert!(named.name(widest, &past_build, held).is_err());
+            assert!(named.name(0, &past_build, held).is_err());
         }
     }
 
@@ -2516,10 +2517,11 @@ mod enforcement {
                 {
                     use crate::lent_control::NamedKeyexpr;
                     let held = limits.max_keyexpr_bytes_held();
-                    assert!(NamedKeyexpr::literal("abc", held).is_err());
-                    assert!(NamedKeyexpr::new(1, "abc", held).is_err());
-                    assert!(NamedKeyexpr::literal("ab", held).is_ok());
-                    assert!(NamedKeyexpr::new(crate::wire_id::ExprId::MAX, "ab", held).is_ok());
+                    let mut named = NamedKeyexpr::empty();
+                    assert!(named.name(0, "abc", held).is_err());
+                    assert!(named.name(1, "abc", held).is_err());
+                    assert!(named.name(0, "ab", held).is_ok());
+                    assert!(named.name(crate::wire_id::ExprId::MAX, "ab", held).is_ok());
                 }
             },
         );
@@ -2952,10 +2954,11 @@ mod tests {
     /// A bound that counts what a session's open reserves (`open_count`: an entity table, the
     /// faces, the pending gets) has the build's value as its capacity where the build's tables are
     /// fixed or its engine lends from an arena, as a parameter lent at the open has: the domain
-    /// stops there, a value past it is refused by the capacity's name, and the pico preset, laid
-    /// out when the build is compiled, holds no value past any capacity. Turned red by such a bound
-    /// sized only where the tables are fixed (`limit_capacity_rust` in `scripts/lib/wz_config.py`),
-    /// which leaves an arena engine's preset past the rows its arena lends.
+    /// stops there, a value past it is refused by the capacity's name, and the snapshot a session
+    /// opens at, the build's own (`SessionLimits::BUILD`), holds no value past any capacity. Turned
+    /// red by such a bound sized only where the tables are fixed (`limit_capacity_rust` in
+    /// `scripts/lib/wz_config.py`), which leaves an arena engine's opening past the rows its arena
+    /// lends.
     #[test]
     fn a_bound_an_open_counts_stops_at_the_builds_value_where_it_is_lent() {
         let lent = crate::bounded::ENFORCES_CAPACITY || crate::limit_binding::LIMITS_LENT_AT_OPEN;
@@ -2969,19 +2972,19 @@ mod tests {
                 .unwrap_err();
             assert_eq!(refused.why, Outside::OverCapacity { capacity: tokens });
         }
-        let preset = SessionLimits::PICO_PRESET;
+        let opening = SessionLimits::BUILD;
         for entry in SESSION_LIMITS.iter() {
             let Some(capacity) = entry.capacity() else {
                 continue;
             };
-            match entry.value_in(&preset) {
+            match entry.value_in(&opening) {
                 LimitValue::Integer(value) => assert!(
                     value <= capacity,
-                    "PICO_PRESET {}: {value} past the build's {capacity}",
+                    "BUILD {}: {value} past the build's {capacity}",
                     entry.id()
                 ),
                 LimitValue::Unbounded => {
-                    panic!("PICO_PRESET {}: unbounded past {capacity}", entry.id())
+                    panic!("BUILD {}: unbounded past {capacity}", entry.id())
                 }
             }
         }

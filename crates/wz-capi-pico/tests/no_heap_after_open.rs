@@ -620,6 +620,7 @@ impl E2e {
             ZEXT_E2E_KEYING_SENDERS_ARRIVAL,
         };
         let mut options: zext_e2e_receiver_options_t = std::mem::zeroed();
+        options.struct_size = core::mem::size_of::<zext_e2e_receiver_options_t>();
         zext_e2e_receiver_options_default(&mut options);
         options.keying = ZEXT_E2E_KEYING_SENDERS_ARRIVAL;
         options.streams = 1;
@@ -817,6 +818,7 @@ impl Keyed {
             now_ms: 0,
         };
         let mut sending: zext_e2e_sender_options_t = std::mem::zeroed();
+        sending.struct_size = core::mem::size_of::<zext_e2e_sender_options_t>();
         zext_e2e_sender_options_default(&mut sending);
         sending.streams = INSTANCES;
         assert_eq!(
@@ -831,6 +833,7 @@ impl Keyed {
             "a sender of a stream per instance is made"
         );
         let mut receiving: zext_e2e_receiver_options_t = std::mem::zeroed();
+        receiving.struct_size = core::mem::size_of::<zext_e2e_receiver_options_t>();
         zext_e2e_receiver_options_default(&mut receiving);
         receiving.streams = INSTANCES;
         assert_eq!(
@@ -1051,6 +1054,7 @@ impl MessagePayload {
             zext_payload_schema_loan,
         };
         let options = zext_message_payload_options_t {
+            struct_size: core::mem::size_of::<zext_message_payload_options_t>(),
             storage: storage.as_mut_ptr(),
             storage_len: storage.len(),
             fields: PAYLOAD_FIELDS,
@@ -1241,6 +1245,7 @@ impl Replay {
             "the replay cache's publisher is declared"
         );
         let shape = zext_replay_shape_t {
+            struct_size: core::mem::size_of::<zext_replay_shape_t>(),
             frame_max: pipe_pair::PAYLOAD.len(),
             depth: 4,
             instances: 1,
@@ -1400,7 +1405,8 @@ impl Advanced {
 
     /// Undeclare the advanced subscriber and declare its successor, whose history asks the
     /// publisher's cache, and wait for it to hear what the cache answers. One advanced subscriber
-    /// stands on the session at a time, as many as the pico preset's sessions hold.
+    /// stands on the session at a time, as zenoh-pico's own advanced publish and subscribe test
+    /// holds one on a session.
     unsafe fn history(&mut self, pair: &Pair) {
         use wz_capi_pico::advanced::{
             ze_advanced_subscriber_move, ze_undeclare_advanced_subscriber,
@@ -1478,8 +1484,8 @@ struct Bench {
 
 /// The counts the bench's sessions hold at once, past the few a session opens with: the listener's
 /// subscriber, queryable and token on three keys, and the dialler's publisher, querier, composed
-/// declarations and each round's own entity beside them. Each is at most the pico preset's
-/// value, the bound a build of the preset holds a statement to.
+/// declarations and each round's own entity beside them. Each is at most the build's value, the
+/// bound a statement is held to: a config only lowers what a session opens with.
 unsafe fn bench_limits(config: &mut wz_capi_pico::z_owned_config_t) {
     assert_eq!(
         wz_capi_pico::zp_config_insert(
@@ -2085,8 +2091,8 @@ impl Bench {
     }
 
     /// Declare a publisher and undeclare it, on the listening session: the dialler holds the
-    /// publishers the other families go through, as many as a session of the pico preset holds
-    /// (`MAX_PUBLISHERS`), and the one this family declares would be past them.
+    /// publishers the other families go through, as many as its limits hold (`MAX_PUBLISHERS`), and
+    /// the one this family declares would be past them.
     unsafe fn publisher_declare(&self) {
         let ke = view(DATA_KEY);
         let mut publisher: z_owned_publisher_t = std::mem::zeroed();
@@ -2394,11 +2400,13 @@ unsafe fn config_document() {
 
 /// The open session pair a stage's rounds call through.
 ///
-/// The measured build holds two sessions open at once: the release profile is merged onto
-/// zenoh-pico's defconfig, which turns on `WZ_LIMITS_ZENOH_PICO`, and under it `HELD_SESSIONS` is 2
-/// (`deploy/Kconfig.limits:204-207`). Each pair a family needs is therefore opened only after the
-/// one before it is closed, and its windows open only once it is open and its route is made, so
-/// what one pair's open or close leaves running is never counted in another pair's rows.
+/// The measured build is the release profile merged onto zenoh-pico's defconfig, which turns on
+/// `WZ_LIMITS_ZENOH_PICO`; that switch states only zenoh-pico's own bounds and leaves
+/// `HELD_SESSIONS` at the build's value, while an MCU image of the pico C ABI states two
+/// (`deploy/zephyr-capi-pico/prj.conf`), so a stage holds no more than one pair open. Each pair a
+/// family needs is opened only after the one before it is closed, and its windows open only once
+/// it is open and its route is made, so what one pair's open or close leaves running is never
+/// counted in another pair's rows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Stage {
     /// Two sessions over the program's pipe, and every capability set up beside them.
@@ -2755,6 +2763,7 @@ impl TimeBasePair {
         };
         let mut time_base: Box<zext_owned_time_base_t> = Box::new(std::mem::zeroed());
         let calls = zext_time_base_t {
+            struct_size: core::mem::size_of::<zext_time_base_t>(),
             context: std::ptr::null_mut(),
             now_ns: Some(program_now_ns),
             drop: None,

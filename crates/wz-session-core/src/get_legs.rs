@@ -131,10 +131,27 @@ impl<F, H, P: crate::bounded::LaidOut, const N: usize> GetLegs<F, H, P, N> {
         rows: usize,
         count: crate::bounded::RowCount,
     ) -> crate::bounded::RegionLines<GET_LEGS_LINES> {
+        Self::places_of::<N>(at, rows, count)
+    }
+
+    /// [`Self::places`] for a relation whose rows are fewer than its bound: a region keeps `ROWS`
+    /// of them, a [`GetLegsRows`] of `ROWS`, and a plan lends it at most `ROWS`. What lets
+    /// relations of legs of several kinds be one type, each held to its own kind's rows.
+    pub const fn places_of<const ROWS: usize>(
+        at: usize,
+        rows: usize,
+        count: crate::bounded::RowCount,
+    ) -> crate::bounded::RegionLines<GET_LEGS_LINES> {
+        const {
+            assert!(
+                ROWS <= N,
+                "a relation is laid out no more rows than its bound"
+            );
+        }
         crate::bounded::RegionLines::EMPTY.seq(
-            crate::bounded::SeqPlace::of_room::<GetLeg<F, H>, N>(
+            crate::bounded::SeqPlace::of_room::<GetLeg<F, H>, ROWS>(
                 at.wrapping_add(core::mem::offset_of!(Self, legs)),
-                rows.wrapping_add(core::mem::offset_of!(GetLegsRows<F, H, N>, legs)),
+                rows.wrapping_add(core::mem::offset_of!(GetLegsRows<F, H, ROWS>, legs)),
             )
             .counted(count),
         )

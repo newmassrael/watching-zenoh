@@ -6,10 +6,18 @@
 Only Linux native CI opts in. Normal developer and cross builds keep the crate's
 own build. Cache identity includes the source checksum, recipe, host and compiler;
 restores verify the library digest and run a C++ version/codec probe before export.
+
+The store is `target/rocksdb-engine` under the artifact root (the hosted job's cache path), or
+`WZ_ROCKSDB_ENGINE_STORE`, which `nondefault_legs.py` sets to one directory per machine so that
+the batch and a new worktree reuse the engine. Several runs may share a store: an entry is built
+under a lock of its identity, published by rename, and a valid entry is never removed, since a
+run may be linking against it. The source is cargo's own download when its registry holds it.
 """
 from __future__ import annotations
 
 import argparse
+import contextlib
+import fcntl
 import hashlib
 import json
 import os
@@ -133,6 +141,25 @@ def check_member(member: tarfile.TarInfo) -> None:
         raise ValueError("unexpected archive member")
 
 
+def registry_crate(version: str) -> Path | None:
+    """The `.crate` cargo downloaded, if its registry cache holds it."""
+    home = Path(os.environ.get("CARGO_HOME") or Path.home() / ".cargo")
+    found = sorted(home.glob(f"registry/cache/*/librocksdb-sys-{version}.crate"))
+    return found[0] if found else None
+
+
+@contextlib.contextmanager
+def locked(path: Path):
+    """An exclusive lock on `path` while one run builds the entry it names."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o644)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
 def build(out: Path, expected: dict, jobs: int) -> None:
     # Build in a sibling staging directory: an interrupted compile cannot leave
     # a cache entry that appears complete. Source is authenticated before unpack.
@@ -141,9 +168,13 @@ def build(out: Path, expected: dict, jobs: int) -> None:
         work = Path(temp)
         archive = work / "source.crate"
         version = expected["version"]
-        run("curl", "--fail", "--location", "--retry", "3", "--max-time", "180",
-            f"https://static.crates.io/crates/librocksdb-sys/librocksdb-sys-{version}.crate",
-            "--output", str(archive))
+        cached = registry_crate(version)
+        if cached is not None:
+            shutil.copyfile(cached, archive)
+        else:
+            run("curl", "--fail", "--location", "--retry", "3", "--max-time", "180",
+                f"https://static.crates.io/crates/librocksdb-sys/librocksdb-sys-{version}.crate",
+                "--output", str(archive))
         if digest(archive) != expected["checksum"]:
             raise ValueError("librocksdb-sys archive does not match Cargo.lock")
         with tarfile.open(archive) as tar:
@@ -165,8 +196,10 @@ def build(out: Path, expected: dict, jobs: int) -> None:
         probe(stage, version)
         (stage / "engine.json").write_text(json.dumps(dict(
             identity=expected, library_sha256=digest(stage / "lib/librocksdb.so")), indent=2))
+        # Only an entry that failed `valid` under the caller's lock is here to replace; it goes
+        # with the staging directory, never a valid one.
         if out.exists():
-            shutil.rmtree(out)
+            out.rename(work / "stale")
         stage.rename(out)
 
 
@@ -181,13 +214,16 @@ def main() -> None:
     if args.key:
         print(key)
         return
-    out = artifact("target/rocksdb-engine") / key
+    store = os.environ.get("WZ_ROCKSDB_ENGINE_STORE")
+    out = (Path(store) if store else artifact("target/rocksdb-engine")) / key
     if not valid(out, expected):
         if args.verify:
             raise ValueError("engine cache absent, stale or corrupt")
         if args.jobs < 1:
             raise ValueError("--jobs must be positive")
-        build(out, expected, args.jobs)
+        with locked(out.parent / f"{key}.lock"):
+            if not valid(out, expected):
+                build(out, expected, args.jobs)
     probe(out, expected["version"])
     if args.verify:
         print("rocksdb-engine: version and all five codecs verified")

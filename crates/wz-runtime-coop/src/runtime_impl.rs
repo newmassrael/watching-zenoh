@@ -528,6 +528,15 @@ impl<C: ClockSource> CoopRuntime<C> {
         let state = claim.value().as_ptr();
         // SAFETY: the claim's place holds no state yet, and each field is written once through a
         // pointer to it, where it stays, so no frame moves the state there.
+        // A field added to the state and not written below would be read uninitialised. This names
+        // every field with no `..`, so adding one without naming it here does not compile.
+        let _every_field_is_written = |inner: &RuntimeInner<C>| {
+            let RuntimeInner {
+                executor: _,
+                timers: _,
+                clock: _,
+            } = inner;
+        };
         let inner = unsafe {
             ptr::addr_of_mut!((*state).executor).write(executor);
             ptr::addr_of_mut!((*state).timers).write(timers);
@@ -647,13 +656,12 @@ impl<C: ClockSource, D: ?Sized, K: LockKind> CoopRuntime<C, D, K> {
     /// How long from now until the earliest registered timer is due, in microseconds: 0 for one
     /// that already is, `None` when no timer is registered. A loop that wants to sleep until
     /// something is due asks here, in the one unit and the one clock it needs, rather than
-    /// reading the queue's absolute deadline and a clock of its own.
+    /// reading the queue's absolute deadline and a clock of its own. The clock is read only where a
+    /// timer is registered: a link's step asks after every unit of its input, mostly of a queue
+    /// that holds none.
     pub fn time_to_next_timer_us(&self) -> Option<u64> {
-        let now = self.inner.clock.now_us();
-        self.inner
-            .timers
-            .next_deadline_us()
-            .map(|deadline| deadline.saturating_sub(now))
+        let deadline = self.inner.timers.next_deadline_us()?;
+        Some(deadline.saturating_sub(self.inner.clock.now_us()))
     }
 
     /// Poll every currently-ready spawned task at most once.
@@ -1120,6 +1128,58 @@ mod tests {
         fn now_us(&self) -> u64 {
             self.now.load(Ordering::Acquire)
         }
+    }
+
+    /// A clock set by hand that counts its readings.
+    #[derive(Clone)]
+    struct ReadCountingClock {
+        now: Arc<AtomicU64>,
+        reads: Arc<AtomicU64>,
+    }
+
+    impl ReadCountingClock {
+        fn new() -> Self {
+            Self {
+                now: Arc::new(AtomicU64::new(0)),
+                reads: Arc::new(AtomicU64::new(0)),
+            }
+        }
+
+        fn set_us(&self, at: u64) {
+            self.now.store(at, Ordering::Release);
+        }
+
+        fn reads(&self) -> u64 {
+            self.reads.load(Ordering::Acquire)
+        }
+    }
+
+    impl ClockSource for ReadCountingClock {
+        fn now_us(&self) -> u64 {
+            self.reads.fetch_add(1, Ordering::AcqRel);
+            self.now.load(Ordering::Acquire)
+        }
+    }
+
+    /// The time to the next timer reads the clock only where a timer is registered: a runtime
+    /// with none answers `None` with no reading, as a link's step asks after every unit of its
+    /// input. With one registered it is the deadline less the clock's reading. CONTROL: the timer
+    /// is registered. Turned red by a reading made before the queue is asked.
+    #[test]
+    fn the_time_to_the_next_timer_reads_no_clock_where_none_is_registered() {
+        let clock = ReadCountingClock::new();
+        let rt = CoopRuntime::try_new(clock.clone()).expect("the heap has room");
+        let before = clock.reads();
+        assert_eq!(rt.time_to_next_timer_us(), None);
+        assert_eq!(clock.reads(), before, "no timer, no reading of the clock");
+        clock.set_us(1_000);
+        assert!(
+            rt.timers()
+                .register(5_000, core::task::Waker::noop().clone()),
+            "CONTROL: the timer is registered"
+        );
+        assert_eq!(rt.time_to_next_timer_us(), Some(4_000));
+        assert_eq!(clock.reads(), before + 1, "one reading with a timer");
     }
 
     /// Default trivial clock for tests that do not care about time

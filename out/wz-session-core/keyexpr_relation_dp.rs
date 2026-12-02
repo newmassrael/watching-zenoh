@@ -16,6 +16,11 @@ use super::keyexpr_chunk_kind;
 use super::keyexpr_chunk_intersects;
 use super::keyexpr_chunk_includes;
 
+/// The digest of the document this unit is generated from (docs/adr/0174): a unit
+/// that names this one by its path is held to it where the two are compiled.
+#[allow(dead_code)]
+pub const SCE_DOCUMENT_DIGEST: u64 = 0xfd580feb56346aee;
+
 #[allow(clippy::all)]
 #[allow(unused_assignments)]
 pub fn keyexpr_relation_dp(r: &[u8], c: &[u8], row_star: bool, col_star: bool, includes: bool, wild_single: bool, wild_dsl: bool) -> bool {

@@ -1235,6 +1235,7 @@ dependencies = [
  "wz-conformance-build",
  "wz-ext-pubsub",
  "wz-host-sync",
+ "wz-msvc-runtime",
  "wz-node-time",
  "wz-runtime-posix",
  "wz-session-core",
@@ -1383,6 +1384,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "wz-link-cause"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "wz-msvc-runtime"
+version = "0.1.0"
+
+[[package]]
 name = "wz-node-time"
 version = "0.1.0"
 dependencies = [
@@ -1468,6 +1481,7 @@ dependencies = [
  "wz-codecs",
  "wz-ext-pubsub",
  "wz-host-net",
+ "wz-link-cause",
  "wz-node-time",
  "wz-routing-graph",
  "wz-runtime-core",
@@ -1493,6 +1507,7 @@ dependencies = [
  "sce-rust-runtime",
  "sha2",
  "wz-codecs",
+ "wz-link-cause",
  "wz-runtime-core",
  "zeroize",
 ]

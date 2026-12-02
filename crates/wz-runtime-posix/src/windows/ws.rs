@@ -100,20 +100,20 @@ wz_runtime_coop::with_heap_link_seams! {
                 std::thread::sleep(std::time::Duration::from_millis(1));
             }
             let (client, server) = (client.expect("the client"), server.expect("the server"));
-            let ends = client.sink.link_endpoints().expect("both ends");
+            let ends = client.sink().link_endpoints().expect("both ends");
             assert_eq!(ends.dst.as_str(), std::format!("ws/127.0.0.1:{port}"));
-            let ends = server.sink.link_endpoints().expect("both ends");
+            let ends = server.sink().link_endpoints().expect("both ends");
             assert_eq!(ends.src.as_str(), std::format!("ws/127.0.0.1:{port}"));
 
             assert_eq!(
-                client.sink.send_blocking(b"zenoh", Reliability::Reliable),
+                client.sink().send_blocking(b"zenoh", Reliability::Reliable),
                 LinkSendOutcome::Sent,
                 "the client's link takes the batch"
             );
             let mut got = None;
             for _ in 0..2_000 {
                 server
-                    .pump
+                    .pump()
                     .recv_with(&mut |bytes| got = Some(std::vec::Vec::from(bytes)));
                 if got.is_some() {
                     break;

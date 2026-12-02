@@ -149,13 +149,12 @@ impl core::fmt::Display for HostError {
 impl core::error::Error for HostError {}
 
 /// What every callback and job of one subscriber shares.
+// `repr(C)`, the parts the build sizes last (the key's room, then the span held back): every
+// field the subscriber's code reads lies at the same offset whatever their capacities (R4800).
+#[repr(C)]
 struct Shared<E: EngineHolder> {
     /// Held weakly: the engine holds the callbacks that hold this.
     engine: E::Handle,
-    /// The bytes the machine holds samples back in, which it names by their address
-    /// ([`State::write_in`]): a record staged to be handed on is read here, where it lies, with no
-    /// lock held ([`hand_machine`]).
-    span: UnsafeCell<PendingSpan>,
     /// The machine, the column of the subscription's row: walked by the engine under its lock,
     /// one walk at a time ([`walk_machine`]), so it keeps no lock of its own.
     state: UnsafeCell<State>,
@@ -169,8 +168,6 @@ struct Shared<E: EngineHolder> {
     handed: AtomicUsize,
     /// The subscription's row, whose column the machine is: its word, 0 until it is declared.
     row: AtomicU64,
-    /// The key expression this subscriber subscribes to, kept inline.
-    base_keyexpr: FixedKey,
     /// The destination of every get.
     dest: Locality,
     /// The timeout of every get, in milliseconds.
@@ -186,6 +183,12 @@ struct Shared<E: EngineHolder> {
     column_life: UnsafeCell<ColumnLife>,
     /// How the place goes back once the column's let-go drops the part ([`let_go_part`]).
     place_back: PlaceBack,
+    /// The key expression this subscriber subscribes to, kept inline.
+    base_keyexpr: FixedKey,
+    /// The bytes the machine holds samples back in, which it names by their address
+    /// ([`State::write_in`]): a record staged to be handed on is read here, where it lies, with no
+    /// lock held ([`hand_machine`]).
+    span: UnsafeCell<PendingSpan>,
 }
 
 /// How the place of a subscriber's part goes back once the part is dropped: a box of its own, or
@@ -215,7 +218,7 @@ impl<E: EngineHolder> Shared<E> {
         state: impl FnOnce(&mut MaybeUninit<State>, NonNull<PendingSpan>) -> &mut State,
         on_sample: OnSample,
         misses: MissHandlers,
-        base_keyexpr: FixedKey,
+        base_keyexpr: &str,
         dest: Locality,
         timeout_ms: u32,
         place_back: PlaceBack,
@@ -234,7 +237,10 @@ impl<E: EngineHolder> Shared<E> {
             });
             addr_of_mut!((*at).handed).write(AtomicUsize::new(0));
             addr_of_mut!((*at).row).write(AtomicU64::new(0));
-            addr_of_mut!((*at).base_keyexpr).write(base_keyexpr);
+            // Written where the part keeps it, the length the declaration admitted.
+            let key = addr_of_mut!((*at).base_keyexpr);
+            FixedKey::init_at(NonNull::new_unchecked(key));
+            let _ = (*key).write_str(base_keyexpr);
             addr_of_mut!((*at).dest).write(dest);
             addr_of_mut!((*at).timeout_ms).write(timeout_ms);
             addr_of_mut!((*at).late).write((None, None));
@@ -676,7 +682,8 @@ pub enum EntityRole {
 }
 
 impl EntityRole {
-    /// The plane an engine that refuses this entity as not built lacks, as a refusal names it.
+    /// The plane an engine lacks when it refuses this entity with [`Refusal::NotBuilt`], as a
+    /// refusal names it.
     pub fn plane(self) -> &'static str {
         match self {
             Self::Subscriber | Self::Heartbeat => "the engine has no subscribers",
@@ -774,7 +781,7 @@ impl<E: EngineHolder> EngineSubscriber<E> {
         options: AdvancedSubscriberOptions,
         callbacks: Callbacks,
     ) -> Result<Self, HostError> {
-        let base_keyexpr = admitted(engine, keyexpr.as_ref(), &options)?;
+        admitted(engine, keyexpr.as_ref(), &options)?;
         let layout = core::alloc::Layout::new::<Shared<E>>();
         // SAFETY: a part is never of size zero. Refused, the callbacks go with this call.
         let at = NonNull::new(unsafe { alloc::alloc::alloc(layout) }.cast::<Shared<E>>())
@@ -785,7 +792,7 @@ impl<E: EngineHolder> EngineSubscriber<E> {
             write_shared_part(
                 at,
                 engine,
-                base_keyexpr,
+                keyexpr.as_ref(),
                 &options,
                 callbacks,
                 PlaceBack::Boxed,
@@ -818,8 +825,8 @@ impl<E: EngineHolder> EngineSubscriber<E> {
         callbacks: Callbacks,
         core: LentCore<E>,
     ) -> Result<&'p mut Self, HostError> {
-        let base_keyexpr = match admitted(engine, keyexpr.as_ref(), options) {
-            Ok(base_keyexpr) => base_keyexpr,
+        match admitted(engine, keyexpr.as_ref(), options) {
+            Ok(()) => {}
             Err(refused) => {
                 drop(callbacks);
                 // Nothing was made: the place goes back now, once (`LentCore::new`).
@@ -836,7 +843,7 @@ impl<E: EngineHolder> EngineSubscriber<E> {
             write_shared_part(
                 at,
                 engine,
-                base_keyexpr,
+                keyexpr.as_ref(),
                 options,
                 callbacks,
                 PlaceBack::Lent {
@@ -972,8 +979,8 @@ impl<E: EngineHolder> EngineSubscriber<E> {
 
         // The key every publisher of the subscriber is detected on, written once for the two
         // subscriptions on it.
-        let key = crate::advanced_ke::publisher_detection_key(base);
-        let detection = key.as_ref().map(crate::advanced_ke::AdvKey::prefix);
+        let mut key = crate::advanced_ke::AdvKey::new();
+        let detection = crate::advanced_ke::publisher_detection_key(base, &mut key);
 
         // The late-publisher subscription, declared to replay the tokens already alive: the
         // startup get is a snapshot, and a publisher whose cache filled after it is met here.
@@ -1125,13 +1132,13 @@ impl<E: EngineHolder> EngineSubscriber<E> {
 }
 
 /// The checks a declaration makes before anything is made for it: the history bounds, as
-/// upstream's builder checks them, a session still open, and a key a session stores, which it
-/// answers kept inline.
+/// upstream's builder checks them, a session still open, and a key a session stores, which the
+/// part keeps inline ([`Shared::write_in`]).
 fn admitted<E: EngineHolder>(
     engine: &E,
     keyexpr: &str,
     options: &AdvancedSubscriberOptions,
-) -> Result<FixedKey, HostError> {
+) -> Result<(), HostError> {
     if let Some(history) = options.history.as_ref() {
         if history.sample_depth == Some(0) {
             return Err(HostError::HistoryBoundZero {
@@ -1145,9 +1152,12 @@ fn admitted<E: EngineHolder>(
     if engine.is_closed() {
         return Err(HostError::Refused("the session is closed"));
     }
-    fixed_key(keyexpr).ok_or(HostError::Refused(
-        "the key expression is longer than a session stores",
-    ))
+    if !FixedKey::fits(keyexpr.len()) {
+        return Err(HostError::Refused(
+            "the key expression is longer than a session stores",
+        ));
+    }
+    Ok(())
 }
 
 /// What a subscriber of `engine` on `base_keyexpr` shares among its callbacks and jobs, with the
@@ -1159,7 +1169,7 @@ fn admitted<E: EngineHolder>(
 unsafe fn write_shared_part<E: EngineHolder>(
     place: NonNull<Shared<E>>,
     engine: &E,
-    base_keyexpr: FixedKey,
+    base_keyexpr: &str,
     options: &AdvancedSubscriberOptions,
     callbacks: Callbacks,
     place_back: PlaceBack,
@@ -1300,24 +1310,19 @@ fn finish_get<E: EngineHolder>(shared: &Shared<E>, finish: Finish) {
 /// longest key a session stores, so a key past it is one no session would send.
 type FixedKey = FixedText<{ caps::MAX_KEYEXPR_BYTES }>;
 
-/// `text` as a key kept inline, or `None` when it is longer than a session stores.
-fn fixed_key(text: &str) -> Option<FixedKey> {
-    let mut key = FixedKey::new();
-    key.write_str(text).is_ok().then_some(key)
+// A key is written in `key`, where its holder keeps it, and never returned: a key's room is not
+// copied on the way (R4800).
+
+/// The key of the startup get, `<base>/@adv/**`, written in `key`.
+fn history_key(key: &mut FixedKey, base: &str) {
+    key.clear();
+    crate::advanced_ke::write_history_get_ke(key, base);
 }
 
-/// The key of the startup get, `<base>/@adv/**`.
-fn history_key(base: &str) -> FixedKey {
-    let mut key = FixedKey::new();
-    crate::advanced_ke::write_history_get_ke(&mut key, base);
-    key
-}
-
-/// The key of a get of one source's cache, `<base>/@adv/*/<zid>/<eid>/**`.
-fn recovery_key(base: &str, zid: &[u8], eid: u32) -> FixedKey {
-    let mut key = FixedKey::new();
-    crate::advanced_ke::write_recovery_get_ke(&mut key, base, zid, eid);
-    key
+/// The key of a get of one source's cache, `<base>/@adv/*/<zid>/<eid>/**`, written in `key`.
+fn recovery_key(key: &mut FixedKey, base: &str, zid: &[u8], eid: u32) {
+    key.clear();
+    crate::advanced_ke::write_recovery_get_ke(key, base, zid, eid);
 }
 
 /// Where a get of the subscriber is asked, as data: the key every get's one path writes or
@@ -1346,14 +1351,14 @@ fn ask<E: EngineHolder>(
     finish: Finish,
 ) {
     // Written where this call keeps it, for the two keys the subscriber derives.
-    let key;
+    let mut key = FixedKey::new();
     let keyexpr = match on {
         GetOn::History => {
-            key = history_key(shared.base());
+            history_key(&mut key, shared.base());
             key.finish()
         }
         GetOn::Source(zid, eid) => {
-            key = recovery_key(shared.base(), zid, eid);
+            recovery_key(&mut key, shared.base(), zid, eid);
             key.finish()
         }
         GetOn::Token(keyexpr) => Ok(keyexpr),

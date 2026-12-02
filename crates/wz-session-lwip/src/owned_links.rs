@@ -235,15 +235,17 @@ mod tests {
             matches!(links.open_acceptor(7571), Err(LinkOpenError::Exhausted)),
             "CONTROL: a second bind of the same port"
         );
+        // SAFETY: the copy is read while `held`, which holds its sink, lives.
+        let pumped = unsafe { held.pump().reference() };
         std::assert!(
             core::ptr::eq(
-                CellRef::as_ptr(&held.pump.reference()),
-                core::ptr::from_ref(&*held.sink)
+                CellRef::as_ptr(&pumped),
+                core::ptr::from_ref(&**held.sink())
             ),
             "the pump reads the link the sink owns"
         );
         // The pump, a reference, goes with the rest of the opened link here; the sink is kept.
-        let OpenedLink { sink, .. } = held;
+        let sink = held.into_sink();
         std::assert!(
             matches!(links.open_acceptor(7571), Err(LinkOpenError::Exhausted)),
             "the pump's reference let nothing go"

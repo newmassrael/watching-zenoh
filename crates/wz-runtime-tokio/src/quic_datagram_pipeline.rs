@@ -142,7 +142,7 @@ impl LinkDriver for QuicDatagramReadDriver {
         match self.connection.read_datagram().await {
             Ok(bytes) => LinkEvent::Rx(frame_of_datagram(bytes)),
             Err(_) => LinkEvent::Lost {
-                cause: LostCause::OsError,
+                cause: LostCause::OsError(0),
             },
         }
     }

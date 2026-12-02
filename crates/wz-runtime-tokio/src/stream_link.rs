@@ -667,6 +667,10 @@ impl StreamReadDriver<crate::link_pipeline::TcpRead> {
     /// writer reads, a certificate's expiry raced against the read; so is one whose descriptor
     /// cannot be duplicated. The driver is left holding the socket it read and none of the bytes
     /// it held: it is not polled again, and is let go of with the session.
+    // TCP-TUNING-NOT-A-LINK: a second descriptor of the link's own socket, made by
+    // `TcpRead::std_stream` and read by the thread the link's read is handed to. It carries
+    // TCP_NODELAY and the buffer sizes the link's dial or accept set, because they belong to the
+    // socket, and it is no link of its own.
     #[cfg(unix)]
     pub fn hand_over(&mut self) -> Option<(std::net::TcpStream, Vec<u8>)> {
         if self.lowlatency.load(Ordering::Acquire)

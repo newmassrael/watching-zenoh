@@ -117,6 +117,9 @@ class Unit:
     targets: tuple[str, ...] = LIB
     lanes: frozenset = MEASURED
     filters: tuple[str, ...] = ()
+    # What the unit's build is run with besides its arguments, each `NAME=value`: a form the build
+    # script chooses by the environment (`WZ_COOP_VALUE_LOCKS`), which no feature names.
+    env: tuple[str, ...] = ()
 
 
 UNITS: tuple[Unit, ...] = (
@@ -146,6 +149,13 @@ UNITS: tuple[Unit, ...] = (
     Unit("lent-records", "wz-session-core", "args", ("--no-default-features", "--features", LENT_RECORDS),
          lanes=MIRI, filters=("lent_tests",)),
     Unit("lane-arena", "wz-capi-coop", "args", (), lanes=MIRI, filters=("tests::lane::", "tests::arena::")),
+    # The same tables in the form whose links run as tasks of one set (`wz_round`: several
+    # threads, no lock of a value's own), where a link's transmit half, batching as every build of
+    # the engine does, resolves its link through the session's gate table as it is dropped: the
+    # lifetime of a gate a place outlives its link on is read by the interpreter, not only by a
+    # native run.
+    Unit("lane-arena-round", "wz-capi-coop", "args", ("--features", "threads"), lanes=MIRI,
+         filters=("tests::arena::",), env=("WZ_COOP_VALUE_LOCKS=off",)),
     Unit("host-os", "wz-capi-port", "args", (), lanes=MIRI, filters=("os::",)),
 )
 
@@ -321,7 +331,8 @@ def resolution_env(environ: object) -> dict[str, str]:
 
 
 def unit_line(unit: Unit, cargo_args: tuple[str, ...]) -> str:
-    fields = (unit.unit, unit.crate, " ".join((*cargo_args, *unit.targets)), " ".join(unit.filters))
+    fields = (unit.unit, unit.crate, " ".join((*cargo_args, *unit.targets)), " ".join(unit.filters),
+              " ".join(unit.env))
     for value in fields:
         if "|" in value or "\n" in value:
             raise Refused(f"unit {unit.unit} of {unit.crate} carries a separator in {value!r}")
@@ -398,7 +409,9 @@ def selftest() -> int:
     # A unit's line: its targets after its features, its filters last, and a separator refused.
     line = unit_line(Unit("u", "wz-capi-coop", "args", filters=("tests::lane::", "os::")),
                      ("--features", "a,b"))
-    assert line == "u|wz-capi-coop|--features a,b --lib|tests::lane:: os::", line
+    assert line == "u|wz-capi-coop|--features a,b --lib|tests::lane:: os::|", line
+    line = unit_line(Unit("u", "c", "args", filters=("f",), env=("A=1", "B=2")), ())
+    assert line == "u|c|--lib|f|A=1 B=2", line
     try:
         unit_line(Unit("u", "c", "args"), ("--features", "a|b"))
     except Refused:

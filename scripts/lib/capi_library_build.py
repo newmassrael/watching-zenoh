@@ -1,0 +1,508 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+# SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+"""R4828 (debt-capi-library-build-not-reusable-by-pinning-repo) -- the build of a pico C library a
+repository that pins wz makes over `wz-capi-pico` under its own name, resolved from wz's own
+definitions (docs/design/capi-library-shipping.md section 5).
+
+    capi_library_build.py --print --manifest-path CARGO_TOML --crate PACKAGE --target TRIPLE
+                          [--with-config NAME]... PRESET...
+    capi_library_build.py --selftest
+
+`--print` prints the build: the cargo command on the first line, as one shell-quoted line, then one
+`NAME=value` line for each limit and policy the presets give (`WZ_LIMIT_*`, `WZ_POLICY_*`), which the
+build's environment carries. `CARGO_TOML` is the pinning repository's manifest, `PACKAGE` its crate
+whose cdylib is the library, `PRESET` a preset file by its path: a profile of wz's
+`configs/profiles/` or the repository's own, resolved by wz's Kconfig interpreter as
+`wz_config.py --resolve-build` resolves it. Nothing of the build is copied into the repository:
+
+* the profile and the flags are wz's configuration file, named by its path in the pinned checkout
+  (`crates/.cargo/capi-nostd.toml`, which defines the profile `capi-nostd`);
+* the ship rule of `build_normalization.py` is written for the build into the repository's target
+  directory and named beside it;
+* a configuration `--with-config` names (`capi-discard-unwind-tables`, `capi-run-text`,
+  `capi-packed-relocs`) is named by its path when it names no file by a relative path, and else
+  rendered into the target directory with each such path made absolute, since a linker script it
+  names is found from the directory cargo runs the linker in, the pinning repository's;
+* the features are spelled through the crate's own dependency key on `wz-capi-pico`, read from
+  `cargo metadata`;
+* the build script and the library root are the crate's own, one call and three items
+  (`wz_cdylib_build::emit_pico_library`, `abi::c_library_runtime!`).
+
+The build command is `cargo_command`, which wz's own packages build their libraries with too
+(`pico_windows_package.py`), so the command a repository runs and the one wz's release runs are one
+composition. It finds wz's checkout through `cargo metadata` of the repository (the directory of the package
+`wz-capi-pico`), so a git pin and a path pin are read alike, and refuses, by name: a crate that is no
+member, whose cdylib target is not the library, or that does not depend on `wz-capi-pico`; a
+toolchain other than wz's pin (`rust-toolchain.toml`); a package of the library's graph whose
+version is not the one `crates/Cargo.lock` resolves, since the library is wz's only when its graph
+is; and a package wz patches (`[patch.crates-io]`) in the graph, which a dependency's patches do not
+reach. Exit 0 on success, 2 on a refusal.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import pathlib
+import re
+import shlex
+import subprocess
+import sys
+import tempfile
+from collections.abc import Mapping
+from dataclasses import dataclass
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import build_normalization  # noqa: E402  (the ship rule and the library's graph)
+import wz_config  # noqa: E402  (the presets' features, limits and policies)
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+CRATES = ROOT / "crates"
+#: The ABI crate a pinning repository's library is built over.
+ABI_CRATE = "wz-capi-pico"
+#: The profile of the library, which `NOSTD_CONFIG` defines.
+PROFILE = "capi-nostd"
+NOSTD_CONFIG = CRATES / ".cargo" / "capi-nostd.toml"
+#: The configurations a build may add, by the name `--with-config` takes.
+EXTRA_CONFIGS = ("capi-discard-unwind-tables", "capi-run-text", "capi-packed-relocs")
+#: How a configuration names a linker script: by a path from the directory cargo runs the linker
+#: in, which is wz's `crates/` for a member of wz's workspace.
+SCRIPT_PATH_RE = re.compile(r"(-T,)(wz-capi-pico/link/[A-Za-z0-9_.-]+)")
+TOOLCHAIN_FILE = ROOT / "rust-toolchain.toml"
+#: Where the build's rendered files go, under the repository's target directory.
+RENDERED_DIR = "wz-capi-build"
+#: The feature of a pinning repository's crate that reaches every feature of the ABI crate, never
+#: built: cargo resolves the lockfile with the crate's own features alone, so without it the
+#: packages a preset's features bring are missing from the lock and resolved at their newest
+#: versions on every build, which nothing writes down.
+LOCK_FEATURE = "wz-lock"
+
+
+class Refusal(Exception):
+    """The build cannot be resolved as asked."""
+
+
+def run(cmd: list[str], cwd: pathlib.Path) -> str:
+    proc = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, encoding="utf-8")
+    if proc.returncode != 0:
+        raise Refusal(f"{' '.join(cmd[:3])} failed ({proc.returncode}): {proc.stderr.strip()[-400:]}")
+    return proc.stdout
+
+
+# ---------------------------------------------------------------------------
+# Pure pieces (the selftest drives them)
+# ---------------------------------------------------------------------------
+
+
+def member(metadata: Mapping, name: str) -> dict:
+    """The workspace member named `name` of `metadata`, refused when there is none."""
+    found = [p for p in metadata.get("packages", [])
+             if p["name"] == name and p["id"] in metadata.get("workspace_members", [])]
+    if len(found) != 1:
+        raise Refusal(f"{name} is no member of the workspace")
+    return found[0]
+
+
+def library_name(pkg: Mapping) -> str:
+    """The name of the crate's cdylib target, the library's; refused when it has none."""
+    names = [t["name"] for t in pkg.get("targets", []) if "cdylib" in t.get("kind", [])]
+    if len(names) != 1:
+        raise Refusal(f"{pkg['name']} has {len(names)} cdylib target(s), not one: the library is the "
+                      "crate's cdylib")
+    return names[0]
+
+
+def dependency_key(pkg: Mapping) -> str:
+    """The key under which the crate depends on `ABI_CRATE` (its rename, or the name), which its
+    features are named through; refused when it does not."""
+    keys = [d.get("rename") or d["name"] for d in pkg.get("dependencies", [])
+            if d["name"] == ABI_CRATE and d.get("kind") is None]
+    if not keys:
+        raise Refusal(f"{pkg['name']} does not depend on {ABI_CRATE}, whose library it builds")
+    return keys[0]
+
+
+def lock_feature_findings(pkg: Mapping, key: str, abi_features: list[str]) -> list[str]:
+    """What keeps the crate's lockfile from holding every package a preset's build can bring: no
+    `LOCK_FEATURE`, or one that misses a feature of the ABI crate (each named through `key`)."""
+    reached = pkg.get("features", {}).get(LOCK_FEATURE)
+    if reached is None:
+        return [f"{pkg['name']} has no feature {LOCK_FEATURE} reaching every feature of {ABI_CRATE}, so its "
+                "lock cannot hold what a preset's build brings"]
+    missing = [f for f in abi_features if f"{key}/{f}" not in reached]
+    return [f"{pkg['name']}'s {LOCK_FEATURE} misses {', '.join(missing)}"] if missing else []
+
+
+def abi_features(metadata: Mapping) -> list[str]:
+    """The features of the ABI crate, `default` apart, in name order."""
+    found = [p for p in metadata.get("packages", []) if p["name"] == ABI_CRATE]
+    return sorted(f for f in (found[0].get("features", {}) if found else {}) if f != "default")
+
+
+def wz_checkout(metadata: Mapping) -> pathlib.Path:
+    """The checkout of wz the repository pins: two directories above `ABI_CRATE`'s manifest."""
+    found = [p for p in metadata.get("packages", []) if p["name"] == ABI_CRATE]
+    if len(found) != 1:
+        raise Refusal(f"{ABI_CRATE} is {len(found)} package(s) of the build's graph, not one")
+    return pathlib.Path(found[0]["manifest_path"]).parents[2]
+
+
+def respelled(args: list[str], key: str) -> list[str]:
+    """wz's cargo arguments of a pico build (`wz_config.build_of`), whose features are the ABI
+    crate's own (`os-host`) or named through wz's key on it (`abi/os-host`), with each feature
+    named through the crate's dependency key `key` instead: the crate built is the library's, which
+    declares none of them itself."""
+    out: list[str] = []
+    listing = False
+    for arg in args:
+        if listing:
+            arg = ",".join(key + "/" + f.split("/", 1)[-1] for f in arg.split(",") if f)
+        listing = arg == "--features"
+        out.append(arg)
+    return out
+
+
+def toolchain_finding(version: str, pinned: str) -> str | None:
+    """A finding when the `rustc -vV` text `version` is not of the release `pinned`."""
+    release = next((line.split(":", 1)[1].strip() for line in version.splitlines()
+                    if line.startswith("release:")), None)
+    if release == pinned:
+        return None
+    return f"the toolchain is rustc {release or 'unknown'}, and wz is built with {pinned} (rust-toolchain.toml)"
+
+
+def pinned_channel(text: str) -> str:
+    """The channel of a `rust-toolchain.toml`."""
+    match = re.search(r'^channel\s*=\s*"([^"]+)"', text, re.M)
+    if not match:
+        raise Refusal("rust-toolchain.toml names no channel")
+    return match.group(1)
+
+
+def lock_packages(text: str) -> set[tuple[str, str]]:
+    """The (name, version) of every package a `Cargo.lock` resolves."""
+    out: set[tuple[str, str]] = set()
+    name = None
+    for line in text.splitlines():
+        line = line.strip()
+        if line == "[[package]]":
+            name = None
+        elif line.startswith("name = "):
+            name = line.split("=", 1)[1].strip().strip('"')
+        elif line.startswith("version = ") and name is not None:
+            out.add((name, line.split("=", 1)[1].strip().strip('"')))
+            name = None
+    return out
+
+
+def tree_packages(text: str) -> list[tuple[str, str, bool]]:
+    """(name, version, from a registry) of every package `cargo tree --prefix none --format {p}`
+    prints, each once in the order printed: a path or git package prints its source in parentheses
+    after the version, a registry package nothing but the marks `(*)` and `(proc-macro)`."""
+    out: dict[tuple[str, str], bool] = {}
+    for line in text.splitlines():
+        words = line.split()
+        if len(words) < 2 or not words[1].startswith("v"):
+            continue
+        local = any(w.startswith("(") and w not in ("(*)", "(proc-macro)") for w in words[2:])
+        out.setdefault((words[0], words[1][1:]), not local)
+    return [(name, version, registry) for (name, version), registry in out.items()]
+
+
+def lock_findings(graph: list[tuple[str, str, bool]], wz_lock: set[tuple[str, str]]) -> list[str]:
+    """A registry package of the library's graph (`tree_packages`) at a version wz's lock does not
+    resolve: the library would be built from another graph than wz's. wz's own packages, from its
+    checkout, are not read."""
+    return [f"{name} {version} is not the version crates/Cargo.lock resolves"
+            for name, version, registry in graph if registry and (name, version) not in wz_lock]
+
+
+def patched_names(manifest: str) -> set[str]:
+    """The packages a manifest's `[patch.crates-io]` table replaces."""
+    out: set[str] = set()
+    inside = False
+    for line in manifest.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("["):
+            inside = stripped == "[patch.crates-io]"
+            continue
+        match = re.match(r"^([A-Za-z0-9_-]+)\s*=", stripped) if inside else None
+        if match:
+            out.add(match.group(1))
+    return out
+
+
+def rendered_config(text: str, crates: pathlib.Path) -> str:
+    """A configuration's text with each linker script it names by a path from wz's `crates/` named
+    by its absolute path."""
+    return SCRIPT_PATH_RE.sub(lambda m: m.group(1) + (crates / m.group(2)).as_posix(), text)
+
+
+def cargo_command(manifest: pathlib.Path, crate: str, target: str, configs: list[pathlib.Path | str],
+                  feature_args: list[str], *, profile: str | None = PROFILE, tool: str = "build",
+                  target_dir: pathlib.Path | None = None, message_format: str | None = None,
+                  rustc_args: tuple[str, ...] = ()) -> list[str]:
+    """The cargo command that builds the library `crate` of the workspace of `manifest` for
+    `target`: locked to its lock, by `profile` (the dev profile when None), each configuration of
+    `configs` named in order (a file's path, or a `KEY=VALUE` of cargo's), and the features of
+    `feature_args`; `tool` `rustc` hands `rustc_args` to the library's own compile. The one
+    composition of the library's build, wz's packages and a pinning repository's alike."""
+    argv = ["cargo", tool, "--manifest-path", str(manifest), "-p", crate, "--lib", "--locked"]
+    if profile is not None:
+        argv += ["--profile", profile]
+    for config in configs:
+        argv += ["--config", str(config)]
+    argv += ["--target", target, *feature_args]
+    if target_dir is not None:
+        argv += ["--target-dir", str(target_dir)]
+    if message_format is not None:
+        argv += [f"--message-format={message_format}"]
+    if rustc_args:
+        if tool != "rustc":
+            raise Refusal("arguments of the library's own compile are handed by `cargo rustc` alone")
+        argv += ["--", *rustc_args]
+    return argv
+
+
+@dataclass(frozen=True)
+class LibraryCrate:
+    """The crate whose cdylib is the library, as `library_crate` read and held it."""
+    manifest: pathlib.Path
+    crate: str
+    library: str
+    key: str
+    metadata: dict
+
+
+# ---------------------------------------------------------------------------
+# The resolution
+# ---------------------------------------------------------------------------
+
+
+def library_crate(manifest: pathlib.Path, crate: str, target: str, library: str | None = None) -> LibraryCrate:
+    """The library crate `crate` of the workspace of `manifest` for `target`, held to what its build
+    needs (module doc): a member whose cdylib is the library (`library` when it is named), which
+    depends on `ABI_CRATE` from this checkout, built by wz's toolchain, and, outside wz's own
+    workspace, whose `LOCK_FEATURE` reaches every feature of the ABI crate."""
+    workspace = manifest.parent
+    metadata = json.loads(run(["cargo", "metadata", "--format-version", "1", "--all-features",
+                               "--filter-platform", target, "--manifest-path", str(manifest)], workspace))
+    pkg = member(metadata, crate)
+    name = library_name(pkg)
+    if library is not None and name != library:
+        raise Refusal(f"{crate}'s library target is {name}, not {library}: a library is named by its target, "
+                      "never renamed after the link")
+    key = dependency_key(pkg)
+    checkout = wz_checkout(metadata)
+    if checkout.resolve() != ROOT.resolve():
+        raise Refusal(f"the repository pins wz at {checkout}, and this command is that checkout's own: "
+                      f"run {checkout / 'scripts' / 'lib' / pathlib.Path(__file__).name}")
+    finding = toolchain_finding(run(["rustc", "-vV"], workspace), pinned_channel(TOOLCHAIN_FILE.read_text("utf-8")))
+    if finding:
+        raise Refusal(finding)
+    # wz's own workspace has the ABI crate as a member, whose every feature its lock resolves.
+    if workspace.resolve() != CRATES.resolve():
+        findings = lock_feature_findings(pkg, key, abi_features(metadata))
+        if findings:
+            raise Refusal("; ".join(findings))
+    return LibraryCrate(manifest, crate, name, key, metadata)
+
+
+def graph_refusal(lib: LibraryCrate, target: str, feature_args: list[str]) -> None:
+    """Refuse the build of `lib` with `feature_args` when its graph, as that build asks it, is not
+    wz's: a registry package at a version wz's lock does not hold, or a package wz patches."""
+    graph = tree_packages(run(["cargo", "tree", "--manifest-path", str(lib.manifest), "-p", lib.crate,
+                               *feature_args, "--target", target, "-e", "normal,build", "--prefix", "none",
+                               "--format", "{p}"], lib.manifest.parent))
+    findings = lock_findings(graph, lock_packages((CRATES / "Cargo.lock").read_text("utf-8")))
+    patched = patched_names((CRATES / "Cargo.toml").read_text("utf-8"))
+    findings += [f"{name} is a package wz patches ([patch.crates-io]), which reaches no dependent"
+                 for name, _, _ in graph if name in patched]
+    if findings:
+        raise Refusal("; ".join(findings))
+
+
+def extra_configs(extra: list[str], out_dir: pathlib.Path) -> list[pathlib.Path]:
+    """The configurations `--with-config` names, each by its path, or rendered into `out_dir` with
+    its linker scripts named by their absolute path (`rendered_config`)."""
+    configs = []
+    for name in extra:
+        if name not in EXTRA_CONFIGS:
+            raise Refusal(f"{name} is not a configuration a build adds ({', '.join(EXTRA_CONFIGS)})")
+        text = (CRATES / ".cargo" / f"{name}.toml").read_text("utf-8")
+        rendered = rendered_config(text, CRATES)
+        if rendered == text:
+            configs.append(CRATES / ".cargo" / f"{name}.toml")
+        else:
+            path = out_dir / f"{name}.toml"
+            path.write_text(rendered, encoding="utf-8", newline="\n")
+            configs.append(path)
+    return configs
+
+
+def resolve(manifest: pathlib.Path, crate: str, target: str, presets: list[pathlib.Path],
+            extra: list[str], env: Mapping[str, str] | None = None) -> tuple[list[str], list[str]]:
+    """The cargo command and the `NAME=value` environment lines of the library `crate` of the
+    workspace of `manifest` built for `target` from `presets` (module doc)."""
+    env = os.environ if env is None else env
+    lib = library_crate(manifest, crate, target)
+    try:
+        args, env_lines = wz_config.build_of(wz_config.load_decl(), "pico", presets)
+    except wz_config.PresetError as err:
+        raise Refusal(f"the presets do not resolve: {err}") from err
+    feature_args = respelled(args, lib.key)
+    graph_refusal(lib, target, feature_args)
+    out_dir = pathlib.Path(lib.metadata["target_directory"]) / RENDERED_DIR
+    out_dir.mkdir(parents=True, exist_ok=True)
+    configs: list[pathlib.Path | str] = [NOSTD_CONFIG, *extra_configs(extra, out_dir)]
+    ship_config, _, _ = build_normalization.ship_remap(manifest, crate, target, out_dir, env)
+    configs.append(ship_config)
+    return cargo_command(manifest, crate, target, configs, feature_args), env_lines
+
+
+def selftest() -> int:
+    ok = 0
+    bad = 0
+
+    def expect(name: str, cond: bool) -> None:
+        nonlocal ok, bad
+        if cond:
+            ok += 1
+        else:
+            bad += 1
+            print(f"  capi-library-build selftest FAIL: {name}", file=sys.stderr)
+
+    def refused(call, why: str) -> bool:
+        try:
+            call()
+        except Refusal as err:
+            return why in str(err)
+        return False
+
+    lib = {"id": "p", "name": "pinned-lib",
+           "targets": [{"name": "pinned_pico", "kind": ["cdylib", "staticlib"]}],
+           "dependencies": [{"name": ABI_CRATE, "rename": "abi", "kind": None},
+                            {"name": "wz-cdylib-build", "rename": None, "kind": "build"}]}
+    metadata = {"workspace_members": ["p"],
+                "packages": [lib, {"id": "a", "name": ABI_CRATE,
+                                   "manifest_path": "/c/git/checkouts/wz-1/abc/crates/wz-capi-pico/Cargo.toml"}]}
+    expect("the crate is the workspace's member, its library its cdylib, its key its dependency's",
+           member(metadata, "pinned-lib") is lib and library_name(lib) == "pinned_pico"
+           and dependency_key(lib) == "abi")
+    expect("a dependency without a rename is named by the package",
+           dependency_key({"name": "x", "dependencies": [{"name": ABI_CRATE, "kind": None}]}) == ABI_CRATE)
+    expect("a crate no member names, one with no cdylib and one that does not depend on the ABI crate "
+           "are refused, by name",
+           refused(lambda: member(metadata, "other"), "no member")
+           and refused(lambda: library_name({"name": "x", "targets": [{"name": "x", "kind": ["lib"]}]}),
+                       "0 cdylib")
+           and refused(lambda: dependency_key({"name": "x", "dependencies": [
+               {"name": ABI_CRATE, "kind": "dev"}]}), "does not depend"))
+    expect("wz's checkout is two directories above the ABI crate's manifest",
+           wz_checkout(metadata) == pathlib.Path("/c/git/checkouts/wz-1/abc"))
+    expect("wz's feature arguments, the ABI crate's own or named through wz's key, are named through "
+           "the crate's own key",
+           respelled(["--no-default-features", "--features", "os-host,peer"], "wzc")
+           == ["--no-default-features", "--features", "wzc/os-host,wzc/peer"]
+           and respelled(["--no-default-features", "--features", "abi/os-host,abi/peer"], "wzc")
+           == ["--no-default-features", "--features", "wzc/os-host,wzc/peer"]
+           and respelled(["--no-default-features"], "wzc") == ["--no-default-features"])
+    expect("the toolchain is held to wz's pin",
+           toolchain_finding("rustc 1.97.0 (x)\nrelease: 1.97.0\n", "1.97.0") is None
+           and "1.96.0" in (toolchain_finding("release: 1.96.0\n", "1.97.0") or "")
+           and pinned_channel('[toolchain]\nchannel = "1.97.0"\n') == "1.97.0")
+    lock = lock_packages('[[package]]\nname = "heapless"\nversion = "0.8.0"\nsource = "x"\n\n'
+                         '[[package]]\nname = "wz-a"\nversion = "0.1.0"\n')
+    expect("a lock's packages are read by name and version", lock == {("heapless", "0.8.0"), ("wz-a", "0.1.0")})
+    graph = tree_packages("pinned-lib v0.1.0 (/p)\nwz-a v0.1.0 (/c/git/checkouts/wz-1/abc/crates/wz-a)\n"
+                          "wz-b v0.1.0 (https://example.invalid/wz?rev=abc#abc)\nheapless v0.8.0\n"
+                          "sha2 v0.10.9\nheapless v0.8.0 (*)\nmacros v1.0.0 (proc-macro)\n")
+    expect("cargo tree's packages are read once each, a path or git source told from a registry",
+           graph == [("pinned-lib", "0.1.0", False), ("wz-a", "0.1.0", False), ("wz-b", "0.1.0", False),
+                     ("heapless", "0.8.0", True), ("sha2", "0.10.9", True), ("macros", "1.0.0", True)])
+    expect("a registry package at another version than wz's lock is a finding, wz's own packages are not",
+           lock_findings(graph, lock | {("macros", "1.0.0")})
+           == ["sha2 0.10.9 is not the version crates/Cargo.lock resolves"])
+    expect("the packages wz patches are read from its manifest's table alone",
+           patched_names('[dependencies]\nx = "1"\n[patch.crates-io]\nring = { path = "a" }\n'
+                         'socket2 = { path = "b" }\n[profile.release]\nlto = "thin"\n') == {"ring", "socket2"})
+    crates = pathlib.Path("/w/crates")
+    script = '"-C", "link-arg=-Wl,-T,wz-capi-pico/link/run-text.ld"'
+    expect("a configuration's linker script is named by its absolute path, nothing else moves",
+           rendered_config(script, crates) == '"-C", "link-arg=-Wl,-T,/w/crates/wz-capi-pico/link/run-text.ld"'
+           and rendered_config('rustflags = ["-C", "x"]', crates) == 'rustflags = ["-C", "x"]')
+    for name in EXTRA_CONFIGS:
+        expect(f"the configuration {name} is a file of this checkout", (CRATES / ".cargo" / f"{name}.toml").is_file())
+    expect("the profile is defined by the configuration the build names first",
+           "[profile.capi-nostd]" in NOSTD_CONFIG.read_text("utf-8"))
+    argv = cargo_command(pathlib.Path("/p/Cargo.toml"), "pinned-lib", "x86_64-unknown-linux-gnu",
+                         [pathlib.Path("/w/a.toml"), pathlib.Path("/w/b.toml")],
+                         ["--no-default-features", "--features", "abi/os-host"])
+    expect("a crate's lock feature reaches every feature of the ABI crate, or the build is refused",
+           lock_feature_findings({"name": "p", "features": {LOCK_FEATURE: ["abi/a", "abi/b"]}}, "abi", ["a", "b"])
+           == []
+           and "misses b" in lock_feature_findings({"name": "p", "features": {LOCK_FEATURE: ["abi/a"]}},
+                                                   "abi", ["a", "b"])[0]
+           and "has no feature" in lock_feature_findings({"name": "p", "features": {}}, "abi", ["a"])[0]
+           and abi_features({"packages": [{"name": ABI_CRATE, "features": {"default": [], "b": [], "a": []}}]})
+           == ["a", "b"])
+    expect("the command builds the crate's library by wz's profile and configurations, for the target",
+           argv == ["cargo", "build", "--manifest-path", "/p/Cargo.toml", "-p", "pinned-lib", "--lib", "--locked",
+                    "--profile", PROFILE, "--config", str(pathlib.Path("/w/a.toml")),
+                    "--config", str(pathlib.Path("/w/b.toml")), "--target", "x86_64-unknown-linux-gnu",
+                    "--no-default-features", "--features", "abi/os-host"])
+    package_argv = cargo_command(pathlib.Path("/p/Cargo.toml"), "pinned-lib", "x86_64-pc-windows-msvc",
+                                 ["k='v'"], ["--features", "abi/os-host"], profile=None, tool="rustc",
+                                 target_dir=pathlib.Path("/t"), message_format="json",
+                                 rustc_args=("-C", "link-arg=/Brepro"))
+    expect("a package's build is the same command by `cargo rustc`: the dev profile when it names none, "
+           "an inline configuration, its target directory, its messages and the library's own arguments",
+           package_argv[:2] == ["cargo", "rustc"] and "--profile" not in package_argv
+           and package_argv[package_argv.index("--config") + 1] == "k='v'" and "--locked" in package_argv
+           and package_argv[package_argv.index("--target-dir") + 1] == str(pathlib.Path("/t"))
+           and "--message-format=json" in package_argv
+           and package_argv[-3:] == ["--", "-C", "link-arg=/Brepro"])
+    expect("the library's own arguments are refused to a `cargo build`, which hands them to no compile",
+           refused(lambda: cargo_command(pathlib.Path("/p/Cargo.toml"), "p", "t", [], [], rustc_args=("-x",)),
+                   "cargo rustc"))
+    with tempfile.TemporaryDirectory() as tmp:
+        out = pathlib.Path(tmp) / "run.txt"
+        out.write_text(shlex.join(argv) + "\n", encoding="utf-8")
+        expect("the command is printed as one shell line that reads back to itself",
+               shlex.split(out.read_text(encoding="utf-8")) == argv)
+    print(f"  capi-library-build selftest: {ok}/{ok + bad} arm(s) pass")
+    return 0 if bad == 0 else 1
+
+
+def main(argv: list[str]) -> int:
+    ap = argparse.ArgumentParser(description="The build of a pinning repository's pico C library (module doc).")
+    mode = ap.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--print", action="store_true")
+    mode.add_argument("--selftest", action="store_true")
+    ap.add_argument("--manifest-path", type=pathlib.Path)
+    ap.add_argument("--crate")
+    ap.add_argument("--target")
+    ap.add_argument("--with-config", action="append", default=[], metavar="NAME")
+    ap.add_argument("presets", nargs="*", type=pathlib.Path)
+    args = ap.parse_args(argv)
+    if args.selftest:
+        return selftest()
+    if not (args.manifest_path and args.crate and args.target and args.presets):
+        ap.error("--print takes --manifest-path, --crate, --target and one preset or more")
+    try:
+        cmd, env_lines = resolve(args.manifest_path.resolve(), args.crate, args.target,
+                                 [p.resolve() for p in args.presets], args.with_config)
+    except (Refusal, build_normalization.NormalizationError, OSError) as err:
+        print(f"  capi-library-build REFUSED: {err}", file=sys.stderr)
+        return 2
+    print(shlex.join(cmd))
+    for line in env_lines:
+        print(line)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

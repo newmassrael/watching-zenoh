@@ -867,6 +867,7 @@ dependencies = [
  "wz-capi-port",
  "wz-codecs",
  "wz-conformance-build",
+ "wz-msvc-runtime",
  "wz-runtime-zephyr",
  "wz-session-core",
 ]
@@ -932,6 +933,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "wz-link-cause"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "windows-sys",
+]
+
+[[package]]
 name = "wz-link-lwip"
 version = "0.1.0"
 dependencies = [
@@ -939,6 +948,10 @@ dependencies = [
  "lwip-sys",
  "wz-runtime-core",
 ]
+
+[[package]]
+name = "wz-msvc-runtime"
+version = "0.1.0"
 
 [[package]]
 name = "wz-node-time"
@@ -984,6 +997,7 @@ dependencies = [
  "wz-codecs",
  "wz-ext-pubsub",
  "wz-host-net",
+ "wz-link-cause",
  "wz-node-time",
  "wz-runtime-core",
  "wz-session-core",
@@ -1014,6 +1028,7 @@ dependencies = [
  "sce-rust-runtime",
  "sha2",
  "wz-codecs",
+ "wz-link-cause",
  "wz-runtime-core",
  "zeroize",
 ]

@@ -350,10 +350,12 @@ impl QueryView for OwnGet<'_> {
 
 /// A plane that holds the Finals of at most `rows` queries at once, in rows lent from an arena
 /// the test leaks, or counted where the tables take their memory on use. Only the registry's tests
-/// ask one, for the state they make (`test_faces::state_of`), which a build that plans at the
-/// open makes, and one whose tables take their memory on use where its faces can depart.
+/// ask one, which a build that plans at the open runs, or one whose tables take their memory on
+/// use where its faces can depart, and only with the queryables a plane holds Finals for
+/// (`test_faces::state_of`).
 #[cfg(all(
     test,
+    feature = "queryable",
     any(
         wz_lent,
         all(wz_on_use, feature = "std", feature = "liveliness", feature = "listen")
@@ -373,7 +375,7 @@ pub(super) fn leaked_plane(rows: usize) -> Box<QueryPlane> {
 }
 
 /// The Finals of at most `rows` queries, in rows lent from an arena the test leaks.
-#[cfg(all(test, wz_lent))]
+#[cfg(all(test, wz_lent, feature = "queryable"))]
 fn leaked_holds(rows: usize) -> PlaneHolds {
     use wz_session_core::bounded::Arena;
     let held = Arena::table_bytes::<FinalHold>(rows)
@@ -393,6 +395,7 @@ fn leaked_holds(rows: usize) -> PlaneHolds {
 #[cfg(all(
     test,
     wz_on_use,
+    feature = "queryable",
     feature = "std",
     feature = "liveliness",
     feature = "listen"

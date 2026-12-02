@@ -1,0 +1,188 @@
+{
+  "v": 1,
+  "models": [
+    {
+      "module": "AppTransportService",
+      "decision": "zext_transport_t contract, crates/wz-capi-core/include/zext.h, \"the program's transport\"",
+      "abstract": true,
+      "runs": []
+    },
+    {
+      "module": "AppTransport",
+      "decision": "the table of a program transport's links, crates/wz-session-core/src/app_link_table.rs, as fixed 2026-12-01, with listeners and accepted links (2026-12-02)",
+      "parts": {
+        "SeeWritables": "TRUE",
+        "ResumeAtOffset": "TRUE",
+        "OneCallPerLink": "TRUE",
+        "RefuseTakesNothing": "TRUE",
+        "DrainedAtHalf": "TRUE",
+        "NoCloseOnGone": "TRUE",
+        "FreeWhenNoCallOut": "TRUE",
+        "ReleaseOwesNoDrained": "TRUE",
+        "AcceptOnlyOnUpListener": "TRUE",
+        "ReleaseAcceptedWithListener": "TRUE",
+        "ListenerCarriesNothing": "TRUE",
+        "OneLender": "TRUE",
+        "KeepLentRow": "TRUE"
+      },
+      "promise": "Refines",
+      "refines": "AppTransportService",
+      "progress": [
+        "Unblocks",
+        "DrainedTold",
+        "Forgotten",
+        "AcceptedLetGo"
+      ],
+      "runs": [
+        {
+          "config": "AppTransport.cfg",
+          "expect": "holds",
+          "states": 256833
+        },
+        {
+          "config": "AppTransport_datagram.cfg",
+          "expect": "holds",
+          "states": 245217
+        },
+        {
+          "config": "AppTransport_live.cfg",
+          "expect": "holds",
+          "states": 30241
+        },
+        {
+          "config": "AppTransport_two_links.cfg",
+          "expect": "holds",
+          "states": 667097
+        },
+        {
+          "config": "AppTransport_two_links_live.cfg",
+          "expect": "holds",
+          "states": 667097
+        },
+        {
+          "config": "AppTransport_accept.cfg",
+          "expect": "holds",
+          "states": 47938
+        },
+        {
+          "config": "AppTransport_accept_datagram.cfg",
+          "expect": "holds",
+          "states": 176166
+        },
+        {
+          "config": "AppTransport_accept_live.cfg",
+          "expect": "holds",
+          "states": 47938
+        },
+        {
+          "config": "AppTransport_coop.cfg",
+          "expect": "holds",
+          "states": 55000
+        },
+        {
+          "config": "AppTransport_coop_live.cfg",
+          "expect": "holds",
+          "states": 17209
+        },
+        {
+          "config": "AppTransport_without_see_writables.cfg",
+          "expect": "violates",
+          "invariant": "BlockedOwed",
+          "without": "SeeWritables",
+          "promise": "broken"
+        },
+        {
+          "config": "AppTransport_without_resume_at_offset.cfg",
+          "expect": "violates",
+          "invariant": "OffsetIsTaken",
+          "without": "ResumeAtOffset",
+          "promise": "broken"
+        },
+        {
+          "config": "AppTransport_without_one_call_per_link.cfg",
+          "expect": "violates",
+          "invariant": "OneCall",
+          "without": "OneCallPerLink",
+          "promise": "broken"
+        },
+        {
+          "config": "AppTransport_without_refuse_takes_nothing.cfg",
+          "expect": "violates",
+          "invariant": "HandedIsGiven",
+          "without": "RefuseTakesNothing",
+          "promise": "broken"
+        },
+        {
+          "config": "AppTransport_without_drained_at_half.cfg",
+          "expect": "violates",
+          "property": "Refines",
+          "without": "DrainedAtHalf",
+          "promise": "broken"
+        },
+        {
+          "config": "AppTransport_without_no_close_on_gone.cfg",
+          "expect": "violates",
+          "property": "Refines",
+          "without": "NoCloseOnGone",
+          "promise": "broken"
+        },
+        {
+          "config": "AppTransport_without_free_when_no_call_out.cfg",
+          "expect": "violates",
+          "invariant": "NothingOnFreed",
+          "without": "FreeWhenNoCallOut",
+          "promise": "broken"
+        },
+        {
+          "config": "AppTransport_without_release_owes_no_drained.cfg",
+          "expect": "violates",
+          "property": "Refines",
+          "without": "ReleaseOwesNoDrained",
+          "promise": "broken"
+        },
+        {
+          "config": "AppTransport_without_accept_only_on_up_listener.cfg",
+          "expect": "violates",
+          "property": "AcceptedLetGo",
+          "without": "AcceptOnlyOnUpListener",
+          "promise": "broken"
+        },
+        {
+          "config": "AppTransport_without_release_accepted_with_listener.cfg",
+          "expect": "violates",
+          "property": "Refines",
+          "without": "ReleaseAcceptedWithListener",
+          "promise": "broken"
+        },
+        {
+          "config": "AppTransport_without_listener_carries_nothing.cfg",
+          "expect": "violates",
+          "property": "Refines",
+          "without": "ListenerCarriesNothing",
+          "promise": "broken"
+        },
+        {
+          "config": "AppTransport_without_one_lender.cfg",
+          "expect": "violates",
+          "invariant": "OfferFromTaken",
+          "without": "OneLender",
+          "promise": "broken"
+        },
+        {
+          "config": "AppTransport_without_keep_lent_row.cfg",
+          "expect": "violates",
+          "invariant": "LentRowHeld",
+          "without": "KeepLentRow",
+          "promise": "broken"
+        },
+        {
+          "config": "AppTransport_counter_wraps.cfg",
+          "expect": "violates",
+          "invariant": "BlockedOwed",
+          "against": "WritableMark = \"counter\" at WrapAt = 2",
+          "promise": "broken"
+        }
+      ]
+    }
+  ]
+}

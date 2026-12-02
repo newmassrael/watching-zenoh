@@ -64,7 +64,7 @@ pub use crate::replay_round::ReplayRoundState as Phase;
 
 /// The id the round machine is built under (SCE ADR 0045: the host gives a machine its id). A
 /// constant, so the generated constructor never refuses it.
-const ROUND_SESSION_ID: SessionId = sce_rust_runtime::session_id!("wz-replay-round");
+const ROUND_SESSION_ID: SessionId = sce_rust_runtime::session_id!("replay-round");
 
 /// The header of a held sample's cell: its length (u32, little-endian).
 const HELD_HEADER: usize = 4;

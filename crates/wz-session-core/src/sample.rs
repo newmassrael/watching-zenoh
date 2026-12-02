@@ -490,7 +490,12 @@ const _: () = assert!(
 /// [`crate::caps::MAX_ENCODING_SCHEMA_BYTES`] bytes: what a place that holds an encoding past the
 /// call that named it keeps, so that keeping one takes no allocation. A longer schema is refused
 /// when it is kept ([`Self::of`]), never cut short.
+///
+/// The schema's room lies last and is read as a value ([`crate::bounded::room`]), so the fields
+/// before it lie at the same offsets and its code is one body for every
+/// `MAX_ENCODING_SCHEMA_BYTES` (R4800).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(C)]
 pub struct BoundedEncoding {
     packed_id: u32,
     /// The schema's length, `None` for an encoding that carries none (an empty schema is one).
@@ -523,26 +528,41 @@ impl BoundedEncoding {
     ) -> Result<&'room mut Self, SchemaPastBound> {
         let bytes = encoding.schema.unwrap_or_default();
         let past = SchemaPastBound { len: bytes.len() };
-        if bytes.len() > crate::caps::MAX_ENCODING_SCHEMA_BYTES {
+        let bound = crate::bounded::room::<{ crate::caps::MAX_ENCODING_SCHEMA_BYTES }>();
+        if bytes.len() > bound {
             return Err(past);
         }
         let len = u8::try_from(bytes.len()).map_err(|_| past)?;
-        let kept = room.write(Self {
-            packed_id: encoding.packed_id,
-            len: encoding.schema.map(|_| len),
-            schema: [0u8; crate::caps::MAX_ENCODING_SCHEMA_BYTES],
-        });
-        if let Some(at) = kept.schema.get_mut(..bytes.len()) {
-            at.copy_from_slice(bytes);
+        let at = room.as_mut_ptr();
+        // Only the bytes past the schema are cleared: a write of the whole room is a write of the
+        // build's length, which the compiler lays out apart for each length, where a write of the
+        // schema's run-time length is one body for all.
+        // SAFETY: `at` is valid for writes of a kept encoding, borrowed through `room`. Each field
+        // is written once through a pointer to it, the schema's room as the schema's bytes and then
+        // zeros to its end, which the check above holds within the room: the room then holds a whole
+        // kept encoding.
+        unsafe {
+            core::ptr::addr_of_mut!((*at).packed_id).write(encoding.packed_id);
+            core::ptr::addr_of_mut!((*at).len).write(encoding.schema.map(|_| len));
+            let schema = core::ptr::addr_of_mut!((*at).schema).cast::<u8>();
+            schema.copy_from_nonoverlapping(bytes.as_ptr(), bytes.len());
+            schema
+                .add(bytes.len())
+                .write_bytes(0, bound.wrapping_sub(bytes.len()));
+            Ok(room.assume_init_mut())
         }
-        Ok(kept)
     }
 
     /// The kept encoding, read where it lies.
     pub fn view(&self) -> EncodingRef<'_> {
         EncodingRef {
             packed_id: self.packed_id,
-            schema: self.len.and_then(|len| self.schema.get(..usize::from(len))),
+            // SAFETY: `len` was written by `write_into` with a schema it held within the room, so
+            // the first `len` bytes lie in `schema`; read without a compare with the room, which
+            // would be the build's length in the code.
+            schema: self.len.map(|len| unsafe {
+                core::slice::from_raw_parts(self.schema.as_ptr(), usize::from(len))
+            }),
         }
     }
 }

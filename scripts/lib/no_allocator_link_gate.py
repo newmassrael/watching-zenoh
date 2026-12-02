@@ -966,6 +966,10 @@ def eval_cfg(
             return False
         if name in ("unix", "windows", "miri", "loom"):
             return False
+        # Set only by Verus when it reads the contracts of SCE's proved files, never by a build
+        # (vendor/sce/Cargo.toml @ `check-cfg = ['cfg(loom)', 'cfg(verus_only)']`).
+        if name == "verus_only":
+            return False
         if name == "panic" or name == "overflow_checks":
             return False
         if build_cfgs is not None:
