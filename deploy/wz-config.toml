@@ -2263,10 +2263,14 @@ kconfig = "WZ_CAP_DECLARATION_REFUSAL_EXCLUDES"
 # and its return is a join whose transfer repairs what it missed. In neither form is a change taken
 # back from the destinations that took it, and a client's one link refusing a declaration fails it
 # whole in both, as zenoh-pico's client does. A behaviour of the cooperative engine's fan-out of a
-# change (`crates/wz-capi-coop/src/engine/replay.rs` @ `fn exclude_refusing`), not a door.
+# change (`crates/wz-capi-coop/src/engine/replay.rs` @ `fn exclude_refusing`), not a door. The
+# tokio engine's feature carries the name alone: a link that refuses an announcement there goes
+# untold and is not ended (`crates/wz-capi-core/src/faces.rs` @
+# `if let Some(sub) = announce_subscriber_on(&face.session, row, &keyexpr, &wire) {`), the form
+# with the capability off.
 os_needs = []
 upstream_off = ["zenoh-pico"]
-abis = ["pico"]
+abis = ["core", "pico"]
 implies = []
 help = "A peer whose link refuses a change of the session's declarations leaves the view (wz-own): its link is ended, no later change reaches it, and its return is a join whose transfer repairs what it missed. Off, the refusing peer misses the change and keeps a stale or missing row until its link ends, as zenoh-pico's peer reads no peer's refusal. In neither form is a change taken back from the peers that took it."
 

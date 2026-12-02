@@ -794,8 +794,12 @@ outbound-key-canon = [
 # refusal (`vendor/zenoh-pico/src/transport/common/tx.c` @
 # `_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, &curr_peer->_socket);`): off, the refusing peer misses
 # the change and keeps a stale or missing row until its link ends. In neither form is a change
-# taken back from the peers that took it. The cooperative engine's feature of the same name.
-declaration-refusal-excludes = ["wz-capi-coop?/declaration-refusal-excludes"]
+# taken back from the peers that took it. The cooperative engine's feature of the same name; the
+# tokio engine's carries the name alone, its refusing link missing the change as with it off.
+declaration-refusal-excludes = [
+    "wz-capi-core?/declaration-refusal-excludes",
+    "wz-capi-coop?/declaration-refusal-excludes",
+]
 # `config-limits`: the numbered key `ZEXT_CONFIG_LIMITS_KEY` (`zext.h`) by which a config states
 # its session's limits and, with process pools, the values a program holds apart from any
 # session, judged at the insert and read by the open (`src/config_limits.rs`). A parity contract
