@@ -2094,6 +2094,8 @@ impl_handle_ownership7!(
 // The doors that keep what they are moved (a reply, a get's value, an advanced put) take it;
 // the rest read it where it lies.
 #[cfg(any(feature = "advanced", feature = "query", feature = "queryable"))]
+// Out of line: each door that keeps what it is moved inlined the read and the copy to the heap.
+#[inline(never)]
 pub(crate) unsafe fn take_moved_bytes(
     payload: *mut z_moved_bytes_t,
 ) -> Result<Option<ByteBuf>, NoRoom> {
