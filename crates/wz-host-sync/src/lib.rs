@@ -149,12 +149,16 @@ impl Default for Parker {
     }
 }
 
-/// [`RawLock`]'s word: no thread holds it.
+/// [`RawLock`]'s word: no thread holds it and none sleeps on it.
 const UNLOCKED: u32 = 0;
-/// [`RawLock`]'s word: a thread holds it and none has waited for it since it was taken.
+/// [`RawLock`]'s word, its low bit: a thread holds the lock.
 const LOCKED: u32 = 1;
-/// [`RawLock`]'s word: a thread holds it and another may be waiting, so the release wakes one.
-const CONTENDED: u32 = 2;
+/// [`RawLock`]'s word, its second bit: a release gave the lock to one of the threads asleep on
+/// it, and the first of them to wake holds it from then on.
+const HANDED: u32 = 2;
+/// [`RawLock`]'s word: one thread asleep on it, counted in the bits above [`HANDED`]. A word
+/// that counts one is held or handed, never free.
+const SLEEPER: u32 = 4;
 /// How many times a lock held with nobody waiting is read again before the thread sleeps: a step
 /// under a lock ends sooner than a sleep and a wake, which are two calls of the system and a
 /// switch of threads.
@@ -162,10 +166,13 @@ const SPINS: u32 = 100;
 
 /// A lock of one word, not reentrant: a thread that holds it and takes it again waits for itself.
 ///
-/// The three-state lock of Drepper's "Futexes Are Tricky": a thread that finds it held spins a
-/// bounded while, as `std`'s futex lock does, then marks it contended and sleeps on the word, and only a release that finds the mark wakes a thread, one.
-/// A thread woken takes the lock marked contended again, since it cannot know whether another
-/// still waits: a wake too many is the price, never one too few.
+/// A thread that finds it held spins a bounded while, as `std`'s futex lock does, then counts
+/// itself in the word and sleeps on it. A release that finds no thread counted frees the word; one
+/// that finds one hands the lock over instead (`parking_lot`'s fair release): the word stays taken
+/// and only a thread that wakes from its sleep may take it. So the releaser, or a thread that comes
+/// after the sleepers, cannot take the lock again ahead of them, and no layer over the lock has to
+/// keep turns. A take or a release that finds nobody else is one exchange, as in Drepper's
+/// "Futexes Are Tricky".
 pub struct RawLock {
     state: AtomicU32,
 }
@@ -188,8 +195,8 @@ impl RawLock {
     }
 
     /// The lock was held when it was tried: spin a little while its holder has it and nobody
-    /// waits, then mark it contended in the same step that takes it if it is free, and otherwise
-    /// sleep until the word moves from the mark. Out of line, so a take inlines its exchange alone.
+    /// sleeps on it, then take it if it came free, or count this thread in the word and sleep until
+    /// a release hands it the lock. Out of line, so a take inlines its exchange alone.
     ///
     /// In a build of one thread the holder is the calling thread itself, so the take waits for
     /// good, as the host's lock taken again by its holder does, and a debug build fails here.
@@ -207,29 +214,49 @@ impl RawLock {
             return;
         }
         let mut state = self.spin();
-        if state == UNLOCKED {
-            match self.state.compare_exchange(
-                UNLOCKED,
-                LOCKED,
-                Ordering::Acquire,
-                Ordering::Relaxed,
-            ) {
-                Ok(_) => return,
+        // Take a free word, or count this thread in one that is held or handed. A thread is
+        // counted only in a word that is not free, so a count above zero always finds the lock
+        // taken by someone, whom its release makes hand it over.
+        loop {
+            let next = if state == UNLOCKED {
+                LOCKED
+            } else {
+                state + SLEEPER
+            };
+            match self
+                .state
+                .compare_exchange(state, next, Ordering::Acquire, Ordering::Relaxed)
+            {
+                Ok(_) if state == UNLOCKED => return,
+                Ok(_) => {
+                    state = next;
+                    break;
+                }
                 Err(now) => state = now,
             }
         }
+        // Asleep until a release hands the lock over. Only a thread that comes back from its
+        // sleep takes a handed word, and it counts itself out as it takes it.
         loop {
-            if state != CONTENDED && self.state.swap(CONTENDED, Ordering::Acquire) == UNLOCKED {
-                return;
+            sys::wait(&self.state, state, None);
+            state = self.state.load(Ordering::Relaxed);
+            while state & HANDED != 0 {
+                match self.state.compare_exchange(
+                    state,
+                    state - HANDED - SLEEPER + LOCKED,
+                    Ordering::Acquire,
+                    Ordering::Relaxed,
+                ) {
+                    Ok(_) => return,
+                    Err(now) => state = now,
+                }
             }
-            sys::wait(&self.state, CONTENDED, None);
-            state = self.spin();
         }
     }
 
-    /// Read the word while a holder that nobody waits for has it, at most [`SPINS`] times: the
-    /// word as last read. A lock marked contended is not spun on, as a thread already sleeps
-    /// for it and the holder's release goes to that thread.
+    /// Read the word while a holder that nobody sleeps on has it, at most [`SPINS`] times: the
+    /// word as last read. A word with a sleeper counted is not spun on: its release goes to that
+    /// sleeper.
     fn spin(&self) -> u32 {
         let mut left = SPINS;
         loop {
@@ -278,16 +305,38 @@ impl RawLock {
             self.state.store(UNLOCKED, Ordering::Release);
             return;
         }
-        if self.state.swap(UNLOCKED, Ordering::Release) == CONTENDED {
-            self.wake_waiter();
+        if self
+            .state
+            .compare_exchange(LOCKED, UNLOCKED, Ordering::Release, Ordering::Relaxed)
+            .is_err()
+        {
+            self.hand_over();
         }
     }
 
-    /// Wake a thread that waits for the lock. Out of line, so a release inlines its exchange
-    /// alone, as a take does.
+    /// A release that found a sleeper counted: give the lock to the sleepers, not to whoever
+    /// takes it next, and wake one. The word stays taken, so neither the releaser nor a thread
+    /// that comes later takes it before a sleeper does. Out of line, so a release inlines its
+    /// exchange alone, as a take does.
     #[cold]
     #[inline(never)]
-    fn wake_waiter(&self) {
+    fn hand_over(&self) {
+        let mut state = self.state.load(Ordering::Relaxed);
+        loop {
+            debug_assert!(
+                state & LOCKED != 0 && state >= SLEEPER,
+                "a lock is handed over only by its holder, with a sleeper counted"
+            );
+            match self.state.compare_exchange(
+                state,
+                state - LOCKED + HANDED,
+                Ordering::Release,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => break,
+                Err(now) => state = now,
+            }
+        }
         sys::wake_one(&self.state);
     }
 
@@ -1041,14 +1090,28 @@ mod tests {
         setter.join().expect("the setter ran");
     }
 
-    /// A lock taken and let go with no other thread about leaves its word unmarked, so its release
-    /// wakes nobody; a thread that waits for a held lock marks it contended, and the release that
-    /// finds the mark wakes it, and it takes the lock. Turned red by a waiter that sleeps without
-    /// the mark (the word never reads contended) or a release that does not wake on it (the waiter
-    /// never ends).
+    /// Wait until `lock` counts a sleeper: a thread spawned to take it has found it held and
+    /// sleeps on its word.
+    #[cfg(not(feature = "one-thread"))]
+    fn until_a_sleeper_is_counted(lock: &RawLock) {
+        let started = Instant::now();
+        while lock.state.load(Ordering::SeqCst) < SLEEPER {
+            assert!(
+                started.elapsed() < Duration::from_secs(5),
+                "the waiter never counted itself on the lock"
+            );
+            std::thread::yield_now();
+        }
+    }
+
+    /// A lock taken and let go with no other thread about leaves its word free; a thread that
+    /// waits for a held lock counts itself on the word, and the release that finds it counted
+    /// wakes it, and it takes the lock and lets it go, leaving the word free. Turned red by a
+    /// waiter that sleeps uncounted (the word never counts it) or a release that does not wake it
+    /// (the waiter never ends).
     #[cfg(not(feature = "one-thread"))]
     #[test]
-    fn a_waiter_marks_the_lock_contended_and_its_release_wakes_it() {
+    fn a_sleeper_counts_itself_on_the_lock_and_its_release_wakes_it() {
         let lock = Arc::new(RawLock::new());
         lock.lock();
         assert_eq!(
@@ -1069,14 +1132,8 @@ mod tests {
                 unsafe { lock.unlock() };
             })
         };
-        let started = Instant::now();
-        while lock.state.load(Ordering::SeqCst) != CONTENDED {
-            assert!(
-                started.elapsed() < Duration::from_secs(5),
-                "the waiter never marked the lock"
-            );
-            std::thread::yield_now();
-        }
+        until_a_sleeper_is_counted(&lock);
+        assert_eq!(lock.state.load(Ordering::SeqCst), LOCKED + SLEEPER);
         // SAFETY: this thread holds it.
         unsafe { lock.unlock() };
         let started = Instant::now();
@@ -1091,12 +1148,102 @@ mod tests {
         assert_eq!(
             lock.state.load(Ordering::SeqCst),
             UNLOCKED,
-            "nothing holds it"
+            "nothing holds it and nobody sleeps on it"
         );
     }
 
-    /// A spin ends at once on a lock that is free or marked contended, and on one held with
-    /// nobody waiting after its bound, answering the word as it read it. Turned red by a spin
+    /// A release with no sleeper counted frees the word, and a try takes it at once. Turned red by
+    /// a release that hands a lock over with nobody to take it (the try is refused for good).
+    #[test]
+    fn an_uncontended_release_frees_the_word() {
+        let lock = RawLock::new();
+        lock.lock();
+        // SAFETY: this thread holds it.
+        unsafe { lock.unlock() };
+        assert_eq!(lock.state.load(Ordering::SeqCst), UNLOCKED);
+        assert!(lock.try_lock(), "a free lock is taken by a try");
+        // SAFETY: this thread holds it.
+        unsafe { lock.unlock() };
+    }
+
+    /// A release that finds a sleeper counted hands the lock to it: the word stays taken, so the
+    /// releaser's try just after its release is refused, the sleeper holds the lock, and the
+    /// word is free once the sleeper lets it go. Turned red by a release that frees a word with
+    /// a sleeper counted (the releaser's try takes the lock ahead of the sleeper).
+    #[cfg(not(feature = "one-thread"))]
+    #[test]
+    fn a_contended_release_hands_the_lock_to_its_sleeper() {
+        let lock = Arc::new(RawLock::new());
+        let taken = Arc::new(AtomicBool::new(false));
+        let go = Arc::new(AtomicBool::new(false));
+        lock.lock();
+        let sleeper = {
+            let (lock, taken, go) = (lock.clone(), taken.clone(), go.clone());
+            std::thread::spawn(move || {
+                lock.lock();
+                taken.store(true, Ordering::SeqCst);
+                while !go.load(Ordering::SeqCst) {
+                    std::thread::yield_now();
+                }
+                // SAFETY: this thread holds it.
+                unsafe { lock.unlock() };
+            })
+        };
+        until_a_sleeper_is_counted(&lock);
+        // SAFETY: this thread holds it.
+        unsafe { lock.unlock() };
+        assert!(
+            !lock.try_lock(),
+            "the released lock went to its sleeper, not back to its releaser"
+        );
+        let started = Instant::now();
+        while !taken.load(Ordering::SeqCst) {
+            assert!(
+                started.elapsed() < Duration::from_secs(5),
+                "the sleeper never took the lock handed to it"
+            );
+            std::thread::yield_now();
+        }
+        assert!(!lock.try_lock(), "the sleeper holds it");
+        go.store(true, Ordering::SeqCst);
+        sleeper.join().expect("the sleeper ran");
+        assert_eq!(lock.state.load(Ordering::SeqCst), UNLOCKED);
+    }
+
+    /// A holder that lets the lock go and takes it again at once, with a thread asleep on it,
+    /// takes it only after that thread has held it: the order the session's calls are served in
+    /// beside a read task that takes the session's lock in a loop. Turned red by a release that
+    /// frees a word with a sleeper counted (the holder takes it again first).
+    #[cfg(not(feature = "one-thread"))]
+    #[test]
+    fn a_holder_that_takes_again_at_once_waits_behind_its_sleeper() {
+        use std::sync::Mutex as Log;
+        let lock = Arc::new(RawLock::new());
+        let order = Arc::new(Log::new(Vec::new()));
+        lock.lock();
+        let sleeper = {
+            let (lock, order) = (lock.clone(), order.clone());
+            std::thread::spawn(move || {
+                lock.lock();
+                order.lock().expect("the log").push("sleeper");
+                // SAFETY: this thread holds it.
+                unsafe { lock.unlock() };
+            })
+        };
+        until_a_sleeper_is_counted(&lock);
+        // SAFETY: this thread holds it.
+        unsafe { lock.unlock() };
+        lock.lock();
+        order.lock().expect("the log").push("holder");
+        // SAFETY: this thread holds it.
+        unsafe { lock.unlock() };
+        sleeper.join().expect("the sleeper ran");
+        assert_eq!(*order.lock().expect("the log"), ["sleeper", "holder"]);
+        assert_eq!(lock.state.load(Ordering::SeqCst), UNLOCKED);
+    }
+
+    /// A spin ends at once on a lock that is free or has a sleeper counted, and on one held with
+    /// nobody asleep after its bound, answering the word as it read it. Turned red by a spin
     /// with no bound (the held read never ends).
     #[test]
     fn a_spin_reads_a_plain_hold_a_bounded_while_and_nothing_else() {
@@ -1108,8 +1255,9 @@ mod tests {
             LOCKED,
             "a hold nobody lets go ends at the bound"
         );
-        lock.state.store(CONTENDED, Ordering::SeqCst);
-        assert_eq!(lock.spin(), CONTENDED);
+        lock.state.store(LOCKED + SLEEPER, Ordering::SeqCst);
+        assert_eq!(lock.spin(), LOCKED + SLEEPER);
+        lock.state.store(LOCKED, Ordering::SeqCst);
         // SAFETY: this thread holds it.
         unsafe { lock.unlock() };
         assert_eq!(lock.state.load(Ordering::SeqCst), UNLOCKED);

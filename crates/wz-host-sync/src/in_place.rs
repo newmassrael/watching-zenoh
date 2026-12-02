@@ -705,10 +705,10 @@ mod tests {
             std::thread::spawn(move || *mutex.lock_called() += 1)
         };
         let started = Instant::now();
-        while mutex.raw.state.load(Ordering::SeqCst) != crate::CONTENDED {
+        while mutex.raw.state.load(Ordering::SeqCst) < crate::SLEEPER {
             assert!(
                 started.elapsed() < Duration::from_secs(5),
-                "the waiter never marked the lock"
+                "the waiter never counted itself on the lock"
             );
             std::thread::yield_now();
         }
@@ -954,13 +954,13 @@ mod tests {
         assert_eq!(large.read()[0], 9, "the write is read after it");
     }
 
-    /// A typed lock taken and let go with nobody waiting leaves its word unmarked; a thread that
-    /// waits for its guard marks the word contended, and the guard's drop that finds the mark
-    /// wakes it, and it takes the lock. Turned red by a guard's drop that does not wake on the mark
-    /// (the waiter never ends) or a take that leaves the word other than held (the control).
+    /// A typed lock taken and let go with nobody waiting leaves its word free; a thread that
+    /// waits for its guard counts itself on the word, and the guard's drop that finds it counted
+    /// hands it the lock and wakes it. Turned red by a guard's drop that does not wake a counted
+    /// sleeper (the waiter never ends) or a take that leaves the word other than held (the control).
     #[cfg(not(feature = "one-thread"))]
     #[test]
-    fn a_waiter_on_a_typed_lock_marks_it_and_the_guard_wakes_it() {
+    fn a_waiter_on_a_typed_lock_is_counted_and_the_guard_wakes_it() {
         let mutex = Arc::new(Mutex::new(0_u32));
         let guard = mutex.lock();
         assert_eq!(
@@ -977,10 +977,10 @@ mod tests {
             std::thread::spawn(move || *mutex.lock() += 1)
         };
         let started = Instant::now();
-        while mutex.raw.state.load(Ordering::SeqCst) != crate::CONTENDED {
+        while mutex.raw.state.load(Ordering::SeqCst) < crate::SLEEPER {
             assert!(
                 started.elapsed() < Duration::from_secs(5),
-                "the waiter never marked the lock"
+                "the waiter never counted itself on the lock"
             );
             std::thread::yield_now();
         }
