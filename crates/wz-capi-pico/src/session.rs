@@ -1627,6 +1627,8 @@ pub(crate) fn stated_zid(text: Option<&str>) -> Result<Option<SessionZid>, ZResu
 /// the string, so what it makes of it is not an id anyone named: this takes the one shape the
 /// reader was written for and refuses the rest, and an id of sixteen zero bytes, which zenoh
 /// refuses.
+// Out of line: the open and the scout each inlined the walk of the digits.
+#[inline(never)]
 fn pico_uuid_wire(text: &str) -> Option<SessionZid> {
     let digits = text.as_bytes();
     if digits.len() != 36 {
