@@ -11291,6 +11291,68 @@ mod face_up_order_tests {
         );
     }
 
+    /// A publish addressed to one node is written to the face whose handshake named that node and
+    /// to no other, and one addressed to a node no face reaches is written nowhere: the same two
+    /// links and the same key as an unaddressed put, only the node differs. The CONTROL is the
+    /// unaddressed put, written to both.
+    #[tokio::test]
+    async fn a_publish_addressed_to_one_node_is_written_to_its_face_only() {
+        use wz_runtime_tokio_test_support::establish_capability_pair_between;
+        use wz_session_core::session_zid::SessionZid;
+        let near = establish_capability_pair_between(0x01, 0x02, false, false, |_| {}).await;
+        let far = establish_capability_pair_between(0x03, 0x04, false, false, |_| {}).await;
+        let shared = SharedSession::new(
+            TokioTime::new(),
+            [0x11; 16].into(),
+            SessionPolicy::defaults(),
+        )
+        .expect("test host entropy");
+        assert!(shared.face_up(1, &near.resp_actions, false), "slot 1");
+        assert!(
+            shared.face_up(LISTENER_FACE_STRIDE + 1, &far.resp_actions, false),
+            "slot 2"
+        );
+        let node_of = |pair: &wz_runtime_tokio_test_support::EstablishedPair| {
+            let zid = pair
+                .resp_actions
+                .peer_zid()
+                .expect("the handshake named its peer");
+            SessionZid::new(&zid).expect("a node's identity")
+        };
+        let pushes = |options: &PublishOptions<'_>| {
+            let near_before = near.resp_driver.snapshot().sends.len();
+            let far_before = far.resp_driver.snapshot().sends.len();
+            shared
+                .publish_all("wz/node/put", b"x", options)
+                .expect("the put is taken");
+            (
+                declares_and_pushes_since(&near, near_before).1,
+                declares_and_pushes_since(&far, far_before).1,
+            )
+        };
+        assert_eq!(
+            pushes(&PublishOptions::put()),
+            (1, 1),
+            "CONTROL: no node, both links"
+        );
+        assert_eq!(
+            pushes(&PublishOptions::put().with_target_peer(node_of(&far))),
+            (0, 1),
+            "addressed to the far node"
+        );
+        assert_eq!(
+            pushes(&PublishOptions::put().with_target_peer(node_of(&near))),
+            (1, 0),
+            "addressed to the near node"
+        );
+        let nobody = SessionZid::new(&[0xee; 16]).expect("a node's identity");
+        assert_eq!(
+            pushes(&PublishOptions::put().with_target_peer(nobody)),
+            (0, 0),
+            "addressed to a node no face reaches"
+        );
+    }
+
     /// A publish that states a retry offers the frame to each face that has room, once: the
     /// first pass queues it everywhere, so no later pass runs and nothing is written twice. The
     /// same holds on a declared key, aliased or not, with the links a publish is limited to still
