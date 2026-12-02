@@ -328,6 +328,16 @@ CELLS: dict[tuple[str, str], tuple[Cell, ...]] = {
             born=64,
         ),
     ),
+    # Field document 89: a carried entry's id as the wire wrote it, resolved or not.
+    ("crates/wz-capture/src/fields_json.rs", "push_keyexpr_wire"): (
+        Cell(
+            "fields",
+            "a carried entry's keyexpr_wire_id",
+            "the `keyexpr_wire_id` of a `carried` entry",
+            "`keyexpr_wire_id` takes the integer rule",
+            born=89,
+        ),
+    ),
     # Values document 2: every integer of a record's `segment`, one writer for
     # the reason the field document's block has one.
     ("crates/wz-capture/src/field_values.rs", "push_piece_integer"): (

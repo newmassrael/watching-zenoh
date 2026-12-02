@@ -4900,8 +4900,12 @@ int main(void) {
      * retires.
      * 88: a response's `answers` gains `since_request_ns`, the request to
      * that response on every paired response. A key arrives; nothing
-     * retires. */
-    revisioned[2].revision = 88;
+     * retires.
+     * 89: every `carried` entry gains `keyexpr_wire_id`,
+     * `keyexpr_wire_suffix` and `keyexpr_mapping` (`sender`, `receiver`,
+     * or null), the `WireExpr` as written, resolved or not. Three keys
+     * arrive; nothing retires. */
+    revisioned[2].revision = 89;
     revisioned[2].doc = NULL;
     rc = wz_dissect_pcap_fields(pcap, sizeof pcap, 0, &revisioned[2].doc);
     CHECK(rc == WZ_DISSECT_OK, "fields rc=%d", rc);

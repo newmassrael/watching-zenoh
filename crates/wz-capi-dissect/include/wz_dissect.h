@@ -581,6 +581,36 @@
  *
  * @values fields keyexpr_carriage
  *
+ * AND WHAT THE WIRE WROTE, at field-document revision 89.
+ *
+ *     `keyexpr_wire_id`      the id the reference named, or `null` (a whole
+ *                            key, or no key).
+ *     `keyexpr_wire_suffix`  the suffix it wrote, verbatim (at scope 0 the
+ *                            whole key), or `null` when it wrote none.
+ *     `keyexpr_mapping`      whose table the id is an entry of: `sender` (the
+ *                            `M` flag set: the side that sent the message
+ *                            declared it) or `receiver` (clear); `null` when
+ *                            `keyexpr_wire_id` is, and for the key a
+ *                            `DeclareKeyExpr` declares, whose header carries
+ *                            no `M` flag.
+ *
+ * On every entry, after `keyexpr_carriage`, and on a resolved entry as on a
+ * miss. `keyexpr_id` and `keyexpr_suffix` keep their meaning: they say what
+ * the tables did NOT answer and are `null` on a resolved entry, so a reader
+ * that tells a miss by them reads the same document. On a miss the wire cells
+ * repeat them. The same id number names different keys in the two tables, so
+ * a reader that shows a resolved key with the id it travelled as needs the
+ * mapping beside the id. All three are read off the message's bytes and do not
+ * change in an issued row.
+ *
+ *     "keyexpr":"x/space/n","keyexpr_id":null,"keyexpr_suffix":null,
+ *     "keyexpr_carriage":"id_and_suffix","keyexpr_wire_id":5,
+ *     "keyexpr_wire_suffix":"/n","keyexpr_mapping":"sender"
+ *
+ * `keyexpr_wire_id` takes the rule of the paragraph on integers below.
+ *
+ * @values fields keyexpr_mapping
+ *
  * ⚠ REVISION 9 ALSO MOVED WHICH REFERENCES RESOLVE AT ALL, under a stationary
  * `keyexpr`, and no `value_families` row can say so. Until it, this document
  * folded a keyexpr id space PER FLOW, while a zenoh session with
@@ -1280,6 +1310,9 @@
  * document 79 and takes the rule from its first appearance, for the same
  * reason); to the instants of the document's `dns` (`query_ns` and
  * `answer_ns`, keys that exist from field document 80, for the same reason);
+ * to the `keyexpr_wire_id` of a `carried` entry (a key that exists from field
+ * document 89 and takes the rule from its first appearance: it is the wire
+ * value `keyexpr_id` is);
  * to every integer of a
  * record's `segment` in the values document (that document takes the rule from
  * its revision 2, where the key arrives: the same header fields); and to
@@ -1824,7 +1857,7 @@
  *
  * Every family in `value_families` now carries a `carries` axis:
  *
- *     {"name":"fields","revision":88,"key":"kind","values":[...],
+ *     {"name":"fields","revision":89,"key":"kind","values":[...],
  *      "carries":[{"word":"bits",
  *                  "shapes":[["end","name","selector_path","start","value"]]},
  *                 {"word":"opaque",
@@ -1877,6 +1910,7 @@
  * @carries fields initial_sn_derivation passenger
  * @carries fields keyexpr_carriage passenger
  * @carries fields keyexpr_cause passenger
+ * @carries fields keyexpr_mapping passenger
  * @carries fields keyexpr_source passenger
  * @carries fields kind discriminant
  * @carries fields link passenger
@@ -7038,7 +7072,7 @@ int wz_dissect_transport_layout_e2e(const unsigned char *bytes, size_t len,
  *
  * R2175 -- the document is at REVISION 3, and the fourth key is `value_families`:
  *
- *     "value_families":[{"name":"fields","revision":88,"key":"state",
+ *     "value_families":[{"name":"fields","revision":89,"key":"state",
  *                        "values":["decoded","encoding_mismatch",…]}, …]
  *
  * every key in every document whose VALUE this build draws from a closed set,
@@ -9299,6 +9333,7 @@ int wz_dissect_live_field_values_since_window(wz_dissect_live *h,
  * @values row_facts initial_sn_derivation
  * @values row_facts keyexpr_carriage
  * @values row_facts keyexpr_cause
+ * @values row_facts keyexpr_mapping
  * @values row_facts keyexpr_source
  * @values row_facts link
  * @values row_facts message
@@ -9352,6 +9387,7 @@ int wz_dissect_live_field_values_since_window(wz_dissect_live *h,
  * @carries row_facts initial_sn_derivation passenger
  * @carries row_facts keyexpr_carriage passenger
  * @carries row_facts keyexpr_cause passenger
+ * @carries row_facts keyexpr_mapping passenger
  * @carries row_facts keyexpr_source passenger
  * @carries row_facts link passenger
  * @carries row_facts message passenger

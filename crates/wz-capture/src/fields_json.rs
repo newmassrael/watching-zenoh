@@ -4636,7 +4636,46 @@ fn push_keyexpr_read<W: DocOut>(
     // `id_and_suffix`), on a resolved reference as on a miss, so a reader of a
     // row without its tree can still tell. `null` when there is no reference.
     out.key("keyexpr_carriage");
-    out.opt_text(reference.map(|reference| reference.carriage.word()));
+    out.opt_text(reference.map(|reference| reference.carriage().word()));
+    push_keyexpr_wire(reference.map(|reference| &reference.wire), out);
+}
+
+/// The `keyexpr_wire_id`, `keyexpr_wire_suffix` and `keyexpr_mapping` keys of
+/// one `carried` entry, after `keyexpr_carriage` (revision 89): the
+/// `WireExpr` as the wire wrote it, on a resolved reference as on a miss.
+///
+/// New keys rather than a wider `keyexpr_id` and `keyexpr_suffix`: those two
+/// say what the tables did NOT answer and are `null` on a resolved entry
+/// (revisions 24 and 58), and a reader that tells a miss by them keeps doing so.
+/// The `wire` infix names the difference, the value written rather than the
+/// value missed; `keyexpr_mapping` is the `M` flag, under zenoh's own name
+/// for it (`Mapping`), and its words are zenoh's (`sender`, `receiver`).
+///
+/// * `keyexpr_wire_id` is the scope id whenever the reference named a declared
+///   id, resolved or not, not remapped between the two tables; `null` for a
+///   whole key (scope 0) and where there is no reference. It takes the shared
+///   integer door, as `keyexpr_id` does.
+/// * `keyexpr_wire_suffix` is the suffix verbatim whenever the reference wrote
+///   a non-empty one: the text after the id, or the whole key at scope 0.
+/// * `keyexpr_mapping` is whose table the id is an entry of, `null` when
+///   `keyexpr_wire_id` is, and `null` for the key a `DeclareKeyExpr`
+///   declares, whose header carries no `M` flag.
+///
+/// All three are read off the same `keyexpr` node the key is resolved from, in
+/// the same walk, so they move with nothing a table learns.
+fn push_keyexpr_wire<W: DocOut>(wire: Option<&crate::payload_decode::WireKey<'_>>, out: &mut W) {
+    out.key("keyexpr_wire_id");
+    match wire.and_then(|wire| wire.declared_id()) {
+        Some(id) => out.uint_exact(id),
+        None => out.null(),
+    }
+    out.key("keyexpr_wire_suffix");
+    out.opt_text(wire.and_then(|wire| wire.suffix));
+    out.key("keyexpr_mapping");
+    out.opt_text(
+        wire.and_then(|wire| wire.id_mapping())
+            .map(|mapping| mapping.word()),
+    );
 }
 
 fn push_keyexpr_miss<W: DocOut>(miss: Option<&crate::payload_decode::UnresolvedRef>, out: &mut W) {
@@ -12803,7 +12842,7 @@ mod tests {
         // against a rename and against each other and against NOTHING a
         // consumer could read.
         let mut failures: Vec<String> = Vec::new();
-        let live: [(&str, &str, Vec<&'static str>); 116] = [
+        let live: [(&str, &str, Vec<&'static str>); 117] = [
             // The node a `payload` range is the span of: the walk over the
             // closed set its writer's word comes from.
             (
@@ -13045,6 +13084,16 @@ mod tests {
                 crate::payload_decode::KeyCarriage::ALL
                     .iter()
                     .map(|c| c.word())
+                    .collect(),
+            ),
+            // Revision 89 — whose table the wire id is an entry of: the
+            // reference's own enum, read off the `M` flag.
+            (
+                rev::FIELDS,
+                "keyexpr_mapping",
+                crate::payload_decode::KeyMapping::ALL
+                    .iter()
+                    .map(|m| m.word())
                     .collect(),
             ),
             // The values document's revision 2 carries the same three words
@@ -13954,6 +14003,11 @@ mod tests {
         let (compressed_d, compressed_file) =
             crate::datagram_tests::compressed_session_dissection_with_file();
         let compressed_fields = fields_json(&compressed_d, &compressed_file, None, None);
+        // Revision 89 — `keyexpr_mapping` over both its words: a session whose
+        // two sides declare the same id and reference it under each `M` bit.
+        // Every capture above references ids in the sender's table only.
+        let (two_sided_d, two_sided_file) = mapping_and_direction::two_sided_session();
+        let two_sided_fields = fields_json(&two_sided_d, &two_sided_file, None, None);
         // The five families revision 14 added, each word rendered
         // from its own type; see `session_arms`.
         arms.extend(session_arms());
@@ -13985,6 +14039,7 @@ mod tests {
             &v6_fields,
             &multilink_fields,
             &compressed_fields,
+            &two_sided_fields,
             &where_hit,
             &where_miss
         ];
@@ -15260,6 +15315,8 @@ mod tests {
             chain.contains(&alloc::format!(
                 "\"keyexpr_cause\":null,\"keyexpr_id\":null,\"keyexpr_suffix\":null,\
                  \"keyexpr_source\":\"wire\",\"keyexpr_carriage\":\"whole_key\",\
+                 \"keyexpr_wire_id\":null,\"keyexpr_wire_suffix\":\"demo/sensor\",\
+                 \"keyexpr_mapping\":null,\
                  \"payload\":{{\"start\":{start},\"end\":{end},\
                  \"encoding\":\"zenoh/bytes\",\"shm_descriptor\":false,\
                  \"span_of\":\"payload\"}},\
@@ -15397,7 +15454,8 @@ mod tests {
             doc.contains(&alloc::format!(
                 "\"keyexpr\":null,\"keyexpr_cause\":\"no_session\",\"keyexpr_id\":7,\
                  \"keyexpr_suffix\":null,\"keyexpr_source\":null,\
-                 \"keyexpr_carriage\":\"id\",\
+                 \"keyexpr_carriage\":\"id\",\"keyexpr_wire_id\":7,\
+                 \"keyexpr_wire_suffix\":null,\"keyexpr_mapping\":\"sender\",\
                  \"payload\":{{\"start\":{start},\"end\":{end},\
                  \"encoding\":\"zenoh/bytes\",\"shm_descriptor\":false,\
                  \"span_of\":\"payload\"}},\
@@ -16936,8 +16994,13 @@ mod tests {
         /// 10 low   push <30>     M=1
         /// 11 low   push <5>/n    M=1
         /// ```
-        fn two_sided_session() -> (Dissection, Vec<u8>) {
-            let records: Vec<(bool, Vec<u8>)> = vec![
+        pub(super) fn two_sided_session() -> (Dissection, Vec<u8>) {
+            session_of(&two_sided_records())
+        }
+
+        /// The records [`two_sided_session`] carries, so a test can extend them.
+        fn two_sided_records() -> Vec<(bool, Vec<u8>)> {
+            vec![
                 (true, declare_kexpr(5, 0, "x/space")),
                 (false, declare_kexpr(5, 0, "y/space")),
                 (true, declare_kexpr(20, 0, "x/only")),
@@ -16950,12 +17013,16 @@ mod tests {
                 (false, push(sender_space(21, None), b"e")),
                 (true, push(sender_space(30, None), b"f")),
                 (true, push(sender_space(5, Some("/n")), b"g")),
-            ];
+            ]
+        }
+
+        /// The two Inits and then one Frame per record, `true` for the low end.
+        fn session_of(records: &[(bool, Vec<u8>)]) -> (Dissection, Vec<u8>) {
             let mut packets: Vec<Vec<u8>> = vec![
                 datagram(true, &init_wire(ZID_LOW)),
                 datagram(false, &init_wire(ZID_HIGH)),
             ];
-            for (from_low, record) in &records {
+            for (from_low, record) in records {
                 packets.push(datagram(*from_low, &frame_carrying(record)));
             }
             let capture = file_of(&packets);
@@ -17144,6 +17211,117 @@ mod tests {
                 Some("no_declaration"),
                 "nothing bound id 30, because its declaration was refused"
             );
+        }
+
+        /// The raw `(keyexpr_id, keyexpr_suffix, keyexpr_wire_id,
+        /// keyexpr_wire_suffix, keyexpr_mapping)` of every `carried` entry
+        /// that names a `Declare` or a `Push`, in document order, with
+        /// `"<absent>"` for a key that is not there.
+        fn wire_cells(doc: &str) -> Vec<[&str; 5]> {
+            crate::doc_revision::object_scopes(doc)
+                .into_iter()
+                .filter(|scope| {
+                    scope
+                        .iter()
+                        .any(|(k, v)| *k == "message" && (*v == "\"Declare\"" || *v == "\"Push\""))
+                })
+                .filter(|scope| scope.iter().any(|(k, _)| *k == "keyexpr_carriage"))
+                .map(|scope| {
+                    let get = |key: &str| {
+                        scope
+                            .iter()
+                            .find(|(k, _)| *k == key)
+                            .map_or("<absent>", |(_, v)| *v)
+                    };
+                    [
+                        get("keyexpr_id"),
+                        get("keyexpr_suffix"),
+                        get("keyexpr_wire_id"),
+                        get("keyexpr_wire_suffix"),
+                        get("keyexpr_mapping"),
+                    ]
+                })
+                .collect()
+        }
+
+        /// THE `WireExpr` AS WRITTEN IS ON EVERY ENTRY, RESOLVED OR NOT
+        /// (revision 89), and the miss cells keep their meaning.
+        ///
+        /// `keyexpr_id` and `keyexpr_suffix` say what the tables did not
+        /// answer, so a resolved `x/space` said nothing of the id `5` it was
+        /// written as, or of whose table that `5` is: here the same number is
+        /// `x/space` in one table and `y/space` in the other. The session is
+        /// [`two_sided_session`]'s and one more push, `<5>/r` with `M=0`
+        /// from the low end, so every combination is one record:
+        ///
+        /// * a whole key (the declarations at scope 0) writes no id and no
+        ///   mapping, and the key itself as the wire suffix;
+        /// * a declaration's scoped key has an id and a suffix and NO mapping,
+        ///   because a `DeclareKeyExpr` header carries no `M` flag;
+        /// * a resolved id alone and an id with a suffix, under `sender`
+        ///   (`M=1`) and under `receiver` (`M=0`), write the id, the
+        ///   suffix and the side, and `null` miss cells;
+        /// * a miss writes the same id in both, and its mapping.
+        #[test]
+        fn the_wire_id_suffix_and_mapping_are_written_whether_the_key_resolved_or_not() {
+            let mut records = two_sided_records();
+            records.push((true, push(receiver_space(5, Some("/r")), b"h")));
+            let (d, capture) = session_of(&records);
+            let doc = fields_json(&d, &capture, None, None);
+            let keys = carried_keys(&doc);
+            assert_eq!(
+                keys[12].1.as_deref(),
+                Some("y/space/r"),
+                "the added push resolves in the receiver's table: {doc}"
+            );
+            let sender = "\"sender\"";
+            let receiver = "\"receiver\"";
+            assert_eq!(
+                wire_cells(&doc),
+                [
+                    ["null", "null", "null", "\"x/space\"", "null"],
+                    ["null", "null", "null", "\"y/space\"", "null"],
+                    ["null", "null", "null", "\"x/only\"", "null"],
+                    ["null", "null", "20", "\"/leaf\"", "null"],
+                    ["5", "\"/amb\"", "5", "\"/amb\"", "null"],
+                    ["null", "null", "5", "null", sender],
+                    ["null", "null", "5", "null", receiver],
+                    ["null", "null", "5", "null", sender],
+                    ["null", "null", "5", "null", receiver],
+                    ["null", "null", "21", "null", sender],
+                    ["30", "null", "30", "null", sender],
+                    ["null", "null", "5", "\"/n\"", sender],
+                    ["null", "null", "5", "\"/r\"", receiver],
+                ],
+                "the miss cells and the wire cells of each record, in capture \
+                 order: {doc}"
+            );
+        }
+
+        /// The three wire cells are on EVERY `carried` entry, `null` on an
+        /// entry that references no key: the `Frame` entries that wrap the
+        /// records here, and the transport messages of the handshake.
+        #[test]
+        fn an_entry_that_references_no_key_writes_the_wire_cells_null() {
+            let (d, capture) = two_sided_session();
+            let doc = fields_json(&d, &capture, None, None);
+            let mut keyless = 0;
+            for scope in crate::doc_revision::object_scopes(&doc) {
+                let get = |key: &str| scope.iter().find(|(k, _)| *k == key).map(|(_, v)| *v);
+                if get("keyexpr_carriage").is_none() {
+                    continue;
+                }
+                for key in ["keyexpr_wire_id", "keyexpr_wire_suffix", "keyexpr_mapping"] {
+                    assert!(get(key).is_some(), "an entry has no `{key}`: {scope:?}");
+                }
+                if get("keyexpr_carriage") == Some("null") {
+                    keyless += 1;
+                    for key in ["keyexpr_wire_id", "keyexpr_wire_suffix", "keyexpr_mapping"] {
+                        assert_eq!(get(key), Some("null"), "{key} of {scope:?}");
+                    }
+                }
+            }
+            assert!(keyless > 0, "no entry without a key was written: {doc}");
         }
 
         /// One side's InitSyn then the other's InitAck, and one Push each way
