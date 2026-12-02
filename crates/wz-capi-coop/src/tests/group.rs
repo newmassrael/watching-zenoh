@@ -949,6 +949,52 @@ fn a_members_subscriber_is_announced_on_the_group_and_retracted_from_it() {
     SessionDrive::close(&*first);
 }
 
+/// A subscriber of the session's own traffic alone is announced on no group, as a group's
+/// declarations announce no entity of the session alone (`GroupDeclarations::announced_id`), and
+/// one that takes any traffic is: a group is told the origin the row keeps. No read task runs, so
+/// each datagram is written on this thread before the call returns. The CONTROL is the
+/// announcement of the subscriber that takes any traffic. Turned red by a change that hands the
+/// group another origin than the row's (`declared_value`'s `origin`), or a group's dialect that
+/// reads none (the `Entity` arm of `GroupFace::tell`).
+#[test]
+fn a_subscriber_of_the_session_alone_is_announced_on_no_group() {
+    let network = Arc::new(Network::default());
+    let member = open_member(&network, 1, member_config(1, GROUP)).expect("the member joins");
+    let sent = || {
+        network
+            .datagrams
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(from, _)| *from == 1)
+            .count()
+    };
+    let declare = |keyexpr: &str, allowed_origin: Locality| {
+        member
+            .declare_entity_on_wire(
+                keyexpr,
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::Subscriber {
+                    allowed_origin,
+                    sink: SubscriberSink::shared(|_: &dyn SampleView| {}),
+                },
+            )
+            .expect("a session with ids left declares")
+            .id
+    };
+    let before = sent();
+    let _any = declare("demo/group/any", Locality::Any);
+    assert_eq!(sent() - before, 1, "CONTROL: the announcement left");
+    let _own = declare("demo/group/own", Locality::SessionLocal);
+    assert_eq!(
+        sent() - before,
+        1,
+        "and none for the session's own subscriber"
+    );
+    SessionDrive::close(&*member);
+}
+
 /// An entity a member undeclares is retracted from the group from its row, read before the row
 /// goes, by the key the group was told it on: one datagram leaves at the undeclaration, naming the
 /// subscriber's key, with no list of what the group was told kept beside the session's tables. No
@@ -1635,6 +1681,38 @@ mod alive {
         SessionDrive::close(&*second);
         SessionDrive::close(&*first);
     }
+
+    /// A liveliness subscriber's ask of the group's tokens ends on the group with the subscriber:
+    /// one datagram of the member's leaves at its declaration, its Interest, and one at its
+    /// undeclaration, the Interest's Final, told by the walk that retracts it from the faces once
+    /// its row went. No read task runs, so each datagram is written on this thread before the call
+    /// returns. The CONTROL is the Interest's datagram. Turned red by a liveliness subscriber's
+    /// retraction that names no ask of the groups (`Asked::Liveliness` in `retraction_of`), or by
+    /// a group's dialect that ends no such ask (the `InterestEnds` arm of `GroupFace::tell`).
+    #[test]
+    fn a_liveliness_subscribers_ask_ends_on_the_group_with_its_row() {
+        let network = Arc::new(Network::default());
+        let member = open_member(&network, 1, member_config(1, GROUP)).expect("the member joins");
+        let sent = || {
+            network
+                .datagrams
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(from, _)| *from == 1)
+                .count()
+        };
+        let before = sent();
+        let (subscriber, _heard) = subscribe(&member, "demo/alive/**", false);
+        assert_eq!(
+            sent() - before,
+            1,
+            "CONTROL: the subscriber's Interest left"
+        );
+        member.undeclare_entity(subscriber);
+        assert_eq!(sent() - before, 2, "and its Final at the undeclaration");
+        SessionDrive::close(&*member);
+    }
 }
 
 /// A group told the session's keyexprs and asked by its write filters
@@ -1779,7 +1857,8 @@ mod mapped {
     /// Final by the id the row held, with no list of what asked the group kept beside the session's
     /// tables. No read task runs, so each datagram is written on this thread before the call
     /// returns. The CONTROL is the Interest's datagram. Turned red by an undeclaration that ends
-    /// nothing on the groups (`GroupFace::end_filter` left out of `CoopEngine::unwatch`).
+    /// nothing on the groups (the filter's spent id left out of `Core::end_interest`'s change, or
+    /// the `InterestEnds` arm of `GroupFace::tell`).
     #[test]
     fn a_filters_interest_ends_on_the_group_from_its_row_as_it_goes() {
         let network = Arc::new(Network::default());

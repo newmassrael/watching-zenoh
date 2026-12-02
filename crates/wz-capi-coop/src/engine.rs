@@ -4378,7 +4378,8 @@ fn row_id_of(row: EntityRow) -> FilterId {
 }
 
 /// What the links are told when the entity `id` of a row of `table` is undeclared, its key named
-/// as `names` says: its kind's retraction, a liveliness subscriber's being its Interest's Final.
+/// as `names` says: its kind's retraction, a liveliness subscriber's being its Interest's Final,
+/// which ends its ask of the groups too.
 /// Nothing for a table that keeps no entity.
 fn retraction_of(
     table: DeclaredTable,
@@ -4386,7 +4387,13 @@ fn retraction_of(
     names: Option<(ExprId, &str)>,
 ) -> Option<Delta<'_>> {
     if table == DeclaredTable::LivelinessSubscribers {
-        return Some(Delta::InterestEnds(u64::from(id)));
+        return Some(Delta::InterestEnds {
+            id: u64::from(id),
+            #[cfg(feature = "group")]
+            links: true,
+            #[cfg(feature = "group")]
+            groups: Some(group::Asked::Liveliness),
+        });
     }
     replay::entity_kind(table).map(|kind| Delta::EntityGone { kind, id, names })
 }
@@ -9326,18 +9333,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         let named_place = self.prefix_retraction(named);
         // The faces and groups told it are those its links admit.
         let links = tables(&self.session.app).links_of(row);
-        // A liveliness subscriber ends what it asked the groups; any other entity is retracted
-        // from them from its row, read before the row goes: a group keeps no list of what it was
-        // told (`replay::retract_from_group`).
+        // An entity is retracted from the groups from its row, read before the row goes: a group
+        // keeps no list of what it was told (`replay::retract_from_group`). A liveliness
+        // subscriber's ask of them ends with its retraction, after the row went.
         #[cfg(feature = "group")]
         if tell {
-            #[cfg(feature = "liveliness")]
-            if row.table == DeclaredTable::LivelinessSubscribers {
-                let groups = self.transport.groups();
-                for group in groups.filter(|group| link_sets::reaches_group(links, group.row())) {
-                    through_group::<L, C>(group, tx, |push| group.end_liveliness_ask(push, id));
-                }
-            }
             let tables = tables(&self.session.app);
             let groups = self.transport.groups();
             for group in groups.filter(|group| link_sets::reaches_group(links, group.row())) {
@@ -9413,29 +9413,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         if !stands {
             return;
         }
-        self.announce(DeclaredRow::of(handle), tx);
-        // Each group the subscriber's links reach is asked as its declarations say.
-        #[cfg(feature = "group")]
-        {
-            let tables = tables(&self.session.app);
-            if let Some(row) = tables.liveliness_subscribers().get(handle) {
-                let wire = group::wire_key_of(tables.wire_of(row.key()));
-                let groups = self.transport.groups();
-                for group in
-                    groups.filter(|group| link_sets::reaches_group(row.links(), group.row()))
-                {
-                    through_group::<L, C>(group, tx, |push| {
-                        group.ask_liveliness(
-                            push,
-                            row.id(),
-                            row.key().as_str(),
-                            &wire,
-                            row.history(),
-                        );
-                    });
-                }
-            }
-        }
+        self.announce(DeclaredRow::of(handle), None, tx);
     }
 
     /// Move each group on (`Self::upkeep_group`), where each group's session is a task of the
@@ -9522,22 +9500,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                     // stage; where the read steps it, its turn asks once it holds the row's send
                     // place (`Self::ask_group`).
                     #[cfg(all(feature = "liveliness", wz_round))]
-                    {
-                        let tables = tables(&self.session.app);
-                        let push = joined.send_tx();
-                        let rows = tables.liveliness_subscribers().iter();
-                        for (_, row) in rows
-                            .filter(|(_, row)| link_sets::reaches_group(row.links(), joined.row()))
-                        {
-                            joined.ask_liveliness(
-                                &push,
-                                row.id(),
-                                row.key().as_str(),
-                                &group::wire_key_of(tables.wire_of(row.key())),
-                                row.history(),
-                            );
-                        }
-                    }
+                    self.ask_liveliness_of(&joined, &joined.send_tx());
                     #[cfg(all(feature = "liveliness", not(wz_round)))]
                     joined.owe_liveliness_ask();
                     if let Some(ended) = self.transport.group_at_mut(at) {
@@ -9602,19 +9565,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         }
         #[cfg(feature = "liveliness")]
         if group.take_liveliness_ask() {
-            let tables = tables(&self.session.app);
-            // A subscriber limited to a set asks the groups whose slots it names alone.
-            let rows = tables.liveliness_subscribers().iter();
-            for (_, row) in
-                rows.filter(|(_, row)| link_sets::reaches_group(row.links(), group.row()))
-            {
-                group.ask_liveliness(
-                    push,
-                    row.id(),
-                    row.key().as_str(),
-                    &group::wire_key_of(tables.wire_of(row.key())),
-                    row.history(),
-                );
+            self.ask_liveliness_of(group, push);
+        }
+    }
+
+    /// Ask `group`, through `push`, for the tokens of each of the session's liveliness subscribers
+    /// whose links reach it, each read off its row as a link is told it (`replay::declared_value`)
+    /// and told in the group's own words (`GroupFace::tell`): what a join again owes the group. A
+    /// subscriber limited to a set asks the groups whose slots it names alone.
+    #[cfg(all(feature = "group", feature = "liveliness"))]
+    fn ask_liveliness_of<P: group::GroupPush + ?Sized>(
+        &self,
+        group: &GroupFace<SinkOf<L>, C, GroupOf<L>>,
+        push: &P,
+    ) {
+        let tables = tables(&self.session.app);
+        let rows = tables.liveliness_subscribers().iter();
+        for (handle, _) in
+            rows.filter(|(_, row)| link_sets::reaches_group(row.links(), group.row()))
+        {
+            if let Some(ask) = replay::declared_value(tables, DeclaredRow::of(handle), None) {
+                group.tell(push, &ask);
             }
         }
     }
@@ -14865,22 +14836,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 };
                 let unwatched = tables_mut(&mut core.session.app).unwatch(what)?;
                 // The row went before the links are told: a send never finds the tables borrowed.
-                core.end_interest(unwatched.interest_final, place, tx);
+                // A listener's own filter asked no group; a filter asked each group by the id its
+                // row spent, whether or not the links were asked an Interest by it.
+                #[cfg(feature = "group")]
+                let asked_groups = match what {
+                    WatchedRow::Filter(_) => unwatched.spent,
+                    WatchedRow::Listener(_) => None,
+                };
+                #[cfg(not(feature = "group"))]
+                let asked_groups = None;
+                core.end_interest(unwatched.interest_final, asked_groups, place, tx);
                 // The key expressions come first in the replay's order, so the Interest's end
                 // moved no place of theirs.
                 if let Some(held) = unwatched.held {
                     core.let_go_of_keyexpr(held, tx);
-                }
-                // A listener's own filter asked no group; a filter's Interest on each group it
-                // asked ends by the id its row spent, which the groups were asked by whether or not
-                // the links were asked an Interest by it.
-                #[cfg(feature = "group")]
-                if let (WatchedRow::Filter(_), Some(spent)) = (what, unwatched.spent) {
-                    for group in core.transport.groups() {
-                        through_group::<L, C>(group, tx, |push| {
-                            group.end_filter(push, u64::from(spent));
-                        });
-                    }
                 }
                 Some(unwatched.row)
             })
@@ -15052,7 +15021,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             // so is each group the session joined. A token is held before it is announced (its
             // row, which a peer's and a group member's Interest are answered from), so a member
             // that asks right after it hears the announcement finds it held.
-            if !interest && core.announce(row, tx) {
+            // A write filter asks each group for its members' declarations by the id it spent,
+            // as the tokio engine's group is asked (`asks_for_filters`).
+            #[cfg(feature = "group")]
+            let ask = filter_ask.map(|(plane, wire)| group::FilterAsk {
+                id: u64::from(declared.id),
+                plane,
+                keyexpr,
+                wire,
+            });
+            #[cfg(not(feature = "group"))]
+            let ask = None;
+            if !interest && core.announce(row, ask, tx) {
                 // A client's one link refused it: the declaration fails whole, as zenoh-pico's
                 // client takes back a subscription its one transport refused and answers the
                 // refusal (`vendor/zenoh-pico/src/net/primitives.c` @
@@ -15063,24 +15043,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     refused = taken;
                 }
                 return Err(Declined::ExceedsCapacity);
-            }
-            // Each group a write filter asks (`asks_for_filters`) is asked for its members'
-            // declarations by the id the filter spent, as the tokio engine's group is.
-            #[cfg(feature = "group")]
-            let asked = filter_ask
-                .zip(row.handle::<kind::WriteFilter>())
-                .filter(|_| {
-                    core.transport
-                        .groups()
-                        .any(|group| group.declarations().asks_for_filters())
-                });
-            #[cfg(feature = "group")]
-            if let Some(((plane, wire), _)) = asked {
-                for group in core.transport.groups() {
-                    through_group::<L, C>(group, tx, |push| {
-                        group.ask_filter(push, u64::from(declared.id), plane, keyexpr, wire);
-                    });
-                }
             }
             #[cfg(feature = "liveliness")]
             if let Some(handle) = row.handle().filter(|_| interest && asks_now) {
@@ -16562,7 +16524,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             // A listener on a key asks its own Interest of each link from its row; one on a
             // filter asks nothing.
             if let Some(opened) = watching.interest {
-                core.announce(DeclaredRow::of(opened.handle), tx);
+                core.announce(DeclaredRow::of(opened.handle), None, tx);
             }
             // A listener that matches already is told so as it is declared, as zenoh-pico tells
             // it (`vendor/zenoh-pico/src/net/filtering.c` @ `_z_write_filter_ctx_add_callback`).
@@ -17570,7 +17532,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
                         .is_some_and(|row| {
                             wz_session_core::keyexpr_canon::outbound_key_gate(row.key()).is_ok()
                         });
-                if !carried || core.announce(DeclaredRow::of(declared.handle), tx) {
+                if !carried || core.announce(DeclaredRow::of(declared.handle), None, tx) {
                     tables_mut(&mut core.session.app).undeclare_keyexpr(declared.handle);
                     return Err(Declined::ExceedsCapacity);
                 }
