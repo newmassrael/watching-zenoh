@@ -45,11 +45,13 @@ queued in five lists drained by five passes.
 
 **Why the structure costs this.** Section 8 of `docs/c-abi-architecture.md` chose, for every
 build, that any thread may read any face at any time (a read slot per face, tried; a read from
-another thread waits behind it), that the faces are read in parallel, and that an undeclare waits
-for its row's calls in flight. Those are guarantees zenoh-pico does not give. Each is paid on every
+another thread waits behind it), and that the faces are read in parallel. Those are guarantees zenoh-pico does not give. (An
+undeclare that waits for its row's calls in flight is zenoh-pico's own contract, section 2; its
+cost is the form wz pays it in, section 5.) Each is paid on every
 message whether or not the program uses it: a try and a release of a slot per face per pass, a look
 at each face's life under the session's lock to learn whether the slot may be stepped, words that
-let another reader see what this one saw, the latch protocol on every pinned row. The contract
+let another reader see what this one saw, and the latch protocol on every pinned row, which pays
+zenoh-pico's undeclare contract in a dearer form than its sync group. The contract
 ruling of 2026-12-02 (a preset's contract is exactly the contract of what it replaces; a stronger
 guarantee is a switch, OFF in the pico preset) makes the pico preset's read the reader zenoh-pico
 has, and the stronger guarantees switches that cost only where a wz profile states them.
@@ -72,7 +74,12 @@ One transport per session, one read task per transport
    subscriptions as one reference-counted vector, lets the mutex go and calls each callback
    (`vendor/zenoh-pico/src/session/subscription.c` @ `static z_result_t _z_subscription_get_infos(` and
    `sub_info->_callback(&sample, sub_info->_arg);`). An undeclare drops the row's reference; a
-   callback running on the read task keeps it alive until it returns.
+   callback running on the read task keeps it alive until it returns, and the undeclare then waits until no notifier of the row is alive
+   (`vendor/zenoh-pico/src/net/primitives.c` @ `z_result_t wait_ret = _z_sync_group_check(&sub->_callback_drop_sync_group)`;
+   `src/collections/sync_group.c` @ `while (!state->is_closed && !__unsafe_z_sync_group_has_no_alive_notifiers(sync_group)) {`),
+   and the last reference's clear drops the notifier after the dropper
+   (`src/session/subscription.c` @ `_z_sync_group_notifier_drop(&sub->_subscriber_callback_drop_notifier);`),
+   so the undeclare returns after the calls in flight and the drop of the callback.
 5. **Liveness.** The read marks the peer heard (`peer->common._received = true;`); the lease task,
    a task of its own, checks and clears the mark once a lease period
    (`vendor/zenoh-pico/src/transport/unicast/lease.c` @ `if (curr_peer->common._received) {`). No clock
@@ -199,7 +206,8 @@ pins.call_all(&session, &view);                                                 
 ```
 
 `call_all` makes each call from the pinned row's callback with the record's view, then unpins; the
-last unpin of a row retired meanwhile drops its callback (section 5, P11). What replaces what today:
+last unpin of a row retired meanwhile drops its callback and lets the undeclare that waits for it
+return (section 5, C3). What replaces what today:
 `DirectSink`, `RecordsLent`, `Registry::lend_record`, `planes_of_record`, the slot observer's
 per-plane dispatch, `hand_lent_push(_held)`, `hand_pinned`, `let_go_of_drained` and the
 `RecordHand` trait (whose one implementor this becomes) are the one `on_message` and the one
@@ -255,30 +263,32 @@ a second time.
 |---|---|---|---|---|---|
 | C1 | reads from several threads at once (a program's read beside the read task, or several program threads) | one reader: the read task, or the program's `zp_read` | any thread reads any face; a face held is waited behind | one reader; a read while another reads (the task, or a callback's thread) reads nothing and answers at once | `concurrent-reads`: Leader/Followers (4.1) |
 | C2 | faces processed in parallel | one read task, peers in turn | each face's slot taken by whichever thread finds it free | the reader processes ready faces in turn | `concurrent-reads` (the followers) |
-| C3 | an undeclare returns after its row's calls in flight have returned and its callback has been dropped (P11) | the row's reference dropped; a running call keeps it; the drop runs after that call, on the reader's thread | the latch: undeclare waits (not for its own thread's call) | as zenoh-pico: the row retired at once, its callback dropped by the last unpin | `undeclare-joins-calls`: the unpin wakes the waiting undeclare (today's latch) |
+| C3 | an undeclare returns after its row's calls in flight have returned and its callback has been dropped (P11) | the same: the undeclare waits on the row's sync group until no notifier is alive (section 2) | the latch: undeclare waits (not for its own thread's call) | kept in every build, not a switch (coordinator's ruling, 2026-12-02): it is zenoh-pico's contract. D1.6 makes the one path as cheap as pico's: a count of calls in flight on the row, raised by the pin and lowered by the unpin, the last unpin of a retired row dropping its callback and waking the waiter | none |
+| C3a | an undeclare from the row's own callback (or from a callback a local put reached while the row's call is lower on the same stack) | a deadlock with the read task (the call's reference keeps the notifier alive), an error in the single-threaded build | it does not wait for its own thread's call | kept in every build (a deadlock is a defect, not a contract a preset reproduces; `contract-switches.md` C68); what is chosen at build time is how the own call is detected: the threads form may keep the per-thread registry, the one-thread and cooperative forms read the session's delivering mark (one byte), never a table | none: the detection's form is cut by `threads`, its size an acceptance row of D1.6 |
 | C4 | lease expiry bound | lost within (lease, 2 x lease] of the last receipt | lost at lease after the last receipt (per-face deadline) | as zenoh-pico (`lease_check_period` = lease) | not a switch: `lease_check_period` a configured value (a fraction of the lease in wz profiles) |
 | C5 | a callback's read reads nothing; a record is handed before the next is read; a callback finds the session free and sees what the records before its own did | same | same | kept | none |
 | C6 | a face's records are handed in arrival order; a face change is told before the records of the face that follow it | same | same | kept | none |
 | C7 | a send never waits for a read (a callback that sends on its own face) | the transmit lock is not the read's | the send place is not the read slot | kept: the reader holds no send place | none |
 
-Each switch is a capability row of `deploy/wz-config.toml` (`CONFIG_WZ_CAP_CONCURRENT_READS`,
-`CONFIG_WZ_CAP_UNDECLARE_JOINS_CALLS`), `n` in `configs/zenoh-pico_defconfig` as
+The one switch is a capability row of `deploy/wz-config.toml` (`CONFIG_WZ_CAP_CONCURRENT_READS`),
+`n` in `configs/zenoh-pico_defconfig` as
 `CONFIG_WZ_CAP_FACE_SEND_PLACES` is today, `y` in the wz profiles
 that state a wz contract (`configs/profiles/host-peer-ext.conf`, the release's). Not in
 `host-peer.conf`: that profile is the zenoh-pico preset's like-for-like twin
 (`scripts/lib/pico_windows_package.py` @ `LIKE_PROFILE = "host-peer"`), built as
-`pico-api-coop-nostd`, and keeps every wz behaviour off. Each switch joins `RELEASE_BEHAVIOURS` there,
+`pico-api-coop-nostd`, and keeps every wz behaviour off. The switch joins `RELEASE_BEHAVIOURS` there,
 so `--size-features` holds it to a ratchet of its own over the twin. The census, the
-no-allocator gate and the prose-name gate learn the two names in the step that adds them.
+no-allocator gate and the prose-name gate learn the name in the step that adds it.
 
-The join must not wait for a call its own thread is inside (an undeclare from the row's own
-callback, or from a callback a local put reached while the row's call is lower on the same
-stack). Which calls a thread is inside is a fact of that thread, not of the row: a word in each pin
-could name its caller, but the waiter would still have to count the row's calls in flight by
-thread, a list of callers mutated outside the session's lock. So `JoinWait` asks the per-thread
-record of calls in progress, the callback-thread registry (the one-call-path design's K5), through a
-hook the session core declares and the library implements. `undeclare-joins-calls` selects K5, so
-a build without the join links neither the wait nor the registry.
+The join does not wait for a call its own thread is inside (C3a). With one thread every call in
+flight is that thread's, so the join never waits: the row is retired and its last unpin drops the
+callback; the session's delivering mark (one byte) says whether a call is in flight. With
+`threads`, which calls a thread is inside is a fact of that thread, not of the row: a word in each
+pin could name its caller, but the waiter would still have to count the row's calls in flight by
+thread, a list of callers mutated outside the session's lock. So the threads form asks the
+per-thread record of calls in progress (the callback-thread registry, the one-call-path design's
+K5) through a hook the session core declares and the library implements. Neither form is a switch;
+`threads` picks the form, and each form's bytes are a row of D1.6's readings.
 
 ### 5.1 You don't pay for what you don't use: where each generality is cut
 
@@ -289,7 +299,8 @@ switch, so the pico preset's image holds only the paths the preset uses. For thi
 | generality | kept where | cut by | in the pico preset image |
 |---|---|---|---|
 | reads from several threads (Leader/Followers: the promotion, the handle claim word, the followers' wait) | profiles that state `concurrent-reads` | cargo feature `concurrent-reads` from `CONFIG_WZ_CAP_CONCURRENT_READS`; the reader's follower body and the claim column are `cfg`ed out, and the reader's columns are its plain fields | absent |
-| an undeclare that joins its row's calls in flight (P11's latch wait, the waiter's wake on the last unpin) | profiles that state `undeclare-joins-calls` | cargo feature `undeclare-joins-calls` from `CONFIG_WZ_CAP_UNDECLARE_JOINS_CALLS`; without it the unpin drops the callback and wakes nobody | absent |
+| an undeclare that joins its row's calls in flight (C3) | every build: zenoh-pico's own contract | not cut; D1.6 makes its one path a count on the row and a wake on the last unpin, as cheap as zenoh-pico's sync group | present, as in zenoh-pico |
+| how the join finds its own thread's call (C3a) | every build | `threads` picks the form: the per-thread registry with it, the delivering mark (one byte) without; never a table in a build of one thread | the mark alone in `pico-client-coop-nostd`; the registry in `pico-api-coop-nostd` (`threads`) |
 | a face read by any thread (the per-face read slot, its try and `held_elsewhere`) | nowhere | deleted by D1.5 in every build: `concurrent-reads` claims a handle, not a slot | absent |
 | the owed lists and their hand-out passes (`hand_out_entered`, `Deliveries`' queues) | nowhere | deleted by D1.3 in every build | absent |
 | the life looked at from the read, the pump's due gathered per step (`FaceDue`, `keepalive_deadlines`) | nowhere | deleted by D1.4 in every build | absent |
@@ -301,11 +312,11 @@ switch, so the pico preset's image holds only the paths the preset uses. For thi
 **Check, not a promise.** The capability cost gate already holds each case to patterns of
 demangled symbols a build must not carry (`scripts/lib/capability_cost_gate.py`: `Case(forbid=...)`,
 the module-level patterns such as `THREADED` and `COOP_LISTEN`) and the same patterns required
-of a build that has the capability. Steps D1.5 and D1.6 each add one pattern, with the switch and
-the body it names, each naming what only its switch compiles: `CONCURRENT_READS` (the follower body, `wz_runtime_coop::reader::Followers`) and
-`UNDECLARE_JOINS` (the latch wait, `wz_session_core::pins::JoinWait`). Both are forbidden in
-`pico-client-coop-nostd` and `pico-api-coop-nostd` and required in a case built from
-`host-peer-ext`, which the first of D1.5 and D1.6 to land adds if the gate has none by then. The bodies D1.3 to D1.5 delete everywhere are listed as `Removed` patterns of the
+of a build that has the capability. Step D1.5 adds one pattern, with the switch and the body it
+names, which only the switch compiles: `CONCURRENT_READS` (the follower body,
+`wz_runtime_coop::reader::Followers`), forbidden in `pico-client-coop-nostd` and
+`pico-api-coop-nostd` and required in a case built from `host-peer-ext`, which D1.5 adds if the
+gate has none by then. The bodies D1.3 to D1.5 delete everywhere are listed as `Removed` patterns of the
 gate (`capability_cost_gate.py` @ `LINK_TURN: Removed("pico-client-coop-nostd", r"\bfn\s+link_turn\b"),`),
 so a source that brings one back is refused: `hand_out_entered`, `held_elsewhere`,
 `fn try_read_slot`, `struct FaceDue`, `fn keepalive_deadlines`. The unreached-bytes reading of the
@@ -317,7 +328,7 @@ breakdown's addendum is this area's figure to meet at the end (section 7).
   each step moved the cost and kept the structure (8.14.8's last bullet says so of its own
   attempts); the gap is still 97.6 KB against 12.7 KB and 3,175 Ir of driving against 400. The
   per-face read slot, the look from the read and the five owed lists are what the guarantees of C1
-  to C3 cost, so trimming cannot remove them while the guarantees are every build's.
+  and C2 cost, so trimming cannot remove them while the guarantees are every build's.
 - **Proactor (completion-based I/O: `io_uring`, IOCP)** (POSA2, "Proactor"): not available on the
   MCU stacks (lwIP, Zephyr, FreeRTOS+TCP) the same reader serves, and its completion queue is a
   queue between the receive and the handler, which 8.1 measured as the round's cost.
@@ -351,8 +362,8 @@ worse than M0 at any step's end; a step that moves an axis up is not landed.
 | fragment Ir | `scripts/pico-compare.sh subprofile 4000`: a payload past one batch (2,048), so every message is reassembled from fragments | at or under M0 |
 | stack bound | the stack rows of `deploy/resource_budget.json` (Layer Qzk's bound and chain for each MCU image) and the host's 1 KiB frame count of each case | no bound raised; no new frame of 1 KiB or more in either case |
 | MCU footprint | `deploy/session_slot_bytes.json` (mcu-admin-node, zephyr-admin-node) and the no-allocator gate's text of the MCU images | at or under M0 |
-| zero overhead | the capability cost gate on both cases: the `CONCURRENT_READS` and `UNDECLARE_JOINS` patterns absent from the pico preset's images and present in the case built from `host-peer-ext`; the `Removed` patterns of section 5.1 absent from every source; the unreached bytes of this area (the breakdown's addendum) at or under its figure | every check passes |
-| behaviour | every test of section 8.10 of `docs/c-abi-architecture.md` and of 8.14.7, run with each switch OFF and ON; zenoh-pico's API tests and examples on the release library (P12) | all pass; the tests the switches add (section 8 below) red when the switch's body is removed |
+| zero overhead | the capability cost gate on both cases: the `CONCURRENT_READS` pattern absent from the pico preset's images and present in the case built from `host-peer-ext`; the `Removed` patterns of section 5.1 absent from every source; the unreached bytes of this area (the breakdown's addendum) at or under its figure | every check passes |
+| behaviour | every test of section 8.10 of `docs/c-abi-architecture.md` and of 8.14.7, run with `concurrent-reads` OFF and ON; zenoh-pico's API tests and examples on the release library (P12) | all pass; the tests the switches add (section 8 below) red when the switch's body is removed |
 
 ### 7.1 The job's bodies, fixed at D1.0
 
@@ -393,12 +404,12 @@ rows of section 7 before it lands.
 | step | change | deletes | tests it adds (red when) | expected |
 |---|---|---|---|---|
 | D1.0 | M0: the readings of section 7 at the base; the job's body list committed in this note | nothing | none | the baseline |
-| D1.1 | folded into D1.5 and D1.6: a switch lands with the off form it selects and its gate pattern with the body the pattern names. A capability row whose off form is not built would state a contract no build keeps, and a required pattern needs a body to name | nothing | none | 0 |
+| D1.1 | folded into D1.5: the switch lands with the off form it selects and its gate pattern with the body the pattern names. A capability row whose off form is not built would state a contract no build keeps, and a required pattern needs a body to name | nothing | none | 0 |
 | D1.2 | one dispatch: `SessionState::on_message` and `Pins`, called by the walk's hand; phase two by the reader | `DirectSink`'s per-kind hand, `RecordsLent`, `Registry::lend_record`'s kind match, `planes_of_record`, `hand_lent_push(_held)`, `hand_pinned`, `let_go_of_drained` | `a_record_kind_is_matched_once` (counts the matches a record takes); `a_callback_runs_with_no_lock_and_sees_the_records_before_it` restated | api -15 to -25 KB; receive Ir down (the four matches and the lock per arm) |
 | D1.3 | calls not made by a record pinned and made by their producer (4.4) | `hand_out_entered` and its five passes, `Deliveries`' queues | `a_face_change_is_told_before_the_records_that_follow_it`; `a_get_end_is_called_by_its_timer_with_no_lock` | api -10 to -15 KB |
 | D1.4 | the life on events, the lease and the keep-alive as timers over marks (4.5) | `look` from the read, `FaceDue`, the pump's `due_ms`, `keepalive_deadlines` after each step | `a_message_reads_no_clock` (a counting clock; red if the walk reads it); `a_silent_face_is_lost_within_two_check_periods` | receive Ir -1,000 or more; api -8 to -12 KB |
 | D1.5 | one reader: the receive columns owned by the reader; the `concurrent-reads` capability row (`deploy/wz-config.toml`, `upstream_off = ["zenoh-pico"]`) and its cargo features, OFF in the pico preset; ON keeps Leader/Followers | the per-face read slot and its tries, `held_elsewhere`, `link_wait`'s lock | `a_read_while_the_task_reads_reads_nothing` (OFF); `two_faces_are_processed_in_parallel` (ON); 8.10's restated per switch; `CONCURRENT_READS` forbidden in the pico preset's cases | api -10 to -20 KB; client -3 to -6 KB |
-| D1.6 | the `undeclare-joins-calls` capability row and its cargo features, OFF in the pico preset: retire at once, the last unpin drops | the latch wait in the pico preset | `an_undeclare_returns_while_its_call_runs_and_the_drop_follows_the_call` (OFF); `an_undeclare_waits_for_its_call_on_another_thread` (ON); `UNDECLARE_JOINS` forbidden in the pico preset's cases | api -1 to -3 KB |
+| D1.6 | the undeclare's join as one path in every build, as cheap as zenoh-pico's: a count of calls in flight on the row, raised by the pin and lowered by the unpin, the last unpin of a retired row dropping the callback and waking the waiter; the own call found by the delivering mark without `threads` and by the per-thread registry with it (C3a) | today's latch wait table and every form of it but these two | `an_undeclare_returns_after_its_call_on_another_thread_and_the_drop` (threads); `an_undeclare_in_its_own_callback_returns_and_the_drop_follows_the_call` (both forms); the size of each detection form a reading of this step | api -1 to -3 KB |
 | D1.7 | the open as a sequential handshake (4.6) | `Pumping::Open`, the open's turns | `the_open_returns_established_with_no_read_turn`; open timeout tests restated | open Ir down |
 | D1.8 | the documents brought in line (section 9) | the superseded sections | none | 0 |
 
@@ -425,9 +436,11 @@ the count of host frames of 1 KiB or more.
   the reactor of 4.1, with Leader/Followers as the `concurrent-reads` switch; 8.3's read slot per face
   becomes the reader's columns (4.2); 8.4's lock order loses the read slot in the pico preset (the
   reader's columns take no lock) and keeps it, as the claim of a handle, under `concurrent-reads`;
-  8.5's undeclare is C3's two forms; 8.9's cost per message drops the clock and the look; 8.13 and
-  8.14 stay as the measured history that led here. **Why**: section 8 made C1 to C3 every build's;
-  the contract ruling of 2026-12-02 makes them switches, and the measured cost (section 1) is theirs.
+  8.5's undeclare keeps its join in every build, as a count on the row (C3, D1.6), and its own-call
+  detection by form (C3a); 8.9's cost per message drops the clock and the look; 8.13 and
+  8.14 stay as the measured history that led here. **Why**: section 8 made C1 and C2 every build's;
+  the contract ruling of 2026-12-02 makes them a switch, and the measured cost (section 1) is
+  theirs; C3 is zenoh-pico's own contract and stays every build's (ruling of the same day).
 - `docs/c-abi-architecture.md` **section 3**, L0 and L3: L0's "the read task" is the reader; L3's
   delivery "calls it from the row, holding the row pinned" is the two phases of 4.3, made by the
   thread that pinned.
