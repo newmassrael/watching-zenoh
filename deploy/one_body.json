@@ -304,6 +304,11 @@
           "helper": "wz_capi_coop::engine::replay::tell_group",
           "count": 1,
           "why": "a declaration told to a group in one body (c8a602109b)"
+        },
+        {
+          "helper": "<wz_capi_coop::engine::deliveries::Active as core::ops::drop::Drop>::drop",
+          "count": 1,
+          "why": "a delivery counted out, and the deferred run by the last out, in one body (311b69351c)"
         }
       ]
     },
