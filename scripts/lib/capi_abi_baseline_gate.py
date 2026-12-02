@@ -363,12 +363,16 @@ class Model:
         self.dies = dies
         self.types: dict[str, str] = {}
         # An anonymous struct, union or enum is named by the typedef that names it, so two
-        # anonymous types of one size never share a key.
+        # anonymous types of one size never share a key. Every name a typedef gives a type is
+        # kept too: a compiler for a Windows target writes an anonymous struct's typedef name as
+        # the struct's own, which keys it as a typedef-named type all the same.
         self.typedef_of: dict[int, str] = {}
+        self.typedef_names: dict[int, set[str]] = {}
         for d in dies.values():
             target = ref(d["attrs"].get("DW_AT_type"))
             if d["tag"] == "DW_TAG_typedef" and target is not None:
                 self.typedef_of.setdefault(target, d["attrs"].get("DW_AT_name", ""))
+                self.typedef_names.setdefault(target, set()).add(d["attrs"].get("DW_AT_name", ""))
 
     def of(self, die: dict) -> int | None:
         return ref(die["attrs"].get("DW_AT_type"))
@@ -378,6 +382,8 @@ class Model:
         which is spelled in full where it is used."""
         d = self.dies[off]
         kw, name = TAG_KW[d["tag"]], d["attrs"].get("DW_AT_name")
+        if name and name in self.typedef_names.get(off, ()):
+            return f"{kw} <{name}>"
         if name:
             return f"{kw} {name}"
         if off in self.typedef_of:
@@ -407,14 +413,19 @@ class Model:
                 self.define(off)
             return label
         if tag in QUALIFIERS:
+            # A qualifier of a pointer follows its star, as C writes it (char *const); one of
+            # any other type precedes it (const char).
+            quals, beneath = [QUALIFIERS[tag].strip()], self.of(d)
+            while beneath is not None and self.dies[beneath]["tag"] in QUALIFIERS:
+                quals.append(QUALIFIERS[self.dies[beneath]["tag"]].strip())
+                beneath = self.of(self.dies[beneath])
+            if beneath is not None and self.dies[beneath]["tag"] == "DW_TAG_pointer_type":
+                return self.pointer(beneath, " ".join(quals))
             return QUALIFIERS[tag] + self.spell(self.of(d), by_value)
         if tag == "DW_TAG_restrict_type":
             return self.spell(self.of(d), by_value) + " restrict"
         if tag == "DW_TAG_pointer_type":
-            target = self.of(d)
-            if target is not None and self.dies[target]["tag"] == "DW_TAG_subroutine_type":
-                return self.subroutine(target)
-            return self.spell(target, by_value=False) + " *"
+            return self.pointer(off)
         if tag == "DW_TAG_array_type":
             dims = "".join(f"[{int(c['attrs']['DW_AT_upper_bound'], 0) + 1}]"
                            if "DW_AT_upper_bound" in c["attrs"] else "[]"
@@ -430,9 +441,17 @@ class Model:
             out.append("...")
         return ", ".join(out) or "void"
 
-    def subroutine(self, off: int) -> str:
+    def pointer(self, off: int, quals: str = "") -> str:
+        """The pointer at 'off', its own qualifiers 'quals' after its star; its pointee's layout
+        is not frozen with it."""
+        target = self.of(self.dies[off])
+        if target is not None and self.dies[target]["tag"] == "DW_TAG_subroutine_type":
+            return self.subroutine(target, quals)
+        return self.spell(target, by_value=False) + " *" + quals
+
+    def subroutine(self, off: int, quals: str = "") -> str:
         d = self.dies[off]
-        return f"{self.spell(self.of(d))} (*)({self.params(d)})"
+        return f"{self.spell(self.of(d))} (*{quals})({self.params(d)})"
 
     def define(self, off: int) -> None:
         d = self.dies[off]
@@ -912,6 +931,27 @@ typedef enum z_closed_e { Z_CLOSED_A = 0 } z_closed_e;
 int z_take(const z_sized_t *in, z_plain_t out);
 """
 SELFTEST_HEADER = SELFTEST_INCLUDES + SELFTEST_DECLS
+# Prototypes whose qualifiers C writes after a star, as the shipped headers declare two of them,
+# and an anonymous struct named by its typedef alone.
+SELFTEST_SPELLING = SELFTEST_INCLUDES + """const char *z_time_now_as_str(char *const buf, unsigned long buflen);
+int zext_config_key_ids(void *config, const uint16_t *ids, const char *const *keys, size_t count);
+typedef struct { int32_t a; } z_anon_t;
+int z_anon_take(z_anon_t in);
+"""
+
+
+def selftest_dies(struct_name: str | None) -> dict[int, dict]:
+    """A struct at offset 1 and the typedef z_bytes_t that names it, as readelf's DIEs: with
+    'struct_name' the struct carries that name, as a Windows target writes an anonymous one."""
+    struct = {"tag": "DW_TAG_structure_type", "attrs": {"DW_AT_byte_size": "8"}, "children": [],
+              "off": 1}
+    if struct_name:
+        struct["attrs"]["DW_AT_name"] = struct_name
+    typedef = {"tag": "DW_TAG_typedef", "attrs": {"DW_AT_name": "z_bytes_t", "DW_AT_type": "<0x1>"},
+               "children": [], "off": 2}
+    return {1: struct, 2: typedef}
+
+
 # The fixture's declarations as the shipped headers declare theirs for C++.
 SELFTEST_LINKED = (SELFTEST_INCLUDES + '#ifdef __cplusplus\nextern "C" {\n#endif\n' + SELFTEST_DECLS
                    + "#ifdef __cplusplus\n}\n#endif\n")
@@ -940,12 +980,31 @@ def cmd_selftest() -> int:
         if not ok:
             failures.append(label)
 
+    expect("an anonymous struct is keyed by its typedef on every target",
+           Model(selftest_dies(None)).label(1) == "struct <z_bytes_t>"
+           and Model(selftest_dies("z_bytes_t")).label(1) == "struct <z_bytes_t>")
+    expect("a struct of a tag no typedef shares is keyed by its tag",
+           Model(selftest_dies("z_tag_s")).label(1) == "struct z_tag_s")
     why_not = compiler()
     if REQUIRED and why_not:
         raise Refusal(f"required (WZ_C0_REQUIRE or WZ_KCONFIG_REQUIRE set) but {why_not}")
     if why_not:
+        for label in failures:
+            print(f"capi_abi_baseline_gate selftest: FAIL {label}")
+        if failures:
+            return 1
         print(f"capi_abi_baseline_gate selftest: SKIP {why_not} (not a pass)")
         return 0
+    spelled = selftest_facts(SELFTEST_SPELLING)
+    expect("a const pointer parameter is spelled with its const after the star",
+           spelled["functions"].get("z_time_now_as_str")
+           == "const char * z_time_now_as_str(char *const, unsigned long)")
+    expect("a pointer to const pointers to const char is spelled as C writes it",
+           spelled["functions"].get("zext_config_key_ids")
+           == "int zext_config_key_ids(void *, const uint16_t *, const char *const *, size_t)")
+    expect("an anonymous struct passed by value is frozen under its typedef's key",
+           "struct <z_anon_t>" in spelled["types"]
+           and spelled["types"].get("z_anon_t") == "typedef z_anon_t = struct <z_anon_t>")
     first = selftest_facts(SELFTEST_HEADER)
     expect("the function was read", first["functions"].get("z_take")
            == "int z_take(const z_sized_t *, z_plain_t)")
