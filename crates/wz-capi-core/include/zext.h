@@ -3902,7 +3902,7 @@ typedef struct zext_publisher_declare_options_t {
   const z_id_t *destination;          /* borrowed; NULL for every node */
 } zext_publisher_declare_options_t;
 
-#if defined(WZ_FEATURE_PUBLICATION_OPTIONS) &amp;&amp; WZ_FEATURE_PUBLICATION_OPTIONS == 1
+#if defined(WZ_FEATURE_PUBLICATION_OPTIONS) && WZ_FEATURE_PUBLICATION_OPTIONS == 1
 /* Nothing stated, written no further than struct_size, which is kept. */
 void zext_publisher_declare_options_default(
     zext_publisher_declare_options_t *options);
