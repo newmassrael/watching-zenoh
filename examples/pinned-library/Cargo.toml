@@ -93,6 +93,7 @@ wz-lock = [
     "abi/outbound-key-canon",
     "abi/peer",
     "abi/proto-text",
+    "abi/publication-options",
     "abi/query",
     "abi/query-replies-with-final",
     "abi/queryable",

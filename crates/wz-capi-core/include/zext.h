@@ -3332,6 +3332,93 @@ z_result_t zext_encoding_parts(const z_loaned_encoding_t *encoding,
                                  zext_encoding_parts_t *out);
 #endif
 
+/* ================================================ what a write states
+ *
+ * A write's own QoS, an attachment on a delete, the one node it goes to and
+ * what became of it, beside the upstream options of z_put, z_delete,
+ * z_publisher_put and z_publisher_delete. Part of the unstable surface; in a
+ * build with the publication-options capability, off by default. */
+
+/* What became of a write. */
+typedef uint8_t zext_send_outcome_t;
+/* Handed to the links it may reach (and the session's own subscribers). */
+#define ZEXT_SEND_SENT ((zext_send_outcome_t)0)
+/* Its publisher's write filter held it back, nothing matching it; Z_OK. */
+#define ZEXT_SEND_HELD_BACK ((zext_send_outcome_t)1)
+/* Addressed to a node no established link reached when the write was made;
+ * nothing sent, Z_OK. */
+#define ZEXT_SEND_NO_ROUTE ((zext_send_outcome_t)2)
+/* Dropped for congestion, as the code says. */
+#define ZEXT_SEND_DROPPED ((zext_send_outcome_t)3)
+/* Refused, as the code says; nothing sent. */
+#define ZEXT_SEND_REFUSED ((zext_send_outcome_t)4)
+
+/* The bits of zext_publication_options_t::qos_stated, each naming a member
+ * the write states. */
+#define ZEXT_QOS_CONGESTION_CONTROL ((uint32_t)1u << 0)
+#define ZEXT_QOS_PRIORITY ((uint32_t)1u << 1)
+#define ZEXT_QOS_EXPRESS ((uint32_t)1u << 2)
+#define ZEXT_QOS_RELIABILITY ((uint32_t)1u << 3)
+
+/* What became of one write, written before the door returns. A struct the
+ * library writes, under the SIZED STRUCTS rule; its base is the whole struct
+ * as declared here. reserved is written zero. */
+typedef struct zext_send_report_t {
+  size_t struct_size;          /* set by the program */
+  zext_send_outcome_t outcome;
+  uint8_t reserved[7];
+} zext_send_report_t;
+
+/* What a write states beside its upstream options. A struct the library
+ * reads, under the SIZED STRUCTS rule; its base is the whole struct as
+ * declared here, and every member's zero is its absent value. The QoS members
+ * hold the values of zenoh-pico's enums in one byte each; a stated value the
+ * enum does not name is Z_EINVAL, a qos_stated bit this library does not name
+ * ZEXT_ERR_UNSUPPORTED. The attachment is spent whenever the struct is read,
+ * whatever the door answers; a struct short of its base is not read. */
+typedef struct zext_publication_options_t {
+  size_t struct_size;                 /* set by the program */
+  uint32_t qos_stated;                /* ZEXT_QOS_* of the members it states */
+  uint8_t congestion_control;         /* a z_congestion_control_t value */
+  uint8_t priority;                   /* a z_priority_t value, 1 to 7 */
+  uint8_t reliability;                /* a z_reliability_t value */
+  bool is_express;
+  z_moved_bytes_t *attachment;        /* NULL for none */
+  const z_id_t *destination;          /* borrowed; NULL for every node */
+  zext_send_report_t *report;         /* NULL for none */
+} zext_publication_options_t;
+
+#if defined(WZ_FEATURE_PUBLICATION_OPTIONS) && WZ_FEATURE_PUBLICATION_OPTIONS == 1
+/* Nothing stated, written no further than struct_size, which is kept. */
+void zext_publication_options_default(zext_publication_options_t *options);
+
+/* Each door is its upstream twin when publication is NULL. Otherwise the
+ * stated QoS is laid over the write's for this write alone (a publisher keeps
+ * its own); the attachment is the write's (on a put, Z_EINVAL when its options
+ * carry one too, both spent, nothing sent); a destination sends the write to
+ * that node alone, on the one link that reaches it, to no multicast group and
+ * to no subscriber of the session, admitted by the session's targeted-query
+ * policy (ZEXT_ERR_POLICY_OFF while it is off; Z_ERR_INVALID for an all-zero
+ * id; ZEXT_ERR_UNSUPPORTED on a publisher's write, whose reach is fixed when
+ * it is declared). The report is written last, on every path that read the
+ * struct; a short report is Z_EINVAL, nothing sent. */
+z_result_t zext_put(const z_loaned_session_t *session,
+                    const z_loaned_keyexpr_t *keyexpr,
+                    z_moved_bytes_t *payload, const z_put_options_t *options,
+                    const zext_publication_options_t *publication);
+z_result_t zext_delete(const z_loaned_session_t *session,
+                       const z_loaned_keyexpr_t *keyexpr,
+                       const z_delete_options_t *options,
+                       const zext_publication_options_t *publication);
+z_result_t zext_publisher_put(const z_loaned_publisher_t *publisher,
+                              z_moved_bytes_t *payload,
+                              const z_publisher_put_options_t *options,
+                              const zext_publication_options_t *publication);
+z_result_t zext_publisher_delete(const z_loaned_publisher_t *publisher,
+                                 const z_publisher_delete_options_t *options,
+                                 const zext_publication_options_t *publication);
+#endif
+
 /* ================================================ the extension interface
  *
  * What the doors of the additional features (end-to-end protection,

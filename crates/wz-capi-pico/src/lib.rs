@@ -499,6 +499,9 @@ pub mod encoding;
 // unstable surface.
 #[cfg(feature = "encoding-parts")]
 pub mod encoding_parts;
+// What one write states beside upstream's options and what became of it: wz doors (`zext.h`) of
+// the unstable surface; the statements every write's body takes are here in every build.
+pub mod publication;
 // zenoh-pico's reading of an endpoint's text, for the cooperative engine's open and the link a
 // group is reported by.
 #[cfg(any(not(feature = "engine-tokio"), feature = "connectivity"))]
@@ -672,6 +675,7 @@ mod sim_world;
 // The structs the doors write into memory the program sized: each starts with its size.
 #[cfg(any(
     feature = "encoding-parts",
+    feature = "publication-options",
     feature = "link-event-cause",
     feature = "link-facts",
     feature = "object-pool",
@@ -693,6 +697,7 @@ mod sized;
 // The structs the doors read from memory the program sized: each starts with its size.
 #[cfg(any(
     feature = "app-transport",
+    feature = "publication-options",
     feature = "link-event-cause",
     feature = "time-base",
     feature = "segment-sender",
@@ -717,6 +722,7 @@ mod sized_in;
     feature = "get-options",
     feature = "remote-declaration-watch",
     feature = "declarations-synced-event",
+    feature = "publication-options",
     all(
         not(wz_additional_apart),
         any(

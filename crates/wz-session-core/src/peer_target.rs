@@ -85,6 +85,20 @@ pub const fn admit(target: Option<&[u8]>, enabled: bool) -> Result<(), PeerTarge
     }
 }
 
+/// Whether `zid`, a node's identity as its link's handshake gave it, is the node `target` names:
+/// the two compared zero-padded to [`MAX_PEER_ID_BYTES`], so an identity a C ABI pads to sixteen
+/// bytes and one the wire carries with its trailing zero bytes cut name one node. The one test
+/// every engine makes of a face for a call addressed to one node; an identity longer than a node's
+/// names none.
+pub fn names_node(target: &[u8], zid: &[u8]) -> bool {
+    fn padded(bytes: &[u8]) -> Option<[u8; MAX_PEER_ID_BYTES]> {
+        let mut out = [0u8; MAX_PEER_ID_BYTES];
+        out.get_mut(..bytes.len())?.copy_from_slice(bytes);
+        Some(out)
+    }
+    matches!((padded(target), padded(zid)), (Some(a), Some(b)) if a == b)
+}
+
 /// [`admit`] by the `targeted-query` policy of `policy`, the snapshot of the session the query
 /// is made on: the call an entry point that holds that snapshot makes.
 pub const fn admit_by(
@@ -105,6 +119,24 @@ mod tests {
         assert_eq!(
             admit_by(None, &crate::policy::SessionPolicy::defaults()),
             Ok(())
+        );
+    }
+
+    /// A node is named whatever trailing zero bytes either side carries, and by no other node's
+    /// identity or one longer than a node's. Turned red by a comparison of the bytes as given, which
+    /// misses a padded identity.
+    #[test]
+    fn a_node_is_named_by_its_identity_padded() {
+        assert!(names_node(&[0xc7, 0xd1], &[0xc7, 0xd1]));
+        assert!(names_node(&[0xc7, 0xd1], &[0xc7, 0xd1, 0, 0]));
+        let mut padded = [0u8; MAX_PEER_ID_BYTES];
+        padded[..2].copy_from_slice(&[0xc7, 0xd1]);
+        assert!(names_node(&padded, &[0xc7, 0xd1]));
+        assert!(!names_node(&[0xc7, 0xd1], &[0xc7, 0xd2]));
+        assert!(!names_node(&[0xc7], &[0xc7, 0xd1]));
+        assert!(
+            !names_node(&[0xc7; 17], &[0xc7; 17]),
+            "longer than a node's"
         );
     }
 

@@ -50,6 +50,7 @@ use crate::encoding::OwnedEncoding;
 use crate::ffi::{guarded, CClosure as FfiClosure};
 use crate::keyexpr::{declared_of, keyexpr_str, wire_key_of, DeclaredKeyexpr};
 use crate::option_fields::unstable_option_fields;
+use crate::publication::WriteStatements;
 use crate::result::{
     ZResult, Z_ERR_GENERIC, Z_ERR_INVALID, Z_ERR_NULL, Z_ERR_SESSION_CLOSED,
     Z_ERR_TIMESTAMP_GENERATION_FAILED, Z_ERR_TRANSPORT_NOT_AVAILABLE, Z_ERR_TRANSPORT_TX_FAILED,
@@ -1790,7 +1791,19 @@ impl PlainPublisher {
         &'a self,
         engine: &crate::session::EngineHold,
         payload: &[u8],
+        opts: Option<&mut PublishOptions<'a>>,
+    ) -> ZResult {
+        self.publish_stated(engine, payload, opts, None)
+    }
+
+    /// [`Self::publish`], with what the write states beside its options (`stated`, a door of
+    /// `crate::publication`'s) laid over the publisher's own and told what became of the write.
+    fn publish_stated<'a>(
+        &'a self,
+        engine: &crate::session::EngineHold,
+        payload: &[u8],
         mut opts: Option<&mut PublishOptions<'a>>,
+        stated: Option<&'a WriteStatements>,
     ) -> ZResult {
         // A put or a delete on a publisher whose session was closed answers
         // `_Z_ERR_SESSION_CLOSED`, as pico's do under `Z_FEATURE_SESSION_CHECK` (on by
@@ -1806,11 +1819,26 @@ impl PlainPublisher {
         }
         if let Some(opts) = opts.as_deref_mut() {
             self.apply(engine, opts);
+            if let Some(stated) = stated {
+                stated.apply(opts);
+            }
         }
         let opts = opts.as_deref();
+        let sent = |sent: Result<usize, FanoutError>| {
+            if let Some(stated) = stated {
+                stated.sent(&sent);
+            }
+            publish_code(sent)
+        };
+        let held_back = || {
+            if let Some(stated) = stated {
+                stated.held_back();
+            }
+            Z_OK
+        };
         match filter.publish(engine, payload, opts) {
-            FilteredPut::Suppressed => Z_OK,
-            FilteredPut::Sent(sent) => publish_code(sent),
+            FilteredPut::Suppressed => held_back(),
+            FilteredPut::Sent(result) => sent(result),
             // The filter let a bare put through and it is not plain on this node (no plain form
             // kept, a subscriber of the session, a group or a link that rewrites keys): sent again
             // the general way, with the options it was declared with.
@@ -1818,8 +1846,9 @@ impl PlainPublisher {
                 let mut bare = put_options();
                 self.apply(engine, &mut bare);
                 match filter.publish(engine, payload, Some(&bare)) {
-                    FilteredPut::Sent(sent) => publish_code(sent),
-                    FilteredPut::Suppressed | FilteredPut::NotPlain => Z_OK,
+                    FilteredPut::Sent(result) => sent(result),
+                    FilteredPut::Suppressed => held_back(),
+                    FilteredPut::NotPlain => Z_OK,
                 }
             }
         }
@@ -2195,7 +2224,9 @@ pub(crate) unsafe fn drop_moved_bytes(payload: *mut z_moved_bytes_t) {
 /// landed in R311y559 and the reason expired with it.
 ///
 /// The options borrow the moved attachment and encoding, which `held` holds for as long as the put
-/// runs. They are built in `room`, where the put sends them from, and not for NULL options.
+/// runs. They are built in `room`, where the put sends them from, and not for NULL options, unless
+/// `always`: a put that states something beside them (`crate::publication`) is sent from options
+/// whatever they carry.
 ///
 /// # Safety
 /// `options` must be null or a valid put-options struct.
@@ -2203,19 +2234,20 @@ unsafe fn publisher_put_options<'o, 'a>(
     options: *const z_publisher_put_options_t,
     held: &'a mut PutHeld,
     room: &'o mut Option<PublishOptions<'a>>,
+    always: bool,
 ) -> Option<&'o mut PublishOptions<'a>> {
     if options.is_null() {
-        return None;
+        return always.then(|| room.insert(put_options()));
     }
     let opts = room.insert(put_options());
-    PutCarried {
+    let carried = PutCarried {
         encoding: (*options).encoding,
         timestamp: (*options).timestamp,
         attachment: (*options).attachment,
         source_info: (*options).source_info(),
     }
-    .fold(opts, held)
-    .then_some(opts)
+    .fold(opts, held);
+    (carried || always).then_some(opts)
 }
 
 /// What a put holds for as long as it runs and its options borrow: the attachment and the encoding
@@ -2688,7 +2720,9 @@ mod put_options_tests {
         unsafe {
             let mut held = PutHeld::default();
             let mut room = None;
-            assert!(publisher_put_options(core::ptr::null(), &mut held, &mut room).is_none());
+            assert!(
+                publisher_put_options(core::ptr::null(), &mut held, &mut room, false).is_none()
+            );
             assert!(room.is_none(), "no options are built for NULL ones");
             let mut options = core::mem::MaybeUninit::<z_publisher_put_options_t>::uninit();
             z_publisher_put_options_default(options.as_mut_ptr());
@@ -2696,7 +2730,7 @@ mod put_options_tests {
             let mut held = PutHeld::default();
             let mut room = None;
             assert!(
-                publisher_put_options(&options, &mut held, &mut room).is_none(),
+                publisher_put_options(&options, &mut held, &mut room, false).is_none(),
                 "default options carry nothing"
             );
             let mut stamp = z_timestamp_t {
@@ -2709,7 +2743,7 @@ mod put_options_tests {
             options.timestamp = &mut stamp;
             let mut held = PutHeld::default();
             let mut room = None;
-            let carried = publisher_put_options(&options, &mut held, &mut room)
+            let carried = publisher_put_options(&options, &mut held, &mut room, false)
                 .expect("a timestamp is carried");
             assert_eq!(carried.timestamp.as_ref().map(|ts| ts.time), Some(42));
         }
@@ -2767,7 +2801,7 @@ mod put_options_tests {
             options.attachment = &mut attachment;
             let mut held = PutHeld::default();
             let mut room = None;
-            let carried = publisher_put_options(&options, &mut held, &mut room)
+            let carried = publisher_put_options(&options, &mut held, &mut room, false)
                 .expect("an attachment is carried");
             assert_eq!(carried.attachment, Some(&b"publisher"[..]));
             assert!(carried.timestamp.is_none());
@@ -2854,7 +2888,7 @@ mod put_options_tests {
             options.source_info = &mut info;
             let mut held = PutHeld::default();
             let mut room = None;
-            let carried = publisher_put_options(&options, &mut held, &mut room)
+            let carried = publisher_put_options(&options, &mut held, &mut room, false)
                 .expect("a source info is carried");
             let source = carried.source_info.as_ref().expect("the source info");
             assert_eq!((source.eid, source.sn), (0x5150, 9001));
@@ -2864,7 +2898,7 @@ mod put_options_tests {
             let mut held = PutHeld::default();
             let mut room = None;
             assert!(
-                publisher_put_options(&options, &mut held, &mut room).is_none(),
+                publisher_put_options(&options, &mut held, &mut room, false).is_none(),
                 "pico's null source info is no source info"
             );
         }
@@ -3391,6 +3425,7 @@ unsafe fn session_write(
     payload: *mut z_moved_bytes_t,
     write: SessionWrite,
     links: DoorLinks,
+    stated: &WriteStatements,
 ) -> ZResult {
     guarded(|| {
         let mut held = PutHeld::default();
@@ -3423,6 +3458,12 @@ unsafe fn session_write(
         let Some(state) = session_handle(zs) else {
             return Z_ERR_NULL;
         };
+        // What the write states beside its options (`crate::publication`), admitted by the
+        // session it is made on and laid over what the options folded.
+        if let Err(code) = stated.admitted(Some(&opts), Some(&state.ext.policy)) {
+            return code;
+        }
+        stated.apply(&mut opts);
         let Some(ke) = keyexpr_str(keyexpr) else {
             return Z_ERR_INVALID;
         };
@@ -3444,9 +3485,22 @@ unsafe fn session_write(
         if opts.allowed_destination.allows_remote() && engine.write_unlinked() {
             return Z_ERR_TRANSPORT_NOT_AVAILABLE;
         }
+        // A write addressed to a node no established link reaches is sent nothing, and is not
+        // widened to the others.
+        #[cfg(feature = "publication-options")]
+        if let Some(node) = stated.destination() {
+            if !opts.allowed_destination.allows_remote()
+                || !crate::publication::reaches(engine, node)
+            {
+                stated.no_route();
+                return Z_OK;
+            }
+        }
         let wire = wire_key_of(keyexpr, engine);
         let payload = buf.as_deref().map_or(&[][..], ByteBuf::as_slice);
-        publish_code(engine.publish_on_wire_all(ke, &wire, payload, &opts))
+        let sent = engine.publish_on_wire_all(ke, &wire, payload, &opts);
+        stated.sent(&sent);
+        publish_code(sent)
     })
 }
 
@@ -3466,6 +3520,7 @@ pub unsafe extern "C" fn z_put(
         payload,
         SessionWrite::Put(options),
         DoorLinks::NONE,
+        &WriteStatements::none(),
     )
 }
 
@@ -3483,7 +3538,57 @@ pub(crate) unsafe fn put_on(
     options: *const z_put_options_t,
     links: DoorLinks,
 ) -> ZResult {
-    session_write(zs, keyexpr, payload, SessionWrite::Put(options), links)
+    session_write(
+        zs,
+        keyexpr,
+        payload,
+        SessionWrite::Put(options),
+        links,
+        &WriteStatements::none(),
+    )
+}
+
+/// [`z_put`] with what `stated` states beside its options (`crate::publication`).
+///
+/// # Safety
+/// As [`z_put`]'s.
+#[cfg(feature = "publication-options")]
+pub(crate) unsafe fn put_stated(
+    zs: *const z_loaned_session_t,
+    keyexpr: *const z_loaned_keyexpr_t,
+    payload: *mut z_moved_bytes_t,
+    options: *const z_put_options_t,
+    stated: &WriteStatements,
+) -> ZResult {
+    session_write(
+        zs,
+        keyexpr,
+        payload,
+        SessionWrite::Put(options),
+        DoorLinks::NONE,
+        stated,
+    )
+}
+
+/// [`z_delete`] with what `stated` states beside its options (`crate::publication`).
+///
+/// # Safety
+/// As [`z_delete`]'s.
+#[cfg(feature = "publication-options")]
+pub(crate) unsafe fn delete_stated(
+    zs: *const z_loaned_session_t,
+    keyexpr: *const z_loaned_keyexpr_t,
+    options: *const z_delete_options_t,
+    stated: &WriteStatements,
+) -> ZResult {
+    session_write(
+        zs,
+        keyexpr,
+        core::ptr::null_mut(),
+        SessionWrite::Delete(options),
+        DoorLinks::NONE,
+        stated,
+    )
 }
 
 /// Publish a DELETE on a session (pico `z_delete`).
@@ -3508,6 +3613,7 @@ pub unsafe extern "C" fn z_delete(
         core::ptr::null_mut(),
         SessionWrite::Delete(options),
         DoorLinks::NONE,
+        &WriteStatements::none(),
     )
 }
 
@@ -3535,6 +3641,7 @@ unsafe fn publisher_write(
     publisher: *const z_loaned_publisher_t,
     payload: *mut z_moved_bytes_t,
     write: PublisherWrite,
+    stated: &WriteStatements,
 ) -> ZResult {
     guarded(|| {
         let buf = match write {
@@ -3550,17 +3657,24 @@ unsafe fn publisher_write(
         let mut held = PutHeld::default();
         let mut room = None;
         let opts = match write {
-            PublisherWrite::Put(options) => publisher_put_options(options, &mut held, &mut room),
+            PublisherWrite::Put(options) => {
+                publisher_put_options(options, &mut held, &mut room, stated.states_anything())
+            }
             PublisherWrite::Delete(options) => {
                 let opts = room.insert(put_options());
                 publisher_delete_options(options, &mut held, opts);
                 Some(opts)
             }
         };
-        handle.publisher.publish(
+        // A publisher's write is admitted by no session's policy (`crate::publication`).
+        if let Err(code) = stated.admitted(opts.as_deref(), None) {
+            return code;
+        }
+        handle.publisher.publish_stated(
             &handle.engine,
             buf.as_deref().map_or(&[][..], ByteBuf::as_slice),
             opts,
+            Some(stated),
         )
     })
 }
@@ -3581,6 +3695,39 @@ pub unsafe extern "C" fn z_publisher_delete(
         publisher,
         core::ptr::null_mut(),
         PublisherWrite::Delete(options),
+        &WriteStatements::none(),
+    )
+}
+
+/// [`z_publisher_put`] with what `stated` states beside its options (`crate::publication`).
+///
+/// # Safety
+/// As [`z_publisher_put`]'s.
+#[cfg(feature = "publication-options")]
+pub(crate) unsafe fn publisher_put_stated(
+    publisher: *const z_loaned_publisher_t,
+    payload: *mut z_moved_bytes_t,
+    options: *const z_publisher_put_options_t,
+    stated: &WriteStatements,
+) -> ZResult {
+    publisher_write(publisher, payload, PublisherWrite::Put(options), stated)
+}
+
+/// [`z_publisher_delete`] with what `stated` states beside its options (`crate::publication`).
+///
+/// # Safety
+/// As [`z_publisher_delete`]'s.
+#[cfg(feature = "publication-options")]
+pub(crate) unsafe fn publisher_delete_stated(
+    publisher: *const z_loaned_publisher_t,
+    options: *const z_publisher_delete_options_t,
+    stated: &WriteStatements,
+) -> ZResult {
+    publisher_write(
+        publisher,
+        core::ptr::null_mut(),
+        PublisherWrite::Delete(options),
+        stated,
     )
 }
 
@@ -3780,7 +3927,12 @@ pub unsafe extern "C" fn z_publisher_put(
     payload: *mut z_moved_bytes_t,
     options: *const z_publisher_put_options_t,
 ) -> ZResult {
-    publisher_write(publisher, payload, PublisherWrite::Put(options))
+    publisher_write(
+        publisher,
+        payload,
+        PublisherWrite::Put(options),
+        &WriteStatements::none(),
+    )
 }
 
 crate::abi::retire_doors! {
