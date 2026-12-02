@@ -819,7 +819,7 @@ pub fn write(link_type: u32, packets: &[(u32, u32, &[u8])]) -> Vec<u8> {
     write_as(false, TimestampUnit::Microseconds, link_type, packets)
 }
 
-/// [`write`] in either byte order (`big_endian`) and either timestamp unit,
+/// [`write()`] in either byte order (`big_endian`) and either timestamp unit,
 /// `ts_frac` being in that unit: the four magics a joined capture's files may
 /// each carry.
 pub fn write_as(
