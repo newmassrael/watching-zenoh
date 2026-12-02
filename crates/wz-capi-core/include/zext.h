@@ -1383,6 +1383,10 @@ typedef struct zext_decl_watch_options_t {
 } zext_decl_watch_options_t;
 
 /* Fill in the default options: every key. */
+#if (defined(WZ_FEATURE_REMOTE_DECLARATION_WATCH) && \
+    WZ_FEATURE_REMOTE_DECLARATION_WATCH == 1) || \
+    (defined(WZ_FEATURE_DECLARATIONS_SYNCED_EVENT) && \
+    WZ_FEATURE_DECLARATIONS_SYNCED_EVENT == 1)
 void zext_decl_watch_options_default(zext_decl_watch_options_t *options);
 
 /* zext_decl_watch_declare, declared as options say (NULL: the defaults).
@@ -1396,6 +1400,7 @@ z_result_t zext_decl_watch_declare_with_options(
     const z_loaned_session_t *session, zext_owned_decl_watch_t *watch,
     uint8_t entity, const zext_decl_watch_options_t *options,
     zext_decl_watch_fn *call, zext_decl_watch_drop_fn *drop, void *context);
+#endif
 
 /* z_get, addressed to the one node peer names: it is asked on the link that
  * reaches that node and on no other, not of the session's own queryables and
@@ -4615,10 +4620,12 @@ z_result_t zext_interface_run_in_callback(void (*body)(void *context),
  * otherwise one of MAX_QUERYABLES, as an application's queryable takes.
  * Answers, and consumes callback, as z_declare_queryable does. Added in minor
  * version 4. */
+#if defined(WZ_FEATURE_REPLAY_CACHE) && WZ_FEATURE_REPLAY_CACHE == 1
 z_result_t zext_interface_declare_history_queryable(
     const z_loaned_session_t *session, z_owned_queryable_t *queryable,
     const z_loaned_keyexpr_t *keyexpr, z_moved_closure_query_t *callback,
     const z_queryable_options_t *options);
+#endif
 
 /* The major version, as the name of a function that answers it: a library of
  * the additional features built apart from this one calls it, so the system's
