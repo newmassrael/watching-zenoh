@@ -234,7 +234,7 @@ pub unsafe extern "C" fn zext_interface_runtime_facts(out: *mut zext_runtime_fac
         if !holds::<zext_runtime_facts_t>((*out).struct_size) {
             return Z_EINVAL;
         }
-        let rows = wz_session_core::process_limits::take();
+        let rows = wz_session_core::process_limits::snapshot::take();
         *out = zext_runtime_facts_t {
             struct_size: written::<zext_runtime_facts_t>(),
             reserved: 0,
@@ -374,7 +374,7 @@ mod tests {
         };
         // SAFETY: a local the door may write.
         assert_eq!(unsafe { zext_interface_runtime_facts(&mut facts) }, Z_OK);
-        let rows = wz_session_core::process_limits::held();
+        let rows = wz_session_core::process_limits::snapshot::held();
         assert_eq!(
             (
                 facts.struct_size as usize,

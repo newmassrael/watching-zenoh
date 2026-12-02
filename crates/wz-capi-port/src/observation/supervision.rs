@@ -77,7 +77,7 @@ fn doors() -> &'static Mutex<Doors> {
         Mutex::new(Doors {
             supervisor: BuildSupervisor::of_snapshots(
                 &resolve_policy(),
-                &wz_session_core::process_limits::take(),
+                &wz_session_core::process_limits::snapshot::take(),
             ),
             hook: None,
             origin: Instant::now(),
