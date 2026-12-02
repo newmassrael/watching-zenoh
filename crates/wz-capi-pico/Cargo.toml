@@ -130,6 +130,7 @@ default = [
     "multicast-locator-keys",
     "query-replies-with-final",
     "multicast-send-hold",
+    "multicast-beside-unicast",
     "advanced-source-retention",
     "advanced-node-clock",
     "advanced-time-grammar",
@@ -267,6 +268,18 @@ multicast-transport = [
     "peer",
     "wz-capi-core?/multicast-transport",
     "wz-capi-coop?/group-host",
+]
+# `multicast-beside-unicast`: a session's groups held beside its unicast links, and more than one
+# group (`wz-capi-coop`'s feature of the same name). Off, as zenoh-pico's session holds one
+# transport (`vendor/zenoh-pico/include/zenoh-pico/transport/transport.h` @ `} _z_transport_t;`),
+# the cooperative engine refuses either by name at the open, and the library links none of the
+# group-beside-links form. This door never asks for either: `z_open` joins a group as the
+# session's one transport. The tokio engine holds its groups beside its links whatever is named;
+# the feature forwards weakly, so it selects neither engine.
+multicast-beside-unicast = [
+    "multicast-transport",
+    "wz-capi-core?/multicast-beside-unicast",
+    "wz-capi-coop?/multicast-beside-unicast",
 ]
 # Open-debt item 913 — pico's `Z_FEATURE_MULTICAST_DECLARATIONS` (vendor default 0), off here
 # as there. Both engines tell a group the session's keyexprs, ask it for its members' on it and
