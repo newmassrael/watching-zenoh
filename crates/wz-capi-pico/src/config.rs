@@ -102,6 +102,7 @@ pub const Z_CONFIG_TLS_VERIFY_NAME_ON_CONNECT_KEY: u8 = 0x56;
 /// keep and no other code of the crate's can break it.
 mod entries {
     use core::ffi::c_char;
+    use core::mem::MaybeUninit;
     use core::ptr::addr_of_mut;
 
     use wz_session_core::caps;
@@ -118,14 +119,6 @@ mod entries {
         len: u32,
     }
 
-    impl Row {
-        const EMPTY: Self = Self {
-            key: 0,
-            start: 0,
-            len: 0,
-        };
-    }
-
     /// The numbered keys of a config and their values, each value NUL-terminated in one text.
     ///
     /// The terminator is stored rather than appended per read because [`super::zp_config_get`]
@@ -137,54 +130,93 @@ mod entries {
     /// cost is that dead text is not taken back while the config lives; an insert that finds the
     /// text after the last value short is refused.
     ///
-    /// The invariant [`Self::get`] reads by: the bytes each held row spans before its terminator
-    /// are those of the `&str` the last insert of its key copied there. An insert takes its value as
-    /// a `&str` and writes only past every value held, an empty table holds no row and a copy is
-    /// the bytes of a table that keeps it, so a value is read back as the text it was written as,
-    /// with no second check of its bytes.
-    #[derive(Clone)]
+    /// Only what the table holds is ever written: the rows before `held` and the text before
+    /// `end`. The rest of either is left as the place held it, so making a config costs the
+    /// writes of its values and not of its bounds, and of a fresh place only the pages its values
+    /// reach become resident. The bounds are a build's values (a host's text bound is many times
+    /// the few endpoints an open's config holds), and zenoh-pico's config takes no more than
+    /// its values either.
+    ///
+    /// The invariant [`Self::get`] reads by: `held` and `end` are never past their storage, the
+    /// rows before `held` and the bytes of the text before `end` are written, and the bytes each
+    /// held row spans before its terminator are those of the `&str` the last insert of its key
+    /// copied there. An insert takes its value as a `&str` and writes only past every value held,
+    /// an empty table holds no row and a copy writes what its source holds, so a value is read back
+    /// as the text it was written as, with no second check of its bytes.
     pub(crate) struct ConfigEntries {
         /// The keys held, the first `held` of the rows, in the order each was first inserted.
-        rows: [Row; caps::CONFIG_ENTRIES],
+        rows: [MaybeUninit<Row>; caps::CONFIG_ENTRIES],
         held: usize,
         /// The values' places, from the start up to `end`.
-        text: [u8; caps::CONFIG_TEXT_BYTES],
+        text: [MaybeUninit<u8>; caps::CONFIG_TEXT_BYTES],
         end: usize,
     }
 
     impl Default for ConfigEntries {
         fn default() -> Self {
             Self {
-                rows: [Row::EMPTY; caps::CONFIG_ENTRIES],
+                rows: [const { MaybeUninit::uninit() }; caps::CONFIG_ENTRIES],
                 held: 0,
-                text: [0; caps::CONFIG_TEXT_BYTES],
+                text: [const { MaybeUninit::uninit() }; caps::CONFIG_TEXT_BYTES],
                 end: 0,
             }
         }
     }
 
+    impl Clone for ConfigEntries {
+        fn clone(&self) -> Self {
+            let mut copy = MaybeUninit::<Self>::uninit();
+            // SAFETY: `copy` is a place for one table that holds none, and `write_copy` writes
+            // its counts and what they say is written; the rest of it is `MaybeUninit`.
+            unsafe {
+                self.write_copy(copy.as_mut_ptr());
+                copy.assume_init()
+            }
+        }
+    }
+
     impl ConfigEntries {
-        /// Writes an empty table at `at` in place: the text is most of a config, and a value built
-        /// on the stack and moved would take its size twice.
+        /// Writes an empty table at `at` in place: its two counts, and none of its rows or text,
+        /// which hold nothing until an insert writes them.
         ///
         /// # Safety
         /// `at` is a place for a `ConfigEntries` that holds none.
         pub(super) unsafe fn write_empty(at: *mut Self) {
-            addr_of_mut!((*at).rows).write([Row::EMPTY; caps::CONFIG_ENTRIES]);
             addr_of_mut!((*at).held).write(0);
             addr_of_mut!((*at).end).write(0);
-            addr_of_mut!((*at).text)
-                .cast::<u8>()
-                .write_bytes(0, caps::CONFIG_TEXT_BYTES);
         }
 
-        /// Writes a copy of `self` at `at` in place. Every field is plain data, so the copy of its
-        /// bytes is the clone.
+        /// Writes a copy of `self` at `at` in place: the rows and the text `self` holds, and
+        /// none of the storage past them.
         ///
         /// # Safety
         /// As [`Self::write_empty`].
         pub(super) unsafe fn write_copy(&self, at: *mut Self) {
-            core::ptr::copy_nonoverlapping(self as *const Self, at, 1);
+            let (rows, text) = (self.held_rows(), self.written_text());
+            addr_of_mut!((*at).rows)
+                .cast::<Row>()
+                .copy_from_nonoverlapping(rows.as_ptr(), rows.len());
+            addr_of_mut!((*at).text)
+                .cast::<u8>()
+                .copy_from_nonoverlapping(text.as_ptr(), text.len());
+            addr_of_mut!((*at).held).write(rows.len());
+            addr_of_mut!((*at).end).write(text.len());
+        }
+
+        /// The rows held.
+        fn held_rows(&self) -> &[Row] {
+            let rows = self.rows.get(..self.held).unwrap_or(&[]);
+            // SAFETY: the rows before `held` are written (the invariant of the table), and a
+            // `MaybeUninit<Row>` is laid out as a `Row`.
+            unsafe { core::slice::from_raw_parts(rows.as_ptr().cast::<Row>(), rows.len()) }
+        }
+
+        /// The text the values held lie in, dead text among it.
+        fn written_text(&self) -> &[u8] {
+            let text = self.text.get(..self.end).unwrap_or(&[]);
+            // SAFETY: the bytes before `end` are written (the invariant of the table), and a
+            // `MaybeUninit<u8>` is laid out as a `u8`.
+            unsafe { core::slice::from_raw_parts(text.as_ptr().cast::<u8>(), text.len()) }
         }
 
         /// The value of `key` with its terminator, as its place holds it: the one lookup of a key,
@@ -192,12 +224,10 @@ mod entries {
         /// several keys, and each read inlined carried the search of the rows of its own.
         #[inline(never)]
         pub(super) fn stored(&self, key: u8) -> Option<&[u8]> {
-            let row = self
-                .rows
-                .get(..self.held)?
-                .iter()
-                .find(|row| row.key == key)?;
-            self.text.get(row.start as usize..)?.get(..row.len as usize)
+            let row = self.held_rows().iter().find(|row| row.key == key)?;
+            self.written_text()
+                .get(row.start as usize..)?
+                .get(..row.len as usize)
         }
 
         /// The value of `key`, without its terminator.
@@ -225,10 +255,7 @@ mod entries {
             let Some(need) = value.len().checked_add(1) else {
                 return Z_ERR_CONFIG_FAILED_INSERT;
             };
-            let found = self
-                .rows
-                .get(..self.held)
-                .and_then(|held| held.iter().position(|row| row.key == key));
+            let found = self.held_rows().iter().position(|row| row.key == key);
             if found.is_none() && self.held >= self.rows.len() {
                 return Z_ERR_CONFIG_FAILED_INSERT;
             }
@@ -244,20 +271,128 @@ mod entries {
                 return Z_ERR_CONFIG_FAILED_INSERT;
             };
             if let Some((terminator, body)) = place.split_last_mut() {
-                body.copy_from_slice(value.as_bytes());
-                *terminator = 0;
+                for (byte, &value) in body.iter_mut().zip(value.as_bytes()) {
+                    *byte = MaybeUninit::new(value);
+                }
+                *terminator = MaybeUninit::new(0);
             }
-            *slot = Row {
+            *slot = MaybeUninit::new(Row {
                 key,
                 start: start as u32,
                 len: need as u32,
-            };
+            });
             if found.is_none() {
                 // A new key was refused above unless a row past the held ones was free.
                 self.held = self.held.saturating_add(1);
             }
             self.end = start.saturating_add(need);
             Z_OK
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use crate::prelude::*;
+        use crate::result::Z_OK;
+
+        /// A place for a table whose every byte is `fill`, which no write of the table's leaves.
+        fn place_filled(fill: u8) -> Box<MaybeUninit<ConfigEntries>> {
+            let mut place = Box::new(MaybeUninit::<ConfigEntries>::uninit());
+            // SAFETY: the place is a live allocation of one table's size.
+            unsafe {
+                place
+                    .as_mut_ptr()
+                    .cast::<u8>()
+                    .write_bytes(fill, core::mem::size_of::<ConfigEntries>())
+            };
+            place
+        }
+
+        /// The bytes of the rows past the first `held` and of the text past the first `end` of
+        /// the table at `at`, the storage it holds nothing in.
+        ///
+        /// # Safety
+        /// `at` is a live table whose bytes past those counts were written as bytes.
+        unsafe fn unwritten(
+            at: *const ConfigEntries,
+            held: usize,
+            end: usize,
+        ) -> (Vec<u8>, Vec<u8>) {
+            let row = core::mem::size_of::<Row>();
+            let rows = core::ptr::addr_of!((*at).rows).cast::<u8>().add(held * row);
+            let text = core::ptr::addr_of!((*at).text).cast::<u8>().add(end);
+            (
+                core::slice::from_raw_parts(rows, (caps::CONFIG_ENTRIES - held) * row).to_vec(),
+                core::slice::from_raw_parts(text, caps::CONFIG_TEXT_BYTES - end).to_vec(),
+            )
+        }
+
+        /// An empty table writes its counts and none of its rows or text, and an insert writes its
+        /// row and its value and nothing past them: the storage a config has not taken yet reads
+        /// as its place held it. Turned red by an empty table that writes its storage whole, as
+        /// a zeroed text or rows did, at the text's bound on every config made.
+        #[test]
+        fn an_empty_table_and_an_insert_write_nothing_past_what_is_held() {
+            const UNTOUCHED: u8 = 0xA5;
+            let mut place = place_filled(UNTOUCHED);
+            let at = place.as_mut_ptr();
+            // SAFETY: a place for one table that holds none.
+            unsafe { ConfigEntries::write_empty(at) };
+            {
+                // SAFETY: `write_empty` left a table there, borrowed nowhere else.
+                let entries = unsafe { &mut *at };
+                assert_eq!(entries.get(1), None);
+                assert_eq!(entries.insert(1, "client"), Z_OK);
+                assert_eq!(entries.get(1), Some("client"));
+            }
+            // SAFETY: a live table, its bytes past one row and the value's seven written as bytes
+            // by `place_filled` and by nothing since, if no write of the table's reached them.
+            let (rows, text) = unsafe { unwritten(at, 1, "client".len() + 1) };
+            assert_eq!(text.len(), caps::CONFIG_TEXT_BYTES - 7);
+            assert!(rows.iter().all(|&byte| byte == UNTOUCHED), "rows written");
+            assert!(text.iter().all(|&byte| byte == UNTOUCHED), "text written");
+        }
+
+        /// A copy writes the rows and the text its source holds, dead text included, and none of
+        /// the storage past them, which reads as the copy's place held it and not as the source's.
+        /// Turned red by a copy of the whole table.
+        #[test]
+        fn a_copy_writes_only_what_its_source_holds() {
+            let mut source = place_filled(0xA5);
+            let from = source.as_mut_ptr();
+            // SAFETY: a place for one table that holds none.
+            unsafe { ConfigEntries::write_empty(from) };
+            // SAFETY: `write_empty` left a table there, borrowed nowhere else.
+            let from = unsafe { &mut *from };
+            assert_eq!(from.insert(1, "peer"), Z_OK);
+            assert_eq!(from.insert(2, "tcp/0.0.0.0:7447"), Z_OK);
+            assert_eq!(from.insert(1, "client"), Z_OK);
+            let end = "peer".len() + "tcp/0.0.0.0:7447".len() + "client".len() + 3;
+
+            const UNTOUCHED: u8 = 0x5A;
+            let mut place = place_filled(UNTOUCHED);
+            let at = place.as_mut_ptr();
+            // SAFETY: a place for one table that holds none.
+            unsafe { from.write_copy(at) };
+            {
+                // SAFETY: `write_copy` left a table there, borrowed nowhere else.
+                let copy = unsafe { &*at };
+                assert_eq!(copy.get(1), Some("client"));
+                assert_eq!(copy.get(2), Some("tcp/0.0.0.0:7447"));
+                assert_eq!(copy.get(3), None);
+            }
+            // SAFETY: a live table, its bytes past two rows and `end` bytes of text written as
+            // bytes by `place_filled` and by nothing since, if the copy did not reach them.
+            let (rows, text) = unsafe { unwritten(at, 2, end) };
+            assert!(
+                rows.iter().all(|&byte| byte == UNTOUCHED),
+                "rows copied whole"
+            );
+            assert!(
+                text.iter().all(|&byte| byte == UNTOUCHED),
+                "text copied whole"
+            );
         }
     }
 }
