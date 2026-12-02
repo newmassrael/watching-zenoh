@@ -215,12 +215,15 @@ os-zephyr = [
 # acceptor's cookie MAC, is compiled small (`sha256-compact`): the same digest, a handshake's few
 # compressions rolled (`docs/win-budget/rss.md`, section 5.2, C1). An address's text is the host C
 # library's, written by `inet_ntop` and read by `inet_pton` (`host-address-text`), as zenoh-pico's
-# links write and read theirs.
+# links write and read theirs. The rows of the process's table of engines are carved from the host's
+# pages (`wz-capi-coop`'s `host-pages`), so a program whose sessions all closed holds no block of
+# the heap, as zenoh-pico's does not.
 os-host = [
     "dep:wz-capi-coop",
     "dep:wz-host-sync",
     "dep:wz-runtime-posix",
     "wz-capi-coop/host-sys",
+    "wz-capi-coop/host-pages",
     "wz-session-core/rx-lent-only",
     "wz-capi-coop/tx-lend-only",
     "wz-capi-port/os-sys",

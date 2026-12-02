@@ -172,6 +172,12 @@ threads = []
 # library built without `std` runs the read task and holds the locks as one with `std` does, and
 # links no `critical-section` implementation, which it would export beside its C ABI.
 host-sys = ["wz-capi-port/os-sys", "wz-runtime-coop/host-lock-sys"]
+# The rows the process's table of engines grows by on the heap policy (`engine-rows`), carved from
+# the host's fresh pages (`wz-host-sync`'s `pages`) in place of the global allocator: a row is
+# never given back, so one of the allocator's would be a block the program still holds once its
+# last session closed, where zenoh-pico's program holds none. A page holds the rows of many opens.
+# A host's: an image maps no pages, and its rows are the heap's or its static table's.
+host-pages = ["dep:wz-host-sync"]
 # Periodic jobs on the session (`SessionEngine::start_ticker`): a job run from the call that steps
 # the session once its time has come, which the advanced publisher's heartbeat is. A build that
 # starts none leaves it out, so the job table, the cut to a read's wait and the run after a step
