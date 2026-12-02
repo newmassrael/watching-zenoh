@@ -231,6 +231,16 @@ pub trait DatagramSocket: Sized {
         let _ = (name, found);
         0
     }
+
+    /// Hands this socket to `keep`, which keeps it in what it makes: every link over a socket is
+    /// made through this ([`UdpDriver`]'s constructors). The provided form calls `keep`; a socket
+    /// type of which no value exists answers with no body ([`NoDatagram`], [`NoDatagramOf`]),
+    /// so no image compiles the making of a link over it. That making declares a link written in
+    /// its place, and an unoptimised build keeps, for a type with no value, the compiler's message
+    /// naming the type by its crate's path.
+    fn kept_by<R>(self, keep: impl FnOnce(Self) -> R) -> R {
+        keep(self)
+    }
 }
 
 /// A failed [`DatagramSocket::bind`] as the stack's refusal to open the link: permanent for an
@@ -266,6 +276,10 @@ impl DatagramSocket for NoDatagram {
 
     fn bind(_at: SocketAddr) -> Result<Self, ()> {
         Err(())
+    }
+
+    fn kept_by<R>(self, _keep: impl FnOnce(Self) -> R) -> R {
+        match self {}
     }
 
     fn local(&self) -> SocketAddr {
@@ -327,6 +341,10 @@ impl<U: DatagramSocket> DatagramSocket for NoDatagramOf<U> {
 
     fn resolve(name: &crate::locator_text::NamedHost<'_>, found: &mut [SocketAddr]) -> usize {
         U::resolve(name, found)
+    }
+
+    fn kept_by<R>(self, _keep: impl FnOnce(Self) -> R) -> R {
+        match self.never {}
     }
 
     fn local(&self) -> SocketAddr {
@@ -552,16 +570,33 @@ impl<S: DatagramSocket, B: RxStore, T: TxStore, W: InputWaiter> UdpDriver<S, B, 
     /// [`UdpDriver::initiator_in`] when `peer` is known, [`UdpDriver::acceptor_in`] when it is
     /// not, its input waited for as `W` says: what a stack that opens both from one body asks.
     pub(crate) fn with_peer(socket: S, peer: Option<SocketAddr>, rx_buf: B, tx: T) -> Self {
-        let mut place = core::mem::MaybeUninit::uninit();
-        Self::with_peer_in(&mut place, socket, peer, rx_buf, tx);
-        // SAFETY: `with_peer_in` wrote every field of the driver in `place`.
-        unsafe { place.assume_init() }
+        S::kept_by(socket, |socket| {
+            let mut place = core::mem::MaybeUninit::uninit();
+            Self::write_in(&mut place, socket, peer, rx_buf, tx);
+            // SAFETY: `write_in` wrote every field of the driver in `place`.
+            unsafe { place.assume_init() }
+        })
     }
 
     /// [`Self::with_peer`] written field by field in `place`, where the link stays: a stack that
     /// opens the link in a cell writes it there, and no whole driver is built in its frame and
     /// moved into the cell.
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     pub(crate) fn with_peer_in(
+        place: &mut core::mem::MaybeUninit<Self>,
+        socket: S,
+        peer: Option<SocketAddr>,
+        rx_buf: B,
+        tx: T,
+    ) -> &mut Self {
+        S::kept_by(socket, move |socket| {
+            Self::write_in(place, socket, peer, rx_buf, tx)
+        })
+    }
+
+    /// The driver over `socket` written field by field in `place`: only through
+    /// [`DatagramSocket::kept_by`], so never over a socket type with no value.
+    fn write_in(
         place: &mut core::mem::MaybeUninit<Self>,
         socket: S,
         peer: Option<SocketAddr>,
@@ -3496,6 +3531,17 @@ mod tests {
         assert_eq!(link.socket.waits.get(), 1, "the loop's wait of the tick");
         // SAFETY: `with_peer_in` wrote the driver whole in `place`, dropped once, here.
         unsafe { place.assume_init_drop() };
+    }
+
+    /// A socket of a type with values is handed whole to what keeps it, the maker of every link
+    /// over a socket. Turned red by a provided `kept_by` that does not hand `keep` the socket.
+    #[test]
+    fn a_socket_is_handed_whole_to_what_keeps_it() {
+        let socket = Loop {
+            local: Some(PEER),
+            ..Loop::default()
+        };
+        assert_eq!(socket.kept_by(|kept| kept.local()), PEER);
     }
 
     #[test]

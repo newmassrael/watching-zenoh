@@ -610,6 +610,10 @@ impl BoxedLinkDriver for NoStream {
 }
 
 impl SessionDatagramLink for NoStream {
+    fn kept_by<R>(self, _keep: impl FnOnce(Self) -> R) -> R {
+        match self {}
+    }
+
     fn service(&self) {
         match *self {}
     }
