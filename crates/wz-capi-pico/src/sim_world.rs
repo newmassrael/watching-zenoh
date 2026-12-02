@@ -23,6 +23,11 @@
 //! moving a byte (a listener takes the stream it accepted at the end of one step and reads it in
 //! the next), so whether a pass carried anything says nothing of rest. Guards are counts of
 //! passes, never time.
+//!
+//! A world carries streams, or datagrams whose listener tells each source apart as a link of its
+//! own; either way its program may answer the open of the listener as under way and report how it
+//! went later (`World::listening_late`), as a program whose sockets finish a listen
+//! asynchronously does.
 
 use core::ffi::{c_char, c_void, CStr};
 use std::ffi::CString;
@@ -33,8 +38,8 @@ use crate::app_transport::{
     zext_loaned_transport_t, zext_owned_transport_t, zext_transport_accepted, zext_transport_drop,
     zext_transport_event, zext_transport_loan, zext_transport_move, zext_transport_new,
     zext_transport_received, zext_transport_t, ZEXT_LINK_CLOSED, ZEXT_LINK_EVENT_CLOSED,
-    ZEXT_LINK_EVENT_WRITABLE, ZEXT_LINK_OK, ZEXT_LINK_STREAM_DIAL, ZEXT_LINK_STREAM_LISTEN,
-    ZEXT_LINK_WOULD_BLOCK,
+    ZEXT_LINK_EVENT_CONNECTED, ZEXT_LINK_EVENT_WRITABLE, ZEXT_LINK_OK, ZEXT_LINK_STREAM_DIAL,
+    ZEXT_LINK_STREAM_LISTEN, ZEXT_LINK_WOULD_BLOCK,
 };
 use crate::drive_mode::{zext_config_drive, ZEXT_DRIVE_APPLICATION};
 use crate::result::{ZResult, ZEXT_ERR_LINK_FULL, Z_OK};
@@ -47,8 +52,32 @@ use crate::{
     Z_CONFIG_LISTEN_KEY,
 };
 
-/// The locator the listening session listens on and every other session dials. Synthetic.
-const LISTEN: &CStr = c"tcp/192.0.2.1:7447";
+/// What a world carries: the locator its listening session listens on and every other session
+/// dials (synthetic), the kinds the program is asked to open a listener and a dial of it as, and
+/// the scheme it names the remote end of each link its listener accepts in.
+struct Network {
+    locator: &'static CStr,
+    listen: zext_link_kind_t,
+    dial: zext_link_kind_t,
+    scheme: &'static str,
+}
+
+/// A world of streams.
+const STREAMS: Network = Network {
+    locator: c"tcp/192.0.2.1:7447",
+    listen: ZEXT_LINK_STREAM_LISTEN,
+    dial: ZEXT_LINK_STREAM_DIAL,
+    scheme: "tcp",
+};
+
+/// A world of datagrams, whose listener tells each source apart as a link of its own.
+#[cfg(feature = "udp-listen")]
+const DATAGRAMS: Network = Network {
+    locator: c"udp/192.0.2.1:7447",
+    listen: crate::app_transport::ZEXT_LINK_DATAGRAM_LISTEN,
+    dial: crate::app_transport::ZEXT_LINK_DATAGRAM,
+    scheme: "udp",
+};
 
 /// The most passes a turn makes: a script that never brings its outcome about fails rather than
 /// hangs.
@@ -69,6 +98,10 @@ struct State {
     transports: Vec<usize>,
     /// The listening session's listener, once it listens.
     listener: Option<End>,
+    /// Whether the program answers the next listener's open as under way.
+    listen_late: bool,
+    /// The listener whose open the program answered as under way and has not reported yet.
+    late: Option<End>,
     /// The two ends of each stream the world carries.
     streams: Vec<[End; 2]>,
     /// The sessions a turn steps, by the address of their handle.
@@ -103,6 +136,7 @@ impl State {
 
 /// A network of streams between sessions of the pico ABI, and the turns that step them.
 pub(crate) struct World {
+    network: Network,
     state: StdMutex<State>,
 }
 
@@ -137,8 +171,20 @@ impl core::ops::Deref for Node {
 }
 
 impl World {
+    /// A world of streams.
     pub(crate) fn new() -> Arc<Self> {
+        Self::carrying(STREAMS)
+    }
+
+    /// A world of datagrams.
+    #[cfg(feature = "udp-listen")]
+    pub(crate) fn datagram() -> Arc<Self> {
+        Self::carrying(DATAGRAMS)
+    }
+
+    fn carrying(network: Network) -> Arc<Self> {
         Arc::new(Self {
+            network,
             state: StdMutex::new(State::default()),
         })
     }
@@ -150,6 +196,37 @@ impl World {
     /// The listening session, which every dial of the world reaches.
     pub(crate) fn listening(self: &Arc<Self>) -> Node {
         self.open(Z_CONFIG_LISTEN_KEY, false)
+    }
+
+    /// The listening session, driven by the application, whose listener's open the program answers
+    /// as under way: the open returns without it listening, and it listens from the step after
+    /// [`Self::report_listen`] reports it up.
+    pub(crate) fn listening_late(self: &Arc<Self>) -> Node {
+        self.state().listen_late = true;
+        let node = self.open(Z_CONFIG_LISTEN_KEY, true);
+        assert!(
+            self.state().late.is_some(),
+            "the program answered the listener's open as under way"
+        );
+        node
+    }
+
+    /// The program reports how the open of the listener it answered as under way went: up, from
+    /// when on every dial of the world reaches it, or failed.
+    pub(crate) fn report_listen(&self, up: bool) {
+        let late = self.state().late.take().expect("a listener under way");
+        let event = if up {
+            ZEXT_LINK_EVENT_CONNECTED
+        } else {
+            ZEXT_LINK_EVENT_CLOSED
+        };
+        // SAFETY: a loan of the world's transport, made with the world's lock let go, as a report
+        // may run the session's own code.
+        let told = unsafe { zext_transport_event(self.loan(late.transport), late.link, event) };
+        assert_eq!(told, Z_OK, "the transport takes the report");
+        if up {
+            self.state().listener = Some(late);
+        }
     }
 
     /// A client session dialling the listening session; its face stands on the listener once the
@@ -178,7 +255,11 @@ impl World {
             let mut config: z_owned_config_t = core::mem::zeroed();
             assert_eq!(z_config_default(&mut config), Z_OK);
             assert_eq!(
-                zp_config_insert(z_config_loan_mut(&mut config), key, LISTEN.as_ptr()),
+                zp_config_insert(
+                    z_config_loan_mut(&mut config),
+                    key,
+                    self.network.locator.as_ptr()
+                ),
                 Z_OK
             );
             assert_eq!(
@@ -260,8 +341,12 @@ impl World {
             state.accepted += 1;
             (listener, state.accepted)
         };
-        let remote = CString::new(format!("tcp/192.0.2.{}:7447", 10 + u16::from(accepted)))
-            .expect("a locator");
+        let remote = CString::new(format!(
+            "{}/192.0.2.{}:7447",
+            self.network.scheme,
+            10 + u16::from(accepted)
+        ))
+        .expect("a locator");
         let mut link: zext_link_t = 0;
         // SAFETY: a loan of the listening transport, a C string and a local out-parameter.
         let taken = unsafe {
@@ -324,6 +409,9 @@ impl World {
             let mut state = self.state();
             if state.listener == Some(end) {
                 state.listener = None;
+            }
+            if state.late == Some(end) {
+                state.late = None;
             }
             let peer = state.peer_of(end);
             state.streams.retain(|stream| !stream.contains(&end));
@@ -526,20 +614,27 @@ unsafe extern "C" fn opened(
 ) -> zext_link_result_t {
     // SAFETY: the transport's context, and a C string valid for the call.
     let (side, locator) = unsafe { (side(context), CStr::from_ptr(locator)) };
-    if locator != LISTEN {
+    let network = &side.world.network;
+    if locator != network.locator {
         return ZEXT_LINK_CLOSED;
     }
     let end = End {
         transport: side.transport,
         link,
     };
-    match kind {
-        ZEXT_LINK_STREAM_LISTEN => {
-            side.world.state().listener = Some(end);
+    if kind == network.listen {
+        let mut state = side.world.state();
+        if core::mem::take(&mut state.listen_late) {
+            state.late = Some(end);
+            ZEXT_LINK_WOULD_BLOCK
+        } else {
+            state.listener = Some(end);
             ZEXT_LINK_OK
         }
-        ZEXT_LINK_STREAM_DIAL => side.world.dial(end),
-        _ => ZEXT_LINK_CLOSED,
+    } else if kind == network.dial {
+        side.world.dial(end)
+    } else {
+        ZEXT_LINK_CLOSED
     }
 }
 
