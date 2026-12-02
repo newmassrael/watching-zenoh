@@ -71,6 +71,13 @@ pub trait FaceSession {
     /// place: a link is taken, and its node asked, after the session's open.
     fn node(&self) -> Option<SessionZid>;
 
+    /// Whether the link reaches the node `zid`: its node told, and the same zid as `zid`. Read in
+    /// place where the link keeps its node, so a scan of the faces for a node copies none of them.
+    fn reaches(&self, zid: &[u8]) -> bool {
+        self.node()
+            .is_some_and(|node| same_zid(node.as_slice(), zid))
+    }
+
     /// Whether this node dialled the link, as opposed to taking it off a port: what two links to
     /// one node are told apart by (`LinkSupervisor::read_node`). Read once the link names its
     /// node. Only a session that takes links off a port has two to tell apart.
@@ -493,6 +500,10 @@ impl<S: FaceSession, E, N: CountKind> FaceSession for Wire<S, E, N> {
 
     fn node(&self) -> Option<SessionZid> {
         self.session.node()
+    }
+
+    fn reaches(&self, zid: &[u8]) -> bool {
+        self.session.reaches(zid)
     }
 
     #[cfg(feature = "listen")]
@@ -1160,6 +1171,34 @@ impl SiteFacts {
         SessionZid::new(bytes.get(..len)?).ok()
     }
 
+    /// Whether the link's node, as the read told it, is `zid`: its words compared where they lie,
+    /// read whole or not at all as [`Self::node`] reads them, and nothing copied. A node is stored
+    /// zero-padded, so the padded words of `zid` compare as `same_zid` reads two zids. `false`
+    /// before the node is told, while the place's link is changed, and for a `zid` longer than a
+    /// zid.
+    pub fn reaches(&self, zid: &[u8]) -> bool {
+        let mut want = [0u8; ZID_MAX];
+        let Some(into) = want.get_mut(..zid.len()) else {
+            return false;
+        };
+        into.copy_from_slice(zid);
+        let seq = self.node_seq.load(Ordering::Acquire);
+        if seq & 1 != 0 || self.node_len.load(Ordering::Relaxed) == 0 {
+            return false;
+        }
+        let same = self
+            .node_bytes
+            .iter()
+            .zip(want.chunks_exact(4))
+            .all(|(word, chunk)| {
+                <[u8; 4]>::try_from(chunk)
+                    .is_ok_and(|four| word.load(Ordering::Relaxed) == u32::from_ne_bytes(four))
+            });
+        // As in `Self::node`: the words read before the count is read again.
+        fence(Ordering::Acquire);
+        same && self.node_seq.load(Ordering::Relaxed) == seq
+    }
+
     /// Whether the read told the link's node yet: read by the read itself, which tells it once.
     #[inline]
     pub fn has_node(&self) -> bool {
@@ -1463,6 +1502,10 @@ impl<K: LockKind, P: WireParts, E: LinkEnd> FaceSession for FaceAt<K, P, E> {
 
     fn node(&self) -> Option<SessionZid> {
         self.site().facts().node()
+    }
+
+    fn reaches(&self, zid: &[u8]) -> bool {
+        self.site().facts().reaches(zid)
     }
 
     #[cfg(feature = "listen")]
@@ -3018,8 +3061,7 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
                         .face
                         .link()
                         .wire()
-                        .and_then(|wire| wire.node())
-                        .is_some_and(|node| same_zid(node.as_slice(), zid))
+                        .is_some_and(|wire| wire.reaches(zid))
             })
         }
     }
@@ -3246,10 +3288,7 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
                 return None;
             }
             let wire = place.face.link().wire()?;
-            if !wire
-                .node()
-                .is_some_and(|node| same_zid(node.as_slice(), zid))
-            {
+            if !wire.reaches(zid) {
                 return None;
             }
             let dialled = wire.dialled();
@@ -5996,6 +6035,31 @@ mod tests {
     fn a_drain_to_a_count_never_written_fails_a_debug_build() {
         let facts = SiteFacts::new();
         facts.wrote(WriteMark(5), false);
+    }
+
+    /// A link reaches the node its read told, compared where its words lie: the same zid, and the
+    /// same zid written with the zeros the wire trims, but no other zid, none before the node is
+    /// told and none once the place is cleared. Turned red by a compare that reads a node not told,
+    /// or that tells two zids apart by their trailing zeros, which `same_zid` does not.
+    #[test]
+    fn a_link_reaches_the_node_its_read_told_and_no_other() {
+        let facts = SiteFacts::new();
+        let node = SessionZid::new(&[7, 1]).expect("a zid");
+        assert!(!facts.reaches(node.as_slice()), "no node told yet");
+        facts.tell_node(&node, false);
+        assert!(facts.reaches(node.as_slice()), "the node told");
+        assert!(
+            facts.reaches(&[7, 1, 0, 0]),
+            "the same zid with the zeros the wire trims"
+        );
+        assert!(!facts.reaches(&[7, 2]), "another zid");
+        assert!(!facts.reaches(&[7]), "a zid that is a prefix of the node's");
+        assert!(!facts.reaches(&[1; ZID_MAX + 1]), "longer than a zid");
+        facts.clear();
+        assert!(
+            !facts.reaches(node.as_slice()),
+            "a cleared place names no node"
+        );
     }
 
     /// A link's node told twice fails a debug build: it is told once for each link the place is
