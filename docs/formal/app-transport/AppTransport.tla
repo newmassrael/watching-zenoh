@@ -5,7 +5,8 @@
 (* (crates/wz-session-core/src/app_link_table.rs), the machine of each     *)
 (* link (sources/session/app_link.scxml), the host that takes what is due  *)
 (* from the table and calls the program outside the table's lock, the      *)
-(* session's writers and reader, and the program as environment.           *)
+(* session's writers and reader, listeners and the links the program       *)
+(* accepts on them, and the program as environment.                        *)
 (*                                                                         *)
 (* A send is three steps: the table lets a writer through (begin_send,     *)
 (* whose ticket records whether a writable came since), the program's send *)
@@ -21,7 +22,9 @@
 (* Parts, each a constant a configuration sets FALSE and must fail without *)
 (* (README.md says what each keeps and what fails):                       *)
 (*   SeeWritables, ResumeAtOffset, OneCallPerLink, RefuseTakesNothing,     *)
-(*   DrainedAtHalf, NoCloseOnGone, FreeWhenNoCallOut, ReleaseOwesNoDrained. *)
+(*   DrainedAtHalf, NoCloseOnGone, FreeWhenNoCallOut, ReleaseOwesNoDrained, *)
+(*   AcceptOnlyOnUpListener, ReleaseAcceptedWithListener,                  *)
+(*   ListenerCarriesNothing.                                               *)
 (* WritableMark says how a ticket sees a writable: "flag", set by each     *)
 (* writable and cleared when a send begins, or "counter", a count of       *)
 (* writables kept modulo WrapAt and compared with the ticket's copy.       *)
@@ -76,15 +79,36 @@ CONSTANTS
     \* @type: Bool;
     FreeWhenNoCallOut,
     \* @type: Bool;
-    ReleaseOwesNoDrained
+    ReleaseOwesNoDrained,
+    \* the listeners (a stream or a datagram listener: carries nothing itself), the links the
+    \* program may accept, and the listener each is accepted on
+    \* @type: Set(Str);
+    Listeners,
+    \* @type: Set(Str);
+    Accepts,
+    \* @type: Str -> Str;
+    AcceptedOn,
+    \* the parts of accepting
+    \* @type: Bool;
+    AcceptOnlyOnUpListener,
+    \* @type: Bool;
+    ReleaseAcceptedWithListener,
+    \* @type: Bool;
+    ListenerCarriesNothing
 
 Parts == {SeeWritables, ResumeAtOffset, OneCallPerLink, RefuseTakesNothing, DrainedAtHalf,
-          NoCloseOnGone, FreeWhenNoCallOut, ReleaseOwesNoDrained}
+          NoCloseOnGone, FreeWhenNoCallOut, ReleaseOwesNoDrained, AcceptOnlyOnUpListener,
+          ReleaseAcceptedWithListener, ListenerCarriesNothing}
 
 ASSUME /\ Datagram \subseteq Links /\ MaxOut \in Nat /\ MaxIn \in Nat /\ Queue \in Nat \ {0}
        /\ MaxBlocks \in Nat /\ MaxSpurious \in Nat /\ WrapAt \in Nat \ {0}
        /\ WritableMark \in {"flag", "counter"} /\ NoLink \notin Links
        /\ \A b \in Parts : b \in BOOLEAN
+       /\ Listeners \subseteq Links /\ Accepts \subseteq Links /\ Listeners \cap Accepts = {}
+       /\ Listeners \cap Datagram = {} /\ AcceptedOn \in [Accepts -> Listeners]
+
+\* For configurations: every link the program may accept is accepted on one listener.
+AcceptedOnOne == [a \in Accepts |-> CHOOSE x \in Listeners : TRUE]
 
 Machine == {"None", "Opening", "Open", "Blocked", "Closing", "Closed"}
 Answers == {"took", "block", "closed", "failed"}
@@ -170,9 +194,12 @@ VARIABLES
     \* @type: Str -> Bool;
     waitsDrained,
     \* @type: Str -> Int;
-    given
+    given,
+    \* a link the program accepted on a listener that the session has not taken (accepted_by)
+    \* @type: Str -> Bool;
+    waiting
 
-tableV == <<m, released, freed, closeDue, drainDue, sending, writables, sinceBegin>>
+tableV == <<m, released, freed, closeDue, drainDue, sending, writables, sinceBegin, waiting>>
 callV == <<calls, openOut, closeOut, drainOut, tcalls, openCalled, closeCalls, openAns>>
 \* @type: <<Str, Str>>;
 hostV == <<hostPh, hostL>>
@@ -222,6 +249,7 @@ TV32 == read \in [Links -> Nat]
 TV33 == refusedFull \in [Links -> BOOLEAN]
 TV34 == waitsDrained \in [Links -> BOOLEAN]
 TV35 == given \in [Links -> 0..MaxIn]
+TV36 == waiting \in [Links -> BOOLEAN]
 
 TypeOK ==
     /\ TV1
@@ -259,6 +287,7 @@ TypeOK ==
     /\ TV33
     /\ TV34
     /\ TV35
+    /\ TV36
 
 Init ==
     /\ m = [l \in Links |-> "None"]
@@ -283,9 +312,13 @@ Init ==
     /\ handed = [l \in Links |-> 0] /\ read = [l \in Links |-> 0]
     /\ refusedFull = [l \in Links |-> FALSE] /\ waitsDrained = [l \in Links |-> FALSE]
     /\ given = [l \in Links |-> 0]
+    /\ waiting = [l \in Links |-> FALSE]
 
 \* The table holds the link: the program's calls on it are answered by its state, not unknown.
 Held(l) == m[l] # "None" /\ ~freed[l]
+
+\* The program has the link's handle: it was asked to open it, or it accepted it.
+Named(l) == IF l \in Accepts THEN m[l] # "None" ELSE openCalled[l]
 
 \* is_done: the link is let go, closed, and its row owes nothing; with FreeWhenNoCallOut, nothing
 \* includes a call of the program's the table let through on the link (an open, a send, a close
@@ -308,16 +341,17 @@ SawNewWritable(l, t) ==
 (* The session                                                             *)
 (***************************************************************************)
 Reserve(l) ==
-    /\ m[l] = "None"
+    /\ m[l] = "None" /\ l \notin Accepts
     /\ m' = [m EXCEPT ![l] = "Opening"]
     /\ UNCHANGED <<released, freed, closeDue, drainDue, sending, writables, sinceBegin>>
     /\ UNCHANGED <<calls, openOut, closeOut, drainOut, tcalls, openCalled, closeCalls, openAns,
                       hostPh, hostL, wanted, off, offEnd, tk, taken, blocks, owesWritable,
                       spurious, pendingOpen, blockedAns, writableSince, fatal, handed, read,
                       refusedFull, waitsDrained, given>>
+    /\ UNCHANGED waiting
 
 Write(l) ==
-    /\ Held(l) /\ ~released[l] /\ wanted[l] < MaxOut
+    /\ Held(l) /\ ~released[l] /\ ~waiting[l] /\ l \notin Listeners /\ wanted[l] < MaxOut
     /\ wanted' = [wanted EXCEPT ![l] = @ + 1]
     /\ UNCHANGED <<off, offEnd, tk>>
     /\ UNCHANGED <<m, released, freed, closeDue, drainDue, sending, writables, sinceBegin, calls,
@@ -325,6 +359,7 @@ Write(l) ==
                       hostPh, hostL, taken, blocks, owesWritable, spurious, pendingOpen,
                       blockedAns, writableSince, fatal, handed, read, refusedFull, waitsDrained,
                       given>>
+    /\ UNCHANGED waiting
 
 OpenCall(l) ==
     /\ m[l] = "Opening" /\ ~released[l] /\ ~openCalled[l] /\ MayCall(l)
@@ -337,6 +372,7 @@ OpenCall(l) ==
                       hostPh, hostL, wanted, off, offEnd, tk, taken, blocks, owesWritable,
                       spurious, pendingOpen, blockedAns, writableSince, fatal, handed, read,
                       refusedFull, waitsDrained, given>>
+    /\ UNCHANGED waiting
 
 \* The table hears what the program's open answered; a report the program made first stands.
 OpenHeard(l) ==
@@ -356,10 +392,11 @@ OpenHeard(l) ==
     /\ UNCHANGED <<hostPh, hostL, wanted, off, offEnd, tk, taken, blocks, owesWritable, spurious,
                       pendingOpen, blockedAns, writableSince, fatal, handed, read, refusedFull,
                       waitsDrained, given>>
+    /\ UNCHANGED waiting
 
 BeginSend(w, l) ==
     /\ tk[w].ph = "idle"
-    /\ Held(l) /\ m[l] = "Open" /\ off[l] < wanted[l]
+    /\ Held(l) /\ m[l] = "Open" /\ off[l] < wanted[l] /\ l \notin Listeners
     /\ ~sending[l] /\ MayCall(l)
     /\ sending' = [sending EXCEPT ![l] = TRUE]
     /\ sinceBegin' = [sinceBegin EXCEPT ![l] = FALSE]
@@ -376,6 +413,7 @@ BeginSend(w, l) ==
     /\ UNCHANGED <<wanted, off, fatal>>
     /\ UNCHANGED <<hostPh, hostL, taken, blocks, owesWritable, spurious, pendingOpen, handed,
                       read, refusedFull, waitsDrained, given>>
+    /\ UNCHANGED waiting
 
 \* send_answered: the table hears what the program's send answered.
 SendAnswered(w) ==
@@ -406,11 +444,12 @@ SendAnswered(w) ==
     /\ UNCHANGED <<hostPh, hostL, wanted, offEnd, taken, blocks, owesWritable, spurious,
                       pendingOpen, blockedAns, writableSince, fatal, handed, read, refusedFull,
                       waitsDrained, given>>
+    /\ UNCHANGED waiting
 
 \* The session reads one byte the table took. A link read down to half of its bound after it
 \* refused the program for being full owes the program drained.
 SessionRead(l) ==
-    /\ Held(l) /\ ~released[l] /\ read[l] < handed[l]
+    /\ Held(l) /\ ~released[l] /\ ~waiting[l] /\ read[l] < handed[l]
     /\ read' = [read EXCEPT ![l] = @ + 1]
     /\ IF DrainedAtHalf /\ refusedFull[l] /\ 2 * (handed[l] - (read[l] + 1)) <= Queue
        THEN /\ refusedFull' = [refusedFull EXCEPT ![l] = FALSE]
@@ -421,27 +460,47 @@ SessionRead(l) ==
     /\ UNCHANGED <<calls, openOut, closeOut, drainOut, tcalls, openCalled, closeCalls, openAns,
                       hostPh, hostL, wanted, off, offEnd, tk, taken, blocks, owesWritable,
                       spurious, pendingOpen, blockedAns, writableSince, fatal>>
+    /\ UNCHANGED waiting
 
 \* The session lets the link go: the machine's session.close; a closed link is freed when it owes
-\* nothing.
+\* nothing. Letting a listener go lets go, in the same step, every link accepted on it that the
+\* session never took (close_accepted_of).
+Orphans(l) ==
+    IF ReleaseAcceptedWithListener THEN {a \in Accepts : waiting[a] /\ AcceptedOn[a] = l} ELSE {}
+RelM(j) == IF m[j] \in {"Opening", "Open", "Blocked"} THEN "Closing" ELSE m[j]
+RelCd(j) == IF m[j] = "Closed" THEN (closeDue[j] \/ ~NoCloseOnGone) ELSE TRUE
+RelDd(j) == IF ReleaseOwesNoDrained THEN FALSE ELSE drainDue[j]
+
 Release(l) ==
-    /\ m[l] # "None" /\ ~released[l] /\ ~freed[l]
-    /\ released' = [released EXCEPT ![l] = TRUE]
-    /\ LET wasClosed == m[l] = "Closed"
-           mv == IF m[l] \in {"Opening", "Open", "Blocked"} THEN "Closing" ELSE m[l]
-           cd == IF wasClosed THEN (closeDue[l] \/ ~NoCloseOnGone) ELSE TRUE
-           dd == IF ReleaseOwesNoDrained THEN FALSE ELSE drainDue[l]
-       IN /\ m' = [m EXCEPT ![l] = mv]
-          /\ closeDue' = [closeDue EXCEPT ![l] = cd]
-          /\ drainDue' = [drainDue EXCEPT ![l] = dd]
-          /\ refusedFull' = IF ReleaseOwesNoDrained THEN [refusedFull EXCEPT ![l] = FALSE]
-                            ELSE refusedFull
-          /\ freed' = [freed EXCEPT ![l] = Done(l, mv, TRUE, cd, dd, hostPh, hostL, tcalls[l])]
+    /\ m[l] # "None" /\ ~released[l] /\ ~freed[l] /\ ~waiting[l]
+    /\ LET Rel == {l} \cup Orphans(l)
+       IN /\ released' = [j \in Links |-> IF j \in Rel THEN TRUE ELSE released[j]]
+          /\ m' = [j \in Links |-> IF j \in Rel THEN RelM(j) ELSE m[j]]
+          /\ closeDue' = [j \in Links |-> IF j \in Rel THEN RelCd(j) ELSE closeDue[j]]
+          /\ drainDue' = [j \in Links |-> IF j \in Rel THEN RelDd(j) ELSE drainDue[j]]
+          /\ refusedFull' = [j \in Links |-> IF j \in Rel /\ ReleaseOwesNoDrained THEN FALSE
+                                               ELSE refusedFull[j]]
+          /\ freed' = [j \in Links |-> IF j \in Rel
+                                        THEN Done(j, RelM(j), TRUE, RelCd(j), RelDd(j), hostPh,
+                                                  hostL, tcalls[j])
+                                        ELSE freed[j]]
+          /\ waiting' = [j \in Links |-> IF j \in Rel THEN FALSE ELSE waiting[j]]
     /\ UNCHANGED <<sending, writables, sinceBegin>>
     /\ UNCHANGED <<handed, read, waitsDrained, given>>
     /\ UNCHANGED <<calls, openOut, closeOut, drainOut, tcalls, openCalled, closeCalls, openAns,
                       hostPh, hostL, wanted, off, offEnd, tk, taken, blocks, owesWritable,
                       spurious, pendingOpen, blockedAns, writableSince, fatal>>
+
+\* The session takes the oldest link accepted on a listener whose row is still there
+\* (next_accepted).
+TakeAccept(a) ==
+    /\ waiting[a] /\ ~freed[AcceptedOn[a]]
+    /\ waiting' = [waiting EXCEPT ![a] = FALSE]
+    /\ UNCHANGED <<m, released, freed, closeDue, drainDue, sending, writables, sinceBegin>>
+    /\ UNCHANGED <<calls, openOut, closeOut, drainOut, tcalls, openCalled, closeCalls, openAns,
+                      hostPh, hostL, wanted, off, offEnd, tk, taken, blocks, owesWritable,
+                      spurious, pendingOpen, blockedAns, writableSince, fatal, handed, read,
+                      refusedFull, waitsDrained, given>>
 
 (***************************************************************************)
 (* The host                                                                *)
@@ -461,6 +520,7 @@ HostTakeClose(l) ==
     /\ UNCHANGED <<wanted, off, offEnd, tk, taken, blocks, owesWritable, spurious, pendingOpen,
                       blockedAns, writableSince, fatal, handed, read, refusedFull, waitsDrained,
                       given>>
+    /\ UNCHANGED waiting
 
 \* ... then a drained, once no close is due anywhere.
 HostTakeDrained(l) ==
@@ -476,6 +536,7 @@ HostTakeDrained(l) ==
     /\ UNCHANGED <<wanted, off, offEnd, tk, taken, blocks, owesWritable, spurious, pendingOpen,
                       blockedAns, writableSince, fatal, handed, read, refusedFull, waitsDrained,
                       given>>
+    /\ UNCHANGED waiting
 
 \* The host calls the program for the item it took.
 HostCall ==
@@ -493,6 +554,7 @@ HostCall ==
                       wanted, off, offEnd, tk, taken, blocks, owesWritable, spurious,
                       pendingOpen, blockedAns, writableSince, fatal, handed, read, refusedFull,
                       waitsDrained, given>>
+    /\ UNCHANGED waiting
 
 (***************************************************************************)
 (* The program                                                             *)
@@ -509,6 +571,7 @@ ProgramOpenReturns(l) ==
     /\ UNCHANGED <<m, released, freed, closeDue, drainDue, sending, writables, sinceBegin,
                       hostPh, hostL, wanted, off, offEnd, tk, blockedAns, writableSince, fatal,
                       handed, read, refusedFull, waitsDrained, given>>
+    /\ UNCHANGED waiting
 
 \* The program's send returns: it took k of the offered bytes, from the first, or answered
 \* would-block, closed or failed.
@@ -538,6 +601,7 @@ ProgramSendReturns(w) ==
     /\ UNCHANGED <<m, released, freed, closeDue, drainDue, sending, writables, sinceBegin,
                       hostPh, hostL, wanted, off, offEnd, handed, read, refusedFull,
                       waitsDrained, given>>
+    /\ UNCHANGED waiting
 
 \* The program's close returns, and the host reports it (close_done).
 ProgramCloseReturns(l) ==
@@ -556,6 +620,7 @@ ProgramCloseReturns(l) ==
     /\ UNCHANGED <<handed, read, refusedFull, given>>
     /\ UNCHANGED <<hostPh, hostL, wanted, off, offEnd, tk, taken, blocks, owesWritable, spurious,
                       pendingOpen, blockedAns, writableSince, fatal>>
+    /\ UNCHANGED waiting
 
 \* The program's drained returns, and the host reports it.
 ProgramDrainedReturns(l) ==
@@ -572,6 +637,7 @@ ProgramDrainedReturns(l) ==
     /\ UNCHANGED <<m, released, closeDue, drainDue, sending, writables, sinceBegin>>
     /\ UNCHANGED <<hostPh, hostL, wanted, off, offEnd, tk, taken, blocks, owesWritable, spurious,
                       pendingOpen, blockedAns, writableSince, fatal>>
+    /\ UNCHANGED waiting
 
 \* The program says the link it was asked to open is up.
 Connected(l) ==
@@ -583,10 +649,11 @@ Connected(l) ==
     /\ UNCHANGED <<calls, openOut, closeOut, drainOut, tcalls, openCalled, closeCalls, openAns,
                       hostPh, hostL, wanted, off, offEnd, tk, blockedAns, writableSince, fatal,
                       handed, read, refusedFull, waitsDrained, given>>
+    /\ UNCHANGED waiting
 
 \* The program says the link is gone (or its open failed).
 ProgramClosed(l) ==
-    /\ Held(l) /\ m[l] # "Closed" /\ openCalled[l]
+    /\ Held(l) /\ m[l] # "Closed" /\ Named(l)
     /\ m' = [m EXCEPT ![l] = "Closed"]
     /\ pendingOpen' = [pendingOpen EXCEPT ![l] = FALSE]
     /\ freed' = [freed EXCEPT ![l] = Done(l, "Closed", released[l], closeDue[l], drainDue[l],
@@ -596,6 +663,7 @@ ProgramClosed(l) ==
     /\ UNCHANGED <<calls, openOut, closeOut, drainOut, tcalls, openCalled, closeCalls, openAns,
                       hostPh, hostL, wanted, off, offEnd, tk, blockedAns, writableSince, fatal,
                       handed, read, refusedFull, waitsDrained, given>>
+    /\ UNCHANGED waiting
 
 \* The program says the link takes bytes again: the writable it owes after a would-block, or one
 \* it did not owe.
@@ -613,11 +681,27 @@ Writable(l) ==
     /\ UNCHANGED <<calls, openOut, closeOut, drainOut, tcalls, openCalled, closeCalls, openAns,
                       hostPh, hostL, wanted, off, offEnd, tk, handed, read, refusedFull,
                       waitsDrained, given>>
+    /\ UNCHANGED waiting
+
+\* The program accepts a link on a listener the table holds: up from the start, waiting for the
+\* session to take it. With AcceptOnlyOnUpListener, only on a listener that is up (a listener
+\* opening is refused as not open, one closing or closed as closed).
+Accept(a) ==
+    /\ a \in Accepts /\ m[a] = "None" /\ Held(AcceptedOn[a])
+    /\ AcceptOnlyOnUpListener => m[AcceptedOn[a]] \in {"Open", "Blocked"}
+    /\ m' = [m EXCEPT ![a] = "Open"]
+    /\ waiting' = [waiting EXCEPT ![a] = TRUE]
+    /\ UNCHANGED <<released, freed, closeDue, drainDue, sending, writables, sinceBegin>>
+    /\ UNCHANGED <<calls, openOut, closeOut, drainOut, tcalls, openCalled, closeCalls, openAns,
+                      hostPh, hostL, wanted, off, offEnd, tk, taken, blocks, owesWritable,
+                      spurious, pendingOpen, blockedAns, writableSince, fatal, handed, read,
+                      refusedFull, waitsDrained, given>>
 
 \* The program hands in its next k bytes. A run refused as full the program hands in again once
 \* told drained.
 Hand(l) ==
-    /\ Held(l) /\ openCalled[l] /\ ~waitsDrained[l] /\ given[l] < MaxIn
+    /\ Held(l) /\ Named(l) /\ ~waitsDrained[l] /\ given[l] < MaxIn
+    /\ ListenerCarriesNothing => l \notin Listeners
     /\ \E k \in 1..(MaxIn - given[l]) :
           IF m[l] \in {"Open", "Blocked"} /\ k <= Queue
           THEN IF handed[l] # read[l] /\ handed[l] - read[l] + k > Queue
@@ -635,6 +719,7 @@ Hand(l) ==
                       openOut, closeOut, drainOut, tcalls, openCalled, closeCalls, openAns,
                       hostPh, hostL, wanted, off, offEnd, tk, taken, blocks, owesWritable,
                       spurious, pendingOpen, blockedAns, writableSince, fatal>>
+    /\ UNCHANGED waiting
 
 Next ==
     \/ \E l \in Links :
@@ -642,6 +727,7 @@ Next ==
           \/ Release(l) \/ HostTakeClose(l) \/ HostTakeDrained(l)
           \/ ProgramOpenReturns(l) \/ ProgramCloseReturns(l) \/ ProgramDrainedReturns(l)
           \/ Connected(l) \/ ProgramClosed(l) \/ Writable(l) \/ Hand(l)
+          \/ Accept(l) \/ TakeAccept(l)
           \/ \E w \in Writers : BeginSend(w, l)
     \/ HostCall
     \/ \E w \in Writers : SendAnswered(w) \/ ProgramSendReturns(w)
@@ -661,6 +747,7 @@ Fairness ==
           /\ WF_vars(pendingOpen[l] /\ (Connected(l) \/ ProgramClosed(l)))
           /\ WF_vars(waitsDrained[l] = FALSE /\ Hand(l))
           /\ \A w \in Writers : WF_vars(BeginSend(w, l))
+          /\ WF_vars(TakeAccept(l))
     /\ WF_vars(HostCall)
     /\ \A w \in Writers : WF_vars(SendAnswered(w)) /\ WF_vars(ProgramSendReturns(w))
 
@@ -672,6 +759,8 @@ Unblocks == \A l \in Links : (m[l] = "Blocked") ~> (m[l] # "Blocked")
 DrainedTold == \A l \in Links : waitsDrained[l] ~> (~waitsDrained[l] \/ released[l])
 \* A link let go is in the end forgotten: its row is free and its handle unknown.
 Forgotten == \A l \in Links : released[l] ~> freed[l]
+\* A link accepted on a listener the session let go, and never taken, is let go too.
+AcceptedLetGo == \A a \in Accepts : (waiting[a] /\ released[AcceptedOn[a]]) ~> ~waiting[a]
 
 (***************************************************************************)
 (* Invariants                                                              *)
@@ -899,6 +988,22 @@ L36(l) ==
     refusedFull[l] => ~drainDue[l]
 
 
+\* accepting: a link the program accepted that the session has not taken holds nothing of the
+\* session's, on a listener the session holds; the session never opens an accepted link
+\* @type: (Str) => Bool;
+L37(l) ==
+    waiting[l] => /\ l \in Accepts /\ m[l] \notin {"None", "Opening"} /\ ~released[l] /\ ~freed[l]
+                  /\ ~Busy(l) /\ ~closeDue[l] /\ ~drainDue[l] /\ wanted[l] = 0 /\ read[l] = 0
+                  /\ closeCalls[l] = 0 /\ ~released[AcceptedOn[l]]
+
+\* @type: (Str) => Bool;
+L38(l) ==
+    l \in Accepts => ~openCalled[l] /\ m[l] # "Opening" /\ ~openOut[l] /\ openAns[l] = "none"
+
+\* @type: (Str) => Bool;
+L39(l) ==
+    m[l] = "None" => ~waiting[l]
+
 \* @type: (Str) => Bool;
 LinkInv(l) ==
     /\ L1(l)
@@ -937,6 +1042,9 @@ LinkInv(l) ==
     /\ L34(l)
     /\ L35(l)
     /\ L36(l)
+    /\ L37(l)
+    /\ L38(l)
+    /\ L39(l)
 
 IndRest ==
     /\ G1
@@ -1031,7 +1139,7 @@ S == INSTANCE AppTransportService WITH
         wanted <- wanted, taken <- taken, offEnd <- offEnd,
         blockedAns <- blockedAns, writableSince <- writableSince, failedAns <- fatal,
         handed <- handed, read <- read, given <- given,
-        refusedFull <- refusedFull, drainOwed <- AbsDrainOwed
+        refusedFull <- refusedFull, drainOwed <- AbsDrainOwed, pending <- waiting
 
 Refines == S!Spec
 ====
