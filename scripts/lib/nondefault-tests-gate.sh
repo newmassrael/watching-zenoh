@@ -433,10 +433,10 @@ key_ids::tests::one_document_gives_the_key_ids_the_zenoh_reader_gives"
     # refused (`ffi::tests::`, its test behind `callbacks-refused` and the tokio engine), and the
     # door of what an open asks of the operating system held against the open of a document over
     # the program's transport (`device_requires::`, its test behind `device-requires`,
-    # `app-transport` and `config-document` on the tokio engine). That test reads a root
-    # certificate's file, which the tokio engine reads only with a TLS link (`transport-link-tls`;
-    # without one its TLS material resolves to none and the door admits the config). 2, 5 and 9
-    # passed in 26 s, 8 s and 84 s through bx on a 32-core host, the builds included (2026-12-03).
+    # `app-transport`, `config-document` and a backend that reads TLS material, here the tokio
+    # engine's `transport-link-tls`: without one the material resolves to none and the test has
+    # no order to hold). 2, 5 and 9 passed in 26 s, 8 s and 77 s through bx on a 32-core
+    # host, the builds included (2026-12-03).
     "wz-capi-pico|lane|-default,engine-tokio,serial-drive-own-thread,rx-busy-poll,link-udp,peer,\
 multicast-transport,scout,query,queryable,liveliness,liveliness-get,advanced,multi-thread,\
 unstable-api,connectivity,get-to-peer,object-pool|files::get_to_peer_door::"
