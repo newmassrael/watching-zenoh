@@ -688,6 +688,14 @@ config WZ_CAP_FACE_SEND_PLACES
 	  Each face its own send place: a put to one peer does not wait behind a send to another, a droppable one passes over a peer another send holds, and a declaration holds every peer's place before the session's (wz-own). Off, in the single-threaded library, every face shares one send place, the session's lock, as zenoh-pico sends to every peer under one transmit lock: a put is one leg that writes each peer in turn, and a declaration runs under that lock alone. The multi-threaded library keeps each face's place either way.
 	  Exported by: pico.
 
+config WZ_CAP_CONCURRENT_READS
+	bool "concurrent-reads"
+	default y
+	select WZ_CAP_MULTI_THREAD
+	help
+	  Reads of one session from several threads at once: a zp_read beside the read task, or beside another thread's, waits behind the read under way with nothing of the session held and is served by that read's pass (wz-own). Off, as zenoh-pico runs one read task a session, the session has one reader, the read task for its whole run or one program read at a time, and a read beside it reads nothing and answers at once; no read waits behind another.
+	  Exported by: pico.
+
 config WZ_CAP_HANDSHAKE_REGIONS
 	bool "handshake-regions"
 	default y
