@@ -77,6 +77,15 @@ if [[ ${#files[@]} -eq 0 ]]; then
     exit 0
 fi
 
+# The CLI this action declares (`[tools.mnemosyne-cli]` in bx.toml): the pin of mnemosyne.toml at
+# `~/.local/mn/<pin>/bin`. bx checks it there on the machine that runs the action and does not put
+# that directory on PATH, so a machine whose PATH has no mnemosyne-cli refused every round it was
+# given (pc4, 2026-12-02, three items returned). Put first, it is also what append-round.sh and
+# ledger-round.sh call.
+mn_pin="$(sed -nE 's/^pin = "([0-9a-f]{40})"$/\1/p' "$repo_root/mnemosyne.toml")"
+if [[ -n "$mn_pin" && -x "${MN_ROOT:-$HOME/.local/mn}/$mn_pin/bin/mnemosyne-cli" ]]; then
+    PATH="${MN_ROOT:-$HOME/.local/mn}/$mn_pin/bin:$PATH"
+fi
 if ! command -v mnemosyne-cli >/dev/null 2>&1; then
     echo "file-round: FAIL mnemosyne-cli is not on PATH" >&2
     echo "  A gate that cannot read its input must not report green." >&2
