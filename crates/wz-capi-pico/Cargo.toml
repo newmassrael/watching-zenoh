@@ -1114,8 +1114,10 @@ transport-link-tls = ["engine-tokio", "dep:wz-tls-pem", "wz-capi-core/transport-
 # the library has. The default features name the cooperative engine, so a default build takes it
 # with `--features tls-mbedtls`; beside the tokio engine it is refused.
 # The PEM files the keys name are read by the host layer (`src/os`, as zenoh-pico's Mbed TLS reads
-# them) and resolved by `wz-tls-pem` without `std`, so the library links none.
-tls-mbedtls = ["os-host", "dep:wz-tls-pem", "wz-capi-coop/tls-mbedtls"]
+# them) and resolved by `wz-tls-pem` without `std`, so the library links none. It is a capability
+# (`deploy/wz-config.toml`), which also declares the TLS memory doors in `zext.h`; the weak forward
+# to the core is the one every capability carries and turns nothing on.
+tls-mbedtls = ["os-host", "dep:wz-tls-pem", "wz-capi-coop/tls-mbedtls", "wz-capi-core?/tls-mbedtls"]
 # The `ws/` link, dial and accept: zenoh-pico's `Z_FEATURE_LINK_WS` (default 0; upstream builds
 # it only for emscripten, while this ABI runs on a host runtime). With it a `ws/` endpoint under
 # `Z_CONFIG_CONNECT_KEY` or `Z_CONFIG_LISTEN_KEY` dials or binds. It selects no engine: the tokio

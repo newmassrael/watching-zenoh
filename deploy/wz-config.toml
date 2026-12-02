@@ -1517,6 +1517,24 @@ abis = ["core", "pico"]
 implies = ["unstable-api", "encoding-parts"]
 help = "A live publisher's QoS read back and changed, and its declared encoding read in place (zext_publisher_settings, zext_publisher_set_settings, zext_publisher_encoding, wz-own doors)."
 
+# The tls/ link on the cooperative engine, over the Mbed TLS channel its stack is given, with the
+# doors that place the memory the TLS library starts on before its first tls/ link and take it
+# back while it has not started (zext_tls_memory_place, zext_tls_memory_release). Off by default,
+# as zenoh-pico's own tls/ link is off in its default build and as the tokio engine's tls/ link
+# of the pico ABI is (transport-link-tls). It runs on the cooperative engine alone: the tokio
+# engine has its own tls/ link, and a library built with both engines is refused by name. The
+# certificate material is read from the files the config names, and the library reads the wall
+# clock.
+[[capability]]
+id = "tls-mbedtls"
+kconfig = "WZ_CAP_TLS_MBEDTLS"
+default = "off"
+os_needs = ["filesystem", "wall-clock"]
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = []
+help = "The tls/ link on the cooperative engine over Mbed TLS, and the memory its TLS library starts on placed by the program (zext_tls_memory_place, zext_tls_memory_release, wz-own doors)."
+
 # The link kinds and the handshake methods zenoh-c turns on by default. They carry zenoh-c's own
 # feature names, so a build of the zenoh-c drop-in is asked for with the switches a zenoh-c build
 # is; the pico ABI forwards its links under names of its own and has none of these. The switches
