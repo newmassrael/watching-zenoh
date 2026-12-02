@@ -49,7 +49,7 @@ use wz_session_core::caps;
 use wz_session_core::declare_form::{GroupDeclaration, RetractionKey};
 use wz_session_core::driver_loop::IterationEvent;
 use wz_session_core::interest_build::InterestKinds;
-use wz_session_core::lent_control::{interest_exact, interest_final, kexpr_declaration};
+use wz_session_core::lent_control::{declare_kexpr, interest_exact, interest_final};
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::link::SessionRuntime;
 use wz_session_core::locality::Locality;
@@ -2204,7 +2204,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
             return;
         }
         // A keyexpr the wire cannot carry is neither held for the members that ask nor sent.
-        if kexpr_declaration(declared, keyexpr).is_err() {
+        if declare_kexpr(declared, keyexpr).is_err() {
             return;
         }
         self.cells().keyexprs.borrow_mut().declared(id, keyexpr);

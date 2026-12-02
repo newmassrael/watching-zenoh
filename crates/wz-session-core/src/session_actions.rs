@@ -17743,7 +17743,7 @@ mod lent_declaration_tests {
             token_id: 3,
             keyexpr: "lv/a",
         };
-        let declaration = crate::lent_control::token_reply_declaration(3, "lv/a", 7)
+        let declaration = crate::declare::local_token::build_token_reply(3, "lv/a", 7)
             .expect("a short key is a declaration");
         let mut want_bytes = [0u8; 64];
         let mut want = SliceTxBuf::new(&mut want_bytes);
