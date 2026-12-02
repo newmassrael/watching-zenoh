@@ -581,6 +581,25 @@
               "x-wz-binding-fixed": "open",
               "x-wz-wire": "none"
             },
+            "MAX_HISTORY_QUERYABLES": {
+              "description": "The queryables of history caches (an advanced publisher's cache, a replay publisher's) a session keeps rows for beside MAX_QUERYABLES.",
+              "oneOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "const": "unbounded"
+                }
+              ],
+              "x-wz-kind": "bound",
+              "x-wz-driven": "local",
+              "x-wz-storage": "both",
+              "x-wz-scope": "session",
+              "x-wz-binding-heap": "open",
+              "x-wz-binding-fixed": "open",
+              "x-wz-wire": "none"
+            },
             "MAX_PENDING_QUERIES": {
               "description": "The queries (gets) a session has waiting for their replies at once.",
               "oneOf": [

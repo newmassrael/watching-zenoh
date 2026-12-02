@@ -207,6 +207,11 @@ const _: () = assert!(
 /// (`RegisterError::TableFull`) rather than growing the table.
 pub const MAX_QUERYABLES: usize = generated::MAX_QUERYABLES;
 
+/// The rows of a session's queryables kept for the queryables of history caches beside
+/// [`MAX_QUERYABLES`]: a cache's queryable takes one while the session's share of them has one
+/// free, and an application's never does. `0` reserves none.
+pub const MAX_HISTORY_QUERYABLES: usize = generated::MAX_HISTORY_QUERYABLES;
+
 /// How many fragments a datagram link's writer writes in a row when the
 /// `datagram-fragment-pacing` policy is on ([`crate::fragment_pacing::FragmentPacer`]).
 pub const DATAGRAM_FRAGMENT_BURST: usize = generated::DATAGRAM_FRAGMENT_BURST;
