@@ -814,6 +814,10 @@ pub type KeyexprHolds = u16;
 pub struct KeyexprRow<Key, Len = caps::KeyLen> {
     key: Key,
     head: KeyexprHead<Len>,
+    /// The links the declaration is told to (`link-sets`): every link for one declared on none.
+    /// A declaration on a set is a declaration of its own, apart from one of the same key on
+    /// another set or on none ([`SessionTables::declare_keyexpr_on`]).
+    links: RowLinks,
 }
 
 impl<Key, Len: crate::bounded::KeyLength> KeyexprRow<Key, Len> {
@@ -830,6 +834,11 @@ impl<Key, Len: crate::bounded::KeyLength> KeyexprRow<Key, Len> {
     /// What a holder reads and counts at the row's own address ([`KeyexprHead`]).
     pub fn head(&self) -> &KeyexprHead<Len> {
         &self.head
+    }
+
+    /// The links the declaration is told to: every link for one declared on none.
+    pub fn links(&self) -> RowLinks {
+        self.links
     }
 }
 
@@ -3560,6 +3569,22 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         apart: bool,
         usable: impl Fn(ExprId) -> bool,
     ) -> Result<KeyexprDeclared, RegisterError> {
+        self.declare_keyexpr_on(key, RowLinks::ANY, apart, usable)
+    }
+
+    /// [`Self::declare_keyexpr_where`] told to the links of `links` alone: the declaration the
+    /// session made already of `key` on the same links is held once more, and a declaration of the
+    /// key on other links, or on none, is not taken for it. So a declaration on a set is never
+    /// taken for one on every link, which would name the key by an id the links outside the set
+    /// were never told.
+    #[inline(never)]
+    pub fn declare_keyexpr_on(
+        &mut self,
+        key: &str,
+        links: RowLinks,
+        apart: bool,
+        usable: impl Fn(ExprId) -> bool,
+    ) -> Result<KeyexprDeclared, RegisterError> {
         // The row's count is read once, by the hold taken of it: a row stands with a holder, since
         // a holder at its address never lets go of the last hold (`KeyexprCount::release_shared`)
         // and a retraction removes the row it emptied, and a count that holds none even so takes no
@@ -3569,7 +3594,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         } else {
             self.keyexprs
                 .iter()
-                .find(|(_, row)| text(&row.key) == key)
+                .find(|(_, row)| text(&row.key) == key && row.links == links)
                 .map(|(handle, row)| (handle, row, row.head.count.retain(handle)))
         };
         match found {
@@ -3600,6 +3625,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 KeyexprRow {
                     key: kept,
                     head: KeyexprHead::new(id, key_len, table),
+                    links,
                 },
                 core::convert::identity,
             )
@@ -4137,9 +4163,14 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     }
 
     /// The links the entity `row` names is limited to, which it is told through and retracted
-    /// from: every link for a row that names no entity (a key expression, a write filter), which
-    /// is told to every face, and for one that stands no more.
+    /// from: a key expression's declaration's own (`Self::declare_keyexpr_on`); every link for a
+    /// write filter's row, which is told to every face, and for a row that stands no more.
     pub fn links_of(&self, row: DeclaredRow) -> RowLinks {
+        if row.table == DeclaredTable::Keyexprs {
+            return KeyexprHandle::from_bits(row.row)
+                .and_then(|handle| self.keyexprs.get(handle))
+                .map_or(RowLinks::ANY, |found| found.links);
+        }
         self.entity_row(row)
             .map_or(RowLinks::ANY, |found| found.links)
     }

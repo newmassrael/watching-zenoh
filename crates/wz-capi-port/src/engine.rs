@@ -1064,6 +1064,20 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
         None
     }
 
+    /// [`Self::acquire_keyexpr`] told to the links of `links` alone: a declaration of its own,
+    /// apart from one of the same key on other links or on none, whose id only the peers behind
+    /// those links are told, so an entity names its key by it only on links of that set. A set the
+    /// engine cannot honour is refused as that statement ([`Refusal::NotHonoured`]), and nothing
+    /// is declared.
+    fn acquire_keyexpr_on(
+        &self,
+        keyexpr: &str,
+        links: LinkRestriction,
+    ) -> Result<KeyHold, Refusal> {
+        LinksNotHonoured::unless_unrestricted(links)?;
+        self.acquire_keyexpr(keyexpr)
+    }
+
     /// [`Self::get`] limited to the links of `links`: asked of the nodes behind those links only. A
     /// set the engine cannot honour is refused as that statement ([`Refusal::NotHonoured`]), no leg
     /// is issued and `callback` is dropped.

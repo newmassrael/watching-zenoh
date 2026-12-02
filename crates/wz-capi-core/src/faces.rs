@@ -2185,9 +2185,12 @@ fn lent_entry_key(
     key: &str,
     held: [Option<KeyexprHandle>; 2],
 ) -> wz_capi_port::KeyView {
+    // A declaration on a set names the key only on the links of its set, so the program, which
+    // may name the key on any link, is lent the text alone.
     let lent = held[1]
         .or(held[0])
-        .and_then(|handle| Some((handle, tables.keyexprs().get(handle)?)));
+        .and_then(|handle| Some((handle, tables.keyexprs().get(handle)?)))
+        .filter(|(_, row)| !row.links().restriction().is_restricted());
     match lent {
         // SAFETY: the growable table keeps its rows in chunks that are only ever added
         // (`Chunked`), so a row stays where it was put while it stands; and the entry holds the
@@ -4349,7 +4352,12 @@ impl SharedSession {
         // our DeclareKeyExpr, so any declaration or Push that could reference
         // the alias must not reach it earlier. Cheap to guarantee here, and
         // impossible to notice if it were wrong until a race showed up.
+        let slot = link_slot_of_face(id);
         for (_, entry) in guard.tables.keyexprs().iter() {
+            // A declaration on a set is not replayed onto a link it does not name.
+            if !entry.links().restriction().allows(slot) {
+                continue;
+            }
             // Best-effort per face, exactly as the sub/qbl replays below: a
             // face mid-teardown drops its declare and the SSOT entry survives
             // for the next face.
@@ -5889,7 +5897,7 @@ impl SharedSession {
             .tables
             .declare_keyexpr_where(&keyexpr, true, |id| self.mapping_id_free(id))
             .ok()?;
-        self.announce_keyexpr_locked(&guard, declared.id, &keyexpr, true);
+        self.announce_keyexpr_locked(&guard, declared.id, &keyexpr, true, LinkRestriction::Any);
         Some(declared.id)
     }
 
@@ -5906,10 +5914,23 @@ impl SharedSession {
         true
     }
 
-    /// Tell every live face, the local plane and every group the declaration of `keyexpr` under
-    /// `id`: a declaration when it is `new`, the same one again when it is held once more.
-    fn announce_keyexpr_locked(&self, guard: &Inner, id: ExprId, keyexpr: &str, new: bool) {
-        for face in guard.faces.values() {
+    /// Tell every live face `links` admits, the local plane and, for a declaration on no set, every
+    /// group the declaration of `keyexpr` under `id`: a declaration when it is `new`, the same one
+    /// again when it is held once more. A group is named by no slot, so it is told no declaration
+    /// on a set, as it is told no entity on one.
+    fn announce_keyexpr_locked(
+        &self,
+        guard: &Inner,
+        id: ExprId,
+        keyexpr: &str,
+        new: bool,
+        links: LinkRestriction,
+    ) {
+        for (_, face) in guard
+            .faces
+            .iter()
+            .filter(|(face, _)| links.allows(link_slot_of_face(**face)))
+        {
             let actions = face.session.actions();
             let _ = if new {
                 actions.send_declare_keyexpr(id, keyexpr)
@@ -5930,7 +5951,9 @@ impl SharedSession {
         };
         // Open-debt item 913 — and every group told the session's keyexprs.
         #[cfg(feature = "multicast-transport")]
-        Self::announce_keyexpr_on_groups(guard, id, keyexpr);
+        if !links.is_restricted() {
+            Self::announce_keyexpr_on_groups(guard, id, keyexpr);
+        }
     }
 
     /// Declare a keyexpr the way zenoh-pico's resource table does: a key the
@@ -5953,12 +5976,22 @@ impl SharedSession {
     /// The hold, which names the declaration's id and the row it was taken in; `None` when the id
     /// space is exhausted, as for [`Self::declare_keyexpr`].
     pub fn acquire_keyexpr(&self, keyexpr: String) -> Option<KeyHold> {
+        self.acquire_keyexpr_on(keyexpr, LinkRestriction::Any)
+    }
+
+    /// [`Self::acquire_keyexpr`] told to the faces `links` admits alone: a declaration of its own,
+    /// apart from one of the same key on other links or on none
+    /// ([`SessionTables::declare_keyexpr_on`]), so its id reaches no peer outside the set, and a
+    /// face that comes up later is told it only if its slot is named ([`Self::face_up`]).
+    pub fn acquire_keyexpr_on(&self, keyexpr: String, links: LinkRestriction) -> Option<KeyHold> {
         let mut guard = self.lock();
         let declared = guard
             .tables
-            .declare_keyexpr_where(&keyexpr, false, |id| self.mapping_id_free(id))
+            .declare_keyexpr_on(&keyexpr, RowLinks::of(links), false, |id| {
+                self.mapping_id_free(id)
+            })
             .ok()?;
-        self.announce_keyexpr_locked(&guard, declared.id, &keyexpr, declared.new);
+        self.announce_keyexpr_locked(&guard, declared.id, &keyexpr, declared.new, links);
         // SAFETY: the hold just taken keeps the row standing, and the growable table keeps its rows
         // in chunks that are only ever added (`Chunked`), so a row stays where it was put.
         Some(unsafe { KeyHold::taken(declared.id, declared.handle).placed_at(declared.count()) })
@@ -5977,8 +6010,10 @@ impl SharedSession {
     /// zero, take a holder, and then have its key retracted from under it.
     pub fn release_keyexpr(&self, row: KeyexprHandle) {
         let mut guard = self.lock();
+        // The links it was told to are read while the row stands: the last hold removes it.
+        let links = keyexpr_links(&guard.tables, row);
         if let Some(mapping_id) = guard.tables.undeclare_keyexpr(row) {
-            self.retract_keyexpr_locked(&mut guard, mapping_id);
+            self.retract_keyexpr_locked(&mut guard, mapping_id, links);
         }
     }
 
@@ -6027,7 +6062,13 @@ impl SharedSession {
     /// so releasing it cannot run C code.
     pub fn undeclare_keyexpr(&self, mapping_id: ExprId) {
         let mut guard = self.lock();
-        self.retract_keyexpr_locked(&mut guard, mapping_id);
+        let links = guard
+            .tables
+            .keyexpr_by_id(mapping_id)
+            .map_or(LinkRestriction::Any, |row| {
+                keyexpr_links(&guard.tables, row)
+            });
+        self.retract_keyexpr_locked(&mut guard, mapping_id, links);
     }
 
     /// Mint key expression ids from `next` on, past the last to 1 as every mint goes on: for a
@@ -6038,12 +6079,22 @@ impl SharedSession {
 
     /// The retraction itself, for a caller that already holds the registry lock
     /// — [`Self::undeclare_keyexpr`] and [`Self::release_keyexpr`], which must
-    /// not let it go between deciding and doing.
-    fn retract_keyexpr_locked(&self, guard: &mut Inner, mapping_id: ExprId) {
+    /// not let it go between deciding and doing. Told to the faces of `links`, the set the
+    /// declaration was told to, alone, and to the groups only for one on no set.
+    fn retract_keyexpr_locked(
+        &self,
+        guard: &mut Inner,
+        mapping_id: ExprId,
+        links: LinkRestriction,
+    ) {
         if let Some(handle) = guard.tables.keyexpr_by_id(mapping_id) {
             let _ = guard.tables.retract_keyexpr(handle);
         }
-        for face in guard.faces.values() {
+        for (_, face) in guard
+            .faces
+            .iter()
+            .filter(|(face, _)| links.allows(link_slot_of_face(**face)))
+        {
             face.session.actions().send_undeclare_kexpr(mapping_id);
         }
         // R311y557 — retract from the local plane too, so a subsequent aliased
@@ -6051,7 +6102,9 @@ impl SharedSession {
         // than continuing to deliver in-process.
         self.local.actions().send_undeclare_kexpr(mapping_id);
         #[cfg(feature = "multicast-transport")]
-        Self::retract_keyexpr_on_groups(guard, mapping_id);
+        if !links.is_restricted() {
+            Self::retract_keyexpr_on_groups(guard, mapping_id);
+        }
     }
 
     /// Record a C liveliness TOKEN in the SSOT and declare it on every live face, announced as
@@ -8813,6 +8866,15 @@ fn link_slot_of_face(id: u64) -> Option<LinkSlot> {
     u8::try_from(listener + 1).ok().and_then(LinkSlot::new)
 }
 
+/// The set of links the key expression declaration in row `row` was told to
+/// ([`SharedSession::acquire_keyexpr_on`]): every link for one that stands no more.
+fn keyexpr_links(tables: &SessionTables<CoreRows, Heap>, row: KeyexprHandle) -> LinkRestriction {
+    tables
+        .keyexprs()
+        .get(row)
+        .map_or(LinkRestriction::Any, |found| found.links().restriction())
+}
+
 #[cfg(feature = "peer")]
 impl CApiForwarder {
     /// The forwarder of the session's FIRST (and, for most sessions, only) listener.
@@ -11273,6 +11335,91 @@ mod face_up_order_tests {
             }
         }
         (declares, pushes)
+    }
+
+    /// The ids of the key expressions a link was declared, and of those it was told went, after
+    /// its `before`-th send, each in the order sent.
+    fn keyexprs_since(
+        pair: &wz_runtime_tokio_test_support::EstablishedPair,
+        before: usize,
+    ) -> (Vec<u64>, Vec<u64>) {
+        use wz_codecs::declare::DeclareOwnedVariant;
+        let (mut declared, mut retracted) = (Vec::new(), Vec::new());
+        for (bytes, _) in pair.resp_driver.snapshot().sends.iter().skip(before) {
+            let Ok(InboundFrame::Frame { payload, .. }) = pair.init_actions.handle_inbound(bytes)
+            else {
+                continue;
+            };
+            for message in parse_frame_payload(&payload).expect("the frame decodes") {
+                if let NetworkMessage::Declare(declare) = message {
+                    match &declare.body {
+                        DeclareOwnedVariant::CodecZenohDeclKexpr(key) => declared.push(key.id),
+                        DeclareOwnedVariant::CodecZenohUndeclKexpr(key) => retracted.push(key.id),
+                        _ => {}
+                    }
+                }
+            }
+        }
+        (declared, retracted)
+    }
+
+    /// A key declared on a set is written to the links of its set alone: as it is declared, in
+    /// the replay to a link that comes up later, and in its retraction; the same key on every
+    /// link is a declaration apart, under its own id, written to both. The CONTROL is the key on
+    /// every link. Turned red by an announcement, a replay or a retraction that reads no set
+    /// (`announce_keyexpr_locked`, `face_up_replayed`, `retract_keyexpr_locked`), or a set taken
+    /// for every link by the key alone (`declare_keyexpr_on`).
+    #[tokio::test]
+    async fn a_key_on_a_set_is_written_to_the_links_of_its_set_alone() {
+        use wz_runtime_tokio_test_support::establish_capability_pair_between;
+        let near = establish_capability_pair_between(0x01, 0x02, false, false, |_| {}).await;
+        let far = establish_capability_pair_between(0x03, 0x04, false, false, |_| {}).await;
+        let shared = SharedSession::new(
+            TokioTime::new(),
+            [0x11; 16].into(),
+            SessionPolicy::defaults(),
+        )
+        .expect("test host entropy");
+        assert!(shared.face_up(1, &near.resp_actions, false), "slot 1");
+        let near_before = near.resp_driver.snapshot().sends.len();
+        let only_far = LinkRestriction::only([2]).expect("one slot");
+        let on_set = shared
+            .acquire_keyexpr_on("wz/link/key".to_owned(), only_far)
+            .expect("the id space has room");
+        let every = shared
+            .acquire_keyexpr("wz/link/key".to_owned())
+            .expect("the id space has room");
+        let (set_id, every_id) = (
+            u64::from(on_set.mapping_id()),
+            u64::from(every.mapping_id()),
+        );
+        assert_ne!(set_id, every_id, "the key on a set is a declaration apart");
+        assert_eq!(
+            keyexprs_since(&near, near_before).0,
+            vec![every_id],
+            "the link of slot 1 is told the key on every link alone"
+        );
+        let far_before = far.resp_driver.snapshot().sends.len();
+        assert!(
+            shared.face_up(LISTENER_FACE_STRIDE + 1, &far.resp_actions, false),
+            "slot 2"
+        );
+        let mut replayed = keyexprs_since(&far, far_before).0;
+        replayed.sort_unstable();
+        let mut both = vec![set_id, every_id];
+        both.sort_unstable();
+        assert_eq!(replayed, both, "the link of slot 2 is replayed both");
+
+        let (near_before, far_before) = (
+            near.resp_driver.snapshot().sends.len(),
+            far.resp_driver.snapshot().sends.len(),
+        );
+        on_set.release(&shared);
+        every.release(&shared);
+        assert_eq!(keyexprs_since(&near, near_before).1, vec![every_id]);
+        let mut retracted = keyexprs_since(&far, far_before).1;
+        retracted.sort_unstable();
+        assert_eq!(retracted, both, "the link of slot 2 is told both went");
     }
 
     /// Two links of one session, each from a listener of its own (slots 1 and 2), and the

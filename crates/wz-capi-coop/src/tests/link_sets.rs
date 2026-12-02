@@ -151,6 +151,76 @@ fn a_subscriber_on_a_set_is_declared_replayed_and_retracted_on_the_faces_of_its_
     let _ = (away, every_row);
 }
 
+/// A key expression declared on a set is told to the dial role's face only when the set names slot
+/// 0, apart from the same key declared on every link, which is a declaration of its own under its
+/// own id; its retraction is told only where its declaration was. On a session whose policy is
+/// off the set is refused by name and nothing is declared. The CONTROL is the key declared on
+/// every link, declared and retracted on the face. Turned red by a declaration that keeps no set
+/// (`declare_keyexpr_on`, `acquire_keyexpr_on`), a set taken for every link by the key alone, or
+/// a retraction told to a face its set does not admit (`retract_keyexpr`).
+#[cfg(feature = "link-sets")]
+#[test]
+fn a_key_on_a_set_is_declared_and_retracted_on_the_faces_of_its_set() {
+    let router = Router::start(CatchAll::None);
+    let engine = open_on_sets(&router);
+    let away = engine
+        .acquire_keyexpr_on("demo/keys/away", slots([1]))
+        .expect("declared on its set");
+    let here = engine
+        .acquire_keyexpr_on("demo/keys/every", slots([0]))
+        .expect("declared on its set");
+    let every = engine
+        .acquire_keyexpr("demo/keys/every")
+        .expect("declared on every link");
+    assert_ne!(
+        here.mapping_id(),
+        every.mapping_id(),
+        "a key on a set is a declaration apart from the same key on every link"
+    );
+    let (here_id, every_id) = (u64::from(here.mapping_id()), u64::from(every.mapping_id()));
+    until(
+        &engine,
+        "the router to see the key declared on every link",
+        || router.seen(|s| s.keyexprs.contains(&every_id)),
+    );
+    assert_eq!(
+        router.seen(|s| s.keyexprs.clone()),
+        vec![here_id, every_id],
+        "the key on slot 1 is not declared to the dial role's face"
+    );
+    #[cfg(not(wz_round))]
+    {
+        let away_id = u64::from(away.mapping_id());
+        away.release(&*engine);
+        every.release(&*engine);
+        until(
+            &engine,
+            "the router to see the retraction of every link's",
+            || router.seen(|s| s.undeclared_keyexprs.contains(&every_id)),
+        );
+        assert_eq!(
+            router.seen(|s| s.undeclared_keyexprs.clone()),
+            vec![every_id],
+            "the key the face was never told of is not retracted on it"
+        );
+        assert!(!router.seen(|s| s.keyexprs.contains(&away_id)));
+    }
+    #[cfg(wz_round)]
+    {
+        away.release(&*engine);
+        every.release(&*engine);
+    }
+    here.release(&*engine);
+
+    let plain = Router::start(CatchAll::None);
+    let refusing = open(&plain);
+    assert_eq!(
+        refusing.acquire_keyexpr_on("demo/keys/off", slots([0])),
+        Err(Refusal::NotHonoured(StatementNotHonoured::Links)),
+        "a session whose policy is off refuses the set by name"
+    );
+}
+
 /// A declaration request that states a set reaches the engine's declaration on that set: on a
 /// session whose policy admits a set, the subscriber on slot 1 is not declared to the dial role's
 /// face and the one on slot 0 is, after it; on a session whose policy is off the request is refused

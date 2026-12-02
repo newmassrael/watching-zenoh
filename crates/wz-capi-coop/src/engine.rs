@@ -9240,18 +9240,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     }
 
     /// The place in the replay's order of the declaration `prefix` names, when the entity going is
-    /// the last that holds it: read while the rows stand. `None` when the entity's key is named by
-    /// no declaration, or another entity holds it too. The one reading of a last hold for every
-    /// kind of entity and for the key's own release.
+    /// the last that holds it, and the links it was told to: read while the rows stand. `None`
+    /// when the entity's key is named by no declaration, or another entity holds it too. The one
+    /// reading of a last hold for every kind of entity and for the key's own release.
     #[inline(never)]
-    fn prefix_retraction(&self, prefix: Option<KeyexprHandle>) -> Option<usize> {
-        let prefix = prefix.filter(|&prefix| {
-            tables(&self.session.app)
-                .keyexprs()
-                .get(prefix)
-                .is_some_and(|row| row.holds() <= 1)
-        })?;
-        Some(self.place_of(DeclaredRow::of(prefix)))
+    fn prefix_retraction(&self, prefix: Option<KeyexprHandle>) -> Option<(usize, RowLinks)> {
+        let prefix = prefix?;
+        let row = tables(&self.session.app)
+            .keyexprs()
+            .get(prefix)
+            .filter(|row| row.holds() <= 1)?;
+        Some((self.place_of(DeclaredRow::of(prefix)), row.links()))
     }
 
     /// Give back one hold of the declaration `row` names, the last retracting it: its place read
@@ -9265,20 +9264,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     }
 
     /// Tell the links whose peers were told of it, and each group the session joined, that the
-    /// declaration `mapping_id`, which lay at `place` in the replay's order, is retracted, once the
-    /// tables let it go: what its last holder's going sends, after the rows went, so a send never
-    /// finds the tables borrowed.
+    /// declaration `mapping_id`, which lay at `place` in the replay's order and was told to the
+    /// links of its set, is retracted, once the tables let it go: what its last holder's going
+    /// sends, after the rows went, so a send never finds the tables borrowed.
     #[inline(never)]
     fn retract_keyexpr(
         &mut self,
-        place: Option<usize>,
+        place: Option<(usize, RowLinks)>,
         mapping_id: Option<ExprId>,
         tx: LinkTxOf<'_, C, L>,
     ) {
-        let (Some(place), Some(mapping_id)) = (place, mapping_id) else {
+        let (Some((place, links)), Some(mapping_id)) = (place, mapping_id) else {
             return;
         };
-        self.retract_at(place, Some(Retract::Keyexpr(mapping_id)), RowLinks::ANY, tx);
+        self.retract_at(place, Some(Retract::Keyexpr(mapping_id)), links, tx);
     }
 
     /// Ask each link, through `tx`, and each group the session joined for the tokens of the
@@ -16929,9 +16928,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
 fn lent_key(tables: &CoopTables, key: RowKey) -> KeyView {
     // SAFETY: the caller's: the row stands, so its text is where it was read.
     let text = unsafe { key.text() };
+    // A declaration on a set names the key only on the links of its set, so the program, which
+    // may name the key on any link, is lent the text alone.
     match key
         .held
         .and_then(|handle| Some((handle, tables.keyexprs().get(handle)?)))
+        .filter(|(_, row)| link_sets::states_no_set(row.links()))
     {
         // SAFETY: the session's rows lie in its region, in the span lent at its open, or in the
         // rows their table took at its first (`RowPolicy`), none of which moves while the session's
@@ -17516,8 +17518,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
         self.longest_key
     }
 
-    #[inline(never)]
     fn acquire_keyexpr(&self, keyexpr: &str) -> Result<KeyHold, Declined> {
+        self.acquire_keyexpr_on(keyexpr, LinkRestriction::Any)
+    }
+
+    // A declaration on a set is a row of its own (`declare_keyexpr_on`), told to the faces and
+    // groups of its set alone by the one announcement and replay of every row.
+    #[inline(never)]
+    fn acquire_keyexpr_on(
+        &self,
+        keyexpr: &str,
+        links: LinkRestriction,
+    ) -> Result<KeyHold, Declined> {
+        if links.is_restricted() && self.refuses_links() {
+            return Err(Declined::NotHonoured(
+                wz_capi_port::StatementNotHonoured::Links,
+            ));
+        }
         self.live_on_link(|core, tx| -> Result<KeyHold, Declined> {
             // A key the session declared already is held once more; any other takes a row and an
             // id. The table refuses it, before an id is taken or anything is sent, when it is full,
@@ -17538,8 +17555,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
                     true
                 }
             };
-            let declared =
-                tables_mut(&mut core.session.app).declare_keyexpr_where(keyexpr, false, usable)?;
+            let declared = tables_mut(&mut core.session.app).declare_keyexpr_on(
+                keyexpr,
+                link_sets::of_set(links),
+                false,
+                usable,
+            )?;
             let id = declared.id;
             // A declaration held once more is told no one again. A new one a link refuses is not
             // made, and the links that took it take it back; one made while a link is down, or that

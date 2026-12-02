@@ -270,7 +270,8 @@ struct OwnDeclaration<'k> {
 
 impl<'k> OwnDeclaration<'k> {
     /// The declaration of `keyexpr` up to `own` on `engine`: none for an empty prefix, the
-    /// caller's `held` one when it covers exactly that prefix, or one held here. Refused, holding
+    /// caller's `held` one when it covers exactly that prefix, or one held here on `links`, the
+    /// links the entity is told to, so the key's id reaches no peer the entity does not. Refused, holding
     /// nothing, for a key longer than a row of the session holds
     /// ([`SessionEngine::longest_key`]), which is checked before anything is declared so that no
     /// declaration is sent for an entity the session cannot keep.
@@ -282,6 +283,7 @@ impl<'k> OwnDeclaration<'k> {
         keyexpr: &'k str,
         own: OwnPrefix,
         held: Option<HeldDeclaration>,
+        links: LinkRestriction,
     ) -> Result<Self, Refusal> {
         if !engine.longest_key().admits(keyexpr.len()) {
             return Err(Refusal::KeyTooLong);
@@ -301,7 +303,7 @@ impl<'k> OwnDeclaration<'k> {
         if let Some(held) = held.filter(|held| held.prefix_len == prefix.len()) {
             return Ok(named(held.declaration));
         }
-        let hold = engine.acquire_keyexpr(prefix)?;
+        let hold = engine.acquire_keyexpr_on(prefix, links)?;
         Ok(Self {
             declaration: KeyexprRef {
                 id: hold.mapping_id(),
@@ -382,7 +384,8 @@ pub(crate) fn declare<E: SessionEngine + ?Sized>(
         links,
         order,
     } = request;
-    let own = OwnDeclaration::take(engine, keyexpr, own, held).map_err(DeclareRefusal::Key)?;
+    let own =
+        OwnDeclaration::take(engine, keyexpr, own, held, links).map_err(DeclareRefusal::Key)?;
     // No match on the kind here: the engine's one declaration reads it.
     let (wire, retraction) = own.naming(announced_on, retracts_naming_key);
     let declared = if links.is_restricted() {
@@ -409,8 +412,16 @@ pub(crate) fn declare_filtered<E: SessionEngine + ?Sized>(
         schema,
         links,
     } = request;
-    let own = OwnDeclaration::take(engine, keyexpr, OwnPrefix::Whole, held)
-        .map_err(DeclareRefusal::Key)?;
+    // The filter's Interest is asked of every link, naming the key by this declaration, so the
+    // declaration is told to every link whatever set the entity's writes are limited to.
+    let own = OwnDeclaration::take(
+        engine,
+        keyexpr,
+        OwnPrefix::Whole,
+        held,
+        LinkRestriction::Any,
+    )
+    .map_err(DeclareRefusal::Key)?;
     // zenoh-pico takes the entity's id once its key is declared and before its filter is made,
     // whose Interest takes the next (`vendor/zenoh-pico/src/net/primitives.c` @
     // `publisher->_id = _z_get_entity_id(_Z_RC_IN_VAL(zn));`).

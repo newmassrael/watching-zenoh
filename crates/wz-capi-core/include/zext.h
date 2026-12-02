@@ -1398,6 +1398,18 @@ z_result_t zext_put_on_links(const z_loaned_session_t *session,
                                const zext_link_set_t *links);
 #endif
 
+/* z_declare_keyexpr, the declaration told to the nodes behind the links of the
+ * set only: a declaration apart from one of the same key on other links or on
+ * none, shared by a later declaration of the key on the same set alone. An
+ * entity declared on the key names it by the declaration only where the
+ * entity's own set lies within this one; a put or a get, which may go to any
+ * link, names the key whole. declared is written on Z_OK alone. The refusals
+ * are the ones above. */
+z_result_t zext_declare_keyexpr_on_links(const z_loaned_session_t *session,
+                                           z_owned_keyexpr_t *declared,
+                                           const z_loaned_keyexpr_t *keyexpr,
+                                           const zext_link_set_t *links);
+
 /* A publisher's or a querier's write filter answered link by link, as
  * zext_publisher_get_matching_links and zext_querier_get_matching_links
  * write it. matching: the links that are up whose peer declared what the
@@ -1463,6 +1475,16 @@ z_result_t zext_querier_link_set(const z_loaned_querier_t *querier,
 z_result_t zext_liveliness_token_link_set(
     const z_loaned_liveliness_token_t *token, zext_entity_links_t *out);
 #endif
+
+/* The set of links a key's declaration was told to
+ * (zext_declare_keyexpr_on_links), read off the key itself, so a copy reads
+ * the same and so does a key of a closed session: restricted is false for one
+ * declared with no set. Z_OK; Z_ERR_NULL for a NULL key or out; Z_EINVAL for a
+ * struct_size short of the struct; Z_ERR_INVALID for a key that holds no
+ * declaration (a view, a key made with no session, an entity's key). A
+ * refusal writes nothing. */
+z_result_t zext_keyexpr_link_set(const z_loaned_keyexpr_t *keyexpr,
+                                   zext_entity_links_t *out);
 
 /* Where a liveliness token stands with the peers of the links it may use (its
  * set, every link for a token declared with none). PENDING: no such link is

@@ -8261,6 +8261,59 @@ fn only(n: u8) -> RowLinks {
     RowLinks::of(crate::link_restriction::LinkRestriction::only([n]).expect("one slot"))
 }
 
+/// A key declared on a set is a declaration of its own: the same key on another set, or on every
+/// link, is declared apart under its own id, and the same key on the same set is held once more.
+/// The row answers its set (`links_of`), which is what the peers of its set alone are told by.
+/// The CONTROL is the declaration on every link, held again by a second declaration on every
+/// link. Turned red by a find that reads the key alone (`declare_keyexpr_on`), or by a key row
+/// whose set is not read (`links_of`).
+#[cfg(feature = "link-sets")]
+#[test]
+fn a_key_declared_on_a_set_is_apart_from_the_same_key_on_another_set_or_on_none() {
+    let mut tables = Tables::new();
+    let anywhere = tables.declare_keyexpr("demo/").unwrap();
+    let on_two = tables
+        .declare_keyexpr_on("demo/", only(2), false, |_| true)
+        .unwrap();
+    assert!(on_two.new, "a set takes no declaration made on every link");
+    assert_ne!(on_two.id, anywhere.id);
+    let on_three = tables
+        .declare_keyexpr_on("demo/", only(3), false, |_| true)
+        .unwrap();
+    assert!(
+        on_three.new,
+        "a set takes no declaration made on another set"
+    );
+    let two_again = tables
+        .declare_keyexpr_on("demo/", only(2), false, |_| true)
+        .unwrap();
+    assert!(!two_again.new, "the same set holds its declaration again");
+    assert_eq!(two_again.handle, on_two.handle);
+    let anywhere_again = tables.declare_keyexpr("demo/").unwrap();
+    assert!(!anywhere_again.new);
+    assert_eq!(
+        anywhere_again.handle, anywhere.handle,
+        "every link takes no declaration made on a set"
+    );
+    let set_of = |handle| tables.links_of(DeclaredRow::of(handle));
+    assert_eq!(set_of(on_two.handle), only(2));
+    assert_eq!(set_of(on_three.handle), only(3));
+    assert_eq!(set_of(anywhere.handle), RowLinks::ANY);
+    assert_eq!(
+        tables
+            .keyexprs()
+            .get(on_three.handle)
+            .map(|row| row.links()),
+        Some(only(3))
+    );
+    assert_eq!(tables.undeclare_keyexpr(on_three.handle), Some(on_three.id));
+    assert_eq!(
+        tables.links_of(DeclaredRow::of(on_three.handle)),
+        RowLinks::ANY,
+        "a row that stands no more answers every link"
+    );
+}
+
 /// A subscriber declared on a set of links is reached by a peer's message through a face of its
 /// set and not through another one, nor through a face no slot names; one declared on every link
 /// is reached through each. The CONTROL is the unrestricted row, reached through every face.

@@ -29,7 +29,7 @@ use core::ffi::c_char;
 
 use wz_session_core::link_restriction::{LinkRestriction, LinkRestrictionError, LINK_SLOTS};
 
-use crate::abi::{z_loaned_keyexpr_t, z_moved_bytes_t};
+use crate::abi::{z_loaned_keyexpr_t, z_moved_bytes_t, z_owned_keyexpr_t};
 use crate::door_links::DoorLinks;
 use crate::get::{z_get_options_t, z_moved_closure_reply_t, GetFrom};
 use crate::liveliness::{
@@ -117,6 +117,27 @@ unsafe fn admitted_on(zs: *const z_loaned_session_t, links: *const zext_link_set
             None => Err(Z_ERR_NULL),
         }
     }))
+}
+
+/// `z_declare_keyexpr`, the declaration told to the nodes behind the links `links` names only
+/// (null for every link): a declaration apart from one of the same key on other links or on none,
+/// shared by a later declaration of the key on the same set alone. An entity declared on the key
+/// names it by the declaration only where the entity's own set lies within this one, and a put or a
+/// get, which may go to any link, names the key whole. `declared` is written on `Z_OK` alone.
+///
+/// # Safety
+/// As `z_declare_keyexpr`; `links` must be null or a readable set.
+#[no_mangle]
+pub unsafe extern "C" fn zext_declare_keyexpr_on_links(
+    zs: *const z_loaned_session_t,
+    declared: *mut z_owned_keyexpr_t,
+    keyexpr: *const z_loaned_keyexpr_t,
+    links: *const zext_link_set_t,
+) -> ZResult {
+    crate::ffi::guarded(|| {
+        // SAFETY: the caller's.
+        unsafe { crate::keyexpr::declare_keyexpr_on(zs, declared, keyexpr, admitted_on(zs, links)) }
+    })
 }
 
 /// `z_declare_publisher`, every put and delete of the publisher sent on the links `links` names

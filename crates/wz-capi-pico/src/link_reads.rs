@@ -13,11 +13,13 @@
 
 use wz_session_core::link_restriction::LinkRestriction;
 
+use crate::abi::z_loaned_keyexpr_t;
 use crate::entity_handle::{entity_of, EntityHandle};
+use crate::keyexpr::DeclaredKeyexpr;
 use crate::link_sets::zext_link_set_t;
 use crate::result::{
-    ZResult, ZEXT_ERR_UNSUPPORTED, Z_ERR_NULL, Z_ERR_SESSION_CLOSED, Z_ERR_TRANSPORT_TX_FAILED,
-    Z_OK,
+    ZResult, ZEXT_ERR_UNSUPPORTED, Z_ERR_INVALID, Z_ERR_NULL, Z_ERR_SESSION_CLOSED,
+    Z_ERR_TRANSPORT_TX_FAILED, Z_OK,
 };
 use crate::session::EngineHold;
 use crate::sized::{Out, SizedOut};
@@ -197,20 +199,58 @@ unsafe fn entity_links(holder: Option<SetHolder<'_>>, out: *mut zext_entity_link
         return Z_ERR_NULL;
     };
     match read_of(holder.engine(), || holder.link_set()) {
-        Ok(links) => {
-            let slots = match links {
-                LinkRestriction::Only(slots) => slots,
-                LinkRestriction::Any => 0,
-            };
-            out.put(&zext_entity_links_t {
-                struct_size: 0,
-                restricted: links.is_restricted(),
-                links: zext_link_set_t { slots },
-            });
-            Z_OK
-        }
+        Ok(links) => put_links(&out, links),
         Err(code) => code,
     }
+}
+
+/// Write `links` into `out` as the set doors write a set: `Z_OK`.
+fn put_links(out: &Out<zext_entity_links_t>, links: LinkRestriction) -> ZResult {
+    let slots = match links {
+        LinkRestriction::Only(slots) => slots,
+        LinkRestriction::Any => 0,
+    };
+    out.put(&zext_entity_links_t {
+        struct_size: 0,
+        restricted: links.is_restricted(),
+        links: zext_link_set_t { slots },
+    });
+    Z_OK
+}
+
+/// The set of links a key's declaration was told to (`zext_declare_keyexpr_on_links`), which an
+/// entity names the key by only where its own set lies within: `restricted` false for one
+/// declared with no set (`z_declare_keyexpr`). Read off the key itself, which keeps its set as it
+/// keeps its declaration, so a copy of the key reads the same and a closed session's key still
+/// reads it. zenoh-pico's declared key has no set to read.
+///
+/// `Z_OK`; `Z_ERR_NULL` for a NULL `out` or key; `Z_EINVAL` for a `struct_size` short of the
+/// struct; `Z_ERR_INVALID` for a key that holds no declaration (a view, a key made with no session,
+/// an entity's key), as `z_undeclare_keyexpr` refuses one. A refusal writes nothing.
+///
+/// # Safety
+/// `keyexpr` must be null or a live loaned key; `out` null or a struct of `struct_size` writable
+/// bytes.
+#[no_mangle]
+pub unsafe extern "C" fn zext_keyexpr_link_set(
+    keyexpr: *const z_loaned_keyexpr_t,
+    out: *mut zext_entity_links_t,
+) -> ZResult {
+    crate::ffi::guarded(|| {
+        // SAFETY: the caller's.
+        let out = match unsafe { Out::of(out) } {
+            Ok(out) => out,
+            Err(code) => return code,
+        };
+        if keyexpr.is_null() {
+            return Z_ERR_NULL;
+        }
+        // SAFETY: the caller's: `keyexpr` is a live loan.
+        match unsafe { crate::keyexpr::declared_of(keyexpr) }.and_then(DeclaredKeyexpr::link_set) {
+            Some(links) => put_links(&out, links),
+            None => Z_ERR_INVALID,
+        }
+    })
 }
 
 /// The holder of the entity whose owned or loaned block is `block`, of a kind whose block holds
@@ -494,12 +534,13 @@ mod tests {
     fn a_set_door_refuses_a_short_struct_or_no_entity_and_writes_nothing() {
         // SAFETY (each door): a null entity is the case under test; `at` is null or the test's
         // struct.
-        let doors: [fn(*mut zext_entity_links_t) -> ZResult; 5] = [
+        let doors: [fn(*mut zext_entity_links_t) -> ZResult; 6] = [
             |at| unsafe { zext_publisher_link_set(core::ptr::null(), at) },
             |at| unsafe { zext_subscriber_link_set(core::ptr::null(), at) },
             |at| unsafe { zext_queryable_link_set(core::ptr::null(), at) },
             |at| unsafe { zext_querier_link_set(core::ptr::null(), at) },
             |at| unsafe { zext_liveliness_token_link_set(core::ptr::null(), at) },
+            |at| unsafe { zext_keyexpr_link_set(core::ptr::null(), at) },
         ];
         for door in doors {
             a_short_struct_is_refused_untouched::<zext_entity_links_t, _>(door, Z_EINVAL);
@@ -819,6 +860,158 @@ mod tests {
             assert_eq!(door(&mut out), Z_OK);
             assert_eq!(out.struct_size, core::mem::size_of::<zext_entity_links_t>());
             (out.restricted, out.links.slots)
+        }
+
+        /// The key's declaration as the engine of `zs` names it for an entity told to `links`:
+        /// its id, `0` where the key is named whole.
+        unsafe fn named_for(
+            zs: *const crate::session::z_loaned_session_t,
+            loan: *const z_loaned_keyexpr_t,
+            links: Option<LinkRestriction>,
+        ) -> u16 {
+            let handle = crate::session::session_handle(zs).expect("an open session");
+            let engine = crate::session::engine_ref(handle);
+            let wire = match links {
+                Some(links) => crate::keyexpr::wire_key_on(
+                    loan,
+                    engine,
+                    wz_session_core::link_restriction::RowLinks::keeping(links),
+                ),
+                None => crate::keyexpr::wire_key_of(loan, engine),
+            };
+            wire.mapping_id
+        }
+
+        /// A key declared on a set reads its set back, and so does its copy, while a key declared
+        /// on no set reads none and a view, which holds no declaration, is refused; the
+        /// declaration names the key for an entity of a set within its own and never for a put,
+        /// which may go to any link, nor for an entity of a wider set; the same key on the same set
+        /// shares one declaration, and on another set or on none is one apart. On a session whose
+        /// policy is off the door refuses the set by name and a value of no slot is refused before
+        /// the session is read, writing nothing. The CONTROL is the key declared on no set, named
+        /// for every write. Turned red by a key that keeps no set (`WireDeclaration::links`), a
+        /// declaration named outside its set (`Covering::wire`, `held_on`), or a set taken for
+        /// another by the key alone (`declare_up_to`).
+        #[test]
+        fn a_key_declared_on_a_set_names_itself_within_its_set_alone() {
+            use crate::keyexpr::{
+                z_declare_keyexpr, z_keyexpr_clone, z_keyexpr_drop, z_keyexpr_loan, z_keyexpr_move,
+            };
+            use crate::link_sets::zext_declare_keyexpr_on_links;
+            // SAFETY: every pointer is to a live value of this frame; each owned block starts
+            // null and is dropped once below.
+            unsafe {
+                let session = open(Z_CONFIG_LISTEN_KEY, &listen_locator(), c"on");
+                let zs = z_session_loan(&session);
+                let text = key("demo/sets/declared");
+                let slot_1 = zext_link_set_t { slots: 1 << 1 };
+                let only_1 = LinkRestriction::only([1]).expect("one slot");
+                let both = LinkRestriction::only([0, 1]).expect("two slots");
+                let mut on_set: crate::abi::z_owned_keyexpr_t = core::mem::zeroed();
+                assert_eq!(
+                    zext_declare_keyexpr_on_links(zs, &mut on_set, &text, &slot_1),
+                    Z_OK
+                );
+                let set_key = z_keyexpr_loan(&on_set);
+                assert_eq!(
+                    read_set(|at| zext_keyexpr_link_set(set_key, at)),
+                    (true, 1 << 1)
+                );
+                let mut copy: crate::abi::z_owned_keyexpr_t = core::mem::zeroed();
+                assert_eq!(z_keyexpr_clone(&mut copy, set_key), Z_OK);
+                assert_eq!(
+                    read_set(|at| zext_keyexpr_link_set(z_keyexpr_loan(&copy), at)),
+                    (true, 1 << 1),
+                    "a copy keeps the set"
+                );
+                let mut anywhere: crate::abi::z_owned_keyexpr_t = core::mem::zeroed();
+                assert_eq!(z_declare_keyexpr(zs, &mut anywhere, set_key), Z_OK);
+                let plain = z_keyexpr_loan(&anywhere);
+                assert_eq!(read_set(|at| zext_keyexpr_link_set(plain, at)), (false, 0));
+                let mut again: crate::abi::z_owned_keyexpr_t = core::mem::zeroed();
+                assert_eq!(
+                    zext_declare_keyexpr_on_links(zs, &mut again, &text, &slot_1),
+                    Z_OK
+                );
+
+                let id = named_for(zs, set_key, Some(only_1));
+                assert_ne!(id, 0, "an entity of the set is named by the declaration");
+                assert_eq!(
+                    named_for(zs, z_keyexpr_loan(&again), Some(only_1)),
+                    id,
+                    "the same set shares one declaration"
+                );
+                assert_eq!(named_for(zs, z_keyexpr_loan(&copy), Some(only_1)), id);
+                assert_eq!(named_for(zs, set_key, None), 0, "a put names it whole");
+                assert_eq!(
+                    named_for(zs, set_key, Some(both)),
+                    0,
+                    "an entity of a wider set names it whole"
+                );
+                let control = named_for(zs, plain, None);
+                assert_ne!(control, 0, "CONTROL: a key on no set names a put");
+                assert_ne!(control, id, "the same key on no set is a declaration apart");
+                let declared = crate::keyexpr::declared_of(set_key).expect("a kept key");
+                let handle = crate::session::session_handle(zs).expect("an open session");
+                let engine = crate::session::engine_held(handle);
+                let within = wz_session_core::link_restriction::RowLinks::keeping(only_1);
+                let wider = wz_session_core::link_restriction::RowLinks::keeping(both);
+                assert!(declared.held_on(engine, within).is_some());
+                assert!(declared.held_on(engine, wider).is_none());
+
+                let mut closure: z_owned_closure_sample_t = core::mem::zeroed();
+                assert_eq!(
+                    z_closure_sample(&mut closure, None, None, core::ptr::null_mut()),
+                    Z_OK
+                );
+                let mut subscriber: z_owned_subscriber_t = core::mem::zeroed();
+                assert_eq!(
+                    zext_declare_subscriber_on_links(
+                        zs,
+                        &mut subscriber,
+                        set_key,
+                        z_closure_sample_move(&mut closure),
+                        core::ptr::null(),
+                        &slot_1,
+                    ),
+                    Z_OK,
+                    "an entity of the set declares on the key"
+                );
+                z_subscriber_drop(z_subscriber_move(&mut subscriber));
+
+                let view = key("demo/sets/view");
+                let mut out = fresh_set();
+                let before = out;
+                assert_eq!(zext_keyexpr_link_set(&view, &mut out), Z_ERR_INVALID);
+                assert_eq!(
+                    out, before,
+                    "a view holds no declaration and is written nothing"
+                );
+                let mut refused: crate::abi::z_owned_keyexpr_t = core::mem::zeroed();
+                let empty = zext_link_set_t { slots: 0 };
+                assert_eq!(
+                    zext_declare_keyexpr_on_links(zs, &mut refused, &text, &empty),
+                    Z_ERR_INVALID
+                );
+                assert!(crate::link_sets::tests::sessions::is_null(&refused));
+                for owned in [&mut on_set, &mut copy, &mut anywhere, &mut again] {
+                    z_keyexpr_drop(z_keyexpr_move(owned));
+                }
+                close(session);
+
+                let off = open(Z_CONFIG_LISTEN_KEY, &listen_locator(), c"off");
+                assert_eq!(
+                    zext_declare_keyexpr_on_links(
+                        z_session_loan(&off),
+                        &mut refused,
+                        &text,
+                        &slot_1
+                    ),
+                    crate::result::ZEXT_ERR_POLICY_OFF
+                );
+                assert!(crate::link_sets::tests::sessions::is_null(&refused));
+                close(off);
+            }
         }
 
         /// A sample closure that counts nothing.

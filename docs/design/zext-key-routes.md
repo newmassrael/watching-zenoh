@@ -64,11 +64,23 @@ z_result_t zext_declare_keyexpr_on_links(const z_loaned_session_t *session,
   lies within the declaration's (no set lies within no set only). Otherwise the key is named as if
   it carried no declaration: a send names it whole (or by the shared dictionary, as the link's
   key-wire form says), and an entity declares its own key itself, as a session does for a key
-  that carries none. This is the one rule, kept where the C ABI turns a key into what the wire
-  names (`DeclaredKeyexpr::declared_for` in `crates/wz-capi-pico/src/keyexpr.rs`), so neither
-  engine reads a declaration's set on a send. It lets a later library name the key by the
-  declaration on the links of the set and whole on the others; the door's text says only that a
-  link outside the set is never sent the id.
+  that carries none. This is the one rule (`LinkRestriction::covers`, `RowLinks::covers`), kept
+  where the C ABI turns a key into what the wire names (`Covering::wire` and
+  `DeclaredKeyexpr::held_on` in `crates/wz-capi-pico/src/keyexpr.rs`), so neither engine reads a
+  declaration's set on a send. It lets a later library name the key by the declaration on the
+  links of the set and whole on the others; the door's text says only that a link outside the
+  set is never sent the id.
+- **An entity's own key.** An entity on a set that declares its own key (no caller's declaration
+  covers it) declares it on the entity's set (`SessionEngine::acquire_keyexpr_on`, from
+  `OwnDeclaration::take` in `crates/wz-capi-port/src/declare_request.rs`), so a peer the entity
+  is not told learns no id of its key either. A publisher's and a querier's own key is declared
+  on every link whatever set their writes go by: their write filter's Interest names the key by
+  it on every link. An engine lends no declaration on a set with an entity's key (`lent_key`,
+  `lent_entry_key`), so a key the program makes of the entity's key names it whole.
+- **The set is the key's.** A copy of the key (`z_keyexpr_clone`, a key made of its loan) holds
+  the same declaration and keeps the same set; `zext_keyexpr_link_set` reads it off the key, so a
+  key of a closed session still reads it, and a key that holds no declaration (a view, a key made
+  with no session, an entity's key) is `Z_ERR_INVALID`, as `z_undeclare_keyexpr` refuses one.
 - Refusals, in order: those of the `*_on_links` doors (a value of no slot `Z_ERR_INVALID`, a NULL
   session `Z_ERR_NULL`, `ZEXT_ERR_POLICY_OFF` while `entity-link-restriction` is off,
   `ZEXT_ERR_UNSUPPORTED` for an engine that cannot limit a declaration), then
@@ -78,12 +90,15 @@ z_result_t zext_declare_keyexpr_on_links(const z_loaned_session_t *session,
 (`RowLinks`, the field the entity rows have; with `link-sets` only, so a build without it keeps
 no byte). The cooperative engine tells, replays and retracts every row by `links_of` already
 (`engine/replay.rs`: `announce_row`, `emit`, `retract_at`), so a key expression row that keeps
-its set is told by the same test. The tokio engine tells a key expression in
-`announce_keyexpr_locked` and replays it in `face_up`; both take the faces the set admits
-(`declaration_targets_on`, which the entities use) and the groups by slot.
+its set is told by the same test, the groups by slot (`reaches_group`); its retraction reads the
+row's set while the row stands (`prefix_retraction`). The tokio engine tells a key expression in
+`announce_keyexpr_locked`, replays it in `face_up_replayed` and retracts it in
+`retract_keyexpr_locked`, each to the faces whose slot the set names
+(`link_slot_of_face`), and to the groups only for a declaration on no set, as it tells no entity
+on a set to a group.
 
-**No heap.** The set is one word of the table row and one word of the declared key's object
-(with `switch-doors`); nothing else is kept.
+**No heap.** The set is one `LinkRestriction` of the table row and one of the declared key's
+object, each kept only with `link-sets` (which `switch-doors` selects); nothing else is kept.
 
 **Why this shape.** It is `z_declare_keyexpr` with the argument every other twin has, so a later
 kind of statement (a set made from configured ids, `zext_link_set_from_ids`) makes the same value

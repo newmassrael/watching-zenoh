@@ -550,6 +550,14 @@ impl SessionEngine for SharedSession {
         self.declared(|| SharedSession::acquire_keyexpr(self, keyexpr.to_owned()))
     }
 
+    fn acquire_keyexpr_on(
+        &self,
+        keyexpr: &str,
+        links: LinkRestriction,
+    ) -> Result<wz_capi_port::KeyHold, Refusal> {
+        self.declared(|| SharedSession::acquire_keyexpr_on(self, keyexpr.to_owned(), links))
+    }
+
     fn declare_matching_listener(
         &self,
         plane: FilterPlane,

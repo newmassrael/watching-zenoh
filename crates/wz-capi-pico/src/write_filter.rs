@@ -122,7 +122,10 @@ pub(crate) fn declare_filtered(
     let declared = engine
         .declare_filtered(FilteredRequest {
             keyexpr,
-            held: existing.and_then(|existing| existing.held_on(engine)),
+            // The filter's Interest names the key on every link, whatever set its writes go by.
+            held: existing.and_then(|existing| {
+                existing.held_on(engine, wz_session_core::link_restriction::RowLinks::ANY)
+            }),
             plane,
             interest: interest_rule(session.mode),
             count_local,
