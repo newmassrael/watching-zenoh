@@ -17399,7 +17399,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
             .map(|row| row.key_loan())
     }
 
-    // As `filter_key_loan`.
+    // As `filter_key_loan`, out of line as it is.
+    #[inline(never)]
     fn filter_facts(
         &self,
         id: FilterId,
