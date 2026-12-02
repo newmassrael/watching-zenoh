@@ -12314,6 +12314,11 @@
       "source": "carry of Round 4385",
       "reason": "CLOSED (c7 integration round): wz_dissect_live_field_values_since_window bounds a values call by max_rows with the fields window's ceiling and hands the next cursor back as window.through_seq; capi-dissect ABI 59. The bound is a work ceiling on the document, not on the selector fold, as the header states."
     },
+    "debt-formal-models-not-judged-in-ci": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "OPEN: no hosted layer judges the TLA+ models under docs/formal (conn-events, app-transport and the others a models.json declares); they are checked by hand. Layer Fm, which runs SCE's formal judge (`sce-codegen formal models --manifest <dir>/models.json`) over every manifest, records the counts and shards the layer, is written (006a5ef31e and a9c0abe7ef, 2026-11-29) on a branch formal-lane that is not on main: it waits on a heap fix of SCE's formal judge, owned by the SCE sessions, and on a pin that carries it. Paid when Layer Fm is on main and a hosted run reads every run of every models.json as its manifest declares, witness runs included."
+    },
     "debt-group-inline-write-floor-only": {
       "status": "active",
       "source": "open-debt register",
@@ -12333,6 +12338,11 @@
       "status": "active",
       "source": "open-debt register",
       "reason": "OPEN: the hosted jobs retry the network step of the package install and not the one before it. The macOS job Checkout (with submodules) failed with Failed to connect to github.com:443 while fetching the zenoh-pico submodule (run 42607295839, acknowledged in docs/hosted-red-acks.md as red-0265-macos-checkout) and the interop step behind it then found no router built. The apt step has a retry since ledger round 4465 (scripts/lib/apt-install.sh); the checkout has none, and actions/checkout offers no retry input, so a retry is a second checkout attempt gated on the first one failing, or a wrapper step. Two hosted heads in a row were red for network reasons alone (this one and the apt 404 of run 42755847834), and each cost a whole job and an acknowledgement row."
+    },
+    "debt-hosted-main-ci-runs-cancelled-unjudged": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "OPEN: no hosted CI run of main has finished since run 46700106111 at 38d57dad6c (2026-12-01 17:10 UTC), which failed 45 jobs and has no row in docs/hosted-red-acks.md. The 19 CI runs of main created after it were cancelled, each replaced by the run of the next landing before it ended, so every head landed since has no hosted verdict, the previous-run gate has nothing new to read, and the conditions that wait on consecutive green main runs (L22 of docs/release-proof-pico-windows.md, which W03 makes a gate after two; debt-vtsan-soft-step-hides-reds) cannot be met. Paid when a CI run of main finishes, its reds are read job by job and attributed (a row in docs/hosted-red-acks.md for each not repaid), and the cancellation rule lets some head of main be judged to the end at a bounded interval while landings continue."
     },
     "debt-job-budget-binding": {
       "status": "deprecated",
@@ -12399,7 +12409,7 @@
     "debt-pico-api-size-bar-per-job-parity": {
       "status": "active",
       "source": "open-debt register",
-      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: every gap before the first release is a release-blocking debt): the pico C ABI library of the api build (pico-api-coop-nostd) measured 582,686 B against its bar of 280,287 B on 2026-11-30 (client 182,125 B against 170,500 B), and the closure read bottom-up from the size explain JSON found that the designed steps leave the api 70.6K to 190.2K over: per job the bar is parity with zenoh-pico's counterpart (L3 session 167.7K against 54.6K, group 54.2K against 10.6K, codec 64.0K against 36.9K, doors 53.5K against 31.8K, lock 22.6K against 4.4K, tasks 26.6K against 10.5K). Also open: whether no-heap cells count when zenoh-pico's libc malloc does not (16-31K on the api). Paid when both builds measure at or under their bars on main with the counting rule decided, each job budgeted top-down from its zenoh-pico counterpart."
+      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: every gap before the first release is a release-blocking debt): the pico C ABI library of the api build (pico-api-coop-nostd) measured 582,686 B against its bar of 280,287 B on 2026-11-30 (client 182,125 B against 170,500 B), and the closure read bottom-up from the size explain JSON found that the designed steps leave the api 70.6K to 190.2K over: per job the bar is parity with zenoh-pico's counterpart (L3 session 167.7K against 54.6K, group 54.2K against 10.6K, codec 64.0K against 36.9K, doors 53.5K against 31.8K, lock 22.6K against 4.4K, tasks 26.6K against 10.5K). The counting rule was decided 2026-12-02 (debt-pico-size-ruler-delivery-form): in this like-for-like case no-heap cells count (16-31K on the api), and the bars are rebased on zenoh-pico built at its best. Paid when both builds measure at or under their bars on main on the ruler of debt-pico-size-ruler-delivery-form, each job budgeted top-down from its zenoh-pico counterpart."
     },
     "debt-pico-config-file-e2e-member": {
       "status": "active",
@@ -12453,6 +12463,11 @@
       "status": "active",
       "source": "open-debt register",
       "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): both engines hold several multicast groups a session (crates/wz-capi-coop/src/engine/group.rs) but the pico C ABI and its config state one group, the listen key, as zenoh-pico 1.10.2 holds one transport a session. Paid when zext_config_group, zext/groups and several group locators in listen/endpoints land (design ed8496dd9a, branch mgroup-1201) with named links, per-group options, the same-port refusal measured on Linux and on Windows, and the app transport rule that each group link carries only its group."
+    },
+    "debt-pico-size-ruler-delivery-form": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-02): wz against zenoh-pico is judged per delivery form on every byte the loader maps, against zenoh-pico built at its best, and neither the gate nor the size ledger reads it that way yet. Layer C1cs reads size(1) text (every read-only ALLOC section) of deploy/pico_host_ceiling.json against a zenoh-pico library that exports every symbol, whose dynamic symbol and string tables and PLT are about 99 KB of the client case's 339 KB (2026-11-29, the 15 Linux cases read section by section: 13 wins on that reading, all 15 losses on .text alone), and the size ledger counts text symbols only. The ruling: (1) a shared library (.so, DLL) is the stripped file's SHF_ALLOC non-NOBITS sections, as SCE ADR 0168 measures; (2) the reference zenoh-pico exports its public API only and is built with the same compiler, opt level, LTO and gc-sections as wz, the export-all reading kept only as a history column; (3) firmware is the linked small-app MCU image's text+rodata+data (deploy/upstream_parity.json), libc malloc inside it; (4) RAM is static (.data+.bss) plus peak heap plus peak stack under the same workload, the definition debt-pico-rss-above-zenoh-pico reads; (5) no-heap cells count in the like-for-like pico preset case (on-use storage, system allocator) and are contract cost under a ratchet in the release profiles; (6) .text alone is a diagnostic column. Paid in this order: zenoh-pico built at its best and every Linux and Windows case remeasured; verdicts reassigned, each flipped cell given a structural lane at once; the 2026-11-30 bars (api 280,287 B, client 170,500 B) rebased on the new reference; the gate, deploy/pico_host_ceiling.json and the docs changed in one commit, each ratchet row moved to the reading of the commit that set it, remeasured on the new ruler (a change of unit, not a loosening)."
     },
     "debt-pico-stability-put-refused-out-of-memory": {
       "status": "active",
@@ -12517,6 +12532,11 @@
     "debt-sce-codegen-provenance": {
       "status": "active",
       "reason": "Round 1994's open item 468, the half `scripts/lib/sce-codegen-oracle.sh` answers for: an untracked build oracle must record WHAT it was built from, not merely that it exists (Layers B/B2 SKIP-green) or when it was built (R114's mtime, which a backwards pin defeats). The sce-codegen instance is closed and gated; the item stays open for the oracles that still carry no provenance record at all -- `target/zenohd`, `target/zenoh-pico-cli`, the capture fixtures, and `binary_freshness_lint.py`, which grades the sibling class by mtime."
+    },
+    "debt-sce-compiled-machines-0168-stages-unmeasured": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "OPEN: SCE ADR 0168 (Proposed, after ADR 0159 was rejected: every static document an image ships is printed as its own transitions, and the tables stay as the interpreter and the oracle) is adopted only on measured dominance on six axes, size read as the stripped file's SHF_ALLOC non-NOBITS sections and static RAM not higher. Its stages are (1) the three transport machines with O4 (docs/c-abi-migration/open-next.md section 6), (2) the seven host machines, (3) the parallel and history class, (4) C11 and the other backends. No stage has a wz consumer reading yet: each needs, on its SCE commit against the pin on main, the pico C ABI cases on that ruler, static RAM, and the receive, handshake and fragmented-message Ir. Paid when the four readings are filed and sent to the SCE session, which decides each stage. debt-sce-compiled-machines-m9-unmeasured is the same reading for the earlier prototype."
     },
     "debt-sce-compiled-machines-m9-unmeasured": {
       "status": "active",
