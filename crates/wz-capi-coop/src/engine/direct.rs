@@ -5048,16 +5048,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             let read_us = now_us.unwrap_or_else(|| state.clock.now_us());
             let redial_ms = state.config.redial_ms;
             state.upkeep_group(place, read_us, redial_ms);
-            #[cfg(test)]
-            if state
-                .transport
-                .group_at(place)
-                .is_some_and(GroupFace::link_did_not_open)
-            {
-                self.takes
-                    .group_links_unopened
-                    .fetch_add(1, Ordering::Relaxed);
-            }
             // A join of a group none of whose joins was joined whose link did not open is judged
             // as one the stack refused: a refusal that ends the session ends it here.
             if !state.group_link_judged(place, read_us) {
