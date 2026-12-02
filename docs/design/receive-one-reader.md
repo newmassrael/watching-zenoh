@@ -264,8 +264,21 @@ a second time.
 Each switch is a capability row of `deploy/wz-config.toml` (`CONFIG_WZ_CAP_CONCURRENT_READS`,
 `CONFIG_WZ_CAP_UNDECLARE_JOINS_CALLS`), `n` in `configs/zenoh-pico_defconfig` as
 `CONFIG_WZ_CAP_FACE_SEND_PLACES` is today, `y` in the wz profiles
-(`configs/profiles/host-peer.conf` and the others that state a wz contract). The census, the
+that state a wz contract (`configs/profiles/host-peer-ext.conf`, the release's). Not in
+`host-peer.conf`: that profile is the zenoh-pico preset's like-for-like twin
+(`scripts/lib/pico_windows_package.py` @ `LIKE_PROFILE = "host-peer"`), built as
+`pico-api-coop-nostd`, and keeps every wz behaviour off. Each switch joins `RELEASE_BEHAVIOURS` there,
+so `--size-features` holds it to a ratchet of its own over the twin. The census, the
 no-allocator gate and the prose-name gate learn the two names in the step that adds them.
+
+The join must not wait for a call its own thread is inside (an undeclare from the row's own
+callback, or from a callback a local put reached while the row's call is lower on the same
+stack). Which calls a thread is inside is a fact of that thread, not of the row: a word in each pin
+could name its caller, but the waiter would still have to count the row's calls in flight by
+thread, a list of callers mutated outside the session's lock. So `JoinWait` asks the per-thread
+record of calls in progress, the callback-thread registry (the one-call-path design's K5), through a
+hook the session core declares and the library implements. `undeclare-joins-calls` selects K5, so
+a build without the join links neither the wait nor the registry.
 
 ### 5.1 You don't pay for what you don't use: where each generality is cut
 
@@ -291,8 +304,8 @@ the module-level patterns such as `THREADED` and `COOP_LISTEN`) and the same pat
 of a build that has the capability. Steps D1.5 and D1.6 each add one pattern, with the switch and
 the body it names, each naming what only its switch compiles: `CONCURRENT_READS` (the follower body, `wz_runtime_coop::reader::Followers`) and
 `UNDECLARE_JOINS` (the latch wait, `wz_session_core::pins::JoinWait`). Both are forbidden in
-`pico-client-coop-nostd` and `pico-api-coop-nostd` and required in the case of a wz profile
-(`host-peer`). The bodies D1.3 to D1.5 delete everywhere are listed as `Removed` patterns of the
+`pico-client-coop-nostd` and `pico-api-coop-nostd` and required in a case built from
+`host-peer-ext`, which the first of D1.5 and D1.6 to land adds if the gate has none by then. The bodies D1.3 to D1.5 delete everywhere are listed as `Removed` patterns of the
 gate (`capability_cost_gate.py` @ `LINK_TURN: Removed("pico-client-coop-nostd", r"\bfn\s+link_turn\b"),`),
 so a source that brings one back is refused: `hand_out_entered`, `held_elsewhere`,
 `fn try_read_slot`, `struct FaceDue`, `fn keepalive_deadlines`. The unreached-bytes reading of the
@@ -338,7 +351,7 @@ worse than M0 at any step's end; a step that moves an axis up is not landed.
 | fragment Ir | `scripts/pico-compare.sh subprofile 4000`: a payload past one batch (2,048), so every message is reassembled from fragments | at or under M0 |
 | stack bound | the stack rows of `deploy/resource_budget.json` (Layer Qzk's bound and chain for each MCU image) and the host's 1 KiB frame count of each case | no bound raised; no new frame of 1 KiB or more in either case |
 | MCU footprint | `deploy/session_slot_bytes.json` (mcu-admin-node, zephyr-admin-node) and the no-allocator gate's text of the MCU images | at or under M0 |
-| zero overhead | the capability cost gate on both cases: the `CONCURRENT_READS` and `UNDECLARE_JOINS` patterns absent from the pico preset's images and present in the `host-peer` case; the `Removed` patterns of section 5.1 absent from every source; the unreached bytes of this area (the breakdown's addendum) at or under its figure | every check passes |
+| zero overhead | the capability cost gate on both cases: the `CONCURRENT_READS` and `UNDECLARE_JOINS` patterns absent from the pico preset's images and present in the case built from `host-peer-ext`; the `Removed` patterns of section 5.1 absent from every source; the unreached bytes of this area (the breakdown's addendum) at or under its figure | every check passes |
 | behaviour | every test of section 8.10 of `docs/c-abi-architecture.md` and of 8.14.7, run with each switch OFF and ON; zenoh-pico's API tests and examples on the release library (P12) | all pass; the tests the switches add (section 8 below) red when the switch's body is removed |
 
 ### 7.1 The job's bodies, fixed at D1.0
@@ -436,5 +449,5 @@ the count of host frames of 1 KiB or more.
 - The breakdown estimates the whole job at 50 to 70 KB (api) and 5 to 10 KB (client); the steps'
   ranges are inside that and overlap.
 - Leader/Followers under `concurrent-reads` is the pattern's standard form; its cost against today's
-  slot tries is not measured and is read at D1.5 on the wz profile (host-peer) as well as the
+  slot tries is not measured and is read at D1.5 on the wz profile (host-peer-ext) as well as the
   preset.
