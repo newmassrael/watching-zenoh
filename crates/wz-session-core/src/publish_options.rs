@@ -797,7 +797,7 @@ pub enum PublishStatement {
 pub const SENDS_PLAIN_PUTS: bool = cfg!(feature = "codec-push");
 
 /// The facts a plain Put is sent from ([`PublishOptions::plain_put_params`]).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PlainPutParams {
     /// Where the Put may go: the wire, this session's own subscribers, or both.
     pub destination: Locality,
@@ -809,6 +809,26 @@ pub struct PlainPutParams {
     pub express: bool,
     /// The priority conduit it rides.
     pub priority: Priority,
+}
+
+impl PlainPutParams {
+    /// Options that make this plain Put, for a holder that sends it the general way: a put with
+    /// each fact laid over it, of which [`PublishOptions::plain_put_params`] answers these facts
+    /// again. A Put that carries no QoS byte and rides another conduit than the default's (a
+    /// build without `pubsub-qos`, whose byte never reaches the wire) keeps its conduit in a
+    /// byte the wire leaves out, as the options it was read off kept it.
+    pub fn options(&self) -> PublishOptions<'static> {
+        let qos = self.qos.or_else(|| {
+            (self.priority != Priority::DEFAULT)
+                .then(|| QosLevel::DEFAULT.with_priority(self.priority))
+        });
+        PublishOptions {
+            allowed_destination: self.destination,
+            reliability: Reliability::from_reliable_bool(self.reliable),
+            qos,
+            ..PublishOptions::put()
+        }
+    }
 }
 
 /// W3 (SCE pin 7a94d084a) — typed reject from the literal / direct-aliased publish path (the
@@ -1280,6 +1300,32 @@ mod plain_put_tests {
             SENDS_PLAIN_PUTS
         );
         assert!(PublishOptions::del().plain_put_params().is_none());
+    }
+
+    /// The options a plain way makes are read back as that plain way, whatever it says of its
+    /// destination, reliability, priority, congestion and express: a holder that sends a plain
+    /// Put the general way sends the same Put. Turned red by a fact `PlainPutParams::options`
+    /// leaves out.
+    #[cfg(all(feature = "codec-push", feature = "pubsub-qos"))]
+    #[test]
+    fn the_options_of_a_plain_way_are_that_plain_way() {
+        let made = [
+            PublishOptions::put(),
+            PublishOptions::put()
+                .with_locality(Locality::Remote)
+                .with_reliability(Reliability::BestEffort),
+            PublishOptions::put()
+                .with_priority(Priority::RealTime)
+                .with_congestion_control(CongestionControl::Block)
+                .with_express(true),
+            PublishOptions::put()
+                .with_locality(Locality::SessionLocal)
+                .with_priority(Priority::Background),
+        ];
+        for options in made {
+            let params = options.plain_put_params().expect("a plain put");
+            assert_eq!(params.options().plain_put_params(), Some(params));
+        }
     }
 
     #[cfg(feature = "publish-statements")]

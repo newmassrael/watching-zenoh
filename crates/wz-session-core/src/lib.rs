@@ -225,6 +225,11 @@ pub mod slot_map;
 // links it.
 pub mod session_tables;
 
+// The write filters' verdicts and plain ways, a word a row, read by a put that finds its session
+// held with nothing of the session taken. Unconditional, like [`session_tables`]; its plain ways
+// are the `alloc` profile's, as a filter's row keeps one there alone.
+pub mod filter_verdicts;
+
 // The session's state as its layer holds it, apart from the links and the engine that drives
 // them: the tables of what it declared and asked, in the engine's own types where its parts are
 // the engine's. Unconditional, like [`session_tables`]: it is a value and needs no feature.
