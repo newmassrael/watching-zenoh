@@ -16,8 +16,8 @@ door, member, enumerator or macro changes (`docs/design/capi-abi-baseline.md` se
 | 5 | Queryables kept for history caches apart from `MAX_QUERYABLES` | one quota for every queryable | 5 |
 | 6 | A session described part by part | one connect and one listen key, session-wide settings | 6 |
 
-Sections 1 to 4 are built in this lane. Sections 5 and 6 are designed here and need a decision
-before they are built (section 7).
+Sections 1 to 5 are built in this lane. Section 6 is a description assembled from doors that
+exist; the one part none of them states is left to the structural lane (section 7).
 
 ## 1. The object pools, kind by kind
 
@@ -241,62 +241,92 @@ waits for the cancel.
 ## 5. Queryables kept for history caches, apart from `MAX_QUERYABLES`
 
 **Today.** An advanced publisher's cache answers through a queryable of its own, and a replay
-publisher's serve through `z_declare_queryable`; each takes a row of the session's queryables, held
-to `MAX_QUERYABLES`, as an application queryable does. A program cannot keep room for its caches
-apart from its own queryables, nor change that room after the open.
+publisher's serve through the queryable door; each took a row of the session's queryables, held to
+`MAX_QUERYABLES`, as an application queryable does. A program could not keep room for its caches
+apart from its own queryables, nor change that room after the open. Neither upstream keeps such
+room: zenoh's cache declares its queryable into the session's one map
+(`zenoh-ext/src/advanced_cache.rs` @ `.declare_queryable(&queryable_key_expr)`), zenoh-pico's onto
+its one list (`vendor/zenoh-pico/src/collections/advanced_cache.c` @
+`res = z_declare_queryable(zs, &cache->_queryable, z_keyexpr_loan(&ke), z_closure_query_move(&callback), NULL);`).
 
-**The design.** A session limit `MAX_HISTORY_QUERYABLES` reserves, at the open, rows of the session's
-one table set for the queryables of history caches, beside `MAX_QUERYABLES`'s. The queryable a cache
-declares is marked as a cache's (`EntityOrder::Queryable` gains the mark) and counted against a share
-of those rows; an application's queryable is never counted there. The share is the session's to
-change after the open, within the rows the open reserved:
+**The limit.** `MAX_HISTORY_QUERYABLES` (`deploy/wz-config.toml`, a session bound counted at the
+open, default 0) is the rows of the session's one table of entities the open keeps for the
+queryables of history caches, beside `MAX_QUERYABLES`'s: the arena lends them with the queryables'
+(`ArenaPlan::tables`, `TableRows::history_queryables`). The default keeps none, so no build's
+memory changes until an image states some (`CONFIG_WZ_LIMIT_MAX_HISTORY_QUERYABLES`, or
+`zext/limits` lowering it at the open).
+
+**The mark.** A queryable's order says whether it answers for a history cache
+(`EntityOrder::Queryable::history`); the row keeps it (the row's `history` fact, which a
+liveliness subscriber's row reads as its own). An advanced publisher's cache declares through
+`PlainQueryable::declare_cache`, a replay publisher's through `query::declare_history_queryable`;
+every other queryable, an application's, the admin space's and the zenoh-c ABI's own, is not
+marked, but the zenoh-c ABI's advanced publisher marks its cache's.
+
+**The admission** (`SessionTables::queryables_have_room`). With `share` the rows the caches take
+now: a cache's queryable takes a kept row while fewer than `share` caches are declared; past them,
+and for an application's queryable, the common rows hold the applications' queryables and every
+cache past the share, under `MAX_QUERYABLES`. Where none is kept a cache takes a common row, as
+before the limit. The kept rows are never an application's, so a share lowered below the kept rows
+leaves the rows it no longer covers idle rather than lend them to applications.
+
+**The door** (capability `queryable`):
 
 ```c
 z_result_t zext_session_history_queryables(const z_loaned_session_t *session, size_t share);
 ```
 
-`Z_OK`; `Z_EINVAL` for a share past the rows reserved; a lower share keeps the caches already
-declared, as a lowered limit keeps what it holds, and refuses the next.
+The share is every kept row at the open; the door states it from then on. `Z_OK`; `Z_EINVAL` for
+a share past the rows kept, nothing changed; `Z_ERR_SESSION_CLOSED` for a closed session;
+`Z_ERR_NULL` for a NULL session; `ZEXT_ERR_UNSUPPORTED` on the tokio engine, whose runtime keeps
+no row for caches and counts a cache's queryable as any queryable. A lower share keeps the caches
+declared and sends the next one past it to the common rows.
 
-**Why not built here.** A new session limit is declared in `deploy/wz-config.toml` and its reading
-is generated into `wz-session-core` (`limits_generated.rs`, `caps_generated.rs`,
-`caps_binding_generated.rs`) and `deploy/Kconfig.limits` by `scripts/lib/wz_config.py --write`,
-which this lane does not run; the table set's row accounting is engine work in
-`wz-session-core::session_tables` and `wz-capi-coop`'s arena plan.
+**Tests.** `wz-session-core`: the caches take the kept rows and then a common one, an application
+never takes a kept row; with none kept a cache takes a common row; a share past the kept rows is
+refused and a lowered share keeps the caches declared. `wz-capi-coop`
+(`a_history_cache_takes_a_kept_row_and_then_the_common_one`): the same through the engine's
+declaration, read against the build's value, so a build that states rows
+(`WZ_LIMIT_MAX_HISTORY_QUERYABLES=2`) runs the kept path and the default build the common one.
+`wz-capi-pico` (`it`, `history_queryables_door`): the door's answers on both engines.
 
 ## 6. A session described part by part
 
-**Today.** A pico config names one connect and one listen locator (`Z_CONFIG_CONNECT_KEY`,
-`Z_CONFIG_LISTEN_KEY`); the session's link settings are session-wide policies and limits
-(`zext_config_policy`, `zext_config_document`). The engine already holds lists of dials and
-listeners (`CoopConfig::endpoints`, `CoopConfig::listen`) and several groups (`CoopConfig::groups`).
+**Ruling.** No new structure: a session is described from the doors that exist, each part checked
+by its own door when it is stated and composed by the open. Only the part none of them can state
+is left to the structural lane.
 
-**The parts**, each a sized struct handed to a door that checks it at once, as `zext_config_policy`
-does, and composed by the open:
-
-| Part | Door | What the engine has |
+| Part | Door | Where it is stated |
 |---|---|---|
-| a listener, with its own link settings | `zext_config_add_listener` | a list of listeners; settings session-wide |
-| a dial, with its own link settings | `zext_config_add_dial` | a list of dials; settings session-wide |
-| a group | `zext_config_add_group` | several groups |
-| links that share one receive task | (none) | every link of a session shares its one read task |
-| a dispatcher task for the callbacks of chosen links | `zext_config_add_dispatcher` | callbacks run on the reading thread |
-| a publisher with a retry budget | `zext_publisher_options_t` member | a put blocks or drops by its congestion control |
+| a dial and a listener | `Z_CONFIG_CONNECT_KEY`, `Z_CONFIG_LISTEN_KEY` (`zp_config_insert`) | upstream's config keys |
+| what one link is opened with (its sequence width, its first number, its stack) | `zext_link_settings_t`, `zext_config_link_settings(config, locator, settings)` | the per-link settings lane |
+| a group, its binding and interface | the group's locator and its `bind=` and `iface=` keys | the config keys, read per link |
+| the session's policies and limits | `zext_config_policy`, `zext_config_document` (`zext/limits`) | existing |
+| the session's arena over the program's memory | `zext_config_session_region` | section 3 |
+| the TLS library's memory | `zext_tls_memory_place` | section 2 |
+| the rows kept for history caches | `MAX_HISTORY_QUERYABLES`, `zext_session_history_queryables` | section 5 |
+| the session's tasks on the program's threads | `zext_session_task_arm`, `_run`, `_cancel` | section 4 |
+| a put's bounded retry for links with no room | `zext_admission_retry_t`, `zext_put_with_retry`, `zext_publisher_put_with_retry` | the admission retry lane |
+| links that share one receive task | none: every link of a session shares its one read task | the engine as it is |
 
-**What it needs.** The first three need the open to read several endpoints of each kind from the
-config, and settings per link that the engine keeps per session today. Links sharing one receive
-task is what every session is: it needs no door. A dispatcher task and a retry budget per publisher
-are behaviours the engine does not have; they change how a session is run, which is a structural
-lane's work.
+A program describes a session so: it inserts each endpoint, states for an endpoint what its link is
+opened with, states the session's policies, limits and region, opens, and then runs the session's
+task on a thread it made and states the share of its caches' rows; a publisher that must not drop a
+put for want of room puts with a retry. The names and forms above are the two sibling lanes' as
+they stand on their branches; the lanes merge in the integration branch.
 
-## 7. Decisions asked
+**Left to the structural lane.** A dispatcher task that runs the callbacks of chosen links on a
+thread apart from the one that reads them changes how the engine hands a delivery out (today every
+callback runs on the thread that reads its link); no door above states it, and none is added here.
 
-- Section 4: the confirmation the reference surface has is not a door here, because the run's return
-  is the confirmation (the library holds nothing of the thread after it). Asked: accept that ruling.
-- Section 5: who runs the limit generator for `MAX_HISTORY_QUERYABLES`: this lane, once allowed, or
-  the integrator before the lane builds the doors.
-- Section 6: whether the dispatcher task and the retry budget are offered (a structural lane) or ruled
-  out of the surface; and whether settings per link are offered as parts or stay session-wide.
+## 7. Rulings
+
+- Section 4: no confirmation door; the run's return is the confirmation, as the library holds
+  nothing of the thread after it.
+- Section 5: built in this lane. The limit row was declared here and the generated files were made
+  from it by the integrator's run of the generator.
+- Section 6: assembled from the doors that exist (the table above); the dispatcher task is the
+  structural lane's.
 
 ## 8. The door list
 
@@ -316,5 +346,4 @@ lane's work.
 | `zext_session_task_arm` | function | 4 | `session-step` |
 | `zext_session_task_run` | function | 4 | `session-step` |
 | `zext_session_task_cancel` | function | 4 | `session-step` |
-| `zext_session_history_queryables` | function, designed | 5 | a new limit |
-| `zext_config_add_listener`, `_add_dial`, `_add_group`, `_add_dispatcher` | functions, designed | 6 | ruling first |
+| `zext_session_history_queryables` | function | 5 | `queryable` |
