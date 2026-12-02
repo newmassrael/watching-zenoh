@@ -204,6 +204,17 @@ this mode no call of the library waits for a program event, on any thread:
   left to `read_faces`, which already completes a handshake begun by a redial. A config the open
   would have to scout for (no locator) is refused with `ZEXT_ERR_UNSUPPORTED`: a scout waits for its
   answers. The application learns the session is up from the step report's `faces_up` (6.2).
+- **The open does not wait for a listener either.** A listener (stream or datagram) whose open the
+  program answers `ZEXT_LINK_WOULD_BLOCK` is kept under way, as a dial is: the open's links ask
+  the program without waiting (`app_link::open_port`), the listener answers
+  `LinkListener::opening` with `PortOpen::UnderWay`, and `LinkSupervisor::accept_at` asks it for
+  no connection until the program reports it. The first step after `CONNECTED` listens on it; the
+  step that hears `CLOSED` lets it go and judges it as the open judges a listener that failed
+  (`Core::port_refused`): a required one (`listen_required`, zenoh-pico's
+  `Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY`, on by default), or one whose loss leaves nothing to listen
+  on, dial or join, ends the session as a lost dial does, and that step and every later one answer
+  `Z_ERR_SESSION_CLOSED`; any other is passed over. A session the library drives still waits for
+  the report inside the open.
 - **A put never waits for room.** On a bound transport every wait of the cooperative app link for
   a program event is a look of no time (`Held::wait_readable`, `Held::wait_writable`,
   `Held::wait_room`, `until_writable`, `AppWaits::wait`'s entries on the transport's links,
@@ -377,6 +388,9 @@ they did is read, no sleep decides an outcome.
 | `a_step_from_inside_a_transport_call_is_refused` | the recording transport's `send` calls `zext_session_step` and `zext_session_step_report`: both answer `ZEXT_ERR_STEP_REENTERED` and the outer step completes; the same from inside a subscriber's callback | a missing re-entry mark |
 | `a_datagram_off_the_drive_thread_is_counted` | a put over a datagram link made on a joined thread records no `send`; the next report's `sends_not_made` is 1, the one after 0 | a datagram dropped with no count |
 | `an_application_driven_open_that_would_scout_is_refused` | a config with no locator: `z_open` answers `ZEXT_ERR_UNSUPPORTED` and calls no transport | an open that waits on a scout |
+| `a_listener_the_program_reports_up_after_the_open_takes_a_dial_and_carries_samples` (pico, stream and datagram) | the program answers the listener's open `ZEXT_LINK_WOULD_BLOCK`: `z_open` returns `Z_OK`, a step answers `Z_OK` with no face; after `CONNECTED` a session dials it, its face comes up on the listener, and a put on each side is heard on the other | an open that refuses a listener under way (`app_link::open_port`); a listener never asked for a connection once it listens (`LinkSupervisor::accept_at`) |
+| `a_listener_the_program_reports_failed_after_the_open_ends_the_session` (pico, stream and datagram) | after `CLOSED` on a required listener the step and the next answer `Z_ERR_SESSION_CLOSED`; CONTROL: `Z_OK` before the report | a failed listener passed over whatever the open required (`Core::port_refused`); a failure no step judges |
+| `a_port_reported_up_after_the_open_listens_and_takes_a_connection`, `a_required_port_the_program_fails_after_the_open_ends_the_session`, `a_port_not_required_that_fails_after_the_open_is_passed_over_while_another_stands` (coop) | the same at the engine's `SessionDrive::step_once`; a listener not required is passed over while another stands, and with none left the session ends | as above; a requirement read without what else the session opens |
 | session core unit tests | `perform` off the drive thread performs wakes only and keeps closes in order; `settle` on it performs them; `begin_open` off it calls nothing; a second bind from another thread is refused, a release of the last binder unbinds; `in_program_call` is true inside each program call and false after it | the gate's branches |
 | cooperative app link unit tests | `send_once` off the drive thread takes no ticket and leaves the link writable; the bytes are held and `ready` answers the link ready; on a bound transport `wait_room`, `wait_writable` and `wait_readable` return at once | a blocked mark that strands the bytes; a wait on a bound transport |
 

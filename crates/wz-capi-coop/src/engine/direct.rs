@@ -4411,7 +4411,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // which is taken before the session's lock as every read of a face takes them.
         #[cfg(feature = "listen")]
         if accepts && read.is_ok() {
-            self.accept_links();
+            read = self.accept_links();
         }
         // The endpoints the dial role's settled face leaves are dialled with no face's slot held,
         // each face's row made as a taken link's is.
@@ -5793,11 +5793,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                         record.is_some_and(|record| core::mem::take(&mut record.brought_up));
                 }
                 Err(why) => {
-                    // A handle reads the session closed from its row from here on, as after a
-                    // close.
-                    #[cfg(any(feature = "engine-rows", test))]
-                    self.reach.end();
-                    self.closed.store(true, Ordering::Release);
+                    self.end_with_links();
                     end = Some(why);
                 }
             }
@@ -6423,18 +6419,30 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// Take the connections that wait on the ports the session listens on, each as a face of its
     /// own: a free row of the face table under the session's lock (`Core::take_face`), then the
     /// link's session made in that row's place (`Self::take_link`). Called with no face's slot
-    /// held. A connection the session takes no face for is closed unread.
+    /// held. A connection the session takes no face for is closed unread. A port whose open under
+    /// way was refused is judged as the open judges one (`Core::port_refused`): `Err` when that
+    /// ends the session, which a handle reads closed from then on.
     #[cfg(feature = "listen")]
-    fn accept_links(&self) {
+    fn accept_links(&self) -> Result<(), SessionClosed> {
         let mut port = 0;
         loop {
             let (opened, endpoint, at) = {
                 let Some(mut held) = self.live() else {
-                    return;
+                    return Ok(());
                 };
                 let core = &mut held.0;
-                let Some((opened, endpoint, row)) = core.transport.next_accepted(&mut port) else {
-                    return;
+                let Some(taken) = core.transport.next_accepted(&mut port) else {
+                    return Ok(());
+                };
+                let (opened, endpoint, row) = match taken {
+                    Ok(taken) => taken,
+                    Err(refused) => {
+                        if core.port_refused(refused).is_err() {
+                            self.end_with_links();
+                            return Err(SessionClosed);
+                        }
+                        continue;
+                    }
                 };
                 // Where the tables take their memory on use, the face's row is made at its place's
                 // first face, before the place takes it: a link the allocator has no room for is

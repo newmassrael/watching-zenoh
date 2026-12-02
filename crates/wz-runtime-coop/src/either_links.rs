@@ -30,7 +30,8 @@ use crate::group_transport::EitherGroup;
 use crate::link_cells::{CellRef, CountKind};
 use crate::session_drive::{
     Dialled, DynLink, DynSink, LinkListener, LinkOpenError, LinkWait, LinkWaits, Locator,
-    OpenedLink, PendingDial, SessionDatagramLink, SessionLinks, SharedPump, StackWake, WaitOn,
+    OpenedLink, PendingDial, PortOpen, SessionDatagramLink, SessionLinks, SharedPump, StackWake,
+    WaitOn,
 };
 
 /// One of two network stacks, the one a session opens over: every link it opens is that stack's;
@@ -519,6 +520,10 @@ where
 
     fn asked_when_ready(&self) -> bool {
         on_side!(EitherListener, self, listener => listener.asked_when_ready())
+    }
+
+    fn opening(&self) -> PortOpen {
+        on_side!(EitherListener, self, listener => listener.opening())
     }
 }
 

@@ -98,7 +98,9 @@ one library serves one arm. The wz library follows: the `multi-thread` feature o
 - **A session the application drives** (`zext_config_drive` with `ZEXT_DRIVE_APPLICATION`) goes
   further: no thread of the library runs for it, every call into the program's transport is made
   on the thread that opened it, inside a call of the program's, and no call waits for a transport
-  event. Its open only begins the dial, a write made before the link is up is refused
+  event. Its open only begins the dial and the listeners whose open the program reports later
+  (a listener it reports failed is judged at the step that hears it), a write made before the
+  link is up is refused
   (`Z_ERR_TRANSPORT_NOT_AVAILABLE`) and counted in the step report, and a step or a close made on
   another thread is refused. `docs/design/app-driven-session.md` states the whole contract.
 - **The period is the program's.** Nothing in the library paces the cycle. In the

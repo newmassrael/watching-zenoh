@@ -9090,7 +9090,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         self.transport.links.links_moved(&self.session.faces);
         // The connections that arrived come first, so their handshakes are moved on in this pass.
         #[cfg(feature = "listen")]
-        self.accept_links();
+        self.accept_links(last)?;
         // A group whose link was lost is let go of, and joined again when its time comes.
         #[cfg(feature = "group")]
         self.poll_groups(redial_ms);
@@ -10262,13 +10262,40 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
 
     /// Take the connections that wait on the ports the session listens on, each as a face of its
     /// own. A port that had no socket or buffer for one just now is looked at again on the next
-    /// step, and one that is broken for good is let go of.
+    /// step, and one that is broken for good is let go of. A port whose open under way was refused
+    /// is judged as the open judges one (`Self::port_refused`): `Err` when that ends the
+    /// session, the refusal in `last`.
     #[cfg(all(feature = "listen", wz_round))]
-    fn accept_links(&mut self) {
+    fn accept_links(&mut self, last: &mut Option<TransportRefusal>) -> Result<(), SessionEnds> {
         let mut at = 0;
-        while let Some((opened, endpoint, port)) = self.transport.next_accepted(&mut at) {
-            self.accept_face(opened, endpoint, port);
+        while let Some(taken) = self.transport.next_accepted(&mut at) {
+            match taken {
+                Ok((opened, endpoint, port)) => self.accept_face(opened, endpoint, port),
+                Err(refused) => {
+                    if let Err(refused) = self.port_refused(refused) {
+                        *last = Some(refused);
+                        return Err(SessionEnds);
+                    }
+                }
+            }
         }
+        Ok(())
+    }
+
+    /// Judge a port whose open the network refused once the session's open had returned with it
+    /// under way (`refused`), as the open judges a port it could not listen on
+    /// (`Self::open_ports`), at the step that heard it: a port the open requires
+    /// (`OpenPersistence::listen_required`) ends the session with the refusal, and so does one
+    /// whose loss leaves the session no port, endpoint to dial or group; any other is passed over.
+    #[cfg(feature = "listen")]
+    fn port_refused(&self, refused: TransportRefusal) -> Result<(), TransportRefusal> {
+        let opens_else = self.transport.listens()
+            || self.transport.endpoints.dials() > 0
+            || !self.config.groups.is_empty();
+        if self.config.persistence.listen_required || !opens_else {
+            return Err(refused);
+        }
+        Ok(())
     }
 
     /// Take the face at `at` out of the session, with its tables. The dial role's face is never
@@ -12667,6 +12694,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         }
         self.live()
             .map_or(u32::MAX, |mut held| held.0.step_left_ms())
+    }
+
+    /// End the session where a move of its links ended it: a handle reads it closed from its row
+    /// from here on, as after a close. The dial role's walk, and a port the session required that
+    /// never listened, end it so.
+    fn end_with_links(&self) {
+        #[cfg(any(feature = "engine-rows", test))]
+        self.reach.end();
+        self.closed.store(true, Ordering::Release);
     }
 
     /// How many faces have a link that is up, whose handshake has completed.
@@ -17432,10 +17468,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // Why the session ends is no reader's here: a handle finds it closed.
         let mut last = None;
         if core.move_links(redial_ms, now_us, &mut last).is_err() {
-            // A handle reads the session closed from its row from here on, as after a close.
-            #[cfg(any(feature = "engine-rows", test))]
-            self.reach.end();
-            self.closed.store(true, Ordering::Release);
+            self.end_with_links();
             return Stepped::Closed;
         }
         #[cfg(feature = "group")]

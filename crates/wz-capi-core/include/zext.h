@@ -2224,6 +2224,15 @@ z_result_t zext_session_step(const z_loaned_session_t *session,
  *                and the steps that follow complete the handshake. A config
  *                that names no locator, which an open would scout for, is
  *                refused with ZEXT_ERR_UNSUPPORTED.
+ *   a listener   (stream or datagram) whose open the program answers
+ *                WOULD_BLOCK is under way as a dial is: the open returns
+ *                Z_OK, and the first step after the program reports it
+ *                CONNECTED listens on it. The step that hears it CLOSED
+ *                ends the session, and answers Z_ERR_SESSION_CLOSED as every
+ *                step after it does, when the open required its listeners
+ *                (Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY, on by default) or
+ *                nothing else is left to listen on, dial or join; otherwise
+ *                the listener is passed over.
  *   the thread   that called z_open is the session's drive thread. Every call
  *                the library makes into the program's transport (open, send,
  *                close, drained) is made on it, inside a call of the
@@ -2474,6 +2483,9 @@ size_t zext_callbacks_refused(void);
  * WHAT THE PROGRAM'S ANSWERS DO.
  *   open  OK           the link is up now
  *         WOULD_BLOCK  under way: report CONNECTED, or CLOSED if it fails
+ *                      (a session the library drives waits for the report
+ *                      inside the open; one the application drives returns
+ *                      and hears it at a step, see THE DRIVE OF A SESSION)
  *         CLOSED, FAILED, anything else
  *                      the open failed; the session reports it as a link that
  *                      did not open (a dial is retried on its schedule)

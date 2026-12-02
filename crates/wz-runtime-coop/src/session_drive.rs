@@ -1732,6 +1732,28 @@ pub trait LinkListener<
     fn asked_when_ready(&self) -> bool {
         false
     }
+
+    /// Where the port's open stands: [`PortOpen::Listening`], the default, for a stack whose
+    /// listen answers once the port listens. A stack that hears whether a port listens only after
+    /// the call that opened it returned (a program's transport stepped on the caller's thread,
+    /// `crate::app_link`) answers [`PortOpen::UnderWay`] until then, and [`PortOpen::Refused`]
+    /// once its open failed. The node asks a port that is not listening yet at every step, and
+    /// asks it for no connection before it listens.
+    fn opening(&self) -> PortOpen {
+        PortOpen::Listening
+    }
+}
+
+/// Where the open of a port stands ([`LinkListener::opening`]).
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PortOpen {
+    /// The port listens.
+    Listening,
+    /// The stack has not said yet whether the port listens.
+    UnderWay,
+    /// The stack refused the port after its listen returned: it never listened.
+    Refused(LinkOpenError),
 }
 
 /// The listener of a stack that listens on nothing ([`SessionLinks::Listener`]), for the links
@@ -1800,6 +1822,13 @@ where
             Self::Own(port) => port.asked_when_ready(),
         }
     }
+
+    fn opening(&self) -> PortOpen {
+        match self {
+            Self::Stack(port) => port.opening(),
+            Self::Own(port) => port.opening(),
+        }
+    }
 }
 
 /// A listener a stack hands out boxed, behind the table of [`LinkListener`]: the ports of a stack
@@ -1823,6 +1852,10 @@ impl<P: SharedPump<N>, N: crate::link_cells::CountKind, T: LinkListener<P, N> + 
 
     fn asked_when_ready(&self) -> bool {
         (**self).asked_when_ready()
+    }
+
+    fn opening(&self) -> PortOpen {
+        (**self).opening()
     }
 }
 
