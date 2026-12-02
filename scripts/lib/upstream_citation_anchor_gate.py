@@ -974,7 +974,8 @@ PICO_BARE_BUDGET = 125
 #: 1162 -> 1161: the session core's manifest cites upstream's replication core by rooted path
 #: and needle on its bincode test dependency.
 #: 1161 -> 1160: integration wave int-1202 left one basename line citation fewer.
-BASENAME_LINE_BUDGET = 1160
+#: 1160 -> 1159: S7 rows 9 and 158 no longer cite the deleted registry/owed.rs.
+BASENAME_LINE_BUDGET = 1159
 
 #: A LIVE invocation of the RESOLUTION arm. R2242 split this gate in two and,
 #: in doing so, made `--resolve` a flag someone can simply stop passing: delete
