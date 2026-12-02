@@ -126,6 +126,7 @@ default = [
     "ext-body-rules",
     "scouting-ext-read-past",
     "outbound-key-canon",
+    "null-as-value",
     "config-limits",
     "multicast-locator-keys",
     "query-replies-with-final",
@@ -781,6 +782,15 @@ outbound-key-canon = [
     "wz-capi-core?/outbound-key-canon",
     "wz-capi-coop?/outbound-key-canon",
 ]
+# `null-as-value`: a door handed a null pointer where zenoh-pico reads through it answers a value
+# (a conservative answer for an accessor, `Z_ERR_NULL` for a door that returns a code, null for
+# one that returns a pointer), and a reply's accessor of the other kind answers null where
+# zenoh-pico answers the union's other member. On in a build that names nothing and off in the
+# zenoh-pico preset, whose contract leaves such a call undefined: off, the door stops the process
+# at one shared trap (`ffi::null_handed`), never a read through null, and a null zenoh-pico itself
+# tests (a drop, an options pointer) is answered as zenoh-pico answers it. Read by this crate's
+# doors on either engine, so the core's feature only carries the name.
+null-as-value = ["wz-capi-core?/null-as-value"]
 # `config-limits`: the numbered key `ZEXT_CONFIG_LIMITS_KEY` (`zext.h`) by which a config states
 # its session's limits and, with process pools, the values a program holds apart from any
 # session, judged at the insert and read by the open (`src/config_limits.rs`). A parity contract

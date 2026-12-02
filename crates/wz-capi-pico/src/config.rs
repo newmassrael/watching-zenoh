@@ -530,7 +530,7 @@ impl_value_ownership!(
 #[no_mangle]
 pub unsafe extern "C" fn z_config_default(config: *mut z_owned_config_t) -> ZResult {
     guarded(|| {
-        if config.is_null() {
+        if crate::ffi::handed_null(config) {
             return Z_ERR_NULL;
         }
         *config = z_owned_config_t::null_value();
@@ -557,7 +557,7 @@ pub unsafe extern "C" fn zp_config_insert(
     value: *const c_char,
 ) -> ZResult {
     guarded(|| {
-        if config.is_null() || value.is_null() {
+        if crate::ffi::handed_null(config) || crate::ffi::handed_null(value) {
             return Z_ERR_NULL;
         }
         let handle = (*config).handle;
@@ -590,7 +590,7 @@ pub unsafe extern "C" fn zp_config_insert(
 #[no_mangle]
 pub unsafe extern "C" fn zp_config_get(config: *const z_loaned_config_t, key: u8) -> *const c_char {
     crate::ffi::guard_val(|| {
-        if config.is_null() {
+        if crate::ffi::handed_null(config) {
             return core::ptr::null();
         }
         let handle = (*config).handle;
@@ -609,7 +609,7 @@ pub unsafe extern "C" fn z_config_clone(
     src: *const z_loaned_config_t,
 ) -> ZResult {
     guarded(|| {
-        if dst.is_null() {
+        if crate::ffi::handed_null(dst) {
             return Z_ERR_NULL;
         }
         let Some(state) = handle_ref::<z_loaned_config_t, ConfigState>(src) else {
@@ -971,6 +971,7 @@ mod tests {
     fn the_doors_refuse_what_they_cannot_read() {
         let mut config = Config::new();
         // SAFETY: null arguments are refused before they are read.
+        #[cfg(feature = "null-as-value")]
         unsafe {
             assert_eq!(
                 zp_config_insert(core::ptr::null_mut(), 0, c"v".as_ptr()),

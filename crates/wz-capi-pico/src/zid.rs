@@ -45,7 +45,7 @@ use crate::abi::z_owned_string_t;
 use crate::bytes::store_owned_string;
 use crate::pubsub::z_closure_drop_callback_t;
 use crate::result::{ZResult, Z_ERR_NULL, Z_OK};
-use crate::session::{session_handle, z_loaned_session_t};
+use crate::session::{handed_session, z_loaned_session_t};
 
 /// pico's `ZENOH_ID_SIZE` (`protocol/core.h:59-62`).
 pub const Z_ID_SIZE: usize = 16;
@@ -149,7 +149,7 @@ pub unsafe extern "C" fn z_closure_zid_take(
     closure: *mut z_owned_closure_zid_t,
     src: *mut z_moved_closure_zid_t,
 ) -> ZResult {
-    if closure.is_null() || src.is_null() {
+    if crate::ffi::handed_null(closure) || crate::ffi::handed_null(src) {
         return Z_ERR_NULL;
     }
     crate::abi::obj_move(closure.cast(), src.cast(), &crate::abi::CLOSURE);
@@ -176,7 +176,7 @@ pub unsafe extern "C" fn z_closure_zid_drop(closure: *mut z_moved_closure_zid_t)
 /// unset) rather than a crash.
 #[no_mangle]
 pub unsafe extern "C" fn z_info_zid(zs: *const z_loaned_session_t) -> z_id_t {
-    match session_handle(zs) {
+    match handed_session(zs) {
         Some(handle) => z_id_t {
             id: handle.drive.zid(),
         },
@@ -224,14 +224,14 @@ unsafe fn enumerate_peers(
     routers: bool,
 ) -> ZResult {
     crate::ffi::guarded(|| {
-        if callback.is_null() {
+        if crate::ffi::handed_null(callback) {
             return Z_ERR_NULL;
         }
         let taken = core::mem::replace(&mut (*callback)._this, z_owned_closure_zid_t::null_value());
         // From here every return path must release `taken`, so the body runs
         // inside a closure and the release is unconditional below.
         let rc = (|| {
-            let state = match session_handle(zs) {
+            let state = match handed_session(zs) {
                 Some(s) => s,
                 None => return Z_ERR_NULL,
             };
@@ -284,7 +284,7 @@ unsafe fn enumerate_peers(
 #[no_mangle]
 pub unsafe extern "C" fn z_id_to_string(id: *const z_id_t, out: *mut z_owned_string_t) -> ZResult {
     crate::ffi::guarded(|| {
-        if id.is_null() || out.is_null() {
+        if crate::ffi::handed_null(id) || crate::ffi::handed_null(out) {
             return Z_ERR_NULL;
         }
         store_owned_string(out, &zid_hex(&(*id).id))
@@ -458,7 +458,9 @@ mod tests {
             assert_eq!(*data.add(len), 0, "NUL-terminated");
             crate::bytes::z_string_drop(crate::bytes::z_string_move(&mut out));
 
+            #[cfg(feature = "null-as-value")]
             assert_eq!(z_id_to_string(core::ptr::null(), &mut out), Z_ERR_NULL);
+            #[cfg(feature = "null-as-value")]
             assert_eq!(z_id_to_string(&id, core::ptr::null_mut()), Z_ERR_NULL);
         }
     }

@@ -87,7 +87,7 @@ pub type z_moved_mutex_t = os::RawMutex;
 #[no_mangle]
 pub unsafe extern "C" fn z_mutex_init(m: *mut z_owned_mutex_t) -> ZResult {
     guard_val(|| {
-        if m.is_null() {
+        if crate::ffi::handed_null(m) {
             return Z_ERR_NULL;
         }
         os::mutex_init(m)
@@ -98,7 +98,7 @@ pub unsafe extern "C" fn z_mutex_init(m: *mut z_owned_mutex_t) -> ZResult {
 #[no_mangle]
 pub unsafe extern "C" fn z_mutex_drop(m: *mut z_moved_mutex_t) -> ZResult {
     guard_val(|| {
-        if m.is_null() {
+        if crate::ffi::handed_null(m) {
             return Z_ERR_NULL;
         }
         os::mutex_destroy(m)
@@ -136,7 +136,7 @@ pub unsafe extern "C" fn z_mutex_move(m: *mut z_owned_mutex_t) -> *mut z_moved_m
 /// nothing.
 #[no_mangle]
 pub unsafe extern "C" fn z_mutex_take(obj: *mut z_owned_mutex_t, src: *mut z_moved_mutex_t) {
-    if obj.is_null() || src.is_null() {
+    if crate::ffi::handed_null(obj) || crate::ffi::handed_null(src) {
         return;
     }
     core::ptr::copy_nonoverlapping(src, obj, 1);
@@ -146,7 +146,7 @@ pub unsafe extern "C" fn z_mutex_take(obj: *mut z_owned_mutex_t, src: *mut z_mov
 #[no_mangle]
 pub unsafe extern "C" fn z_mutex_lock(m: *mut z_loaned_mutex_t) -> ZResult {
     guard_val(|| {
-        if m.is_null() {
+        if crate::ffi::handed_null(m) {
             return Z_ERR_NULL;
         }
         os::mutex_lock(m)
@@ -162,7 +162,7 @@ pub unsafe extern "C" fn z_mutex_lock(m: *mut z_loaned_mutex_t) -> ZResult {
 #[no_mangle]
 pub unsafe extern "C" fn z_mutex_try_lock(m: *mut z_loaned_mutex_t) -> ZResult {
     guard_val(|| {
-        if m.is_null() {
+        if crate::ffi::handed_null(m) {
             return Z_ERR_NULL;
         }
         os::mutex_try_lock(m)
@@ -173,7 +173,7 @@ pub unsafe extern "C" fn z_mutex_try_lock(m: *mut z_loaned_mutex_t) -> ZResult {
 #[no_mangle]
 pub unsafe extern "C" fn z_mutex_unlock(m: *mut z_loaned_mutex_t) -> ZResult {
     guard_val(|| {
-        if m.is_null() {
+        if crate::ffi::handed_null(m) {
             return Z_ERR_NULL;
         }
         os::mutex_unlock(m)
@@ -201,7 +201,7 @@ pub type z_moved_condvar_t = os::RawCondvar;
 #[no_mangle]
 pub unsafe extern "C" fn z_condvar_init(cv: *mut z_owned_condvar_t) -> ZResult {
     guard_val(|| {
-        if cv.is_null() {
+        if crate::ffi::handed_null(cv) {
             return Z_ERR_NULL;
         }
         os::condvar_init(cv)
@@ -212,7 +212,7 @@ pub unsafe extern "C" fn z_condvar_init(cv: *mut z_owned_condvar_t) -> ZResult {
 #[no_mangle]
 pub unsafe extern "C" fn z_condvar_drop(cv: *mut z_moved_condvar_t) -> ZResult {
     guard_val(|| {
-        if cv.is_null() {
+        if crate::ffi::handed_null(cv) {
             return Z_ERR_NULL;
         }
         os::condvar_destroy(cv)
@@ -241,7 +241,7 @@ pub unsafe extern "C" fn z_condvar_move(cv: *mut z_owned_condvar_t) -> *mut z_mo
 /// copy, and no status, for the reasons given on [`z_mutex_take`].
 #[no_mangle]
 pub unsafe extern "C" fn z_condvar_take(obj: *mut z_owned_condvar_t, src: *mut z_moved_condvar_t) {
-    if obj.is_null() || src.is_null() {
+    if crate::ffi::handed_null(obj) || crate::ffi::handed_null(src) {
         return;
     }
     core::ptr::copy_nonoverlapping(src, obj, 1);
@@ -251,7 +251,7 @@ pub unsafe extern "C" fn z_condvar_take(obj: *mut z_owned_condvar_t, src: *mut z
 #[no_mangle]
 pub unsafe extern "C" fn z_condvar_signal(cv: *mut z_loaned_condvar_t) -> ZResult {
     guard_val(|| {
-        if cv.is_null() {
+        if crate::ffi::handed_null(cv) {
             return Z_ERR_NULL;
         }
         os::condvar_signal(cv)
@@ -265,7 +265,7 @@ pub unsafe extern "C" fn z_condvar_wait(
     m: *mut z_loaned_mutex_t,
 ) -> ZResult {
     guard_val(|| {
-        if cv.is_null() || m.is_null() {
+        if crate::ffi::handed_null(cv) || crate::ffi::handed_null(m) {
             return Z_ERR_NULL;
         }
         os::condvar_wait(cv, m)
@@ -286,7 +286,10 @@ pub unsafe extern "C" fn z_condvar_wait_until(
     abstime: *const z_clock_t,
 ) -> ZResult {
     guard_val(|| {
-        if cv.is_null() || m.is_null() || abstime.is_null() {
+        if crate::ffi::handed_null(cv)
+            || crate::ffi::handed_null(m)
+            || crate::ffi::handed_null(abstime)
+        {
             return Z_ERR_NULL;
         }
         os::condvar_wait_until(cv, m, &*abstime)
@@ -341,7 +344,7 @@ pub unsafe extern "C" fn z_task_init(
     arg: *mut c_void,
 ) -> ZResult {
     guard_val(|| {
-        if task.is_null() {
+        if crate::ffi::handed_null(task) {
             return Z_ERR_NULL;
         }
         *task = os::TASK_NULL;
@@ -359,7 +362,7 @@ pub unsafe extern "C" fn z_task_init(
 #[no_mangle]
 pub unsafe extern "C" fn z_task_join(task: *mut z_moved_task_t) -> ZResult {
     guard_val(|| {
-        if task.is_null() {
+        if crate::ffi::handed_null(task) {
             return Z_ERR_NULL;
         }
         // A null handle is an already-joined / never-started task, which is
@@ -381,7 +384,7 @@ pub unsafe extern "C" fn z_task_join(task: *mut z_moved_task_t) -> ZResult {
 #[no_mangle]
 pub unsafe extern "C" fn z_task_detach(task: *mut z_moved_task_t) -> ZResult {
     guard_val(|| {
-        if task.is_null() {
+        if crate::ffi::handed_null(task) {
             return Z_ERR_NULL;
         }
         if *task == os::TASK_NULL {
@@ -436,7 +439,7 @@ pub unsafe extern "C" fn z_task_move(task: *mut z_owned_task_t) -> *mut z_moved_
 /// Both pointers must be null or valid and writable.
 #[no_mangle]
 pub unsafe extern "C" fn z_task_take(dst: *mut z_owned_task_t, src: *mut z_moved_task_t) {
-    if dst.is_null() || src.is_null() {
+    if crate::ffi::handed_null(dst) || crate::ffi::handed_null(src) {
         return;
     }
     *dst = *src;
@@ -738,14 +741,17 @@ mod tests {
             assert_eq!(z_mutex_init(&mut src), Z_OK);
             let mut dst: z_owned_mutex_t = std::mem::zeroed();
             core::ptr::write_bytes(&mut dst as *mut z_owned_mutex_t, 0xA5, 1);
-            let before = bytes_of(&dst);
-            z_mutex_take(&mut dst, std::ptr::null_mut());
-            z_mutex_take(std::ptr::null_mut(), z_mutex_move(&mut src));
-            assert_eq!(
-                bytes_of(&dst),
-                before,
-                "a NULL source copied into the mutex"
-            );
+            #[cfg(feature = "null-as-value")]
+            {
+                let before = bytes_of(&dst);
+                z_mutex_take(&mut dst, std::ptr::null_mut());
+                z_mutex_take(std::ptr::null_mut(), z_mutex_move(&mut src));
+                assert_eq!(
+                    bytes_of(&dst),
+                    before,
+                    "a NULL source copied into the mutex"
+                );
+            }
             z_mutex_take(&mut dst, z_mutex_move(&mut src));
             assert_eq!(bytes_of(&dst), bytes_of(&src));
             assert_eq!(z_mutex_drop(z_mutex_move(&mut src)), Z_OK);
@@ -754,14 +760,17 @@ mod tests {
             assert_eq!(z_condvar_init(&mut csrc), Z_OK);
             let mut cdst: z_owned_condvar_t = std::mem::zeroed();
             core::ptr::write_bytes(&mut cdst as *mut z_owned_condvar_t, 0xA5, 1);
-            let cbefore = bytes_of(&cdst);
-            z_condvar_take(&mut cdst, std::ptr::null_mut());
-            z_condvar_take(std::ptr::null_mut(), z_condvar_move(&mut csrc));
-            assert_eq!(
-                bytes_of(&cdst),
-                cbefore,
-                "a NULL source copied into the condvar"
-            );
+            #[cfg(feature = "null-as-value")]
+            {
+                let cbefore = bytes_of(&cdst);
+                z_condvar_take(&mut cdst, std::ptr::null_mut());
+                z_condvar_take(std::ptr::null_mut(), z_condvar_move(&mut csrc));
+                assert_eq!(
+                    bytes_of(&cdst),
+                    cbefore,
+                    "a NULL source copied into the condvar"
+                );
+            }
             z_condvar_take(&mut cdst, z_condvar_move(&mut csrc));
             assert_eq!(bytes_of(&cdst), bytes_of(&csrc));
             assert_eq!(z_condvar_drop(z_condvar_move(&mut csrc)), Z_OK);

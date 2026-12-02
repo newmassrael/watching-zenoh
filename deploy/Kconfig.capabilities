@@ -716,4 +716,11 @@ config WZ_CAP_SCOUTING_EXT_READ_PAST
 	  A Scout or a Hello whose extension chain carries a mandatory extension, which neither message declares, is read past, as zenoh's reader does (wz-own). Off, such a message is refused, as zenoh-pico's scouting decode refuses it: a scouting window does not take the Hello and a responder does not answer the Scout.
 	  Exported by: pico.
 
+config WZ_CAP_NULL_AS_VALUE
+	bool "null-as-value"
+	default y
+	help
+	  A door handed a null pointer where zenoh-pico reads through it answers a value (wz-own): a conservative answer for an accessor, Z_ERR_NULL for a door that returns a code, null for one that returns a pointer; and a reply's accessor of the other kind answers null where zenoh-pico answers the union's other member. Off, such a door stops the process at one shared trap, a defined stop where zenoh-pico's contract leaves the call undefined; a null zenoh-pico itself tests (a drop, an options pointer) is answered as zenoh-pico answers it whatever is named.
+	  Exported by: pico.
+
 endmenu

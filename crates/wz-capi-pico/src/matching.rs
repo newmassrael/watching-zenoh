@@ -238,7 +238,7 @@ pub unsafe extern "C" fn z_closure_matching_status_take(
     closure: *mut z_owned_closure_matching_status_t,
     src: *mut z_moved_closure_matching_status_t,
 ) -> ZResult {
-    if closure.is_null() || src.is_null() {
+    if crate::ffi::handed_null(closure) || crate::ffi::handed_null(src) {
         return Z_ERR_NULL;
     }
     crate::abi::obj_move(closure.cast(), src.cast(), &crate::abi::CLOSURE);
@@ -309,7 +309,7 @@ pub unsafe extern "C" fn z_matching_listener_take(
     listener: *mut z_owned_matching_listener_t,
     src: *mut z_moved_matching_listener_t,
 ) -> ZResult {
-    if listener.is_null() || src.is_null() {
+    if crate::ffi::handed_null(listener) || crate::ffi::handed_null(src) {
         return Z_ERR_NULL;
     }
     crate::abi::obj_move(
@@ -344,7 +344,7 @@ pub unsafe extern "C" fn z_publisher_get_matching_status(
     matching_status: *mut z_matching_status_t,
 ) -> ZResult {
     guarded(|| {
-        if matching_status.is_null() {
+        if crate::ffi::handed_null(matching_status) {
             return Z_ERR_NULL;
         }
         let Some(filter) = publisher_filter(publisher) else {
@@ -385,7 +385,7 @@ crate::abi::retire_doors! {
     /// write filter, retracted from its session, and waited for until its closure's
     /// `drop(context)` has run, as pico's undeclare does, unless it is made from inside a callback.
     z_undeclare_matching_listener(z_moved_matching_listener_t => z_owned_matching_listener_t)
-        -> ZResult;
+        -> ZResult, reads_through;
 }
 
 /// The one body of every matching listener declare — a publisher's, an advanced
@@ -415,12 +415,12 @@ pub(crate) unsafe fn declare_on_filter(
     listener: Option<*mut z_owned_matching_listener_t>,
     callback: *mut z_moved_closure_matching_status_t,
 ) -> ZResult {
-    let slot = listener.filter(|slot| !slot.is_null());
+    let slot = listener.filter(|slot| !crate::ffi::handed_null(*slot));
     if let Some(slot) = slot {
         // SAFETY: the caller's.
         unsafe { *slot = z_owned_matching_listener_t::null_value() };
     }
-    if callback.is_null() {
+    if crate::ffi::handed_null(callback) {
         return Z_ERR_NULL;
     }
     // Taken first, so every refusal below drops it, running the caller's `drop(context)`.
@@ -514,9 +514,12 @@ mod tests {
             z_closure_matching_status_call(z_closure_matching_status_loan(&closure), &status);
             assert_eq!(SEEN.load(Ordering::SeqCst), 0);
 
-            // Null closure: no call, no crash.
-            z_closure_matching_status_call(core::ptr::null(), &status);
-            assert_eq!(SEEN.load(Ordering::SeqCst), 0);
+            // Null closure: no call, no crash, where the build answers a null as a value.
+            #[cfg(feature = "null-as-value")]
+            {
+                z_closure_matching_status_call(core::ptr::null(), &status);
+                assert_eq!(SEEN.load(Ordering::SeqCst), 0);
+            }
         }
     }
 

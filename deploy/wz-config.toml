@@ -2143,6 +2143,25 @@ abis = ["core", "pico"]
 implies = []
 help = "A Scout or a Hello whose extension chain carries a mandatory extension, which neither message declares, is read past, as zenoh's reader does (wz-own). Off, such a message is refused, as zenoh-pico's scouting decode refuses it: a scouting window does not take the Hello and a responder does not answer the Scout."
 
+[[capability]]
+id = "null-as-value"
+kconfig = "WZ_CAP_NULL_AS_VALUE"
+# On in a build that names nothing and off in the zenoh-pico preset: a door of the pico ABI handed
+# a null pointer where zenoh-pico reads through it
+# (`vendor/zenoh-pico/src/api/api.c` @ `z_sample_kind_t z_sample_kind(const z_loaned_sample_t *sample) { return sample->kind; }`)
+# answers a value, and a reply's accessor of the other kind answers null where zenoh-pico answers
+# the union's other member
+# (`vendor/zenoh-pico/src/api/api.c` @ `const z_loaned_sample_t *z_reply_ok(const z_loaned_reply_t *reply) { return &reply->data._result.sample; }`).
+# Off, each such door stops the process at one shared trap (`crates/wz-capi-pico/src/ffi.rs`
+# `null_handed`): never a read through null nor the other member, so the call zenoh-pico leaves
+# undefined has a defined stop, and no error value is carried back. A door of the pico ABI's own
+# crate, so it holds on either engine; the session core reads no pointer of the program's.
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = []
+help = "A door handed a null pointer where zenoh-pico reads through it answers a value (wz-own): a conservative answer for an accessor, Z_ERR_NULL for a door that returns a code, null for one that returns a pointer; and a reply's accessor of the other kind answers null where zenoh-pico answers the union's other member. Off, such a door stops the process at one shared trap, a defined stop where zenoh-pico's contract leaves the call undefined; a null zenoh-pico itself tests (a drop, an options pointer) is answered as zenoh-pico answers it whatever is named."
+
 # ## The upstream switches (a complete map: every upstream switch is classified)
 #
 # Every build switch of zenoh-pico (each `Z_FEATURE_*` its CMakeLists defines) and of zenoh-c

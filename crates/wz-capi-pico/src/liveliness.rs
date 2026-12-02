@@ -146,7 +146,7 @@ pub unsafe extern "C" fn z_liveliness_token_options_default(
     options: *mut z_liveliness_token_options_t,
 ) -> ZResult {
     guarded(|| {
-        if options.is_null() {
+        if crate::ffi::handed_null(options) {
             return Z_ERR_NULL;
         }
         (*options).__dummy = 0;
@@ -162,7 +162,7 @@ pub unsafe extern "C" fn z_liveliness_subscriber_options_default(
     options: *mut z_liveliness_subscriber_options_t,
 ) -> ZResult {
     guarded(|| {
-        if options.is_null() {
+        if crate::ffi::handed_null(options) {
             return Z_ERR_NULL;
         }
         (*options).history = false;
@@ -211,7 +211,7 @@ crate::abi::retire_doors! {
     /// Retract a liveliness token, notifying subscribers (pico `z_liveliness_undeclare_token`).
     /// Consumes the moved value.
     z_liveliness_undeclare_token(z_moved_liveliness_token_t => z_owned_liveliness_token_t)
-        -> ZResult;
+        -> ZResult, reads_through;
     /// Drop a liveliness token (pico `z_liveliness_token_drop`): the same path as its
     /// undeclaration. This UNDECLARES (see the module docs): upstream's `z_liveliness.c` never
     /// calls the explicit undeclare, so a drop that only freed memory would leave every
@@ -483,7 +483,7 @@ pub unsafe extern "C" fn z_liveliness_get_options_default(
     options: *mut z_liveliness_get_options_t,
 ) -> ZResult {
     guarded(|| {
-        if options.is_null() {
+        if crate::ffi::handed_null(options) {
             return Z_ERR_NULL;
         }
         (*options).timeout_ms = 0;
@@ -727,6 +727,7 @@ mod tests {
     /// once and the caller's closure is left null. Turned red by a door that reads the session
     /// before it adopts the closure (the drop count stays 0).
     #[cfg(feature = "liveliness-get")]
+    #[cfg(feature = "null-as-value")]
     #[test]
     fn a_liveliness_get_on_no_session_drops_its_closure_once() {
         static GET_DROPS: AtomicUsize = AtomicUsize::new(0);

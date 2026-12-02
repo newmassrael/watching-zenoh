@@ -270,11 +270,16 @@ impl z_owned_string_array_t {
     }
 }
 
+/// The state of the array a door is handed: `None` for a null handle, and for a null pointer
+/// where the build answers it as a value ([`crate::ffi::handed_null`]), as zenoh-pico reads
+/// through it.
 unsafe fn string_array_state<'a>(
     array: *const z_loaned_string_array_t,
 ) -> Option<&'a StringArrayState> {
-    let array = array.as_ref()?;
-    (array.handle as *const StringArrayState).as_ref()
+    if crate::ffi::handed_null(array) {
+        return None;
+    }
+    ((*array).handle as *const StringArrayState).as_ref()
 }
 
 /// The MUTABLE half, for the two push exports.
@@ -285,8 +290,10 @@ unsafe fn string_array_state<'a>(
 unsafe fn string_array_state_mut<'a>(
     array: *mut z_loaned_string_array_t,
 ) -> Option<&'a mut StringArrayState> {
-    let array = array.as_mut()?;
-    (array.handle as *mut StringArrayState).as_mut()
+    if crate::ffi::handed_null(array) {
+        return None;
+    }
+    ((*array).handle as *mut StringArrayState).as_mut()
 }
 
 /// Number of strings in the array (pico `z_string_array_len`).
@@ -427,7 +434,7 @@ pub unsafe extern "C" fn z_string_array_take(
 /// `array` must be null or valid and writable.
 #[no_mangle]
 pub unsafe extern "C" fn z_string_array_new(array: *mut z_owned_string_array_t) {
-    if array.is_null() {
+    if crate::ffi::handed_null(array) {
         return;
     }
     // A full heap leaves `array` null, the one answer a call with no result has.
@@ -500,9 +507,10 @@ unsafe fn string_array_push(
     let Some(state) = string_array_state_mut(array) else {
         return 0;
     };
-    let Some(view) = value.as_ref() else {
+    if crate::ffi::handed_null(value) {
         return state.len();
-    };
+    }
+    let view = &*value;
     let Some(bytes) = crate::abi::view_bytes(view._start, view._len) else {
         return state.len();
     };
@@ -518,7 +526,7 @@ pub unsafe extern "C" fn z_string_array_clone(
     dst: *mut z_owned_string_array_t,
     src: *const z_loaned_string_array_t,
 ) -> ZResult {
-    if dst.is_null() {
+    if crate::ffi::handed_null(dst) {
         return crate::result::Z_ERR_NULL;
     }
     *dst = z_owned_string_array_t::null_value();
@@ -548,7 +556,7 @@ pub unsafe extern "C" fn z_string_array_take_from_loaned(
     dst: *mut z_owned_string_array_t,
     src: *mut z_loaned_string_array_t,
 ) -> ZResult {
-    if dst.is_null() || src.is_null() {
+    if crate::ffi::handed_null(dst) || crate::ffi::handed_null(src) {
         return crate::result::Z_ERR_NULL;
     }
     if string_array_state(src).is_some_and(StringArrayState::is_lent) {
@@ -811,12 +819,15 @@ mod tests {
             let cloned = &*z_string_array_get(z_string_array_loan(&copy), 0);
             assert_ne!(source._start, raw.as_ptr(), "the push copied");
             assert_ne!(cloned._start, source._start, "the clone copied");
-            let mut none = z_owned_string_array_t::null_value();
-            assert_eq!(
-                z_string_array_clone(&mut none, core::ptr::null()),
-                crate::result::Z_ERR_NULL
-            );
-            assert!(!z_internal_string_array_check(&none));
+            #[cfg(feature = "null-as-value")]
+            {
+                let mut none = z_owned_string_array_t::null_value();
+                assert_eq!(
+                    z_string_array_clone(&mut none, core::ptr::null()),
+                    crate::result::Z_ERR_NULL
+                );
+                assert!(!z_internal_string_array_check(&none));
+            }
             z_string_array_drop(z_string_array_move(&mut arr));
             z_string_array_drop(z_string_array_move(&mut copy));
         }

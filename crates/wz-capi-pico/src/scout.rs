@@ -582,9 +582,14 @@ impl z_owned_hello_t {
     }
 }
 
+/// The state a loaned hello a door is handed names: `None` for a null handle, and for a null
+/// pointer where the build answers it as a value ([`crate::ffi::handed_null`]), as zenoh-pico
+/// reads through it.
 unsafe fn hello_state<'a>(hello: *const z_loaned_hello_t) -> Option<&'a HelloState> {
-    let hello = hello.as_ref()?;
-    (hello.handle as *const HelloState).as_ref()
+    if crate::ffi::handed_null(hello) {
+        return None;
+    }
+    ((*hello).handle as *const HelloState).as_ref()
 }
 
 /// The peer's zid (pico `z_hello_zid`), BY VALUE.
@@ -639,7 +644,7 @@ pub unsafe extern "C" fn z_hello_locators(
     hello: *const z_loaned_hello_t,
     out: *mut z_owned_string_array_t,
 ) {
-    if out.is_null() {
+    if crate::ffi::handed_null(out) {
         return;
     }
     let items = hello_state(hello).map_or_else(StringArrayState::empty, |s| s.locators().copied());
@@ -727,7 +732,7 @@ pub unsafe extern "C" fn z_hello_clone(
     dst: *mut z_owned_hello_t,
     hello: *const z_loaned_hello_t,
 ) -> ZResult {
-    if dst.is_null() {
+    if crate::ffi::handed_null(dst) {
         return crate::result::Z_ERR_INVALID;
     }
     *dst = z_owned_hello_t::null_value();
@@ -985,7 +990,8 @@ pub struct z_scout_options_t {
 /// `options` must point to writable storage.
 #[no_mangle]
 pub unsafe extern "C" fn z_scout_options_default(options: *mut z_scout_options_t) {
-    if let Some(options) = options.as_mut() {
+    if !crate::ffi::handed_null(options) {
+        let options = &mut *options;
         options.timeout_ms = u32::try_from(SCOUTING_TIMEOUT_DEFAULT_MS).unwrap_or(u32::MAX);
         options.what = z_what_t::from(SCOUTING_WHAT_DEFAULT);
     }
@@ -1145,7 +1151,7 @@ pub unsafe extern "C" fn z_scout(
     callback: *mut z_moved_closure_hello_t,
     options: *const z_scout_options_t,
 ) -> ZResult {
-    if config.is_null() || callback.is_null() {
+    if crate::ffi::handed_null(config) || crate::ffi::handed_null(callback) {
         return crate::result::Z_ERR_INVALID;
     }
     // Take the closure APART first, exactly as upstream does: the context is
@@ -1281,7 +1287,7 @@ pub unsafe extern "C" fn z_hello_take_from_loaned(
     src: *mut z_loaned_hello_t,
 ) -> ZResult {
     crate::ffi::guarded(|| {
-        if dst.is_null() || src.is_null() {
+        if crate::ffi::handed_null(dst) || crate::ffi::handed_null(src) {
             return crate::result::Z_ERR_NULL;
         }
         let rc = z_hello_clone(dst, src as *const z_loaned_hello_t);

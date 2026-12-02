@@ -176,7 +176,7 @@ unsafe fn writer_mut<'a>(ptr: *mut c_void) -> Option<&'a mut WriterState> {
 /// # Safety
 /// `ptr` must be null or point at a value whose first field is the handle.
 unsafe fn handle_of(ptr: *mut c_void) -> Option<*mut c_void> {
-    if ptr.is_null() {
+    if crate::ffi::handed_null(ptr) {
         return None;
     }
     let handle = *(ptr as *const *mut c_void);
@@ -189,7 +189,7 @@ unsafe fn handle_of(ptr: *mut c_void) -> Option<*mut c_void> {
 #[no_mangle]
 pub unsafe extern "C" fn z_bytes_writer_empty(writer: *mut z_owned_bytes_writer_t) -> ZResult {
     guarded(|| {
-        if writer.is_null() {
+        if crate::ffi::handed_null(writer) {
             return Z_ERR_NULL;
         }
         *writer = z_owned_bytes_writer_t::null_value();
@@ -289,7 +289,7 @@ pub unsafe extern "C" fn z_bytes_writer_finish(
     bytes: *mut z_owned_bytes_t,
 ) {
     let _ = guarded(|| {
-        if bytes.is_null() {
+        if crate::ffi::handed_null(bytes) {
             return Z_ERR_NULL;
         }
         let collected = take_writer_handle(writer as *mut c_void).unwrap_or_default();
@@ -303,7 +303,7 @@ pub unsafe extern "C" fn z_bytes_writer_finish(
 /// # Safety
 /// `moved` must be null or a valid moved writer/serializer.
 unsafe fn take_writer_handle(moved: *mut c_void) -> Option<WriterState> {
-    if moved.is_null() {
+    if crate::ffi::handed_null(moved) {
         return None;
     }
     let slot = moved as *mut *mut c_void;
@@ -321,7 +321,7 @@ unsafe fn take_writer_handle(moved: *mut c_void) -> Option<WriterState> {
 #[no_mangle]
 pub unsafe extern "C" fn ze_serializer_empty(serializer: *mut ze_owned_serializer_t) -> ZResult {
     guarded(|| {
-        if serializer.is_null() {
+        if crate::ffi::handed_null(serializer) {
             return Z_ERR_NULL;
         }
         *serializer = ze_owned_serializer_t::null_value();
@@ -344,7 +344,7 @@ pub unsafe extern "C" fn ze_serializer_finish(
     bytes: *mut z_owned_bytes_t,
 ) {
     let _ = guarded(|| {
-        if bytes.is_null() {
+        if crate::ffi::handed_null(bytes) {
             return Z_ERR_NULL;
         }
         let collected = take_writer_handle(serializer as *mut c_void).unwrap_or_default();
@@ -517,7 +517,7 @@ pub unsafe extern "C" fn z_bytes_reader_read(
     len: usize,
 ) -> usize {
     guard_val(|| {
-        if reader.is_null() || (len != 0 && dst.is_null()) {
+        if crate::ffi::handed_null(reader) || (len != 0 && crate::ffi::handed_null(dst)) {
             return 0;
         }
         let available = (*reader).remaining();
@@ -534,7 +534,7 @@ pub unsafe extern "C" fn z_bytes_reader_read(
 #[no_mangle]
 pub unsafe extern "C" fn z_bytes_reader_remaining(reader: *const z_bytes_reader_t) -> usize {
     guard_val(|| {
-        if reader.is_null() {
+        if crate::ffi::handed_null(reader) {
             return 0;
         }
         (*reader).remaining().len()
@@ -550,7 +550,7 @@ pub unsafe extern "C" fn z_bytes_reader_seek(
     origin: core::ffi::c_int,
 ) -> ZResult {
     guarded(|| {
-        if reader.is_null() {
+        if crate::ffi::handed_null(reader) {
             return Z_ERR_NULL;
         }
         let base = match origin {
@@ -576,7 +576,7 @@ pub unsafe extern "C" fn z_bytes_reader_seek(
 #[no_mangle]
 pub unsafe extern "C" fn z_bytes_reader_tell(reader: *const z_bytes_reader_t) -> i64 {
     guard_val(|| {
-        if reader.is_null() {
+        if crate::ffi::handed_null(reader) {
             return -1;
         }
         (*reader).pos as i64
@@ -608,7 +608,7 @@ pub unsafe extern "C" fn ze_deserializer_from_bytes(
 #[no_mangle]
 pub unsafe extern "C" fn ze_deserializer_is_done(deserializer: *const ze_deserializer_t) -> bool {
     guard_val(|| {
-        if deserializer.is_null() {
+        if crate::ffi::handed_null(deserializer) {
             return true;
         }
         (*deserializer)._reader.remaining().is_empty()
@@ -622,7 +622,7 @@ pub unsafe extern "C" fn ze_deserializer_deserialize_sequence_length(
     len: *mut usize,
 ) -> ZResult {
     guarded(|| {
-        if deserializer.is_null() || len.is_null() {
+        if crate::ffi::handed_null(deserializer) || crate::ffi::handed_null(len) {
             return Z_ERR_NULL;
         }
         let reader = &mut (*deserializer)._reader;
@@ -652,7 +652,7 @@ pub unsafe extern "C" fn ze_deserializer_deserialize_slice(
     deserializer: *mut ze_deserializer_t,
     val: *mut z_owned_slice_t,
 ) -> ZResult {
-    if val.is_null() {
+    if crate::ffi::handed_null(val) {
         return Z_ERR_NULL;
     }
     deserialize_record(deserializer, RecordInto::Slice(val))
@@ -665,7 +665,7 @@ pub unsafe extern "C" fn ze_deserializer_deserialize_string(
     deserializer: *mut ze_deserializer_t,
     val: *mut z_owned_string_t,
 ) -> ZResult {
-    if val.is_null() {
+    if crate::ffi::handed_null(val) {
         return Z_ERR_NULL;
     }
     deserialize_record(deserializer, RecordInto::String(val))
@@ -716,7 +716,7 @@ unsafe fn deserialize_record(deserializer: *mut ze_deserializer_t, into: RecordI
 /// # Safety
 /// `deserializer` must be null or valid.
 unsafe fn length_prefixed<'a>(deserializer: *mut ze_deserializer_t) -> Option<(&'a [u8], usize)> {
-    if deserializer.is_null() {
+    if crate::ffi::handed_null(deserializer) {
         return None;
     }
     let remaining = (*deserializer)._reader.remaining();
@@ -761,7 +761,7 @@ macro_rules! impl_arithmetic {
 #[inline(never)]
 unsafe fn serialize_fixed(bytes: *mut z_owned_bytes_t, le: &[u8]) -> ZResult {
     guarded(|| {
-        if bytes.is_null() {
+        if crate::ffi::handed_null(bytes) {
             return Z_ERR_NULL;
         }
         store_owned_bytes(bytes, ByteBuf::copy_of(le))
@@ -780,7 +780,7 @@ unsafe fn serialize_fixed(bytes: *mut z_owned_bytes_t, le: &[u8]) -> ZResult {
 /// bytes, the bytes of a type every pattern of which is a value.
 #[inline(never)]
 unsafe fn deserialize_fixed(bytes: *const z_loaned_bytes_t, out: *mut u8, width: usize) -> ZResult {
-    if out.is_null() {
+    if crate::ffi::handed_null(out) {
         return Z_ERR_NULL;
     }
     guarded(|| {
@@ -829,7 +829,7 @@ pub unsafe extern "C" fn z_bytes_writer_take_from_loaned(
     src: *mut z_loaned_bytes_writer_t,
 ) -> ZResult {
     guarded(|| {
-        if dst.is_null() || src.is_null() {
+        if crate::ffi::handed_null(dst) || crate::ffi::handed_null(src) {
             return Z_ERR_NULL;
         }
         *dst = z_owned_bytes_writer_t {
@@ -943,7 +943,7 @@ pub unsafe extern "C" fn ze_serialize_string(
 #[no_mangle]
 pub unsafe extern "C" fn ze_serialize_bool(bytes: *mut z_owned_bytes_t, val: bool) -> ZResult {
     guarded(|| {
-        if bytes.is_null() {
+        if crate::ffi::handed_null(bytes) {
             return Z_ERR_NULL;
         }
         let octet: [u8; 1] = [u8::from(val)];
@@ -965,7 +965,7 @@ pub unsafe extern "C" fn ze_serialize_bool(bytes: *mut z_owned_bytes_t, val: boo
 #[inline(never)]
 unsafe fn one_shot(bytes: *mut z_owned_bytes_t, data: *const u8, len: usize) -> ZResult {
     guarded(|| {
-        if bytes.is_null() {
+        if crate::ffi::handed_null(bytes) {
             return Z_ERR_NULL;
         }
         *bytes = z_owned_bytes_t::null_value();
@@ -1037,7 +1037,7 @@ pub unsafe extern "C" fn ze_deserialize_bool(
     dst: *mut bool,
 ) -> ZResult {
     guarded(|| {
-        if dst.is_null() {
+        if crate::ffi::handed_null(dst) {
             return Z_ERR_NULL;
         }
         *dst = false;
@@ -1070,7 +1070,7 @@ pub unsafe extern "C" fn ze_serializer_take_from_loaned(
     src: *mut ze_loaned_serializer_t,
 ) -> ZResult {
     guarded(|| {
-        if dst.is_null() || src.is_null() {
+        if crate::ffi::handed_null(dst) || crate::ffi::handed_null(src) {
             return Z_ERR_NULL;
         }
         *dst = ze_owned_serializer_t {
@@ -1168,15 +1168,18 @@ mod tests {
             assert_eq!(buf.segment(1), None);
             crate::bytes::z_bytes_drop(crate::bytes::z_bytes_move(&mut bytes));
 
-            let mut owned = z_owned_bytes_t::null_value();
-            let copied = crate::bytes::z_bytes_copy_from_buf(&mut owned, b"own".as_ptr(), 3);
-            assert_eq!(copied, Z_OK);
-            let mut moved = z_moved_bytes_t { _this: owned };
-            assert_eq!(
-                z_bytes_writer_append(core::ptr::null_mut(), &mut moved),
-                Z_ERR_NULL
-            );
-            assert!(moved._this.handle.is_null(), "the payload is spent");
+            #[cfg(feature = "null-as-value")]
+            {
+                let mut owned = z_owned_bytes_t::null_value();
+                let copied = crate::bytes::z_bytes_copy_from_buf(&mut owned, b"own".as_ptr(), 3);
+                assert_eq!(copied, Z_OK);
+                let mut moved = z_moved_bytes_t { _this: owned };
+                assert_eq!(
+                    z_bytes_writer_append(core::ptr::null_mut(), &mut moved),
+                    Z_ERR_NULL
+                );
+                assert!(moved._this.handle.is_null(), "the payload is spent");
+            }
         }
     }
 
@@ -1224,6 +1227,7 @@ mod tests {
                 z_bytes_writer_write_all(as_writer, core::ptr::null(), 3),
                 Z_ERR_NULL
             );
+            #[cfg(feature = "null-as-value")]
             assert_eq!(
                 z_bytes_writer_write_all(core::ptr::null_mut(), [1u8].as_ptr(), 0),
                 Z_ERR_NULL
@@ -1236,6 +1240,7 @@ mod tests {
                 ze_serializer_serialize_buf(loaned, core::ptr::null(), 2),
                 Z_ERR_NULL
             );
+            #[cfg(feature = "null-as-value")]
             assert_eq!(
                 ze_serializer_serialize_buf(core::ptr::null_mut(), [1u8].as_ptr(), 1),
                 Z_ERR_NULL
@@ -1330,14 +1335,17 @@ mod tests {
             let mut bytes = core::mem::zeroed();
             store_owned_bytes(&mut bytes, ByteBuf::copy_of(&[2u8, b'h', b'i', 1, b'!']));
             let mut d = ze_deserializer_from_bytes(crate::bytes::z_bytes_loan(&bytes));
-            assert_eq!(
-                ze_deserializer_deserialize_slice(&mut d, core::ptr::null_mut()),
-                Z_ERR_NULL
-            );
-            assert_eq!(
-                ze_deserializer_deserialize_string(&mut d, core::ptr::null_mut()),
-                Z_ERR_NULL
-            );
+            #[cfg(feature = "null-as-value")]
+            {
+                assert_eq!(
+                    ze_deserializer_deserialize_slice(&mut d, core::ptr::null_mut()),
+                    Z_ERR_NULL
+                );
+                assert_eq!(
+                    ze_deserializer_deserialize_string(&mut d, core::ptr::null_mut()),
+                    Z_ERR_NULL
+                );
+            }
             assert_eq!(d._reader.pos, 0, "a refused destination leaves the reader");
             let mut slice = core::mem::zeroed();
             assert_eq!(ze_deserializer_deserialize_slice(&mut d, &mut slice), Z_OK);
@@ -1362,6 +1370,7 @@ mod tests {
                 b"!"
             );
             assert!(ze_deserializer_is_done(&d));
+            #[cfg(feature = "null-as-value")]
             assert_eq!(
                 ze_deserializer_deserialize_slice(core::ptr::null_mut(), &mut slice),
                 Z_ERR_GENERIC
@@ -1518,18 +1527,21 @@ mod tests {
                 Z_ERR_GENERIC
             );
             assert_eq!(kept, 7);
+            #[cfg(feature = "null-as-value")]
             assert_eq!(
                 ze_deserialize_uint32(core::ptr::null(), &mut kept),
                 Z_ERR_NULL,
                 "no payload is refused"
             );
             assert_eq!(kept, 7);
+            #[cfg(feature = "null-as-value")]
             assert_eq!(
                 ze_deserialize_uint32(crate::bytes::z_bytes_loan(&long), core::ptr::null_mut()),
                 Z_ERR_NULL,
                 "no destination is refused"
             );
             release(long);
+            #[cfg(feature = "null-as-value")]
             assert_eq!(
                 ze_serialize_uint32(core::ptr::null_mut(), 1),
                 Z_ERR_NULL,
@@ -1612,6 +1624,7 @@ mod tests {
                 !crate::bytes::z_internal_bytes_check(&bytes),
                 "the destination is left null"
             );
+            #[cfg(feature = "null-as-value")]
             assert_eq!(
                 ze_serialize_buf(core::ptr::null_mut(), b"abc".as_ptr(), 3),
                 Z_ERR_NULL,

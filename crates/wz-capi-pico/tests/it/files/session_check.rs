@@ -35,8 +35,7 @@ use wz_capi_pico::{
     z_publisher_drop, z_publisher_loan, z_publisher_move, z_publisher_put, z_put, z_querier_drop,
     z_querier_get, z_querier_loan, z_querier_move, z_session_drop, z_session_loan,
     z_session_loan_mut, z_session_move, z_view_keyexpr_from_str, z_view_keyexpr_loan,
-    z_view_keyexpr_t, zp_batch_flush, zp_batch_start, zp_batch_stop, zp_config_insert,
-    Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_OK,
+    z_view_keyexpr_t, zp_config_insert, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_OK,
 };
 use wz_runtime_tokio_test_support::free_port;
 
@@ -234,9 +233,11 @@ fn a_closed_sessions_put_and_delete_answer_that_it_has_no_transport() {
     }
 }
 
+#[cfg(feature = "null-as-value")]
 #[test]
 fn the_batch_calls_answer_a_null_session_as_a_closed_one() {
     let _program = crate::programs::admit();
+    use wz_capi_pico::{zp_batch_flush, zp_batch_start, zp_batch_stop};
     unsafe {
         assert_eq!(zp_batch_start(std::ptr::null()), SESSION_CLOSED);
         assert_eq!(zp_batch_flush(std::ptr::null()), SESSION_CLOSED);

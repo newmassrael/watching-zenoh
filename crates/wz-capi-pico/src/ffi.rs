@@ -23,6 +23,69 @@ use wz_capi_port::os::{Condvar, Mutex};
 mod boundary;
 pub(crate) use boundary::{catch, guard_val, guarded, SendPtr};
 
+/// Whether a door was handed a null pointer where zenoh-pico reads through it, for the door to
+/// answer its value: `true` only in a build that answers such a null with a value
+/// (`null-as-value`). In a build without it a null stops the process at [`null_handed`], so
+/// this never answers `true` and the door's arm for it is dead code the compiler drops: the
+/// door holds a test and a branch to the one trap, never a read through null. A null
+/// zenoh-pico itself tests (a drop, an options pointer) is not read through this, as zenoh-pico
+/// answers it whatever is named.
+#[inline(always)]
+pub(crate) fn handed_null<T: ?Sized>(at: *const T) -> bool {
+    if at.is_null() {
+        #[cfg(not(feature = "null-as-value"))]
+        null_handed();
+        #[cfg(feature = "null-as-value")]
+        return true;
+    }
+    false
+}
+
+/// [`handed_null`] for a pointer zenoh-pico reads only past a null test of another one, which
+/// answers first: a null `at` is a value when `answered_first` (that other pointer is null, so
+/// zenoh-pico returns before it reads `at`), and as [`handed_null`] otherwise.
+#[inline(always)]
+pub(crate) fn handed_null_after<T: ?Sized>(at: *const T, answered_first: bool) -> bool {
+    at.is_null() && (answered_first || handed_null(at))
+}
+
+/// What a door answers when it is asked for one kind of a value that holds the other (a reply's
+/// sample of an error reply, its error of a data reply): `answer` where the build answers such a
+/// call with a value (`null-as-value`), the trap [`null_handed`] otherwise. zenoh-pico answers
+/// the union's other member, read as the kind asked for; wz answers neither.
+#[inline(always)]
+pub(crate) fn other_kind_asked<T>(answer: T) -> T {
+    #[cfg(not(feature = "null-as-value"))]
+    {
+        let _ = answer;
+        null_handed()
+    }
+    #[cfg(feature = "null-as-value")]
+    answer
+}
+
+/// The one stop of every door handed a null where zenoh-pico reads through it, in a build that
+/// does not answer that null with a value (`null-as-value` off): the process ends as a panic of
+/// the library ends it, so the call zenoh-pico's contract leaves undefined ends one defined way
+/// and no error value is carried back through the doors. Cold and out of line, so each door holds
+/// only its branch here.
+#[cfg(not(feature = "null-as-value"))]
+#[cold]
+#[inline(never)]
+pub(crate) fn null_handed() -> ! {
+    #[cfg(feature = "os-host")]
+    crate::os::abort();
+    #[cfg(all(not(feature = "os-host"), any(test, feature = "engine-tokio")))]
+    std::process::abort();
+    #[cfg(all(
+        feature = "os-zephyr",
+        not(feature = "os-host"),
+        not(feature = "engine-tokio"),
+        not(test)
+    ))]
+    wz_runtime_zephyr::glue::halt_after_panic();
+}
+
 /// A pico closure `{ context, call, drop }` adopted from the C side, generic
 /// over the plane's `call` signature.
 ///
@@ -1145,5 +1208,97 @@ mod closure_tests {
         // SAFETY: the context is the counter's address, which outlives the call.
         unsafe { program_drop(context) };
         assert_eq!(dropped.load(Ordering::SeqCst), 1);
+    }
+
+    /// A pointer that points at something is never handed null, in either form, nor is it after
+    /// another null answered first. Turned red by a `handed_null` that reads a live pointer as null.
+    #[test]
+    fn a_live_pointer_is_not_handed_null() {
+        let byte = 0u8;
+        let at: *const u8 = &byte;
+        assert!(!super::handed_null(at));
+        assert!(!super::handed_null_after(at, false));
+        assert!(!super::handed_null_after(at, true));
+    }
+
+    /// A null that zenoh-pico reads only past a test it answers first is a value in either form:
+    /// the door answers as zenoh-pico does when that other null is what it answers. Turned red by
+    /// a `handed_null_after` that reaches the trap when `answered_first` holds.
+    #[test]
+    fn a_null_past_a_test_answered_first_is_a_value() {
+        assert!(super::handed_null_after(core::ptr::null::<u8>(), true));
+    }
+
+    /// Where the build answers a null as a value, a null is handed and a call for the other kind
+    /// of a reply answers what it is given. Turned red by the `return true` arm of `handed_null`
+    /// or the `answer` arm of `other_kind_asked` answering anything else.
+    #[cfg(feature = "null-as-value")]
+    #[test]
+    fn a_null_is_answered_as_a_value_where_the_build_names_it() {
+        assert!(super::handed_null(core::ptr::null::<u8>()));
+        assert!(super::handed_null_after(core::ptr::null::<u8>(), false));
+        assert_eq!(super::other_kind_asked(7u8), 7);
+    }
+
+    /// The name the test harness gives the test `function` of this module, as `--exact` takes it:
+    /// the module's path without the crate's name.
+    #[cfg(all(unix, not(feature = "null-as-value")))]
+    fn test_name(function: &str) -> std::string::String {
+        let module = module_path!();
+        let module = module.split_once("::").map_or(module, |(_, rest)| rest);
+        std::format!("{module}::{function}")
+    }
+
+    /// Where the build does not answer a null as a value, a door handed one ends the process at
+    /// the one trap, by `abort` and not by a read through null (which would end it by SIGSEGV) or
+    /// a return. Run in a child process, the one this test starts, so the trap ends that child
+    /// alone. Turned red by a `handed_null` that returns, or a trap that ends the process some
+    /// other way.
+    #[cfg(all(unix, not(feature = "null-as-value")))]
+    #[test]
+    fn a_null_handed_where_zenoh_pico_reads_through_it_stops_at_the_trap() {
+        use std::os::unix::process::ExitStatusExt;
+        const CHILD: &str = "WZ_NULL_HANDED_CHILD";
+        let name = test_name("a_null_handed_where_zenoh_pico_reads_through_it_stops_at_the_trap");
+        if std::env::var_os(CHILD).is_some() {
+            let handed = super::handed_null(core::ptr::null::<u8>());
+            // Reached only by a `handed_null` that returned, which the parent reads as an exit.
+            std::process::exit(if handed { 3 } else { 4 });
+        }
+        let status = std::process::Command::new(std::env::current_exe().expect("this test binary"))
+            .args(["--exact", name.as_str(), "--test-threads=1"])
+            .env(CHILD, "1")
+            .status()
+            .expect("the child runs");
+        assert_eq!(status.code(), None, "the child returned: {status:?}");
+        assert_eq!(
+            status.signal(),
+            Some(libc::SIGABRT),
+            "the child ended by {status:?}"
+        );
+    }
+
+    /// The same trap for a call that asks a reply for the kind it does not hold.
+    #[cfg(all(unix, not(feature = "null-as-value")))]
+    #[test]
+    fn a_call_for_the_other_kind_of_a_reply_stops_at_the_trap() {
+        use std::os::unix::process::ExitStatusExt;
+        const CHILD: &str = "WZ_OTHER_KIND_ASKED_CHILD";
+        let name = test_name("a_call_for_the_other_kind_of_a_reply_stops_at_the_trap");
+        if std::env::var_os(CHILD).is_some() {
+            let answer = super::other_kind_asked(5u8);
+            std::process::exit(i32::from(answer));
+        }
+        let status = std::process::Command::new(std::env::current_exe().expect("this test binary"))
+            .args(["--exact", name.as_str(), "--test-threads=1"])
+            .env(CHILD, "1")
+            .status()
+            .expect("the child runs");
+        assert_eq!(status.code(), None, "the child returned: {status:?}");
+        assert_eq!(
+            status.signal(),
+            Some(libc::SIGABRT),
+            "the child ended by {status:?}"
+        );
     }
 }

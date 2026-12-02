@@ -1200,7 +1200,7 @@ pub unsafe extern "C" fn z_bytes_take_from_loaned(
     dst: *mut z_owned_bytes_t,
     src: *mut z_loaned_bytes_t,
 ) -> ZResult {
-    if dst.is_null() || src.is_null() {
+    if crate::ffi::handed_null(dst) || crate::ffi::handed_null(src) {
         return Z_ERR_NULL;
     }
     crate::abi::take_block(
@@ -1237,16 +1237,21 @@ pub unsafe extern "C" fn z_internal_slice_check(obj: *const z_owned_slice_t) -> 
 /// cached `{ start, len }` self-view.
 #[no_mangle]
 pub unsafe extern "C" fn z_slice_loan(obj: *const z_owned_slice_t) -> *const z_loaned_slice_t {
-    guard_val(|| match handle_ref::<z_owned_slice_t, SliceState>(obj) {
-        Some(state) => &state.self_view as *const z_loaned_slice_t,
-        None => core::ptr::null(),
+    guard_val(|| {
+        if crate::ffi::handed_null(obj) {
+            return core::ptr::null();
+        }
+        match handle_ref::<z_owned_slice_t, SliceState>(obj) {
+            Some(state) => &state.self_view as *const z_loaned_slice_t,
+            None => core::ptr::null(),
+        }
     })
 }
 
 /// Borrow an owned slice mutably (pico `z_slice_loan_mut`).
 #[no_mangle]
 pub unsafe extern "C" fn z_slice_loan_mut(obj: *mut z_owned_slice_t) -> *mut z_loaned_slice_t {
-    if obj.is_null() || (*obj).handle.is_null() {
+    if crate::ffi::handed_null(obj) || (*obj).handle.is_null() {
         return core::ptr::null_mut();
     }
     let state = &mut *((*obj).handle as *mut SliceState);
@@ -1281,7 +1286,7 @@ pub unsafe extern "C" fn z_slice_take_from_loaned(
     src: *mut z_loaned_slice_t,
 ) -> ZResult {
     guarded(|| {
-        if dst.is_null() || src.is_null() {
+        if crate::ffi::handed_null(dst) || crate::ffi::handed_null(src) {
             return Z_ERR_NULL;
         }
         let start = (*src)._start;
@@ -1349,7 +1354,7 @@ unsafe fn store_slice(dst: *mut z_owned_slice_t, made: Result<ByteBuf, NoRoom>) 
 /// reports as non-NULL. See that accessor for why the two must not collapse.
 #[no_mangle]
 pub unsafe extern "C" fn z_bytes_empty(bytes: *mut z_owned_bytes_t) {
-    if bytes.is_null() {
+    if crate::ffi::handed_null(bytes) {
         return;
     }
     // A full pool leaves `bytes` null, the one answer a call with no result has.
@@ -1545,7 +1550,7 @@ unsafe fn slice_from(
             data as *mut c_void,
             context,
         );
-        if out.is_null() {
+        if crate::ffi::handed_null(out) {
             return Z_ERR_NULL;
         }
         let len = if mode.nul {
@@ -1604,7 +1609,7 @@ unsafe fn slice_from(
 /// Read the payload a loaned bytes value holds in its own words; `None` for a null pointer or a
 /// null value.
 pub(crate) unsafe fn bytes_ref<'a>(ptr: *const z_loaned_bytes_t) -> Option<&'a ByteBuf> {
-    if ptr.is_null() || (*ptr).handle.is_null() {
+    if crate::ffi::handed_null(ptr) || (*ptr).handle.is_null() {
         return None;
     }
     Some(&*ptr.cast::<ByteBuf>())
@@ -1662,7 +1667,7 @@ pub(crate) unsafe fn store_aliased_payload(
     len: usize,
     release: Release,
 ) -> ZResult {
-    if bytes.is_null() {
+    if crate::ffi::handed_null(bytes) {
         return Z_ERR_NULL;
     }
     let (data, len) = if data.is_null() {
@@ -1707,7 +1712,7 @@ pub unsafe extern "C" fn z_bytes_to_slice(
     dst: *mut z_owned_slice_t,
 ) -> ZResult {
     guarded(|| {
-        if dst.is_null() {
+        if crate::ffi::handed_null(dst) {
             return Z_ERR_NULL;
         }
         match bytes_ref(bytes) {
@@ -1726,7 +1731,7 @@ pub unsafe extern "C" fn z_bytes_to_string(
     dst: *mut z_owned_string_t,
 ) -> ZResult {
     guarded(|| {
-        if dst.is_null() {
+        if crate::ffi::handed_null(dst) {
             return Z_ERR_NULL;
         }
         match bytes_ref(bytes) {
@@ -1742,7 +1747,7 @@ pub unsafe extern "C" fn z_bytes_to_string(
 #[no_mangle]
 pub unsafe extern "C" fn z_slice_data(slice: *const z_loaned_slice_t) -> *const u8 {
     guard_val(|| {
-        if slice.is_null() {
+        if crate::ffi::handed_null(slice) {
             return core::ptr::null();
         }
         (*slice)._start
@@ -1753,7 +1758,7 @@ pub unsafe extern "C" fn z_slice_data(slice: *const z_loaned_slice_t) -> *const 
 #[no_mangle]
 pub unsafe extern "C" fn z_slice_len(slice: *const z_loaned_slice_t) -> usize {
     guard_val(|| {
-        if slice.is_null() {
+        if crate::ffi::handed_null(slice) {
             return 0;
         }
         (*slice)._len
@@ -1779,16 +1784,21 @@ pub unsafe extern "C" fn z_internal_string_check(obj: *const z_owned_string_t) -
 /// state's cached `{ start, len }` self-view.
 #[no_mangle]
 pub unsafe extern "C" fn z_string_loan(obj: *const z_owned_string_t) -> *const z_loaned_string_t {
-    guard_val(|| match handle_ref::<z_owned_string_t, StringState>(obj) {
-        Some(state) => &state.self_view as *const z_loaned_string_t,
-        None => core::ptr::null(),
+    guard_val(|| {
+        if crate::ffi::handed_null(obj) {
+            return core::ptr::null();
+        }
+        match handle_ref::<z_owned_string_t, StringState>(obj) {
+            Some(state) => &state.self_view as *const z_loaned_string_t,
+            None => core::ptr::null(),
+        }
     })
 }
 
 /// Borrow an owned string mutably (pico `z_string_loan_mut`).
 #[no_mangle]
 pub unsafe extern "C" fn z_string_loan_mut(obj: *mut z_owned_string_t) -> *mut z_loaned_string_t {
-    if obj.is_null() || (*obj).handle.is_null() {
+    if crate::ffi::handed_null(obj) || (*obj).handle.is_null() {
         return core::ptr::null_mut();
     }
     let state = &mut *((*obj).handle as *mut StringState);
@@ -1817,7 +1827,7 @@ pub unsafe extern "C" fn z_string_drop(obj: *mut z_moved_string_t) {
 #[no_mangle]
 pub unsafe extern "C" fn z_string_data(string: *const z_loaned_string_t) -> *const c_char {
     guard_val(|| {
-        if string.is_null() {
+        if crate::ffi::handed_null(string) {
             core::ptr::null()
         } else {
             (*string)._start.cast::<c_char>()
@@ -1829,7 +1839,13 @@ pub unsafe extern "C" fn z_string_data(string: *const z_loaned_string_t) -> *con
 /// `z_string_len`).
 #[no_mangle]
 pub unsafe extern "C" fn z_string_len(string: *const z_loaned_string_t) -> usize {
-    guard_val(|| if string.is_null() { 0 } else { (*string)._len })
+    guard_val(|| {
+        if crate::ffi::handed_null(string) {
+            0
+        } else {
+            (*string)._len
+        }
+    })
 }
 
 /// Adopt a loaned string into an owned one, emptying the source view (pico
@@ -1850,7 +1866,7 @@ pub unsafe extern "C" fn z_string_take_from_loaned(
     src: *mut z_loaned_string_t,
 ) -> ZResult {
     guarded(|| {
-        if dst.is_null() || src.is_null() {
+        if crate::ffi::handed_null(dst) || crate::ffi::handed_null(src) {
             return Z_ERR_NULL;
         }
         let start = (*src)._start;
@@ -1880,7 +1896,7 @@ pub unsafe extern "C" fn z_bytes_clone(
     src: *const z_loaned_bytes_t,
 ) -> ZResult {
     guarded(|| {
-        if dst.is_null() {
+        if crate::ffi::handed_null(dst) {
             return Z_ERR_NULL;
         }
         match bytes_ref(src) {
@@ -1914,7 +1930,7 @@ pub unsafe extern "C" fn z_view_slice_from_buf(
 /// Empty a view slice (pico `z_view_slice_empty`).
 #[no_mangle]
 pub unsafe extern "C" fn z_view_slice_empty(slice: *mut z_view_slice_t) {
-    if slice.is_null() {
+    if crate::ffi::handed_null(slice) {
         return;
     }
     *slice = z_view_slice_t {
@@ -1927,7 +1943,7 @@ pub unsafe extern "C" fn z_view_slice_empty(slice: *mut z_view_slice_t) {
 /// `true` iff the view slice is empty (pico `z_view_slice_is_empty`).
 #[no_mangle]
 pub unsafe extern "C" fn z_view_slice_is_empty(slice: *const z_view_slice_t) -> bool {
-    guard_val(|| slice.is_null() || (*slice)._len == 0)
+    guard_val(|| crate::ffi::handed_null(slice) || (*slice)._len == 0)
 }
 
 /// Borrow a view slice immutably (pico `z_view_slice_loan`). A pointer
@@ -1992,7 +2008,7 @@ pub unsafe extern "C" fn z_bytes_slice_iterator_next(
     out: *mut z_view_slice_t,
 ) -> bool {
     guard_val(|| {
-        if iter.is_null() || out.is_null() {
+        if crate::ffi::handed_null(iter) || crate::ffi::handed_null(out) {
             return false;
         }
         let Some(buf) = bytes_ref((*iter)._bytes) else {
@@ -2018,10 +2034,10 @@ pub unsafe extern "C" fn z_slice_clone(
     src: *const z_loaned_slice_t,
 ) -> ZResult {
     guarded(|| {
-        if dst.is_null() {
+        if crate::ffi::handed_null(dst) {
             return Z_ERR_NULL;
         }
-        if src.is_null() || (*src)._start.is_null() {
+        if crate::ffi::handed_null(src) || (*src)._start.is_null() {
             return Z_ERR_NULL;
         }
         store_slice(
@@ -2038,7 +2054,7 @@ pub unsafe extern "C" fn z_string_clone(
     src: *const z_loaned_string_t,
 ) -> ZResult {
     guarded(|| {
-        if dst.is_null() || src.is_null() {
+        if crate::ffi::handed_null(dst) || crate::ffi::handed_null(src) {
             return Z_ERR_NULL;
         }
         let start = (*src)._start;
@@ -2096,11 +2112,11 @@ pub unsafe extern "C" fn z_bytes_copy_from_slice(
     slice: *const z_loaned_slice_t,
 ) -> ZResult {
     guarded(|| {
-        if bytes.is_null() {
+        if crate::ffi::handed_null(bytes) {
             return Z_ERR_NULL;
         }
         *bytes = z_owned_bytes_t::null_value();
-        if slice.is_null() {
+        if crate::ffi::handed_null(slice) {
             return Z_ERR_NULL;
         }
         z_bytes_copy_from_buf(bytes, (*slice)._start, (*slice)._len)
@@ -2123,13 +2139,13 @@ pub unsafe extern "C" fn z_bytes_from_slice(
     slice: *mut z_moved_slice_t,
 ) -> ZResult {
     guarded(|| {
-        if bytes.is_null() {
+        if crate::ffi::handed_null(bytes) {
             // Still consume, per the paragraph above.
             z_slice_drop(slice);
             return Z_ERR_NULL;
         }
         *bytes = z_owned_bytes_t::null_value();
-        let rc = if slice.is_null() {
+        let rc = if crate::ffi::handed_null(slice) {
             Z_ERR_NULL
         } else {
             match handle_ref::<z_owned_slice_t, SliceState>(&(*slice)._this) {
@@ -2157,11 +2173,11 @@ pub unsafe extern "C" fn z_bytes_copy_from_string(
     s: *const z_loaned_string_t,
 ) -> ZResult {
     guarded(|| {
-        if bytes.is_null() {
+        if crate::ffi::handed_null(bytes) {
             return Z_ERR_NULL;
         }
         *bytes = z_owned_bytes_t::null_value();
-        if s.is_null() {
+        if crate::ffi::handed_null(s) {
             return Z_ERR_NULL;
         }
         z_bytes_copy_from_buf(bytes, (*s)._start, (*s)._len)
@@ -2179,12 +2195,12 @@ pub unsafe extern "C" fn z_bytes_from_string(
     s: *mut z_moved_string_t,
 ) -> ZResult {
     guarded(|| {
-        if bytes.is_null() {
+        if crate::ffi::handed_null(bytes) {
             z_string_drop(s);
             return Z_ERR_NULL;
         }
         *bytes = z_owned_bytes_t::null_value();
-        let rc = if s.is_null() {
+        let rc = if crate::ffi::handed_null(s) {
             Z_ERR_NULL
         } else {
             match handle_ref::<z_owned_string_t, StringState>(&(*s)._this) {
@@ -2249,7 +2265,7 @@ pub unsafe extern "C" fn z_bytes_get_contiguous_view(
     view: *mut z_view_slice_t,
 ) -> ZResult {
     guarded(|| {
-        if view.is_null() {
+        if crate::ffi::handed_null(view) {
             return Z_ERR_NULL;
         }
         z_view_slice_empty(view);
@@ -2325,7 +2341,7 @@ pub unsafe extern "C" fn z_slice_from_buf(
 #[no_mangle]
 pub unsafe extern "C" fn z_slice_empty(slice: *mut z_owned_slice_t) {
     let _ = guarded(|| {
-        if slice.is_null() {
+        if crate::ffi::handed_null(slice) {
             return Z_ERR_NULL;
         }
         store_slice(slice, Ok(ByteBuf::new()))
@@ -2350,7 +2366,7 @@ pub unsafe extern "C" fn z_slice_is_empty(slice: *const z_loaned_slice_t) -> boo
 #[no_mangle]
 pub unsafe extern "C" fn z_string_empty(str_out: *mut z_owned_string_t) {
     let _ = guarded(|| {
-        if str_out.is_null() {
+        if crate::ffi::handed_null(str_out) {
             return Z_ERR_NULL;
         }
         store_string(str_out, StringState::boxed(&[]))
@@ -2478,7 +2494,7 @@ pub unsafe extern "C" fn z_view_string_from_substr(
 /// `str_out` must be null or valid and writable.
 #[no_mangle]
 pub unsafe extern "C" fn z_view_string_empty(str_out: *mut z_view_string_t) {
-    if str_out.is_null() {
+    if crate::ffi::handed_null(str_out) {
         return;
     }
     *str_out = z_view_string_t {
@@ -2494,7 +2510,9 @@ pub unsafe extern "C" fn z_view_string_empty(str_out: *mut z_view_string_t) {
 /// `str_in` must be null or a valid view string.
 #[no_mangle]
 pub unsafe extern "C" fn z_view_string_is_empty(str_in: *const z_view_string_t) -> bool {
-    guard_val(|| str_in.is_null() || (*str_in)._start.is_null() || (*str_in)._len == 0)
+    guard_val(|| {
+        crate::ffi::handed_null(str_in) || (*str_in)._start.is_null() || (*str_in)._len == 0
+    })
 }
 
 /// Mutably borrow a view string (pico `z_view_string_loan_mut`) — the offset-0
@@ -3338,6 +3356,7 @@ mod slice_from_tests {
     /// some length is refused, every other null source is refused; a payload or a slice that
     /// takes a buffer runs its deleter when refused, and a string does not. Turned red by one
     /// mode's rule read as another's.
+    #[cfg(feature = "null-as-value")]
     #[test]
     fn each_constructor_answers_a_null_source_as_its_export_did() {
         // SAFETY: as above.

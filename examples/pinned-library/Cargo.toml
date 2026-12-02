@@ -84,6 +84,7 @@ wz-lock = [
     "abi/multicast-locator-keys",
     "abi/multicast-send-hold",
     "abi/multicast-transport",
+    "abi/null-as-value",
     "abi/object-pool",
     "abi/object-pool-region",
     "abi/os-host",

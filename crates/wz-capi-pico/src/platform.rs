@@ -195,7 +195,7 @@ pub unsafe extern "C" fn zp_clock_elapsed_s_since(
 #[inline(never)]
 unsafe fn elapsed_between(instant: *mut z_clock_t, epoch: *mut z_clock_t, unit: Unit) -> c_ulong {
     guard_val(|| {
-        if instant.is_null() || epoch.is_null() {
+        if crate::ffi::handed_null(instant) || crate::ffi::handed_null(epoch) {
             return 0;
         }
         os::clock_elapsed_between(&*instant, &*epoch, unit)
@@ -242,7 +242,7 @@ pub unsafe extern "C" fn z_clock_advance_s(clock: *mut z_clock_t, duration: c_ul
 #[inline(never)]
 unsafe fn advance(clock: *mut z_clock_t, duration: c_ulong, unit: Unit) {
     let _ = guarded(|| {
-        if clock.is_null() {
+        if crate::ffi::handed_null(clock) {
             return Z_OK;
         }
         os::clock_advance(&mut *clock, unit, duration);
@@ -284,7 +284,7 @@ pub unsafe extern "C" fn z_time_now_as_str(
     buflen: c_ulong,
 ) -> *const core::ffi::c_char {
     guard_val(|| {
-        if buf.is_null() || buflen == 0 {
+        if buflen == 0 || crate::ffi::handed_null(buf) {
             return buf;
         }
         let now = z_time_now();
@@ -338,7 +338,7 @@ pub unsafe extern "C" fn z_time_elapsed_s(time: *mut z_time_t) -> c_ulong {
 #[inline(never)]
 unsafe fn wall_elapsed(time: *mut z_time_t, unit: Unit) -> c_ulong {
     guard_val(|| {
-        if time.is_null() {
+        if crate::ffi::handed_null(time) {
             return 0;
         }
         os::wall_elapsed(&*time, unit)

@@ -885,6 +885,23 @@ pub(crate) unsafe fn session_handle<'a>(
     held_at(val)
 }
 
+/// [`session_handle`] for a door of zenoh-pico's, which reads through the pointer it is handed:
+/// a null `zs` is `None` where the build answers it as a value and stops at the trap otherwise
+/// ([`crate::ffi::handed_null`]). A session copied past its drop (a null slot) is `None` in
+/// either build, as zenoh-pico reads a null count.
+///
+/// # Safety
+/// As [`session_handle`].
+#[inline]
+pub(crate) unsafe fn handed_session<'a>(
+    zs: *const z_loaned_session_t,
+) -> Option<&'a PicoSessionHandle> {
+    if crate::ffi::handed_null(zs) {
+        return None;
+    }
+    session_handle(zs)
+}
+
 /// The handle of a session a get is made on: `Z_ERR_NULL` when there is none,
 /// `_Z_ERR_SESSION_CLOSED` when it is closed, as pico's entry points answer both. One body every
 /// get calls, so the reading and its codes are not copied into each; a declaration reads its
@@ -897,7 +914,7 @@ pub(crate) unsafe fn session_handle<'a>(
 pub(crate) unsafe fn open_session_handle<'a>(
     zs: *const z_loaned_session_t,
 ) -> Result<&'a PicoSessionHandle, ZResult> {
-    let handle = session_handle(zs).ok_or(Z_ERR_NULL)?;
+    let handle = handed_session(zs).ok_or(Z_ERR_NULL)?;
     if handle.is_closed() {
         return Err(Z_ERR_SESSION_CLOSED);
     }
@@ -929,7 +946,7 @@ pub(crate) unsafe fn declaration_prologue<'a, 'k>(
     keyexpr: *const crate::abi::z_loaned_keyexpr_t,
     on_closed: OnClosed,
 ) -> Result<(&'a PicoSessionHandle, &'k str), ZResult> {
-    let handle = session_handle(zs).ok_or(Z_ERR_NULL)?;
+    let handle = handed_session(zs).ok_or(Z_ERR_NULL)?;
     if matches!(on_closed, OnClosed::Refuse) && handle.is_closed() {
         return Err(Z_ERR_SESSION_CLOSED);
     }
@@ -1236,7 +1253,7 @@ unsafe fn taken_config(
     zs: *mut z_owned_session_t,
     config: *mut z_moved_config_t,
 ) -> Result<crate::object_slot::Placed<ConfigState>, ZResult> {
-    if zs.is_null() || config.is_null() {
+    if crate::ffi::handed_null(zs) || config.is_null() {
         return Err(Z_ERR_NULL);
     }
     // Always-initialize the out-param (pico contract) before any fallible
@@ -3710,7 +3727,7 @@ mod coop_open_refusal_tests {
 #[no_mangle]
 pub unsafe extern "C" fn z_close(zs: *mut z_loaned_session_t, _options: *const c_void) -> ZResult {
     guarded(|| {
-        if zs.is_null() || (*zs)._val.is_null() {
+        if crate::ffi::handed_null(zs) || (*zs)._val.is_null() {
             return Z_ERR_NULL;
         }
         // A copy of a session kept past its drop finds its place vacant.
@@ -3783,6 +3800,10 @@ pub unsafe extern "C" fn z_session_take(dst: *mut z_owned_session_t, src: *mut z
 /// frees the `SessionState`.
 #[no_mangle]
 pub unsafe extern "C" fn z_session_drop(obj: *mut z_moved_session_t) {
+    // zenoh-pico's session drop reads through the pointer, where its other drops test it.
+    if crate::ffi::handed_null(obj) {
+        return;
+    }
     crate::abi::obj_drop(obj.cast(), <z_owned_session_t>::facts());
 }
 
@@ -3816,7 +3837,7 @@ pub unsafe extern "C" fn zp_start_read_task(
     zs: *mut z_loaned_session_t,
     _options: *const c_void,
 ) -> ZResult {
-    guarded(|| match session_handle(zs) {
+    guarded(|| match handed_session(zs) {
         // No thread of the library drives a session the application drives.
         #[cfg(not(feature = "engine-tokio"))]
         Some(handle) if handle.drive_thread.is_some() => crate::result::ZEXT_ERR_APP_DRIVEN,
@@ -3844,7 +3865,7 @@ fn read_task_start_code(started: Result<(), ReadTaskStartRefused>) -> ZResult {
 #[cfg(feature = "multi-thread")]
 #[no_mangle]
 pub unsafe extern "C" fn zp_stop_read_task(zs: *mut z_loaned_session_t) -> ZResult {
-    match session_handle(zs) {
+    match handed_session(zs) {
         Some(handle) => match handle.drive.stop_read_task() {
             Ok(()) => Z_OK,
             Err(_) => Z_EINVAL,
@@ -3928,7 +3949,7 @@ pub unsafe extern "C" fn zp_spin_once(zs: *const z_loaned_session_t) -> bool {
     // Upstream: `if (!z_session_is_closed(zs)) { return _z_runtime_spin_once(..); } return
     // false;`, so a closed session answers `false` like a null one. The engine answers the
     // rest: one that drives itself answers "alive", one the program steps runs the turn.
-    crate::ffi::guard_val(|| session_handle(zs).is_some_and(|handle| handle.drive.spin_once()))
+    crate::ffi::guard_val(|| handed_session(zs).is_some_and(|handle| handle.drive.spin_once()))
 }
 
 // --- the single-threaded entry points (pico `Z_FEATURE_MULTI_THREAD == 0`) --
@@ -3971,7 +3992,7 @@ pub struct zp_send_join_options_t {
 #[cfg(not(feature = "multi-thread"))]
 #[no_mangle]
 pub unsafe extern "C" fn zp_read_options_default(options: *mut zp_read_options_t) {
-    if !options.is_null() {
+    if !crate::ffi::handed_null(options) {
         (*options).single_read = false;
     }
 }
@@ -3995,7 +4016,7 @@ pub unsafe extern "C" fn zp_read(
 ) -> ZResult {
     guarded(|| {
         let single = !options.is_null() && (*options).single_read;
-        match session_handle(zs).map(|handle| handle.drive.read(single)) {
+        match handed_session(zs).map(|handle| handle.drive.read(single)) {
             Some(Ok(())) => Z_OK,
             _ => Z_ERR_SESSION_CLOSED,
         }
@@ -4008,7 +4029,7 @@ pub unsafe extern "C" fn zp_read(
 pub unsafe extern "C" fn zp_send_keep_alive_options_default(
     options: *mut zp_send_keep_alive_options_t,
 ) {
-    if !options.is_null() {
+    if !crate::ffi::handed_null(options) {
         (*options).__dummy = 0;
     }
 }
@@ -4022,7 +4043,7 @@ pub unsafe extern "C" fn zp_send_keep_alive(
     _options: *const zp_send_keep_alive_options_t,
 ) -> ZResult {
     guarded(
-        || match session_handle(zs).map(|handle| handle.drive.send_keep_alive()) {
+        || match handed_session(zs).map(|handle| handle.drive.send_keep_alive()) {
             Some(Ok(())) => Z_OK,
             _ => Z_ERR_SESSION_CLOSED,
         },
@@ -4033,7 +4054,7 @@ pub unsafe extern "C" fn zp_send_keep_alive(
 #[cfg(not(feature = "multi-thread"))]
 #[no_mangle]
 pub unsafe extern "C" fn zp_send_join_options_default(options: *mut zp_send_join_options_t) {
-    if !options.is_null() {
+    if !crate::ffi::handed_null(options) {
         (*options).__dummy = 0;
     }
 }
@@ -4069,7 +4090,7 @@ pub unsafe extern "C" fn zp_send_join(
 /// `_Z_ERR_SESSION_CLOSED` for a null or closed one.
 #[cfg(not(feature = "multi-thread"))]
 unsafe fn live_session_result(zs: *const z_loaned_session_t) -> ZResult {
-    match session_handle(zs) {
+    match handed_session(zs) {
         Some(handle) if !handle.drive.is_closed() => Z_OK,
         _ => Z_ERR_SESSION_CLOSED,
     }
@@ -4116,7 +4137,7 @@ pub unsafe extern "C" fn zp_batch_stop(zs: *const z_loaned_session_t) -> ZResult
 /// `zs` must be null or a live loaned session.
 #[inline(never)]
 unsafe fn batch_door(zs: *const z_loaned_session_t, step: BatchStep) -> ZResult {
-    guarded(|| match session_handle(zs) {
+    guarded(|| match handed_session(zs) {
         Some(handle) => {
             let engine = engine_ref(handle);
             if !engine.has_transport() {
@@ -4142,6 +4163,7 @@ mod batch_door_tests {
             let empty = z_owned_session_t::null_value();
             let loaned = z_session_loan(&empty);
             for door in [zp_batch_start, zp_batch_flush, zp_batch_stop] {
+                #[cfg(feature = "null-as-value")]
                 assert_eq!(door(core::ptr::null()), Z_ERR_SESSION_CLOSED);
                 assert_eq!(door(loaned), Z_ERR_SESSION_CLOSED);
             }
@@ -4185,7 +4207,7 @@ pub(crate) unsafe fn entity_global_id(
 pub unsafe extern "C" fn z_session_id(
     zs: *const z_loaned_session_t,
 ) -> crate::entity::z_entity_global_id_t {
-    crate::ffi::guard_val(|| match session_handle(zs) {
+    crate::ffi::guard_val(|| match handed_session(zs) {
         Some(handle) => entity_global_id(handle, 0),
         None => crate::entity::z_entity_global_id_t {
             zid: crate::zid::z_id_t::empty(),
@@ -4205,7 +4227,7 @@ pub unsafe extern "C" fn z_session_id(
 /// `zs` must be null or a live loaned session.
 #[no_mangle]
 pub unsafe extern "C" fn z_session_is_closed(zs: *const z_loaned_session_t) -> bool {
-    crate::ffi::guard_val(|| match session_handle(zs) {
+    crate::ffi::guard_val(|| match handed_session(zs) {
         Some(handle) => handle.drive.is_closed(),
         None => true,
     })
@@ -4550,7 +4572,7 @@ const _: () = assert!(
 /// `options` must be null or valid and writable.
 #[no_mangle]
 pub unsafe extern "C" fn z_subscriber_options_default(options: *mut z_subscriber_options_t) {
-    if !options.is_null() {
+    if !crate::ffi::handed_null(options) {
         // `options->allowed_origin = z_locality_default();` with the switch on.
         #[cfg(feature = "local-subscriber")]
         {
@@ -4573,7 +4595,7 @@ pub unsafe extern "C" fn z_subscriber_options_default(options: *mut z_subscriber
 /// `options` must be null or valid and writable.
 #[no_mangle]
 pub unsafe extern "C" fn z_open_options_default(options: *mut z_open_options_t) {
-    if !options.is_null() {
+    if !crate::ffi::handed_null(options) {
         *options = z_open_options_t {
             #[cfg(feature = "multi-thread")]
             auto_start_read_task: true,
@@ -4598,7 +4620,7 @@ pub unsafe extern "C" fn z_open_options_default(options: *mut z_open_options_t) 
 /// `options` must be null or valid and writable.
 #[no_mangle]
 pub unsafe extern "C" fn z_close_options_default(options: *mut z_close_options_t) {
-    if !options.is_null() {
+    if !crate::ffi::handed_null(options) {
         (*options).__dummy = 0;
     }
 }
@@ -4610,7 +4632,7 @@ pub unsafe extern "C" fn z_close_options_default(options: *mut z_close_options_t
 #[cfg(feature = "multi-thread")]
 #[no_mangle]
 pub unsafe extern "C" fn zp_task_read_options_default(options: *mut zp_task_read_options_t) {
-    if !options.is_null() {
+    if !crate::ffi::handed_null(options) {
         (*options).task_attributes = core::ptr::null_mut();
     }
 }
@@ -4622,7 +4644,7 @@ pub unsafe extern "C" fn zp_task_read_options_default(options: *mut zp_task_read
 #[cfg(feature = "multi-thread")]
 #[no_mangle]
 pub unsafe extern "C" fn zp_task_lease_options_default(options: *mut zp_task_lease_options_t) {
-    if !options.is_null() {
+    if !crate::ffi::handed_null(options) {
         (*options).task_attributes = core::ptr::null_mut();
     }
 }
@@ -4641,7 +4663,7 @@ pub unsafe extern "C" fn zp_task_lease_options_default(options: *mut zp_task_lea
 #[cfg(feature = "multi-thread")]
 #[no_mangle]
 pub unsafe extern "C" fn zp_read_task_is_running(zs: *const z_loaned_session_t) -> bool {
-    session_handle(zs).is_some_and(|handle| handle.drive.read_task_is_running())
+    handed_session(zs).is_some_and(|handle| handle.drive.read_task_is_running())
 }
 
 /// Whether the session's LEASE task is running (pico
@@ -5448,6 +5470,7 @@ mod session_place_tests {
     fn a_declaration_reads_the_session_then_the_key() {
         use crate::abi::z_view_keyexpr_t;
         use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
+        #[cfg(feature = "null-as-value")]
         use crate::result::Z_ERR_INVALID;
         // SAFETY: every pointer is to a live owned value of this frame, or null.
         unsafe {
@@ -5462,6 +5485,7 @@ mod session_place_tests {
                 let (_, read) = declaration_prologue(z_session_loan(&session), key, on_closed)
                     .expect("an open session and a canon key");
                 assert_eq!(read, "demo/prologue");
+                #[cfg(feature = "null-as-value")]
                 assert_eq!(
                     declaration_prologue(z_session_loan(&session), core::ptr::null(), on_closed)
                         .err(),
@@ -5481,6 +5505,7 @@ mod session_place_tests {
                 .err(),
                 Some(Z_ERR_SESSION_CLOSED)
             );
+            #[cfg(feature = "null-as-value")]
             assert_eq!(
                 declaration_prologue(
                     z_session_loan(&session),
@@ -5509,6 +5534,7 @@ mod open_session_handle_tests {
     fn no_session_is_refused_as_null() {
         // SAFETY: a null pointer, and a loaned session of this frame whose slot is null.
         unsafe {
+            #[cfg(feature = "null-as-value")]
             assert_eq!(
                 open_session_handle(core::ptr::null()).err(),
                 Some(Z_ERR_NULL)
@@ -5524,6 +5550,7 @@ mod open_session_handle_tests {
     /// No session is `Z_ERR_NULL` to a declaration whichever way it treats a close, before its
     /// key is read: a null key beside it is not judged. Turned red by `declaration_prologue`
     /// judging the key first.
+    #[cfg(feature = "null-as-value")]
     #[test]
     fn a_declaration_on_no_session_is_refused_as_null_before_its_key() {
         // SAFETY: null pointers, which the prologue reads as no session and no key.

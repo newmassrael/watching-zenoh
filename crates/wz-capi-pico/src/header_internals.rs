@@ -51,7 +51,7 @@ use crate::result::{ZResult, Z_ERR_NULL, Z_OK};
 #[no_mangle]
 pub unsafe extern "C" fn _z_cancellation_token_clear(ct: *mut c_void) {
     let _ = crate::ffi::guarded(|| {
-        if !ct.is_null() {
+        if !crate::ffi::handed_null(ct) {
             core::ptr::drop_in_place(
                 ct as *mut alloc::sync::Arc<crate::cancellation::CancellationToken>,
             );
@@ -83,7 +83,7 @@ pub unsafe extern "C" fn _z_cancellation_token_remove_on_cancel_handler(
     ct: *mut c_void,
     _handler_id: usize,
 ) -> ZResult {
-    if ct.is_null() {
+    if crate::ffi::handed_null(ct) {
         Z_ERR_NULL
     } else {
         Z_OK
@@ -102,7 +102,7 @@ pub unsafe extern "C" fn _z_cancellation_token_remove_on_cancel_handler(
 /// `notifier` must be null or point to two writable words.
 #[no_mangle]
 pub unsafe extern "C" fn _z_sync_group_notifier_drop(notifier: *mut [*mut c_void; 2]) {
-    if !notifier.is_null() {
+    if !crate::ffi::handed_null(notifier) {
         *notifier = [core::ptr::null_mut(); 2];
     }
 }

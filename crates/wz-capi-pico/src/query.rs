@@ -839,7 +839,7 @@ impl QueryView for QueryMarshal {
 /// # Safety
 /// `query` must be null or a pointer this crate handed to a query callback.
 unsafe fn query_marshal<'a>(query: *const z_loaned_query_t) -> Option<&'a QueryMarshal> {
-    if query.is_null() {
+    if crate::ffi::handed_null(query) {
         return None;
     }
     Some(&*(query as *const QueryMarshal))
@@ -1205,7 +1205,7 @@ crate::locality::locality_option_field!(z_queryable_options_t, allowed_origin, "
 /// `allowed_origin` of `Z_LOCALITY_ANY`.
 #[no_mangle]
 pub unsafe extern "C" fn z_queryable_options_default(options: *mut z_queryable_options_t) {
-    if !options.is_null() {
+    if !crate::ffi::handed_null(options) {
         (*options).complete = false;
         #[cfg(feature = "local-queryable")]
         {
@@ -1293,7 +1293,7 @@ const _: () = {
 /// Fill default reply options (pico `z_query_reply_options_default`).
 #[no_mangle]
 pub unsafe extern "C" fn z_query_reply_options_default(options: *mut z_query_reply_options_t) {
-    if options.is_null() {
+    if crate::ffi::handed_null(options) {
         return;
     }
     (*options).encoding = core::ptr::null_mut();
@@ -1345,7 +1345,7 @@ crate::option_fields::unstable_option_fields!(z_query_reply_del_options_t {
 pub unsafe extern "C" fn z_query_reply_del_options_default(
     options: *mut z_query_reply_del_options_t,
 ) {
-    if options.is_null() {
+    if crate::ffi::handed_null(options) {
         return;
     }
     (*options).congestion_control = Z_CONGESTION_CONTROL_BLOCK;
@@ -1371,7 +1371,7 @@ pub struct z_query_reply_err_options_t {
 pub unsafe extern "C" fn z_query_reply_err_options_default(
     options: *mut z_query_reply_err_options_t,
 ) {
-    if !options.is_null() {
+    if !crate::ffi::handed_null(options) {
         (*options).encoding = core::ptr::null_mut();
     }
 }
@@ -1655,7 +1655,7 @@ pub unsafe extern "C" fn z_query_parameters(
     parameters: *mut z_view_string_t,
 ) {
     let _ = guarded(|| {
-        if parameters.is_null() {
+        if crate::ffi::handed_null(parameters) {
             return Z_OK;
         }
         let (start, len) = match query_marshal(query) {
@@ -1709,9 +1709,10 @@ pub unsafe extern "C" fn z_query_payload(
 ///
 /// This is the accessor for the very flag [`z_query_reply`] gates on, so a C
 /// queryable can ask the same question the library asks before it rejects a
-/// reply with [`Z_ERR_KEYEXPR_NOT_MATCH`]. A null / spent query reports
-/// `MATCHING_QUERY`, the conservative answer (pico would dereference and
-/// crash).
+/// reply with [`Z_ERR_KEYEXPR_NOT_MATCH`]. A spent query reports
+/// `MATCHING_QUERY`, the conservative answer; so does a null one where the
+/// build answers a null as a value, and zenoh-pico reads through it, so
+/// otherwise it stops at the trap ([`crate::ffi::handed_null`]).
 #[no_mangle]
 pub unsafe extern "C" fn z_query_accepts_replies(
     query: *const z_loaned_query_t,
@@ -1949,7 +1950,7 @@ unsafe fn send_reply(
 pub unsafe extern "C" fn z_query_encoding(
     query: *const z_loaned_query_t,
 ) -> *const crate::encoding::z_loaned_encoding_t {
-    if query.is_null() {
+    if crate::ffi::handed_null(query) {
         return core::ptr::null();
     }
     let marshal = &*(query as *const QueryMarshal);
@@ -2589,6 +2590,7 @@ mod tests {
                 z_query_reply_del(query, other, core::ptr::null()),
                 Z_ERR_KEYEXPR_NOT_MATCH
             );
+            #[cfg(feature = "null-as-value")]
             assert_eq!(
                 z_query_reply_del(query, core::ptr::null(), core::ptr::null()),
                 Z_ERR_NULL
@@ -2606,22 +2608,25 @@ mod tests {
                 ),
                 Z_OK
             );
-            assert_eq!(
-                crate::bytes::z_bytes_copy_from_str(&mut payload, c"lost".as_ptr()),
-                Z_OK
-            );
-            assert_eq!(
-                z_query_reply_err(
-                    core::ptr::null(),
-                    crate::bytes::z_bytes_move(&mut payload),
-                    core::ptr::null()
-                ),
-                Z_ERR_INVALID
-            );
-            assert!(
-                !crate::bytes::z_internal_bytes_check(&payload),
-                "the refused reply's payload is consumed"
-            );
+            #[cfg(feature = "null-as-value")]
+            {
+                assert_eq!(
+                    crate::bytes::z_bytes_copy_from_str(&mut payload, c"lost".as_ptr()),
+                    Z_OK
+                );
+                assert_eq!(
+                    z_query_reply_err(
+                        core::ptr::null(),
+                        crate::bytes::z_bytes_move(&mut payload),
+                        core::ptr::null()
+                    ),
+                    Z_ERR_INVALID
+                );
+                assert!(
+                    !crate::bytes::z_internal_bytes_check(&payload),
+                    "the refused reply's payload is consumed"
+                );
+            }
         });
         assert_eq!(
             tap.seen,
@@ -3181,7 +3186,11 @@ mod tests {
     /// Declare queryables on `key` with closures that call nothing until the session refuses one,
     /// which is answered with the want of room: the session's queryable rows, all held, handed back
     /// to be let go of.
-    #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
+    #[cfg(all(
+        not(feature = "engine-tokio"),
+        feature = "peer",
+        feature = "null-as-value"
+    ))]
     fn fill_the_queryable_rows(
         session: &crate::session::z_owned_session_t,
         key: &z_loaned_keyexpr_t,
@@ -3218,7 +3227,11 @@ mod tests {
     }
 
     /// Let go of every queryable `held` holds.
-    #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
+    #[cfg(all(
+        not(feature = "engine-tokio"),
+        feature = "peer",
+        feature = "null-as-value"
+    ))]
     fn let_go_of_queryables(held: Vec<z_owned_queryable_t>) {
         for mut queryable in held {
             // SAFETY: a queryable declared and held by the caller, let go of once here.
@@ -3232,6 +3245,7 @@ mod tests {
     /// key declares. Turned red by a queryable kind that declares before the door's prologue
     /// judges the key, which answers `Z_ERR_SYSTEM_OUT_OF_MEMORY` for no key.
     #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
+    #[cfg(feature = "null-as-value")]
     #[test]
     fn a_queryable_judges_its_key_before_the_session_takes_a_row() {
         use crate::result::{Z_ERR_INVALID, Z_ERR_SYSTEM_OUT_OF_MEMORY};
@@ -3285,6 +3299,7 @@ mod tests {
     /// by a refusal of the declaration (`crate::door::declare`) that leaves the closure with the
     /// caller or drops it twice.
     #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
+    #[cfg(feature = "null-as-value")]
     #[test]
     fn a_queryables_door_consumes_its_closure_once_on_every_path() {
         use crate::result::{Z_ERR_INVALID, Z_ERR_SYSTEM_OUT_OF_MEMORY};

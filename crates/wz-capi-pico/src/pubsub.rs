@@ -941,7 +941,7 @@ pub struct z_timestamp_t {
 pub unsafe extern "C" fn z_sample_attachment(
     sample: *const z_loaned_sample_t,
 ) -> *const z_loaned_bytes_t {
-    if sample.is_null() {
+    if crate::ffi::handed_null(sample) {
         return core::ptr::null();
     }
     (*(sample as *const SampleMarshal)).attachment_view()
@@ -956,7 +956,7 @@ pub unsafe extern "C" fn z_sample_attachment(
 pub unsafe extern "C" fn z_sample_encoding(
     sample: *const z_loaned_sample_t,
 ) -> *const crate::encoding::z_loaned_encoding_t {
-    if sample.is_null() {
+    if crate::ffi::handed_null(sample) {
         return core::ptr::null();
     }
     (*(sample as *const SampleMarshal)).encoding_view()
@@ -971,7 +971,7 @@ pub unsafe extern "C" fn z_sample_encoding(
 pub unsafe extern "C" fn z_sample_timestamp(
     sample: *const z_loaned_sample_t,
 ) -> *const z_timestamp_t {
-    if sample.is_null() {
+    if crate::ffi::handed_null(sample) {
         return core::ptr::null();
     }
     (*(sample as *const SampleMarshal)).timestamp_view()
@@ -980,7 +980,7 @@ pub unsafe extern "C" fn z_sample_timestamp(
 /// The NTP64 time word of a timestamp (pico `z_timestamp_ntp64_time`).
 #[no_mangle]
 pub unsafe extern "C" fn z_timestamp_ntp64_time(ts: *const z_timestamp_t) -> u64 {
-    if ts.is_null() {
+    if crate::ffi::handed_null(ts) {
         0
     } else {
         (*ts).time
@@ -990,7 +990,7 @@ pub unsafe extern "C" fn z_timestamp_ntp64_time(ts: *const z_timestamp_t) -> u64
 /// The zid of a timestamp (pico `z_timestamp_id`).
 #[no_mangle]
 pub unsafe extern "C" fn z_timestamp_id(ts: *const z_timestamp_t) -> crate::zid::z_id_t {
-    if ts.is_null() {
+    if crate::ffi::handed_null(ts) {
         return crate::zid::z_id_t::empty();
     }
     (*ts).id
@@ -1428,7 +1428,7 @@ unstable_option_fields!(z_publisher_put_options_t {
 /// Fill default publisher-put options (pico `z_publisher_put_options_default`).
 #[no_mangle]
 pub unsafe extern "C" fn z_publisher_put_options_default(options: *mut z_publisher_put_options_t) {
-    if options.is_null() {
+    if crate::ffi::handed_null(options) {
         return;
     }
     *options = z_publisher_put_options_t {
@@ -1927,7 +1927,7 @@ const _: () = assert!(
 /// `block` is null or a publisher's owned or loaned block, whose handle stands while it is
 /// borrowed.
 pub(crate) unsafe fn publisher_at<'a>(block: *const c_void) -> Option<&'a PublisherHandle> {
-    if block.is_null() || block.cast::<*const u8>().read().is_null() {
+    if crate::ffi::handed_null(block) || block.cast::<*const u8>().read().is_null() {
         return None;
     }
     // SAFETY: the caller's: a live block holds a handle, its first word not null.
@@ -2018,7 +2018,7 @@ pub struct z_moved_subscriber_t {
 }
 
 impl z_owned_subscriber_t {
-    #[cfg(test)]
+    #[cfg(all(test, feature = "null-as-value"))]
     #[inline]
     fn null_value() -> Self {
         Self {
@@ -2470,6 +2470,7 @@ mod put_options_tests {
     /// A session's put consumes its payload and its options' moved attachment on every path, as
     /// pico's drops all three whatever the write answered: refused for no session, and refused
     /// for no payload, the attachment is spent either way.
+    #[cfg(feature = "null-as-value")]
     #[test]
     fn a_refused_put_spends_its_payload_and_its_attachment() {
         use super::{z_put, z_put_options_default, z_put_options_t};
@@ -2516,6 +2517,7 @@ mod put_options_tests {
     /// its sibling, refuse what names no session or no publisher; a publisher's put spends its
     /// payload before it reads the handle, and refuses a missing payload before that. Turned red
     /// by the publisher's body reading the handle before the payload.
+    #[cfg(feature = "null-as-value")]
     #[test]
     fn the_shared_write_bodies_refuse_a_missing_session_or_publisher() {
         use super::{
@@ -3103,7 +3105,7 @@ pub struct z_publisher_delete_options_t {
 /// `options` must be null or valid and writable.
 #[no_mangle]
 pub unsafe extern "C" fn z_put_options_default(options: *mut z_put_options_t) {
-    if options.is_null() {
+    if crate::ffi::handed_null(options) {
         return;
     }
     *options = z_put_options_t {
@@ -3128,7 +3130,7 @@ pub unsafe extern "C" fn z_put_options_default(options: *mut z_put_options_t) {
 /// `options` must be null or valid and writable.
 #[no_mangle]
 pub unsafe extern "C" fn z_delete_options_default(options: *mut z_delete_options_t) {
-    if options.is_null() {
+    if crate::ffi::handed_null(options) {
         return;
     }
     *options = z_delete_options_t {
@@ -3154,7 +3156,7 @@ pub unsafe extern "C" fn z_delete_options_default(options: *mut z_delete_options
 pub unsafe extern "C" fn z_publisher_delete_options_default(
     options: *mut z_publisher_delete_options_t,
 ) {
-    if options.is_null() {
+    if crate::ffi::handed_null(options) {
         return;
     }
     *options = z_publisher_delete_options_t {
@@ -3420,7 +3422,7 @@ unsafe fn session_write(
         }
         #[cfg(not(feature = "switch-doors"))]
         let _ = links;
-        let Some(state) = session_handle(zs) else {
+        let Some(state) = crate::session::handed_session(zs) else {
             return Z_ERR_NULL;
         };
         let Some(ke) = keyexpr_str(keyexpr) else {
@@ -3639,7 +3641,7 @@ crate::locality::locality_option_field!(
 /// and wrong for the priority; nothing showed it while the declare ignored them.
 #[no_mangle]
 pub unsafe extern "C" fn z_publisher_options_default(options: *mut z_publisher_options_t) {
-    if options.is_null() {
+    if crate::ffi::handed_null(options) {
         return;
     }
     *options = z_publisher_options_t {
@@ -3714,7 +3716,7 @@ pub(crate) unsafe fn declare_publisher_on(
     options: *const z_publisher_options_t,
     links: DoorLinks,
 ) -> ZResult {
-    if publisher.is_null() {
+    if crate::ffi::handed_null(publisher) {
         return Z_ERR_NULL;
     }
     // SAFETY: the caller's: `publisher` is a writable owned block, nulled as every declaring door
@@ -3979,7 +3981,7 @@ crate::abi::retire_doors! {
 pub unsafe extern "C" fn z_sample_keyexpr(
     sample: *const z_loaned_sample_t,
 ) -> *const z_loaned_keyexpr_t {
-    if sample.is_null() {
+    if crate::ffi::handed_null(sample) {
         return core::ptr::null();
     }
     let marshal = &*(sample as *const SampleMarshal);
@@ -3991,7 +3993,7 @@ pub unsafe extern "C" fn z_sample_keyexpr(
 pub unsafe extern "C" fn z_sample_payload(
     sample: *const z_loaned_sample_t,
 ) -> *const z_loaned_bytes_t {
-    if sample.is_null() {
+    if crate::ffi::handed_null(sample) {
         return core::ptr::null();
     }
     let marshal = &*(sample as *const SampleMarshal);
@@ -4010,12 +4012,14 @@ pub unsafe extern "C" fn z_sample_payload(
 /// (`z_delete` rides pico's `Z_FEATURE_PUBLICATION` gate and is still not
 /// exported), which left a hole the moment the two planes composed.
 ///
-/// A null / spent sample reports `Z_SAMPLE_KIND_PUT`, which is pico's own
-/// `Z_SAMPLE_KIND_DEFAULT` (pico would dereference and crash).
+/// A spent sample reports `Z_SAMPLE_KIND_PUT`, which is pico's own
+/// `Z_SAMPLE_KIND_DEFAULT`; so does a null one where the build answers a null
+/// as a value, and zenoh-pico reads through it, so otherwise it stops at the
+/// trap ([`crate::ffi::handed_null`]).
 #[no_mangle]
 pub unsafe extern "C" fn z_sample_kind(sample: *const z_loaned_sample_t) -> z_sample_kind_t {
     crate::ffi::guard_val(|| {
-        if sample.is_null() {
+        if crate::ffi::handed_null(sample) {
             return Z_SAMPLE_KIND_PUT;
         }
         sample_kind_of((*(sample as *const SampleMarshal)).parts().kind)
@@ -4089,11 +4093,11 @@ pub unsafe extern "C" fn z_entity_global_id_new(
     eid: u32,
 ) -> ZResult {
     crate::ffi::guarded(|| {
-        if gid.is_null() {
+        if crate::ffi::handed_null(gid) {
             return crate::result::Z_ERR_NULL;
         }
         *gid = crate::entity::z_entity_global_id_t {
-            zid: if zid.is_null() {
+            zid: if crate::ffi::handed_null(zid) {
                 crate::zid::z_id_t::empty()
             } else {
                 *zid
@@ -4114,7 +4118,7 @@ pub unsafe extern "C" fn z_source_info_new(
     source_sn: u32,
 ) -> z_source_info_t {
     crate::ffi::guard_val(|| z_source_info_t {
-        _source_id: if source_id.is_null() {
+        _source_id: if crate::ffi::handed_null(source_id) {
             z_source_info_t::empty()._source_id
         } else {
             *source_id
@@ -4132,7 +4136,7 @@ pub unsafe extern "C" fn z_source_info_id(
     info: *const z_source_info_t,
 ) -> crate::entity::z_entity_global_id_t {
     crate::ffi::guard_val(|| {
-        if info.is_null() {
+        if crate::ffi::handed_null(info) {
             z_source_info_t::empty()._source_id
         } else {
             (*info)._source_id
@@ -4147,7 +4151,7 @@ pub unsafe extern "C" fn z_source_info_id(
 #[no_mangle]
 pub unsafe extern "C" fn z_source_info_sn(info: *const z_source_info_t) -> u32 {
     crate::ffi::guard_val(|| {
-        if info.is_null() {
+        if crate::ffi::handed_null(info) {
             0
         } else {
             (*info)._source_sn
@@ -4264,7 +4268,7 @@ pub unsafe extern "C" fn z_sample_priority(sample: *const z_loaned_sample_t) -> 
 /// null check is the part that must not be forgotten, and a shared reader is
 /// how it stops being per-accessor discipline.
 unsafe fn sample_marshal<'a>(sample: *const z_loaned_sample_t) -> Option<&'a SampleMarshal> {
-    if sample.is_null() {
+    if crate::ffi::handed_null(sample) {
         return None;
     }
     Some(&*(sample as *const SampleMarshal))
@@ -5805,13 +5809,16 @@ mod tests {
         assert!(carried.is_null(), "no encoding carried, none handed out");
     }
 
+    #[cfg(feature = "null-as-value")]
     unsafe extern "C" fn never_called(_: *const z_loaned_sample_t, _: *mut c_void) {}
 
+    #[cfg(feature = "null-as-value")]
     unsafe extern "C" fn count_drop(context: *mut c_void) {
         *(context as *mut usize) += 1;
     }
 
     /// A moved sample closure whose drop counts into `drops`.
+    #[cfg(feature = "null-as-value")]
     fn counted_closure(drops: &mut usize) -> z_moved_closure_sample_t {
         z_moved_closure_sample_t {
             _this: z_owned_closure_sample_t {
@@ -5827,6 +5834,7 @@ mod tests {
     /// null, through either door. The owned door with no place to write its subscriber refuses
     /// before taking the closure, which stays the caller's, and a missing closure is refused by
     /// both.
+    #[cfg(feature = "null-as-value")]
     #[test]
     fn both_subscriber_doors_take_the_closure_and_refuse_alike() {
         let mut out = z_owned_subscriber_t::null_value();

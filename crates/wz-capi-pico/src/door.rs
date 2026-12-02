@@ -168,10 +168,10 @@ pub(crate) unsafe fn declare(
     callback: *mut c_void,
     options: *const c_void,
 ) -> ZResult {
-    if !row.background && out.is_null() {
+    if !row.background && crate::ffi::handed_null(out) {
         return Z_ERR_NULL;
     }
-    if row.takes_closure && callback.is_null() {
+    if row.takes_closure && crate::ffi::handed_null(callback) {
         return Z_ERR_NULL;
     }
     if !row.background {
@@ -304,9 +304,12 @@ unsafe fn declare_entity(
     let ((handle, ke), links) = match prologue {
         Ok(found) => found,
         Err(code) => {
-            // SAFETY: the caller's: `callback` is null or a valid moved closure, which lies as the
-            // block every closure shares.
-            unsafe { crate::abi::closure_drop(callback.cast()) };
+            // A kind with no closure is handed none: only a closure handed is let go of here.
+            if !callback.is_null() {
+                // SAFETY: the caller's: `callback` is a valid moved closure, which lies as the
+                // block every closure shares.
+                unsafe { crate::abi::closure_drop(callback.cast()) };
+            }
             return Err(code);
         }
     };
@@ -434,6 +437,7 @@ mod tests {
 
     /// An owned door with no out-parameter, and a door that moves a closure in with none, are
     /// refused before the kind is asked. Turned red by a body that asks the kind first.
+    #[cfg(feature = "null-as-value")]
     #[test]
     fn a_door_refused_for_its_arguments_asks_no_kind() {
         let asked = ASKED.load(Ordering::SeqCst);
@@ -546,6 +550,7 @@ mod tests {
     }
 
     /// An order no test reaches: a door whose session refuses asks for none.
+    #[cfg(feature = "null-as-value")]
     unsafe fn never_ordered(
         _callback: *mut c_void,
         _options: *const c_void,
@@ -556,6 +561,7 @@ mod tests {
     }
 
     /// Facts of a kind no session reaches in these tests.
+    #[cfg(feature = "null-as-value")]
     static UNREACHED: EntityFacts = EntityFacts {
         own: OwnPrefix::NonWild,
         on_callers_key: true,
@@ -565,12 +571,15 @@ mod tests {
         order: never_ordered,
     };
 
+    #[cfg(feature = "null-as-value")]
     static CLOSURE_DROPS: AtomicUsize = AtomicUsize::new(0);
 
+    #[cfg(feature = "null-as-value")]
     unsafe extern "C" fn count_drop(_context: *mut c_void) {
         CLOSURE_DROPS.fetch_add(1, Ordering::SeqCst);
     }
 
+    #[cfg(feature = "null-as-value")]
     unsafe extern "C" fn never_called() {}
 
     /// A door of a kind whose handle is its row, refused by its session (null here) before its
@@ -578,6 +587,7 @@ mod tests {
     /// left null; the owned block is left null, and a background door, handed none, writes
     /// nothing. Turned red by a body that asks the kind's order first, leaves the closure the
     /// caller's, or writes a handle for a refusal.
+    #[cfg(feature = "null-as-value")]
     #[test]
     fn an_entity_door_its_session_refuses_drops_the_closure_and_writes_no_handle() {
         let owned = DeclareRow {
