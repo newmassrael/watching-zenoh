@@ -86,11 +86,12 @@ the decision kept in `wz_session_core::admission_retry` so both engines read one
 - The groups' rows and the session's own subscribers are sent the put once, as now: a group's
   stage queues what it is handed, and the retry is a statement about the links' room.
 
-Which faces still owe the frame is a column of the face table, as the take's mark of the faces
-it found up is (`DirectFace::up_at_take`): each face keeps the number of the take of a retried
-put it had no room for, and a pass after the first visits the faces whose mark is that take. No
-list is made on the heap, and two puts never read each other's marks, since takes are numbered
-once each.
+Which faces still owe the frame is a set of the face table's places on the publisher's stack
+(`FaceSlots`, the set a droppable publish's drops are kept in), filled by a pass with the faces
+that had no room and read by the next. A column of the face table would serve one publish at a
+time: two publishers on two threads retrying at once would write each other's marks. No list is
+made on the heap, and the pass after the first still visits only faces the take found up
+(`DirectFace::up_at_take`).
 
 **Where.** The arm whose faces' legs are sent apart (`wz_face_places`) of a build that takes
 faces on its ports (`listen`), the release form: that is where a link's owed bytes are written
