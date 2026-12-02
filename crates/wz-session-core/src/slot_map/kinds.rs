@@ -21,6 +21,11 @@ use super::{
 };
 use crate::bounded::{BoundedVec, LaidOut, SeqPlace, Storage, TableLender, ZeroEmpty, ZeroSeqs};
 
+mod erased;
+
+pub(crate) use erased::Column;
+pub use erased::Headed;
+
 /// The rows of the kinds whose bits are `SERVES` of a table of several kinds ([`KindSlots`]), at most
 /// `N` of them, each at a place the table's slot of it names. A place holds its row or none: the
 /// tag lies in the row's niche, so a place is as large as its row where the row has one (the
@@ -55,18 +60,31 @@ impl<T, const SERVES: u16, const N: usize, P: Storage> KindColumn<T, SERVES, N, 
     pub fn vacant(&mut self) -> Option<(u16, &mut Option<T>)> {
         let free = self.places.iter().position(Option::is_none);
         let at = match free {
-            Some(at) => at,
-            None => {
-                let at = self.places.iter().count();
-                if at >= MAX_SLOTS || !self.places.room_for_one() {
-                    return None;
-                }
-                self.places.push(None).ok()?;
-                at
-            }
+            Some(at) => u16::try_from(at).ok()?,
+            None => self.add_place()?,
         };
-        let place = u16::try_from(at).ok()?;
-        Some((place, self.places.get_mut(at)?))
+        Some((at, self.places.get_mut(usize::from(at))?))
+    }
+
+    /// A free place made after the last one, its index: `None`, nothing made, when the column has
+    /// no room for one, or holds as many as a slot can name.
+    fn add_place(&mut self) -> Option<u16> {
+        let at = self.places.placed();
+        if at >= MAX_SLOTS || !self.places.room_for_one() {
+            return None;
+        }
+        let at = u16::try_from(at).ok()?;
+        self.places.push(None).ok()?;
+        Some(at)
+    }
+
+    /// The column's descriptor whose reads hand each row's head ([`Column::heads`]): a read by
+    /// place of a column of any kind, one body for every kind.
+    pub(crate) fn heads(&self) -> Column<'_, T::Head>
+    where
+        T: Headed,
+    {
+        Column::heads(&self.places)
     }
 
     /// Free the place `at` and hand back the row it held, if it held one.

@@ -91,8 +91,8 @@ use crate::registry_error::RegisterError;
 use crate::row_callback::{Listener, ListenerCall, ListenerKind, RowCallback};
 use crate::sink::RowAccess;
 use crate::slot_map::{
-    ColumnRows, Handle, KindColumn, KindMask, KindSlots, Removal, SlotMap, SlotMetaRows, SlotRows,
-    Slots, Vacant,
+    Column, ColumnRows, Handle, Headed, KindColumn, KindMask, KindSlots, Removal, SlotMap,
+    SlotMetaRows, SlotRows, Slots, Vacant,
 };
 use crate::wire_id::{EntityId, ExprId, RequestId};
 use crate::wire_key::MappedId;
@@ -1188,6 +1188,14 @@ pub struct SubscriberRow<Key, Cb> {
     callback: Cb,
 }
 
+impl<Key, Cb> Headed for SubscriberRow<Key, Cb> {
+    type Head = EntityHead<Key>;
+
+    fn head(&self) -> &EntityHead<Key> {
+        &self.head
+    }
+}
+
 impl<Key, Cb> SubscriberRow<Key, Cb> {
     /// What it keeps of its entity.
     pub fn head(&self) -> &EntityHead<Key> {
@@ -2000,14 +2008,19 @@ impl<F: RowCallbacks, P: Storage> Entities<F, P> {
 
     /// What the row at `place` of `kind`'s column keeps of its entity.
     // Out of line: the one read of a row's head by its kind, which every walk and lookup of the
-    // relation calls.
+    // relation calls; the kind picks a column's descriptor and one read serves every kind.
     #[inline(never)]
     fn head_at(&self, kind: ListenerKind, place: u16) -> Option<&EntityHead<P::Key>> {
+        self.heads(kind).get(place)
+    }
+
+    /// The descriptor of `kind`'s column whose reads hand each row's head.
+    fn heads(&self, kind: ListenerKind) -> Column<'_, EntityHead<P::Key>> {
         match kind {
-            ListenerKind::Samples => Some(&self.samples.row(place)?.head),
-            ListenerKind::Tokens => Some(&self.tokens.row(place)?.head),
-            ListenerKind::Token => Some(&self.token.row(place)?.head),
-            ListenerKind::Queries => Some(&self.queries.row(place)?.head),
+            ListenerKind::Samples => self.samples.heads(),
+            ListenerKind::Tokens => self.tokens.heads(),
+            ListenerKind::Token => self.token.heads(),
+            ListenerKind::Queries => self.queries.heads(),
         }
     }
 
@@ -3719,16 +3732,20 @@ impl<K, R: KeyedRow, const N: usize, P: Storage> EntityPlace<'_, K, R, N, P> {
     }
 }
 
-/// What the admission of an entity of any kind to the relation of entities reads and moves
-/// ([`Self::admit`]): the relation's slots, the keys, the declarations and the ids, and the
-/// subscribers' epoch. Its row's column is not among them: the one admission of every kind takes
-/// the slot that names the row's place, and the caller writes the row there.
+/// The admission of an entity of any kind to the relation of entities ([`Self::admit`]): what it
+/// reads and moves, the keys, the declarations and the ids, and the subscribers' epoch, and what is
+/// declared, its kind, its key as given, the form it asks and its row's facts. The relation's
+/// slots and its row's column are not among them: the one admission of every kind is handed the
+/// slots and the place it takes a slot naming, and the caller writes the row there.
 struct EntityAdmission<'a, P: Storage> {
-    slots: &'a mut EntitySlots<P>,
     keys: &'a P::Keys,
     keyexprs: &'a Keyexprs<P>,
     ids: &'a mut EntityIds,
     epoch: &'a mut u64,
+    kind: ListenerKind,
+    text: &'a str,
+    form: KeyForm,
+    facts: RowFacts,
 }
 
 /// An admission refused ([`EntityAdmission::admit`]): why, and the hold it could not give back
@@ -3739,8 +3756,8 @@ type AdmitRefused = (RegisterError, HeldKeyexprs);
 type Admitted<P> = (SubscriberHandle, EntityHead<<P as Storage>::Key>);
 
 impl<P: Storage> EntityAdmission<'_, P> {
-    /// Admit an entity of `kind` on `text`, as `form` asks, whose row keeps `facts` and is to lie at
-    /// `place` of its kind's column, its kind's room read by the caller: its key kept, a slot taken
+    /// Admit the entity to `slots`, its row to lie at `place` of its kind's column, its kind's room
+    /// read by the caller: its key kept, a slot taken
     /// that names the place, an id minted and the declarations its key names held, each once; then
     /// what its row keeps of it, for the caller to write with its callback. The first refusal met
     /// gives back what was taken before it, the slot, the id and the holds, as
@@ -3749,20 +3766,19 @@ impl<P: Storage> EntityAdmission<'_, P> {
     // Of no row type: the one admission of every kind, the kind as data.
     #[inline(never)]
     fn admit(
-        self,
-        kind: ListenerKind,
+        &mut self,
+        slots: &mut EntitySlots<P>,
         place: u16,
-        text: &str,
-        form: KeyForm,
-        facts: RowFacts,
     ) -> Result<Admitted<P>, AdmitRefused> {
-        let Self {
-            slots,
-            keys,
-            keyexprs,
-            ids,
-            epoch,
-        } = self;
+        let (keys, keyexprs, kind, text, form, facts) = (
+            self.keys,
+            self.keyexprs,
+            self.kind,
+            self.text,
+            self.form,
+            self.facts,
+        );
+        let (ids, epoch) = (&mut *self.ids, &mut *self.epoch);
         let refused = |why| (why, (None, None));
         let room = slots.len() < slots.capacity();
         let admitted = admit_key(keys, keyexprs, Some(&*ids), room, text, form).map_err(refused)?;
@@ -4324,14 +4340,17 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let Some((place, vacant)) = column.vacant() else {
             return Err(Refused::new(RegisterError::TableFull, callback));
         };
-        let admission = EntityAdmission {
-            slots,
+        let mut admission = EntityAdmission {
             keys: &self.keys,
             keyexprs: &self.keyexprs,
             ids: &mut self.next_entity,
             epoch: &mut self.subscriber_epoch,
+            kind,
+            text: key,
+            form,
+            facts,
         };
-        match admission.admit(kind, place, key, form, facts) {
+        match admission.admit(slots, place) {
             Ok((handle, head)) => {
                 let row = vacant.insert(SubscriberRow { head, callback });
                 Ok(Declared {
@@ -4375,16 +4394,17 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             subscriber_epoch,
             ..
         } = self;
-        let placed = entities.place_with(callback, |slots, place| {
-            EntityAdmission {
-                slots,
-                keys,
-                keyexprs,
-                ids: next_entity,
-                epoch: subscriber_epoch,
-            }
-            .admit(kind, place, key, form, facts)
-        });
+        let mut admission = EntityAdmission {
+            keys,
+            keyexprs,
+            ids: next_entity,
+            epoch: subscriber_epoch,
+            kind,
+            text: key,
+            form,
+            facts,
+        };
+        let placed = entities.place_with(callback, |slots, place| admission.admit(slots, place));
         match placed {
             Ok((handle, head)) => Ok(Declared {
                 handle,
@@ -4874,6 +4894,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// table's name says, read from that kind's column whichever kind it is: `None` for a row that
     /// stands no more, a row of another kind, and a table that holds no entity (the key
     /// expressions, the write filters).
+    // Out of line: the one read of an entity's head by its row's word, which every door that
+    // names an entity by its row calls.
+    #[inline(never)]
     fn entity_row(&self, row: DeclaredRow) -> Option<&EntityHead<P::Key>> {
         let kind = row.table.listener()?;
         // A kind the tables keep no row of names none, read before the relation is.

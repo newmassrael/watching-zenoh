@@ -356,3 +356,36 @@ fn a_place_is_as_large_as_its_row() {
         2 * core::mem::size_of::<(u64, bool)>()
     );
 }
+
+/// A free place is the first one that holds no row, else one made after the last: a place left
+/// unwritten is still free, a place written is not, and a column with no room makes none. Turned
+/// red by `KindColumn::vacant` handing a place that holds a row or passing a free one, or by
+/// `KindColumn::add_place` making a place past the column's room.
+#[test]
+fn a_free_place_is_the_first_unheld_else_one_made_after_the_last() {
+    let drops = Rc::new(Cell::new(0));
+    let mut column = KindColumn::<Row, ALONE, 2, Static>::new();
+    let (first, _) = column.vacant().expect("a place made");
+    assert_eq!(first, 0);
+    let (again, place) = column.vacant().expect("the place still free");
+    assert_eq!(again, 0, "an unwritten place is still free");
+    *place = Some(row(7, &drops));
+    assert_eq!(
+        value(column.row(0)),
+        Some(7),
+        "the row where it was written"
+    );
+    let (second, place) = column.vacant().expect("a second place made");
+    assert_eq!(second, 1);
+    *place = Some(row(8, &drops));
+    assert!(column.vacant().is_none(), "a full column makes no place");
+    drop(column.give(0));
+    assert_eq!(
+        column.vacant().map(|(at, _)| at),
+        Some(0),
+        "the place a row left is found again"
+    );
+    assert_eq!(drops.get(), 1);
+    drop(column);
+    assert_eq!(drops.get(), 2, "the row left is dropped with its column");
+}

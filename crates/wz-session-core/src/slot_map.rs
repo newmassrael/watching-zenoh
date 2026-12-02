@@ -1120,6 +1120,10 @@ pub trait RowColumn<T> {
     /// A column of no rows.
     fn empty() -> Self;
 
+    /// How many places the column has made: its rows, free places among them, which a read by
+    /// place reaches below.
+    fn placed(&self) -> usize;
+
     /// The row at `at`.
     fn get(&self, at: usize) -> Option<&T>;
 
@@ -1186,6 +1190,10 @@ impl<T, const N: usize, P: Storage> RowColumn<T> for BoundedVec<T, N, P> {
 
     fn empty() -> Self {
         Self::default()
+    }
+
+    fn placed(&self) -> usize {
+        <[T]>::len(self)
     }
 
     fn get(&self, at: usize) -> Option<&T> {
@@ -1368,6 +1376,10 @@ impl<T> RowColumn<T> for Chunked<T> {
             chunks: alloc::vec::Vec::new(),
             len: 0,
         }
+    }
+
+    fn placed(&self) -> usize {
+        self.len
     }
 
     fn get(&self, at: usize) -> Option<&T> {
@@ -2363,7 +2375,8 @@ fn lend_columns(
 }
 
 mod kinds;
-pub use kinds::{ColumnIter, ColumnRows, KindColumn, KindSlots, SlotMetaRows};
+pub(crate) use kinds::Column;
+pub use kinds::{ColumnIter, ColumnRows, Headed, KindColumn, KindSlots, SlotMetaRows};
 
 #[cfg(test)]
 mod tests;
