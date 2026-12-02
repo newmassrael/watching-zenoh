@@ -189,6 +189,7 @@ fn in_quiet_wait(session: &Engine) -> bool {
 }
 
 /// The least time a read task's quiet wait is to have before it a test's read is made behind it.
+#[cfg(feature = "concurrent-reads")]
 const REST_LEFT_MS: usize = 1_000;
 
 /// Wait until the read task of `session` begins a quiet wait bounded at [`REST_LEFT_MS`] at least,
@@ -197,6 +198,7 @@ const REST_LEFT_MS: usize = 1_000;
 /// be about to end (its bound reached, a KeepAlive due), whose whole turn then holds the faces' read
 /// slots and hands the session's buffer back, so a read made then leads rather than waits behind;
 /// so may a short wait.
+#[cfg(feature = "concurrent-reads")]
 fn until_fresh_rest_wait(session: &Engine) {
     let before = begun(session);
     until_reporting(
@@ -1341,6 +1343,7 @@ fn a_link_a_step_ends_is_looked_at_in_that_turn() {
 /// holding the buffer and wakes no read behind it (`HandBack::handed_back` in `turn_rows`), which
 /// leaves the program's read asleep for its bound (`behind_woken` unmoved), or by a read that
 /// gathers a copy of the waits beside the task's (`behind_reads` unmoved).
+#[cfg(feature = "concurrent-reads")]
 #[test]
 fn a_program_read_behind_the_read_task_is_served_by_its_next_pass() {
     let (listener, endpoint) = listening(|config| {
@@ -1406,6 +1409,7 @@ fn a_program_read_behind_the_read_task_is_served_by_its_next_pass() {
 /// before the stop. Turned red by a run that ends holding the buffer (`turn_rows`'s hand-back
 /// once `again` is false), which leaves the read asleep for its bound (`behind_woken` unmoved)
 /// and the next read behind a reader that no longer runs.
+#[cfg(feature = "concurrent-reads")]
 #[test]
 fn a_read_behind_the_read_task_leads_once_the_task_stops() {
     let (listener, endpoint) = listening(|config| {
@@ -1443,6 +1447,79 @@ fn a_read_behind_the_read_task_leads_once_the_task_stops() {
         listener.takes.behind_reads.load(Ordering::SeqCst),
         behind,
         "the read leads: it waits behind no read"
+    );
+    assert!(
+        listener.takes.polls.load(Ordering::SeqCst) > polls,
+        "it waits on the links itself"
+    );
+    drop(peer);
+}
+
+/// Where reads do not run beside each other, a program's read made while the read task waits reads
+/// nothing and answers at once, not at its bound, and the task goes on reading the faces: the put
+/// after it is heard. Once the task stops, a program's step reads again: the task let the claim go
+/// with its run. CONTROL: the put is heard. Turned red by a program's read that takes no claim
+/// (`CoopEngine::read_direct`), which waits on the links or behind the task for its bound and
+/// leaves `reads_refused` unmoved, or by a task that holds the claim past its run, whose step after
+/// the stop reads nothing.
+#[cfg(not(feature = "concurrent-reads"))]
+#[test]
+fn a_read_while_the_task_reads_reads_nothing() {
+    let (listener, endpoint) = listening(|config| {
+        config.idle_wait_ms = 60_000;
+        config.lease_ms = 60_000;
+    });
+    let heard = Arc::new(AtomicUsize::new(0));
+    let count = heard.clone();
+    listener
+        .declare_entity_on_wire(
+            QUIET,
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: {
+                    SubscriberSink::shared(move |_sample: &dyn SampleView| {
+                        count.fetch_add(1, Ordering::SeqCst);
+                    })
+                },
+            },
+        )
+        .expect("the listener declares the subscriber");
+    let peer = client(&endpoint, 0xc5);
+    until_known(&peer);
+    until("the listener's face found quiet", || {
+        listener.quiet_faces() == 1
+    });
+    until("the read task waiting", || in_quiet_wait(&listener));
+    let refused = listener.takes.reads_refused.load(Ordering::SeqCst);
+    let started = Instant::now();
+    assert!(
+        SessionDrive::read(&*listener, false).is_ok(),
+        "the program's read answers the session open"
+    );
+    let took = started.elapsed();
+    assert!(
+        took < Duration::from_secs(10),
+        "the program's read waited ({took:?}) rather than reading nothing"
+    );
+    assert_eq!(
+        listener.takes.reads_refused.load(Ordering::SeqCst) - refused,
+        1,
+        "the program's read found the read task the session's reader"
+    );
+    put(&peer);
+    until("CONTROL: the put heard by the read task", || {
+        heard.load(Ordering::SeqCst) == 1
+    });
+    SessionDrive::stop_read_task(&*listener).expect("the read task stops");
+    let refused = listener.takes.reads_refused.load(Ordering::SeqCst);
+    let polls = listener.takes.polls.load(Ordering::SeqCst);
+    SessionDrive::step_once(&*listener, 10).expect("a step once the task stopped");
+    assert_eq!(
+        listener.takes.reads_refused.load(Ordering::SeqCst),
+        refused,
+        "the step after the stop reads: the task let the claim go"
     );
     assert!(
         listener.takes.polls.load(Ordering::SeqCst) > polls,

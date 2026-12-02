@@ -49,6 +49,7 @@ wz-lock = [
     "abi/advanced-time-grammar",
     "abi/app-transport",
     "abi/clock-source",
+    "abi/concurrent-reads",
     "abi/config-document",
     "abi/config-limits",
     "abi/config-policy",

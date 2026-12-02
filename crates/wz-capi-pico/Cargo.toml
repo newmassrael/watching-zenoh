@@ -140,6 +140,7 @@ default = [
     "link-admission",
     "accept-cookie",
     "face-send-places",
+    "concurrent-reads",
     "scout-group-socket",
     "scout-rx-verdicts",
 ]
@@ -933,6 +934,16 @@ accept-cookie = ["peer", "wz-capi-core?/accept-cookie", "wz-capi-coop?/accept-co
 # multi-threaded library (`multi-thread`) keeps each face's place whatever is named. The tokio
 # engine's runtime sends whatever is named, so it selects neither engine.
 face-send-places = ["peer", "wz-capi-core?/face-send-places", "wz-capi-coop?/face-send-places"]
+# `concurrent-reads`: reads of one session from several threads at once (`wz-capi-coop`'s
+# `concurrent-reads`): a `zp_read` beside the read task, or beside another thread's, waits behind
+# the read under way and is served by its pass. Off, as zenoh-pico runs one read task a session and
+# reads its transport's buffer under no lock (`vendor/zenoh-pico/src/transport/unicast/read.c` @
+# `z_result_t _zp_unicast_read(`), the session has one reader, the read task for its whole run or
+# one program read at a time, and a read beside it reads nothing and answers at once; the library
+# links no wait of one read behind another. Only the multi-threaded library has a read task, so it
+# implies `multi-thread`. The tokio engine's runtime reads its links on tasks of its own whatever
+# is named, so it selects neither engine.
+concurrent-reads = ["multi-thread", "wz-capi-core?/concurrent-reads", "wz-capi-coop?/concurrent-reads"]
 # `config-document`: `zext_config_document`, the door that hands a config the zenoh JSON5 document
 # the zenoh-c ABI reads, so one document states both ABIs' policies. Off by default: zenoh-pico's
 # config is a set of numbered keys and reads no document, and the door links a JSON5 reader a

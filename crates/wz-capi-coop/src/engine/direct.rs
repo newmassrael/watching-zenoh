@@ -1653,7 +1653,7 @@ fn kept_wait_ms(until_us: u64, now_us: u64, most_ms: u32) -> Option<u32> {
 /// hand-backs this one waits to see move (`HandBack::enter`).
 struct ReadWait {
     wait: IdleWait,
-    #[cfg(feature = "threads")]
+    #[cfg(feature = "concurrent-reads")]
     behind: Option<u64>,
 }
 
@@ -1662,7 +1662,7 @@ impl ReadWait {
     fn of(wait: IdleWait) -> Self {
         Self {
             wait,
-            #[cfg(feature = "threads")]
+            #[cfg(feature = "concurrent-reads")]
             behind: None,
         }
     }
@@ -3848,7 +3848,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// face or the earliest deadline, for at most `most_ms` milliseconds, then each face turned in
     /// the order of the face table's rows (`Self::pump`), every record handed out as it is
     /// read. A read from a callback reads nothing: the read under way holds the faces, and any
-    /// other delivery marks the thread as delivering.
+    /// other delivery marks the thread as delivering. Where reads do not run beside each other, a
+    /// read while another reads, the read task's or a program's, reads nothing too (`ReadClaim`).
     pub(super) fn read_direct(&self, most_ms: u32) -> Result<(), SessionClosed> {
         // A callback reads nothing either while a delivery other than a read's runs it (a put to
         // the session's own subscribers): a record read here would be handed to a callback inside
@@ -3856,6 +3857,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         if self.deliveries.delivers_here() {
             return self.read_nothing();
         }
+        #[cfg(all(feature = "threads", not(feature = "concurrent-reads")))]
+        let Some(_reading) = self.reading.try_take() else {
+            #[cfg(test)]
+            self.takes.reads_refused.fetch_add(1, Ordering::Relaxed);
+            return self.read_nothing();
+        };
         self.pump(
             Pumping::Read {
                 #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
@@ -3868,7 +3875,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// The read the read task makes, over and over: [`Self::read_direct`], with no bound of its
     /// own ([`NO_STEP_BOUND_MS`]), by a reader that no callback is, so a face it finds held is
     /// held by a read on another thread, whose wait it waits behind (`Self::held_elsewhere`)
-    /// rather than coming straight back.
+    /// rather than coming straight back. Where reads do not run beside each other the task holds
+    /// the session's claim for its whole run (`ReaderBody::run`), so it takes none here.
     #[cfg(feature = "threads")]
     pub(super) fn read_on_task(&self) -> Result<(), SessionClosed> {
         self.pump(
@@ -3883,19 +3891,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// What a read that finds a face's read slot held answers: the slot is held by a read on
     /// another thread, since a read from a callback, the one a read on this thread could hold the
     /// slot under, reads nothing before it reaches the slots (`Self::read_direct`, every callback
-    /// running inside a delivery). The read waits as a read waits, until `due_us`, for at most
-    /// `most_ms` milliseconds and the session's bound, on the links or behind that read's wait,
-    /// with nothing of the session held, and hands the wait back, so it neither spins on the slot
-    /// nor waits on it for as long as that read's callbacks run, the read task's and a program's
-    /// alike. A build of one thread has no other read to wait for.
+    /// running inside a delivery). Where reads run beside each other (`concurrent-reads`) the read
+    /// waits as a read waits, until `due_us`, for at most `most_ms` milliseconds and the
+    /// session's bound, on the links or behind that read's wait, with nothing of the session held,
+    /// and hands the wait back, so it neither spins on the slot nor waits on it for as long as that
+    /// read's callbacks run, the read task's and a program's alike. Elsewhere it reads nothing at
+    /// once: no read waits behind another, and a build of one thread has no other read.
     #[inline(always)]
     fn held_elsewhere(&self, due_us: u64, most_ms: u32) -> Result<(), SessionClosed> {
-        #[cfg(feature = "threads")]
+        #[cfg(feature = "concurrent-reads")]
         {
             let wait = self.wait_on_faces(due_us, most_ms).ok_or(SessionClosed)?;
             self.hand_back_held(wait);
         }
-        #[cfg(not(feature = "threads"))]
+        #[cfg(not(feature = "concurrent-reads"))]
         let _ = (due_us, most_ms);
         self.read_nothing()
     }
@@ -4112,9 +4121,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         self.takes.wait(&gathered.wait);
         // A read behind the one that leads the session's reads is served by that read's pass:
         // it waits for it, and reads nothing itself (`HandBack`).
-        #[cfg(feature = "threads")]
+        #[cfg(feature = "concurrent-reads")]
         if reading && gathered.behind.is_some() {
             self.wait_read(&mut gathered);
+            return ControlFlow::Break(self.read_nothing());
+        }
+        // Where reads do not run beside each other a read finds the buffer lent only to a read
+        // that is no longer the one reader's, and reads nothing: no read waits behind another.
+        #[cfg(all(feature = "threads", not(feature = "concurrent-reads")))]
+        if reading && matches!(gathered.wait, IdleWait::Behind(_)) {
             return ControlFlow::Break(self.read_nothing());
         }
         #[cfg(feature = "group")]
@@ -4310,6 +4325,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
         if again {
             kept.set = wait.take();
+            #[cfg(feature = "concurrent-reads")]
             self.hand_back.handed_back();
         }
         // A buffer no face's look handed back goes back now, under a take of its own.
@@ -4389,6 +4405,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             && !self.closed.load(Ordering::Acquire);
         if again {
             kept.set = wait.take();
+            #[cfg(feature = "concurrent-reads")]
             self.hand_back.handed_back();
         }
         if let Some(wait) = wait.filter(|wait| matches!(wait, IdleWait::Input { .. })) {
@@ -4744,7 +4761,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         feature = "listen",
         feature = "query",
         feature = "queryable",
-        feature = "threads"
+        feature = "concurrent-reads"
     ))]
     pub(crate) fn reads_waiting_behind(&self) -> usize {
         self.hand_back.behind.load(Ordering::SeqCst)
@@ -5296,7 +5313,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// The wait for the input of any face or the earliest deadline `due_us`, for at most
     /// `most_ms` milliseconds, made with nothing of the session held. `None` once the session
     /// closed.
-    #[cfg(feature = "threads")]
+    #[cfg(feature = "concurrent-reads")]
     fn wait_on_faces(&self, due_us: u64, most_ms: u32) -> Option<IdleWait> {
         let mut read = self.link_wait(
             due_us,
@@ -5564,7 +5581,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         #[cfg(not(all(feature = "threads", any(feature = "listen", feature = "group"))))]
         let _ = looks;
         let wait = held.0.idle_wait(due_us, most_ms);
-        #[cfg(feature = "threads")]
+        #[cfg(feature = "concurrent-reads")]
         let behind = matches!(wait, IdleWait::Behind(_)).then(|| self.hand_back.enter());
         // A wait on one group's input, with the session's wake beside it or not, is made in the
         // group's receive, one system call a datagram and no turn of the session between them.
@@ -5585,7 +5602,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let _ = awaits;
         Some(ReadWait {
             wait,
-            #[cfg(feature = "threads")]
+            #[cfg(feature = "concurrent-reads")]
             behind,
         })
     }
@@ -5595,7 +5612,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// links (`IdleWait::wait`).
     #[inline(always)]
     fn wait_read(&self, read: &mut ReadWait) {
-        #[cfg(feature = "threads")]
+        #[cfg(feature = "concurrent-reads")]
         if let (IdleWait::Behind(ms), Some(seen)) = (&read.wait, read.behind) {
             #[cfg(test)]
             self.takes.behind_reads.fetch_add(1, Ordering::Relaxed);
@@ -5616,10 +5633,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// leader's.
     #[inline(always)]
     fn hand_back_wait(&self, core: &mut Core<L, C>, wait: IdleWait) {
-        #[cfg(feature = "threads")]
+        #[cfg(feature = "concurrent-reads")]
         let handed = matches!(wait, IdleWait::Input { .. });
         core.transport.links.waited(&core.session.faces, wait);
-        #[cfg(feature = "threads")]
+        #[cfg(feature = "concurrent-reads")]
         if handed {
             self.hand_back.handed_back();
         }

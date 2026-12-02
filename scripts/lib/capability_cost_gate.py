@@ -436,6 +436,12 @@ LINK_INTEREST_ANSWER = r"wz_capi_coop::engine::Core\b.*::settle_links\b"
 # `#[inline(never)]`. Off, as in the zenoh-pico preset, a group's member is answered what is declared
 # now and nothing of its Interest is kept, so none of it is linked.
 KEPT_INTEREST_RECONCILE = r"wz_capi_coop::engine::registry::reconcile_face\b"
+# The cooperative engine's wait of one read behind another (`concurrent-reads`,
+# docs/design/receive-one-reader.md C1): a read that finds another read holding the session's buffer
+# of waits sleeps until that read hands it back, and the hand-back wakes it, each out of line by
+# `#[inline(never)]`. Off, as in the zenoh-pico preset, the session has one reader and a read beside
+# it reads nothing at once, so none of it is linked.
+CONCURRENT_READS = r"wz_capi_coop::engine::HandBack::(wait|wake_behind)\b"
 # Forbidden patterns whose control build (one that must link the pattern) is not yet a case, each
 # with why: the selftest holds every other forbidden pattern to a case that requires it, or to the
 # case it was removed from (`REMOVED`). A pattern leaves this table in the commit that adds its
@@ -1325,9 +1331,11 @@ CASES: tuple[Case, ...] = (
          # member's Interest is answered and not kept, so no reconcile of kept Interests is.
          # Nor `config-limits`, one of wz's doors: the twin holds the limits key unread, as
          # zenoh-pico's config holds a key it does not know, and opens each table at the bound.
+         # Nor `concurrent-reads`: the session has one reader, as zenoh-pico's one read task a
+         # session, so no wait of one read behind another is linked.
          forbid=(SINGLE_THREADED, ACCEPT, RESPONDER, SCOUTING, GOSSIP, TOKIO_ENGINE, KECCAK,
                  STD_RUNTIME, COOKIE_MAC, LINK_INTEREST_ANSWER, KEPT_INTEREST_RECONCILE, CONFIG_LIMITS,
-                 *COOP_REMOVED),
+                 CONCURRENT_READS, *COOP_REMOVED),
          require=(UDP, THREADED, CONNECTIVITY, COOP_ENGINE, COOP_SCOUT, COOP_LISTEN),
          **NOSTD_RELEASE_FORM, features_from=pico_windows_package.LIKE_PROFILE,
          note="pico-client-coop-nostd's form (NOSTD_RELEASE_FORM: the profile, the configuration "
@@ -1422,9 +1430,12 @@ CASES: tuple[Case, ...] = (
          forbid=(SINGLE_THREADED, ACCEPT, RESPONDER, SCOUTING, GOSSIP, TOKIO_ENGINE, KECCAK,
                  STD_RUNTIME,
                  *COOP_REMOVED),
-         # The crate's defaults state a session's limits through the key (`config-limits`): the
-         # control that holds every other case's absence of its reader to a symbol that exists.
-         require=(UDP, THREADED, CONNECTIVITY, COOP_ENGINE, COOP_SCOUT, COOP_LISTEN, CONFIG_LIMITS),
+         # The crate's defaults state a session's limits through the key (`config-limits`) and
+         # read from several threads at once (`concurrent-reads`): the controls that hold every
+         # other case's absence of the key's reader and of a read's wait behind another to a symbol
+         # that exists.
+         require=(UDP, THREADED, CONNECTIVITY, COOP_ENGINE, COOP_SCOUT, COOP_LISTEN, CONFIG_LIMITS,
+                  CONCURRENT_READS),
          profile="capi-nostd", cargo_configs=(NOSTD_CONFIG,),
          # Every extension door is on, so the case is no zenoh-pico bundle and has no win target:
          # it may not grow (owner, 2026-11-28, docs/upstream-parity.md D9 rule 10).
@@ -3818,6 +3829,8 @@ def cmd_selftest() -> int:
                (CONFIG_VERDICT, "wz_capi_c_config_validate_topology_rows"),
                (CONFIG_VERDICT, "wz_capi_c_config_device_requires"),
                (CONFIG_LIMITS, "wz_capi_pico::config_limits::state_over"),
+               (CONCURRENT_READS, "wz_capi_coop::engine::HandBack::wake_behind"),
+               (CONCURRENT_READS, "wz_capi_coop::engine::HandBack::wait"),
                (POOL_COUNTS, "wz_capi_pico::process_pool::Pools::counted"),
                (LOG_FACADE, "<log::__private_api::GlobalLogger as log::Log>::log"),
                (LOG_FACADE, "log::__private_api::log_impl"),
@@ -3837,6 +3850,11 @@ def cmd_selftest() -> int:
                (ONE_FACE, "<wz_runtime_coop::faces::FaceRows<wz_runtime_coop::faces::OneRow<F,D>> "
                           "as wz_runtime_coop::faces::FacePlaces<F>>::get"),
                (HELD_OPERATION, "wz_capi_coop::engine::direct::FacesHeld::parts"))))
+    expect("the one reader's claim and the session's turns are not a read's wait behind another",
+           not any(re.search(CONCURRENT_READS, s) for s in (
+               "wz_capi_coop::engine::ReadClaim::take_for_run",
+               "wz_capi_coop::engine::SessionTurns::wait",
+               "wz_capi_coop::engine::HandBack::waiting")))
     expect("a module whose name ends in log is not the log facade",
            not any(re.search(LOG_FACADE, s) for s in (
                "wz_capi_pico::event_log::zext_event_emit",

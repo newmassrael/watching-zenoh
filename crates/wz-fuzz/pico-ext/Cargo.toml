@@ -83,6 +83,7 @@ interest-future = ["wz-capi-pico/interest-future"]
 link-admission = ["wz-capi-pico/link-admission"]
 accept-cookie = ["wz-capi-pico/accept-cookie"]
 face-send-places = ["wz-capi-pico/face-send-places"]
+concurrent-reads = ["wz-capi-pico/concurrent-reads"]
 
 [dependencies]
 libfuzzer-sys = "0.4.10"

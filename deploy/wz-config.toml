@@ -2072,6 +2072,22 @@ implies = ["peer"]
 help = "Each face its own send place: a put to one peer does not wait behind a send to another, a droppable one passes over a peer another send holds, and a declaration holds every peer's place before the session's (wz-own). Off, in the single-threaded library, every face shares one send place, the session's lock, as zenoh-pico sends to every peer under one transmit lock: a put is one leg that writes each peer in turn, and a declaration runs under that lock alone. The multi-threaded library keeps each face's place either way."
 
 [[capability]]
+id = "concurrent-reads"
+kconfig = "WZ_CAP_CONCURRENT_READS"
+# On in a build that names nothing and off in the zenoh-pico preset: zenoh-pico runs one read task a
+# session and reads its transport's buffer under no lock
+# (`vendor/zenoh-pico/src/transport/unicast/read.c` @ `z_result_t _zp_unicast_read(`), so a
+# program's read beside the task is the program's to order. It changes what a read beside another
+# answers and is off in that preset all the same, the preset's contract being zenoh-pico's. A behaviour of the cooperative engine (wz-capi-coop's feature of the
+# same name), decided at a read's start and never on a message. The tokio engine's runtime reads its
+# links on tasks of its own whatever is named.
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = ["multi-thread"]
+help = "Reads of one session from several threads at once: a zp_read beside the read task, or beside another thread's, waits behind the read under way with nothing of the session held and is served by that read's pass (wz-own). Off, as zenoh-pico runs one read task a session, the session has one reader, the read task for its whole run or one program read at a time, and a read beside it reads nothing and answers at once; no read waits behind another."
+
+[[capability]]
 id = "handshake-regions"
 kconfig = "WZ_CAP_HANDSHAKE_REGIONS"
 # On in a build that names nothing and off in the zenoh-pico preset: zenoh-pico's transport has no
