@@ -67,9 +67,10 @@ unsafe fn open_role(port: u16, key: u8) -> z_owned_session_t {
 /// A session listening on `port` on a thread of its own, until dropped.
 ///
 /// A peer that dials it is answered only while the listener is advanced. zenoh-pico accepts a
-/// connection in a task of its executor (`_zp_unicast_accept_task_fn`,
-/// `vendor/zenoh-pico/src/transport/unicast/accept.c`), which its single-threaded arm runs only
-/// when the program spins the session (`zp_spin_once`, `vendor/zenoh-pico/src/api/api.c`), so a
+/// connection in a task of its executor (`vendor/zenoh-pico/src/transport/unicast/accept.c` @
+/// `_z_fut_fn_result_t _zp_unicast_accept_task_fn(`), which its single-threaded arm runs only
+/// when the program spins the session (`vendor/zenoh-pico/src/api/api.c` @
+/// `bool zp_spin_once(`), so a
 /// listener and a dialler on one thread never finish the dialler's handshake there either. Here
 /// the thread steps the listener with `zp_read` in that arm; the read task does in the other.
 struct Listening {
