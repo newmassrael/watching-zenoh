@@ -17384,7 +17384,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
         tables(&guard.0.session.app).entity_key_loan(declared)
     }
 
-    // The filter's row holds the words, standing where it was put until it is undeclared.
+    // The filter's row holds the words, standing where it was put until it is undeclared. Out of
+    // line: each reader of a publisher's key inlined the hold and the lookup.
+    #[inline(never)]
     fn filter_key_loan(
         &self,
         id: FilterId,
