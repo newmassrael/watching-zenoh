@@ -3,7 +3,7 @@
   "schema": 1,
   "cases": {
     "pico-api-coop-nostd": {
-      "duplicate_instantiation_bytes": null,
+      "duplicate_instantiation_bytes": 9120,
       "bodies": [
         {
           "helper": "<wz_host_sync::RawLock>::lock",
@@ -318,7 +318,7 @@
       ]
     },
     "pico-client-coop-nostd": {
-      "duplicate_instantiation_bytes": null,
+      "duplicate_instantiation_bytes": 2416,
       "bodies": [
         {
           "helper": "<wz_host_sync::RawLock>::lock",
