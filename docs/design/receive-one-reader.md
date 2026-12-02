@@ -470,11 +470,16 @@ rows of section 7 before it lands.
 | D1.4 | a staged chain's deadline as the pump's due (D1.4a, `f7329dd798`); the rest folded into D1.5, the lease part dropped (4.5) | the look a staged chain forced at every pass (`look_due`'s Router check, `NotQuiet::ChainStaged`, `life_turn`'s chain sweep) | `a_chain_staged_in_a_quiet_faces_router_costs_the_face_no_look_a_batch`; `a_chain_staged_in_a_quiet_faces_router_ends_at_its_deadline` | driving Ir at 4,000 B over TCP: a pass between two fragments no longer turns the face whole (`look`, `link_wait`, the dues and the table walks it adds, about 1,200 of M0's 3,225) |
 | D1.5 | one reader: the receive columns owned by the reader; the `concurrent-reads` capability row (`deploy/wz-config.toml`, `upstream_off = ["zenoh-pico"]`) and its cargo features, OFF in the pico preset; ON keeps Leader/Followers | the per-face read slot and its tries, `held_elsewhere`, `link_wait`'s lock; D1.4's rest: `FaceDue`, `faces_due_us`, the look from the read, the dues gathered per pass (`pump`, `pump_turn`, `IdleWait::wait`, `row_turn` named in 8.1 as what it deletes); the wait bounded by the session's next timers' due, read lazily | `a_read_while_the_task_reads_reads_nothing` (OFF); `a_message_reads_no_clock` (a counting clock; red if the walk reads it); `two_faces_are_processed_in_parallel` (ON); 8.10's restated per switch; `CONCURRENT_READS` forbidden in the pico preset's cases | every receive cell at or under zenoh-pico's in the same run (8 B over TCP and multicast, 4,000 B), driving Ir toward zenoh-pico's (794 at 8 B over TCP at M0): one wait on the reader's set, no slot try, no due gathered and no walk of the face table a pass; api -15 to -25 KB (`pump` 13,339, `pump_turn` 5,328, `link_wait` 3,359: `turn_rows`, `pump_wait`, `claim`, `idle_wait`); client -3 to -6 KB |
 | D1.6 | the undeclare's join as one path in every build, as cheap as zenoh-pico's: a count of calls in flight on the row, raised by the pin and lowered by the unpin, the last unpin of a retired row dropping the callback and waking the waiter; the own call found by the delivering mark without `threads` and by the per-thread registry with it (C3a) | today's latch wait table and every form of it but these two | `an_undeclare_returns_after_its_call_on_another_thread_and_the_drop` (threads); `an_undeclare_in_its_own_callback_returns_and_the_drop_follows_the_call` (both forms); the size of each detection form a reading of this step | api -1 to -3 KB |
-| D1.7 | the open as a sequential handshake (4.6) | `Pumping::Open`, the open's turns | `the_open_returns_established_with_no_read_turn`; open timeout tests restated | open Ir down |
+| D1.7 | the open as a sequential handshake (4.6) | `Pumping::Open`, the open's turns | `the_open_returns_established_with_no_read_turn`; open timeout tests restated | open Ir down; job api -4 to -6 KB: the life's dial and handshake states, which `look`'s carry holds inlined in `drive_link` (5,154 at c3a), leave the life for the open's straight line; the open's own bodies, outside the job, shrink too (8.3) |
+| D1.9 | replies and interest answers sent where they are made: a queryable's reply written to the face's wire inside the reply call, under the face's send place, as zenoh-pico's `_z_send_reply`; an Interest's answer written by the Interest's arm of the one dispatch; a query's Final sent when the last holder of the query lets it go, as zenoh-pico's query drop sends it, so no Final overtakes a reply by construction | the reply stage's drains (`drain_query_replies`, `drain_declare_replies`, `flush_pending_replies`) and the stage rows they read | `a_reply_is_on_the_wire_when_its_reply_call_returns`; `a_final_follows_every_reply_of_its_query` restated on the drop | job api -5 to -7 KB (the drains, 6,507 at c3a); the stage's rows and their writes outside the job -1 to -3 KB |
+| D1.10 | one transport receive path: a batch walked once where the reader read it; a fragment copied into its face's reassembly buffer and the rejoined message walked by the same walk; a control message read by an arm of that walk | the copied path (`dispatch_copied`), the control read's own walk (`read_control_in_place`), the second record reader of `walk_lent_payload` | the fragment and control tests of `tests/direct_receive.rs` restated on the one walk | job api -4 to -6 KB (8.3's G6, 16,406 at c3a; zenoh-pico's `_z_unicast_handle_transport_message` and `_z_unicast_handle_fragment_inner` about 2,300) and -1 to -2 KB of `pump_turn`'s batch loop |
+| D1.11 | one hand-out of a sample: the pinned callbacks of a Push called by one body for every source (a lent Push, a held one, a history's replay), as zenoh-pico's `_z_trigger_subscriptions_impl` | `hand_lent_push_held`, `hand_history::{closure#0}` and `hand_pinned::{closure#0}` as bodies of their own | `a_held_and_a_lent_push_reach_the_same_callbacks_in_one_order` | job api -3 to -5 KB (the three, 7,269 at c3a, to one of about 2,500) |
+| D1.12 | the kind matched once: the one dispatch's arm calls the plane that reads its kind, with no second match below it (`SlotObserverOf::dispatch_record_but_samples`, `planes_of_record`) and no sink layer between the face's walk and the arms (`RecordHand`, `HandSink`, `EventSink`, `RecordsLent::dispatch`) | the second match and the sink traits' bodies | the record tests restated with a counting dispatch: one match a record | job api -4 to -6 KB |
 | D1.8 | the documents brought in line (section 9) | the superseded sections | none | 0 |
 
-The order is D1.2, D1.4, D1.5, D1.3, D1.6, D1.7, D1.8 (coordinator, 2026-12-02: the big structural
-wins first). The expected bytes are estimates from the breakdown's bodies, D1.2's re-read from
+The order is D1.2, D1.4, D1.5, D1.3, D1.6, D1.7, then D1.9 to D1.12, which give the bytes the
+others leave to the job's bound (8.3), and D1.8 (coordinator, 2026-12-02: the big structural wins
+first). The expected bytes are estimates from the breakdown's bodies, D1.2's re-read from
 the inline attribution of its bodies before its code; they overlap (D1.2 and D1.3 both shrink
 `deliver`), so their sum is not the job's. The groups' read is the multicast design's step; until it
 lands a group face keeps its present read inside the one reader.
@@ -535,13 +540,19 @@ not inside a face's look.
 **Kept.** The walk's interface to the reassembly (`face_read::walk` over
 `reassembly_dispatch`) is not changed: its bounds sites are D8.3's.
 
-**Acceptance, each of c3a and c3b against its parent, c3 as a whole against c2** (c2 as its size
-was brought under c1's: the walk that tells whether a face is awake is one out-of-line body, and the
-reader's kept set is written where it stays):
+**Acceptance, each of c3a and c3b against its parent on every row but size, c3 as a whole against
+c2 on size** (c2 as its size was brought under c1's: the walk that tells whether a face is awake is
+one out-of-line body, and the reader's kept set is written where it stays). Size is read once c3b
+lands (coordinator, 2026-12-03, on the owner's rule of 11-29 that a structural replacement is judged
+where it is complete): c3a's timer structure costs about 250 B of its own in the api case (the walk
+of the rows' dues beside the scan it replaces, the two bounds' first writes, an arm's lowering in
+place of a store, the bound a lent due word carries), which the deletions of c3b pay; and what a
+build of c3a alone reads beyond that, 100 to 250 B either way, is the placement of bodies c3a does
+not change (`pump`, `pump_turn`, `drive_link`), which moves with any edit of them.
 
 | axis | reading | criterion |
 |---|---|---|
-| size | loaded bytes of `pico-api-coop-nostd` and `pico-client-coop-nostd` | at or under c2's |
+| size | loaded bytes of `pico-api-coop-nostd` and `pico-client-coop-nostd` | c3 at or under c2's |
 | receive Ir | W/P of tcp 8 B, mcast 8 B, 4000 B, read in one run beside c2, with W split into its wakes: the reader's wakes per message, `pump`'s cost per wake (its self and its callees but `dispatch_datagram`) and `dispatch_datagram` per message | no cell worse than c2's, read on the split: per wake and per message |
 | clock per message | `a_message_reads_no_clock`: a counting clock across a burst of messages on a steady face | 0 readings a message, pinned by the test |
 | behaviour | every test of the crate in each form c2 was checked in | all pass |
@@ -557,6 +568,54 @@ Tests the step adds, each red where named: `a_message_reads_no_clock` (a step re
 `a_due_armed_from_another_thread_ends_the_wait` (an arm that lowers no `next` or wakes no reader);
 `a_quiet_face_is_not_looked_at_until_its_life_entry_comes` (c3b: a look made by a pass); the
 tests that count `NotQuiet` terms restated as events (c3b).
+
+### 8.3 Bytes left to the acceptance, and the steps that give them
+
+The step estimates of the table above, D1.2 to D1.7, sum to 23 to 40 KB, against section 7's
+bound of the api total at least 45 KB under M0 and of the job at or under 0.45 of M0. Read after
+c3a (`81387d5ea8`) on this host, with section 7.1's list over `nm -S` of the api case, the job is
+92,772 B against M0's 93,605: the steps so far moved the reader's structure, not its bytes. What is
+left, and which step gives it:
+
+| reading | api |
+|---|---:|
+| the job at M0 | 93,605 |
+| its bound, 0.45 of M0 | 42,122 |
+| the job at c3a | 92,772 |
+| left to give | 50,650 |
+
+The job at c3a by what its bodies do, each against zenoh-pico's same work (the breakdown's
+section 4, 12.7 KB in all), and the steps that take it down:
+
+| group | bodies at c3a (B) | bytes | zenoh-pico's | steps | expected after |
+|---|---|---:|---|---|---:|
+| G1 the reader's loop | `pump` 15,921: `turn_rows` 7,361 (of it the listen role's accepts 3,324 and the periodic jobs 1,713, inlined), `pump_wait` 6,205 (`link_wait` 3,007, `quiet_pass` 1,120, `pass_on_kept` 1,026) | 15,921 | `_zp_unicast_read_task_fn` 1,300 | c3b: the quiet pass, the look made for the session's bookkeeping, the accepts and the jobs run by the `Session` entry's own handler; c4: `link_wait`'s lock and slot tries, the hand-back | 9,000-11,000, or 4,000-6,000 with the handler out of the job |
+| G2 a face's step | `pump_turn` 5,770 (its link's batch loop 4,191) | 5,770 | inside the read task | D1.10 | 4,000-4,800 |
+| G3 the life | `drive_link` 6,217 (the life's carry 5,154, inlined), `look` 5,107 (`life_turn` 3,338: the quiet mark 735, the session's bookkeeping 660; `carry_look` 900) | 11,324 | the lease task and the open's handshake, about 2,000 | c3b (the quiet mark and the bookkeeping leave the look), D1.7 (the dial and the handshake leave the life) | 5,300-7,300 |
+| G4 delivery | `deliver::{closure#0}` 7,618, `hand_lent_push_held` 4,205, `hand_history` 2,248, `hand_pinned` 816, the queues 826 | 17,032 | `_z_trigger_subscriptions_impl` 1,389 | D1.3 -6 to -9 KB, D1.11 -3 to -5 KB | 3,000-8,000 |
+| G5 records | the slot observer 9,513 (`drain_query_replies` 3,244, `drain_declare_replies` 3,000, `dispatch_record_but_samples` 3,006), the dispatch's arms 7,795, `RecordsLent` 3,065, the registry's dispatch 2,409 | 22,782 | `_z_handle_network_message` 746, `_z_handle_request` 471, `_z_trigger_queryables` 1,397, `_z_trigger_query_reply_partial_inner` 528, the declare and interest handlers about 2,000 | D1.9 -5 to -7 KB, D1.12 -4 to -6 KB | 9,800-13,800 |
+| G6 the transport's receive | `rejoin_fragment` 3,036, `read_control_in_place` 2,874, `dispatch_datagram` 2,195, the record reader 1,486, `fragment_in_place` 879, `dispatch_copied` 721, the timers and the due word 1,071 | 16,406 | `_z_unicast_handle_transport_message` and `_z_unicast_handle_fragment_inner`, about 2,300 | D1.10 | 10,400-12,400 |
+| G7 the rest of the direct read | `lend_face_rows` 1,397, `SiteDebt` 950, `drop_link` 434 | 3,537 | none of its own | c3b (a change of the send place owed told as an event) | 2,500-3,000 |
+| the job | | 92,772 | 12,700 | | 39,000-55,300, or 44,000-60,300 with the handler in the job |
+
+What this reads:
+
+- The steps reach the job's bound only in the upper half of their estimates, and only if the
+  `Session` entry's handler is not the job's. Its 5,037 B are the listen role's accepts and the
+  periodic jobs, which are not receive work and sit in `pump` only by inlining; section 7.1 counts a
+  body that takes the job's work over as the job's, so whether this one is the job's is the
+  coordinator's to rule before c3b lands.
+- The total's bound (45 KB under M0) takes the job's own reductions, 32 to 49 KB without the
+  handler's move, which changes no total, and what the steps take outside the job: the open's bodies
+  (D1.7, 3 to 6 KB), the reply stage's rows and writes (D1.9, 1 to 3 KB), the latch wait table (D1.6,
+  1 to 3 KB). That is 39 to 63 KB with the 1.7 KB already read: the total's bound is met from the
+  middle of the range.
+- If the job stands above its bound after D1.12, the next body to replace is G6 with G5's arms: the
+  face's walk and the record reader are generic over the face's kind and the sink (`FaceRx`,
+  `RecordHand`), two layers zenoh-pico does in one function a message kind; one non-generic walk
+  that hands a record view to the dispatch's match is that step, read before its code as D1.2's was.
+- The client's job (28,281 at M0, its bound 21,211) has no queryable, no group and no history: D1.5,
+  D1.3, D1.10, D1.11 and D1.12 are the steps that move it; it is read with each of them.
 
 ## 9. Documents it amends, and why
 
