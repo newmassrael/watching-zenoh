@@ -13374,8 +13374,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(all(feature = "tx-lend-only", feature = "declare-undeclare"))]
         {
             let emit = || {
-                let body = self.named_key_body(names);
-                let key = body.as_ref();
+                let mut body = crate::lent_control::NamedKeyexpr::empty();
+                let key = self.named_key_body(&mut body, names);
                 let what = match kind {
                     #[cfg(feature = "declare-subscriber")]
                     DeclaredKind::Subscriber => LentDeclaration::UndeclareSubscriber { id, key },
@@ -14450,10 +14450,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
     }
 
-    /// The `ext_keyexpr` body a retraction written from its parts names `key` by, made on the
-    /// stack: the bytes of the owned retraction's extension (`declare_ext_keyexpr::build_ext_wireexpr`).
-    /// A suffix past the session's `MAX_KEYEXPR_BYTES`, a key the session holds no text for, is
-    /// not named, and the retraction goes by the id alone, which the peer retracts by as well.
+    /// The `ext_keyexpr` body a retraction written from its parts names `key` by, named in
+    /// `body`, where the caller keeps it: the bytes of the owned retraction's extension
+    /// (`declare_ext_keyexpr::build_ext_wireexpr`). A suffix past the session's
+    /// `MAX_KEYEXPR_BYTES`, a key the session holds no text for, is not named, and the retraction
+    /// goes by the id alone, which the peer retracts by as well.
     #[cfg(all(
         feature = "tx-lend-only",
         feature = "declare-undeclare",
@@ -14463,17 +14464,19 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             feature = "declare-token"
         )
     ))]
-    fn named_key_body(
+    fn named_key_body<'b>(
         &self,
+        body: &'b mut crate::lent_control::NamedKeyexpr,
         key: Option<(crate::wire_id::ExprId, &str)>,
-    ) -> Option<crate::lent_control::NamedKeyexpr> {
+    ) -> Option<&'b crate::lent_control::NamedKeyexpr> {
         let (mapping_id, suffix) = key?;
-        crate::lent_control::NamedKeyexpr::new(
+        body.name(
             mapping_id,
             suffix,
             self.params.limits.max_keyexpr_bytes_held(),
         )
-        .ok()
+        .ok()?;
+        Some(body)
     }
 
     /// R121i-c — encode + dispatch a `Declare(UndeclQueryable)` on
