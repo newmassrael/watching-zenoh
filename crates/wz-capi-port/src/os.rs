@@ -344,6 +344,25 @@ mod kernel {
             self.lock()
         }
 
+        /// The mutex as `take` takes it, made out of line, as the host's lock answers it
+        /// (`wz_host_sync::in_place::Mutex::lock_by`): the guard the call hands back is let go of
+        /// without a release and made again here, where the mutex lies.
+        ///
+        /// # Safety
+        /// `take` hands back a guard of this mutex.
+        #[inline]
+        pub unsafe fn lock_by<'a>(
+            &'a self,
+            take: impl FnOnce() -> MutexGuard<'a, T>,
+        ) -> MutexGuard<'a, T> {
+            let held = ManuallyDrop::new(take());
+            debug_assert!(
+                core::ptr::eq(held.mutex, self),
+                "the guard handed back is of this mutex"
+            );
+            MutexGuard { mutex: self }
+        }
+
         /// The mutex, when the kernel gives it at once: `None` without waiting when another
         /// thread holds it.
         pub fn try_lock(&self) -> Option<MutexGuard<'_, T>> {

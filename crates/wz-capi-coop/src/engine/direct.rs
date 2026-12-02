@@ -3791,7 +3791,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let mut held = self.direct.dial().hold_slot();
         let slot = &mut held.0;
         {
-            let mut core = self.core.lock();
+            let mut core = self.core.lock_called();
             let core = &mut core.0;
             core.transport.listen_on_config()?;
             // Each group's row is made before its place takes the group's record, where the
@@ -3817,7 +3817,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // What the open's look owes the face's place, paid once the session is let go of.
         let mut debt = SiteDebt::NONE;
         {
-            let mut core = self.core.lock();
+            let mut core = self.core.lock_called();
             let core = &mut core.0;
             if !crate::arena::dials_of(
                 core.transport.endpoints.dials(),

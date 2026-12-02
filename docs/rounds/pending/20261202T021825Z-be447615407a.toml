@@ -1,0 +1,17 @@
+impact = ["feature-inventory--composable-framework-atomic--preset-catalog/3-three-test-definitions/3-1-footprint", "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session"]
+decision = '''
+Pay back what Round 4811's session lock taken in turns cost in size. The turns are correct and stay: they let a reader take the lock past a publisher that releases and takes it again at once. But each site that takes the session lock got the turn's fast path and its guard inlined, so the sessions area of the pico-api-coop-nostd case, already over its ratchet, grew by 1,918 bytes, spread over close, group_turn, pump_turn, let_go_of_drained, pump and a dozen other methods. The guard came back from an out-of-line call, so each site held its pointer apart and carried a join and a move for it. A host mutex now rebuilds the guard where the lock is held (lock_by, checked in debug builds against the guard it was handed); the turn logic lives in one out-of-line body behind InTurns; and thirteen sites off the message path take the lock as one call. On the same base the area reads 243,216 bytes against 244,045, 829 back; a put still costs 2,335 Ir. The 1,089 bytes left are filed as a debt of their own.
+'''
+changes = '''
+crates/wz-host-sync/src/in_place.rs, std_lock.rs and crates/wz-capi-port/src/os.rs: Mutex::lock_by, the guard rebuilt where the lock is held, with a test that the rebuilt guard holds the lock until it drops.
+crates/wz-capi-coop/src/engine.rs and engine/direct.rs: InTurns with take, try_take and a cold take_in_turn; CoreLock::lock_called at thirteen sites off the message path; a test that a take as one call waits its turn as a take in line does.
+Inventory: debt-coop-session-turns-size.
+'''
+verification = '''
+C1cs and size_ledger_gate.py --measure on feb11aee31 and on this branch: pico-api-coop-nostd sessions 244,045 to 243,216, total 595,416 to 594,345; the client, on-use and peer cases unchanged.
+opprofile with PICO_CMP_TRANSPORT=tcp: put 2,335.2 Ir against 2,381.5 (before 2,332.6 to 2,333.7).
+wz-host-sync 49 and 57 (std) passed, wz-capi-port 119, wz-capi-coop 388 by default and 670 with group-host and app-transport, wz-capi-pico 627; clippy -D warnings on each; group-host all-targets check; listen_host 10 of 10 runs.
+'''
+carry = '''
+debt-coop-session-turns-size: 1,089 bytes of the turns left in the sessions area.
+'''

@@ -12048,6 +12048,11 @@
       "source": "open-debt register",
       "reason": "CLOSED (fixed): the round reads a sample's parts only where they lie in the datagram a link lends until its next receive (wz-session-core round.rs Table::place keeps no area to copy into), and the serial link answered the trait's provided false, so every sample with a payload was refused as unplaced. SerialDriver (wz-runtime-coop serial_link/links.rs) now answers true: its destuffing buffer is written by a receive alone, never by a service. Unit test a_lent_batch_lies_where_it_was_lent_until_the_next_receive (red with false) and files::serial_link_roundtrip 2/2 on wz-capi-pico."
     },
+    "debt-coop-session-turns-size": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): the session lock taken in turns (Round 4811, the fix for reliable puts lost on a busy host) grew the size ledger's sessions area of the pico-api-coop-nostd case by 1,918 bytes (C1cs and scripts/lib/size_ledger_gate.py --measure, f0c4f4d77f against fa699854a4; client +172, peer +142), an area already over its ratchet (4.0833). The next round keeps each lock site's wait for its turn to one call (Mutex::lock_by rebuilds the guard where the lock is held, InTurns holds the turn logic in one out-of-line body, CoreLock::lock_called serves thirteen sites off the message path): 829 bytes back on the same base (feb11aee31: 244,045 to 243,216), a put unchanged at 2,335 Ir. 1,089 bytes of the turns stay. Paid when the sessions area of that case carries no byte of the turns beyond the one out-of-line body, measured on one base before and after."
+    },
     "debt-d-m5": {
       "status": "active",
       "source": "open-debt register",
