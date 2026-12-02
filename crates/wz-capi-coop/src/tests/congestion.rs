@@ -932,6 +932,170 @@ mod stalled_link {
         )
     }
 
+    /// A publish that states a bounded retry (policy `publisher-admission-retry`), carried out
+    /// where each face's legs are sent apart (`CoopEngine::retry_on_faces`): offered to the
+    /// faces without a wait for room, and again after a pause to those that had none.
+    #[cfg(all(feature = "admission-retry", wz_face_places))]
+    mod retried {
+        use std::sync::atomic::Ordering;
+
+        use wz_capi_port::{
+            FanoutError, SessionDrive, SessionEngine, StatementNotHonoured, WireKey,
+        };
+        use wz_session_core::admission_retry::AdmissionRetry;
+        use wz_session_core::policy::PublisherAdmissionRetry;
+        use wz_session_core::publish_options::PublishOptions;
+        use wz_session_core::qos::CongestionControl;
+
+        use super::super::super::sim::{each_seed, IpEngine, Sim, SESSION_HOST, STAND_IN_AT};
+        use super::super::super::{config_zid, CatchAll, ROUTER_ZID};
+        use super::{publish, stalling, zenohs, FILL_AT_MOST};
+        use crate::{CoopConfig, EngineHold, OpenKeyIds};
+
+        /// The retry the publishes state: three further passes, a millisecond apart.
+        const RETRY: AdmissionRetry = AdmissionRetry {
+            attempts: 3,
+            delay_ms: 1,
+        };
+
+        /// A blocking publish that states [`RETRY`].
+        fn retried() -> PublishOptions<'static> {
+            publish(CongestionControl::Block).with_admission_retry(RETRY)
+        }
+
+        /// A client publisher dialling the stand-in at [`STAND_IN_AT`], whose session's
+        /// `publisher-admission-retry` is `retry` and whose blocking publish that finds no room
+        /// closes the session (`stalling`).
+        fn publisher(sim: &Sim, retry: PublisherAdmissionRetry) -> EngineHold<IpEngine> {
+            let config = CoopConfig {
+                zid: config_zid(0xb8),
+                tx_queue: stalling(zenohs()),
+                endpoints: vec![format!("tcp/{STAND_IN_AT}")],
+                ..sim.config()
+            };
+            let mut policy = crate::engine::resolve_policy(&config);
+            policy
+                .select_publisher_admission_retry(retry)
+                .expect("the test build's domain holds every value");
+            let publisher = sim
+                .open_ip_keyed(SESSION_HOST, config, policy, OpenKeyIds::none())
+                .expect("the session opens");
+            sim.rest(&publisher);
+            publisher
+        }
+
+        /// The pauses the publisher's retried publishes made so far.
+        fn pauses(publisher: &EngineHold<IpEngine>) -> usize {
+            publisher.takes.retry_pauses.load(Ordering::Relaxed)
+        }
+
+        /// `payload` published retried on `publisher`: its answer, and the pauses it made.
+        fn put(
+            publisher: &EngineHold<IpEngine>,
+            payload: &'static [u8],
+        ) -> (Result<usize, FanoutError>, usize) {
+            let before = pauses(publisher);
+            let answer = publisher.publish_on_wire_all(
+                "demo/retry",
+                &WireKey::literal(),
+                payload,
+                &retried(),
+            );
+            (answer, pauses(publisher) - before)
+        }
+
+        /// A retried publish on a link with room is taken on its first pass: it pauses for
+        /// nothing, succeeds and reaches the peer once. Turned red by a pass counted as no room
+        /// where the link took the frame (`LinkLeg::offer_to`), or a retry that pauses after a
+        /// face took it (`RetryPasses::after_pass`).
+        #[test]
+        fn a_retried_publish_with_room_is_taken_on_its_first_pass() {
+            each_seed(|seed| {
+                let sim = Sim::new(seed);
+                let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+                let publisher = publisher(&sim, PublisherAdmissionRetry::On);
+                let (answer, paused) = put(&publisher, b"room");
+                assert!(
+                    answer.is_ok(),
+                    "a retried publish with room failed: {answer:?}"
+                );
+                assert_eq!(paused, 0, "a publish a face took paused");
+                sim.turn();
+                let heard = peer.seen(|seen| {
+                    seen.samples
+                        .iter()
+                        .filter(|(_, payload)| payload.as_slice() == b"room")
+                        .count()
+                });
+                assert_eq!(heard, 1, "the peer heard the retried publish once");
+            });
+        }
+
+        /// A retried publish on a link that takes nothing more pauses once for each further
+        /// pass its retry allows, offers the frame again after each, and ends having reached no
+        /// face, with success and the session open, where a blocking publish without a retry
+        /// would wait out its bound and close it. The stream takes the first frame or owes it, so
+        /// the publishes are made until one finds no room ([`FILL_AT_MOST`]) (CONTROL: one does).
+        /// Turned red by a retry that waits for room (`CoopEngine::put_on_faces` not passing the
+        /// faces by `CoopEngine::retry_on_faces`), one that stops before its passes are spent, or
+        /// one that closes the session.
+        #[test]
+        fn a_retried_publish_on_a_full_link_spends_its_passes_and_keeps_the_session() {
+            each_seed(|seed| {
+                let sim = Sim::new(seed);
+                let _peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+                let publisher = publisher(&sim, PublisherAdmissionRetry::On);
+                sim.withhold_room(STAND_IN_AT);
+                let mut found_full = None;
+                for _ in 0..FILL_AT_MOST {
+                    let (answer, paused) = put(&publisher, b"full");
+                    if paused > 0 {
+                        found_full = Some((answer, paused));
+                        break;
+                    }
+                    assert!(answer.is_ok(), "a retried publish the stream took failed");
+                }
+                let (answer, paused) =
+                    found_full.expect("CONTROL: a retried publish found the link full");
+                assert_eq!(
+                    answer,
+                    Ok(0),
+                    "a retry that found no room succeeds, reaching none"
+                );
+                assert_eq!(
+                    paused,
+                    usize::from(RETRY.attempts),
+                    "a pause for each further pass"
+                );
+                assert!(
+                    !SessionDrive::is_closed(&*publisher),
+                    "a retried publish closed the session"
+                );
+            });
+        }
+
+        /// A session whose `publisher-admission-retry` is off refuses a retried publish by name
+        /// and pauses for nothing. Turned red by a refusal that reads the build alone and not the
+        /// session's policy (`CoopEngine::refuses_retry`).
+        #[test]
+        fn a_session_whose_policy_is_off_refuses_a_retry_by_name() {
+            each_seed(|seed| {
+                let sim = Sim::new(seed);
+                let _peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+                let publisher = publisher(&sim, PublisherAdmissionRetry::Off);
+                assert_eq!(
+                    put(&publisher, b"refused"),
+                    (
+                        Err(FanoutError::NotHonoured(
+                            StatementNotHonoured::AdmissionRetry
+                        )),
+                        0
+                    )
+                );
+            });
+        }
+    }
+
     /// The droppable publish, which ran inside the blocking one's wait (CONTROL).
     fn ran_beside(dropped: Option<Dropped>) -> Dropped {
         dropped.expect("CONTROL: the droppable publish ran while the blocking one waited for room")

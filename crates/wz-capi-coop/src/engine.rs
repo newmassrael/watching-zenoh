@@ -239,6 +239,8 @@ use wz_session_core::locality::Locality;
 
 use crate::open_source::{Counted, EndpointList, OpenInput, OpenSource};
 use wz_runtime_coop::locator_text::parse_listen_locator;
+#[cfg(all(feature = "admission-retry", wz_face_places, feature = "listen"))]
+use wz_session_core::admission_retry::{AdmissionRetry, Offered, RetryPasses};
 use wz_session_core::link_restriction::{LinkRestriction, RowLinks};
 use wz_session_core::metadata::PushMetadata;
 use wz_session_core::named_key::NamedKey;
@@ -2120,6 +2122,10 @@ pub(crate) struct Takes {
     /// The faces' send places a publish's walk of the faces tried or held for a leg (`direct`).
     #[cfg(wz_face_places)]
     pub(crate) place_tries: core::sync::atomic::AtomicUsize,
+    /// The waits between the passes of a publish that states an admission retry, each followed by
+    /// a write of what every link owes (`CoopEngine::retry_on_faces`).
+    #[cfg(all(feature = "admission-retry", wz_face_places, feature = "listen"))]
+    pub(crate) retry_pauses: core::sync::atomic::AtomicUsize,
     /// The groups' rows whose send place a publish's leg to the group held as it sent (`direct`).
     #[cfg(all(not(wz_round), feature = "group"))]
     pub(crate) group_places_held: core::sync::atomic::AtomicUsize,
@@ -3954,6 +3960,57 @@ impl LegSent {
 }
 
 impl LinkLeg<'_> {
+    /// The key the link of `actions` names the put by and the parts its Push is written from.
+    /// Each link names the key as its own key-wire form says; a planned put's key was named on
+    /// every link when it was planned. Which form the link writes the Push in (from the head, as a
+    /// plain Put, as a publication with its fields) is its session's to read from the parts, into
+    /// the slot its link lends, unless the session or the build leaves it to the owned send.
+    fn push_on<'k, C: ClockSource + 'static, D: ?Sized + DynSink>(
+        &'k self,
+        actions: &LinkActions<C, D>,
+    ) -> (
+        NamedKey<'k>,
+        wz_session_core::session_actions::PushParts<'k>,
+    ) {
+        let key = if self.planned {
+            self.named
+        } else {
+            key_on_link(actions, self.named)
+        };
+        let parts = wz_session_core::session_actions::PushParts {
+            kind: self.kind,
+            value: self.payload,
+            meta: self.meta,
+            head: self.head,
+        };
+        (key, parts)
+    }
+
+    /// Offer the put to the link of `actions` without waiting for room of any kind
+    /// (`SessionLinkActions::offer_push_qos`), a pass of a put that states an admission retry
+    /// (`CoopEngine::retry_on_faces`): what the send means for the publish ([`leg_outcome`]) and
+    /// what the link made of the offer, `None` for a link that failed. A chain of fragments, which
+    /// an offer does not begin, and a put the link does not take in the lent form are sent as the
+    /// put's own send, which waits for room as the queue profile says, and the link is then noted
+    /// as having taken it: such a put is not offered again.
+    #[cfg(all(feature = "admission-retry", wz_face_places, feature = "listen"))]
+    fn offer_to<C: ClockSource + 'static, D: ?Sized + DynSink>(
+        &self,
+        actions: &LinkActions<C, D>,
+    ) -> (Result<usize, FanoutError>, Option<Offered>) {
+        let (key, parts) = self.push_on(actions);
+        match actions.offer_push_qos(key, parts, self.send) {
+            Some(Ok(Probed::Sent)) => (Ok(0), Some(Offered::Took)),
+            Some(Ok(Probed::NoRoom)) => (Ok(0), Some(Offered::NoRoom)),
+            Some(Err(error)) => (leg_outcome(Err(error)), None),
+            Some(Ok(Probed::Chain)) | None => {
+                let sent = self.send_to(actions, FaceSend::Send).outcome;
+                let took = sent.is_ok().then_some(Offered::Took);
+                (sent, took)
+            }
+        }
+    }
+
     /// Send the put over the link of `actions`, as `how` says it is sent
     /// ([`CoopEngine::send_on_links`]). A link that does not take the plain form (one that
     /// rewrites the keys the session originates) is sent the owned message in its place.
@@ -3963,35 +4020,20 @@ impl LinkLeg<'_> {
         how: FaceSend,
     ) -> LegSent {
         let LinkLeg {
-            named,
+            named: _,
             payload,
             kind,
             meta,
             send,
-            head,
-            planned,
+            head: _,
+            planned: _,
             #[cfg(not(wz_face_places))]
                 reach: _,
         } = *self;
         #[cfg(not(all(feature = "listen", feature = "tx-probe")))]
         let _ = how;
         let mut outcome = Ok(0);
-        // Each link names the key as its own key-wire form says; a planned put's key was named on
-        // every link when it was planned. Which form the link writes the Push in (from the head,
-        // as a plain Put, as a publication with its fields) is its session's to read from the
-        // parts, into the slot its link lends, unless the session or the build leaves it to the
-        // owned send below.
-        let key = if planned {
-            named
-        } else {
-            key_on_link(actions, named)
-        };
-        let parts = wz_session_core::session_actions::PushParts {
-            kind,
-            value: payload,
-            meta,
-            head,
-        };
+        let (key, parts) = self.push_on(actions);
         // A send that may not wait is told apart from one whose link has room: one with none
         // ends the fan-out at this face, and a chain of fragments, which such a send does not
         // begin, is sent as the caller's own send.
@@ -13028,13 +13070,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     // Out of line: the doors' three entries send through this one body.
     #[inline(never)]
     fn put_on_links(&self, put: &PutOn<'_>) -> FilteredPut {
-        // This engine offers no frame without waiting and reserves none, and honours a set of
-        // links only where the build keeps sets and the session's policy admits one, so a
-        // publish that states what it does not carry out is refused by name before anything is
-        // sent, to a link or to a subscriber of the session: a refusal of the call, whatever its
-        // filter answers.
+        // This engine reserves no frame, offers one without waiting only where the build and the
+        // arm carry a retry out and the session's policy admits one, and honours a set of links
+        // only where the build keeps sets and the session's policy admits one, so a publish that
+        // states what it does not carry out is refused by name before anything is sent, to a
+        // link or to a subscriber of the session: a refusal of the call, whatever its filter
+        // answers.
         if let PutBy::Options(opts) = put.by {
-            if let Err(refused) = link_sets::refused_of_publish(opts, || self.refuses_links()) {
+            if let Err(refused) = link_sets::refused_of_publish(
+                opts,
+                || self.refuses_links(),
+                || self.refuses_retry(),
+            ) {
                 return FilteredPut::Sent(Err(refused.into()));
             }
         }
@@ -13113,6 +13160,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             PutBy::Plain(_) => sent,
         };
         FilteredPut::Sent(Ok(sent))
+    }
+
+    /// Whether this session refuses an admission retry: a build that cannot carry one out
+    /// ([`crate::CARRIES_ADMISSION_RETRY`]) always, and a session opened with its
+    /// `publisher-admission-retry` off. A closed session refuses none here, as
+    /// `Self::refuses_links` says.
+    fn refuses_retry(&self) -> bool {
+        !crate::CARRIES_ADMISSION_RETRY
+            || self
+                .live()
+                .is_some_and(|core| !core.0.policy.publisher_admission_retry())
     }
 
     /// Whether this session refuses a set of links by name: a build without `link-sets` always,
@@ -13884,8 +13942,68 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 None => Ok(0),
             }
         };
+        // A put that states an admission retry offers its faces the leg by passes
+        // (`Self::retry_on_faces`); the groups' rows were sent it once, above.
+        #[cfg(all(feature = "admission-retry", wz_face_places, feature = "listen"))]
+        if let PutBy::Options(PublishOptions {
+            admission_retry: Some(retry),
+            ..
+        }) = put.by
+        {
+            let sent = groups.and(self.retry_on_faces(&leg, droppable, take, *retry));
+            return (Some(Answer::Through(keyexpr)), sent);
+        }
         let sent = groups.and(self.on_face_legs(droppable, take, &mut leg_on));
         (Some(Answer::Through(keyexpr)), sent)
+    }
+
+    /// The faces' legs of a put that states the admission retry `retry` (`Self::put_on_faces`),
+    /// passed as every engine passes them (`RetryPasses`): the first pass offers `leg` to each
+    /// face the take numbered `take` found up, without waiting for room (`LinkLeg::offer_to`,
+    /// `Self::offer_face_legs`). A pass in which a face took it ends the put. One in which none
+    /// did and some had no room waits `delay_ms` with nothing of the session held, has every link
+    /// write what it owes under a take of the session, so a slot its stack has since taken the
+    /// bytes of is free again, and offers the leg to the faces that had no room and to no other,
+    /// up to the retry's further passes. A put that found no room on its last pass ends having
+    /// reached no face, `Ok(0)`, the session open. A face that failed ends the put with its
+    /// failure.
+    #[cfg(all(feature = "admission-retry", wz_face_places, feature = "listen"))]
+    fn retry_on_faces(
+        &self,
+        leg: &LinkLeg<'_>,
+        droppable: bool,
+        take: u64,
+        retry: AdmissionRetry,
+    ) -> Result<usize, FanoutError> {
+        let mut offer_on = |tx: LinkTxOf<'_, C, L>| match tx.alone_wire() {
+            Some(alone) => leg.offer_to(&alone.actions),
+            None => (Ok(0), None),
+        };
+        let mut passes = RetryPasses::of(retry);
+        let mut again = None;
+        loop {
+            let mut no_room = DroppedOn::none(take);
+            let sent = self.offer_face_legs(
+                droppable,
+                take,
+                again.as_ref(),
+                &mut no_room,
+                &mut passes,
+                &mut offer_on,
+            )?;
+            let Some(delay_ms) = passes.after_pass() else {
+                return Ok(sent);
+            };
+            #[cfg(test)]
+            self.takes.retry_pauses.fetch_add(1, Ordering::Relaxed);
+            sleep_ms(u32::from(delay_ms));
+            let Some(core) = self.live() else {
+                return Ok(0);
+            };
+            core.0.transport.links.write_owed_now(&core.0.session.faces);
+            drop(core);
+            again = Some(no_room);
+        }
     }
 
     /// Plan the plain way of `put`'s write filter at the sender's `epoch`, its first put at that
