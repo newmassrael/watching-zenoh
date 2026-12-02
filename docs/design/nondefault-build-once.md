@@ -148,9 +148,12 @@ A leg runs ONLY what the build phase recorded for its key. Two drivers, one verd
   finds every unit current and runs. Its verdict is today's by construction.
 
 `ran=` is summed from every `test result: ok. N passed` line of the leg, as now, and `ran < 1`
-is a FAIL. The exec driver becomes the default only after both drivers report the same `ran=` for
-every leg on one tree (`WZ_LEGS_DRIVER=both` runs the two and fails on a difference); until then
-the cargo driver is the default and the gain is sections 4 and 6, which do not depend on it.
+is a FAIL. The exec driver is the default (2026-12-02). `WZ_LEGS_DRIVER=both` on the four shards of the batch
+of int-1202a read every leg equal but where the driver itself was wrong (a key that dropped a
+row's dependency features, the jobserver's descriptors closed) and two tests that failed alike
+under either driver, which were fixed in the tests' own code. The doc tests of a leg that selects
+the library are run by the builder right after its key's build, so the runner takes no lock of
+cargo: under the cargo driver a key's first leg waited for the builder's next build.
 
 Runners per slot: `WZ_LEGS_RUNNERS` (default 1), legs dealt to them by recorded run time, longest
 first. The default is 1 because legs bind ports, map shared memory and raise `RLIMIT_MEMLOCK`, and
