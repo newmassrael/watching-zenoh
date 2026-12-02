@@ -1776,6 +1776,84 @@ z_result_t zext_config_key_wire_form_for(z_loaned_config_t *config,
                                            const char *locator,
                                            const char *form);
 
+/* ---- What one link is opened with (link-settings) ---- */
+
+/* What one link is opened with apart from the session's, stated for its
+ * endpoint: the locator the config dials (Z_CONFIG_CONNECT_KEY), listens on or
+ * joins (Z_CONFIG_LISTEN_KEY), written as the config writes it. A link accepted
+ * on a listener takes its listener's statement, a group's conduits their
+ * endpoint's. The struct is sized by the program, struct_size first, and zero
+ * is every member's default: the session's width (its sn-resolution policy),
+ * the config's carrier (the program's transport when zext_config_transport
+ * handed one, else the system's sockets), the origin the session derives.
+ *
+ * sn_resolution is the width of the sequence numbers the link offers: in the
+ * InitSyn it dials with, the InitAck it answers with (the smaller of its own
+ * and the peer's, as zenoh's acceptor answers) and the Join of a group. The
+ * handshake's rules are zenoh's: a dialler refuses an InitAck wider than its
+ * InitSyn, and a group member refuses a Join of another width.
+ * initial_sn, when initial_sn_stated is 1, is the link's first sequence
+ * number: the origin its OpenSyn or OpenAck announces, projected onto the
+ * negotiated ring as zenoh projects the one it derives (initial_sn & ring),
+ * and where every conduit of a group starts. The rings are 0x7F, 0x3FFF,
+ * 0x0FFFFFFF and 2^63 - 1. carrier names the stack the link rides. Present in
+ * a build with the link-settings capability (WZ_FEATURE_LINK_SETTINGS of the
+ * config.h of the library's build); part of the unstable surface. */
+#if defined(WZ_FEATURE_LINK_SETTINGS) && WZ_FEATURE_LINK_SETTINGS == 1
+typedef uint8_t zext_sn_resolution_t;
+#define ZEXT_SN_RESOLUTION_SESSION 0 /* the session's: its sn-resolution */
+#define ZEXT_SN_RESOLUTION_BITS_8 1
+#define ZEXT_SN_RESOLUTION_BITS_16 2
+#define ZEXT_SN_RESOLUTION_BITS_32 3
+#define ZEXT_SN_RESOLUTION_BITS_64 4
+
+typedef uint8_t zext_link_carrier_t;
+#define ZEXT_LINK_CARRIER_CONFIG 0  /* the program's transport if handed one */
+#define ZEXT_LINK_CARRIER_SYSTEM 1  /* the system's sockets */
+#define ZEXT_LINK_CARRIER_PROGRAM 2 /* the program's transport */
+
+typedef struct zext_link_settings_t {
+  size_t struct_size; /* sizeof this struct, set by the program */
+  zext_sn_resolution_t sn_resolution;
+  zext_link_carrier_t carrier;
+  uint8_t initial_sn_stated; /* 1: initial_sn is the link's first number */
+  uint8_t reserved[5];       /* zero */
+  uint64_t initial_sn;
+} zext_link_settings_t;
+
+/* Fill in the default statement, no further than its struct_size: the
+ * session's width, the config's carrier, the derived origin. */
+void zext_link_settings_default(zext_link_settings_t *settings);
+
+/* State what the link to locator is opened with: settings replaces whatever
+ * was stated for the endpoint before, whole, every member judged first; no
+ * member of an earlier statement survives.
+ *
+ * Z_OK; Z_ERR_NULL for a NULL config, locator or settings; Z_EINVAL for a
+ * struct_size under the struct; ZEXT_ERR_UNSUPPORTED for a longer one with a
+ * byte set past this library's, and for ZEXT_LINK_CARRIER_PROGRAM in a build
+ * without the app-transport capability; Z_ERR_INVALID for a locator that is
+ * empty or not UTF-8, a width or carrier code no constant names, an
+ * initial_sn_stated other than 0 or 1, a reserved byte set, and an origin past
+ * the ring of the width the same statement states; ZEXT_ERR_POLICY_OFF for a
+ * width the build's sn-resolution domain leaves out;
+ * _Z_ERR_SYSTEM_OUT_OF_MEMORY when the heap has no room for a new endpoint.
+ * A refused call leaves the config as it was, the earlier statement included.
+ *
+ * z_open then refuses, before anything is bound or dialled, with
+ * _Z_ERR_CONFIG_INVALID_VALUE a statement whose endpoint the config neither
+ * dials nor listens on, an origin past the ring of the session's width when
+ * the statement leaves the width to the session, and the program's transport
+ * stated for a link of a config handed none; a link a statement moves to the
+ * system's sockets or to the program's transport is judged as the same
+ * locator over that stack is. ZEXT_ERR_UNSUPPORTED from z_open: on the
+ * cooperative engine for a session whose links ride both stacks, and on the
+ * tokio engine for any statement. */
+z_result_t zext_config_link_settings(z_loaned_config_t *config,
+                                       const char *locator,
+                                       const zext_link_settings_t *settings);
+#endif
+
 /* ================================================ the periodic run API
  *
  * This section states the order in which a program that runs its own

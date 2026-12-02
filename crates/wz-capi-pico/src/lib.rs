@@ -551,6 +551,10 @@ mod last_timestamp;
 pub mod link_cause;
 #[cfg(any(feature = "connectivity", feature = "admin-space"))]
 mod link_properties;
+// What one link is opened with apart from the session's: a wz door (`zext.h`) of the unstable
+// surface.
+#[cfg(feature = "link-settings")]
+pub mod link_settings;
 // An entity limited to a set of links: wz doors (`zext.h`) of the unstable surface, refused
 // while the session's `entity-link-restriction` policy is off.
 #[cfg(feature = "switch-doors")]
@@ -673,6 +677,7 @@ mod sized;
 #[cfg(any(
     feature = "app-transport",
     feature = "link-event-cause",
+    feature = "link-settings",
     feature = "time-base",
     feature = "segment-sender",
     all(
@@ -689,6 +694,7 @@ mod sized;
 mod sized_in;
 // The options structs of the doors: the defaults written into one the program sized.
 #[cfg(any(
+    feature = "link-settings",
     feature = "segment-sender",
     all(
         not(wz_additional_apart),

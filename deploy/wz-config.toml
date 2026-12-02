@@ -1816,6 +1816,21 @@ implies = ["unstable-api"]
 help = "Key ids every node of a deployment shares: a dictionary of key expressions and their ids given at open, and the key-wire form of one endpoint stated apart (the zext/key-ids member of a configuration document, and zext_config_key_ids and zext_config_key_wire_form_for, wz-own doors over it), so a put, a query, a reply or a declaration names its key by the id with no declaration first, as the key-wire-form policy says."
 
 [[capability]]
+id = "link-settings"
+kconfig = "WZ_CAP_LINK_SETTINGS"
+# Off by default: a stock node offers its session's width on every link, derives each link's first
+# sequence number and opens every link on one stack, so a build states a link apart only when a
+# deployment asks for it (docs/design/zext-link-settings.md). The pico ABI's door is zext_* and part
+# of its unstable surface; the cooperative engine opens each link and group with its statement, and
+# the tokio engine refuses a config that states one. The zenoh-c ABI adds no door and no type.
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = ["unstable-api"]
+help = "What one link is opened with apart from the session's: the width of the sequence numbers it offers, its first sequence number and the stack that carries it, the program's transport or the system's sockets, stated whole for its endpoint (zext_config_link_settings and zext_link_settings_default, wz-own doors)."
+
+[[capability]]
 id = "rx-callback-offload"
 kconfig = "WZ_CAP_RX_CALLBACK_OFFLOAD"
 # Off by default: zenoh-c runs a subscriber's callback where the sample arrives, and so does a build

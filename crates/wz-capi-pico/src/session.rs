@@ -1277,6 +1277,10 @@ pub(crate) struct OpenReading<'cfg> {
     /// The key ids every node shares that the config states, admitted for the key-wire form.
     #[cfg(feature = "shared-key-ids")]
     key_ids: wz_session_core::shared_key_ids::KeyIdsAtOpen,
+    /// What each link states apart from the session's, admitted for the session's width and the
+    /// build's engine (`crate::link_settings::admit_at_open`).
+    #[cfg(feature = "link-settings")]
+    link_settings: wz_session_core::link_settings::LinkStatements,
 }
 
 /// The step of [`read_open`] that refused a config, with the code `z_open` answers. `z_open`
@@ -1303,6 +1307,10 @@ pub(crate) enum OpenRefused {
     Resolution(ZResult),
     /// Key ids or a key-wire form the build refuses (`crate::key_ids::admit_at_open`).
     KeyIds(ZResult),
+    /// What a link states apart from the session's, refused for the config, the session's width
+    /// or the build's engine (`crate::link_settings::admit_at_open`).
+    #[cfg(feature = "link-settings")]
+    LinkSettings(ZResult),
     /// No locator in a build that does not scout: pico's `_Z_ERR_SCOUT_NO_RESULTS`.
     #[cfg(not(any(feature = "scout", feature = "scout-mcu")))]
     NoLocator,
@@ -1327,6 +1335,8 @@ impl OpenRefused {
             }
             #[cfg(feature = "app-transport")]
             Self::NotCarried(code) | Self::NoTransport(code) => code,
+            #[cfg(feature = "link-settings")]
+            Self::LinkSettings(code) => code,
             #[cfg(any(feature = "engine-tokio", feature = "tls-mbedtls"))]
             Self::TlsMaterial(code) => code,
             #[cfg(not(any(feature = "scout", feature = "scout-mcu")))]
@@ -1355,13 +1365,24 @@ pub(crate) fn read_open<'cfg>(
 ) -> Result<OpenReading<'cfg>, OpenRefused> {
     let open = open_config(cfg).map_err(OpenRefused::Mode)?;
     let zid = session_zid(&open).map_err(OpenRefused::Zid)?;
-    // A config that carries the program's transport opens every link on it, so a locator the
-    // transport does not carry, and an open that would scout on the system's sockets, are
-    // refused before anything else is read.
+    // A config that carries the program's transport opens on it every link no statement moves to
+    // the system's sockets (`crate::link_settings`), so a locator of those the transport does not
+    // carry, and an open that would scout on the system's sockets, are refused before anything
+    // else is read.
     #[cfg(feature = "app-transport")]
     if cfg.transport.is_some() {
-        if let Some(code) = crate::app_transport::refused_open(open.connect, open.listen) {
-            return Err(OpenRefused::NotCarried(code));
+        #[cfg(feature = "link-settings")]
+        let carried = [
+            crate::link_settings::on_program(cfg, open.connect),
+            crate::link_settings::on_program(cfg, open.listen),
+        ];
+        #[cfg(not(feature = "link-settings"))]
+        let carried = [open.connect, open.listen];
+        let scouts = open.connect.is_none() && open.listen.is_none();
+        if scouts || carried.iter().any(Option::is_some) {
+            if let Some(code) = crate::app_transport::refused_open(carried[0], carried[1]) {
+                return Err(OpenRefused::NotCarried(code));
+            }
         }
     }
     #[cfg(feature = "app-transport")]
@@ -1383,6 +1404,11 @@ pub(crate) fn read_open<'cfg>(
         crate::key_ids::admit_at_open(cfg, &policy, &stated.limits).map_err(OpenRefused::KeyIds)?;
     #[cfg(not(feature = "shared-key-ids"))]
     crate::key_ids::admit_at_open(cfg, &policy).map_err(OpenRefused::KeyIds)?;
+    // What each link states apart from the session's, judged against the config's endpoints, the
+    // session's width and what the build's engine opens (`crate::link_settings`).
+    #[cfg(feature = "link-settings")]
+    let link_settings = crate::link_settings::admit_at_open(cfg, &open, &policy)
+        .map_err(OpenRefused::LinkSettings)?;
     // With neither locator pico scouts for a node (`vendor/zenoh-pico/src/net/session.c` @
     // `ret = _z_locators_by_scout(config, zid, &connect_locators);`), which a build without
     // scouting answers `_Z_ERR_SCOUT_NO_RESULTS`.
@@ -1424,6 +1450,8 @@ pub(crate) fn read_open<'cfg>(
         policy,
         #[cfg(feature = "shared-key-ids")]
         key_ids,
+        #[cfg(feature = "link-settings")]
+        link_settings,
     })
 }
 
@@ -1471,7 +1499,13 @@ unsafe fn open_request(
         policy,
         #[cfg(feature = "shared-key-ids")]
         key_ids,
+        #[cfg(feature = "link-settings")]
+        link_settings,
     } = read_open(cfg, &mut stated).map_err(OpenRefused::code)?;
+    // The tokio engine opens no link apart from the session's: its reading refused any statement
+    // (`crate::link_settings::admit_at_open`).
+    #[cfg(all(feature = "link-settings", feature = "engine-tokio"))]
+    debug_assert!(link_settings.is_empty());
     // A config that names no locator is opened on what a scout finds, and a scout waits for its
     // answers, which a session the application drives may not: nothing of its open waits.
     #[cfg(all(feature = "multi-thread", not(feature = "engine-tokio")))]
@@ -1483,6 +1517,11 @@ unsafe fn open_request(
     }
     #[cfg(feature = "app-transport")]
     let app_transport = cfg.transport.clone();
+    // A session whose statements move its links to the system's sockets opens over those, the
+    // transport it is handed left unused (`crate::link_settings`).
+    #[cfg(all(feature = "app-transport", feature = "link-settings"))]
+    let app_transport =
+        app_transport.filter(|_| crate::link_settings::session_rides_program(cfg, &open));
     // The process pools are one region the open reserves nothing of; an open that states more of
     // a held value than it holds is refused here, by name and counted, before it takes anything.
     #[cfg(wz_process_pools)]
@@ -1574,6 +1613,8 @@ unsafe fn open_request(
         key_ids,
         #[cfg(feature = "time-base")]
         time_base,
+        #[cfg(all(feature = "link-settings", not(feature = "engine-tokio")))]
+        link_settings,
     })
 }
 
@@ -2144,6 +2185,10 @@ struct OpenRequest {
     /// The time base the program supplies, when the config names one: the session's clock.
     #[cfg(feature = "time-base")]
     time_base: Option<wz_node_time::time_base::TimeBaseHold>,
+    /// What each link states apart from the session's, which the cooperative engine reads where
+    /// it makes each link (`crate::link_settings`).
+    #[cfg(all(feature = "link-settings", not(feature = "engine-tokio")))]
+    link_settings: wz_session_core::link_settings::LinkStatements,
 }
 
 /// Whether a session of this ABI ends the declarations it tells a new face with the
@@ -3433,6 +3478,10 @@ unsafe fn open_on_coop(zs: *mut z_owned_session_t, request: OpenRequest) -> ZRes
                 reply_keys: wz_session_core::reply_acceptance::ReplyKeyDialect::Pico,
             },
             endpoints: unicast_endpoints(&stated_texts, found),
+            // What each link states apart from the session's, which the session holds and reads
+            // where it makes each link and joins each group.
+            #[cfg(feature = "link-settings")]
+            link_settings: request.link_settings,
         },
         policy,
         request.key_ids,
@@ -3557,6 +3606,10 @@ fn coop_open_refusal(refused: &wz_capi_coop::OpenError) -> ZResult {
         OpenError::Arena(ArenaRefused::Limit { .. }) | OpenError::SnResolution(_) => {
             crate::result::Z_ERR_CONFIG_INVALID_VALUE
         }
+        // `z_open` judged the statements before this (`crate::link_settings::admit_at_open`), and
+        // the engine judges their origins again with the same rule.
+        #[cfg(feature = "link-settings")]
+        OpenError::LinkSettings(_) => crate::result::Z_ERR_CONFIG_INVALID_VALUE,
         OpenError::Arena(
             ArenaRefused::TooLarge | ArenaRefused::NoMemory { .. } | ArenaRefused::Lend(_),
         )
