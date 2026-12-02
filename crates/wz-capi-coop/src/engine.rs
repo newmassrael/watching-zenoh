@@ -1976,6 +1976,15 @@ pub struct CoopEngine<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> 
     /// The session's one reader, where reads do not run beside each other.
     #[cfg(not(feature = "concurrent-reads"))]
     reading: ReadClaim,
+    /// What the session's one reader keeps across its reads (`direct::KeptWaits`), reached under
+    /// its claim alone.
+    #[cfg(all(
+        not(wz_round),
+        feature = "threads",
+        any(feature = "listen", feature = "group"),
+        not(feature = "concurrent-reads")
+    ))]
+    kept_waits: direct::ClaimedCell<direct::KeptWaits>,
     /// How many handed legs of each priority are held at most: as many as the session's queue
     /// holds batches of that priority (`TxQueueConf::sizes`), which is as many as a face whose
     /// queue were its own would take before a droppable message found no room on it.
@@ -11579,6 +11588,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             HandBack::init_at(NonNull::new_unchecked(addr_of_mut!((*at).hand_back)));
             #[cfg(not(feature = "concurrent-reads"))]
             ReadClaim::init_at(NonNull::new_unchecked(addr_of_mut!((*at).reading)));
+            #[cfg(all(
+                not(wz_round),
+                feature = "threads",
+                any(feature = "listen", feature = "group"),
+                not(feature = "concurrent-reads")
+            ))]
+            addr_of_mut!((*at).kept_waits)
+                .write(direct::ClaimedCell::new(direct::KeptWaits::new(0)));
             #[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
             addr_of_mut!((*at).handed_limits).write(handed_limits);
             #[cfg(feature = "transport-stats")]
@@ -11676,6 +11693,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     hand_back: _,
                 #[cfg(not(feature = "concurrent-reads"))]
                     reading: _,
+                #[cfg(all(
+                    not(wz_round),
+                    feature = "threads",
+                    any(feature = "listen", feature = "group"),
+                    not(feature = "concurrent-reads")
+                ))]
+                    kept_waits: _,
                 #[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
                     handed_limits: _,
                 #[cfg(feature = "transport-stats")]

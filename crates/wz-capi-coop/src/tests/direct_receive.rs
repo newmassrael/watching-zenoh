@@ -1258,10 +1258,14 @@ fn a_stream_of_batches_still_sends_the_keep_alive_on_time() {
 /// wait, read without a pause for several of its short leases with a get nobody answers pending:
 /// the get still ends at its deadline while the reads go on, and the router's lease of the
 /// session is still kept, since the look at the life after each read serves what fell due whether
-/// or not the read waited. Each such read reads the clock once, for that look, and none for a
-/// wait. The CONTROL is the leg halfway to its deadline: still open. Turned red by a read on held
-/// input that leaves the look at the life or the pump's due work to the next read that waits
-/// (`CoopEngine::row_turn`), or that still reads the clock for its wait (`link_wait`).
+/// or not the read waited. Each such read reads the session's clock once, for that look, and none
+/// for a wait; where the session's one reader keeps its wait set across reads, each is served by
+/// that set with no look at all, and what falls due ends the set for a read that looks. The
+/// CONTROLs are the reads the kept set served and the leg halfway to its deadline: still open.
+/// Turned red by a read on held input that leaves the look at the life or the pump's due work to
+/// the next read that waits (`CoopEngine::row_turn`), that still reads the clock for its wait
+/// (`link_wait`), or, on the kept set, that looks at the life all the same or never ends the set
+/// for a due (`CoopEngine::pass_on_kept`).
 #[cfg(all(feature = "query", not(wz_round)))]
 #[test]
 fn reads_on_held_input_still_serve_what_falls_due() {
@@ -1302,9 +1306,10 @@ fn reads_on_held_input_still_serve_what_falls_due() {
         });
         super::get::settle(&sim, &router, &engine, Command::Silence);
         engine.takes.input_held.store(true, Ordering::SeqCst);
-        let (clock_before, held_before) = (
+        let (clock_before, held_before, kept_before) = (
             engine.clock_reads(),
             engine.takes.held_input_reads.load(Ordering::SeqCst),
+            kept_turns(&engine.takes),
         );
         for _ in 0..READS {
             let _ = SessionDrive::read(&*engine, false);
@@ -1314,10 +1319,16 @@ fn reads_on_held_input_still_serve_what_falls_due() {
             READS,
             "a read that found the link's input held worked out a wait"
         );
+        let kept = kept_turns(&engine.takes) - kept_before;
+        assert_eq!(
+            kept,
+            if KEPT_ACROSS_READS { READS } else { 0 },
+            "CONTROL: every read is served by the set kept across reads exactly where one is"
+        );
         assert_eq!(
             engine.clock_reads() - clock_before,
-            READS,
-            "one reading of the clock for each look at the life, none for a wait"
+            READS - kept,
+            "one reading of the session's clock for each look at the life, none for a wait"
         );
         let mut opts = super::get::remote_get();
         opts.timeout_ms = 300;
@@ -2068,14 +2079,40 @@ fn the_dial_roles_row_lies_where_the_faces_table_does() {
     });
 }
 
+/// Whether the session's one reader keeps its wait set across reads (`direct::KeptWaits`): a build
+/// with threads that takes faces, its reads not run beside each other.
+#[cfg(not(wz_round))]
+const KEPT_ACROSS_READS: bool = cfg!(all(
+    feature = "threads",
+    any(feature = "listen", feature = "group"),
+    not(feature = "concurrent-reads")
+));
+
+/// The passes the reader's kept set served (`Takes::kept_turns`): none where no set is kept.
+#[cfg(not(wz_round))]
+fn kept_turns(takes: &crate::engine::Takes) -> usize {
+    #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+    {
+        takes.kept_turns.load(Ordering::SeqCst)
+    }
+    #[cfg(not(all(feature = "threads", any(feature = "listen", feature = "group"))))]
+    {
+        let _ = takes;
+        0
+    }
+}
+
 /// A read takes the read slot of the face it turns once, and holds it across its wait, exactly
 /// where its table is the dial role's one row and no group is joined, or where the session's one
 /// reader's claim holds every face's slot (`concurrent-reads` off); elsewhere it tries the slot
 /// before the wait, lets it go so a read on another thread may turn a row this one does not, and
-/// takes it again to turn it. Turned red by a client read that lets its slot go before its wait,
-/// or a read under the claim that tries a slot before it (two reaches a read), or by a read of a
-/// build that takes faces and runs reads beside each other holding its slot across the wait
-/// (one), the choice `CoopEngine::pump` makes by the build (`crate::arena::TAKES_FACES`).
+/// takes it again to turn it. A read the set the one reader keeps across reads serves waits with
+/// no slot held and reaches the slot of a face only where its wait found the face ready: none
+/// here, where nothing arrives. Turned red by a client read that lets its slot go before its
+/// wait, or a read under the claim that tries a slot before it (two reaches a read), or by a read
+/// of a build that takes faces and runs reads beside each other holding its slot across the wait
+/// (one), the choice `CoopEngine::pump` makes by the build (`crate::arena::TAKES_FACES`), or by
+/// a read on the kept set that reaches a face nothing made ready (`CoopEngine::kept_turn`).
 #[cfg(not(wz_round))]
 #[test]
 fn a_read_holds_its_slot_across_its_wait_exactly_where_one_row_is_read() {
@@ -2094,15 +2131,24 @@ fn a_read_holds_its_slot_across_its_wait_exactly_where_one_row_is_read() {
         } else {
             1
         };
+        let mut last_kept = false;
         for read in 1..=3 {
-            let before = engine.takes.read_slot_takes.load(Ordering::SeqCst);
+            let (before, kept) = (
+                engine.takes.read_slot_takes.load(Ordering::SeqCst),
+                kept_turns(&engine.takes),
+            );
             let _ = SessionDrive::read(&*engine, false);
+            last_kept = kept_turns(&engine.takes) != kept;
             assert_eq!(
                 engine.takes.read_slot_takes.load(Ordering::SeqCst) - before,
-                tries,
+                if last_kept { 0 } else { tries },
                 "read {read} tries the slot as the build's table asks"
             );
         }
+        assert_eq!(
+            last_kept, KEPT_ACROSS_READS,
+            "CONTROL: the last read is served by the set kept across reads exactly where one is"
+        );
     });
 }
 
@@ -2256,9 +2302,12 @@ fn a_read_that_handed_its_records_in_its_walk_enters_no_delivery() {
 
 /// A read that finds a face's link holding input it already took from its stack waits for
 /// nothing and takes nothing of the session for that wait: the session is taken once, for the
-/// look at the face's life, where a read that waits takes it for the wait too. The CONTROL is the
-/// count of the reads that found input held. Turned red by a wait that takes the session's lock
-/// before it reads the faces' facts (`CoopEngine::link_wait`).
+/// look at the face's life, where a read that waits takes it for the wait too. A read the set the
+/// one reader keeps across reads serves takes nothing of the session for its wait either way, so
+/// there the two reads take it alike. The CONTROLs are the count of the reads that found input
+/// held, and the two reads served the same way. Turned red by a wait that takes the session's
+/// lock before it reads the faces' facts (`CoopEngine::link_wait`), or by a pass on the kept set
+/// that takes it for a read on held input (`CoopEngine::pass_on_kept`).
 #[cfg(not(wz_round))]
 #[test]
 fn a_read_on_held_input_takes_nothing_of_the_session_for_its_wait() {
@@ -2270,22 +2319,32 @@ fn a_read_on_held_input_takes_nothing_of_the_session_for_its_wait() {
             engine.declarations_synced()
         });
         sim.rest(&engine);
-        let takes = || engine.takes.core.load(Ordering::SeqCst);
-        let before = takes();
+        // A read that settles how the next is served: where the reader keeps its set across
+        // reads, a steady read keeps it for the next.
         let _ = SessionDrive::read(&*engine, false);
-        let waiting = takes() - before;
+        let takes = || engine.takes.core.load(Ordering::SeqCst);
+        let (before, kept) = (takes(), kept_turns(&engine.takes));
+        let _ = SessionDrive::read(&*engine, false);
+        let (waiting, waited_kept) = (takes() - before, kept_turns(&engine.takes) != kept);
         engine.takes.input_held.store(true, Ordering::SeqCst);
-        let (before, held_before) = (
+        let (before, held_before, kept) = (
             takes(),
             engine.takes.held_input_reads.load(Ordering::SeqCst),
+            kept_turns(&engine.takes),
         );
         let _ = SessionDrive::read(&*engine, false);
         let on_held = takes() - before;
         let held = engine.takes.held_input_reads.load(Ordering::SeqCst) - held_before;
+        let held_kept = kept_turns(&engine.takes) != kept;
         engine.takes.input_held.store(false, Ordering::SeqCst);
         assert_eq!(held, 1, "CONTROL: the read found the input held");
         assert_eq!(
-            on_held + 1,
+            (waited_kept, held_kept),
+            (KEPT_ACROSS_READS, KEPT_ACROSS_READS),
+            "CONTROL: both reads are served by the set kept across reads exactly where one is"
+        );
+        assert_eq!(
+            on_held + usize::from(!held_kept),
             waiting,
             "the read on held input took the session for its wait"
         );

@@ -1528,6 +1528,85 @@ fn a_read_while_the_task_reads_reads_nothing() {
     drop(peer);
 }
 
+/// Where the session has one reader, a program's reads keep the wait set across reads as the read
+/// task keeps it across its passes: a run of puts read by a loop of the program's steps, with no
+/// read task, is waited for on the kept set, and the steps gather a wait under the session's lock
+/// for few of them. CONTROL: the steps waited on the kept set, one wait there for every two puts at
+/// least. Turned red by a read that hands its steady set back as it ends (`turn_rows` keeping the
+/// set for the read task's next pass alone, `KEPT_ACROSS_READS`), whose next read gathers its
+/// wait whole, one gather a put at least.
+#[cfg(not(feature = "concurrent-reads"))]
+#[test]
+fn the_programs_steps_keep_the_wait_set_across_reads() {
+    const PUTS: usize = 40;
+    let listener = open_with(CoopConfig {
+        whatami: WhatAmI::Peer,
+        zid: config_zid(0xa2),
+        listen: vec!["tcp/127.0.0.1:0".to_owned()],
+        idle_wait_ms: 1_000,
+        lease_ms: 60_000,
+        ..client_config()
+    });
+    let endpoint = listener.listening().pop().expect("one port is bound");
+    let heard = Arc::new(AtomicUsize::new(0));
+    let count = heard.clone();
+    listener
+        .declare_entity_on_wire(
+            QUIET,
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: {
+                    SubscriberSink::shared(move |_sample: &dyn SampleView| {
+                        count.fetch_add(1, Ordering::SeqCst);
+                    })
+                },
+            },
+        )
+        .expect("the listener declares the subscriber");
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let (kept, gathers) = std::thread::scope(|scope| {
+        let stepping = scope.spawn(|| {
+            while !stop.load(Ordering::SeqCst) {
+                let _ = SessionDrive::step_once(&*listener, 50);
+            }
+        });
+        let peer = client(&endpoint, 0xc7);
+        until_known(&peer);
+        put(&peer);
+        until("the put heard", || heard.load(Ordering::SeqCst) > 0);
+        until("the listener's face found quiet", || {
+            listener.quiet_faces() == 1
+        });
+        let from = heard.load(Ordering::SeqCst);
+        let takes = &listener.takes;
+        let read = |count: &AtomicUsize| count.load(Ordering::SeqCst);
+        let (kept, gathers) = (read(&takes.kept_waits), read(&takes.pass_gathers));
+        for n in 1..=PUTS {
+            put(&peer);
+            until("the put heard", || heard.load(Ordering::SeqCst) >= from + n);
+        }
+        let counted = (
+            read(&takes.kept_waits) - kept,
+            read(&takes.pass_gathers) - gathers,
+        );
+        stop.store(true, Ordering::SeqCst);
+        stepping.join().expect("the program's steps");
+        drop(peer);
+        counted
+    });
+    SessionDrive::close(&*listener);
+    assert!(
+        kept * 2 >= PUTS,
+        "CONTROL: {kept} waits on the kept set for {PUTS} batches"
+    );
+    assert!(
+        gathers * 4 < PUTS,
+        "{gathers} waits gathered under the lock for {PUTS} batches, {kept} on the kept set"
+    );
+}
+
 /// Where reads do not run beside each other, a hold of the session's claim made while the read
 /// task waits (a test's reach of a face's slot) wakes the task, which lets the claim go at the end
 /// of its pass and takes it again once the hold lets it go: the hold returns long before the
