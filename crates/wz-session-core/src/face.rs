@@ -548,19 +548,65 @@ pub enum RowEnds {
     },
 }
 
+/// The texts of a link's two ends held in place, entry `0` the source's and `1` the peer's.
+///
+/// Dropped by the walk every row type shares (`crate::bounded::drop_rows`), out of line: the
+/// array's own drop is written out entry by entry at every place a holder of one goes, and a
+/// face's rows, its walks and each report of a link hold one.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct EndTexts {
+    texts: core::mem::ManuallyDrop<[Option<RowText>; 2]>,
+}
+
+impl EndTexts {
+    /// The text in entry `at`, the empty text for none.
+    fn text(&self, at: usize) -> &str {
+        self.texts
+            .get(at)
+            .and_then(Option::as_ref)
+            .map_or("", RowText::as_str)
+    }
+
+    /// `text` held in entry `at`, in place of what was held there; nothing past the two.
+    // Out of line: the text's making and the drop of the one it replaces are written out at each
+    // holder's call otherwise, twice in a walk that keeps a link's two ends.
+    #[inline(never)]
+    fn hold(&mut self, at: usize, text: &str) {
+        if let Some(entry) = self.texts.get_mut(at) {
+            *entry = Some(RowText::of(text));
+        }
+    }
+}
+
+impl Drop for EndTexts {
+    #[inline(never)]
+    fn drop(&mut self) {
+        // SAFETY: each of the two entries holds an `Option<RowText>`, and `texts` is dropped
+        // nowhere else and read by nothing after this.
+        unsafe {
+            crate::bounded::drop_rows(
+                self.texts.as_mut_ptr().cast::<u8>(),
+                self.texts.len(),
+                core::mem::size_of::<Option<RowText>>(),
+                crate::bounded::drop_row::<Option<RowText>>,
+            );
+        }
+    }
+}
+
 /// The names of the two ends of one link that a row names ([`LentEnd::Named`]), kept by an engine
 /// whose face holds one link, beside the face's row: that face's table of texts. Each name lies
 /// in place up to the locator's bound; an end of an IP socket keeps none.
 #[derive(Debug, Default)]
 pub struct EndNames {
-    names: [Option<RowText>; 2],
+    names: EndTexts,
 }
 
 impl EndNames {
     /// The ends `link` lends, their names kept here in place of what was kept before, as a row
     /// names them; [`RowEnds::None`] for a link whose driver lends none.
     pub fn keep(&mut self, link: Option<LinkEnds<'_>>) -> RowEnds {
-        self.names = [None, None];
+        self.names = EndTexts::default();
         match link {
             Some(link) => RowEnds::Lent {
                 kind: link.kind,
@@ -576,9 +622,7 @@ impl EndNames {
         match end {
             LinkEnd::Ip(addr) => LentEnd::Ip(addr),
             LinkEnd::Named(name) => {
-                if let Some(entry) = self.names.get_mut(usize::from(at)) {
-                    *entry = Some(RowText::of(name));
-                }
+                self.names.hold(usize::from(at), name);
                 LentEnd::Named(TextId(at))
             }
         }
@@ -586,10 +630,7 @@ impl EndNames {
 
     /// The name `id` names, the empty text for none kept.
     pub fn name(&self, id: TextId) -> &str {
-        self.names
-            .get(id.index())
-            .and_then(Option::as_ref)
-            .map_or("", RowText::as_str)
+        self.names.text(id.index())
     }
 }
 
@@ -611,16 +652,13 @@ impl RowTexts for EndNames {
 /// The row handed with them names these, by the handles [`Self::copied`] gives it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LinkTexts {
-    texts: [Option<RowText>; 2],
+    texts: EndTexts,
     group: Option<GroupRowText>,
 }
 
 impl RowTexts for LinkTexts {
     fn text(&self, id: TextId) -> &str {
-        self.texts
-            .get(id.index())
-            .and_then(Option::as_ref)
-            .map_or("", RowText::as_str)
+        self.texts.text(id.index())
     }
 
     fn endpoint(&self, _id: EndpointId) -> &str {
@@ -686,9 +724,7 @@ impl LinkTexts {
     /// its place is one body for them all.
     #[inline(never)]
     fn hold(&mut self, at: u16, text: &str) -> TextId {
-        if let Some(entry) = self.texts.get_mut(usize::from(at)) {
-            *entry = Some(RowText::of(text));
-        }
+        self.texts.hold(usize::from(at), text);
         TextId(at)
     }
 
@@ -1351,6 +1387,61 @@ mod tests {
         }
     }
 
+    /// The texts of a link's ends are held, replaced, copied and let go of whole, in place or on
+    /// the heap past the bound, and an entry past the two holds nothing. Under Miri, turned red by
+    /// a text dropped twice or never (the pair's drop walks its entries apart from the array's own).
+    #[test]
+    fn the_texts_of_a_links_ends_are_held_replaced_and_let_go_of_whole() {
+        let long = "h".repeat(crate::caps::MAX_LOCATOR_LEN + 1);
+        let mut ends = EndTexts::default();
+        assert_eq!((ends.text(0), ends.text(1)), ("", ""));
+        ends.hold(0, "tcp/a:1");
+        ends.hold(1, &long);
+        ends.hold(2, "past the two");
+        assert_eq!(
+            (ends.text(0), ends.text(1), ends.text(2)),
+            ("tcp/a:1", long.as_str(), "")
+        );
+        assert!(ends
+            .texts
+            .first()
+            .and_then(Option::as_ref)
+            .is_some_and(RowText::is_inline));
+        assert!(!ends
+            .texts
+            .get(1)
+            .and_then(Option::as_ref)
+            .is_some_and(RowText::is_inline));
+        let copy = ends.clone();
+        assert_eq!(copy, ends);
+        // Replaced in place: the heap text goes, the new one is held.
+        ends.hold(1, "tcp/b:2");
+        ends.hold(0, &long);
+        assert_eq!((ends.text(0), ends.text(1)), (long.as_str(), "tcp/b:2"));
+        assert_eq!(copy.text(1), long);
+
+        let mut names = EndNames::default();
+        let link = LinkEnds {
+            kind: LinkKind::Tcp,
+            src: LinkEnd::Named(&long),
+            dst: LinkEnd::Named("tcp/b:2"),
+        };
+        for _ in 0..2 {
+            let ends = names.keep(Some(link));
+            assert!(matches!(ends, RowEnds::Lent { .. }), "{ends:?}");
+            assert_eq!(
+                (names.name(TextId(0)), names.name(TextId(1))),
+                (long.as_str(), "tcp/b:2")
+            );
+        }
+        assert_eq!(names.keep(None), RowEnds::None);
+        assert_eq!(
+            names.name(TextId(0)),
+            "",
+            "a keep forgets what was kept before"
+        );
+    }
+
     /// A row is a plain value in every build: what holds it copies it by its bytes.
     #[test]
     fn a_row_is_a_plain_value() {
@@ -1394,7 +1485,7 @@ mod tests {
 
     /// The two locators the texts of a row of a face's snapshot hold written whole.
     fn written(texts: &LinkTexts) -> (&RowText, &RowText) {
-        match &texts.texts {
+        match &*texts.texts.texts {
             [Some(src), Some(dst)] => (src, dst),
             other => panic!("a snapshot's row is handed its locators written: {other:?}"),
         }
