@@ -24,7 +24,8 @@
 //! the second, so neither is read twice, and where the body ends and the chain
 //! starts is never computed outside the document.
 
-use sce_forge_runtime::codec::SceCursor;
+use crate::ext_admit::TransportReadHook;
+use sce_forge_runtime::codec::{CodecError, SceCursor};
 use wz_codecs::join::Join;
 use wz_codecs::transport_join::TransportJoinView;
 use wz_codecs::wire_const;
@@ -41,11 +42,32 @@ pub fn read_join(bytes: &[u8]) -> Option<(TransportJoinView<'_>, usize)> {
         return None;
     }
     let mut cursor = SceCursor::new(bytes);
-    let mut view = TransportJoinView::default();
-    let hook = &mut crate::ext_admit::transport_read_hook(wire_const::T_MID_JOIN);
-    TransportJoinView::decode_with(&mut cursor, &mut view, hook).ok()?;
+    let view = join_at(&mut cursor, None).ok()?;
     // The cursor reads within `bytes`, so what remains is at most them.
     Some((view, bytes.len().saturating_sub(cursor.remaining())))
+}
+
+/// The JOIN at `cursor`'s position as its document reads it, each entry of its chain shown to
+/// the crate's one chain hook: `hook`, the one a unit's read holds for the message its header
+/// names, or, for a caller that holds none, one made here (`ext_admit::transport_read_hook`).
+/// The view is built as its read returns it, with no default of it made first; on a refusal the
+/// cursor does not move. The one read of a JOIN the crate makes: out of line, so a datagram's read
+/// ([`read_join`]) and a unit's (`crate::inbound::read_control`) share its body rather than each
+/// holding a copy, and so is the making of the hook, which is a value of some hundreds of bytes.
+#[inline(never)]
+pub(crate) fn join_at<'a>(
+    cursor: &mut SceCursor<'a>,
+    hook: Option<&mut TransportReadHook<'a>>,
+) -> Result<TransportJoinView<'a>, CodecError> {
+    let mut made;
+    let hook = match hook {
+        Some(hook) => hook,
+        None => {
+            made = crate::ext_admit::transport_read_hook(wire_const::T_MID_JOIN);
+            &mut made
+        }
+    };
+    cursor.read_frame(|reader| TransportJoinView::read_with(reader, hook))
 }
 
 /// How many bytes the JOIN at the front of `bytes` occupies: its header, its base
