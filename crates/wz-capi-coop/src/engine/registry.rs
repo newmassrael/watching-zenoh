@@ -871,6 +871,8 @@ impl<Rec: 'static> FaceSets for FaceTable<Rec> {
         HeldFace::new(at.unwrap_or(usize::MAX), id)
     }
 
+    // Out of line: each walk of the faces inlined the walk of the held places and the filter.
+    #[inline(never)]
     fn each(&self, each: &mut dyn FnMut(FaceId, &FaceRow)) {
         for (_, place) in self
             .held_places()
