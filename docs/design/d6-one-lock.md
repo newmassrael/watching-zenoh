@@ -168,9 +168,8 @@ CoreLock { lock: RawLock, changed: RawCondvar, state: StateCell<Confined<Core>> 
   call (4.1), which is what the turns bought.
 - **The reader's seat** is one field of the state, `seated: bool`: a reader sits by taking the
   monitor, finding the field clear and setting it, and lets the monitor go; a read that finds it set
-  waits on `changed` up to its bound (U1 3.8.1 (a)'s `most_ms`) or answers at once (D1's C1), as
-  whichever of those lanes rules; the reader that stands up clears it and tells. The seat's own
-  `Mutex<bool>` and `Condvar` go, and with them its rank.
+  answers at once (4.2.1); the reader that stands up clears it. The seat's own `Mutex<bool>` and
+  `Condvar` go, and with them its rank.
 - **Waits on the session's state** become waits on `changed`: a call waiting for a let-go
   (`wait_for_let_go`, `engine.rs` @ `back: os::Condvar,`), a held tick's release
   (`held_tick.rs` @ `let_go: Condvar,`), a listener's place
@@ -181,6 +180,43 @@ CoreLock { lock: RawLock, changed: RawCondvar, state: StateCell<Confined<Core>> 
   table is reached by a callback with the lock let go (two-phase delivery, D1 3 item 5), it is read
   in phase one and its result carried, not locked again. Where the state lies in the block is PO's;
   D6 deletes the locks.
+
+### 4.2.1 A second reader in zenoh-pico 1.10.2, and the seat's rule
+
+The preset's contract, read from the source (the coordinator's ruling: build zenoh-pico's behaviour,
+drop whichever of U1's bounded wait and D1's answer at once differs from it, and put anything
+stronger behind a switch OFF by default):
+
+- **The multi-threaded arm has no second reader.** `zp_read` is declared and defined only without
+  threads (`include/zenoh-pico/api/primitives.h` @ `#if Z_FEATURE_MULTI_THREAD == 0 || defined(SPHINX_DOCS)`;
+  `src/api/api.c` @ `z_result_t zp_read(const z_loaned_session_t *zs, const zp_read_options_t *options) {`,
+  in the `#else` of `#if Z_FEATURE_MULTI_THREAD == 1`). The one reader is the background executor's
+  read task, run with the executor's lock held (`src/runtime/background_executor.c` @
+  `_z_executor_status_t res = _z_executor_spin(&be->_executor);`); a call that needs the executor
+  counts itself in and takes that lock, with no bound (`@ _z_atomic_size_fetch_add(&be->_waiters, 1, _z_memory_order_acq_rel);`),
+  and the same call from the executor's own thread answers at once
+  (`@ return _Z_ERR_INVALID;  // suspend cannot be called from executor thread`). wz's C ABI already
+  follows the arm split (`crates/wz-capi-pico/src/session.rs` @ `#[cfg(not(feature = "multi-thread"))]`
+  on `zp_read`).
+- **The single-threaded arm has no lock on the read.** The session's lock is nothing
+  (`include/zenoh-pico/session/utils.h` @ `static inline void _z_session_mutex_unlock(_z_session_t *zn) { _ZP_UNUSED(zn); }`),
+  and `_zp_unicast_read` walks the transport's one buffer with none
+  (`src/transport/unicast/read.c` @ `zbuf = _z_zbuf_view(&ztu->_common._zbuf, to_read);`). A second
+  thread is outside the arm's contract, and a `zp_read` from inside a callback walks the buffer the
+  outer read is walking: zenoh-pico defines no answer for it.
+
+So zenoh-pico differs from both U1 and D1: it has no second reader to answer, in either arm. The
+seat's rule in the preset is the one that adds nothing to it:
+
+- The seat is the monitor's `seated` field and nothing else: no condition is waited on for it, no
+  bound is kept, and no rank is held.
+- A read that finds the seat taken reads nothing and answers at once. In the preset it arises only
+  where zenoh-pico's own behaviour is undefined (a `zp_read` from inside a callback, single-threaded)
+  or where wz adds a call zenoh-pico does not have (`zext_session_step` beside the read task); the
+  answer at once is the cheapest defined answer and waits on nothing, so it cannot deadlock a
+  callback on its own reader.
+- U1's bounded wait (`most_ms`) is not built in the preset. Reads from several threads that wait
+  for or share the reader are D1's `concurrent-reads` switch (OFF in the pico preset), not D6's.
 
 Ranks after D6: the face's send lock, then the session's (U1's order, its seat and read-slot ranks
 gone with their locks). The rank check stays a debug assertion.
@@ -274,7 +310,7 @@ Each step is one commit or a short series, builds in every form (`threads` and n
 |---|---|---|---|
 | D6.1 | the hand-off in `RawLock` (4.1) | nothing yet | `a_contended_release_hands_the_lock_to_its_sleeper`: a holder, a sleeper counted on the word, the release, the releaser's try refused until the sleeper has taken it (red when the out-of-line release frees the word); `an_uncontended_release_frees_the_word`: a try after a release with no sleeper takes it (red when the release hands off with a zero count); `a_waiter_marks_the_lock_contended_and_its_release_wakes_it` restated on the count; Miri on the module |
 | D6.2 | the session monitor: `CoreLock` over `RawLock` and `RawCondvar`, after PO's state cell | `SessionTurns`, `InTurns`, `take_in_turn`, `TURN_LOOK_MS` | `a_take_as_one_call_waits_its_turn_as_a_take_in_line_does` restated: a program's call waiting while the read task releases and takes again in a loop is handed the lock at the next release (red when 4.1's release frees the word); `a_wait_on_the_session_lets_the_lock_go`: a waiter on `changed` and a second thread that takes the monitor meanwhile (red when the wait keeps the lock) |
-| D6.3 | the seat and the session's waits on the monitor (4.2), after U1 lands its seat | the seat's `Mutex<bool>` and `Condvar`; the waits' own locks and conditions (`back`, `let_go`, `vacated`, the read task's stop) | U1 3.8.1's seat tests restated on the field; `a_let_go_is_told_to_a_waiting_call` (red when the hold that lets go does not tell `changed`) |
+| D6.3 | the seat and the session's waits on the monitor (4.2, 4.2.1), after U1 lands its seat | the seat's `Mutex<bool>`, `Condvar` and bound (`most_ms`); the waits' own locks and conditions (`back`, `let_go`, `vacated`, the read task's stop) | `a_read_beside_the_seated_reader_answers_at_once`: the read task seated, a second read returns without reading and without waiting (red when the read waits on the monitor for the seat); `a_let_go_is_told_to_a_waiting_call` (red when the hold that lets go does not tell `changed`) |
 | D6.4 | the side tables under the monitor (4.2), with PO's placement | their locks | the tables' existing tests, unchanged |
 | D6.5 | values with one holder (4.3): `UnderSendPlace`, `UnderSeat`, `FacePlace` over `in_place::Mutex`, `Cell` cells | `ManyThreads`, `HostMutex`, `cs::host_*`, `host-lock`, `host-lock-sys`, `wz_value_locks`, `WZ_COOP_VALUE_LOCKS`, the `host-lock` units of `scripts/lib/verify_plan.py` | `each_form_lends_a_links_values_under_its_own_lock_kind` restated: every form's `SessionLock` is `Confined` (red, at build, by `ManyThreads`); `a_leg_is_written_while_the_reader_reads_the_same_link` under Miri, two threads, one link: no race (red when a transmit value is placed under the seat) |
 | D6.6 | one lock type in the one-thread form (4.1) | `OneThreadLock` and its module | its three tests moved onto `in_place::Mutex` under `one-thread` (`a_take_while_held_fails_a_debug_build`, ...) |
@@ -287,6 +323,13 @@ Miri units for `scripts/lib/verify_plan.py` (D6.1 and D6.5 add them):
 ```
 Unit("raw-lock", "wz-host-sync", "args", (), lanes=MIRI, filters=("tests::",)),
 Unit("one-holder", "wz-capi-coop", "args", ("--features", "threads"), lanes=MIRI, filters=("tests::lane::",)),
+```
+
+D6.5 (after U1) deletes `lane-arena-round` and gives `lane-arena` the threads form it covered:
+
+```
+Unit("lane-arena", "wz-capi-coop", "args", (), lanes=MIRI, filters=("tests::lane::", "tests::arena::")),
+Unit("lane-arena", "wz-capi-coop", "args", ("--features", "threads"), lanes=MIRI, filters=("tests::arena::",)),
 ```
 
 ## 9. Boundaries with other lanes
@@ -314,13 +357,12 @@ Unit("one-holder", "wz-capi-coop", "args", ("--features", "threads"), lanes=MIRI
   contended release.
 - **One lock for the whole session including the sends**: the owner's ruling of 2026-12-01.
 
-## 11. Questions for the coordinator
+## 11. The coordinator's rulings (2026-12-03)
 
-- Q1. After D6.5 the threads form needs no value locks, so the round form (`wz_round`: threads,
-  no value locks, no face send places) has no reason left. Does D6.5 delete it, with
-  `lane-arena-round`'s Miri unit, or is it another lane's?
-- Q2. The seat: U1 bounds a second reader's wait (`most_ms`), D1 answers it at once. D6.3 builds
-  whichever is ruled; it does not choose.
+- Q1: D6.5 deletes `wz_round`, `WZ_COOP_VALUE_LOCKS` and the `lane-arena-round` unit, after U1
+  lands, with `lane-arena` covering its tests (section 8).
+- Q2: the seat follows zenoh-pico's behaviour, read in 4.2.1, which differs from both U1 and D1;
+  the preset answers at once and waits on nothing.
 
 ## 12. What this note does not claim
 
