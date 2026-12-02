@@ -1757,6 +1757,8 @@ impl FragmentHead<InPlaceExtChain> {
     feature = "reassembly",
     any(feature = "session-unicast", wz_group_frames)
 ))]
+// Out of line: the unicast and the group reads each inlined the head's parse.
+#[inline(never)]
 pub(crate) fn parse_fragment_in_place(
     unit: &[u8],
 ) -> Option<Result<(FragmentHead<InPlaceExtChain>, usize), InboundParseError>> {
