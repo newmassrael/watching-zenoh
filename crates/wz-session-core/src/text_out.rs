@@ -525,21 +525,15 @@ impl<const N: usize> Default for FixedText<N> {
 }
 
 impl<const N: usize> fmt::Write for FixedText<N> {
-    // Out of line: every piece a writer pushes is a call of this, and a body inlined at each
-    // would be a copy of it per separator and per number of a document.
+    // Out of line, and a shell: every piece a writer pushes is a call of this, so a call site
+    // keeps the two arguments it hands, and the count and the append are one body for every `N`
+    // (`PlacedText::push_counted`), past a refusal appending nothing, so the text stays a prefix
+    // and `needed` the size the whole document needs.
     #[inline(never)]
     fn write_str(&mut self, s: &str) -> fmt::Result {
-        let wanted = self.demanded.saturating_add(s.len());
-        if wanted > crate::bounded::room::<N>() {
-            // Counted, and from here on nothing is written, so the text stays a
-            // prefix and `needed` stays the size the whole document needs.
-            self.demanded = wanted;
-            return Err(fmt::Error);
-        }
-        // `wanted <= N` and nothing was refused before, so this always fits.
-        let _ = self.text.push_str(s);
-        self.demanded = wanted;
-        Ok(())
+        self.text
+            .push_counted(&mut self.demanded, s)
+            .map_err(|_| fmt::Error)
     }
 }
 
