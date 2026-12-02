@@ -550,6 +550,26 @@ impl SessionEngine for SharedSession {
         self.declared(|| SharedSession::acquire_keyexpr(self, keyexpr.to_owned()))
     }
 
+    // A closed session admits: what follows refuses its declaration as it refuses any.
+    fn admit_declared(
+        &self,
+        keyexpr: &str,
+        kind: wz_session_core::key_gate::EntityKind,
+    ) -> Result<(), Refusal> {
+        if self.is_closed() {
+            return Ok(());
+        }
+        SharedSession::admit_declared(self, keyexpr, kind).map_err(Refusal::KeyNotDeclared)
+    }
+
+    fn acquire_keyexpr_on(
+        &self,
+        keyexpr: &str,
+        links: LinkRestriction,
+    ) -> Result<wz_capi_port::KeyHold, Refusal> {
+        self.declared(|| SharedSession::acquire_keyexpr_on(self, keyexpr.to_owned(), links))
+    }
+
     fn declare_matching_listener(
         &self,
         plane: FilterPlane,
@@ -659,6 +679,24 @@ impl SessionEngine for SharedSession {
 
     fn write_filter_holds_back(&self, id: FilterId) -> bool {
         SharedSession::write_filter_holds_back(self, id)
+    }
+
+    fn write_filter_links(&self, id: FilterId) -> Option<wz_capi_port::FilterLinks> {
+        SharedSession::write_filter_links(self, id)
+    }
+
+    // The registry names its entities by their ids, which the rows it answers are.
+    fn entity_link_set(&self, row: EntityRow) -> Option<LinkRestriction> {
+        SharedSession::entity_link_set(self, row.as_id()?)
+    }
+
+    fn write_filter_link_set(&self, id: FilterId) -> Option<LinkRestriction> {
+        SharedSession::write_filter_link_set(self, id)
+    }
+
+    #[cfg(feature = "liveliness")]
+    fn token_state(&self, row: EntityRow) -> Option<wz_capi_port::TokenState> {
+        SharedSession::token_state(self, row.as_id()?)
     }
 
     fn undeclare_write_filter(&self, id: FilterId) {

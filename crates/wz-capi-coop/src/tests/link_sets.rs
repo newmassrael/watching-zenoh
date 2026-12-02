@@ -151,11 +151,82 @@ fn a_subscriber_on_a_set_is_declared_replayed_and_retracted_on_the_faces_of_its_
     let _ = (away, every_row);
 }
 
+/// A key expression declared on a set is told to the dial role's face only when the set names slot
+/// 0, apart from the same key declared on every link, which is a declaration of its own under its
+/// own id; its retraction is told only where its declaration was. On a session whose policy is
+/// off the set is refused by name and nothing is declared. The CONTROL is the key declared on
+/// every link, declared and retracted on the face. Turned red by a declaration that keeps no set
+/// (`declare_keyexpr_on`, `acquire_keyexpr_on`), a set taken for every link by the key alone, or
+/// a retraction told to a face its set does not admit (`retract_keyexpr`).
+#[cfg(feature = "link-sets")]
+#[test]
+fn a_key_on_a_set_is_declared_and_retracted_on_the_faces_of_its_set() {
+    let router = Router::start(CatchAll::None);
+    let engine = open_on_sets(&router);
+    let away = engine
+        .acquire_keyexpr_on("demo/keys/away", slots([1]))
+        .expect("declared on its set");
+    let here = engine
+        .acquire_keyexpr_on("demo/keys/every", slots([0]))
+        .expect("declared on its set");
+    let every = engine
+        .acquire_keyexpr("demo/keys/every")
+        .expect("declared on every link");
+    assert_ne!(
+        here.mapping_id(),
+        every.mapping_id(),
+        "a key on a set is a declaration apart from the same key on every link"
+    );
+    let (here_id, every_id) = (u64::from(here.mapping_id()), u64::from(every.mapping_id()));
+    until(
+        &engine,
+        "the router to see the key declared on every link",
+        || router.seen(|s| s.keyexprs.contains(&every_id)),
+    );
+    assert_eq!(
+        router.seen(|s| s.keyexprs.clone()),
+        vec![here_id, every_id],
+        "the key on slot 1 is not declared to the dial role's face"
+    );
+    #[cfg(not(wz_round))]
+    {
+        let away_id = u64::from(away.mapping_id());
+        away.release(&*engine);
+        every.release(&*engine);
+        until(
+            &engine,
+            "the router to see the retraction of every link's",
+            || router.seen(|s| s.undeclared_keyexprs.contains(&every_id)),
+        );
+        assert_eq!(
+            router.seen(|s| s.undeclared_keyexprs.clone()),
+            vec![every_id],
+            "the key the face was never told of is not retracted on it"
+        );
+        assert!(!router.seen(|s| s.keyexprs.contains(&away_id)));
+    }
+    #[cfg(wz_round)]
+    {
+        away.release(&*engine);
+        every.release(&*engine);
+    }
+    here.release(&*engine);
+
+    let plain = Router::start(CatchAll::None);
+    let refusing = open(&plain);
+    assert_eq!(
+        refusing.acquire_keyexpr_on("demo/keys/off", slots([0])),
+        Err(Refusal::NotHonoured(StatementNotHonoured::Links)),
+        "a session whose policy is off refuses the set by name"
+    );
+}
+
 /// A declaration request that states a set reaches the engine's declaration on that set: on a
 /// session whose policy admits a set, the subscriber on slot 1 is not declared to the dial role's
 /// face and the one on slot 0 is, after it; on a session whose policy is off the request is refused
-/// by name, as the entity's refusal. Turned red by a request whose set is dropped on the way
-/// (`wz_capi_port`'s `declare_request::declare` making the declaration that states no set).
+/// by name at its key's declaration on the set, before anything is declared or told. Turned red by
+/// a request whose set is dropped on the way (`wz_capi_port`'s `declare_request::declare` making
+/// the declaration that states no set).
 #[cfg(feature = "link-sets")]
 #[test]
 fn a_declaration_request_carries_its_set_to_the_engine() {
@@ -202,7 +273,7 @@ fn a_declaration_request_carries_its_set_to_the_engine() {
     assert!(
         matches!(
             refusing.declare_entity(request("demo/req/off", slots([0]))),
-            Err(DeclareRefusal::Entity(Refusal::NotHonoured(
+            Err(DeclareRefusal::Key(Refusal::NotHonoured(
                 StatementNotHonoured::Links
             )))
         ),
@@ -217,7 +288,7 @@ fn a_declaration_request_carries_its_set_to_the_engine() {
 /// declared. Each write states options, which a publisher whose filter keeps no plain way needs to
 /// be sent at all. Turned red by a request whose set is dropped on
 /// the way (`declare_request::declare_filtered`), a record that keeps none
-/// (`limit_write_filter_links`) or a write that does not read it (`link_sets::of_put`).
+/// (`SessionTables::declare_entity_on`) or a write that does not read it (`link_sets::of_put`).
 #[cfg(feature = "link-sets")]
 #[test]
 fn a_publishers_set_is_kept_by_its_filter_and_every_write_goes_by_it() {
@@ -276,12 +347,93 @@ fn a_publishers_set_is_kept_by_its_filter_and_every_write_goes_by_it() {
     assert!(
         matches!(
             refusing.declare_filtered(request("demo/pub/off", slots([0]))),
-            Err(DeclareRefusal::Entity(Refusal::NotHonoured(
+            Err(DeclareRefusal::Key(Refusal::NotHonoured(
                 StatementNotHonoured::Links
             )))
         ),
-        "a session whose policy is off refuses the set by name"
+        "a session whose policy is off refuses the set by name, at the key's declaration"
     );
+}
+
+/// A publisher on a set names its key and asks its filter's Interest only through the faces of
+/// its set: limited to slot 1, the dial role's face is told neither the declaration of its key nor
+/// its Interest, nor the Interest's end when it goes; limited to slot 0 it is told all three (the
+/// CONTROL). Each step is fenced by a subscriber on every link declared after it, which the router
+/// sees only after what was sent before it on the one link. Turned red by a key step that declares
+/// on every link (`declare_request::declare_filtered`), a filter's row that keeps no set from its
+/// declaration (`SessionTables::declare_entity_on`), a `links_of` that answers every link for it
+/// (`Core::announce_row`), or an Interest's end told to every face (`Core::end_interest`).
+#[cfg(feature = "link-sets")]
+#[test]
+fn a_publisher_on_a_set_names_its_key_and_asks_its_interest_on_its_set_alone() {
+    use wz_capi_port::{FilterPlane, FilteredRequest, InterestRule};
+
+    let request = |keyexpr: &'static str, links: LinkRestriction| FilteredRequest {
+        keyexpr,
+        held: None,
+        plane: FilterPlane::Subscribers,
+        interest: InterestRule::Aggregated,
+        count_local: false,
+        schema: None,
+        links,
+        node: None,
+    };
+    let router = Router::start(CatchAll::None);
+    let engine = open_on_sets(&router);
+    let fence = |key: &str| {
+        let (_, id) = subscriber_on(&*engine, key, LinkRestriction::Any);
+        until(&engine, "the router to see the fence", || {
+            router.seen(|s| s.subscribers.contains(&id))
+        });
+    };
+    fence("demo/fence/0");
+    let before = router.seen(|s| s.interests);
+
+    let away = engine
+        .declare_filtered(request("demo/pub/away", slots([1])))
+        .expect("declared on its set");
+    fence("demo/fence/1");
+    let away_key = u64::from(away.wire.mapping_id);
+    assert_ne!(
+        away_key, 0,
+        "the publisher's key is a declaration of its own"
+    );
+    assert!(
+        !router.seen(|s| s.keyexprs.contains(&away_key)),
+        "the key of the publisher on slot 1 is not declared to the dial role's face"
+    );
+    assert_eq!(
+        router.seen(|s| s.interests),
+        before,
+        "nor is its Interest asked of it"
+    );
+
+    let here = engine
+        .declare_filtered(request("demo/pub/here", slots([0])))
+        .expect("declared on its set");
+    fence("demo/fence/2");
+    let here_key = u64::from(here.wire.mapping_id);
+    assert!(
+        router.seen(|s| s.keyexprs.contains(&here_key)),
+        "CONTROL: the key of the publisher on slot 0 is declared to the dial role's face"
+    );
+    assert_eq!(
+        router.seen(|s| s.interests),
+        before + 1,
+        "CONTROL: and its Interest is asked of it"
+    );
+
+    #[cfg(not(wz_round))]
+    {
+        engine.undeclare_write_filter(away.filter);
+        engine.undeclare_write_filter(here.filter);
+        fence("demo/fence/3");
+        assert_eq!(
+            router.seen(|s| s.interests),
+            before + 2,
+            "the end of an Interest is told only where the Interest was asked"
+        );
+    }
 }
 
 /// A publish on a set goes to the dial role's face only when the set names slot 0. The CONTROL is

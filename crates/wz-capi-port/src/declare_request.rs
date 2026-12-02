@@ -14,6 +14,7 @@
 //! or gives one back, and no hold of the declaration is taken twice.
 
 use wz_session_core::declare_form::{InterestAsk, RetractionKey};
+use wz_session_core::key_gate::{EntityKind, CLOSED_BUILT};
 use wz_session_core::link_restriction::LinkRestriction;
 use wz_session_core::locality::Locality;
 use wz_session_core::session_tables::KeyexprRef;
@@ -137,6 +138,48 @@ impl EntityOrder {
     }
 }
 
+impl EntityOrder {
+    /// The kind the session's key gate admits the entity's key in: `None` for a liveliness
+    /// subscriber, whose key is an Interest's pattern and no data key, as the gate's note says of a
+    /// query's selector.
+    fn gated_kind(&self) -> Option<EntityKind> {
+        match self {
+            Self::Subscriber { .. } => Some(EntityKind::Subscriber),
+            #[cfg(feature = "queryable")]
+            Self::Queryable { .. } => Some(EntityKind::Queryable),
+            #[cfg(feature = "liveliness")]
+            Self::Token => Some(EntityKind::LivelinessToken),
+            #[cfg(feature = "liveliness")]
+            Self::LivelinessSubscriber { .. } => None,
+        }
+    }
+}
+
+/// The kind of the entity that writes through a write filter counting `plane`, as the session's
+/// key gate admits its key: a publisher, or a querier.
+fn writer_kind(plane: FilterPlane) -> EntityKind {
+    match plane {
+        FilterPlane::Subscribers => EntityKind::Publisher,
+        FilterPlane::Queryables { .. } => EntityKind::Querier,
+    }
+}
+
+/// The session's key gate asked (`ask`, the engine's [`SessionEngine::admit_declared`]) of a local
+/// declaration of `kind`, before anything of it is declared or told: the entity refused for a key
+/// the gate does not admit in that role. Asked only where `closed_built` (the closed key set is
+/// compiled in, [`CLOSED_BUILT`]), whose gate may refuse; elsewhere a gate admits every key and the
+/// engine's lock is not taken for it. A kind of `None` is not asked.
+fn admitted(
+    closed_built: bool,
+    kind: Option<EntityKind>,
+    ask: impl FnOnce(EntityKind) -> Result<(), Refusal>,
+) -> Result<(), DeclareRefusal> {
+    match kind {
+        Some(kind) if closed_built => ask(kind).map_err(DeclareRefusal::Entity),
+        _ => Ok(()),
+    }
+}
+
 /// What a declaring door asks of the engine for one entity ([`SessionEngine::declare_entity`]).
 pub struct DeclareRequest<'a> {
     /// The entity's key, read where the caller keeps it for the call.
@@ -214,6 +257,26 @@ impl InterestRule {
     }
 }
 
+/// The write filter [`SessionEngine::declare_write_filter_on_link_set`] declares, as
+/// [`SessionEngine::declare_write_filter`]'s arguments name it: what it counts, its key, the
+/// declaration the key is named by, its Interest, whether the session's own entities count, and
+/// the schema its record keeps.
+#[derive(Clone, Copy)]
+pub struct FilterOrder<'a> {
+    /// What the filter counts.
+    pub plane: FilterPlane,
+    /// The entity's key.
+    pub keyexpr: &'a str,
+    /// The key as the wire names it, with the declaration the record holds.
+    pub wire: &'a WireKey,
+    /// The Interest the filter asks, `None` for one it does not ask.
+    pub ask: Option<InterestAsk<'a>>,
+    /// Whether the session's own entities count too.
+    pub count_local: bool,
+    /// The schema of the encoding the entity is declared with.
+    pub schema: Option<&'a [u8]>,
+}
+
 /// What a door declaring an entity that writes through a write filter asks of the engine
 /// ([`SessionEngine::declare_filtered`]): zenoh-pico's `_z_declare_publisher` and
 /// `_z_declare_querier`, whose entity's own declaration covers the whole key.
@@ -232,8 +295,9 @@ pub struct FilteredRequest<'a> {
     /// ([`SessionEngine::filter_schema`]); `None` for none.
     pub schema: Option<&'a [u8]>,
     /// The links every write of the entity is limited to (policy `entity-link-restriction`),
-    /// which the door admitted by the session's policy and the filter's record keeps
-    /// ([`SessionEngine::limit_write_filter_links`]): `Any` for a door that states none.
+    /// which the door admitted by the session's policy and the filter's record keeps from its
+    /// declaration ([`SessionEngine::declare_write_filter_on_link_set`]): `Any` for a door that
+    /// states none.
     pub links: LinkRestriction,
     /// The one node every write of the entity is addressed to (policy `targeted-publication`),
     /// which the door admitted by the session's policy and the filter's record keeps
@@ -275,7 +339,8 @@ struct OwnDeclaration<'k> {
 
 impl<'k> OwnDeclaration<'k> {
     /// The declaration of `keyexpr` up to `own` on `engine`: none for an empty prefix, the
-    /// caller's `held` one when it covers exactly that prefix, or one held here. Refused, holding
+    /// caller's `held` one when it covers exactly that prefix, or one held here on `links`, the
+    /// links the entity is told to, so the key's id reaches no peer the entity does not. Refused, holding
     /// nothing, for a key longer than a row of the session holds
     /// ([`SessionEngine::longest_key`]), which is checked before anything is declared so that no
     /// declaration is sent for an entity the session cannot keep.
@@ -287,6 +352,7 @@ impl<'k> OwnDeclaration<'k> {
         keyexpr: &'k str,
         own: OwnPrefix,
         held: Option<HeldDeclaration>,
+        links: LinkRestriction,
     ) -> Result<Self, Refusal> {
         if !engine.longest_key().admits(keyexpr.len()) {
             return Err(Refusal::KeyTooLong);
@@ -306,7 +372,7 @@ impl<'k> OwnDeclaration<'k> {
         if let Some(held) = held.filter(|held| held.prefix_len == prefix.len()) {
             return Ok(named(held.declaration));
         }
-        let hold = engine.acquire_keyexpr(prefix)?;
+        let hold = engine.acquire_keyexpr_on(prefix, links)?;
         Ok(Self {
             declaration: KeyexprRef {
                 id: hold.mapping_id(),
@@ -387,7 +453,11 @@ pub(crate) fn declare<E: SessionEngine + ?Sized>(
         links,
         order,
     } = request;
-    let own = OwnDeclaration::take(engine, keyexpr, own, held).map_err(DeclareRefusal::Key)?;
+    admitted(CLOSED_BUILT, order.gated_kind(), |kind| {
+        engine.admit_declared(keyexpr, kind)
+    })?;
+    let own =
+        OwnDeclaration::take(engine, keyexpr, own, held, links).map_err(DeclareRefusal::Key)?;
     // No match on the kind here: the engine's one declaration reads it.
     let (wire, retraction) = own.naming(announced_on, retracts_naming_key);
     let declared = if links.is_restricted() {
@@ -415,17 +485,48 @@ pub(crate) fn declare_filtered<E: SessionEngine + ?Sized>(
         links,
         node,
     } = request;
-    let own = OwnDeclaration::take(engine, keyexpr, OwnPrefix::Whole, held)
-        .map_err(DeclareRefusal::Key)?;
+    admitted(CLOSED_BUILT, Some(writer_kind(plane)), |kind| {
+        engine.admit_declared(keyexpr, kind)
+    })?;
+    // The filter's Interest names the key by this declaration, so the declaration is told to the
+    // links the Interest is asked of: the entity's set where the engine asks only those, every
+    // link where it asks every link and keeps the set after the declaration.
+    let on_set = links.is_restricted() && engine.asks_write_filters_on_link_set();
+    let own = OwnDeclaration::take(
+        engine,
+        keyexpr,
+        OwnPrefix::Whole,
+        held,
+        if on_set { links } else { LinkRestriction::Any },
+    )
+    .map_err(DeclareRefusal::Key)?;
     // zenoh-pico takes the entity's id once its key is declared and before its filter is made,
     // whose Interest takes the next (`vendor/zenoh-pico/src/net/primitives.c` @
     // `publisher->_id = _z_get_entity_id(_Z_RC_IN_VAL(zn));`).
     let declared = match engine.next_entity_id() {
         Some(entity) => {
             let owning = own.owning_in(own.wire());
-            let ask = interest.ask(|| engine.has_router_peer(), keyexpr, &owning);
-            engine
-                .declare_write_filter(plane, keyexpr, &owning, ask, count_local, schema)
+            let filter = FilterOrder {
+                plane,
+                keyexpr,
+                wire: &owning,
+                ask: interest.ask(|| engine.has_router_peer(), keyexpr, &owning),
+                count_local,
+                schema,
+            };
+            let declared = if on_set {
+                engine.declare_write_filter_on_link_set(filter, links)
+            } else {
+                engine.declare_write_filter(
+                    plane,
+                    keyexpr,
+                    &owning,
+                    filter.ask,
+                    count_local,
+                    schema,
+                )
+            };
+            declared
                 .map(|declared| DeclaredFiltered {
                     filter: declared.id,
                     entity,
@@ -438,9 +539,9 @@ pub(crate) fn declare_filtered<E: SessionEngine + ?Sized>(
     };
     own.settle(engine, declared.is_ok());
     let declared = declared?;
-    // A set the engine cannot honour refuses the entity, its filter, which took over the key's
-    // hold, undeclared: nothing is left declared.
-    if links.is_restricted() {
+    // A set the engine keeps after the declaration and cannot honour refuses the entity, its
+    // filter, which took over the key's hold, undeclared: nothing is left declared.
+    if links.is_restricted() && !on_set {
         if let Err(refused) = engine.limit_write_filter_links(declared.filter, links) {
             engine.undeclare_write_filter(declared.filter);
             return Err(DeclareRefusal::Entity(refused));
@@ -458,7 +559,10 @@ pub(crate) fn declare_filtered<E: SessionEngine + ?Sized>(
 
 #[cfg(test)]
 mod tests {
-    use super::{non_wild_prefix, InterestRule, OwnDeclaration, OwnPrefix};
+    use super::{
+        admitted, non_wild_prefix, writer_kind, DeclareRefusal, EntityKind, FilterPlane,
+        InterestRule, OwnDeclaration, OwnPrefix, Refusal,
+    };
     use crate::WireKey;
     use wz_session_core::session_tables::KeyexprRef;
 
@@ -624,6 +728,57 @@ mod tests {
         assert_eq!(
             OwnPrefix::NonWild.split("d\u{e9}mo/\u{d55c}/*"),
             ("d\u{e9}mo/\u{d55c}", "/*")
+        );
+    }
+
+    /// In a build whose gate may refuse, the engine is asked of the entity's kind and its refusal
+    /// refuses the entity; elsewhere, and for an entity of no gated kind, nothing is asked. Turned
+    /// red by an `admitted` that asks in an open build, drops the engine's refusal, or answers it
+    /// as the key's.
+    #[test]
+    fn the_gate_is_asked_of_the_entitys_kind_where_it_may_refuse() {
+        let mut asked = None;
+        assert_eq!(
+            admitted(true, Some(EntityKind::Querier), |kind| {
+                asked = Some(kind);
+                Err(Refusal::NoRoom)
+            }),
+            Err(DeclareRefusal::Entity(Refusal::NoRoom))
+        );
+        assert_eq!(asked, Some(EntityKind::Querier));
+        assert_eq!(
+            admitted(true, Some(EntityKind::Subscriber), |_| Ok(())),
+            Ok(())
+        );
+        let unasked = |_| -> Result<(), Refusal> { panic!("the gate is not asked") };
+        assert_eq!(
+            admitted(false, Some(EntityKind::Subscriber), unasked),
+            Ok(())
+        );
+        assert_eq!(admitted(true, None, unasked), Ok(()));
+    }
+
+    /// A publisher's filter counts subscribers and a querier's queryables: each writer's key is
+    /// admitted in its own role. Turned red by the two kinds swapped.
+    #[test]
+    fn a_writers_key_is_admitted_in_its_own_role() {
+        assert_eq!(writer_kind(FilterPlane::Subscribers), EntityKind::Publisher);
+        assert_eq!(
+            writer_kind(FilterPlane::Queryables {
+                complete_required: true
+            }),
+            EntityKind::Querier
+        );
+    }
+
+    /// A token's key is admitted in the token's role. Turned red by a token read as another kind or
+    /// left unasked.
+    #[cfg(feature = "liveliness")]
+    #[test]
+    fn a_tokens_key_is_admitted_in_the_tokens_role() {
+        assert_eq!(
+            super::EntityOrder::Token.gated_kind(),
+            Some(EntityKind::LivelinessToken)
         );
     }
 }

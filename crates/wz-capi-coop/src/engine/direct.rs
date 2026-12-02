@@ -3846,6 +3846,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let listening = {
             let mut core = self.core.lock_called();
             let core = &mut core.0;
+            #[cfg(feature = "key-set-closed")]
+            core.install_key_gates();
             let listening = core.open_ports()?;
             // Each group's row is made before its place takes the group's record, where the
             // tables take their memory on use (`Self::make_row`).

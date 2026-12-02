@@ -98,7 +98,9 @@ z_result_t zext_config_device_requires(const z_loaned_config_t *config,
  * which heads the zid the session derives under zid-derivation =
  * address-ports in place of the address of a listener, so a session that
  * only dials derives one; text that is no IPv4 address of a node refuses
- * the document. */
+ * the document. In a build with the switch-doors capability its
+ * zext/entity-links states the rows zext_config_entity_links is lent (see
+ * there); a build without it refuses the member. */
 z_result_t zext_config_policy(z_loaned_config_t *config, const char *policy,
                                 const char *value);
 z_result_t zext_config_profile(z_loaned_config_t *config,
@@ -1183,6 +1185,11 @@ bool zext_internal_instance_keyer_check(
 #define ZEXT_ERR_UNSUPPORTED (-3) /* the session's engine, or this build, does
                                        not do what the call asks; nothing was
                                        declared or sent */
+/* A declaration refused by a closed key set (key-set = closed): the key is
+ * not one of the image's set (zext_config_key_set), or the image declares no
+ * entity of this kind on it. Nothing was declared or told. */
+#define ZEXT_ERR_KEY_OUTSIDE_SET (-30)
+#define ZEXT_ERR_KEY_ROLE_UNDECLARED (-31)
 #define ZEXT_ERR_SCOUT_REENTERED (-25) /* z_scout, or a z_open that scouts,
                                             asked from inside a scout's callback
                                             on the cooperative engine: refused
@@ -1326,7 +1333,9 @@ z_result_t zext_get_to_peer(const z_loaned_session_t *session,
  * groups the session joins is slot 32 + k. A link no slot names (a port past
  * row 30, a group past row 31) is used by an entity that states no set only.
  * Part of the unstable surface, and present only in a build with the
- * switch-doors capability. */
+ * switch-doors or the token-state capability. The 64 slots are fixed: a set of more links is a
+ * new type with doors of its own, as a stream's slot rows are, and this one
+ * keeps its size and meaning. */
 typedef struct {
   uint64_t slots;
 } zext_link_set_t;
@@ -1460,6 +1469,218 @@ z_result_t zext_publisher_delete_with_retry(
     const z_loaned_publisher_t *publisher,
     const z_publisher_delete_options_t *options,
     const zext_admission_retry_t *retry);
+
+/* z_declare_keyexpr, the declaration told to the nodes behind the links of the
+ * set only: a declaration apart from one of the same key on other links or on
+ * none, shared by a later declaration of the key on the same set alone. An
+ * entity declared on the key names it by the declaration only where the
+ * entity's own set lies within this one; a put or a get, which may go to any
+ * link, names the key whole. declared is written on Z_OK alone. The refusals
+ * are the ones above. */
+z_result_t zext_declare_keyexpr_on_links(const z_loaned_session_t *session,
+                                           z_owned_keyexpr_t *declared,
+                                           const z_loaned_keyexpr_t *keyexpr,
+                                           const zext_link_set_t *links);
+
+/* A publisher's or a querier's write filter answered link by link, as
+ * zext_publisher_get_matching_links and zext_querier_get_matching_links
+ * write it. matching: the links that are up whose peer declared what the
+ * filter counts (a subscriber on the entity's key; for a querier a
+ * queryable, a complete one where it asks for one); for a group, a member
+ * of it. routed: the links a write of the entity (a get, for a querier)
+ * goes to now: under write-filter-scope session every link of its set that
+ * is up once the filter's one answer opens and none before, under link the
+ * links of matching within its set and each group of the set the filters
+ * do not ask, under off every link of its set that is up. The *_unnamed
+ * flags say the same of the links no slot names. The session's own
+ * entities are on no link: z_*_get_matching_status counts them. Sized: the
+ * whole struct is its base. */
+typedef struct zext_matching_links_t {
+  size_t struct_size;
+  zext_link_set_t matching;
+  zext_link_set_t routed;
+  bool matching_unnamed;
+  bool routed_unnamed;
+} zext_matching_links_t;
+
+/* z_publisher_get_matching_status and z_querier_get_matching_status link by
+ * link. Z_OK; Z_ERR_NULL for a NULL entity or out; Z_EINVAL for a
+ * struct_size short of the struct; Z_ERR_SESSION_CLOSED once the entity's
+ * session is closed; ZEXT_ERR_UNSUPPORTED for an engine that answers no
+ * link apart. A refusal writes nothing. */
+#if defined(Z_FEATURE_QUERY) && Z_FEATURE_QUERY == 1 && \
+    defined(Z_FEATURE_QUERYABLE) && Z_FEATURE_QUERYABLE == 1 && \
+    defined(Z_FEATURE_LIVELINESS) && Z_FEATURE_LIVELINESS == 1
+z_result_t zext_publisher_get_matching_links(
+    const z_loaned_publisher_t *publisher, zext_matching_links_t *out);
+z_result_t zext_querier_get_matching_links(const z_loaned_querier_t *querier,
+                                             zext_matching_links_t *out);
+#endif
+
+/* The set of links an entity was declared on: restricted is false for one its
+ * door was handed no set (or its upstream twin declared), which reaches every
+ * link, and links then names no slot. A publisher's set is the one every put
+ * and delete of it that states none of its own is sent on, a querier's the one
+ * every get of it is asked on. Sized: the whole struct is its base. */
+typedef struct zext_entity_links_t {
+  size_t struct_size;
+  bool restricted;
+  zext_link_set_t links;
+} zext_entity_links_t;
+
+/* One door per kind; a liveliness subscriber is read by the subscriber's.
+ * Z_OK; Z_ERR_NULL for a NULL entity or out; Z_EINVAL for a struct_size short
+ * of the struct; Z_ERR_SESSION_CLOSED once the entity's session is closed;
+ * ZEXT_ERR_UNSUPPORTED for an engine that keeps no set. A refusal writes
+ * nothing. */
+#if defined(Z_FEATURE_QUERY) && Z_FEATURE_QUERY == 1 && \
+    defined(Z_FEATURE_QUERYABLE) && Z_FEATURE_QUERYABLE == 1 && \
+    defined(Z_FEATURE_LIVELINESS) && Z_FEATURE_LIVELINESS == 1
+z_result_t zext_publisher_link_set(const z_loaned_publisher_t *publisher,
+                                     zext_entity_links_t *out);
+z_result_t zext_subscriber_link_set(const z_loaned_subscriber_t *subscriber,
+                                      zext_entity_links_t *out);
+z_result_t zext_queryable_link_set(const z_loaned_queryable_t *queryable,
+                                     zext_entity_links_t *out);
+z_result_t zext_querier_link_set(const z_loaned_querier_t *querier,
+                                   zext_entity_links_t *out);
+z_result_t zext_liveliness_token_link_set(
+    const z_loaned_liveliness_token_t *token, zext_entity_links_t *out);
+#endif
+
+/* The set of links a key's declaration was told to
+ * (zext_declare_keyexpr_on_links), read off the key itself, so a copy reads
+ * the same and so does a key of a closed session: restricted is false for one
+ * declared with no set. Z_OK; Z_ERR_NULL for a NULL key or out; Z_EINVAL for a
+ * struct_size short of the struct; Z_ERR_INVALID for a key that holds no
+ * declaration (a view, a key made with no session, an entity's key). A
+ * refusal writes nothing. */
+z_result_t zext_keyexpr_link_set(const z_loaned_keyexpr_t *keyexpr,
+                                   zext_entity_links_t *out);
+
+/* A table of a config that gives an entity its set when the call that
+ * declares it states none (its upstream call, or a *_on_links door handed a
+ * NULL set): the set of the FIRST row whose key expression includes the
+ * entity's key; no such row leaves it with none. A publisher, a subscriber, a
+ * queryable, a querier, a liveliness token and a liveliness subscriber; a put,
+ * a get and a key expression declaration state their own sets.
+ *
+ * The rows are borrowed, not copied: they stay readable and unchanged in the
+ * program's memory while the config or a session opened from it stands (a
+ * static const array). A count of 0 takes the table back; a second call
+ * replaces the first. Z_OK; Z_ERR_NULL for a NULL config, a NULL rows with a
+ * count, or a NULL key; Z_ERR_INVALID for a key that is not a canonical key
+ * expression and a set that names no slot. A refused call leaves the config
+ * as it was. z_open refuses with Z_ERR_CONFIG_INVALID_VALUE a config with rows
+ * whose session resolves entity-link-restriction off.
+ *
+ * The config's document may state the same rows (zext_config_document, in a
+ * build with the config-document capability) as zext/entity-links, a list of
+ * { key, links } whose links are the slots of the set as whole numbers:
+ * { key: "lab/rig", links: [0, 2] }. A row this call would refuse, a slot past
+ * 63 or named twice refuse the document. The config owns the rows it reads;
+ * rows this call lends replace them, as a door's statement replaces the
+ * document's, and z_open refuses the document's rows under the policy off as
+ * it refuses lent ones. */
+typedef struct zext_entity_links_row_t {
+  const char *keyexpr;
+  zext_link_set_t links;
+} zext_entity_links_row_t;
+
+z_result_t zext_config_entity_links(z_loaned_config_t *config,
+                                      const zext_entity_links_row_t *rows,
+                                      size_t count);
+
+/* ---- A closed key set (key-set-closed) ---------------------------------- */
+
+#if defined(WZ_FEATURE_KEY_SET_CLOSED) && WZ_FEATURE_KEY_SET_CLOSED == 1
+/* The keys a program's sessions handle, the entities it declares on them and
+ * which of them a message on each key reaches, as the program lays them out:
+ * every key's bytes joined in sorted byte order (UTF-8, not NUL-terminated)
+ * and where each ends; key_count * 5 + 1 selection offsets, a key's five
+ * cells in the kind order of the ZEXT_KEY_SET_* values, into the members, each
+ * an entity's row; and the entity rows, ascending by kind and then key, each
+ * declared once. A session whose key-set policy resolves closed takes a
+ * peer's message, a key a peer declares, a reply and a local declaration only
+ * as the set admits them: a declaration on a key outside the set answers
+ * ZEXT_ERR_KEY_OUTSIDE_SET, one in a role the set does not declare on its key
+ * ZEXT_ERR_KEY_ROLE_UNDECLARED. A closed session handed no set takes no key.
+ * Sized: the whole struct is its base. Part of the unstable surface, and
+ * present only in a build with the key-set-closed capability. */
+#define ZEXT_KEY_SET_PUBLISHER 0
+#define ZEXT_KEY_SET_SUBSCRIBER 1
+#define ZEXT_KEY_SET_QUERYABLE 2
+#define ZEXT_KEY_SET_QUERIER 3
+#define ZEXT_KEY_SET_LIVELINESS_TOKEN 4
+
+typedef struct zext_key_set_entity_t {
+  uint8_t kind;
+  uint16_t key;
+} zext_key_set_entity_t;
+
+typedef struct zext_key_set_t {
+  size_t struct_size;
+  const char *text;
+  size_t text_len;
+  const uint16_t *ends;
+  size_t key_count;
+  const uint16_t *offsets;
+  size_t offset_count;
+  const uint16_t *members;
+  size_t member_count;
+  const zext_key_set_entity_t *entities;
+  size_t entity_count;
+} zext_key_set_t;
+
+/* Hand config the closed key set set lays out, judged whole at the call. The
+ * arrays are borrowed, not copied: they stay readable and unchanged while the
+ * config or a session opened from it stands (static const arrays). A NULL set
+ * takes the set back; a second call replaces the first. Z_OK; Z_ERR_NULL for
+ * a NULL config or a NULL array with a count; Z_EINVAL for a struct_size
+ * short of the struct; Z_ERR_INVALID for text that is not UTF-8, a kind no
+ * ZEXT_KEY_SET_* names, or arrays that are no table. A refused call leaves the
+ * config as it was. z_open refuses with Z_ERR_CONFIG_INVALID_VALUE a config
+ * with a set whose session resolves key-set open, and with
+ * ZEXT_ERR_UNSUPPORTED a session the tokio engine opens with a set. */
+z_result_t zext_config_key_set(z_loaned_config_t *config,
+                                 const zext_key_set_t *set);
+#endif /* WZ_FEATURE_KEY_SET_CLOSED */
+
+/* ---- A token's state (token-state) ------------------------------------- */
+
+#if defined(WZ_FEATURE_TOKEN_STATE) && WZ_FEATURE_TOKEN_STATE == 1
+/* Where a liveliness token stands with the peers of the links it may use (its
+ * set, every link for a token declared with none). PENDING: no such link is
+ * up. OPENING: one that is up still owes its peer the token. ACTIVE: every
+ * one that is up told its peer, one at least. CLOSED: its session is closed.
+ * A later release may add a phase; read one you do not know as not ACTIVE.
+ * There is no closing phase: an undeclaration takes the handle this reads
+ * through. told names the links whose peer holds it, told_unnamed a link no
+ * slot names; last_error is Z_ERR_TRANSPORT_TX_FAILED while a link that owes
+ * it waits to send again a turn it refused, Z_OK otherwise. Sized: the whole
+ * struct is its base. Part of the unstable surface, and present only in a
+ * build with the token-state capability, apart from switch-doors: a program
+ * reads a token's state without stating any set. */
+typedef uint8_t zext_token_phase_t;
+#define ZEXT_TOKEN_PENDING 0
+#define ZEXT_TOKEN_OPENING 1
+#define ZEXT_TOKEN_ACTIVE 2
+#define ZEXT_TOKEN_CLOSED 3
+
+typedef struct zext_liveliness_token_state_t {
+  size_t struct_size;
+  zext_token_phase_t phase;
+  zext_link_set_t told;
+  bool told_unnamed;
+  z_result_t last_error;
+} zext_liveliness_token_state_t;
+
+/* Z_OK and the state (CLOSED included); Z_ERR_NULL for a NULL token or out;
+ * Z_EINVAL for a struct_size short of the struct; ZEXT_ERR_UNSUPPORTED for an
+ * engine that keeps no such record. A refusal writes nothing. */
+z_result_t zext_liveliness_token_state(const z_loaned_liveliness_token_t *token,
+                                         zext_liveliness_token_state_t *out);
+#endif /* WZ_FEATURE_TOKEN_STATE */
 
 /* ---- The replay cache (replay-cache) ----------------------------------- */
 

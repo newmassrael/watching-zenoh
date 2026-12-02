@@ -18,12 +18,14 @@ use wz_capi_port::{HeldKey, KeyAsk, KeyHold, KeyNotHeld, KeyView, OwnKey, Sessio
 use wz_session_core::keyexpr_canon::{
     canonize_parts_as, CanonKey, KeyexprCanonError, KeyexprDialect, PartsForm, PartsRefusal,
 };
+use wz_session_core::link_restriction::{LinkRestriction, RowLinks};
 use wz_session_core::WhatAmI;
 
 use crate::abi::{
     c_str_len, view_bytes, z_loaned_keyexpr_t, z_loaned_string_t, z_moved_keyexpr_t,
     z_owned_keyexpr_t, z_view_keyexpr_t, z_view_string_t,
 };
+use crate::door_links::DoorLinks;
 use crate::ffi::{guard_val, guarded};
 use crate::result::{
     ZResult, Z_EINVAL, Z_ERR_GENERIC, Z_ERR_INVALID, Z_ERR_KEYEXPR_DECLARED_ON_ANOTHER_SESSION,
@@ -427,24 +429,41 @@ pub(crate) unsafe fn declared_of<'a>(ke: *const z_loaned_keyexpr_t) -> Option<&'
 /// key is named by its length, read against the key's text that goes with it
 /// ([`WireKey::names_in`]).
 ///
+/// # Safety
+/// `ke` must be a live `z_loaned_keyexpr_t` pointer (or null).
+#[inline]
+pub(crate) unsafe fn wire_key_of(ke: *const z_loaned_keyexpr_t, shared: &Engine) -> WireKey {
+    // SAFETY: the caller's.
+    unsafe { wire_key_on(ke, shared, RowLinks::ANY) }
+}
+
+/// [`wire_key_of`] for a key that goes to the links of `links` alone (an entity announced on the
+/// caller's key, declared on a set): named by a declaration told to every link of the set, as
+/// well as by one on no set.
+///
 /// Out of line: a put or a delete, a get and a subscriber's announce each name the caller's key
 /// here, and each copy inlined carried the read of every kind of loan.
 ///
 /// # Safety
 /// `ke` must be a live `z_loaned_keyexpr_t` pointer (or null).
 #[inline(never)]
-pub(crate) unsafe fn wire_key_of(ke: *const z_loaned_keyexpr_t, shared: &Engine) -> WireKey {
+pub(crate) unsafe fn wire_key_on(
+    ke: *const z_loaned_keyexpr_t,
+    shared: &Engine,
+    links: RowLinks,
+) -> WireKey {
     match lent_of(ke).covering {
-        Some(covering) => covering.wire((*ke)._len, shared),
+        Some(covering) => covering.wire((*ke)._len, shared, links),
         None => WireKey::literal(),
     }
 }
 
 /// How `joined`, a key made of the key `ke` lends and a suffix (pico `z_keyexpr_join`), goes on
-/// `shared`'s wire: the declaration `ke`'s key begins with and the rest of `joined`, while `joined`
-/// still begins with the bytes that declaration covers, as a key made of a loan keeps it
-/// (`DeclaredKeyexpr::kept_with`); the literal otherwise. It holds nothing, as [`wire_key_of`]'s
-/// key holds nothing: the session's record of the entity announced on it holds the declaration.
+/// `shared`'s wire to the links of `links` ([`wire_key_on`]): the declaration `ke`'s key begins
+/// with and the rest of `joined`, while `joined` still begins with the bytes that declaration
+/// covers, as a key made of a loan keeps it (`DeclaredKeyexpr::kept_with`); the literal otherwise.
+/// It holds nothing, as [`wire_key_of`]'s key holds nothing: the session's record of the entity
+/// announced on it holds the declaration.
 ///
 /// # Safety
 /// `ke` must be a live `z_loaned_keyexpr_t` pointer (or null).
@@ -453,6 +472,7 @@ pub(crate) unsafe fn joined_wire_key_of(
     ke: *const z_loaned_keyexpr_t,
     joined: &str,
     shared: &Engine,
+    links: RowLinks,
 ) -> WireKey {
     // SAFETY: the caller's.
     let lent = unsafe { lent_of(ke) };
@@ -463,7 +483,7 @@ pub(crate) unsafe fn joined_wire_key_of(
                 .get(..covering.prefix_len)
                 .is_some_and(|head| Some(head) == lent.named.get(..covering.prefix_len)) =>
         {
-            covering.wire(joined.len(), shared)
+            covering.wire(joined.len(), shared, links)
         }
         _ => WireKey::literal(),
     }
@@ -480,7 +500,7 @@ pub(crate) fn record_wire(
     shared: &Engine,
 ) -> WireKey {
     match own {
-        Some(own) => Covering::record(session, own).wire(len, shared),
+        Some(own) => Covering::record(session, own).wire(len, shared, RowLinks::ANY),
         None => WireKey::literal(),
     }
 }
@@ -513,6 +533,9 @@ pub(crate) struct WireDeclaration {
     hold: KeyHold,
     /// How many bytes of the key the declaration covers — pico's `_prefix_len`.
     prefix_len: usize,
+    /// The links the declaration was told to ([`DeclaredKeyexpr::declare_on`]), every link for
+    /// one on no set; no byte in a build that keeps no set.
+    links: RowLinks,
 }
 
 impl WireDeclaration {
@@ -521,7 +544,7 @@ impl WireDeclaration {
     /// as it can.
     fn lent(shared: &crate::session::EngineHold, own: OwnKey) -> Result<Self, ZResult> {
         let named = own.named_hold();
-        let held = Self::held(shared, &named, own.prefix_len);
+        let held = Self::held(shared, &named, own.prefix_len, RowLinks::ANY);
         // The record's own hold: it gives it back itself, so naming it gives nothing back.
         named.outlived_its_session();
         held
@@ -538,15 +561,22 @@ impl WireDeclaration {
         shared: &crate::session::EngineHold,
         hold: &KeyHold,
         prefix_len: usize,
+        links: RowLinks,
     ) -> Result<Self, ZResult> {
         let hold = hold
             .share(crate::session::EngineHold::as_ref(shared))
             .ok_or(crate::result::Z_ERR_OVERFLOW)?;
-        Ok(Self::taken(shared, hold, prefix_len))
+        Ok(Self::taken(shared, hold, prefix_len, links))
     }
 
-    /// The hold the caller took of `shared`, covering `prefix_len` bytes of the key.
-    fn taken(shared: &crate::session::EngineHold, hold: KeyHold, prefix_len: usize) -> Self {
+    /// The hold the caller took of `shared`, covering `prefix_len` bytes of the key, of a
+    /// declaration told to `links`.
+    fn taken(
+        shared: &crate::session::EngineHold,
+        hold: KeyHold,
+        prefix_len: usize,
+        links: RowLinks,
+    ) -> Self {
         // The cooperative engine's declaration is handed its key's engine, and keeps none.
         #[cfg(not(feature = "engine-tokio"))]
         let _ = shared;
@@ -555,6 +585,7 @@ impl WireDeclaration {
             session: crate::session::EngineHold::downgrade(shared),
             hold,
             prefix_len,
+            links,
         }
     }
 
@@ -616,7 +647,7 @@ impl WireDeclaration {
     /// last counted holder's going retracts.
     fn share(&self, engine: Option<&crate::session::EngineHold>) -> Result<Self, ZResult> {
         self.with_engine(engine, |engine| {
-            Self::held(engine, &self.hold, self.prefix_len)
+            Self::held(engine, &self.hold, self.prefix_len, self.links)
         })
         // A session that is gone counts nothing: the copy gives nothing back either.
         .unwrap_or_else(|| {
@@ -625,6 +656,7 @@ impl WireDeclaration {
                 session: self.session.clone(),
                 hold: self.hold.unheld(),
                 prefix_len: self.prefix_len,
+                links: self.links,
             })
         })
     }
@@ -663,6 +695,8 @@ struct Covering<'a> {
     row: Option<wz_session_core::session_tables::KeyexprHandle>,
     /// How many bytes of the key the declaration covers.
     prefix_len: usize,
+    /// The links the declaration was told to.
+    links: RowLinks,
     /// Who holds it.
     held: HeldBy<'a>,
 }
@@ -687,17 +721,20 @@ impl<'a> Covering<'a> {
             mapping: declaration.mapping_id(),
             row: declaration.hold.row(),
             prefix_len: declaration.prefix_len,
+            links: declaration.links,
             held: HeldBy::Kept(declaration, engine),
         }
     }
 
-    /// `own`, the declaration the session's record of an entity on `session` holds.
+    /// `own`, the declaration the session's record of an entity on `session` holds: one on no set,
+    /// as an engine lends no declaration it told a set alone.
     fn record(session: &'a crate::session::EngineHold, own: OwnKey) -> Self {
         Self {
             on: crate::session::EngineHold::as_ref(session) as *const Engine,
             mapping: own.mapping,
             row: Some(own.row),
             prefix_len: own.prefix_len,
+            links: RowLinks::ANY,
             held: HeldBy::Record(session, own),
         }
     }
@@ -705,17 +742,17 @@ impl<'a> Covering<'a> {
     /// pico `_z_declared_keyexpr_alias_to_wire`: the declaration's id and the remainder of a key
     /// of `len` bytes that begins with it, when the declaration is `shared`'s, by ADDRESS (on the
     /// tokio engine both are fat pointers to one engine, whose vtable halves are not guaranteed to
-    /// be one copy); the literal otherwise.
+    /// be one copy), and was told to every link `links`, the links the key goes to, admits; the
+    /// literal otherwise, as a peer the declaration was never told knows no id of it.
     ///
     /// It holds nothing, and reads no row, takes no lock of the session and reads the text for no
     /// boundary: the id and the length are the declaration's own, which no retraction changes, and
     /// the remainder is named by its length, read against the key's text that goes with it
     /// ([`WireKey::names_in`]).
-    fn wire(&self, len: usize, shared: &Engine) -> WireKey {
-        match len
-            .checked_sub(self.prefix_len)
-            .filter(|_| core::ptr::addr_eq(self.on, shared as *const Engine))
-        {
+    fn wire(&self, len: usize, shared: &Engine, links: RowLinks) -> WireKey {
+        match len.checked_sub(self.prefix_len).filter(|_| {
+            core::ptr::addr_eq(self.on, shared as *const Engine) && self.links.covers(links)
+        }) {
             Some(rest) => WireKey::aliased_tail(self.mapping, rest).at_row(self.row),
             None => WireKey::literal(),
         }
@@ -998,6 +1035,15 @@ impl DeclaredKeyexpr {
         Self::kept_with(self.lent(), self.literal())
     }
 
+    /// The set of links the key's declaration was told to ([`Self::declare_on`]), every link for
+    /// one on no set; `None` for a key that holds no declaration. The set is kept wherever
+    /// `switch-doors` is built: each engine it selects keeps sets in the session core's rows (the
+    /// cooperative engine's `link-sets`, the tokio engine's shared application half).
+    #[cfg(feature = "switch-doors")]
+    pub(crate) fn link_set(&self) -> Option<LinkRestriction> {
+        self.declaration.as_ref().map(|d| d.links.restriction())
+    }
+
     fn declared_on(&self, shared: &Engine) -> Option<&WireDeclaration> {
         self.declaration
             .as_ref()
@@ -1006,13 +1052,17 @@ impl DeclaredKeyexpr {
 
     /// This key's declaration on `engine` as a declaring request names the caller's
     /// ([`wz_capi_port::DeclareRequest::held`]): its id, its row and how many bytes of the key it
-    /// covers; `None` when the key is not declared on that session. The key holds it through the
-    /// call, so the engine takes no hold of it for the request.
+    /// covers; `None` when the key is not declared on that session, or was told to a set that
+    /// leaves out a link of `links`, the links the entity is told to, whose peer would meet an id
+    /// it was never told. The key holds it through the call, so the engine takes no hold of it for
+    /// the request.
     pub(crate) fn held_on(
         &self,
         engine: &crate::session::EngineHold,
+        links: RowLinks,
     ) -> Option<wz_capi_port::HeldDeclaration> {
         self.declared_on(crate::session::EngineHold::as_ref(engine))
+            .filter(|d| d.links.covers(links))
             .map(|d| wz_capi_port::HeldDeclaration {
                 declaration: wz_session_core::session_tables::KeyexprRef {
                     id: d.mapping_id(),
@@ -1027,30 +1077,51 @@ impl DeclaredKeyexpr {
     #[cfg(all(test, any(feature = "engine-tokio", feature = "peer")))]
     pub(crate) fn wire(&self, shared: &Engine) -> WireKey {
         match &self.declaration {
-            Some(d) => Covering::kept(d, self.literal.engine()).wire(self.literal().len(), shared),
+            Some(d) => Covering::kept(d, self.literal.engine()).wire(
+                self.literal().len(),
+                shared,
+                RowLinks::ANY,
+            ),
             None => WireKey::literal(),
         }
     }
 
     /// pico `_z_declared_keyexpr_declare`: a key whose declaration covers ALL
-    /// of it on `shared`, sharing the caller's when it already does.
+    /// of it on `shared`, sharing the caller's when it already does: [`Self::declare_on`] for no
+    /// set, which the tests declare by.
+    #[cfg(test)]
     pub(crate) fn declare(
         shared: &crate::session::EngineHold,
         literal: &str,
         existing: Option<&DeclaredKeyexpr>,
     ) -> Result<Self, ZResult> {
-        Self::declare_up_to(shared, literal, existing, literal)
+        Self::declare_on(shared, literal, existing, LinkRestriction::Any)
+    }
+
+    /// [`Self::declare`] told to the links of `links` alone: a declaration apart from one of the
+    /// same key on other links or on none, which the caller's is shared for only when it was told
+    /// to the same set.
+    pub(crate) fn declare_on(
+        shared: &crate::session::EngineHold,
+        literal: &str,
+        existing: Option<&DeclaredKeyexpr>,
+        links: LinkRestriction,
+    ) -> Result<Self, ZResult> {
+        Self::declare_up_to(shared, literal, existing, literal, links)
     }
 
     /// `literal` declared on `shared` up to `prefix`, a prefix of it (the whole key or its
-    /// non-wild prefix), named as text so that no length is cut out of the key by index.
+    /// non-wild prefix), named as text so that no length is cut out of the key by index, told to
+    /// the links of `links`.
     fn declare_up_to(
         shared: &crate::session::EngineHold,
         literal: &str,
         existing: Option<&DeclaredKeyexpr>,
         prefix: &str,
+        links: LinkRestriction,
     ) -> Result<Self, ZResult> {
         let prefix_len = prefix.len();
+        let kept = RowLinks::keeping(links);
         // A key the session's tables cannot hold is refused before anything is declared.
         if !fits(literal) {
             return Err(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY);
@@ -1061,7 +1132,7 @@ impl DeclaredKeyexpr {
         if let Some(existing) = existing {
             if existing
                 .declared_on(crate::session::EngineHold::as_ref(shared))
-                .is_some_and(|d| d.prefix_len == prefix_len)
+                .is_some_and(|d| d.prefix_len == prefix_len && d.links == kept)
             {
                 return existing.share();
             }
@@ -1076,10 +1147,12 @@ impl DeclaredKeyexpr {
         let declaration = match prefix_len {
             0 => None,
             _ => {
-                let hold = shared.acquire_keyexpr(prefix).map_err(|refused| {
-                    crate::refusal::refusal_code(refused, crate::refusal::Door::Keyexpr)
-                })?;
-                Some(WireDeclaration::taken(shared, hold, prefix_len))
+                let hold = shared
+                    .acquire_keyexpr_on(prefix, links)
+                    .map_err(|refused| {
+                        crate::refusal::refusal_code(refused, crate::refusal::Door::Keyexpr)
+                    })?;
+                Some(WireDeclaration::taken(shared, hold, prefix_len, kept))
             }
         };
         Ok(Self {
@@ -1444,32 +1517,50 @@ pub unsafe extern "C" fn z_declare_keyexpr(
     declared: *mut z_owned_keyexpr_t,
     keyexpr: *const z_loaned_keyexpr_t,
 ) -> ZResult {
-    guarded(|| {
-        if declared.is_null() {
-            return Z_ERR_NULL;
+    // SAFETY: the caller's.
+    guarded(|| unsafe { declare_keyexpr_on(zs, declared, keyexpr, DoorLinks::NONE) })
+}
+
+/// [`z_declare_keyexpr`]'s body, the declaration told to the links of `links`, which a
+/// `*_on_links` door admitted (`DoorLinks::NONE` for every link): its refusal answered after a
+/// null `declared` and before anything else, and nothing declared or written on any refusal.
+///
+/// # Safety
+/// As [`z_declare_keyexpr`].
+pub(crate) unsafe fn declare_keyexpr_on(
+    zs: *const z_loaned_session_t,
+    declared: *mut z_owned_keyexpr_t,
+    keyexpr: *const z_loaned_keyexpr_t,
+    links: DoorLinks,
+) -> ZResult {
+    if declared.is_null() {
+        return Z_ERR_NULL;
+    }
+    let links = match links.admitted() {
+        Ok(links) => links,
+        Err(code) => return code,
+    };
+    let (state, literal) = match crate::session::declaration_prologue(
+        zs,
+        keyexpr,
+        crate::session::OnClosed::Declare,
+    ) {
+        Ok(read) => read,
+        Err(code) => return code,
+    };
+    // The key's place is taken before it is declared, so a full pool refuses the key and
+    // nothing is declared.
+    let Some(slot) = crate::object_slot::Slot::take(crate::object_slot::Kind::Keyexpr) else {
+        return crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
+    };
+    match DeclaredKeyexpr::declare_on(engine_held(state), literal, declared_of(keyexpr), links) {
+        Ok(key) => {
+            // The literal passed the whole outbound gate above.
+            owned_keyexpr_at(declared, slot.fill(key), PROVEN);
+            Z_OK
         }
-        let (state, literal) = match crate::session::declaration_prologue(
-            zs,
-            keyexpr,
-            crate::session::OnClosed::Declare,
-        ) {
-            Ok(read) => read,
-            Err(code) => return code,
-        };
-        // The key's place is taken before it is declared, so a full pool refuses the key and
-        // nothing is declared.
-        let Some(slot) = crate::object_slot::Slot::take(crate::object_slot::Kind::Keyexpr) else {
-            return crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
-        };
-        match DeclaredKeyexpr::declare(engine_held(state), literal, declared_of(keyexpr)) {
-            Ok(key) => {
-                // The literal passed the whole outbound gate above.
-                owned_keyexpr_at(declared, slot.fill(key), PROVEN);
-                Z_OK
-            }
-            Err(rc) => rc,
-        }
-    })
+        Err(rc) => rc,
+    }
 }
 
 /// Retract a keyexpr declaration (pico `z_undeclare_keyexpr`). Consumes the
@@ -3137,9 +3228,14 @@ mod tests {
         // SAFETY: `key` is a live owned key, loaned for the calls; a null loan is a view.
         let (named, elsewhere, viewed) = unsafe {
             (
-                joined_wire_key_of(z_keyexpr_loan(&key), joined, on),
-                joined_wire_key_of(z_keyexpr_loan(&key), "demo/kd/other/@adv/pub/**", on),
-                joined_wire_key_of(core::ptr::null(), joined, on),
+                joined_wire_key_of(z_keyexpr_loan(&key), joined, on, RowLinks::ANY),
+                joined_wire_key_of(
+                    z_keyexpr_loan(&key),
+                    "demo/kd/other/@adv/pub/**",
+                    on,
+                    RowLinks::ANY,
+                ),
+                joined_wire_key_of(core::ptr::null(), joined, on, RowLinks::ANY),
             )
         };
         assert_eq!(named.names_in(joined), (id, Some("/@adv/pub/**")));
@@ -3219,13 +3315,15 @@ mod tests {
         let shared = session();
         let engine = shared.as_engine();
         let program = DeclaredKeyexpr::declare(&engine, "demo/kd/held", None).expect("declared");
-        let held = program.held_on(&engine).expect("declared on this session");
+        let held = program
+            .held_on(&engine, RowLinks::ANY)
+            .expect("declared on this session");
         let declarations = shared.keyexpr_declarations();
         assert_eq!(held.declaration.id, declarations[0].0);
         assert_eq!(held.prefix_len, "demo/kd/held".len());
         let other = session().as_engine();
         assert!(
-            program.held_on(&other).is_none(),
+            program.held_on(&other, RowLinks::ANY).is_none(),
             "another session's declaration is not ours"
         );
         assert!(retraction_names_key(WhatAmI::Peer));
@@ -4406,7 +4504,9 @@ mod arena_key_tests {
         again.release(crate::session::EngineHold::as_ref(&engine));
 
         let program = DeclaredKeyexpr::declare(&engine, "demo/hand/pub", None).expect("room");
-        let held = program.held_on(&engine).expect("declared on this session");
+        let held = program
+            .held_on(&engine, RowLinks::ANY)
+            .expect("declared on this session");
         // SAFETY: the declaration's row stands while `program` holds it, to the end of the test.
         let count = unsafe { &*(program.row_address() as *const KeyexprCount) };
         let holds = count.holds();
@@ -4439,7 +4539,9 @@ mod arena_key_tests {
     fn a_declared_key_names_its_declaration_and_its_cover_to_a_request() {
         let (session, engine) = listening();
         let program = DeclaredKeyexpr::declare(&engine, "demo/kd/held", None).expect("room");
-        let held = program.held_on(&engine).expect("declared on this session");
+        let held = program
+            .held_on(&engine, RowLinks::ANY)
+            .expect("declared on this session");
         assert_eq!(
             held.declaration.id,
             program

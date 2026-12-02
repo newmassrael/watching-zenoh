@@ -25,7 +25,8 @@ use core::ops::Deref;
 
 use wz_session_core::declare_form::{InterestAsk, RetractionKey};
 use wz_session_core::face::{FaceEventSink, FaceLinkRow, FaceRowSink, FaceSnapshot, LinkTexts};
-use wz_session_core::link_restriction::LinkRestriction;
+use wz_session_core::key_gate::EntityKind;
+use wz_session_core::link_restriction::{LinkRestriction, LinkSlot};
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::{PlainPutParams, PublishOptions};
 use wz_session_core::query_options::QueryOptionsOf;
@@ -39,7 +40,7 @@ use wz_session_core::wire_id::EntityId;
 use crate::cancellation::CancellableFan;
 use crate::decl_watch::{DeclPlane, DeclWatchId, DeclWatchSink};
 use crate::declare_request::{
-    DeclareRefusal, DeclareRequest, DeclaredFiltered, EntityOrder, FilteredRequest,
+    DeclareRefusal, DeclareRequest, DeclaredFiltered, EntityOrder, FilterOrder, FilteredRequest,
 };
 use crate::entity_place::{CacheBytes, PlaceLender};
 use crate::held_key::SessionKeys;
@@ -476,6 +477,15 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
     ) -> Result<DeclaredFiltered, DeclareRefusal> {
         crate::declare_request::declare_filtered(self, request)
     }
+
+    /// Admit a local declaration of an entity of `kind` on `keyexpr` by the session's key gate
+    /// (`wz_session_core::key_gate`), asked before anything of the entity is declared or told:
+    /// [`Refusal::KeyNotDeclared`] for a key a closed gate does not admit in that role, counted by
+    /// the gate. Every engine answers it, so none declares past a closed key set; one that holds no
+    /// gate, and every engine of a closed session, admits, its declaration refused by what follows.
+    /// Asked only in a build with the closed key set compiled in
+    /// (`wz_session_core::key_gate::CLOSED_BUILT`), where an open gate admits every key.
+    fn admit_declared(&self, keyexpr: &str, kind: EntityKind) -> Result<(), Refusal>;
 
     /// Declare an entity of the kind `order` names on `keyexpr`, announced as `wire`, its row
     /// keeping what the order hands it: one entry for every kind, whose engine reads the kind as
@@ -1042,6 +1052,93 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
         ))
     }
 
+    /// [`Self::declare_write_filter`] of a filter whose entity is limited to `links`, by an engine
+    /// that asks a filter's Interest of a set ([`Self::asks_write_filters_on_link_set`]): its
+    /// record keeps the set from the declaration, as [`Self::limit_write_filter_links`] keeps it,
+    /// and its Interest is asked of the nodes behind those links only, as an entity declared on a
+    /// set is declared to them ([`Self::declare_entity_on_link_set`]). A set the engine cannot
+    /// honour is refused as that statement ([`Refusal::NotHonoured`]), and nothing is declared,
+    /// which is the provided answer; no set is the call of [`Self::declare_write_filter`].
+    fn declare_write_filter_on_link_set(
+        &self,
+        filter: FilterOrder<'_>,
+        links: LinkRestriction,
+    ) -> Result<Declared<FilterId>, Refusal> {
+        LinksNotHonoured::unless_unrestricted(links)?;
+        let FilterOrder {
+            plane,
+            keyexpr,
+            wire,
+            ask,
+            count_local,
+            schema,
+        } = filter;
+        self.declare_write_filter(plane, keyexpr, wire, ask, count_local, schema)
+    }
+
+    /// Whether this engine asks the Interest of a write filter whose entity is limited to a set of
+    /// the set's links alone ([`Self::declare_write_filter_on_link_set`]), so the declaration its
+    /// key is named by is told to those links alone too. The provided answer is `false`: an engine
+    /// that asks every link, the declaration told to every link, keeps the set after the filter is
+    /// declared ([`Self::limit_write_filter_links`]).
+    fn asks_write_filters_on_link_set(&self) -> bool {
+        false
+    }
+
+    /// What write filter `filter` answers link by link ([`FilterLinks`]): on which of the links
+    /// that are up a peer declared what it counts on its key, and which of them a write of its
+    /// entity (a get, for a querier's) goes to now, the entity's set of links and the session's
+    /// `write-filter-scope` applied as a write applies them. `None` from an engine with no such
+    /// answer in this build, which is the provided answer, and for a filter the session does not
+    /// hold.
+    fn write_filter_links(&self, filter: FilterId) -> Option<FilterLinks> {
+        let _ = filter;
+        None
+    }
+
+    /// The set of links the entity `row` names was declared on
+    /// ([`Self::declare_entity_on_link_set`]), read off the engine's record of it:
+    /// [`LinkRestriction::Any`] for one declared on none. `None` from an engine that keeps no set
+    /// in this build, which is the provided answer, for an entity retracted and for one of a closed
+    /// session.
+    fn entity_link_set(&self, row: EntityRow) -> Option<LinkRestriction> {
+        let _ = row;
+        None
+    }
+
+    /// The set of links every write of the entity holding write filter `filter` is limited to
+    /// ([`Self::limit_write_filter_links`]), read off the filter's record:
+    /// [`LinkRestriction::Any`] for an entity limited to none. `None` as
+    /// [`Self::entity_link_set`] answers none, and for a filter the session does not hold.
+    fn write_filter_link_set(&self, filter: FilterId) -> Option<LinkRestriction> {
+        let _ = filter;
+        None
+    }
+
+    /// Where the liveliness token `row` names stands with the peers of the links it may use
+    /// ([`TokenState`]): which of the links that are up told their peer of it, whether one still
+    /// owes it, and whether a refused send holds it back there. `None` from an engine with no such
+    /// record in this build, which is the provided answer, for a token retracted and for one of a
+    /// closed session.
+    fn token_state(&self, row: EntityRow) -> Option<TokenState> {
+        let _ = row;
+        None
+    }
+
+    /// [`Self::acquire_keyexpr`] told to the links of `links` alone: a declaration of its own,
+    /// apart from one of the same key on other links or on none, whose id only the peers behind
+    /// those links are told, so an entity names its key by it only on links of that set. A set the
+    /// engine cannot honour is refused as that statement ([`Refusal::NotHonoured`]), and nothing
+    /// is declared.
+    fn acquire_keyexpr_on(
+        &self,
+        keyexpr: &str,
+        links: LinkRestriction,
+    ) -> Result<KeyHold, Refusal> {
+        LinksNotHonoured::unless_unrestricted(links)?;
+        self.acquire_keyexpr(keyexpr)
+    }
+
     /// [`Self::get`] limited to the links of `links`: asked of the nodes behind those links only. A
     /// set the engine cannot honour is refused as that statement ([`Refusal::NotHonoured`]), no leg
     /// is issued and `callback` is dropped.
@@ -1054,6 +1151,69 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
     ) -> Result<usize, Refusal> {
         LinksNotHonoured::unless_unrestricted(links)?;
         self.get(ask, fan, callback)
+    }
+}
+
+/// A write filter's answer link by link ([`SessionEngine::write_filter_links`]): a bit for each
+/// slot, as a set of links names a link by its slot, and a flag for the links no slot names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct FilterLinks {
+    /// The links whose peer declared what the filter counts on its key.
+    pub matching: u64,
+    /// Whether a link no slot names has such a peer.
+    pub matching_unnamed: bool,
+    /// The links a write of the filter's entity goes to now.
+    pub routed: u64,
+    /// Whether a write goes to a link no slot names.
+    pub routed_unnamed: bool,
+}
+
+impl FilterLinks {
+    /// Count the link of `slot`, `None` for one no slot names: whether its peer declared what the
+    /// filter counts, and whether a write goes to it.
+    pub fn note(&mut self, slot: Option<LinkSlot>, matching: bool, routed: bool) {
+        match slot {
+            Some(slot) => {
+                let bit = 1u64 << slot.get();
+                if matching {
+                    self.matching |= bit;
+                }
+                if routed {
+                    self.routed |= bit;
+                }
+            }
+            None => {
+                self.matching_unnamed |= matching;
+                self.routed_unnamed |= routed;
+            }
+        }
+    }
+}
+
+/// Where a liveliness token stands with the peers of its links ([`SessionEngine::token_state`]):
+/// a bit for each link that is up and whose peer was told the token, by its slot, a flag for such a
+/// link no slot names, and what a link that is up and that the token may use still owes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TokenState {
+    /// The links whose peer was told the token.
+    pub told: u64,
+    /// Whether a link no slot names was told it.
+    pub told_unnamed: bool,
+    /// Whether a link that is up and that the token may use has not told its peer of it yet.
+    pub owed: bool,
+    /// Whether such a link holds the token back on a send it refused: a paced replay's refused
+    /// turn, retried at the pace. `false` from an engine that keeps no record of why.
+    pub held_back: bool,
+}
+
+impl TokenState {
+    /// Count the link of `slot`, `None` for one no slot names, as one whose peer was told the
+    /// token.
+    pub fn note_told(&mut self, slot: Option<LinkSlot>) {
+        match slot {
+            Some(slot) => self.told |= 1u64 << slot.get(),
+            None => self.told_unnamed = true,
+        }
     }
 }
 
@@ -1260,5 +1420,53 @@ mod identified_loan_tests {
         assert_eq!(owner, LoanOwner::Filter(7), "owner");
         let loan_end = words.loan().as_ptr().wrapping_add(1).cast::<u8>();
         assert!(words.facts().as_ptr().cast::<u8>() >= loan_end, "apart");
+    }
+}
+
+#[cfg(test)]
+mod filter_links_tests {
+    use super::{FilterLinks, TokenState};
+    use wz_session_core::link_restriction::LinkSlot;
+
+    /// Each link is counted in its slot's bit of the set it belongs to, a link no slot names in its
+    /// flag, and neither answer touches the other. Turned red by a bit at the wrong place, or by a
+    /// match counted as a route.
+    #[test]
+    fn each_link_is_counted_in_its_slots_bit_and_an_unnamed_one_in_its_flag() {
+        let mut links = FilterLinks::default();
+        links.note(LinkSlot::new(0), true, false);
+        links.note(LinkSlot::new(33), false, true);
+        links.note(LinkSlot::new(63), true, true);
+        assert_eq!(links.matching, 1 | (1 << 63));
+        assert_eq!(links.routed, (1 << 33) | (1 << 63));
+        assert!(!links.matching_unnamed && !links.routed_unnamed);
+        links.note(None, true, false);
+        assert!(links.matching_unnamed && !links.routed_unnamed);
+        links.note(None, false, true);
+        assert!(links.matching_unnamed && links.routed_unnamed);
+        assert_eq!(
+            links.matching,
+            1 | (1 << 63),
+            "an unnamed link names no slot"
+        );
+    }
+
+    /// A link told a token is its slot's bit, and one no slot names the flag alone. Turned red by
+    /// a bit at the wrong place, or an unnamed link counted in a slot.
+    #[test]
+    fn a_told_link_is_its_slots_bit_and_an_unnamed_one_the_flag() {
+        let mut state = TokenState::default();
+        state.note_told(LinkSlot::new(1));
+        state.note_told(LinkSlot::new(32));
+        assert_eq!(state.told, (1 << 1) | (1 << 32));
+        assert!(!state.told_unnamed);
+        state.note_told(None);
+        assert!(state.told_unnamed);
+        assert_eq!(
+            state.told,
+            (1 << 1) | (1 << 32),
+            "an unnamed link names no slot"
+        );
+        assert!(!state.owed && !state.held_back, "telling owes nothing");
     }
 }

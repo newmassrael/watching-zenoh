@@ -1760,7 +1760,8 @@ impl PublisherBits {
 
 impl PlainPublisher {
     /// Declare a publisher on `keyexpr` that sends with `declared`, for a composite that holds it
-    /// itself, its key declared on its own.
+    /// itself, its key declared on its own, on the links of `links` (the composite's set, `Any`
+    /// for none).
     // Out of line: an advanced publisher declares its own publisher and its heartbeat's through
     // this one body, and each copy inlined carried the key's declaration and the filter's.
     #[cfg(feature = "advanced")]
@@ -1769,15 +1770,9 @@ impl PlainPublisher {
         session: PicoSession<'_>,
         keyexpr: &str,
         declared: PublisherQos,
+        links: wz_session_core::link_restriction::LinkRestriction,
     ) -> Result<Self, ZResult> {
-        Self::declare_on(
-            session,
-            keyexpr,
-            None,
-            declared,
-            wz_session_core::link_restriction::LinkRestriction::Any,
-            None,
-        )
+        Self::declare_on(session, keyexpr, None, declared, links, None)
     }
 
     /// Declare a publisher on `keyexpr`: its key's declaration, then the write filter that names
@@ -4325,6 +4320,9 @@ unsafe fn declare_publisher_with(
     let (handle, ke) = unsafe {
         crate::session::declaration_prologue(zs, keyexpr, crate::session::OnClosed::Declare)
     }?;
+    // A door that stated no set takes the one its session's config gives the key, if any.
+    #[cfg(feature = "switch-doors")]
+    let links = handle.ext.entity_links.entity_set(ke, links);
     let session = PicoSession::of(handle);
     // SAFETY: the caller's: `keyexpr` is a live loan, which the prologue read.
     let existing = unsafe { declared_of(keyexpr) };

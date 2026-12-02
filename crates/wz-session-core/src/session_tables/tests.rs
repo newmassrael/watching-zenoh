@@ -6925,6 +6925,47 @@ fn gated_tables(gate: KeyGate<'static>) -> LatchedTables {
     tables
 }
 
+/// A closed key set admits a local declaration on a key of the set in a role the image declares
+/// there, refuses one on a key outside it and one in a role it does not declare, and counts each
+/// by its reason; an open gate admits every one. Turned red by an `admit_declared` that asks the
+/// gate of a message's key (no role) or does not ask it.
+#[cfg(feature = "key-set-closed")]
+#[test]
+fn a_closed_key_set_admits_a_local_declaration_in_a_declared_role_alone() {
+    use crate::key_catalogue::tests::TABLE;
+    use crate::key_gate::{EntityKind, Refusal};
+    let mut open = latched_tables();
+    open.set_key_gate(KeyGate::open());
+    assert_eq!(
+        open.admit_declared("a/c", EntityKind::Subscriber),
+        Ok(()),
+        "CONTROL: an open gate admits every key"
+    );
+    let mut tables = latched_tables();
+    tables.set_key_gate(KeyGate::closed(&TABLE));
+    assert_eq!(tables.admit_declared("a/b", EntityKind::Publisher), Ok(()));
+    assert_eq!(tables.admit_declared("a/*", EntityKind::Subscriber), Ok(()));
+    assert_eq!(
+        tables.admit_declared("a/c", EntityKind::Subscriber),
+        Err(Refusal::OutsideSet)
+    );
+    assert_eq!(
+        tables.admit_declared("a/b", EntityKind::Subscriber),
+        Err(Refusal::RoleNotDeclared(EntityKind::Subscriber))
+    );
+    assert!(!Refusal::OutsideSet.key_is_of_set());
+    assert!(Refusal::RoleNotDeclared(EntityKind::Queryable).key_is_of_set());
+    assert_eq!(
+        tables.key_gate_refused(),
+        crate::key_gate::Refused {
+            total: 2,
+            outside_set: 1,
+            role_not_declared: 1,
+            ..crate::key_gate::Refused::default()
+        }
+    );
+}
+
 /// The subscribers a peer of `class` reaches with a message on `key` through the fan-out.
 #[cfg(feature = "key-set-closed")]
 fn fanned_out(tables: &mut LatchedTables, key: &str, class: Option<ClassId>) -> usize {
@@ -8513,6 +8554,59 @@ fn only(n: u8) -> RowLinks {
     RowLinks::of(crate::link_restriction::LinkRestriction::only([n]).expect("one slot"))
 }
 
+/// A key declared on a set is a declaration of its own: the same key on another set, or on every
+/// link, is declared apart under its own id, and the same key on the same set is held once more.
+/// The row answers its set (`links_of`), which is what the peers of its set alone are told by.
+/// The CONTROL is the declaration on every link, held again by a second declaration on every
+/// link. Turned red by a find that reads the key alone (`declare_keyexpr_on`), or by a key row
+/// whose set is not read (`links_of`).
+#[cfg(feature = "link-sets")]
+#[test]
+fn a_key_declared_on_a_set_is_apart_from_the_same_key_on_another_set_or_on_none() {
+    let mut tables = Tables::new();
+    let anywhere = tables.declare_keyexpr("demo/").unwrap();
+    let on_two = tables
+        .declare_keyexpr_on("demo/", only(2), false, |_| true)
+        .unwrap();
+    assert!(on_two.new, "a set takes no declaration made on every link");
+    assert_ne!(on_two.id, anywhere.id);
+    let on_three = tables
+        .declare_keyexpr_on("demo/", only(3), false, |_| true)
+        .unwrap();
+    assert!(
+        on_three.new,
+        "a set takes no declaration made on another set"
+    );
+    let two_again = tables
+        .declare_keyexpr_on("demo/", only(2), false, |_| true)
+        .unwrap();
+    assert!(!two_again.new, "the same set holds its declaration again");
+    assert_eq!(two_again.handle, on_two.handle);
+    let anywhere_again = tables.declare_keyexpr("demo/").unwrap();
+    assert!(!anywhere_again.new);
+    assert_eq!(
+        anywhere_again.handle, anywhere.handle,
+        "every link takes no declaration made on a set"
+    );
+    let set_of = |handle| tables.links_of(DeclaredRow::of(handle));
+    assert_eq!(set_of(on_two.handle), only(2));
+    assert_eq!(set_of(on_three.handle), only(3));
+    assert_eq!(set_of(anywhere.handle), RowLinks::ANY);
+    assert_eq!(
+        tables
+            .keyexprs()
+            .get(on_three.handle)
+            .map(|row| row.links()),
+        Some(only(3))
+    );
+    assert_eq!(tables.undeclare_keyexpr(on_three.handle), Some(on_three.id));
+    assert_eq!(
+        tables.links_of(DeclaredRow::of(on_three.handle)),
+        RowLinks::ANY,
+        "a row that stands no more answers every link"
+    );
+}
+
 /// A subscriber declared on a set of links is reached by a peer's message through a face of its
 /// set and not through another one, nor through a face no slot names; one declared on every link
 /// is reached through each. The CONTROL is the unrestricted row, reached through every face.
@@ -8766,5 +8860,56 @@ fn a_write_filters_row_keeps_the_links_its_entity_is_limited_to() {
     assert!(
         !tables.limit_write_filter_links(filter, one),
         "a filter that went keeps nothing"
+    );
+}
+
+/// A write filter declared on a set keeps it from its declaration, before anything is told of it,
+/// and its row answers it as the links its Interest is told through; one declared on none answers
+/// every link, and so does a filter that went. Turned red by a declaration that drops the set
+/// (`SessionTables::declare_entity_on`, `put_filter`) or a `links_of` that answers every link
+/// for a filter's row.
+#[cfg(feature = "link-sets")]
+#[test]
+fn a_write_filter_declared_on_a_set_is_told_through_that_set_alone() {
+    use crate::link_restriction::{LinkRestriction, RowLinks};
+    let mut tables = Tables::new();
+    let filter = |key| EntityAsk::WriteFilter {
+        plane: Plane::Subscribers,
+        count_local: false,
+        ask: Some(InterestName::whole(key)),
+        schema: None,
+    };
+    let one = RowLinks::of(LinkRestriction::only([1]).expect("one slot"));
+    let limited = tables
+        .declare_entity_on("demo/set", KeyForm::default(), filter("demo/set"), one)
+        .unwrap();
+    let every = tables
+        .declare_entity_on(
+            "demo/every",
+            KeyForm::default(),
+            filter("demo/every"),
+            RowLinks::ANY,
+        )
+        .unwrap();
+    assert_eq!(limited.row.table, DeclaredTable::Interests);
+    assert_eq!(
+        tables.links_of(limited.row),
+        one,
+        "the set, from the declaration"
+    );
+    let handle: WriteFilterHandle = limited.row.handle().unwrap();
+    assert_eq!(
+        tables.write_filters().get(handle).map(|row| row.links()),
+        Some(one),
+        "its writes go by the same set"
+    );
+    assert_eq!(tables.links_of(every.row), RowLinks::ANY, "CONTROL: no set");
+    tables
+        .undeclare_write_filter(handle, |_, _| unreachable!("no listener on it"))
+        .unwrap();
+    assert_eq!(
+        tables.links_of(limited.row),
+        RowLinks::ANY,
+        "a filter that went answers every link"
     );
 }

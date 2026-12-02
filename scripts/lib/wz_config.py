@@ -3489,7 +3489,9 @@ def emit_config_schema(decl: dict) -> str:
     declared default. Each carries its help's first sentence and where it is bound (`x-wz-*`). The build may narrow a policy's values further (its domain), which a
     document is checked against when it is applied, not here. `profile` is the enum of the
     declared profiles' ids, present only where the declaration states one. `key-ids` is the shape
-    of the key ids every node shares, present where the declaration has `key-wire-form`.
+    of the key ids every node shares, present where the declaration has `key-wire-form`, and
+    `entity-links` the rows that give an entity its set of links, where it has
+    `entity-link-restriction`.
     `version` is the version of the format the readers read, and `transport` what the links of a
     session open on, both in every schema. `owned-address` is the node's own IPv4 address, which
     a zid the `address-ports` value of `zid-derivation` derives is headed by."""
@@ -3578,6 +3580,30 @@ def emit_config_schema(decl: dict) -> str:
                 },
             },
             "additionalProperties": False,
+        }
+    # `zext/entity-links`, read by the pico ABI's document door in a build with the `switch-doors`
+    # capability: the rows `zext_config_entity_links` is lent, each a canonical key expression and
+    # the slots of its set, which the reader judges as that door does (a slot below 64, each once).
+    if any(pol["id"] == "entity-link-restriction" for pol in decl["policies"]):
+        members["entity-links"] = {
+            "description": ("The set of links an entity declared with none takes: the first row "
+                            "whose key expression includes the entity's key gives its slots "
+                            "(the switch-doors capability of the pico ABI)."),
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "key": {"type": "string", "minLength": 1},
+                    "links": {
+                        "type": "array",
+                        "items": {"type": "integer", "minimum": 0, "maximum": 63},
+                        "minItems": 1,
+                        "uniqueItems": True,
+                    },
+                },
+                "required": ["key", "links"],
+                "additionalProperties": False,
+            },
         }
     # `zext/owned-address`, read by every build: the reader refuses text that is no IPv4 address of
     # a node (the unspecified, a multicast and the broadcast address), which `format` does not say.

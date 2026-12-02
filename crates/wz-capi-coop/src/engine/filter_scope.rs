@@ -46,9 +46,10 @@ impl<'k> FilterMatch<'k> {
         (scope == WriteFilterScope::Link).then_some(Self { plane, keyexpr })
     }
 
-    /// What a querier's filter on `plane` counts on `keyexpr`, the key of its get, for a get the
-    /// caller asks under `link` (`SessionEngine::get_through_filter`).
-    #[cfg(feature = "query")]
+    /// What a filter on `plane` counts on `keyexpr`, whatever the session's scope: a querier's
+    /// get the caller asks under `link` (`SessionEngine::get_through_filter`), and the answer of
+    /// a filter link by link (`SessionEngine::write_filter_links`).
+    #[cfg(any(feature = "query", feature = "link-sets"))]
     pub(super) fn counting(plane: Plane, keyexpr: &'k str) -> Self {
         Self { plane, keyexpr }
     }

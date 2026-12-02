@@ -1350,15 +1350,26 @@ pub(crate) enum OpenRefused {
     /// pico's reading refuses ([`open_persistence`]).
     #[cfg(not(feature = "engine-tokio"))]
     Persistence(ZResult),
+    /// A table of entity link sets (`zext_config_entity_links`, or `zext/entity-links` of the
+    /// config's document) on a session whose `entity-link-restriction` is off, which would limit
+    /// no entity.
+    #[cfg(feature = "switch-doors")]
+    EntityLinks,
+    /// A closed key set this session would not ask ([`key_set_refused`]): a set stated
+    /// (`zext_config_key_set`) on a session whose `key-set` is open, or a `closed` this build or
+    /// its engine does not install.
+    KeySet(ZResult),
 }
 
 impl OpenRefused {
     /// The code `z_open` answers the refusal with.
     pub(crate) fn code(self) -> ZResult {
         match self {
-            Self::Mode(code) | Self::Zid(code) | Self::Resolution(code) | Self::KeyIds(code) => {
-                code
-            }
+            Self::Mode(code)
+            | Self::Zid(code)
+            | Self::Resolution(code)
+            | Self::KeyIds(code)
+            | Self::KeySet(code) => code,
             #[cfg(not(feature = "engine-tokio"))]
             Self::Persistence(code) => code,
             Self::Listens => crate::result::Z_ERR_CONFIG_LOCATOR_INVALID,
@@ -1374,8 +1385,32 @@ impl OpenRefused {
             Self::Group => crate::result::Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN,
             #[cfg(not(feature = "engine-tokio"))]
             Self::Endpoint(code) => code,
+            #[cfg(feature = "switch-doors")]
+            Self::EntityLinks => crate::result::Z_ERR_CONFIG_INVALID_VALUE,
         }
     }
+}
+
+/// The code `z_open` refuses a session's closed key set with, `None` for one it installs: a set
+/// stated (`states_key_set`) on a session whose `key-set` resolves open is
+/// `Z_ERR_CONFIG_INVALID_VALUE`, as it would ask nothing; `closed` in a build without the closed
+/// key set (`key-set-closed`) is `ZEXT_ERR_UNSUPPORTED`, as nothing would ask it; and the tokio
+/// engine, whose tables hold the build's gate, refuses a stated set and a `key-set` other than
+/// the build's the same way.
+fn key_set_refused(states_key_set: bool, policy: &SessionPolicy) -> Option<ZResult> {
+    use wz_session_core::policy::KeySet;
+    let closed = policy.key_set() == KeySet::Closed;
+    if states_key_set && !closed {
+        return Some(crate::result::Z_ERR_CONFIG_INVALID_VALUE);
+    }
+    if closed && !cfg!(feature = "key-set-closed") {
+        return Some(crate::result::ZEXT_ERR_UNSUPPORTED);
+    }
+    #[cfg(feature = "engine-tokio")]
+    if states_key_set || policy.key_set() != SessionPolicy::defaults().key_set() {
+        return Some(crate::result::ZEXT_ERR_UNSUPPORTED);
+    }
+    None
 }
 
 /// The open's reading of `cfg`: everything `z_open` refuses a config for, judged in the order
@@ -1413,6 +1448,19 @@ pub(crate) fn read_open<'cfg>(
     #[cfg(any(feature = "engine-tokio", feature = "tls-mbedtls"))]
     let tls = resolve_tls_config(cfg).map_err(OpenRefused::TlsMaterial)?;
     let policy = resolve_open(cfg, stated).map_err(OpenRefused::Resolution)?;
+    // A table that gives entities their sets, lent or stated by the document, asks for the
+    // policy that lets an entity have one.
+    #[cfg(feature = "switch-doors")]
+    if crate::link_table::LinkTable::stated_by(cfg) && !policy.entity_link_restriction() {
+        return Err(OpenRefused::EntityLinks);
+    }
+    #[cfg(feature = "key-set-closed")]
+    let states_key_set = cfg.key_set.is_some();
+    #[cfg(not(feature = "key-set-closed"))]
+    let states_key_set = false;
+    if let Some(code) = key_set_refused(states_key_set, &policy) {
+        return Err(OpenRefused::KeySet(code));
+    }
     // The key-wire form, judged for the engine the session opens on, and the key ids every
     // node shares that the config states (`crate::key_ids`).
     #[cfg(feature = "shared-key-ids")]
@@ -1573,6 +1621,10 @@ unsafe fn open_request(
     let time_base = cfg.time_base.clone();
     // Read off the config before the cooperative engine's request takes the config over.
     let dial_whatami = open.dial_whatami;
+    #[cfg(feature = "switch-doors")]
+    let entity_links = crate::link_table::LinkTable::of_config(cfg);
+    #[cfg(all(feature = "key-set-closed", not(feature = "engine-tokio")))]
+    let key_set = cfg.key_set;
     // The tokio engine holds the texts it dials and listens on as its own.
     #[cfg(feature = "engine-tokio")]
     let listen = open.listen.map(String::from);
@@ -1626,6 +1678,10 @@ unsafe fn open_request(
         key_ids,
         #[cfg(feature = "time-base")]
         time_base,
+        #[cfg(feature = "switch-doors")]
+        entity_links,
+        #[cfg(all(feature = "key-set-closed", not(feature = "engine-tokio")))]
+        key_set,
     })
 }
 
@@ -2357,6 +2413,45 @@ mod open_persistence_tests {
 }
 
 #[cfg(test)]
+mod key_set_refused_tests {
+    use super::{key_set_refused, SessionPolicy};
+    use crate::result::{ZEXT_ERR_UNSUPPORTED, Z_ERR_CONFIG_INVALID_VALUE};
+    use wz_session_core::policy::KeySet;
+
+    fn under(key_set: KeySet) -> SessionPolicy {
+        let mut policy = SessionPolicy::defaults();
+        policy
+            .select_key_set(key_set)
+            .expect("a host build allows both values");
+        policy
+    }
+
+    /// A set stated on an open session is refused as a value no gate would ask, an open session
+    /// with none opens, and `closed` opens only where the build has the closed key set and the
+    /// engine installs it, the cooperative engine's. Turned red by an open that takes a set it
+    /// would not ask, or a `closed` it would run with an open gate.
+    #[test]
+    fn a_key_set_is_refused_where_no_gate_would_ask_it() {
+        let (open, closed) = (under(KeySet::Open), under(KeySet::Closed));
+        assert_eq!(
+            key_set_refused(true, &open),
+            Some(Z_ERR_CONFIG_INVALID_VALUE)
+        );
+        assert_eq!(key_set_refused(false, &open), None);
+        if cfg!(all(
+            feature = "key-set-closed",
+            not(feature = "engine-tokio")
+        )) {
+            assert_eq!(key_set_refused(true, &closed), None);
+            assert_eq!(key_set_refused(false, &closed), None);
+        } else {
+            assert_eq!(key_set_refused(false, &closed), Some(ZEXT_ERR_UNSUPPORTED));
+            assert_eq!(key_set_refused(true, &closed), Some(ZEXT_ERR_UNSUPPORTED));
+        }
+    }
+}
+
+#[cfg(test)]
 mod open_config_tests {
     use super::{
         endpoint_keys, open_config, ConfigState, WhatAmI, Z_CONFIG_CONNECT_KEY,
@@ -2781,6 +2876,14 @@ struct OpenRequest {
     /// The time base the program supplies, when the config names one: the session's clock.
     #[cfg(feature = "time-base")]
     time_base: Option<wz_node_time::time_base::TimeBaseHold>,
+    /// The rows that give an entity declared with no set of links its set, which the session keeps
+    /// with its handle.
+    #[cfg(feature = "switch-doors")]
+    entity_links: crate::link_table::LinkTable,
+    /// The closed key set the config states, which the engine holds before its open installs
+    /// the session's gate.
+    #[cfg(all(feature = "key-set-closed", not(feature = "engine-tokio")))]
+    key_set: Option<wz_session_core::key_catalogue::KeyCatalogue<'static>>,
 }
 
 /// Whether a session of this ABI ends the declarations it tells a new face with the
@@ -2817,6 +2920,8 @@ unsafe fn open_on_tokio(zs: *mut z_owned_session_t, request: OpenRequest) -> ZRe
         key_ids,
         #[cfg(feature = "time-base")]
         time_base,
+        #[cfg(feature = "switch-doors")]
+        entity_links,
     } = request;
     let (policy, limits) = (snapshots.policy(), snapshots.limits());
     let (tx_queue, sn_resolution) = pico_link_policy(&policy, &limits);
@@ -3020,6 +3125,8 @@ unsafe fn open_on_tokio(zs: *mut z_owned_session_t, request: OpenRequest) -> ZRe
                 drive.close();
                 return crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
             };
+            #[cfg(feature = "switch-doors")]
+            let ext = ext.with_entity_links(entity_links);
             // The session's own clock, which pico always gives, was refused: the bound
             // `UHLC_MAX_DELTA_MS` states is one it does not honour. The open fails as it does for
             // a stated value the build refuses, after the engine's session is closed.
@@ -4525,6 +4632,13 @@ unsafe fn open_on_coop(zs: *mut z_owned_session_t, request: OpenRequest) -> ZRes
         request.key_ids,
         storage,
     );
+    // The config's closed key set, held by the engine before its open installs the session's gate.
+    #[cfg(feature = "key-set-closed")]
+    let assembled = assembled.inspect(|engine| {
+        if let Some(catalogue) = request.key_set {
+            engine.hold_key_set(catalogue);
+        }
+    });
     // The config's place and the scout's answers go back once the texts are in the session's
     // rows, before the first link is opened.
     drop((config, scouted));
@@ -4566,6 +4680,8 @@ unsafe fn open_on_coop(zs: *mut z_owned_session_t, request: OpenRequest) -> ZRes
         drive.close();
         return crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
     };
+    #[cfg(feature = "switch-doors")]
+    let ext = ext.with_entity_links(request.entity_links);
     // A refused session clock fails the open as the tokio engine's does, the engine's session
     // closed first.
     #[cfg(any(feature = "advanced", feature = "clock-source"))]

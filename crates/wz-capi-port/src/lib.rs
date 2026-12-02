@@ -137,7 +137,7 @@ mod refusal;
 pub mod scout_ask;
 pub use decl_watch::{DeclPlane, DeclWatchEvent, DeclWatchId, DeclWatchSink};
 pub use declare_request::{
-    non_wild_prefix, DeclareRefusal, DeclareRequest, DeclaredFiltered, EntityOrder,
+    non_wild_prefix, DeclareRefusal, DeclareRequest, DeclaredFiltered, EntityOrder, FilterOrder,
     FilteredRequest, HeldDeclaration, InterestRule, OwnPrefix,
 };
 pub use deliveries::{DeferredLetGo, EngineDeliveries};
@@ -145,8 +145,8 @@ pub use drive::{
     CalledFromReadTask, ReadTaskStartRefused, SessionClosed, SessionDrive, StepRefused,
 };
 pub use engine::{
-    EngineHolder, FilterWords, GetAsk, GetOf, IdentifiedLoan, KeyHolds, LoanOwner,
-    RedeclareRefusal, SessionEngine, Tickers,
+    EngineHolder, FilterLinks, FilterWords, GetAsk, GetOf, IdentifiedLoan, KeyHolds, LoanOwner,
+    RedeclareRefusal, SessionEngine, Tickers, TokenState,
 };
 pub use entity_place::{CacheBytes, EntityKind, EntityPlace, PlaceLender, ENTITY_KINDS};
 pub use held_key::{HeldKey, KeyAsk, KeyNotHeld, SessionKeys};

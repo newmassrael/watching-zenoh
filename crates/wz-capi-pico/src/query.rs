@@ -1505,13 +1505,15 @@ pub(crate) struct PlainQueryable {
 
 #[cfg(any(feature = "advanced", feature = "admin-space"))]
 impl PlainQueryable {
-    /// Declare a queryable on `keyexpr` answered by `sink`.
+    /// Declare a queryable on `keyexpr` answered by `sink`, on the links of `links` (`Any` for
+    /// none).
     pub(crate) fn declare(
         session: crate::write_filter::PicoSession<'_>,
         keyexpr: &str,
         existing: Option<&crate::keyexpr::DeclaredKeyexpr>,
         complete: bool,
         sink: QueryableSink,
+        links: wz_session_core::link_restriction::LinkRestriction,
     ) -> Result<Self, ZResult> {
         // Declared as pico declares its own (`z_declare_queryable` with NULL options):
         // the default origin.
@@ -1527,10 +1529,23 @@ impl PlainQueryable {
                 allowed_origin: crate::locality::default_locality!("local-queryable"),
                 sink,
             },
-            wz_session_core::link_restriction::LinkRestriction::Any,
+            links,
         )?
         .id;
         Ok(Self { row })
+    }
+
+    /// The queryable's row, for a test that reads the set it was declared on.
+    #[cfg(all(
+        test,
+        feature = "switch-doors",
+        not(feature = "engine-tokio"),
+        feature = "peer",
+        feature = "config-policy",
+        feature = "config-limits"
+    ))]
+    pub(crate) fn row(&self) -> wz_capi_port::EntityRow {
+        self.row
     }
 
     /// Retract the queryable from `engine`, the session it was declared on: once, by its owner,

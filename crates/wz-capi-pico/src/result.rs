@@ -254,6 +254,15 @@ pub const ZEXT_ERR_NOT_DRIVE_THREAD: ZResult = -28;
 /// its transport: nothing was done. wz's own code, for the reason [`ZEXT_ERR_POLICY_OFF`] is.
 pub const ZEXT_ERR_STEP_REENTERED: ZResult = -29;
 
+/// A declaration the session's closed key set refused: the key is not one of the image's set.
+/// Nothing was declared or told. wz's own code, for the reason [`ZEXT_ERR_POLICY_OFF`] is, as is
+/// the one after it.
+pub const ZEXT_ERR_KEY_OUTSIDE_SET: ZResult = -30;
+
+/// A declaration the session's closed key set refused: the key is one of the set, and the image
+/// declares no entity of this kind on it. Nothing was declared or told.
+pub const ZEXT_ERR_KEY_ROLE_UNDECLARED: ZResult = -31;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -303,6 +312,8 @@ mod tests {
             ZEXT_ERR_APP_DRIVEN,
             ZEXT_ERR_NOT_DRIVE_THREAD,
             ZEXT_ERR_STEP_REENTERED,
+            ZEXT_ERR_KEY_OUTSIDE_SET,
+            ZEXT_ERR_KEY_ROLE_UNDECLARED,
         ];
         for (at, code) in wz.iter().enumerate() {
             assert!(*code < 0, "{code} must read as a failure");

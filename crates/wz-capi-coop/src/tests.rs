@@ -304,6 +304,14 @@ struct Seen {
     /// (the direct read's tests read it).
     #[cfg(not(wz_round))]
     undeclared_subscribers: Vec<u64>,
+    /// The id of each key expression the router was declared, in the order the declarations
+    /// arrived (the link sets' tests read it).
+    #[cfg(feature = "link-sets")]
+    keyexprs: Vec<u64>,
+    /// The id of each key expression the router was told went, in the order the retractions
+    /// arrived.
+    #[cfg(all(feature = "link-sets", not(wz_round)))]
+    undeclared_keyexprs: Vec<u64>,
     interests: usize,
     /// The Interest each subscriber declaration that answers one names, in the order they arrived.
     #[cfg(any(wz_interest_answer, feature = "listen"))]
@@ -785,6 +793,14 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                                 gone,
                             ) => {
                                 seen.undeclared_subscribers.push(gone.id);
+                            }
+                            #[cfg(feature = "link-sets")]
+                            wz_codecs::declare::DeclareViewVariant::CodecZenohDeclKexpr(key) => {
+                                seen.keyexprs.push(key.id);
+                            }
+                            #[cfg(all(feature = "link-sets", not(wz_round)))]
+                            wz_codecs::declare::DeclareViewVariant::CodecZenohUndeclKexpr(gone) => {
+                                seen.undeclared_keyexprs.push(gone.id);
                             }
                             _ => {}
                         }
@@ -4923,6 +4939,9 @@ mod held_keys;
 #[cfg(feature = "group-host")]
 mod host_group;
 mod in_place;
+// The closed key set a session asks its declarations of (`CoopEngine::hold_key_set`).
+#[cfg(feature = "key-set-closed")]
+mod key_set;
 mod link_sets;
 // The listener's tests run in the simulated world, every session handed to it or read on the
 // test's own thread.

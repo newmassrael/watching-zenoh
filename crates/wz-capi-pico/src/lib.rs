@@ -556,6 +556,10 @@ pub mod instance_key;
 // The key ids every node of a deployment shares: a wz door (`zext.h`) of the unstable surface
 // with the capability, and in every build the open's judgement of the key-wire form.
 pub mod key_ids;
+// The closed key set a program states for its sessions: a wz door (`zext.h`) of the unstable
+// surface.
+#[cfg(feature = "key-set-closed")]
+pub mod key_set;
 pub mod keyexpr;
 mod last_timestamp;
 #[cfg(any(feature = "app-transport", feature = "link-event-cause"))]
@@ -564,8 +568,16 @@ pub mod link_cause;
 mod link_properties;
 // An entity limited to a set of links: wz doors (`zext.h`) of the unstable surface, refused
 // while the session's `entity-link-restriction` policy is off.
+// What a program reads of its session's links: wz doors (`zext.h`) of the unstable surface.
+#[cfg(feature = "switch-doors")]
+pub mod link_reads;
 #[cfg(feature = "switch-doors")]
 pub mod link_sets;
+#[cfg(any(feature = "switch-doors", feature = "token-state"))]
+mod link_slots;
+// The table of a config that gives an entity declared with no set of links its set.
+#[cfg(feature = "switch-doors")]
+pub mod link_table;
 #[cfg(feature = "liveliness")]
 pub mod liveliness;
 pub mod locality;
@@ -680,6 +692,8 @@ mod sim_world;
     feature = "session-memory",
     feature = "event-ring",
     feature = "segment-sender",
+    feature = "switch-doors",
+    feature = "token-state",
     feature = "session-step",
     all(
         not(wz_additional_apart),
@@ -697,6 +711,7 @@ mod sized;
     feature = "app-transport",
     feature = "publication-options",
     feature = "publisher-settings",
+    feature = "key-set-closed",
     feature = "link-event-cause",
     feature = "placed-channels",
     feature = "time-base",
@@ -749,6 +764,10 @@ pub mod sync;
 // whichever engine the build has.
 #[cfg(feature = "time-base")]
 pub mod time_base;
+// Where a liveliness token stands with the peers of its links: a wz door (`zext.h`) of the
+// unstable surface, a family of its own apart from the doors that state a set.
+#[cfg(feature = "token-state")]
+pub mod token_state;
 pub mod whatami;
 mod write_filter;
 pub mod zid;

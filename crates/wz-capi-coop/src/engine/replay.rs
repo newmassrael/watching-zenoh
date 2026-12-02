@@ -161,6 +161,10 @@ pub(super) struct Replay {
     /// gone with the link. A replay begun again over the same link (a redeclaration) keeps it.
     #[cfg(any(wz_interest_answer, feature = "listen"))]
     initial_final: bool,
+    /// Whether the last turn's send was refused and the replay waits to try it again: what holds
+    /// back the declarations still owed over this link (`Self::held_back`).
+    #[cfg(all(feature = "link-sets", feature = "liveliness"))]
+    held_back: bool,
 }
 
 impl Replay {
@@ -173,6 +177,8 @@ impl Replay {
             lap_owed: false,
             #[cfg(any(wz_interest_answer, feature = "listen"))]
             initial_final: false,
+            #[cfg(all(feature = "link-sets", feature = "liveliness"))]
+            held_back: false,
         }
     }
 
@@ -204,6 +210,10 @@ impl Replay {
         self.cursor = ReplayCursor::begin(owed);
         self.next_turn_ms = now_ms;
         self.last_progress_ms = now_ms;
+        #[cfg(all(feature = "link-sets", feature = "liveliness"))]
+        {
+            self.held_back = false;
+        }
     }
 
     /// Keep what a turn at `now_ms` paced by `pacing` did, `cursor` being where it left the
@@ -222,6 +232,10 @@ impl Replay {
         pacing: Option<ReplayPacing>,
     ) -> TurnEnd {
         self.cursor = cursor;
+        #[cfg(all(feature = "link-sets", feature = "liveliness"))]
+        {
+            self.held_back = refused && !cursor.finished();
+        }
         if told {
             self.last_progress_ms = now_ms;
         }
@@ -253,6 +267,10 @@ impl Replay {
     pub(super) fn discard(&mut self) {
         self.cursor = ReplayCursor::idle();
         self.lap_owed = false;
+        #[cfg(all(feature = "link-sets", feature = "liveliness"))]
+        {
+            self.held_back = false;
+        }
         #[cfg(any(wz_interest_answer, feature = "listen"))]
         {
             self.initial_final = false;
@@ -263,6 +281,22 @@ impl Replay {
     /// reaches no pace, whose replay is one lap made when the link comes up.
     pub(super) fn finished(&self) -> bool {
         !ReplayPacing::REACHABLE || self.cursor.finished()
+    }
+
+    /// Whether the peer of the link this replay tells, while it is up, was told the declaration at
+    /// `place` of the replay's order (`Core::place_of`): once the one lap of a build that reaches no
+    /// pace is made, and once the cursor is past the place; a live declaration made behind the
+    /// cursor is told at once, and one ahead of it in its turn (`ReplayCursor::inserted`).
+    #[cfg(all(feature = "link-sets", feature = "liveliness"))]
+    pub(super) fn has_told(&self, place: usize) -> bool {
+        !self.lap_owed && (self.cursor.finished() || place < self.cursor.next())
+    }
+
+    /// Whether what is still owed over this link waits on a turn the link refused, which the
+    /// pace tries again: no longer once a turn is taken or the link is gone.
+    #[cfg(all(feature = "link-sets", feature = "liveliness"))]
+    pub(super) fn held_back(&self) -> bool {
+        self.held_back
     }
 
     /// When the next turn is due, while a replay is owed: never, in a build that reaches no pace.
@@ -586,21 +620,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     }
 
     /// The write filter whose place among the Interests was `rank`, read while it stood, went,
-    /// with `interest`, the Interest it held last: tell each face whose peer was asked it its
-    /// Final, and move every face's replay past the place ([`Self::retract_at`]), which a
-    /// filter that asked nothing held too. Nothing when `rank` is `None`.
+    /// with `interest`, the Interest it held last, told through the faces `links` (its set, read
+    /// while it stood) admits: tell each face whose peer was asked it its Final, and move every
+    /// face's replay past the place ([`Self::retract_at`]), which a filter that asked nothing held
+    /// too. Nothing when `rank` is `None`.
     // Out of line: the filter's and the listener's undeclarations end their Interest alike.
     #[inline(never)]
     pub(super) fn end_interest(
         &mut self,
         interest: Option<EntityId>,
         rank: Option<usize>,
+        links: RowLinks,
         tx: super::LinkTxOf<'_, C, L>,
     ) {
         if let Some(at) = rank {
             let place = self.place(DeclaredTable::Interests, at);
             let retract = interest.map(|interest| Retract::Interest(u64::from(interest)));
-            self.retract_at(place, retract, RowLinks::ANY, tx);
+            self.retract_at(place, retract, links, tx);
         }
     }
 
@@ -1420,6 +1456,39 @@ mod tests {
             replay.settle(cursor, false, true, u64::MAX, patient),
             TurnEnd::Kept
         );
+    }
+
+    /// A peer is told the places its replay's cursor is past, and all of them once it is finished;
+    /// a refused turn holds back what is owed until a turn is taken. Turned red by a place counted
+    /// told before its turn (`Replay::has_told`), or a refusal still held after a turn the link
+    /// took (`Replay::settle`).
+    #[cfg(all(feature = "link-sets", feature = "liveliness"))]
+    #[test]
+    fn a_place_is_told_once_the_cursor_is_past_it_and_a_refusal_holds_the_rest_back() {
+        // A build that reaches no pace tells the whole sequence in one lap.
+        if !ReplayPacing::REACHABLE {
+            return;
+        }
+        let pace = pace_answering(3, 0);
+        let mut replay = Replay::idle();
+        assert!(replay.has_told(0), "an idle replay owes nothing");
+        replay.begin(4, 0);
+        assert!(!replay.has_told(0), "nothing is told before the first turn");
+        let mut cursor = replay.cursor;
+        let _ = cursor.turn(2);
+        assert_eq!(replay.settle(cursor, true, false, 0, pace), TurnEnd::Kept);
+        assert!(replay.has_told(1) && !replay.has_told(2));
+        assert!(!replay.held_back());
+        let cursor = refused_at_once(&replay, 2);
+        assert_eq!(replay.settle(cursor, false, true, 10, pace), TurnEnd::Kept);
+        assert!(replay.held_back(), "the refused turn holds the rest back");
+        assert!(!replay.has_told(2), "the refused place is still owed");
+        let mut cursor = replay.cursor;
+        let _ = cursor.turn(usize::MAX);
+        assert_eq!(replay.settle(cursor, true, false, 20, pace), TurnEnd::Kept);
+        assert!(replay.has_told(3) && !replay.held_back());
+        replay.discard();
+        assert!(!replay.held_back());
     }
 
     /// A turn the link took whole waits the interval when more is owed and nothing when all is

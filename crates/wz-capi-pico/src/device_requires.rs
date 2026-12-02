@@ -118,6 +118,18 @@ fn refused(why: OpenRefused) -> Refused {
             "the open refuses this config: a value of its connect or listen timeout or of whether \
              it fails on a locator it cannot open is not one pico's reading takes"
         }
+        OpenRefused::KeySet(code) if code == crate::result::Z_ERR_CONFIG_INVALID_VALUE => {
+            "the open refuses this config: it states a key set and its session's key-set is open"
+        }
+        OpenRefused::KeySet(_) => {
+            "the open refuses this config: its session's key-set is one this build or engine does \
+             not install"
+        }
+        #[cfg(feature = "switch-doors")]
+        OpenRefused::EntityLinks => {
+            "the open refuses this config: it gives entities sets of links and its session's \
+             entity-link-restriction is off"
+        }
     };
     (why.code(), reason)
 }

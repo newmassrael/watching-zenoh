@@ -103,6 +103,10 @@ use wz_session_core::filter_verdicts::FilterWays;
 use wz_session_core::key_arena::KeyRef;
 #[cfg(not(wz_on_use))]
 use wz_session_core::key_arena::{KeySpace, KeysLocked};
+#[cfg(feature = "key-set-closed")]
+use wz_session_core::key_catalogue::KeyCatalogue;
+#[cfg(feature = "key-set-closed")]
+use wz_session_core::key_gate::KeyGate;
 use wz_session_core::placed::{Placed, PlacedRef};
 #[cfg(not(wz_round))]
 use wz_session_core::reassembly_dispatch::ChainPeers;
@@ -5120,6 +5124,10 @@ struct Core<L: CoopLinks + 'static, C: ClockSource + 'static> {
     /// The policies the session runs under, as its open was handed them: every link's session
     /// is given them, and the replay and the admission of a second link follow them.
     policy: SessionPolicy,
+    /// The catalogue of the session's closed key set, which the ABI hands before the open
+    /// ([`CoopEngine::hold_key_set`]); written once, so a gate that borrows it never sees it move.
+    #[cfg(feature = "key-set-closed")]
+    key_set: Option<KeyCatalogue<'static>>,
     /// Whether the close let go of what the session holds: its row, its links, its tables' rows.
     /// Apart from the session's being closed, which a step that loses the dial role's link says
     /// too, so the close that follows such a step still lets them go, and once.
@@ -8580,6 +8588,37 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         made
     }
 
+    /// The gate the session's `key-set` policy states, as its open resolved it: open, or closed over
+    /// the catalogue the ABI held for it ([`CoopEngine::hold_key_set`]) and over no key where it
+    /// held none, which is the safe way for a closed session to be wrong.
+    #[cfg(feature = "key-set-closed")]
+    fn key_gate(&self) -> KeyGate<'static> {
+        match (self.policy.key_set(), &self.key_set) {
+            (wz_session_core::policy::KeySet::Open, _) => KeyGate::open(),
+            // SAFETY: the catalogue lies in the session's state, which is not moved once the open
+            // placed it, and is written once, before any gate borrows it; every gate made here is
+            // held by that state (its tables, its faces' and its own replies), dropped with it.
+            (wz_session_core::policy::KeySet::Closed, Some(catalogue)) => {
+                KeyGate::closed(unsafe { &*core::ptr::from_ref(catalogue) })
+            }
+            (wz_session_core::policy::KeySet::Closed, None) => {
+                KeyGate::closed(&KeyCatalogue::EMPTY)
+            }
+        }
+    }
+
+    /// Install the session's gate ([`Self::key_gate`]) on its tables, where a peer's message, a
+    /// key it declares and a local declaration are judged, and on the replies of its own
+    /// queryables; each face is given it as its link comes up (`Self::link_tables`). Before the
+    /// first link is opened, so nothing reaches the session past a gate it has not.
+    #[cfg(feature = "key-set-closed")]
+    fn install_key_gates(&mut self) {
+        let gate = self.key_gate();
+        tables_mut(&mut self.session.app).set_key_gate(gate);
+        #[cfg(feature = "local-queryable")]
+        self.session.gets.own.replies.set_key_gate(gate);
+    }
+
     /// Tell the set of face `face`, in its record, what each link it is opened over states: the
     /// answer its session gives a query of its peer whose key its tables cannot resolve, the
     /// session's policy, and, where the link was handed them (`reads_key_ids`), the key ids every
@@ -8587,9 +8626,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     fn link_tables(&mut self, face: HeldFace, reads_key_ids: bool) {
         let answer = self.policy.query_unanswerable_final();
         let reply_keys = self.config.reply_keys;
+        #[cfg(all(feature = "key-set-closed", feature = "query"))]
+        let gate = self.key_gate();
         if let Some(set) = self.session.faces.set_mut(face) {
             set.answer_unresolved_with(answer);
             set.read_reply_keys_in(reply_keys);
+            #[cfg(all(feature = "key-set-closed", feature = "query"))]
+            set.replies.set_key_gate(gate);
             #[cfg(feature = "shared-key-ids")]
             if let (true, Some(ids)) = (reads_key_ids, &self.session.key_ids) {
                 set.read_shared_key_ids(ids.clone());
@@ -9452,6 +9495,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             {
                 let times = link_times(&self.config);
                 let reply_keys = self.config.reply_keys;
+                #[cfg(all(feature = "key-set-closed", feature = "query"))]
+                let gate = self.key_gate();
                 let Core {
                     transport,
                     session,
@@ -9497,6 +9542,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                 let set = &mut *place.row;
                 set.answer_unresolved_with(policy.query_unanswerable_final());
                 set.read_reply_keys_in(reply_keys);
+                #[cfg(all(feature = "key-set-closed", feature = "query"))]
+                set.replies.set_key_gate(gate);
                 // Each member's keyexprs are its own, and the face holds them all.
                 #[cfg(feature = "multicast-declarations")]
                 set.hold_aliases_for(crate::arena::GROUP_FACE_ALIASES);
@@ -9811,18 +9858,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     }
 
     /// The place in the replay's order of the declaration `prefix` names, when the entity going is
-    /// the last that holds it: read while the rows stand. `None` when the entity's key is named by
-    /// no declaration, or another entity holds it too. The one reading of a last hold for every
-    /// kind of entity and for the key's own release.
+    /// the last that holds it, and the links it was told to: read while the rows stand. `None`
+    /// when the entity's key is named by no declaration, or another entity holds it too. The one
+    /// reading of a last hold for every kind of entity and for the key's own release.
     #[inline(never)]
-    fn prefix_retraction(&self, prefix: Option<KeyexprHandle>) -> Option<usize> {
-        let prefix = prefix.filter(|&prefix| {
-            tables(&self.session.app)
-                .keyexprs()
-                .get(prefix)
-                .is_some_and(|row| row.holds() <= 1)
-        })?;
-        Some(self.place_of(DeclaredRow::of(prefix)))
+    fn prefix_retraction(&self, prefix: Option<KeyexprHandle>) -> Option<(usize, RowLinks)> {
+        let prefix = prefix?;
+        let row = tables(&self.session.app)
+            .keyexprs()
+            .get(prefix)
+            .filter(|row| row.holds() <= 1)?;
+        Some((self.place_of(DeclaredRow::of(prefix)), row.links()))
     }
 
     /// Give back one hold of the declaration `row` names, the last retracting it: its place read
@@ -9836,20 +9882,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     }
 
     /// Tell the links whose peers were told of it, and each group the session joined, that the
-    /// declaration `mapping_id`, which lay at `place` in the replay's order, is retracted, once the
-    /// tables let it go: what its last holder's going sends, after the rows went, so a send never
-    /// finds the tables borrowed.
+    /// declaration `mapping_id`, which lay at `place` in the replay's order and was told to the
+    /// links of its set, is retracted, once the tables let it go: what its last holder's going
+    /// sends, after the rows went, so a send never finds the tables borrowed.
     #[inline(never)]
     fn retract_keyexpr(
         &mut self,
-        place: Option<usize>,
+        place: Option<(usize, RowLinks)>,
         mapping_id: Option<ExprId>,
         tx: LinkTxOf<'_, C, L>,
     ) {
-        let (Some(place), Some(mapping_id)) = (place, mapping_id) else {
+        let (Some((place, links)), Some(mapping_id)) = (place, mapping_id) else {
             return;
         };
-        self.retract_at(place, Some(Retract::Keyexpr(mapping_id)), RowLinks::ANY, tx);
+        self.retract_at(place, Some(Retract::Keyexpr(mapping_id)), links, tx);
     }
 
     /// Ask each link, through `tx`, and each group the session joined for the tokens of the
@@ -11572,6 +11618,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             ));
             addr_of_mut!((*at).config).write(config);
             addr_of_mut!((*at).policy).write(policy);
+            #[cfg(feature = "key-set-closed")]
+            addr_of_mut!((*at).key_set).write(None);
             addr_of_mut!((*at).released).write(false);
             #[cfg(all(feature = "resource-snapshot", feature = "group"))]
             addr_of_mut!((*at).retired_groups)
@@ -11694,6 +11742,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 entropy: _,
                 config: _,
                 policy: _,
+                #[cfg(feature = "key-set-closed")]
+                    key_set: _,
                 released: _,
                 #[cfg(all(feature = "resource-snapshot", feature = "group"))]
                     retired_groups: _,
@@ -12159,6 +12209,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     fn open_links(&self, until: OpenUntil) -> Result<(), OpenError> {
         let mut held = self.core.lock_called();
         let core = &mut held.0;
+        #[cfg(feature = "key-set-closed")]
+        core.install_key_gates();
         let listening = core.open_ports()?;
         // Each group's link is a task of its own, its place apart from any read's row.
         core.join_groups(|_, _| Ok(()))?;
@@ -15614,16 +15666,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     fn unwatch(&self, what: WatchedRow) -> bool {
         let gone = self
             .live_on_link(|core, tx| {
-                // The place is read while the filter stands.
-                let place = {
+                // The place and the set its Interest was told through are read while the filter
+                // stands.
+                let (place, links) = {
                     let tables = tables(&core.session.app);
-                    tables
-                        .ending_filter(what)
-                        .and_then(|filter| filter_rank(tables, filter))
+                    let filter = tables.ending_filter(what);
+                    let links = filter.map_or(RowLinks::ANY, |filter| {
+                        tables.links_of(DeclaredRow::of(filter))
+                    });
+                    (filter.and_then(|filter| filter_rank(tables, filter)), links)
                 };
                 let unwatched = tables_mut(&mut core.session.app).unwatch(what)?;
                 // The row went before the links are told: a send never finds the tables borrowed.
-                core.end_interest(unwatched.interest_final, place, tx);
+                core.end_interest(unwatched.interest_final, place, links, tx);
                 // The key expressions come first in the replay's order, so the Interest's end
                 // moved no place of theirs.
                 if let Some(held) = unwatched.held {
@@ -15634,7 +15689,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 // the links were asked an Interest by it.
                 #[cfg(feature = "group")]
                 if let (WatchedRow::Filter(_), Some(spent)) = (what, unwatched.spent) {
-                    for group in core.transport.groups() {
+                    let groups = core.transport.groups();
+                    for group in groups.filter(|group| link_sets::reaches_group(links, group.row()))
+                    {
                         through_group::<L, C>(group, tx, |push| {
                             group.end_filter(push, u64::from(spent));
                         });
@@ -15823,9 +15880,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                         .groups()
                         .any(|group| group.declarations().asks_for_filters())
                 });
+            // A filter on a set asks the groups its links reach alone.
             #[cfg(feature = "group")]
             if let Some(((plane, wire), _)) = asked {
-                for group in core.transport.groups() {
+                let groups = core.transport.groups();
+                for group in groups.filter(|group| link_sets::reaches_group(links, group.row())) {
                     through_group::<L, C>(group, tx, |push| {
                         group.ask_filter(
                             push,
@@ -15871,6 +15930,45 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             self.deliver();
         }
         Ok(declared)
+    }
+
+    /// Declare a write filter on `filter`'s key, its entity limited to `links`: one row of the
+    /// tables, which keeps the set from the declaration, so its Interest is told to the faces and
+    /// the groups the set admits alone, and its writes go by it. Its Interest's end names no key:
+    /// its id alone does.
+    fn declare_filter_on(
+        &self,
+        filter: wz_capi_port::FilterOrder<'_>,
+        links: LinkRestriction,
+    ) -> Result<Declared<FilterId>, Declined> {
+        let wz_capi_port::FilterOrder {
+            plane,
+            keyexpr,
+            wire,
+            ask,
+            count_local,
+            schema,
+        } = filter;
+        if !counts(plane) {
+            return Err(Declined::NotBuilt);
+        }
+        let declared = self.declare_row(
+            keyexpr,
+            Retraction::ById,
+            links,
+            Some(RowOrder::WriteFilter {
+                wire,
+                plane,
+                ask,
+                count_local,
+                schema,
+            }),
+        )?;
+        // The row is the filter's: its id is the handle's bits, as `row_id` makes it.
+        Ok(Declared {
+            id: row_id_of(declared.id),
+            key: declared.key,
+        })
     }
 
     /// Undeclare the entity `row` names, of any kind, its kind read off its table: the one body
@@ -17502,6 +17600,104 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         open.is_some_and(|open| !open)
     }
 
+    /// What write filter `id` answers link by link (`SessionEngine::write_filter_links`): each
+    /// face that is up and each group, by the slot it is numbered by, whose peers declared what
+    /// the filter counts, and to which a write of its entity goes now, as a put reaches it: not at
+    /// all while the filter holds the write back ([`Self::holds_back_in`]), else to the faces and
+    /// groups its set and the session's scope take it to ([`Reach`]). A group the filters do not
+    /// ask, whose members declare nothing, has no peer that declared a match. `None` for a filter
+    /// the session does not hold.
+    #[cfg(feature = "link-sets")]
+    fn filter_links_in(core: &Core<L, C>, id: FilterId) -> Option<wz_capi_port::FilterLinks> {
+        let row = tables(&core.session.app).write_filters().get(row_of(id)?)?;
+        let (plane, keyexpr) = (row.plane(), row.key());
+        let declared = FilterMatch::counting(plane, keyexpr);
+        let reach = Reach::new(
+            row.links(),
+            FilterMatch::under(core.policy.write_filter_scope(), plane, keyexpr),
+        );
+        let goes = !Self::holds_back_in(core, id);
+        let mut links = wz_capi_port::FilterLinks::default();
+        for (_, place) in core.session.faces.placed() {
+            if place.face.up(place.row).is_none() {
+                continue;
+            }
+            links.note(
+                link_sets::face_link(place.row).slot(),
+                declared.declared_on(place.row),
+                goes && reach.face(place.row),
+            );
+        }
+        #[cfg(feature = "group")]
+        for group in core.transport.groups() {
+            let row = core.session.faces.get(group.at()).map(|place| &*place.row);
+            let link = row.map_or(
+                wz_session_core::link_restriction::FaceLink::UNNAMED,
+                link_sets::face_link,
+            );
+            let asked = group.declarations().asks_for_filters();
+            links.note(
+                link.slot(),
+                asked && row.is_some_and(|row| declared.declared_on(row)),
+                goes && reach.group(group.declarations(), row),
+            );
+        }
+        Some(links)
+    }
+
+    /// Where the token `declared` names stands with each link it may use (its row's set): a face
+    /// that is up tells its peer of the session's declarations in its replay's order, so it told
+    /// the token once its replay is past the token's place, and owes it until then, held back when
+    /// the replay's last turn was refused (`Replay::has_told`, `Replay::held_back`); a group that
+    /// stands was told it as it was declared, when the group's declarations announce a token.
+    /// `None` for a row that names no standing entity.
+    #[cfg(all(feature = "link-sets", feature = "liveliness"))]
+    fn token_state_in(
+        core: &Core<L, C>,
+        declared: DeclaredRow,
+    ) -> Option<wz_capi_port::TokenState> {
+        let tables = tables(&core.session.app);
+        let (id, _) = tables.entity_of(declared)?;
+        let links = tables.links_of(declared);
+        let place = core.place_of(declared);
+        let mut state = wz_capi_port::TokenState::default();
+        for (_, at) in core.session.faces.placed() {
+            let link = link_sets::face_link(at.row);
+            if at.face.up(at.row).is_none() || !links.admits(link) {
+                continue;
+            }
+            if at.face.replay.has_told(place) {
+                state.note_told(link.slot());
+            } else {
+                state.owed = true;
+                state.held_back |= at.face.replay.held_back();
+            }
+        }
+        #[cfg(feature = "group")]
+        for group in core.transport.groups() {
+            let announced = group
+                .declarations()
+                .announced_id(
+                    wz_session_core::declare_form::GroupDeclaration::Token,
+                    id,
+                    Locality::Any,
+                )
+                .is_some();
+            if group.has_ended() || !announced || !link_sets::reaches_group(links, group.row()) {
+                continue;
+            }
+            let row = core.session.faces.get(group.at()).map(|place| &*place.row);
+            let link = row.map_or(
+                wz_session_core::link_restriction::FaceLink::UNNAMED,
+                link_sets::face_link,
+            );
+            state.note_told(link.slot());
+        }
+        #[cfg(not(feature = "group"))]
+        let _ = id;
+        Some(state)
+    }
+
     /// [`Self::filter_active_in`], except on a session that holds a group the filter does not
     /// ask: such a group is sent a write whatever the filter says, as the tokio engine sends one
     /// (`GroupDeclarations::asks_for_filters`), since on it zenoh-pico sends what its filter would
@@ -17737,9 +17933,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
 fn lent_key(tables: &CoopTables, key: RowKey) -> KeyView {
     // SAFETY: the caller's: the row stands, so its text is where it was read.
     let text = unsafe { key.text() };
+    // A declaration on a set names the key only on the links of its set, so the program, which
+    // may name the key on any link, is lent the text alone.
     match key
         .held
         .and_then(|handle| Some((handle, tables.keyexprs().get(handle)?)))
+        .filter(|(_, row)| link_sets::states_no_set(row.links()))
     {
         // SAFETY: the session's rows lie in its region, in the span lent at its open, or in the
         // rows their table took at its first (`RowPolicy`), none of which moves while the session's
@@ -18323,8 +18522,37 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
         self.longest_key
     }
 
-    #[inline(never)]
     fn acquire_keyexpr(&self, keyexpr: &str) -> Result<KeyHold, Declined> {
+        self.acquire_keyexpr_on(keyexpr, LinkRestriction::Any)
+    }
+
+    // A declaration on a set is a row of its own (`declare_keyexpr_on`), told to the faces and
+    // groups of its set alone by the one announcement and replay of every row.
+    #[inline(never)]
+    // A closed session admits: what follows refuses its declaration as it refuses any.
+    fn admit_declared(
+        &self,
+        keyexpr: &str,
+        kind: wz_session_core::key_gate::EntityKind,
+    ) -> Result<(), Declined> {
+        match self.live() {
+            Some(mut core) => tables_mut(&mut core.0.session.app)
+                .admit_declared(keyexpr, kind)
+                .map_err(Declined::KeyNotDeclared),
+            None => Ok(()),
+        }
+    }
+
+    fn acquire_keyexpr_on(
+        &self,
+        keyexpr: &str,
+        links: LinkRestriction,
+    ) -> Result<KeyHold, Declined> {
+        if links.is_restricted() && self.refuses_links() {
+            return Err(Declined::NotHonoured(
+                wz_capi_port::StatementNotHonoured::Links,
+            ));
+        }
         self.live_on_link(|core, tx| -> Result<KeyHold, Declined> {
             // A key the session declared already is held once more; any other takes a row and an
             // id. The table refuses it, before an id is taken or anything is sent, when it is full,
@@ -18345,8 +18573,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
                     true
                 }
             };
-            let declared =
-                tables_mut(&mut core.session.app).declare_keyexpr_where(keyexpr, false, usable)?;
+            let declared = tables_mut(&mut core.session.app).declare_keyexpr_on(
+                keyexpr,
+                link_sets::of_set(links),
+                false,
+                usable,
+            )?;
             let id = declared.id;
             // A declaration held once more is told no one again. A new one a link refuses is not
             // made, and the links that took it take it back; one made while a link is down, or that
@@ -18482,28 +18714,38 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
         count_local: bool,
         schema: Option<&[u8]>,
     ) -> Result<Declared<FilterId>, Declined> {
-        if !counts(plane) {
-            return Err(Declined::NotBuilt);
-        }
-        // Its Interest's end names no key: its id alone does. A filter counts every face, so its
-        // Interest is asked on every link.
-        let declared = self.declare_row(
-            keyexpr,
-            Retraction::ById,
-            LinkRestriction::Any,
-            Some(RowOrder::WriteFilter {
-                wire,
+        self.declare_filter_on(
+            wz_capi_port::FilterOrder {
                 plane,
+                keyexpr,
+                wire,
                 ask,
                 count_local,
                 schema,
-            }),
-        )?;
-        // The row is the filter's: its id is the handle's bits, as `row_id` makes it.
-        Ok(Declared {
-            id: row_id_of(declared.id),
-            key: declared.key,
-        })
+            },
+            LinkRestriction::Any,
+        )
+    }
+
+    // Refused by name where the session honours no set, as an entity's is; else the row keeps the
+    // set from its declaration, before its Interest is told to the faces the set admits.
+    fn declare_write_filter_on_link_set(
+        &self,
+        filter: wz_capi_port::FilterOrder<'_>,
+        links: LinkRestriction,
+    ) -> Result<Declared<FilterId>, Declined> {
+        if links.is_restricted() && self.refuses_links() {
+            return Err(Declined::NotHonoured(
+                wz_capi_port::StatementNotHonoured::Links,
+            ));
+        }
+        self.declare_filter_on(filter, links)
+    }
+
+    // Every build: one without sets refuses a set at the key's declaration, before anything is
+    // declared or told.
+    fn asks_write_filters_on_link_set(&self) -> bool {
+        true
     }
 
     fn write_filter_active(&self, id: FilterId) -> bool {
@@ -18518,6 +18760,42 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
             return false;
         };
         Self::holds_back_in(&core.0, self.core.published(), id)
+    }
+
+    // A build that numbers no link has no answer by link (`link-sets`).
+    #[cfg(feature = "link-sets")]
+    fn write_filter_links(&self, id: FilterId) -> Option<wz_capi_port::FilterLinks> {
+        let core = self.live()?;
+        Self::filter_links_in(&core.0, id)
+    }
+
+    // Read off the row, which keeps the set only where the build keeps sets (`link-sets`).
+    #[cfg(feature = "link-sets")]
+    fn entity_link_set(&self, row: EntityRow) -> Option<LinkRestriction> {
+        let declared = DeclaredRow::from_bits(row.bits())?;
+        let guard = self.live()?;
+        let tables = tables(&guard.0.session.app);
+        // `links_of` answers every link for a row that stands no more; that one answers none.
+        tables.entity_of(declared)?;
+        Some(tables.links_of(declared).restriction())
+    }
+
+    // Read off each face's replay, whose order the token's place is counted in, and needs the
+    // links numbered (`link-sets`) to name them.
+    #[cfg(all(feature = "link-sets", feature = "liveliness"))]
+    fn token_state(&self, row: EntityRow) -> Option<wz_capi_port::TokenState> {
+        let declared = DeclaredRow::from_bits(row.bits())?;
+        let core = self.live()?;
+        Self::token_state_in(&core.0, declared)
+    }
+
+    #[cfg(feature = "link-sets")]
+    fn write_filter_link_set(&self, id: FilterId) -> Option<LinkRestriction> {
+        let core = self.live()?;
+        let row = tables(&core.0.session.app)
+            .write_filters()
+            .get(row_of(id)?)?;
+        Some(row.links().restriction())
     }
 
     // Out of line: each door that ends a filter calls this one reading of its row.
@@ -19302,6 +19580,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         } else {
             Ok(())
         }
+    }
+
+    /// Hold `catalogue` as the session's closed key set: once its open has opened its links, a
+    /// session whose `key-set` policy resolved `closed` takes a peer's message, a key a peer
+    /// declares, a reply and a local declaration only as the catalogue admits them. Handed to an
+    /// assembled engine before [`Self::open_assembled_until`]; the catalogue's arrays stay readable
+    /// while the session stands. `false` for a session that holds one already, or is closed: the
+    /// one it holds is kept.
+    #[cfg(feature = "key-set-closed")]
+    pub fn hold_key_set(&self, catalogue: KeyCatalogue<'static>) -> bool {
+        let Some(mut core) = self.live() else {
+            return false;
+        };
+        if core.0.key_set.is_some() {
+            return false;
+        }
+        core.0.key_set = Some(catalogue);
+        true
     }
 
     /// The session `engine` holds as the C handle's drive: one of the engine's holders, so the

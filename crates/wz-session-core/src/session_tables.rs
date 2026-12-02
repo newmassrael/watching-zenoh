@@ -825,6 +825,10 @@ pub type KeyexprHolds = u16;
 pub struct KeyexprRow<Key, Len = caps::KeyLen> {
     key: Key,
     head: KeyexprHead<Len>,
+    /// The links the declaration is told to (`link-sets`): every link for one declared on none.
+    /// A declaration on a set is a declaration of its own, apart from one of the same key on
+    /// another set or on none ([`SessionTables::declare_keyexpr_on`]).
+    links: RowLinks,
 }
 
 impl<Key, Len: crate::bounded::KeyLength> KeyexprRow<Key, Len> {
@@ -841,6 +845,11 @@ impl<Key, Len: crate::bounded::KeyLength> KeyexprRow<Key, Len> {
     /// What a holder reads and counts at the row's own address ([`KeyexprHead`]).
     pub fn head(&self) -> &KeyexprHead<Len> {
         &self.head
+    }
+
+    /// The links the declaration is told to: every link for one declared on none.
+    pub fn links(&self) -> RowLinks {
+        self.links
     }
 }
 
@@ -3467,6 +3476,17 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         self.key_gate.refused()
     }
 
+    /// Admit a local declaration of an entity of `kind` on `key` by the key gate, before anything of
+    /// it is recorded or told: a closed gate admits a key of the set on which the image declares an
+    /// entity of that kind, and counts each refusal by its reason; an open gate admits every key.
+    pub fn admit_declared(
+        &mut self,
+        key: &str,
+        kind: crate::key_gate::EntityKind,
+    ) -> Result<(), crate::key_gate::Refusal> {
+        self.key_gate.admit_declared(key, kind).map(drop)
+    }
+
     /// Whether the subscribers' one table holds a liveliness subscriber's rows: where the tables
     /// keep liveliness subscribers and the build lays their rows out.
     const LIVELINESS_ROWS: bool =
@@ -3616,6 +3636,22 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         apart: bool,
         usable: impl Fn(ExprId) -> bool,
     ) -> Result<KeyexprDeclared, RegisterError> {
+        self.declare_keyexpr_on(key, RowLinks::ANY, apart, usable)
+    }
+
+    /// [`Self::declare_keyexpr_where`] told to the links of `links` alone: the declaration the
+    /// session made already of `key` on the same links is held once more, and a declaration of the
+    /// key on other links, or on none, is not taken for it. So a declaration on a set is never
+    /// taken for one on every link, which would name the key by an id the links outside the set
+    /// were never told.
+    #[inline(never)]
+    pub fn declare_keyexpr_on(
+        &mut self,
+        key: &str,
+        links: RowLinks,
+        apart: bool,
+        usable: impl Fn(ExprId) -> bool,
+    ) -> Result<KeyexprDeclared, RegisterError> {
         // The row's count is read once, by the hold taken of it: a row stands with a holder, since
         // a holder at its address never lets go of the last hold (`KeyexprCount::release_shared`)
         // and a retraction removes the row it emptied, and a count that holds none even so takes no
@@ -3625,7 +3661,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         } else {
             self.keyexprs
                 .iter()
-                .find(|(_, row)| text(&row.key) == key)
+                .find(|(_, row)| text(&row.key) == key && row.links == links)
                 .map(|(handle, row)| (handle, row, row.head.count.retain(handle)))
         };
         match found {
@@ -3656,6 +3692,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 KeyexprRow {
                     key: kept,
                     head: KeyexprHead::new(id, key_len, table),
+                    links,
                 },
                 core::convert::identity,
             )
@@ -3961,8 +3998,10 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     }
 
     /// [`Self::declare_entity`] of an entity limited to `links`: its row hears, answers and is
-    /// told only through the faces whose link `links` admits. A write filter counts every face
-    /// whatever `links` says.
+    /// told only through the faces whose link `links` admits. A write filter's row keeps `links`
+    /// as the set its entity writes on ([`Self::limit_write_filter_links`]) and its Interest is
+    /// told through those faces alone ([`Self::links_of`]); it counts every face whatever
+    /// `links` says.
     pub fn declare_entity_on(
         &mut self,
         key: &str,
@@ -4030,6 +4069,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                             handed: form.handed() == Some(prefix),
                         }),
                         FilterOwner::Entity,
+                        links,
                     )
                     .map(Declared::entity)
                     .map_err(|why| Refused::new(why, TakenRow::WriteFilter));
@@ -4201,11 +4241,22 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     }
 
     /// The links the entity `row` names is limited to, which it is told through and retracted
-    /// from: every link for a row that names no entity (a key expression, a write filter), which
-    /// is told to every face, and for one that stands no more.
+    /// from: a key expression's declaration's own (`Self::declare_keyexpr_on`); a write filter's
+    /// set (`Self::limit_write_filter_links`), which its Interest is told through; every link for
+    /// a row that stands no more.
     pub fn links_of(&self, row: DeclaredRow) -> RowLinks {
-        self.entity_row(row)
-            .map_or(RowLinks::ANY, |found| found.links)
+        match row.table {
+            DeclaredTable::Keyexprs => KeyexprHandle::from_bits(row.row)
+                .and_then(|handle| self.keyexprs.get(handle))
+                .map_or(RowLinks::ANY, |found| found.links),
+            DeclaredTable::Interests => row
+                .handle::<kind::WriteFilter>()
+                .and_then(|handle| self.kept_write_filters()?.get(handle))
+                .map_or(RowLinks::ANY, WriteFilterRow::links),
+            _ => self
+                .entity_row(row)
+                .map_or(RowLinks::ANY, |found| found.links),
+        }
     }
 
     /// The key of the entity `row` names, as its row keeps it ([`RowKey`]), lent with the
@@ -4436,7 +4487,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             count_local,
             schema: None,
         };
-        self.put_filter(ask, number, own, owner)
+        self.put_filter(ask, number, own, owner, RowLinks::ANY)
             .map(|declared| Watching {
                 handle: declared.handle,
                 interest: asks.then_some(OpenedInterest {
@@ -4462,6 +4513,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         number: FilterNumber<'_>,
         own: Option<OwnDeclaration>,
         owner: FilterOwner,
+        links: RowLinks,
     ) -> Result<Declared<kind::WriteFilter>, RegisterError> {
         let FilterAsk {
             plane,
@@ -4530,7 +4582,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             schema,
             matching: Cell::new(false),
             verdict: Cell::new(None),
-            links: Cell::new(RowLinks::ANY),
+            links: Cell::new(links),
             #[cfg(feature = "publish-statements")]
             node: Cell::new(None),
             #[cfg(feature = "alloc")]

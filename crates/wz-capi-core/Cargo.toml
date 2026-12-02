@@ -358,6 +358,13 @@ rx-callback-offload = []
 # unconditionally (`SharedSession`'s `*_on_links`, the options of a publish and a query), so this
 # feature only carries the capability's name, as `lifecycle-doors` does.
 switch-doors = []
+# Where a liveliness token stands with the peers of its links, the pico ABI's
+# `zext_liveliness_token_state`. The model keeps the record under `liveliness`
+# (`SharedSession::token_state`), so this feature only carries the capability's name.
+token-state = []
+# The closed key set a C program states, the pico ABI's `zext_config_key_set`. The tokio
+# engine's tables keep the build's gate, so this feature only carries the capability's name.
+key-set-closed = []
 # The JSON5 document a pico config is handed for its policies (`wz-capi-pico/config-document`): the
 # reader of the document is session-core's, so this feature only carries the capability's name.
 config-document = []
