@@ -30,18 +30,31 @@ executor (4a) +12,339 (19,298 against 6,959), transport in-place receive and rea
 share. 28 frames of 1 KiB or more are in the api image; the two largest (4,096 B) are
 `Core::join_group` and `drain_declare_replies`.
 
-**Instructions.** The last reading by function of a received message is section 8.13 of
-`docs/c-abi-architecture.md` (callgrind, `pico-compare subprofile`, a listening peer read over
-TCP): 5,687 a message against zenoh-pico's 2,723 in the same run, of which the records (decode,
-dispatch, hand-out, callback) are 2,512 and everything else, 3,175, is driving: the looks at the
-faces' lives (1,110), the wait worked out under the session's lock (782), the read's own lines and
-loop (554), the step outside the receive (461), the receive's front (268). zenoh-pico's driving is
-about 400 (its read task 129, `_z_socket_wait_readable` 127, `select` 91, the peer walk 52). The
-lanes since (section 8.14, `docs/c-abi-migration/one-drive.md` sections 16 to 23, U1 S1) folded
-the quiet run into one turn and kept the wait set; they kept the structure that pays the driving:
-every face has a read slot any thread may try, the face's life is looked at from the read, each
-record crosses four kind-matches before it reaches its rows, and the calls a record owes are
-queued in five lists drained by five passes.
+**Instructions.** M0 (`0e84586930`, read on the window harness that `pico-compare subprofile`
+now runs: callgrind over the subscriber's connected window, net of the idle run) puts the receive of
+a small message at or under zenoh-pico's on both transports: 8 B over TCP 3,930.5 against 4,035.4
+(0.97), over multicast 3,416.1 against 3,526.9 (0.97). It loses on the fragmented message: 4,000 B
+over TCP 8,053.5 against 7,604.1 (1.06). (A get, op 1.12 and peer 1.03, is the query design's and
+is not read here.) wz wins at 8 B on its records (no allocation, no copy of the sample), not on its
+driving. The driving's own rows of the callgrind files, each function's exclusive count with what
+is inlined in it (`pump`, `pump_turn` with the receive's front inlined in it, `row_turn`,
+`face_pass`, `look`, `link_wait`, `IdleWait::wait`, `left_due_ms`,
+`TransportTimers::next_due_ms`, `faces_due_us`, `face_table::next_held`, `live`, `claim`,
+`now_us`, `deliver`, `poll`, the clock), are 1,454 a message at 8 B over TCP against
+zenoh-pico's 794 (its read task, `_z_socket_wait_readable`, `select`, the peers' mutex, the
+executor's spin, the wait iterator), and 3,225 at 4,000 B against 1,476: every pass between two
+fragments of a message turns the face whole, since a staged chain makes the face's look due
+(`CoopEngine::look_due`, `NotQuiet::ChainStaged`), so the pass takes the session's lock, reads
+the clock and the dues, gathers its wait anew and walks the face table again (`look` 369,
+`link_wait` 358, `next_held` 590, `left_due_ms` 154). Over multicast the group's driving rows
+(`group_turn`, `step_group`, `left_due_ms`, the clock) are 407 against zenoh-pico's 434.
+Section 8.13 of `docs/c-abi-architecture.md` (2026-11-26, by function, before the window harness:
+5,687 against 2,723) is kept only as where the driving was then. The lanes since (section 8.14,
+`docs/c-abi-migration/one-drive.md` sections 16 to 23, U1 S1) folded the quiet run into one turn
+and kept the wait set; they kept the structure that pays the driving: every face has a read slot
+any thread may try, the face's life is looked at from the read, each record crossed four
+kind-matches before it reached its rows (D1.2 made it one), and the calls a record owes are queued
+in five lists drained by five passes.
 
 **Why the structure costs this.** Section 8 of `docs/c-abi-architecture.md` chose, for every
 build, that any thread may read any face at any time (a read slot per face, tried; a read from
@@ -365,7 +378,7 @@ breakdown's addendum is this area's figure to meet at the end (section 7).
 
 - **Keep section 8's read and trim it** (the path of 8.13, 8.14, `one-drive.md` 16 to 23, U1 S1):
   each step moved the cost and kept the structure (8.14.8's last bullet says so of its own
-  attempts); the gap is still 97.6 KB against 12.7 KB and 3,175 Ir of driving against 400. The
+  attempts); the gap is still 97.6 KB against 12.7 KB and, at M0, 1,454 Ir of driving against 794. The
   per-face read slot, the look from the read and the five owed lists are what the guarantees of C1
   and C2 cost, so trimming cannot remove them while the guarantees are every build's.
 - **Proactor (completion-based I/O: `io_uring`, IOCP)** (POSA2, "Proactor"): not available on the
@@ -396,9 +409,9 @@ worse than M0 at any step's end; a step that moves an axis up is not landed.
 | size, per area | the 12-02 ruler (loaded bytes; zenoh-pico's best build), `pico-client-coop-nostd` and `pico-api-coop-nostd`, every area | every area at or under M0 |
 | size, the job | the bodies of the breakdown's receive-and-delivery row and the bodies that replace them, summed by name from the case's symbol table (`nm -S`; the list is fixed in the M0 commit of this note) | api at or under 0.45 x M0; client at or under 0.75 x M0 |
 | size, the total | the case's total on the 12-02 ruler | api at least 45 KB under M0; client at least 5 KB under M0 |
-| receive Ir | `scripts/pico-compare.sh subprofile 8`: the window harness's net Ir a message (`docs/win-budget/ir-receive.md` section 1; callgrind counting the connected window only, `bench_window_open`/`bench_window_close`), over TCP and with `PICO_CMP_TRANSPORT=multicast` | each step at or under its parent's reading; at D1.5's end at or under zenoh-pico's figure in the same run, TCP and multicast, and the window harness's ratio at or under 1.0. The intermediate marks are `docs/c-abi-architecture.md` 8.14's: about 3,560 after D1.4 (its Q2: no look a batch, one clock reading a receive, the wait's lock and gathering gone) and about 3,250 after D1.5 (its Q3: the step's own) |
+| receive Ir | `scripts/pico-compare.sh subprofile 8` and `subprofile 4000`, each over TCP and with `PICO_CMP_TRANSPORT=multicast`: the window harness's net Ir a message (`docs/win-budget/ir-receive.md` section 1; callgrind counting the connected window only, `bench_window_open`/`bench_window_close`) | D1's end: each of the four workloads at or under zenoh-pico's figure in the same run, the margin at 8 B (0.97 over TCP and over multicast at M0) not shrinking. Each step: the driving's own Ir (the function rows section 1 names, read from the callgrind files under the run directory its log names) at or under its parent's on every workload, and no workload's net figure above its parent's. A get is the query design's and is not read here |
 | open Ir | `scripts/pico-compare.sh opprofile open` (`scripts/host-bench/op_probe.c`: a configuration made, a session opened and closed) | at or under M0 |
-| fragment Ir | `scripts/pico-compare.sh subprofile 4000`: a payload past one batch (2,048), so every message is reassembled from fragments | at or under M0 |
+| fragment Ir | `scripts/pico-compare.sh subprofile 4000`: a payload past one batch (2,048), so every message is reassembled from fragments | the receive row's: at D1's end at or under zenoh-pico's in the same run (1.06 over TCP at M0) |
 | stack bound | the stack rows of `deploy/resource_budget.json` (Layer Qzk's bound and chain for each MCU image) and the host's 1 KiB frame count of each case | no bound raised; no new frame of 1 KiB or more in either case |
 | MCU footprint | `deploy/session_slot_bytes.json` (mcu-admin-node, zephyr-admin-node) and the no-allocator gate's text of the MCU images | at or under M0 |
 | zero overhead | the capability cost gate on both cases: the `CONCURRENT_READS` pattern absent from the pico preset's images and present in the case built from `host-peer-ext`; the `Removed` patterns of section 5.1 absent from every source; the unreached bytes of this area (the breakdown's addendum) at or under its figure | every check passes |
@@ -446,8 +459,8 @@ rows of section 7 before it lands.
 | D1.1 | folded into D1.5: the switch lands with the off form it selects and its gate pattern with the body the pattern names. A capability row whose off form is not built would state a contract no build keeps, and a required pattern needs a body to name | nothing | none | 0 |
 | D1.2 | one dispatch: one match on the record's kind under one take of the session, each arm the one plane that reads the kind, its room in a frame of its own; phase two as today's pinned calls | the per-kind entry table (`entry_of`, `KindHand`, `RecordHanded`), each entry's own take, `hand_lent_push` | the record tests of `tests/direct_receive.rs` restated on the one dispatch (one take a kind, the frame's order, an Interest dropped untaken) | api -1 to -3 KB: the bodies the entries call are the work of reading each kind (reply, push and key resolution, about 1.1 to 1.6 KB a kind in `objdump -l`), which zenoh-pico's handlers do too; the layer itself is a few hundred bytes. Receive Ir: a few instructions a record |
 | D1.3 (after D1.5) | calls not made by a record pinned and made by their producer (4.4) | `hand_out_entered` and its five passes, `Deliveries`' queues | `a_face_change_is_told_before_the_records_that_follow_it`; `a_get_end_is_called_by_its_timer_with_no_lock` | api -6 to -9 KB (`deliver::{closure#0}` 7,618 and the passes it calls) |
-| D1.4 | the life on events, the lease and the keep-alive as timers over marks (4.5) | `look` from the read, `FaceDue`, the pump's `due_ms`, `keepalive_deadlines` after each step | `a_message_reads_no_clock` (a counting clock; red if the walk reads it); `a_silent_face_is_lost_within_two_check_periods` | receive Ir to about 3,560 (8.14's Q2); api -8 to -12 KB (`look` 5,237, `life_turn`, the due words) |
-| D1.5 | one reader: the receive columns owned by the reader; the `concurrent-reads` capability row (`deploy/wz-config.toml`, `upstream_off = ["zenoh-pico"]`) and its cargo features, OFF in the pico preset; ON keeps Leader/Followers | the per-face read slot and its tries, `held_elsewhere`, `link_wait`'s lock | `a_read_while_the_task_reads_reads_nothing` (OFF); `two_faces_are_processed_in_parallel` (ON); 8.10's restated per switch; `CONCURRENT_READS` forbidden in the pico preset's cases | receive Ir to about 3,250 (8.14's Q3), then at or under zenoh-pico's; api -15 to -25 KB (`pump` 13,339, `pump_turn` 5,328, `link_wait` 3,359: `turn_rows`, `pump_wait`, `claim`, `idle_wait`); client -3 to -6 KB |
+| D1.4 | the life on events, the lease and the keep-alive as timers over marks (4.5) | `look` from the read, `FaceDue`, the pump's `due_ms`, `keepalive_deadlines` after each step | `a_message_reads_no_clock` (a counting clock; red if the walk reads it); `a_silent_face_is_lost_within_two_check_periods` | driving Ir: at 4,000 B over TCP a pass between two fragments no longer turns the face whole (`look`, `link_wait`, the dues and the table walks it adds, about 1,200 of M0's 3,225), which takes that workload under zenoh-pico's; at 8 B the dues are read once a timer period, not once a pass; api -8 to -12 KB (`look` 5,237, `life_turn`, the due words) |
+| D1.5 | one reader: the receive columns owned by the reader; the `concurrent-reads` capability row (`deploy/wz-config.toml`, `upstream_off = ["zenoh-pico"]`) and its cargo features, OFF in the pico preset; ON keeps Leader/Followers | the per-face read slot and its tries, `held_elsewhere`, `link_wait`'s lock | `a_read_while_the_task_reads_reads_nothing` (OFF); `two_faces_are_processed_in_parallel` (ON); 8.10's restated per switch; `CONCURRENT_READS` forbidden in the pico preset's cases | driving Ir toward zenoh-pico's (794 at 8 B over TCP at M0): one wait on the reader's set, no slot try and no walk of the face table a pass; api -15 to -25 KB (`pump` 13,339, `pump_turn` 5,328, `link_wait` 3,359: `turn_rows`, `pump_wait`, `claim`, `idle_wait`); client -3 to -6 KB |
 | D1.6 | the undeclare's join as one path in every build, as cheap as zenoh-pico's: a count of calls in flight on the row, raised by the pin and lowered by the unpin, the last unpin of a retired row dropping the callback and waking the waiter; the own call found by the delivering mark without `threads` and by the per-thread registry with it (C3a) | today's latch wait table and every form of it but these two | `an_undeclare_returns_after_its_call_on_another_thread_and_the_drop` (threads); `an_undeclare_in_its_own_callback_returns_and_the_drop_follows_the_call` (both forms); the size of each detection form a reading of this step | api -1 to -3 KB |
 | D1.7 | the open as a sequential handshake (4.6) | `Pumping::Open`, the open's turns | `the_open_returns_established_with_no_read_turn`; open timeout tests restated | open Ir down |
 | D1.8 | the documents brought in line (section 9) | the superseded sections | none | 0 |
@@ -469,7 +482,7 @@ the count of host frames of 1 KiB or more.
 
 | step | commit | areas (each against M0) | job api / client | receive Ir tcp / mcast | open Ir | fragment Ir | stack | zero overhead |
 |---|---|---|---|---|---|---|---|---|
-| D1.0 | (this commit) | M0: to read | M0: to read | M0: to read | M0: to read | M0: to read | M0: to read | M0: to read |
+| M0 | `0e84586930` (main) | api: sessions 244,783, doors 122,676, transport 39,307, driver 73,316, keyexpr 11,334, codec 63,826, language 33,887, heap 5,705, total 594,868; client: 60,258, 32,535, 20,572, 20,312, 9,609, 31,926, 8,900, 3,022, total 187,134 | 93,605 / 28,281 | 3,930.5 (P 4,035.4, 0.97) / 3,416.1 (P 3,526.9, 0.97); driving 1,454 (P 794) / 407 (P 434) | 37,966.7 (P 49,828.4, 0.76) | 8,053.5 (P 7,604.1, 1.06; subprofile 4000, tcp); driving 3,225 (P 1,476) | bound: zephyr client-fixed 2,720, client-heap 2,720, client-fixed-batching 2,744, client-fixed-get 2,992, client-fixed-tls 4,972, admin-fixed-tls 11,916; host frames: not read | the baseline |
 
 ## 9. Documents it amends, and why
 
