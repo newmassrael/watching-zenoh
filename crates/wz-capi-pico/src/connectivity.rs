@@ -773,6 +773,8 @@ impl Delivery {
     /// closure go as it returns: waiting for it here would wait on this thread itself. Only
     /// this thread writes its own word into `calling`, so reading it there means the call is
     /// this thread's.
+    // Out of line: each undeclaration and drop of a listener inlined the check of the caller.
+    #[inline(never)]
     fn retire(&self) {
         if self.calling.load(Ordering::Relaxed) == wz_capi_port::os::current_word() {
             self.retired.store(true, Ordering::Relaxed);
