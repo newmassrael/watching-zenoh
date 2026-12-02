@@ -2155,7 +2155,8 @@ impl Sim {
             .dialled_from(host, to)
             .expect("the dial made a stream");
         // Read by the stand-in's record while the session, which owns the link, runs.
-        let link = opened.pump.reference();
+        // SAFETY: the copy is read while the link's sink, kept beside it here, lives.
+        let link = unsafe { opened.pump().reference() };
         let session = StandInSession::start(
             opened,
             StandInNode {
