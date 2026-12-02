@@ -134,8 +134,10 @@ what a program makes before any session: its configs and the hellos it keeps.
   pools, a buddy allocator of power-of-two blocks from 32 bytes, a payload taking the smallest
   that holds its bytes and a 16-byte head. A payload is shared by the count in its block's head,
   not by `Arc`; a hello the program keeps holds its locators' text inline in its slot.
-- Lifetime: process pools reserved at the library's first call (decision Q1 of the record);
-  a slot is returned by the drop of the owned object, from any thread.
+- Lifetime: process pools reserved at the library's first call (decision Q1 of the record),
+  in one block of the memory a session's arena is reserved from (section 5): a host's fresh
+  pages, never the program's `malloc`, and an image's heap; a slot is returned by the drop of
+  the owned object, from any thread.
 - Exhausted: the call that would make or copy the object answers `_Z_ERR_SYSTEM_OUT_OF_MEMORY` and
   leaves the source untouched. A sample delivered to a callback is a loan of the delivery lane
   (4.10) and takes no slot unless the program clones it.

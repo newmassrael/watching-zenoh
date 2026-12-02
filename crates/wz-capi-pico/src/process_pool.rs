@@ -30,9 +30,12 @@
 //!
 //! # Reserving
 //!
-//! The pools are one region, laid out by one plan and reserved once, in one allocation
+//! The pools are one region, laid out by one plan and reserved once, in one block
 //! ([`Reserved::region`]): by a program's first object (`z_config_default`), from the build's
-//! counts, unless the program reserved its own before it through the doors. Nothing is reserved
+//! counts, unless the program reserved its own before it through the doors. On the cooperative
+//! engine the block is the memory a session's arena is reserved from (`crate::session`'s
+//! `PRESET_MEMORY`): a host's fresh pages, so a host library takes none of it from the program's
+//! `malloc` and a page no object reaches is never resident, and an image's heap. Nothing is reserved
 //! after it, so a program that made its first object makes no allocation for the pools while it
 //! runs, as its sessions make none after their open. An open reserves nothing and is judged
 //! against the region ([`admit_open`]): one whose config states more of a held value than the
@@ -79,6 +82,8 @@
 use core::alloc::Layout;
 use core::ptr::NonNull;
 
+#[cfg(not(feature = "engine-tokio"))]
+use wz_capi_coop::arena::ArenaMemory;
 use wz_capi_port::sync::Lock;
 use wz_session_core::caps;
 use wz_session_core::limit_binding::Quota;
@@ -837,10 +842,15 @@ const fn ascending(pools: [(usize, usize); PAYLOAD_CLASSES]) -> [(usize, usize);
 }
 
 /// Where the memory of the pools came from, and so what giving them up does with it.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 enum Origin {
     /// The heap's, one allocation of this layout, freed when the pools are given up.
+    #[cfg(any(test, feature = "object-pool", feature = "engine-tokio"))]
     Heap(Layout),
+    /// A session arena's memory, one block of this layout, given back to it when the pools are
+    /// given up.
+    #[cfg(not(feature = "engine-tokio"))]
+    Memory(&'static dyn ArenaMemory, Layout),
     /// The program's, handed back untouched when the pools are given up.
     #[cfg(any(test, feature = "object-pool-region"))]
     Program,
@@ -853,7 +863,10 @@ impl Origin {
     /// `base` is the memory this origin describes, and nothing uses it after.
     unsafe fn free(self, base: NonNull<u8>) {
         match self {
+            #[cfg(any(test, feature = "object-pool", feature = "engine-tokio"))]
             Origin::Heap(layout) => alloc::alloc::dealloc(base.as_ptr(), layout),
+            #[cfg(not(feature = "engine-tokio"))]
+            Origin::Memory(memory, layout) => memory.release(base, layout),
             #[cfg(any(test, feature = "object-pool-region"))]
             Origin::Program => {}
         }
@@ -1190,17 +1203,27 @@ impl Reserved {
     /// None reserved.
     const NONE: Self = Self { pools: None };
 
-    /// The region, reserved here from [`first_plan`] in one allocation when none is; `None` when
-    /// the heap has not the memory, and the next asking asks again. One body for every caller: an
-    /// object's take, a payload block's and an open's judgement.
+    /// The region, reserved here from [`first_plan`] in one block of the build's memory
+    /// ([`build_memory`]) when none is; `None` when that memory has none to give, and the next
+    /// asking asks again. One body for every caller: an object's take, a payload block's and an
+    /// open's judgement.
     #[inline(never)]
     fn region(&mut self) -> Option<&mut Pools> {
+        self.region_from(build_memory)
+    }
+
+    /// [`Self::region`], reserved when none is from `memory`, which gives a block of the bytes it
+    /// is asked, aligned to a slot, and the origin that lets it go, or `None` when it has none.
+    fn region_from(
+        &mut self,
+        memory: impl FnOnce(usize) -> Option<(NonNull<u8>, Origin)>,
+    ) -> Option<&mut Pools> {
         if self.pools.is_none() {
             let plan = first_plan()?;
-            let (base, layout) = plan.bytes().ok().and_then(heap_memory)?;
-            // SAFETY: no region is held; the allocation is this layout's, of the plan's bytes,
-            // aligned to the slot, and no one else's.
-            unsafe { self.lay(base, plan, Origin::Heap(layout)) };
+            let (base, origin) = plan.bytes().ok().and_then(memory)?;
+            // SAFETY: no region is held; the block is the origin's, of the plan's bytes, aligned
+            // to the slot, and no one else's.
+            unsafe { self.lay(base, plan, origin) };
         }
         self.pools.as_mut()
     }
@@ -1217,14 +1240,20 @@ impl Reserved {
     /// Admit an open whose config states `held` against the region, reserved here when none is
     /// ([`Self::region`]): nothing is reserved for the open itself.
     fn admit_open(&mut self, held: &Held) -> Result<(), OpenRefusal> {
-        self.region().ok_or(OpenRefusal::NoMemory)?.admit(held)
+        Self::admitted(self.region(), held)
+    }
+
+    /// An open whose config states `held` judged against `region`: refused for want of memory
+    /// when no region could be reserved.
+    fn admitted(region: Option<&mut Pools>, held: &Held) -> Result<(), OpenRefusal> {
+        region.ok_or(OpenRefusal::NoMemory)?.admit(held)
     }
 }
 
 /// Why the process pools refuse an open, which `z_open` answers with [`Self::code`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum OpenRefusal {
-    /// No region is reserved and the heap has not the memory for one.
+    /// No region is reserved and the build's memory has none to give for one.
     NoMemory,
     /// The config states more of a held value than the region holds ([`Pools::admit`]).
     PastCounts,
@@ -1448,15 +1477,47 @@ const fn each<const CEILING: usize>(value: Quota) -> Option<usize> {
     }
 }
 
+/// The layout of pools of `bytes` bytes, aligned to a slot; `None` when no layout admits the
+/// bytes or they are none.
+fn region_layout(bytes: usize) -> Option<Layout> {
+    Layout::from_size_align(bytes, SLOT_ALIGN)
+        .ok()
+        .filter(|layout| layout.size() != 0)
+}
+
 /// The memory of pools of `bytes` bytes from the heap, in one allocation, and its layout; `None`
 /// when the heap has not the memory, or no layout admits the bytes or they are none.
+#[cfg(any(test, feature = "object-pool", feature = "engine-tokio"))]
 fn heap_memory(bytes: usize) -> Option<(NonNull<u8>, Layout)> {
-    let layout = Layout::from_size_align(bytes, SLOT_ALIGN)
-        .ok()
-        .filter(|layout| layout.size() != 0)?;
+    let layout = region_layout(bytes)?;
     // SAFETY: the layout is not of zero bytes.
     let base = NonNull::new(unsafe { alloc::alloc::alloc(layout) })?;
     Some((base, layout))
+}
+
+/// The memory of pools of `bytes` bytes from `memory`, in one block, and the origin that gives it
+/// back; `None` when `memory` has none to give, or no layout admits the bytes or they are none.
+#[cfg(not(feature = "engine-tokio"))]
+fn arena_memory(memory: &'static dyn ArenaMemory, bytes: usize) -> Option<(NonNull<u8>, Origin)> {
+    let layout = region_layout(bytes)?;
+    let base = memory.reserve(layout)?;
+    Some((base, Origin::Memory(memory, layout)))
+}
+
+/// The memory the library reserves the build's region from itself ([`Reserved::region`]): on the
+/// cooperative engine the memory its sessions' arenas are reserved from, which on a host is the
+/// system's fresh pages, never the program's `malloc`, so a program that let go of everything it
+/// made has nothing left on its heap.
+#[cfg(not(feature = "engine-tokio"))]
+fn build_memory(bytes: usize) -> Option<(NonNull<u8>, Origin)> {
+    arena_memory(crate::session::PRESET_MEMORY, bytes)
+}
+
+/// The memory the library reserves the build's region from itself on the tokio engine: its heap,
+/// as its sessions allocate.
+#[cfg(feature = "engine-tokio")]
+fn build_memory(bytes: usize) -> Option<(NonNull<u8>, Origin)> {
+    heap_memory(bytes).map(|(base, layout)| (base, Origin::Heap(layout)))
 }
 
 /// The pools of `plan` from the heap in one allocation, or `None` when the heap has not the
@@ -2971,15 +3032,15 @@ mod tests {
         assert_eq!(reserved.admit_open(&as_many), Ok(()), "as much again opens");
     }
 
-    /// With no region reserved an open reserves it and is judged against it; when the heap has not
-    /// the memory, the open is refused by name with zenoh-pico's code, nothing is held, and the
+    /// With no region reserved an open reserves it and is judged against it; when the memory has
+    /// none to give, the open is refused by name with zenoh-pico's code, nothing is held, and the
     /// next asking reserves it. Turned red by an open admitted with no region, or a region held
     /// that was never laid.
     #[test]
     fn an_open_with_no_region_reserves_it_or_is_refused_for_want_of_memory() {
         let mut reserved = Reserved::NONE;
         assert_eq!(
-            crate::test_heap::refused(|| reserved.admit_open(&Held::BUILD)),
+            Reserved::admitted(reserved.region_from(|_| None), &Held::BUILD),
             Err(OpenRefusal::NoMemory)
         );
         assert_eq!(OpenRefusal::NoMemory.code(), Z_ERR_SYSTEM_OUT_OF_MEMORY);
@@ -3106,6 +3167,12 @@ mod tests {
     fn no_memory_is_asked_for_no_byte_or_past_a_layout() {
         assert!(heap_memory(0).is_none());
         assert!(heap_memory(usize::MAX).is_none());
+        #[cfg(not(feature = "engine-tokio"))]
+        {
+            let memory = &wz_capi_coop::arena::AllocatorMemory;
+            assert!(arena_memory(memory, 0).is_none());
+            assert!(arena_memory(memory, usize::MAX).is_none());
+        }
         let (base, layout) = heap_memory(SLOT_ALIGN).expect("the test's heap has the memory");
         assert_eq!(
             (layout.size(), base.as_ptr() as usize % SLOT_ALIGN),
@@ -3132,6 +3199,76 @@ mod tests {
             };
             assert_eq!(pools.admit(&one), expected, "{}", row.id);
         }
+    }
+
+    /// The build's region on a host is reserved from the memory a session's arena is, the system's
+    /// fresh pages: with every allocation of the global allocator refused it is still reserved,
+    /// of the plan's bytes, from a memory said zero, so a program that let go of everything it
+    /// made has no block of it left on its heap. Turned red by a region taken from the heap
+    /// (`heap_memory` in `build_memory`), which the refusal refuses.
+    #[cfg(all(not(feature = "engine-tokio"), feature = "os-host", any(unix, windows)))]
+    #[test]
+    fn the_builds_region_on_a_host_takes_nothing_from_the_heap() {
+        let plan = first_plan().expect("the test binary's counts make pools");
+        let mut reserved = Reserved::NONE;
+        let origin = crate::test_heap::refused(|| reserved.region().map(|pools| pools.origin));
+        let Some(Origin::Memory(memory, layout)) = origin else {
+            panic!("the region is reserved from the arena's memory, not the heap");
+        };
+        assert!(memory.reserves_zeroed(), "the system's fresh pages");
+        assert_eq!(Ok(layout.size()), plan.bytes());
+    }
+
+    /// A region reserved from a memory is given back to it, whole and once, when its pools are let
+    /// go, as `release` and a refused `install` let them go. Turned red by an origin that gives
+    /// nothing back, or gives back another size than it reserved.
+    #[cfg(not(feature = "engine-tokio"))]
+    #[test]
+    fn a_region_is_given_back_to_the_memory_it_came_from() {
+        use core::sync::atomic::{AtomicUsize, Ordering};
+
+        /// The allocator's memory, counting the bytes reserved and given back.
+        struct Counted {
+            reserved: AtomicUsize,
+            released: AtomicUsize,
+        }
+
+        impl ArenaMemory for Counted {
+            fn reserve(&self, layout: Layout) -> Option<NonNull<u8>> {
+                self.reserved.fetch_add(layout.size(), Ordering::SeqCst);
+                wz_capi_coop::arena::AllocatorMemory.reserve(layout)
+            }
+
+            unsafe fn release(&self, base: NonNull<u8>, layout: Layout) {
+                self.released.fetch_add(layout.size(), Ordering::SeqCst);
+                // SAFETY: the caller's: `reserve` gave `base` for `layout`, given back once.
+                unsafe { wz_capi_coop::arena::AllocatorMemory.release(base, layout) }
+            }
+        }
+
+        static COUNTED: Counted = Counted {
+            reserved: AtomicUsize::new(0),
+            released: AtomicUsize::new(0),
+        };
+        let mut reserved = Reserved::NONE;
+        let bytes = reserved
+            .region_from(|bytes| arena_memory(&COUNTED, bytes))
+            .expect("the test's heap has the memory")
+            .bytes;
+        assert_eq!(COUNTED.reserved.load(Ordering::SeqCst), bytes);
+        assert_eq!(
+            COUNTED.released.load(Ordering::SeqCst),
+            0,
+            "held while laid"
+        );
+        assert!(reserved.region().is_some(), "and found again, not reserved");
+        assert_eq!(COUNTED.reserved.load(Ordering::SeqCst), bytes);
+        drop(reserved);
+        assert_eq!(
+            COUNTED.released.load(Ordering::SeqCst),
+            bytes,
+            "given back whole"
+        );
     }
 
     /// The held values are the capacities the declaration classes as counts the first open

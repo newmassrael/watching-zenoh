@@ -2864,16 +2864,19 @@ static PRESET_OPEN: PresetOpen = PresetOpen {
 };
 
 /// A host's session arena is the system's fresh pages, zero as handed, so the open writes no row
-/// it does not use and a page no row uses is never resident.
+/// it does not use and a page no row uses is never resident; the process pools' region is
+/// reserved from the same memory (`crate::process_pool`).
 #[cfg(all(not(feature = "engine-tokio"), feature = "os-host", any(unix, windows)))]
-const PRESET_MEMORY: &dyn wz_capi_coop::arena::ArenaMemory = &crate::os::HostPages;
+pub(crate) const PRESET_MEMORY: &dyn wz_capi_coop::arena::ArenaMemory = &crate::os::HostPages;
 
-/// An image's session arena is its heap's, written where a row must read empty.
+/// An image's session arena is its heap's, written where a row must read empty, and so is its
+/// process pools' region.
 #[cfg(all(
     not(feature = "engine-tokio"),
     not(all(feature = "os-host", any(unix, windows)))
 ))]
-const PRESET_MEMORY: &dyn wz_capi_coop::arena::ArenaMemory = &wz_capi_coop::arena::AllocatorMemory;
+pub(crate) const PRESET_MEMORY: &dyn wz_capi_coop::arena::ArenaMemory =
+    &wz_capi_coop::arena::AllocatorMemory;
 
 /// Where the rows of an open over `regions` come from. A build whose config states neither a
 /// policy nor a limit opens every session by the region of its shape, and its image carries no
