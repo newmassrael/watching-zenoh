@@ -71,6 +71,7 @@
   <sce:feature name="limits-lent-at-open"/>
   <sce:feature name="link-admission" requires="alloc"/>
   <sce:feature name="link-sets"/>
+  <sce:feature name="link-settings" requires="codec-open-body"/>
   <sce:feature name="link-wire-reports"/>
   <sce:feature name="liveliness-get" requires="codec-declare rx-control"/>
   <sce:feature name="liveliness-subscriber" requires="codec-declare rx-control"/>
