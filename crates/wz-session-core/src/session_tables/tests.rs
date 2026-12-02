@@ -2982,6 +2982,160 @@ fn a_key_the_key_arena_has_no_room_for_is_refused_as_a_full_table() {
     );
 }
 
+/// A declaration of any kind refused through the one declaration body spends no entity id and
+/// keeps no key: refused for want of room for its key in the key arena, and for want of an id,
+/// it leaves the arena's blocks, the declarations and the rows as they were, and the next entity
+/// takes the id the refused one would have.
+///
+/// Turned red by `admit_key` taking an id or keeping the key of a declaration it refuses
+/// (`first id`, `no block kept`), or by an arm of `declare_entity_on` that admits a kind past
+/// its key's refusal (`refused`).
+#[test]
+fn a_refused_declaration_spends_no_id_and_keeps_no_key() {
+    let rows = small_rows();
+    let mut arena = arena(SessionTables::<Calls, Lent>::arena_bytes(&rows).unwrap());
+    let space = keys(16);
+    let mut tables = SessionTables::<Calls, Lent>::lent(&mut arena, space, &rows).unwrap();
+    let used = space.counts().used;
+    let long = "k".repeat(64);
+    let asks: [EntityAsk<'_, Calls>; 4] = [
+        EntityAsk::Subscriber {
+            origin: Locality::Any,
+            callback: 1,
+        },
+        EntityAsk::Queryable {
+            origin: Locality::Any,
+            complete: false,
+            callback: 2,
+        },
+        EntityAsk::Token,
+        EntityAsk::LivelinessSubscriber {
+            history: false,
+            callback: 3,
+        },
+    ];
+    for ask in asks {
+        let refused = tables
+            .declare_entity(&long, KeyForm::default(), ask)
+            .unwrap_err();
+        assert_eq!(refused.why, RegisterError::TableFull, "refused");
+        assert_eq!(refused.kept, (None, None));
+    }
+    assert_eq!(space.counts().used, used, "no block kept");
+    assert_eq!(tables.keyexprs().len(), 0);
+    assert_eq!(tables.subscribers().len(), 0);
+    assert_eq!(tables.next_entity_id(), Some(1), "first id");
+
+    tables.entity_ids_from(None);
+    let refused = tables
+        .declare_entity("k", KeyForm::default(), EntityAsk::Token)
+        .unwrap_err();
+    assert_eq!(refused.why, RegisterError::IdsExhausted);
+    assert_eq!(space.counts().used, used, "no block kept without an id");
+    assert_eq!(tables.subscribers().len(), 0);
+}
+
+/// A declaration refused at its entity's row gives back every hold it took: the declaration its
+/// key is named by is held as before, the one of its own key its caller handed stays the
+/// caller's, and the refusal names no hold for the caller to let go of.
+///
+/// Turned red by `Declaring::admit_if` or `EntityPlace::put` taking a hold before the row's room
+/// is known (`as before`), or by a refusal that takes the hold its caller handed (`the
+/// caller's`).
+#[test]
+fn a_refused_insert_gives_back_every_hold_it_took() {
+    let mut tables = Tables::new();
+    tables.limit_to(&TableRows {
+        subscribers: 1,
+        ..rows()
+    });
+    subscribe(&mut tables, "demo/a", Locality::Any, 1);
+    let held = tables.declare_keyexpr("demo").unwrap();
+    let holds = |tables: &Tables, handle| tables.keyexprs().get(handle).map(|row| row.holds());
+    let named = KeyForm {
+        prefix: Some(held.handle),
+        own: None,
+        retraction: Retraction::ById,
+    };
+    let refused = tables
+        .declare_entity(
+            "demo/b",
+            named,
+            EntityAsk::Subscriber {
+                origin: Locality::Any,
+                callback: 2,
+            },
+        )
+        .unwrap_err();
+    assert_eq!(refused.why, RegisterError::TableFull);
+    assert!(matches!(refused.callback, TakenRow::Subscriber(2)));
+    assert_eq!(refused.kept, (None, None));
+    assert_eq!(holds(&tables, held.handle), Some(1), "as before");
+
+    let own = tables.declare_keyexpr("demo/c").unwrap();
+    let handed = KeyForm {
+        prefix: Some(held.handle),
+        own: Some(OwnDeclaration::handed(own.handle)),
+        retraction: Retraction::ById,
+    };
+    let refused = tables
+        .declare_entity(
+            "demo/c/x",
+            handed,
+            EntityAsk::Subscriber {
+                origin: Locality::Any,
+                callback: 3,
+            },
+        )
+        .unwrap_err();
+    assert_eq!(refused.kept, (None, None));
+    assert_eq!(holds(&tables, held.handle), Some(1), "as before");
+    assert_eq!(holds(&tables, own.handle), Some(1), "the caller's");
+    assert_eq!(
+        tables.undeclare_keyexpr(own.handle),
+        Some(own.id),
+        "the caller's hold is the one left"
+    );
+}
+
+/// Each kind of the one table of entities is held to its own bound: at its bound a kind is
+/// refused while the table has room and another kind is admitted, and each kind's walk reads its
+/// own rows alone.
+///
+/// Turned red by `subscriber_kind_has_room` reading another kind's count, or by a view's walk
+/// that reads every kind.
+#[test]
+fn a_kind_at_its_bound_is_refused_while_another_kind_admits() {
+    let rows = small_rows();
+    let mut arena = arena(SessionTables::<Calls, Lent>::arena_bytes(&rows).unwrap());
+    let mut tables = SessionTables::<Calls, Lent>::lent(&mut arena, keys(256), &rows).unwrap();
+    tables
+        .declare_queryable("q/1", Locality::Any, false, KeyForm::default(), 1)
+        .expect("CONTROL: under the queryables' bound");
+    let refused = tables
+        .declare_queryable("q/2", Locality::Any, false, KeyForm::default(), 2)
+        .unwrap_err();
+    assert_eq!(refused.why, RegisterError::TableFull);
+    assert!(tables.subscribers().len() < tables.subscribers().capacity());
+    tables
+        .declare_token("t/1", KeyForm::default())
+        .expect("another kind admits");
+    assert!(tables.declare_token("t/2", KeyForm::default()).is_err());
+    tables
+        .declare_liveliness_subscriber("l/1", false, KeyForm::default(), 3)
+        .expect("another kind admits");
+    for (n, key) in [(4, "s/1"), (5, "s/2")] {
+        tables
+            .declare_subscriber(key, Locality::Any, KeyForm::default(), n)
+            .expect("under the subscribers' bound");
+    }
+    assert_eq!(tables.tokens().iter().count(), 1);
+    assert_eq!(tables.queryables().iter().count(), 1);
+    assert_eq!(tables.liveliness_subscribers().iter().count(), 1);
+    assert_eq!(tables.subscribers_for("**", false).count(), 2);
+    assert_eq!(tables.subscribers().len(), 5);
+}
+
 /// Rows of one text take one block of the key arena between them, whoever made the first: a
 /// subscriber on a key the session declared shares the declaration's block. The CONTROL is a
 /// subscriber on another text, which takes a block of its own.
