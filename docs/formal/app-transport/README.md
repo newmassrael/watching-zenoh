@@ -17,7 +17,7 @@ configuration that takes the fix out is the record of each (below). The inductiv
 modules of `proof/` prove with TLAPS, for every set of links, listeners, accepted links and
 writers and every bound, that `IndInv` holds initially, that every step keeps it and that it
 implies the six safety invariants (`Spec => []IndInv`), and that the protocol refines the promise
-(`Spec => Refines`): 9224 obligations in 44 modules, all proved from a clean cache.
+(`Spec => Refines`), in 52 modules, each proved by its own run.
 TLC checks the same refinement at the holding sizes.
 
 ## Files
@@ -30,9 +30,10 @@ TLC checks the same refinement at the holding sizes.
 | `AppTransport_datagram.cfg` | Holds: the same on a datagram link, whose send taken in part fails it. |
 | `AppTransport_live.cfg` | Holds under `LiveSpec`: the three progress properties and `Refines`, at 2 bytes and one writer. |
 | `AppTransport_accept.cfg`, `AppTransport_accept_datagram.cfg`, `AppTransport_accept_live.cfg` | Hold, the last under `LiveSpec`: a listener and a link the program accepts on it (a stream; the datagrams of one source on a datagram listener, whose send taken in part fails it); every invariant, `Refines`, and the progress properties with `AcceptedLetGo`. |
+| `AppTransport_coop.cfg`, `AppTransport_coop_live.cfg` | Hold, the second under `LiveSpec`: the cooperative engine's writers (`Coop`), which hold what the program does not take in the link's remainder, lend its front run to one writer, and give it back by what was taken; every invariant with `OfferFromTaken` and `LentRowHeld`, the progress properties, and `Refines`. |
 | `AppTransport_two_links.cfg`, `AppTransport_two_links_live.cfg` | Hold, the second under `LiveSpec`: a stream link and a datagram link at once, one byte each way and one writer, so the host's order across links (every close before any drained, a link with a call out passed over) meets both; every invariant, the progress of each link whatever the other does, and `Refines`. |
 | `AppTransport_without_*.cfg`, `AppTransport_counter_wraps.cfg` | One part taken out each; see below. |
-| `proof/` | The TLAPS proofs, one module per action for each step so that each is checked by a run of its own ("TLAPS" below). `AppTransportProofBase.tla`: what they assume (`Assumptions`, every part in). `AppTransportProofStep<Action>.tla`: the action keeps `IndInv`, split into the 36 typing conjuncts, the 8 global and the 39 per-link conjuncts; the three writer actions carry lemmas on how a ticket's change moves `OnLink`, `SendHeld`, `ProgramBusy` and `Busy`. `AppTransportProof.tla`: `InitIndInv`, `StepIndInv` from the actions' theorems, `IndInvSafe`, `SpecIndInv`. `AppTransportRefStep<Action>.tla`: the action keeps `RefInv`, and is a step of the promise or leaves the mapped state as it was. `AppTransportRefinement.tla`: `InitRefInv`, `StepRefInv`, `InitRef`, `StepRef`, `Refinement` (`Spec => S!Spec`) and `SpecRefines`. |
+| `proof/` | The TLAPS proofs, one module per action for each step so that each is checked by a run of its own ("TLAPS" below). `AppTransportProofBase.tla`: what they assume (`Assumptions`, every part in). `AppTransportProofStep<Action>.tla`: the action keeps `IndInv`, split into the 37 typing conjuncts, the 12 global and the 43 per-link conjuncts; the three writer actions carry lemmas on how a ticket's change moves `OnLink`, `SendHeld`, `ProgramBusy` and `Busy`. `AppTransportProof.tla`: `InitIndInv`, `StepIndInv` from the actions' theorems, `IndInvSafe`, `SpecIndInv`. `AppTransportRefStep<Action>.tla`: the action keeps `RefInv`, and is a step of the promise or leaves the mapped state as it was. `AppTransportRefinement.tla`: `InitRefInv`, `StepRefInv`, `InitRef`, `StepRef`, `Refinement` (`Spec => S!Spec`) and `SpecRefines`. |
 | `apalache/AppTransportInductive.tla` | For manual runs outside the judge: the constants of three sizes (`ConstInit`, one stream link; `ConstInitWide`, a stream and a datagram link; `ConstInitAccept`, a listener and a link accepted on it), `TypeOK` with every count bounded (`IndInvA`, and `IndInvRA` with `RefInv`), and `Safety`, the six invariants `IndInv` implies. |
 | `models.json` | The manifest (`"v": 1`). |
 
@@ -51,6 +52,8 @@ TLC checks the same refinement at the holding sizes.
 | `AcceptOnlyOnUpListener` | the program's accept is taken only on a listener that is up (one opening is refused as not open, one closing or closed as closed) | a link accepted on a listener the session already let go, after the listener's accepted links were let go with it, waits for a take that never comes (`AcceptedLetGo`) | broken (progress) |
 | `ReleaseAcceptedWithListener` | letting a listener go lets go, in the same step, every link accepted on it that the session never took (`close_accepted_of`) | those links stay held with no one to take them (`Refines`; `AcceptedLetGo`) | broken |
 | `ListenerCarriesNothing` | bytes handed in on a listener are refused (`ZEXT_ERR_LINK_KIND`) | bytes taken on a link that carries none (`Refines`) | broken |
+| `OneLender` | the front run of a remainder is lent to one writer at a time | a second writer lent the same run offers bytes the program already took (`OfferFromTaken`) | broken |
+| `KeepLentRow` | no row is freed while a run of its remainder is lent | the row of a link that ended freed while a writer holds its run (`LentRowHeld`) | broken |
 | `WritableMark = "counter"` | (taken out: a count of writables compared with the ticket's copy) | at `WrapAt = 2`, two writables during one send read as none (`BlockedOwed`) | broken (progress) |
 
 ## The defects the model found, fixed 2026-12-01
@@ -70,7 +73,7 @@ red on the table before the fix.
 ## The inductive invariant
 
 `IndInv` is `TypeOK` and `IndRest`: eight conjuncts about the writers' tickets and the host
-(`G1` to `G8`) and, for every link, thirty-nine about that link (`LinkInv`, `L1` to `L39`).
+(`G1` to `G8`) and, for every link, forty-three about that link (`LinkInv`, `L1` to `L43`).
 Each step of `Next` keeps it, and it implies `OffsetIsTaken`, `HandedIsGiven`, `OneCall`,
 `BlockedOwed`, `CloseOnce` and `NothingOnFreed`. The facts it adds to those six are what makes
 it inductive: the calls the table counts out on a link are exactly the call the program has out
@@ -104,9 +107,8 @@ ls *.tla | grep -v Base | sed 's/\.tla$//' |
   xargs -P 6 -I{} sh -c 'tlapm -I .. --method smt --stretch 5 --threads 5 {}.tla > {}.log 2>&1; tail -1 {}.log'
 ```
 
-Every module must end `[INFO]: All N obligations proved.`: 6674 for `IndInv` (its 21 step
-modules and `AppTransportProof.tla`) and 2550 for the refinement (its 21 step modules and
-`AppTransportRefinement.tla`), in about a quarter of an hour on 32 cores without the `.tlacache`
+Every module must end `[INFO]: All N obligations proved.`: the 25 step modules of `IndInv` and
+`AppTransportProof.tla`, and the 25 step modules of the refinement and `AppTransportRefinement.tla`, in about a quarter of an hour on 32 cores without the `.tlacache`
 of an earlier run. A module that extends another uses that module's theorems without checking them
 again, so each module is checked by its own run; one file of every step would spend most of an
 hour in tlapm's single-threaded preprocessing before it proved anything. The proofs assume the
@@ -164,8 +166,15 @@ or the datagrams of one source), which is `Datagram`. A group is a datagram link
 each carry the locator they came from; the model counts bytes and carries no locator, and a
 datagram handed in without one is refused with nothing taken, a step that changes nothing.
 
+## The remainder of the cooperative engine
+
+With `Coop` a writer does not keep its own offset: the bytes the program does not take wait in the
+link's remainder, a writer is lent its front run (`Lend`, from `s`, the remainder's start), offers it
+(`CoopBeginSend`), the table hears the answer (`CoopSendAnswered`), and the run comes back by what
+the program took (`GiveBack`). `OnLink` names a send out to the program or back from it; `Lends`
+also names a lent run and one heard and not yet given back (`G9` to `G12`, `L40` to `L43`).
+
 ## Not modelled yet
 
-The remainder a writer that cannot wait hands over, and the drive thread of the
-application-driven mode (a call into the program only on the bound thread, and a step refused
-inside a call). Each is a next configuration of this model.
+The drive thread of the application-driven mode (a call into the program only on the bound thread,
+and a step refused inside a call). It is the next configuration of this model.
