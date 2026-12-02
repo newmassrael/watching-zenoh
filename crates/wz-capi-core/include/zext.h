@@ -4110,7 +4110,8 @@ z_result_t zext_session_region_state(const void *base,
  * functions only, so a library of those features built apart from this one
  * calls the same. Part of the unstable surface, and present only in a build
  * with any of those capabilities; zext_interface_session_facts also needs
- * the query plane, which every door that reads it has.
+ * the query plane, which every door that reads it has, and
+ * zext_interface_declare_history_queryable the replay cache.
  *
  * Each struct states its size in its first field: the caller sets
  * struct_size to the size of the struct it was compiled with; the library
@@ -4123,7 +4124,7 @@ z_result_t zext_session_region_state(const void *base,
  * side allocates is freed by the other. */
 
 #define ZEXT_INTERFACE_MAJOR 1
-#define ZEXT_INTERFACE_MINOR 3
+#define ZEXT_INTERFACE_MINOR 4
 
 typedef struct zext_interface_version_t {
     uint32_t struct_size;
@@ -4202,6 +4203,17 @@ z_result_t zext_interface_bytes_view(const z_loaned_bytes_t *bytes,
  * other threads fill it (zext_callbacks_refused). */
 z_result_t zext_interface_run_in_callback(void (*body)(void *context),
                                             void *context);
+
+/* z_declare_queryable, but as a history cache's (a replay publisher's): the
+ * queryable's row is one the session's open kept for caches
+ * (MAX_HISTORY_QUERYABLES) while the session's share of them has one, and
+ * otherwise one of MAX_QUERYABLES, as an application's queryable takes.
+ * Answers, and consumes callback, as z_declare_queryable does. Added in minor
+ * version 4. */
+z_result_t zext_interface_declare_history_queryable(
+    const z_loaned_session_t *session, z_owned_queryable_t *queryable,
+    const z_loaned_keyexpr_t *keyexpr, z_moved_closure_query_t *callback,
+    const z_queryable_options_t *options);
 
 /* The major version, as the name of a function that answers it: a library of
  * the additional features built apart from this one calls it, so the system's

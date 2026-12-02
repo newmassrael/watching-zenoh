@@ -56,6 +56,7 @@ use crate::e2e::{
     bytes_arg, clear_refusal, keyexpr_text, locked, session_facts, utf8_arg, write_refusal, Mutex,
     ReplayPolicies,
 };
+use crate::ext_interface::zext_interface_declare_history_queryable;
 use crate::ffi::{guard_val, guarded};
 use crate::keyexpr::{z_view_keyexpr_from_substr, z_view_keyexpr_loan};
 use crate::pubsub::{z_loaned_publisher_t, z_publisher_put};
@@ -883,7 +884,7 @@ pub unsafe extern "C" fn zext_replay_publisher_serve(
         // The closure is consumed on every path: a refusal runs its drop, which lets go of the
         // share handed to it above.
         // A history cache's queryable: a row the session's open kept for caches where it kept any.
-        let code = crate::query::declare_history_queryable(
+        let code = zext_interface_declare_history_queryable(
             &handle.session,
             &mut declared,
             z_view_keyexpr_loan(&view),
