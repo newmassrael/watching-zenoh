@@ -65,6 +65,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("redeclare", &["core", "pico"]),
     ("transmit-hold", &["core", "pico"]),
     ("open-declared", &["core", "pico"]),
+    ("link-peer", &["core", "pico"]),
     ("get-to-peer", &["core", "pico"]),
     ("get-options", &["core", "pico"]),
     ("callbacks-refused", &["core", "pico"]),

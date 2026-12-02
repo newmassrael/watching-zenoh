@@ -351,6 +351,13 @@ config WZ_CAP_OPEN_DECLARED
 	  A session opened and closed with its declarations (zext_open_declared, zext_close_declared, wz-own doors).
 	  Exported by: pico.
 
+config WZ_CAP_LINK_PEER
+	bool "link-peer"
+	default n
+	help
+	  The node at the far end of each message's link (zext_sample_link_peer, zext_query_link_peer, zext_reply_link_peer, wz-own doors).
+	  Exported by: pico.
+
 config WZ_CAP_GET_TO_PEER
 	bool "get-to-peer"
 	default y
