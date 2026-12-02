@@ -350,67 +350,74 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
 
     /// Tell the peer of the face at `at` the declarations at `places` in the replay's order,
     /// through the link's wire `tx` ([`super::send_through`]), each read off its row as it is
-    /// sent: the one scan of the tables in [`ORDER`] that every transfer makes, a lap's of the
-    /// whole sequence and a paced turn's of its burst alike. A place with nothing to send, and a
-    /// declaration whose links do not admit the face, count as taken: the latter's retraction is
-    /// not told to the face either (`fan_out`). The places stop at the first the link refuses or
-    /// that finds no wire to go through, at once while the face holds no link.
+    /// sent: the one loop of every transfer, a lap's of the whole sequence and a paced turn's of
+    /// its burst alike, over the tables in [`ORDER`], each table found once as the places pass
+    /// into it. A place with nothing to send, and a declaration whose links do not admit the face,
+    /// count as taken: the latter's retraction is not told to the face either (`fan_out`). One stop
+    /// rule: the places end at the first the link does not take, refused or with no wire to go
+    /// through (at once while the face holds no link), or past the last declaration the tables
+    /// hold, so a lap names no length.
     fn transfer_rows(
         &self,
         at: usize,
         places: Range<usize>,
         tx: super::LinkTxOf<'_, C, L>,
     ) -> Transferred {
-        let Some(wire) = self
+        let tables = super::tables(&self.session.app);
+        let wire = self
             .session
             .faces
             .face(at)
-            .and_then(|face| face.link.wire())
-        else {
-            let stopped = (!places.is_empty()).then_some(Stopped {
-                at: places.start,
-                refused: false,
-            });
-            return Transferred {
-                told: false,
-                stopped,
-            };
-        };
-        let tables = super::tables(&self.session.app);
+            .and_then(|face| face.link.wire());
         let link = self
             .session
             .faces
             .get(at)
             .map_or(FaceLink::UNNAMED, |held| link_sets::face_link(&held.row));
         let mut told = false;
-        // The place of the first row of each table: the count of the tables before it.
+        let mut order = ORDER.iter();
+        let mut table = order.next().copied();
+        // The place of the first row of `table`: the count of the tables before it.
         let mut first = 0usize;
-        for &table in ORDER {
-            let slots = tables.slots_of(table);
-            let past = first.saturating_add(slots.len());
-            for place in places.start.max(first)..places.end.min(past) {
-                let delta = slots
-                    .nth_live(place.wrapping_sub(first))
-                    .map(|row| DeclaredRow { table, row })
-                    .filter(|declared| tables.links_of(*declared).admits(link))
-                    .and_then(|declared| declared_value(tables, declared));
-                let send = |actions: &LinkActions<C, SinkOf<L>>| {
-                    delta.is_none_or(|delta| delta.tell(actions))
+        for place in places {
+            let declared = loop {
+                let Some(current) = table else {
+                    // Past the last declaration: nothing more to tell.
+                    return Transferred {
+                        told,
+                        stopped: None,
+                    };
                 };
-                let refused = match super::send_through(wire, tx, &send) {
-                    Some(true) => {
-                        told = true;
-                        continue;
+                let slots = tables.slots_of(current);
+                let past = first.saturating_add(slots.len());
+                if place < past {
+                    break slots
+                        .nth_live(place.wrapping_sub(first))
+                        .map(|row| DeclaredRow {
+                            table: current,
+                            row,
+                        });
+                }
+                first = past;
+                table = order.next().copied();
+            };
+            let delta = declared
+                .filter(|declared| tables.links_of(*declared).admits(link))
+                .and_then(|declared| declared_value(tables, declared));
+            let send =
+                |actions: &LinkActions<C, SinkOf<L>>| delta.is_none_or(|delta| delta.tell(actions));
+            match wire.and_then(|wire| super::send_through(wire, tx, &send)) {
+                Some(true) => told = true,
+                taken => {
+                    return Transferred {
+                        told,
+                        stopped: Some(Stopped {
+                            at: place,
+                            refused: taken.is_some(),
+                        }),
                     }
-                    Some(false) => true,
-                    None => false,
-                };
-                return Transferred {
-                    told,
-                    stopped: Some(Stopped { at: place, refused }),
-                };
+                }
             }
-            first = past;
         }
         Transferred {
             told,
@@ -462,14 +469,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// through stops at its first place.
     /// The lap is ended by the `DeclareFinal` of the initial interest when its link owes one
     /// ([`Self::end_initial_interest`]).
-    // Out of line: a link brought up, a redeclare and the read that steps a face each transfer.
-    #[inline(never)]
     pub(super) fn transfer(&mut self, at: usize, tx: super::LinkTxOf<'_, C, L>) -> TurnEnd {
         if let Some(face) = self.transport.links.face_mut(&mut self.session.faces, at) {
             face.replay.lap_owed = false;
         }
         let refused = self
-            .transfer_rows(at, 0..self.sequence_len(), tx)
+            .transfer_rows(at, 0..usize::MAX, tx)
             .stopped
             .is_some_and(|stopped| stopped.refused);
         let end = if refused {
