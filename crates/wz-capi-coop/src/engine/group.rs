@@ -2423,6 +2423,8 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     /// Let the group's link go, the send half of its transport, which the row's send place owns,
     /// its holder the caller: what the driver is handed after it is lost with the link. A link let
     /// go of already stays so.
+    // Out of line: each loss and leave of a group inlined the let go of its link.
+    #[inline(never)]
     pub(super) fn close_link(&self) {
         if let Some(mut link) = self.link {
             link.let_go();
