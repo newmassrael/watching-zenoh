@@ -49,8 +49,7 @@ use crate::prelude::*;
 use crate::pubsub::{PlainPublisher, PublisherQos};
 use crate::query::PlainQueryable;
 use crate::result::{
-    ZResult, Z_ERR_GENERIC, Z_ERR_INVALID, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_ERR_TRANSPORT_TX_FAILED,
-    Z_OK,
+    ZResult, Z_ERR_GENERIC, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_ERR_TRANSPORT_TX_FAILED, Z_OK,
 };
 use crate::session::EngineHold;
 use crate::write_filter::PicoSession;
@@ -443,8 +442,9 @@ unsafe fn let_go_cache_answer(context: *mut c_void) {
 
 impl Block {
     /// Begin an advanced publisher on `keyexpr`: what can be refused without a declaration is
-    /// refused first (an `@adv` key no peer could take, `Z_ERR_INVALID`; a ring with no room for a
-    /// cache, `Z_ERR_SYSTEM_OUT_OF_MEMORY`), then its plain publisher is declared with `declared`
+    /// refused first (an `@adv` key no peer could take, `Z_ERR_INVALID` where the build has the
+    /// outbound key gate, which judges it as it judges the publisher's own key; a ring with no room
+    /// for a cache, `Z_ERR_SYSTEM_OUT_OF_MEMORY`), then its plain publisher is declared with `declared`
     /// (`Z_ERR_GENERIC` refused). Answers the publisher, the block with nothing declared beside it,
     /// and the cache [`Self::declare_rest`] declares the queryable of, with the `@adv` key the rest
     /// is declared on written in `adv_keyexpr`: the rest needs the publisher's place, which its
@@ -477,8 +477,7 @@ impl Block {
         write_adv_keyexpr(&mut *adv_keyexpr, u32::MAX);
         // A key longer than a session stores is one no session would declare.
         let widest = adv_keyexpr.finish().map_err(|_| Z_ERR_GENERIC)?;
-        wz_session_core::keyexpr_canon::check_outbound_keyexpr_pico_safe(widest)
-            .map_err(|_| Z_ERR_INVALID)?;
+        crate::keyexpr::pico_safe_key(widest)?;
         let cache = match options.cache {
             Some(config) => {
                 Some(cache_of(session.engine, config).ok_or(Z_ERR_SYSTEM_OUT_OF_MEMORY)?)
