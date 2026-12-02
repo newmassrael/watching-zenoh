@@ -15052,7 +15052,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 let names = undeclared
                     .retraction
                     .as_ref()
-                    .map(|retraction| retraction.names());
+                    .and_then(|retraction| retraction.names());
                 core.retract_at(place, retraction_of(row.table, id, names), links, tx);
                 core.retract_keyexpr(keyexpr_place, undeclared.keyexpr, tx);
                 core.retract_keyexpr(named_place, undeclared.named, tx);
