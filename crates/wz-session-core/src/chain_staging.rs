@@ -225,7 +225,7 @@ pub trait ChainStaging<const SLOTS: usize, const CAP: usize> {
     fn available(&self) -> usize;
 
     /// Whether a chain that starts now finds a buffer: the one question a reader that can leave
-    /// a fragment unread asks before it is ingested (`ReassemblyDispatcher::start_waits_for_buffer`).
+    /// a fragment unread asks before it is ingested (`ReassemblyDispatcher::plan`).
     /// Provided by [`Self::available`]; an arena whose count is a walk answers it with a walk
     /// that stops at the first free buffer. Out of line, as an arena's own answer is: the reader
     /// and the face that holds a fragment for a buffer each ask it.
