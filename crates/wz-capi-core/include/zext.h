@@ -16,7 +16,9 @@
  * the build's config.h states that capability with (WZ_FEATURE_*, or one of
  * zenoh-pico's Z_FEATURE_* switches), so the header declares what the library
  * it is installed with exports: a call of a door that library does not have
- * fails to compile rather than to link.
+ * fails to compile rather than to link. Only the functions are guarded; the
+ * types and constants they take stay declared in every build, so leaving a
+ * capability out removes functions and changes no type.
  *
  * SIZED STRUCTS. Each struct a door writes into the program's memory, and the
  * counts and the tables of calls the doors read from it, starts with size_t
@@ -1400,6 +1402,7 @@ typedef struct {
 #if defined(WZ_FEATURE_SWITCH_DOORS) && WZ_FEATURE_SWITCH_DOORS == 1
 z_result_t zext_link_set_from_slots(const uint8_t *slots, size_t count,
                                       zext_link_set_t *out);
+#endif
 
 /* The upstream calls, each limited to the links of the set links names: an
  * entity is declared to the nodes behind those links only and hears and
@@ -1417,7 +1420,8 @@ z_result_t zext_link_set_from_slots(const uint8_t *slots, size_t count,
  * of its links. Otherwise what the upstream call answers. A publisher's set is
  * kept by the session with the publisher, and every put and delete of it that
  * states no set of its own goes by it. */
-#if defined(Z_FEATURE_QUERY) && Z_FEATURE_QUERY == 1 && \
+#if defined(WZ_FEATURE_SWITCH_DOORS) && WZ_FEATURE_SWITCH_DOORS == 1 && \
+    defined(Z_FEATURE_QUERY) && Z_FEATURE_QUERY == 1 && \
     defined(Z_FEATURE_QUERYABLE) && Z_FEATURE_QUERYABLE == 1 && \
     defined(Z_FEATURE_LIVELINESS) && Z_FEATURE_LIVELINESS == 1
 z_result_t zext_declare_publisher_on_links(
@@ -1495,6 +1499,7 @@ typedef struct zext_admission_retry_t {
  * it, and the call answers ZEXT_ERR_UNSUPPORTED; a link offered the put
  * earlier in the same pass keeps what it took. A chain the queue holds whole
  * is offered as a frame is. */
+#if defined(WZ_FEATURE_SWITCH_DOORS) && WZ_FEATURE_SWITCH_DOORS == 1
 z_result_t zext_put_with_retry(const z_loaned_session_t *session,
                                const z_loaned_keyexpr_t *keyexpr,
                                z_moved_bytes_t *payload,
@@ -1535,6 +1540,7 @@ z_result_t zext_declare_keyexpr_on_links(const z_loaned_session_t *session,
                                            z_owned_keyexpr_t *declared,
                                            const z_loaned_keyexpr_t *keyexpr,
                                            const zext_link_set_t *links);
+#endif
 
 /* A publisher's or a querier's write filter answered link by link, as
  * zext_publisher_get_matching_links and zext_querier_get_matching_links
@@ -1562,7 +1568,8 @@ typedef struct zext_matching_links_t {
  * struct_size short of the struct; Z_ERR_SESSION_CLOSED once the entity's
  * session is closed; ZEXT_ERR_UNSUPPORTED for an engine that answers no
  * link apart. A refusal writes nothing. */
-#if defined(Z_FEATURE_QUERY) && Z_FEATURE_QUERY == 1 && \
+#if defined(WZ_FEATURE_SWITCH_DOORS) && WZ_FEATURE_SWITCH_DOORS == 1 && \
+    defined(Z_FEATURE_QUERY) && Z_FEATURE_QUERY == 1 && \
     defined(Z_FEATURE_QUERYABLE) && Z_FEATURE_QUERYABLE == 1 && \
     defined(Z_FEATURE_LIVELINESS) && Z_FEATURE_LIVELINESS == 1
 z_result_t zext_publisher_get_matching_links(
@@ -1587,7 +1594,8 @@ typedef struct zext_entity_links_t {
  * of the struct; Z_ERR_SESSION_CLOSED once the entity's session is closed;
  * ZEXT_ERR_UNSUPPORTED for an engine that keeps no set. A refusal writes
  * nothing. */
-#if defined(Z_FEATURE_QUERY) && Z_FEATURE_QUERY == 1 && \
+#if defined(WZ_FEATURE_SWITCH_DOORS) && WZ_FEATURE_SWITCH_DOORS == 1 && \
+    defined(Z_FEATURE_QUERY) && Z_FEATURE_QUERY == 1 && \
     defined(Z_FEATURE_QUERYABLE) && Z_FEATURE_QUERYABLE == 1 && \
     defined(Z_FEATURE_LIVELINESS) && Z_FEATURE_LIVELINESS == 1
 z_result_t zext_publisher_link_set(const z_loaned_publisher_t *publisher,
@@ -1609,8 +1617,10 @@ z_result_t zext_liveliness_token_link_set(
  * struct_size short of the struct; Z_ERR_INVALID for a key that holds no
  * declaration (a view, a key made with no session, an entity's key). A
  * refusal writes nothing. */
+#if defined(WZ_FEATURE_SWITCH_DOORS) && WZ_FEATURE_SWITCH_DOORS == 1
 z_result_t zext_keyexpr_link_set(const z_loaned_keyexpr_t *keyexpr,
                                    zext_entity_links_t *out);
+#endif
 
 /* A table of a config that gives an entity its set when the call that
  * declares it states none (its upstream call, or a *_on_links door handed a
@@ -1641,10 +1651,11 @@ typedef struct zext_entity_links_row_t {
   zext_link_set_t links;
 } zext_entity_links_row_t;
 
+#if defined(WZ_FEATURE_SWITCH_DOORS) && WZ_FEATURE_SWITCH_DOORS == 1
 z_result_t zext_config_entity_links(z_loaned_config_t *config,
                                       const zext_entity_links_row_t *rows,
                                       size_t count);
-#endif /* WZ_FEATURE_SWITCH_DOORS */
+#endif
 
 /* ---- A closed key set (key-set-closed) ---------------------------------- */
 
@@ -3636,7 +3647,9 @@ typedef struct zext_moved_message_payload_t {
 z_result_t zext_payload_schema_from_descriptor_set(
     zext_owned_payload_schema_t *this_, const uint8_t *bytes, size_t len,
     z_owned_string_t *refusal);
-#if defined(WZ_FEATURE_PROTO_TEXT) && WZ_FEATURE_PROTO_TEXT == 1
+#endif
+#if defined(WZ_FEATURE_MESSAGE_PAYLOAD) && WZ_FEATURE_MESSAGE_PAYLOAD == 1 && \
+    defined(WZ_FEATURE_PROTO_TEXT) && WZ_FEATURE_PROTO_TEXT == 1
 /* Read every file (each with what it imports) into a schema, in a build with
  * proto-text. As above, and refusal holds the text reader's diagnostic;
  * Z_ERR_NULL also for NULL files with a count, or a file with a NULL name or
@@ -3646,6 +3659,7 @@ z_result_t zext_payload_schema_new(zext_owned_payload_schema_t *this_,
                                      size_t file_count,
                                      z_owned_string_t *refusal);
 #endif
+#if defined(WZ_FEATURE_MESSAGE_PAYLOAD) && WZ_FEATURE_MESSAGE_PAYLOAD == 1
 const zext_loaned_payload_schema_t *zext_payload_schema_loan(
     const zext_owned_payload_schema_t *this_);
 zext_moved_payload_schema_t *zext_payload_schema_move(
@@ -3654,6 +3668,7 @@ void zext_payload_schema_drop(zext_moved_payload_schema_t *this_);
 void zext_internal_payload_schema_null(zext_owned_payload_schema_t *this_);
 bool zext_internal_payload_schema_check(
     const zext_owned_payload_schema_t *this_);
+#endif
 
 /* How a payload is made: storage_len bytes at storage (NULL when the size is
  * 0), at least zext_message_payload_storage_size(fields, bytes), the
@@ -3667,6 +3682,7 @@ typedef struct zext_message_payload_options_t {
 } zext_message_payload_options_t;
 
 /* No storage, no value and no byte. */
+#if defined(WZ_FEATURE_MESSAGE_PAYLOAD) && WZ_FEATURE_MESSAGE_PAYLOAD == 1
 void zext_message_payload_options_default(
     zext_message_payload_options_t *this_);
 
@@ -3782,7 +3798,7 @@ void zext_internal_message_payload_null(
     zext_owned_message_payload_t *this_);
 bool zext_internal_message_payload_check(
     const zext_owned_message_payload_t *this_);
-#endif /* WZ_FEATURE_MESSAGE_PAYLOAD */
+#endif
 
 /* ================================================ the most memory a session holds
  *
@@ -4220,13 +4236,6 @@ z_result_t zext_session_region_state(const void *base,
 #define ZEXT_INTERFACE_MAJOR 1
 #define ZEXT_INTERFACE_MINOR 3
 
-#if (defined(WZ_FEATURE_E2E_SENDER) && WZ_FEATURE_E2E_SENDER == 1) || \
-    (defined(WZ_FEATURE_E2E_RECEIVER) && WZ_FEATURE_E2E_RECEIVER == 1) || \
-    (defined(WZ_FEATURE_E2E_SUPERVISION) && \
-    WZ_FEATURE_E2E_SUPERVISION == 1) || (defined(WZ_FEATURE_INSTANCE_KEY) && \
-    WZ_FEATURE_INSTANCE_KEY == 1) || (defined(WZ_FEATURE_MESSAGE_CATALOG) && \
-    WZ_FEATURE_MESSAGE_CATALOG == 1) || (defined(WZ_FEATURE_REPLAY_CACHE) && \
-    WZ_FEATURE_REPLAY_CACHE == 1)
 typedef struct zext_interface_version_t {
     uint32_t struct_size;
     uint16_t major;
@@ -4234,7 +4243,15 @@ typedef struct zext_interface_version_t {
 } zext_interface_version_t;
 
 /* Z_OK; Z_ERR_NULL for a NULL out; Z_EINVAL as above. */
+#if (defined(WZ_FEATURE_E2E_SENDER) && WZ_FEATURE_E2E_SENDER == 1) || \
+    (defined(WZ_FEATURE_E2E_RECEIVER) && WZ_FEATURE_E2E_RECEIVER == 1) || \
+    (defined(WZ_FEATURE_E2E_SUPERVISION) && \
+    WZ_FEATURE_E2E_SUPERVISION == 1) || (defined(WZ_FEATURE_INSTANCE_KEY) && \
+    WZ_FEATURE_INSTANCE_KEY == 1) || (defined(WZ_FEATURE_MESSAGE_CATALOG) && \
+    WZ_FEATURE_MESSAGE_CATALOG == 1) || (defined(WZ_FEATURE_REPLAY_CACHE) && \
+    WZ_FEATURE_REPLAY_CACHE == 1)
 z_result_t zext_interface_version(zext_interface_version_t *out);
+#endif
 
 #define ZEXT_REPLAY_SHAPE_FRAME_PER_SAMPLE 0 /* one reply per frame */
 #define ZEXT_REPLAY_SHAPE_SEGMENTED 1        /* a frame as its pieces */
@@ -4263,7 +4280,14 @@ typedef struct zext_session_facts_t {
     size_t querier_max_pending_queries;
     size_t replay_depth_max;
 } zext_session_facts_t;
-#if defined(Z_FEATURE_QUERY) && Z_FEATURE_QUERY == 1
+#if ((defined(WZ_FEATURE_E2E_SENDER) && WZ_FEATURE_E2E_SENDER == 1) || \
+    (defined(WZ_FEATURE_E2E_RECEIVER) && WZ_FEATURE_E2E_RECEIVER == 1) || \
+    (defined(WZ_FEATURE_E2E_SUPERVISION) && \
+    WZ_FEATURE_E2E_SUPERVISION == 1) || (defined(WZ_FEATURE_INSTANCE_KEY) && \
+    WZ_FEATURE_INSTANCE_KEY == 1) || (defined(WZ_FEATURE_MESSAGE_CATALOG) && \
+    WZ_FEATURE_MESSAGE_CATALOG == 1) || (defined(WZ_FEATURE_REPLAY_CACHE) && \
+    WZ_FEATURE_REPLAY_CACHE == 1)) && defined(Z_FEATURE_QUERY) && \
+    Z_FEATURE_QUERY == 1
 z_result_t zext_interface_session_facts(const z_loaned_session_t *session,
                                           zext_session_facts_t *out);
 #endif
@@ -4283,6 +4307,13 @@ typedef struct zext_runtime_facts_t {
     size_t message_catalog_entries;
     size_t e2e_supervised_streams;
 } zext_runtime_facts_t;
+#if (defined(WZ_FEATURE_E2E_SENDER) && WZ_FEATURE_E2E_SENDER == 1) || \
+    (defined(WZ_FEATURE_E2E_RECEIVER) && WZ_FEATURE_E2E_RECEIVER == 1) || \
+    (defined(WZ_FEATURE_E2E_SUPERVISION) && \
+    WZ_FEATURE_E2E_SUPERVISION == 1) || (defined(WZ_FEATURE_INSTANCE_KEY) && \
+    WZ_FEATURE_INSTANCE_KEY == 1) || (defined(WZ_FEATURE_MESSAGE_CATALOG) && \
+    WZ_FEATURE_MESSAGE_CATALOG == 1) || (defined(WZ_FEATURE_REPLAY_CACHE) && \
+    WZ_FEATURE_REPLAY_CACHE == 1)
 z_result_t zext_interface_runtime_facts(zext_runtime_facts_t *out);
 
 /* Where the bytes of a payload are, in place: the library keeps a payload in
