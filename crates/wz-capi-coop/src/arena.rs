@@ -4939,8 +4939,9 @@ mod tests {
         plan.holding_cells(asked).expect("the cells fit");
         plan.holding_cells(asked).expect("held already");
         let parts: alloc::vec::Vec<_> = plan.rows().map(ArenaRow::part).collect();
-        // Where links run as tasks the session's gate table is laid out with the actions' cells.
-        let gate_table: &[&str] = if cfg!(wz_round) {
+        // Where links run as tasks the session's gate table is laid out with the actions' cells,
+        // unless the tables take their memory on use, whose gate table the open takes of the heap.
+        let gate_table: &[&str] = if cfg!(all(wz_round, not(wz_on_use))) {
             &["link row gates"]
         } else {
             &[]
