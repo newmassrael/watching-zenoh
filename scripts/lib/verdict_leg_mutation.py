@@ -190,6 +190,23 @@ SOURCE = Path("crates/wz-capture/src/report.rs")
 BACKUP_DIR = artifact("crates/target/verdict-mutation")
 BACKUP_SUFFIX = ".pristine"
 
+# The test that killed each mutant when it was last asked, by cargo's own rerun words
+# (`--killers-from` writes it from a run's log). A mutant asks its prior killer ALONE before its
+# suite: one failing test is a kill whichever test it is, so the verdict is the suite's, and a kill
+# that one test settles costs that test instead of every test of the leg's crates (313 to 455 s
+# for each of the slowest ten mutants). A row that no longer kills, names a renamed test or a target this cannot
+# select, or is missing, falls back to the suite exactly as if there were no table.
+KILLERS = Path(__file__).resolve().parent / "verdict_leg_killers.tsv"
+# cargo's words for the test binary that failed: to rerun pass `-p wz-capture --lib`.
+RERUN = re.compile(r"to rerun pass `(?P<args>[^`]+)`")
+# The evidence line of a kill as `kill_line` writes it, after a hosted log's timestamp or not.
+KILL_LINE = re.compile(
+    r"^(?:\d{4}-\d\d-\d\dT\S+Z)?\s+(?P<mutant>.+?) \[(?P<op>[a-z]+)\]: killed by .*?"
+    r" — killer `(?P<test>[^`]+)` via `(?P<rerun>[^`]+)`"
+)
+#: `(cargo rerun arguments, test name)`: one test, and the binary cargo says it is in.
+Killer = tuple[str, str]
+
 
 def backup_name(rel: str) -> str:
     """The file name this tool holds `rel`'s pristine bytes under.
@@ -1436,6 +1453,70 @@ def selftest() -> int:
                     f"\n{child.stderr[-800:]}"
                 )
 
+    # The prior killer: the table's shape, cargo's rerun words, what can be asked alone, and the
+    # evidence line read back into the row it came from.
+    table = {
+        ("GapsForced", "sever"): ("-p wz-replay --test live", "live::a_gap"),
+        ("p/q", "predicate"): ("-p a --lib", "t"),
+    }
+    if read_killers("# prose\n\n" + format_killers(table)) != table:
+        failures.append("  killers: the table does not survive its own round trip")
+    for bad in ("a\tb\tc\n", "a\tb\t\td\n", "a\tb\tc\td\na\tb\te\tf\n"):
+        try:
+            read_killers(bad)
+            failures.append(f"  killers: accepted {bad!r}")
+        except ValueError:
+            pass
+    cargo_out = "test x ... FAILED\nerror: test failed, to rerun pass `-p wz-capture --lib`\n"
+    if rerun_of(cargo_out) != "-p wz-capture --lib" or rerun_of("ok") is not None:
+        failures.append("  killers: rerun words not read from cargo's failure line")
+    if rerun_of(cargo_out + cargo_out.replace("--lib", "--test live")) is not None:
+        failures.append("  killers: two failing binaries read as one killer")
+    for rerun, want in (
+        ("-p wz-capture --lib", ("wz-capture", ["--lib"])),
+        ("-p wz-replay --test live", ("wz-replay", ["--test", "live"])),
+        ("-p wz-capture --doc", None),
+        ("--lib", None),
+        ("-p a -p b --lib", None),
+        ("-p a", None),
+    ):
+        if replay_args(rerun) != want:
+            failures.append(f"  killers: {rerun!r} read as {replay_args(rerun)}, expected {want}")
+    every = ["wz-analyze", "wz-capture", "wz-replay"]
+    for prior, start, want in (
+        (("-p wz-capture --lib", "t"), ["wz-capture"], (["wz-capture"], ["--lib", "--", "--exact", "t"])),
+        (
+            ("-p wz-replay --test live", "t"),
+            ["wz-capture"],
+            (every, ["--test", "live", "--", "--exact", "t"]),
+        ),
+        (("-p elsewhere --lib", "t"), ["wz-capture"], None),
+        (("-p wz-capture --doc", "t"), ["wz-capture"], None),
+        (None, ["wz-capture"], None),
+    ):
+        if first_ask(prior, start, every) != want:
+            failures.append(f"  killers: {prior} from {start} asked as {first_ask(prior, start, every)}")
+    killed = (
+        "failures:\n    report::tests::b\n    report::tests::a\n\n"
+        "error: test failed, to rerun pass `-p wz-capture --lib`"
+    )
+    found = ("-p wz-capture --lib", "report::tests::a")
+    for prior, alone, says in (
+        (found, True, ", the prior killer, asked alone"),
+        (None, False, ", no prior killer"),
+        (found, False, ", the prior killer, found by the suite"),
+        (("-p wz-capture --lib", "report::tests::z"), False, ", not the prior killer `report::tests::z`"),
+    ):
+        line = kill_line(
+            "drops.any/frames", "predicate", killed, ["wz-capture"], prior, alone, " [build 1.0s, run 2.0s]"
+        )
+        if says not in line or killers_from(["2026-12-01T20:53:06.8266651Z " + line, line]) != {
+            ("drops.any/frames", "predicate"): found
+        }:
+            failures.append(f"  killers: the evidence line {line!r} does not name its killer")
+    if killers_from([kill_line("X", "sever", "failures:\n    t\n\n", ["a"], None, False, "")]):
+        failures.append("  killers: a kill with no rerun words recorded a killer")
+
     if failures:
         print("verdict-leg mutation selftest: FAIL", file=sys.stderr)
         for f in failures:
@@ -1451,7 +1532,8 @@ def selftest() -> int:
         f"and {len(_spellings)} backup-name spelling(s) in "
         f"{len(_encoders)} encoder(s), so no guard can read a name nothing writes; "
         f"and {len(narrowing)} accessor-type narrowing case(s); and "
-        f"{len(interrupt_arms)} signal arm(s), the unguarded one leaving its mutant"
+        f"{len(interrupt_arms)} signal arm(s), the unguarded one leaving its mutant; "
+        "and the prior-killer table read, written and asked"
     )
     return 0
 
@@ -1568,8 +1650,11 @@ def timing_note() -> str:
     return f" [build {LAST['build']:.1f}s, run {LAST['run']:.1f}s]"
 
 
-def run_suite(packages: list[str]) -> tuple[str, str]:
+def run_suite(packages: list[str], selection: list[str] | None = None) -> tuple[str, str]:
     """`(verdict, output)` where verdict is `green` / `red` / `uncompilable`.
+
+    `selection` narrows the RUN to those cargo arguments (one prior killer); the build is of
+    every target of `packages` either way, so a mutant that does not build is told the same.
 
     The three are told apart deliberately. `cargo test` exits non-zero for a
     failing test and for a source that does not build, and reading the second as
@@ -1627,7 +1712,7 @@ def run_suite(packages: list[str]) -> tuple[str, str]:
         if "could not compile" in built_out or "error: linking with" in built_out:
             return "uncompilable", built_out
         return "unrun", built_out
-    done = cargo([], "run")
+    done = cargo(selection or [], "run")
     if done is None:
         return "hung", f"no result within {RUN_TIMEOUT_S}s"
     out = done.stdout + done.stderr
@@ -1652,6 +1737,149 @@ def run_suite(packages: list[str]) -> tuple[str, str]:
     if "test result:" not in out:
         return "unrun", out
     return "red", out
+
+
+def read_killers(text: str) -> dict[tuple[str, str], Killer]:
+    """`mutant<TAB>operator<TAB>rerun arguments<TAB>test` per line; `#` and blank lines are prose."""
+    table: dict[tuple[str, str], Killer] = {}
+    for number, line in enumerate(text.splitlines(), 1):
+        if not line.strip() or line.startswith("#"):
+            continue
+        fields = line.split("\t")
+        if len(fields) != 4 or not all(field.strip() for field in fields):
+            raise ValueError(f"killers line {number} is not mutant<TAB>operator<TAB>rerun<TAB>test")
+        key = (fields[0], fields[1])
+        if key in table:
+            raise ValueError(f"killers line {number} repeats {key}")
+        table[key] = (fields[2], fields[3])
+    return table
+
+
+def format_killers(table: dict[tuple[str, str], Killer]) -> str:
+    return "".join(
+        f"{mutant}\t{op}\t{rerun}\t{test}\n" for (mutant, op), (rerun, test) in sorted(table.items())
+    )
+
+
+def rerun_of(output: str) -> str | None:
+    """The one failing binary's rerun arguments; None when cargo names none or several."""
+    found = RERUN.findall(output)
+    return found[0] if len(found) == 1 else None
+
+
+def replay_args(rerun: str) -> tuple[str, list[str]] | None:
+    """The package and the target selection of a rerun hint, or None for one this cannot select
+    (a doc test, whose names are not single words, or arguments it does not know)."""
+    words = rerun.split()
+    package: str | None = None
+    selection: list[str] = []
+    at = 0
+    while at < len(words):
+        word = words[at]
+        if word == "-p" and at + 1 < len(words) and package is None:
+            package = words[at + 1]
+            at += 2
+        elif word in ("--lib", "--bins", "--tests"):
+            selection.append(word)
+            at += 1
+        elif word in ("--bin", "--test") and at + 1 < len(words):
+            selection += [word, words[at + 1]]
+            at += 2
+        else:
+            return None
+    return (package, selection) if package and selection else None
+
+
+def first_ask(
+    prior: Killer | None, start: list[str], packages: list[str]
+) -> tuple[list[str], list[str]] | None:
+    """The packages to build and the arguments that run `prior` alone, or None to ask the suite.
+
+    Built over a set the suite asks anyway (`start`, or every package), never the killer's package
+    alone: a different set of packages resolves features differently, and the mutant would be built
+    a second time for the suite that may follow."""
+    parsed = replay_args(prior[0]) if prior else None
+    if prior is None or parsed is None:
+        return None
+    package, selection = parsed
+    pkgs = start if package in start else packages if package in packages else None
+    if pkgs is None:
+        return None
+    return pkgs, [*selection, "--", "--exact", prior[1]]
+
+
+def ask_prior(prior: Killer | None, start: list[str], packages: list[str]) -> tuple[list[str], str] | None:
+    """`(packages, output)` when the prior killer, asked alone, fails; None otherwise.
+
+    Anything but a red -- the test passed alone, no longer exists, or its target did not build or
+    start -- proves nothing about the mutant, and the caller asks the suite as if no killer were
+    known. So a mutant that survives has always run the whole suite."""
+    first = first_ask(prior, start, packages)
+    if first is None:
+        return None
+    pkgs, selection = first
+    verdict, output = run_suite(pkgs, selection)
+    return (pkgs, output) if verdict == "red" else None
+
+
+def kill_line(
+    mutant: str,
+    op: str,
+    output: str,
+    ran: list[str],
+    prior: Killer | None,
+    alone: bool,
+    note: str,
+) -> str:
+    """The evidence line of a kill. It names the killer (the first failing test, and cargo's words
+    for its binary), which `--killers-from` reads back into the table, and whether it was the
+    prior one."""
+    names = failing_tests(output)
+    rerun = rerun_of(output)
+    killer = (rerun, names[0]) if rerun and names else None
+    line = (
+        f"  {mutant} [{op}]: killed by {len(names)} test(s) in {' '.join(ran)}"
+        + (f" (e.g. {names[0]})" if names else "")
+    )
+    if killer is None:
+        line += " — no one failing test binary named, so no killer recorded"
+    else:
+        line += f" — killer `{killer[1]}` via `{killer[0]}`"
+        if alone:
+            line += ", the prior killer, asked alone"
+        elif prior is None:
+            line += ", no prior killer"
+        elif prior == killer:
+            line += ", the prior killer, found by the suite"
+        else:
+            line += f", not the prior killer `{prior[1]}`"
+    return line + note
+
+
+def killers_from(lines: typing.Iterable[str]) -> dict[tuple[str, str], Killer]:
+    """The killers that kill lines name, the last line of a mutant winning."""
+    table: dict[tuple[str, str], Killer] = {}
+    for line in lines:
+        found = KILL_LINE.search(line)
+        if found:
+            table[(found["mutant"], found["op"])] = (found["rerun"], found["test"])
+    return table
+
+
+def write_killers(logs: list[str]) -> int:
+    """Fold the kill lines of `logs` into the table; a mutant the logs do not name keeps its row."""
+    fresh = killers_from(
+        line for log in logs for line in Path(log).read_text(encoding="utf-8", errors="replace").splitlines()
+    )
+    if not fresh:
+        print("verdict-leg mutation: the logs hold no kill line naming its killer", file=sys.stderr)
+        return 1
+    text = KILLERS.read_text(encoding="utf-8") if KILLERS.is_file() else ""
+    table = {**read_killers(text), **fresh}
+    header = [line for line in text.splitlines(keepends=True) if line.startswith("#")]
+    KILLERS.write_text("".join(header) + format_killers(table), encoding="utf-8")
+    print(f"verdict-leg mutation: {KILLERS.name}: {len(fresh)} of {len(table)} killer(s) from the logs")
+    return 0
 
 
 def failing_tests(output: str) -> list[str]:
@@ -1683,13 +1911,17 @@ def main() -> int:
             # rather than about the tree. Cheap, needs no build, and it is what
             # would have caught this gate reaching one predicate out of six.
             return selftest()
+        elif arg == "--killers-from" and argv:
+            # Not a sweep: folds a run's kill lines into the committed table.
+            return write_killers(argv)
         elif arg == "--interrupt-probe" and len(argv) == 3:
             # The selftest's child (`interrupt_probe`); not an operator mode.
             path, signame, mode = argv
             return interrupt_probe(Path(path), signame, mode == "guarded")
         else:
             print(
-                f"usage: {Path(sys.argv[0]).name} [--only VARIANT] [--selftest]",
+                f"usage: {Path(sys.argv[0]).name} [--only VARIANT] [--selftest] "
+                "[--killers-from LOG...]",
                 file=sys.stderr,
             )
             return 2
@@ -1924,6 +2156,13 @@ def main() -> int:
     if blocked:
         return 1
 
+    try:
+        killers = read_killers(KILLERS.read_text(encoding="utf-8")) if KILLERS.is_file() else {}
+    except ValueError as error:
+        print(f"verdict-leg mutation: FAIL — {KILLERS.name}: {error}", file=sys.stderr)
+        return 1
+    by_prior = 0
+
     backup_dir.mkdir(parents=True, exist_ok=True)
     for rel, bk in backup_of.items():
         shutil.copy2(REPO_ROOT / rel, bk)
@@ -1985,8 +2224,14 @@ def main() -> int:
                 # those without rebuilding the reader is most of this sweep's
                 # wall clock.
                 narrow = crates_for.get(variant) or packages
-                ran = narrow
-                verdict, output = run_suite(narrow)
+                prior = killers.get((variant, op_name))
+                alone = ask_prior(prior, narrow, packages)
+                if alone is not None:
+                    ran, output = alone
+                    verdict = "red"
+                else:
+                    ran = narrow
+                    verdict, output = run_suite(narrow)
                 if verdict == "green" and narrow != packages:
                     # ESCALATION, and it is what keeps the narrowing honest: a
                     # leg that survives its own crate might still be depended on
@@ -2015,13 +2260,10 @@ def main() -> int:
                     survivors.append((variant, op_name, survived_means))
                     print(f"  {variant} [{op_name}]: SURVIVED", flush=True)
                 else:
-                    names = failing_tests(output)
-                    evidence[(variant, op_name)] = names
+                    evidence[(variant, op_name)] = failing_tests(output)
+                    by_prior += alone is not None
                     print(
-                        f"  {variant} [{op_name}]: killed by {len(names)} "
-                        f"test(s) in {' '.join(ran)}"
-                        + (f" (e.g. {names[0]})" if names else "")
-                        + timing_note(),
+                        kill_line(variant, op_name, output, ran, prior, alone is not None, timing_note()),
                         flush=True,
                     )
 
@@ -2073,9 +2315,17 @@ def main() -> int:
             # to the full set before it is called a survivor.
             owner = crate_of(rel)
             first = [owner] if owner in packages and [owner] != packages else packages
-            verdict, output = run_suite(first)
-            if verdict == "green" and first != packages:
-                verdict, output = run_suite(packages)
+            prior = killers.get((label, "predicate"))
+            alone = ask_prior(prior, first, packages)
+            if alone is not None:
+                ran, output = alone
+                verdict = "red"
+            else:
+                ran = first
+                verdict, output = run_suite(first)
+                if verdict == "green" and first != packages:
+                    ran = packages
+                    verdict, output = run_suite(packages)
             note = timing_note()
             at.write_text(base, encoding="utf-8")
             if verdict == "uncompilable":
@@ -2104,14 +2354,9 @@ def main() -> int:
                     )
                     print(f"  {label} [predicate]: SURVIVED", flush=True)
             else:
-                names = failing_tests(output)
-                evidence[(label, "predicate")] = names
-                print(
-                    f"  {label} [predicate]: killed by {len(names)} test(s)"
-                    + (f" (e.g. {names[0]})" if names else "")
-                    + note,
-                    flush=True,
-                )
+                evidence[(label, "predicate")] = failing_tests(output)
+                by_prior += alone is not None
+                print(kill_line(label, "predicate", output, ran, prior, alone is not None, note), flush=True)
 
     finally:
         guard.restoring = True
@@ -2209,7 +2454,8 @@ def main() -> int:
 
     print(
         f"  cargo time: {SPENT['build']:.0f}s building and {SPENT['run']:.0f}s "
-        f"running tests over {SPENT['suites']} suite run(s)",
+        f"running tests over {SPENT['suites']} suite run(s); {by_prior} of "
+        f"{len(evidence)} mutant(s) killed by their prior killer asked alone",
         flush=True,
     )
     least = min(len(v) for v in evidence.values()) if evidence else 0
