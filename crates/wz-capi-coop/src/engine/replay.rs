@@ -65,7 +65,7 @@ use wz_runtime_coop::ClockSource;
 #[cfg(any(wz_interest_answer, feature = "listen"))]
 use wz_session_core::extbound::INITIAL_INTEREST_ID;
 use wz_session_core::link_life::LinkPhase;
-use wz_session_core::link_restriction::RowLinks;
+use wz_session_core::link_restriction::{FaceLink, RowLinks};
 use wz_session_core::replay_cursor::{Insertion, Removal, ReplayCursor};
 use wz_session_core::replay_pacing::{RefusalStep, ReplayPacing};
 use wz_session_core::row_callback::ListenerKind;
@@ -120,7 +120,7 @@ struct Turn {
     end: Option<Delta<'static>>,
 }
 
-/// What a transfer of a range of places did ([`Core::transfer_rows`]).
+/// What a transfer of a range of places did ([`transfer_rows`]).
 #[derive(Clone, Copy)]
 struct Transferred {
     /// Whether the link took any declaration of it, a place with nothing to send counting as
@@ -416,78 +416,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         held_before(super::tables(&self.session.app), None)
     }
 
-    /// Tell the peer of the face at `at` the declarations at `places` in the replay's order, then
-    /// `end` when there is one, through the link's wire `tx` ([`super::send_through`]), each read
-    /// off its row as it is sent: the one loop of every transfer, a lap's of the whole sequence and a
-    /// paced turn's of its burst alike, over the tables in [`ORDER`] ([`Scan`]), with one send for
-    /// every change it tells. A place with nothing to send, and a declaration whose links do not
-    /// admit the face, count as taken: the latter's retraction is not told to the face either
-    /// (`fan_out`). One stop rule: the transfer ends at the first change the link does not take,
-    /// refused or with no wire to go through (at once while the face holds no link); the places
-    /// end at the last declaration the tables hold, so a lap names no length.
-    fn transfer_rows(
-        &self,
-        at: usize,
-        places: Range<usize>,
-        mut end: Option<Delta<'static>>,
-        tx: super::LinkTxOf<'_, C, L>,
-    ) -> Transferred {
-        let Some((wire, link)) = self.session.faces.place(at).and_then(|place| {
-            let wire = place.face.link.wire()?;
-            Some((wire, link_sets::face_link(place.row)))
-        }) else {
-            return Transferred {
-                told: false,
-                stopped: Some(Stopped {
-                    at: places.start,
-                    refused: false,
-                }),
-            };
-        };
-        let tables = super::tables(&self.session.app);
-        let mut scan = Scan::new(tables);
-        let mut told = false;
-        let mut place = places.start;
-        let mut last = places.end;
-        loop {
-            // The change at `place`: the declaration there, none for a place with nothing to
-            // send, and the end once the places are told.
-            let delta = if place < last {
-                let Some(declared) = scan.at(place) else {
-                    // Past the last declaration the tables hold.
-                    last = place;
-                    continue;
-                };
-                declared
-                    .filter(|declared| tables.links_of(*declared).admits(link))
-                    .and_then(|declared| declared_value(tables, declared))
-            } else {
-                let Some(end) = end.take() else {
-                    return Transferred {
-                        told,
-                        stopped: None,
-                    };
-                };
-                Some(end)
-            };
-            if let Some(delta) = &delta {
-                match super::send_through(wire, tx, delta) {
-                    Some(true) => told = true,
-                    taken => {
-                        return Transferred {
-                            told,
-                            stopped: Some(Stopped {
-                                at: place,
-                                refused: taken.is_some(),
-                            }),
-                        }
-                    }
-                }
-            }
-            place = place.saturating_add(1);
-        }
-    }
-
     /// The link of the face at `at` has been established: begin to tell its peer what the session
     /// holds, and send the first turn of it through the link's wire `tx` ([`Self::transfer`]);
     /// what that turn leaves of the link. In a build that reaches no pace the first turn is the
@@ -521,7 +449,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
 
     /// One turn of the state transfer the face at `at` is owed, at `now_ms`, through the link's
     /// wire `tx`, when one is due ([`Replay::plan`]): the declarations of its places in the
-    /// replay's order ([`Self::transfer_rows`]), then, from the turn that leaves nothing owed, the
+    /// replay's order ([`transfer_rows`]), then, from the turn that leaves nothing owed, the
     /// `DeclareFinal` of the initial interest when the link owes it, as upstream's peer ends what
     /// it propagates to a new face with it. In a build that reaches no pace the one turn is the
     /// whole sequence, as upstream's reopen sends its whole cache of declarations (see the
@@ -539,21 +467,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         tx: super::LinkTxOf<'_, C, L>,
     ) -> TurnEnd {
         let pacing = self.session.replay_pacing;
-        let Some(turn) = self
-            .transport
-            .links
-            .face_mut(&mut self.session.faces, at)
-            .and_then(|face| face.replay.plan(now_ms, pacing))
-        else {
+        let tables = super::tables(&self.session.app);
+        // The face is reached once for the whole turn: its replay and its wire are fields apart,
+        // and the rows are read off the tables beside it.
+        let Some(held) = self.transport.links.place_mut(&mut self.session.faces, at) else {
             return TurnEnd::Kept;
         };
-        let done = self.transfer_rows(at, turn.places.clone(), turn.end, tx);
-        self.transport
-            .links
-            .face_mut(&mut self.session.faces, at)
-            .map_or(TurnEnd::Kept, |face| {
-                face.replay.end_turn(turn, done, now_ms, pacing)
-            })
+        let face = held.face;
+        let Some(turn) = face.replay.plan(now_ms, pacing) else {
+            return TurnEnd::Kept;
+        };
+        let link = link_sets::face_link(&*held.row);
+        let done = transfer_rows::<C, L>(
+            tables,
+            face.link.wire(),
+            link,
+            turn.places.clone(),
+            turn.end,
+            tx,
+        );
+        face.replay.end_turn(turn, done, now_ms, pacing)
     }
 
     /// The link of the face at `at` has just come up, its peer met as `peer_hat` says
@@ -1002,6 +935,76 @@ enum Place {
     Gone(usize),
 }
 
+/// Tell the peer of a face the declarations at `places` in the replay's order, then `end` when
+/// there is one, through the face's `wire` and the link's wire `tx` ([`super::send_through`]),
+/// each read off its row in `tables` as it is sent: the one loop of every transfer, a lap's of
+/// the whole sequence and a paced turn's of its burst alike, over the tables in [`ORDER`]
+/// ([`Scan`]), with one send for every change it tells. A place with nothing to send, and a
+/// declaration whose links do not admit the face's `link`, count as taken: the latter's
+/// retraction is not told to the face either (`fan_out`). One stop rule: the transfer ends at
+/// the first change the link does not take, refused or with no wire to go through (at once while
+/// the face holds no link); the places end at the last declaration the tables hold, so a lap
+/// names no length.
+fn transfer_rows<C: ClockSource + 'static, L: CoopLinks + 'static>(
+    tables: &super::CoopTables,
+    wire: Option<&super::FaceLink<C, L>>,
+    link: FaceLink,
+    places: Range<usize>,
+    mut end: Option<Delta<'static>>,
+    tx: super::LinkTxOf<'_, C, L>,
+) -> Transferred {
+    let Some(wire) = wire else {
+        return Transferred {
+            told: false,
+            stopped: Some(Stopped {
+                at: places.start,
+                refused: false,
+            }),
+        };
+    };
+    let mut scan = Scan::new(tables);
+    let mut told = false;
+    let mut place = places.start;
+    let mut last = places.end;
+    loop {
+        // The change at `place`: the declaration there, none for a place with nothing to send,
+        // and the end once the places are told.
+        let delta = if place < last {
+            let Some(declared) = scan.at(place) else {
+                // Past the last declaration the tables hold.
+                last = place;
+                continue;
+            };
+            declared
+                .filter(|declared| tables.links_of(*declared).admits(link))
+                .and_then(|declared| declared_value(tables, declared))
+        } else {
+            let Some(end) = end.take() else {
+                return Transferred {
+                    told,
+                    stopped: None,
+                };
+            };
+            Some(end)
+        };
+        if let Some(delta) = &delta {
+            match super::send_through(wire, tx, delta) {
+                Some(true) => told = true,
+                taken => {
+                    return Transferred {
+                        told,
+                        stopped: Some(Stopped {
+                            at: place,
+                            refused: taken.is_some(),
+                        }),
+                    }
+                }
+            }
+        }
+        place = place.saturating_add(1);
+    }
+}
+
 /// Tell `delta`, when there is one, to each face of `faces` that is up, through `tx`, where the
 /// face's replay is past `place` and the declaration's `links` admit the face's link, and move
 /// the replay of every face that is up by `place`: whether a face it was sent to refused it. The
@@ -1343,7 +1346,7 @@ mod tests {
                 }
             }
             // The transfer reads the row at each place off its table's slots in [`ORDER`]
-            // (`Core::transfer_rows`).
+            // (`transfer_rows`).
             let slots = tables.slots_of(lap_of(DeclaredTable::LivelinessSubscribers));
             assert_eq!(
                 slots.nth_live(0),

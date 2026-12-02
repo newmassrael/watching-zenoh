@@ -93,7 +93,7 @@ fn open_on_sets(router: &Router) -> crate::EngineHold<super::Engine> {
 /// so is it in the replay the face is told when its link comes up again; its retraction is told
 /// only where its declaration was. The CONTROL is the subscriber on every link, declared, replayed
 /// and retracted on the face. Turned red by a declaration or a replay that reads no set
-/// (`fan_out`, `Core::transfer_rows`), or a retraction told to a face its set does not admit
+/// (`fan_out`, `replay::transfer_rows`), or a retraction told to a face its set does not admit
 /// (`fan_out`'s link factor).
 #[cfg(feature = "link-sets")]
 #[test]
