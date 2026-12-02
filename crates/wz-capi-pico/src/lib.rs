@@ -553,6 +553,9 @@ pub mod link_cause;
 mod link_properties;
 // An entity limited to a set of links: wz doors (`zext.h`) of the unstable surface, refused
 // while the session's `entity-link-restriction` policy is off.
+// What a program reads of its session's links: wz doors (`zext.h`) of the unstable surface.
+#[cfg(feature = "switch-doors")]
+pub mod link_reads;
 #[cfg(feature = "switch-doors")]
 pub mod link_sets;
 #[cfg(feature = "liveliness")]
@@ -657,6 +660,7 @@ mod sim_world;
     feature = "session-memory",
     feature = "event-ring",
     feature = "segment-sender",
+    feature = "switch-doors",
     all(
         not(wz_additional_apart),
         any(

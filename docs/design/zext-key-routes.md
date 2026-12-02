@@ -204,8 +204,9 @@ z_result_t zext_querier_get_matching_links(const z_loaned_querier_t *querier,
   set that the filters do not ask; under `off`, every link of the set that is up.
 - The session's own entities are on no link: whether they count is the poll's `matching`, which
   stays the one answer for them.
-- `Z_OK`; `Z_ERR_NULL` for a NULL entity or struct; `Z_EINVAL` for a `struct_size` under the base;
-  `ZEXT_ERR_UNSUPPORTED` for an engine that keeps no per-link answer.
+- `Z_OK`; `Z_EINVAL` for a `struct_size` under the base and `Z_ERR_NULL` for a NULL struct, judged
+  first and writing nothing; `Z_ERR_NULL` for a NULL entity; `Z_ERR_SESSION_CLOSED` once the
+  entity's session is closed; `ZEXT_ERR_UNSUPPORTED` for an engine that keeps no per-link answer.
 
 **Both engines.** Each computes the per-link answer already, for `write-filter-scope = link`: the
 cooperative engine's `FilterMatch::declared_on` and `Reach` (`engine/filter_scope.rs`), the tokio

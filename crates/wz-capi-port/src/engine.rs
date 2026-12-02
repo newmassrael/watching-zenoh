@@ -25,7 +25,7 @@ use core::ops::Deref;
 
 use wz_session_core::declare_form::{InterestAsk, RetractionKey};
 use wz_session_core::face::{FaceEventSink, FaceLinkRow, FaceRowSink, FaceSnapshot, LinkTexts};
-use wz_session_core::link_restriction::LinkRestriction;
+use wz_session_core::link_restriction::{LinkRestriction, LinkSlot};
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::{PlainPutParams, PublishOptions};
 use wz_session_core::query_options::QueryOptionsOf;
@@ -1024,6 +1024,17 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
         Ok(())
     }
 
+    /// What write filter `filter` answers link by link ([`FilterLinks`]): on which of the links
+    /// that are up a peer declared what it counts on its key, and which of them a write of its
+    /// entity (a get, for a querier's) goes to now, the entity's set of links and the session's
+    /// `write-filter-scope` applied as a write applies them. `None` from an engine with no such
+    /// answer in this build, which is the provided answer, and for a filter the session does not
+    /// hold.
+    fn write_filter_links(&self, filter: FilterId) -> Option<FilterLinks> {
+        let _ = filter;
+        None
+    }
+
     /// [`Self::get`] limited to the links of `links`: asked of the nodes behind those links only. A
     /// set the engine cannot honour is refused as that statement ([`Refusal::NotHonoured`]), no leg
     /// is issued and `callback` is dropped.
@@ -1036,6 +1047,42 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
     ) -> Result<usize, Refusal> {
         LinksNotHonoured::unless_unrestricted(links)?;
         self.get(ask, fan, callback)
+    }
+}
+
+/// A write filter's answer link by link ([`SessionEngine::write_filter_links`]): a bit for each
+/// slot, as a set of links names a link by its slot, and a flag for the links no slot names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct FilterLinks {
+    /// The links whose peer declared what the filter counts on its key.
+    pub matching: u64,
+    /// Whether a link no slot names has such a peer.
+    pub matching_unnamed: bool,
+    /// The links a write of the filter's entity goes to now.
+    pub routed: u64,
+    /// Whether a write goes to a link no slot names.
+    pub routed_unnamed: bool,
+}
+
+impl FilterLinks {
+    /// Count the link of `slot`, `None` for one no slot names: whether its peer declared what the
+    /// filter counts, and whether a write goes to it.
+    pub fn note(&mut self, slot: Option<LinkSlot>, matching: bool, routed: bool) {
+        match slot {
+            Some(slot) => {
+                let bit = 1u64 << slot.get();
+                if matching {
+                    self.matching |= bit;
+                }
+                if routed {
+                    self.routed |= bit;
+                }
+            }
+            None => {
+                self.matching_unnamed |= matching;
+                self.routed_unnamed |= routed;
+            }
+        }
     }
 }
 
@@ -1242,5 +1289,34 @@ mod identified_loan_tests {
         assert_eq!(owner, LoanOwner::Filter(7), "owner");
         let loan_end = words.loan().as_ptr().wrapping_add(1).cast::<u8>();
         assert!(words.facts().as_ptr().cast::<u8>() >= loan_end, "apart");
+    }
+}
+
+#[cfg(test)]
+mod filter_links_tests {
+    use super::FilterLinks;
+    use wz_session_core::link_restriction::LinkSlot;
+
+    /// Each link is counted in its slot's bit of the set it belongs to, a link no slot names in its
+    /// flag, and neither answer touches the other. Turned red by a bit at the wrong place, or by a
+    /// match counted as a route.
+    #[test]
+    fn each_link_is_counted_in_its_slots_bit_and_an_unnamed_one_in_its_flag() {
+        let mut links = FilterLinks::default();
+        links.note(LinkSlot::new(0), true, false);
+        links.note(LinkSlot::new(33), false, true);
+        links.note(LinkSlot::new(63), true, true);
+        assert_eq!(links.matching, 1 | (1 << 63));
+        assert_eq!(links.routed, (1 << 33) | (1 << 63));
+        assert!(!links.matching_unnamed && !links.routed_unnamed);
+        links.note(None, true, false);
+        assert!(links.matching_unnamed && !links.routed_unnamed);
+        links.note(None, false, true);
+        assert!(links.matching_unnamed && links.routed_unnamed);
+        assert_eq!(
+            links.matching,
+            1 | (1 << 63),
+            "an unnamed link names no slot"
+        );
     }
 }

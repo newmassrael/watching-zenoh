@@ -311,6 +311,13 @@ impl FilterOn<'_> {
     pub(crate) fn matches(self) -> bool {
         !self.filter.active(self.engine)
     }
+
+    /// What the filter answers link by link (`SessionEngine::write_filter_links`): `None` from an
+    /// engine with no such answer in this build, and once the filter's session is closed.
+    #[cfg(feature = "switch-doors")]
+    pub(crate) fn links(self) -> Option<wz_capi_port::FilterLinks> {
+        self.engine.write_filter_links(self.filter.id)
+    }
 }
 
 /// A publisher's or a querier's write filter, its key as the session's record of the filter keeps

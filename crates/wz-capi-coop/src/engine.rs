@@ -16586,6 +16586,51 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         open.is_some_and(|open| !open)
     }
 
+    /// What write filter `id` answers link by link (`SessionEngine::write_filter_links`): each
+    /// face that is up and each group, by the slot it is numbered by, whose peers declared what
+    /// the filter counts, and to which a write of its entity goes now, as a put reaches it: not at
+    /// all while the filter holds the write back ([`Self::holds_back_in`]), else to the faces and
+    /// groups its set and the session's scope take it to ([`Reach`]). A group the filters do not
+    /// ask, whose members declare nothing, has no peer that declared a match. `None` for a filter
+    /// the session does not hold.
+    #[cfg(feature = "link-sets")]
+    fn filter_links_in(core: &Core<L, C>, id: FilterId) -> Option<wz_capi_port::FilterLinks> {
+        let row = tables(&core.session.app).write_filters().get(row_of(id)?)?;
+        let (plane, keyexpr) = (row.plane(), row.key());
+        let declared = FilterMatch::counting(plane, keyexpr);
+        let reach = Reach::new(
+            row.links(),
+            FilterMatch::under(core.policy.write_filter_scope(), plane, keyexpr),
+        );
+        let goes = !Self::holds_back_in(core, id);
+        let mut links = wz_capi_port::FilterLinks::default();
+        for (_, place) in core.session.faces.placed() {
+            if place.face.up(place.row).is_none() {
+                continue;
+            }
+            links.note(
+                link_sets::face_link(place.row).slot(),
+                declared.declared_on(place.row),
+                goes && reach.face(place.row),
+            );
+        }
+        #[cfg(feature = "group")]
+        for group in core.transport.groups() {
+            let row = core.session.faces.get(group.at()).map(|place| &*place.row);
+            let link = row.map_or(
+                wz_session_core::link_restriction::FaceLink::UNNAMED,
+                link_sets::face_link,
+            );
+            let asked = group.declarations().asks_for_filters();
+            links.note(
+                link.slot(),
+                asked && row.is_some_and(|row| declared.declared_on(row)),
+                goes && reach.group(group.declarations(), row),
+            );
+        }
+        Some(links)
+    }
+
     /// [`Self::filter_active_in`], except on a session that holds a group the filter does not
     /// ask: such a group is sent a write whatever the filter says, as the tokio engine sends one
     /// (`GroupDeclarations::asks_for_filters`), since on it zenoh-pico sends what its filter would
@@ -17613,6 +17658,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
             return false;
         };
         Self::holds_back_in(&core.0, id)
+    }
+
+    // A build that numbers no link has no answer by link (`link-sets`).
+    #[cfg(feature = "link-sets")]
+    fn write_filter_links(&self, id: FilterId) -> Option<wz_capi_port::FilterLinks> {
+        let core = self.live()?;
+        Self::filter_links_in(&core.0, id)
     }
 
     // Out of line: each door that ends a filter calls this one reading of its row.

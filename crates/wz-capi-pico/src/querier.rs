@@ -744,7 +744,9 @@ pub unsafe extern "C" fn z_querier_declare_background_matching_listener(
 ///
 /// # Safety
 /// `querier` must be null or a live loaned querier, which stands for `'a`.
-unsafe fn querier_filter<'a>(querier: *const z_loaned_querier_t) -> Option<FilterOn<'a>> {
+pub(crate) unsafe fn querier_filter<'a>(
+    querier: *const z_loaned_querier_t,
+) -> Option<FilterOn<'a>> {
     let state = handle_at::<z_loaned_querier_t, QuerierState>(querier)?;
     Some(FilterOn {
         filter: &(*state).entity.filter,

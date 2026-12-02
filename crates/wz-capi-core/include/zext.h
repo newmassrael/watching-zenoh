@@ -1398,6 +1398,41 @@ z_result_t zext_put_on_links(const z_loaned_session_t *session,
                                const zext_link_set_t *links);
 #endif
 
+/* A publisher's or a querier's write filter answered link by link, as
+ * zext_publisher_get_matching_links and zext_querier_get_matching_links
+ * write it. matching: the links that are up whose peer declared what the
+ * filter counts (a subscriber on the entity's key; for a querier a
+ * queryable, a complete one where it asks for one); for a group, a member
+ * of it. routed: the links a write of the entity (a get, for a querier)
+ * goes to now: under write-filter-scope session every link of its set that
+ * is up once the filter's one answer opens and none before, under link the
+ * links of matching within its set and each group of the set the filters
+ * do not ask, under off every link of its set that is up. The *_unnamed
+ * flags say the same of the links no slot names. The session's own
+ * entities are on no link: z_*_get_matching_status counts them. Sized: the
+ * whole struct is its base. */
+typedef struct zext_matching_links_t {
+  size_t struct_size;
+  zext_link_set_t matching;
+  zext_link_set_t routed;
+  bool matching_unnamed;
+  bool routed_unnamed;
+} zext_matching_links_t;
+
+/* z_publisher_get_matching_status and z_querier_get_matching_status link by
+ * link. Z_OK; Z_ERR_NULL for a NULL entity or out; Z_EINVAL for a
+ * struct_size short of the struct; Z_ERR_SESSION_CLOSED once the entity's
+ * session is closed; ZEXT_ERR_UNSUPPORTED for an engine that answers no
+ * link apart. A refusal writes nothing. */
+#if defined(Z_FEATURE_QUERY) && Z_FEATURE_QUERY == 1 && \
+    defined(Z_FEATURE_QUERYABLE) && Z_FEATURE_QUERYABLE == 1 && \
+    defined(Z_FEATURE_LIVELINESS) && Z_FEATURE_LIVELINESS == 1
+z_result_t zext_publisher_get_matching_links(
+    const z_loaned_publisher_t *publisher, zext_matching_links_t *out);
+z_result_t zext_querier_get_matching_links(const z_loaned_querier_t *querier,
+                                             zext_matching_links_t *out);
+#endif
+
 /* ---- The replay cache (replay-cache) ----------------------------------- */
 
 /* What each publisher of a message last sent, for a subscriber that arrives

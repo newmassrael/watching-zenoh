@@ -1,0 +1,410 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! What a program reads of the links of its session (policy `entity-link-restriction`), wz's own
+//! and declared in `zext.h` beside the doors that state a set (`crate::link_sets`): a publisher's
+//! or a querier's write filter answered link by link.
+//!
+//! Every answer names a link by the slot a set names it by, so a program compares what it reads
+//! with what it stated bit for bit, and a link no slot names is a flag of its own. Every struct
+//! written here is sized by the program (`crate::sized`): judged before anything else, and
+//! written no further than its `struct_size`.
+
+use crate::link_sets::zext_link_set_t;
+use crate::result::{ZResult, ZEXT_ERR_UNSUPPORTED, Z_ERR_NULL, Z_ERR_SESSION_CLOSED, Z_OK};
+use crate::sized::{Out, SizedOut};
+use crate::write_filter::FilterOn;
+
+/// A write filter's answer link by link, as `zext_publisher_get_matching_links` and
+/// `zext_querier_get_matching_links` write it: on which links that are up a peer declared what
+/// the entity's filter counts (a subscriber on its key, for a querier a queryable, a complete one
+/// where it asks for one), and to which links a write of it (a get, for a querier) goes now, its
+/// set and the session's `write-filter-scope` applied. Sized by the program (`struct_size`
+/// first); the whole struct is its base.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct zext_matching_links_t {
+    /// The bytes of the struct the program was compiled with; the bytes written, once written.
+    pub struct_size: usize,
+    /// The links whose peer declared what the filter counts: for a group, a member of it.
+    pub matching: zext_link_set_t,
+    /// The links a write of the entity goes to now.
+    pub routed: zext_link_set_t,
+    /// Whether a link no slot names has such a peer.
+    pub matching_unnamed: bool,
+    /// Whether a write goes to a link no slot names.
+    pub routed_unnamed: bool,
+}
+
+// SAFETY: `#[repr(C)]`, `struct_size` first.
+unsafe impl SizedOut for zext_matching_links_t {
+    const BASE: usize = core::mem::size_of::<Self>();
+}
+
+/// The body of the two matching-links doors: `out` judged first, then the entity's filter, then
+/// the engine's answer.
+///
+/// # Safety
+/// `out` must be null or a struct of `struct_size` writable bytes.
+unsafe fn matching_links(filter: Option<FilterOn<'_>>, out: *mut zext_matching_links_t) -> ZResult {
+    // SAFETY: the caller's.
+    let out = match unsafe { Out::of(out) } {
+        Ok(out) => out,
+        Err(code) => return code,
+    };
+    let Some(filter) = filter else {
+        return Z_ERR_NULL;
+    };
+    match filter.links() {
+        Some(links) => {
+            out.put(&zext_matching_links_t {
+                struct_size: 0,
+                matching: zext_link_set_t {
+                    slots: links.matching,
+                },
+                routed: zext_link_set_t {
+                    slots: links.routed,
+                },
+                matching_unnamed: links.matching_unnamed,
+                routed_unnamed: links.routed_unnamed,
+            });
+            Z_OK
+        }
+        None if wz_capi_port::SessionEngine::is_closed(crate::session::EngineHold::as_ref(
+            filter.engine,
+        )) =>
+        {
+            Z_ERR_SESSION_CLOSED
+        }
+        None => ZEXT_ERR_UNSUPPORTED,
+    }
+}
+
+/// `z_publisher_get_matching_status` link by link: on which links a peer declared a subscriber on
+/// the publisher's key, and to which links a put of it goes now (`zext_matching_links_t`).
+/// zenoh-pico answers one `bool` for the session, read off the publisher's write filter
+/// (`vendor/zenoh-pico/src/api/api.c` @
+/// `matching_status->matching = !_z_write_filter_active(&publisher->_filter);`); this reads the
+/// same declarations, per link.
+///
+/// `Z_OK`; `Z_ERR_NULL` for a NULL `out` or publisher; `Z_EINVAL` for a `struct_size` short of
+/// the struct; `Z_ERR_SESSION_CLOSED` once the publisher's session is closed;
+/// `ZEXT_ERR_UNSUPPORTED` for an engine with no answer by link. A refusal writes nothing.
+///
+/// # Safety
+/// `publisher` must be null or a live loaned publisher; `out` null or a struct of `struct_size`
+/// writable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn zext_publisher_get_matching_links(
+    publisher: *const crate::pubsub::z_loaned_publisher_t,
+    out: *mut zext_matching_links_t,
+) -> ZResult {
+    crate::ffi::guarded(|| {
+        // SAFETY: the caller's.
+        unsafe { matching_links(crate::pubsub::publisher_filter(publisher), out) }
+    })
+}
+
+/// `z_querier_get_matching_status` link by link: on which links a peer declared a queryable on
+/// the querier's key (a complete one where the querier asks for one), and on which links a get of
+/// it is asked now. The answers and refusals are `zext_publisher_get_matching_links`'s.
+///
+/// # Safety
+/// `querier` must be null or a live loaned querier; `out` null or a struct of `struct_size`
+/// writable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn zext_querier_get_matching_links(
+    querier: *const crate::querier::z_loaned_querier_t,
+    out: *mut zext_matching_links_t,
+) -> ZResult {
+    crate::ffi::guarded(|| {
+        // SAFETY: the caller's.
+        unsafe { matching_links(crate::querier::querier_filter(querier), out) }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::result::Z_EINVAL;
+    use crate::sized::a_short_struct_is_refused_untouched;
+
+    /// A struct of no publisher or querier is refused `Z_ERR_NULL` and left as it was, and one
+    /// short of the struct is refused `Z_EINVAL` before the entity is read, untouched. Turned red
+    /// by a door that reads the entity first, or writes before it judges the struct.
+    #[test]
+    fn a_short_struct_or_no_entity_is_refused_and_nothing_is_written() {
+        let doors: [fn(*mut zext_matching_links_t) -> ZResult; 2] = [
+            |at| {
+                // SAFETY: a null publisher is the case under test; `at` is null or the test's
+                // struct.
+                unsafe { zext_publisher_get_matching_links(core::ptr::null(), at) }
+            },
+            |at| {
+                // SAFETY: as above, for a querier.
+                unsafe { zext_querier_get_matching_links(core::ptr::null(), at) }
+            },
+        ];
+        for door in doors {
+            a_short_struct_is_refused_untouched::<zext_matching_links_t, _>(door, Z_EINVAL);
+            let mut out = zext_matching_links_t {
+                struct_size: core::mem::size_of::<zext_matching_links_t>(),
+                matching: zext_link_set_t { slots: 0xA5 },
+                routed: zext_link_set_t { slots: 0xA5 },
+                matching_unnamed: true,
+                routed_unnamed: true,
+            };
+            let before = out;
+            assert_eq!(door(&mut out), Z_ERR_NULL, "no entity");
+            assert_eq!(out, before, "a refusal writes nothing");
+            assert_eq!(door(core::ptr::null_mut()), Z_ERR_NULL, "no struct");
+        }
+    }
+
+    /// The doors over sessions of the cooperative engine, which numbers its links
+    /// (`crate::link_sets`'s tests open them).
+    #[cfg(all(
+        not(feature = "engine-tokio"),
+        feature = "peer",
+        feature = "config-policy",
+        feature = "config-limits"
+    ))]
+    mod sessions {
+        use core::sync::atomic::AtomicUsize;
+
+        use super::*;
+        use crate::abi::z_loaned_keyexpr_t;
+        use crate::link_sets::tests::sessions::{
+            close, count_sample, key, listen_locator, open, until,
+        };
+        use crate::link_sets::zext_declare_publisher_on_links;
+        use crate::{
+            z_closure_query, z_closure_query_move, z_closure_sample, z_closure_sample_move,
+            z_declare_publisher, z_declare_querier, z_declare_queryable, z_declare_subscriber,
+            z_owned_closure_query_t, z_owned_closure_sample_t, z_owned_publisher_t,
+            z_owned_querier_t, z_owned_queryable_t, z_owned_session_t, z_owned_subscriber_t,
+            z_publisher_drop, z_publisher_loan, z_publisher_move, z_querier_drop, z_querier_loan,
+            z_querier_move, z_queryable_drop, z_queryable_move, z_session_loan, z_subscriber_drop,
+            z_subscriber_move, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY,
+        };
+
+        /// A struct of this build's size, its sets and flags set so a write of every member shows.
+        fn fresh() -> zext_matching_links_t {
+            zext_matching_links_t {
+                struct_size: core::mem::size_of::<zext_matching_links_t>(),
+                matching: zext_link_set_t { slots: u64::MAX },
+                routed: zext_link_set_t { slots: u64::MAX },
+                matching_unnamed: true,
+                routed_unnamed: true,
+            }
+        }
+
+        /// What `publisher` answers now.
+        unsafe fn publisher_links(publisher: &z_owned_publisher_t) -> zext_matching_links_t {
+            let mut out = fresh();
+            assert_eq!(
+                zext_publisher_get_matching_links(z_publisher_loan(publisher), &mut out),
+                Z_OK
+            );
+            assert_eq!(
+                out.struct_size,
+                core::mem::size_of::<zext_matching_links_t>()
+            );
+            out
+        }
+
+        /// A publisher on `keyexpr` of the session `zs`, limited to `links` when it is given.
+        unsafe fn publisher_on(
+            session: &z_owned_session_t,
+            keyexpr: &z_loaned_keyexpr_t,
+            links: Option<&zext_link_set_t>,
+        ) -> z_owned_publisher_t {
+            let mut publisher: z_owned_publisher_t = core::mem::zeroed();
+            let declared = match links {
+                Some(links) => zext_declare_publisher_on_links(
+                    z_session_loan(session),
+                    &mut publisher,
+                    keyexpr,
+                    core::ptr::null(),
+                    links,
+                ),
+                None => z_declare_publisher(
+                    z_session_loan(session),
+                    &mut publisher,
+                    keyexpr,
+                    core::ptr::null(),
+                ),
+            };
+            assert_eq!(declared, Z_OK);
+            publisher
+        }
+
+        /// The dialled link is slot 0 of the dialler and the listener's one port slot 1 of the
+        /// listener. Once the listener's subscriber is declared, the dialler's publisher on slot 0
+        /// reads a match on slot 0 and a write that goes there; its publisher limited to slot 1
+        /// reads the same match and a write that goes nowhere, since no link of its set is up; its
+        /// publisher on a key nobody subscribes reads neither; and the listener's own publisher, on
+        /// the key the dialler subscribes, reads both on slot 1. Turned red by an answer that
+        /// leaves the entity's set out of `routed` (`Reach`), counts a link without its peer's
+        /// declaration as `matching` (`FilterMatch::declared_on`), or numbers a face by another
+        /// slot than the one a set names it by (`link_sets::face_link`).
+        #[test]
+        fn each_link_reads_its_own_match_and_route() {
+            let locator = listen_locator();
+            // SAFETY: every pointer is to a live value of this frame; each owned block starts
+            // null and is dropped once below.
+            unsafe {
+                let listener = open(Z_CONFIG_LISTEN_KEY, &locator, c"off");
+                let dialler = open(Z_CONFIG_CONNECT_KEY, &locator, c"on");
+                let heard = AtomicUsize::new(0);
+                let counter: *mut core::ffi::c_void = core::ptr::from_ref(&heard).cast_mut().cast();
+                let subscribe = |session: &z_owned_session_t, keyexpr: &z_loaned_keyexpr_t| {
+                    let mut closure: z_owned_closure_sample_t = core::mem::zeroed();
+                    assert_eq!(
+                        z_closure_sample(&mut closure, Some(count_sample), None, counter),
+                        Z_OK
+                    );
+                    let mut subscriber: z_owned_subscriber_t = core::mem::zeroed();
+                    assert_eq!(
+                        z_declare_subscriber(
+                            z_session_loan(session),
+                            &mut subscriber,
+                            keyexpr,
+                            z_closure_sample_move(&mut closure),
+                            core::ptr::null(),
+                        ),
+                        Z_OK
+                    );
+                    subscriber
+                };
+                let (to_listener, to_dialler) =
+                    (key("demo/reads/to-listener"), key("demo/reads/to-dialler"));
+                let mut subscribers = [
+                    subscribe(&listener, &to_listener),
+                    subscribe(&dialler, &to_dialler),
+                ];
+                let slot_0 = zext_link_set_t { slots: 1 };
+                let slot_1 = zext_link_set_t { slots: 1 << 1 };
+                let mut publishers = [
+                    publisher_on(&dialler, &to_listener, Some(&slot_0)),
+                    publisher_on(&dialler, &to_listener, Some(&slot_1)),
+                    publisher_on(&dialler, &key("demo/reads/nobody"), None),
+                    publisher_on(&listener, &to_dialler, None),
+                ];
+                until("the listener's subscriber to reach the dialler", || {
+                    publisher_links(&publishers[0]).matching.slots == 1
+                });
+                until("the dialler's subscriber to reach the listener", || {
+                    publisher_links(&publishers[3]).matching.slots == 1 << 1
+                });
+                let on_slot_0 = publisher_links(&publishers[0]);
+                assert_eq!(on_slot_0.routed.slots, 1, "a put goes to the dialled link");
+                assert!(!on_slot_0.matching_unnamed && !on_slot_0.routed_unnamed);
+                let on_slot_1 = publisher_links(&publishers[1]);
+                assert_eq!(
+                    on_slot_1.matching.slots, 1,
+                    "the peer declared it all the same"
+                );
+                assert_eq!(on_slot_1.routed.slots, 0, "no link of its set is up");
+                let nobody = publisher_links(&publishers[2]);
+                assert_eq!((nobody.matching.slots, nobody.routed.slots), (0, 0));
+                assert_eq!(
+                    publisher_links(&publishers[3]).routed.slots,
+                    1 << 1,
+                    "the listener's port is slot 1"
+                );
+                for publisher in &mut publishers {
+                    z_publisher_drop(z_publisher_move(publisher));
+                }
+                for subscriber in &mut subscribers {
+                    z_subscriber_drop(z_subscriber_move(subscriber));
+                }
+                close(dialler);
+                close(listener);
+            }
+        }
+
+        /// A querier reads its queryables as a publisher reads its subscribers: the dialler's
+        /// querier on the key the listener answers reads a match and a get that goes on slot 0.
+        /// Turned red by a querier whose door reads another entity's filter, or a plane counted as
+        /// the other's.
+        #[test]
+        fn a_querier_reads_the_queryable_its_peer_declared() {
+            let locator = listen_locator();
+            // SAFETY: as above.
+            unsafe {
+                let listener = open(Z_CONFIG_LISTEN_KEY, &locator, c"off");
+                let dialler = open(Z_CONFIG_CONNECT_KEY, &locator, c"on");
+                let answered = key("demo/reads/answered");
+                let mut closure: z_owned_closure_query_t = core::mem::zeroed();
+                assert_eq!(
+                    z_closure_query(&mut closure, None, None, core::ptr::null_mut()),
+                    Z_OK
+                );
+                let mut queryable: z_owned_queryable_t = core::mem::zeroed();
+                assert_eq!(
+                    z_declare_queryable(
+                        z_session_loan(&listener),
+                        &mut queryable,
+                        &answered,
+                        z_closure_query_move(&mut closure),
+                        core::ptr::null(),
+                    ),
+                    Z_OK
+                );
+                let mut querier: z_owned_querier_t = core::mem::zeroed();
+                assert_eq!(
+                    z_declare_querier(
+                        z_session_loan(&dialler),
+                        &mut querier,
+                        &answered,
+                        core::ptr::null_mut(),
+                    ),
+                    Z_OK
+                );
+                let read = || {
+                    let mut out = fresh();
+                    assert_eq!(
+                        zext_querier_get_matching_links(z_querier_loan(&querier), &mut out),
+                        Z_OK
+                    );
+                    out
+                };
+                until("the listener's queryable to reach the dialler", || {
+                    read().matching.slots == 1
+                });
+                assert_eq!(read().routed.slots, 1, "a get is asked on the dialled link");
+                // A publisher on the same key counts subscribers, of which there is none.
+                let mut publisher = publisher_on(&dialler, &answered, None);
+                assert_eq!(publisher_links(&publisher).matching.slots, 0);
+                z_publisher_drop(z_publisher_move(&mut publisher));
+                z_querier_drop(z_querier_move(&mut querier));
+                z_queryable_drop(z_queryable_move(&mut queryable));
+                close(dialler);
+                close(listener);
+            }
+        }
+
+        /// A publisher whose session was closed reads `Z_ERR_SESSION_CLOSED`, and nothing is
+        /// written. Turned red by a closed session's answer read as an engine's that answers no
+        /// link apart.
+        #[test]
+        fn a_closed_sessions_publisher_is_refused_as_closed() {
+            // SAFETY: as above.
+            unsafe {
+                let mut session = open(Z_CONFIG_LISTEN_KEY, &listen_locator(), c"on");
+                let mut publisher = publisher_on(&session, &key("demo/reads/closed"), None);
+                crate::z_close(crate::z_session_loan_mut(&mut session), core::ptr::null());
+                let mut out = fresh();
+                let before = out;
+                assert_eq!(
+                    zext_publisher_get_matching_links(z_publisher_loan(&publisher), &mut out),
+                    Z_ERR_SESSION_CLOSED
+                );
+                assert_eq!(out, before);
+                z_publisher_drop(z_publisher_move(&mut publisher));
+                crate::z_session_drop(crate::z_session_move(&mut session));
+            }
+        }
+    }
+}

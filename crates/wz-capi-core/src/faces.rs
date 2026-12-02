@@ -7891,6 +7891,44 @@ impl SharedSession {
             && self.write_filter_active(id)
     }
 
+    /// What write filter `id` answers link by link (`SessionEngine::write_filter_links`): each
+    /// face, by its slot, whose peer declared what the filter counts, and to which a write of its
+    /// entity goes now, as `fan_out_with` sends it: to none while the filter holds the write back
+    /// ([`Self::write_filter_holds_back`]), else to the faces its set names, under
+    /// `write-filter-scope = link` those whose peer declared a match, and never to a peer that
+    /// said it wants nothing on the key. A group is a link no slot names here: it is reached by a
+    /// write that states no set alone, and a group the filters do not ask, whose members declare
+    /// nothing, has no member that declared a match. `None` for a filter the session does not
+    /// hold.
+    pub fn write_filter_links(&self, id: FilterId) -> Option<wz_capi_port::FilterLinks> {
+        let (plane, keyexpr, links) = {
+            let guard = self.lock();
+            let entry = guard.filters.iter().find(|e| e.id == id)?;
+            (entry.plane, Arc::clone(&entry.keyexpr), entry.links)
+        };
+        let goes = !self.write_filter_holds_back(id);
+        let by_link = self.session_policy.write_filter_scope() == WriteFilterScope::Link;
+        let asked = FilterMatch::of(plane, &keyexpr);
+        let targets = self.fan_targets();
+        let mut answer = wz_capi_port::FilterLinks::default();
+        for (session, slot) in targets.faces.iter().zip(targets.slots.iter()) {
+            let declared = asked.face(session);
+            let routed = goes
+                && links.allows(*slot)
+                && (declared || !by_link)
+                && !session.peer_wants_no_put_on(&keyexpr);
+            answer.note(*slot, declared, routed);
+        }
+        #[cfg(feature = "multicast-transport")]
+        for group in targets.groups.iter() {
+            let declared =
+                group.declarations.asks_for_filters() && asked.group_declared(&group.session);
+            let routed = goes && !links.is_restricted() && (!by_link || asked.group(group));
+            answer.note(None, declared, routed);
+        }
+        Some(answer)
+    }
+
     /// Whether the filter says NOTHING matches — zenoh-pico's
     /// `_z_write_filter_active`, and the reason a put, delete or get is not
     /// sent, unless the session holds a group ([`Self::write_filter_holds_back`]).
@@ -14528,6 +14566,40 @@ mod write_filter_scope_tests {
                 "{scope:?}: (near, far) puts"
             );
         }
+    }
+
+    /// A filter's answer link by link names the far face's slot (2) as the one whose peer
+    /// subscribed, under every scope, and as routed what a put reaches: under `link` that face
+    /// alone, under `session` both faces (slots 1 and 2), and under `session` with the
+    /// publisher's set naming slot 1 that face alone. Turned red by an answer that reads the
+    /// scope into `matching`, leaves the scope or the set out of `routed`
+    /// (`SharedSession::write_filter_links`), or numbers a face by another slot than a set names
+    /// it by (`link_slot_of_face`).
+    #[tokio::test]
+    async fn a_filters_answer_by_link_names_the_far_face_and_what_a_put_reaches() {
+        for (scope, set, routed) in [
+            (WriteFilterScope::Link, None, 1u64 << 2),
+            (WriteFilterScope::Session, None, (1 << 1) | (1 << 2)),
+            (WriteFilterScope::Session, Some(1u8), 1 << 1),
+        ] {
+            let (shared, _near, _far, filter) = far_peer_subscribes(scope).await;
+            if let Some(slot) = set {
+                let only = LinkRestriction::only([slot]).expect("one slot");
+                assert!(shared.limit_write_filter_links(filter, only));
+            }
+            let links = shared
+                .write_filter_links(filter)
+                .expect("the session holds the filter");
+            assert_eq!(links.matching, 1 << 2, "{scope:?} {set:?}: the far peer");
+            assert_eq!(links.routed, routed, "{scope:?} {set:?}: where a put goes");
+            assert!(!links.matching_unnamed && !links.routed_unnamed);
+        }
+        let shared = node_under(WriteFilterScope::Session);
+        assert_eq!(
+            shared.write_filter_links(7),
+            None,
+            "a filter it does not hold"
+        );
     }
 
     /// The plain lane of a write through the filter leaves out the same face under `link` as the

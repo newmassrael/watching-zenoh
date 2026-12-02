@@ -661,6 +661,10 @@ impl SessionEngine for SharedSession {
         SharedSession::write_filter_holds_back(self, id)
     }
 
+    fn write_filter_links(&self, id: FilterId) -> Option<wz_capi_port::FilterLinks> {
+        SharedSession::write_filter_links(self, id)
+    }
+
     fn undeclare_write_filter(&self, id: FilterId) {
         SharedSession::undeclare_write_filter(self, id)
     }

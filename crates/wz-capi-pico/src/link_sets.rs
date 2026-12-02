@@ -328,7 +328,7 @@ pub unsafe extern "C" fn zext_put_on_links(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// A set is the slots it names, each named once, and `zext_link_set_from_slots` refuses no slot
@@ -411,7 +411,7 @@ mod tests {
         feature = "config-policy",
         feature = "config-limits"
     ))]
-    mod sessions {
+    pub(crate) mod sessions {
         use core::ffi::{c_void, CStr};
         use core::sync::atomic::{AtomicUsize, Ordering};
         use std::ffi::CString;
@@ -433,10 +433,10 @@ mod tests {
 
         /// A session opened from a config that names `locator` under `key`, its
         /// `entity-link-restriction` stated `value`, which the test build's domain holds both
-        /// values of, and room for the entities a test holds at once: four subscribers, two
+        /// values of, and room for the entities a test holds at once: four subscribers, four
         /// publishers and the keys they declare, past the one subscriber a session of this
         /// ABI opens with (`[limit.pico_open]` of `MAX_SUBSCRIPTIONS`).
-        unsafe fn open(key: u8, locator: &str, value: &CStr) -> z_owned_session_t {
+        pub(crate) unsafe fn open(key: u8, locator: &str, value: &CStr) -> z_owned_session_t {
             let locator = CString::new(locator).expect("a locator");
             let mut config: z_owned_config_t = core::mem::zeroed();
             assert_eq!(z_config_default(&mut config), Z_OK);
@@ -448,7 +448,7 @@ mod tests {
                 zp_config_insert(
                     z_config_loan_mut(&mut config),
                     crate::config_limits::ZEXT_CONFIG_LIMITS_KEY,
-                    c"MAX_SUBSCRIPTIONS=4,MAX_PUBLISHERS=2,MAX_DECLARED_KEYEXPRS=8".as_ptr(),
+                    c"MAX_SUBSCRIPTIONS=4,MAX_PUBLISHERS=4,MAX_DECLARED_KEYEXPRS=8".as_ptr(),
                 ),
                 Z_OK
             );
@@ -469,35 +469,35 @@ mod tests {
             session
         }
 
-        unsafe fn close(mut session: z_owned_session_t) {
+        pub(crate) unsafe fn close(mut session: z_owned_session_t) {
             z_close(z_session_loan_mut(&mut session), core::ptr::null());
             z_session_drop(z_session_move(&mut session));
         }
 
-        fn listen_locator() -> String {
+        pub(crate) fn listen_locator() -> String {
             format!(
                 "tcp/127.0.0.1:{}",
                 wz_runtime_tokio_test_support::free_port()
             )
         }
 
-        unsafe extern "C" fn count_drop(context: *mut c_void) {
+        pub(crate) unsafe extern "C" fn count_drop(context: *mut c_void) {
             (*context.cast::<AtomicUsize>()).fetch_add(1, Ordering::SeqCst);
         }
 
-        unsafe extern "C" fn count_sample(
+        pub(crate) unsafe extern "C" fn count_sample(
             _sample: *const crate::z_loaned_sample_t,
             context: *mut c_void,
         ) {
             (*context.cast::<AtomicUsize>()).fetch_add(1, Ordering::SeqCst);
         }
 
-        fn key(text: &'static str) -> z_loaned_keyexpr_t {
+        pub(crate) fn key(text: &'static str) -> z_loaned_keyexpr_t {
             z_loaned_keyexpr_t::borrowed(text.as_ptr(), text.len())
         }
 
         /// Whether the bytes of `block` are all zero: the null state a refused declaration leaves.
-        fn is_null<T>(block: &T) -> bool {
+        pub(crate) fn is_null<T>(block: &T) -> bool {
             // SAFETY: `block` is a live value of `size_of::<T>()` bytes, read as bytes.
             let bytes = unsafe {
                 core::slice::from_raw_parts(
@@ -700,7 +700,7 @@ mod tests {
         }
 
         /// Wait until `done`, for at most five seconds, each session stepped by its read task.
-        fn until(what: &str, done: impl Fn() -> bool) {
+        pub(crate) fn until(what: &str, done: impl Fn() -> bool) {
             let deadline = Instant::now() + Duration::from_secs(5);
             while !done() {
                 assert!(Instant::now() < deadline, "timed out waiting for {what}");
