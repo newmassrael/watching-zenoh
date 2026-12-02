@@ -77,6 +77,7 @@ use wz_session_core::app_link_table::{
 use wz_session_core::app_transport::{AppTransport, SessionTransport};
 use wz_session_core::byte_cells::ByteBuf;
 use wz_session_core::group_locator::{GroupLocator, UdpGroup};
+use wz_session_core::link::LostCause;
 
 use crate::group_transport::{
     GroupBuffer, GroupReceive, GroupRx, GroupSend, GroupSource, GroupTransport, SplitGroup,
@@ -117,8 +118,9 @@ pub enum AppLinkError {
     Full,
     /// A socket of this kind is opened through [`AppLinks`], never bound on its own.
     NotCarried,
-    /// The link ended, and the program said why (`AppLinkTable::state_cause`).
-    Stated(wz_session_core::link::LinkCause),
+    /// The link ended, for the cause the event that ended it decided, or the one the program
+    /// stated (`AppLinkTable::end_cause`): what every reach that meets the end is told.
+    Ended(LostCause),
 }
 
 /// Waiting on a link: parking the waiting thread until the link's wake comes (`wait_parked`),
@@ -520,7 +522,7 @@ impl Held {
                 None | Some(SendGate::Blocked | SendGate::Opening | SendGate::Busy) => {
                     return Ok(0)
                 }
-                Some(SendGate::Closed) => return Err(AppLinkError::Closed),
+                Some(SendGate::Closed) => return Err(self.ended(AppLinkError::Closed)),
             };
             let answer = self.transport.call(|port| port.send(self.handle, bytes));
             let (step, effects) = self
@@ -531,8 +533,8 @@ impl Held {
                 SendStep::Retry => {}
                 SendStep::Wrote(taken) => return Ok(taken),
                 SendStep::Blocked => return Ok(0),
-                SendStep::Closed => return Err(AppLinkError::Closed),
-                SendStep::Failed => return Err(AppLinkError::Failed),
+                SendStep::Closed => return Err(self.ended(AppLinkError::Closed)),
+                SendStep::Failed => return Err(self.ended(AppLinkError::Failed)),
             }
         }
     }
@@ -599,7 +601,7 @@ impl Held {
             .with(|table| table.hold_remainder_within(self.handle, rest))
             .map_err(|refusal| match refusal {
                 InboundRefusal::Full => AppLinkError::Full,
-                _ => AppLinkError::Closed,
+                _ => self.ended(AppLinkError::Closed),
             })?;
         Ok(bytes.len().saturating_sub(rest.len()).saturating_add(kept))
     }
@@ -655,6 +657,16 @@ impl Held {
             !room
         });
         room
+    }
+
+    /// The error a call fails with on a link the program's transport no longer carries: the cause
+    /// the table holds for the link's end (`AppLinkTable::end_cause`), so a send that meets the
+    /// end tells what a read that meets it tells; `otherwise` for a link the session closed
+    /// itself, whose end names no cause.
+    fn ended(&self, otherwise: AppLinkError) -> AppLinkError {
+        self.transport
+            .with(|table| table.end_cause(self.handle))
+            .map_or(otherwise, AppLinkError::Ended)
     }
 
     /// What a read just made let the program know of: the links it refused that are read down.
@@ -828,11 +840,10 @@ impl StreamSocket for AppStreamSocket {
         }
     }
 
-    /// A link the program said why it failed ends with what it said.
-    fn lost_cause_of(error: &AppLinkError) -> wz_session_core::link::LostCause {
-        use wz_session_core::link::LostCause;
+    /// A link that ended ends with the cause its end was told as; any other failure has no number.
+    fn lost_cause_of(error: &AppLinkError) -> LostCause {
         match *error {
-            AppLinkError::Stated(cause) => LostCause::Stated(cause),
+            AppLinkError::Ended(cause) => cause,
             _ => LostCause::OsError(0),
         }
     }
@@ -844,15 +855,7 @@ impl StreamSocket for AppStreamSocket {
     // write took into the remainder says nothing of the program taking bytes) meets a short take
     // only when another writer filled the remainder after the question.
     fn write(&self, bytes: &[u8]) -> Result<usize, AppLinkError> {
-        let handle = self.held.handle;
-        self.held.send_all(bytes).map_err(|error| match error {
-            AppLinkError::Failed | AppLinkError::Closed => self
-                .held
-                .transport
-                .with(|table| table.stated_cause(handle))
-                .map_or(error, AppLinkError::Stated),
-            _ => error,
-        })
+        self.held.send_all(bytes)
     }
 
     fn wait_readable(&self, timeout_ms: c_int) {
@@ -871,20 +874,20 @@ impl StreamSocket for AppStreamSocket {
         // A turn of the link's loop: what is held for the program is offered again.
         self.held.flush()?;
         let handle = self.held.handle;
-        let (read, stated) = self.held.transport.with(|table| {
+        let (read, end) = self.held.transport.with(|table| {
             (
                 table.read_stream(handle, buf, None),
-                table.stated_cause(handle),
+                table.end_cause(handle),
             )
         });
         self.held.tell_drained();
-        match (read, stated) {
+        match (read, end) {
             (StreamRead::Bytes(n), _) => Ok(Some(n)),
             (StreamRead::Empty, _) => Ok(None),
-            // An end the program said the cause of is a failure with that cause, not the peer's
-            // close.
-            (StreamRead::End, Some(cause)) => Err(AppLinkError::Stated(cause)),
-            (StreamRead::End, None) => Ok(Some(0)),
+            // The peer's close is the stream's own end, read as a socket's is.
+            (StreamRead::End, None | Some(LostCause::PeerClosed)) => Ok(Some(0)),
+            // Any other end is a failure with the cause the end was told as.
+            (StreamRead::End, Some(cause)) => Err(AppLinkError::Ended(cause)),
         }
     }
 
@@ -1135,12 +1138,8 @@ impl AppDatagramSocket {
         match read {
             DatagramRead::Datagram(taken) => Ok(Some(taken)),
             DatagramRead::Empty => Ok(None),
-            // The end of the link, with the cause the program said of it when it said one.
-            DatagramRead::End => Err(self
-                .held
-                .transport
-                .with(|table| table.stated_cause(handle))
-                .map_or(AppLinkError::Closed, AppLinkError::Stated)),
+            // The end of the link, with the cause its end was told as.
+            DatagramRead::End => Err(self.held.ended(AppLinkError::Closed)),
         }
     }
 }
@@ -1148,12 +1147,12 @@ impl AppDatagramSocket {
 impl DatagramSocket for AppDatagramSocket {
     type Error = AppLinkError;
 
-    /// A receive that found the link's end ends the link, as a stream's does: with the cause the
-    /// program said, else as the peer's close. A failed send ends nothing.
-    fn lost_cause_of(error: &AppLinkError) -> Option<wz_session_core::link::LostCause> {
-        use wz_session_core::link::LostCause;
+    /// A receive or a send that found the link's end ends the link, as a stream's does: with the
+    /// cause the end was told as, else as the peer's close. A send that failed while the link
+    /// carries on ends nothing.
+    fn lost_cause_of(error: &AppLinkError) -> Option<LostCause> {
         match *error {
-            AppLinkError::Stated(cause) => Some(LostCause::Stated(cause)),
+            AppLinkError::Ended(cause) => Some(cause),
             AppLinkError::Closed => Some(LostCause::PeerClosed),
             _ => None,
         }
@@ -2243,7 +2242,7 @@ mod tests {
     /// number. Turned red by an end read as the peer's close although a cause was said.
     #[test]
     fn a_stream_the_program_failed_ends_with_the_cause_it_said() {
-        use wz_session_core::link::{LinkCause, LinkCauseKind, LostCause};
+        use wz_session_core::link::{LinkCause, LinkCauseKind};
         let (_script, transport) = transport();
         let stream = AppStreamDial {
             transport: session(&transport, 64),
@@ -2262,15 +2261,99 @@ mod tests {
         let mut buf = [0u8; 8];
         assert_eq!(stream.try_read(&mut buf), Ok(Some(2)), "the bytes first");
         let end = stream.try_read(&mut buf);
-        assert_eq!(end, Err(AppLinkError::Stated(cause)));
+        assert_eq!(end, Err(AppLinkError::Ended(LostCause::Stated(cause))));
         assert_eq!(
-            AppStreamSocket::lost_cause_of(&AppLinkError::Stated(cause)),
+            AppStreamSocket::lost_cause_of(&AppLinkError::Ended(LostCause::Stated(cause))),
             LostCause::Stated(cause)
         );
         assert_eq!(
             AppStreamSocket::lost_cause_of(&AppLinkError::Failed),
             LostCause::OsError(0)
         );
+    }
+
+    /// How a stream ends in this test: by the program's close, a send it answers closed or
+    /// failed, or a failure it states with its cause.
+    #[derive(Clone, Copy, Debug)]
+    enum StreamEnd {
+        Close,
+        Send(ProgramSend),
+        Failed(wz_session_core::link::LinkCause),
+    }
+
+    /// What the stream link's loss is told as when its write meets the end: the write's error,
+    /// read as `StreamDriver` reads a failed write.
+    fn told_by_write(stream: &AppStreamSocket) -> LostCause {
+        let error = stream.write(b"late").expect_err("the link has ended");
+        AppStreamSocket::lost_cause_of(&error)
+    }
+
+    /// What the stream link's loss is told as when its read meets the end, read as
+    /// `StreamDriver`'s receive reads it: the stream's own end as the peer's close, an error by
+    /// its cause.
+    fn told_by_read(stream: &AppStreamSocket) -> LostCause {
+        let mut buf = [0u8; 8];
+        match stream.try_read(&mut buf) {
+            Ok(Some(0)) => LostCause::PeerClosed,
+            Err(error) => AppStreamSocket::lost_cause_of(&error),
+            other => panic!("the link has ended, read {other:?}"),
+        }
+    }
+
+    /// Each reach of a stream that meets its end tells the cause the event that ended the link
+    /// decided, whichever reach meets it first: the program's close and a send it answered closed
+    /// as the peer's close, a send it failed as a failure with no number, a failure it stated as
+    /// its cause, each with the write first and with the read first. The write first after the
+    /// program's close is the order a session's link lost the peer's close in. Turned red by a
+    /// write that tells its own failure in place of the end's cause (`Held::ended` not reached),
+    /// or a read that tells the peer's close of an end that was not one.
+    #[test]
+    fn each_reach_of_a_stream_tells_the_cause_its_end_was_decided_by() {
+        use wz_session_core::link::{LinkCause, LinkCauseKind};
+        let reset = LinkCause::new(LinkCauseKind::Reset, 104);
+        for (end, told) in [
+            (StreamEnd::Close, LostCause::PeerClosed),
+            (StreamEnd::Send(ProgramSend::Closed), LostCause::PeerClosed),
+            (StreamEnd::Send(ProgramSend::Failed), LostCause::OsError(0)),
+            (StreamEnd::Failed(reset), LostCause::Stated(reset)),
+        ] {
+            for write_first in [true, false] {
+                let (script, transport) = transport();
+                let stream = AppStreamDial {
+                    transport: session(&transport, 64),
+                    waits: AppWaits::new(Arc::clone(&transport)),
+                    open_bound: None,
+                }
+                .dial(PEER)
+                .unwrap();
+                let handle = stream.held.handle;
+                let order = if write_first {
+                    "write first"
+                } else {
+                    "read first"
+                };
+                match end {
+                    StreamEnd::Close => transport.event(handle, ProgramEvent::Closed).unwrap(),
+                    StreamEnd::Failed(cause) => transport.failed(handle, cause).unwrap(),
+                    // The send the program answers is the reach that meets the end first.
+                    StreamEnd::Send(answer) => {
+                        *script.answers.lock().unwrap() = vec![answer];
+                        assert_eq!(
+                            told_by_write(&stream),
+                            told,
+                            "{end:?}: the send it answered"
+                        );
+                    }
+                }
+                let (first, second) = if write_first {
+                    (told_by_write(&stream), told_by_read(&stream))
+                } else {
+                    (told_by_read(&stream), told_by_write(&stream))
+                };
+                assert_eq!(first, told, "{end:?}, {order}: the first reach");
+                assert_eq!(second, told, "{end:?}, {order}: the second reach");
+            }
+        }
     }
 
     #[test]
@@ -2311,7 +2394,7 @@ mod tests {
     /// red by an end read with no cause although one was said, or a send failure read as an end.
     #[test]
     fn a_datagram_link_the_program_ends_ends_with_the_cause_it_said() {
-        use wz_session_core::link::{LinkCause, LinkCauseKind, LostCause};
+        use wz_session_core::link::{LinkCause, LinkCauseKind};
         let (_script, transport) = transport();
         let cause = LinkCause::new(LinkCauseKind::Unreachable, 113);
         for stated in [Some(cause), None] {

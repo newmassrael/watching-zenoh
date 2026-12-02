@@ -470,10 +470,7 @@ pub unsafe extern "C" fn zext_transport_failed(
         let Some(cause) = cause.cause() else {
             return Z_EINVAL;
         };
-        if let Err(refusal) = transport.with(|table| table.state_cause(link, cause)) {
-            return refusal_code(refusal);
-        }
-        match transport.event(link, ProgramEvent::Closed) {
+        match transport.failed(link, cause) {
             Ok(()) => Z_OK,
             Err(refusal) => refusal_code(refusal),
         }
@@ -725,7 +722,7 @@ mod tests {
         use crate::result::{ZEXT_ERR_LINK_CLOSED, ZEXT_ERR_LINK_UNKNOWN};
         use wz_session_core::app_link::AppLinkState;
         use wz_session_core::limit_binding::Quota;
-        use wz_session_core::link::{LinkCause, LinkCauseKind};
+        use wz_session_core::link::{LinkCause, LinkCauseKind, LostCause};
         let calls = zext_transport_t {
             struct_size: core::mem::size_of::<zext_transport_t>(),
             context: core::ptr::null_mut(),
@@ -778,17 +775,20 @@ mod tests {
             );
         }
         assert_eq!(
-            transport.with(|table| (table.state(link), table.stated_cause(link))),
+            transport.with(|table| (table.state(link), table.end_cause(link))),
             (Some(AppLinkState::Open), None),
             "a refused call leaves the link as it was"
         );
         // SAFETY: as above.
         assert_eq!(unsafe { zext_transport_failed(loan, link, &cause) }, Z_OK);
         assert_eq!(
-            transport.with(|table| (table.state(link), table.stated_cause(link))),
+            transport.with(|table| (table.state(link), table.end_cause(link))),
             (
                 Some(AppLinkState::Closed),
-                Some(LinkCause::new(LinkCauseKind::Refused, 111))
+                Some(LostCause::Stated(LinkCause::new(
+                    LinkCauseKind::Refused,
+                    111
+                )))
             )
         );
         // SAFETY: as above.
