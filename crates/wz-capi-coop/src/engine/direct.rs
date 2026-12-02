@@ -946,6 +946,23 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSink<'a
         if self.records.drops(record) {
             return RecordHanded::Done;
         }
+        // A member's ask for the session's keyexprs is answered from the session's table under the
+        // hold the record is dispatched under, ahead of what the dispatch stages. The hold is taken
+        // here as `Self::hand_control` takes it, the step's own let go of before the record was
+        // handed (`Self::record`), so no hold is taken twice; the answers are queued by a try of
+        // the group's send place (`RowReplies`), never waited for under the hold.
+        #[cfg(feature = "group")]
+        if let Some(group) = &self.group {
+            let Some(mut held) = self.engine.live() else {
+                return RecordHanded::Done;
+            };
+            group
+                .notes
+                .answer_keyexprs(record, super::tables(&held.0.session.app));
+            self.engine
+                .dispatch_record(&mut held, &self.records, record);
+            return RecordHanded::Deliver;
+        }
         self.hand_control(record)
     }
 

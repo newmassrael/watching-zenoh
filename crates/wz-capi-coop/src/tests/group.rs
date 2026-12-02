@@ -2124,6 +2124,115 @@ mod mapped {
         SessionDrive::close(&*second);
         SessionDrive::close(&*first);
     }
+
+    /// What the first member, joined again, answers a member that comes up: before its join ends
+    /// it holds `demo/mapped/kept` and `demo/mapped/gone`; while the join has ended it lets
+    /// `gone` go and declares `demo/mapped/new`, which no join tells the group then. The
+    /// datagrams the first sent once the newcomer opened, up to the first JOIN behind the answer
+    /// that carries `kept`: the answer is queued whole at the ask and drained in one go, so it has
+    /// left by then.
+    fn answer_after_a_join_again_with_keys_changed_while_ended() -> Vec<Vec<u8>> {
+        use wz_capi_port::PeerLists;
+        use wz_session_core::wire_const::T_MID_JOIN;
+
+        let is_join = |datagram: &[u8]| datagram.first().is_some_and(|h| h & 0x1f == T_MID_JOIN);
+        let carries_kept = |datagram: &[u8]| datagram.windows(11).any(|at| at == b"mapped/kept");
+        let redialling = |member: u8| {
+            let mut config: CoopConfig = member_config(member, GROUP);
+            config.groups[0].declarations = GroupDeclarations::Mapped;
+            // Long enough that the keys change while the join has ended, well before it is
+            // joined again.
+            config.redial_ms = Some(1_000);
+            config
+        };
+        let network = Arc::new(Network::default());
+        let first = open_member(&network, 1, redialling(1)).expect("the first joins");
+        SessionDrive::start_read_task(&*first).expect("the first's read task starts");
+        let second = open_mapped(&network, 2).expect("the second joins");
+        SessionDrive::start_read_task(&*second).expect("the second's read task starts");
+        until_members_know_each_other(&first, &second);
+        let kept = first
+            .acquire_keyexpr("demo/mapped/kept")
+            .expect("a session with ids left declares a keyexpr");
+        let gone = first
+            .acquire_keyexpr("demo/mapped/gone")
+            .expect("a session with ids left declares a keyexpr");
+
+        network.cut(1);
+        // The members go as the end is read, and the join again is due a redial later.
+        eventually("the first's ended join to be read", || {
+            first.group_member_zids().is_empty()
+        });
+        assert_eq!(network.joins_of(1), 1, "CONTROL: not joined again yet");
+        gone.release(&*first);
+        let new = first
+            .acquire_keyexpr("demo/mapped/new")
+            .expect("a session with ids left declares a keyexpr");
+        eventually("the first to join the group again", || {
+            network.joins_of(1) == 2
+        });
+
+        let from = network.datagrams.lock().unwrap().len();
+        let third = open_mapped(&network, 3).expect("a newcomer joins");
+        SessionDrive::start_read_task(&*third).expect("the newcomer's read task starts");
+        let answered = |sent: &[(u8, Vec<u8>)]| -> Option<Vec<Vec<u8>>> {
+            let firsts: Vec<&Vec<u8>> = sent
+                .iter()
+                .filter(|(member, _)| *member == 1)
+                .map(|(_, datagram)| datagram)
+                .collect();
+            let answer = firsts.iter().position(|d| carries_kept(d.as_slice()))?;
+            let behind = firsts[answer..]
+                .iter()
+                .position(|d| is_join(d.as_slice()))?;
+            Some(
+                firsts[..=answer + behind]
+                    .iter()
+                    .map(|datagram| datagram.to_vec())
+                    .collect(),
+            )
+        };
+        eventually("the first to answer the newcomer's ask", || {
+            answered(&network.datagrams.lock().unwrap()[from..]).is_some()
+        });
+        let sent = answered(&network.datagrams.lock().unwrap()[from..])
+            .expect("CONTROL: the first answered with the key it kept");
+        kept.release(&*first);
+        new.release(&*first);
+        SessionDrive::close(&*third);
+        SessionDrive::close(&*second);
+        SessionDrive::close(&*first);
+        sent
+    }
+
+    /// A keyexpr a member declares while its join of the group has ended is in the answer it
+    /// gives a member that asks once it is joined again: the answer is read from the session's
+    /// keyexpr table at the ask. Turned red by an answer read from what the joins told the group,
+    /// which a join that has ended skips (`GroupFace::announce_keyexpr` returning early).
+    #[test]
+    fn a_key_declared_while_the_join_has_ended_is_answered_once_joined_again() {
+        let sent = answer_after_a_join_again_with_keys_changed_while_ended();
+        assert!(
+            sent.iter()
+                .any(|datagram| datagram.windows(10).any(|at| at == b"mapped/new")),
+            "the key declared while the join had ended is answered"
+        );
+    }
+
+    /// A keyexpr a member lets go while its join of the group has ended is not in the answer it
+    /// gives a member that asks once it is joined again. Turned red by an answer read from what
+    /// the joins told the group, which a join that has ended does not retract
+    /// (`GroupFace::retract_keyexpr` returning early).
+    #[test]
+    fn a_key_let_go_while_the_join_has_ended_is_not_answered_once_joined_again() {
+        let sent = answer_after_a_join_again_with_keys_changed_while_ended();
+        assert!(
+            !sent
+                .iter()
+                .any(|datagram| datagram.windows(11).any(|at| at == b"mapped/gone")),
+            "the key let go while the join had ended is not answered"
+        );
+    }
 }
 
 /// A put whose fragment chain finds its lane full part of the way: the session pushes a chain onto

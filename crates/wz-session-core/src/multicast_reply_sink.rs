@@ -362,8 +362,9 @@ pub fn asks_for_declarations(event: &crate::driver_loop::IterationEvent<'_, '_>)
 /// (`vendor/zenoh-pico/src/session/interest.c` @
 /// `ret = _z_interest_send_decl_resource(zn, id, NULL, restr_key_opt);`). An engine notes the
 /// interests of each event its group delivers ([`Self::asked`]) and sends the answers after the
-/// JOIN the interest asked for ([`Self::take_answers`]), or sends its JOIN at once and answers each
-/// interest as it reads it ([`Self::answer_asked`]); the lock around it is the engine's.
+/// JOIN the interest asked for ([`Self::take_answers`]); the lock around it is the engine's. An engine
+/// that answers from the session's own table of keyexprs as the ask is dispatched holds none of
+/// this ([`KeyexprAsk`], [`MulticastReplySink::answer_keyexprs`]).
 #[cfg(all(
     feature = "codec-declare",
     feature = "declare-final",
@@ -379,7 +380,9 @@ pub struct GroupKeyexprAnswers {
     owed: alloc::vec::Vec<OwedKeyexprs>,
 }
 
-/// One interest's ask for a group session's keyexprs, read where its record lies.
+/// One interest's ask for a group session's keyexprs, read where its record lies: what a group
+/// answers with each keyexpr the session declared to it that meets the ask's key, then the final
+/// where nothing else ends the interest ([`Self::answer`]).
 #[cfg(all(
     feature = "codec-declare",
     feature = "declare-final",
@@ -387,11 +390,12 @@ pub struct GroupKeyexprAnswers {
     any(feature = "liveliness-token", feature = "declare-subscriber")
 ))]
 #[derive(Debug, Clone, Copy)]
-struct KeyexprAsk<'k> {
+pub struct KeyexprAsk<'k> {
     interest_id: u64,
     /// The key the interest names, `None` for every key.
     restriction: Option<&'k str>,
-    /// Whether this answer ends the interest.
+    /// Whether this answer ends the interest: it asks for no other kind, so nothing else stages
+    /// its final.
     ends: bool,
 }
 
@@ -402,6 +406,18 @@ struct KeyexprAsk<'k> {
     any(feature = "liveliness-token", feature = "declare-subscriber")
 ))]
 impl<'k> KeyexprAsk<'k> {
+    /// The ask of the member's Interest `record` lends, where it asks for keyexprs now: `None`
+    /// for a record that is no such Interest. A key the member named through its own alias is the
+    /// literal it declared (`InPlaceRecord::literal_key`).
+    pub fn of_record(record: &crate::driver_loop::InPlaceRecord<'k, '_>) -> Option<Self> {
+        let interest = record.interest()?;
+        #[cfg(feature = "multicast-declarations")]
+        let literal = record.literal_key();
+        #[cfg(not(feature = "multicast-declarations"))]
+        let literal = None;
+        Self::of(interest, literal)
+    }
+
     /// The ask of `interest`, `literal` the key the member named through its own alias, where it
     /// did: `None` for an interest that asks for no keyexpr now. A key that is neither literal nor
     /// resolved names a declaration the member never made, and is no ask this answers.
@@ -429,6 +445,58 @@ impl<'k> KeyexprAsk<'k> {
             ends: !(body.su() || body.qu() || body.to()),
         })
     }
+
+    /// Hand `each` the answers to this ask, as the arguments of their writers in the order they
+    /// are sent: each of `declared`, the keyexprs the session declared to the group by their ids,
+    /// that meets the ask's key, then the final when nothing else ends the interest. An id of
+    /// `0`, which names no declaration, is passed over.
+    pub fn answer<'d>(
+        self,
+        declared: impl IntoIterator<Item = (crate::wire_id::ExprId, &'d str)>,
+        each: &mut impl FnMut(DeclarationReply<'_>),
+    ) {
+        for (mapping_id, keyexpr) in declared {
+            if self.restriction.is_some_and(|restriction| {
+                !crate::keyexpr_match::keyexpr_intersects_text(restriction, keyexpr)
+            }) {
+                continue;
+            }
+            let Some(mapping_id) = core::num::NonZero::new(mapping_id) else {
+                continue;
+            };
+            each(DeclarationReply::Keyexpr {
+                interest_id: self.interest_id,
+                mapping_id,
+                keyexpr,
+            });
+        }
+        if self.ends {
+            each(DeclarationReply::Final {
+                interest_id: self.interest_id,
+            });
+        }
+    }
+}
+
+#[cfg(all(
+    feature = "codec-declare",
+    feature = "declare-final",
+    feature = "storage-profile",
+    any(feature = "liveliness-token", feature = "declare-subscriber")
+))]
+impl<Q: MulticastReplyEnqueue> MulticastReplySink<Q> {
+    /// Queue the answers to `ask` from `declared` ([`KeyexprAsk::answer`]) on the backing, each as
+    /// the arguments of its writer: for an engine that answers a member's ask from the session's
+    /// own table of keyexprs as the ask is dispatched, ahead of what the dispatch stages.
+    pub fn answer_keyexprs<'d>(
+        &self,
+        ask: KeyexprAsk<'_>,
+        declared: impl IntoIterator<Item = (crate::wire_id::ExprId, &'d str)>,
+    ) {
+        ask.answer(declared, &mut |reply| {
+            self.queue.enqueue_reply(MulticastReply::Declaration(reply));
+        });
+    }
 }
 
 /// One interest's claim on a group session's keyexprs, held until its answers go.
@@ -445,8 +513,7 @@ struct OwedKeyexprs {
     /// of its own arrives here as the literal it declared, the group's dispatch having resolved
     /// it per member as its records are lent (`InPlaceRecord::literal_key`).
     restriction: Option<alloc::string::String>,
-    /// Whether this answer ends the interest: it asks for no other kind, so nothing else stages
-    /// its final.
+    /// Whether this answer ends the interest.
     ends: bool,
 }
 
@@ -487,97 +554,33 @@ impl GroupKeyexprAnswers {
     /// whether any answer is owed after it.
     pub fn asked(&mut self, event: &crate::driver_loop::IterationEvent<'_, '_>) -> bool {
         if let crate::driver_loop::IterationEvent::InPlace(record) = event {
-            if let Some(interest) = record.interest() {
-                // A key the member named through its own alias arrives as the literal it declared.
-                #[cfg(feature = "multicast-declarations")]
-                let literal = record.literal_key();
-                #[cfg(not(feature = "multicast-declarations"))]
-                let literal = None;
-                self.asked_lent(interest, literal);
+            if let Some(ask) = KeyexprAsk::of_record(record) {
+                self.owed.push(OwedKeyexprs {
+                    interest_id: ask.interest_id,
+                    restriction: ask.restriction.map(alloc::string::String::from),
+                    ends: ask.ends,
+                });
             }
         }
         !self.owed.is_empty()
     }
 
-    /// [`Self::asked`] for one interest lent where its frame lies, `literal` the key the member
-    /// named through its own alias, where it did.
-    fn asked_lent(
-        &mut self,
-        interest: &wz_codecs::interest::InterestView<'_>,
-        literal: Option<&str>,
-    ) {
-        if let Some(ask) = KeyexprAsk::of(interest, literal) {
-            self.owed.push(OwedKeyexprs {
-                interest_id: ask.interest_id,
-                restriction: ask.restriction.map(alloc::string::String::from),
-                ends: ask.ends,
-            });
-        }
-    }
-
-    /// Hand `each` the answers to the interest in `event` that asks for keyexprs now, as
-    /// [`Self::take_declarations`] hands them, with nothing held: for an engine that sends them as
-    /// it reads the ask, its JOIN ahead of them, so no ask waits for a later turn.
-    pub fn answer_asked(
-        &self,
-        event: &crate::driver_loop::IterationEvent<'_, '_>,
-        mut each: impl FnMut(DeclarationReply<'_>),
-    ) {
-        if let crate::driver_loop::IterationEvent::InPlace(record) = event {
-            if let Some(interest) = record.interest() {
-                // A key the member named through its own alias arrives as the literal it declared.
-                #[cfg(feature = "multicast-declarations")]
-                let literal = record.literal_key();
-                #[cfg(not(feature = "multicast-declarations"))]
-                let literal = None;
-                if let Some(ask) = KeyexprAsk::of(interest, literal) {
-                    self.answer(ask, &mut each);
-                }
-            }
-        }
-    }
-
     /// Every owed answer handed to `each` as the arguments of its writer, in the order it is sent,
-    /// and none owed after: each declared keyexpr that meets the interest's key, then the final
-    /// when nothing else ends the interest. An engine whose reply backing does not wait puts each
-    /// on the group at once (`MulticastReply::Declaration`).
+    /// and none owed after: each declared keyexpr that meets the interest's key, in the order of
+    /// their ids, then the final when nothing else ends the interest
+    /// ([`KeyexprAsk::answer`]). An engine whose reply backing does not wait puts each on the
+    /// group at once (`MulticastReply::Declaration`).
     pub fn take_declarations(&mut self, mut each: impl FnMut(DeclarationReply<'_>)) {
         for ask in core::mem::take(&mut self.owed) {
-            self.answer(
-                KeyexprAsk {
-                    interest_id: ask.interest_id,
-                    restriction: ask.restriction.as_deref(),
-                    ends: ask.ends,
-                },
+            KeyexprAsk {
+                interest_id: ask.interest_id,
+                restriction: ask.restriction.as_deref(),
+                ends: ask.ends,
+            }
+            .answer(
+                self.declared.iter().map(|(id, key)| (*id, key.as_str())),
                 &mut each,
             );
-        }
-    }
-
-    /// Hand `each` the answers to `ask`: each declared keyexpr that meets its key, then its final
-    /// when nothing else ends it.
-    fn answer(&self, ask: KeyexprAsk<'_>, each: &mut impl FnMut(DeclarationReply<'_>)) {
-        for (mapping_id, keyexpr) in &self.declared {
-            if ask.restriction.is_some_and(|restriction| {
-                !crate::keyexpr_match::keyexpr_intersects_text(restriction, keyexpr)
-            }) {
-                continue;
-            }
-            // A keyexpr is declared under an id that is not the literal's zero, which would name
-            // no declaration.
-            let Some(mapping_id) = core::num::NonZero::new(*mapping_id) else {
-                continue;
-            };
-            each(DeclarationReply::Keyexpr {
-                interest_id: ask.interest_id,
-                mapping_id,
-                keyexpr: keyexpr.as_str(),
-            });
-        }
-        if ask.ends {
-            each(DeclarationReply::Final {
-                interest_id: ask.interest_id,
-            });
         }
     }
 
@@ -1073,20 +1076,21 @@ mod tests {
         assert_eq!(again, 0, "an answer is handed once");
     }
 
-    /// An interest answered as it is read is answered as one noted and taken later is, and leaves
-    /// nothing owed: an interest in what is declared later only, and one naming its key by a
-    /// declaration the dispatch could not resolve, are answered nothing. Turned red by an answer
-    /// read off another ask than the event's, or one that is also held for a later turn.
+    /// An ask read off its record and answered from a table the caller names is answered as one
+    /// noted and taken later is, the ids handed in the caller's order; an interest in what is
+    /// declared later only, and one naming its key by a declaration the dispatch could not
+    /// resolve, are no ask; an id of `0` is passed over. Turned red by an answer read off another
+    /// ask than the record's, or a sink that queues it elsewhere than as its reply.
     #[cfg(all(
         feature = "codec-declare",
         feature = "declare-final",
         feature = "storage-profile"
     ))]
     #[test]
-    fn an_interest_answered_as_it_is_read_is_answered_as_one_taken_later_and_holds_nothing() {
-        use crate::driver_loop::DriverLoopOutcome;
+    fn an_ask_answered_from_the_callers_table_is_answered_as_one_taken_later() {
+        use crate::declare_build::{build_declare_final_reply, build_declare_kexpr_reply};
+        use crate::driver_loop::{DriverLoopOutcome, IterationEvent};
         use crate::interest_build::{build_interest_exact, InterestKinds};
-        use crate::network_message::NetworkMessage;
         let ask = |id: u64, current: bool, key: Option<(crate::wire_id::ExprId, Option<&str>)>| {
             NetworkMessage::Interest(
                 build_interest_exact(id, InterestKinds::KEYEXPRS, current, !current, key)
@@ -1106,52 +1110,62 @@ mod tests {
             extensions: Vec::new(),
             priority: crate::qos::Priority::DEFAULT,
         };
+        let table = [(6, "other/y"), (0, "demo/none"), (5, "demo/a/x")];
+        let recorded = Recorded(RefCell::new(Vec::new()));
+        let sink = MulticastReplySink::new(&recorded);
+        let mut asks = 0usize;
+        crate::driver_loop::deliver_frame(&frame, |event| {
+            if let IterationEvent::InPlace(record) = &event {
+                if let Some(ask) = KeyexprAsk::of_record(record) {
+                    asks += 1;
+                    sink.answer_keyexprs(ask, table);
+                }
+            }
+        });
+        assert_eq!(
+            asks, 2,
+            "the interests asking for keyexprs now, with a key they name"
+        );
+        let sent: Vec<_> = recorded
+            .0
+            .into_inner()
+            .into_iter()
+            .map(|send| match send.into_message() {
+                Some(NetworkMessage::Declare(declare)) => *declare,
+                _ => panic!("an answer is a declaration reply"),
+            })
+            .collect();
+        assert_eq!(
+            sent,
+            [
+                build_declare_kexpr_reply(42, 5, "demo/a/x").expect("a reply"),
+                build_declare_final_reply(42),
+                build_declare_kexpr_reply(45, 6, "other/y").expect("a reply"),
+                build_declare_kexpr_reply(45, 5, "demo/a/x").expect("a reply"),
+                build_declare_final_reply(45),
+            ]
+        );
         let mut answers = GroupKeyexprAnswers::default();
         answers.declared(5, "demo/a/x");
         answers.declared(6, "other/y");
-        let mut now = Vec::new();
-        crate::driver_loop::deliver_frame(&frame, |event| {
-            answers.answer_asked(&event, |reply| now.push(alloc::format!("{reply:?}")));
-        });
-        let mut later = Vec::new();
-        answers.take_declarations(|reply| later.push(alloc::format!("{reply:?}")));
-        assert!(later.is_empty(), "nothing is held for a later turn");
         crate::driver_loop::deliver_frame(&frame, |event| {
             answers.asked(&event);
         });
-        answers.take_declarations(|reply| later.push(alloc::format!("{reply:?}")));
-        assert_eq!(now, later);
-        let key = |id: crate::wire_id::ExprId| core::num::NonZero::new(id).expect("a declared id");
+        let mut later = Vec::new();
+        answers.take_answers(|send| match send.into_message() {
+            Some(NetworkMessage::Declare(declare)) => later.push(*declare),
+            _ => panic!("an answer is a declaration reply"),
+        });
         assert_eq!(
-            now,
+            later,
             [
-                alloc::format!(
-                    "{:?}",
-                    DeclarationReply::Keyexpr {
-                        interest_id: 42,
-                        mapping_id: key(5),
-                        keyexpr: "demo/a/x",
-                    }
-                ),
-                alloc::format!("{:?}", DeclarationReply::Final { interest_id: 42 }),
-                alloc::format!(
-                    "{:?}",
-                    DeclarationReply::Keyexpr {
-                        interest_id: 45,
-                        mapping_id: key(5),
-                        keyexpr: "demo/a/x",
-                    }
-                ),
-                alloc::format!(
-                    "{:?}",
-                    DeclarationReply::Keyexpr {
-                        interest_id: 45,
-                        mapping_id: key(6),
-                        keyexpr: "other/y",
-                    }
-                ),
-                alloc::format!("{:?}", DeclarationReply::Final { interest_id: 45 }),
-            ]
+                build_declare_kexpr_reply(42, 5, "demo/a/x").expect("a reply"),
+                build_declare_final_reply(42),
+                build_declare_kexpr_reply(45, 5, "demo/a/x").expect("a reply"),
+                build_declare_kexpr_reply(45, 6, "other/y").expect("a reply"),
+                build_declare_final_reply(45),
+            ],
+            "the same answers, the held table's in the order of its ids"
         );
     }
 }

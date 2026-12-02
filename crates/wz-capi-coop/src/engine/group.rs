@@ -24,7 +24,9 @@
 //! window; the members the group's JOINs admitted; and the stop the session's close asks for,
 //! after which the session tells the group it leaves.
 
-use core::cell::{Cell, RefCell};
+use core::cell::Cell;
+#[cfg(not(wz_round))]
+use core::cell::RefCell;
 use core::net::SocketAddr;
 
 use wz_capi_port::group::GroupDeclarations;
@@ -53,9 +55,10 @@ use wz_session_core::link::SessionRuntime;
 use wz_session_core::metadata::PushMetadata;
 use wz_session_core::multicast_dispatch::MulticastConfig;
 use wz_session_core::multicast_params::{MulticastOutcome, MulticastParams};
+#[cfg(not(wz_round))]
+use wz_session_core::multicast_reply_sink::MulticastReply;
 use wz_session_core::multicast_reply_sink::{
-    asks_for_declarations, GroupKeyexprAnswers, MulticastReply, MulticastReplyEnqueue,
-    MulticastReplySink,
+    asks_for_declarations, KeyexprAsk, MulticastReplyEnqueue, MulticastReplySink,
 };
 use wz_session_core::multicast_tx::{
     multicast_tx_declaration, multicast_tx_group_announcement, multicast_tx_group_retraction,
@@ -834,12 +837,15 @@ impl GroupLabel {
 
 /// What one join of a group shares between its face, the read or the task that steps its session,
 /// and its receive half, beside what its session reads ([`GroupShared`]), in the one value the
-/// join makes: its members, the keyexpr asks of its members, the mark of input its socket may still
-/// hold, the stop the session's close asks for, and where the read leaves how its session ended.
+/// join makes: its members, whether it is told the session's keyexprs, the mark of input its socket
+/// may still hold, the stop the session's close asks for, and where the read leaves how its session
+/// ended.
 pub(super) struct FaceCells {
-    /// The keyexprs this join of the group was told, and the members' asks for them the session
-    /// owes an answer ([`GroupKeyexprAnswers`]).
-    keyexprs: RefCell<GroupKeyexprAnswers>,
+    /// Whether the group is told the session's keyexprs (`GroupDeclarations::declares_keyexprs`),
+    /// which a member's ask for them is answered with from the session's table
+    /// ([`GroupNotes::answer_keyexprs`]).
+    #[cfg(not(wz_round))]
+    declares_keyexprs: bool,
     /// Whether the group's socket may hold a datagram not yet read ([`GroupFace::took_input`]).
     took: Cell<bool>,
     /// Whether the group's session is to stop at its next step ([`GroupFace::stop`]).
@@ -1604,7 +1610,8 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
         #[cfg(not(wz_round))]
         let awaited = awaited_input(&receive);
         let cells = JoinCells::new(FaceCells {
-            keyexprs: RefCell::new(GroupKeyexprAnswers::default()),
+            #[cfg(not(wz_round))]
+            declares_keyexprs: declarations.declares_keyexprs(),
             took: Cell::new(false),
             stop: Cell::new(false),
             #[cfg(not(wz_round))]
@@ -2286,7 +2293,6 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
         if kexpr_declaration(declared, keyexpr).is_err() {
             return;
         }
-        self.cells().keyexprs.borrow_mut().declared(id, keyexpr);
         multicast_tx_declaration(
             GroupDeclare::Keyexpr {
                 mapping_id: declared,
@@ -2301,7 +2307,6 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
         if self.has_ended() || !self.declarations.declares_keyexprs() {
             return;
         }
-        self.cells().keyexprs.borrow_mut().retracted(id);
         multicast_tx_declaration(
             GroupDeclare::UndeclareKeyexpr { mapping_id: id },
             |message| push.push(message),
@@ -3144,6 +3149,22 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static>
         answer_asks(event, &self.reads.shared, &self.reads.replies);
     }
 
+    /// Answer the ask for the session's keyexprs `record` carries from the session's table
+    /// `tables` (`answer_keyexprs`), through the group's replies, under the session's lock its
+    /// dispatch is made under.
+    pub(super) fn answer_keyexprs(
+        &self,
+        record: &wz_session_core::driver_loop::InPlaceRecord<'_, '_>,
+        tables: &super::CoopTables,
+    ) {
+        answer_keyexprs(
+            record,
+            tables,
+            self.reads.shared.host().declares_keyexprs,
+            &MulticastReplySink::new(self.reads.replies),
+        );
+    }
+
     /// Whether the group owes a JOIN or a reply its session queued while another holder had its
     /// row's send place, read with no lock.
     pub(super) fn owes_replies(&self) -> bool {
@@ -3729,13 +3750,10 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Mul
 }
 
 /// What a group's step answers a member's ask through (`answer_asks`): a JOIN ahead of the
-/// answers, and each answer.
+/// answers.
 trait AskAnswers {
     /// Send the group a JOIN ahead of the answers to come.
     fn join_ahead(&self, shared: &JoinShared);
-
-    /// Send the group `reply`.
-    fn answer(&self, reply: MulticastReply<'_>);
 }
 
 /// Where each face's session is a task, the group's stage, under the session's lock.
@@ -3743,10 +3761,6 @@ trait AskAnswers {
 impl<R: SessionRuntime, D: HeldFrame> AskAnswers for GroupTxStage<'_, R, D> {
     fn join_ahead(&self, shared: &JoinShared) {
         GroupTxStage::join_ahead(self, shared);
-    }
-
-    fn answer(&self, reply: MulticastReply<'_>) {
-        self.enqueue_reply(reply);
     }
 }
 
@@ -3761,29 +3775,48 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Ask
             self.slot.replies().owe_join();
         }
     }
-
-    fn answer(&self, reply: MulticastReply<'_>) {
-        self.enqueue_reply(reply);
-    }
 }
 
 /// What a group's session's event asks of the group before it is dispatched: a member's interest
 /// in what is declared now has the group send a JOIN first, as zenoh-pico pushes one
-/// (`asks_for_declarations`), and a member's ask for the session's keyexprs is answered ahead of
-/// the session's other declarations (`GroupKeyexprAnswers`), as the tokio engine's group answers
-/// both.
+/// (`asks_for_declarations`), ahead of every answer the dispatch makes, the session's keyexprs
+/// (`answer_keyexprs`) and its other declarations, as the tokio engine's group answers them.
 fn answer_asks(event: &IterationEvent<'_, '_>, shared: &JoinShared, tx: &impl AskAnswers) {
+    // Every answer is sent at once, so the JOIN goes ahead of them now: a member that asks as it
+    // joins has not admitted this session yet, and drops a frame of no member it admitted.
     if asks_for_declarations(event) {
-        // Every answer is sent at once, these and the dispatch's after them, so the JOIN goes
-        // ahead of them now: a member that asks as it joins has not admitted this session yet,
-        // and drops a frame of no member it admitted.
         tx.join_ahead(shared);
-        shared
-            .host()
-            .keyexprs
-            .borrow()
-            .answer_asked(event, |reply| tx.answer(MulticastReply::Declaration(reply)));
     }
+}
+
+/// Answer the ask for the session's keyexprs `record` carries, where it carries one, through
+/// `replies`, from the session's own table `tables`, ahead of what the dispatch of the record
+/// stages: each keyexpr the wire can carry that meets the ask's key, when the group is told the
+/// session's keyexprs (`declares`), then the Final where nothing else ends the interest, as
+/// zenoh-pico answers one from its session's resources
+/// (`vendor/zenoh-pico/src/session/interest.c` @
+/// `ret = _z_interest_send_decl_resource(zn, id, NULL, restr_key_opt);`). The table is the one
+/// record of the session's keyexprs: what a join told the group is not kept beside it, and a join
+/// that has ended tells the group nothing, so a keyexpr held or let go while the join had ended is
+/// answered as the table holds it once the group is joined again.
+pub(super) fn answer_keyexprs<Q: MulticastReplyEnqueue>(
+    record: &wz_session_core::driver_loop::InPlaceRecord<'_, '_>,
+    tables: &super::CoopTables,
+    declares: bool,
+    replies: &MulticastReplySink<Q>,
+) {
+    let Some(ask) = KeyexprAsk::of_record(record) else {
+        return;
+    };
+    let declared = tables
+        .keyexprs()
+        .iter()
+        .filter(|_| declares)
+        .map(|(_, row)| (row.id(), row.key()))
+        .filter(|&(id, key)| {
+            core::num::NonZero::new(id).is_some_and(|id| kexpr_declaration(id, key).is_ok())
+        });
+    replies.answer_keyexprs(ask, declared);
 }
 
 /// The ABI's form of a key the session's tables name `form` on the wire, for a group asked for
@@ -3824,15 +3857,25 @@ pub(super) fn dispatch<
     face: HeldFace,
     plane: PlacedRef<super::query::QueryPlane>,
     generation: u64,
+    declares_keyexprs: bool,
 ) -> impl FnMut(IterationEvent<'_, '_>, &GroupReplies<K, C, G>) + 'static {
     use wz_session_core::response_sink::ResponseSink;
     move |event, replies| {
         let dispatched = registry.with(|lent| {
             let mut hand = lent.parts();
             plane.set_arriving(generation);
-            // A member's record is handed by its kind, an event that is no record to the planes.
+            // A member's record is handed by its kind, an event that is no record to the planes;
+            // a member's ask for the session's keyexprs is answered ahead of what it stages.
             match event {
-                IterationEvent::InPlace(record) => hand.dispatch_record(face, &record),
+                IterationEvent::InPlace(record) => {
+                    answer_keyexprs(
+                        &record,
+                        super::tables(&hand.state.app),
+                        declares_keyexprs,
+                        replies,
+                    );
+                    hand.dispatch_record(face, &record)
+                }
                 event => hand.dispatch_event(face, event),
             }
             hand.flush_pending_replies(face, replies);
@@ -3862,14 +3905,22 @@ pub(super) fn dispatch<
 >(
     registry: super::RegistryLend<Rec>,
     face: HeldFace,
+    declares_keyexprs: bool,
 ) -> impl FnMut(IterationEvent<'_, '_>, &GroupReplies<K, C, G>) + 'static {
     move |event, replies| {
         let dispatched = registry.with(|lent| {
             let mut hand = lent.parts();
             // A member's record is handed by its kind, an event that is no record to the planes;
-            // what either staged is drained after it.
+            // what either staged is drained after it, a member's ask for the session's keyexprs
+            // answered ahead of it.
             match event {
                 IterationEvent::InPlace(record) => {
+                    answer_keyexprs(
+                        &record,
+                        super::tables(&hand.state.app),
+                        declares_keyexprs,
+                        replies,
+                    );
                     hand.dispatch_record(face, &record);
                     hand.drain_after(face, replies);
                 }
@@ -4087,6 +4138,7 @@ mod split_tests {
     use super::*;
     use alloc::rc::Rc;
     use alloc::vec::Vec;
+    use core::cell::RefCell;
 
     /// The address a member's datagrams come from.
     fn member() -> SocketAddr {

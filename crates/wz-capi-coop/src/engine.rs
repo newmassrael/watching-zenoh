@@ -8624,6 +8624,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         row: usize,
     ) -> Result<GroupFace<SinkOf<L>, C, GroupOf<L>>, OpenError> {
         let joining = self.group_joining(face, row)?;
+        let declares_keyexprs = joining.declarations.declares_keyexprs();
         #[cfg(feature = "queryable")]
         let generation = joining.generation;
         #[cfg(feature = "queryable")]
@@ -8635,10 +8636,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             face,
             unsafe { self.session.plane.share() },
             generation,
+            declares_keyexprs,
         );
         #[cfg(not(feature = "queryable"))]
-        let dispatch =
-            group::dispatch::<SinkOf<L>, C, GroupOf<L>, _>(self.registry_lend.clone(), face);
+        let dispatch = group::dispatch::<SinkOf<L>, C, GroupOf<L>, _>(
+            self.registry_lend.clone(),
+            face,
+            declares_keyexprs,
+        );
         let group = GroupFace::join(&self.engine.local, joining, dispatch, L::hold_group)
             .map_err(OpenError::NoTask)?;
         self.engine
