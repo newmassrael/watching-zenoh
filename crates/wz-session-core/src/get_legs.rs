@@ -253,7 +253,9 @@ impl<F: Copy + Eq, H: Copy + Eq, P: Storage, const N: usize> GetLegs<F, H, P, N>
     /// A Final of the leg that `id` names on the face whose chain is `chain` came: the leg ends at
     /// the last it owes, and its get is handed back for the caller to end the leg on its row.
     /// `None` for a Final the leg owes more after, and for an id no leg on that face holds, a Final
-    /// past the last among them.
+    /// past the last among them. Out of line: each relation's callers reach one body of the walk,
+    /// not a copy of it at each.
+    #[inline(never)]
     pub fn end_leg(&mut self, chain: &mut LegChain, id: RequestId) -> Option<H> {
         self.rows(|mut rows| {
             let (before, at) = rows.find(chain, id)?;
@@ -291,7 +293,8 @@ impl<F: Copy + Eq, H: Copy + Eq, P: Storage, const N: usize> GetLegs<F, H, P, N>
     }
 
     /// Let go of the leg of `get` on the face whose chain is `chain` alone, whose query did not
-    /// go out: how many there were, at most one.
+    /// go out: how many there were, at most one. Out of line, as [`Self::end_leg`] is.
+    #[inline(never)]
     pub fn forget_on(&mut self, chain: &mut LegChain, get: H) -> usize {
         self.rows(|mut rows| {
             let mut before = None;
@@ -313,7 +316,9 @@ impl<F: Copy + Eq, H: Copy + Eq, P: Storage, const N: usize> GetLegs<F, H, P, N>
 
     /// The face whose chain is `chain` is lost and its peer sends no Final now: each leg on it is
     /// ended, its get handed to `ended` for the caller to end the leg on its row, and the chain is
-    /// left empty. The legs on other faces stay.
+    /// left empty. The legs on other faces stay. Out of line, as [`Self::end_leg`] is: a lost face
+    /// walks both relations' chains through one body.
+    #[inline(never)]
     pub fn end_every_leg_of(&mut self, chain: &mut LegChain, mut ended: impl FnMut(H)) {
         let first = core::mem::replace(&mut chain.first, NO_ROW);
         self.rows(|mut rows| {
