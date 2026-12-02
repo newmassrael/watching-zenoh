@@ -12617,6 +12617,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             let groups = held.0.engine.groups.joins();
             let mut total = held
                 .0
+                .engine
                 .retired_groups
                 .total(groups.map(|group| group.message_reading()));
             total.merge(
