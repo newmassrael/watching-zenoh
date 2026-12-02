@@ -262,11 +262,15 @@ fn put_ipv6_groups(text: &mut [u8], groups: [u16; 8]) -> usize {
 /// Copy `bytes` into `text` at `len`: the length after them. Bytes past the end of `text` are
 /// not written, which the bounds of the address writers keep from happening.
 fn put_ascii(text: &mut [u8], len: usize, bytes: &[u8]) -> usize {
-    let end = len.saturating_add(bytes.len());
-    match text.get_mut(len..end) {
+    // The room is cut to the bytes' own length, so the copy's two lengths are one by
+    // construction and the copy holds no panic of a mismatch.
+    match text
+        .get_mut(len..)
+        .and_then(|rest| rest.get_mut(..bytes.len()))
+    {
         Some(room) => {
             room.copy_from_slice(bytes);
-            end
+            len.saturating_add(bytes.len())
         }
         None => len,
     }
@@ -576,11 +580,15 @@ impl fmt::Write for SliceText<'_> {
     #[inline(never)]
     fn write_str(&mut self, s: &str) -> fmt::Result {
         let at = self.demanded;
-        let wanted = at.saturating_add(s.len());
-        self.demanded = wanted;
+        self.demanded = at.saturating_add(s.len());
         // Past a refusal `at` is past the bytes, so nothing more is written and the text held
-        // stays a prefix.
-        let Some(into) = self.bytes.get_mut(at..wanted) else {
+        // stays a prefix. The room is cut to the text's own length, so the copy holds no panic
+        // of a mismatch.
+        let Some(into) = self
+            .bytes
+            .get_mut(at..)
+            .and_then(|rest| rest.get_mut(..s.len()))
+        else {
             return Err(fmt::Error);
         };
         into.copy_from_slice(s.as_bytes());
