@@ -11670,6 +11670,11 @@
       "source": "open-debt register",
       "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): nothing keeps source paths and internal crate names out of a shipped library: no --remap-path-prefix is configured for the C library builds and no package check scans the shipped files for them, while panic locations and similar strings embed source file paths (crates/wz-*/src/...) and, in a pinned build, the cargo git checkout path. Whether the current release DLL carries such strings is not measured. Paid when the library build maps every source prefix (in tree and under a cargo git checkout of a pinned wz) to a neutral one from a list wz generates, the package check fails on any source path or configured internal name in the DLL, import library and headers, and the release DLL is shown to pass it."
     },
+    "debt-capi-surface-not-frozen": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-02: the C ABI is fixed and shipped only when it covers zenoh-pico's behaviour and the extension surface): nothing yet declares the shipped C surface (zenoh-pico.h as zenoh-pico states it, zext.h) frozen, and no gate holds a frozen surface: no baseline of exported symbols, struct layouts and header text that a later commit is compared against. It may be frozen only after the release-blocking debts that change the surface or its behaviour are paid: debt-zext-callback-tables-not-extensible (a size in every callback table), debt-pico-stability-put-refused-out-of-memory, debt-coop-bare-drop-put-waits-other-builds, debt-coop-reads-no-retry-or-gap-reconnect, debt-tx-expiry-loses-answered-samples, debt-pico-connect-keeps-one-endpoint, debt-pico-rss-above-zenoh-pico, debt-pico-api-size-bar-per-job-parity, and the three that keep a pinning repository from building the library (debt-capi-library-build-not-reusable-by-pinning-repo, debt-capi-package-library-name-fixed, debt-capi-shipped-library-carries-source-paths). Paid when those are paid, the ABI baseline is committed and a gate fails any change to it that is not an addition the size field covers."
+    },
     "debt-capic-default-acl-verdict-door-cost": {
       "status": "active",
       "source": "open-debt register",
@@ -12215,6 +12220,11 @@
       "status": "deprecated",
       "source": "open-debt register",
       "reason": "CLOSED 2026-12-01 by refutation with witnesses, not by a fix to this item: its premise (no e2e format; the AUTOSAR CRC polynomial absent from the sources) no longer holds. The format is a caller-supplied profile description (crates/wz-app-schema/src/e2e_profile.rs: mechanism here, constants with the caller, nothing invented, as the item required), and the CRC engine carries the published definitions with their check values as tests, CRC-32/AUTOSAR 0xf4acfb13 and CRC-64/XZ among them (crates/wz-app-frame/src/e2e_crc.rs published()). Protected frames are built and judged by wz_app_frame e2e_frame and e2e_judge, exported through zext_e2e_sender_* and zext_e2e_receiver_* (crates/wz-capi-core/include/zext.h), exercised by crates/wz-capi-c/tests/it/files/e2e_sender_roundtrip.rs and crates/wz-app-frame/src/e2e_rules_tests.rs. No deployment's fixed constants in this tree is the intended state, not a regression."
+    },
+    "debt-pico-api-size-bar-per-job-parity": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: every gap before the first release is a release-blocking debt): the pico C ABI library of the api build (pico-api-coop-nostd) measured 582,686 B against its bar of 280,287 B on 2026-11-30 (client 182,125 B against 170,500 B), and the closure read bottom-up from the size explain JSON found that the designed steps leave the api 70.6K to 190.2K over: per job the bar is parity with zenoh-pico's counterpart (L3 session 167.7K against 54.6K, group 54.2K against 10.6K, codec 64.0K against 36.9K, doors 53.5K against 31.8K, lock 22.6K against 4.4K, tasks 26.6K against 10.5K). Also open: whether no-heap cells count when zenoh-pico's libc malloc does not (16-31K on the api). Paid when both builds measure at or under their bars on main with the counting rule decided, each job budgeted top-down from its zenoh-pico counterpart."
     },
     "debt-pico-config-file-e2e-member": {
       "status": "active",
