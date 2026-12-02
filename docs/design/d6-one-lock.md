@@ -1,0 +1,330 @@
+# One lock: one raw lock, one session monitor, values with one holder (design D6)
+
+Status: design, fixed before code. Nothing below is built yet. Figures marked [measured] are read
+from the size ledger's explain files (the 12-02 ruler, loaded bytes, owner lines) of the case named;
+figures marked [estimate] are this note's, read from the bodies they name, and are what the finished
+replacement is measured against, not results.
+
+## 1. Readings
+
+- Base A: main `7e1cd6bf3e`, cases `pico-api-coop-nostd` (api) and `pico-client-coop-nostd`
+  (client), the system job of `deploy/size_ledger.json` (`jobs.wz`, the row whose rule begins
+  `wz_host_sync|^wz_platform(::|$)|plane_lock`), every earlier job's rule taken out first as
+  the ledger does.
+- Base B: lane D7's tip `754b260462` (branch codec-size-1201, `docs/design/d7-one-body-helpers.md`),
+  not on main: the lock's take and release in one body each (`54e94102f2`, `404cac7846`),
+  one guard for the called take (`4853beb16f`), the session's lock in one body
+  (`ce8cb6bc53`, `de3e25d85d`, `5831fd37c9`). D6 is written to land after D7; its
+  targets are read against B and, where D7 has not landed, against A.
+- zenoh-pico 1.10.2 (`vendor/zenoh-pico`), its reference library's `nm -S` and its system job's
+  rule (`src/system/|utils/sleep|utils/pointers|collections/atomic|platform`).
+
+The system job [measured]:
+
+| case | zenoh-pico | wz at A | wz at B |
+|---|---:|---:|---:|
+| api | 4,403 | 25,630 | 18,574 |
+| client | 3,008 | 5,202 | not read |
+
+## 2. zenoh-pico's locks, read to the line
+
+zenoh-pico has one lock type, the host's, and calls it. On unix every lock and condition body is
+one call of pthread's:
+
+| body | source | bytes [measured] |
+|---|---|---:|
+| `_z_mutex_init` | `src/system/unix/system.c` @ `_Z_CHECK_SYS_ERR(pthread_mutex_init(m, NULL));` | 27 |
+| `_z_mutex_lock`, `_unlock`, `_try_lock`, `_drop` | `system.c` @ `_Z_CHECK_SYS_ERR(pthread_mutex_lock(m));` and its neighbours | 25 each |
+| `_z_mutex_rec_init` | `system.c` @ `pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_RECURSIVE)` | 132 |
+| `_z_condvar_init` | `system.c` @ `pthread_condattr_setclock(&attr, CLOCK_MONOTONIC);` | 101 |
+| `_z_condvar_wait` / `_wait_until` | `system.c` @ `_Z_CHECK_SYS_ERR(pthread_cond_wait(cv, m));` | 25 / 37 |
+| the API's `z_mutex_*` shells / `z_mutex_take` | `src/system/common/platform.c` @ `z_result_t z_mutex_lock(z_loaned_mutex_t *m) { return _z_mutex_lock(m); }` | 9 each / 39 |
+
+Its system job is `system.c` 2,655, `platform.c` 313, `utils/pointers.h` 596,
+`utils/sleep.h` 503, `collections/atomic.h` 208, `atomic.c` 110, `pointers.c` 18 = 4,403
+[measured]. The take at a call site is a call through the PLT and a test of its result, charged to
+the caller (`include/zenoh-pico/session/utils.h` @
+`static inline z_result_t _z_session_mutex_lock(_z_session_t *zn) { return _z_mutex_lock(&zn->_mutex_inner); }`).
+
+The lock objects, each a `pthread_mutex_t` (`include/zenoh-pico/system/platform/unix.h` @
+`typedef pthread_mutex_t _z_mutex_t;`):
+
+| zenoh-pico object | source | what it keeps | its wz counterpart after D6 |
+|---|---|---|---|
+| the session's `_mutex_inner` | `include/zenoh-pico/net/session.h` @ `_z_mutex_t _mutex_inner;` | the session's tables | the session monitor (4.2) |
+| the session's `_mutex_transport` (recursive) | `session.h` @ `_z_mutex_rec_t _mutex_transport;` | the transport's life | the session monitor: no recursive lock in wz |
+| a transport's `_mutex_peer` (recursive) | `include/zenoh-pico/transport/transport.h` @ `_z_mutex_rec_t _mutex_peer;` | the peer list | the session monitor (the face table) |
+| a transport's `_mutex_tx` | `transport.h` @ `_z_mutex_t _mutex_tx;` | the write buffer, taken or tried (`_z_transport_tx_mutex_lock(..., bool block)`) | a face's send lock (kept, the owner's ruling of 2026-12-01: one per face) |
+| `_mutex_admin_space` | `session.h` @ `_z_mutex_t _mutex_admin_space;` | the admin queryable | `wz-capi-pico/src/admin_space.rs` @ `running: Mutex<Option<Running>>,` (kept) |
+| `_mutex_last_timestamp` | `session.h` @ `_z_mutex_t _mutex_last_timestamp;` | the last stamp | `wz-capi-pico/src/last_timestamp.rs` @ `struct LastTimestamp(Lock<u64>);` (kept) |
+| the background executor's `_mutex` and `_condvar` | `src/runtime/background_executor.c` @ `_z_mutex_t _mutex;` | the read and lease tasks, run with it held (`_z_executor_spin(&be->_executor)` inside it), a caller suspending them by a count and the lock | the reader's seat as a field of the session monitor (4.2) |
+| the channels' locks (`fifo_mt`, `ring_mt`) | `src/collections/fifo_mt.c` @ `_z_condvar_wait(&f->_cv_not_empty, &f->_mutex)` | a program's channel | `wz-capi-pico/src/handlers.rs` (kept: the program's object) |
+| an undeclare's sync group | `src/collections/sync_group.c` @ `_z_condvar_wait(&state->counter_condvar, &state->counter_mutex)` | calls in flight on a row | lane D1's D1.6 (not D6) |
+| a cancellation token's lock | `include/zenoh-pico/session/cancellation.h` @ `_z_mutex_t _mutex;` | the token's handlers | `wz-capi-port/src/cancellation.rs` @ `inner: Mutex<Inner>,` (kept: the program's object) |
+
+Two facts of this table set the design. zenoh-pico has no lock of a value's own: every value of a
+transport is under the session's lock, the peer lock or the transmit lock. And it has no fairness
+layer: a session's waiters are pthread's.
+
+## 3. wz's locks today
+
+wz's lock is `wz-host-sync`'s `RawLock` (`crates/wz-host-sync/src/lib.rs` @ `pub struct RawLock {`), a
+three-state futex word (Drepper, "Futexes Are Tricky", 2011), and its `RawCondvar` (`@ pub struct RawCondvar {`, the same file),
+one word of epoch and waiter bit, both const and movable. The decision not to replace them with
+`pthread_mutex_t` stands (`docs/design/edge-parity.md` @ `The host's lock is not moved onto`):
+a lock and a condition are one movable word of their owner's, which statics and no-heap places
+need. D6 keeps that word and deletes what has grown around it:
+
+| layer | where | what it adds over zenoh-pico |
+|---|---|---|
+| a fairness layer over the session's lock | `crates/wz-capi-coop/src/engine.rs` @ `struct SessionTurns {`, `struct InTurns<S> {`, `fn take_in_turn(&self)` | two atomic counters, a `Mutex<u32>`, a `Condvar` and a timed look every `TURN_LOOK_MS` (10 ms), so the read task cannot take the session's lock again ahead of a program's call |
+| a lock of each value of a link | `crates/wz-runtime-coop/src/sync.rs` (`ManyThreads`, chosen by `crates/wz-capi-coop/src/form.rs` @ `type SessionLock = wz_runtime_coop::sync::ManyThreads;` under `wz_value_locks`) | `HostMutex<T>` per value (`crates/wz-runtime-coop/src/cs.rs` @ `pub struct HostMutex<T> {`), its out-of-line hold, and the process's reentrant section (`process_section`, `ReentrantRawLock`) through `host-lock-sys` |
+| atomic cells of those values | `crates/wz-session-core/src/runtime_cell.rs` (`FlagCell`, `WordCell`, `CountCell` for atomics), `portable_atomic` | read-modify-writes on values a lock already keeps to one thread |
+| a second lock type for one thread | `crates/wz-capi-coop/src/form/one_thread_lock.rs` @ `pub(crate) struct OneThreadLock<T> {` | a flag beside `wz-host-sync`'s own one-thread form of `RawLock` (`one-thread`, edge-parity Y3) |
+| a lock of the reader's seat | U1's `ReaderSeat` (orw-s3-1130): a `Mutex<bool>`, a `Condvar` and a bound | a lock that guards one bit the session's lock could hold |
+| side tables of the session with locks of their own | `engine.rs` @ `handed: Mutex<HandedTable>,`, `reader: Mutex<Option<ReadTask>>,`, `cache: Mutex<CacheRing>,`, `handed: Mutex<u64>,` with `back: os::Condvar,`, `rooms: Mutex<RoomTable>,`; `crates/wz-capi-port/src/held_tick.rs` @ `state: Mutex<HeldState>,`; `crates/wz-capi-port/src/ext_listeners.rs` @ `book: Mutex<Book>,`; `crates/wz-capi-port/src/face_rows.rs` @ `face: Mutex<Option<FaceSnapshot>>,`; `crates/wz-capi-port/src/face_record.rs` @ `state: Mutex<Record>,` | a take and a release each, and a condition each where a call waits |
+
+By owner, the system job's lock rows [measured]:
+
+| owner | A: bytes (bodies) | B: bytes (bodies) | what the lines are |
+|---|---:|---:|---|
+| `wz_host_sync` | 8,270 (82) | 1,757 (48) | at A the take and release inlined at each site; at B their called bodies, `lock_contended` 109, `wait_until` 122, the thread start 234 |
+| `wz_host_sync::in_place` | 3,680 (99) | 4,521 (110) | the typed guard's lines at each site: `deliver`'s closure 216, `pump` 191, `drive_link` 148, `take_in_turn` 75, `wait_for_let_go` 77, ... |
+| `wz_runtime_coop::cs` | 1,900 (41) | 1,851 (40) | `HostMutex`'s hold of a link's values: `read_control_in_place` 307, `drive_link` 200, `send_init_ack_with_cookie` 115, `write_lent` 85, ... |
+| `wz_session_core::runtime_cell` | 2,028 (92) | 1,922 (90) | the atomic cells' operations |
+| `portable_atomic` (both rows) | 1,386 | 1,336 | the atomics under the cells and counts |
+| `wz_session_core::plane_lock` | 137 | 146 | `Queued`'s pending flag, left as it is |
+| `core::sync`, `alloc::sync` | 337 | 114 | `Arc`'s count (D8's) |
+| **lock rows** | **17,738** | **11,647** | |
+
+The rest of the job is not a lock's: the allocator's glue (`wz_capi_pico::os::no_std_host` 4,085 /
+3,269, edge-parity Y1 and D8), the host's waits and thread (`wz_host_sync::unix` 971 / 931), the C
+API's platform doors at parity with `system.c` (`os::unix` 887, `platform` 470, `sync` 321) and
+the clock (`time`, `wz_runtime_posix`, `timer`, about 900).
+
+The client case (one thread, A) [measured]: `no_std_host` 1,200, `wz_host_sync` 795, `os::unix` 545,
+`runtime_cell` 524, `platform` 470, `portable_atomic` 387, `in_place` 324, `unix` 265, `time` 217,
+`wz_runtime_posix` 207; `OneThreadLock`'s lines are charged to `wz_capi_coop::form`, outside the job.
+
+## 4. The structure
+
+Sources:
+
+1. **The monitor** (Hoare, "Monitors", CACM 1974; Lampson and Redell, "Experience with Processes and
+   Monitors in Mesa", CACM 1980). One lock keeps the session's state; a thread that must wait for a
+   state waits on a condition of that lock, which lets the lock go while it waits and takes it again
+   before it returns (Mesa semantics: the waiter tests its predicate again). Inside the lock a thread
+   only tries; it never blocks on another lock or on I/O (U1's discipline, `docs/design/u1-one-session-core.md` 3.8 (b)).
+2. **The raw lock and the typed shell** (Rust's `lock_api`: `RawMutex` beside `Mutex<R, T>`; the
+   standard library's `sys::sync` futex mutex). One non-generic body takes and releases a word;
+   a thin generic shell types the value and its guard.
+3. **Hand-off on a contended release** (the fair unlock of `parking_lot`'s `RawMutex::unlock_fair`;
+   Linux's futex queue wakes its waiters in order within a priority). A release that finds waiters
+   gives the lock to one of them instead of freeing it, so the releaser cannot take it back ahead
+   of them. That is the whole of the session's fairness; no layer sits over the lock.
+4. **One holder per value; the lock set** (Savage, Burrows, Nelson, Sobalvarro, Anderson, "Eraser",
+   TOCS 1997; data-oriented ownership as in lane D1's `docs/design/receive-one-reader.md` 3, item 3).
+   Each value of a link is kept by exactly one of the three holders the engine already has: the
+   session's lock, the face's send lock, the reader's seat. A value two holders write is written
+   holding both, in the rank order, and read under either. No value carries a lock or an atomic of
+   its own.
+
+### 4.1 One raw lock and one condition
+
+`RawLock` stays the one lock body of every form: a futex word on unix, the address wait on
+Windows, the flag of `one-thread` (Y3). Its word gains the hand-off: bit 0 held, bit 1 handed,
+the bits above a count of the threads asleep on it.
+
+- Take, in line: a compare-exchange of 0 to held. Out of line (`lock_contended`): a bounded spin on
+  that exchange, then count itself in and sleep on the word; on each wake, take a handed word (clear
+  handed, count itself out) or a free one (set held, count itself out), else sleep again.
+- Release, in line: a compare-exchange of held to 0. Out of line, when that fails because the count
+  is not zero: set handed and wake one sleeper. A handed word is taken only by a thread that returns
+  from a sleep, so a thread that has just released, or one still spinning, cannot take it.
+- Invariant: a count above zero means the word is held or handed, so a release never strands a
+  handed word with no sleeper to take it. A try takes only a free word.
+- `RawCondvar` is unchanged: its wait releases through the same release, so a woken waiter's
+  re-take is fair too.
+
+The uncontended take and release are the same instructions as today's. The typed shell is
+`wz_host_sync::in_place::Mutex<T>` and `Condvar` over that word, already. `OneThreadLock` goes: the
+one-thread form's lock is `in_place::Mutex` built with `one-thread`, which is what
+`wz-capi-pico`'s `single-thread` already selects.
+
+### 4.2 The session monitor
+
+`CoreLock` becomes the monitor: the raw lock, one condition, and the state beside them, in the shape
+lane PO lays out (`StateCell<Confined<Core>>` beside its lock, po-d5-1202 `861aee8d74`):
+
+```
+CoreLock { lock: RawLock, changed: RawCondvar, state: StateCell<Confined<Core>> }
+   take          -> lock.lock()              (fair by 4.1's hand-off; no turns)
+   wait for P    -> while !P(state) { changed.wait(lock) }     (lets the lock go while it sleeps)
+   tell          -> changed.notify_all()     (by the hold that made P true, before its release)
+```
+
+- **Fairness.** `SessionTurns`, `InTurns`, `take_in_turn`, `take_in_one_body`'s turn and the
+  10 ms look go. The read task that releases the lock with a program's call waiting hands it to that
+  call (4.1), which is what the turns bought.
+- **The reader's seat** is one field of the state, `seated: bool`: a reader sits by taking the
+  monitor, finding the field clear and setting it, and lets the monitor go; a read that finds it set
+  waits on `changed` up to its bound (U1 3.8.1 (a)'s `most_ms`) or answers at once (D1's C1), as
+  whichever of those lanes rules; the reader that stands up clears it and tells. The seat's own
+  `Mutex<bool>` and `Condvar` go, and with them its rank.
+- **Waits on the session's state** become waits on `changed`: a call waiting for a let-go
+  (`wait_for_let_go`, `engine.rs` @ `back: os::Condvar,`), a held tick's release
+  (`held_tick.rs` @ `let_go: Condvar,`), a listener's place
+  (`ext_listeners.rs` @ `vacated: Condvar,`), the read task's stop. Each keeps its predicate;
+  what it loses is a lock and a condition of its own.
+- **Side tables of the session** (the table in section 3's last row) become fields of the state, under
+  the monitor, where every access is from a call that holds or can hold the session's lock; where a
+  table is reached by a callback with the lock let go (two-phase delivery, D1 3 item 5), it is read
+  in phase one and its result carried, not locked again. Where the state lies in the block is PO's;
+  D6 deletes the locks.
+
+Ranks after D6: the face's send lock, then the session's (U1's order, its seat and read-slot ranks
+gone with their locks). The rank check stays a debug assertion.
+
+### 4.3 Values with one holder each
+
+Each value a link's session is lent (`LockKind`'s `Mutex`, `Flag`, `Word`, `Count`,
+`LinkCount`, `SharedCount`, `Halves`, `Local`) is `Confined` to one holder, named by its type:
+
+| holder | its values | taken by |
+|---|---|---|
+| `UnderCoreLock` (exists, `form.rs` @ `unsafe impl ConfinedOwner for UnderCoreLock {}`) | a face's life and row, the timers, the executor's and the drive's tables (`timer.rs`, `executor.rs`, `session_drive.rs`' `Mutex<Cell<..>>` and `Mutex<RefCell<..>>`) | the session monitor |
+| `UnderSendPlace` (new) | a link's transmit half: the write buffer, the send sequence numbers, the sent mark | the face's send lock (`FacePlace`, a real `in_place::Mutex` in the threads form, not `K::Mutex`) |
+| `UnderSeat` (new) | a link's receive half: the stream framing, the receive sequence numbers, reassembly, the heard mark (D1's receive columns) | the seat (4.2) |
+
+A value two holders write (a link's generation: the session moves it, the next writer reads it) is
+written holding the send lock then the session's, and read under either (source 4's lock set). Its cells
+are `Cell`s: `runtime_cell`'s atomic impls and the `portable_atomic` they pull leave the C ABI's
+image. `ManyThreads`, `HostMutex`, `cs::host_std` and `cs::host_sys`, the `host-lock` and
+`host-lock-sys` features, `wz_value_locks` and `WZ_COOP_VALUE_LOCKS` go; the TLS stack's lock
+(`wz-tls-mbedtls`'s `host-lock`) becomes an `in_place::Mutex` of its own, as the program's objects'
+are. The form of several threads with no value locks that exists only for their absence (`wz_round`)
+loses its reason; whether D6 deletes it is question Q1 (section 11).
+
+### 4.4 Locks that stay
+
+| lock | why | zenoh-pico's |
+|---|---|---|
+| the session monitor | the session's state | `_mutex_inner`, `_mutex_transport`, `_mutex_peer` |
+| a face's send lock, one per face | the owner's ruling of 2026-12-01: no send behind another face's congestion | `_mutex_tx` |
+| a program's object: a channel, a cancellation token, a kept query, a replay cache | the object outlives the session's call and is the program's | `fifo_mt`, `ring_mt`, the token's |
+| a process's static: the scout window, the process pool, the callback threads | the process's, not a session's | the C library's own |
+| the last stamp, the admin space | as zenoh-pico keeps them apart from the session's lock | `_mutex_last_timestamp`, `_mutex_admin_space` |
+
+Each of them is `in_place::Mutex` over `RawLock`, and `in_place::Condvar` where a call waits.
+
+## 5. What D6 deletes
+
+| body or item | where | A bytes [measured] | B bytes [measured] | after D6 |
+|---|---|---:|---:|---|
+| `HostMutex`'s holds (`cs` owner) | `wz-runtime-coop/src/cs.rs` | 1,900 | 1,851 | 0 |
+| the atomic cells (`runtime_cell` owner) | `wz-session-core/src/runtime_cell.rs` | 2,028 | 1,922 | the `Cell` impls' loads and stores, about 300 [estimate] |
+| `portable_atomic` | (dependency) | 1,386 | 1,336 | about 250 [estimate]: `Arc`'s and the program objects' |
+| `ReentrantRawLock`, `process_section` | `wz-host-sync/src/lib.rs` | inside `wz_host_sync` | inside `wz_host_sync` 1,757 | `wz_host_sync` about 1,100 [estimate], the hand-off adding about 100 |
+| `SessionTurns`, `InTurns`, `take_in_turn` | `wz-capi-coop/src/engine.rs` | inside `in_place` and `wz_capi_coop::engine` | `take_in_turn` 75 in `in_place` | 0 |
+| `OneThreadLock` | `wz-capi-coop/src/form/one_thread_lock.rs` | outside the job (client) | | 0 |
+| the seat's lock (after U1) | U1's `ReaderSeat` | not on main | not on main | a field |
+| the side tables' locks and conditions | section 3's last row | inside `in_place` | inside `in_place` 4,521 | `in_place` about 1,500 [estimate] |
+
+## 6. Targets
+
+The system job, api [estimate]:
+
+| row | A | B | after D6 on B | with Y1 too |
+|---|---:|---:|---:|---:|
+| lock rows (section 3) | 17,738 | 11,647 | about 3,300 | about 3,300 |
+| allocator's glue | 4,085 | 3,269 | 3,269 | about 400 (Y1) |
+| waits, platform doors, clock | about 3,800 | about 3,660 | about 3,660 | about 3,660 |
+| **system job** | **25,630** | **18,574** | **about 10,200** | **about 7,400** |
+
+The brief's figure, about 5 KB, is edge-parity 7.4's "system and lock" (4,050 / 6,320) and needs, beside
+D6, Y1 (the allocator), D1.5 (the read's holds: the sites `in_place` still counts) and TD4 (the
+doors' sites). D6 is accepted on its own rows (section 7), not on that figure. The api's total moves by
+about the same as its job, less the calls D7 already made.
+
+The client [estimate]: `runtime_cell` and `portable_atomic` (911 at A) to about 200, `OneThreadLock`'s
+lines (outside the job) to 0, the job to about 4,500 from 5,202.
+
+Receive Ir: fewer read-modify-writes a message (each lent value's `HostMutex` hold and each atomic
+cell become plain accesses under a lock the reader already holds), the same takes. Expected down;
+no figure is claimed before it is read.
+
+## 7. Acceptance criteria
+
+Read by the coordinator on the finished replacement, against its parent:
+
+| axis | holds when |
+|---|---|
+| api size | the system job's lock rows (section 3's list of owners) at or under 3,300; the job at or under 10,200 on a base with D7; on a base without D7, the rows `cs`, `runtime_cell` and `portable_atomic` together at or under 550 and the job at least 4,500 under its parent; the case's total at least 6,000 under its parent on a base with D7 |
+| client size | the job at or under its parent less 500; the case's total at or under its parent |
+| receive Ir | `scripts/pico-compare.sh subprofile 8` and `subprofile 4000`, over TCP and with `PICO_CMP_TRANSPORT=multicast`: each net figure a message at or under its parent's in the same run |
+| no old path | `nm -S -C` of both cases has no symbol matching `SessionTurns|InTurns|take_in_turn|ManyThreads|HostMutex|cs::host_(std|sys)|ReentrantRawLock|process_section|OneThreadLock|ReaderSeat`; the sources have no `host-lock-sys`, `host-lock`, `wz_value_locks` or `WZ_COOP_VALUE_LOCKS` (and no `wz_round` if Q1 is answered yes) |
+| behaviour | every test of the crates D6 touches, in every form; the tests of section 8, each red when the line it names is changed |
+
+## 8. Steps
+
+Each step is one commit or a short series, builds in every form (`threads` and not, `std` and
+`host-sys`, `one-thread`), deletes what it replaces in the same series, and adds the tests named.
+
+| step | change | deletes | tests (red when) |
+|---|---|---|---|
+| D6.1 | the hand-off in `RawLock` (4.1) | nothing yet | `a_contended_release_hands_the_lock_to_its_sleeper`: a holder, a sleeper counted on the word, the release, the releaser's try refused until the sleeper has taken it (red when the out-of-line release frees the word); `an_uncontended_release_frees_the_word`: a try after a release with no sleeper takes it (red when the release hands off with a zero count); `a_waiter_marks_the_lock_contended_and_its_release_wakes_it` restated on the count; Miri on the module |
+| D6.2 | the session monitor: `CoreLock` over `RawLock` and `RawCondvar`, after PO's state cell | `SessionTurns`, `InTurns`, `take_in_turn`, `TURN_LOOK_MS` | `a_take_as_one_call_waits_its_turn_as_a_take_in_line_does` restated: a program's call waiting while the read task releases and takes again in a loop is handed the lock at the next release (red when 4.1's release frees the word); `a_wait_on_the_session_lets_the_lock_go`: a waiter on `changed` and a second thread that takes the monitor meanwhile (red when the wait keeps the lock) |
+| D6.3 | the seat and the session's waits on the monitor (4.2), after U1 lands its seat | the seat's `Mutex<bool>` and `Condvar`; the waits' own locks and conditions (`back`, `let_go`, `vacated`, the read task's stop) | U1 3.8.1's seat tests restated on the field; `a_let_go_is_told_to_a_waiting_call` (red when the hold that lets go does not tell `changed`) |
+| D6.4 | the side tables under the monitor (4.2), with PO's placement | their locks | the tables' existing tests, unchanged |
+| D6.5 | values with one holder (4.3): `UnderSendPlace`, `UnderSeat`, `FacePlace` over `in_place::Mutex`, `Cell` cells | `ManyThreads`, `HostMutex`, `cs::host_*`, `host-lock`, `host-lock-sys`, `wz_value_locks`, `WZ_COOP_VALUE_LOCKS`, the `host-lock` units of `scripts/lib/verify_plan.py` | `each_form_lends_a_links_values_under_its_own_lock_kind` restated: every form's `SessionLock` is `Confined` (red, at build, by `ManyThreads`); `a_leg_is_written_while_the_reader_reads_the_same_link` under Miri, two threads, one link: no race (red when a transmit value is placed under the seat) |
+| D6.6 | one lock type in the one-thread form (4.1) | `OneThreadLock` and its module | its three tests moved onto `in_place::Mutex` under `one-thread` (`a_take_while_held_fails_a_debug_build`, ...) |
+
+Order: D6.1, D6.2, D6.6, D6.5, then D6.3 and D6.4 as U1 and PO land. Each step is read by the
+coordinator before the next is reported.
+
+Miri units for `scripts/lib/verify_plan.py` (D6.1 and D6.5 add them):
+
+```
+Unit("raw-lock", "wz-host-sync", "args", (), lanes=MIRI, filters=("tests::",)),
+Unit("one-holder", "wz-capi-coop", "args", ("--features", "threads"), lanes=MIRI, filters=("tests::lane::",)),
+```
+
+## 9. Boundaries with other lanes
+
+| lane | owns | D6's side |
+|---|---|---|
+| D7 (codec-size-1201) | the take and release in one body; the session's lock in one body | D6 lands after it and keeps its bodies; the hand-off goes into D7's out-of-line release |
+| U1 (orw-s3-1130) | the seat, plans and legs, K3b (the faces' atomics), the coop round form | D6.3 turns the seat into a field after U1 lands; D6 does not move plans or legs |
+| D1 (receive-one-reader) | the reader's columns, `FaceDue`, the read slots, `Deliveries`' queues, the undeclare's join (D1.6) | D6.5's `UnderSeat` is D1's receive columns typed; D6 touches no read path body |
+| PO (po-d5-1202) | where the session's state and side tables lie (`StateCell`) | D6.2 and D6.4 build on PO's cell and delete the locks |
+| D4, D9 | the declarations' replay and the entity relation, under the session's lock | unchanged; their holds are the monitor's |
+| D8 (d8-panic-sites) | `NodeClock` and `FdWake` in the session block, `Arc`'s releases | the reader's wake stays `FdWake`; `alloc::sync` and `Arc`'s atomics are D8's |
+| Y1 | the allocator's glue | not D6 |
+| TD4 | the doors' takes as calls | the doors' sites keep their counts; D6 changes what they take |
+| mem-provider-1203 | the session arena's memory | none |
+
+## 10. Rejected
+
+- **`pthread_mutex_t` as the lock** (zenoh-pico's form): not const, not movable, 40 bytes, a call
+  through the PLT a take; edge-parity 7.4 ruled it out.
+- **A fairness layer over the lock** (today's turns): a second lock and condition and a timed look
+  to give what the lock's release gives by handing off.
+- **Eventual fairness** (`parking_lot`'s hand-off only after a waiter has waited 0.5 ms): a clock read
+  on the contended path for a gain the session's lock does not need; the hand-off is taken on every
+  contended release.
+- **One lock for the whole session including the sends**: the owner's ruling of 2026-12-01.
+
+## 11. Questions for the coordinator
+
+- Q1. After D6.5 the threads form needs no value locks, so the round form (`wz_round`: threads,
+  no value locks, no face send places) has no reason left. Does D6.5 delete it, with
+  `lane-arena-round`'s Miri unit, or is it another lane's?
+- Q2. The seat: U1 bounds a second reader's wait (`most_ms`), D1 answers it at once. D6.3 builds
+  whichever is ruled; it does not choose.
+
+## 12. What this note does not claim
+
+No byte or instruction figure marked [estimate] has been measured. Whether every test of
+`wz-host-sync` runs under Miri (its thread start, its clock) is not checked here; the Miri unit's
+filter is fixed in D6.1's commit to the tests Miri runs. The Windows and kernel forms of
+`RawLock` take the hand-off the same way; Zephyr's kernel lock is not changed by D6.
