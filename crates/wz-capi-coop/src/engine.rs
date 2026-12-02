@@ -2886,9 +2886,16 @@ struct CoreLock<L: CoopLinks + 'static, C: ClockSource + 'static> {
 /// A value reached through a hold of the lock beside it ([`CoreLock`]).
 struct StateCell<T>(core::cell::UnsafeCell<T>);
 
-// SAFETY: the value is reached only by the one thread that holds the lock beside it, or through the
-// only reference to its owner; so sharing the cell between threads hands the value from one to the
-// next, as a lock around the value does (`Mutex<T>: Sync` where `T: Send`).
+// SAFETY: a `&StateCell` shared between threads reaches the value at two places alone, both in this
+// module: `CoreGuard`'s `Deref`/`DerefMut`, and `CoreLock::dropping`. (1) A `CoreGuard` is made
+// only by `CoreLock::hold` and `CoreLock::try_lock`, each from a guard of the lock beside this cell
+// (`CoreLock::lock`), which it keeps until its own drop: so a reference the guard hands out lives no
+// longer than a hold of that lock, the lock lets one thread hold it at a time, and its release
+// happens before the next take (the lock's own ordering), so every access to the value by one hold
+// happens before every access by the next. (2) `dropping` takes `&mut CoreLock`, so no guard and no
+// other reference is live. No other code names the field. So sharing the cell is handing the value
+// from one thread to the next, which needs `T: Send` and nothing else, as a lock around the value
+// does (`Mutex<T>: Sync` where `T: Send`).
 unsafe impl<T: Send> Sync for StateCell<T> {}
 
 impl<L: CoopLinks + 'static, C: ClockSource + 'static> CoreLock<L, C> {
@@ -3013,6 +3020,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> CoreLock<L, C> {
     /// the rest of the engine's drop, which drops every row that keeps a key on whichever thread
     /// let go of the engine last.
     fn dropping(&mut self) -> &mut Core<L, C> {
+        // Exclusive with no lock: `&mut self` excludes every guard, each of which borrows the lock.
         let core = &mut self.state.0.get_mut().0;
         core.session.keys.owner_alone();
         core
@@ -3074,17 +3082,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> Deref for CoreGuard<'_, L
     type Target = Confined<Core<L, C>>;
 
     fn deref(&self) -> &Confined<Core<L, C>> {
-        // SAFETY: this guard holds the lock beside the state from its taking to its drop, so no
-        // other thread reaches the state meanwhile, and the state was written whole before the lock
-        // was made (`CoreLock::init_lock_at`).
+        // SAFETY: the state was written whole before the lock was made (`CoreLock::init_lock_at`).
+        // This guard keeps a hold of the lock beside the state from its making to its drop, and the
+        // reference borrows the guard: while it lives no other hold exists, so no other guard hands
+        // out a reference to the state, and `CoreLock::dropping`, the one other way to it, needs a
+        // `&mut CoreLock` that this guard's `&CoreLock` excludes (`StateCell`'s `Sync`).
         unsafe { &*self.lock.state.0.get() }
     }
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + 'static> DerefMut for CoreGuard<'_, L, C> {
     fn deref_mut(&mut self) -> &mut Confined<Core<L, C>> {
-        // SAFETY: as `Deref`'s; and the lock is held by this guard alone, borrowed mutably here,
-        // so no other reference to the state is live.
+        // SAFETY: exclusive: the hold this guard keeps is the only one (as `Deref`'s), so every
+        // reference to the state now borrows this guard; the guard is borrowed mutably here, so
+        // none of those is live while this one is, and this one ends before the guard drops and
+        // lets the lock go.
         unsafe { &mut *self.lock.state.0.get() }
     }
 }
@@ -12154,6 +12166,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     #[cfg(all(test, feature = "std"))]
     pub(crate) fn services(&self) -> usize {
         self.core.lock().0.engine.services.get()
+    }
+
+    /// One hold of the session's lock (`CoreLock::lock_called`): the count of services read,
+    /// `during` run with the hold kept, the count read again and written one past it, and both
+    /// readings handed back. What a test of the lock handing the state from one thread to the next
+    /// reads (`tests::arena`): the two readings are equal wherever no other hold reaches the state
+    /// while this one is kept.
+    #[cfg(all(test, feature = "std", feature = "threads"))]
+    pub(crate) fn count_a_hold(&self, during: impl FnOnce()) -> (usize, usize) {
+        let core = self.core.lock_called();
+        let before = core.0.engine.services.get();
+        during();
+        let after = core.0.engine.services.get();
+        core.0.engine.services.set(after + 1);
+        (before, after)
     }
 
     /// The most a read waits now for the earliest deadline of the session's gets, in whole

@@ -1682,6 +1682,46 @@ fn a_session_rejoins_as_many_chains_at_once_as_its_config_states() {
     });
 }
 
+/// The session's lock hands its state whole from one thread's hold to the next: while one thread
+/// holds it no other reaches the state, so what a hold reads at its start it reads again at its
+/// end, and no hold's write is lost. Each hold yields while it is kept, so the other thread's take
+/// waits on it and the hand-off from a hold let go of to a take that waited is made many times; the
+/// interpreter's run of the arena's tests reads each access to the state against the lock's
+/// ordering. The CONTROL is the count read before the threads, which the holds move by at least
+/// their number. Turned red by a guard that reaches the state with no hold of the lock beside it.
+// Two threads on one session at once, which a build of one thread does not have.
+#[cfg(feature = "threads")]
+#[test]
+fn the_session_lock_hands_its_state_whole_from_one_thread_to_the_next() {
+    const HOLDS: usize = 8;
+    let sim = Sim::new(1);
+    let _router = sim.stand_in(CatchAll::None);
+    let engine = sim.open(sim.config());
+    let start = engine.services();
+    std::thread::scope(|scope| {
+        for _ in 0..2 {
+            scope.spawn(|| {
+                for _ in 0..HOLDS {
+                    let (before, after) = engine.count_a_hold(|| {
+                        for _ in 0..4 {
+                            std::thread::yield_now();
+                        }
+                    });
+                    assert_eq!(
+                        before, after,
+                        "no other hold reached the state during this one"
+                    );
+                }
+            });
+        }
+    });
+    assert!(
+        engine.services() >= start + 2 * HOLDS,
+        "every hold's write is kept: {} from {start}",
+        engine.services()
+    );
+}
+
 /// Each get the session holds pending, a query's or a liveliness snapshot's, is a row of the
 /// session's tables, and each reply a get holds back a row of the tables' held replies: the plan
 /// lends the tables a row of each for every get and reply the limits admit at once, and lays out no
