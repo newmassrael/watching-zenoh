@@ -22,8 +22,11 @@
 # The doors' library is built with the features of that list it declares (the doors and the arm of
 # the C types they read), over its defaults, which are the arm of the core's default build. Each
 # form's exports are read back before the script ends: the core alone exports none of the doors,
-# and the doors' library exports them and nothing of the core's. Exit 0 when both forms were built
-# and read back so; non-zero, with the reason, otherwise.
+# and the doors' library exports them and nothing of the core's. And the header states what the
+# library exports: the functions zext.h declares under this list's config.h (zext-declared, one
+# per line) are the zext_ exports of the one library, and of the core and the doors' library
+# together, no more and no fewer. Exit 0 when both forms were built and read back so; non-zero,
+# with the reason, otherwise.
 
 set -u
 
@@ -137,4 +140,52 @@ has "$out/split/libwz_capi_pico.so" zext_interface_major_1 \
 if has "$out/split/libwz_capi_pico_ext.so" z_open; then
     fail "the doors' library exports z_open: it carries the core"
 fi
+# The header states what the library exports. zext.h declares a door only under the macro of its
+# capability in config.h, so preprocessed with this arm's config.h it names the library's zext_
+# functions: one the library leaves out and the header declares fails a program at its link rather
+# than at its compile, and one the header leaves out is an export no program can call.
+pp="$build/zext-preprocessed.c"
+printf '#include <zenoh-pico.h>\n#include "zext.h"\n' \
+    | "${CC:-cc}" -E -P -DZENOH_LINUX -I "$out/include" -x c - > "$pp" \
+    || fail "zext.h did not preprocess under the arm's config.h"
+"$py" - "$pp" > "$out/zext-declared" <<'PY' || fail "the functions zext.h declares could not be read"
+import re, sys
+text = open(sys.argv[1], encoding="utf-8").read()
+# Every brace body, innermost first, so what is left is the file scope.
+while True:
+    text, n = re.subn(r"\{[^{}]*\}", " @ ", text)
+    if not n:
+        break
+# A body after a parameter list was a definition: it ends its statement and exports nothing.
+text = re.sub(r"\)\s*@", ") @definition;", text)
+names = set()
+for stmt in text.split(";"):
+    stmt = " ".join(stmt.split())
+    if not stmt or stmt.startswith("typedef") or "@definition" in stmt:
+        continue
+    # The first zext_ name before a parameter list is the declarator; one after "(*" is a pointer.
+    found = re.search(r"\b(zext_\w+)\s*\(", stmt)
+    if found and not stmt[: found.start()].rstrip().endswith("(*"):
+        names.add(found.group(1))
+for name in sorted(names):
+    print(name)
+PY
+# One byte order for the sort and the comparison, the order Python sorts the declared names in.
+zext_exports() { grep -h '^zext_' "$@" | LC_ALL=C sort -u; }
+same_as_declared() {
+    local missing extra
+    missing="$(LC_ALL=C comm -23 "$out/zext-declared" "$2" | tr '\n' ' ')"
+    extra="$(LC_ALL=C comm -13 "$out/zext-declared" "$2" | tr '\n' ' ')"
+    [ -z "$missing" ] || fail "zext.h declares what $1 does not export: $missing"
+    [ -z "$extra" ] || fail "$1 exports what zext.h does not declare: $extra"
+}
+exports "$out/single/libwz_capi_pico.so" > "$build/single.exports"
+exports "$out/split/libwz_capi_pico.so" > "$build/core.exports"
+exports "$out/split/libwz_capi_pico_ext.so" > "$build/ext.exports"
+zext_exports "$build/single.exports" > "$build/single.zext"
+zext_exports "$build/core.exports" "$build/ext.exports" > "$build/split.zext"
+same_as_declared "the one library" "$build/single.zext"
+same_as_declared "the core and the doors' library" "$build/split.zext"
+rm -f "$pp" "$build"/single.* "$build"/core.exports "$build"/ext.exports "$build"/split.zext
+
 echo "pico-additional-forms: both forms of [$features] in $out"

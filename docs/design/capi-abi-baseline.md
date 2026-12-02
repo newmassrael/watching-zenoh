@@ -146,6 +146,25 @@ From then on, the gate refuses every break of section 4, and `--check` refuses a
 unfrozen. Owner 2026-12-02: the interface is fixed first; the behaviour and size debts are repaid
 against it. The freeze was made at revision 7.
 
+**An erratum.** The freeze holds what a program can link. A function the headers declared and the
+arm never exported could not be linked by any program, so dropping its declaration from that arm
+does not break the freeze. The gate does not leave that judgement to a person. A frozen baseline
+loses functions only when all three of these hold, and both `--write` and `--check` (on a
+committed baseline's change) prove them:
+1. every break is a function's removal: no type, prototype, member, enumerator or macro changed;
+2. `zext.h` still declares each removed function, only under `#if` blocks that name capability
+   macros (`WZ_FEATURE_*`, `Z_FEATURE_*`) and nothing else, and the arm's own `config.h` turns
+   them off. The gate proves the second half with the preprocessor: it puts a marker line before
+   each declaration in a copy of `zext.h` and preprocesses it as the probe reads that arm and
+   target, and the marker must be gone;
+3. `--reason` names why.
+
+The change is recorded in the baseline's `changes` as
+`{"erratum": "declared, never exported by this arm", "functions": [...]}` with its reason. Every
+other break of a frozen baseline is refused as before. That the arm's library exports exactly what
+`zext.h` declares under its `config.h` is the export side of the same statement, and
+`scripts/pico-additional-forms.sh` holds it on the built libraries.
+
 ## 6. Tests of the gate
 
 `--selftest` drives each class of section 4 over a fixture header and a fixture symbol list, on
@@ -159,7 +178,13 @@ the host's compiler:
 - a fixture declared inside `extern "C"` links every function by its C name, the same fixture
   without it fails by the function's name, and a static inline function, which the object
   defines, is not a finding;
-- a fixture only C reads (`restrict`) fails as a C++ compile, with the compiler's words.
+- a fixture only C reads (`restrict`) fails as a C++ compile, with the compiler's words;
+- a format 1 baseline of the same headers holds without a revision move and is rewritten as their
+  format 2 facts, and a committed change of format is judged against the headers' reading
+  (section 8);
+- a frozen function declared under a capability guard the arm turns off is dropped as an erratum;
+  the same removal is refused when the arm's `config.h` turns the guard on, when a prototype
+  changed beside it, and without a reason.
 
 The gate joins the pre-push list beside `drop_in_header_gate.py` and `run-ci.sh`.
 
@@ -190,3 +215,24 @@ So `--check` reads each arm's linkage from an object:
 The check reads linkage only. Whether the library exports each name is the export table's
 question (section 2), and `--write` does not record linkage: a baseline holds what may change,
 and C linkage may not.
+
+## 8. The baseline's format
+
+A baseline records the format its facts are spelled in (`version`). Changing the notation is not
+changing the ABI, and the gate proves that rather than leaving it to a reading of the diff.
+
+- **Format 2** writes a pointer's own qualifier after its star, as C does (`char *const`), and
+  keys a struct, union or enum that a typedef of its own name names as `struct <T>` on every
+  target.
+- **Format 1** wrote every qualifier in front, so `char *const` and `const char *` were both
+  `const char *`, and keyed such a type by its tag. A Windows target's compiler gives an anonymous
+  struct its typedef's name as a tag, so the same struct had two keys across targets.
+
+Format 1 loses information, so its text cannot be turned back into format 2's. The probe instead
+spells the headers in both notations from one reading of their DWARF. A baseline of format 1 is
+compared with the headers' format 1 spelling, so a change of notation alone is no change, and every
+change format 1 can see is judged as before. `--write` rewrites the baseline in format 2 and
+records `format 2: notation` in its `changes`. `--check` judges a committed change of format
+against the headers' own reading in both notations: the rewritten baseline must be the headers'
+format 2 facts, and the old one must hold against their format 1 facts. Without the pinned compiler
+that judgement is deferred.
