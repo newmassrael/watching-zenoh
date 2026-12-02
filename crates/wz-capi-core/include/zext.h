@@ -2,13 +2,13 @@
  * SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
  * SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
  *
- * zext.h -- the C doors wz has and the upstream libraries do not.
+ * This header -- the C doors this library has and the upstream libraries do not.
  *
  * The drop-in headers declare upstream's functions only, drop-in and extension being
  * separate namespaces: a program that includes a drop-in header and not this one is
- * portable to the upstream library. Every function of wz's own is `zext_*` and declared
- * here, so a program that needs one says so by including this file, and the compiler tells
- * it what is not portable.
+ * portable to the upstream library. Every function of this library's own is `zext_*` and
+ * declared here, so a program that needs one says so by including this file, and the
+ * compiler tells it what is not portable.
  *
  * Include the drop-in header of the library first; the declarations here use its types.
  *
@@ -80,8 +80,8 @@ z_result_t zext_config_device_requires(const z_loaned_config_t *config,
  * Each call is checked at once against the build, as the open will compose
  * it: a policy, value or profile the build does not have, a value the
  * build's domain leaves out, a policy only the build decides, a document
- * whose zext member has a refused shape, and a document that states a
- * member wz, the name the zext member had before, answer
+ * whose zext member has a refused shape, and a document that states the
+ * zext member under the name it had before, answer
  * _Z_ERR_CONFIG_INVALID_VALUE and leave the config as it was. A null
  * argument answers _Z_ERR_NULL.
  *
@@ -168,8 +168,9 @@ z_result_t zext_config_document(z_loaned_config_t *config,
  *
  * Text that is no JSON5 object, a document nested deeper than
  * CONFIG_DOCUMENT_DEPTH (the outermost object being 1), as
- * zext_config_document refuses one, a zext member of a refused shape, a
- * member wz, a profile, a policy, key ids, a limit of a session, a limit
+ * zext_config_document refuses one, a zext member of a refused shape, the
+ * zext member under its former name, a profile, a policy, key ids, a limit
+ * of a session, a limit
  * the build does not have or decides alone, and a value the build's domain
  * leaves out or that is over the build's value answer
  * _Z_ERR_CONFIG_INVALID_VALUE, whenever the call comes, and change nothing;
@@ -1226,8 +1227,8 @@ bool zext_internal_instance_keyer_check(
     const zext_owned_instance_keyer_t *this_);
 #endif /* WZ_FEATURE_INSTANCE_KEY */
 
-/* wz's own result codes of the doors below, outside zenoh-pico's own codes
- * (-128 to -65), so a later zenoh-pico code cannot take them. */
+/* This library's own result codes of the doors below, outside zenoh-pico's
+ * own codes (-128 to -65), so a later zenoh-pico code cannot take them. */
 #define ZEXT_ERR_POLICY_OFF (-2)  /* the build's policy does not allow what
                                        the call states; nothing was sent */
 #define ZEXT_ERR_UNSUPPORTED (-3) /* the session's engine, or this build, does
@@ -2206,9 +2207,9 @@ z_result_t zext_config_link_settings(z_loaned_config_t *config,
  *
  * This section states the order in which a program that runs its own
  * scheduler calls zenoh-pico's run API on the pico C ABI, and what each call
- * does on each engine (the example periodic.c runs it). Its one door of wz's
- * own, declared at its end, steps a session the program opened without its
- * read task.
+ * does on each engine (the example periodic.c runs it). Its one door of this
+ * library's own, declared at its end, steps a session the program opened
+ * without its read task.
  *
  *   1 open       z_open. Multi-threaded arm: the read task starts with the
  *                session unless the open options say not to.
@@ -2243,7 +2244,7 @@ z_result_t zext_config_link_settings(z_loaned_config_t *config,
  * task does the rest. The cooperative engine has one, zext_session_step: a
  * library carries both ways, and the program picks one at each open. */
 
-/* wz's own result code of the step, outside zenoh-pico's own codes. */
+/* This library's own result code of the step, outside zenoh-pico's codes. */
 #define ZEXT_ERR_READ_TASK_RUNS (-26) /* the session's read task runs and
                                            steps it: nothing was read */
 
@@ -2586,7 +2587,7 @@ typedef uint8_t zext_link_event_t;
 #define ZEXT_LINK_EVENT_WRITABLE 2
 
 /* What the program's calls into the transport return beyond Z_OK, Z_ERR_NULL
- * and Z_EINVAL (-75). wz's own, as ZEXT_ERR_POLICY_OFF is. */
+ * and Z_EINVAL (-75). This library's own, as ZEXT_ERR_POLICY_OFF is. */
 #define ZEXT_ERR_LINK_UNKNOWN (-4)  /* the transport holds no such link: it
                                          never gave the handle, or the session
                                          let the link go and the program's
@@ -2768,8 +2769,8 @@ z_result_t zext_group_binding(const char *locator, zext_group_binding_t *out);
 /* ================================================ why a link went
  *
  * zenoh-pico's link event has no room for a cause, and pico's link events
- * listener is handed pico's event as it is. wz's listener
- * (zext_declare_link_events_listener) is handed wz's link event instead:
+ * listener is handed pico's event as it is. This library's listener
+ * (zext_declare_link_events_listener) is handed a link event of its own:
  * pico's event, which the value owns, and why its link left beside it, the
  * cause the session was told (zext_link_cause_t), as the program's transport
  * stated it (zext_transport_failed) or as the engine read it from its
@@ -2800,7 +2801,7 @@ typedef struct zext_link_event_with_cause_callback_t {
   void *context;
 } zext_link_event_with_cause_callback_t;
 
-/* Declare wz's link listener on session, its handle in listener, undeclared
+/* Declare the listener above on session, its handle in listener, undeclared
  * with z_undeclare_link_events_listener; callback read no further than its
  * struct_size; options as z_declare_link_events_listener's, NULL for none.
  * Z_OK; Z_ERR_NULL for a NULL listener or callback; Z_EINVAL for a
