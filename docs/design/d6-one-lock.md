@@ -131,8 +131,10 @@ Sources:
 
 ### 4.1 One raw lock and one condition
 
-`RawLock` stays the one lock body of every form: a futex word on unix, the address wait on
-Windows, the flag of `one-thread` (Y3). Its word gains the hand-off: bit 0 held, bit 1 handed,
+One raw lock trait, `wz_host_sync::RawMutex` in `lock_api`'s shape (`lock`, `try_lock`, `unlock`,
+`const INIT`), has two bodies: `RawLock`, a futex word on unix and the address wait on Windows, and
+`Flag`, the lock of a build of one thread (Y3). `HostLock` names the body a build takes: `RawLock` on
+a host, `Flag` with `one-thread` or on a target with no host. `RawLock`'s word gains the hand-off: bit 0 held, bit 1 handed,
 the bits above a count of the threads asleep on it.
 
 - Take, in line: a compare-exchange of 0 to held. Out of line (`lock_contended`): a bounded spin on
@@ -146,10 +148,28 @@ the bits above a count of the threads asleep on it.
 - `RawCondvar` is unchanged: its wait releases through the same release, so a woken waiter's
   re-take is fair too.
 
-The uncontended take and release are the same instructions as today's. The typed shell is
-`wz_host_sync::in_place::Mutex<T>` and `Condvar` over that word, already. `OneThreadLock` goes: the
-one-thread form's lock is `in_place::Mutex` built with `one-thread`, which is what
-`wz-capi-pico`'s `single-thread` already selects.
+The uncontended take and release are the same instructions as today's. The one typed shell is
+`wz_host_sync::in_place::Mutex<T, R: RawMutex = HostLock>`; `Condvar` waits over `HostLock`.
+
+- `Flag` behaves as `OneThreadLock` does today: a take is a load and a store in line, a take on the
+  thread that holds it fails a debug build at once (and in a release build waits on itself, as a
+  host lock's does), a debug build takes it with an exchange so a second thread that enters beside
+  the first fails, and a release build calls nothing.
+- `wz-host-sync` builds on a target with no host from `core` alone: the trait, `Flag` and
+  `in_place::Mutex` with its guards. `std`, `alloc` and the host's calls stay under
+  `cfg(any(unix, windows))`. Its features and their defaults are unchanged.
+- `OneThreadLock` goes: the coop library's `OneThread` form is `in_place::Mutex<T, Flag>`, so the
+  form takes the flag in every build, an image's included, without the `one-thread` feature (which
+  still makes `HostLock` the flag for `wz-capi-pico`'s `single-thread`). `wz-capi-coop` depends on
+  `wz-host-sync` in every build.
+
+#### 4.1.1 The next step, not in D6.6
+
+The multi-threaded Zephyr image's lock is the kernel's mutex, reached through `wz_platform::os`'s
+own typed form (`use kernel as system;`), not through `RawMutex`. Moving it to a third body of the
+trait, so that `in_place::Mutex<T, KernelLock>` is the image's typed lock too and `wz_platform`
+keeps no lock form of its own, is the next step after D6.6. It needs the kernel mutex to be made in
+a `const` context or in place (`k_mutex_init` at the place), which this note has not read.
 
 ### 4.2 The session monitor
 
@@ -262,7 +282,7 @@ Each of them is `in_place::Mutex` over `RawLock`, and `in_place::Condvar` where 
 | `portable_atomic` | (dependency) | 1,386 | 1,336 | about 250 [estimate]: `Arc`'s and the program objects' |
 | `ReentrantRawLock`, `process_section` | `wz-host-sync/src/lib.rs` | inside `wz_host_sync` | inside `wz_host_sync` 1,757 | `wz_host_sync` about 1,100 [estimate], the hand-off adding about 100 |
 | `SessionTurns`, `InTurns`, `take_in_turn` | `wz-capi-coop/src/engine.rs` | inside `in_place` and `wz_capi_coop::engine` | `take_in_turn` 75 in `in_place` | 0 |
-| `OneThreadLock` | `wz-capi-coop/src/form/one_thread_lock.rs` | outside the job (client) | | 0 |
+| `OneThreadLock` | `wz-capi-coop/src/form/one_thread_lock.rs` | outside the job (client) | | 0: the form is `in_place::Mutex<T, Flag>` |
 | the seat's lock (after U1) | U1's `ReaderSeat` | not on main | not on main | a field |
 | the side tables' locks and conditions | section 3's last row | inside `in_place` | inside `in_place` 4,521 | `in_place` about 1,500 [estimate] |
 
@@ -313,7 +333,7 @@ Each step is one commit or a short series, builds in every form (`threads` and n
 | D6.3 | the seat and the session's waits on the monitor (4.2, 4.2.1), after U1 lands its seat | the seat's `Mutex<bool>`, `Condvar` and bound (`most_ms`); the waits' own locks and conditions (`back`, `let_go`, `vacated`, the read task's stop) | `a_read_beside_the_seated_reader_answers_at_once`: the read task seated, a second read returns without reading and without waiting (red when the read waits on the monitor for the seat); `a_let_go_is_told_to_a_waiting_call` (red when the hold that lets go does not tell `changed`) |
 | D6.4 | the side tables under the monitor (4.2), with PO's placement | their locks | the tables' existing tests, unchanged |
 | D6.5 | values with one holder (4.3): `UnderSendPlace`, `UnderSeat`, `FacePlace` over `in_place::Mutex`, `Cell` cells | `ManyThreads`, `HostMutex`, `cs::host_*`, `host-lock`, `host-lock-sys`, `wz_value_locks`, `WZ_COOP_VALUE_LOCKS`, the `host-lock` units of `scripts/lib/verify_plan.py` | `each_form_lends_a_links_values_under_its_own_lock_kind` restated: every form's `SessionLock` is `Confined` (red, at build, by `ManyThreads`); `a_leg_is_written_while_the_reader_reads_the_same_link` under Miri, two threads, one link: no race (red when a transmit value is placed under the seat) |
-| D6.6 | one lock type in the one-thread form (4.1) | `OneThreadLock` and its module | its three tests moved onto `in_place::Mutex` under `one-thread` (`a_take_while_held_fails_a_debug_build`, ...) |
+| D6.6 | one raw lock trait and one typed shell (4.1): `RawMutex`, `Flag`, `HostLock`, `in_place::Mutex<T, R>`; `wz-host-sync` on a target with no host; the coop `OneThread` form over `Flag` | `OneThreadLock` and its module; `RawLock`'s one-thread branches | `OneThreadLock`'s tests moved onto `in_place::Mutex<T, Flag>` in `wz-host-sync/src/raw.rs` (`a_take_while_held_fails_a_debug_build`: red when a take does not look at the flag first; `a_take_on_a_second_thread_while_held_fails_a_debug_build`: red when the take waits instead; `a_lock_over_the_flag_made_in_place_holds_its_value_until_the_guard_drops`); `the_hosts_lock_of_a_build_of_one_thread_is_the_flag` (red, at build, when `HostLock` is the word) |
 
 Order: D6.1, D6.2, D6.6, D6.5, then D6.3 and D6.4 as U1 and PO land. Each step is read by the
 coordinator before the next is reported.
@@ -363,6 +383,9 @@ Unit("lane-arena", "wz-capi-coop", "args", ("--features", "threads"), lanes=MIRI
   lands, with `lane-arena` covering its tests (section 8).
 - Q2: the seat follows zenoh-pico's behaviour, read in 4.2.1, which differs from both U1 and D1;
   the preset answers at once and waits on nothing.
+- D6.6: option (b), one `RawMutex` trait with `in_place::Mutex<T, R>` its only typed shell; `Flag`
+  behaves as `OneThreadLock`; `wz-host-sync` with no host is `core` only; feature names and defaults
+  unchanged; the Zephyr kernel mutex as a third body is the next step (4.1.1), not this one.
 
 ## 12. What this note does not claim
 
