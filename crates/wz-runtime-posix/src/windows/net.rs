@@ -352,7 +352,7 @@ impl WindowsUdpSocket {
     /// and says `WSAEMSGSIZE`. A datagram whose source is named in a family other than the two is
     /// an error: there is no end to judge it by.
     fn receive(&self, buf: &mut [u8]) -> Result<Option<Received>, WindowsNetError> {
-        self.event.before_read();
+        self.event.before_read(self.socket);
         let mut src = RawAddr::empty();
         let room = i32::try_from(buf.len()).unwrap_or(i32::MAX);
         // SAFETY: `buf` and `src` are live and writable for the lengths given.

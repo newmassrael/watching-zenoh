@@ -259,7 +259,7 @@ impl StreamListen for WindowsTcpListener {
 
     fn accept(&self) -> Result<Option<WindowsTcpSocket>, LinkOpenError> {
         // `accept` records the port's event again while another connection is queued.
-        self.event.before_read();
+        self.event.before_read(self.socket);
         // SAFETY: a null address and length ask for no peer name; the socket is this listener's
         // own.
         let socket =
@@ -436,9 +436,9 @@ impl StreamSocket for WindowsTcpSocket {
     // asked at once and a stream with nothing queued answers `WSAEWOULDBLOCK`: one call, as the
     // POSIX half's `MSG_DONTWAIT` read is, where a poll first made a read of what is queued two.
     fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, WindowsNetError> {
-        // `recv` records the event again while bytes are left after it, and the end of the stream
-        // once every byte is read.
-        self.event.before_read();
+        // `recv` records the event again while bytes are left after it; the end of the stream,
+        // recorded once, keeps it set (`SocketEvent`).
+        self.event.before_read(self.socket);
         let room = i32::try_from(buf.len()).unwrap_or(i32::MAX);
         // SAFETY: `buf` is live and writable for the length passed; the socket does not block, so
         // the read does not wait.
