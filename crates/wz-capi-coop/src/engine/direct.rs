@@ -3684,7 +3684,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> FaceIo<L, C> for 
         if let Some(id) = self.face.face_id(core) {
             // Read off the read's own handle on the link's actions, which the slot lets go of
             // below: the face holds no wire to read it from.
-            core.lose_face_link(at, id, self.slot.end_cause());
+            core.lose_face_link(at, id, end_cause_of(self.slot));
             // A get whose last leg the face held ended with it: the delivery after the read hands
             // it out.
             #[cfg(feature = "query")]
