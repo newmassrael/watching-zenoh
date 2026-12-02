@@ -408,51 +408,125 @@ fn leaked_holds(rows: usize) -> PlaneHolds {
     )
 }
 
-/// The query each thread's callback is answering now: the thread, its engine (by address), the
-/// generation of its link and its request id, the innermost of a thread last. One set for the
-/// process, as the thread-local slot it replaces was one per thread across every engine: a
-/// callback that steps another session and answers that session's query from inside its own
-/// answers the inner one until it returns, and a hold is taken only on the innermost. Kept here
-/// rather than in a thread-local because an MCU kernel gives a Rust image none.
-static ANSWERING: Lock<Vec<(ThreadId, usize, u64, wz_session_core::wire_id::RequestId)>> =
-    Lock::new(Vec::new());
+/// The queries the threads' callbacks are answering now, the one linked last at the head: one
+/// chain for the process, as the thread-local slot it replaces was one per thread across every
+/// engine. A callback that steps another session and answers that session's query from inside its
+/// own answers the inner one until it returns, and a hold is taken only on the innermost. Kept
+/// here rather than in a thread-local because an MCU kernel gives a Rust image none, and each
+/// answer lies in the frame of the call that answers it ([`Answering::during`]) rather than on the
+/// heap, so answering a query takes no memory and none is left once the last answer returns.
+static ANSWERING: Lock<AnswerChain> = Lock::new(AnswerChain(None));
 
-/// This thread answers a query, from [`Self::enter`] to drop.
-pub(super) struct Answering {
+/// One query a thread's callback answers: the thread, its engine (by address), the generation of
+/// its link and its request id, linked into [`ANSWERING`] where it lies.
+struct Answer {
     thread: ThreadId,
+    engine: usize,
+    generation: u64,
+    rid: wz_session_core::wire_id::RequestId,
+    /// The answer linked before this one.
+    below: Option<core::ptr::NonNull<Answer>>,
+}
+
+/// The head of the answers linked into [`ANSWERING`].
+struct AnswerChain(Option<core::ptr::NonNull<Answer>>);
+
+// SAFETY: every answer the chain reaches lies in the frame of an `Answering::during` call that
+// unlinks it under the lock before the frame ends, and is read and written only under the lock,
+// from whichever thread holds it.
+unsafe impl Send for AnswerChain {}
+
+impl AnswerChain {
+    /// The innermost answer of `thread`: its engine, generation and request id.
+    fn innermost(
+        &self,
+        thread: ThreadId,
+    ) -> Option<(usize, u64, wz_session_core::wire_id::RequestId)> {
+        let mut next = self.0;
+        while let Some(at) = next {
+            // SAFETY: a linked answer lies where it was linked until it is unlinked, under the
+            // lock this is called under (the chain's contract).
+            let answer = unsafe { at.as_ref() };
+            if answer.thread == thread {
+                return Some((answer.engine, answer.generation, answer.rid));
+            }
+            next = answer.below;
+        }
+        None
+    }
+
+    /// Link `answer` at the head.
+    ///
+    /// # Safety
+    /// `answer` lies where it stays until [`Self::unlink`] takes it out, is linked once, and is
+    /// reached by nothing but the chain meanwhile.
+    unsafe fn link(&mut self, answer: core::ptr::NonNull<Answer>) {
+        // SAFETY: the caller's: the answer is valid for writes and reached by nothing else.
+        unsafe { (*answer.as_ptr()).below = self.0 };
+        self.0 = Some(answer);
+    }
+
+    /// Take `answer` out, wherever it lies in the chain: the threads' answers return in any order.
+    fn unlink(&mut self, answer: core::ptr::NonNull<Answer>) {
+        let mut at: *mut Option<core::ptr::NonNull<Answer>> = &mut self.0;
+        // SAFETY: `at` is the head or the `below` of a linked answer, which lies where it was
+        // linked under the lock this is called under (the chain's contract).
+        unsafe {
+            while let Some(linked) = *at {
+                if linked == answer {
+                    *at = (*linked.as_ptr()).below;
+                    return;
+                }
+                at = core::ptr::addr_of_mut!((*linked.as_ptr()).below);
+            }
+        }
+    }
+}
+
+/// This thread answers a query, for as long as [`Self::during`]'s body runs.
+pub(super) struct Answering {
+    answer: core::ptr::NonNull<Answer>,
 }
 
 impl Answering {
-    pub(super) fn enter(
+    /// Run `body` as this thread's answer to the query `rid` of `engine`, which arrived on the
+    /// link of `generation`: the answer is linked into [`ANSWERING`] from the frame of this call
+    /// and taken out as it returns, or as `body` unwinds.
+    pub(super) fn during<R>(
         engine: usize,
         generation: u64,
         rid: wz_session_core::wire_id::RequestId,
-    ) -> Self {
-        let thread = os::current();
-        ANSWERING.with(|a| a.push((thread, engine, generation, rid)));
-        Self { thread }
+        body: impl FnOnce() -> R,
+    ) -> R {
+        let answer = core::cell::UnsafeCell::new(Answer {
+            thread: os::current(),
+            engine,
+            generation,
+            rid,
+            below: None,
+        });
+        let at = core::ptr::NonNull::from(&answer).cast::<Answer>();
+        // SAFETY: the answer lies in this frame, which it does not leave before `linked`, dropped
+        // first, unlinks it; this frame reaches it through the cell only by `at`, which the chain
+        // holds, and the chain reads it under its lock alone.
+        ANSWERING.with(|chain| unsafe { chain.link(at) });
+        let linked = Self { answer: at };
+        let answered = body();
+        drop(linked);
+        answered
     }
 
     /// The query this thread answers innermost: its engine, generation and request id.
     fn innermost() -> Option<(usize, u64, wz_session_core::wire_id::RequestId)> {
         let thread = os::current();
-        ANSWERING.with(|a| {
-            a.iter()
-                .rev()
-                .find(|(t, ..)| *t == thread)
-                .map(|&(_, engine, generation, rid)| (engine, generation, rid))
-        })
+        ANSWERING.with(|chain| chain.innermost(thread))
     }
 }
 
 impl Drop for Answering {
     fn drop(&mut self) {
-        let thread = self.thread;
-        ANSWERING.with(|a| {
-            if let Some(innermost) = a.iter().rposition(|(t, ..)| *t == thread) {
-                a.remove(innermost);
-            }
-        });
+        let answer = self.answer;
+        ANSWERING.with(|chain| chain.unlink(answer));
     }
 }
 
@@ -688,5 +762,67 @@ mod round_tests {
         unsafe { round.seal() };
         assert!(round.deliver());
         assert!(row.retire(), "the round ended the call");
+    }
+}
+
+#[cfg(all(test, feature = "std"))]
+mod answering_tests {
+    //! The chain of the queries the threads' callbacks answer, linked from the answering frames.
+    use super::*;
+    use std::sync::mpsc;
+
+    /// A thread finds its innermost answer and never another thread's, and an answer is unlinked
+    /// wherever it lies: another thread's, linked between this thread's two, leaves from the middle
+    /// and keeps both. Turned red by a lookup that reads the head whatever its thread, or an unlink
+    /// that takes the head or loses what lay below the answer it took.
+    #[test]
+    fn a_threads_innermost_answer_is_found_and_each_unlinks_in_any_order() {
+        assert_eq!(Answering::innermost(), None, "no answer before the first");
+        Answering::during(1, 7, 10, || {
+            assert_eq!(Answering::innermost(), Some((1, 7, 10)));
+            let (linked_tx, linked_rx) = mpsc::channel();
+            let (leave_tx, leave_rx) = mpsc::channel::<()>();
+            std::thread::scope(|scope| {
+                let other = scope.spawn(move || {
+                    Answering::during(2, 8, 20, || {
+                        linked_tx
+                            .send(Answering::innermost())
+                            .expect("the test waits for it");
+                        leave_rx.recv().expect("the test lets it leave");
+                    });
+                    Answering::innermost()
+                });
+                assert_eq!(
+                    linked_rx.recv().expect("the other thread answers"),
+                    Some((2, 8, 20)),
+                    "the other thread finds its own answer"
+                );
+                assert_eq!(
+                    Answering::innermost(),
+                    Some((1, 7, 10)),
+                    "another thread's answer, linked last, is not this thread's"
+                );
+                Answering::during(3, 9, 30, || {
+                    assert_eq!(Answering::innermost(), Some((3, 9, 30)), "the inner answer");
+                    leave_tx.send(()).expect("the other thread waits");
+                    assert_eq!(
+                        other.join().expect("the other thread does not panic"),
+                        None,
+                        "the other thread's answer is unlinked from the middle"
+                    );
+                    assert_eq!(
+                        Answering::innermost(),
+                        Some((3, 9, 30)),
+                        "the answer above the one unlinked stays"
+                    );
+                });
+                assert_eq!(
+                    Answering::innermost(),
+                    Some((1, 7, 10)),
+                    "the answer below the ones unlinked stays"
+                );
+            });
+        });
+        assert_eq!(Answering::innermost(), None, "every answer is unlinked");
     }
 }

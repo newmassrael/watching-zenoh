@@ -22,7 +22,8 @@ than the tree does:
   header) and every generic macro of `api/macros.h`, each name by the first row one of whose
   `fnmatch` patterns it matches, and every pattern claims a name. The switch rows are exactly the
   `Z_FEATURE_*` switches of zenoh-pico's CMake (`upstream_switch_map.pico_switches`), each with its
-  default. The example and test rows are exactly the programs of those directories. The door rows
+  default. The example and test rows are exactly the programs of those directories (the tests'
+  with the C++ programs of `tests/cpp`). The door rows
   claim every `zext_*` function `zext.h` declares, every `#if` arm kept.
 * LANES. Every source file and workflow job a lane names exists, every program pattern matches a
   file, and `release form` is `yes` exactly when the host is Windows, the form `nostd` and the
@@ -160,7 +161,7 @@ def tables(text: str) -> tuple[dict[str, list[dict[str, str]]], list[str]]:
 
 
 def strip_comments(path: str, text: str) -> str:
-    if path.endswith((".c", ".h")):
+    if path.endswith((".c", ".h", ".cpp")):
         return LINE_COMMENT.sub(" ", BLOCK_COMMENT.sub(" ", text))
     return text
 
@@ -432,6 +433,7 @@ def populations(root: pathlib.Path, pico: pathlib.Path, ext: pathlib.Path) -> tu
     examples = {p.relative_to(root).as_posix() for d in EXAMPLE_DIRS for p in (pico / d).glob("*.c")}
     tests = {p.relative_to(root).as_posix() for p in (pico / "tests").iterdir()
              if p.is_file() and p.suffix in TEST_SUFFIXES}
+    tests |= {p.relative_to(root).as_posix() for p in (pico / "tests" / "cpp").glob("*.cpp")}
     return {
         "api": api,
         "switches": {s for s in switches if s.startswith("Z_FEATURE_")},
@@ -675,6 +677,8 @@ def cmd_selftest() -> int:
                == {"zext_a", "zext_b"})
         expect("comments of a C program are not names it calls",
                NAME_REF.findall(strip_comments("p.c", "z_a(); /* z_b() */ // z_c()\n")) == ["z_a"])
+        expect("comments of a C++ program are not names it calls either",
+               NAME_REF.findall(strip_comments("p.cpp", "z_a(); /* z_b() */ // z_c()\n")) == ["z_a"])
     print(f"  release-proof selftest: {ok}/{ok + bad} arm(s) pass")
     return 1 if bad else 0
 

@@ -3880,16 +3880,19 @@ static PRESET_OPEN: PresetOpen = PresetOpen {
 };
 
 /// A host's session arena is the system's fresh pages, zero as handed, so the open writes no row
-/// it does not use and a page no row uses is never resident.
+/// it does not use and a page no row uses is never resident; the process pools' region is
+/// reserved from the same memory (`crate::process_pool`).
 #[cfg(all(not(feature = "engine-tokio"), feature = "os-host", any(unix, windows)))]
-const PRESET_MEMORY: &dyn wz_capi_coop::arena::ArenaMemory = &crate::os::HostPages;
+pub(crate) const PRESET_MEMORY: &dyn wz_capi_coop::arena::ArenaMemory = &crate::os::HostPages;
 
-/// An image's session arena is its heap's, written where a row must read empty.
+/// An image's session arena is its heap's, written where a row must read empty, and so is its
+/// process pools' region.
 #[cfg(all(
     not(feature = "engine-tokio"),
     not(all(feature = "os-host", any(unix, windows)))
 ))]
-const PRESET_MEMORY: &dyn wz_capi_coop::arena::ArenaMemory = &wz_capi_coop::arena::AllocatorMemory;
+pub(crate) const PRESET_MEMORY: &dyn wz_capi_coop::arena::ArenaMemory =
+    &wz_capi_coop::arena::AllocatorMemory;
 
 /// Where the rows of an open over `regions` come from. A build whose config states neither a
 /// policy nor a limit opens every session by the region of its shape, and its image carries no
@@ -4055,6 +4058,64 @@ mod preset_region_tests {
             assert!(
                 shapes.iter().skip(at + 1).all(|other| other != shape),
                 "shape {at} is listed again"
+            );
+        }
+    }
+
+    /// What one pending get more takes of the arena of each shape the build opens: the regions laid
+    /// out under the opening limits against the same with one pending get fewer, so the difference is
+    /// every row a pending get takes (its row in each table of gets and of legs, the place of this
+    /// ABI's record and its flag), and what a build's `MAX_PENDING_QUERIES` of `at` would add to each
+    /// session's arena by it. Run with `cargo test -p wz-capi-pico --lib
+    /// the_arena_one_pending_get_takes_measured -- --ignored --nocapture` under the features of the
+    /// build to read.
+    #[cfg(feature = "query")]
+    #[test]
+    #[ignore = "a measurement printed for reading, not a check"]
+    fn the_arena_one_pending_get_takes_measured() {
+        use super::{Engine, HostLinks, SessionPlace, PRESET_SHAPES};
+        use wz_session_core::caps;
+        use wz_session_core::limit_binding::LimitValue;
+        use wz_session_core::limits::SESSION_LIMITS;
+
+        const AT: usize = 10_000;
+        let limits = opening_limits();
+        let entry = SESSION_LIMITS
+            .iter()
+            .find(|entry| entry.id() == "MAX_PENDING_QUERIES")
+            .expect("the build reads MAX_PENDING_QUERIES");
+        let mut fewer = limits;
+        entry
+            .select(
+                &mut fewer,
+                LimitValue::Integer(caps::MAX_PENDING_QUERIES.saturating_sub(1)),
+            )
+            .expect("the limit is read by the session")
+            .expect("one fewer is admitted");
+        let regions = |limits| {
+            Engine::open_regions_over::<HostLinks, PRESET_SHAPES>(
+                limits,
+                preset_shapes(&limits, &opening_policy()),
+                crate::object_slot::held_places(SessionPlace::LAYOUT),
+            )
+        };
+        let (at_build, one_fewer) = (regions(limits), regions(fewer));
+        let (at_build, one_fewer): (
+            &wz_capi_coop::arena::OpenRegions,
+            &wz_capi_coop::arena::OpenRegions,
+        ) = (&at_build, &one_fewer);
+        for (built, fewer) in at_build.regions().iter().zip(one_fewer.regions()) {
+            let built = built.as_ref().expect("the shape's region lays out");
+            let fewer = fewer.as_ref().expect("the shape's region lays out");
+            let bytes = built.reserved_bytes().unwrap_or(usize::MAX);
+            let one = bytes.saturating_sub(fewer.reserved_bytes().unwrap_or(usize::MAX));
+            let more = AT
+                .saturating_sub(caps::MAX_PENDING_QUERIES)
+                .saturating_mul(one);
+            std::println!(
+                "pending-get: {:?}: region {bytes} B at {} pending, {one} B each, +{more} B at {AT}",
+                built.shape(),
+                caps::MAX_PENDING_QUERIES,
             );
         }
     }

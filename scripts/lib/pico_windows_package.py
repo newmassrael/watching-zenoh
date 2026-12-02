@@ -1355,10 +1355,11 @@ def run(cmd: list[str], cwd: pathlib.Path, env: dict[str, str] | None = None) ->
     return proc.stdout
 
 
-def resolve_profile(decl: dict, profile: str) -> dict:
-    """The build of the registered profile `profile` (`resolve_build`). A name that is no word
-    list, or that a preset package's name gives its build (`preset_word`), is refused, so a
-    package's name tells the two apart."""
+def resolve_profile(decl: dict, profile: str, extra: tuple[pathlib.Path, ...] = ()) -> dict:
+    """The build of the registered profile `profile` (`resolve_build`), with the fragments `extra`
+    merged after it, each overriding what it states (a run's own values of the build's limits). A
+    name that is no word list, or that a preset package's name gives its build (`preset_word`), is
+    refused, so a package's name tells the two apart."""
     if not PROFILE_ID_RE.match(profile):
         raise Refusal(f"`{profile}` is not the name of a registered profile")
     if profile in {preset_word(original) for original in PRESETS}:
@@ -1372,14 +1373,15 @@ def resolve_profile(decl: dict, profile: str) -> dict:
         raise Refusal(f"profile {profile} is built through the {wz_config.BASE_ABI.get(base)} ABI; "
                       "this package is the pico ABI's")
     try:
-        kconf = wz_config.resolve([path])
+        kconf = wz_config.resolve([path, *extra])
         # The limits and policies the one resolver gives the build (`wz_config.resolved_build`).
         _, env_lines = wz_config.resolved_build(decl, "pico", kconf)
         # The profile's capabilities on the engine it chose, as `--resolve-features pico` prints them.
         features = wz_config.resolved_features(decl, "pico", kconf)
     except wz_config.PresetError as err:
         raise Refusal(f"profile {profile} does not resolve: {err}") from err
-    statement = wz_config.resolved_statement(decl, "pico", kconf, {"kind": "presets", "inputs": [path.name]})
+    statement = wz_config.resolved_statement(decl, "pico", kconf,
+                                             {"kind": "presets", "inputs": [path.name, *(p.name for p in extra)]})
     return {"features": features, "env": parse_env_lines(env_lines), "statement": statement,
             "profile": profile, "preset": None, "with": [], "word": profile, "said": f"profile `{profile}`"}
 
