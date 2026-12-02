@@ -1974,7 +1974,7 @@ pub struct CoopEngine<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> 
     #[cfg(feature = "concurrent-reads")]
     hand_back: HandBack,
     /// The session's one reader, where reads do not run beside each other.
-    #[cfg(all(feature = "threads", not(feature = "concurrent-reads")))]
+    #[cfg(not(feature = "concurrent-reads"))]
     reading: ReadClaim,
     /// How many handed legs of each priority are held at most: as many as the session's queue
     /// holds batches of that priority (`TxQueueConf::sizes`), which is as many as a face whose
@@ -2299,7 +2299,7 @@ pub(crate) struct Takes {
     pub(crate) behind_woken: core::sync::atomic::AtomicUsize,
     /// The program's reads that found the session's one reader claimed and read nothing
     /// (`ReadClaim`).
-    #[cfg(all(feature = "threads", not(feature = "concurrent-reads")))]
+    #[cfg(not(feature = "concurrent-reads"))]
     pub(crate) reads_refused: core::sync::atomic::AtomicUsize,
     /// The waits of a quiet pass that found an entry ready.
     #[cfg(all(
@@ -2852,15 +2852,40 @@ impl HandBack {
 /// nothing. No read waits behind another. The task alone waits for the claim, for a program's read
 /// made before its start to end; the release of that read, or a stop of the task's run, ends the
 /// wait, so a stop from that read's callback is not left waiting for the task.
-#[cfg(all(feature = "threads", not(feature = "concurrent-reads")))]
+///
+/// The claim is what reaches every face's read part (`direct::DirectFace`): its holder is the
+/// one thread that steps the session's faces, so no face keeps a lock of its own, and a close or a
+/// drop reaches the faces only by a try of the claim, leaving them to the read that holds it.
+/// Held as a lock of the first rank, a face's read slot's (`HoldRank::ReadSlot`), whose place it
+/// takes. A build of one thread keeps it as a flag: its only other reader is a callback of the
+/// read under way.
+#[cfg(not(feature = "concurrent-reads"))]
 struct ReadClaim {
     /// [`CLAIM_FREE`], [`CLAIM_HELD`], or [`CLAIM_AWAITED`].
+    #[cfg(feature = "threads")]
     state: core::sync::atomic::AtomicU8,
-    /// Held by the task while it marks its wait and until the wait begins, and by a release or a
-    /// stop to wake it, so a wake between the task's look and its wait is not missed.
+    /// Held by a waiter while it marks its wait and until the wait begins, and by a release or a
+    /// stop to wake it, so a wake between the waiter's look and its wait is not missed.
+    #[cfg(feature = "threads")]
     waits: Mutex<()>,
+    #[cfg(feature = "threads")]
     freed: os::Condvar,
+    /// Holds (`Self::hold`) waiting for the claim. The read task lets the claim go for a hold
+    /// and is running as it does, while the hold its release woke is not: a task that tried again
+    /// at once took the claim back every time, and the hold woke it again. So the task waits while
+    /// any hold does, and the last hold to take the claim wakes it.
+    #[cfg(feature = "threads")]
+    holds: core::sync::atomic::AtomicUsize,
+    /// Whether a read holds the claim.
+    #[cfg(not(feature = "threads"))]
+    held: core::cell::Cell<bool>,
 }
+
+// SAFETY: without `threads` the flag is read and written only on the one thread that steps the
+// session: no read task starts, and a program that calls one session from two threads orders those
+// calls itself (the crate's `threads` feature), as `direct::ReadHalf`'s words are.
+#[cfg(all(not(feature = "concurrent-reads"), not(feature = "threads")))]
+unsafe impl Sync for ReadClaim {}
 
 /// No read holds the claim.
 #[cfg(all(feature = "threads", not(feature = "concurrent-reads")))]
@@ -2868,11 +2893,11 @@ const CLAIM_FREE: u8 = 0;
 /// A read holds the claim and nobody waits for it.
 #[cfg(all(feature = "threads", not(feature = "concurrent-reads")))]
 const CLAIM_HELD: u8 = 1;
-/// A read holds the claim and the read task waits for it: its release wakes the task.
+/// A read holds the claim and a waiter waits for it: its release wakes the waiter.
 #[cfg(all(feature = "threads", not(feature = "concurrent-reads")))]
 const CLAIM_AWAITED: u8 = 2;
 
-#[cfg(all(feature = "threads", not(feature = "concurrent-reads")))]
+#[cfg(not(feature = "concurrent-reads"))]
 impl ReadClaim {
     /// A claim no read holds, made in `at` with its lock and condition variable made where they
     /// stay, as [`SessionTurns::init_at`] makes its own.
@@ -2885,54 +2910,137 @@ impl ReadClaim {
         // SAFETY: `at` is valid for writes of a `Self` that stays there (the caller's contract),
         // so each field is too, and each is written once.
         unsafe {
-            addr_of_mut!((*at).state).write(core::sync::atomic::AtomicU8::new(CLAIM_FREE));
-            os::mutex_in(NonNull::new_unchecked(addr_of_mut!((*at).waits)), |waits| {
-                waits.write(())
-            });
-            os::condvar_in(NonNull::new_unchecked(addr_of_mut!((*at).freed)));
+            #[cfg(feature = "threads")]
+            {
+                addr_of_mut!((*at).state).write(core::sync::atomic::AtomicU8::new(CLAIM_FREE));
+                os::mutex_in(NonNull::new_unchecked(addr_of_mut!((*at).waits)), |waits| {
+                    waits.write(())
+                });
+                os::condvar_in(NonNull::new_unchecked(addr_of_mut!((*at).freed)));
+                addr_of_mut!((*at).holds).write(core::sync::atomic::AtomicUsize::new(0));
+            }
+            #[cfg(not(feature = "threads"))]
+            addr_of_mut!((*at).held).write(core::cell::Cell::new(false));
         }
     }
 
     /// The claim, or `None` while another read holds it: a program's read, which never waits.
     #[inline(always)]
     fn try_take(&self) -> Option<Reading<'_>> {
-        self.state
+        #[cfg(feature = "threads")]
+        let taken = self
+            .state
             .compare_exchange(CLAIM_FREE, CLAIM_HELD, Ordering::Acquire, Ordering::Relaxed)
-            .ok()
-            .map(|_| Reading(self))
+            .is_ok();
+        #[cfg(not(feature = "threads"))]
+        let taken = !self.held.replace(true);
+        taken.then(|| Reading {
+            claim: self,
+            _rank: crate::form::rank_tried(HoldRank::ReadSlot),
+        })
     }
 
-    /// The claim for the read task of run `mine`, waited for while a read holds it: `None` once
-    /// `run` is no longer `mine`, the task stopped before it took the claim.
+    /// The claim, waited for while a read on another thread holds it: what the open holds while it
+    /// steps the dial role's face, and a test between reads. Each time it marks its wait it calls
+    /// `wake`, which ends the wait of the read under way, so the read task lets the claim go at
+    /// the end of that pass and takes it again once the hold lets it go (`ReaderBody::run`), as a
+    /// stop ends its run. Neither is made inside a read, so on a build of one thread, whose only
+    /// other reader is a callback of the read under way, the claim is free and `wake` is not
+    /// called. `wake` is called with `waits` let go of, as it may take the session's lock, which
+    /// a release can be made under.
+    #[cfg(any(not(wz_round), all(test, feature = "std")))]
+    fn hold(&self, wake: impl Fn()) -> Reading<'_> {
+        #[cfg(feature = "threads")]
+        {
+            let rank = crate::form::rank_waited(HoldRank::ReadSlot);
+            self.holds.fetch_add(1, Ordering::SeqCst);
+            loop {
+                if let Some(mut reading) = self.try_take() {
+                    reading._rank = rank;
+                    if self.holds.fetch_sub(1, Ordering::SeqCst) == 1 {
+                        self.wake();
+                    }
+                    return reading;
+                }
+                if !self.mark_awaited() {
+                    continue;
+                }
+                wake();
+                let waits = lock(&self.waits);
+                // A release since the mark freed the claim and woke no wait yet begun: try again.
+                if self.awaited() {
+                    drop(self.freed.wait(waits));
+                }
+            }
+        }
+        #[cfg(not(feature = "threads"))]
+        {
+            let _ = wake;
+            let held = self.held.replace(true);
+            debug_assert!(!held, "the claim is held where no read is under way");
+            Reading {
+                claim: self,
+                _rank: crate::form::rank_waited(HoldRank::ReadSlot),
+            }
+        }
+    }
+
+    /// The claim for the read task of run `mine`, waited for while a read holds it or a hold
+    /// waits for it (`Self::holds`): `None` once `run` is no longer `mine`, the task stopped
+    /// before it took the claim.
+    #[cfg(feature = "threads")]
     #[inline(never)]
     fn take_for_run(
         &self,
         run: &core::sync::atomic::AtomicUsize,
         mine: usize,
     ) -> Option<Reading<'_>> {
+        let rank = crate::form::rank_waited(HoldRank::ReadSlot);
         let mut waits = lock(&self.waits);
         loop {
             if run.load(Ordering::Acquire) != mine {
                 return None;
             }
-            if let Some(reading) = self.try_take() {
+            if self.holds.load(Ordering::SeqCst) != 0 {
+                waits = self.freed.wait(waits);
+                continue;
+            }
+            if let Some(mut reading) = self.try_take() {
+                reading._rank = rank;
                 return Some(reading);
             }
-            // Marked under `waits`, which a release that reads the mark takes before it wakes.
-            match self.state.compare_exchange(
-                CLAIM_HELD,
-                CLAIM_AWAITED,
-                Ordering::Relaxed,
-                Ordering::Relaxed,
-            ) {
-                Ok(_) | Err(CLAIM_AWAITED) => waits = self.freed.wait(waits),
-                // Let go of between the try and the mark: taken on the next look.
-                Err(_) => {}
+            if self.mark_awaited() {
+                waits = self.freed.wait(waits);
             }
         }
     }
 
-    /// Wake the read task waiting for the claim: it was let go of, or the task's run moved.
+    /// Mark a waiter's wait for the claim's release, with `waits` held, which a release that
+    /// reads the mark takes before it wakes: whether the claim is held and marked, `false` where
+    /// it was let go of since the waiter's try, which tries again with no wait.
+    #[cfg(feature = "threads")]
+    fn mark_awaited(&self) -> bool {
+        matches!(
+            self.state.compare_exchange(
+                CLAIM_HELD,
+                CLAIM_AWAITED,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ),
+            Ok(_) | Err(CLAIM_AWAITED)
+        )
+    }
+
+    /// Whether a waiter waits for the claim its holder holds: a hold, as the read task's own
+    /// waits are made with no claim held and a program's read waits for none.
+    #[cfg(feature = "threads")]
+    #[inline(always)]
+    fn awaited(&self) -> bool {
+        self.state.load(Ordering::Relaxed) == CLAIM_AWAITED
+    }
+
+    /// Wake a waiter for the claim: it was let go of, or the task's run moved.
+    #[cfg(feature = "threads")]
     #[cold]
     #[inline(never)]
     fn wake(&self) {
@@ -2941,16 +3049,24 @@ impl ReadClaim {
     }
 }
 
-/// The claim of the session's one reader, let go of as it drops (`ReadClaim`).
-#[cfg(all(feature = "threads", not(feature = "concurrent-reads")))]
-struct Reading<'a>(&'a ReadClaim);
+/// The claim of the session's one reader, let go of as it drops (`ReadClaim`), with the mark of
+/// its rank on the holding thread.
+#[cfg(not(feature = "concurrent-reads"))]
+struct Reading<'a> {
+    claim: &'a ReadClaim,
+    /// Dropped after the claim is let go of.
+    _rank: RankHeld,
+}
 
-#[cfg(all(feature = "threads", not(feature = "concurrent-reads")))]
+#[cfg(not(feature = "concurrent-reads"))]
 impl Drop for Reading<'_> {
     fn drop(&mut self) {
-        if self.0.state.swap(CLAIM_FREE, Ordering::Release) == CLAIM_AWAITED {
-            self.0.wake();
+        #[cfg(feature = "threads")]
+        if self.claim.state.swap(CLAIM_FREE, Ordering::Release) == CLAIM_AWAITED {
+            self.claim.wake();
         }
+        #[cfg(not(feature = "threads"))]
+        self.claim.held.set(false);
     }
 }
 
@@ -4828,9 +4944,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> ReaderBody<L, C> 
     /// Step the session until the task is told to stop or the session ends.
     pub(crate) fn run(self) {
         // Where reads do not run beside each other the task is the session's one reader for its
-        // whole run (`ReadClaim`).
+        // whole run (`ReadClaim`), but for a hold that waits for the claim, which it lets go of
+        // between two reads and takes again once the hold lets it go.
         #[cfg(not(feature = "concurrent-reads"))]
-        let Some(_reading) = self
+        let Some(mut reading) = self
             .engine
             .reading
             .take_for_run(&self.engine.reader_run, self.run)
@@ -4843,6 +4960,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> ReaderBody<L, C> 
             let read = self.engine.read_on_task();
             if read.is_err() {
                 break;
+            }
+            #[cfg(not(feature = "concurrent-reads"))]
+            if self.engine.reading.awaited() {
+                drop(reading);
+                let Some(again) = self
+                    .engine
+                    .reading
+                    .take_for_run(&self.engine.reader_run, self.run)
+                else {
+                    return;
+                };
+                reading = again;
             }
         }
     }
@@ -11448,7 +11577,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             addr_of_mut!((*at).unlinked_writes).write(UnlinkedWrites::new());
             #[cfg(feature = "concurrent-reads")]
             HandBack::init_at(NonNull::new_unchecked(addr_of_mut!((*at).hand_back)));
-            #[cfg(all(feature = "threads", not(feature = "concurrent-reads")))]
+            #[cfg(not(feature = "concurrent-reads"))]
             ReadClaim::init_at(NonNull::new_unchecked(addr_of_mut!((*at).reading)));
             #[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
             addr_of_mut!((*at).handed_limits).write(handed_limits);
@@ -11545,7 +11674,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 unlinked_writes: _,
                 #[cfg(feature = "concurrent-reads")]
                     hand_back: _,
-                #[cfg(all(feature = "threads", not(feature = "concurrent-reads")))]
+                #[cfg(not(feature = "concurrent-reads"))]
                     reading: _,
                 #[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
                     handed_limits: _,
@@ -16786,18 +16915,39 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             #[cfg(not(feature = "concurrent-reads"))]
             self.reading.wake();
             // The step it is in ends now, not at its wait's bound, and hands the session's buffer
-            // of waits to a read waiting behind it (`HandBack`): its wait is ended by the session's
-            // wake, which every read waits on beside its links.
-            #[cfg(any(feature = "time-base", feature = "query"))]
-            if let Some(waker) = self
-                .live()
-                .and_then(|core| core.0.wake.as_ref().map(|wake| wake.waker.clone()))
-            {
-                waker.wake();
-            }
+            // of waits to a read waiting behind it (`HandBack`).
+            self.wake_read();
             task.thread.join();
         }
         Ok(())
+    }
+
+    /// End the wait of the read under way now, not at its bound: the session's wake, which every
+    /// read waits on beside its links. A build that keeps neither a time base nor gets has none,
+    /// and its read waits until its bound.
+    #[cfg(feature = "threads")]
+    fn wake_read(&self) {
+        #[cfg(any(feature = "time-base", feature = "query"))]
+        if let Some(waker) = self
+            .live()
+            .and_then(|core| core.0.wake.as_ref().map(|wake| wake.waker.clone()))
+        {
+            waker.wake();
+        }
+    }
+
+    /// The claim of the session's one reader, waited for while a read holds it (`ReadClaim::hold`):
+    /// the read under way is woken, so the read task lets it go at the end of its pass.
+    #[cfg(all(not(feature = "concurrent-reads"), not(wz_round)))]
+    fn hold_reading(&self) -> Reading<'_> {
+        #[cfg(feature = "threads")]
+        {
+            self.reading.hold(|| self.wake_read())
+        }
+        #[cfg(not(feature = "threads"))]
+        {
+            self.reading.hold(|| {})
+        }
     }
 
     /// Declare the entity `order` names on `keyexpr`, limited to the links of `links`: the port's
@@ -19362,17 +19512,16 @@ mod session_turns_tests {
     }
 }
 
-#[cfg(all(
-    test,
-    feature = "std",
-    feature = "threads",
-    not(feature = "concurrent-reads")
-))]
+#[cfg(all(test, feature = "std", not(feature = "concurrent-reads")))]
 mod read_claim_tests {
-    use super::{ReadClaim, CLAIM_AWAITED, CLAIM_FREE};
+    use super::ReadClaim;
+    #[cfg(feature = "threads")]
+    use super::{CLAIM_AWAITED, CLAIM_FREE};
     use core::ptr::NonNull;
+    #[cfg(feature = "threads")]
     use core::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
+    #[cfg(feature = "threads")]
     use std::time::{Duration, Instant};
 
     /// A claim made where it stays, as the engine makes its own.
@@ -19389,12 +19538,13 @@ mod read_claim_tests {
     }
 
     /// Wait until a thread waits for `claim`: a guard against a hang, never a verdict.
+    #[cfg(feature = "threads")]
     fn until_awaited(claim: &ReadClaim) {
         let started = Instant::now();
         while claim.state.load(Ordering::SeqCst) != CLAIM_AWAITED {
             assert!(
                 started.elapsed() < Duration::from_secs(20),
-                "the read task never waited for the claim"
+                "no thread ever waited for the claim"
             );
             std::thread::sleep(Duration::from_millis(1));
         }
@@ -19415,6 +19565,102 @@ mod read_claim_tests {
         let second = claim.try_take();
         assert!(second.is_some(), "the claim let go of is not taken again");
         drop(second);
+        assert!(
+            claim.try_take().is_some(),
+            "the claim is held after its last read let it go"
+        );
+    }
+
+    /// The open's hold takes a free claim, and every read made while it holds it, which reaches
+    /// the faces through it, reads nothing; its release frees the claim. Turned red by a hold that
+    /// leaves the claim free, or a release of a hold that leaves it held.
+    #[test]
+    fn a_hold_shuts_out_every_read_until_it_lets_the_claim_go() {
+        let claim = made();
+        let held = claim.hold(|| panic!("a free claim's hold woke a reader"));
+        assert!(
+            claim.try_take().is_none(),
+            "a read took the claim the open holds"
+        );
+        drop(held);
+        assert!(
+            claim.try_take().is_some(),
+            "the claim the open let go of is not taken"
+        );
+    }
+
+    /// A hold made while a read holds the claim marks its wait, wakes the reader so its read ends,
+    /// and takes the claim as the reader lets it go. CONTROL: the hold waits, marked, before the
+    /// release. Turned red by a hold that takes a held claim (it never marks the claim awaited), a
+    /// hold that does not wake the reader (no wake is counted), or a release that wakes no waiter
+    /// (the join below never returns).
+    #[cfg(feature = "threads")]
+    #[test]
+    fn a_hold_wakes_the_reader_and_takes_the_claim_it_lets_go() {
+        let claim = made();
+        let reader = claim.try_take().expect("the reader takes the claim");
+        let woken = Arc::new(AtomicUsize::new(0));
+        let holder = {
+            let (claim, woken) = (claim.clone(), woken.clone());
+            std::thread::spawn(move || {
+                let held = claim.hold(|| {
+                    woken.fetch_add(1, Ordering::SeqCst);
+                });
+                let shut = claim.try_take().is_none();
+                drop(held);
+                shut
+            })
+        };
+        until_awaited(&claim);
+        assert!(claim.awaited(), "the reader sees the hold wait");
+        let started = Instant::now();
+        while woken.load(Ordering::SeqCst) == 0 {
+            assert!(
+                started.elapsed() < Duration::from_secs(20),
+                "the hold never woke the reader"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        drop(reader);
+        assert!(
+            holder.join().expect("the holding thread"),
+            "the hold did not hold the claim it took"
+        );
+        assert_eq!(claim.state.load(Ordering::SeqCst), CLAIM_FREE);
+    }
+
+    /// The read task that lets the claim go for a hold and takes it again at once waits until the
+    /// hold has had it: the task is running as it lets go, the hold its release woke is not.
+    /// CONTROL: the hold waits, marked, before the task lets go. Turned red by a take for the task
+    /// that tries the claim while a hold waits (the task takes it back first, and the hold never
+    /// marks itself served before the task returns).
+    #[cfg(feature = "threads")]
+    #[test]
+    fn a_hold_is_served_before_the_task_that_let_it_go_takes_the_claim_again() {
+        let claim = made();
+        let run = Arc::new(AtomicUsize::new(0));
+        let task = claim.try_take().expect("the read task takes the claim");
+        let served = Arc::new(AtomicUsize::new(0));
+        let holder = {
+            let (claim, served) = (claim.clone(), served.clone());
+            std::thread::spawn(move || {
+                let held = claim.hold(|| {});
+                served.store(1, Ordering::SeqCst);
+                std::thread::sleep(Duration::from_millis(10));
+                drop(held);
+            })
+        };
+        until_awaited(&claim);
+        drop(task);
+        let again = claim.take_for_run(&run, 0);
+        assert!(again.is_some(), "the task's run did not move");
+        assert_eq!(
+            served.load(Ordering::SeqCst),
+            1,
+            "the task took the claim back before the hold it let go for"
+        );
+        drop(again);
+        holder.join().expect("the holding thread");
         assert_eq!(claim.state.load(Ordering::SeqCst), CLAIM_FREE);
     }
 
@@ -19422,6 +19668,7 @@ mod read_claim_tests {
     /// read lets it go. CONTROL: the task waits before the release. Turned red by a release that
     /// wakes no waiter, which leaves the task asleep (the join below never returns), or by a take
     /// that does not wait, whose task never marks the claim awaited.
+    #[cfg(feature = "threads")]
     #[test]
     fn the_read_task_takes_the_claim_once_the_program_read_lets_it_go() {
         let claim = made();
@@ -19446,6 +19693,7 @@ mod read_claim_tests {
     /// read still holds it, so a stop made from that read's callback does not wait for the task
     /// for ever. Turned red by a wait that looks at the claim alone, or a stop that wakes nobody:
     /// the join below never returns.
+    #[cfg(feature = "threads")]
     #[test]
     fn a_stop_ends_the_tasks_wait_for_the_claim() {
         let claim = made();

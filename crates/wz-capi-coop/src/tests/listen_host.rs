@@ -1527,3 +1527,59 @@ fn a_read_while_the_task_reads_reads_nothing() {
     );
     drop(peer);
 }
+
+/// Where reads do not run beside each other, a hold of the session's claim made while the read
+/// task waits (a test's reach of a face's slot) wakes the task, which lets the claim go at the end
+/// of its pass and takes it again once the hold lets it go: the hold returns long before the
+/// task's bound, and the put after it is heard. CONTROL: the hold finds the client's face. Turned
+/// red by a hold that does not wake the task (`CoopEngine::hold_reading`), which waits for the
+/// task's bound, by a task that goes on with its kept passes while a hold waits
+/// (`CoopEngine::claim_awaited`) or keeps the claim between its reads (`ReaderBody::run`), which
+/// never lets it go, or by a task that does not take the claim back, which hears no put.
+#[cfg(all(
+    not(feature = "concurrent-reads"),
+    any(feature = "time-base", feature = "query")
+))]
+#[test]
+fn a_hold_beside_the_read_task_is_served_at_its_pass() {
+    let (listener, endpoint) = listening(|config| {
+        config.idle_wait_ms = 60_000;
+        config.lease_ms = 60_000;
+    });
+    let heard = Arc::new(AtomicUsize::new(0));
+    let count = heard.clone();
+    listener
+        .declare_entity_on_wire(
+            QUIET,
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: {
+                    SubscriberSink::shared(move |_sample: &dyn SampleView| {
+                        count.fetch_add(1, Ordering::SeqCst);
+                    })
+                },
+            },
+        )
+        .expect("the listener declares the subscriber");
+    let peer = client(&endpoint, 0xc6);
+    until_known(&peer);
+    until("the listener's face found quiet", || {
+        listener.quiet_faces() == 1
+    });
+    until("the read task waiting", || in_quiet_wait(&listener));
+    let started = Instant::now();
+    let found = (0..listener.direct_faces().0).any(|row| listener.face_rx_paths(row).is_some());
+    let took = started.elapsed();
+    assert!(found, "CONTROL: a row holds the client's face");
+    assert!(
+        took < Duration::from_secs(10),
+        "the hold waited ({took:?}) for the read task's bound"
+    );
+    put(&peer);
+    until("the put heard by the read task after the hold", || {
+        heard.load(Ordering::SeqCst) == 1
+    });
+    drop(peer);
+}

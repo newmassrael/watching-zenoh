@@ -54,6 +54,7 @@ use core::ops::ControlFlow;
 use core::ptr::addr_of_mut;
 use core::sync::atomic::AtomicBool;
 
+#[cfg(feature = "concurrent-reads")]
 use crate::form::{lock_ranked, try_lock_ranked, RankedGuard};
 
 #[cfg(feature = "resource-snapshot")]
@@ -2057,7 +2058,7 @@ enum Pumping<'p, 's, L: CoopLinks + 'static, C: ClockSource + 'static> {
     /// The open: the dial role's row alone, its read slot `slot` held by the open, turned until
     /// its link is up or the session ends, what the last turn came to written in `turn`.
     Open {
-        slot: RankedGuard<'s, Confined<RowRead<L, C>>>,
+        slot: SlotHeld<'s, L, C>,
         turn: &'p mut LinkTurn,
     },
 }
@@ -2850,7 +2851,10 @@ fn keep_refusal<L: CoopLinks + 'static, C: ClockSource + 'static>(
 /// place and the room the link's actions lie in, as the read lets go of a link.
 impl<L: CoopLinks + 'static, C: ClockSource + 'static> Drop for DirectFace<L, C> {
     fn drop(&mut self) {
+        #[cfg(feature = "concurrent-reads")]
         drop_receive(&mut <CoopForm as LockForm>::get_mut(&mut self.slot).0);
+        #[cfg(not(feature = "concurrent-reads"))]
+        drop_receive(&mut self.slot.0.get_mut().0);
     }
 }
 
@@ -3008,14 +3012,68 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectFace<L, C> 
     }
 }
 
-/// The face of a session whose read steps the one link itself: the link's session and what its
-/// life is carried out with (`RowRead`), behind the form's lock, which a read holds while it
-/// steps the pump; and what the link's end shares with the read.
+/// A face's read slot: the link's session and what its life is carried out with (`RowRead`), as
+/// a read steps them. Where reads run beside each other (`concurrent-reads`), behind the face's own
+/// lock, the first of a session's locks (`HoldRank::ReadSlot`), which a read holds while it steps
+/// the face. Elsewhere the session has one reader (`ReadClaim`), whose claim stands for every
+/// face's lock: the slot is a cell its holder reaches (`DirectFace::claimed_slot`), and a read
+/// takes no lock for each face it steps.
+#[cfg(feature = "concurrent-reads")]
+type ReadSlot<L, C> = StateLock<Confined<RowRead<L, C>>>;
+#[cfg(not(feature = "concurrent-reads"))]
+type ReadSlot<L, C> = ClaimedCell<Confined<RowRead<L, C>>>;
+
+/// A hold of a face's read slot (`ReadSlot`): a guard of the face's lock, or a reach under the
+/// session's one reader's claim.
+#[cfg(feature = "concurrent-reads")]
+type SlotHeld<'a, L, C> = RankedGuard<'a, Confined<RowRead<L, C>>>;
+#[cfg(not(feature = "concurrent-reads"))]
+type SlotHeld<'a, L, C> = ClaimedRow<'a, Confined<RowRead<L, C>>>;
+
+/// A value only the holder of the session's one reader's claim (`ReadClaim`) reaches, or a holder
+/// of its place whole, with no lock of its own.
+#[cfg(not(feature = "concurrent-reads"))]
+#[repr(transparent)]
+pub(super) struct ClaimedCell<T>(core::cell::UnsafeCell<T>);
+
+// SAFETY: the value is reached only through `DirectFace::claimed_slot`, whose callers hold the
+// session's claim, which one thread holds at a time, or own the face whole: no two threads reach it
+// at once, and a value that may move to another thread may be reached from one.
+#[cfg(not(feature = "concurrent-reads"))]
+unsafe impl<T: Send> Sync for ClaimedCell<T> {}
+
+/// A reach of a face's read slot under the session's one reader's claim, as a guard of the face's
+/// lock reaches it where reads run beside each other (`SlotHeld`).
+#[cfg(not(feature = "concurrent-reads"))]
+pub(super) struct ClaimedRow<'a, T> {
+    row: &'a mut T,
+}
+
+#[cfg(not(feature = "concurrent-reads"))]
+impl<T> core::ops::Deref for ClaimedRow<'_, T> {
+    type Target = T;
+
+    #[inline(always)]
+    fn deref(&self) -> &T {
+        self.row
+    }
+}
+
+#[cfg(not(feature = "concurrent-reads"))]
+impl<T> core::ops::DerefMut for ClaimedRow<'_, T> {
+    #[inline(always)]
+    fn deref_mut(&mut self) -> &mut T {
+        self.row
+    }
+}
+
+/// The face of a session whose read steps the one link itself: its read slot (`ReadSlot`), which
+/// a read holds while it steps the pump; and what the link's end shares with the read.
 pub(super) struct DirectFace<L: CoopLinks + 'static, C: ClockSource + 'static> {
     /// The face's row in the session's table of faces, which its life and its link lie at: fixed
     /// at the open, so it is read with no hold of the face.
     row: usize,
-    slot: StateLock<Confined<RowRead<L, C>>>,
+    slot: ReadSlot<L, C>,
     /// The link's send part, apart from the session's state and from the receive part: every send
     /// holds it, from any thread, and the session's record of the face holds a handle on it
     /// (`DirectWire`).
@@ -3211,16 +3269,34 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> DirectFace<L, C> {
     /// The face's read slot, the first of a session's locks (`HoldRank::ReadSlot`), held until
     /// the guard drops and waited for while another holds it: a debug build fails the take before
     /// its wait where the calling thread holds the face's send place or the session's lock.
+    #[cfg(feature = "concurrent-reads")]
     #[inline]
-    fn hold_slot(&self) -> RankedGuard<'_, Confined<RowRead<L, C>>> {
+    fn hold_slot(&self) -> SlotHeld<'_, L, C> {
         lock_ranked(&self.slot, HoldRank::ReadSlot)
     }
 
     /// The face's read slot, held until the guard drops; `None`, without waiting, while another
     /// holds it. Made under any of the session's locks.
+    #[cfg(feature = "concurrent-reads")]
     #[inline]
-    fn try_slot(&self) -> Option<RankedGuard<'_, Confined<RowRead<L, C>>>> {
+    fn try_slot(&self) -> Option<SlotHeld<'_, L, C>> {
         try_lock_ranked(&self.slot, HoldRank::ReadSlot)
+    }
+
+    /// The face's read slot, reached by the holder of the session's one reader's claim
+    /// (`ReadClaim`), which holds every face's slot at once.
+    ///
+    /// # Safety
+    /// The calling thread holds the session's claim, or owns the face whole, and holds no other
+    /// reach of this face's slot while the one returned lives.
+    #[cfg(not(feature = "concurrent-reads"))]
+    #[inline(always)]
+    unsafe fn claimed_slot(&self) -> SlotHeld<'_, L, C> {
+        // SAFETY: no other thread reaches the slot while the caller holds the claim or owns the
+        // face, and the caller holds no other reach of it (the contract).
+        ClaimedRow {
+            row: unsafe { &mut *self.slot.0.get() },
+        }
     }
 }
 
@@ -3256,10 +3332,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectFace<L, C> 
         // SAFETY: `at` is valid for writes of a `Self` that stays there (the caller's contract),
         // so each field is too, and each is written once.
         unsafe {
+            #[cfg(feature = "concurrent-reads")]
             <CoopForm as LockForm>::init_at(
                 NonNull::new_unchecked(addr_of_mut!((*at).slot)),
                 |slot| slot.write(Confined(FaceRead::new(LinkRx::new(router), None))),
             );
+            // The cell is its value (`repr(transparent)`), written where it stays.
+            #[cfg(not(feature = "concurrent-reads"))]
+            addr_of_mut!((*at).slot)
+                .cast::<Confined<RowRead<L, C>>>()
+                .write(Confined(FaceRead::new(LinkRx::new(router), None)));
             addr_of_mut!((*at).gate).write(FaceGate(RowGate::empty()));
             addr_of_mut!((*at).row).write(row);
             addr_of_mut!((*at).site).write(FaceSite::empty());
@@ -3350,7 +3432,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectFace<L, C> 
         // Owned whole, the face's slot is free: the take finds no holder, and lends the slot's
         // holder the row whose words it writes.
         let face = &*self;
+        #[cfg(feature = "concurrent-reads")]
         let mut held = face.hold_slot();
+        // SAFETY: the face is owned whole, and this is the one reach of its slot.
+        #[cfg(not(feature = "concurrent-reads"))]
+        let mut held = unsafe { face.claimed_slot() };
         let slot = &mut held.0;
         face.let_go_receive(slot);
         #[cfg(feature = "group")]
@@ -3765,7 +3851,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// completes a dial begun again after a loss.
     #[inline(never)]
     pub(super) fn open_links(&self, until: OpenUntil) -> Result<(), OpenError> {
+        #[cfg(feature = "concurrent-reads")]
         let mut held = self.direct.dial().hold_slot();
+        // The open is the session's one reader until it returns: nothing reaches the session
+        // before it does, so the hold waits for no read.
+        #[cfg(not(feature = "concurrent-reads"))]
+        let _reading = self.hold_reading();
+        // SAFETY: the open holds the claim, and this is its one reach of the dial role's slot,
+        // handed on to its pump.
+        #[cfg(not(feature = "concurrent-reads"))]
+        let mut held = unsafe { self.direct.dial().claimed_slot() };
         let slot = &mut held.0;
         {
             let mut core = self.core.lock_called();
@@ -3847,7 +3942,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         if self.deliveries.delivers_here() {
             return self.read_nothing();
         }
-        #[cfg(all(feature = "threads", not(feature = "concurrent-reads")))]
+        #[cfg(not(feature = "concurrent-reads"))]
         let Some(_reading) = self.reading.try_take() else {
             #[cfg(test)]
             self.takes.reads_refused.fetch_add(1, Ordering::Relaxed);
@@ -3878,24 +3973,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         )
     }
 
-    /// What a read that finds a face's read slot held answers: the slot is held by a read on
-    /// another thread, since a read from a callback, the one a read on this thread could hold the
-    /// slot under, reads nothing before it reaches the slots (`Self::read_direct`, every callback
-    /// running inside a delivery). Where reads run beside each other (`concurrent-reads`) the read
+    /// What a read that finds a face's read slot held answers, where reads run beside each other
+    /// (`concurrent-reads`): the slot is held by a read on another thread, since a read from a
+    /// callback, the one a read on this thread could hold the slot under, reads nothing before it
+    /// reaches the slots (`Self::read_direct`, every callback running inside a delivery). The read
     /// waits as a read waits, until `due_us`, for at most `most_ms` milliseconds and the
     /// session's bound, on the links or behind that read's wait, with nothing of the session held,
     /// and hands the wait back, so it neither spins on the slot nor waits on it for as long as that
-    /// read's callbacks run, the read task's and a program's alike. Elsewhere it reads nothing at
-    /// once: no read waits behind another, and a build of one thread has no other read.
+    /// read's callbacks run, the read task's and a program's alike. Elsewhere no read finds a slot
+    /// held: the claim it holds holds them all.
+    #[cfg(feature = "concurrent-reads")]
     #[inline(always)]
     fn held_elsewhere(&self, due_us: u64, most_ms: u32) -> Result<(), SessionClosed> {
-        #[cfg(feature = "concurrent-reads")]
-        {
-            let wait = self.wait_on_faces(due_us, most_ms).ok_or(SessionClosed)?;
-            self.hand_back_held(wait);
-        }
-        #[cfg(not(feature = "concurrent-reads"))]
-        let _ = (due_us, most_ms);
+        let wait = self.wait_on_faces(due_us, most_ms).ok_or(SessionClosed)?;
+        self.hand_back_held(wait);
         self.read_nothing()
     }
 
@@ -3951,24 +4042,43 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
                 task,
             } => {
+                // SAFETY: a read holds the session's claim where reads do not run beside each
+                // other (`Self::read_direct`, `ReaderBody::run`), and this is its one reach of the
+                // one face's slot, kept to its end.
                 #[cfg(not(any(feature = "listen", feature = "group")))]
-                let held = match self.try_read_slot(self.direct.dial()) {
+                let held = match unsafe { self.read_slot(self.direct.dial()) } {
                     Some(held) => Some(held),
+                    #[cfg(feature = "concurrent-reads")]
                     None => return self.held_elsewhere(u64::MAX, most_ms),
+                    #[cfg(not(feature = "concurrent-reads"))]
+                    None => return self.read_nothing(),
                 };
                 // Whether every face the read turns rests is read by the same walk: a group's
-                // row rests for its life.
-                #[cfg(any(feature = "listen", feature = "group"))]
+                // row rests for its life. Where reads run beside each other the walk tries each
+                // row's slot too, and a read that finds one held waits behind its holder.
+                #[cfg(all(
+                    feature = "concurrent-reads",
+                    any(feature = "listen", feature = "group")
+                ))]
                 let held = {
                     let mut resting = true;
+                    // SAFETY: a try of each face's own lock, which reaches nothing it holds.
                     if !self.direct.read_rows().all(|face| {
                         resting &= face.read.marks.rests();
-                        self.try_read_slot(face).is_some()
+                        unsafe { self.read_slot(face) }.is_some()
                     }) {
                         return self.held_elsewhere(self.faces_due_us(), most_ms);
                     }
                     look_owed = resting;
-                    None::<RankedGuard<'s, Confined<RowRead<L, C>>>>
+                    None::<SlotHeld<'s, L, C>>
+                };
+                #[cfg(all(
+                    not(feature = "concurrent-reads"),
+                    any(feature = "listen", feature = "group")
+                ))]
+                let held = {
+                    look_owed = self.direct.read_rows().all(|face| face.read.marks.rests());
+                    None::<SlotHeld<'s, L, C>>
                 };
                 (
                     held,
@@ -4184,7 +4294,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         waited: Waited<'_>,
         turning: &mut Turning<'_>,
         #[cfg(any(feature = "listen", feature = "group"))] look_owed: &mut bool,
-        kept_slot: &mut Option<RankedGuard<'_, Confined<RowRead<L, C>>>>,
+        kept_slot: &mut Option<SlotHeld<'_, L, C>>,
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
         kept: &mut KeptWaits,
     ) -> (Result<(), SessionClosed>, bool) {
@@ -4237,7 +4347,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             if face.read.marks.kind() == RowKind::Group {
                 #[cfg(feature = "threads")]
                 kept.whole();
-                let Some(mut held) = self.try_read_slot(face) else {
+                // SAFETY: the read's one reach of the group's row in the pass, under the claim it
+                // holds where reads do not run beside each other.
+                let Some(mut held) = (unsafe { self.read_slot(face) }) else {
                     continue;
                 };
                 if !self.group_turn(face, &mut held.0, read_us.get(), &mut awaited_us) {
@@ -4307,7 +4419,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             && kept.steady(pass.as_ref())
             && jobs_due_ms.is_none()
             && self.reader_run.load(Ordering::Acquire) == kept.run
-            && !self.closed.load(Ordering::Acquire);
+            && !self.closed.load(Ordering::Acquire)
+            && !self.claim_awaited();
         #[cfg(not(all(feature = "threads", any(feature = "listen", feature = "group"))))]
         let again = false;
         // Kept for the next pass, which waits on it with nothing held; a read behind this one is
@@ -4378,7 +4491,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             if !ready {
                 continue;
             }
-            let Some(mut held) = self.try_read_slot(face) else {
+            // SAFETY: the read task's one reach of the face in the pass, under the claim it
+            // holds for its run where reads do not run beside each other.
+            let Some(mut held) = (unsafe { self.read_slot(face) }) else {
                 kept.turned_whole = true;
                 continue;
             };
@@ -4392,7 +4507,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let again = matches!(wait, Some(IdleWait::Input { .. }))
             && kept.steady(Some(&pass))
             && self.reader_run.load(Ordering::Acquire) == kept.run
-            && !self.closed.load(Ordering::Acquire);
+            && !self.closed.load(Ordering::Acquire)
+            && !self.claim_awaited();
         if again {
             kept.set = wait.take();
             #[cfg(feature = "concurrent-reads")]
@@ -4413,7 +4529,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         &self,
         face: &DirectFace<L, C>,
         #[cfg(any(feature = "listen", feature = "group"))] look_owed: &mut bool,
-        kept_slot: &mut Option<RankedGuard<'_, Confined<RowRead<L, C>>>>,
+        kept_slot: &mut Option<SlotHeld<'_, L, C>>,
         wait: &mut Option<IdleWait>,
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))] pass: Option<
             &QuietPass<'_>,
@@ -4439,7 +4555,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let mut taken = None;
         let slot = match kept_slot.as_deref_mut() {
             Some(held) => &mut held.0,
-            None => match self.try_read_slot(face) {
+            // SAFETY: the pass's one reach of the face, under the claim the read holds where
+            // reads do not run beside each other: the slot kept across the wait is the dial
+            // role's, which the pass reaches through it alone.
+            None => match unsafe { self.read_slot(face) } {
                 Some(held) => &mut taken.insert(held).0,
                 None => return FacePass::Passed,
             },
@@ -4455,15 +4574,52 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         ))
     }
 
-    /// A try of `face`'s read slot by a read (`Self::pump`), counted by a test.
+    /// Whether a hold waits for the claim of the session's one reader that the read task holds
+    /// (`ReadClaim::hold`): the task ends its read at the pass, and lets the claim go between two
+    /// reads (`ReaderBody::run`). Never where reads run beside each other.
+    #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
     #[inline(always)]
-    fn try_read_slot<'f>(
-        &self,
-        face: &'f DirectFace<L, C>,
-    ) -> Option<RankedGuard<'f, Confined<RowRead<L, C>>>> {
+    fn claim_awaited(&self) -> bool {
+        #[cfg(not(feature = "concurrent-reads"))]
+        {
+            self.reading.awaited()
+        }
+        #[cfg(feature = "concurrent-reads")]
+        {
+            false
+        }
+    }
+
+    /// A read's reach of `face`'s read slot (`Self::pump`), counted by a test
+    /// ([`Self::reach_slot`]).
+    ///
+    /// # Safety
+    /// As [`Self::reach_slot`].
+    #[inline(always)]
+    unsafe fn read_slot<'f>(&self, face: &'f DirectFace<L, C>) -> Option<SlotHeld<'f, L, C>> {
         #[cfg(test)]
         self.takes.read_slot_takes.fetch_add(1, Ordering::Relaxed);
-        face.try_slot()
+        // SAFETY: the caller's contract is this one's.
+        unsafe { self.reach_slot(face) }
+    }
+
+    /// `face`'s read slot, reached with no wait: where reads run beside each other a try of the
+    /// face's lock, `None` while another holds it; elsewhere the slot under the session's one
+    /// reader's claim (`ReadClaim`), which holds every face's.
+    ///
+    /// # Safety
+    /// Where reads do not run beside each other, the calling thread holds the session's claim and
+    /// holds no other reach of this face's slot while the one returned lives
+    /// ([`DirectFace::claimed_slot`]). Where they do, nothing: the face's lock is tried.
+    #[inline(always)]
+    unsafe fn reach_slot<'f>(&self, face: &'f DirectFace<L, C>) -> Option<SlotHeld<'f, L, C>> {
+        #[cfg(feature = "concurrent-reads")]
+        {
+            face.try_slot()
+        }
+        // SAFETY: the caller's contract is `claimed_slot`'s.
+        #[cfg(not(feature = "concurrent-reads"))]
+        Some(unsafe { face.claimed_slot() })
     }
 
     /// What a read comes to, `read` as its turns left it. A close made while the read stepped a
@@ -4486,7 +4642,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             Some(held) => self.direct.dial().let_go(&mut held.0).forgo(),
             None => {
                 for face in self.turned() {
-                    if let Some(mut held) = face.try_slot() {
+                    // SAFETY: the read's one reach of each face at its end, under the claim it
+                    // holds where reads do not run beside each other.
+                    if let Some(mut held) = unsafe { self.reach_slot(face) } {
                         face.let_go(&mut held.0).forgo();
                     }
                 }
@@ -5065,8 +5223,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// already (`Core::released`) has no group to leave.
     #[cfg(feature = "group")]
     pub(super) fn leave_group_rows(&self) {
+        // A read under way holds every row where reads do not run beside each other.
+        #[cfg(not(feature = "concurrent-reads"))]
+        let Some(_reading) = self.reading.try_take() else {
+            return;
+        };
         for (_, face) in self.direct.group_rows() {
-            let Some(mut slot) = face.try_slot() else {
+            // SAFETY: the close's one reach of each row, under the claim it took where reads do
+            // not run beside each other.
+            let Some(mut slot) = (unsafe { self.reach_slot(face) }) else {
                 continue;
             };
             if self.core.lock().0.released {
@@ -5171,7 +5336,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             return;
         }
         for (_, row) in self.direct.group_rows() {
-            let Some(mut held) = row.try_slot() else {
+            // SAFETY: the read's one reach of each group's row before its wait, under the claim
+            // it holds where reads do not run beside each other.
+            let Some(mut held) = (unsafe { self.reach_slot(row) }) else {
                 self.groups_rest_owed.store(true, Ordering::Release);
                 continue;
             };
@@ -5249,7 +5416,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             return Ok(());
         }
         for (_, row) in self.direct.group_rows() {
-            let Some(mut held) = row.try_slot() else {
+            // SAFETY: the open's one reach of each group's row, under the claim it holds where
+            // reads do not run beside each other; the dial role's slot it holds is no group's.
+            let Some(mut held) = (unsafe { self.reach_slot(row) }) else {
                 continue;
             };
             if !self.group_turn(row, &mut held.0, None, &mut None) {
@@ -5475,12 +5644,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         }
         #[cfg(any(feature = "listen", feature = "group"))]
         let due_us = self.faces_due_us();
-        // A slot another thread's read holds is that read's to serve: nothing more is due here.
+        // A slot another read holds is that read's to serve: nothing more is due here. Where
+        // reads do not run beside each other the session's claim holds the slot.
         #[cfg(not(any(feature = "listen", feature = "group")))]
         let due_us = {
             let face = self.direct.dial();
-            self.try_read_slot(face)
-                .map_or(u64::MAX, |_held| self.wait_due(face))
+            // SAFETY: a try of the face's own lock where reads run beside each other.
+            #[cfg(feature = "concurrent-reads")]
+            let held = unsafe { self.read_slot(face) };
+            #[cfg(not(feature = "concurrent-reads"))]
+            let held = self.reading.try_take();
+            held.map_or(u64::MAX, |_held| self.wait_due(face))
         };
         let Some(mut held) = self.live() else {
             return u32::MAX;
@@ -6442,7 +6616,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             self.drop_taken(at);
             return;
         };
-        let Some(mut held) = face.try_slot() else {
+        // SAFETY: the read's one reach of the taken row, under the claim it holds where reads do
+        // not run beside each other: it holds no face's slot as it takes connections.
+        let Some(mut held) = (unsafe { self.reach_slot(face) }) else {
             self.drop_taken(at);
             return;
         };
@@ -7029,10 +7205,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     #[cfg(all(test, feature = "std", not(any(feature = "listen", feature = "group"))))]
     pub(crate) fn faces_due_waited_and_held(&self) -> (u64, u64) {
         let face = self.direct.dial();
-        let _held = face
-            .try_slot()
-            .expect("no read holds the one face's slot between reads");
-        (self.wait_due(face), face.read.due.earliest_us())
+        self.with_slot(face, |_| (self.wait_due(face), face.read.due.earliest_us()))
     }
 
     /// The rows of the session's face table, and the faces of them a read turns: the dial
@@ -7087,16 +7260,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         not(feature = "threads")
     ))]
     pub(crate) fn group_rows_and_places(&self) -> (Vec<usize>, Vec<usize>) {
+        // A build of one thread has one reader, whose claim the test holds between reads.
+        let reading = self.hold_reading();
         let rows = self
             .direct
             .slots()
             .enumerate()
             .filter_map(|(at, face)| {
-                let held = face?.try_slot()?;
+                // SAFETY: the test holds the claim, and reaches each face's slot once.
+                let held = unsafe { self.reach_slot(face?) }?;
                 let in_row = held.0.rx().group.is_some();
                 in_row.then_some(at)
             })
             .collect();
+        drop(reading);
         let places = self
             .live()
             .map(|held| held.0.transport.groups().map(GroupFace::at).collect())
@@ -7477,8 +7654,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// once it has returned from the pump. A place a send holds keeps its parts for the face's
     /// drop, as no read pays the closed session's places (`SiteDebt::forgo`).
     pub(super) fn let_go_link(&self) {
+        // A read under way holds every face where reads do not run beside each other.
+        #[cfg(not(feature = "concurrent-reads"))]
+        let Some(_reading) = self.reading.try_take() else {
+            return;
+        };
         for face in self.direct.iter() {
-            if let Some(mut held) = face.try_slot() {
+            // SAFETY: the close's one reach of each face, under the claim it took where reads do
+            // not run beside each other.
+            if let Some(mut held) = unsafe { self.reach_slot(face) } {
                 face.let_go(&mut held.0).forgo();
             }
         }
@@ -7496,8 +7680,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             let core = self.core.lock();
             core.0.session_time.ms_at(core.0.clock.now_us())
         };
-        let mut held = self.direct.dial().hold_slot();
-        f(held.0.rx_mut().router_mut(), now_ms)
+        self.with_slot(self.direct.dial(), |slot| {
+            f(slot.rx_mut().router_mut(), now_ms)
+        })
+    }
+
+    /// Run `f` on `face`'s read part with its read slot held between reads, waited for as a read
+    /// holds it: the face's lock, or the session's one reader's claim and the slot under it.
+    #[cfg(all(test, feature = "std"))]
+    fn with_slot<T>(&self, face: &DirectFace<L, C>, f: impl FnOnce(&mut RowRead<L, C>) -> T) -> T {
+        #[cfg(feature = "concurrent-reads")]
+        let mut held = face.hold_slot();
+        #[cfg(not(feature = "concurrent-reads"))]
+        let _reading = self.hold_reading();
+        // SAFETY: the test holds the claim, and this is its one reach of the face's slot.
+        #[cfg(not(feature = "concurrent-reads"))]
+        let mut held = unsafe { face.claimed_slot() };
+        f(&mut held.0)
     }
 
     /// The units the link of the face at row `row` dispatched so far, by the path they took, read
@@ -7508,8 +7707,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         row: usize,
     ) -> Option<wz_session_core::unicast_rx::RxPathCounts> {
         let face = self.direct.get(row)?;
-        let held = face.hold_slot();
-        pump_of(&held.0).map(|pump| pump.rx_path_counts())
+        self.with_slot(face, |slot| pump_of(slot).map(|pump| pump.rx_path_counts()))
     }
 
     /// Run `f` on the reassembly Router of the face at row `row` of the face table, with the time
@@ -7526,8 +7724,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             let core = self.core.lock();
             core.0.session_time.ms_at(core.0.clock.now_us())
         };
-        let mut held = face.hold_slot();
-        Some(f(held.0.rx_mut().router_mut(), now_ms))
+        Some(self.with_slot(face, |slot| f(slot.rx_mut().router_mut(), now_ms)))
     }
 
     /// The row each face of the face table answers it lies at, in the table's order, read with
@@ -7546,24 +7743,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     #[cfg(all(test, feature = "std", feature = "listen"))]
     pub(crate) fn faces_lent_beside(&self, row: usize) -> Option<usize> {
         let face = self.direct.get(row)?;
-        let mut held = face.hold_slot();
-        // The cell borrowed shared: the handle the row's pump holds on it (`LinkRx::placing`)
-        // writes it while it is lent.
-        let LinkRx {
-            ref mut router,
-            ref lend,
-            ..
-        } = *held.0.rx_mut();
-        Some(RouterLend::over(lend).lend_for(router, || {
-            self.direct
-                .iter()
-                .filter(|&other| {
-                    !core::ptr::eq(other, face)
-                        && other
-                            .try_slot()
-                            .is_some_and(|other| other.0.rx().router_lent())
-                })
-                .count()
+        Some(self.with_slot(face, |slot| {
+            // The cell borrowed shared: the handle the row's pump holds on it
+            // (`LinkRx::placing`) writes it while it is lent.
+            let LinkRx {
+                ref mut router,
+                ref lend,
+                ..
+            } = *slot.rx_mut();
+            RouterLend::over(lend).lend_for(router, || {
+                self.direct
+                    .iter()
+                    .filter(|&other| {
+                        // SAFETY: each other face reached once, under the claim the test holds
+                        // where reads do not run beside each other.
+                        !core::ptr::eq(other, face)
+                            && unsafe { self.reach_slot(other) }
+                                .is_some_and(|other| other.0.rx().router_lent())
+                    })
+                    .count()
+            })
         }))
     }
 }

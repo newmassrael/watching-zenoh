@@ -987,7 +987,9 @@ engine-rows,app-transport,group,transport-stats|tests::group_congested::"
     # preset builds the engine: a read beside the reader reads nothing and no read waits behind
     # another. The claim itself (`engine::read_claim_tests::`), and the read task's tests on a
     # host's links, the program's read beside the task among them (`tests::listen_host::`). The
-    # crate's other defaults are named, so the switch is the one the rows leave out.
+    # crate's other defaults are named, so the switch is the one the rows leave out. A build of one
+    # thread keeps the claim as a flag, which the first row reads without `threads`.
+    "wz-capi-coop|hook|-default,std|engine::read_claim_tests::"
     "wz-capi-coop|hook|-default,std,threads|engine::read_claim_tests::"
     "wz-capi-coop|hook|-default,std,key-matching-listener,threads,tx-probe,tx-expiry-run,\
 tx-fragment-credit,tx-held-wait,tx-stream-owed,dial-in-flight,dial-address-reader,\
