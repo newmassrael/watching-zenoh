@@ -1159,6 +1159,13 @@ impl DatagramSocket for AppDatagramSocket {
         }
     }
 
+    /// A datagram the program does not take now is lost, as one a full socket buffer drops is,
+    /// and the link takes the next once the program has room (`send_to` below); a closed or
+    /// failed link is the writer's end.
+    fn lost_datagram(error: &AppLinkError) -> bool {
+        matches!(error, AppLinkError::WouldBlock)
+    }
+
     // Its links are a stack of [`AppLinks`], whose waits are the transport's ([`AppWaits`]), made
     // with the stack; no stack of the platform's sockets is made of it, which is what these are.
     type Waits = NoWaits;
@@ -2304,6 +2311,32 @@ mod tests {
             Ok(Some((2, SocketAddr::from(([192, 0, 2, 10], 7000)))))
         );
         assert_eq!(socket.try_recv(&mut buf), Ok(None));
+    }
+
+    /// A datagram the program does not take now is lost alone, which the link's driver answers as
+    /// a full buffer and not as its writer's end; a send on a link the program closed is the
+    /// writer's end. Turned red by a `lost_datagram` that reads every refused send alike.
+    #[test]
+    fn a_datagram_the_program_does_not_take_now_is_lost_and_ends_nothing() {
+        let (script, transport) = transport();
+        let socket = AppDatagramSocket::dial(
+            &session(&transport, 64),
+            &AppWaits::new(Arc::clone(&transport)),
+            PEER,
+        )
+        .unwrap();
+        *script.answers.lock().unwrap() = vec![ProgramSend::WouldBlock];
+        let blocked = socket
+            .send_to(PEER, b"later")
+            .expect_err("the program would block");
+        assert!(AppDatagramSocket::lost_datagram(&blocked), "{blocked:?}");
+        transport
+            .event(socket.held.handle, ProgramEvent::Closed)
+            .unwrap();
+        let closed = socket
+            .send_to(PEER, b"gone")
+            .expect_err("the program closed the link");
+        assert!(!AppDatagramSocket::lost_datagram(&closed), "{closed:?}");
     }
 
     /// A datagram link the program ends reads what it queued, then ends: with the cause the

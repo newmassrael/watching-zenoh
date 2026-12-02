@@ -10392,10 +10392,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // are the same refusal as a gate found closed (the gate closed between the two reads).
         // Read once, here, before any conduit lock is taken.
         let wire_reliability = crate::reliability::Reliability::from_reliable_bool(reliable);
-        let limits = if self.congestion_close_ordered() || !self.session_send_available() {
-            None
-        } else {
+        let limits = if self.sends_open() {
             self.negotiated_tx_limits_for(wire_reliability)
+        } else {
+            None
         };
         let Some((mtu, sn_mask)) = limits else {
             // R2825 — no link can take it: upstream's `no-link` drop.
@@ -14284,6 +14284,28 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// recover from.
     pub fn is_established(&self) -> bool {
         self.link.in_established()
+    }
+
+    /// Whether a data send on this session's link goes out now: its send gate is open (the
+    /// session is established and no write found the link's writer gone) and no close for
+    /// congestion was ordered. A send made while it is not is refused with
+    /// [`SendWireError::TransportUnavailable`] before anything is written, so an owner that keeps
+    /// what it sends for the link's next session reads it to tell a link that ended under it from
+    /// one that refused the send.
+    #[cfg(any(
+        feature = "codec-push",
+        feature = "codec-request",
+        feature = "codec-response",
+        feature = "codec-response-final",
+        feature = "declare-keyexpr",
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "declare-token",
+        feature = "declare-interest",
+        feature = "liveliness-token",
+    ))]
+    pub fn sends_open(&self) -> bool {
+        !self.congestion_close_ordered() && self.session_send_available()
     }
 
     /// Whether this transport's handshake completed: from the machine's `Established` entry until

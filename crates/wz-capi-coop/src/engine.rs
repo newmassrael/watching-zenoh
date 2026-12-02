@@ -1907,6 +1907,12 @@ pub struct CoopEngine<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> 
     /// The last mark an operation's hold of the faces was given (`direct`'s `next_mark`).
     #[cfg(wz_face_places)]
     hold_marks: core::sync::atomic::AtomicUsize,
+    /// How many times a face's link came up, counted under the session's lock as the life brings
+    /// it up (`direct`'s `bring_up`): an operation's hold reads it before it walks the faces and
+    /// again under the session's lock, and walks them again when a face came up between
+    /// (`direct`'s `hold_faces`).
+    #[cfg(wz_face_places)]
+    faces_brought_up: AtomicU64,
     /// The number of the last take of a publish that read which faces are up (`direct`'s
     /// `next_put`).
     #[cfg(wz_face_places)]
@@ -2329,6 +2335,15 @@ pub(crate) struct Takes {
     /// The faces' send places an operation's hold tried (`direct`, `CoopEngine::hold_faces`).
     #[cfg(wz_face_places)]
     pub(crate) place_keeps: core::sync::atomic::AtomicUsize,
+    /// The walks of the faces an operation's hold made again, a face having come up between its
+    /// walk and its take of the session's lock (`direct`, `CoopEngine::hold_faces`).
+    #[cfg(wz_face_places)]
+    pub(crate) faces_walked_again: core::sync::atomic::AtomicUsize,
+    /// What a test runs once, on the operation's thread, after an operation's hold walked the
+    /// faces and before it takes the session's lock: where a face that comes up falls between the
+    /// two (`direct`, `CoopEngine::hold_faces`).
+    #[cfg(all(feature = "std", wz_face_places))]
+    pub(crate) after_faces_walked: AfterBringUp,
     /// The waits a pass of the pump gathered under the session's lock (`direct`,
     /// `CoopEngine::pump_wait`).
     #[cfg(not(wz_round))]
@@ -2610,6 +2625,20 @@ impl Takes {
     fn brought_up(&self) {
         let hook = self
             .after_bring_up
+            .lock()
+            .ok()
+            .and_then(|mut hook| hook.take());
+        if let Some(hook) = hook {
+            hook();
+        }
+    }
+
+    /// Run, once, what a test set to run after an operation's hold walked the faces
+    /// (`after_faces_walked`), taken out before it runs, as [`Self::brought_up`] does.
+    #[cfg(all(feature = "std", wz_face_places))]
+    fn faces_walked(&self) {
+        let hook = self
+            .after_faces_walked
             .lock()
             .ok()
             .and_then(|mut hook| hook.take());
@@ -5611,9 +5640,10 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static> HeldLink<C> for L {
 type FaceLink<C, L> = <L as HeldLink<C>>::Wire;
 
 /// A lend of a face's link that found it held. Never so where the read steps the faces itself: an
-/// operation holds the place of every face that holds a link before the session's lock
-/// (`CoopEngine::live_on_link`) and tries only a place that held none when it walked the faces,
-/// which nothing holds then; where the faces share the session's lock as their one place
+/// operation holds the place of every face that is up before the session's lock, walking the faces
+/// again when one came up between its walk and its take of the lock
+/// (`CoopEngine::live_on_link`), and no face comes up while it holds the lock, so it sends on no
+/// face it tries; where the faces share the session's lock as their one place
 /// (`wz_one_send_place`), it tries every face's place on the one thread of the form, which holds
 /// none of them while it holds the session. A debug build of either fails on it; a release build
 /// owes the send's debt, as any other form does.
@@ -8168,6 +8198,50 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> Core<L, C> {
         published.verdicts.publish(rows, |row| {
             judged && !tables.write_filter_row_open(row, &peers)
         });
+    }
+
+    /// Whether an operation passes over a face whose link ended under it, before its send or in
+    /// it ([`face_took`]), which no read has let go of yet, as over a face that is not up, rather
+    /// than answer the link's refusal: a peer's does, as it sends to each of its peers and fails
+    /// for none, as zenoh-pico's peer writes each peer's socket and reads no answer
+    /// (`vendor/zenoh-pico/src/transport/common/tx.c` @
+    /// `_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, &curr_peer->_socket);`). A client's one link is
+    /// its session's, whose failed send is the call's, as zenoh-pico's client answers it.
+    fn passes_ended_links(&self) -> bool {
+        self.config.whatami != WhatAmI::Client
+    }
+}
+
+/// How one face took a declaration's or a get leg's send ([`face_took`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FaceTook {
+    /// The link took it.
+    Sent,
+    /// The face's link ended under the call and the session passes over such a face
+    /// ([`Core::passes_ended_links`]): its next link is told what this one missed.
+    Ended,
+    /// The link refused it, or ended under it in a session that answers its link's refusal.
+    Refused,
+}
+
+/// What `send` to one face came to, `link_ended` read before it where `passes_ended`, and again
+/// after a refused one: a link that ends in the send (a first message finds its writer gone, which
+/// closes the gate to the next) or beside it is passed over as one that ended before, so which of
+/// the two came first does not decide the call.
+fn face_took(
+    passes_ended: bool,
+    link_ended: impl Fn() -> bool,
+    send: impl FnOnce() -> bool,
+) -> FaceTook {
+    if passes_ended && link_ended() {
+        return FaceTook::Ended;
+    }
+    if send() {
+        FaceTook::Sent
+    } else if passes_ended && link_ended() {
+        FaceTook::Ended
+    } else {
+        FaceTook::Refused
     }
 }
 
@@ -11471,6 +11545,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             #[cfg(wz_face_places)]
             {
                 addr_of_mut!((*at).hold_marks).write(core::sync::atomic::AtomicUsize::new(0));
+                addr_of_mut!((*at).faces_brought_up).write(AtomicU64::new(0));
                 addr_of_mut!((*at).put_takes).write(AtomicU64::new(0));
             }
             #[cfg(all(
@@ -11568,6 +11643,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     epoch_us: _,
                 #[cfg(wz_face_places)]
                     hold_marks: _,
+                #[cfg(wz_face_places)]
+                    faces_brought_up: _,
                 #[cfg(wz_face_places)]
                     put_takes: _,
                 #[cfg(all(
@@ -15784,11 +15861,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 // names the key alone.
                 let abi = abi_names(wire, keyexpr);
                 let refused = core::cell::Cell::new(None);
+                let passes_ended = core.passes_ended_links();
+                let ended = core::cell::Cell::new(false);
                 let sent = core.up_wire(face).and_then(|link| {
                     send_through(link, tx, &|actions: &LinkActions<C, SinkOf<L>>| {
-                        get_key_on_link(actions, keyexpr, abi, |mapping_id, suffix| match request {
-                            Some(query) => {
-                                wz_session_core::wire_key::WireKey::from_parts(mapping_id, suffix)
+                        let send = || {
+                            get_key_on_link(actions, keyexpr, abi, |mapping_id, suffix| {
+                                match request {
+                                    Some(query) => wz_session_core::wire_key::WireKey::from_parts(
+                                        mapping_id, suffix,
+                                    )
                                     .is_some_and(|key| {
                                         actions
                                             .send_get_parts(
@@ -15800,16 +15882,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                                             )
                                             .map_err(|why| refused.set(Some(why)))
                                             .is_ok()
-                                    })
-                            }
-                            #[cfg(feature = "liveliness-get")]
-                            None => actions
-                                .send_interest_liveliness_get(u64::from(rid), mapping_id, suffix)
-                                .map_err(|why| refused.set(Some(why)))
-                                .is_ok(),
-                            #[cfg(not(feature = "liveliness-get"))]
-                            None => false,
-                        })
+                                    }),
+                                    #[cfg(feature = "liveliness-get")]
+                                    None => actions
+                                        .send_interest_liveliness_get(
+                                            u64::from(rid),
+                                            mapping_id,
+                                            suffix,
+                                        )
+                                        .map_err(|why| refused.set(Some(why)))
+                                        .is_ok(),
+                                    #[cfg(not(feature = "liveliness-get"))]
+                                    None => false,
+                                }
+                            })
+                        };
+                        let took = face_took(passes_ended, || !actions.sends_open(), send);
+                        ended.set(took == FaceTook::Ended);
+                        took == FaceTook::Sent
                     })
                 }) == Some(true);
                 if !sent {
@@ -15819,7 +15909,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     // delivery after the issue hands out.
                     forget_unsent_leg(core.hand(), ask.kind, face, get);
                     self.note_ended_gets(core);
-                    unsent = Some(unsent_refusal(refused.get()));
+                    // A face whose link ended under it is not asked where the session passes over
+                    // such a face, as one whose link went before the walk is not: no refusal.
+                    if !ended.get() {
+                        unsent = Some(unsent_refusal(refused.get()));
+                    }
                     return LegTurn::Skipped;
                 }
                 LegTurn::Issued
@@ -19391,6 +19485,73 @@ mod face_ended_tests {
             !face_ended(false, true),
             "nor one whose session is not yet read up"
         );
+    }
+}
+
+#[cfg(test)]
+mod face_took_tests {
+    use super::{face_took, FaceTook};
+    use core::cell::Cell;
+
+    /// A send to a face whose link ends before it or in it is passed over where the session passes
+    /// over ended links, and refused where it does not; a link seen ended before is sent nothing
+    /// there, and a send the link took is taken whatever ended after it. The CONTROLS are a send
+    /// taken and one refused on a link that stays. Turned red by a link that ends in the send read
+    /// as a refusal in a session that passes over it, by one passed over in a session that does
+    /// not, or by a send made to a link seen ended.
+    #[test]
+    fn a_link_that_ends_before_or_in_the_send_is_passed_over_where_the_session_does() {
+        for passes_ended in [true, false] {
+            assert_eq!(
+                face_took(passes_ended, || false, || true),
+                FaceTook::Sent,
+                "CONTROL: a send taken ({passes_ended})"
+            );
+            assert_eq!(
+                face_took(passes_ended, || false, || false),
+                FaceTook::Refused,
+                "CONTROL: a refusal on a link that stays ({passes_ended})"
+            );
+            let ended = Cell::new(false);
+            let ends_in_it = || {
+                ended.set(true);
+                false
+            };
+            let expected = if passes_ended {
+                FaceTook::Ended
+            } else {
+                FaceTook::Refused
+            };
+            assert_eq!(
+                face_took(passes_ended, || ended.get(), ends_in_it),
+                expected,
+                "a link that ends in the send ({passes_ended})"
+            );
+            let ended = Cell::new(false);
+            let taken_then_ends = || {
+                ended.set(true);
+                true
+            };
+            assert_eq!(
+                face_took(passes_ended, || ended.get(), taken_then_ends),
+                FaceTook::Sent,
+                "a send taken before its link ended ({passes_ended})"
+            );
+        }
+        let sent = Cell::new(false);
+        let send = || {
+            sent.set(true);
+            false
+        };
+        assert_eq!(face_took(true, || true, send), FaceTook::Ended);
+        assert!(!sent.get(), "a link seen ended is sent nothing");
+        let sent = Cell::new(false);
+        let send = || {
+            sent.set(true);
+            false
+        };
+        assert_eq!(face_took(false, || true, send), FaceTook::Refused);
+        assert!(sent.get(), "a session that answers the refusal sends");
     }
 }
 

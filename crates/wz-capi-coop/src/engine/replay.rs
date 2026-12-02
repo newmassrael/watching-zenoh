@@ -535,6 +535,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         tx: super::LinkTxOf<'_, C, L>,
     ) -> bool {
         let place = self.place_of(declared);
+        let passes_ended = self.passes_ended_links();
         let app = &self.session.app;
         // An entity declared on a set is told to the faces its links admit alone.
         let links = super::tables(app).links_of(declared);
@@ -545,6 +546,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             &|actions: &LinkActions<C, SinkOf<L>>| tell(super::tables(app), actions, declared),
             undo,
             links,
+            passes_ended,
             tx,
         );
         // A group's row is told it once the faces took it, from the same row, as the group's
@@ -995,7 +997,10 @@ fn tell_on<C: ClockSource + 'static, D: ?Sized + DynSink>(
 /// Each face that is up is offered the declaration where its replay stands, and the replays move
 /// only once the declaration is made: a refusal that undoes it stops at the face that refused,
 /// takes back what the faces before it were sent and leaves every replay as it was, so nothing is
-/// kept to put back.
+/// kept to put back. Where `passes_ended` (`Core::passes_ended_links`), a face whose link ended
+/// under it, before its send or in it (`face_took`), is passed over as one that is not up: its
+/// next link is told everything the session holds when it comes up.
+#[allow(clippy::too_many_arguments)]
 #[inline(never)]
 fn announce_on<C: ClockSource + 'static, L: CoopLinks + 'static>(
     faces: &mut impl FacePlaces<Face<C, L>, LinkCount>,
@@ -1004,6 +1009,7 @@ fn announce_on<C: ClockSource + 'static, L: CoopLinks + 'static>(
     send: &dyn SendTo<C, SinkOf<L>>,
     undo: Option<Retract<'_>>,
     links: RowLinks,
+    passes_ended: bool,
     tx: super::LinkTxOf<'_, C, L>,
 ) -> bool {
     // Whether the replay of `face` is past the declaration, so its link is told it now: in a
@@ -1025,8 +1031,16 @@ fn announce_on<C: ClockSource + 'static, L: CoopLinks + 'static>(
         let Some(wire) = face.up(held.row) else {
             continue;
         };
+        let offer = |actions: &LinkActions<C, SinkOf<L>>| {
+            let took = super::face_took(
+                passes_ended,
+                || !actions.sends_open(),
+                || send.send_to(actions),
+            );
+            took != super::FaceTook::Refused
+        };
         if emits_now(face, held.row)
-            && super::send_through(wire, tx, send) == Some(false)
+            && super::send_through(wire, tx, &offer) == Some(false)
             && on_refusal == OnRefusal::Undo
         {
             refused_at = Some(at);

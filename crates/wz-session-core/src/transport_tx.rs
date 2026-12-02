@@ -513,6 +513,10 @@ impl<R: SessionRuntime> TransportTx<R> {
                 // this itself, before a write; a driver that can take a write
                 // only into a buffer of its own may report it here.)
                 crate::link::LinkDropCause::NoTxSlot => {}
+                // NOT terminal either: a datagram the link had no room for now is lost, as a
+                // datagram is, and the link takes the next one once it has room; closing the gate
+                // would turn one full buffer into a dead session.
+                crate::link::LinkDropCause::NoRoom => {}
             }
         };
         // transport-compression — once compression is ACTIVE, every
@@ -633,7 +637,8 @@ impl<R: SessionRuntime> TransportTx<R> {
         let word = match cause {
             crate::link::LinkDropCause::NoTxSlot => Some(&self.refused_no_slot),
             crate::link::LinkDropCause::Oversize => Some(&self.refused_oversize),
-            crate::link::LinkDropCause::WriterGone => None,
+            // A driver's answers, never a refusal of the session's own.
+            crate::link::LinkDropCause::WriterGone | crate::link::LinkDropCause::NoRoom => None,
         };
         if let Some(word) = word {
             crate::runtime_cell::WordCell::fetch_add(
