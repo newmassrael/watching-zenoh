@@ -972,6 +972,12 @@ get-to-peer = ["query", "wz-capi-core?/get-to-peer"]
 # `callbacks-refused`: `zext_callbacks_refused`, how many callbacks the library did not run
 # because the threads inside callbacks filled its table.
 callbacks-refused = ["wz-capi-core?/callbacks-refused"]
+# `placed-channels`: channels for samples, queries and replies laid out over memory the program
+# hands over, refusing what a full one cannot hold and counting it, with a receive that waits until
+# a deadline (`zext_channel_*`, `docs/design/zext-channels-in-program-memory.md`). zenoh-pico's own
+# channels take every part of themselves from the heap; these take none on either engine. Off by
+# default, as zenoh-pico has no such doors.
+placed-channels = ["wz-capi-core?/placed-channels"]
 # `gossip`: a session that is told of a node by one it holds a link to dials it (see the
 # runtime's feature of the same name). Pico itself has no such plane, and the preset leaves it
 # off (decision Q7 of docs/c-abi-engine-and-memory.md).

@@ -90,6 +90,7 @@ wz-lock = [
     "abi/os-zephyr",
     "abi/outbound-key-canon",
     "abi/peer",
+    "abi/placed-channels",
     "abi/proto-text",
     "abi/query",
     "abi/query-replies-with-final",

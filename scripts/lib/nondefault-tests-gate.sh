@@ -416,6 +416,9 @@ multicast-transport,scout,query,queryable,liveliness,liveliness-get,advanced,mul
 unstable-api,connectivity,replay-cache,object-pool|files::replay_cache_doors::"
     "wz-capi-pico|lane|-default,engine-tokio,serial-drive-own-thread,rx-busy-poll,link-udp,peer,\
 multicast-transport,scout,query,queryable,liveliness,liveliness-get,advanced,multi-thread,\
+unstable-api,connectivity,placed-channels,object-pool|placed_channel"
+    "wz-capi-pico|lane|-default,engine-tokio,serial-drive-own-thread,rx-busy-poll,link-udp,peer,\
+multicast-transport,scout,query,queryable,liveliness,liveliness-get,advanced,multi-thread,\
 unstable-api,connectivity,config-document,shared-key-ids|\
 key_ids::tests::one_document_gives_the_key_ids_the_zenoh_reader_gives"
     # The extension handles shared by threads (`files::ext_handles_across_threads`), which needs
@@ -437,6 +440,11 @@ object-pool|files::ext_handles_across_threads::"
     # dial reserved and the listener confirmed. Nothing leaves the host.
     "wz-capi-pico|hook|transport-link-unixpipe,object-pool|files::unixpipe_link_roundtrip::"
     "wz-capi-pico|hook|transport-link-unixpipe,object-pool|files::unixpipe_listen_multiclient::"
+    # The channels a program places in its own memory (`zext_channel_*`, behind `placed-channels`,
+    # which no preset turns on): the tests of the doors, and the file that feeds them from two
+    # sessions over loopback TCP. Nothing leaves the host.
+    "wz-capi-pico|hook|placed-channels|placed_channel::"
+    "wz-capi-pico|hook|placed-channels,object-pool|files::placed_channel_doors::"
     # pico's session-local delivery, a row of its own rather than two more features on
     # the row above: with them a session's own put reaches its own subscribers, which
     # every other test of the crate is written against pico's default build NOT doing.

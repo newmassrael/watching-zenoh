@@ -627,6 +627,9 @@ config-drive = ["multi-thread"]
 redeclare = ["unstable-api"]
 get-to-peer = []
 callbacks-refused = []
+# The channels a program places in its own memory: ABI surface the pico crate exports or not, over a
+# model that delivers to a callback either way.
+placed-channels = []
 # The key ids every node of a deployment shares (`deploy/wz-config.toml`, off by default: a stock
 # peer cannot read a key named by an id it was never declared). The dictionary and the rule are
 # `wz-session-core`'s; the registry hands each face session the dictionary and the key-wire form

@@ -2558,6 +2558,204 @@ z_result_t zext_object_pool_class(size_t class_index,
  * which keeps them. */
 z_result_t zext_object_pool_release(void);
 
+/* ================================================ channels in the program's memory
+ *
+ * Channels for samples, queries and replies whose every part lies in memory
+ * the program hands over: zenoh-pico's channels (z_fifo_channel_*_new,
+ * z_ring_channel_*_new) take their cell, their counter, their places and a
+ * cell per element from the heap, a full fifo waits for the program or drops
+ * unseen, and their receive waits with no bound or not at all. Present only in
+ * a build with the placed-channels capability.
+ *
+ * THE STORAGE. zext_channel_K_bytes answers the bytes a channel of options
+ * takes (its state and capacity places of sizeof(z_owned_K_t)), and
+ * zext_channel_K_place lays the channel out over the program's storage of len
+ * bytes, aligned to 16, writing callback, a closure of the kind, and channel,
+ * the handle. Ask the bytes at run time: the state is the library's, and a
+ * later library may lay it out otherwise. The storage is the library's until
+ * both the handle and the callback have been dropped;
+ * zext_channel_storage_held answers whether it still is.
+ *
+ * THE CALLBACK goes to any door that takes a closure of its kind (a
+ * subscriber, a liveliness or advanced subscriber, a queryable, z_get,
+ * z_querier_get, z_liveliness_get) or is dropped. Each call keeps a copy of
+ * the element it is lent, as z_K_take_from_loaned does, in the next free
+ * place; it never waits and calls no code of the program. With every place
+ * held, ZEXT_CHANNEL_FULL_REFUSE refuses the newest without copying it and
+ * ZEXT_CHANNEL_FULL_DROP_OLDEST drops the oldest held; a copy refused for want
+ * of room (on the cooperative engine, a full object pool or payload block)
+ * leaves the channel as it was. Each is counted (zext_channel_counts_t). Its
+ * drop closes the channel; once the handle is dropped it keeps nothing.
+ *
+ * THE RECEIVES null out, then move the oldest element into it: Z_OK. With
+ * nothing held, try_recv answers Z_CHANNEL_NODATA at once; recv waits for an
+ * element or the close until deadline, an absolute reading of the clock
+ * z_clock_now reads, and answers Z_CHANNEL_NODATA once it has passed (to the
+ * microsecond); a NULL deadline waits with no bound. An element held when the
+ * call begins is taken even past the deadline. A closed channel with nothing
+ * held answers Z_CHANNEL_DISCONNECTED. Z_ERR_NULL for a NULL channel or out,
+ * or a channel in its null state. recv is in the multi-threaded arm only: in
+ * the single-threaded one nothing puts an element in while the program waits.
+ * A wait on the thread that would deliver (a session's drive thread, a
+ * callback) is answered only by its deadline or another thread's put.
+ *
+ * NO HEAP. place, the callback but for its copy, the receives, counts and drop
+ * allocate nothing, on either engine. */
+#if defined(WZ_FEATURE_PLACED_CHANNELS) && WZ_FEATURE_PLACED_CHANNELS == 1
+typedef uint8_t zext_channel_full_t;
+#define ZEXT_CHANNEL_FULL_REFUSE 0      /* the newest refused, the held kept */
+#define ZEXT_CHANNEL_FULL_DROP_OLDEST 1 /* the oldest held dropped for it */
+
+/* Read under SIZED STRUCTS, and written by zext_channel_options_default:
+ * zero it and set struct_size before asking for the defaults. */
+typedef struct zext_channel_options_t {
+  size_t struct_size;       /* sizeof this struct, set by the program */
+  size_t capacity;          /* elements held at once, at least 1; 256 */
+  zext_channel_full_t full; /* ZEXT_CHANNEL_FULL_REFUSE */
+} zext_channel_options_t;
+
+typedef struct zext_channel_counts_t {
+  size_t struct_size; /* sizeof this struct, set by the program */
+  size_t capacity;
+  size_t held;        /* elements held now */
+  size_t most_held;   /* the most held at once */
+  uint64_t taken;     /* elements the callback put in */
+  uint64_t refused;   /* refused for want of a free place */
+  uint64_t dropped;   /* held ones dropped for a newer */
+  uint64_t not_kept;  /* lost because their copy found no room */
+  bool closed;        /* the callback has been dropped */
+} zext_channel_counts_t;
+
+void zext_channel_options_default(zext_channel_options_t *options);
+
+/* Whether the channel placed in storage is still held by its handle or its
+ * callback; false for NULL. Only for storage a channel was placed in. */
+bool zext_channel_storage_held(const void *storage);
+
+/* The doors of the channels of each element kind, as the section states:
+ *
+ * bytes: Z_OK; Z_ERR_NULL for a NULL options or out_bytes; Z_EINVAL for a
+ * capacity of 0, a full this library does not have, or a struct_size short of
+ * the struct; ZEXT_ERR_UNSUPPORTED for a longer struct with a member set this
+ * library does not have; _Z_ERR_SYSTEM_OUT_OF_MEMORY for a size past what an
+ * object may take. out_bytes is 0 on each error.
+ *
+ * place: the answers of bytes, and Z_ERR_NULL for a NULL storage, callback or
+ * channel; Z_EINVAL for storage not aligned to 16;
+ * _Z_ERR_SYSTEM_OUT_OF_MEMORY for a len under the bytes. A refused place
+ * writes nothing at storage and leaves callback and channel null.
+ *
+ * counts: Z_OK; Z_ERR_NULL for a NULL channel or out, or the null state;
+ * Z_EINVAL for a struct_size short of the struct, out then as it was.
+ *
+ * drop nulls the handle and drops the elements still held. */
+typedef struct zext_owned_channel_sample_t {
+  void *_channel;
+} zext_owned_channel_sample_t;
+typedef struct zext_loaned_channel_sample_t {
+  void *_channel;
+} zext_loaned_channel_sample_t;
+typedef struct zext_moved_channel_sample_t {
+  zext_owned_channel_sample_t _this;
+} zext_moved_channel_sample_t;
+
+z_result_t zext_channel_sample_bytes(const zext_channel_options_t *options,
+                                   size_t *out_bytes);
+z_result_t zext_channel_sample_place(void *storage, size_t len,
+                                   const zext_channel_options_t *options,
+                                   z_owned_closure_sample_t *callback,
+                                   zext_owned_channel_sample_t *channel);
+z_result_t zext_channel_sample_try_recv(
+    const zext_loaned_channel_sample_t *channel, z_owned_sample_t *out);
+#if defined(Z_FEATURE_MULTI_THREAD) && Z_FEATURE_MULTI_THREAD == 1
+z_result_t zext_channel_sample_recv(const zext_loaned_channel_sample_t *channel,
+                                  z_owned_sample_t *out,
+                                  const z_clock_t *deadline);
+#endif
+z_result_t zext_channel_sample_counts(
+    const zext_loaned_channel_sample_t *channel, zext_channel_counts_t *out);
+const zext_loaned_channel_sample_t *zext_channel_sample_loan(
+    const zext_owned_channel_sample_t *channel);
+zext_moved_channel_sample_t *zext_channel_sample_move(
+    zext_owned_channel_sample_t *channel);
+void zext_channel_sample_drop(zext_moved_channel_sample_t *channel);
+void zext_internal_channel_sample_null(zext_owned_channel_sample_t *channel);
+bool zext_internal_channel_sample_check(
+    const zext_owned_channel_sample_t *channel);
+
+#if defined(Z_FEATURE_QUERYABLE) && Z_FEATURE_QUERYABLE == 1
+typedef struct zext_owned_channel_query_t {
+  void *_channel;
+} zext_owned_channel_query_t;
+typedef struct zext_loaned_channel_query_t {
+  void *_channel;
+} zext_loaned_channel_query_t;
+typedef struct zext_moved_channel_query_t {
+  zext_owned_channel_query_t _this;
+} zext_moved_channel_query_t;
+
+z_result_t zext_channel_query_bytes(const zext_channel_options_t *options,
+                                   size_t *out_bytes);
+z_result_t zext_channel_query_place(void *storage, size_t len,
+                                   const zext_channel_options_t *options,
+                                   z_owned_closure_query_t *callback,
+                                   zext_owned_channel_query_t *channel);
+z_result_t zext_channel_query_try_recv(
+    const zext_loaned_channel_query_t *channel, z_owned_query_t *out);
+#if defined(Z_FEATURE_MULTI_THREAD) && Z_FEATURE_MULTI_THREAD == 1
+z_result_t zext_channel_query_recv(const zext_loaned_channel_query_t *channel,
+                                  z_owned_query_t *out,
+                                  const z_clock_t *deadline);
+#endif
+z_result_t zext_channel_query_counts(
+    const zext_loaned_channel_query_t *channel, zext_channel_counts_t *out);
+const zext_loaned_channel_query_t *zext_channel_query_loan(
+    const zext_owned_channel_query_t *channel);
+zext_moved_channel_query_t *zext_channel_query_move(
+    zext_owned_channel_query_t *channel);
+void zext_channel_query_drop(zext_moved_channel_query_t *channel);
+void zext_internal_channel_query_null(zext_owned_channel_query_t *channel);
+bool zext_internal_channel_query_check(
+    const zext_owned_channel_query_t *channel);
+#endif
+
+#if defined(Z_FEATURE_QUERY) && Z_FEATURE_QUERY == 1
+typedef struct zext_owned_channel_reply_t {
+  void *_channel;
+} zext_owned_channel_reply_t;
+typedef struct zext_loaned_channel_reply_t {
+  void *_channel;
+} zext_loaned_channel_reply_t;
+typedef struct zext_moved_channel_reply_t {
+  zext_owned_channel_reply_t _this;
+} zext_moved_channel_reply_t;
+
+z_result_t zext_channel_reply_bytes(const zext_channel_options_t *options,
+                                   size_t *out_bytes);
+z_result_t zext_channel_reply_place(void *storage, size_t len,
+                                   const zext_channel_options_t *options,
+                                   z_owned_closure_reply_t *callback,
+                                   zext_owned_channel_reply_t *channel);
+z_result_t zext_channel_reply_try_recv(
+    const zext_loaned_channel_reply_t *channel, z_owned_reply_t *out);
+#if defined(Z_FEATURE_MULTI_THREAD) && Z_FEATURE_MULTI_THREAD == 1
+z_result_t zext_channel_reply_recv(const zext_loaned_channel_reply_t *channel,
+                                  z_owned_reply_t *out,
+                                  const z_clock_t *deadline);
+#endif
+z_result_t zext_channel_reply_counts(
+    const zext_loaned_channel_reply_t *channel, zext_channel_counts_t *out);
+const zext_loaned_channel_reply_t *zext_channel_reply_loan(
+    const zext_owned_channel_reply_t *channel);
+zext_moved_channel_reply_t *zext_channel_reply_move(
+    zext_owned_channel_reply_t *channel);
+void zext_channel_reply_drop(zext_moved_channel_reply_t *channel);
+void zext_internal_channel_reply_null(zext_owned_channel_reply_t *channel);
+bool zext_internal_channel_reply_check(
+    const zext_owned_channel_reply_t *channel);
+#endif
+#endif /* WZ_FEATURE_PLACED_CHANNELS */
+
 /* ================================================ the message catalog
  *
  * A deployment's messages, declared once as data: one JSON5 text names the

@@ -180,6 +180,12 @@ both. What differs is what is outside it, as for every callback:
   `scripts/lib/pico_windows_package.py`) does not carry the capability yet: a door carried there
   is held to bytes measured on the release's Windows host, which this lane cannot measure. Turning
   it on there is the main session's step.
+- **A reading of the allocations of a put and a receive** (a family of
+  `crates/wz-capi-pico/tests/no_heap_after_open.rs`, Layer C1nh) is not added: a family enters
+  that reading with its row of `deploy/no_heap_ratchet.json`, which the lane's own run writes, and
+  this item ran neither. The claim of section 3 stands on the code: nothing in `placed_channel.rs`
+  allocates, and the copy is the object pools' on the cooperative engine, whose refusal the tests
+  read as `not_kept`.
 
 ## 6. Tests
 
@@ -191,6 +197,7 @@ and a full `DROP_OLDEST` one dropping the oldest, each counted; `try_recv` on an
 thread puts while it waits, and waking at the close; a receive after the callback's drop taking
 what is held and then answering `Z_CHANNEL_DISCONNECTED`; a handle dropped first dropping what is
 held and the callback keeping nothing after; the storage held until both are dropped and free
-after, in either order; and over two sessions of the cooperative engine, a queryable whose queries
-arrive in a query channel and a get whose replies arrive in a reply channel, received with a
-deadline on the program's thread.
+after, in either order; and over two sessions on loopback TCP, on each engine, a queryable whose
+queries arrive in a query channel and a get whose replies arrive in a reply channel, received with
+a deadline on the program's thread, a reply channel of one place refusing the replies after the
+first, and a subscriber whose samples arrive in a ring of two places that keeps the newest.
