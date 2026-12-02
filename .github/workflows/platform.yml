@@ -1703,7 +1703,9 @@ jobs:
     name: zenoh-pico's programs on the release DLL ${{ matrix.arch }} (windows-latest)
     needs: package-windows
     runs-on: windows-latest
-    timeout-minutes: 200
+    # The step below and the toolchain before it; the step plays zenoh-pico's test scripts too,
+    # the restore and routed cases among them minutes each.
+    timeout-minutes: 330
     if: ${{ inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows' }}
     strategy:
       fail-fast: false
@@ -1757,7 +1759,7 @@ jobs:
           path: ${{ runner.temp }}/pico-package
 
       - name: zenoh-pico's own programs on the release DLL (observed)
-        timeout-minutes: 180
+        timeout-minutes: 300
         continue-on-error: true
         shell: bash
         env:

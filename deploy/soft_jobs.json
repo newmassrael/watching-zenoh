@@ -100,7 +100,7 @@
       "job": "pico-upstream-windows",
       "step": "zenoh-pico's own programs on the release DLL (observed)",
       "kind": "continue-on-error",
-      "why_soft": "zenoh-pico's own API tests and example programs compiled against the release package without std of each width and run beside a stock zenohd and zenoh-pico's own counterparts, with zenoh-pico itself as the control; a new lane whose first reading is its first main run, and it builds the router in the step",
+      "why_soft": "zenoh-pico's own API tests and example programs compiled against the release package without std of each width and run beside a stock zenohd and zenoh-pico's own counterparts, and its test scripts each case played as the script plays it, with zenoh-pico itself as the control; a new lane whose first reading is its first main run, and it builds the router in the step",
       "gate_when": "every verdict line of both widths reads PASS on two consecutive main runs; then the step drops continue-on-error and the release proof's rows it runs read proven",
       "promote_after_green": 2,
       "allowed_consecutive_red": 2,

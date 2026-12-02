@@ -11,7 +11,8 @@
 #
 # <profile> is a registered profile (configs/profiles/), `host-peer-ext` when none is given: the
 # one the release package is built from. The runner options are those of
-# scripts/lib/pico_upstream_programs.py (`--sets tests,c11`, `--only c11/z_sub`, `--no-control`).
+# scripts/lib/pico_upstream_programs.py (`--sets tests,c11`, `--sets scripts` for zenoh-pico's
+# test scripts alone, `--only c11/z_sub`, `--no-control`).
 #
 # The router is the stock zenohd at the pin: WZ_ZENOHD_BIN when it is set, else the one
 # scripts/build-zenohd.sh installs under the artifact root. zenoh-pico itself is built from the

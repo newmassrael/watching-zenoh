@@ -21,8 +21,8 @@ ships (the one library, profile `host-peer-ext`).
 `capi-nostd` profile and configuration, for the host's own target), compiled with `cc` against zenoh-pico's headers with the config.h of that
 build, rendered as the package renders it. It is the same run on the host a developer has.
 
-`--sets` narrows the run to some of `tests`, `c11`, `c99` and `windows` (every set the host runs
-when it is not given); `--only` to scenarios by id (`c11/z_sub`, `tests/z_api_bytes_test`), a
+`--sets` narrows the run to some of `tests`, `c11`, `c99`, `windows` and `scripts` (every set the
+host runs when it is not given); `--only` to scenarios by id (`c11/z_sub`, `tests/z_api_bytes_test`), a
 diagnosis. `--list` prints every scenario and every program left out, with its reason.
 
 ## What runs
@@ -32,17 +32,23 @@ the client test the integration lane runs
 (`crates/wz-integration-tests/tests/it/files/pico_upstream_api_tests_on_wz.rs`), built as upstream's
 CMake builds them for the host (the TCP proxy beside the two that take it, on a Unix only); the
 other test programs of `tests/` that call zenoh-pico's public API (`PROGRAM_TESTS`); and the example
-programs of `examples/unix/c11`, `examples/unix/c99` and, on Windows, `examples/windows`. Units are
+programs of `examples/unix/c11`, `examples/unix/c99` and, on Windows, `examples/windows`; and the
+C++ programs of `tests/cpp`, compiled as C++ as upstream's project there compiles them. Units are
 linked beside a program and change none of its text (`crates/wz-capi-pico/tests/c/upstream`):
 `unbuffered_stdout.c` beside every one, so what a program prints reaches the file it is read from line
 by line and a program that ends only when stopped is read as surely as one that returns; on Windows,
 for the Unix programs, `msvc-posix/unistd.h`, the POSIX calls they make beside the API (getopt, sleep
 and two thread calls); and `pico_task_calls.c`, zenoh-pico's two task calls of its system layer,
-beside the one test that starts its own tasks, when it is built against the library under test.
-Where a program reads zenoh-pico's private layer, the read is replaced by exact match with the
+beside the two tests that start their own tasks, when they are built against the library under
+test. Where a program reads zenoh-pico's private layer, the read is replaced by exact match with the
 public call that means the same: the client test's reads, the integration lane's own replacements
-read from its file, and the wildcard test's one print of a private id. Every program left out is in `NOT_RUN` with its reason, and the selftest holds the table
-to the vendored tree, so a program upstream adds is a red there until it is placed.
+read from its file. Every program left out is in `NOT_RUN` with its reason, and the selftest holds
+the table to the vendored tree, so a program upstream adds is a red there until it is placed.
+
+THE SCRIPTS of zenoh-pico's `tests/` (the `scripts` set, `SCRIPT_CASES`) are played case by case as
+each script plays its programs: the same arguments, order, pauses and stops, beside the router its
+CI starts, and held to the statuses and outputs the script holds them to, read from the script's
+own text at the pin. Each script not played is in `SCRIPTS_NOT_PLAYED` with its reason.
 
 THE PEERS are real: a program that talks to another is paired with zenoh-pico's own counterpart
 program built against zenoh-pico itself, which is compiled from the pinned tree with CMake as the
@@ -72,7 +78,8 @@ and no program compiled to the stub `main` of a header that lacks a switch it ne
 the text the stubs print, and the executable importing the call its body makes from the library
 (`z_open` for a program with a session), read with `nm` on Linux and `dumpbin /imports` on Windows.
 A one-shot program that can lose a race with a declaration still on its way through the router (a
-get, a put, a ping) is started again, up to its scenario's attempts, while its peer stays up.
+get, a put, a ping) is started again, up to its scenario's attempts, while its peer stays up. A
+script case passes when every check its script makes holds, and nothing else is asked of it.
 
 One verdict line per scenario and library (`pico-upstream on <host> <width>: <id> on <library>:`
 then PASS, FAIL with the reason, or NOT-MEASURED with the reason), appended to GITHUB_STEP_SUMMARY
@@ -84,19 +91,23 @@ what it claims, or a build that did not happen).
 from __future__ import annotations
 
 import argparse
+import ast
 import io
 import json
 import os
 import pathlib
 import re
+import select
 import shutil
+import signal
 import socket
 import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import pico_windows_package as pwp  # noqa: E402  the package's reader and compiler, the library's build pieces
@@ -114,9 +125,10 @@ TASK_CALLS = HARNESS / "pico_task_calls.c"
 INTEGRATION_LANE = CRATES / "wz-integration-tests" / "tests" / "it" / "files" / "pico_upstream_api_tests_on_wz.rs"
 
 HOSTS = ("linux", "windows")
-SETS = ("tests", "c11", "c99", "windows")
+SETS = ("tests", "c11", "c99", "windows", "scripts")
 # The sets a host compiles: zenoh-pico's Windows programs call the Windows API, which Linux has not.
-HOST_SETS = {"linux": ("tests", "c11", "c99"), "windows": ("tests", "windows", "c11", "c99")}
+# `scripts` is zenoh-pico's test scripts, each case played as the script plays it (`SCRIPT_CASES`).
+HOST_SETS = {"linux": ("tests", "c11", "c99", "scripts"), "windows": ("tests", "windows", "c11", "c99", "scripts")}
 # The router's locator in a program's arguments, and its port in a witness, filled in when the
 # router is up: a Hello is read as this router's by the port among its locators, since another
 # router on the same network answers a scout too.
@@ -135,6 +147,9 @@ ROUTER_READY_S = 30.0
 # go out before it. The filter is a prefix of zenoh's targets.
 ROUTER_LOG = "z=debug"
 ROUTER_SCOUT_LINE = "Listening scout messages on 224.0.0.224:7446"
+# What zenohd logs for each listener it opened (zenoh's `Runtime::add_listener`, debug), whatever the
+# link: the readiness of a router whose listeners a script names, a UDP one among them.
+ROUTER_LISTENING = "Listener added: "
 READY_S = 30.0
 SETTLE_S = 2.0
 # What a side that prints nothing when it is up gets before the other starts.
@@ -177,7 +192,8 @@ class Program:
     and defines `Z_ADVANCED_PUBSUB_TEST_USE_TCP_PROXY` for it on a Unix. `corrections` are
     `(found, replacement)` pairs, each `found` occurring once in the program, made in order;
     `lane_corrections` names the `Build` of the integration lane whose corrections follow them.
-    `task_calls`: the library under test is linked with `TASK_CALLS` beside the program."""
+    `task_calls`: the library under test is linked with `TASK_CALLS` beside the program. A program
+    whose file is C++ (`cxx`) is compiled as upstream's `tests/cpp` CMake project compiles it."""
 
     path: str
     body: str | None = "z_open"
@@ -194,11 +210,16 @@ class Program:
     def set(self) -> str:
         return set_of(self.path)
 
+    @property
+    def cxx(self) -> bool:
+        return self.path.endswith(".cpp")
+
 
 def set_of(path: str) -> str:
     """The set a program of zenoh-pico's tree belongs to, by its directory."""
     parent = pathlib.PurePosixPath(path).parent.as_posix()
-    sets = {"tests": "tests", "examples/unix/c11": "c11", "examples/unix/c99": "c99", "examples/windows": "windows"}
+    sets = {"tests": "tests", "tests/cpp": "tests", "examples/unix/c11": "c11", "examples/unix/c99": "c99",
+            "examples/windows": "windows"}
     if parent not in sets:
         raise Refusal(f"{path} is in no set of zenoh-pico's programs this runner knows")
     return sets[parent]
@@ -245,17 +266,19 @@ FIXED_NETWORK = {
 }
 
 # zenoh-pico's other test programs of `tests/` that call its public API, each played as upstream's own
-# CI or its CMake plays it (`scenarios` below). `z_wildcard_subscription_test` prints its publisher's
-# private entity id once, which a drop-in whose handles are opaque does not have: that one read is
-# dropped from the line, as the integration lane drops the client test's. `z_test_peer_unicast` starts
-# its sessions with zenoh-pico's own task calls (`TASK_CALLS`).
-WILDCARD_PUBLISHER_ID = (
-    'printf("Declared publisher entity id=%zu\\n", z_loan(pub)->_id);',
-    'printf("Declared publisher\\n");',
-)
+# CI or its CMake plays it (`scenarios` below). `z_wildcard_subscription_test` runs as upstream wrote
+# it: it prints its publisher's private entity id once, a member of zenoh-pico's publisher struct the
+# program reads out of its own storage, which a drop-in whose handles are opaque leaves as the program
+# had it. Nothing of the program's verdict reads that number (its counts and its exit status do), so
+# the line it prints is the harness's fact and not the library's. `z_test_peer_unicast` and
+# `z_test_peer_multicast` start their sessions with zenoh-pico's own task calls (`TASK_CALLS`).
 PROGRAM_TESTS = ("z_wildcard_subscription_test", "z_multi_pubsub_test", "z_multi_queryable_test",
                  "z_condvar_wait_until_test", "z_test_fragment_tx", "z_test_fragment_rx", "z_perf_tx", "z_perf_rx",
-                 "z_test_peer_unicast")
+                 "z_test_peer_unicast", "z_test_peer_multicast")
+# zenoh-pico's C++ test programs (`tests/cpp`, its own CMake project over the installed library):
+# each is the subject once, and the call its body imports is its stub check (it compiles to an
+# empty `main` without `Z_FEATURE_UNSTABLE_API` and `Z_FEATURE_QUERY`).
+CXX_TESTS = {"z_cpp_clone_test": "z_cancellation_token_new"}
 
 C11_EXAMPLES = ("z_advanced_pub", "z_advanced_sub", "z_bytes", "z_get", "z_get_attachment", "z_get_channel",
                 "z_get_lat", "z_get_liveliness", "z_info", "z_liveliness", "z_ping", "z_pong", "z_pub",
@@ -278,11 +301,12 @@ PROGRAM_LIST = (
     [test(n, body=None) for n in ALONE_TESTS]
     + [test(n, proxy=n in PROXIED_TESTS, lane_corrections=CLIENT_TEST_CORRECTIONS if n == "z_client_test" else None)
        for n in ROUTED_TESTS]
-    + [test("z_wildcard_subscription_test", corrections=(WILDCARD_PUBLISHER_ID,)),
+    + [test("z_wildcard_subscription_test"),
        test("z_multi_pubsub_test"), test("z_multi_queryable_test"),
        test("z_condvar_wait_until_test", body="z_condvar_wait_until"),
        test("z_test_fragment_tx"), test("z_test_fragment_rx"), test("z_perf_tx"), test("z_perf_rx"),
-       test("z_test_peer_unicast", task_calls=True)]
+       test("z_test_peer_unicast", task_calls=True), test("z_test_peer_multicast", task_calls=True)]
+    + [Program(f"tests/cpp/{n}.cpp", body=body) for n, body in CXX_TESTS.items()]
     + [example(c11, n) for n in C11_EXAMPLES]
     + [example(c99, n) for n in C99_EXAMPLES]
     + [example(win, n) for n in WINDOWS_EXAMPLES]
@@ -352,12 +376,14 @@ def private_internals() -> set[str]:
 
 def population(pico: pathlib.Path) -> set[str]:
     """The programs of zenoh-pico's tree this runner answers for: every example of the three example
-    directories, every `z_api_*_test` of `tests/`, and the client test and the other test programs of
-    public calls (`PROGRAM_TESTS`) the tree has. The rest of `tests/` tests zenoh-pico's private code,
-    or is a script; the release-proof ledger places each of them."""
+    directories, every `z_api_*_test` of `tests/`, every C++ program of `tests/cpp`, and the client
+    test and the other test programs of public calls (`PROGRAM_TESTS`) the tree has. The rest of
+    `tests/` tests zenoh-pico's private code, or is a script (`script_population`); the release-proof
+    ledger places each of them."""
     out = {p.relative_to(pico).as_posix() for d in ("examples/unix/c11", "examples/unix/c99", "examples/windows")
            for p in (pico / d).glob("*.c")}
     out |= {p.relative_to(pico).as_posix() for p in (pico / "tests").glob("z_api_*_test.c")}
+    out |= {p.relative_to(pico).as_posix() for p in (pico / "tests" / "cpp").glob("*.cpp")}
     out |= {f"tests/{n}.c" for n in ("z_client_test",) + PROGRAM_TESTS if (pico / "tests" / f"{n}.c").is_file()}
     return out
 
@@ -386,8 +412,9 @@ class Scenario:
     output with its line ends made LF (`PORT` the router's port); whether a router is started;
     whether a program of it finds that router by multicast scouting, which then must be up; why it
     needs a network of its own besides a scout (a port or group its program fixes); how many times the second
-    process may be started; how long one start of it may take before it is started again; and the
-    bound of the whole scenario."""
+    process may be started; how long one start of it may take before it is started again; the
+    bound of the whole scenario; and the hosts it plays on (a program that joins a group on the
+    interface `lo` names one Windows has not, and plays on Linux alone)."""
 
     subject: Proc
     peer: Proc | None = None
@@ -400,6 +427,7 @@ class Scenario:
     attempt_s: float | None = None
     bound_s: float = 90.0
     router_port: int | None = None
+    hosts: tuple[str, ...] = HOSTS
 
     @property
     def id(self) -> str:
@@ -566,6 +594,10 @@ PERF_ENDED = r"(?m)^End of test$"
 PERF_UP = "Start listening."
 # The second half of `z_test_peer_unicast`, which it prints only after the first half's asserts held.
 PEER_CONNECTIONS = r"Test connections\.\.\. Ok"
+# What each node of `z_test_peer_multicast` prints as it receives from the others.
+PEER_MULTICAST_HEARD = tuple(("subject", rf">> \[{what} {n}\] Received \('test/")
+                             for what in ("Subscriber", "Queryable")
+                             for n in range(4))
 # The fragment and perf pairs in their client arm dial the router on this port, written in their text.
 FIXED_ROUTER_PORT = 7447
 FIXED_ROUTER = "its programs dial the router on the fixed tcp/127.0.0.1:7447"
@@ -577,10 +609,13 @@ def program_test_scenarios() -> list[Scenario]:
     CMake's `api.sh`); the two multi tests beside a router they find by scouting, as a default
     config does; the condition variable test alone (`add_test`); the fragment pair in its client
     arm through a router on the port it dials, both orders, held to the lines `tests/fragment.py`
-    reads; the perf pair the same way, the receiving side ending on the end packet; and the unicast
-    peer test alone, its four sessions on the ports it fixes (upstream's `unicast_peer_test` job).
-    The peer arms of the fragment and perf pairs join a group on an interface named `lo`, which a
-    Windows host has not, and are not played."""
+    reads; the perf pair the same way, the receiving side ending on the end packet; the unicast
+    peer test alone, its four sessions on the ports it fixes (upstream's `unicast_peer_test` job); the
+    multicast peer test alone, its four sessions in the group it fixes on `lo` (upstream's
+    `multicast_peer_test` job), on Linux, since a Windows host has no interface of that name; and
+    each C++ program alone (`add_test` of `tests/cpp`). The peer arms of the fragment and perf
+    pairs join the same group on `lo`: `fragment.py` plays that of the fragment pair
+    (`SCRIPT_CASES`), and the perf pair's is not played."""
     fixed = {"router_port": FIXED_ROUTER_PORT, "own_network": FIXED_ROUTER}
     return [
         Scenario(p(test, "z_wildcard_subscription_test", (ROUTER,)), bound_s=TEST_BOUND_S),
@@ -598,12 +633,616 @@ def program_test_scenarios() -> list[Scenario]:
                  witnesses=(("subject", PERF_COUNTED), ("subject", PERF_ENDED)), bound_s=300.0, **fixed),
         Scenario(p(test, "z_test_peer_unicast"), router=False, witnesses=(("subject", PEER_CONNECTIONS),),
                  own_network="its four sessions listen on the fixed ports 7447 to 7449", bound_s=200.0),
-    ]
+        # Each of the four nodes puts five samples and queries five times; each asserts it received
+        # fifteen of each from the other three, and the asserts are the verdict.
+        Scenario(p(test, "z_test_peer_multicast"), router=False, witnesses=PEER_MULTICAST_HEARD,
+                 own_network="its four sessions join the fixed group udp/224.0.0.224:7447 on lo", bound_s=120.0,
+                 hosts=("linux",)),
+    ] + [Scenario(Proc(f"tests/cpp/{n}.cpp"), router=False, bound_s=60.0) for n in CXX_TESTS]
 
 
 SCENARIOS = (test_scenarios() + program_test_scenarios() + scenarios_of(c11, True) + c11_only_scenarios()
              + scenarios_of(c99, True) + scenarios_of(win, False))
 SCENARIO_BY_ID = {sc.id: sc for sc in SCENARIOS}
+
+
+
+# ---------------------------------------------------------------------------
+# zenoh-pico's test scripts
+# ---------------------------------------------------------------------------
+#
+# Each case of a script is played as the script plays it: the same programs with the same arguments,
+# started in the same order with the same pauses, stopped as it stops them, beside a router started
+# as its CI job starts one, and held to the values it holds them to. The values are read out of the
+# script's own text at the pin (`ScriptText`), so a script upstream changes reds here rather than
+# being judged by a stale copy. The script itself is not run: it reads its programs from the CMake
+# build tree of zenoh-pico (`build/examples`), and the drop-in's programs are built by this runner
+# against the library under test. What a case could not take from a script word for word (a pico
+# debug line the script waits on) is said where the case is written.
+
+SCRIPTS = "scripts"
+# A placeholder in a case's arguments or listeners: the multicast-capable interface other than `lo`
+# the host's network gives (upstream's CI picks the first such with `ip -o link`).
+IFACE = "{iface}"
+# A status the script reads off a program it stopped with SIGINT (Python's `-SIGINT`), which this
+# runner reads as stopped (None) on every host: a Windows process has no SIGINT, and is ended.
+SCRIPT_SIGINT = -2
+
+
+@dataclass(frozen=True)
+class ScriptText:
+    """A value of a script's text: the literal assigned to `name` in `function` (None: at module
+    level), the `index`-th such assignment in the text's order, or the pattern `re.compile` is called
+    with there (`regex`)."""
+
+    function: str | None
+    name: str
+    index: int = 0
+    regex: bool = False
+
+
+@dataclass(frozen=True)
+class ScriptProc:
+    """One program a script case starts, under `role`: its program and arguments; the status the
+    script holds it to (a value of its text, a literal for a shell script, or None: unchecked); the
+    texts it must print (each a value of the script's text, a substring, or a pattern when it is
+    one); what the script replaces in the output before it reads it; whether its standard error
+    must be empty; and whether the texts are read from its standard error (`memory_leak.py` reads
+    valgrind's report there)."""
+
+    role: str
+    program: str
+    args: tuple[str, ...] = ()
+    status: ScriptText | int | None = None
+    texts: tuple[ScriptText, ...] = ()
+    normalise: tuple[tuple[str, str], ...] = ()
+    quiet: bool = False
+    reads_err: bool = False
+
+
+@dataclass(frozen=True)
+class RouterPlan:
+    """The router a script case plays beside: its listeners (none: the harness's own on a free
+    port, for programs that find it by scouting), its multicast scouting, and whether a program of
+    the case finds it by scouting."""
+
+    listen: tuple[str, ...] = ()
+    scouting: bool = True
+    found_by_scout: bool = False
+
+
+@dataclass(frozen=True)
+class ScriptCase:
+    """One case of one of zenoh-pico's test scripts (`script` under `vendor/zenoh-pico`).
+
+    `kind` is how it plays: `alone` (its one program to its end), `pair` (the first program, a pause
+    of `delay_s`, the second; then the one `waits_for` names to its end, a pause of `after_s`, and
+    the other stopped as `stop` says: `sigint`, `q` written to its standard input, or `none`, waited
+    for to end by itself), or `restore` (the link and router faults of `connection_restore.py`, the
+    test function `test` with its `timeout_s`). `quotes` are texts that must occur in a file of
+    zenoh-pico's tree (path, text): the command lines and the CI arguments the case copies, so a case
+    whose source moved is a finding. `tool` is a host program the script runs its programs under."""
+
+    script: str
+    name: str
+    kind: str
+    procs: tuple[ScriptProc, ...]
+    router: RouterPlan | None = None
+    hosts: tuple[str, ...] = HOSTS
+    own_network: str | None = None
+    bound_s: float = 90.0
+    delay_s: float = 0.0
+    waits_for: str | None = None
+    after_s: float = 0.0
+    stop: str = "sigint"
+    test: str | None = None
+    timeout_s: float = 0.0
+    tool: tuple[str, ...] = ()
+    quotes: tuple[tuple[str, str], ...] = ()
+
+    @property
+    def id(self) -> str:
+        return f"{SCRIPTS}/{pathlib.PurePosixPath(self.script).stem}/{self.name}"
+
+    @property
+    def programs(self) -> tuple[str, ...]:
+        return tuple(proc.program for proc in self.procs)
+
+
+def ex(name: str) -> str:
+    """A C11 example's path: `build/examples` of upstream's scripts is the Unix C11 set."""
+    return c11(name).path
+
+
+ATTACHMENT = "tests/attachment.py"
+MODULARITY = "tests/modularity.py"
+NO_ROUTER = "tests/no_router.py"
+ROUTED = "tests/routed.sh"
+ROUTED_PEER_CLIENT = "tests/routed_peer_client.py"
+MEMORY_LEAK = "tests/memory_leak.py"
+FRAGMENT = "tests/fragment.py"
+RESTORE = "tests/connection_restore.py"
+PICO_CI = ".github/workflows/ci.yml"
+
+# The router upstream's CI starts for the scripts that scout: a stock zenohd, its defaults.
+SCOUTED = RouterPlan(found_by_scout=True)
+# What `attachment.py` makes of a timestamp before it reads the subscriber's output.
+TIMESTAMP_BLANKED = ((r"    with timestamp: \d+\n", "    with timestamp: \n"),)
+
+
+def attachment_cases() -> list[ScriptCase]:
+    def t(function: str, name: str) -> ScriptText:
+        return ScriptText(function, name)
+
+    common = {"router": SCOUTED, "own_network": SCOUTING_OWN_NETWORK, "delay_s": 2.0, "after_s": 2.0}
+    return [
+        ScriptCase(ATTACHMENT, "pub_and_sub", "pair", (
+            ScriptProc("sub", ex("z_sub_attachment"), ("-n", "5"), t("pub_and_sub", "z_sub_expected_status"),
+                       (t("pub_and_sub", "z_sub_expected_output"),), TIMESTAMP_BLANKED),
+            ScriptProc("pub", ex("z_pub_attachment"), ("-n", "5"), t("pub_and_sub", "z_pub_expected_status"),
+                       (t("pub_and_sub", "z_pub_expected_output"),))),
+            waits_for="pub", quotes=((ATTACHMENT, "/z_sub_attachment -n 5\""), (ATTACHMENT, "/z_pub_attachment -n 5\""),
+                                     (ATTACHMENT, "re.sub(r'    with timestamp: \\d+\\n', '    with timestamp: \\n'")),
+            **common),
+        ScriptCase(ATTACHMENT, "query_and_queryable", "pair", (
+            ScriptProc("queryable", ex("z_queryable_attachment"), ("-n", "1"),
+                       t("query_and_queryable", "z_queryable_expected_status"),
+                       (t("query_and_queryable", "z_queryable_expected_output"),)),
+            ScriptProc("query", ex("z_get_attachment"), (), t("query_and_queryable", "z_query_expected_status"),
+                       (t("query_and_queryable", "z_query_expected_output"),))),
+            waits_for="query",
+            quotes=((ATTACHMENT, "/z_queryable_attachment -n 1\""), (ATTACHMENT, "/z_get_attachment\"")),
+            **common),
+    ]
+
+
+def modularity_cases() -> list[ScriptCase]:
+    """The two cases with every one of the four switches on, as the release profile has them: the
+    first value of each expectation the script assigns is the one of that arm."""
+    def t(function: str, name: str) -> ScriptText:
+        return ScriptText(function, name, 0)
+
+    common = {"router": SCOUTED, "own_network": SCOUTING_OWN_NETWORK, "delay_s": 2.0}
+    return [
+        ScriptCase(MODULARITY, "pub_and_sub", "pair", (
+            ScriptProc("sub", ex("z_sub"), ("-n", "10"), t("pub_and_sub", "z_sub_expected_status"),
+                       (t("pub_and_sub", "z_sub_expected_output"),)),
+            ScriptProc("pub", ex("z_pub"), ("-n", "10"), t("pub_and_sub", "z_pub_expected_status"),
+                       (t("pub_and_sub", "z_pub_expected_output"),))),
+            waits_for="pub", quotes=((MODULARITY, "/z_sub -n 10\""), (MODULARITY, "/z_pub -n 10\""),
+                                     (MODULARITY, "if args.pub == 1:")),
+            **common),
+        ScriptCase(MODULARITY, "query_and_queryable", "pair", (
+            ScriptProc("queryable", ex("z_queryable"), ("-n", "1"),
+                       t("query_and_queryable", "z_queryable_expected_status"),
+                       (t("query_and_queryable", "z_queryable_expected_output"),)),
+            ScriptProc("query", ex("z_get"), (), t("query_and_queryable", "z_query_expected_status"),
+                       (t("query_and_queryable", "z_query_expected_output"),))),
+            waits_for="query", quotes=((MODULARITY, "/z_queryable -n 1\""), (MODULARITY, "/z_get\"")),
+            **common),
+    ]
+
+
+# The programs `no_router.py` runs, each alone with no router to find.
+NO_ROUTER_PROGRAMS = ("z_sub", "z_pub", "z_queryable", "z_get", "z_liveliness", "z_get_liveliness", "z_sub_liveliness")
+NO_ROUTER_NETWORK = "it must find no router, and every router on the network answers its scout"
+
+
+def no_router_cases() -> list[ScriptCase]:
+    return [ScriptCase(NO_ROUTER, n, "alone", (
+        ScriptProc("binary", ex(n), (), ScriptText(None, "EXPECTED_STATUS"), (ScriptText(None, "EXPECTED_OUTPUT"),),
+                   quiet=True),), own_network=NO_ROUTER_NETWORK, bound_s=60.0) for n in NO_ROUTER_PROGRAMS]
+
+
+# `routed.sh`'s locators without its TLS arm (the release library carries no TLS link), each a router
+# of its own on that one listener and the client test handed it as its one argument.
+ROUTED_LOCATORS = (("tcp4", "tcp/127.0.0.1:7447"), ("tcp6", "tcp/[::1]:7447"), ("udp4", "udp/127.0.0.1:7447"),
+                   ("udp6", "udp/[::1]:7447"))
+
+
+def routed_cases() -> list[ScriptCase]:
+    # The shell script's status is the last test's; each locator is held to 0 here.
+    return [ScriptCase(ROUTED, name, "alone", (ScriptProc("client", "tests/z_client_test.c", (locator,), 0),),
+                       router=RouterPlan(listen=(locator,)), own_network="its router listens on the fixed port 7447",
+                       bound_s=TEST_BOUND_OF["z_client_test"],
+                       quotes=((ROUTED, '"$TESTBIN" "$LOCATOR"'), (ROUTED, '-l "$LOCATOR"')))
+            for name, locator in ROUTED_LOCATORS]
+
+
+# The locators upstream's CI hands `routed_peer_client.py`: its router listens on both.
+RPC_TCP = "tcp/127.0.0.1:7447"
+RPC_UDP = "udp/224.0.0.123:7447#iface=" + IFACE
+
+
+def routed_peer_client_cases() -> list[ScriptCase]:
+    def t(name: str, regex: bool = False) -> ScriptText:
+        return ScriptText("pub_and_sub", name, 0, regex)
+
+    out = []
+    for arm, pub_args, listen, hosts in (("tcp", ("-m", "peer", "-e", RPC_TCP), (RPC_TCP,), HOSTS),
+                                         ("udp", ("-m", "peer", "-l", RPC_UDP), (RPC_TCP, RPC_UDP), ("linux",))):
+        pub = ScriptProc("pub", ex("z_pub"), pub_args + ("-n", "10"), t("z_pub_expected_status"))
+        sub = ScriptProc("sub", ex("z_sub"), ("-m", "client", "-e", RPC_TCP, "-n", "1"), t("z_sub_expected_status"),
+                         (t("z_sub_expected_pattern", True),))
+        for first, procs in (("pub_first", (pub, sub)), ("sub_first", (sub, pub))):
+            out.append(ScriptCase(
+                ROUTED_PEER_CLIENT, f"{arm}_{first}", "pair", procs, router=RouterPlan(listen=listen), hosts=hosts,
+                own_network="its router listens on the fixed port 7447 and the fixed group 224.0.0.123:7447",
+                delay_s=2.0, waits_for="pub",
+                quotes=((ROUTED_PEER_CLIENT, '/z_pub {pub_args} -n 10"'),
+                        (ROUTED_PEER_CLIENT, '/z_sub {sub_args} -n 1"'),
+                        (ROUTED_PEER_CLIENT, 'pub_args = f"-m peer -e {locator}"'),
+                        (ROUTED_PEER_CLIENT, 'sub_args = f"-m client -e {locator}"'),
+                        (ROUTED_PEER_CLIENT, 'pub_args = f"-m peer -l {udp_locator}"'),
+                        (ROUTED_PEER_CLIENT, 'sub_args = f"-m client -e {tcp_locator}"'),
+                        (PICO_CI, "routed_peer_client.py tcp/127.0.0.1:7447 udp/224.0.0.123:7447#iface=$IFACE"),
+                        (PICO_CI, "-l tcp/127.0.0.1:7447 -l udp/224.0.0.123:7447#iface=$IFACE"))))
+    return out
+
+
+# The calls of `memory_leak.py`'s main, in its order (`script_calls` holds this to its text).
+MEMORY_LEAK_CALLS = (
+    ("failure_mode", ("z_pub -m invalid",)),
+    ("pub_and_sub", ("z_pub -n 1", "z_sub -n 1")),
+    ("pub_and_sub", ("z_pub_attachment -n 1", "z_sub_attachment -n 1")),
+    ("pub_and_sub", ("z_pub -n 1 -a", "z_sub -n 1")),
+    ("query_and_queryable", ("z_get", "z_queryable -n 1")),
+    ("query_and_queryable", ("z_get_attachment -v Something", "z_queryable_attachment -n 1")),
+    ("query_and_queryable", ("z_querier -n 1", "z_queryable -n 1")),
+    ("query_and_queryable", ("z_get_liveliness", "z_liveliness -t 3")),
+    ("query_and_queryable", ("z_liveliness -t 1", "z_sub_liveliness -h -n 1")),
+)
+VALGRIND = ("valgrind", "--leak-check=full")
+
+
+def memory_leak_cases() -> list[ScriptCase]:
+    """Each call of the script's main, under valgrind. The script ignores SIGINT before it starts
+    anything, and its programs inherit that, so the SIGINT it sends ends nothing: each program is
+    waited for to end by itself (`stop` `none`), and only its leak report is read."""
+    leak = (ScriptText(None, "NO_LEAK_OUTPUT"),)
+
+    def proc(role: str, command: str) -> ScriptProc:
+        name, *args = command.split()
+        return ScriptProc(role, ex(name), tuple(args), None, leak, reads_err=True)
+
+    out = []
+    for i, (function, args) in enumerate(MEMORY_LEAK_CALLS, 1):
+        common = {"router": SCOUTED, "own_network": SCOUTING_OWN_NETWORK, "hosts": ("linux",), "bound_s": 180.0,
+                  "tool": VALGRIND, "stop": "none",
+                  "quotes": ((MEMORY_LEAK, 'VALGRIND_CMD = f"stdbuf -oL -eL valgrind --leak-check=full'),
+                             (MEMORY_LEAK, "signal.signal(signal.SIGINT, signal.SIG_IGN)"))}
+        name = f"{i:02d}_{function}"
+        if function == "failure_mode":
+            out.append(ScriptCase(MEMORY_LEAK, name, "alone", (proc("binary", args[0]),), **common))
+        elif function == "pub_and_sub":
+            out.append(ScriptCase(MEMORY_LEAK, name, "pair", (proc("sub", args[1]), proc("pub", args[0])),
+                                  delay_s=2.0, waits_for="pub", after_s=2.0, **common))
+        else:
+            out.append(ScriptCase(MEMORY_LEAK, name, "pair", (proc("queryable", args[1]), proc("query", args[0])),
+                                  delay_s=2.0, waits_for="query", after_s=5.0, **common))
+    return out
+
+
+def fragment_cases() -> list[ScriptCase]:
+    def t(name: str) -> ScriptText:
+        return ScriptText("check_output", name)
+
+    def pair(args: tuple[str, ...]) -> tuple[ScriptProc, ...]:
+        return (ScriptProc("rx", "tests/z_test_fragment_rx.c", args, t("z_rx_expected_status"),
+                           (t("z_rx_expected_output"),)),
+                ScriptProc("tx", "tests/z_test_fragment_tx.c", args, t("z_tx_expected_status"),
+                           (t("z_tx_expected_output"),)))
+
+    common = {"delay_s": 2.0, "waits_for": "tx", "after_s": 1.0, "stop": "q",
+              "quotes": ((FRAGMENT, 'z_rx_process.stdin.write("q\\n")'),)}
+    return [
+        ScriptCase(FRAGMENT, "client", "pair", pair(()), router=RouterPlan(listen=("tcp/0.0.0.0:7447",)),
+                   own_network=FIXED_ROUTER, **common),
+        ScriptCase(FRAGMENT, "peer", "pair", pair(("1",)), hosts=("linux",),
+                   own_network="its peers join the fixed group udp/224.0.0.224:7447 on lo", **common),
+    ]
+
+
+# The calls of `connection_restore.py`'s main, in its order, each with the client commands it names
+# and its timeout (`script_calls` holds this to its text; the router command it passes first is the
+# script's one router, `RESTORE_ROUTER`).
+RESTORE_CALLS = (
+    ("test_connection_drop", ("ACTIVE_CLIENT_COMMAND", 15)),
+    ("test_connection_drop", ("PASSIVE_CLIENT_COMMAND", 15)),
+    ("test_connection_drop", ("ACTIVE_CLIENT_COMMAND", 15)),
+    ("test_connection_drop", ("PASSIVE_CLIENT_COMMAND", 15)),
+    ("test_router_restart", ("ACTIVE_CLIENT_COMMAND", 8)),
+    ("test_router_restart", ("PASSIVE_CLIENT_COMMAND", 8)),
+    ("test_router_restart", ("ACTIVE_CLIENT_COMMAND", 15)),
+    ("test_router_restart", ("PASSIVE_CLIENT_COMMAND", 15)),
+    ("test_pub_sub_survive_router_restart", ("ACTIVE_CLIENT_COMMAND", "PASSIVE_CLIENT_COMMAND", 8)),
+    ("test_pub_before_restart_then_new_sub", ("ACTIVE_CLIENT_COMMAND", "PASSIVE_CLIENT_COMMAND", 8)),
+    ("test_liveliness_drop", ("LIVELINESS_CLIENT_COMMAND", "LIVELINESS_SUB_CLIENT_COMMAND")),
+)
+# The router and the proxy in front of it, on the ports the script fixes; every client dials the proxy.
+RESTORE_ROUTER_PORT = 7447
+RESTORE_PROXY_PORT = 7448
+RESTORE_DIAL = f"tcp/127.0.0.1:{RESTORE_PROXY_PORT}"
+RESTORE_ROUTER = RouterPlan(listen=(f"tcp/0.0.0.0:{RESTORE_ROUTER_PORT}",), scouting=False)
+RESTORE_COMMANDS = {
+    "ACTIVE_CLIENT_COMMAND": ("z_pub", ("-e", RESTORE_DIAL)),
+    "PASSIVE_CLIENT_COMMAND": ("z_sub", ("-e", RESTORE_DIAL)),
+    "LIVELINESS_CLIENT_COMMAND": ("z_liveliness", ("-e", RESTORE_DIAL)),
+    "LIVELINESS_SUB_CLIENT_COMMAND": ("z_sub_liveliness", ("-h", "-e", RESTORE_DIAL)),
+}
+# The values of the script's text its restore cases read at play: its waits and the lines it waits for.
+RESTORE_CONSTANTS = ("WAIT_MESSAGE_TIMEOUT_S", "ROUTER_INIT_TIMEOUT_S", "SUBSCRIBER_RECEIVE_MESSAGES",
+                     "LIVELINESS_TOKEN_ALIVE_MESSAGES", "LIVELINESS_TOKEN_DROP_MESSAGES", "ROUTER_ERROR_MESSAGE")
+# The roles of each test's commands, in the order the script passes them.
+RESTORE_ROLES = {
+    "test_connection_drop": ("client",),
+    "test_router_restart": ("client",),
+    "test_pub_sub_survive_router_restart": ("pub", "sub"),
+    "test_pub_before_restart_then_new_sub": ("pub", "sub"),
+    "test_liveliness_drop": ("token", "watcher"),
+}
+
+
+def restore_cases() -> list[ScriptCase]:
+    """Each call of the script's main. The script reads its clients' connection state from
+    zenoh-pico's own debug lines (`Z_OPEN(Ack)`, `Closing session because it has expired`, `write
+    filter state`), which are zenoh-pico's internals and not its API: a drop-in prints none of them.
+    Here the same moments are read from the router, the stock zenohd both libraries talk to: a
+    session opened is its `New transport opened`, one ended its `Closing transport with peer`, and
+    the write filter is read by what it lets through, the samples a subscriber receives. Every pause
+    and wait of the script is kept."""
+    quotes = tuple((RESTORE, f"{command} = STDBUF_CMD + [f'{{DIR_EXAMPLES}}/{name}', "
+                    + ", ".join(f"'{a}'" for a in args[:-1]) + (", " if args[:-1] else "")
+                    + "f'tcp/127.0.0.1:{ZENOH_PORT}']")
+                   for command, (name, args) in RESTORE_COMMANDS.items())
+    quotes += ((RESTORE, "ROUTER_ARGS = ['-l', f'tcp/0.0.0.0:{ROUTER_PORT}', '--no-multicast-scouting']"),
+               (RESTORE, '"type": "timeout"'), (RESTORE, '"attributes": {"timeout": 0}'),
+               (RESTORE, "time.sleep(15)"))
+    out = []
+    for i, (test, args) in enumerate(RESTORE_CALLS, 1):
+        commands = [a for a in args if isinstance(a, str)]
+        timeout = next((float(a) for a in args if not isinstance(a, str)), 0.0)
+        procs = tuple(ScriptProc(role, ex(RESTORE_COMMANDS[c][0]), RESTORE_COMMANDS[c][1])
+                      for role, c in zip(RESTORE_ROLES[test], commands))
+        out.append(ScriptCase(RESTORE, f"{i:02d}_{test[len('test_'):]}", "restore", procs, router=RESTORE_ROUTER,
+                              own_network="its router and its proxy listen on the fixed ports 7447 and 7448",
+                              bound_s=300.0, test=test, timeout_s=timeout, quotes=quotes))
+    return out
+
+
+# zenoh-pico's test scripts not played, each with its reason.
+SCRIPTS_NOT_PLAYED = {
+    "tests/api.sh": "the runner of the routed API tests; the scenarios of the `tests` set play it, each test beside "
+                    "a router with its locator as `argv[1]`",
+    "tests/multicast.sh": "no CMake target or CI job of zenoh-pico runs it at the pin, so it names no program to run; "
+                          "the multicast peer test it was written for is played alone, as upstream's "
+                          "`multicast_peer_test` job runs it",
+    "tests/raweth.py": "a program of the raw Ethernet link, which the library run here does not carry",
+    "tests/single_thread.py": _SINGLE_THREAD,
+    "tests/tls_verify.sh": _TLS,
+}
+
+
+def script_population(pico: pathlib.Path) -> set[str]:
+    """zenoh-pico's test scripts: every Python and shell file of `tests/`."""
+    tests = pico / "tests"
+    return {p.relative_to(pico).as_posix() for p in tests.glob("*") if p.suffix in (".py", ".sh")} \
+        if tests.is_dir() else set()
+
+
+SCRIPT_TREES: dict[str, ast.Module] = {}
+
+
+def script_tree(pico: pathlib.Path, script: str) -> ast.Module:
+    """The script's text parsed, once."""
+    key = str(pico / script)
+    if key not in SCRIPT_TREES:
+        try:
+            SCRIPT_TREES[key] = ast.parse((pico / script).read_text(encoding="utf-8"))
+        except (OSError, SyntaxError) as err:
+            raise Refusal(f"{script} cannot be read as Python: {err}") from None
+    return SCRIPT_TREES[key]
+
+
+def script_constant(pico: pathlib.Path, script: str, ref: ScriptText):
+    """The value `ref` names in the script's text; refused when the text has no such value."""
+    tree = script_tree(pico, script)
+    if ref.function is None:
+        scope = tree.body
+    else:
+        found = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == ref.function]
+        if not found:
+            raise Refusal(f"{script} has no function {ref.function}")
+        scope = list(ast.walk(found[0]))
+    assigns = sorted((n for n in scope if isinstance(n, ast.Assign)
+                      and any(isinstance(t, ast.Name) and t.id == ref.name for t in n.targets)),
+                     key=lambda n: (n.lineno, n.col_offset))
+    where = f"{script}{'' if ref.function is None else ' ' + ref.function}"
+    if len(assigns) <= ref.index:
+        raise Refusal(f"{where} assigns {ref.name} {len(assigns)} time(s), and the case reads assignment {ref.index}")
+    value = assigns[ref.index].value
+    if ref.regex:
+        if not (isinstance(value, ast.Call) and isinstance(value.func, ast.Attribute) and value.func.attr == "compile"
+                and value.args):
+            raise Refusal(f"{where} does not assign {ref.name} a compiled pattern")
+        value = value.args[0]
+    try:
+        return ast.literal_eval(value)
+    except ValueError:
+        raise Refusal(f"{where} assigns {ref.name} a value that is not a literal") from None
+
+
+def script_calls(pico: pathlib.Path, script: str, functions: set[str]) -> list[tuple[str, tuple]]:
+    """The calls of the named functions in the script's text, in its order, each argument its literal
+    or the name it passes; a first argument named `router_command` (the one router) is left out."""
+    calls = sorted((n for n in ast.walk(script_tree(pico, script)) if isinstance(n, ast.Call)
+                    and isinstance(n.func, ast.Name) and n.func.id in functions),
+                   key=lambda n: (n.lineno, n.col_offset))
+    out = []
+    for call in calls:
+        args = []
+        for arg in call.args:
+            args.append(arg.id if isinstance(arg, ast.Name) else ast.literal_eval(arg))
+        if args and args[0] == "router_command":
+            args = args[1:]
+        out.append((call.func.id, tuple(args)))
+    return out
+
+
+def shell_locators(pico: pathlib.Path) -> tuple[str, ...]:
+    """The first `LOCATORS=` of `routed.sh`, the one without its TLS arm."""
+    found = re.search(r'(?m)^LOCATORS="([^"$]*)"$', (pico / ROUTED).read_text(encoding="utf-8"))
+    if found is None:
+        raise Refusal(f"{ROUTED} sets no LOCATORS")
+    return tuple(found.group(1).split())
+
+
+def expected_statuses(value) -> tuple[int | None, ...]:
+    """A status the script holds a program to, as this runner reads one: an exit byte, or None for
+    the SIGINT the script stopped it with."""
+    values = value if isinstance(value, (list, tuple)) else [value]
+    return tuple(None if v == SCRIPT_SIGINT else (v & 0xFF if v >= 0 else v) for v in values)
+
+
+@dataclass
+class Want:
+    """What a script case holds one of its processes to, read out of the script."""
+
+    statuses: tuple[int | None, ...] | None
+    contains: tuple[str, ...]
+    patterns: tuple[str, ...]
+    normalise: tuple[tuple[str, str], ...]
+    quiet: bool
+    reads_err: bool
+
+
+def wants_of(pico: pathlib.Path, case: ScriptCase) -> dict[str, Want]:
+    """Each process's expectations, read from the script's text; refused when the text has moved."""
+    out = {}
+    for proc in case.procs:
+        if isinstance(proc.status, ScriptText):
+            statuses = expected_statuses(script_constant(pico, case.script, proc.status))
+        elif isinstance(proc.status, int):
+            statuses = expected_statuses(proc.status)
+        else:
+            statuses = None
+        contains = tuple(script_constant(pico, case.script, t) for t in proc.texts if not t.regex)
+        patterns = tuple(script_constant(pico, case.script, t) for t in proc.texts if t.regex)
+        for value in contains + patterns:
+            if not isinstance(value, str) or not value:
+                raise Refusal(f"{case.id}: an output the script expects is not a text")
+        out[proc.role] = Want(statuses, contains, patterns, proc.normalise, proc.quiet, proc.reads_err)
+    return out
+
+
+def script_findings_of(case: ScriptCase, records: list[Record], wants: dict[str, Want]) -> list[str]:
+    """Why a played pair or lone case did not hold to its script; empty when it did."""
+    why = []
+    for rec in records:
+        want = wants[rec.role]
+        marker = next((m for m in STUB_MARKERS if m in rec.text), None)
+        if marker is not None:
+            why.append(f"the {rec.role} compiled to its stub main (it printed '{marker}')")
+        if want.statuses is not None and rec.status not in want.statuses:
+            shown = "was stopped" if rec.status is None else f"exited {rec.status}"
+            wanted = " or ".join("stopped" if s is None else str(s) for s in want.statuses)
+            why.append(f"the {rec.role} {shown}, where the script expects {wanted}")
+        text = rec.err if want.reads_err else rec.text
+        for pattern, replacement in want.normalise:
+            text = re.sub(pattern, replacement, text)
+        for expected in want.contains:
+            if expected not in text:
+                why.append(f"the {rec.role} did not print what the script expects, from "
+                           f"'{expected.splitlines()[0]}' on")
+        for pattern in want.patterns:
+            if not re.search(pattern, text):
+                why.append(f"the {rec.role} printed no line matching /{pattern}/")
+        if want.quiet and rec.err.strip():
+            why.append(f"the {rec.role} wrote to its standard error, which the script holds empty: "
+                       f"{rec.err.strip().splitlines()[0]}")
+    return why
+
+
+def script_cases() -> list[ScriptCase]:
+    return (attachment_cases() + modularity_cases() + no_router_cases() + routed_cases()
+            + routed_peer_client_cases() + memory_leak_cases() + fragment_cases() + restore_cases())
+
+
+SCRIPT_CASES = script_cases()
+SCRIPT_BY_ID = {case.id: case for case in SCRIPT_CASES}
+
+
+def script_findings(pico: pathlib.Path) -> list[str]:
+    """Where the script cases disagree with the vendored scripts, the program table or each other."""
+    findings = []
+    played = {case.script for case in SCRIPT_CASES}
+    population = script_population(pico)
+    for path in sorted(population - played - set(SCRIPTS_NOT_PLAYED)):
+        findings.append(f"{path} is a script of zenoh-pico that is neither played nor left out with a reason")
+    for path in sorted(played & set(SCRIPTS_NOT_PLAYED)):
+        findings.append(f"{path} is played and left out at once")
+    for path in sorted((played | set(SCRIPTS_NOT_PLAYED)) - population):
+        findings.append(f"{path} is named here and is no script of zenoh-pico at the pin")
+    if len(SCRIPT_BY_ID) != len(SCRIPT_CASES):
+        findings.append("two script cases share an id")
+    for case in SCRIPT_CASES:
+        roles = [proc.role for proc in case.procs]
+        if len(set(roles)) != len(roles):
+            findings.append(f"{case.id}: two processes share a role")
+        for proc in case.procs:
+            if proc.program not in PROGRAMS:
+                findings.append(f"{case.id}: {proc.program} is not a program of the table")
+            elif any(PROGRAMS[proc.program].set not in HOST_SETS[host] for host in case.hosts):
+                findings.append(f"{case.id}: plays on a host that does not compile {proc.program}")
+        if case.kind not in ("alone", "pair", "restore"):
+            findings.append(f"{case.id}: kind {case.kind} is no way a case plays")
+        if case.kind == "alone" and len(case.procs) != 1:
+            findings.append(f"{case.id}: alone with {len(case.procs)} processes")
+        if case.kind == "pair" and (len(case.procs) != 2 or case.waits_for not in roles
+                                    or case.stop not in ("sigint", "q", "none")):
+            findings.append(f"{case.id}: a pair is two processes, one it waits for and a stop of sigint, q or none")
+        if case.kind == "restore" and (case.test not in RESTORE_ROLES or case.router is None):
+            findings.append(f"{case.id}: a restore case names a test of the script and has its router")
+        if not case.hosts or not set(case.hosts) <= set(HOSTS):
+            findings.append(f"{case.id}: plays on {', '.join(case.hosts) or 'no host'}")
+        names_iface = any(IFACE in a for proc in case.procs for a in proc.args) or (
+            case.router is not None and any(IFACE in loc for loc in case.router.listen))
+        if names_iface and case.hosts != ("linux",):
+            findings.append(f"{case.id}: names a multicast interface, which this runner finds on Linux alone")
+        if case.router is not None and case.router.found_by_scout and case.own_network != SCOUTING_OWN_NETWORK:
+            findings.append(f"{case.id}: a program finds its router by scouting, so it needs a network of its own")
+        for path, text in case.quotes:
+            try:
+                if text not in (pico / path).read_text(encoding="utf-8"):
+                    findings.append(f"{case.id}: {path} no longer has the text the case copies: {text}")
+            except OSError:
+                findings.append(f"{case.id}: {path} cannot be read")
+        try:
+            wants_of(pico, case)
+        except Refusal as err:
+            findings.append(f"{case.id}: {err}")
+    checks = (
+        (lambda: script_constant(pico, NO_ROUTER, ScriptText("test_all", "binaries")) == list(NO_ROUTER_PROGRAMS),
+         f"{NO_ROUTER} runs other programs than NO_ROUTER_PROGRAMS"),
+        (lambda: shell_locators(pico) == tuple(loc for _, loc in ROUTED_LOCATORS),
+         f"{ROUTED} names other locators than ROUTED_LOCATORS"),
+        (lambda: script_calls(pico, MEMORY_LEAK, {"failure_mode", "pub_and_sub", "query_and_queryable"})
+         == list(MEMORY_LEAK_CALLS), f"{MEMORY_LEAK}'s main makes other calls than MEMORY_LEAK_CALLS"),
+        (lambda: script_calls(pico, RESTORE, set(RESTORE_ROLES)) == list(RESTORE_CALLS),
+         f"{RESTORE}'s main makes other calls than RESTORE_CALLS"),
+        (lambda: script_constant(pico, RESTORE, ScriptText(None, "ROUTER_PORT")) == str(RESTORE_ROUTER_PORT)
+         and script_constant(pico, RESTORE, ScriptText(None, "ZENOH_PORT")) == str(RESTORE_PROXY_PORT),
+         f"{RESTORE} fixes other ports than 7447 and 7448"),
+        (lambda: all(script_constant(pico, RESTORE, ScriptText(None, name)) not in (None, "", [], 0)
+                     for name in RESTORE_CONSTANTS), f"{RESTORE} lacks a value its restore cases read"),
+    )
+    for check, finding in checks:
+        try:
+            if not check():
+                findings.append(finding)
+        except (Refusal, OSError, ValueError) as err:
+            findings.append(f"{finding} ({err})")
+    return findings
 
 
 # ---------------------------------------------------------------------------
@@ -703,13 +1342,15 @@ def order_of(sc: Scenario) -> list[tuple[str, Proc]]:
 @dataclass
 class Record:
     """What one process of a scenario did: its last start's output, its exit status (None when it
-    was stopped while it still ran) and how many times it was started."""
+    was stopped while it still ran) and how many times it was started; `err` is its standard error
+    when it was read apart from its output (a script that holds a program to a quiet one), else empty."""
 
     role: str
     proc: Proc
     status: int | None
     text: str
     starts: int = 1
+    err: str = ""
 
 
 def witness_pattern(pattern: str, port: int | None) -> str:
@@ -746,27 +1387,32 @@ def tail(text: str, lines: int = TAIL_LINES) -> str:
     return "\n".join(text.splitlines()[-lines:])
 
 
-def diagnostics(sc: Scenario, tag: str, records: list[Record], router_log: str | None) -> str:
+def diagnostics(sc: Scenario | ScriptCase, tag: str, records: list[Record], router_log: str | None) -> str:
     """What a line that is not a pass is read with: the last lines each process of the play printed
-    (its standard output and error, as one stream), and the router's."""
+    (its standard output and error, as one stream, or apart when a script reads them apart), and the
+    router's."""
     parts = [f"--- {rec.role} {rec.proc.program} ({sc.id}, {tag}, start {rec.starts}, "
              f"{'stopped' if rec.status is None else f'exit {rec.status}'}): its last {TAIL_LINES} lines\n"
-             f"{tail(rec.text)}" for rec in records]
+             f"{tail(rec.text)}" + (f"\n--- its standard error: its last {TAIL_LINES} lines\n{tail(rec.err)}"
+                                    if rec.err else "") for rec in records]
     if router_log is not None:
         parts.append(f"--- zenohd ({sc.id}, {tag}): its last {TAIL_LINES} lines\n{tail(router_log)}")
     return "\n".join(parts)
 
 
-def selected(host: str, sets: list[str] | None, only: list[str] | None) -> list[Scenario]:
-    """The scenarios a run on `host` plays: those of the sets it names (every set of the host when
-    none), narrowed to the ids `only` names; a set the host does not run and an unknown id are
-    refused."""
+def selected(host: str, sets: list[str] | None, only: list[str] | None) -> list[Scenario | ScriptCase]:
+    """The scenarios and script cases a run on `host` plays: those of the sets it names (every set of
+    the host when none) that play on the host, narrowed to the ids `only` names; a set the host does
+    not run and an unknown id are refused."""
     host_sets = HOST_SETS[host]
     chosen = list(host_sets) if not sets else sets
     for s in chosen:
         if s not in host_sets:
             raise Refusal(f"a {host} host does not run the set {s} (it runs {', '.join(host_sets)})")
-    out = [sc for sc in SCENARIOS if PROGRAMS[sc.subject.program].set in chosen]
+    out: list[Scenario | ScriptCase] = [sc for sc in SCENARIOS
+                                        if PROGRAMS[sc.subject.program].set in chosen and host in sc.hosts]
+    if SCRIPTS in chosen:
+        out += [case for case in SCRIPT_CASES if host in case.hosts]
     if only:
         known = {sc.id for sc in out}
         unknown = sorted(set(only) - known)
@@ -821,6 +1467,11 @@ def scenario_findings(sc: Scenario) -> list[str]:
     if sc.router_port is not None and sc.own_network is None:
         findings.append(f"{sc.id}: fixes its router's port and does not need a network of its own, where another "
                         "process may hold that port")
+    if not sc.hosts or not set(sc.hosts) <= set(HOSTS):
+        findings.append(f"{sc.id}: plays on {', '.join(sc.hosts) or 'no host'}, not on hosts of {', '.join(HOSTS)}")
+    elif any(PROGRAMS[proc.program].set not in HOST_SETS[host] for host in sc.hosts for proc in procs
+             if proc.program in PROGRAMS):
+        findings.append(f"{sc.id}: plays on a host that does not compile one of its programs")
     return findings
 
 
@@ -844,7 +1495,7 @@ def table_findings(pico: pathlib.Path) -> list[str]:
     for path in sorted(PROGRAMS):
         if subjects.get(path, 0) != 1:
             findings.append(f"{path} is the subject of {subjects.get(path, 0)} scenarios, not one")
-    return findings
+    return findings + script_findings(pico)
 
 
 # ---------------------------------------------------------------------------
@@ -894,10 +1545,13 @@ class Linux:
         exe = work / program.name
         # pico's own build compiles every example and test as C11 with the compiler's extensions
         # (`set(CMAKE_C_STANDARD 11)`, the examples' `C_STANDARD 11` property), which its Unix
-        # header relies on.
-        cmd = (["cc", "-std=gnu11", "-DZENOH_LINUX", "-pthread"] + [f"-I{d}" for d in includes]
-               + [f"-D{d}" for d in defines] + [str(src)] + [str(x) for x in extra]
-               + ["-o", str(exe)] + lib.link)
+        # header relies on; a C++ program as C++11 with them (`cxx_std_11` of `tests/cpp`), the
+        # harness units beside it compiled as C++ too, which their text is written to be.
+        compiler, std, lang = (("c++", "-std=gnu++11", ["-x", "c++"]) if program.cxx
+                               else ("cc", "-std=gnu11", []))
+        cmd = ([compiler, std, "-DZENOH_LINUX", "-pthread"] + [f"-I{d}" for d in includes]
+               + [f"-D{d}" for d in defines] + lang + [str(src)] + [str(x) for x in extra]
+               + (["-x", "none"] if lang else []) + ["-o", str(exe)] + lib.link)
         built = subprocess.run(cmd, cwd=work, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                encoding="utf-8", errors="replace")
         if built.returncode != 0:
@@ -938,8 +1592,11 @@ class Windows:
         exe = work / f"{program.name}.exe"
         # zenoh-pico's Windows build is C11 with `ZENOH_WINDOWS` (`cl_script` gives both); the C11
         # atomics of the throughput and latency programs are behind their own switch; `/MD` is the C
-        # runtime zenoh-pico's own DLL is built against; the programs' text is UTF-8.
-        words = (["/MD", "/utf-8", "/experimental:c11atomics"] + [f'/I"{d}"' for d in includes]
+        # runtime zenoh-pico's own DLL is built against; the programs' text is UTF-8. A C++ program is
+        # compiled as C++14, the oldest standard cl names, with the exceptions model CMake gives it;
+        # the harness units beside it stay C, by their extension.
+        language = ["/EHsc", "/std:c++14"] if program.cxx else ["/experimental:c11atomics"]
+        words = (["/MD", "/utf-8"] + language + [f'/I"{d}"' for d in includes]
                  + [f'"{src}"'] + [f'"{u}"' for u in units_of(program, lib)] + [f'"{x}"' for x in lib.link]
                  + [f'/Fe:"{exe}"'])
         if not pwp.run_cl(self.vs, self.vcvars, work, program.name, " ".join(words)) or not exe.is_file():
@@ -1111,6 +1768,15 @@ def free_port() -> int:
         return s.getsockname()[1]
 
 
+def listen_port(listen: tuple[str, ...]) -> int:
+    """The port of the first TCP listener of `listen` (0 when it names none)."""
+    for locator in listen:
+        found = re.fullmatch(r"tcp/.*:(\d+)(?:#.*)?", locator)
+        if found:
+            return int(found.group(1))
+    return 0
+
+
 def accepts(port: int) -> bool:
     try:
         with socket.create_connection(("127.0.0.1", port), timeout=1.0):
@@ -1132,23 +1798,34 @@ class Router:
     scout with carries a locator a client can dial (on the loopback form alone it answers with
     none), its multicast scouting as its defaults have it. `scouting` says whether its scout
     listener came up: a host whose group cannot be joined still routes, and only the scenarios that
-    scout are then not measured."""
+    scout are then not measured. A script that names its router's listeners (`listen`, and its
+    multicast scouting off when the script turns it off) gets exactly those, up once zenohd logged
+    each of them added."""
 
-    def __init__(self, zenohd: pathlib.Path, work: pathlib.Path, scouts: bool, port: int | None = None):
+    def __init__(self, zenohd: pathlib.Path, work: pathlib.Path, scouts: bool, port: int | None = None,
+                 listen: tuple[str, ...] = (), scouting: bool = True, log_name: str = "zenohd.log"):
         # A scenario whose programs write the router's port in their text names it; any other gets
         # a free one.
-        self.port = port if port is not None else free_port()
-        self.log = work / "zenohd.log"
+        self.port = port if port is not None else (listen_port(listen) if listen else free_port())
+        self.log = work / log_name
         self.out = open(self.log, "wb")
-        self.proc = subprocess.Popen([str(zenohd), "-l", f"tcp/0.0.0.0:{self.port}", "--rest-http-port", "none"],
+        words = [w for locator in listen for w in ("-l", locator)] if listen else ["-l", f"tcp/0.0.0.0:{self.port}"]
+        if not scouting:
+            words.append("--no-multicast-scouting")
+        self.proc = subprocess.Popen([str(zenohd), *words, "--rest-http-port", "none"],
                                      stdout=self.out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                                      env={**os.environ, "RUST_LOG": ROUTER_LOG})
+
+        def up() -> bool:
+            return self.text().count(ROUTER_LISTENING) >= len(listen) if listen else accepts(self.port)
+
         deadline = time.monotonic() + ROUTER_READY_S
-        while time.monotonic() < deadline and self.proc.poll() is None and not accepts(self.port):
+        while time.monotonic() < deadline and self.proc.poll() is None and not up():
             time.sleep(POLL_S)
-        if self.proc.poll() is not None or not accepts(self.port):
+        if self.proc.poll() is not None or not up():
             self.stop()
-            raise RouterDown(f"zenohd did not accept on {self.port} within {ROUTER_READY_S:.0f} s", self.text())
+            where = ", ".join(listen) if listen else f"port {self.port}"
+            raise RouterDown(f"zenohd did not listen on {where} within {ROUTER_READY_S:.0f} s", self.text())
         # The scout listener is logged once the group socket is bound and joined; only a scenario
         # that scouts waits for it.
         while (scouts and time.monotonic() < deadline and self.proc.poll() is None
@@ -1167,6 +1844,18 @@ class Router:
         if self.proc.poll() is None:
             self.proc.kill()
             self.proc.wait()
+        self.out.close()
+
+    def terminate(self) -> None:
+        """Ended as a script ends its router: asked to end (SIGTERM; a Windows process is killed),
+        and killed when it has not ended within the script's grace."""
+        if self.proc.poll() is None:
+            self.proc.terminate()
+            try:
+                self.proc.wait(timeout=GRACE_S + 2.0)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+                self.proc.wait()
         self.out.close()
 
 
@@ -1276,24 +1965,28 @@ def play(sc: Scenario, exes: dict[str, pathlib.Path], router: Router | None, wor
 
 @dataclass
 class PlayResult:
-    """What one play of a scenario gave: why it measured nothing (empty when it played), what each
-    process did, the router's port and what the router printed (None: no router)."""
+    """What one play of a scenario or a script case gave: why it measured nothing (empty when it
+    played), what each process did, the router's port and what the router printed (None: no
+    router), and, for a script case, why the script's own checks did not hold (empty when they did)."""
 
     unmeasured: str
     records: list[Record]
     port: int | None
     router_log: str | None
+    findings: list[str] = field(default_factory=list)
 
     def to_json(self) -> dict:
         return {"unmeasured": self.unmeasured, "port": self.port, "router_log": self.router_log,
-                "records": [{"role": r.role, "status": r.status, "text": r.text, "starts": r.starts}
-                            for r in self.records]}
+                "findings": self.findings,
+                "records": [{"role": r.role, "program": r.proc.program, "args": list(r.proc.args),
+                             "ends": r.proc.ends, "ready": r.proc.ready, "status": r.status, "text": r.text,
+                             "starts": r.starts, "err": r.err} for r in self.records]}
 
     @staticmethod
-    def from_json(doc: dict, sc: Scenario) -> PlayResult:
-        procs = dict(order_of(sc))
-        records = [Record(r["role"], procs[r["role"]], r["status"], r["text"], r["starts"]) for r in doc["records"]]
-        return PlayResult(doc["unmeasured"], records, doc["port"], doc["router_log"])
+    def from_json(doc: dict) -> PlayResult:
+        records = [Record(r["role"], Proc(r["program"], tuple(r["args"]), r["ends"], r["ready"]), r["status"],
+                          r["text"], r["starts"], r["err"]) for r in doc["records"]]
+        return PlayResult(doc["unmeasured"], records, doc["port"], doc["router_log"], list(doc["findings"]))
 
 
 def play_scenario(sc: Scenario, exes: dict[str, pathlib.Path], zenohd: pathlib.Path, work: pathlib.Path) -> PlayResult:
@@ -1318,11 +2011,11 @@ def play_scenario(sc: Scenario, exes: dict[str, pathlib.Path], zenohd: pathlib.P
                       router.text() if router is not None else None)
 
 
-def play_sandboxed(sc: Scenario, exes: dict[str, pathlib.Path], zenohd: pathlib.Path,
+def play_sandboxed(sc: Scenario | ScriptCase, exes: dict[str, pathlib.Path], zenohd: pathlib.Path,
                    work: pathlib.Path) -> PlayResult:
-    """The scenario played once inside a namespace sandbox of its own: this script again, under
-    `netns-sandbox.sh`, with `--play`, its router and its processes all in the one namespace, and
-    what it gave read back from the file it writes."""
+    """The scenario or script case played once inside a namespace sandbox of its own: this script
+    again, under `netns-sandbox.sh`, with `--play`, its routers and its processes all in the one
+    namespace, and what it gave read back from the file it writes."""
     spec = work / "play.json"
     result = work / "played.json"
     spec.write_text(json.dumps({"scenario": sc.id, "exes": {role: str(exe) for role, exe in exes.items()},
@@ -1338,17 +2031,456 @@ def play_sandboxed(sc: Scenario, exes: dict[str, pathlib.Path], zenohd: pathlib.
     if not result.is_file():
         return PlayResult(f"the namespace sandbox ended {done.returncode} and wrote no result\n{tail(done.stdout)}",
                           [], None, None)
-    return PlayResult.from_json(json.loads(result.read_text(encoding="utf-8")), sc)
+    return PlayResult.from_json(json.loads(result.read_text(encoding="utf-8")))
 
 
 def cmd_play(spec_path: pathlib.Path) -> int:
-    """Inside the sandbox: play the scenario a spec names and write what it gave."""
+    """Inside the sandbox: play the scenario or script case a spec names and write what it gave."""
     spec = json.loads(spec_path.read_text(encoding="utf-8"))
-    sc = SCENARIO_BY_ID[spec["scenario"]]
     exes = {role: pathlib.Path(exe) for role, exe in spec["exes"].items()}
-    played = play_scenario(sc, exes, pathlib.Path(spec["zenohd"]), pathlib.Path(spec["work"]))
+    zenohd, work = pathlib.Path(spec["zenohd"]), pathlib.Path(spec["work"])
+    if spec["scenario"] in SCRIPT_BY_ID:
+        played = play_script(SCRIPT_BY_ID[spec["scenario"]], exes, zenohd, work)
+    else:
+        played = play_scenario(SCENARIO_BY_ID[spec["scenario"]], exes, zenohd, work)
     pathlib.Path(spec["result"]).write_text(json.dumps(played.to_json()), encoding="utf-8")
     return 0
+
+
+# ---------------------------------------------------------------------------
+# Playing a script case
+# ---------------------------------------------------------------------------
+
+# How long a program a case stopped is given to end before it is killed, the script itself waiting
+# on it with no bound.
+SCRIPT_STOP_S = 10.0
+
+
+def script_status(rc: int | None, forced: bool) -> int | None:
+    """A program's status as a script case reads it: None while it runs, when it was killed, or when
+    it ended on the SIGINT it was sent; else its exit byte (a Windows exit code is a 32-bit word)."""
+    if rc is None or forced:
+        return None
+    if rc < 0:
+        return None if rc == SCRIPT_SIGINT else rc
+    return rc & 0xFF
+
+
+class ScriptRun:
+    """One program a script case starts: its standard output and its standard error each to a file
+    of its own, as the script reads them apart; its standard input a pipe the case may write to; under
+    the case's host tool when it has one."""
+
+    def __init__(self, proc: ScriptProc, exe: pathlib.Path, args: tuple[str, ...], tool: tuple[str, ...],
+                 work: pathlib.Path, start: int = 1):
+        self.proc = proc
+        self.args = args
+        self.out_path = work / f"{proc.role}-{start}.out"
+        self.err_path = work / f"{proc.role}-{start}.err"
+        self.out = open(self.out_path, "wb")
+        self.err = open(self.err_path, "wb")
+        self.popen = subprocess.Popen([*tool, str(exe), *args], cwd=exe.parent, stdin=subprocess.PIPE,
+                                      stdout=self.out, stderr=self.err)
+        self.forced = False
+
+    def text(self) -> str:
+        return normalized(self.out_path.read_bytes())
+
+    def err_text(self) -> str:
+        return normalized(self.err_path.read_bytes())
+
+    def running(self) -> bool:
+        return self.popen.poll() is None
+
+    def kill(self) -> None:
+        if self.popen.poll() is None:
+            self.forced = True
+            self.popen.kill()
+        self.popen.wait()
+
+    def end(self, deadline: float) -> bool:
+        """Waited for to end by itself until the deadline, then killed; whether it ended by itself."""
+        try:
+            self.popen.wait(timeout=max(0.0, deadline - time.monotonic()))
+            return True
+        except subprocess.TimeoutExpired:
+            self.kill()
+            return False
+
+    def stop(self, how: str) -> None:
+        """Stopped as the script stops it: `q` written to its standard input, or SIGINT (a Windows
+        process has none, and is killed); killed when it has not ended `SCRIPT_STOP_S` later."""
+        if self.popen.poll() is not None:
+            return
+        if how == "q":
+            try:
+                self.popen.stdin.write(b"q\n")
+                self.popen.stdin.flush()
+            except OSError:
+                pass
+        elif os.name == "nt":
+            self.kill()
+            return
+        else:
+            self.popen.send_signal(signal.SIGINT)
+        try:
+            self.popen.wait(timeout=SCRIPT_STOP_S)
+        except subprocess.TimeoutExpired:
+            self.kill()
+
+    def close(self) -> None:
+        self.kill()
+        if self.popen.stdin is not None:
+            try:
+                self.popen.stdin.close()
+            except OSError:
+                pass
+        self.out.close()
+        self.err.close()
+
+    def record(self, start: int = 1) -> Record:
+        return Record(self.proc.role, Proc(self.proc.program, self.args), script_status(self.popen.poll(), self.forced),
+                      self.text(), start, self.err_text())
+
+
+def multicast_interface() -> str | None:
+    """The interface upstream's CI hands a multicast locator: the first one up and multicast capable
+    that is neither `lo` nor a container's (`ip -o link show`)."""
+    try:
+        listing = subprocess.run(["ip", "-o", "link", "show"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                 encoding="utf-8", errors="replace").stdout
+    except OSError:
+        return None
+    for line in listing.splitlines():
+        found = re.match(r"\d+: ([^:@ ]+)(?:@[^:]+)?: <([^>]*)>", line)
+        if found is None:
+            continue
+        name, flags = found.group(1), set(found.group(2).split(","))
+        if name != "lo" and not name.startswith(("docker", "veth")) and {"UP", "MULTICAST"} <= flags:
+            return name
+    return None
+
+
+class Proxy:
+    """The link fault of `connection_restore.py`: a TCP proxy from `listen` to `upstream` on the
+    loopback, which, blocked, drops every byte of every connection both ways and holds each open, as
+    the toxiproxy `timeout` toxic of timeout 0 the script sets on both streams does. A close of
+    either side is passed on, blocked or not, as that toxic passes it on; a connection the upstream
+    refuses is closed."""
+
+    def __init__(self, listen: int, upstream: int):
+        self.upstream = upstream
+        self.blocked = threading.Event()
+        self.closing = threading.Event()
+        self.lock = threading.Lock()
+        self.socks: list[socket.socket] = []
+        self.server = socket.create_server(("127.0.0.1", listen))
+        self.server.settimeout(POLL_S)
+        self.thread = threading.Thread(target=self.accept_loop, daemon=True)
+        self.thread.start()
+
+    def accept_loop(self) -> None:
+        while not self.closing.is_set():
+            try:
+                client, _ = self.server.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                return
+            client.settimeout(None)
+            try:
+                up = socket.create_connection(("127.0.0.1", self.upstream), timeout=2.0)
+                up.settimeout(None)
+            except OSError:
+                client.close()
+                continue
+            with self.lock:
+                self.socks += [client, up]
+            threading.Thread(target=self.pump, args=(client, up), daemon=True).start()
+
+    def pump(self, a: socket.socket, b: socket.socket) -> None:
+        try:
+            while not self.closing.is_set():
+                ready, _, _ = select.select([a, b], [], [], POLL_S)
+                for s in ready:
+                    data = s.recv(65536)
+                    if not data:
+                        return
+                    if not self.blocked.is_set():
+                        (b if s is a else a).sendall(data)
+        except OSError:
+            pass
+        finally:
+            a.close()
+            b.close()
+
+    def block(self) -> None:
+        self.blocked.set()
+
+    def unblock(self) -> None:
+        self.blocked.clear()
+
+    def close(self) -> None:
+        self.closing.set()
+        self.server.close()
+        with self.lock:
+            for s in self.socks:
+                s.close()
+        self.thread.join(timeout=2.0)
+
+
+class ScriptFailed(Exception):
+    """A check of a script case did not hold, where the script raises and ends its test."""
+
+
+# The router lines the restore cases read a client's session by: one opened, one closed.
+ROUTER_OPENED = "New transport opened between"
+ROUTER_CLOSED = "Closing transport with peer:"
+
+
+class RestorePlay:
+    """One test of `connection_restore.py`, played as the script plays it: the router started under
+    the proxy, the clients dialling the proxy, the link blocked and the router restarted with the
+    script's pauses and its waits (each its `WAIT_MESSAGE_TIMEOUT_S`, polled each second as it polls).
+    What the script reads from its clients' debug lines is read here from the router (`restore_cases`)."""
+
+    def __init__(self, case: ScriptCase, exes: dict[str, pathlib.Path], zenohd: pathlib.Path, work: pathlib.Path):
+        def constant(name: str):
+            if name not in RESTORE_CONSTANTS:
+                raise Refusal(f"{name} is not among the values of {RESTORE} the restore cases read")
+            return script_constant(PICO, RESTORE, ScriptText(None, name))
+
+        self.case = case
+        self.exes = exes
+        self.zenohd = zenohd
+        self.work = work
+        self.wait_s = float(constant("WAIT_MESSAGE_TIMEOUT_S"))
+        self.init_s = float(constant("ROUTER_INIT_TIMEOUT_S"))
+        self.received = tuple(constant("SUBSCRIBER_RECEIVE_MESSAGES"))
+        self.alive = tuple(constant("LIVELINESS_TOKEN_ALIVE_MESSAGES"))
+        self.dropped = tuple(constant("LIVELINESS_TOKEN_DROP_MESSAGES"))
+        self.router_error = constant("ROUTER_ERROR_MESSAGE")
+        self.routers: list[Router] = []
+        self.runs: dict[str, ScriptRun] = {}
+        self.procs = {proc.role: proc for proc in case.procs}
+        self.proxy: Proxy | None = None
+
+    def router_up(self) -> None:
+        plan = self.case.router
+        self.routers.append(Router(self.zenohd, self.work, False, listen=plan.listen, scouting=plan.scouting,
+                                   log_name=f"zenohd-{len(self.routers) + 1}.log"))
+        time.sleep(self.init_s)
+
+    def router_down(self) -> None:
+        self.routers[-1].terminate()
+
+    def start(self, role: str) -> None:
+        proc = self.procs[role]
+        self.runs[role] = ScriptRun(proc, self.exes[role], proc.args, (), self.work)
+
+    def count(self, line: str) -> int:
+        return self.routers[-1].text().count(line)
+
+    def alive_check(self) -> None:
+        for role, run in self.runs.items():
+            if not run.running():
+                raise ScriptFailed(f"the {role} ended ({run.popen.returncode}) while the script still ran it")
+
+    def wait(self, held, why: str) -> None:
+        """As the script's `wait_messages`: true within its wait, polled each second, or the test fails."""
+        start = time.monotonic()
+        while time.monotonic() - start < self.wait_s:
+            if held():
+                return
+            time.sleep(1.0)
+        if not held():
+            raise ScriptFailed(why)
+
+    def printed(self, role: str, texts: tuple[str, ...], since: int):
+        return lambda: any(t in self.runs[role].text()[since:] for t in texts)
+
+    def opened(self, at_least: int, why: str) -> None:
+        self.wait(lambda: self.count(ROUTER_OPENED) >= at_least, why)
+        self.alive_check()
+
+    def connection_drop(self, timeout: float) -> None:
+        self.router_up()
+        self.start("client")
+        self.opened(1, "the client opened no session through the proxy")
+        # Twice, as the script loops: its second wait for a connection is met by the first reconnection.
+        for _ in range(2):
+            closed = self.count(ROUTER_CLOSED)
+            self.proxy.block()
+            time.sleep(timeout)
+            self.wait(lambda: self.count(ROUTER_CLOSED) > closed,
+                      f"with the link blocked for {timeout:.0f} s, the router closed no session")
+            opened = self.count(ROUTER_OPENED)
+            self.proxy.unblock()
+            self.opened(opened + 1, "after the link came back, the client opened no new session")
+
+    def router_restart(self, timeout: float) -> None:
+        self.router_up()
+        self.start("client")
+        self.opened(1, "the client opened no session with the first router")
+        self.router_down()
+        time.sleep(timeout)
+        # The router it lost is gone, so what the client noticed is read by its session with the next.
+        self.alive_check()
+        self.router_up()
+        self.opened(1, f"with the router restarted after {timeout:.0f} s, the client opened no session with it")
+
+    def pub_sub_survive_router_restart(self, timeout: float) -> None:
+        self.router_up()
+        self.start("sub")
+        self.opened(1, "the subscriber opened no session")
+        self.start("pub")
+        self.opened(2, "the publisher opened no session")
+        self.wait(self.printed("sub", self.received, 0), "before the restart, the subscriber received no sample")
+        self.router_down()
+        time.sleep(timeout)
+        self.alive_check()
+        self.router_up()
+        self.opened(2, "after the restart, the publisher and the subscriber did not both open a session")
+        # The samples the subscriber receives after the restart are what the publisher's write filter
+        # let through, where the script reads the filter's state from the publisher's debug lines.
+        since = len(self.runs["sub"].text())
+        self.wait(self.printed("sub", self.received, since), "after the restart, the subscriber received no sample")
+
+    def pub_before_restart_then_new_sub(self, timeout: float) -> None:
+        self.router_up()
+        self.start("pub")
+        self.opened(1, "the publisher opened no session")
+        self.router_down()
+        time.sleep(timeout)
+        self.alive_check()
+        self.router_up()
+        self.opened(1, "after the restart, the publisher opened no session")
+        self.start("sub")
+        self.opened(2, "the subscriber started after the restart opened no session")
+        self.wait(self.printed("sub", self.received, 0),
+                  "a subscriber started after the restart received no sample of the publisher started before it")
+
+    def liveliness_drop(self) -> None:
+        self.router_up()
+        self.start("watcher")
+        self.start("token")
+        self.wait(self.printed("watcher", self.alive, 0), "the watcher saw no token alive")
+        since = len(self.runs["watcher"].text())
+        self.proxy.block()
+        time.sleep(15.0)
+        self.wait(self.printed("watcher", self.dropped, since),
+                  "with the link blocked, the watcher saw no token dropped")
+        since = len(self.runs["watcher"].text())
+        self.proxy.unblock()
+        self.wait(self.printed("watcher", self.alive, since),
+                  "with the link back, the watcher saw no token alive again")
+        self.alive_check()
+
+    def play(self) -> PlayResult:
+        findings = []
+        try:
+            try:
+                self.proxy = Proxy(RESTORE_PROXY_PORT, RESTORE_ROUTER_PORT)
+            except OSError as err:
+                return PlayResult(f"the proxy could not listen on port {RESTORE_PROXY_PORT}: {err}", [], None, None)
+            test = self.case.test[len("test_"):]
+            if test in ("connection_drop", "router_restart", "pub_sub_survive_router_restart",
+                        "pub_before_restart_then_new_sub"):
+                getattr(self, test)(self.case.timeout_s)
+            else:
+                getattr(self, test)()
+        except RouterDown as err:
+            return PlayResult(str(err), [run.record() for run in self.runs.values()], RESTORE_ROUTER_PORT,
+                              self.router_log() + err.log)
+        except ScriptFailed as err:
+            findings.append(str(err))
+        finally:
+            for run in self.runs.values():
+                run.close()
+            for router in self.routers:
+                router.stop()
+            if self.proxy is not None:
+                self.proxy.close()
+        for n, router in enumerate(self.routers, 1):
+            errors = [line for line in router.text().splitlines() if self.router_error in line]
+            if errors:
+                findings.append(f"router {n} logged an {self.router_error}: {errors[0]}")
+        return PlayResult("", [run.record() for run in self.runs.values()], RESTORE_ROUTER_PORT, self.router_log(),
+                          findings)
+
+    def router_log(self) -> str:
+        return "".join(f"--- router {n}\n{router.text()}" for n, router in enumerate(self.routers, 1))
+
+
+def play_script(case: ScriptCase, exes: dict[str, pathlib.Path], zenohd: pathlib.Path,
+                work: pathlib.Path) -> PlayResult:
+    """The script case played once on the network this process stands on, and held to the script's
+    own checks (`PlayResult.findings`)."""
+    try:
+        wants = wants_of(PICO, case)
+    except Refusal as err:
+        return PlayResult(f"the script's checks cannot be read: {err}", [], None, None)
+    if case.kind == "restore":
+        try:
+            restore = RestorePlay(case, exes, zenohd, work)
+        except Refusal as err:
+            return PlayResult(f"the script's checks cannot be read: {err}", [], None, None)
+        return restore.play()
+    names_iface = any(IFACE in a for proc in case.procs for a in proc.args) or (
+        case.router is not None and any(IFACE in loc for loc in case.router.listen))
+    iface = multicast_interface() if names_iface else ""
+    if iface is None:
+        return PlayResult("this host has no interface other than lo that is up and multicast capable, which the "
+                          "case hands its multicast locator", [], None, None)
+    router = None
+    runs: dict[str, ScriptRun] = {}
+    late: list[str] = []
+    try:
+        if case.router is not None:
+            listen = tuple(loc.replace(IFACE, iface) for loc in case.router.listen)
+            try:
+                router = Router(zenohd, work, case.router.found_by_scout, listen=listen,
+                                scouting=case.router.scouting)
+            except RouterDown as err:
+                return PlayResult(str(err), [], None, err.log)
+            if case.router.found_by_scout and not router.scouting:
+                return PlayResult(f"zenohd logged no '{ROUTER_SCOUT_LINE}' within {ROUTER_READY_S:.0f} s: multicast "
+                                  "scouting is not up here, and a program of the case finds the router only by "
+                                  "scouting", [], router.port, router.text())
+        deadline = time.monotonic() + case.bound_s
+
+        def start(proc: ScriptProc) -> ScriptRun:
+            args = tuple(a.replace(IFACE, iface) for a in proc.args)
+            runs[proc.role] = ScriptRun(proc, exes[proc.role], args, case.tool, work)
+            return runs[proc.role]
+
+        if case.kind == "alone":
+            if not start(case.procs[0]).end(deadline):
+                late.append(case.procs[0].role)
+        else:
+            first, second = case.procs
+            start(first)
+            time.sleep(case.delay_s)
+            start(second)
+            other = first if second.role == case.waits_for else second
+            if not runs[case.waits_for].end(deadline):
+                late.append(case.waits_for)
+            time.sleep(case.after_s)
+            if case.stop == "none":
+                if not runs[other.role].end(deadline):
+                    late.append(other.role)
+            else:
+                runs[other.role].stop(case.stop)
+    finally:
+        for run in runs.values():
+            run.close()
+        if router is not None:
+            router.stop()
+    records = [runs[proc.role].record() for proc in case.procs if proc.role in runs]
+    findings = [f"the {role} did not end by itself within {case.bound_s:.0f} s" for role in late]
+    findings += script_findings_of(case, records, wants)
+    return PlayResult("", records, router.port if router is not None else None,
+                      router.text() if router is not None else None, findings)
 
 
 @dataclass(frozen=True)
@@ -1400,7 +2532,7 @@ class Runner:
         self.control = control
         self.built: dict[tuple[str, str], Built] = {}
 
-    def line(self, sc: Scenario, lib: Library, verdict: str) -> None:
+    def line(self, sc: Scenario | ScriptCase, lib: Library, verdict: str) -> None:
         say(f"pico-upstream on {self.host.name} {self.host.width}: {sc.id} on {lib.label}: {verdict}")
 
     def build(self, path: str, letter: str) -> Built:
@@ -1433,7 +2565,10 @@ class Runner:
         the tail of what each process and the router printed, for a line that is not a pass. A router
         that did not come up, a scouting scenario beside a router whose scout listener did not, a
         scenario that needs a network of its own on a host that gives none, and a program that did not
-        build against zenoh-pico measured nothing."""
+        build against zenoh-pico measured nothing. A script case has no peer: every program it starts
+        is built against the subject's letter, as the script runs one build's programs together."""
+        if isinstance(sc, ScriptCase):
+            return self.script_attempt(sc, letters["subject"], tag)
         exes = {}
         for role, proc in order_of(sc):
             built = self.build(proc.program, letters[role])
@@ -1452,10 +2587,35 @@ class Runner:
         why = judge(sc, played.records, sc.bound_s, played.port)
         return "; ".join(why), True, diagnostics(sc, tag, played.records, played.router_log) if why else ""
 
-    def scenario(self, sc: Scenario) -> str:
-        """PASS, FAIL or NOT-MEASURED for the scenario on the library under test; under a line that is
-        not a pass, the tails of what its processes printed."""
+    def script_attempt(self, case: ScriptCase, letter: str, tag: str) -> tuple[str, bool, str]:
+        """One play of a script case with every program it starts built against the library `letter`
+        names, read as `attempt` reads a scenario's: the script's own checks are the verdict."""
+        exes = {}
+        for proc in case.procs:
+            built = self.build(proc.program, letter)
+            if built.exe is None:
+                return built.why, letter == LIBRARY, ""
+            exes[proc.role] = built.exe
+        if case.own_network is not None and self.network.mode == "shared":
+            return (f"it needs a network of its own ({case.own_network}), and {self.network.why}", False, "")
+        work = self.scratch / "runs" / case.id.replace("/", "-") / tag
+        work.mkdir(parents=True, exist_ok=True)
+        play_in = play_sandboxed if self.network.mode == "sandbox" else play_script
+        played = play_in(case, exes, self.zenohd, work)
+        if played.unmeasured:
+            return played.unmeasured, False, diagnostics(case, tag, played.records, played.router_log)
+        why = played.findings
+        return "; ".join(why), True, diagnostics(case, tag, played.records, played.router_log) if why else ""
+
+    def scenario(self, sc: Scenario | ScriptCase) -> str:
+        """PASS, FAIL or NOT-MEASURED for the scenario or script case on the library under test; under a
+        line that is not a pass, the tails of what its processes printed. A script case that runs its
+        programs under a host tool this host lacks measures nothing, on either library."""
         reference, subject = self.libs[REFERENCE], self.libs[LIBRARY]
+        tool = sc.tool if isinstance(sc, ScriptCase) else ()
+        if tool and shutil.which(tool[0]) is None:
+            self.line(sc, subject, f"NOT-MEASURED: it runs its programs under {tool[0]}, which this host does not have")
+            return "NOT-MEASURED"
         if self.control:
             why, _, shown = self.attempt(sc, {"subject": REFERENCE, "peer": REFERENCE}, "control")
             self.line(sc, reference, "PASS" if not why else f"FAIL: {why}")
@@ -1472,7 +2632,7 @@ class Runner:
         print(shown, flush=True)
         return verdict
 
-    def run(self, scenarios: list[Scenario]) -> int:
+    def run(self, scenarios: list[Scenario | ScriptCase]) -> int:
         tally = {"PASS": 0, "FAIL": 0, "NOT-MEASURED": 0}
         for sc in scenarios:
             tally[self.scenario(sc)] += 1
@@ -1515,10 +2675,15 @@ def cmd_run(args: argparse.Namespace) -> int:
 def cmd_list() -> int:
     for host in HOSTS:
         for sc in selected(host, None, None):
+            if isinstance(sc, ScriptCase):
+                print(f"{host}: {sc.id} with {', '.join(sc.programs)}")
+                continue
             peer = f" with {sc.peer.program}" if sc.peer else ""
             print(f"{host}: {sc.id}{peer}{'' if sc.router else ' (no router)'}")
     for path, why in sorted(NOT_RUN.items()):
         print(f"not run: {path}: {why}")
+    for path, why in sorted(SCRIPTS_NOT_PLAYED.items()):
+        print(f"not played: {path}: {why}")
     return 0
 
 
@@ -1558,7 +2723,7 @@ def selftest() -> int:
            UNBUFFERED.is_file() and (MSVC_POSIX / "unistd.h").is_file() and TASK_CALLS.is_file())
     expect("every test the integration lane runs is run here, and the test programs of public calls",
            {p.name for p in PROGRAM_LIST if p.set == "tests"}
-           == set(ALONE_TESTS) | set(ROUTED_TESTS) | set(PROGRAM_TESTS)
+           == set(ALONE_TESTS) | set(ROUTED_TESTS) | set(PROGRAM_TESTS) | set(CXX_TESTS)
            and len(ALONE_TESTS) + len(ROUTED_TESTS) == 14
            and not set(PROGRAM_TESTS) & (set(ALONE_TESTS) | set(ROUTED_TESTS)))
     takes_locator = set(ROUTED_TESTS) | {"z_wildcard_subscription_test"}
@@ -1584,12 +2749,10 @@ def selftest() -> int:
     expect("a Build the integration lane lacks is refused", refused(lambda: lane_corrections(lane, "Y")))
     expect("a correction of the integration lane that is not two raw strings is refused",
            refused(lambda: lane_corrections(lane.replace('r#"b"#', '"b"'), "X")))
-    wildcard = PICO / "tests" / "z_wildcard_subscription_test.c"
-    expect("the wildcard test's private read is replaced once, and nothing private is left",
-           wildcard.is_file() and re.search(r"->_\w+", corrected(wildcard.read_text(encoding="utf-8"),
-                                                                (WILDCARD_PUBLISHER_ID,), "w")) is None)
-    expect("the task calls are linked beside the one program that starts its own tasks, for the library alone",
-           {p.name for p in PROGRAM_LIST if p.task_calls} == {"z_test_peer_unicast"}
+    expect("the wildcard test runs as upstream wrote it",
+           corrections_of(PROGRAMS["tests/z_wildcard_subscription_test.c"]) == ())
+    expect("the task calls are linked beside the two programs that start their own tasks, for the library alone",
+           {p.name for p in PROGRAM_LIST if p.task_calls} == {"z_test_peer_unicast", "z_test_peer_multicast"}
            and TASK_CALLS in units_of(PROGRAMS["tests/z_test_peer_unicast.c"], Library(LIBRARY, "w", [], [], []))
            and TASK_CALLS not in units_of(PROGRAMS["tests/z_test_peer_unicast.c"], Library(REFERENCE, "p", [], [], []))
            and units_of(PROGRAMS["tests/z_api_bytes_test.c"], Library(LIBRARY, "w", [], [], [])) == [UNBUFFERED])
@@ -1625,9 +2788,20 @@ def selftest() -> int:
            and set_of("examples/unix/c99/z_sub.c") == "c99" and set_of("examples/windows/z_sub.c") == "windows")
     expect("a directory of no set is refused", refused(lambda: set_of("examples/zephyr/z_sub.c")))
     expect("Linux does not run zenoh-pico's Windows programs",
-           all(PROGRAMS[sc.subject.program].set != "windows" for sc in selected("linux", None, None)))
-    expect("Windows runs all four sets",
-           {PROGRAMS[sc.subject.program].set for sc in selected("windows", None, None)} == set(SETS))
+           all(PROGRAMS[proc].set != "windows" for sc in selected("linux", None, None)
+               for proc in (sc.programs if isinstance(sc, ScriptCase) else (sc.subject.program,))))
+    expect("Windows runs all four sets of programs, and the scripts",
+           {PROGRAMS[sc.subject.program].set for sc in selected("windows", None, None) if isinstance(sc, Scenario)}
+           == set(SETS) - {SCRIPTS}
+           and any(isinstance(sc, ScriptCase) for sc in selected("windows", None, None)))
+    expect("the scripts set is the script cases of the host, and only they",
+           [sc.id for sc in selected("linux", [SCRIPTS], None)]
+           == [case.id for case in SCRIPT_CASES if "linux" in case.hosts]
+           and not any(case.tool for case in selected("windows", [SCRIPTS], None))
+           and any(case.tool for case in selected("linux", [SCRIPTS], None)))
+    expect("the C++ test is compiled as C++, in the tests set",
+           PROGRAMS["tests/cpp/z_cpp_clone_test.cpp"].cxx and set_of("tests/cpp/z_cpp_clone_test.cpp") == "tests"
+           and not PROGRAMS["tests/z_client_test.c"].cxx)
     expect("a set the host does not run is refused", refused(lambda: selected("linux", ["windows"], None)))
     expect("an unknown id is refused", refused(lambda: selected("linux", None, ["c11/z_nothing"])))
     expect("an id narrows to its one scenario",
@@ -1755,11 +2929,13 @@ def selftest() -> int:
            any("of neither its subject's set" in f for f in scenario_findings(
                Scenario(pong.subject, Proc("examples/windows/z_pub.c"), first="subject",
                         witnesses=pong.witnesses, scouts=True))))
-    round_trip = PlayResult.from_json(json.loads(json.dumps(PlayResult("", good, 7447, "log").to_json())), sc)
+    written = [Record(r.role, r.proc, r.status, r.text, r.starts, "e" if n else "") for n, r in enumerate(good)]
+    round_trip = PlayResult.from_json(json.loads(json.dumps(PlayResult("", written, 7447, "log", ["f"]).to_json())))
     expect("a play read back from the sandbox's file is the play written",
-           [(r.role, r.proc, r.status, r.text, r.starts) for r in round_trip.records]
-           == [(r.role, r.proc, r.status, r.text, r.starts) for r in good]
-           and round_trip.port == 7447 and round_trip.router_log == "log" and round_trip.unmeasured == "")
+           [(r.role, r.proc, r.status, r.text, r.starts, r.err) for r in round_trip.records]
+           == [(r.role, r.proc, r.status, r.text, r.starts, r.err) for r in written]
+           and round_trip.port == 7447 and round_trip.router_log == "log" and round_trip.unmeasured == ""
+           and round_trip.findings == ["f"])
     expect("a runner told no network plays on its own", Runner(Linux(), Library(LIBRARY, "w", [], [], []),
                                                                 Library(REFERENCE, "p", [], [], []),
                                                                 pathlib.Path("zenohd"), pathlib.Path("."),
@@ -1770,6 +2946,52 @@ def selftest() -> int:
            and "exit 0" in shown and "stopped" in shown and "Queryable handler" in shown, shown)
     expect("a rate of the throughput pair", re.search(RATES, "x\n1234.567\n", re.M) is not None
            and re.search(RATES, "0.5\n", re.M) is None)
+    expect("a status a script holds a program to is its exit byte, its SIGINT read as stopped",
+           expected_statuses([0, -2]) == (0, None) and expected_statuses(255) == (255,)
+           and script_status(4294967295, False) == 255 and script_status(-2, False) is None
+           and script_status(0, True) is None and script_status(None, False) is None
+           and script_status(-11, False) == -11)
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp)
+        (root / "tests").mkdir()
+        (root / "tests" / "s.py").write_text(
+            'X = 1\ndef f():\n    if a:\n        y = [0, -2]\n    else:\n        y = [254]\n'
+            '    p = re.compile(r"a\\d")\n    q = g()\n', encoding="utf-8")
+        expect("a script's value is read from its text, the index-th assignment in its order",
+               script_constant(root, "tests/s.py", ScriptText("f", "y")) == [0, -2]
+               and script_constant(root, "tests/s.py", ScriptText("f", "y", 1)) == [254]
+               and script_constant(root, "tests/s.py", ScriptText(None, "X")) == 1
+               and script_constant(root, "tests/s.py", ScriptText("f", "p", regex=True)) == r"a\d")
+        expect("a value the script's text does not hold as a literal is refused",
+               refused(lambda: script_constant(root, "tests/s.py", ScriptText("f", "y", 2)))
+               and refused(lambda: script_constant(root, "tests/s.py", ScriptText("f", "q")))
+               and refused(lambda: script_constant(root, "tests/s.py", ScriptText("g", "y")))
+               and refused(lambda: script_constant(root, "tests/s.py", ScriptText(None, "y")))
+               and refused(lambda: script_constant(root, "tests/none.py", ScriptText(None, "X"))))
+        expect("a script of the tree neither played nor left out is a finding",
+               any("tests/s.py is a script of zenoh-pico" in f for f in script_findings(root)))
+    fake = ScriptCase("tests/s.py", "x", "pair", (ScriptProc("a", ex("z_sub")), ScriptProc("b", ex("z_pub"))),
+                      waits_for="b")
+    wants = {"a": Want((0, None), ("t: \nend",), (), ((r"t: \d+\n", "t: \n"),), True, False),
+             "b": Want((255,), ("no leaks",), (r"(?m)^ok \d$",), (), False, True)}
+
+    def played(a_status, a_text, a_err, b_status, b_err) -> list[Record]:
+        return [Record("a", Proc(ex("z_sub")), a_status, a_text, 1, a_err),
+                Record("b", Proc(ex("z_pub")), b_status, "", 1, b_err)]
+
+    held = script_findings_of(fake, played(None, "t: 42\nend\n", "", 255, "ok 1\nno leaks"), wants)
+    expect("a play that holds to its script's checks has no finding", held == [], held)
+    broken = script_findings_of(fake, played(1, "t: 42\nnot the end\n", "a warning", None, "no leaks"), wants)
+    expect("each check of a script is a finding of its own when it does not hold",
+           any("the a exited 1" in f for f in broken) and any("the b was stopped" in f for f in broken)
+           and any("the a did not print what the script expects" in f for f in broken)
+           and any("the a wrote to its standard error" in f for f in broken)
+           and any("the b printed no line matching" in f for f in broken), broken)
+    restore = [case for case in SCRIPT_CASES if case.kind == "restore"]
+    expect("every call of the restore script is a case, its clients dialling the proxy in front of its router",
+           len(restore) == len(RESTORE_CALLS)
+           and all(RESTORE_DIAL in proc.args for case in restore for proc in case.procs)
+           and all(case.router == RESTORE_ROUTER for case in restore))
     print(f"  pico-upstream selftest: {ok}/{ok + bad} arm(s) pass")
     return 1 if bad else 0
 
