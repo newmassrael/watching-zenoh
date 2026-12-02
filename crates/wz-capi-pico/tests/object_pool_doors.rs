@@ -192,19 +192,19 @@ fn reserved_pools_give_each_object_a_slot_refuse_the_one_more_and_are_given_up_w
         for number in [1, ZEXT_OBJECT_POOL_KINDS] {
             assert_eq!(zext_object_pool_kind(number, &mut untouched), Z_EINVAL);
         }
-        #[cfg(not(feature = "engine-tokio"))]
-        assert_eq!(
-            zext_object_pool_kind(ZEXT_OBJECT_POOL_KIND_SESSION, &mut untouched),
-            ZEXT_ERR_UNSUPPORTED,
-            "a session of the cooperative engine lies in its own arena"
-        );
-        #[cfg(feature = "engine-tokio")]
-        assert_eq!(
-            zext_object_pool_kind(ZEXT_OBJECT_POOL_KIND_SESSION, &mut untouched),
-            Z_OK
-        );
-        #[cfg(not(feature = "engine-tokio"))]
-        assert_eq!(untouched.in_use, 9, "a refusal writes nothing");
+        let session_kind = zext_object_pool_kind(ZEXT_OBJECT_POOL_KIND_SESSION, &mut untouched);
+        if cfg!(feature = "engine-tokio") {
+            assert_eq!(
+                session_kind, Z_OK,
+                "a session of the tokio engine takes a slot"
+            );
+        } else {
+            assert_eq!(
+                session_kind, ZEXT_ERR_UNSUPPORTED,
+                "a session of the cooperative engine lies in its own arena"
+            );
+            assert_eq!(untouched.in_use, 9, "a refusal writes nothing");
+        }
         let (mut early, code) = payload(c"made before any reservation");
         assert_eq!(code, Z_OK);
         assert!(slots() > 0, "the first object reserved the build's pools");
