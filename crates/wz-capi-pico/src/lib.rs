@@ -578,6 +578,10 @@ pub mod object_pool;
 mod object_slot;
 mod option_fields;
 mod os;
+// Channels for samples, queries and replies laid out over memory the program hands over, with a
+// receive that waits until a deadline: wz doors (`zext.h`).
+#[cfg(feature = "placed-channels")]
+pub mod placed_channel;
 pub mod platform;
 // The places of the objects a program holds that no session holds for it, reserved once for the
 // process: in every library without the tokio engine, and in one with it that has their doors.
@@ -658,6 +662,7 @@ mod sim_world;
 #[cfg(any(
     feature = "link-event-cause",
     feature = "object-pool",
+    feature = "placed-channels",
     feature = "session-memory",
     feature = "event-ring",
     feature = "segment-sender",
@@ -677,6 +682,7 @@ mod sized;
 #[cfg(any(
     feature = "app-transport",
     feature = "link-event-cause",
+    feature = "placed-channels",
     feature = "time-base",
     feature = "segment-sender",
     feature = "switch-doors",
@@ -694,6 +700,7 @@ mod sized;
 mod sized_in;
 // The options structs of the doors: the defaults written into one the program sized.
 #[cfg(any(
+    feature = "placed-channels",
     feature = "segment-sender",
     all(
         not(wz_additional_apart),

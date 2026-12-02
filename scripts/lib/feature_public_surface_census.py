@@ -734,6 +734,11 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         # `zext_link_set_from_slots` and the eight `zext_*_on_links` doors, and the
         # `zext_link_set_t` they take, declared in `zext.h`; off by default, as upstream has no
         # such doors.
+        # `placed-channels` gates `pub mod placed_channel`, whose public items are wz's own doors
+        # `zext_channel_options_default`, `zext_channel_storage_held` and, for each of the sample,
+        # query and reply kinds, `zext_channel_*_bytes`, `_place`, `_try_recv`, `_recv`, `_counts`,
+        # `_loan`, `_move`, `_drop` and the two `zext_internal_channel_*` doors, and the types and
+        # constants they take, declared in `zext.h`; off by default, as upstream has no such doors.
         frozenset(
             {
                 "admin-space",
@@ -752,6 +757,7 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 "message-payload",
                 "object-pool",
                 "object-pool-region",
+                "placed-channels",
                 "proto-text",
                 "remote-declaration-watch",
                 "replay-cache",

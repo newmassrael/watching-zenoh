@@ -1799,6 +1799,21 @@ implies = ["object-pool"]
 help = "The object pools laid over memory the program hands over in place of one heap allocation (zext_object_pool_place, a wz-own door)."
 
 [[capability]]
+id = "placed-channels"
+kconfig = "WZ_CAP_PLACED_CHANNELS"
+# Off by default, as zenoh-pico has no such doors: its channels take their cell, their counter, their
+# places and a cell per element from the heap, a full fifo waits or drops unseen, and its receive
+# waits with no bound or not at all. A program without a heap after it starts places its channels in
+# memory of its own instead (docs/design/zext-channels-in-program-memory.md). Both engines carry
+# them; the receive that waits is the multi-threaded arm's.
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = []
+help = "Channels for samples, queries and replies laid out over memory the program hands over: a full one refuses the newest or drops the oldest, as its options say, and counts what it lost, and a receive waits until an absolute deadline (zext_channel_*, wz-own doors)."
+
+[[capability]]
 id = "shared-key-ids"
 kconfig = "WZ_CAP_SHARED_KEY_IDS"
 # Off by default: a node that names a key by an id it never declared cannot be read by a stock
