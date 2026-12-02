@@ -121,7 +121,8 @@ past the ring of the width the same statement states (`0x7F`, `0x3FFF`, `0x0FFFF
 `2^63 - 1`, zenoh's rings); `ZEXT_ERR_POLICY_OFF` for a width the build's `sn-resolution` domain
 leaves out, as `zext_config_key_wire_form_for` answers a form the domain leaves out;
 `ZEXT_ERR_UNSUPPORTED` for `ZEXT_LINK_CARRIER_PROGRAM` in a build without `app-transport`, which
-has no program's transport to carry it.
+has no program's transport to carry it; `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when the heap has no room to
+keep a statement for a new endpoint (taken fallibly: a door of a C library answers a full heap).
 
 **What `z_open` checks, all before anything is bound or dialled.** `_Z_ERR_CONFIG_INVALID_VALUE`
 for a statement whose endpoint the config neither dials, listens on nor joins (a statement that
@@ -131,8 +132,11 @@ ring of the session's width when the statement leaves the width to the session; 
 `zext/transport = "application"` without one is refused. A link the statement moves to the system's
 sockets is then judged as the same locator over the system's sockets is
 (`_Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN` for a scheme the build has no link of), and one it moves to
-the program's transport as a locator over that transport is (`refused_open`). A refused open has
-opened nothing.
+the program's transport as a locator over that transport is (`refused_open`).
+`ZEXT_ERR_UNSUPPORTED` for what the build's engine does not open: on the cooperative engine a
+session whose links would ride both stacks (section 2.3), on the tokio engine any statement at all
+(below). `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when the heap has no room for the session's copy of the
+statements. A refused open has opened nothing.
 
 ### 2.1 The width of one link
 
@@ -146,10 +150,13 @@ that link, nothing the far end does.
 **Both engines.** The cooperative engine resolves a link's parameters where it makes the link's
 session (`wz-runtime-coop`'s `TransportState::build_wire`), from the statement of the endpoint the
 link was dialled to or taken on, as it resolves the link's key-wire form there (`key_form_of`); a
-group's profile takes the statement of its endpoint before it is joined. The tokio engine resolves
-them where each dial and each listener is given its link configuration (`wz-capi-core`'s
-`init_params` over a `LinkConf` per endpoint), and a group's profile the same way. One rule, so the
-two engines offer the same width on the same link.
+link accepted on a listener names its listener's endpoint by the listener's row, as the key-wire
+form does; a group's profile takes the statement of its endpoint before it is joined.
+
+The tokio engine opens every link with the session's width, origin and carrier, and leaves the C
+library in phase P5 (`docs/c-abi-engine-and-memory.md`), so its `z_open` refuses a config that
+states any link apart with `ZEXT_ERR_UNSUPPORTED` rather than read a statement it would not honour.
+The doors themselves answer alike on both engines: the refusal is the open's.
 
 **Why a width per link is a C door and not only a policy.** The policy is the session's default;
 the statement is a fact of one link (a link to a peer built with a narrow ring beside links to nodes
@@ -176,7 +183,7 @@ handshake by the engine that makes it (`SessionLinkActions::state_initial_sn`), 
 re-handshake, and read at the one place the Open's origin is decided
 (`derive_open_initial_sn`). The group's transmit state takes it as its conduits' start
 (`GroupTxCore::start_at`) before its first beacon. The cooperative engine sets both where it sets
-the width; the tokio engine where it makes the link's actions and its group's pipeline.
+the width; the tokio engine refuses the statement at the open (section 2.1).
 
 ### 2.3 The carrier of one link
 
@@ -191,15 +198,21 @@ socket link of failing a dial at run time), and nothing would check it with the 
 A statement is judged at `z_open` with everything else, so a config that cannot be opened is
 refused whole.
 
-**Both engines.** The tokio engine already gives each dial and each listener its own link
-configuration, so it dials or listens over the program's transport for the endpoints whose carrier
-is the program's (`dial_over`, `accept_over` per endpoint). The cooperative engine opens a session
-over one stack type (`EitherLinks`); a session whose links all ride one carrier opens over that
-stack, and a session that mixes them opens over the two side by side
-(`wz-runtime-coop`'s stack of links beside another, as the serial, WebSocket and FIFO links lie
-beside the sockets): every endpoint is handed to the stack its statement names, the program's links
-are placed in the session's cells as the sockets' are, and the session's one wait wakes for either
-(the program's calls wake the sockets' wait, the stack wake a read already waits on).
+**The cooperative engine** opens a session over one stack (`EitherLinks`, chosen once per session
+in `open_on_coop`). A statement moves the session's links as a whole: a session whose every link
+rides the system's sockets opens over the sockets though the config was handed a transport, and one
+whose every link rides the program's transport opens over it. `z_open` judges the links of the
+session (the group alone when one endpoint names a group, which is the session's one transport;
+otherwise the endpoint it dials and the one it listens on), and a session whose links would ride
+both stacks is refused with `ZEXT_ERR_UNSUPPORTED` before anything is bound or dialled.
+
+**Not built: two stacks side by side.** A session that dials over the program's stack and listens
+on the system's sockets needs the program's links beside the sockets as the serial, WebSocket and
+FIFO links lie beside them, but routed by each endpoint's statement and not by its scheme, placed
+in the session's cells, counted in its arena plan, and waking one wait for either. That is a stack
+composition of its own (a third region of the arena, the combined waits), not a reading of a
+statement, and it is left open on the record (section 7) rather than answered by opening one link
+otherwise than stated. **The tokio engine** refuses every statement (section 2.1).
 
 ## 3. The door for item 4
 
@@ -235,9 +248,11 @@ states it and family 0 otherwise, where the system's sockets bind the interface'
 the system picks.
 
 Answers: `Z_ERR_NULL` for a NULL locator or out; `Z_EINVAL` for a `struct_size` under the struct,
-nothing written; `Z_ERR_INVALID` for a locator that is not a group's (the reading's refusal), and
-`ZEXT_ERR_UNSUPPORTED` for a key the build does not read (`bind=` without
-`multicast-locator-keys`), as `z_open` refuses the same locator.
+nothing written; `Z_ERR_INVALID` for a locator that is not UTF-8 or not a group's (the reading's
+refusal), and `ZEXT_ERR_UNSUPPORTED` for a key the build does not read (`bind=` without
+`multicast-locator-keys`), as `z_open` refuses the same locator, and for a group of another kind
+than UDP (`reth/`), which has no address to bind. Nothing is written on a refusal. Its struct is
+written under the sized rule of a door's result (`crates/wz-capi-pico/src/sized.rs`).
 
 **Why a reading of the locator and not a new `open`.** The binding is stated per link already, in
 the locator zenoh's grammar puts it in, and the session hands `open` that locator; a second
@@ -268,8 +283,9 @@ Through the C ABI, each failing without its door:
   onto a ring a peer narrowed; a group's first Join states it for every conduit;
 - `z_open`'s refusals: a statement for no endpoint, an origin past the session's ring, a program
   carrier without a transport, each opening nothing;
-- a session that dials over the program's transport and listens on the system's sockets, and the
-  reverse, with traffic on both links;
+- a session whose links all ride the system's sockets though the config was handed a transport,
+  and the cooperative engine's refusal of a session whose links would ride both stacks (the
+  traffic test of two stacks side by side waits for that stack, section 7);
 - `zext_group_binding` over each key, and from inside the program's `open` of a group.
 
 Unit tests in the session core for the origin (stated, projected, kept across a re-handshake) and
@@ -280,3 +296,14 @@ the group's start, and in each engine for the resolution of a link's statement.
 The design; the session core's origin and the group's start; the door and its checks; the
 cooperative engine (width and origin, then the carriers side by side); the tokio engine; the
 binding door. Each commit names the debt.
+
+## 7. What this lane leaves open
+
+- **Two stacks side by side on the cooperative engine** (section 2.3): refused at `z_open` with
+  `ZEXT_ERR_UNSUPPORTED`. Building it is a stack composition of its own; whether the C ABI's
+  contract is one stack per session on this engine, or the composition is built before the header
+  is frozen, is the owner's ruling.
+- **Statements on the tokio engine** (section 2.1): refused at `z_open`. The engine leaves the C
+  library in phase P5; until then a statement is honoured by the cooperative engine alone.
+- **The configuration document** (`zext/...` members): the statements have a door and no member
+  of the document; a member would read into the same `LinkStatements`.
