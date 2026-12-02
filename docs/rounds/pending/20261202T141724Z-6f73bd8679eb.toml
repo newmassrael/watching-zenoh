@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/local-ci-gates"]
+decision = '''
+Layer C1g and the session planes beside it (C1d, C1own, C1h) were red on main, each in a narrow feature set where an item outlived its callers or a guard outlived its tests; every one is fixed at the cause. The frame walk's admission now has one name, wz_frame_admission (build.rs: codec-frame on the heap or in a session slot), which drive::decide_admitted and every session action only it calls read, so an acceptor image without the frame codec compiles none of them (OpenAckAdmission, seed_rx_sn and the HeldAnswer body were dead there). write_control's answer flag became the arm's own call (hold_if_answer), since a build whose every arm writes an answer left its false start unread. push_body, its CodecError import and ignore_subscriber_interest are compiled under their callers' conditions. C1own's feature union gains session-unicast and rx-push, which the own-space witnesses have needed since 3e2315471e, and C1d's match-cache guard reads 6 after 95c0410cc1 deleted the plain-put lane's three tests.
+'''
+changes = '''
+crates/wz-session-core/build.rs: wz_frame_admission cfg. src/session_actions.rs: admission actions, OpenAckAdmission, seed_rx_sn and HeldAnswer under it; write_control holds an answer by hold_if_answer. src/drive.rs: decide_admitted and its helpers under it.
+crates/wz-session-core/src/frame_encode.rs: push_body and the CodecError import without the tx-lend-only arm. src/pubsub.rs: ignore_subscriber_interest under storage-profile or alloc.
+scripts/run-ci.sh: C1own union adds session-unicast and rx-push; C1d match cache out 9 -> 6.
+'''
+verification = '''
+On 6f73bd8679 (origin/main e3f2adec6d plus these commits): Layers C1g, C1c, C1d, C1e, C1f, C1own and C1h each passed through bx. The eight narrow tx-lend-only clippy legs of C1g and the acceptor leg without codec-frame passed, and wz-session-core clippy --all-targets --all-features is clean.
+'''
+carry = '''
+Layer C1cn is red in wz-capi-coop (SessionLimits not in scope in its all-features lib test) and in wz-capi-pico's zephyr set (lock, try_lock and take unused in wz-capi-coop); neither is moved by this round and neither was read further here.
+'''
