@@ -104,12 +104,28 @@ mod under_way {
     const UNREACHED: &str = "tcp/127.0.0.1:7500";
 
     /// What the program of [`Late`] was asked: each link to open, by its locator, and, where
-    /// the session joins groups, each link something was sent on.
+    /// the session joins groups, each link something was sent on, and what it answers the joins
+    /// of groups, in the order it is asked them, before it answers each as under way.
     #[derive(Default)]
     struct Asked {
         opens: Mutex<Vec<(LinkHandle, String)>>,
         #[cfg(feature = "group")]
         sent: Mutex<Vec<LinkHandle>>,
+        #[cfg(feature = "group")]
+        joins: Mutex<Vec<Join>>,
+    }
+
+    /// How the program of [`Late`] answers a join of a group, where it does not answer it as
+    /// under way.
+    #[cfg(feature = "group")]
+    enum Join {
+        /// Under way, as a join it is told nothing of.
+        UnderWay,
+        /// Refused at once.
+        Refused,
+        /// Under way, the join of the group asked before it for `.1` reported failed first, from
+        /// another thread, before the call that asked for this one returns.
+        ClosesFrom(std::sync::Weak<AppTransport>, &'static str),
     }
 
     impl Asked {
@@ -140,11 +156,39 @@ mod under_way {
         fn sent_on(&self, link: LinkHandle) -> bool {
             self.sent.lock().unwrap().contains(&link)
         }
+
+        /// Answer the joins of groups the program is asked next with `joins`, in order.
+        #[cfg(feature = "group")]
+        fn answer_joins(&self, joins: impl IntoIterator<Item = Join>) {
+            self.joins.lock().unwrap().extend(joins);
+        }
+
+        /// How the program answers the join of a group it is asked now.
+        #[cfg(feature = "group")]
+        fn join(&self) -> ProgramOpen {
+            let next = {
+                let mut joins = self.joins.lock().unwrap();
+                (!joins.is_empty()).then(|| joins.remove(0))
+            };
+            match next {
+                Some(Join::Refused) => ProgramOpen::Refused,
+                Some(Join::ClosesFrom(transport, locator)) => {
+                    let transport = transport.upgrade().expect("the transport asks");
+                    let first = self.port(locator);
+                    std::thread::spawn(move || transport.event(first, ProgramEvent::Closed))
+                        .join()
+                        .expect("the reporting thread")
+                        .expect("the join reported failed");
+                    ProgramOpen::Pending
+                }
+                Some(Join::UnderWay) | None => ProgramOpen::Pending,
+            }
+        }
     }
 
     /// A program that answers the open of a port on [`LATE`] and the join of a group as under
-    /// way, to be reported at a later step, refuses every dial, takes every other link at once,
-    /// and writes whatever is sent.
+    /// way, to be reported at a later step, unless told otherwise of the group (`Asked::joins`),
+    /// refuses every dial, takes every other link at once, and writes whatever is sent.
     struct Late(Arc<Asked>);
 
     impl AppPort for Late {
@@ -160,9 +204,11 @@ mod under_way {
                 {
                     ProgramOpen::Up
                 }
-                AppLinkKind::StreamListen | AppLinkKind::DatagramListen | AppLinkKind::Group => {
-                    ProgramOpen::Pending
-                }
+                #[cfg(feature = "group")]
+                AppLinkKind::Group => self.0.join(),
+                #[cfg(not(feature = "group"))]
+                AppLinkKind::Group => ProgramOpen::Pending,
+                AppLinkKind::StreamListen | AppLinkKind::DatagramListen => ProgramOpen::Pending,
                 _ => ProgramOpen::Refused,
             }
         }
@@ -573,26 +619,29 @@ mod under_way {
         transport.release_drive(word);
     }
 
-    /// A group whose first join the program reports failed after the open returned, where the
-    /// open's persistence tries a port again (`OpenPersistence::listen`) and the session joins a
-    /// lost group again (`redial_ms`), is read as a group whose link was lost: the session goes
-    /// on, and joins the group again once its redial is over, not before; the join again is under
-    /// way in turn, and joined once the program reports it. Nothing is ever sent on the refused
-    /// join. The CONTROL is the step before the redial is over, which asks the program nothing.
-    /// Turned red by a refused join judged at once whatever the persistence
-    /// (`Core::group_join_judged` not reading `OpenPersistence::listen`), and by one never
-    /// joined again (`GroupFace::take_seat` holding back a refused join as one under way).
+    /// A group whose first join the program reports failed after the open returned is joined
+    /// again at the pace of the open's persistence (`OpenPersistence::listen`), as a port
+    /// refused after the open is listened on again: not before the first wait, again after it,
+    /// whatever the session's redial of a lost group, and joined once the program reports the join
+    /// again joined. A retry whose bound passes ends the session that required the group. Nothing
+    /// is ever sent on a refused join. The CONTROL is the step before the first wait is over,
+    /// which asks the program nothing. Turned red by a refused join judged at once whatever the
+    /// persistence (`Core::group_refused` not reading `OpenPersistence::listen`), by one joined
+    /// again at the redial (`Core::upkeep_group` not taking `GroupFace::take_open_again`), by a
+    /// pace counted anew at each refusal (`GroupFace::carry_opening` not carrying it), whose
+    /// bound would never pass, and by one never joined again (`GroupFace::take_seat` holding
+    /// back a refused join as one under way).
     #[cfg(feature = "group")]
     #[test]
-    fn a_group_join_refused_after_the_open_is_joined_again_at_the_redial() {
+    fn a_group_join_refused_after_the_open_is_joined_again_at_the_opens_pace() {
         let group_at = crate::tests::group_stack::GROUP;
-        let retried = OpenPersistence {
-            listen: OpenRetry::For { ms: 60_000 },
+        let retried = |ms| OpenPersistence {
+            listen: OpenRetry::For { ms },
             ..OpenPersistence::default()
         };
         let sim = Sim::new(SEED);
         let (transport, asked, word) = bound_transport();
-        let engine = open_joining(&sim, &transport, retried, Vec::new());
+        let engine = open_joining(&sim, &transport, retried(60_000), Vec::new());
         let refused = asked.port(group_at);
         transport.event(refused, ProgramEvent::Closed).unwrap();
         for _ in 0..2 {
@@ -602,17 +651,205 @@ mod under_way {
                 "the session goes on"
             );
         }
-        sim.advance_ms(999);
+        sim.advance_ms(99);
         assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
-        assert_eq!(asked.opens(group_at), 1, "CONTROL: not before the redial");
+        assert_eq!(
+            asked.opens(group_at),
+            1,
+            "CONTROL: not before the first wait"
+        );
         sim.advance_ms(1);
         assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
-        assert_eq!(asked.opens(group_at), 2, "joined again at the redial");
+        assert_eq!(
+            asked.opens(group_at),
+            2,
+            "joined again after the first wait"
+        );
         let again = asked.port(group_at);
         transport.event(again, ProgramEvent::Connected).unwrap();
         assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
         assert!(asked.sent_on(again), "the join again's first JOIN");
         assert!(!asked.sent_on(refused), "nothing on the refused join");
+        drop(engine);
+        transport.release_drive(word);
+
+        // A bound of 150 ms: a wait of 100 ms, then the 50 ms left of it, then none.
+        let (transport, asked, word) = bound_transport();
+        let engine = open_joining(&sim, &transport, retried(150), Vec::new());
+        for (wait_ms, opens) in [(100, 2), (50, 3)] {
+            transport
+                .event(asked.port(group_at), ProgramEvent::Closed)
+                .unwrap();
+            assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
+            sim.advance_ms(wait_ms);
+            assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
+            assert_eq!(asked.opens(group_at), opens, "after {wait_ms} ms");
+        }
+        transport
+            .event(asked.port(group_at), ProgramEvent::Closed)
+            .unwrap();
+        assert_eq!(
+            SessionDrive::step_once(&*engine, 0),
+            Err(StepRefused::Closed),
+            "the retry is over and the group was required"
+        );
+        drop(engine);
+        transport.release_drive(word);
+    }
+
+    /// A group the program refuses at once when the open asks to join it is judged as one it
+    /// reports failed after the open returned: one the open requires
+    /// (`OpenPersistence::listen_required`, the default) fails the open by its row, and so does
+    /// one not required that leaves the session nothing else; one not required beside a port is
+    /// passed over, never joined again, and the open goes on listening; under a retry the open
+    /// joins it again at the pace of its persistence until the program joins it or the bound
+    /// passes. The CONTROL is the join under way, which opens. Turned red by a refusal at the
+    /// open that fails it whatever the persistence (`Core::join_groups` not asking
+    /// `Core::goes_on_without`), by one passed over while nothing else stands, and by an open
+    /// that tries the group once whatever its retry (`Core::listen_retrying` not asked).
+    #[cfg(feature = "group")]
+    #[test]
+    fn a_group_refused_at_the_open_is_judged_as_one_refused_after_it() {
+        let group_at = crate::tests::group_stack::GROUP;
+        let config = |persistence, listen| CoopConfig {
+            redial_ms: Some(1_000),
+            persistence,
+            listen,
+            ..crate::tests::group_stack::member_config(1, group_at)
+        };
+        let not_required = OpenPersistence {
+            listen_required: false,
+            ..OpenPersistence::default()
+        };
+        let retried = |ms| OpenPersistence {
+            listen: OpenRetry::For { ms },
+            ..OpenPersistence::default()
+        };
+        let refused_by_link = |opened: Result<Held, OpenError>| match opened {
+            Err(OpenError::Group(why)) => {
+                assert_eq!(why.endpoint, crate::EndpointAt::Group(0), "{why}");
+                assert!(matches!(why.why, crate::Refusal::Link(_)), "{why}");
+            }
+            Err(other) => panic!("refused as {other:?}"),
+            Ok(_) => panic!("opened"),
+        };
+        let sim = Sim::new(SEED);
+
+        let (transport, _, word) = bound_transport();
+        let engine = open_joining(&sim, &transport, OpenPersistence::default(), Vec::new());
+        drop(engine);
+        transport.release_drive(word);
+
+        for persistence in [OpenPersistence::default(), not_required] {
+            let (transport, asked, word) = bound_transport();
+            asked.answer_joins([Join::Refused]);
+            refused_by_link(open_with(&sim, &transport, config(persistence, Vec::new())));
+            assert_eq!(asked.opens(group_at), 1, "{persistence:?}: asked once");
+            transport.release_drive(word);
+        }
+
+        let (transport, asked, word) = bound_transport();
+        asked.answer_joins([Join::Refused]);
+        let port = "tcp/127.0.0.1:7448".to_owned();
+        let engine = open_with(&sim, &transport, config(not_required, vec![port.clone()]))
+            .expect("passed over beside the port");
+        assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
+        sim.advance_ms(1_000);
+        assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
+        assert_eq!(
+            asked.opens(group_at),
+            1,
+            "a group passed over is not joined again"
+        );
+        assert_eq!(engine.listening(), core::slice::from_ref(&port));
+        drop(engine);
+        transport.release_drive(word);
+
+        let (transport, asked, word) = bound_transport();
+        asked.answer_joins([Join::Refused]);
+        let engine = open_with(&sim, &transport, config(retried(1_000), Vec::new()))
+            .expect("joined again within the bound");
+        assert_eq!(asked.opens(group_at), 2, "joined again by the open");
+        let again = asked.port(group_at);
+        transport.event(again, ProgramEvent::Connected).unwrap();
+        assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
+        assert!(asked.sent_on(again), "the join again's first JOIN");
+        drop(engine);
+        transport.release_drive(word);
+
+        // A bound of 150 ms: a wait of 100 ms, then the 50 ms left of it, then none.
+        let (transport, asked, word) = bound_transport();
+        asked.answer_joins([Join::Refused, Join::Refused, Join::Refused]);
+        refused_by_link(open_with(
+            &sim,
+            &transport,
+            config(retried(150), Vec::new()),
+        ));
+        assert_eq!(asked.opens(group_at), 3, "asked at each wait of the bound");
+        transport.release_drive(word);
+    }
+
+    /// A group whose join the program reports failed from another thread while the open is under
+    /// way, before the open's first turn of the group, fails the open by its row as a group whose
+    /// link did not open, where the open requires it; where it does not, and another group stands,
+    /// the open goes on without it and joins the other. The CONTROL is the other group, joined
+    /// once the program reports it. Turned red by an open that names no group for it
+    /// (`CoopEngine::first_group_steps` answering the session's end as `OpenError::NoEndpoint`),
+    /// and by a report the open does not judge before it returns.
+    #[cfg(feature = "group")]
+    #[test]
+    fn a_group_reported_failed_while_the_open_is_under_way_fails_it_as_one_that_did_not_open() {
+        let first = crate::tests::group_stack::GROUP;
+        let second = "udp/239.7.7.8:7447#iface=lan7";
+        let config = |persistence| {
+            let mut config = CoopConfig {
+                redial_ms: Some(1_000),
+                persistence,
+                ..crate::tests::group_stack::member_config(1, first)
+            };
+            let mut other = config.groups[0].clone();
+            other.endpoint = second.to_owned();
+            config.groups.push(other);
+            config
+        };
+        let sim = Sim::new(SEED);
+
+        let (transport, asked, word) = bound_transport();
+        asked.answer_joins([
+            Join::UnderWay,
+            Join::ClosesFrom(Arc::downgrade(&transport), first),
+        ]);
+        match open_with(&sim, &transport, config(OpenPersistence::default())) {
+            Err(OpenError::Group(why)) => {
+                assert_eq!(why.endpoint, crate::EndpointAt::Group(0), "{why}");
+                assert_eq!(why.why, crate::Refusal::GroupLinkDidNotOpen, "{why}");
+            }
+            Err(other) => panic!("refused as {other:?}"),
+            Ok(_) => panic!("opened"),
+        }
+        transport.release_drive(word);
+
+        let (transport, asked, word) = bound_transport();
+        asked.answer_joins([
+            Join::UnderWay,
+            Join::ClosesFrom(Arc::downgrade(&transport), first),
+        ]);
+        let not_required = OpenPersistence {
+            listen_required: false,
+            ..OpenPersistence::default()
+        };
+        let engine =
+            open_with(&sim, &transport, config(not_required)).expect("the other group stands");
+        let other = asked.port(second);
+        transport.event(other, ProgramEvent::Connected).unwrap();
+        assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
+        assert!(
+            asked.sent_on(other),
+            "CONTROL: the other group's first JOIN"
+        );
+        sim.advance_ms(1_000);
+        assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
+        assert_eq!(asked.opens(first), 1, "the failed group is passed over");
         drop(engine);
         transport.release_drive(word);
     }

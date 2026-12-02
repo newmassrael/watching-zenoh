@@ -99,10 +99,14 @@ one library serves one arm. The wz library follows: the `multi-thread` feature o
   further: no thread of the library runs for it, every call into the program's transport is made
   on the thread that opened it, inside a call of the program's, and no call waits for a transport
   event. Its open only begins the dial, the listeners and the group joins whose open the program
-  reports later (a listener or a group join it reports failed is judged by the open's listen
-  persistence: tried again while that says so, a group after the redial time, and otherwise
-  judged at once as the open judges one it could not open), a write made before the
-  link is up is refused
+  reports later. A listener or a group, both listen locators to zenoh-pico, that the program
+  refuses at the open or after it is opened again at the pace of the open's listen persistence
+  (`Z_CONFIG_LISTEN_TIMEOUT_KEY`), counted from its first refusal; once that time is over, or at
+  once where it tries nothing again, the open fails, or the step that hears it ends the session,
+  where the open requires its listen locators (`Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY`, on by
+  default) or nothing else is left to listen on, dial or join; otherwise it is passed over and
+  never opened again. A group reported `CLOSED` while the open is under way fails the open as a
+  group whose link did not open. A write made before the link is up is refused
   (`Z_ERR_TRANSPORT_NOT_AVAILABLE`) and counted in the step report, and a step or a close made on
   another thread is refused. `docs/design/app-driven-session.md` states the whole contract.
 - **The period is the program's.** Nothing in the library paces the cycle. In the

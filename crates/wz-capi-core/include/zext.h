@@ -2229,27 +2229,27 @@ z_result_t zext_session_step(const z_loaned_session_t *session,
  *                Z_OK, and the first step after the program reports it
  *                CONNECTED listens on it. Until then it is not listed as
  *                listening, and a dial no endpoint answers rests on it only
- *                while it may still listen. A listener the program reports
- *                CLOSED is opened again at the open's pace
- *                (Z_CONFIG_LISTEN_TIMEOUT_KEY), each again a new open the
- *                program answers; once that time is over, the step that
- *                hears it ends the session, and answers
- *                Z_ERR_SESSION_CLOSED as every step after it does, when the
- *                open required its listeners
- *                (Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY, on by default) or
- *                nothing else is left to listen on, dial or join; otherwise
- *                the listener is passed over.
+ *                while it may still listen.
  *   a group      whose join (ZEXT_LINK_GROUP) the program answers
  *                WOULD_BLOCK is under way too: the open returns Z_OK, and
  *                nothing is sent to the group, nor is it a transport, before
  *                the program reports it CONNECTED; the step after that sends
- *                its first JOIN. A first join reported CLOSED is judged as a
- *                listener is, the group being a listen locator to pico: where
- *                Z_CONFIG_LISTEN_TIMEOUT_KEY tries again it is a group whose
- *                link was lost, joined again after the redial time; else the
- *                step that hears it ends the session when the open required
- *                its listeners or nothing else is left, and otherwise passes
- *                the group over.
+ *                its first JOIN.
+ *   a refusal    of either is judged by one rule. A listener or a
+ *                group, both listen locators to zenoh-pico, that the program
+ *                refuses at the open or after it is opened again at the pace
+ *                of the open's listen persistence
+ *                (Z_CONFIG_LISTEN_TIMEOUT_KEY), counted from its first
+ *                refusal; once that time is over, or at once where it tries
+ *                nothing again, the open fails, or the step that hears it
+ *                ends the session, where the open requires its listen
+ *                locators (Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY, on by
+ *                default) or nothing else is left to listen on, dial or join;
+ *                otherwise it is passed over and never opened again. A group
+ *                reported CLOSED while the open is under way fails the open
+ *                as a group whose link did not open. A step that ends the
+ *                session so answers Z_ERR_SESSION_CLOSED, as every step after
+ *                it does.
  *   the thread   that called z_open is the session's drive thread. Every call
  *                the library makes into the program's transport (open, send,
  *                close, drained) is made on it, inside a call of the

@@ -142,6 +142,40 @@ fn a_group_the_stack_does_not_join_fails_the_open_by_name() {
     );
 }
 
+/// A group the stack does not join is judged as a port the open could not listen on, in a session
+/// the library drives as in one the program drives: where the open requires it (the default) it
+/// fails the open by its row, and where it does not, beside a group the stack joins, the open goes
+/// on without it. The CONTROL is the other group, joined and beaconed on. Turned red by a refusal
+/// that fails the open whatever the persistence (`Core::join_groups` not asking
+/// `Core::goes_on_without`).
+#[test]
+fn a_group_the_stack_does_not_join_is_passed_over_where_the_open_goes_on_without_it() {
+    let refused = "udp/239.9.9.9:7447#iface=lan9";
+    let config = |listen_required| {
+        let mut config = member_config(1, GROUP);
+        let mut other = config.groups[0].clone();
+        other.endpoint = refused.to_owned();
+        config.groups.push(other);
+        config.persistence.listen_required = listen_required;
+        config
+    };
+    let network = Arc::new(Network::default());
+    match open_member(&network, 1, config(true)) {
+        Err(OpenError::Group(why)) => {
+            assert_eq!(why.endpoint, crate::EndpointAt::Group(1), "{why}");
+        }
+        Err(other) => panic!("refused as {other:?}"),
+        Ok(_) => panic!("opened"),
+    }
+
+    let network = Arc::new(Network::default());
+    let member = open_member(&network, 1, config(false)).expect("the open goes on without it");
+    assert_eq!(network.joins_of(1), 1, "CONTROL: the group the stack joins");
+    SessionDrive::start_read_task(&*member).expect("the read task starts");
+    eventually("the beacon of the open", || network.beacons_of(1) == 1);
+    SessionDrive::close(&*member);
+}
+
 /// An endpoint that names no group a session joins is refused by the reading of it, by its
 /// reason, before the stack is asked: no multicast address, metadata a group does not keep, an
 /// extra group of the other family. The CONTROL is [`GROUP`], which is joined. Turned red by a
