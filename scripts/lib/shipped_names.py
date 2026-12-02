@@ -177,12 +177,21 @@ def path_findings(path: pathlib.Path, rule: Rule, root: pathlib.Path | None = No
     return findings(path.read_bytes(), rule, name)
 
 
+def patched_copy(pkg: Mapping) -> bool:
+    """Whether a path package is a published crate carried with a patch (`WZ-PATCH.md` beside its
+    manifest), whose name is the published crate's."""
+    manifest = pkg.get("manifest_path")
+    return bool(manifest) and (pathlib.Path(manifest).parent / "WZ-PATCH.md").is_file()
+
+
 def internal_names(metadata: Mapping, root: str) -> tuple[str, ...]:
     """The path packages of the library `root`'s graph, by name in both spellings: wz's crates
-    and the trees vendored beside them. A registry package's name is public and not listed."""
+    and the trees vendored beside them. A registry package's name is public and not listed, and
+    so is a patched copy of one carried under `third-party/` (THIRD_PARTY.md): it is the published
+    crate with one arm changed, told by the `WZ-PATCH.md` beside its manifest."""
     names: set[str] = set()
     for pkg in build_normalization.graph_packages(metadata, root):
-        if pkg.get("source") is None:
+        if pkg.get("source") is None and not patched_copy(pkg):
             names.update((pkg["name"], pkg["name"].replace("-", "_")))
     return tuple(sorted(names))
 
@@ -264,6 +273,15 @@ def selftest() -> int:
     expect("an ELF with a symbol table and a debug section is two findings, one without them none",
            len(elf_found) == 2 and ".symtab" in elf_found[0] and ".debug_info" in elf_found[1]
            and elf_findings(stripped) == [] and elf_findings(b"MZ\x90\x00") == [])
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp)
+        (root / "own").mkdir()
+        (root / "copy").mkdir()
+        (root / "copy" / "WZ-PATCH.md").write_text("one arm changed\n", encoding="utf-8")
+        expect("a path package is internal, a patched copy of a published crate is not",
+               patched_copy({"manifest_path": str(root / "copy" / "Cargo.toml")})
+               and not patched_copy({"manifest_path": str(root / "own" / "Cargo.toml")})
+               and not patched_copy({}))
     with tempfile.TemporaryDirectory() as tmp:
         top = pathlib.Path(tmp)
         (top / "include").mkdir()
