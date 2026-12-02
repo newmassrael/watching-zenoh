@@ -18,7 +18,9 @@ checked file by file.
   toolchain's own home, a directory of this repository (`crates/`, `scripts/`, `third-party/`), or a
   source file name (`.rs`, `.py`, `.ld`). The toolchain's library sources are the toolchain's
   public names (`library/core/src/...` under its virtual root or under the ship rule's neutral
-  name, which the pinned toolchain cannot list file by file) and are not a finding.
+  name, which the pinned toolchain cannot list file by file) and are not a finding; nor are the
+  sources of the published crates its prebuilt standard library is built from, which the toolchain
+  names under `/rust/deps/<crate>-<version>/` and a library that links `std` carries.
 * An internal name: by default the names of the path packages of the library's graph in both
   spellings (wz's crates and the trees vendored beside them), and the names of the engine's
   machines (`wz-<word>` standing alone); a caller adds its own. The library's own names (its file
@@ -66,10 +68,14 @@ PATH_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
      re.compile(r"(?<![A-Za-z0-9_.-])(?:crates|scripts|third-party)[\\/][A-Za-z0-9_.-]")),
 )
 SOURCE_FILE = re.compile(r"[A-Za-z0-9_-]+\.(?:rs|py|ld)(?![A-Za-z0-9_])")
-#: The toolchain's library sources, under its virtual root or the ship rule's neutral name.
+#: The toolchain's library sources, under its virtual root or the ship rule's neutral name, and the
+#: sources of the published crates its prebuilt standard library is built from, under the root the
+#: toolchain's own build names them by (`/rust/deps/<crate>-<version>/`), which a library that links
+#: `std` (the split form's additional library) carries with it.
 TOOLCHAIN_LIBRARY = re.compile(
     r"(?:(?<![A-Za-z0-9_])" + re.escape(build_normalization.SHIP_TO)
-    + r"|/rustc/[0-9a-f]{7,40})[\\/]library[\\/](?:core|alloc|std|compiler_builtins)[\\/]")
+    + r"|/rustc/[0-9a-f]{7,40})[\\/]library[\\/](?:core|alloc|std|compiler_builtins)[\\/]"
+    + r"|(?<![A-Za-z0-9_.-])/rust/deps[\\/][A-Za-z0-9_.-]+-[0-9]+\.[0-9]+\.[0-9]+[A-Za-z0-9_.+-]*[\\/]")
 #: The names of the engine's machines, `wz-<word>` standing alone (not inside a longer word such
 #: as a schema keyword).
 INTERNAL_PATTERNS: tuple[str, ...] = (r"(?<![A-Za-z0-9_-])wz-[a-z][a-z0-9]*(?:-[a-z0-9]+)*",)
@@ -255,6 +261,12 @@ def selftest() -> int:
     expect("the toolchain's library sources are public, under its root or the neutral name",
            findings(b"\x00/rustc/0123456789abcdef0123456789abcdef01234567/library/core/src/ptr/mod.rs\x00"
                     b"_\\library\\alloc\\src\\vec\\mod.rs\x00", rule, "f") == [])
+    expect("the sources of the crates the prebuilt standard library is built from are the toolchain's",
+           findings(b"\x00`fmt::Formatter`/rust/deps\\rustc-demangle-0.1.27\\src\\v0.rs\x00"
+                    b"/rust/deps/hashbrown-0.15.2/src/raw/mod.rs\x00", rule, "f") == [])
+    expect("a source file under a /rust/deps that names no crate and version is found",
+           one(b"\x00/rust/deps/m.rs\x00", "a source file name")
+           and one(b"\x00x/rust/deps/c-1.0.0/m.rs\x00", "a source file name"))
     expect("a crates directory inside the toolchain's library sources is the toolchain's",
            findings(b"\x00/rustc/0123456789abcdef0123456789abcdef01234567/library\\core\\src\\..\\..\\"
                     b"stdarch\\crates\\core_arch\\src\\x86\\sse2.rs\x00", rule, "f") == []
