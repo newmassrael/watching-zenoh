@@ -213,16 +213,17 @@ A refusal at any point gives back every hold the operation took, inside it. `Ins
 and any declaration the insert newly made. The engine announces that declaration, then the row; on a
 link's refusal it calls `undo` once, which takes both back, and answers `ExceedsCapacity`.
 
-Why whole: D3 measured D3-2 as a step of the engine's declaration, beside an inlined L3 call. What
-left the image: `OwnDeclaration::take` -339, `settle` -72, `has_router_peer` -196, `declare_filtered`
--481 client and -722 api. What came in was more: `.text` +976 B client and +2,032 B api in its best
-form (`declare_row` 11,690 to 15,274 B api, and an out-of-line drop of `Option<RowOrder>` +299),
-+1,088 to +1,888 B client in six other forms. The growth is on the call line of the lock's closure,
-1,742 B client against 732 B in the parent: spills and re-packs of the step's values (the key's names,
-the anchor, `KeyStep`, the handle taken) and of the filter's branches, all live across
-`declare_entity_on`, which is inlined into the same frame (4.1 to 4.4 KB of it). With the key step and
-the row one operation of the relation, those values live inside one body that is not inlined, and
-`KeyStep` and `take_keyexpr` leave the cooperative engine. Rows I and I2 of 6.2 hold it.
+Why whole: D3 measured D3-2 as a step of the engine's declaration, beside an inlined L3 call. What left
+the image: `OwnDeclaration::take` -339, `settle` -72, `has_router_peer` -196, `declare_filtered` -481
+client and -722 api. What came in was more: `.text` +976 B client and +2,032 B api in the one form read
+on both images (`declare_row` 11,690 to 15,274 B api, and an out-of-line drop of `Option<RowOrder>`
++299), +928 to +1,888 B client in the six other forms. In the +928 B form (`KeyNames`, read on the
+client alone) the growth is on the call line of the lock's closure, 1,742 B against 732 B in the parent:
+spills and re-packs of the step's values (the key's names, the anchor, `KeyStep`, the handle taken) and
+of the filter's branches, all live across `declare_entity_on`, which is inlined into the same frame (4.1
+to 4.4 KB of it). With the key step and the row one operation of the relation, those values live inside
+one body that is not inlined, and `KeyStep` and `take_keyexpr` leave the cooperative engine. Rows I and
+I2 of 6.2 hold it.
 
 A row's undeclaration stays one body (`undeclare_row`); a write filter's takes its matching
 listeners with it by a walk of band 10 for the filter's handle, as `undeclare_write_filter` hands back
@@ -331,7 +332,104 @@ the reading of the bytes the step's deletes hold, and the floors move with it, b
 | I2 the undo | the session core's tests | `an_undo_takes_back_the_row_and_the_declaration_it_made`; `a_refused_insert_gives_back_every_hold_it_took`; `a_refused_declaration_spends_no_id_and_keeps_no_key`; `a_filter_takes_its_entity_id_after_its_key_and_before_its_row` |
 | M4 features | `cargo check` and `clippy -D warnings` of `wz-session-core` with each of `query-queryable`, `liveliness-token`, `liveliness-subscriber`, `liveliness-get`, `session-matching` off, and of `wz-capi-coop` with each of `queryable`, `liveliness`, `query` off | a kind not built has a band of bound 0 and no code |
 
-## 7. What this note does not claim
+## 7. D9.0: the sessions area by mechanism, and the targets after D9
+
+Read from the same `nm -S` files and explains as section 1 (`a770e5724a`). This is the reading of
+the area as a whole that D9.0 adds; the per-row-type split of 6.1's D9.0 needs the images' line tables
+(`objdump -d -l`) and is read when D9.1 starts.
+
+### 7.1 The ledger's areas
+
+| area | api wz B (line) | api zenoh-pico B | client wz B (line) | client zenoh-pico B |
+|---|---:|---:|---:|---:|
+| sessions | 244,084 | 55,128 | 60,292 | 27,508 |
+| doors | 122,119 | 61,195 | 32,527 | 19,034 |
+| driver | 72,963 | 26,087 | 20,656 | 16,049 |
+| codec | 63,837 | 36,707 | 31,936 | 35,440 |
+| transport | 39,508 | 27,246 | 20,834 | 13,951 |
+| language | 33,902 | 59,485 | 9,052 | 45,028 |
+| keyexpr | 11,334 | 14,439 | 9,609 | 13,490 |
+| heap | 5,684 | 1,521 | 2,958 | 1,521 |
+
+The sessions area is the crates `wz_capi_coop` and `wz_session_core` less the modules
+`deploy/size_ledger.json` gives other areas (`session_actions`, `transport_tx`, `drive`,
+`driver_loop`, the codec's modules, `bounded` and others). The session's actions and its transport
+dispatch are therefore not here: they are the transport area's 39,508 B.
+
+### 7.2 Why by symbol
+
+The explain counts by line table, and names only its 30 largest modules (199,667 B of 244,084);
+`engine.rs` alone is 48,116 B of every mechanism the engine has. A mechanism is read here by symbol:
+each outlined body of the area with what is inlined into it, placed by its name. The ledger puts the
+area at 292,573 B by symbol in the api twin and 70,767 B in the client; this note's classifier, which
+places a trait impl by its type's owner, reads 295,711 B in 506 bodies and 72,749 B in 151 (1.1% and
+2.8% over). By symbol counts code of other areas inlined into the area's bodies (48,489 B more than by
+line in the api twin), so a mechanism's figure is what its bodies hold, not what removing it saves by
+line.
+
+### 7.3 By mechanism
+
+| mechanism | api B | bodies | client B | bodies |
+|---|---:|---:|---:|---:|
+| receive dispatch and delivery | 64,140 | 176 | 8,013 | 18 |
+| entity tables and declare paths | 59,728 | 113 | 23,280 | 62 |
+| group | 46,841 | 35 | - | - |
+| driver loops | 43,691 | 21 | 10,745 | 7 |
+| open, close, region tables | 29,006 | 31 | 10,583 | 18 |
+| link and face state | 21,492 | 41 | 6,128 | 17 |
+| put path | 9,442 | 10 | 7,423 | 7 |
+| interest answers, peers' declarations | 8,753 | 16 | 2,271 | 5 |
+| scouting | 5,331 | 9 | - | - |
+| replay | 3,242 | 4 | 2,645 | 4 |
+| other | 4,045 | 50 | 1,661 | 13 |
+| sum | 295,711 | 506 | 72,749 | 151 |
+
+What each holds, the largest bodies (api; client):
+
+- **Receive dispatch and delivery**: `CoopEngine::deliver`'s closure 7,762, `hand_lent_push_held`
+  4,205, the slot observer's `drain_query_replies` 3,244, `dispatch_record_but_samples` 3,006 and
+  `drain_declare_replies` 3,000, `DirectSink::hand_response` 2,476, `hand_request` 2,205,
+  `hand_declare` 1,872, `hand_history` 2,248; client `hand_lent_push_held` 2,230, `deliver` 1,330.
+- **Entity tables and declare paths** (section 1, with the engine's doors to them): `declare_row`
+  11,690, `get_on` 7,039, `undeclare_row` 3,657, `declare_entity` 2,992, `hold_leg` 2,375,
+  `Core::announce_row` 1,648; client `declare_row` 6,124, `SessionTables::undeclare_row` 1,559.
+- **Group**: `GroupStep::step` 12,300, `Core::join_group` 8,994, `group_turn` 6,002,
+  `GroupPlace::step` 5,246, `answer_asks` 2,203, `GroupPlace::build` 1,889; none in the client.
+- **Driver loops**: `pump` 13,432, `drive_link` 6,328, `look` 6,270, `link_wait` 5,937,
+  `pump_turn` 5,673; client `row_turn` 4,037, `pump` 2,794, `look` 1,934, `drive_link` 1,916.
+- **Open, close, region tables**: `close` 5,808, `assemble` 5,025, `lend_session` 4,604,
+  `LinkTexts::copied` 3,453, `PartsAt::init` 3,201; client `lend_session` 3,909, `assemble` 2,499.
+- **Link and face state**: `open_links` 5,769, `place_link_session` 2,963, `Core::end_links` 1,600,
+  `face_link_at` 1,125; client `place_link_session` 2,039.
+- **Put path**: `put_on_faces` 5,549 (and a closure of 671), `decide_put` 1,834; client
+  `put_on_links` 4,117, `decide_alone` 1,457, `send_on_links` 1,298.
+- **Interest answers and peers' declarations**: `RemoteDeclTable::dispatch_record_with_local` 1,429,
+  `Core::settle_faces` 888, `RemoteDeclTable::apply_undeclared` 856, `TokenAnswers::answer_record`
+  814, `PeerTokens` 2,039 in four bodies.
+- **Scouting**: `window_hellos` 2,869, `HelloTable::stage` 1,208.
+- **Replay**: `told` 1,760, `announce_on` 972, `Retract::tell` 472.
+- **Other**: no body over 460 B (zids, the endpoints' texts, reply views, compiled machines' small
+  bodies).
+
+### 7.4 The targets after D9
+
+By api bytes, with the lane that holds each and what of it that lane's design names:
+
+| target | api B | client B | lane | what it names |
+|---|---:|---:|---|---|
+| receive dispatch and delivery | 64,140 | 8,013 | D1 (one dispatch D1.2; calls by their producer D1.3) | the per-kind entries, `hand_lent_push`, the slot observer's dispatch and drains, `deliver`'s closure and its passes (D1.3 alone: api -6 to -9 KB) |
+| group | 46,841 | 0 | D2 (D2-3 to D2-8) | the group's step, join and turn as the session's one transport |
+| driver loops | 43,691 | 10,745 | D1 (one reader, D1.5), with U1's pump (S1) | the per-face read slot, `link_wait`'s lock, `look` and the dues gathered per pass in `pump`, `pump_turn`, `row_turn` |
+| open, close, region tables | 29,006 | 10,583 | D5 (D5.2 to D5.4), U1 region | `assemble`, `lend_session`, `PartsAt::init`, `engine_of`'s second write; `close` as the region's one release |
+| link and face state | 21,492 | 6,128 | U1 (face rows), D8.3 (face columns as one table) | `open_links`, `place_link_session`, `end_links`, the face table and the registry's faces |
+| put path | 9,442 | 7,423 | U1 ("one put" in the session core) | `put_on_faces`, `put_on_links`, `decide_put`, `decide_alone` |
+| interest answers, peers' declarations | 8,753 | 2,271 | D4 | `settle_faces`, `TokenAnswers`, `PeerTokens`, the remote declarations' dispatch |
+| scouting | 5,331 | 0 | none | `window_hellos`, `HelloTable` |
+
+In the client, after the entities (23,280 B, D9) the order is the driver loops, the open, the
+dispatch and the put path, each 7 to 11 KB. The replay (3,242 B api, 2,645 B client) is D9.5's.
+
+## 8. What this note does not claim
 
 - The per-kind split of the inlined typed halves (10,971 B api, 5,974 B client) is an average over the
   tables until D9.0 reads it per row type.
