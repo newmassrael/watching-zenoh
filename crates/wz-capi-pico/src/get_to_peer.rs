@@ -13,11 +13,12 @@
 //! The policy is the session's, as its open resolved it, and off unless the build states it
 //! (`WZ_POLICY_TARGETED_QUERY`). Off, the door refuses with `ZEXT_ERR_POLICY_OFF` and sends
 //! nothing, as the zenoh-c ABI's `wz_capi_c_get_ext` refuses a target; an id of no bytes is
-//! `Z_ERR_INVALID`. On, a session whose engine cannot address a get to one node (the cooperative
-//! engine) answers `ZEXT_ERR_UNSUPPORTED` and asks no link. The callback and the moved parts of
-//! the options are consumed on every path, a refusal included, as `z_get` consumes them; on a
-//! refusal the callback's `drop(context)` runs before the door returns, which is the get reported
-//! over with no reply.
+//! `Z_ERR_INVALID`. On, both engines ask the one link: the tokio engine's fan and the cooperative
+//! engine's walk of its faces, whose `get-to-peer` this feature selects; an engine that cannot
+//! address a get to one node answers `ZEXT_ERR_UNSUPPORTED` and asks no link. The callback and the
+//! moved parts of the options are consumed on every path, a refusal included, as `z_get` consumes
+//! them; on a refusal the callback's `drop(context)` runs before the door returns, which is the
+//! get reported over with no reply.
 
 #[cfg(feature = "get-to-peer")]
 use core::ffi::c_char;
