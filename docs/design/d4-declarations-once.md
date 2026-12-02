@@ -307,9 +307,9 @@ base. The main session reads each with its readings helper.
 |---|---|---|---|
 | D4.0 | the main session's baseline readings of section 8 on the base; the model `docs/formal/DeclarationReplicas.tla` with its configurations (8.1); the pin of 8.2 that did not exist; the gate rows of 8.4 that hold on the base | nothing | none |
 | D4.1 | `Delta` and `fan_out` over the unicast faces; the failure rule without exclusion: no undo, a key no link could carry refused at admission, a client's refused key expression its caller's error | `announce_on`, `retract_at`, `Declared`/`Retract` as two types, `OnRefusal` and the take-back of a key expression | D4.0 |
-| D4.2 | `transfer`, the lap of a destination that joins; its per-row body `transfer_rows`, one scan of the tables in their order, which the paced turns call for their burst; the redeclare reaches it through `begin_replay` | `tell_in_one_lap`, `tell_lap`, `emit`, `declared_at`, the per-place search of the tables | D4.1 |
+| D4.2 | `transfer`, the one turn of a destination's transfer, a lap of a destination that joins and a paced burst alike: the replay plans the turn (its places, and the initial interest's `Final` as its end change once nothing else is owed), `transfer_rows` tells it by one scan of the tables in their order and one send, and the replay settles it; a change is its own `SendTo`, the one body `fan_out` sends too; the redeclare reaches it through `begin_replay` | `tell_in_one_lap`, `tell_lap`, `emit`, `declared_at`, the per-place search of the tables, `replay_turn`, `tell_turn`, `end_initial_interest`, `Delta::tell` and its per-caller send closures | D4.1 |
 | D4.3 | groups as destinations: `GroupFace`'s dialect behind the destination's send; a member's CURRENT Interest answered by `transfer` | the group loops of section 3.3, `announce_keyexpr`/`retract_keyexpr`/`ask_filter`/`end_filter`/`ask_liveliness`/`end_liveliness_ask` as separate bodies, the stage's CURRENT answer | D4.2; built on D2's one transport where D2 has landed |
-| D4.4 | the rest of the failure rule of R1: the `excluded` factor behind `declaration-refusal-excludes`, a client's refused entity its caller's error with its row removed; the capability, its census row C75 and its gate row | a client's refused entity kept and reported made | D4.1 |
+| D4.4 | the rest of the failure rule of R1: the `excluded` factor behind `declaration-refusal-excludes`, a client's refused entity its caller's error with its row removed by the undeclaration's own body (`remove_row`, nothing of the entity told); the capability, its census row C75 and its gate row | a client's refused entity kept and reported made | D4.1 |
 | D4.5 | a linked peer's Interest and FUTURE as the filter and the `asked` factor | `settle_links` and the kept Interests' own reconcile walk | D4.2; judged on a wz profile with the switches on and on the preset (no change) |
 
 ## 8. Acceptance (fixed before any code of D4)
@@ -397,7 +397,8 @@ each row with its step's commit.
 |---|---|---|---|---|
 | `LINK_INTEREST_ANSWER` (exists) | `wz_capi_coop::engine::Core\b.*::settle_links\b` | forbid | pico-api-coop-nostd | the base |
 | `KEPT_INTEREST_RECONCILE` (exists) | `wz_capi_coop::engine::registry::reconcile_face\b` | forbid | pico-api-coop-nostd | the base |
-| `PACED_TRANSFER` | `wz_session_core::replay_cursor::\|wz_capi_coop::engine::.*::(tell_turn\|replay_turn)\b` | forbid; `CONTROL_PENDING` until a case builds a reachable pace | pico-api-coop-nostd, pico-client-coop-nostd | D4.0 |
+| `PACED_TRANSFER` | `wz_session_core::replay_cursor::` (from D4.2: the paced turn is `transfer` itself, so the cursor's code is what a pace links) | forbid; `CONTROL_PENDING` until a case builds a reachable pace | pico-api-coop-nostd, pico-client-coop-nostd | D4.0 |
+| `TURN_BODIES` | definition `\bfn\s+(tell_turn\|replay_turn\|end_initial_interest)\b` | `REMOVED` | every case of the engine (reading: pico-api-coop-nostd) | D4.2 |
 | `FAN_OUT` | `wz_capi_coop::engine::.*::fan_out\b` (`#[inline(never)]`) | require | pico-api-coop-nostd, pico-client-coop-nostd | D4.1 |
 | `ANNOUNCE_ON`, `RETRACT_AT` | `wz_capi_coop::engine::replay::(announce_on\|retract_at)\b`; definition `\bfn\s+(announce_on\|retract_at)\b` | `REMOVED` | every case of the engine (reading: pico-client-coop-nostd) | D4.1 |
 | `TRANSFER` | `wz_capi_coop::engine::.*::transfer\b` (`#[inline(never)]`) | require | pico-api-coop-nostd, pico-client-coop-nostd | D4.2 |
@@ -414,6 +415,17 @@ client; D4.4 -300 to -1,000 B on both; D4.5 0 on the preset. In all, -4 to -10 K
 to -2.5 KB client, below the report's S4 range, for the reasons of section 1.2. A step whose
 measurement leaves its band is followed by a correction of this model, recorded here; the verdict
 is the criteria's.
+
+Correction after D4.2 and D4.4, read off the lane's twin of pico-api-coop-nostd (text symbols
+of `nm -S`, same host as the D4.1 build): D4.2 and D4.4 land at the size D4.1 left, not in their
+bands. D4.2 moved the transfer's bodies (`look` 6,068 to 5,210 B, `Delta::tell` 1,321 B and its
+three send closures 150 B gone, `Delta`'s `send_to` 1,345 B, `transfer` 912 B, `fan_out` 594 to
+510 B): -156 B, because D4.1 had already made the per-row body one. D4.4's client take-back cost
++1,430 B in `declare_row` as a body of its own; taken by the undeclaration's body (`remove_row`,
+out of line) it costs +10 B there and +119 B in `remove_row` and `undeclare_row` together. The
+two steps together: -27 B of text; the loaded bytes of the image equal D4.1's before the last
+step of D4.2 (one reach of the face per turn), which a second host reads as -80 B more. What
+remains of the bands is D4.3's.
 
 ## 9. Documents this amends, and why
 
