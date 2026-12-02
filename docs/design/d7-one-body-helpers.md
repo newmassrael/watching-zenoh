@@ -316,6 +316,20 @@ Asked of SCE, for the codecs of a set that are not hot (11.4):
    the writer reads the value through the table as the decoder writes it.
 4. **A chain and its admission are rows** (SR4, SR5): one chain walk reads a chain's rule and its
    admission from data, for every chain.
+5. **Every composed message is parts (SR9).** wz still composes the interest and the response
+   final as the codec's lent values (`lent_control::interest*`, `response_final`), so their chains
+   are written from a third source form of the extension entry,
+   `ExtEntryWire::write_source_in<&ExtEntryIn<Lent>, Layout>` (140 B on the twin). Under item 3
+   they become parts as every other sender's are. wz did not convert them first (section 12.7):
+   the step saves at most that one body, and the table's value form replaces both forms.
+6. **The kept entries are the walk's, by row (SR10).** The generated `MsgPutView::read_with`
+   reads the entries of a Put's chain after its shared-memory marker with no hook
+   (`ExtEntryView::read_with::<()>`, 209 B, four of its nine calls on the twin). The other five
+   are wz's consumers reading a declaration's chain a second time (`DirectSink`,
+   `RemoteDeclTable`, `GroupStep::step`, `read_declare`, `InPlaceExtChain::read_folded`).
+   Asked: the walk after the marker is the message's hooked walk, and the entries a consumer reads
+   are kept by their rows in the record the reader fills. Then no unhooked read of an entry is
+   left in the image.
 
 The difference from 11.2 is that a codec contributes rows and no code. The walker is the only code,
 and it is paid once.
