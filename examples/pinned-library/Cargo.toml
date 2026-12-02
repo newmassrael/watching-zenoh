@@ -94,6 +94,7 @@ wz-lock = [
     "abi/peer",
     "abi/proto-text",
     "abi/publication-options",
+    "abi/publisher-settings",
     "abi/query",
     "abi/query-replies-with-final",
     "abi/queryable",

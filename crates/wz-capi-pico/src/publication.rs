@@ -28,9 +28,9 @@ use core::cell::Cell;
 
 #[cfg(feature = "publication-options")]
 use wz_capi_port::FanoutError;
-#[cfg(feature = "publication-options")]
+#[cfg(any(feature = "publication-options", feature = "publisher-settings"))]
 use wz_session_core::qos::{CongestionControl, Priority};
-#[cfg(feature = "publication-options")]
+#[cfg(any(feature = "publication-options", feature = "publisher-settings"))]
 use wz_session_core::reliability::Reliability;
 #[cfg(feature = "publication-options")]
 use wz_session_core::session_zid::SessionZid;
@@ -40,7 +40,9 @@ use crate::abi::z_moved_bytes_t;
 #[cfg(feature = "publication-options")]
 use crate::pubsub::MovedBytes;
 #[cfg(feature = "publication-options")]
-use crate::result::{ZEXT_ERR_POLICY_OFF, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_INVALID, Z_OK};
+use crate::result::{ZEXT_ERR_POLICY_OFF, Z_ERR_INVALID, Z_OK};
+#[cfg(any(feature = "publication-options", feature = "publisher-settings"))]
+use crate::result::{ZEXT_ERR_UNSUPPORTED, Z_EINVAL};
 #[cfg(feature = "publication-options")]
 use crate::sized::{Out, SizedOut};
 #[cfg(feature = "publication-options")]
@@ -67,20 +69,20 @@ pub const ZEXT_SEND_DROPPED: zext_send_outcome_t = 3;
 pub const ZEXT_SEND_REFUSED: zext_send_outcome_t = 4;
 
 /// The congestion control member is stated.
-#[cfg(feature = "publication-options")]
+#[cfg(any(feature = "publication-options", feature = "publisher-settings"))]
 pub const ZEXT_QOS_CONGESTION_CONTROL: u32 = 1 << 0;
 /// The priority member is stated.
-#[cfg(feature = "publication-options")]
+#[cfg(any(feature = "publication-options", feature = "publisher-settings"))]
 pub const ZEXT_QOS_PRIORITY: u32 = 1 << 1;
 /// The express member is stated.
-#[cfg(feature = "publication-options")]
+#[cfg(any(feature = "publication-options", feature = "publisher-settings"))]
 pub const ZEXT_QOS_EXPRESS: u32 = 1 << 2;
 /// The reliability member is stated.
-#[cfg(feature = "publication-options")]
+#[cfg(any(feature = "publication-options", feature = "publisher-settings"))]
 pub const ZEXT_QOS_RELIABILITY: u32 = 1 << 3;
 /// Every bit of `qos_stated` this library has a member for.
-#[cfg(feature = "publication-options")]
-const QOS_KNOWN: u32 =
+#[cfg(any(feature = "publication-options", feature = "publisher-settings"))]
+pub(crate) const QOS_KNOWN: u32 =
     ZEXT_QOS_CONGESTION_CONTROL | ZEXT_QOS_PRIORITY | ZEXT_QOS_EXPRESS | ZEXT_QOS_RELIABILITY;
 
 /// What became of one write, written into a struct the program sized (`crate::sized`) before the
@@ -158,30 +160,44 @@ unsafe impl crate::sized_in::SizedIn for zext_publication_options_t {
     const BASE: usize = core::mem::size_of::<Self>();
 }
 
-/// The QoS a write states for itself, each member `None` where it states nothing.
-#[cfg(feature = "publication-options")]
+/// The QoS a write or a publisher's settings state, each member `None` where nothing is stated.
+#[cfg(any(feature = "publication-options", feature = "publisher-settings"))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct StatedQos {
+pub(crate) struct StatedQos {
     congestion_control: Option<CongestionControl>,
     priority: Option<Priority>,
     is_express: Option<bool>,
     reliability: Option<Reliability>,
 }
 
-#[cfg(feature = "publication-options")]
+/// The QoS members of a struct a program sized, as the bytes it holds them in: the values of
+/// zenoh-pico's enums, and a byte for a `bool`.
+#[cfg(any(feature = "publication-options", feature = "publisher-settings"))]
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct QosBytes {
+    /// The `ZEXT_QOS_*` bits of the members stated.
+    pub(crate) stated: u32,
+    pub(crate) congestion_control: u8,
+    pub(crate) priority: u8,
+    pub(crate) reliability: u8,
+    pub(crate) is_express: u8,
+}
+
+#[cfg(any(feature = "publication-options", feature = "publisher-settings"))]
 impl StatedQos {
-    /// The members `options` states, or the code a stated one answers: `ZEXT_ERR_UNSUPPORTED` for
-    /// a bit of `qos_stated` this library has no member for, `Z_EINVAL` for a value the member's
-    /// zenoh-pico enum does not name.
-    fn of(options: &zext_publication_options_t) -> Result<Self, ZResult> {
-        let stated = options.qos_stated;
-        if stated & !QOS_KNOWN != 0 {
+    /// The members `bytes` states, or the code a stated one answers: `ZEXT_ERR_UNSUPPORTED` for a
+    /// bit outside `known`, the bits the struct has a member for, and `Z_EINVAL` for a value the
+    /// member's zenoh-pico enum does not name. Bits of `known` past [`QOS_KNOWN`] are the
+    /// caller's to read.
+    pub(crate) fn of(bytes: QosBytes, known: u32) -> Result<Self, ZResult> {
+        let stated = bytes.stated;
+        if stated & !known != 0 {
             return Err(ZEXT_ERR_UNSUPPORTED);
         }
         let named = |bit: u32| stated & bit != 0;
         let congestion_control = if named(ZEXT_QOS_CONGESTION_CONTROL) {
             Some(
-                match crate::c_enum::PicoEnum::from(options.congestion_control) {
+                match crate::c_enum::PicoEnum::from(bytes.congestion_control) {
                     crate::qos::Z_CONGESTION_CONTROL_DROP => CongestionControl::Drop,
                     crate::qos::Z_CONGESTION_CONTROL_BLOCK => CongestionControl::Block,
                     _ => return Err(Z_EINVAL),
@@ -193,15 +209,15 @@ impl StatedQos {
         // zenoh-pico's priorities are 1 (real time) to 7 (background); 0 is zenoh's own control
         // traffic, which no C option names.
         let priority = if named(ZEXT_QOS_PRIORITY) {
-            match options.priority {
-                1..=7 => Some(Priority::from_wire(options.priority)),
+            match bytes.priority {
+                1..=7 => Some(Priority::from_wire(bytes.priority)),
                 _ => return Err(Z_EINVAL),
             }
         } else {
             None
         };
         let reliability = if named(ZEXT_QOS_RELIABILITY) {
-            Some(match crate::c_enum::PicoEnum::from(options.reliability) {
+            Some(match crate::c_enum::PicoEnum::from(bytes.reliability) {
                 crate::pubsub::Z_RELIABILITY_RELIABLE => Reliability::Reliable,
                 crate::pubsub::Z_RELIABILITY_BEST_EFFORT => Reliability::BestEffort,
                 _ => return Err(Z_EINVAL),
@@ -212,12 +228,13 @@ impl StatedQos {
         Ok(Self {
             congestion_control,
             priority,
-            is_express: named(ZEXT_QOS_EXPRESS).then_some(options.is_express != 0),
+            is_express: named(ZEXT_QOS_EXPRESS).then_some(bytes.is_express != 0),
             reliability,
         })
     }
 
     /// Lay the stated members over `opts`, where they lie, the others left as they are.
+    #[cfg(feature = "publication-options")]
     fn apply(self, opts: &mut PublishOptions<'_>) {
         if let Some(congestion_control) = self.congestion_control {
             opts.set_congestion_control(congestion_control);
@@ -233,7 +250,20 @@ impl StatedQos {
         }
     }
 
+    /// `levels` with the stated members laid over them, the others as they were.
+    #[cfg(feature = "publisher-settings")]
+    pub(crate) fn laid_over(self, levels: crate::pubsub::QosLevels) -> crate::pubsub::QosLevels {
+        crate::pubsub::QosLevels {
+            congestion_control: self.congestion_control.unwrap_or(levels.congestion_control),
+            priority: self.priority.unwrap_or(levels.priority),
+            is_express: self.is_express.unwrap_or(levels.is_express),
+            reliability: self.reliability.unwrap_or(levels.reliability),
+            destination: levels.destination,
+        }
+    }
+
     /// Whether any member is stated.
+    #[cfg(feature = "publication-options")]
     fn any(self) -> bool {
         self != Self::default()
     }
@@ -357,7 +387,17 @@ impl WriteStatements {
         let stated = match (options, refused) {
             (Err(_), _) => Err(ZEXT_ERR_UNSUPPORTED),
             (Ok(_), Some(code)) => Err(code),
-            (Ok(options), None) => StatedQos::of(&options).and_then(|qos| {
+            (Ok(options), None) => StatedQos::of(
+                QosBytes {
+                    stated: options.qos_stated,
+                    congestion_control: options.congestion_control,
+                    priority: options.priority,
+                    reliability: options.reliability,
+                    is_express: options.is_express,
+                },
+                QOS_KNOWN,
+            )
+            .and_then(|qos| {
                 // SAFETY: the caller's: a readable id or null.
                 let destination = match unsafe { options.destination.as_ref() } {
                     Some(id) => Some(node_of(id)?),

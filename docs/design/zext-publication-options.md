@@ -174,12 +174,13 @@ and changes none of them; zenoh-pico does neither: its publisher keeps what
 
 typedef struct zext_publisher_settings_t {
   size_t struct_size;
-  uint32_t stated;                           /* ZEXT_QOS_* of the members it holds */
-  z_congestion_control_t congestion_control;
-  z_priority_t priority;
+  uint32_t stated;                 /* ZEXT_QOS_* of the members it holds */
+  uint8_t congestion_control;      /* a z_congestion_control_t value */
+  uint8_t priority;                /* a z_priority_t value, 1 to 7 */
+  uint8_t reliability;             /* a z_reliability_t value */
   bool is_express;
-  z_reliability_t reliability;
-  z_locality_t allowed_destination;
+  uint8_t allowed_destination;     /* a z_locality_t value */
+  uint8_t reserved[7];
 } zext_publisher_settings_t;
 
 z_result_t zext_publisher_settings(const z_loaned_publisher_t *publisher,
@@ -192,23 +193,30 @@ z_result_t zext_publisher_encoding(const z_loaned_publisher_t *publisher,
 
 `zext_publisher_settings` writes every member it has, `stated` naming them all. `zext_publisher_set_settings`
 changes the members `stated` names, from the next write on; a write in flight on another thread is
-sent wholly with the settings before the change or wholly with those after it. `ZEXT_QOS_DESTINATION`
-is refused with `ZEXT_ERR_UNSUPPORTED`, the publisher left as it was: a publisher's destination is what
-its write filter counts and its matching listeners report, fixed when it is declared, and a
-destination that changed under them would make their answers lie. `zext_publisher_encoding` writes the
-encoding the publisher was declared with as section 5's parts (`Z_ERR_INVALID` for one declared with
-none, `out` left as it was); changing it is a write's own (`z_publisher_put_options_t::encoding`), so
-no door changes a publisher's.
+sent wholly with the settings before the change or wholly with those after it. The members are bytes
+of zenoh-pico's values, as in section 1, and `reserved` keeps the struct free of padding on every
+target; a value an enum does not name is `Z_EINVAL`, and a `stated` bit or a reserved byte this
+library does not have is `ZEXT_ERR_UNSUPPORTED`. A destination other than the publisher's is refused
+with `ZEXT_ERR_UNSUPPORTED`, the publisher left as it was: a publisher's destination is what its write
+filter counts and its matching listeners report, fixed when it is declared, and a destination that
+changed under them would make their answers lie. The destination it has is taken, so the settings
+read back are taken whole. `zext_publisher_encoding` writes the encoding the publisher was declared
+with as section 5's parts (`Z_ERR_INVALID` for one declared with none, `out` left as it was);
+changing it is a write's own (`z_publisher_put_options_t::encoding`), so no door changes a
+publisher's.
 
 **Engines.** The settings are the publisher's own word beside its write filter's id
-(`PublisherBits`), read with no lock by each write; the word becomes an atomic, stored whole by the
-change, so a write reads one or the other. The plain form of a write that brings nothing of its own,
-which the filter's row keeps (`SessionEngine::keep_write_filter_plain`), is stated again from the new
-settings, so the bare write follows them; the row's change and the word's are each one step, and a
-bare write between the two goes the general way with the word's settings (the plain form is stated
-only after the word is stored, and a plain form older than the word is never the one a bare write
-reads once the restatement returns). Both engines keep the plain form through that one port call,
-so both take it alike. No heap.
+(`PublisherBits`), read with no lock by each write; the word is an atomic, read once by each write and
+stored whole by the change over the word the change read, so a write reads one or the other and two
+changes on two threads each keep the other's members. The plain form of a write that brings nothing of
+its own, which the filter's row keeps (`SessionEngine::keep_write_filter_plain`), is withdrawn before
+the word is stored, and a bare write of a publisher whose settings changed goes the general way, which
+reads the word. It is withdrawn rather than stated again from the new settings: the plain form names
+the key the declaration wired, which the publisher does not keep, and stating it again would need a
+port call that replaces the form's QoS alone in both engines. A change of settings is rare beside a
+write, and the general way is what every write with options of its own takes; the restatement is
+left for a measurement that shows the plain form's gain on a changed publisher. A change that
+leaves every member as it was withdraws nothing. No heap.
 
 **Why this shape.** One sized struct for the read and the change: a setting added later (a
 publisher's own deadline, say) is a member past the base, read back and changed by the same two
