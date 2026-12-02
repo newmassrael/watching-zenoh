@@ -137,10 +137,10 @@ fn requirement_of(cfg: &ConfigState) -> Result<String, Refused> {
     // that transport when it names a group, and a connect locator beside a listened group opens
     // nothing (pico adds a peer to a unicast transport only). Both engines read it with
     // `group_endpoint`.
-    let group = crate::session::group_endpoint(listen, connect);
+    let group = crate::session::group_endpoint(listen, connect.first());
     // A config naming no locator is one the reading admits only in a build that scouts, and the
     // scout is then the only way to a node.
-    let scouting = if connect.is_none() && listen.is_none() {
+    let scouting = if connect.is_empty() && listen.is_none() {
         Scouting::OnlyWay
     } else {
         Scouting::Off
@@ -148,7 +148,7 @@ fn requirement_of(cfg: &ConfigState) -> Result<String, Refused> {
     let (dials, listens, groups): (Vec<&str>, Vec<&str>, Vec<&str>) = match group {
         Some(group) => (Vec::new(), Vec::new(), vec![group]),
         None => (
-            connect.into_iter().collect(),
+            connect.iter().collect(),
             listen.into_iter().collect(),
             Vec::new(),
         ),

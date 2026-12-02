@@ -62,6 +62,7 @@ fn config() -> CoopConfig {
     let limits = SessionLimits::defaults();
     CoopConfig {
         endpoints: vec!["tcp/127.0.0.1:9".to_owned()],
+        dial_set: wz_capi_coop::DialSet::FirstAnswering,
         whatami: WhatAmI::Client,
         zid: Some(SessionZid::from([0xe1; 4])),
         owned_address: None,

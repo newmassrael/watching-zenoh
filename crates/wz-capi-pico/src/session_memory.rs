@@ -227,6 +227,7 @@ const _: () = assert!(
 pub(crate) fn links_of(
     listen: Option<&str>,
     _dials: bool,
+    _dialled_besides: usize,
     _limits: &SessionLimits,
 ) -> Option<usize> {
     match listen {
@@ -236,16 +237,23 @@ pub(crate) fn links_of(
 }
 
 /// How many links a session whose open listens on `listen` (none for one that only dials) holds
-/// at most on the cooperative engine under `limits`: one for a dial; for a listener, the faces
+/// at most on the cooperative engine under `limits`: one for a dial, and one for each of the
+/// `dialled_besides` faces a peer that dials several endpoints holds beside it
+/// (`crate::session::faces_beside_dial_role`); for a listener, the faces
 /// besides its dial that its `MAX_FACES` admits (`crate::session::faces_besides_dial`) and the
 /// dial's own link only when it `dials`, as the engine's arena lends the dial role a link only
 /// to a session that lists an endpoint to dial (its `dials`), so a listener holds its
 /// `MAX_FACES` either way; none for a group, which rejoins the messages of every member, nor for
 /// a value over the build's, which the open refuses.
 #[cfg(not(feature = "engine-tokio"))]
-pub(crate) fn links_of(listen: Option<&str>, dials: bool, limits: &SessionLimits) -> Option<usize> {
+pub(crate) fn links_of(
+    listen: Option<&str>,
+    dials: bool,
+    dialled_besides: usize,
+    limits: &SessionLimits,
+) -> Option<usize> {
     let Some(endpoint) = listen else {
-        return Some(1);
+        return dialled_besides.checked_add(1);
     };
     #[cfg(feature = "peer")]
     if crate::session::is_group_endpoint(endpoint) {
@@ -575,13 +583,16 @@ mod tests {
     #[test]
     fn a_dial_holds_one_link_and_a_listener_its_engines_bound() {
         let limits = SessionLimits::defaults();
-        assert_eq!(links_of(None, true, &limits), Some(1));
+        assert_eq!(links_of(None, true, 0, &limits), Some(1));
         #[cfg(feature = "engine-tokio")]
-        assert_eq!(links_of(Some("tcp/127.0.0.1:7447"), false, &limits), None);
+        assert_eq!(
+            links_of(Some("tcp/127.0.0.1:7447"), false, 0, &limits),
+            None
+        );
         #[cfg(not(feature = "engine-tokio"))]
         {
             assert_eq!(
-                links_of(Some("tcp/127.0.0.1:7447"), false, &limits),
+                links_of(Some("tcp/127.0.0.1:7447"), false, 0, &limits),
                 Some(wz_session_core::caps::MAX_FACES)
             );
             let mut lowered = SessionLimits::defaults();
@@ -591,24 +602,26 @@ mod tests {
             {
                 // A listener that dials nothing lends its dial role no link.
                 assert_eq!(
-                    links_of(Some("tcp/127.0.0.1:7447"), false, &lowered),
+                    links_of(Some("tcp/127.0.0.1:7447"), false, 0, &lowered),
                     Some(10)
                 );
                 // A listener that dials a peer holds it as one of its ten, as pico's does.
                 assert_eq!(
-                    links_of(Some("tcp/127.0.0.1:7447"), true, &lowered),
+                    links_of(Some("tcp/127.0.0.1:7447"), true, 0, &lowered),
                     Some(10)
                 );
                 assert_eq!(
-                    links_of(None, true, &lowered),
+                    links_of(None, true, 0, &lowered),
                     Some(1),
                     "a dial holds one link still"
                 );
+                // A peer that dials three endpoints, each a peer of its own, holds a link for each.
+                assert_eq!(links_of(None, true, 2, &lowered), Some(3));
             }
         }
         #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
         assert_eq!(
-            links_of(Some("udp/224.0.0.224:7446#iface=lo"), false, &limits),
+            links_of(Some("udp/224.0.0.224:7446#iface=lo"), false, 0, &limits),
             None
         );
     }

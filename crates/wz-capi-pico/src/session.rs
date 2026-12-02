@@ -650,19 +650,21 @@ impl z_owned_session_t {
 
 /// What a session's report of its memory is computed from (`crate::session_memory`): `limits`,
 /// the snapshot the open resolved from the config and hands the engine, how many links the session
-/// may hold by what it listens on and whether it dials a peer, and the numbers its links are opened with from that snapshot,
+/// may hold by what it listens on, whether it dials a peer and how many faces it dials beside its
+/// dial role's (`dialled_besides`), and the numbers its links are opened with from that snapshot,
 /// `tx_queue` and what `pico_link_rx` and `pico_unicast_batch` read. The report is of the
 /// session the program holds, so it is never read from the build's values.
 #[cfg(feature = "session-memory")]
 fn memory_basis(
     listen: Option<&str>,
     dials: bool,
+    dialled_besides: usize,
     tx_queue: &TxQueueConf,
     limits: &SessionLimits,
 ) -> crate::session_memory::MemoryBasis {
     crate::session_memory::MemoryBasis::of(
         limits,
-        crate::session_memory::links_of(listen, dials, limits),
+        crate::session_memory::links_of(listen, dials, dialled_besides, limits),
         dials,
         pico_unicast_batch(limits),
         tx_queue,
@@ -1360,7 +1362,7 @@ pub(crate) fn read_open<'cfg>(
     // refused before anything else is read.
     #[cfg(feature = "app-transport")]
     if cfg.transport.is_some() {
-        if let Some(code) = crate::app_transport::refused_open(open.connect, open.listen) {
+        if let Some(code) = crate::app_transport::refused_open(open.connect.iter(), open.listen) {
             return Err(OpenRefused::NotCarried(code));
         }
     }
@@ -1387,7 +1389,7 @@ pub(crate) fn read_open<'cfg>(
     // `ret = _z_locators_by_scout(config, zid, &connect_locators);`), which a build without
     // scouting answers `_Z_ERR_SCOUT_NO_RESULTS`.
     #[cfg(not(any(feature = "scout", feature = "scout-mcu")))]
-    if open.connect.is_none() && open.listen.is_none() {
+    if open.connect.is_empty() && open.listen.is_none() {
         return Err(OpenRefused::NoLocator);
     }
     // A build without the `peer` feature is a client build: it opens to the endpoint it is
@@ -1405,14 +1407,14 @@ pub(crate) fn read_open<'cfg>(
     // pico's link of the scheme reads it. What is dialled beside a group is no unicast endpoint:
     // the group is the session's one transport.
     #[cfg(any(not(feature = "multicast-transport"), not(feature = "engine-tokio")))]
-    let group = group_endpoint(open.listen, open.connect);
+    let group = group_endpoint(open.listen, open.connect.first());
     #[cfg(not(feature = "multicast-transport"))]
     if group.is_some() {
         return Err(OpenRefused::Group);
     }
     #[cfg(not(feature = "engine-tokio"))]
     if group.is_none() {
-        for endpoint in open.listen.into_iter().chain(open.connect) {
+        for endpoint in open.listen.into_iter().chain(open.connect.iter()) {
             crate::endpoint::checked_endpoint(endpoint).map_err(OpenRefused::Endpoint)?;
         }
     }
@@ -1476,7 +1478,7 @@ unsafe fn open_request(
     // answers, which a session the application drives may not: nothing of its open waits.
     #[cfg(all(feature = "multi-thread", not(feature = "engine-tokio")))]
     if drive == crate::drive_mode::Drive::Application
-        && open.connect.is_none()
+        && open.connect.is_empty()
         && open.listen.is_none()
     {
         return Err(crate::result::ZEXT_ERR_UNSUPPORTED);
@@ -1506,11 +1508,11 @@ unsafe fn open_request(
     // snapshot of the open it finds a node for, and a config the reading refused scouts for
     // nothing.
     #[cfg(any(feature = "scout", feature = "scout-mcu"))]
-    let scouted: ScoutedLocators = match (open.connect, open.listen) {
+    let scouted: ScoutedLocators = match (open.connect.is_empty(), open.listen) {
         #[cfg(feature = "engine-tokio")]
-        (None, None) => crate::scout::locators_by_scout(cfg, &policy, &stated.limits)?,
+        (true, None) => crate::scout::locators_by_scout(cfg, &policy, &stated.limits)?,
         #[cfg(not(feature = "engine-tokio"))]
-        (None, None) => Some(crate::scout::locators_by_scout(
+        (true, None) => Some(crate::scout::locators_by_scout(
             cfg,
             &policy,
             &stated.limits,
@@ -1528,9 +1530,10 @@ unsafe fn open_request(
     #[cfg(feature = "engine-tokio")]
     let listen = open.listen.map(String::from);
     #[cfg(feature = "engine-tokio")]
-    let connect: Vec<String> = match open.connect {
-        Some(connect) => vec![String::from(connect)],
-        None => scouted,
+    let connect: Vec<String> = if open.connect.is_empty() {
+        scouted
+    } else {
+        open.connect.iter().map(String::from).collect()
     };
     // A config carrying BOTH connect and listen is pico's dual-role listen-and-dial peer:
     // `_z_locators_by_config` refuses the pair only in a build without unicast peers and
@@ -1579,10 +1582,12 @@ unsafe fn open_request(
 
 /// What a config tells pico's open, read once by the open's reading ([`read_open`]), which
 /// [`z_open`] and the door that describes the open (`zext_config_device_requires`) share, so the
-/// two cannot read a config differently: the locator it dials, the one it listens on, and the
+/// two cannot read a config differently: the locators it dials, the one it listens on, and the
 /// role it dials as. The texts are the config's own, read where it holds them.
 pub(crate) struct OpenConfig<'cfg> {
-    pub(crate) connect: Option<&'cfg str>,
+    /// Every connect locator the config states, in the order pico's open reads them, the last
+    /// inserted first ([`crate::config::KeyValues`]); none for a config that states none.
+    pub(crate) connect: crate::config::KeyValues<'cfg>,
     pub(crate) listen: Option<&'cfg str>,
     pub(crate) dial_whatami: WhatAmI,
     /// The text of `Z_CONFIG_SESSION_ZID_KEY`, if the config states one: the id the session opens
@@ -1721,7 +1726,7 @@ mod zid_tests {
 /// `_zp_config_insert(config, Z_CONFIG_MODE_KEY, Z_CONFIG_MODE_PEER);`), so its mode is never
 /// refused.
 pub(crate) fn open_config(cfg: &ConfigState) -> Result<OpenConfig<'_>, ZResult> {
-    let [connect, listen] = endpoint_keys(cfg);
+    let (connect, listen) = endpoint_keys(cfg);
     let dial_whatami = match cfg.get(Z_CONFIG_MODE_KEY) {
         _ if listen.is_some() => WhatAmI::Peer,
         None | Some("client") => WhatAmI::Client,
@@ -1736,13 +1741,19 @@ pub(crate) fn open_config(cfg: &ConfigState) -> Result<OpenConfig<'_>, ZResult> 
     })
 }
 
-/// The texts of the two keys an open's endpoints come from, read where `cfg` holds them: the
-/// connect locator, then the listen locator, the order the engine is handed them in. The one
-/// reading of them, for what the config tells the open ([`open_config`]) and for the cooperative
-/// engine's open, which holds the config until the engine wrote them.
+/// The texts of the two keys an open's endpoints come from, read where `cfg` holds them: every
+/// connect locator, in the order pico's open reads them
+/// (`vendor/zenoh-pico/src/net/session.c` @
+/// `_Z_RETURN_IF_ERR(_z_config_get_all(config, connect_locators, Z_CONFIG_CONNECT_KEY));`), then
+/// the listen locator, the order the engine is handed them in. The one reading of them, for what
+/// the config tells the open ([`open_config`]) and for the cooperative engine's open, which holds
+/// the config until the engine wrote them.
 #[inline(always)]
-fn endpoint_keys(cfg: &ConfigState) -> [Option<&str>; 2] {
-    [Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY].map(|key| cfg.get(key))
+fn endpoint_keys(cfg: &ConfigState) -> (crate::config::KeyValues<'_>, Option<&str>) {
+    (
+        cfg.values(Z_CONFIG_CONNECT_KEY),
+        cfg.get(Z_CONFIG_LISTEN_KEY),
+    )
 }
 
 #[cfg(test)]
@@ -1819,16 +1830,40 @@ mod open_config_tests {
         ]);
         let open = open_config(&cfg).expect("a listener is a peer");
         for (read, key) in [
-            (open.connect, Z_CONFIG_CONNECT_KEY),
+            (open.connect.first(), Z_CONFIG_CONNECT_KEY),
             (open.listen, Z_CONFIG_LISTEN_KEY),
         ] {
             let held = cfg.get(key).expect("stated");
             assert!(read.is_some_and(|read| core::ptr::eq(read, held)), "{key}");
         }
         assert_eq!(
-            open_config(&config(&[])).map(|open| open.connect.is_none()),
+            open_config(&config(&[])).map(|open| open.connect.is_empty()),
             Ok(true)
         );
+    }
+
+    /// Every connect locator the config states is read, the last inserted first, as pico's open
+    /// reads them off its config's list, and a config of several is a peer only where its mode
+    /// says so. Turned red by a reading of one locator, or of them in the order inserted.
+    #[test]
+    fn every_connect_locator_is_read_the_last_inserted_first() {
+        let cfg = config(&[
+            (Z_CONFIG_CONNECT_KEY, "tcp/127.0.0.1:7447"),
+            (Z_CONFIG_MODE_KEY, "peer"),
+            (Z_CONFIG_CONNECT_KEY, "tcp/127.0.0.1:7448"),
+            (Z_CONFIG_CONNECT_KEY, "udp/127.0.0.1:7449"),
+        ]);
+        let open = open_config(&cfg).expect("a peer's mode is taken");
+        assert_eq!(
+            open.connect.iter().collect::<Vec<_>>(),
+            [
+                "udp/127.0.0.1:7449",
+                "tcp/127.0.0.1:7448",
+                "tcp/127.0.0.1:7447"
+            ]
+        );
+        assert_eq!(open.dial_whatami, WhatAmI::Peer);
+        assert_eq!(open.listen, None);
     }
 
     /// The two keys an open's endpoints come from are read in one place, the connect locator
@@ -1840,19 +1875,18 @@ mod open_config_tests {
             (Z_CONFIG_LISTEN_KEY, "udp/127.0.0.1:7448"),
             (Z_CONFIG_CONNECT_KEY, "tcp/127.0.0.1:7447"),
         ]);
-        let [connect, listen] = endpoint_keys(&cfg);
+        let (connect, listen) = endpoint_keys(&cfg);
         for (read, key) in [
-            (connect, Z_CONFIG_CONNECT_KEY),
+            (connect.first(), Z_CONFIG_CONNECT_KEY),
             (listen, Z_CONFIG_LISTEN_KEY),
         ] {
             let held = cfg.get(key).expect("stated");
             assert!(read.is_some_and(|read| core::ptr::eq(read, held)), "{key}");
         }
         let only_listen = config(&[(Z_CONFIG_LISTEN_KEY, "udp/127.0.0.1:7448")]);
-        assert_eq!(
-            endpoint_keys(&only_listen),
-            [None, Some("udp/127.0.0.1:7448")]
-        );
+        let (connect, listen) = endpoint_keys(&only_listen);
+        assert!(connect.is_empty());
+        assert_eq!(listen, Some("udp/127.0.0.1:7448"));
     }
 }
 
@@ -2184,7 +2218,13 @@ unsafe fn open_on_tokio(zs: *mut z_owned_session_t, request: OpenRequest) -> ZRe
     let (policy, limits) = (snapshots.policy(), snapshots.limits());
     let (tx_queue, sn_resolution) = pico_link_policy(&policy, &limits);
     #[cfg(feature = "session-memory")]
-    let memory = memory_basis(listen.as_deref(), !connect.is_empty(), &tx_queue, &limits);
+    let memory = memory_basis(
+        listen.as_deref(),
+        !connect.is_empty(),
+        0,
+        &tx_queue,
+        &limits,
+    );
     // This ABI stays on one attempt: the retry the zenoh-c open gained reads
     // zenoh's `connect/retry` and `connect/timeout_ms`, which are zenoh-c
     // config keys, and this shim resolves pico's numeric keys instead.
@@ -2463,9 +2503,13 @@ fn app_links_on<C>(links: AppLinks, _clock: &C) -> Result<AppLinks, ZResult> {
 /// and refuses an inbound link once that list holds `Z_LISTEN_MAX_CONNECTION_NB` peers
 /// (`vendor/zenoh-pico/src/transport/unicast/accept.c` @
 /// `if (_z_transport_peer_unicast_slist_len(ztu->_peers) >= Z_LISTEN_MAX_CONNECTION_NB) {`), so
-/// a dial that holds a peer is one of them. The dial is one at most: a session dials the first of
-/// its connect endpoints that answers, and this ABI's config names one. A session that listens and
-/// dials nothing gives every one to the links it accepts; its dial face holds no peer.
+/// a dial that holds a peer is one of them. The dial role's face holds one peer, the first of its
+/// connect endpoints that answers; each other endpoint a listening peer dials is a face among the
+/// admitted ones, as pico adds each peer it dials to that list
+/// (`vendor/zenoh-pico/src/transport/manager.c` @
+/// `ret = _z_transport_peer_unicast_add(&zt->_transport._unicast, &tp_param, socket, true, &peer);`).
+/// A session that listens and dials nothing gives every one to the links it accepts; its dial face
+/// holds no peer.
 #[cfg(not(feature = "engine-tokio"))]
 pub(crate) const fn faces_besides_dial(admitted: Option<usize>, dials: bool) -> usize {
     match admitted {
@@ -2473,6 +2517,72 @@ pub(crate) const fn faces_besides_dial(admitted: Option<usize>, dials: bool) -> 
         Some(admitted) if dials => admitted.saturating_sub(1),
         Some(admitted) => admitted,
     }
+}
+
+/// How a cooperative session of this ABI holds the endpoints it dials. A peer holds each endpoint
+/// its config states as a peer of its own: the dial role's face holds the first that answers, and
+/// each other is dialled once as a face beside it once that one is up, as zenoh-pico's peer opens
+/// its transport to the first of its connect locators that answers and adds the others as peers
+/// (`vendor/zenoh-pico/src/net/session.c` @ `z_result_t _z_open_locators_peer(`,
+/// `vendor/zenoh-pico/src/transport/manager.c` @ `z_result_t _z_add_peers(`). A client's are
+/// alternatives, the first that answers its link, as pico's client opens to one
+/// (`vendor/zenoh-pico/src/net/session.c` @ `z_result_t _z_open_locators_client(`). The locators
+/// a scout found are alternatives in either role: they are one node's
+/// (`vendor/zenoh-pico/src/net/session.c` @
+/// `_z_string_svec_copy(locators, &hello->_locators, true);`), and a session holds one face for a
+/// node, so pico's peer adding the others to the node it opened to holds no other peer either.
+#[cfg(not(feature = "engine-tokio"))]
+fn dial_set(whatami: WhatAmI, stated: bool) -> wz_capi_coop::DialSet {
+    #[cfg(feature = "peer")]
+    if stated && whatami == WhatAmI::Peer {
+        return wz_capi_coop::DialSet::Every;
+    }
+    #[cfg(not(feature = "peer"))]
+    let _ = (whatami, stated);
+    wz_capi_coop::DialSet::FirstAnswering
+}
+
+/// The faces a peer that listens on nothing holds besides its dial role's when it dials several
+/// endpoints, each a peer of its own ([`dial_set`]): one for each endpoint its region dials besides
+/// the first, within the faces its limits admit (`MAX_FACES`). pico bounds the peers it dials by
+/// nothing but its config; a region here holds at most `MAX_STATIC_CONNECT` endpoints to dial, and
+/// the open refuses more.
+#[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
+const fn dialled_peer_faces(
+    limits: &SessionLimits,
+) -> Result<usize, wz_capi_coop::arena::ArenaRefused> {
+    let besides = REGION_DIALS.saturating_sub(1);
+    match wz_capi_coop::arena::admitted_faces(limits) {
+        Ok(admitted) if admitted < besides => Ok(admitted),
+        Ok(_) => Ok(besides),
+        Err(refused) => Err(refused),
+    }
+}
+
+/// The faces a cooperative session holds besides its dial role's (`CoopConfig::max_faces`), as
+/// its open and the build's shapes count them: for one that listens on `listens` endpoints, the
+/// peers its limits admit less the one its dial holds ([`faces_besides_dial`]); for a peer that
+/// listens on nothing and dials `dials` endpoints, each a peer of its own,
+/// [`dialled_peer_faces`]; none for any other. Refused as the arena refuses limits that admit no
+/// face.
+#[cfg(not(feature = "engine-tokio"))]
+fn faces_beside_dial_role(
+    listens: usize,
+    dials: usize,
+    dial_set: wz_capi_coop::DialSet,
+    limits: &SessionLimits,
+) -> Result<usize, wz_capi_coop::arena::ArenaRefused> {
+    if listens > 0 {
+        return wz_capi_coop::arena::admitted_faces(limits)
+            .map(|admitted| faces_besides_dial(Some(admitted), dials > 0));
+    }
+    #[cfg(feature = "peer")]
+    if dials > 1 && dial_set == wz_capi_coop::DialSet::Every {
+        return dialled_peer_faces(limits);
+    }
+    #[cfg(not(feature = "peer"))]
+    let _ = dial_set;
+    Ok(faces_besides_dial(None, dials > 0))
 }
 
 #[cfg(all(test, not(feature = "engine-tokio")))]
@@ -2506,25 +2616,83 @@ mod faces_besides_dial_tests {
     }
 }
 
-/// The unicast endpoints the open writes, where the door keeps them: `stated`, the endpoint the
-/// config states to connect to and the one it states to listen on, and `scouted`, those the
-/// scout found, which are dialled when the config states no endpoint to connect to (a scout runs
-/// only for a config that states none). Each is read as pico's link of its scheme reads it
-/// (`crate::endpoint::engine_text`, judged at `open_request`) by the engine as it writes it.
+#[cfg(all(test, not(feature = "engine-tokio")))]
+mod dial_set_tests {
+    use super::{dial_set, faces_beside_dial_role, SessionLimits, WhatAmI};
+    use wz_capi_coop::DialSet;
+
+    /// A client's stated endpoints, and the scout's answers in either role, are alternatives.
+    /// Turned red by a client that dials every endpoint, or a peer that holds a scouted node's
+    /// other locators as peers of their own.
+    #[test]
+    fn a_clients_endpoints_and_a_scouts_answers_are_alternatives() {
+        assert_eq!(dial_set(WhatAmI::Client, true), DialSet::FirstAnswering);
+        assert_eq!(dial_set(WhatAmI::Client, false), DialSet::FirstAnswering);
+        assert_eq!(dial_set(WhatAmI::Peer, false), DialSet::FirstAnswering);
+    }
+
+    /// A peer holds each endpoint its config states as a peer of its own. Turned red by a peer
+    /// whose stated endpoints are alternatives.
+    #[cfg(feature = "peer")]
+    #[test]
+    fn a_peer_holds_each_endpoint_it_states_as_a_peer() {
+        assert_eq!(dial_set(WhatAmI::Peer, true), DialSet::Every);
+    }
+
+    /// A peer that listens on nothing and dials several endpoints holds a face for each it dials
+    /// besides the first, as many as the region dials besides one within the faces its limits
+    /// admit; one that dials one holds none besides its dial; a listener holds the faces its
+    /// limits admit, its dial among them. Turned red by a peer of several endpoints given no face
+    /// to add them on.
+    #[cfg(feature = "peer")]
+    #[test]
+    fn a_peer_that_dials_several_holds_a_face_for_each_besides_the_first() {
+        let limits = SessionLimits::defaults();
+        let admitted = wz_capi_coop::arena::admitted_faces(&limits).expect("the build's limits");
+        let besides = super::REGION_DIALS.saturating_sub(1).min(admitted);
+        assert_eq!(
+            faces_beside_dial_role(0, 2, DialSet::Every, &limits),
+            Ok(besides)
+        );
+        assert_eq!(faces_beside_dial_role(0, 1, DialSet::Every, &limits), Ok(0));
+        assert_eq!(
+            faces_beside_dial_role(1, 2, DialSet::Every, &limits),
+            Ok(super::faces_besides_dial(Some(admitted), true))
+        );
+    }
+
+    /// A session whose endpoints are alternatives holds no face besides its dial when it listens
+    /// on nothing, whatever it dials. Turned red by a client given faces it never fills.
+    #[test]
+    fn alternatives_hold_no_face_besides_the_dial() {
+        let limits = SessionLimits::defaults();
+        assert_eq!(
+            faces_beside_dial_role(0, 3, DialSet::FirstAnswering, &limits),
+            Ok(0)
+        );
+        assert_eq!(
+            faces_beside_dial_role(0, 0, DialSet::FirstAnswering, &limits),
+            Ok(0)
+        );
+    }
+}
+
+/// The unicast endpoints the open writes, where the door keeps them: `dial`, the endpoints the
+/// config states to connect to, in the order they are dialled ([`stated_dials`]), `listen`, the
+/// one it states to listen on, and `scouted`, those the scout found, which are dialled when the
+/// config states no endpoint to connect to (a scout runs only for a config that states none). Each
+/// is read as pico's link of its scheme reads it (`crate::endpoint::engine_text`, judged at
+/// `open_request`) by the engine as it writes it.
 #[cfg(not(feature = "engine-tokio"))]
 fn unicast_endpoints<'a>(
-    stated: &'a [Option<&'a str>; 2],
+    dial: &'a [&'a str],
+    listen: &'a Option<&'a str>,
     scouted: &'a [&'a str],
 ) -> wz_capi_coop::open_source::OpenEndpoints<'a> {
     use wz_capi_coop::open_source::{EndpointTextList, OpenEndpoints};
-    let [connect, listen] = stated;
     OpenEndpoints {
         dial: EndpointTextList {
-            views: if connect.is_some() {
-                connect.as_slice()
-            } else {
-                scouted
-            },
+            views: if dial.is_empty() { scouted } else { dial },
             strings: &[],
         },
         listen: EndpointTextList {
@@ -2535,9 +2703,26 @@ fn unicast_endpoints<'a>(
     }
 }
 
+/// The endpoints `stated` names to dial, as views written in `views`, in the order they are
+/// dialled: as many as the region holds a row for (`REGION_DIALS`). The open counts every one
+/// stated, so a config that states more is refused by the engine under `MAX_STATIC_CONNECT`
+/// before any text is written.
+#[cfg(not(feature = "engine-tokio"))]
+fn stated_dials<'v, 'a>(
+    stated: impl Iterator<Item = &'a str>,
+    views: &'v mut [&'a str; REGION_DIALS],
+) -> &'v [&'a str] {
+    let mut written: usize = 0;
+    for (view, text) in views.iter_mut().zip(stated) {
+        *view = text;
+        written = written.saturating_add(1);
+    }
+    views.get(..written).unwrap_or_default()
+}
+
 #[cfg(all(test, not(feature = "engine-tokio")))]
 mod unicast_endpoint_tests {
-    use super::unicast_endpoints;
+    use super::{stated_dials, unicast_endpoints, REGION_DIALS};
     use wz_capi_coop::open_source::EndpointTextList;
     use wz_session_core::locator_directory::LocatorText;
 
@@ -2545,8 +2730,8 @@ mod unicast_endpoint_tests {
     /// is listened on. Turned red by the listen endpoint handed as one to dial.
     #[test]
     fn the_stated_dial_is_dialled_and_the_listen_one_listened_on() {
-        let stated = [Some("tcp/10.0.0.1:7447"), Some("tcp/0.0.0.0:7448")];
-        let endpoints = unicast_endpoints(&stated, &[]);
+        let listen = Some("tcp/0.0.0.0:7448");
+        let endpoints = unicast_endpoints(&["tcp/10.0.0.1:7447"], &listen, &[]);
         assert_eq!(
             endpoints.dial,
             EndpointTextList {
@@ -2563,14 +2748,41 @@ mod unicast_endpoint_tests {
         );
     }
 
+    /// Every endpoint the config states to connect to is dialled, in the order the config reads
+    /// them, and none of what a scout would have found. Turned red by a dial list of the first
+    /// stated endpoint alone.
+    #[test]
+    fn every_stated_dial_is_dialled_in_the_order_read() {
+        let mut views = [""; REGION_DIALS];
+        let stated = ["tcp/10.0.0.3:7447", "tcp/10.0.0.2:7447"];
+        let dial = stated_dials(stated.iter().copied(), &mut views);
+        assert_eq!(dial, &stated[..stated.len().min(REGION_DIALS)]);
+        let endpoints = unicast_endpoints(dial, &None, &["tcp/10.0.0.9:7447"]);
+        assert_eq!(endpoints.dial.views, dial);
+        assert_eq!(endpoints.listen, EndpointTextList::NONE);
+    }
+
+    /// The views hold as many endpoints as the region dials; the rest are left to the engine's
+    /// refusal of the count the open hands it. Turned red by views written past the region's
+    /// rows, or a first endpoint not the first read.
+    #[test]
+    fn the_stated_dials_past_the_regions_rows_are_left_out_of_the_views() {
+        let mut views = [""; REGION_DIALS];
+        let stated: Vec<String> = (0..=REGION_DIALS)
+            .map(|at| format!("tcp/10.0.0.{at}:7447"))
+            .collect();
+        let dial = stated_dials(stated.iter().map(String::as_str), &mut views);
+        assert_eq!(dial.len(), REGION_DIALS);
+        assert_eq!(dial.first().copied(), Some("tcp/10.0.0.0:7447"));
+    }
+
     /// A config that states nothing dials what the scout found, in the order it found them, read
     /// where the scout's window keeps them: no string of them is made. Turned red by the scouted
     /// ones dropped, or reordered.
     #[test]
     fn a_config_that_states_nothing_dials_the_scouted_ones() {
-        let stated = [None, None];
         let scouted = ["tcp/10.0.0.2:7447", "tcp/10.0.0.3:7447"];
-        let endpoints = unicast_endpoints(&stated, &scouted);
+        let endpoints = unicast_endpoints(&[], &None, &scouted);
         assert_eq!(
             endpoints.dial,
             EndpointTextList {
@@ -2585,8 +2797,7 @@ mod unicast_endpoint_tests {
     /// left out. Turned red by the texts handed to the engine as written.
     #[test]
     fn the_engine_reads_each_text_as_picos_link_does() {
-        let stated = [Some("tcp/127.0.0.1:7447#iface=lo"), None];
-        let endpoints = unicast_endpoints(&stated, &[]);
+        let endpoints = unicast_endpoints(&["tcp/127.0.0.1:7447#iface=lo"], &None, &[]);
         let mut kept = LocatorText::new();
         assert_eq!(
             (endpoints.reading)("tcp/127.0.0.1:7447#iface=lo", &mut kept),
@@ -2612,6 +2823,26 @@ const fn dial_role_shape(
 ) -> Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused> {
     Ok(wz_capi_coop::arena::PlanShape::dial_only(
         REGION_DIALS,
+        pico_unicast_batch(limits),
+        policy,
+    ))
+}
+
+/// The shape of a peer's session that listens on nothing and dials several endpoints, each a peer
+/// of its own ([`dial_set`]): one that dials at most the endpoints its region holds, admitting a
+/// face for each besides the first that its limits admit ([`dialled_peer_faces`]), under `policy`.
+#[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
+const fn dialled_peer_shape(
+    limits: &SessionLimits,
+    policy: &SessionPolicy,
+) -> Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused> {
+    let faces = match dialled_peer_faces(limits) {
+        Ok(faces) => faces,
+        Err(refused) => return Err(refused),
+    };
+    Ok(wz_capi_coop::arena::PlanShape::dialling(
+        REGION_DIALS,
+        faces,
         pico_unicast_batch(limits),
         policy,
     ))
@@ -2673,8 +2904,9 @@ const fn group_shape(
 }
 
 /// The shapes of every session this build opens on the cooperative engine under `limits` and
-/// `policy`, in the order an open asks their regions: the dial role's; with `peer`, a stream
-/// listener that dials and one that does not; with `udp-listen`, the same two on `udp/`; with
+/// `policy`, in the order an open asks their regions: the dial role's; with `peer`, a peer that
+/// dials several endpoints each a peer of its own, a stream listener that dials and one that does
+/// not; with `udp-listen`, the same two on `udp/`; with
 /// `multicast-transport`, a group's member. A client build opens the dial role's alone.
 #[cfg(all(not(feature = "engine-tokio"), not(feature = "peer")))]
 const fn preset_shapes(
@@ -2693,9 +2925,10 @@ const fn preset_shapes(
 const fn preset_shapes(
     limits: &SessionLimits,
     policy: &SessionPolicy,
-) -> [Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused>; 3] {
+) -> [Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused>; 4] {
     [
         dial_role_shape(limits, policy),
+        dialled_peer_shape(limits, policy),
         listener_shape(limits, true, policy),
         listener_shape(limits, false, policy),
     ]
@@ -2709,9 +2942,10 @@ const fn preset_shapes(
 const fn preset_shapes(
     limits: &SessionLimits,
     policy: &SessionPolicy,
-) -> [Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused>; 5] {
+) -> [Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused>; 6] {
     [
         dial_role_shape(limits, policy),
+        dialled_peer_shape(limits, policy),
         listener_shape(limits, true, policy),
         listener_shape(limits, false, policy),
         udp_listener_shape(limits, true, policy),
@@ -2727,9 +2961,10 @@ const fn preset_shapes(
 const fn preset_shapes(
     limits: &SessionLimits,
     policy: &SessionPolicy,
-) -> [Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused>; 4] {
+) -> [Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused>; 5] {
     [
         dial_role_shape(limits, policy),
+        dialled_peer_shape(limits, policy),
         listener_shape(limits, true, policy),
         listener_shape(limits, false, policy),
         group_shape(limits, policy),
@@ -2744,9 +2979,10 @@ const fn preset_shapes(
 const fn preset_shapes(
     limits: &SessionLimits,
     policy: &SessionPolicy,
-) -> [Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused>; 6] {
+) -> [Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused>; 7] {
     [
         dial_role_shape(limits, policy),
+        dialled_peer_shape(limits, policy),
         listener_shape(limits, true, policy),
         listener_shape(limits, false, policy),
         udp_listener_shape(limits, true, policy),
@@ -3138,7 +3374,7 @@ unsafe fn open_on_coop(zs: *mut z_owned_session_t, request: OpenRequest) -> ZRes
     // `open_config` reads them by: `open_request` read the config so and took its mode, which is
     // not judged again.
     let config = request.config;
-    let [stated, listen] = endpoint_keys(&config);
+    let (stated, listen) = endpoint_keys(&config);
     // The scouted node's locators, as views of the window's row, read once: a scout runs only for
     // a config that states no endpoint, so they are the dial's whole list when there are any.
     let scouted = request.scouted;
@@ -3169,20 +3405,13 @@ unsafe fn open_on_coop(zs: *mut z_owned_session_t, request: OpenRequest) -> ZRes
     // transport, and a connect locator beside a listened group opens nothing, as the tokio engine's
     // open reads it (pico adds a peer to a unicast transport only). A build without the multicast
     // transport was refused one by the open's reading (`read_open`).
-    let group = group_endpoint(listen, stated);
+    let group = group_endpoint(listen, stated.first());
     let joins_a_group = group.is_some();
     #[cfg(not(feature = "multicast-transport"))]
     debug_assert!(!joins_a_group);
     let dial_whatami = request.dial_whatami;
     let (policy, limits) = (request.snapshots.policy(), request.snapshots.limits());
     let (tx_queue, sn_resolution) = pico_link_policy(&policy, &limits);
-    #[cfg(feature = "session-memory")]
-    let memory = memory_basis(
-        group.or(listen),
-        stated.is_some() || !found.is_empty(),
-        &tx_queue,
-        &limits,
-    );
     // The engine takes the id in the form an INIT carries, which the door made it in.
     let zid = request.zid;
     // The locator pico's one transport is opened on, which its admin space reports as the
@@ -3191,7 +3420,7 @@ unsafe fn open_on_coop(zs: *mut z_owned_session_t, request: OpenRequest) -> ZRes
     // `// First, try to open the optional listen locator.`).
     #[cfg(feature = "admin-space")]
     let transport_endpoint = listen
-        .or(stated)
+        .or(stated.first())
         .or_else(|| found.first().copied())
         .map(String::from);
     // pico's config carries ONE listen locator, so the session listens on that one or none,
@@ -3214,34 +3443,39 @@ unsafe fn open_on_coop(zs: *mut z_owned_session_t, request: OpenRequest) -> ZRes
     };
     #[cfg(not(feature = "multicast-transport"))]
     let groups: Vec<wz_capi_port::group::GroupJoin> = Vec::new();
-    // The unicast endpoints: none beside a group, and otherwise the one the config states or
-    // those the scout found to dial, and the one it states to listen on.
+    // The unicast endpoints: none beside a group, and otherwise those the config states or those
+    // the scout found to dial, and the one it states to listen on.
     let listen_list = wz_capi_coop::open_source::Counted::of(listen.filter(|_| !joins_a_group));
     let dial_list = if joins_a_group {
         wz_capi_coop::open_source::Counted::default()
     } else {
-        wz_capi_coop::open_source::Counted::of(stated.into_iter().chain(found.iter().copied()))
+        wz_capi_coop::open_source::Counted::of(stated.iter().chain(found.iter().copied()))
     };
     let (unicast_listens, unicast_dials) = (listen_list.count, dial_list.count);
+    let dial_set = dial_set(dial_whatami, !joins_a_group && !stated.is_empty());
     // A datagram link reads into a buffer of the batch the session advertises, as pico's UDP link
     // reads into one of its `BATCH_UNICAST_SIZE`: no peer's batch is larger once the two have
     // negotiated, and a node pays its batch for each link and not the largest datagram.
     let links = crate::coop_host::links().with_rx_capacity(limits.pico_unicast_batch_bytes());
     // A session that listens on nothing holds the one link it dials, as pico's client holds its
-    // one transport, so its arena lays out the buffers and the tables of no other face; one that
-    // listens holds as many peers as its limits admit, pico's `Z_LISTEN_MAX_CONNECTION_NB` at the
-    // pico preset, the one it dials among them (`faces_besides_dial`). A limit over the build's is
-    // refused as the open's arena refuses one.
-    let max_faces = if unicast_listens == 0 {
-        faces_besides_dial(None, unicast_dials > 0)
-    } else {
-        match wz_capi_coop::arena::admitted_faces(&limits) {
-            Ok(faces) => faces_besides_dial(Some(faces), unicast_dials > 0),
-            Err(refused) => {
-                return coop_open_refusal(&wz_capi_coop::OpenError::Arena(refused));
-            }
-        }
+    // one transport, so its arena lays out the buffers and the tables of no other face, unless it
+    // is a peer that dials several endpoints, each a peer of its own; one that listens holds as
+    // many peers as its limits admit, pico's `Z_LISTEN_MAX_CONNECTION_NB` at the pico preset, the
+    // one it dials among them (`faces_beside_dial_role`). A limit over the build's is refused as
+    // the open's arena refuses one.
+    let max_faces = match faces_beside_dial_role(unicast_listens, unicast_dials, dial_set, &limits)
+    {
+        Ok(faces) => faces,
+        Err(refused) => return coop_open_refusal(&wz_capi_coop::OpenError::Arena(refused)),
     };
+    #[cfg(feature = "session-memory")]
+    let memory = memory_basis(
+        group.or(listen),
+        !stated.is_empty() || !found.is_empty(),
+        if unicast_listens == 0 { max_faces } else { 0 },
+        &tx_queue,
+        &limits,
+    );
     let accept_pending = match wz_capi_coop::arena::admitted_handshakes(&limits) {
         Ok(handshakes) => handshakes,
         Err(refused) => return coop_open_refusal(&wz_capi_coop::OpenError::Arena(refused)),
@@ -3367,7 +3601,13 @@ unsafe fn open_on_coop(zs: *mut z_owned_session_t, request: OpenRequest) -> ZRes
     let storage = PRESET_OPEN.over_host();
     // The unicast endpoints where the config and the scout's answers keep them, none beside a
     // group: the engine reads and writes each into its row as it assembles the session.
-    let stated_texts = [stated, listen].map(|text| text.filter(|_| !joins_a_group));
+    let mut dial_views = [""; REGION_DIALS];
+    let dial_texts: &[&str] = if joins_a_group {
+        &[]
+    } else {
+        stated_dials(stated.iter(), &mut dial_views)
+    };
+    let listen_text = listen.filter(|_| !joins_a_group);
     let found: &[&str] = if joins_a_group { &[] } else { found };
     // A read waits on the link as long as pico's socket receive times out; a step of a session the
     // application drives waits for nothing, the application waiting on its own host instead.
@@ -3388,6 +3628,8 @@ unsafe fn open_on_coop(zs: *mut z_owned_session_t, request: OpenRequest) -> ZRes
             // session.
             config: wz_capi_coop::CoopConfig {
                 endpoints: dial_list,
+                // A peer's stated endpoints are each a peer of its own; a client's alternatives.
+                dial_set,
                 whatami: dial_whatami,
                 zid,
                 // The node's own address the config states, which heads a zid the engine derives.
@@ -3432,7 +3674,7 @@ unsafe fn open_on_coop(zs: *mut z_owned_session_t, request: OpenRequest) -> ZRes
                 // bare `_anyke`, and each token of a liveliness get judged against its key.
                 reply_keys: wz_session_core::reply_acceptance::ReplyKeyDialect::Pico,
             },
-            endpoints: unicast_endpoints(&stated_texts, found),
+            endpoints: unicast_endpoints(dial_texts, &listen_text, found),
         },
         policy,
         request.key_ids,
@@ -4740,7 +4982,7 @@ mod build_numbers {
             |limits| limits.select_pico_unicast_batch_bytes(value),
             |limits| {
                 let (tx_queue, _) = pico_link_policy(&SessionPolicy::defaults(), &limits);
-                let basis = memory_basis(None, true, &tx_queue, &limits);
+                let basis = memory_basis(None, true, 0, &tx_queue, &limits);
                 assert_eq!(basis.limits, limits);
                 let memory = basis.report();
                 let queue = memory_row(&memory, c"link transmit queues");
@@ -4770,7 +5012,7 @@ mod build_numbers {
         stated(
             |limits| limits.select_pico_frag_max_bytes(Quota::at_most(value)),
             |limits| {
-                let memory = memory_basis(None, true, &tx_queue(&limits), &limits).report();
+                let memory = memory_basis(None, true, 0, &tx_queue(&limits), &limits).report();
                 let reassembly = memory_row(&memory, c"link reassembly");
                 // Two for the dial's link on the tokio engine; the session's one pool on the
                 // cooperative engine.
@@ -4790,7 +5032,7 @@ mod build_numbers {
         stated(
             |limits| limits.select_pico_frag_max_bytes(Quota::UNBOUNDED),
             |limits| {
-                let memory = memory_basis(None, true, &tx_queue(&limits), &limits).report();
+                let memory = memory_basis(None, true, 0, &tx_queue(&limits), &limits).report();
                 assert_eq!(memory_row(&memory, c"link reassembly").count, None);
                 assert_eq!(memory.total(), None);
             },

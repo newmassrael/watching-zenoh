@@ -3626,6 +3626,10 @@ struct LinkTurn {
     /// (`CoopEngine::accept_links`).
     #[cfg(feature = "listen")]
     accepts: bool,
+    /// Whether the dial role's face settled with endpoints besides it owed their faces, dialled
+    /// once the faces were turned (`CoopEngine::dial_besides`).
+    #[cfg(feature = "listen")]
+    besides: bool,
 }
 
 impl LinkTurn {
@@ -3642,6 +3646,8 @@ impl LinkTurn {
         end: None,
         #[cfg(feature = "listen")]
         accepts: false,
+        #[cfg(feature = "listen")]
+        besides: false,
     };
 }
 
@@ -3867,7 +3873,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         if let Some(why) = turn.end.take() {
             return Err(why);
         }
-        pumped.map_err(|SessionClosed| OpenError::NoEndpoint)
+        pumped.map_err(|SessionClosed| OpenError::NoEndpoint)?;
+        #[cfg(feature = "listen")]
+        self.open_besides()?;
+        Ok(())
+    }
+
+    /// Dial the endpoints the dial role's face left once it came up (`DialSet::Every`), each as a
+    /// face of its own, and read until each answered or was given up, as zenoh-pico's peer open
+    /// adds each peer before it returns: a face that is not reached is passed over, and the open
+    /// goes on.
+    #[cfg(feature = "listen")]
+    fn open_besides(&self) -> Result<(), OpenError> {
+        self.dial_besides();
+        while self.live().is_some_and(|live| live.0.besides_pending()) {
+            self.read_direct(NO_STEP_BOUND_MS)
+                .map_err(|SessionClosed| OpenError::NoEndpoint)?;
+        }
+        Ok(())
     }
 
     /// The read of a session whose read steps its faces itself: one wait for the input of any
@@ -4228,6 +4251,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let read_us = core::cell::Cell::new(None::<u64>);
         #[cfg(feature = "listen")]
         let mut accepts = false;
+        #[cfg(feature = "listen")]
+        let mut besides = false;
         // Where each face's look writes what it came to, read before the next face is turned: the
         // open's own turn where the open turns its dial row.
         let mut own = LinkTurn::UNSET;
@@ -4298,6 +4323,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             #[cfg(feature = "listen")]
             {
                 accepts |= turn.accepts;
+                besides |= turn.besides;
             }
         }
         // The open hands nothing out, takes no connection and runs no job before its link is up:
@@ -4341,6 +4367,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         #[cfg(feature = "listen")]
         if accepts && read.is_ok() {
             self.accept_links();
+        }
+        // The endpoints the dial role's settled face leaves are dialled with no face's slot held,
+        // each face's row made as a taken link's is.
+        #[cfg(feature = "listen")]
+        if besides && read.is_ok() {
+            self.dial_besides();
         }
         if read.is_ok() {
             if let Some(started_ms) = jobs_due_ms {
@@ -5329,12 +5361,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // the second look found; a link the first look brought up was brought up by this turn,
         // which the open returns at.
         #[cfg(feature = "listen")]
-        let accepts = turn.accepts;
+        let (accepts, besides) = (turn.accepts, turn.besides);
         let brought_up = turn.brought_up;
         self.look(face, slot, None, turn)?;
         #[cfg(feature = "listen")]
         {
             turn.accepts |= accepts;
+            turn.besides |= besides;
         }
         turn.brought_up |= brought_up;
         Some(FaceStep::Looked)
@@ -5778,6 +5811,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             end,
             #[cfg(feature = "listen")]
             accepts: core.transport.links.ports_to_ask(),
+            #[cfg(feature = "listen")]
+            besides: core.besides_due().is_some(),
         };
         Some(debt)
     }

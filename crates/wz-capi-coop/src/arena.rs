@@ -4068,6 +4068,23 @@ impl PlanShape {
         }
     }
 
+    /// A session that dials `dials` endpoints, each a peer of its own (`DialSet::Every`), admitting
+    /// `max_faces` faces besides its dial role's for those it dials besides the first, advertising
+    /// `batch`, listening on nothing and joining no group, under `policy`: what a peer of an ABI
+    /// that dials several endpoints and listens on none holds.
+    #[cfg(feature = "listen")]
+    pub const fn dialling(
+        dials: usize,
+        max_faces: usize,
+        batch: u16,
+        policy: &wz_session_core::policy::SessionPolicy,
+    ) -> Self {
+        Self {
+            max_faces,
+            ..Self::dial_only(dials, batch, policy)
+        }
+    }
+
     /// A session that listens on one stream endpoint, admitting `max_faces` faces besides its dial
     /// role's and `accept_pending` handshakes at once, and dials `dials` endpoints, advertising
     /// `batch`, joining no group, under `policy`: what a peer of an ABI that listens holds.

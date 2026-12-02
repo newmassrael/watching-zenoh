@@ -549,6 +549,22 @@ use {
     wz_session_core::slot_map::Removal,
 };
 
+/// How a session holds the endpoints it dials ([`CoopConfig::dial_set`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum DialSet {
+    /// They are alternatives: the dial role's face holds the first that answers, and a lost link
+    /// dials them again in order. What a client holds, and a session that dials what a scout
+    /// found, the locators of one node.
+    #[default]
+    FirstAnswering,
+    /// Each is a peer of its own: the dial role's face holds the first that answers, and once it
+    /// is up or held every other endpoint is dialled once as a face of its own beside it, within
+    /// `max_faces`; one not reached is passed over. What a peer holds of the endpoints its config
+    /// states (`listen`).
+    #[cfg(feature = "listen")]
+    Every,
+}
+
 /// How a session is opened: what the ABI's config says, which the engine turns into the
 /// session's parameters. Its lists of endpoints (`E`) hold their texts in the host's form, or only
 /// how many there are in a source's ([`crate::open_source::Counted`]), which writes the texts into
@@ -560,6 +576,9 @@ pub struct CoopConfig<E = Vec<String>> {
     /// `MAX_LOCATOR_LEN` bytes: the open writes each into a row of the session's arena and keeps
     /// no copy of the list.
     pub endpoints: E,
+    /// How the session holds the endpoints it dials: as alternatives, or each as a peer of its own
+    /// ([`DialSet`]).
+    pub dial_set: DialSet,
     /// The role the session announces.
     pub whatami: WhatAmI,
     /// The session's zid as the config states it, which the session announces up to its last
@@ -653,6 +672,7 @@ impl CoopConfig {
     pub(crate) fn counted(self) -> (CoopConfig<Counted>, Vec<String>, Vec<String>) {
         let Self {
             endpoints,
+            dial_set,
             whatami,
             zid,
             owned_address,
@@ -677,6 +697,7 @@ impl CoopConfig {
         } = self;
         let config = CoopConfig {
             endpoints: Counted::of(endpoints.iter().map(String::as_str)),
+            dial_set,
             whatami,
             zid,
             owned_address,
@@ -4820,6 +4841,10 @@ struct Core<L: CoopLinks + 'static, C: ClockSource + 'static> {
     links_settled: Option<LinksSettled>,
     /// When the step's bookkeeping is owed next ([`Self::owes_bookkeeping`]).
     ledger: Ledger,
+    /// Where the endpoints the session dials besides its dial role's settled one stand
+    /// ([`DialSet::Every`]).
+    #[cfg(feature = "listen")]
+    besides: faces_added::Besides,
     /// The session's own due as the last hold that read it left it, with what it was read off
     /// (`Self::left_due_ms`): a hold that changed none of that leaves the same due unread again.
     #[cfg(all(
@@ -8427,6 +8452,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         for at in (0..self.session.faces.places()).rev() {
             self.poll_face(at, now_us, last)?;
         }
+        // The endpoints besides the one the dial role's face settled on in this pass are dialled
+        // now, each a face the next pass moves on.
+        #[cfg(feature = "listen")]
+        self.dial_besides(|_, _| true, |_| {});
         Ok(())
     }
 
@@ -9695,6 +9724,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         self.clock.now_us()
     }
 
+    /// Whether an open that waits for its links waits still for the endpoints its dial role's
+    /// settled one leaves to dial (`DialSet::Every`): owed their faces, or one of those faces still
+    /// dialling or in its handshake. A build without `listen` dials no face besides.
+    #[cfg(wz_round)]
+    fn besides_unsettled(&self) -> bool {
+        #[cfg(feature = "listen")]
+        {
+            self.besides_due().is_some() || self.besides_pending()
+        }
+        #[cfg(not(feature = "listen"))]
+        {
+            false
+        }
+    }
+
     /// The session's send epoch: equal at two reads, the links that are up and how each names
     /// what it sends, what the peers declared and the session's own subscribers are as they were,
     /// so a put planned at the one (`WriteFilterRow::planned_put`) is sent as planned at the
@@ -9752,6 +9796,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         let owed = self.ledger.owed()
             || self.ledger.counts_moved(self.seen())
             || self.transport.links.ports_to_ask();
+        // Endpoints owed their faces are dialled after a pass that turns the faces whole.
+        #[cfg(feature = "listen")]
+        let owed = owed || self.besides_due().is_some();
         #[cfg(feature = "liveliness")]
         let owed = owed || self.session.departed.retracting(&self.session.faces);
         if owed {
@@ -10930,6 +10977,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             #[cfg(all(not(wz_round), not(wz_on_use)))]
             addr_of_mut!((*at).rx_shares).write(rx_shares);
             addr_of_mut!((*at).entropy).write(entropy);
+            #[cfg(feature = "listen")]
+            addr_of_mut!((*at).besides).write(faces_added::Besides::at_open(
+                config.dial_set,
+                config.endpoints.count,
+            ));
             addr_of_mut!((*at).config).write(config);
             addr_of_mut!((*at).policy).write(policy);
             addr_of_mut!((*at).released).write(false);
@@ -11061,6 +11113,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 #[cfg(wz_round)]
                     links_settled: _,
                 ledger: _,
+                #[cfg(feature = "listen")]
+                    besides: _,
                 #[cfg(all(
                     not(wz_round),
                     feature = "threads",
@@ -11533,8 +11587,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 return Err(walk_ended(last));
             }
             // Open once the dial's link is up, or once the node it reached is held by a face that
-            // came first (a peer that listens and dials its own listener's peer).
-            while until == OpenUntil::LinkUp && !core.transport.dial_settled(&core.session.faces) {
+            // came first (a peer that listens and dials its own listener's peer), and each endpoint
+            // dialled besides it answered or was given up (`DialSet::Every`).
+            while until == OpenUntil::LinkUp
+                && (!core.transport.dial_settled(&core.session.faces) || core.besides_unsettled())
+            {
                 let mut wait = core.idle_wait(NO_STEP_BOUND_MS);
                 wait.wait(core.rooms.waits(), sleep_ms);
                 core.transport.links.waited(&core.session.faces, wait);
