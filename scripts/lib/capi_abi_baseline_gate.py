@@ -11,14 +11,15 @@ passes, the values it compiles in -- is read from DWARF of a probe object: the s
 compiler with -g. No fact is parsed out of header text, because a header's layout is not in its
 text: it is a compiler's reading of the text for one data model.
 
-    --check              compare every arm and target with its baseline (also with no argument)
+    --check              compare every arm and target with its baseline, and read each arm's C++
+                         linkage (also with no argument)
     --write [--reason R] rewrite the baselines from the headers (an author's act; see below)
     --against REV        with --check: judge the committed baselines' own change since REV
                          (default: the merge base with origin/main), so a hand-edited baseline is
                          judged as the headers are
     --freeze             mark every baseline frozen (an owner's act, once --check passes with
                          every pair judged); a frozen baseline is never unfrozen
-    --selftest           every class of change on fixture headers
+    --selftest           every class of change, and C++ linkage, on fixture headers
 
 ## The population
 
@@ -37,6 +38,16 @@ BREAKS: everything else that differs.
 records, and refuses breaks unless the baseline is not frozen and --reason names why (kept in the
 baseline's changes list). --check refuses a baseline that no longer matches the headers, a baseline
 whose revision is not the source's, and a committed baseline change that --write would have refused.
+
+## C++ linkage (design section 7)
+
+A C++ program built against the same headers links the library's C names only where the headers
+declare their functions inside extern "C". For each arm, --check compiles one C++17 translation
+unit of the same headers (zig c++, on x86_64-linux-gnu alone: linkage is spelled by the header
+text, not by the target) holding the address of every function the C probe accepted, and reads
+the object's undefined symbols with readelf. A function asked for by a mangled (_Z) name instead
+of its C name fails as declared without C linkage; headers that do not compile as C++ fail with
+the compiler's words. Neither is seen by a compile-only check: the failure is the linker's.
 """
 from __future__ import annotations
 
@@ -495,19 +506,109 @@ def probe_in(work: pathlib.Path, target_flags: list[str], flags: list[str], dirs
     return facts_of(read_dies(obj), functions, ints, texts)
 
 
-def probe(arm_header: str, target: str) -> dict:
+def stage(work: pathlib.Path, arm_header: str, target: str) -> tuple[list[str], list[str]]:
+    """Writes the arm's config.h and probe_head.c (the shipped headers as a program of 'target'
+    includes them) in 'work'. Returns the macros and include paths a compiler reads them with,
+    without a language standard, and the shipped include directories."""
     spec = TARGETS[target]
+    overlay = work / "overlay"
+    (overlay / "zenoh-pico").mkdir(parents=True)
+    (overlay / "zenoh-pico" / "config.h").write_text(arm_header, encoding="utf-8")
+    (work / "probe_head.c").write_text(spec.get("head", "") + '#include "zenoh-pico.h"\n'
+                                       '#include "zext.h"\n', encoding="utf-8")
+    dirs = [str(d.resolve()) for d in (overlay, PICO_INCLUDE, EXT_INCLUDE)]
+    return [f"-D{spec['platform']}", f"-I{overlay}", f"-I{PICO_INCLUDE}", f"-I{EXT_INCLUDE}"], dirs
+
+
+def probe(arm_header: str, target: str) -> dict:
     with tempfile.TemporaryDirectory() as tmp:
         work = pathlib.Path(tmp)
-        overlay = work / "overlay"
-        (overlay / "zenoh-pico").mkdir(parents=True)
-        (overlay / "zenoh-pico" / "config.h").write_text(arm_header, encoding="utf-8")
-        flags = [f"-D{spec['platform']}", "-std=gnu11", f"-I{overlay}", f"-I{PICO_INCLUDE}",
-                 f"-I{EXT_INCLUDE}"]
-        (work / "probe_head.c").write_text(spec.get("head", "") + '#include "zenoh-pico.h"\n'
-                                           '#include "zext.h"\n', encoding="utf-8")
-        dirs = [str(d.resolve()) for d in (overlay, PICO_INCLUDE, EXT_INCLUDE)]
-        return probe_in(work, spec["flags"], flags, dirs)
+        includes, dirs = stage(work, arm_header, target)
+        return probe_in(work, TARGETS[target]["flags"], ["-std=gnu11", *includes], dirs)
+
+
+# ---------------------------------------------------------------------------------------------
+# C++ linkage
+
+# A C++ program links a function of a C header by its C name only when the header declares it
+# inside extern "C"; without that the compiler asks the linker for a mangled name the library does
+# not export, which no compile-only reading of the headers sees. Linkage is spelled by the header
+# text, not by the target, so one target reads it: x86_64-linux-gnu, an ELF object (readelf) whose
+# Itanium C++ ABI mangles a free function as _Z<length><name>..., so a mangled symbol names its
+# function back without a demangler. A declaration only another target's platform header makes is
+# not read here; the targets' baselines record one function set per arm.
+CXX_TARGET = "x86_64-linux-gnu"
+# The standard without GNU extensions, as a compiler other than clang or gcc reads the headers.
+CXX_STD = "-std=c++17"
+MANGLED_RE = re.compile(r"_ZL?(\d+)")
+
+
+def mangled_function(symbol: str) -> str | None:
+    """The free function an Itanium-mangled symbol names (_Z for external linkage, _ZL for
+    internal), or None for a symbol that is not one."""
+    m = MANGLED_RE.match(symbol)
+    return symbol[m.end():m.end() + int(m.group(1))] if m else None
+
+
+def linkage_source(functions: list[str]) -> str:
+    """The C++ probe: a global holding each function's address, so the object asks the linker for
+    every function the headers do not define."""
+    lines = ['#include "probe_head.c"']
+    lines += [f"decltype(&{f}) wz_abi_x_{f} = &{f};" for f in sorted(functions)]
+    return "\n".join(lines) + "\n"
+
+
+def linkage_in(work: pathlib.Path, includes: list[str], functions: list[str]) -> list[str]:
+    """Findings of a C++ translation unit of probe_head.c in 'work' that takes the address of each
+    function in 'functions' (the ones the C probe accepted): the headers that do not compile as
+    C++, and each function the object asks for by a mangled name instead of its C name. A function
+    the headers define (a static inline) is in the object and asks the linker for nothing."""
+    (work / "probe_cxx.cpp").write_text(linkage_source(functions), encoding="utf-8")
+    done = subprocess.run([ZIG, "c++", *TARGETS[CXX_TARGET]["flags"], CXX_STD, "-c", "-O0", "-w",
+                           *includes, "probe_cxx.cpp", "-o", "probe_cxx.o"], cwd=work,
+                          capture_output=True, text=True)
+    if done.returncode != 0:
+        errors = [l for l in done.stderr.splitlines() if "error:" in l] or [done.stderr.strip()]
+        return [f"the headers do not compile as C++ ({CXX_STD}): {' | '.join(errors[:5])[:800]}"]
+    undefined, defined = set(), set()
+    for line in run(["readelf", "--syms", "--wide", "probe_cxx.o"], work).splitlines():
+        parts = line.split()
+        if len(parts) >= 8 and parts[0].endswith(":") and parts[0][:-1].isdigit():
+            (undefined if parts[6] == "UND" else defined).add(parts[7])
+    mangled = {}
+    for symbol in undefined | defined:
+        name = mangled_function(symbol)
+        if name is not None:
+            mangled.setdefault(name, []).append(symbol)
+    findings = []
+    for f in sorted(functions):
+        if f in undefined or f in defined:
+            continue
+        asked = sorted(s for s in mangled.get(f, []) if s in undefined)
+        if asked:
+            findings.append(f"{f}: declared without C linkage: a C++ program links {asked[0]}, "
+                            "which the library does not export")
+        elif not mangled.get(f):
+            findings.append(f"{f}: the C++ probe neither asks for nor defines it")
+    return findings
+
+
+def linkage(arm_header: str, functions: list[str]) -> list[str]:
+    with tempfile.TemporaryDirectory() as tmp:
+        work = pathlib.Path(tmp)
+        includes, _ = stage(work, arm_header, CXX_TARGET)
+        return linkage_in(work, includes, functions)
+
+
+def linkage_all(jobs: list[tuple[str, str, list[str]]]) -> dict[str, list[str]]:
+    """The C++ linkage findings of every (arm, header, functions) in 'jobs', side by side as
+    probe_all runs the probes."""
+    if not jobs:
+        return {}
+    with concurrent.futures.ProcessPoolExecutor(max_workers=min(len(jobs), os.cpu_count() or 1)
+                                                or 1) as pool:
+        futures = {arm: pool.submit(linkage, header, functions) for arm, header, functions in jobs}
+        return {arm: future.result() for arm, future in futures.items()}
 
 
 # ---------------------------------------------------------------------------------------------
@@ -709,6 +810,8 @@ def cmd_check(against: str | None) -> int:
         if adds:
             findings.append(f"{path.name}: {len(adds)} addition(s) the baseline does not record "
                             f"(first: {adds[0]}); move the revision and --write")
+    if facts:
+        findings += cxx_findings(every, facts, deferred)
     if frozen and any("not judged" in line for line in deferred):
         findings.append("a baseline is frozen while a target is not judged: a frozen ABI holds every "
                         "platform it ships on")
@@ -724,6 +827,25 @@ def cmd_check(against: str | None) -> int:
     print(f"capi_abi_baseline_gate: PASS revision {rev}, {len(expected)} baseline(s), "
           f"{len(deferred)} deferred")
     return 0
+
+
+def cxx_findings(every: list, facts: dict, deferred: list[str]) -> list[str]:
+    """The C++ linkage findings of every arm held on CXX_TARGET, over the functions its C probe
+    accepted there; an arm not held there leaves its linkage unread, which is said in 'deferred'."""
+    held = {arm: spec for arm, spec, target, _, _ in every if (arm, target) in facts}
+    jobs = [(arm, spec["header"], sorted(facts[(arm, CXX_TARGET)]["functions"]))
+            for arm, spec in held.items() if (arm, CXX_TARGET) in facts]
+    deferred += [f"{arm}: C++ linkage unread, the arm is not held on {CXX_TARGET}"
+                 for arm in sorted(held) if (arm, CXX_TARGET) not in facts]
+    found = []
+    for arm, lines in linkage_all(jobs).items():
+        found += [f"{arm} as C++ on {CXX_TARGET}: {line}" for line in lines[:20]]
+        if len(lines) > 20:
+            found.append(f"{arm} as C++ on {CXX_TARGET}: {len(lines) - 20} more finding(s)")
+    if jobs and not found:
+        print(f"capi_abi_baseline_gate: C++ linkage of {len(jobs)} arm(s) on {CXX_TARGET}: every "
+              "public function links by its C name")
+    return found
 
 
 def cmd_freeze() -> int:
@@ -777,10 +899,11 @@ def cmd_write(reason: str | None) -> int:
 # ---------------------------------------------------------------------------------------------
 # Selftest
 
-SELFTEST_HEADER = """
+SELFTEST_INCLUDES = """
 #include <stddef.h>
 #include <stdint.h>
-typedef struct z_sized_t { size_t struct_size; int32_t a; } z_sized_t;
+"""
+SELFTEST_DECLS = """typedef struct z_sized_t { size_t struct_size; int32_t a; } z_sized_t;
 typedef struct z_plain_t { int32_t a; int32_t b; } z_plain_t;
 typedef enum z_open_e { Z_OPEN_A = 0, Z_OPEN_B = 1 } z_open_e;
 typedef enum z_closed_e { Z_CLOSED_A = 0 } z_closed_e;
@@ -788,6 +911,10 @@ typedef enum z_closed_e { Z_CLOSED_A = 0 } z_closed_e;
 #define Z_NAME "name"
 int z_take(const z_sized_t *in, z_plain_t out);
 """
+SELFTEST_HEADER = SELFTEST_INCLUDES + SELFTEST_DECLS
+# The fixture's declarations as the shipped headers declare theirs for C++.
+SELFTEST_LINKED = (SELFTEST_INCLUDES + '#ifdef __cplusplus\nextern "C" {\n#endif\n' + SELFTEST_DECLS
+                   + "#ifdef __cplusplus\n}\n#endif\n")
 
 
 def selftest_facts(header: str) -> dict:
@@ -795,6 +922,15 @@ def selftest_facts(header: str) -> dict:
         work = pathlib.Path(tmp)
         (work / "probe_head.c").write_text(header, encoding="utf-8")
         return probe_in(work, TARGETS["x86_64-linux-gnu"]["flags"], [], [str(work.resolve())])
+
+
+def selftest_linkage(header: str) -> list[str]:
+    """The C++ linkage findings of a fixture header, over the functions its C probe accepts."""
+    with tempfile.TemporaryDirectory() as tmp:
+        work = pathlib.Path(tmp)
+        (work / "probe_head.c").write_text(header, encoding="utf-8")
+        facts = probe_in(work, TARGETS[CXX_TARGET]["flags"], [], [str(work.resolve())])
+        return linkage_in(work, [], sorted(facts["functions"]))
 
 
 def cmd_selftest() -> int:
@@ -862,6 +998,21 @@ def cmd_selftest() -> int:
            len(undeclared_enums(base, frozenset({"z_open_e"}))) == 1)
     expect("a baseline recording another open set is a finding",
            undeclared_enums(dict(base, open_enums=[]), frozenset({"z_open_e"})) != [])
+    inline = "static inline int z_inline(void) { return 1; }\n"
+    expect("a header with C linkage links every function by its C name",
+           selftest_linkage(SELFTEST_LINKED + inline) == [])
+    unlinked = selftest_linkage(SELFTEST_HEADER + inline)
+    expect("a function outside extern \"C\" is a finding by its name, a static inline is not",
+           len(unlinked) == 1 and unlinked[0].startswith("z_take: declared without C linkage")
+           and "_Z6z_take" in unlinked[0])
+    c_only = selftest_linkage(SELFTEST_LINKED.replace("#endif\ntypedef", "#endif\n"
+                                                      "int z_only_c(int *restrict p);\ntypedef"))
+    expect("a header only C reads is a C++ compile finding",
+           len(c_only) == 1 and c_only[0].startswith("the headers do not compile as C++"))
+    expect("a mangled symbol names its function",
+           mangled_function("_Z6z_takePK9z_sized_t9z_plain_t") == "z_take"
+           and mangled_function("_ZL8z_inlinev") == "z_inline"
+           and mangled_function("z_take") is None)
     for label in failures:
         print(f"capi_abi_baseline_gate selftest: FAIL {label}")
     if failures:
