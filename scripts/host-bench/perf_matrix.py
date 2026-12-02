@@ -204,6 +204,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import fnmatch
 import hashlib
 import inspect
 import io
@@ -761,8 +762,30 @@ FAULT_AROUND_BYTES = 65536
 RUST_NAME_HASH = re.compile(r"17h[0-9a-f]{16}E(?=\.|$)")
 #: What the hash is matched by in a section pattern: any sixteen characters.
 RUST_HASH_PATTERN = "17h" + "?" * 16 + "E"
-#: The characters a GNU ld input section pattern takes unquoted that a legacy-mangled Rust name or a C name holds;
-#: a function of a name with any other is left in the linker's own order.
+#: A v0-mangled Rust name (RFC 2603, the compiler's default mangling): `_R`, an optional encoding version, the path,
+#: an optional instantiating crate and an optional suffix of the compiler's (`.llvm.<n>`). Unlike a legacy name, it
+#: spells out what the build chose beside the function's path (`V0Stem`): each crate's disambiguator (`Cs<base-62>_`,
+#: a hash of cargo's metadata of that crate, which moves with a dependency, a feature or the compiler), an impl's
+#: disambiguator (its place among the module's impls), every generic argument (the whole instantiation: the engine's
+#: type stack, which every function of the engine carries and a change to any of its types renames), the crate that
+#: instantiated a generic (whichever crate the compiler shared the copy from) and each back-reference (an offset into
+#: the name). Matched by any characters, they leave the path a legacy name keeps before its hash, so a line holds
+#: while the function's path does, every instantiation of it matched by one line.
+V0_PREFIX = "_R"
+#: A base-62 number of the v0 grammar, its terminator included; an empty one (`_`) is zero.
+V0_BASE62 = re.compile(r"[0-9A-Za-z]*_")
+#: A decimal number of the v0 grammar: an identifier's length, the encoding version.
+V0_DECIMAL = re.compile(r"0|[1-9][0-9]*")
+#: The data of a constant of a basic type: an optional sign, its hexadecimal digits, the terminator.
+V0_CONST_DATA = re.compile(r"n?[0-9a-f]*_")
+#: What a part of the build is written as in a section pattern: any characters up to the part's terminator.
+V0_ANY = "*_"
+#: What a list of generic arguments is written as: any characters up to the list's terminator.
+V0_ANY_ARGS = "*E"
+#: What an instantiating crate is written as: any characters to the end of the name.
+V0_ANY_CRATE = "*"
+#: The characters a GNU ld input section pattern takes unquoted that a Rust name of either mangling or a C name
+#: holds; a function of a name with any other is left in the linker's own order.
 SECTION_NAME = re.compile(r"[A-Za-z0-9_.$]+")
 #: The output section the script lays the run's code in, ahead of `.text` in the same executable segment.
 RUN_TEXT_SECTION = ".text.run"
@@ -818,14 +841,202 @@ def traced_functions(text: str, library: str) -> set[str]:
     return out
 
 
+class V0Stem:
+    """A v0-mangled name read once by the grammar of RFC 2603 and written back with the build's parts of it (V0_PREFIX)
+    matched by any characters: a crate's and an impl's disambiguator and each back-reference as V0_ANY, each list of
+    generic arguments as V0_ANY_ARGS and the instantiating crate as V0_ANY_CRATE; every other part as it is. The
+    grammar is read, not searched for: an identifier may hold the letters a disambiguator or a back-reference starts
+    with (`16BoxedLinkDriver`). A name the grammar does not take (a constant of a structured type, a pattern type)
+    raises ValueError."""
+
+    def __init__(self, name: str):
+        self.name = name
+        self.at = 0
+        self.out: list[str] = []
+
+    def peek(self) -> str:
+        return self.name[self.at:self.at + 1]
+
+    def eat(self, chars: str) -> bool:
+        """Copies the next character when it is one of `chars`, and says whether it was."""
+        found = self.peek()
+        if not found or found not in chars:
+            return False
+        self.out.append(found)
+        self.at += 1
+        return True
+
+    def need(self, chars: str) -> None:
+        if not self.eat(chars):
+            raise ValueError(f"expected one of {chars!r} at {self.at} of {self.name}")
+
+    def matched(self, pattern: re.Pattern, kept: bool) -> str:
+        """Reads `pattern` at the cursor, copied when `kept` and written as V0_ANY when not."""
+        found = pattern.match(self.name, self.at)
+        if found is None:
+            raise ValueError(f"no {pattern.pattern} at {self.at} of {self.name}")
+        self.out.append(found.group() if kept else V0_ANY)
+        self.at = found.end()
+        return found.group()
+
+    def until_end(self, read: Callable[[], None]) -> None:
+        """Reads with `read` up to and including the list's terminator `E`."""
+        while not self.eat("E"):
+            if not self.peek():
+                raise ValueError(f"{self.name} ends inside a list")
+            read()
+
+    def undisambiguated(self) -> None:
+        self.eat("u")
+        length = int(self.matched(V0_DECIMAL, True))
+        self.eat("_")
+        if self.at + length > len(self.name):
+            raise ValueError(f"an identifier of {self.name} runs past its end")
+        self.out.append(self.name[self.at:self.at + length])
+        self.at += length
+
+    def identifier(self, crate: bool = False) -> None:
+        """An identifier, its disambiguator kept unless it is a crate's (`crate`)."""
+        if self.eat("s"):
+            self.matched(V0_BASE62, not crate)
+        self.undisambiguated()
+
+    def backref(self) -> None:
+        self.need("B")
+        self.matched(V0_BASE62, False)
+
+    def lifetime(self) -> None:
+        self.need("L")
+        self.matched(V0_BASE62, True)
+
+    def path(self) -> None:
+        kind = self.peek()
+        if kind == "B":
+            self.backref()
+            return
+        self.need("CMXYNI")
+        if kind == "C":
+            self.identifier(crate=True)
+        elif kind in "MX":
+            if self.eat("s"):
+                self.matched(V0_BASE62, False)
+            self.path()
+            self.type()
+            if kind == "X":
+                self.path()
+        elif kind == "Y":
+            self.type()
+            self.path()
+        elif kind == "N":
+            if not self.peek().isalpha():
+                raise ValueError(f"no namespace at {self.at} of {self.name}")
+            self.eat(self.peek())
+            self.path()
+            self.identifier()
+        else:
+            self.path()
+            written = len(self.out)
+            self.until_end(self.generic_arg)
+            del self.out[written:]
+            self.out.append(V0_ANY_ARGS)
+
+    def generic_arg(self) -> None:
+        if self.peek() == "L":
+            self.lifetime()
+        elif self.eat("K"):
+            self.const()
+        else:
+            self.type()
+
+    def const(self) -> None:
+        kind = self.peek()
+        if kind == "B":
+            self.backref()
+        elif not self.eat("p"):
+            if not ("a" <= kind <= "z"):
+                raise ValueError(f"a constant of a structured type at {self.at} of {self.name}")
+            self.eat(kind)
+            self.matched(V0_CONST_DATA, True)
+
+    def type(self) -> None:
+        kind = self.peek()
+        if "a" <= kind <= "z":
+            self.eat(kind)
+        elif kind == "B":
+            self.backref()
+        elif kind in ("A", "S", "T", "R", "Q", "P", "O", "F", "D"):
+            self.eat(kind)
+            if kind == "A":
+                self.type()
+                self.const()
+            elif kind == "T":
+                self.until_end(self.type)
+            elif kind == "F":
+                self.fn_sig()
+            elif kind == "D":
+                if self.eat("G"):
+                    self.matched(V0_BASE62, True)
+                self.until_end(self.dyn_trait)
+                self.lifetime()
+            else:
+                if kind in "RQ" and self.peek() == "L":
+                    self.lifetime()
+                self.type()
+        else:
+            self.path()
+
+    def fn_sig(self) -> None:
+        if self.eat("G"):
+            self.matched(V0_BASE62, True)
+        self.eat("U")
+        if self.eat("K") and not self.eat("C"):
+            self.undisambiguated()
+        self.until_end(self.type)
+        self.type()
+
+    def dyn_trait(self) -> None:
+        self.path()
+        while self.eat("p"):
+            self.undisambiguated()
+            self.type()
+
+    def stem(self) -> str:
+        if not self.name.startswith(V0_PREFIX):
+            raise ValueError(f"{self.name} is not v0-mangled")
+        self.out.append(V0_PREFIX)
+        self.at = len(V0_PREFIX)
+        if self.peek().isdigit():
+            self.matched(V0_DECIMAL, True)
+        self.path()
+        if self.peek() and self.peek() not in ".$":
+            written = len(self.out)
+            self.path()
+            del self.out[written:]
+            self.out.append(V0_ANY_CRATE)
+        if self.peek() and self.peek() not in ".$":
+            raise ValueError(f"{self.name} goes on past its path at {self.at}")
+        self.out.append(self.name[self.at:])
+        return "".join(self.out)
+
+
+def v0_stem(name: str) -> str | None:
+    """`name`, a v0-mangled Rust name, with the parts of it that are the build's matched by any characters
+    (`V0Stem`); None for a name the grammar does not take, which is then placed by itself as it is."""
+    try:
+        return V0Stem(name).stem()
+    except (ValueError, RecursionError):
+        return None
+
+
 def section_patterns(name: str) -> str | None:
     """The GNU ld input section patterns that match the function `name` where the compiler put it: its own section
     (`.text.<name>`, one a function) and the one of a function the compiler judged cold (`.text.unlikely.<name>`),
-    a Rust name's hash matched by any (RUST_HASH_PATTERN), so the pattern holds across builds while the function's
-    path does; None for a name a pattern does not take unquoted."""
+    the parts of a Rust name that are the build's matched by any (a legacy name's hash, RUST_HASH_PATTERN; a v0
+    name's crate disambiguators and back-references, `v0_stem`), so the pattern holds across builds while the
+    function's path does; None for a name a pattern does not take unquoted."""
     if not SECTION_NAME.fullmatch(name):
         return None
-    stem = RUST_NAME_HASH.sub(RUST_HASH_PATTERN, name)
+    stem = (v0_stem(name) if name.startswith(V0_PREFIX) else None) or RUST_NAME_HASH.sub(RUST_HASH_PATTERN, name)
     return f".text.{stem} .text.unlikely.{stem}"
 
 
@@ -3191,6 +3402,32 @@ def cmd_selftest() -> int:
            == ".text._ZN3foo3bar17h0123E .text.unlikely._ZN3foo3bar17h0123E")
     expect("a name a pattern does not take unquoted is not placed",
            section_patterns("z_open@plt") is None and section_patterns("a b") is None and section_patterns("") is None)
+    v0_before = ("_RINvMs9_NtCs6ANzbiuEkhA_9wz_codecs8wireexprNtB6_12WireexprWire12write_sourceINtB6_10WireexprIn"
+                 "INtNtCsc5lbmJjdADJ_17sce_forge_runtime7storage4LentNtNtB8_4node4NodeEENtNtCsfERMjwFQOQu_15wz_session_"
+                 "core6tx_buf6TxSinkEB2G_")
+    v0_after = ("_RINvMse_NtCsjqEQUXnqiT_9wz_codecs8wireexprNtB6_12WireexprWire12write_sourceINtB6_10WireexprIn"
+                "INtNtCsiU9NJU4BHbP_17sce_forge_runtime7storage4LentNtNtB8_4node4NodeEENtNtCsljq9MuREzXs_15wz_session_"
+                "core6tx_buf6TxSinkEB2F_")
+    v0_stem_of = "_RINvMs*_NtCs*_9wz_codecs8wireexprNtB*_12WireexprWire12write_source*E*"
+    expect("a v0 name's crate and impl disambiguators, back-references, generic arguments and instantiating crate "
+           "are matched by any, so one function of two builds is one pattern that matches both",
+           v0_stem(v0_before) == v0_stem_of and v0_stem(v0_after) == v0_stem_of
+           and section_patterns(v0_before) == f".text.{v0_stem_of} .text.unlikely.{v0_stem_of}"
+           and fnmatch.fnmatchcase(f".text.{v0_after}", f".text.{v0_stem_of}")
+           and not fnmatch.fnmatchcase(f".text.{v0_after}".replace("12write_source", "12write_sink__"),
+                                       f".text.{v0_stem_of}"))
+    expect("a v0 name is read by its grammar: an identifier holding a back-reference's letter, a trait impl, a "
+           "suffix of the compiler's and an instantiating crate written either way",
+           v0_stem("_RNvNtCs1a_3foo3bar15BoxedLinkDriver") == "_RNvNtCs*_3foo3bar15BoxedLinkDriver"
+           and v0_stem("_RNvXs0_Cs1a_3fooNtCs1a_3foo3BarNtNtCs2b_4core3fmt7Display3fmt")
+           == "_RNvXs*_Cs*_3fooNtCs*_3foo3BarNtNtCs*_4core3fmt7Display3fmt"
+           and v0_stem("_RNvCs1a_3foo3bar.llvm.123") == "_RNvCs*_3foo3bar.llvm.123"
+           and v0_stem("_RINvCs1a_3foo3bazRShECs2b_3bar") == v0_stem("_RINvCs1a_3foo3bazRShEB2_")
+           == "_RINvCs*_3foo3baz*E*")
+    expect("a v0 name the grammar does not take is placed by itself, as it is",
+           v0_stem("_RINvCs1a_3foo3bazKAj1_EE") is None and v0_stem("_RNvCs1a_3foo3ba") is None
+           and v0_stem("_RNvCs1a_3foo3barX") is None and v0_stem("z_open") is None
+           and section_patterns("_RNvCs1a_3foo3ba") == ".text._RNvCs1a_3foo3ba .text.unlikely._RNvCs1a_3foo3ba")
     body = run_text_body([".text.a .text.unlikely.a", ".text.b .text.unlikely.b"])
     expect("the script's statement is one section inserted before .text with a line a function, and reads back",
            body == ("SECTIONS\n{\n  .text.run :\n  {\n    *(.text.a .text.unlikely.a)\n"
