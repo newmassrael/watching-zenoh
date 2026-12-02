@@ -107,7 +107,16 @@ fn refused(why: OpenRefused) -> Refused {
         }
         #[cfg(not(feature = "engine-tokio"))]
         OpenRefused::Endpoint(_) => {
-            "the open refuses this config: pico's reading of an endpoint refuses it"
+            "the open refuses this config: pico's reading of an endpoint refuses it, and the open \
+             has no other endpoint to go on with"
+        }
+        OpenRefused::Listens => {
+            "the open refuses this config: it states more than one locator to listen on"
+        }
+        #[cfg(not(feature = "engine-tokio"))]
+        OpenRefused::Persistence(_) => {
+            "the open refuses this config: a value of its connect or listen timeout or of whether \
+             it fails on a locator it cannot open is not one pico's reading takes"
         }
     };
     (why.code(), reason)
@@ -129,18 +138,19 @@ fn requirement_of(cfg: &ConfigState) -> Result<String, Refused> {
     // The config read by the body `z_open` reads it by: what that reading refuses, in the order it
     // refuses it, is refused here with its code, and what it admitted is described.
     let mut stated = crate::config_limits::Stated::OPENING;
+    let reading = read_open(cfg, &mut stated).map_err(refused)?;
     let OpenConfig {
         connect, listen, ..
-    } = read_open(cfg, &mut stated).map_err(refused)?.open;
+    } = reading.open;
     let files = tls_files_named(cfg);
     // The locator pico opens its one transport on, the listen locator or else the connect one, is
     // that transport when it names a group, and a connect locator beside a listened group opens
     // nothing (pico adds a peer to a unicast transport only). Both engines read it with
-    // `group_endpoint`.
-    let group = crate::session::group_endpoint(listen, connect);
+    // `opened_group`.
+    let group = crate::session::opened_group(listen, connect);
     // A config naming no locator is one the reading admits only in a build that scouts, and the
     // scout is then the only way to a node.
-    let scouting = if connect.is_none() && listen.is_none() {
+    let scouting = if connect.is_empty() && listen.is_none() {
         Scouting::OnlyWay
     } else {
         Scouting::Off
@@ -148,20 +158,30 @@ fn requirement_of(cfg: &ConfigState) -> Result<String, Refused> {
     let (dials, listens, groups): (Vec<&str>, Vec<&str>, Vec<&str>) = match group {
         Some(group) => (Vec::new(), Vec::new(), vec![group]),
         None => (
-            connect.into_iter().collect(),
-            listen.into_iter().collect(),
+            crate::session::dialled_endpoints(connect).collect(),
+            crate::session::listened_endpoint(listen)
+                .into_iter()
+                .collect(),
             Vec::new(),
         ),
     };
+    // Whether the open fails on a dial that reaches nothing, or a listener or a group it cannot
+    // open, as the config tells pico's open; the tokio engine's runtime fails on either.
+    #[cfg(not(feature = "engine-tokio"))]
+    let (dial_must_succeed, bind_must_succeed) = reading
+        .persistence
+        .must_succeed(!listens.is_empty() || !groups.is_empty(), !dials.is_empty());
+    #[cfg(feature = "engine-tokio")]
+    let (dial_must_succeed, bind_must_succeed) = (true, true);
     let listen = read_all(&listens, Role::Listen)?;
     let groups = read_all(&groups, Role::Group)?;
     let connect = read_all(&dials, Role::Dial)?;
     Ok(device_requires_of(&ReadFacts {
         connect,
-        dial_must_succeed: true,
+        dial_must_succeed,
         listen,
         groups,
-        bind_must_succeed: true,
+        bind_must_succeed,
         scouting,
         reads_files: !files.is_empty(),
         reads_calendar: false,
@@ -659,6 +679,27 @@ mod against_the_open {
                 "the door answers {endpoint} as z_open does"
             );
         }
+    }
+
+    /// A dial the open refuses beside one it takes is passed over, as the open passes it over, so
+    /// the door answers the config; with every dial refused it answers the code of the last the
+    /// open tries. Turned red by a door that refuses the first dial it cannot read.
+    #[cfg(not(feature = "engine-tokio"))]
+    #[test]
+    fn a_dial_the_open_refuses_beside_one_it_takes_is_passed_over() {
+        let beside = [
+            (Z_CONFIG_CONNECT_KEY, "tcp/127.0.0.1:7447"),
+            (Z_CONFIG_CONNECT_KEY, "quic/127.0.0.1:7447"),
+        ];
+        assert_eq!(door(&beside), Z_OK);
+        let refused = [
+            (Z_CONFIG_CONNECT_KEY, "quic/127.0.0.1:7447"),
+            (Z_CONFIG_CONNECT_KEY, "tcp/127.0.0.1:7447#tout"),
+        ];
+        assert_eq!(
+            door(&refused),
+            crate::endpoint::checked_endpoint("quic/127.0.0.1:7447").unwrap_err()
+        );
     }
 
     /// A name the reader hands to the resolver is answered by the door however the resolver

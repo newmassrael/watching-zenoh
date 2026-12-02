@@ -2784,6 +2784,7 @@ pub(super) mod test_faces {
         redial_ms: None,
         dial_look_ms: 10,
         accept_timeout_ms: 1_000,
+        open_retry: wz_session_core::link_life::OpenRetry::Once,
     };
 
     /// The declaration watches a test's session holds beside its registry, their events held in

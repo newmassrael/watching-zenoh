@@ -1319,6 +1319,8 @@ fn bare() -> wz_capi_port::FilteredWrite<'static> {
 fn client_config() -> CoopConfig {
     CoopConfig {
         endpoints: Vec::new(),
+        dial_set: crate::DialSet::FirstAnswering,
+        persistence: crate::OpenPersistence::default(),
         whatami: WhatAmI::Client,
         zid: config_zid(0xb1),
         owned_address: None,
@@ -4876,6 +4878,9 @@ mod closure_drops;
 mod congestion;
 mod decl_watch;
 mod dial_in_flight;
+// How a session holds the endpoints it dials: each a peer of its own is a build that listens.
+#[cfg(feature = "listen")]
+mod dial_set;
 mod direct_receive;
 // The runtime of a build whose read steps every face and every group itself, which runs no task.
 #[cfg(not(wz_round))]

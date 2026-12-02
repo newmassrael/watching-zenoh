@@ -159,6 +159,8 @@ impl SessionDatagramLink for Fed {
 fn config() -> CoopConfig {
     CoopConfig {
         endpoints: vec!["udp/127.0.0.1:7447".to_owned()],
+        dial_set: wz_capi_coop::DialSet::FirstAnswering,
+        persistence: wz_capi_coop::OpenPersistence::default(),
         whatami: WhatAmI::Client,
         zid: Some(SessionZid::from([0xb1; 4])),
         owned_address: None,

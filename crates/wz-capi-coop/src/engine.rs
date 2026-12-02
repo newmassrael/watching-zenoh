@@ -233,6 +233,9 @@ use wz_session_core::lent_push;
 use wz_session_core::limits::SessionLimits;
 #[cfg(feature = "link-admission")]
 use wz_session_core::link_admission::{LinkAdmission, LinkBook, LinkRegistry};
+pub use wz_session_core::link_life::OpenRetry;
+#[cfg(feature = "listen")]
+use wz_session_core::link_life::RetryPace;
 #[cfg(wz_round)]
 use wz_session_core::link_life::{
     carry, look, Effects, LinkPhase, Refused as HandshakeRefusal, SessionEnded,
@@ -552,6 +555,63 @@ use {
     wz_session_core::slot_map::Removal,
 };
 
+/// How a session holds the endpoints it dials ([`CoopConfig::dial_set`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum DialSet {
+    /// They are alternatives: the dial role's face holds the first that answers, and a lost link
+    /// dials them again in order. What a client holds, and a session that dials what a scout
+    /// found, the locators of one node.
+    #[default]
+    FirstAnswering,
+    /// Each is a peer of its own: the dial role's face holds the first that answers, and once it
+    /// is up or held every other endpoint is dialled once as a face of its own beside it, within
+    /// `max_faces`; one not reached is passed over. What a peer holds of the endpoints its config
+    /// states (`listen`).
+    #[cfg(feature = "listen")]
+    Every,
+}
+
+/// How the open goes on past an endpoint it does not open at once, as zenoh-pico's config states
+/// it (`vendor/zenoh-pico/src/net/session.c` @
+/// `z_result_t _z_open_locators_peer(_z_session_rc_t *zn, _z_string_t *listen_locator,`): how long
+/// it dials the endpoints and listens on the ports again, and whether it fails when one is not
+/// opened by then. A session that listens and is not told to fail on its endpoints to dial opens
+/// whether or not one answers, the dial role's face resting where none did, as pico's peer whose
+/// listener opened leaves its connect locators to its background task.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OpenPersistence {
+    /// How long the endpoints to dial are dialled again while one has not answered, counted from
+    /// the open (pico's `Z_CONFIG_CONNECT_TIMEOUT_KEY`).
+    pub connect: OpenRetry,
+    /// Whether the open fails when an endpoint to dial is not reached by then: the session
+    /// that listens fails with [`OpenError::PartialConnectivity`], as does one whose endpoints
+    /// dialled besides the dial role's ([`DialSet::Every`]) are not all reached (pico's
+    /// `Z_CONFIG_CONNECT_EXIT_ON_FAILURE_KEY`). A session that only dials fails with
+    /// [`OpenError::Unreachable`] whatever this says.
+    pub connect_required: bool,
+    /// How long a port the network refuses is listened on again (pico's
+    /// `Z_CONFIG_LISTEN_TIMEOUT_KEY`).
+    pub listen: OpenRetry,
+    /// Whether the open fails when a port is not listened on by then; otherwise it goes on
+    /// without it, and fails only where it has nothing else to open (pico's
+    /// `Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY`).
+    pub listen_required: bool,
+}
+
+/// zenoh-pico's defaults for a peer: everything tried once, a port required and an endpoint to
+/// dial not (`vendor/zenoh-pico/include/zenoh-pico/config.h.in` @
+/// `#define Z_CONFIG_CONNECT_EXIT_ON_FAILURE_PEER_DEFAULT "false"`).
+impl Default for OpenPersistence {
+    fn default() -> Self {
+        Self {
+            connect: OpenRetry::Once,
+            connect_required: false,
+            listen: OpenRetry::Once,
+            listen_required: true,
+        }
+    }
+}
+
 /// How a session is opened: what the ABI's config says, which the engine turns into the
 /// session's parameters. Its lists of endpoints (`E`) hold their texts in the host's form, or only
 /// how many there are in a source's ([`crate::open_source::Counted`]), which writes the texts into
@@ -563,6 +623,11 @@ pub struct CoopConfig<E = Vec<String>> {
     /// `MAX_LOCATOR_LEN` bytes: the open writes each into a row of the session's arena and keeps
     /// no copy of the list.
     pub endpoints: E,
+    /// How the session holds the endpoints it dials: as alternatives, or each as a peer of its own
+    /// ([`DialSet`]).
+    pub dial_set: DialSet,
+    /// How the open goes on past an endpoint it does not open at once ([`OpenPersistence`]).
+    pub persistence: OpenPersistence,
     /// The role the session announces.
     pub whatami: WhatAmI,
     /// The session's zid as the config states it, which the session announces up to its last
@@ -656,6 +721,8 @@ impl CoopConfig {
     pub(crate) fn counted(self) -> (CoopConfig<Counted>, Vec<String>, Vec<String>) {
         let Self {
             endpoints,
+            dial_set,
+            persistence,
             whatami,
             zid,
             owned_address,
@@ -680,6 +747,8 @@ impl CoopConfig {
         } = self;
         let config = CoopConfig {
             endpoints: Counted::of(endpoints.iter().map(String::as_str)),
+            dial_set,
+            persistence,
             whatami,
             zid,
             owned_address,
@@ -858,6 +927,12 @@ pub enum OpenError {
     /// No endpoint could be dialled: each was refused, unreachable or did not complete the
     /// handshake in time. The last endpoint, by its row of the config, and its reason.
     Unreachable(EndpointRefusal),
+    /// The session was told to fail on an endpoint to dial it does not reach
+    /// ([`OpenPersistence::connect_required`]) and opened something else but not every one of
+    /// them: it listens and no endpoint answered its dial role, or one dialled besides the dial
+    /// role's was not reached, as zenoh-pico's peer fails
+    /// (`vendor/zenoh-pico/src/net/session.c` @ `return _Z_ERR_TRANSPORT_OPEN_PARTIAL_CONNECTIVITY;`).
+    PartialConnectivity,
     /// The platform gave no entropy for the session's zid or its cookie key.
     EntropyUnavailable,
     /// The configured zid is not one: it is not one to sixteen bytes, or its bytes are all zero.
@@ -4958,6 +5033,10 @@ struct Core<L: CoopLinks + 'static, C: ClockSource + 'static> {
     /// `None` before the first and after a filter's plain way was kept: a hold that moved none
     /// of it publishes nothing.
     verdicts_at: core::cell::Cell<Option<VerdictInputs>>,
+    /// Where the endpoints the session dials besides its dial role's settled one stand
+    /// ([`DialSet::Every`]).
+    #[cfg(feature = "listen")]
+    besides: faces_added::Besides,
     /// The session's own due as the last hold that read it left it, with what it was read off
     /// (`Self::left_due_ms`): a hold that changed none of that leaves the same due unread again.
     #[cfg(all(
@@ -5469,6 +5548,7 @@ fn link_times<E>(config: &CoopConfig<E>) -> LinkTimes {
         redial_ms: config.redial_ms,
         dial_look_ms: DIAL_LOOK_MS,
         accept_timeout_ms: config.timeouts.accepting_inactivity_ms,
+        open_retry: config.persistence.connect,
     }
 }
 
@@ -7938,6 +8018,18 @@ fn walk_ended(refusal: Option<TransportRefusal>) -> OpenError {
     refusal.map_or(OpenError::NoEndpoint, OpenError::from)
 }
 
+/// The refusal of an open whose dial role's walk ended the session, `why`: partial connectivity
+/// where the session listens and was told to fail on its endpoints to dial (`partial`,
+/// `Core::rest_or_require`), as zenoh-pico's peer whose listener opened maps its failed peers
+/// (`vendor/zenoh-pico/src/net/session.c` @ `if (ret == _Z_ERR_TRANSPORT_OPEN_FAILED) {`).
+fn dial_refusal(why: OpenError, partial: bool) -> OpenError {
+    if partial && matches!(why, OpenError::Unreachable(_)) {
+        OpenError::PartialConnectivity
+    } else {
+        why
+    }
+}
+
 /// The dial of a face as its step read it: the answer of the dial, kept for the handshake the
 /// face's life asks for next, and the endpoint it dialled, which names the reason a refusal
 /// leaves. One value, so what a step read is carried through the arms of its life's effects
@@ -8407,6 +8499,100 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         link_times(&self.config)
     }
 
+    /// Listen on each endpoint the config lists, as the open's persistence says
+    /// ([`OpenPersistence::listen`]): a port that is required and not listened on fails the
+    /// open, one that is not is passed over, as zenoh-pico's peer goes on to its connect locators
+    /// past a listener it could not open (`vendor/zenoh-pico/src/net/session.c` @
+    /// `if (listen_exit_on_failure) {`); a session left with nothing to open fails, as pico's
+    /// does (`vendor/zenoh-pico/src/net/session.c` @
+    /// `_Z_ERROR("Failed to establish primary transport via listen or connect locators");`).
+    /// Whether the session listens on any port. A build without `listen` refuses every port.
+    fn open_ports(&mut self) -> Result<bool, OpenError> {
+        #[cfg(feature = "listen")]
+        {
+            let persistence = self.config.persistence;
+            let mut listening = false;
+            let mut passed = None;
+            for row in 0..self.transport.endpoints.listens() {
+                match self.listen_retrying(row, persistence.listen) {
+                    Ok(()) => listening = true,
+                    Err(why) if persistence.listen_required => return Err(why.into()),
+                    Err(why) => passed = Some(why),
+                }
+            }
+            let opens_else = self.transport.endpoints.dials() > 0 || !self.config.groups.is_empty();
+            match passed {
+                Some(why) if !listening && !opens_else => Err(why.into()),
+                _ => Ok(listening),
+            }
+        }
+        #[cfg(not(feature = "listen"))]
+        {
+            self.transport.listen_on_config()?;
+            Ok(false)
+        }
+    }
+
+    /// Listen on the endpoint the config lists in `row`, again at the pace of `retry` while the
+    /// network refuses the port and the retry lasts, as zenoh-pico binds its listener
+    /// (`vendor/zenoh-pico/src/net/session.c` @
+    /// `z_result_t _z_open_bind_listener(_z_session_rc_t *zn, _z_string_t *locator, const _z_id_t *zid, _z_config_t *config,`):
+    /// an endpoint that does not parse is refused at once, as pico's error that is not retried
+    /// is. The retry is counted in the waits the open sleeps, which a clock the program moves
+    /// would not count.
+    #[cfg(feature = "listen")]
+    fn listen_retrying(&mut self, row: usize, retry: OpenRetry) -> Result<(), TransportRefusal> {
+        let mut pace = RetryPace::from(retry, 0);
+        let mut waited_us = 0_u64;
+        loop {
+            let refused = match self.transport.listen_row(row) {
+                Err(TransportRefusal::Listen(refused))
+                    if matches!(refused.why, Refusal::Link(_)) =>
+                {
+                    refused
+                }
+                other => return other,
+            };
+            let Some(wait_us) = pace.next_wait_us(waited_us) else {
+                return Err(TransportRefusal::Listen(refused));
+            };
+            sleep_ms(u32::try_from(wait_us.div_ceil(1000)).unwrap_or(u32::MAX));
+            waited_us = waited_us.saturating_add(wait_us);
+        }
+    }
+
+    /// Have the dial role's face rest where no endpoint answers its open, for a session that
+    /// listens (`listening`) and is not told to fail on its endpoints to dial
+    /// (`UnicastLink::rest_when_unreached`), and answer whether an end of its walk is then the
+    /// open's partial connectivity (`dial_refusal`): the session listens and is told to fail.
+    fn rest_or_require(&mut self, listening: bool) -> bool {
+        if !listening {
+            return false;
+        }
+        if self.config.persistence.connect_required {
+            return true;
+        }
+        if let Some(place) = self.session.faces.get_mut(0) {
+            place.row.life.rest_when_unreached();
+        }
+        false
+    }
+
+    /// Whether an open told to reach every endpoint it dials reached fewer
+    /// (`Self::besides_short`); a build without `listen` dials no face besides the dial role's.
+    /// The direct read's open asks it of the faces it dialled besides (`open_besides`).
+    #[cfg(wz_round)]
+    fn open_short(&self) -> bool {
+        #[cfg(feature = "listen")]
+        {
+            self.besides_short()
+        }
+        #[cfg(not(feature = "listen"))]
+        {
+            false
+        }
+    }
+
     /// Dial the session's endpoint at `row` for the face at `at`, and say what came of it as the
     /// input of the face's life. A dial the network has not answered yet is left under way in the
     /// face and asked at the steps that follow, so no dial is waited for while the session is
@@ -8657,6 +8843,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         for at in (0..self.session.faces.places()).rev() {
             self.poll_face(at, now_us, last)?;
         }
+        // The endpoints besides the one the dial role's face settled on in this pass are dialled
+        // now, each a face the next pass moves on.
+        #[cfg(feature = "listen")]
+        self.dial_besides(|_, _| true, |_| {});
         Ok(())
     }
 
@@ -9056,6 +9246,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         // The link is now one the session's sends go through: what was planned over the links
         // before it no longer holds (`LinkSupervisor::generation`).
         self.transport.links.establish(&self.session.faces, at);
+        // What an open told to reach every endpoint it dials reads (`Self::besides_short`).
+        #[cfg(feature = "listen")]
+        self.note_besides_up(at);
         #[cfg(any(wz_interest_answer, feature = "listen"))]
         self.owe_link_initial_final(at, peer_hat);
         #[cfg(wz_round)]
@@ -9919,6 +10112,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         self.clock.now_us()
     }
 
+    /// Whether an open that waits for its links waits still for the endpoints its dial role's
+    /// settled one leaves to dial (`DialSet::Every`): owed their faces, or one of those faces still
+    /// dialling or in its handshake. A build without `listen` dials no face besides.
+    #[cfg(wz_round)]
+    fn besides_unsettled(&self) -> bool {
+        #[cfg(feature = "listen")]
+        {
+            self.besides_due().is_some() || self.besides_pending()
+        }
+        #[cfg(not(feature = "listen"))]
+        {
+            false
+        }
+    }
+
     /// The session's send epoch: equal at two reads, the links that are up and how each names
     /// what it sends, what the peers declared and the session's own subscribers are as they were,
     /// so a put planned at the one (`WriteFilterRow::planned_put`) is sent as planned at the
@@ -9976,6 +10184,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         let owed = self.ledger.owed()
             || self.ledger.counts_moved(self.seen())
             || self.transport.links.ports_to_ask();
+        // Endpoints owed their faces are dialled after a pass that turns the faces whole.
+        #[cfg(feature = "listen")]
+        let owed = owed || self.besides_due().is_some();
         #[cfg(feature = "liveliness")]
         let owed = owed || self.session.faces.retracting();
         if owed {
@@ -11154,6 +11365,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             #[cfg(all(not(wz_round), not(wz_on_use)))]
             addr_of_mut!((*at).rx_shares).write(rx_shares);
             addr_of_mut!((*at).entropy).write(entropy);
+            #[cfg(feature = "listen")]
+            addr_of_mut!((*at).besides).write(faces_added::Besides::at_open(
+                config.dial_set,
+                config.endpoints.count,
+            ));
             addr_of_mut!((*at).config).write(config);
             addr_of_mut!((*at).policy).write(policy);
             addr_of_mut!((*at).released).write(false);
@@ -11287,6 +11503,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     links_settled: _,
                 ledger: _,
                 verdicts_at: _,
+                #[cfg(feature = "listen")]
+                    besides: _,
                 #[cfg(all(
                     not(wz_round),
                     feature = "threads",
@@ -11741,7 +11959,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     fn open_links(&self, until: OpenUntil) -> Result<(), OpenError> {
         let mut held = self.core.lock_called();
         let core = &mut held.0;
-        core.transport.listen_on_config()?;
+        let listening = core.open_ports()?;
         // Each group's link is a task of its own, its place apart from any read's row.
         core.join_groups(|_, _| Ok(()))?;
         // Asked as the arena asked it, so the dial role's face dials exactly when its plan lent
@@ -11751,27 +11969,35 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             core.transport.endpoints.listens(),
             core.config.groups.len(),
         ) {
-            // An open that no endpoint answers ends here: the link has not been up, so its life
-            // dials none again.
+            // An open that no endpoint answers ends here once its retry is over, unless its face
+            // rests (`Core::rest_or_require`): the link has not been up, so its life dials none
+            // again after.
+            let partial = core.rest_or_require(listening);
             let mut last = None;
             let now_us = core.now_us();
             if core
                 .give_face(0, LinkInput::Open, now_us, &mut last)
                 .is_err()
             {
-                return Err(walk_ended(last));
+                return Err(dial_refusal(walk_ended(last), partial));
             }
             // Open once the dial's link is up, or once the node it reached is held by a face that
-            // came first (a peer that listens and dials its own listener's peer).
-            while until == OpenUntil::LinkUp && !core.transport.dial_settled(&core.session.faces) {
+            // came first (a peer that listens and dials its own listener's peer), and each endpoint
+            // dialled besides it answered or was given up (`DialSet::Every`).
+            while until == OpenUntil::LinkUp
+                && (!core.transport.dial_settled(&core.session.faces) || core.besides_unsettled())
+            {
                 let mut wait = core.idle_wait(NO_STEP_BOUND_MS);
                 wait.wait(core.rooms.waits(), sleep_ms);
                 core.transport.links.waited(&core.session.faces, wait);
                 core.run_tasks();
                 let now_us = core.now_us();
                 if core.poll_links(None, now_us, &mut last).is_err() {
-                    return Err(walk_ended(last));
+                    return Err(dial_refusal(walk_ended(last), partial));
                 }
+            }
+            if until == OpenUntil::LinkUp && core.open_short() {
+                return Err(OpenError::PartialConnectivity);
             }
         }
         // What the open spawned has its cells: from here a spawn finds a free cell or is refused.

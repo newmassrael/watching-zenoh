@@ -65,7 +65,7 @@ use crate::{ClockSource, CoopLocalJoinHandle, CoopLocalSet, CoopRuntime, CoopTim
 use wz_session_core::caps;
 use wz_session_core::chain_staging::ChainStaging;
 use wz_session_core::due_word::DueLend;
-use wz_session_core::link_life::{Effects, LinkPhase, LinkRole};
+use wz_session_core::link_life::{Effects, LinkRole};
 use wz_session_core::reassembly_dispatch::ChainPeers;
 use wz_session_core::row_link::{GateTable, RowGate};
 
@@ -903,20 +903,7 @@ impl<T: TransportFaces> TransportState<T> {
     pub fn listen_on_config(&mut self) -> Result<(), TransportRefusal> {
         #[cfg(feature = "listen")]
         for row in 0..self.endpoints.listens() {
-            let endpoint = self.endpoints.listen_text(row);
-            let refused =
-                |why| TransportRefusal::Listen(EndpointRefusal::new(EndpointAt::Listen(row), why));
-            let at =
-                parse_listen_locator(endpoint).map_err(|why| refused(Refusal::Locator(why)))?;
-            // The key-wire form of a link taken on the port is the one stated for its endpoint
-            // (`shared-key-ids`), which the port names by its row.
-            #[cfg(feature = "shared-key-ids")]
-            let named = Some(row);
-            #[cfg(not(feature = "shared-key-ids"))]
-            let named = None;
-            self.links
-                .listen(at, row, named)
-                .map_err(|why| refused(Refusal::Link(why)))?;
+            self.listen_row(row)?;
         }
         #[cfg(not(feature = "listen"))]
         if self.endpoints.listens() > 0 {
@@ -926,6 +913,26 @@ impl<T: TransportFaces> TransportState<T> {
             )));
         }
         Ok(())
+    }
+
+    /// Listen on the endpoint the config lists in `row`: [`TransportRefusal::Listen`] when it
+    /// does not parse, the network opens no listener for it, or its port is taken, nothing of it
+    /// bound then.
+    #[cfg(feature = "listen")]
+    pub fn listen_row(&mut self, row: usize) -> Result<(), TransportRefusal> {
+        let endpoint = self.endpoints.listen_text(row);
+        let refused =
+            |why| TransportRefusal::Listen(EndpointRefusal::new(EndpointAt::Listen(row), why));
+        let at = parse_listen_locator(endpoint).map_err(|why| refused(Refusal::Locator(why)))?;
+        // The key-wire form of a link taken on the port is the one stated for its endpoint
+        // (`shared-key-ids`), which the port names by its row.
+        #[cfg(feature = "shared-key-ids")]
+        let named = Some(row);
+        #[cfg(not(feature = "shared-key-ids"))]
+        let named = None;
+        self.links
+            .listen(at, row, named)
+            .map_err(|why| refused(Refusal::Link(why)))
     }
 
     /// Whether a link of the session holds input it has already taken from its stack, or a group
@@ -939,13 +946,14 @@ impl<T: TransportFaces> TransportState<T> {
     }
 
     /// Whether the dial role's face has what an open waits for: its link is up, or it stands by
-    /// for the node it reached, which another face holds (with `listen`).
+    /// for the node it reached, which another face holds (with `listen`), or the session goes on
+    /// without it past its first walk (`UnicastLink::open_settled`).
     pub fn dial_settled(&self, rows: &FaceRowsOf<T>) -> bool {
         rows.place(0).is_some_and(|place| {
             place
                 .face
                 .life(place.row)
-                .is_some_and(|life| matches!(life.phase(), LinkPhase::Up | LinkPhase::Held))
+                .is_some_and(|life| life.open_settled())
         })
     }
 

@@ -4030,6 +4030,7 @@ mod tests {
             redial_ms: Some(5),
             dial_look_ms: DIAL_LOOK_MS,
             accept_timeout_ms: 1,
+            open_retry: wz_session_core::link_life::OpenRetry::Once,
         };
         let mut life = UnicastLink::new(times, LinkRole::Dial, 2);
         for input in inputs {
