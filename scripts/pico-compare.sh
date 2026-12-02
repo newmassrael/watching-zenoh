@@ -2776,9 +2776,11 @@ perf_probe_build() {
 
 # perf_build <dir>: the arms of the perf matrix built into <dir> (reference.json, lib-<arm>, include-<arm>, bin/),
 # or with PICO_CMP_NO_BUILD=1 the ones an earlier build left there, an engine or a standard library other than its
-# record's refused; then the line that names the engine and the standard library arm W was built with.
+# record's refused; then the line that names the engine and the standard library arm W was built with, and whether
+# the run-text list lays out arm W's build (perf_matrix.py run-text-check): the library text a PERF_SMAPS=1 run
+# reads is that layout's, and a list made from the trace of an older build places less of this one.
 perf_build() {
-    local dir="$1"
+    local dir="$1" held=0
     if [ "${PICO_CMP_NO_BUILD:-0}" != 1 ]; then
         rm -rf "${dir:?}/bin"
         mkdir -p "$dir/bin"
@@ -2804,6 +2806,11 @@ perf_build() {
         stamped_stdlib "$(recorded_stdlib "$dir/reference.json")"
     fi
     echo "pico-compare: arm W on the $(recorded_engine "$dir/reference.json") engine, $(recorded_stdlib "$dir/reference.json")"
+    python3 -I "$root/scripts/host-bench/perf_matrix.py" run-text-check "$dir/lib-W/libwz_capi_pico.so" \
+        "$root/crates/wz-capi-pico/link/run-text.ld" || held=$?
+    if [ "$held" -eq 1 ]; then
+        echo "pico-compare: arm W's text is read under a stale run-text list (bash scripts/pico-compare.sh run-text)"
+    fi
 }
 
 # perf_matrix [reps] [sizes]: build the arms (unless PICO_CMP_NO_BUILD=1), run the matrix and judge the run. The

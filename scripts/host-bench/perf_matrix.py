@@ -58,6 +58,11 @@ committed rows.
         role ran first and then each transport and role's own code, the fewest bytes first, its head kept
         (docs/win-budget/rss.md, section 5.4); exit 2 when an input was refused, 3 when no profile names a
         text symbol of LIBRARY. `scripts/pico-compare.sh run-text` runs the traced run and this for both arms
+    perf_matrix.py run-text-check LIBRARY [SCRIPT]
+        whether the run-text list SCRIPT (by default crates/wz-capi-pico/link/run-text.ld) still lays out the
+        build of LIBRARY: the lines that name one of its functions, the bytes they place and its .text.run; exit 1
+        when fewer than RUN_TEXT_HELD_SHARE of the lines do (STALE: `scripts/pico-compare.sh run-text` makes the
+        list again), 2 when an input was refused, 3 when the list is empty or LIBRARY was linked without it
     perf_matrix.py run-text-order SCRIPT LISTING OUT
         lld-link's order file (`/ORDER:@OUT`) of the functions the run-text list SCRIPT places, made of the
         names a listing of a Windows link holds (LISTING: the last word of each line, as a list of names, `nm`
@@ -1213,6 +1218,58 @@ def link_names(text: str) -> list[str]:
     lld-link's map (`/lldmap` with `/demangle:no`) each write one; a word that is no function's name places
     nothing (`order_names`)."""
     return [words[-1] for line in text.splitlines() if (words := line.split())]
+
+
+#: The share of a run-text list's lines that must still name a function of the build it lays out (`run_text_held`):
+#: a line that names none is a function the compiler inlined, renamed or dropped since the trace, and code that took
+#: its place lies outside the run, every window it lands in held by the processes that run it; below this share the
+#: list is made again from a trace of the build.
+RUN_TEXT_HELD_SHARE = 0.9
+
+
+def run_text_held(lines: list[str], sizes: dict[str, int]) -> tuple[list[str], int]:
+    """Of a run-text list's `lines`, those that name a function of the library whose text symbols are `sizes` (by
+    name), and the bytes they place. A line names a function when its patterns are the function's own
+    (`section_patterns`), as `order_names` reads a Windows build: a lower bound of what the linker's wildcards
+    match."""
+    placed = line_sizes(sizes)
+    held = [line for line in lines if line in placed]
+    return held, sum(placed[line] for line in held)
+
+
+def cmd_run_text_check(library: pathlib.Path, script: pathlib.Path) -> int:
+    """Whether the run-text list of `script` still lays out the build of `library` (`run_text_held`), with the
+    size of the library's RUN_TEXT_SECTION: exit 0 when at least RUN_TEXT_HELD_SHARE of its lines name a function
+    of it, 1 when fewer do (STALE: `scripts/pico-compare.sh run-text` makes it again), 2 when an input was
+    refused, 3 when the list has no line, or lines name functions of the library and it holds no
+    RUN_TEXT_SECTION (a form linked without the list: nothing to judge)."""
+    try:
+        _, lines = run_text_parts(script.read_text(encoding="utf-8"))
+    except (OSError, Refused) as why:
+        print(f"perf-matrix: run-text-check refused: {why}", file=sys.stderr, flush=True)
+        return 2
+    if not lines:
+        print(f"perf-matrix: run-text-check NOT-MEASURED, {script} lists no function", flush=True)
+        return 3
+    try:
+        span = run_section(library.read_bytes())
+        listing = subprocess.run(["nm", "--defined-only", "-S", str(library)], capture_output=True, text=True,
+                                 check=True).stdout
+    except (OSError, Refused, subprocess.CalledProcessError) as why:
+        print(f"perf-matrix: run-text-check refused: {why}", file=sys.stderr, flush=True)
+        return 2
+    held, held_bytes = run_text_held(lines, {name: size for _, size, name in text_symbols(listing)})
+    laid = f"its {RUN_TEXT_SECTION} is {span[1]} byte(s)" if span is not None else f"it holds no {RUN_TEXT_SECTION}"
+    print(f"perf-matrix: run-text-check {library.name}: {len(held)} of the {len(lines)} line(s) of {script.name} "
+          f"name a function of it, placing {held_bytes} byte(s); {laid}", flush=True)
+    if span is None and held:
+        print(f"perf-matrix: run-text-check NOT-MEASURED, {library.name} was linked without the list", flush=True)
+        return 3
+    if len(held) < RUN_TEXT_HELD_SHARE * len(lines):
+        print(f"perf-matrix: run-text-check STALE, fewer than {RUN_TEXT_HELD_SHARE:.0%} of the list's lines name a "
+              f"function of {library.name}: the list is made again (scripts/pico-compare.sh run-text)", flush=True)
+        return 1
+    return 0
 
 
 def cmd_run_text_order(script: pathlib.Path, listing: pathlib.Path, out: pathlib.Path) -> int:
@@ -3608,6 +3665,28 @@ def cmd_selftest() -> int:
                wrote == 0 and (where / "order.txt").read_text(encoding="utf-8") == "".join(f"{n}\n" for n in ordered)
                and unplaced == 3 and not (where / "none.txt").exists()
                and unread == 2 and not (where / "missing.txt").exists())
+    held_lines = [section_patterns("z_put"), section_patterns(hashed), ".text.z_gone .text.unlikely.z_gone"]
+    expect("a list's lines that name a function of a build, and the bytes they place, every build of it counted",
+           run_text_held(held_lines, {"z_put": 16, hashed: 64, "z_other": 4,
+                                      hashed.replace("0123456789abcdef", "fedcba9876543210"): 8})
+           == (held_lines[:2], 88)
+           and run_text_held([], {"z_put": 1}) == ([], 0) and run_text_held(held_lines, {}) == ([], 0))
+    with tempfile.TemporaryDirectory() as scratch:
+        where = pathlib.Path(scratch)
+        (where / "empty.ld").write_text("/* head */\n" + run_text_body([]), encoding="utf-8")
+        (where / "list.ld").write_text("/* head */\n" + run_text_body(held_lines), encoding="utf-8")
+        (where / "bad.ld").write_text("/* no statement */\n", encoding="utf-8")
+        (where / "laid.so").write_bytes(elf_facts.build_elf([
+            (".text", elf_facts.SHT_PROGBITS, b"\x90" * 16, None),
+            (RUN_TEXT_SECTION, elf_facts.SHT_PROGBITS, b"\x90" * 48, None)]))
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            checked = (cmd_run_text_check(where / "laid.so", where / "empty.ld"),
+                       cmd_run_text_check(where / "missing.so", where / "list.ld"),
+                       cmd_run_text_check(where / "laid.so", where / "bad.ld"),
+                       cmd_run_text_check(where / "laid.so", where / "list.ld"))
+        expect("run-text-check says an empty list judges nothing, refuses what it cannot read, and calls a list none "
+               "of whose lines name a function of the build stale",
+               checked == (3, 2, 2, 1))
     code = (".text", elf_facts.SHT_PROGBITS, b"\x90" * 16, None)
     expect("a library's laid-out run is its .text.run section, a library without one has none, and a file that is "
            "no ELF is refused",
@@ -4594,6 +4673,8 @@ def main(argv: list[str]) -> int:
         return cmd_preset_arm(pathlib.Path(asked.out), asked.original, asked.stdlib)
     if len(argv) in (4, 5) and argv[1] == "resident-text":
         return cmd_resident_text(pathlib.Path(argv[2]), pathlib.Path(argv[3]), argv[4] if len(argv) == 5 else "W")
+    if len(argv) in (3, 4) and argv[1] == "run-text-check":
+        return cmd_run_text_check(pathlib.Path(argv[2]), pathlib.Path(argv[3]) if len(argv) == 4 else RUN_TEXT_SCRIPT)
     if len(argv) == 5 and argv[1] == "run-text-order":
         return cmd_run_text_order(pathlib.Path(argv[2]), pathlib.Path(argv[3]), pathlib.Path(argv[4]))
     if len(argv) >= 5 and argv[1] == "run-text":
