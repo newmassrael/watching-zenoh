@@ -9525,8 +9525,7 @@ impl<
         let interest_id = interest.interest_id;
         // Resolve the RESTRICTED target keyexpr against the inbound face's alias
         // table in ONE scoped borrow (`None` => match-all, deferred; pico always
-        // sets RESTRICTED). An unresolvable alias still terminates the interest so
-        // the peer is not left waiting.
+        // sets RESTRICTED).
         let target: Option<String> = {
             let faces = &self.tables.faces;
             // R2734 — SourceOnly declines: this function's whole job is to SEND a
@@ -9544,21 +9543,11 @@ impl<
                     .and_then(|w| resolve_wireexpr_in(&w.body, s.key_spaces()))
                 {
                     Some(ke) => Some(ke),
-                    None => {
-                        // A CURRENT interest is still terminated so the peer is not
-                        // left waiting; a FUTURE-only interest has no snapshot to
-                        // close (nothing was stored — the alias was unresolvable).
-                        if interest.c() {
-                            self.send_one_to_face(
-                                inbound,
-                                NetworkMessage::Declare(Box::new(build_declare_final_reply(
-                                    form,
-                                    interest_id,
-                                ))),
-                            );
-                        }
-                        return;
-                    }
+                    // An alias the face never declared names no key, and the interest is
+                    // answered with nothing, a CURRENT one too: zenoh returns before any hat
+                    // sees it (`zenoh/src/net/routing/dispatcher/face.rs` @
+                    // `fn with_mapped_expr`).
+                    None => return,
                 }
             } else {
                 None
@@ -9714,8 +9703,8 @@ impl<
         // CURRENT (`c()`) half: dump the matching declarations wz holds + the single
         // terminating DeclareFinal (sent regardless of dump size — 0 matches keeps
         // the peer's write-filter armed = "no subscriber yet", correct). A
-        // FUTURE-only interest (no `c()`) gets neither — an ongoing subscription has
-        // no current snapshot to close.
+        // FUTURE-only interest (no `c()`) gets no dump, and its `Final` is the hat's
+        // to owe (`Self::owes_future_final`).
         //
         // A CURRENT-only interest in subscribers or queryables is answered too, where the pin
         // drops it (`zenoh/src/net/routing/dispatcher/interests.rs` @
@@ -9789,7 +9778,34 @@ impl<
             // its own mode as the pin's peer hat routes it ([`Self::broker_future_interest`]).
             #[cfg(feature = "routing-interest-pending-gc")]
             self.broker_future_interest(inbound, interest_id, body, aggregate, target.as_deref());
+            // It is ended by a `Final` where the hat of this node's north region resolves it:
+            // the router hat every interest (`zenoh/src/net/routing/hat/router/interests.rs` @
+            // `fn route_interest`, which answers `ResolvedCurrentInterest` whatever the mode),
+            // the peer hat one from a north-bound face, and the client hat none.
+            if self.owes_future_final(inbound) {
+                self.send_one_to_face(
+                    inbound,
+                    NetworkMessage::Declare(Box::new(build_declare_final_reply(form, interest_id))),
+                );
+            }
         }
+    }
+
+    /// Whether a FUTURE-only interest from `face` is ended by a `Final`, which is the hat of this
+    /// node's north region to say: the pin routes every interest through it
+    /// (`zenoh/src/net/routing/dispatcher/interests.rs` @ `hats[Region::North].route_interest`)
+    /// and ends the one it resolves at once. The router hat resolves every interest; the peer hat
+    /// one from a face of the north (`zenoh/src/net/routing/hat/peer/interests.rs` @
+    /// `if ctx.src_face.region.bound().is_north() {`); the client hat none. A vanished face is owed
+    /// nothing.
+    fn owes_future_final(&self, face: FaceId) -> bool {
+        self.tables.faces.get(&face).is_some_and(|s| {
+            match hat_kind(&NORTH_REGION, self.tables.node_mode) {
+                HatKind::Router => true,
+                HatKind::Peer => s.tier.bound().is_north(),
+                HatKind::Client | HatKind::Broker => false,
+            }
+        })
     }
 
     /// Whether `face` is a held CLIENT face — the tier gate for STORING a FUTURE
@@ -26649,13 +26665,12 @@ mod tests {
         );
     }
 
+    /// A router ends a pure-Future (C=0,F=1) interest with one `Final` and no dump, as the pin's
+    /// router hat resolves every interest (`zenoh/src/net/routing/hat/router/interests.rs` @
+    /// `fn route_interest`), and answers a body-less Final (C=0,F=0) with nothing. Turned red by
+    /// the `Final` left to a CURRENT interest alone, or by a dump sent for the FUTURE one.
     #[test]
-    fn interest_future_only_and_final_get_no_reply() {
-        // A pure-Future (C=0,F=1) and a body-less Final (C=0,F=0) interest each emit
-        // ZERO immediate reply frames (no current dump, no Final). Since R311y146 a
-        // future-only interest is STORED for a later push and a Final TEARS DOWN a
-        // stored interest — both without a wire reply; this test locks that
-        // no-immediate-reply property.
+    fn a_routers_future_only_interest_gets_a_final_and_a_final_interest_nothing() {
         let fwd = RouterForwarder::new(zid(0x01));
         let (router, _sr) = face(zid(0xAA), WIRE_ROUTER);
         let (client, sink_c) = face(zid(0xCC), WIRE_CLIENT);
@@ -26663,17 +26678,20 @@ mod tests {
         fwd.register(FaceId(1), &client);
         forward_one(&fwd, FaceId(0), declare_sub("demo/**"));
         sink_c.reset();
-        // Pure-Future interest (F set, C clear) — no CURRENT dump, no reply.
+        // Pure-Future interest (F set, C clear): no CURRENT dump, and its Final.
         forward_one(
             &fwd,
             FaceId(1),
             interest_with_mode(1, "demo/key", false, true, true, false, true),
         );
-        assert_eq!(
-            sink_c.frame_count(),
-            0,
-            "a pure-Future interest gets no immediate CURRENT reply (it is stored)"
-        );
+        let replies = recorded_declares(&sink_c);
+        assert_eq!(replies.len(), 1, "the Final alone: {replies:?}");
+        assert!(matches!(
+            replies[0].body,
+            DeclareOwnedVariant::CodecZenohDeclFinal(_)
+        ));
+        assert_eq!(replies[0].interest_id, Some(1).into());
+        sink_c.reset();
         // Body-less Final interest (C=0, F=0).
         forward_one(
             &fwd,
@@ -36224,10 +36242,12 @@ mod tests {
         );
     }
 
-    /// Ported: a CURRENT subscriber interest whose keyexpr names an alias the
-    /// face never declared is still terminated by one Final under its id.
+    /// A CURRENT subscriber interest whose keyexpr names an alias the face never declared is
+    /// answered with nothing, no `Final` either, as the pin returns before any hat sees it
+    /// (`zenoh/src/net/routing/dispatcher/face.rs` @ `fn with_mapped_expr`). Turned red by the
+    /// `Final` a CURRENT interest on an unknown alias used to be sent.
     #[test]
-    fn a_current_interest_on_an_unresolvable_alias_is_still_terminated() {
+    fn a_current_interest_on_an_unresolvable_alias_is_answered_with_nothing() {
         let fwd = RouterForwarder::new(zid(0x01));
         let (client, sink_c) = face(zid(0xCC), WIRE_CLIENT);
         fwd.register(FaceId(0), &client);
@@ -36250,12 +36270,41 @@ mod tests {
         sink_c.reset();
         forward_one(&fwd, FaceId(0), NetworkMessage::Interest(interest));
         let replies = recorded_declares(&sink_c);
-        assert_eq!(replies.len(), 1, "terminated, not dropped: {replies:?}");
-        assert!(matches!(
-            replies[0].body,
-            DeclareOwnedVariant::CodecZenohDeclFinal(_)
-        ));
-        assert_eq!(replies[0].interest_id, Some(5).into());
+        assert!(replies.is_empty(), "nothing, not a Final: {replies:?}");
+    }
+
+    /// A peer node ends a FUTURE-only interest from a north-bound face (a peer) with one `Final`
+    /// and one from a south-bound face (a client) with none, as the pin's peer hat resolves the
+    /// first at once and routes the second (`zenoh/src/net/routing/hat/peer/interests.rs` @
+    /// `if ctx.src_face.region.bound().is_north() {`). Turned red by the router's rule read on a
+    /// peer node, or by the bound of the face left unread.
+    #[test]
+    fn a_peer_node_finals_a_future_only_interest_from_the_north_alone() {
+        let fwd = RouterForwarder::for_node(
+            WhatAmI::Peer,
+            zid(0x01),
+            wz_node_time::node_clock::TimestampingEnabled::default(),
+            &wz_session_core::policy::SessionPolicy::defaults(),
+            &wz_session_core::limits::RuntimeLimits::BUILD,
+        );
+        let (peer, sink_p) = face(zid(0xAA), WIRE_PEER);
+        let (client, sink_c) = face(zid(0xCC), WIRE_CLIENT);
+        fwd.register(FaceId(0), &peer);
+        fwd.register(FaceId(1), &client);
+        sink_p.reset();
+        sink_c.reset();
+        let future_only = |id| interest_with_mode(id, "demo/key", false, true, true, false, false);
+        forward_one(&fwd, FaceId(0), future_only(3));
+        let finals = |sink: &RecordingLinkDriver| {
+            recorded_declares(sink)
+                .iter()
+                .filter(|d| matches!(d.body, DeclareOwnedVariant::CodecZenohDeclFinal(_)))
+                .map(|d| d.interest_id.as_option().copied())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(finals(&sink_p), [Some(3)], "the peer's interest is ended");
+        forward_one(&fwd, FaceId(1), future_only(4));
+        assert!(finals(&sink_c).is_empty(), "the client's is not");
     }
 
     /// Ported: a Put on a keyexpr ending in `/` is malformed and reaches no
@@ -37092,6 +37141,25 @@ mod tests {
         );
     }
 
+    /// Ask for the FUTURE tokens on `group/**` of `face` under interest 4, and take the `Final` a
+    /// router ends that interest with off `sink`, so what the face is told afterwards is read
+    /// from an empty sink.
+    #[cfg(feature = "routing-token-tables")]
+    fn ask_future_tokens(fwd: &RouterForwarder, face: FaceId, sink: &RecordingLinkDriver) {
+        forward_one(
+            fwd,
+            face,
+            token_interest_msg(4, "group/**", false, true, false),
+        );
+        let replies = recorded_declares(sink);
+        assert_eq!(replies.len(), 1, "the Final alone: {replies:?}");
+        assert!(matches!(
+            replies[0].body,
+            DeclareOwnedVariant::CodecZenohDeclFinal(_)
+        ));
+        sink.reset();
+    }
+
     /// A token reaches a face that asked for FUTURE tokens as one unsolicited
     /// `DeclareToken` (a literal keyexpr, a non-zero id, no interest id), and
     /// its retraction names that id with no keyexpr extension. The id is what
@@ -37105,16 +37173,7 @@ mod tests {
         let (reader, sink_r) = face(zid(0xBB), WIRE_CLIENT);
         fwd.register(FaceId(0), &holder);
         fwd.register(FaceId(1), &reader);
-        forward_one(
-            &fwd,
-            FaceId(1),
-            token_interest_msg(4, "group/**", false, true, false),
-        );
-        assert_eq!(
-            sink_r.frame_count(),
-            0,
-            "a FUTURE-only interest is silent at registration"
-        );
+        ask_future_tokens(&fwd, FaceId(1), &sink_r);
         forward_one(
             &fwd,
             FaceId(0),
@@ -37166,11 +37225,7 @@ mod tests {
         let (reader, sink_r) = face(zid(0xBB), WIRE_CLIENT);
         fwd.register(FaceId(0), &holder);
         fwd.register(FaceId(1), &reader);
-        forward_one(
-            &fwd,
-            FaceId(1),
-            token_interest_msg(4, "group/**", false, true, false),
-        );
+        ask_future_tokens(&fwd, FaceId(1), &sink_r);
         forward_one(
             &fwd,
             FaceId(0),
@@ -37263,17 +37318,7 @@ mod tests {
             FaceId(1),
             declare_client_token_msg(88, "group/member/a"),
         );
-        forward_one(
-            &fwd,
-            FaceId(2),
-            token_interest_msg(4, "group/**", false, true, false),
-        );
-        assert_eq!(
-            sink_r.frame_count(),
-            0,
-            "a FUTURE-only interest is answered by nothing"
-        );
-        sink_r.reset();
+        ask_future_tokens(&fwd, FaceId(2), &sink_r);
         sink_q.reset();
         forward_one(&fwd, FaceId(0), undeclare_client_token_msg(77));
         assert_eq!(
@@ -37316,11 +37361,7 @@ mod tests {
         fwd.register(FaceId(0), &first);
         fwd.register(FaceId(1), &second);
         fwd.register(FaceId(2), &reader);
-        forward_one(
-            &fwd,
-            FaceId(2),
-            token_interest_msg(4, "group/**", false, true, false),
-        );
+        ask_future_tokens(&fwd, FaceId(2), &sink_r);
         forward_one(
             &fwd,
             FaceId(0),
