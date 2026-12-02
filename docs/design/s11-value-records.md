@@ -261,18 +261,18 @@ default and its contract; it clears the record's timestamp instead of wrapping t
 
 ## 4. What it deletes
 
-| step | deletes | api B now | estimate after (api) | client |
+| value (step) | deletes | api B now | estimate after (api) | client |
 |---|---|---:|---:|---:|
-| S11.1 samples | `SampleView` (55 bodies), `HiddenTimestamp`, `SampleRef::source: Option<&dyn SampleView>` and `hints`, `Sample`'s per-field view methods; the copies of `Sample::new`, `as_slice`, `view` the views made | 1,424 + 1,211 of copies | 3 producers' `as_ref` (about 360) | 0, held |
-| S11.2 replies | `ReplyView` (47 bodies), `HiddenReplyTimestamp` | 1,260 | 3 producers' records (about 450) | 0 |
-| S11.3 queries | `QueryView` (47 bodies) | 622 | 4 producers' records (about 400) | 0 |
-| S11.4 the answer | `ReplyOut`'s 16 reply shapes | 2,126 | `send` and `send_err` (about 750, against zenoh-pico's 754) | 0 |
+| samples (S11.5s) | `SampleView` (55 bodies), `HiddenTimestamp`, `SampleRef::source: Option<&dyn SampleView>` and `hints`, `Sample`'s per-field view methods; the copies of `Sample::new`, `as_slice`, `view` the views made | 1,424 + 1,211 of copies | 3 producers' `as_ref` (about 360) | 0, held |
+| replies (S11.5r) | `ReplyView` (47 bodies), `HiddenReplyTimestamp` | 1,260 | 3 producers' records (about 450) | 0 |
+| queries (S11.5q) | `QueryView` (47 bodies) | 622 | 4 producers' records (about 400) | 0 |
+| the answer (S11.4) | `ReplyOut`'s 16 reply shapes | 2,126 | `send` and `send_err` (about 750, against zenoh-pico's 754) | 0 |
 | **sum** | | **6,643** | **about 1,960** | **0** |
 
 Net estimate: -3,600 to -5,300 B in the api image (the range is the producers' records at 80 to
 180 B each and the share of the 3,745 B of copies the records take with them). Each figure is an
-estimate from section 2's readings; S11.0 replaces it with the reading of the base, and each step
-is read on its own commit.
+estimate from section 2's readings; the size lane reads the base and each step
+on its own commit.
 
 ## 5. Boundaries with the lanes that hold the rest
 
@@ -281,10 +281,10 @@ is read on its own commit.
 | **D9** (entity relation) | the rows of the session's tables, the kind as a column, the slot map's typed halves, `DeclaredRow` as one word | touches no table, row type or handle. `HeldReply` is a row of the held replies; this lane changes only how a held reply is read (`as_ref()` to `ReplyRef`), not where it lives |
 | **D7** (one-body helpers, the collections' untyped core, SCE's interpreter) | drops and helpers in one body; `(base, stride, count)` cores; the codecs' readers (`wz_codecs::reply::ReplyView` is a codec view, not this lane's `reply_sink::ReplyView`) | takes no helper out of line and does not touch a codec. If a D7 commit outlines a value helper (`Sample::new`), this lane's step deletes the body instead |
 | **D8** (Rust residue) | the callback a `Copy` record with one `release` (its 2.3); door objects as plain data (D8.5: `QueryMarshal`, `EntityOrder`); `SampleRef`'s and the responder's identity fields (`35122f6536` on `d8-panic-sites`) | the callback cell is D8's. `QueryMarshal`'s ownership is D8.5's; this lane only makes it produce a `QueryRef` instead of implementing `QueryView`. The identity fields land in the records as D8 names them; whichever lands second rebases its field names |
-| **D1** (one reader, one dispatch) | `deliver`, `hand_lent_push_held`, `hand_request`, `hand_response`, `drain_query_replies`, the dispatch | hands D1's bodies a record where they hand a view today; the call sites change, the bodies' structure is D1's. A D1 step that rewrites `deliver` takes `&SampleRef` as it finds it |
+| **D1** (one reader, one dispatch) | `deliver`, `hand_lent_push_held`, `hand_request`, `hand_response`, `drain_query_replies`, the dispatch; D1.9: a queryable's reply written to the face's wire inside the reply call, as zenoh-pico's `_z_send_reply`, and the reply stage's drains (`drain_query_replies`, `drain_declare_replies`, `flush_pending_replies`) and rows deleted | hands D1's bodies a record where they hand a view today; the call sites change, the bodies' structure is D1's. A D1 step that rewrites `deliver` takes `&SampleRef` as it finds it. D1.9 and S11.4 both rewrite `ReplyOut`'s implementor (`QueryResponder`): D1.9 changes WHERE a reply goes (the wire, at the call), S11.4 changes the trait's SURFACE (16 shapes to `send` and `send_err`). Neither changes the other's half. The D1 lane is told before S11.4's code (section 8); landed in either order, the second restates the first's body: S11.4 first leaves D1.9 one `send` body to write through, D1.9 first leaves S11.4 its write-through body to put under `send` |
 | **U1** (one session core) | the engine and the session core as one; the port trait | changes the port's value types (`wz_capi_port::query`), not its methods |
 | **U2** (doors as data), D3 | the door families, A1 accessors by field kind (`FieldFacts`) | A1 reads a marshal's fields; the marshal is filled from the records. This lane changes what the marshal is filled from, not the accessors |
-| **D4** (declarations once) | the declarations' replay | none |
+| **D4** (declarations once) | the declarations' fan-out and their transfer; the Interest's answer, made where the tables are read (`replay::answer_member`: the declarations that meet the Interest, then its `DeclareFinal`) | none. The Interest's answer is not a query's reply: it goes through no `ReplyOut` and no `QueryView`, and its declare-event seam (`DeclView`, `DeclSink`) is not one of this lane's traits. Where the answer is staged and flushed (`drain_declare_replies`, `send_declare_final_reply`) is D1.9's |
 | **D5, PO** (the open at build time, the values kept) | where a kept value lives and for how long | a kept value is read through its record; its storage is theirs |
 | **mem-provider-1203** (the arena's memory source) | `SessionArena` | none |
 
@@ -317,23 +317,33 @@ files.
 | A2 client | the same | not above the base |
 | A3 one path | `nm -C` of the api twin; the source tree | no body named `<_ as wz_session_core::sink::SampleView>`, `reply_sink::ReplyView` or `query_sink::QueryView`; `ReplyOut` has `send` and `send_err` and no other reply method; no `pub trait SampleView`, `ReplyView` or `QueryView` in the tree; no `impl` of them in any crate. The old path does not stay beside the new |
 | A4 receive Ir | the subscriber cells (8 B over TCP, 8 B over multicast, 4,000 B over TCP) and the get cells (op, peer), one host | not higher than the base |
-| A5 plain data | `const` assertions in `wz-session-core` | `!needs_drop::<T>()` for `SampleRef`, `ReplyRef`, `QueryRef`, `ReplyParts`, `ErrParts`; `size_of::<SampleRef>()` not above today's |
+| A5 plain data | the records' declarations | `SampleRef`, `ReplyRef`, `QueryRef`, `ReplyParts` and `ErrParts` derive `Copy`, which the compiler refuses a type with drop glue (`SampleRef` holds today the owned hints' cells and the view it was read off, which leave); `size_of::<SampleRef>()` not above today's |
 | A6 features | `cargo check` and `clippy --all-targets -D warnings`, one crate per command | `wz-session-core` with and without `alloc`, `storage-profile`, `pubsub-ts-stack`, `codec-request`; `wz-capi-coop` with each of `queryable`, `query`, `liveliness` off; every consumer crate of section 5 with its default features |
 | A7 contract | each record's unit tests | a record made from each producer reads the producer's every field; a hidden timestamp reads `None` and every other field unchanged; each of `ReplyOut`'s former shapes, as a `ReplyParts`, writes the reply the shape wrote (the existing reply tests restated over `send`) |
 
 ## 8. Steps
 
+The order is the coordinator's (2026-12-03): the records first, with no reader changed; the
+readers moved after U1 lands, one bundle of crates a step, so each step is small and lands alone
+and the surface it shares with another lane is one bundle's; the answer after the D1 lane is told;
+the traits last. A reader moves by reading the record (`ReplyRef::of(view)`, and `SampleRef::of`,
+`QueryRef::of`) where it asks the view today, so no trait changes until every reader reads
+records; then each trait's switch is one mechanical commit across the crates (the handler's
+parameter becomes the record, the `of` line leaves). The acceptance of section 7 is read once,
+when the last step lands.
+
 | step | what | lands alone | tests it adds or restates |
 |---|---|---|---|
-| S11.0 | the readings of section 2 at the base, with line tables: each trait's bodies, the value modules' bytes, the copies; the targets of section 4 replaced by them | yes (no code) | none |
-| S11.1 | samples: `SampleRef` the one record; `SampleSink::deliver(&mut self, &SampleRef<'_>)`; every implementor of `SampleView` becomes a producer of the record; every consumer reads the record; the trait leaves | yes | `a_sample_record_reads_every_field_of_its_producer` for `Sample`, the advanced cache's record and the recovered view; `a_hidden_timestamp_clears_only_the_timestamp`; `const` A5 rows |
-| S11.2 | replies: `ReplyRef`; `ReplyView` leaves | yes, after S11.1 (the reply's sample is a `SampleRef`) | `a_reply_record_reads_the_sample_or_the_error`; the held reply's consolidation tests over the record |
-| S11.3 | queries: `QueryRef`; `QueryView` leaves | yes | `a_query_record_reads_every_field_of_its_producer` for the proven, borrowed, shared and door queries |
-| S11.4 | the answer: `ReplyOut::send(ReplyParts)` and `send_err`; the 16 shapes leave | yes, after S11.3 | each former shape's test restated as its `ReplyParts`; `a_reply_past_the_querys_key_is_refused` |
+| S11.0 | `value_records::{ReplyRef, QueryRef}`, `Copy` records of zenoh-pico's field sets, each with `of(view)`; `SampleRef` is the sample's already. No reader or producer changes, so no image links them | yes, now | `a_reply_record_holds_every_field_its_view_hands`, `a_reply_records_encoding_is_the_one_of_its_arm`, `a_reply_records_timestamp_is_read_where_it_lies_or_off_the_hint`, `a_borrowed_reply_reads_into_its_record`, `a_query_record_holds_every_field_its_view_hands`, `a_proven_querys_record_holds_its_requester_and_its_encodings_parts` |
+| S11.1s, S11.1r, S11.1q | `wz-session-core`'s own readers (462 references in 42 files), one value a step: sample, reply, query. An owned hint a keeper keeps is made from the record's parts | after U1 | each changed reader's tests, unchanged, pass over the record |
+| S11.2 | the pico image's crates: `wz-capi-coop` (278 in 40), `wz-capi-port` (37 in 4), `wz-capi-pico` (61 in 7) | after S11.1 | as S11.1 |
+| S11.3a to S11.3e | the rest, one bundle a step: `wz-ext-pubsub` (43 in 8); `wz-session-mcu`, `wz-session-lwip`, `wz-mesh-client` (46); `wz-runtime-tokio` (285 in 30); `wz-capi-core`, `wz-capi-c` (185 in 17); `wz-zenoh`, `wz-admin`, `wz-rest`, `wz-storage`, `wz-ap-demo`, `wz-e2e-queryable`, `wz-fuzz`, `wz-tls-mbedtls`, `wz-integration-tests` (the remainder) | after S11.1; independent of each other | as S11.1 |
+| S11.4 | the answer: `ReplyOut::send(ReplyParts)` and `send_err(ErrParts)`; the 16 shapes become constructors of the parts and leave the trait. `ReplyParts` is today's `ReplyMeta` (the per-reply metadata already gathered in one value) with the key, the payload and the kind, its timestamp as parts, under no allocator. The D1 lane is told before its code | after S11.3 | each former shape's test restated as its parts; `a_reply_past_the_querys_key_is_refused` |
+| S11.5s, S11.5r, S11.5q | each trait's switch: every producer builds its record (`Sample::as_ref`, the held and lent replies', the dispatcher's query), every handler takes the record, `SampleView`, `ReplyView`, `QueryView`, the `of` readers, `HiddenTimestamp` and `HiddenReplyTimestamp` leave; `BorrowedReply`, `BorrowedQuery` and `SharedQuery` are the records | after S11.4; the lane is judged at the last | `a_hidden_timestamp_clears_only_the_timestamp`; A3's tree check |
 
-The lane is judged when S11.4 lands (the owner's rule: the replacement is judged complete, a step
-need not fall on its own). A step that reads larger is still kept only if the finished replacement
-is what removes the bytes, and is named so in its report.
+The lane is judged when the last S11.5 step lands (the owner's rule: the replacement is judged
+complete, a step need not fall on its own). A step that reads larger is still kept only if the
+finished replacement is what removes the bytes, and is named so in its report.
 
 ## 9. What this note does not claim
 
