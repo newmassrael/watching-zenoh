@@ -2855,6 +2855,11 @@ layer_c0_test_discipline() {
     # (`--hosted-last`, docs/agent-reference.md).
     _runci_leg soft_job_gate.selftest -- python3 scripts/lib/soft_job_gate.py --selftest
     _runci_leg soft_job_gate --after soft_job_gate.selftest -- python3 scripts/lib/soft_job_gate.py --check
+    # Every hosted job that may run on Windows lets git write paths past 260 characters before it
+    # checks out: the SCE submodule holds such file names, and a job written without the step
+    # fails at its checkout on every run. A text read of the workflow files.
+    _runci_leg windows_longpaths_gate.selftest -- python3 scripts/lib/windows_longpaths_gate.py --selftest
+    _runci_leg windows_longpaths_gate --after windows_longpaths_gate.selftest -- python3 scripts/lib/windows_longpaths_gate.py --check
     # R4268 — the planner of bx.toml's `[checks.ci]`, which hands this table to
     # the fleet as one unit per lane (docs/verdicts-in-the-fleet.md).
     _runci_leg runci_plan.selftest -- python3 scripts/lib/runci_plan.py --selftest

@@ -300,6 +300,15 @@ jobs:
         arch: [x64, x86]
         form: [single]
     steps:
+      # Git for Windows keeps the 260-character path limit unless told otherwise, and the SCE
+      # submodule holds file names past it (docs/adr/0170-... is 214 characters), so the
+      # checkout below could not write them. NTFS holds such paths; only git's setting refused.
+      # scripts/lib/windows_longpaths_gate.py holds every Windows job to this step.
+      - name: Let git write paths longer than 260 characters
+        if: runner.os == 'Windows'
+        shell: bash
+        run: git config --system core.longpaths true
+
       - name: Checkout (with submodules)
         uses: actions/checkout@v4
         with:

@@ -1385,6 +1385,10 @@ round_fed_gates=(
     # A YAML read of the workflows, no build and no network.
     "soft_job_gate.py --selftest"
     "soft_job_gate.py --check"
+    # R4796 -- every hosted job that may run on Windows sets git's core.longpaths before its
+    # checkout. Round-fed by .github/workflows/. A text read, no build.
+    "windows_longpaths_gate.py --selftest"
+    "windows_longpaths_gate.py --check"
     # R4268 — the planner of `[checks.ci]` (bx.toml): the dispatch table read as
     # the fleet's units. A round that edits the table feeds it, and a table it
     # cannot read is a gate the fleet can no longer run, so the push sees it.
