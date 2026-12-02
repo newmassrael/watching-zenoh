@@ -130,7 +130,7 @@ use wz_runtime_tokio::session_glue::{
 use wz_runtime_tokio::sink::SampleView;
 use wz_runtime_tokio::sync::PlainMutex as WzMutex;
 use wz_runtime_tokio::Reliability;
-use wz_session_core::admission_retry::AdmissionRetry;
+use wz_session_core::admission_retry::{AdmissionRetry, Offered, RetryPasses};
 use wz_session_core::atomic_tx::{decide, AllOrNone, LegRoom};
 use wz_session_core::bounded::Heap;
 use wz_session_core::declare_form::InterestAsk;
@@ -827,17 +827,19 @@ fn admission_passes(
 ) -> Result<usize, FanoutError> {
     let mut pending: Vec<usize> = (0..faces).collect();
     let mut delivered = 0usize;
-    let mut passes_left = retry.attempts;
+    let mut passes = RetryPasses::of(retry);
     loop {
-        let mut taken = false;
         let mut no_room = Vec::new();
         for &face in &pending {
             match offer(face) {
                 Leg::Delivered(n) => {
                     delivered += n;
-                    taken = true;
+                    passes.note(Offered::Took);
                 }
-                Leg::NoRoom => no_room.push(face),
+                Leg::NoRoom => {
+                    no_room.push(face);
+                    passes.note(Offered::NoRoom);
+                }
                 Leg::Skipped => {}
                 Leg::Refused => return Err(FanoutError::ExceedsCapacity),
                 // An offer does not wait for a held conduit either: it is told there is no room
@@ -845,11 +847,11 @@ fn admission_passes(
                 Leg::Dropped => return Err(FanoutError::HeldConduit),
             }
         }
-        if taken || no_room.is_empty() || passes_left == 0 {
+        // The rule every engine passes by (`RetryPasses`).
+        let Some(delay_ms) = passes.after_pass() else {
             return Ok(delivered);
-        }
-        passes_left -= 1;
-        wait(retry.delay_ms);
+        };
+        wait(delay_ms);
         pending = no_room;
     }
 }
