@@ -11267,6 +11267,30 @@
         "Windows multicast rtt with the zenoh-pico preset package beside the release one, transports multicast, workload rtt.",
         "Count the SO_RCVTIMEO re-arms per round trip on the pong side (step W2 of docs/design/multicast-rtt-windows.md)."
       ]
+    },
+    "Round 4828": {
+      "decision_summary": "Wave int-1202 lands the main reds of 12-01 and the lanes that repay them: a session-wide reassembly pool sized by REASSEMBLY_CHAINS that holds a reliable start unread when no buffer is free (a reliable message is never dropped with no sequence gap), the second-link rule a listening build applies to two links to one node, gate tables owned per session, the established/handshake-completed reads split off one EstablishPhase, the SCE pin 11214628035 with per-document digest checks, and the nondefault gate built once per resolved feature key. Size: no case gains a new size-ledger failure and the codec row of pico-api-coop-nostd returns under its ratchet; the growth that rides on the correctness fixes in already-red sessions rows is recorded as debt with its cuts assigned (coordinator's delegated ruling: correctness ranks above size; a ratchet is never relaxed).",
+      "changes_bullets": [
+        "wz-session-core: session-wide chain staging and the reliable-start hold before the SN gate (reassembly_dispatch, chain_staging, drive); EstablishPhase as two bits with is_established and handshake_completed; the one-hook chain read and reply keys judged in the session in the dialect of the API asked.",
+        "wz-capi-coop, wz-runtime-coop: OpenedLink and the gate table owned per session; the second-link judgement by one scan; the face Router lent one step at a time (Stacked Borrows); the codec and wake fixes from main merged.",
+        "scripts: nondefault-tests-gate builds once per resolved feature key with dependency features kept; verify-codegen checks each side's SCE document digest and follows the pin's lowering; pinned-library gate fetches with the git CLI."
+      ],
+      "verification_bullets": [
+        "Nondefault tests, 4 shards, cargo driver: green on the wave; Vmiri, C1pl, slot check, wz_config --check, Layer B, reason-citation and reason-review-pin and store-reason-citation gates: pass.",
+        "size_ledger_gate --check across the four pico cases: no new failure against main; pico-api-coop-nostd codec 1.7500 (limit 1.752); pico-client-coop-nostd transport 20,664 (limit 20,797) and sessions 60,957 (main 60,958).",
+        "validate-workspace: T1 orphan total 14 (ledger 14, new +0) before and after."
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-1-transport",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-12-codec",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-13-runtime"
+      ],
+      "carry_forward_bullets": [
+        "Size debt riding on correctness fixes, cuts assigned: pico-api-coop-nostd sessions +1,396 and transport +1,409 (gate table join_group, second-link scan, reasm census walked twice); the reasm hold decision moves onto the census the ingest already takes; read_node compares zids in place.",
+        "Two tests failed only under the exec driver (wz-ap-demo group rejoin, zenoh get timeout); their 20-run verdict is open with the nondefault gate lane.",
+        "Main's sessions rows over the 11-30 ratchets stay debt, repaid by the structural lanes' deletions (R1b, U6-3)."
+      ]
     }
   },
   "inventory_entries": {
