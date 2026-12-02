@@ -227,14 +227,8 @@ where
     {
         let admin_key = self.admin_key.prefix();
         let config_key = self.config_key.prefix();
-        let declare = |session: &SlotSession<C, T::Driver>| {
-            if session.actions().is_established()
-                && !session.declared()
-                && declare_admin(session.actions(), admin_key, config_key)
-            {
-                session.mark_declared();
-            }
-        };
+        let declare =
+            |session: &SlotSession<C, T::Driver>| declare_once(session, admin_key, config_key);
         accepted.for_each(declare);
         self.manager
             .sessions()
@@ -290,6 +284,23 @@ where
             let _ = endpoints.push((endpoint, status));
         }
         self.status.set_endpoints(endpoints);
+    }
+}
+
+/// Declare the admin space on `session` when it is established and has not had it yet.
+// One body for the three walks above. The tick inlines into the task entry, whose frame lies
+// under every chain of the task, and an inlined copy per walk would add each copy's frame there.
+#[inline(never)]
+fn declare_once<C: ClockSource + 'static, D: BoxedLinkDriver + ?Sized + 'static>(
+    session: &SlotSession<C, D>,
+    admin_key: &str,
+    config_key: &str,
+) {
+    if session.actions().is_established()
+        && !session.declared()
+        && declare_admin(session.actions(), admin_key, config_key)
+    {
+        session.mark_declared();
     }
 }
 
