@@ -179,11 +179,17 @@ gone. One difference remains: how many sources one subscriber orders is the buil
 
 - **The number of sources a subscriber orders, sized by its program.** It stays the build's
   (`MAX_ADVANCED_SOURCES`).
-- **A copy that finds no room in a host's walk.** On an engine that hands a walk's outs only after the
-  walk (no round, or a round that refused an earlier out), the walk's own sample handed on behind
-  something staged before it is copied into the ring; a ring that has no room for that copy, as when
-  the records just flushed still lie in it, lets the sample go without a miss. It holds for the build's
-  span as for lent bytes; lent bytes sized for exactly the samples held make it likelier.
+- **A sample of no source that a round owes while the ring is full.** A copy that finds no room keeps
+  the walk's own sample as its place in the staging queue: an engine with no round hands the sample
+  there in the walk's own hand-out, still lent; a round that owes finds it gone when it stages it
+  again and tells it as a miss of its source; a recovered sample, lent to its walk alone, is told as
+  a miss at once. A sample with no source (timestamped or plain) names no miss listener, so a round
+  that owes it loses it untold.
+- **The staging queue's bound.** It takes a record for each the ring holds, a hole and a get for each
+  source, and one walk's sample. Holes interleaved with held records past that, or a round that owes
+  over many walks, can fill it, and what it cannot keep is lost untold.
+- **One memory model.** The lent hold-back becomes one case of the single memory model the owner
+  decided on (lane `mem-provider-1203`); this change keeps its structure as it is.
 - The zenoh-c ABI (`wz-capi-c`) has no counterpart doors yet.
 
 ## 7. Tests
@@ -199,7 +205,8 @@ gone. One difference remains: how many sources one subscriber orders is the buil
   `a_history_clock_stamps_the_sessions_samples_under_trusted_only`.
 - The subscriber's hold-back: `wz-ext-pubsub` `advanced_subscriber::state::tests::a_lent_hold_back_*`,
   `a_hold_back_span_is_its_ring_then_the_queues_that_ring_needs`,
-  `advanced_subscriber::host::tests::a_subscriber_holds_samples_back_in_the_bytes_its_host_lends`;
+  `advanced_subscriber::host::tests::a_subscriber_holds_samples_back_in_the_bytes_its_host_lends`,
+  the four `*_lent_ring_*` cases of a copy that finds no room;
   `wz-capi-pico` `advanced::tests::a_subscriber_over_lent_bytes_*`,
   `lent_bytes_a_subscriber_declaration_refuses_are_released_before_it_answers`,
   `the_subscriber_storage_size_is_its_ring_and_its_queues`, and on both engines the `it` file
