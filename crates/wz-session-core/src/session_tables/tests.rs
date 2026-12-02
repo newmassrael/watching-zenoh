@@ -8458,39 +8458,55 @@ fn keeps_each_kind_at_its_own_size<F: RowCallbacks, P: Storage>() {
     );
 }
 
-/// A declaration takes its place in the column of its callback's kind, the callback with it; a
-/// column with no place left hands the callback back under its own kind and takes nothing. The
-/// CONTROL is tables whose columns grow on use, where a subscriber's callback finds the first place
-/// of the subscribers' column and is handed back as it went in. Turned red by an arm of
-/// `Entities::vacant_for` or `PlacedRow::into_callback` that reaches another kind's column or
-/// hands the callback back under another kind's variant.
+/// A declaration is admitted for a free place of the column of its callback's kind; a column with
+/// no place left, or an admission refused, hands the callback back under its own kind and writes
+/// no row. The CONTROL is tables whose columns grow on use, where a subscriber's callback is
+/// admitted for the first place of the subscribers' column. Turned red by an arm of
+/// `Entities::place_with` that reaches another kind's column, admits where its column has no
+/// place, writes a row its admission refused, or hands the callback back under another kind's
+/// variant.
 #[test]
 fn a_place_is_taken_in_the_column_of_the_callbacks_kind() {
     let mut tables = Tables::new();
-    match tables.entities.vacant_for(Listener::Samples(4)) {
-        Ok((_, place, placed)) => {
-            assert_eq!(place, 0);
-            assert!(matches!(placed.into_callback(), Listener::Samples(4)));
-        }
-        Err(_) => panic!("a column that grows on use has a place"),
-    }
-    // Lent no places, every column refuses its row.
+    let mut asked = None;
+    let refused = tables
+        .entities
+        .place_with(Listener::Samples(4), |_, place| {
+            asked = Some(place);
+            Err((RegisterError::IdsExhausted, (None, None)))
+        });
+    assert!(matches!(
+        refused,
+        Err((
+            (RegisterError::IdsExhausted, (None, None)),
+            Listener::Samples(4)
+        ))
+    ));
+    assert_eq!(asked, Some(0));
+    assert!(
+        tables.entities.samples.row(0).is_none(),
+        "a refused admission writes no row"
+    );
+    // Lent no places, every column refuses its row before anything is admitted.
     let mut lent = Entities::<Calls, Lent>::new();
+    let never = |_: &mut EntitySlots<Lent>, _| -> Result<Admitted<Lent>, AdmitRefused> {
+        panic!("a column with no place admits nothing")
+    };
     assert!(matches!(
-        lent.vacant_for(Listener::Samples(1)),
-        Err(Listener::Samples(1))
+        lent.place_with(Listener::Samples(1), never),
+        Err(((RegisterError::TableFull, _), Listener::Samples(1)))
     ));
     assert!(matches!(
-        lent.vacant_for(Listener::Tokens(2)),
-        Err(Listener::Tokens(2))
+        lent.place_with(Listener::Tokens(2), never),
+        Err(((RegisterError::TableFull, _), Listener::Tokens(2)))
     ));
     assert!(matches!(
-        lent.vacant_for(Listener::Token(())),
-        Err(Listener::Token(()))
+        lent.place_with(Listener::Token(()), never),
+        Err(((RegisterError::TableFull, _), Listener::Token(())))
     ));
     assert!(matches!(
-        lent.vacant_for(Listener::Queries(3)),
-        Err(Listener::Queries(3))
+        lent.place_with(Listener::Queries(3), never),
+        Err(((RegisterError::TableFull, _), Listener::Queries(3)))
     ));
 }
 

@@ -2069,13 +2069,17 @@ impl<F: RowCallbacks, P: Storage> Entities<F, P> {
         }
     }
 
-    /// A free place of the column of `callback`'s kind, with its index and the relation's slots
-    /// apart, taken with the callback ([`PlacedRow`]); the callback handed back when the column
-    /// has no place left.
-    fn vacant_for(
+    /// Write the row of `callback` at a free place of the column of its kind, its head made by
+    /// `admit` of the relation's slots and that place: the row's handle and its head, where it
+    /// lies. The callback handed back under its own kind with why, no row written, when the column
+    /// has no place left ([`RegisterError::TableFull`]) or `admit` refuses.
+    // The dispatch on the callback's kind is the only code its row type reaches: the callback moves
+    // once, into the row written at the place, and the admission is the caller's, of no row type.
+    fn place_with(
         &mut self,
         callback: SubscriberCallback<F>,
-    ) -> Result<(&mut EntitySlots<P>, u16, PlacedRow<'_, F, P>), SubscriberCallback<F>> {
+        admit: impl FnOnce(&mut EntitySlots<P>, u16) -> Result<Admitted<P>, AdmitRefused>,
+    ) -> Result<Placed<'_, P>, (AdmitRefused, SubscriberCallback<F>)> {
         let Self {
             slots,
             samples,
@@ -2083,25 +2087,16 @@ impl<F: RowCallbacks, P: Storage> Entities<F, P> {
             token,
             queries,
         } = self;
-        let (at, placed) = match callback {
-            Listener::Samples(callback) => match samples.vacant() {
-                Some((at, place)) => (at, PlacedRow::Samples(place, callback)),
-                None => return Err(Listener::Samples(callback)),
-            },
-            Listener::Tokens(callback) => match tokens.vacant() {
-                Some((at, place)) => (at, PlacedRow::Tokens(place, callback)),
-                None => return Err(Listener::Tokens(callback)),
-            },
-            Listener::Token(callback) => match token.vacant() {
-                Some((at, place)) => (at, PlacedRow::Token(place, callback)),
-                None => return Err(Listener::Token(callback)),
-            },
-            Listener::Queries(callback) => match queries.vacant() {
-                Some((at, place)) => (at, PlacedRow::Queries(place, callback)),
-                None => return Err(Listener::Queries(callback)),
-            },
-        };
-        Ok((slots, at, placed))
+        match callback {
+            Listener::Samples(callback) => place_in(slots, samples, callback, admit)
+                .map_err(|(why, callback)| (why, Listener::Samples(callback))),
+            Listener::Tokens(callback) => place_in(slots, tokens, callback, admit)
+                .map_err(|(why, callback)| (why, Listener::Tokens(callback))),
+            Listener::Token(callback) => place_in(slots, token, callback, admit)
+                .map_err(|(why, callback)| (why, Listener::Token(callback))),
+            Listener::Queries(callback) => place_in(slots, queries, callback, admit)
+                .map_err(|(why, callback)| (why, Listener::Queries(callback))),
+        }
     }
 
     /// The live row of `kind` whose entity id is `id`, with its handle: a walk of that kind's
@@ -2215,35 +2210,23 @@ impl<F: RowCallbacks, P: Storage> Entities<F, P> {
     }
 }
 
-/// A free place of one kind's column of the relation of entities taken for a row, with the callback
-/// to write there ([`Entities::vacant_for`]): the kind is the variant, so the callback written at a
-/// place is always one of the kind its column keeps.
-enum PlacedRow<'a, F: RowCallbacks, P: Storage> {
-    Samples(&'a mut Option<SamplesRow<F, P>>, F::Subscriber),
-    Tokens(&'a mut Option<TokensRow<F, P>>, F::LivelinessSubscriber),
-    Token(&'a mut Option<TokenRow<F, P>>, TokenCallback<F>),
-    Queries(&'a mut Option<QueriesRow<F, P>>, F::Queryable),
-}
+/// A row written ([`Entities::place_with`]): its slot's handle and its head, where it lies.
+type Placed<'a, P> = (SubscriberHandle, &'a EntityHead<<P as Storage>::Key>);
 
-impl<'a, F: RowCallbacks, P: Storage> PlacedRow<'a, F, P> {
-    /// Write the row of `head` and the callback at the place: the row's head, where it lies.
-    fn put(self, head: EntityHead<P::Key>) -> &'a EntityHead<P::Key> {
-        match self {
-            Self::Samples(place, callback) => &fill(place, SubscriberRow { head, callback }).head,
-            Self::Tokens(place, callback) => &fill(place, SubscriberRow { head, callback }).head,
-            Self::Token(place, callback) => &fill(place, SubscriberRow { head, callback }).head,
-            Self::Queries(place, callback) => &fill(place, SubscriberRow { head, callback }).head,
-        }
-    }
-
-    /// The callback, as a row of any kind holds it, the place left free.
-    fn into_callback(self) -> SubscriberCallback<F> {
-        match self {
-            Self::Samples(_, callback) => Listener::Samples(callback),
-            Self::Tokens(_, callback) => Listener::Tokens(callback),
-            Self::Token(_, callback) => Listener::Token(callback),
-            Self::Queries(_, callback) => Listener::Queries(callback),
-        }
+/// [`Entities::place_with`] in one kind's `column`: a free place of it, the head `admit` makes
+/// for that place, and the row of the head and `callback` written there.
+fn place_in<'a, C, const S: u16, const M: usize, P: Storage>(
+    slots: &mut EntitySlots<P>,
+    column: &'a mut KindColumn<SubscriberRow<P::Key, C>, S, M, P>,
+    callback: C,
+    admit: impl FnOnce(&mut EntitySlots<P>, u16) -> Result<Admitted<P>, AdmitRefused>,
+) -> Result<Placed<'a, P>, (AdmitRefused, C)> {
+    let Some((at, place)) = column.vacant() else {
+        return Err(((RegisterError::TableFull, (None, None)), callback));
+    };
+    match admit(slots, at) {
+        Ok((handle, head)) => Ok((handle, &fill(place, SubscriberRow { head, callback }).head)),
+        Err(why) => Err((why, callback)),
     }
 }
 
@@ -3752,6 +3735,9 @@ struct EntityAdmission<'a, P: Storage> {
 /// where it lies ([`Refused::kept`]).
 type AdmitRefused = (RegisterError, HeldKeyexprs);
 
+/// An entity admitted ([`EntityAdmission::admit`]): its slot's handle and what its row keeps of it.
+type Admitted<P> = (SubscriberHandle, EntityHead<<P as Storage>::Key>);
+
 impl<P: Storage> EntityAdmission<'_, P> {
     /// Admit an entity of `kind` on `text`, as `form` asks, whose row keeps `facts` and is to lie at
     /// `place` of its kind's column, its kind's room read by the caller: its key kept, a slot taken
@@ -3769,7 +3755,7 @@ impl<P: Storage> EntityAdmission<'_, P> {
         text: &str,
         form: KeyForm,
         facts: RowFacts,
-    ) -> Result<(SubscriberHandle, EntityHead<P::Key>), AdmitRefused> {
+    ) -> Result<Admitted<P>, AdmitRefused> {
         let Self {
             slots,
             keys,
@@ -4363,10 +4349,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     }
 
     /// Declare the entity whose callback is `callback` on `key`, as `form` asks, its row keeping
-    /// `facts`, of the kind the callback's variant names: a free place of that kind's column taken
-    /// with the callback ([`Entities::vacant_for`]), the one admission of every kind
-    /// ([`EntityAdmission::admit`]), then the row written at the place. A refusal hands `callback`
-    /// back, nothing taken.
+    /// `facts`, of the kind the callback's variant names: the one admission of every kind
+    /// ([`EntityAdmission::admit`]) for a free place of that kind's column, then the row written
+    /// there ([`Entities::place_with`]). A refusal hands `callback` back, nothing taken.
     // Of no row type, out of line: the one declaration of every kind the engine makes, each kind's
     // column reached by one dispatch on the callback's variant.
     #[inline(never)]
@@ -4382,29 +4367,33 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         if !self.subscriber_kind_has_room(kind) {
             return Err(Refused::new(RegisterError::TableFull, callback));
         }
-        let (slots, place, placed) = match self.entities.vacant_for(callback) {
-            Ok(found) => found,
-            Err(callback) => return Err(Refused::new(RegisterError::TableFull, callback)),
-        };
-        let admission = EntityAdmission {
-            slots,
-            keys: &self.keys,
-            keyexprs: &self.keyexprs,
-            ids: &mut self.next_entity,
-            epoch: &mut self.subscriber_epoch,
-        };
-        match admission.admit(kind, place, key, form, facts) {
-            Ok((handle, head)) => {
-                let head = placed.put(head);
-                Ok(Declared {
-                    handle,
-                    id: head.id,
-                    key: head.key.lent(),
-                })
+        let Self {
+            entities,
+            keys,
+            keyexprs,
+            next_entity,
+            subscriber_epoch,
+            ..
+        } = self;
+        let placed = entities.place_with(callback, |slots, place| {
+            EntityAdmission {
+                slots,
+                keys,
+                keyexprs,
+                ids: next_entity,
+                epoch: subscriber_epoch,
             }
-            Err((why, kept)) => Err(Refused {
+            .admit(kind, place, key, form, facts)
+        });
+        match placed {
+            Ok((handle, head)) => Ok(Declared {
+                handle,
+                id: head.id,
+                key: head.key.lent(),
+            }),
+            Err(((why, kept), callback)) => Err(Refused {
                 why,
-                callback: placed.into_callback(),
+                callback,
                 kept,
             }),
         }
