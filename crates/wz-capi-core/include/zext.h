@@ -98,7 +98,9 @@ z_result_t zext_config_device_requires(const z_loaned_config_t *config,
  * which heads the zid the session derives under zid-derivation =
  * address-ports in place of the address of a listener, so a session that
  * only dials derives one; text that is no IPv4 address of a node refuses
- * the document. */
+ * the document. In a build with the switch-doors capability its
+ * zext/entity-links states the rows zext_config_entity_links is lent (see
+ * there); a build without it refuses the member. */
 z_result_t zext_config_policy(z_loaned_config_t *config, const char *policy,
                                 const char *value);
 z_result_t zext_config_profile(z_loaned_config_t *config,
@@ -1505,7 +1507,16 @@ z_result_t zext_keyexpr_link_set(const z_loaned_keyexpr_t *keyexpr,
  * count, or a NULL key; Z_ERR_INVALID for a key that is not a canonical key
  * expression and a set that names no slot. A refused call leaves the config
  * as it was. z_open refuses with Z_ERR_CONFIG_INVALID_VALUE a config with rows
- * whose session resolves entity-link-restriction off. */
+ * whose session resolves entity-link-restriction off.
+ *
+ * The config's document may state the same rows (zext_config_document, in a
+ * build with the config-document capability) as zext/entity-links, a list of
+ * { key, links } whose links are the slots of the set as whole numbers:
+ * { key: "lab/rig", links: [0, 2] }. A row this call would refuse, a slot past
+ * 63 or named twice refuse the document. The config owns the rows it reads;
+ * rows this call lends replace them, as a door's statement replaces the
+ * document's, and z_open refuses the document's rows under the policy off as
+ * it refuses lent ones. */
 typedef struct zext_entity_links_row_t {
   const char *keyexpr;
   zext_link_set_t links;

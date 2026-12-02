@@ -7,7 +7,9 @@
 //!
 //! The rows stay the program's: the config keeps the pointer and the count, and every session
 //! opened from it keeps them from its open, so a table of any size costs no copy, no heap and no
-//! limit, which a build with no heap needs. Each row is judged when the door is handed it; the
+//! limit, which a build with no heap needs. A config's document may state the same rows
+//! (`zext/entity-links`, read by `zext_config_document`), which the config then owns; rows the
+//! program lends replace the document's, as a door's statement replaces what the document states. Each row is judged when the door is handed it; the
 //! program keeps the rows unchanged while a session opened from the config stands, as it keeps a
 //! buffer it lends a channel. The table is read by this ABI before a declaration reaches an
 //! engine, which is handed the row's set as if the door had stated it, so neither engine reads it.
@@ -17,6 +19,9 @@ use core::ffi::{c_char, CStr};
 use wz_session_core::keyexpr_canon::{is_canon, KeyexprDialect};
 use wz_session_core::keyexpr_match::keyexpr_includes;
 use wz_session_core::link_restriction::LinkRestriction;
+
+#[cfg(feature = "config-document")]
+use alloc::{string::String, vec::Vec};
 
 use crate::abi::z_loaned_config_t;
 use crate::config::ConfigState;
@@ -35,16 +40,46 @@ pub struct zext_entity_links_row_t {
     pub links: zext_link_set_t,
 }
 
-/// The rows a config was handed, borrowed from the program: none for a config handed none.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct LinkTable {
-    rows: *const zext_entity_links_row_t,
-    count: usize,
+/// The rows a session gives entities their sets by: the rows the program lent, or the rows its
+/// config's document stated.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum LinkTable {
+    /// Borrowed from the program (`zext_config_entity_links`): none for a config handed none.
+    Lent {
+        rows: *const zext_entity_links_row_t,
+        count: usize,
+    },
+    /// What a config's document states (`zext/entity-links`), the config's own.
+    #[cfg(feature = "config-document")]
+    Read(Vec<ReadRow>),
+}
+
+/// A row of a config's document: the same key and set as a row the program lends, judged by the
+/// same rules ([`ReadRow::judged`]) and kept as the config's own text.
+#[cfg(feature = "config-document")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ReadRow {
+    key: String,
+    links: LinkRestriction,
+}
+
+#[cfg(feature = "config-document")]
+impl ReadRow {
+    /// The row of `key` and the set of the slots `slots` names, one bit a slot, or `None` for
+    /// a row the door refuses when it is lent one: a key that is not a canonical key expression
+    /// or a set of no slot.
+    pub(crate) fn judged(key: String, slots: u64) -> Option<Self> {
+        if !is_canon(&key, KeyexprDialect::Pico) {
+            return None;
+        }
+        let links = restriction_of(&zext_link_set_t { slots }).ok()?;
+        Some(Self { key, links })
+    }
 }
 
 // SAFETY: the table is read and never written through, and the door's contract keeps the rows
 // unchanged in the program's memory while a config or a session holding them stands, so a read
-// from any thread sees what the door judged.
+// from any thread sees what the door judged; the rows a document states are owned.
 unsafe impl Send for LinkTable {}
 // SAFETY: as above.
 unsafe impl Sync for LinkTable {}
@@ -57,42 +92,76 @@ impl Default for LinkTable {
 
 impl LinkTable {
     /// No rows: every entity keeps the set its door stated.
-    pub(crate) const EMPTY: Self = Self {
+    pub(crate) const EMPTY: Self = Self::Lent {
         rows: core::ptr::null(),
         count: 0,
     };
 
-    /// Whether the table holds no row.
-    pub(crate) const fn is_empty(self) -> bool {
-        self.count == 0
+    /// The table a session opened from `cfg` keeps: the rows the program lent it, and for a
+    /// config lent none the rows its document states.
+    pub(crate) fn of_config(cfg: &ConfigState) -> Self {
+        #[cfg(feature = "config-document")]
+        if cfg.entity_links.is_empty() {
+            let read = cfg.policies.document_entity_links();
+            if !read.is_empty() {
+                return Self::Read(read.to_vec());
+            }
+        }
+        cfg.entity_links.clone()
     }
 
-    /// The rows, as the door judged them.
-    fn rows(&self) -> &[zext_entity_links_row_t] {
-        if self.count == 0 {
-            return &[];
+    /// Whether a session opened from `cfg` would keep a row ([`Self::of_config`]), read without
+    /// a copy of the rows.
+    pub(crate) fn stated_by(cfg: &ConfigState) -> bool {
+        #[cfg(feature = "config-document")]
+        let read = !cfg.policies.document_entity_links().is_empty();
+        #[cfg(not(feature = "config-document"))]
+        let read = false;
+        !cfg.entity_links.is_empty() || read
+    }
+
+    /// Whether the table holds no row.
+    pub(crate) fn is_empty(&self) -> bool {
+        match self {
+            Self::Lent { count, .. } => *count == 0,
+            #[cfg(feature = "config-document")]
+            Self::Read(rows) => rows.is_empty(),
         }
-        // SAFETY: the door kept a non-null pointer to `count` rows, which the program keeps
-        // readable and unchanged while the table is held.
-        unsafe { core::slice::from_raw_parts(self.rows, self.count) }
     }
 
     /// The set of the first row whose key expression includes `key`; `None` when no row does.
-    pub(crate) fn set_of(self, key: &str) -> Option<LinkRestriction> {
-        self.rows()
-            .iter()
-            .find(|row| row_key(row).is_some_and(|covered| keyexpr_includes(covered, key)))
-            .and_then(|row| restriction_of(&row.links).ok())
+    pub(crate) fn set_of(&self, key: &str) -> Option<LinkRestriction> {
+        match self {
+            Self::Lent { rows, count } => lent(*rows, *count)
+                .iter()
+                .find(|row| row_key(row).is_some_and(|covered| keyexpr_includes(covered, key)))
+                .and_then(|row| restriction_of(&row.links).ok()),
+            #[cfg(feature = "config-document")]
+            Self::Read(rows) => rows
+                .iter()
+                .find(|row| keyexpr_includes(&row.key, key))
+                .map(|row| row.links),
+        }
     }
 
     /// The set an entity on `key` is declared on: the one its door stated, and for a door that
     /// stated none the set of the first row that includes `key`, or none.
-    pub(crate) fn entity_set(self, key: &str, stated: LinkRestriction) -> LinkRestriction {
+    pub(crate) fn entity_set(&self, key: &str, stated: LinkRestriction) -> LinkRestriction {
         if stated.is_restricted() {
             return stated;
         }
         self.set_of(key).unwrap_or(stated)
     }
+}
+
+/// The `count` rows `rows` points to, as the door judged them.
+fn lent<'a>(rows: *const zext_entity_links_row_t, count: usize) -> &'a [zext_entity_links_row_t] {
+    if count == 0 {
+        return &[];
+    }
+    // SAFETY: the door kept a non-null pointer to `count` rows, which the program keeps readable
+    // and unchanged while the table is held.
+    unsafe { core::slice::from_raw_parts(rows, count) }
 }
 
 /// The key expression of `row` as text, `None` for a null pointer or text that is not UTF-8.
@@ -151,11 +220,10 @@ pub unsafe extern "C" fn zext_config_entity_links(
         if rows.is_null() {
             return Z_ERR_NULL;
         }
-        let table = LinkTable { rows, count };
-        if let Some(code) = table.rows().iter().find_map(judged) {
+        if let Some(code) = lent(rows, count).iter().find_map(judged) {
             return code;
         }
-        state.entity_links = table;
+        state.entity_links = LinkTable::Lent { rows, count };
         Z_OK
     })
 }
@@ -192,8 +260,14 @@ mod tests {
             unsafe { zext_config_entity_links(&mut config, good.as_ptr(), good.len()) },
             Z_OK
         );
-        assert_eq!(state.entity_links.count, 2);
-        let kept = state.entity_links;
+        assert_eq!(
+            state.entity_links,
+            LinkTable::Lent {
+                rows: good.as_ptr(),
+                count: 2
+            }
+        );
+        let kept = state.entity_links.clone();
         let null_key = [
             row(c"lab/**", 1),
             zext_entity_links_row_t {
@@ -250,7 +324,7 @@ mod tests {
                 links: zext_link_set_t { slots: 1 },
             },
         ];
-        let table = LinkTable {
+        let table = LinkTable::Lent {
             rows: rows.as_ptr(),
             count: rows.len(),
         };
@@ -488,6 +562,57 @@ mod tests {
                     z_querier_drop(z_querier_move(&mut querier));
                 }
                 close(session);
+            }
+        }
+
+        /// The rows of a config's document give an entity its set as rows the program lends do,
+        /// rows the program lends replace them, and with the policy off the document's rows are
+        /// refused by the open as lent ones are. Turned red by an open that keeps only the lent
+        /// rows (`LinkTable::of_config`) or judges only them (`LinkTable::stated_by`).
+        #[cfg(feature = "config-document")]
+        #[test]
+        fn a_documents_rows_give_an_entity_its_set_unless_the_program_lends_rows() {
+            use crate::config_policy::zext_config_document;
+            let document =
+                c"{ zext: { \"entity-links\": [ { key: \"demo/doc/a/**\", links: [1] } ] } }";
+            let lent = [row(c"demo/doc/**", 1)];
+            // SAFETY: every pointer is to a live value of this frame, the rows outliving the
+            // sessions; each owned block starts null and is dropped once below.
+            unsafe {
+                for (rows, expected) in [(&lent[..0], (true, 1 << 1)), (&lent[..], (true, 1))] {
+                    let mut config = config_with(c"on", rows);
+                    assert_eq!(
+                        zext_config_document(z_config_loan_mut(&mut config), document.as_ptr()),
+                        Z_OK
+                    );
+                    let mut session: z_owned_session_t = core::mem::zeroed();
+                    assert_eq!(
+                        z_open(&mut session, z_config_move(&mut config), core::ptr::null()),
+                        Z_OK
+                    );
+                    let zs = z_session_loan(&session);
+                    let on = key("demo/doc/a/x");
+                    let mut publisher: z_owned_publisher_t = core::mem::zeroed();
+                    assert_eq!(
+                        z_declare_publisher(zs, &mut publisher, &on, core::ptr::null()),
+                        Z_OK
+                    );
+                    let read =
+                        read_set(|at| zext_publisher_link_set(z_publisher_loan(&publisher), at));
+                    assert_eq!(read, expected, "with {} lent row(s)", rows.len());
+                    z_publisher_drop(z_publisher_move(&mut publisher));
+                    close(session);
+                }
+                let mut config = config_with(c"off", &[]);
+                assert_eq!(
+                    zext_config_document(z_config_loan_mut(&mut config), document.as_ptr()),
+                    Z_OK
+                );
+                let mut session: z_owned_session_t = core::mem::zeroed();
+                assert_eq!(
+                    z_open(&mut session, z_config_move(&mut config), core::ptr::null()),
+                    Z_ERR_CONFIG_INVALID_VALUE
+                );
             }
         }
 

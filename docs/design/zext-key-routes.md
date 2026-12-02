@@ -184,9 +184,13 @@ z_result_t zext_config_entity_links(z_loaned_config_t *config,
   config as it was. `z_open` refuses with `_Z_ERR_CONFIG_INVALID_VALUE` a config with rows whose
   session resolves `entity-link-restriction` off, before anything is dialled, as it refuses a
   `shared` key-wire form with no dictionary.
-- The configuration document's form of the same rows (`zext/entity-links`) is the document
-  reader's, which needs a heap (`config-document`), and lands with it; this door is the form every
-  build has.
+- The configuration document's form of the same rows (`zext/entity-links`) is read by
+  `zext_config_document` (`config-document`, which needs a heap): a list of `{ key, links }`,
+  `links` the slots as whole numbers, each row judged as this door judges it, and a slot past 63
+  or named twice refused. The config owns the rows it reads; rows the door lends replace them, as
+  a door's statement replaces the document's, and `z_open` refuses the document's rows under the
+  policy off as it refuses lent ones. A build without `switch-doors` refuses the member by name.
+  This door is the form every build has.
 
 **Both engines.** The table is read by the C ABI, before the declaration reaches an engine: the
 engine is handed a set as if the door had stated it (`DeclareRequest::links`), so neither engine
@@ -287,6 +291,12 @@ program handed none. `z_open` refuses a set on a session whose `key-set` resolve
 (`ZEXT_ERR_UNSUPPORTED`: nothing would install it), and on the tokio engine, whose tables keep the
 build's gate, a stated set or a `key-set` other than the build's (`ZEXT_ERR_UNSUPPORTED`). A C
 emission of `scripts/lib/wz_key_set.py` that writes the arrays is not part of this item.
+
+The configuration document states no closed key set. The catalogue is a table the build derives
+once (each key's id and, for each key and kind, the selection of entities its pattern
+intersects), borrowed in place by the engine for the session's life; a document's form would need
+the derivation at run time and a catalogue the engine owns, which neither the catalogue nor the
+engine has. Whether a document may state one is an owner decision, not part of this item.
 
 ## 5. A token's state
 

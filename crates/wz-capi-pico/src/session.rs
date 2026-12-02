@@ -1316,8 +1316,9 @@ pub(crate) enum OpenRefused {
     /// A unicast endpoint pico's reading of its scheme refuses (`crate::endpoint::checked_endpoint`).
     #[cfg(not(feature = "engine-tokio"))]
     Endpoint(ZResult),
-    /// A table of entity link sets (`zext_config_entity_links`) on a session whose
-    /// `entity-link-restriction` is off, which would limit no entity.
+    /// A table of entity link sets (`zext_config_entity_links`, or `zext/entity-links` of the
+    /// config's document) on a session whose `entity-link-restriction` is off, which would limit
+    /// no entity.
     #[cfg(feature = "switch-doors")]
     EntityLinks,
     /// A closed key set this session would not ask ([`key_set_refused`]): a set stated
@@ -1410,9 +1411,10 @@ pub(crate) fn read_open<'cfg>(
     #[cfg(any(feature = "engine-tokio", feature = "tls-mbedtls"))]
     let tls = resolve_tls_config(cfg).map_err(OpenRefused::TlsMaterial)?;
     let policy = resolve_open(cfg, stated).map_err(OpenRefused::Resolution)?;
-    // A table that gives entities their sets asks for the policy that lets an entity have one.
+    // A table that gives entities their sets, lent or stated by the document, asks for the
+    // policy that lets an entity have one.
     #[cfg(feature = "switch-doors")]
-    if !cfg.entity_links.is_empty() && !policy.entity_link_restriction() {
+    if crate::link_table::LinkTable::stated_by(cfg) && !policy.entity_link_restriction() {
         return Err(OpenRefused::EntityLinks);
     }
     #[cfg(feature = "key-set-closed")]
@@ -1571,7 +1573,7 @@ unsafe fn open_request(
     // Read off the config before the cooperative engine's request takes the config over.
     let dial_whatami = open.dial_whatami;
     #[cfg(feature = "switch-doors")]
-    let entity_links = cfg.entity_links;
+    let entity_links = crate::link_table::LinkTable::of_config(cfg);
     #[cfg(all(feature = "key-set-closed", not(feature = "engine-tokio")))]
     let key_set = cfg.key_set;
     // The tokio engine holds the texts it dials and listens on as its own.
