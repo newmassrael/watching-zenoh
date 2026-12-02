@@ -359,6 +359,18 @@ impl OpenClosures {
     /// # Safety
     /// `at` is valid for writes of a `Self` and aligned for it, and what it held is overwritten
     /// without being dropped. The count is not moved from `at` until it is dropped there.
+    // Built where a caller is: the cooperative engine's session tail, the answering places of
+    // `object_slot` (`write_at`, `write_parts`) and this module's tests. A tokio-engine build
+    // with none of those features makes no count in place.
+    #[cfg(any(
+        test,
+        not(feature = "engine-tokio"),
+        feature = "query",
+        feature = "connectivity",
+        feature = "advanced",
+        feature = "remote-declaration-watch",
+        feature = "declarations-synced-event"
+    ))]
     pub(crate) unsafe fn init_at(at: core::ptr::NonNull<Self>) {
         let at = at.as_ptr();
         // SAFETY: `at` is valid for writes of a `Self` that stays there (the caller's contract),
