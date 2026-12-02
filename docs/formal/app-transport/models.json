@@ -21,7 +21,9 @@
         "ReleaseOwesNoDrained": "TRUE",
         "AcceptOnlyOnUpListener": "TRUE",
         "ReleaseAcceptedWithListener": "TRUE",
-        "ListenerCarriesNothing": "TRUE"
+        "ListenerCarriesNothing": "TRUE",
+        "OneLender": "TRUE",
+        "KeepLentRow": "TRUE"
       },
       "promise": "Refines",
       "refines": "AppTransportService",
@@ -71,6 +73,16 @@
           "config": "AppTransport_accept_live.cfg",
           "expect": "holds",
           "states": 47938
+        },
+        {
+          "config": "AppTransport_coop.cfg",
+          "expect": "holds",
+          "states": 55000
+        },
+        {
+          "config": "AppTransport_coop_live.cfg",
+          "expect": "holds",
+          "states": 17209
         },
         {
           "config": "AppTransport_without_see_writables.cfg",
@@ -147,6 +159,20 @@
           "expect": "violates",
           "property": "Refines",
           "without": "ListenerCarriesNothing",
+          "promise": "broken"
+        },
+        {
+          "config": "AppTransport_without_one_lender.cfg",
+          "expect": "violates",
+          "invariant": "OfferFromTaken",
+          "without": "OneLender",
+          "promise": "broken"
+        },
+        {
+          "config": "AppTransport_without_keep_lent_row.cfg",
+          "expect": "violates",
+          "invariant": "LentRowHeld",
+          "without": "KeepLentRow",
           "promise": "broken"
         },
         {
