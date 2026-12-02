@@ -4216,7 +4216,10 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// undeclaration does ([`Self::undeclare_subscriber`] and its kin): one answer for every kind,
     /// what the caller drops a [`TakenRow`]. A liveliness subscriber's retraction is its
     /// Interest's Final, which names no key, so its answer names none. `None` where that kind's
-    /// undeclaration answers none, and for a row of a table that holds no entity.
+    /// undeclaration answers none, and for a row of a table that holds no entity. Out of line: an
+    /// entity's undeclaration and the session's end each take a row through it, and each carried
+    /// the answer's making again, field by field.
+    #[inline(never)]
     pub fn undeclare_row(
         &mut self,
         row: DeclaredRow,
