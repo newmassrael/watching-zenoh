@@ -1688,7 +1688,7 @@ pub(crate) static QUERYABLE: crate::door::DeclareRow = crate::door::DeclareRow {
 /// A history cache's queryable declared through the queryable door (a replay publisher's): the
 /// door's facts, its order marked a cache's, so it takes a row the session's open kept for caches
 /// while the session's share of them has one (`MAX_HISTORY_QUERYABLES`).
-#[cfg(all(feature = "replay-cache", not(wz_additional_apart)))]
+#[cfg(feature = "replay-cache")]
 static HISTORY_QUERYABLE_FACTS: crate::door::EntityFacts = crate::door::EntityFacts {
     own: wz_capi_port::OwnPrefix::NonWild,
     on_callers_key: false,
@@ -1702,7 +1702,7 @@ static HISTORY_QUERYABLE_FACTS: crate::door::EntityFacts = crate::door::EntityFa
 ///
 /// # Safety
 /// [`queryable_order`]'s.
-#[cfg(all(feature = "replay-cache", not(wz_additional_apart)))]
+#[cfg(feature = "replay-cache")]
 unsafe fn history_queryable_order(
     callback: *mut c_void,
     options: *const c_void,
@@ -1718,7 +1718,7 @@ unsafe fn history_queryable_order(
 }
 
 /// The row of the door a history cache's queryable is declared by.
-#[cfg(all(feature = "replay-cache", not(wz_additional_apart)))]
+#[cfg(feature = "replay-cache")]
 static HISTORY_QUERYABLE: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: true,
     out_bytes: crate::door::out_bytes::<z_owned_queryable_t>(),
@@ -1727,11 +1727,14 @@ static HISTORY_QUERYABLE: crate::door::DeclareRow = crate::door::DeclareRow {
 };
 
 /// Declare a history cache's queryable (a replay publisher's) as `z_declare_queryable` declares
-/// one, its row one the session's open kept for caches while the session's share of them has one.
+/// one, its row one the session's open kept for caches while the session's share of them has one:
+/// the core's half of `zext_interface_declare_history_queryable`, which the replay doors call in
+/// either form of the library. In a core built apart from them the doors are not compiled, and the
+/// interface's export is what reaches this.
 ///
 /// # Safety
 /// `z_declare_queryable`'s.
-#[cfg(all(feature = "replay-cache", not(wz_additional_apart)))]
+#[cfg(feature = "replay-cache")]
 pub(crate) unsafe fn declare_history_queryable(
     zs: *const z_loaned_session_t,
     queryable: *mut z_owned_queryable_t,

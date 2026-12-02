@@ -243,6 +243,13 @@ fn every_function_the_replay_doors_import_has_the_core_s_signature() {
     same_fn!(query::z_query_reply(_, _, _, _));
     same_fn!(query::z_queryable_move(_));
     same_fn!(query::z_undeclare_queryable(_));
+    same_fn!(ext_interface::zext_interface_declare_history_queryable(
+        _,
+        _,
+        _,
+        _,
+        _
+    ));
     same_fn!(get::z_closure_reply(_, _, _, _));
     same_fn!(get::z_closure_reply_move(_));
     same_fn!(get::z_get(_, _, _, _, _));
