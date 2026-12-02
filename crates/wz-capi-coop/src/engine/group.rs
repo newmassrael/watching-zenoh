@@ -34,7 +34,9 @@ use wz_capi_port::group::GroupJoin;
 use wz_capi_port::{FanoutError, WireKey};
 #[cfg(wz_round)]
 use wz_runtime_coop::executor::SpawnRefusal;
-use wz_runtime_coop::group_transport::{GroupReceive, GroupSend, GroupTransport, SplitGroup};
+use wz_runtime_coop::group_transport::{
+    GroupOpen, GroupReceive, GroupSend, GroupTransport, SplitGroup,
+};
 use wz_runtime_coop::session_drive::{DynSink, LinkWait, LinkWaits, WaitOn};
 use wz_runtime_coop::transport::{GroupRecord, GroupRows};
 use wz_runtime_coop::ClockSource;
@@ -1154,6 +1156,10 @@ impl<R: GroupReceive> GroupReceive for RoundReceive<R> {
         self.inner.carrier_up()
     }
 
+    fn opening(&self) -> GroupOpen {
+        self.inner.opening()
+    }
+
     fn service(&self) {
         self.inner.service();
     }
@@ -2084,7 +2090,22 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     /// again, which places the next join's transport in the row (`CoopEngine::group_turn`).
     #[cfg(not(wz_round))]
     pub(super) fn changes_send_half(&self, now_us: u64) -> bool {
-        self.seat.is_some() || self.finished() == Some(true) || self.rejoin_due(now_us)
+        (self.seat.is_some() && !self.join_under_way())
+            || self.finished() == Some(true)
+            || self.rejoin_due(now_us)
+    }
+
+    /// Whether the stack has not said yet whether it joined the group for the join this face owes
+    /// the group's read slot (`GroupReceive::opening`): a program that answers the join after
+    /// the call that asked for it returned. No session is seated on the group until it says, so
+    /// none sends the group a JOIN it never joined; one it refused is seated all the same, and its
+    /// session ends at its open as a group whose link was lost (`GroupStep::opened`), so a join
+    /// refused late is read as one that failed to open after the session's open returned.
+    #[cfg(not(wz_round))]
+    fn join_under_way(&self) -> bool {
+        self.seat
+            .as_ref()
+            .is_some_and(|seat| seat.seed.transport.rx.opening() == GroupOpen::UnderWay)
     }
 
     /// Whether the group waits to be joined again and its time has come.
@@ -2122,9 +2143,13 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     }
 
     /// What this join owes the group's read slot, taken once by the holder of that slot, which
-    /// builds the join's session in its row (`CoopEngine::group_turn`).
+    /// builds the join's session in its row (`CoopEngine::group_turn`): not while the stack has
+    /// not said whether it joined (`Self::join_under_way`).
     #[cfg(not(wz_round))]
     pub(super) fn take_seat(&mut self) -> Option<GroupSeat<K, C, G>> {
+        if self.join_under_way() {
+            return None;
+        }
         self.seat.take()
     }
 
@@ -2139,8 +2164,13 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     /// it has not stepped yet, or when it ended and its end is still to be read; no later than its
     /// tick while its driver holds a frame the socket refused, as the task's own sweep tick offers
     /// it again; once its end was read, when it is joined again. `None`: nothing is
-    /// due.
+    /// due, as while the stack has not said whether it joined (`Self::join_under_way`): what it
+    /// says reaches the session with the step that follows it.
     pub(super) fn due_us(&self) -> Option<u64> {
+        #[cfg(not(wz_round))]
+        if self.join_under_way() {
+            return None;
+        }
         match self.finished() {
             Some(true) => Some(0),
             Some(false) if self.counts().holds() => {

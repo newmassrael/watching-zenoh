@@ -54,6 +54,8 @@ use crate::sync::{FacePlace, HoldKind, Lend, LockKind, PlaceHold};
 use crate::transport::Refusal;
 use crate::CoopLocalJoinHandle;
 use core::sync::atomic::{fence, AtomicU32, Ordering};
+#[cfg(feature = "listen")]
+use wz_session_core::link_life::RetryPace;
 
 /// The number a session knows one of its faces by.
 pub type FaceId = u64;
@@ -2013,10 +2015,29 @@ struct Listening<T> {
     on: Option<WaitOn>,
     /// Whether a wait found the port ready since it last had no connection to give.
     ready: bool,
-    /// Whether the port listens: as its stack answered when it was kept, and from the step its
-    /// stack first answered so, for a port whose open was under way then
-    /// (`LinkListener::opening`).
-    listens: bool,
+    /// Where the port stands: as its stack answered when it was kept, and from the step its stack
+    /// first answered, for a port whose open was under way then (`LinkListener::opening`).
+    state: PortState,
+    /// The pace the port is listened on again at, from its first refusal after the session
+    /// listened on it until it listens ([`LinkSupervisor::listen_again_at`]).
+    pace: Option<RetryPace>,
+}
+
+/// Where a port the session holds stands ([`Listening::state`]).
+#[cfg(feature = "listen")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PortState {
+    /// It listens, and is asked for connections.
+    Listening,
+    /// Its open was under way when it was kept: its listener is asked how the open went at each
+    /// step, and for no connection before it listens.
+    UnderWay,
+    /// Its open was refused after the session listened on it (`Accepted::Refused`), and the
+    /// session has not said yet whether it listens on it again or lets go of it.
+    Refused,
+    /// It is listened on again at this time, in microseconds of the session's clock; its
+    /// listener, refused, is asked for nothing.
+    Again(u64),
 }
 
 /// What a link taken off a port came to ([`LinkSupervisor::accept_at`]).
@@ -2030,8 +2051,10 @@ pub enum Accepted<P: SharedPump<N>, N: CountKind = OneTask> {
     Idle,
     /// The port is broken for good, and let go of.
     Broken,
-    /// The port's open, under way when it was kept, was refused: it never listened, and is let go
-    /// of. Its row in the list the session listens on, and why its stack refused it.
+    /// The port's open, under way when it was kept, was refused: it never listened. It is kept,
+    /// asked for nothing, until the session listens on it again
+    /// ([`LinkSupervisor::listen_again_at`]) or lets go of it ([`LinkSupervisor::let_go_port`]).
+    /// Its row in the list the session listens on, and why its stack refused it.
     Refused(usize, LinkOpenError),
 }
 
@@ -2712,15 +2735,21 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
         self.generation = self.generation.wrapping_add(1);
     }
 
-    /// Whether a port is to be asked for a connection at the next step: one asked at every step,
-    /// or one a wait found ready (`accept_at`). Never in a build without `listen`, which holds
-    /// no port.
+    /// Whether a port is to be asked at the next step: one that listens and is asked at every
+    /// step or that a wait found ready (`accept_at`), one whose open is under way, and one whose
+    /// refusal the session has not judged yet. A port to be listened on again is due at its time
+    /// instead ([`Self::ports_again_us`]), so a session that waits for it is not stepped before.
+    /// Never in a build without `listen`, which holds no port.
     pub fn ports_to_ask(&self) -> bool {
         #[cfg(feature = "listen")]
         {
             self.listeners
                 .iter()
-                .any(|listening| listening.on.is_none() || listening.ready || !listening.listens)
+                .any(|listening| match listening.state {
+                    PortState::Listening => listening.on.is_none() || listening.ready,
+                    PortState::UnderWay | PortState::Refused => true,
+                    PortState::Again(_) => false,
+                })
         }
         #[cfg(not(feature = "listen"))]
         {
@@ -2842,20 +2871,125 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
 
     /// Keep `listener`, the port in `row`, its links stated for the endpoint in row `endpoint`.
     #[cfg(feature = "listen")]
+    /// A port listened on again takes the place of the one refused in its row, which keeps its
+    /// pace until it listens, so the ports the open made room for are all the session holds.
     fn keep_listener(&mut self, listener: L::Listener, row: usize, endpoint: Option<usize>) {
         self.moved();
-        let listens = listener.opening() == PortOpen::Listening;
+        let state = match listener.opening() {
+            PortOpen::Listening => PortState::Listening,
+            PortOpen::UnderWay | PortOpen::Refused(_) => PortState::UnderWay,
+        };
+        if let Some(again) = self
+            .listeners
+            .iter_mut()
+            .find(|listening| listening.row == row)
+        {
+            again.listener = listener;
+            again.endpoint = endpoint;
+            again.on = None;
+            again.ready = false;
+            again.state = state;
+            if state == PortState::Listening {
+                again.pace = None;
+            }
+            return;
+        }
         self.listeners.push(Listening {
             listener,
             row,
             endpoint,
             on: None,
             ready: false,
-            listens,
+            state,
+            pace: None,
         });
     }
 
-    /// Whether the session listens on any port: never in a build without `listen`.
+    /// Whether the port `listening` listens: one kept listening, or one under way its stack has
+    /// since answered listens. One refused, or to be listened on again, does not.
+    #[cfg(feature = "listen")]
+    fn port_listens(listening: &Listening<L::Listener>) -> bool {
+        match listening.state {
+            PortState::Listening => true,
+            PortState::UnderWay => listening.listener.opening() == PortOpen::Listening,
+            PortState::Refused | PortState::Again(_) => false,
+        }
+    }
+
+    /// Whether a port of the session listens ([`Self::port_listens`]): never in a build without
+    /// `listen`.
+    pub fn ports_listening(&self) -> bool {
+        #[cfg(feature = "listen")]
+        {
+            self.listeners.iter().any(Self::port_listens)
+        }
+        #[cfg(not(feature = "listen"))]
+        {
+            false
+        }
+    }
+
+    /// The pace the port in `row` is listened on again at, kept from its first refusal after the
+    /// session listened on it until it listens; `None` for a port refused for the first time.
+    #[cfg(feature = "listen")]
+    pub fn port_pace(&self, row: usize) -> Option<RetryPace> {
+        self.listeners
+            .iter()
+            .find(|listening| listening.row == row)
+            .and_then(|listening| listening.pace)
+    }
+
+    /// Listen on the port in `row`, whose open was refused, again at `at_us`, on the session's
+    /// clock, at `pace` from then on: until then it is asked for nothing, and the session asks
+    /// for it once its time came ([`Self::port_due_again`]).
+    #[cfg(feature = "listen")]
+    pub fn listen_again_at(&mut self, row: usize, pace: RetryPace, at_us: u64) {
+        if let Some(listening) = self
+            .listeners
+            .iter_mut()
+            .find(|listening| listening.row == row)
+        {
+            listening.state = PortState::Again(at_us);
+            listening.pace = Some(pace);
+            listening.on = None;
+            listening.ready = false;
+            self.moves = self.moves.wrapping_add(1);
+        }
+    }
+
+    /// Let go of the port in `row`.
+    #[cfg(feature = "listen")]
+    pub fn let_go_port(&mut self, row: usize) {
+        self.moved();
+        self.listeners.retain(|listening| listening.row != row);
+    }
+
+    /// The row of a port whose time to be listened on again came by `now_us`, on the session's
+    /// clock.
+    #[cfg(feature = "listen")]
+    pub fn port_due_again(&self, now_us: u64) -> Option<usize> {
+        self.listeners
+            .iter()
+            .find_map(|listening| match listening.state {
+                PortState::Again(at_us) if at_us <= now_us => Some(listening.row),
+                _ => None,
+            })
+    }
+
+    /// When the first port to be listened on again is, on the session's clock.
+    #[cfg(feature = "listen")]
+    pub fn ports_again_us(&self) -> Option<u64> {
+        self.listeners
+            .iter()
+            .filter_map(|listening| match listening.state {
+                PortState::Again(at_us) => Some(at_us),
+                _ => None,
+            })
+            .min()
+    }
+
+    /// Whether the session holds any port, listening, under way, or to be listened on again:
+    /// never in a build without `listen`.
     pub fn listens(&self) -> bool {
         #[cfg(feature = "listen")]
         {
@@ -2867,11 +3001,13 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
         }
     }
 
-    /// The locator each port is bound to, with the port the stack chose where 0 was asked for.
+    /// The locator each port that listens is bound to ([`Self::port_listens`]), with the port
+    /// the stack chose where 0 was asked for.
     #[cfg(feature = "listen")]
     pub fn listening(&self) -> impl Iterator<Item = Locator> + '_ {
         self.listeners
             .iter()
+            .filter(|listening| Self::port_listens(listening))
             .map(|listening| listening.listener.local())
     }
 
@@ -2881,16 +3017,21 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
     #[cfg(feature = "listen")]
     pub fn accept_at(&mut self, at: usize) -> Option<Accepted<L::Pump, N>> {
         let listening = self.listeners.get_mut(at)?;
-        if !listening.listens {
-            match listening.listener.opening() {
-                PortOpen::Listening => listening.listens = true,
+        match listening.state {
+            PortState::Listening => {}
+            PortState::UnderWay => match listening.listener.opening() {
+                PortOpen::Listening => {
+                    listening.state = PortState::Listening;
+                    listening.pace = None;
+                }
                 PortOpen::UnderWay => return Some(Accepted::Idle),
                 PortOpen::Refused(why) => {
-                    let row = listening.row;
-                    self.listeners.remove(at);
-                    return Some(Accepted::Refused(row, why));
+                    listening.state = PortState::Refused;
+                    listening.on = None;
+                    return Some(Accepted::Refused(listening.row, why));
                 }
-            }
+            },
+            PortState::Refused | PortState::Again(_) => return Some(Accepted::Idle),
         }
         // A port a wait names is asked only once a wait found it ready: under a stream of input
         // a step a batch would otherwise ask the stack for a connection that is not there.
@@ -3493,6 +3634,11 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
         // that takes no connection now gives no wait on its port until that changes.
         #[cfg(feature = "listen")]
         for listening in &mut self.listeners {
+            // A port refused gives nothing to wait on: its time to be listened on again is the
+            // session's due.
+            if matches!(listening.state, PortState::Refused | PortState::Again(_)) {
+                continue;
+            }
             let on = listening.listener.input_wait();
             let was = listening.on;
             listening.on = on.filter(|_| listening.listener.asked_when_ready());
@@ -7892,20 +8038,28 @@ mod tests {
             assert!(matches!(faces.accept_at(0), Some(Accepted::Idle)));
         }
         assert_eq!(asked.get(), 0, "no connection is asked of a port under way");
+        assert!(
+            !faces.links.ports_listening(),
+            "a port under way does not listen yet"
+        );
+        assert_eq!(faces.links.listening().count(), 0);
         open.set(PortOpen::Listening);
         assert!(matches!(faces.accept_at(0), Some(Accepted::Idle)));
         assert_eq!(asked.get(), 1, "CONTROL: a port that listens is asked");
         assert!(faces.listens());
+        assert!(faces.links.ports_listening());
+        assert_eq!(faces.links.listening().count(), 1);
     }
 
-    /// A port whose open under way is refused is let go of and answered as refused, with its row
-    /// and why, once; the session then listens on nothing. The CONTROL is a port whose stack says
-    /// it listens when it is kept, which is never asked where it stands again: its stack's later
-    /// word is not read as a refusal of its open. Turned red by a refused port answered as idle or
-    /// broken, which the session would not judge, or kept, and by a listening port asked again.
+    /// A port whose open under way is refused is answered as refused, with its row and why, once,
+    /// and kept, asked for nothing, until the session decides: let go of, the session holds no
+    /// port. The CONTROL is a port whose stack says it listens when it is kept, which is never
+    /// asked where it stands again: its stack's later word is not read as a refusal of its open.
+    /// Turned red by a refused port answered as idle or broken, which the session would not judge,
+    /// or asked again before the session decides, and by a listening port asked again.
     #[cfg(feature = "listen")]
     #[test]
-    fn a_port_whose_open_is_refused_is_let_go_of_and_answered_refused() {
+    fn a_port_whose_open_is_refused_is_answered_refused_and_kept_until_let_go_of() {
         let open = Rc::new(Cell::new(PortOpen::UnderWay));
         let (mut faces, asked) = late_port(&open);
         open.set(PortOpen::Refused(LinkOpenError::Refused));
@@ -7913,6 +8067,13 @@ mod tests {
             faces.accept_at(0),
             Some(Accepted::Refused(0, LinkOpenError::Refused))
         ));
+        assert!(
+            matches!(faces.accept_at(0), Some(Accepted::Idle)),
+            "answered once, then asked for nothing"
+        );
+        assert!(faces.listens(), "kept until the session decides");
+        assert!(!faces.links.ports_listening());
+        faces.links.let_go_port(0);
         assert!(faces.accept_at(0).is_none(), "the port is let go of");
         assert!(!faces.listens());
         assert_eq!(asked.get(), 0);
@@ -7923,6 +8084,56 @@ mod tests {
         assert!(matches!(faces.accept_at(0), Some(Accepted::Idle)));
         assert_eq!(asked.get(), 1, "CONTROL: a port that listened is asked");
         assert!(faces.listens());
+    }
+
+    /// A port refused after the session listened on it and listened on again at a time is due
+    /// then and not before, asked for nothing meanwhile, and the port the stack gives for it takes
+    /// its place, keeping its pace while its open is under way and letting it go once it listens.
+    /// The CONTROL is the port's place: one port the whole time. Turned red by a port listened on
+    /// again pushed beside the refused one, a pace let go of before the port listens, a port due
+    /// before its time, one asked for a connection while it waits, and one that has the session
+    /// stepped at once while it waits (`ports_to_ask` answering for it).
+    #[cfg(feature = "listen")]
+    #[test]
+    fn a_port_listened_on_again_is_due_at_its_time_and_takes_the_refused_ones_place() {
+        let open = Rc::new(Cell::new(PortOpen::UnderWay));
+        let (mut faces, asked) = late_port(&open);
+        open.set(PortOpen::Refused(LinkOpenError::Refused));
+        assert!(matches!(faces.accept_at(0), Some(Accepted::Refused(0, _))));
+        assert_eq!(faces.links.port_pace(0), None, "refused for the first time");
+        let pace = RetryPace::from(wz_session_core::link_life::OpenRetry::Endless, 0);
+        faces.links.listen_again_at(0, pace, 100);
+        assert_eq!(faces.links.port_due_again(99), None);
+        assert_eq!(faces.links.port_due_again(100), Some(0));
+        assert_eq!(faces.links.ports_again_us(), Some(100));
+        assert!(
+            !faces.ports_to_ask(),
+            "a port to listen on again is due at its time, not at every step"
+        );
+        assert!(matches!(faces.accept_at(0), Some(Accepted::Idle)));
+        assert_eq!(
+            asked.get(),
+            0,
+            "no connection is asked of a port that waits"
+        );
+
+        open.set(PortOpen::UnderWay);
+        faces
+            .listen(
+                Locator::tcp(core::net::SocketAddr::from(([127, 0, 0, 1], 7447))),
+                None,
+            )
+            .expect("the port is listened on again");
+        assert!(
+            faces.accept_at(1).is_none(),
+            "CONTROL: one port the whole time"
+        );
+        assert_eq!(faces.links.port_due_again(u64::MAX), None);
+        assert_eq!(faces.links.port_pace(0), Some(pace), "kept while under way");
+        open.set(PortOpen::Listening);
+        assert!(matches!(faces.accept_at(0), Some(Accepted::Idle)));
+        assert_eq!(asked.get(), 1, "the port that listens is asked");
+        assert_eq!(faces.links.port_pace(0), None, "let go of once it listens");
     }
 
     /// A wake beside the links joins the wait they make, after them; a sleep to the next dial

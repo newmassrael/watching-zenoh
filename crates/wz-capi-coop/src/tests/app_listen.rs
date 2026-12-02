@@ -78,9 +78,10 @@ fn a_listener_at_the_builds_limits_opens_over_the_programs_transport() {
 mod under_way {
     use wz_capi_port::{SessionDrive, StepRefused};
     use wz_session_core::app_link_table::ProgramEvent;
+    use wz_session_core::link_life::OpenRetry;
 
     use super::*;
-    use crate::OpenPersistence;
+    use crate::{OpenError, OpenPersistence};
 
     /// The seed the tests of a port under way run on.
     const SEED: u64 = 0x5eed_a11e;
@@ -96,42 +97,76 @@ mod under_way {
     /// The port whose open the program of [`Late`] keeps under way; every other is up at once.
     const LATE: &str = "127.0.0.1:7447";
 
-    /// Each port the program of [`Late`] was asked to open, by its locator.
+    /// An endpoint to dial, which the program of [`Late`] refuses.
+    const UNREACHED: &str = "tcp/127.0.0.1:7500";
+
+    /// What the program of [`Late`] was asked: each link to open, by its locator, and, where
+    /// the session joins groups, each link something was sent on.
     #[derive(Default)]
-    struct Asked(Mutex<Vec<(LinkHandle, String)>>);
+    struct Asked {
+        opens: Mutex<Vec<(LinkHandle, String)>>,
+        #[cfg(feature = "group")]
+        sent: Mutex<Vec<LinkHandle>>,
+    }
 
     impl Asked {
-        /// The handle of the port the program was asked to open for `locator`.
+        /// The handle of the last link the program was asked to open for `locator`.
         fn port(&self, locator: &str) -> LinkHandle {
-            self.0
+            self.opens
                 .lock()
                 .unwrap()
                 .iter()
+                .rev()
                 .find(|(_, asked)| asked == locator)
                 .map(|(handle, _)| *handle)
                 .expect("the program was asked to open the port")
         }
+
+        /// How many times the program was asked to open a link for `locator`.
+        fn opens(&self, locator: &str) -> usize {
+            self.opens
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(_, asked)| asked == locator)
+                .count()
+        }
+
+        /// Whether the session sent anything on `link`.
+        #[cfg(feature = "group")]
+        fn sent_on(&self, link: LinkHandle) -> bool {
+            self.sent.lock().unwrap().contains(&link)
+        }
     }
 
-    /// A program that answers the open of a port on [`LATE`] as under way, to be reported at a
-    /// later step, takes every other link at once, and writes whatever is sent.
+    /// A program that answers the open of a port on [`LATE`] and the join of a group as under
+    /// way, to be reported at a later step, refuses every dial, takes every other link at once,
+    /// and writes whatever is sent.
     struct Late(Arc<Asked>);
 
     impl AppPort for Late {
         fn open(&self, link: LinkHandle, kind: AppLinkKind, locator: &str) -> ProgramOpen {
-            self.0 .0.lock().unwrap().push((link, locator.to_owned()));
-            let port = matches!(
-                kind,
+            self.0
+                .opens
+                .lock()
+                .unwrap()
+                .push((link, locator.to_owned()));
+            match kind {
                 AppLinkKind::StreamListen | AppLinkKind::DatagramListen
-            );
-            if port && locator.ends_with(LATE) {
-                ProgramOpen::Pending
-            } else {
-                ProgramOpen::Up
+                    if !locator.ends_with(LATE) =>
+                {
+                    ProgramOpen::Up
+                }
+                AppLinkKind::StreamListen | AppLinkKind::DatagramListen | AppLinkKind::Group => {
+                    ProgramOpen::Pending
+                }
+                _ => ProgramOpen::Refused,
             }
         }
 
         fn send(&self, _link: LinkHandle, bytes: &[u8]) -> ProgramSend {
+            #[cfg(feature = "group")]
+            self.0.sent.lock().unwrap().push(_link);
             ProgramSend::Wrote(bytes.len())
         }
 
@@ -163,6 +198,19 @@ mod under_way {
         (transport, asked, word)
     }
 
+    /// A session the application drives, over the simulated world's clock.
+    type Held = crate::EngineHold<CoopEngine<crate::tests::AppLinks, crate::tests::sim::SetClock>>;
+
+    /// A session opened with `config` over a bound transport.
+    fn open_with(
+        sim: &Sim,
+        transport: &Arc<AppTransport>,
+        config: CoopConfig,
+    ) -> Result<Held, OpenError> {
+        let links = app_links(SessionTransport::new(Arc::clone(transport), &config.limits));
+        CoopEngine::open(links, sim.clock(), sim.entropy(), config)
+    }
+
     /// A session that listens on `listen`, with `persistence`, over a bound transport: opened
     /// with its late port under way, which a failed open would have refused.
     fn open_listening(
@@ -170,14 +218,13 @@ mod under_way {
         transport: &Arc<AppTransport>,
         listen: Vec<String>,
         persistence: OpenPersistence,
-    ) -> crate::EngineHold<CoopEngine<crate::tests::AppLinks, crate::tests::sim::SetClock>> {
+    ) -> Held {
         let config = CoopConfig {
             listen,
             persistence,
             ..client_config()
         };
-        let links = app_links(SessionTransport::new(Arc::clone(transport), &config.limits));
-        match CoopEngine::open(links, sim.clock(), sim.entropy(), config) {
+        match open_with(sim, transport, config) {
             Ok(engine) => engine,
             Err(refused) => panic!("a port under way refused the open: {refused:?}"),
         }
@@ -186,9 +233,10 @@ mod under_way {
     /// A port of each kind (`udp/` with the udp listener) the program reports listening only after
     /// the open returned: the open returns with it under way and a step lets it be, a step after the
     /// program reports it up keeps it, and a connection the program accepts on it is taken by the next
-    /// step. Turned red by an open that refuses a port under way (`open_port` waiting as `open_link`
-    /// does), and by a port asked for no connection once it listens (`LinkSupervisor::accept_at`
-    /// never marking it listening).
+    /// step; the port is listed as listening only once it listens. Turned red by an open that
+    /// refuses a port under way (`open_port` waiting as `open_link` does), by a port asked for no
+    /// connection once it listens (`LinkSupervisor::accept_at` never marking it listening), and by
+    /// a port under way listed as listening (`LinkSupervisor::port_listens` answering for it).
     #[test]
     fn a_port_reported_up_after_the_open_listens_and_takes_a_connection() {
         for &(scheme, remote) in SCHEMES {
@@ -206,7 +254,10 @@ mod under_way {
                 Ok(()),
                 "{scheme}: under way"
             );
-            assert_eq!(engine.listening(), core::slice::from_ref(&late));
+            assert!(
+                engine.listening().is_empty(),
+                "{scheme}: a port under way does not listen yet"
+            );
             let port = asked.port(&late);
             transport.event(port, ProgramEvent::Connected).unwrap();
             assert_eq!(
@@ -214,6 +265,7 @@ mod under_way {
                 Ok(()),
                 "{scheme}: listening"
             );
+            assert_eq!(engine.listening(), core::slice::from_ref(&late));
             transport.accepted(port, remote).unwrap();
             assert!(
                 !transport.with(|table| table.rests()),
@@ -272,9 +324,10 @@ mod under_way {
     /// A port the open does not require, which the program reports failed after the open returned,
     /// is passed over while the session holds another port, which it goes on listening on; with no
     /// other port, endpoint or group left the session ends, as an open with nothing to open fails.
-    /// The CONTROL is the two ports listened on before the report. Turned red by a port not required
-    /// that ends the session it leaves a port to (`Core::port_refused` reading the requirement
-    /// alone), and by one that leaves the session with nothing to open and running.
+    /// The CONTROL is the port up at once, the one listed as listening while the other is under
+    /// way. Turned red by a port not required that ends the session it leaves a port to
+    /// (`Core::judge_ports` reading the requirement alone), by one that leaves the session with
+    /// nothing to open and running, and by a port under way listed as listening.
     #[test]
     fn a_port_not_required_that_fails_after_the_open_is_passed_over_while_another_stands() {
         let not_required = OpenPersistence {
@@ -293,8 +346,8 @@ mod under_way {
         );
         assert_eq!(
             engine.listening(),
-            [late.clone(), other.clone()],
-            "CONTROL: both ports"
+            core::slice::from_ref(&other),
+            "CONTROL: the port up at once listens, the one under way not yet"
         );
         transport
             .event(asked.port(&late), ProgramEvent::Closed)
@@ -318,6 +371,224 @@ mod under_way {
             Err(StepRefused::Closed),
             "a session left with nothing to open ends"
         );
+        drop(engine);
+        transport.release_drive(word);
+    }
+
+    /// A port the open requires, which the program reports failed after the open returned, is
+    /// listened on again at the pace of the open's persistence (`OpenPersistence::listen`), as
+    /// the open retries a port it could not listen on: not before the first wait, again after it,
+    /// and listening once the program reports the port listened on again up. A retry whose bound
+    /// passes lets the port go, which ends the session that required it. The CONTROL is the step
+    /// before the first wait is over, which asks the program nothing. Turned red by a refused port
+    /// judged at once whatever the retry (`Core::port_refused_at` letting it go), by a pace counted
+    /// anew at each refusal (`LinkSupervisor::port_pace` not kept), whose bound would never pass,
+    /// and by a port listened on again before its time or never (`LinkSupervisor::port_due_again`,
+    /// the port's time left out of the session's dues).
+    #[test]
+    fn a_port_refused_after_the_open_is_listened_on_again_at_the_opens_pace() {
+        let sim = Sim::new(SEED);
+        let (transport, asked, word) = bound_transport();
+        let late = format!("tcp/{LATE}");
+        let retried = |ms| OpenPersistence {
+            listen: OpenRetry::For { ms },
+            ..OpenPersistence::default()
+        };
+        let engine = open_listening(&sim, &transport, vec![late.clone()], retried(1_000));
+        transport
+            .event(asked.port(&late), ProgramEvent::Closed)
+            .unwrap();
+        assert_eq!(
+            SessionDrive::step_once(&*engine, 0),
+            Ok(()),
+            "a port to listen on again does not end the session"
+        );
+        sim.advance_ms(99);
+        assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
+        assert_eq!(asked.opens(&late), 1, "CONTROL: not before the first wait");
+        sim.advance_ms(1);
+        assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
+        assert_eq!(
+            asked.opens(&late),
+            2,
+            "listened on again after the first wait"
+        );
+        assert!(engine.listening().is_empty(), "under way again");
+        transport
+            .event(asked.port(&late), ProgramEvent::Connected)
+            .unwrap();
+        assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
+        assert_eq!(engine.listening(), core::slice::from_ref(&late));
+        drop(engine);
+        transport.release_drive(word);
+
+        // A bound of 150 ms: a wait of 100 ms, then the 50 ms left of it, then none.
+        let (transport, asked, word) = bound_transport();
+        let engine = open_listening(&sim, &transport, vec![late.clone()], retried(150));
+        for (wait_ms, opens) in [(100, 2), (50, 3)] {
+            transport
+                .event(asked.port(&late), ProgramEvent::Closed)
+                .unwrap();
+            assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
+            sim.advance_ms(wait_ms);
+            assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
+            assert_eq!(asked.opens(&late), opens, "after {wait_ms} ms");
+        }
+        transport
+            .event(asked.port(&late), ProgramEvent::Closed)
+            .unwrap();
+        assert_eq!(
+            SessionDrive::step_once(&*engine, 0),
+            Err(StepRefused::Closed),
+            "the retry is over and the port was required"
+        );
+        drop(engine);
+        transport.release_drive(word);
+    }
+
+    /// A session that dials an endpoint no one answers and holds a port the program reports only
+    /// later: the open rests the dial on the port while it is under way, and does not count it as
+    /// listening, so an open told to reach its endpoints fails as unreachable, not as partial
+    /// connectivity. Once the port is refused and let go of, the rest ends with it, and the
+    /// session, with nothing left, ends at the step that heard it. The CONTROL is the same port
+    /// reported up, which keeps the session listening, and a port up at once, with which the open
+    /// told to reach its endpoints fails as partial connectivity. Turned red by a rest given only
+    /// for a port that listens (`Core::rest_or_require` reading `ports_listening`), by a
+    /// partial connectivity read off a port under way, and by a rested dial counted as standing
+    /// once no port is left (`Core::judge_ports` not asking `end_when_unreached`).
+    #[test]
+    fn a_dial_rests_on_a_port_under_way_until_the_port_is_refused() {
+        let sim = Sim::new(SEED);
+        let late = format!("tcp/{LATE}");
+        let dialling = |listen: Vec<String>, connect_required| CoopConfig {
+            endpoints: vec![UNREACHED.to_owned()],
+            listen,
+            persistence: OpenPersistence {
+                listen_required: false,
+                connect_required,
+                ..OpenPersistence::default()
+            },
+            ..client_config()
+        };
+        for (report, ends) in [
+            (ProgramEvent::Connected, false),
+            (ProgramEvent::Closed, true),
+        ] {
+            let (transport, asked, word) = bound_transport();
+            let engine = match open_with(&sim, &transport, dialling(vec![late.clone()], false)) {
+                Ok(engine) => engine,
+                Err(refused) => panic!("the dial rests on the port under way: {refused:?}"),
+            };
+            assert!(engine.listening().is_empty(), "{report:?}: under way");
+            transport.event(asked.port(&late), report).unwrap();
+            let stepped = SessionDrive::step_once(&*engine, 0);
+            if ends {
+                assert_eq!(stepped, Err(StepRefused::Closed), "nothing is left");
+            } else {
+                assert_eq!(stepped, Ok(()), "CONTROL: the port listens");
+                assert_eq!(engine.listening(), core::slice::from_ref(&late));
+                assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
+            }
+            drop(engine);
+            transport.release_drive(word);
+        }
+
+        let (transport, _, word) = bound_transport();
+        assert!(
+            matches!(
+                open_with(&sim, &transport, dialling(vec![late.clone()], true)),
+                Err(OpenError::Unreachable(_))
+            ),
+            "a port under way does not listen yet"
+        );
+        transport.release_drive(word);
+        let (transport, _, word) = bound_transport();
+        let up = "tcp/127.0.0.1:7448".to_owned();
+        assert!(
+            matches!(
+                open_with(&sim, &transport, dialling(vec![up], true)),
+                Err(OpenError::PartialConnectivity)
+            ),
+            "CONTROL: a port that listens makes the miss partial"
+        );
+        transport.release_drive(word);
+    }
+
+    /// A session that joins a group, opened with a config that joins it and joins it again a
+    /// second after it is lost.
+    #[cfg(feature = "group")]
+    fn open_joining(sim: &Sim, transport: &Arc<AppTransport>) -> Held {
+        let config = CoopConfig {
+            redial_ms: Some(1_000),
+            ..crate::tests::group_stack::member_config(1, crate::tests::group_stack::GROUP)
+        };
+        match open_with(sim, transport, config) {
+            Ok(engine) => engine,
+            Err(refused) => panic!("a join under way refused the open: {refused:?}"),
+        }
+    }
+
+    /// A group whose join the program reports only after the open returned: the open returns with
+    /// it under way, and no session is seated on it, so nothing is sent to it, until the program
+    /// reports it joined; the step after that sends the group the join's first JOIN. Turned red by
+    /// an open that fails on a join under way (`open_port` waiting as `open_link` does for a
+    /// group), and by a session seated on a join under way (`GroupFace::take_seat` not asking
+    /// `join_under_way`), whose link is not open and which ends at its first step.
+    #[cfg(feature = "group")]
+    #[test]
+    fn a_group_reported_joined_after_the_open_is_sent_its_join_then() {
+        let sim = Sim::new(SEED);
+        let (transport, asked, word) = bound_transport();
+        let engine = open_joining(&sim, &transport);
+        let group = asked.port(crate::tests::group_stack::GROUP);
+        for _ in 0..3 {
+            assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
+        }
+        assert!(
+            !asked.sent_on(group),
+            "nothing is sent to a group not joined yet"
+        );
+        transport.event(group, ProgramEvent::Connected).unwrap();
+        assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
+        assert!(asked.sent_on(group), "the join's first JOIN");
+        drop(engine);
+        transport.release_drive(word);
+    }
+
+    /// A group whose join the program reports failed after the open returned is read as a group
+    /// whose link was lost: the session goes on, and joins the group again once its redial is over,
+    /// not before; the join again is under way in turn, and joined once the program reports it.
+    /// Nothing is ever sent on the refused join. The CONTROL is the step before the redial is
+    /// over, which asks the program nothing. Turned red by a refused join that ends the session or
+    /// is never joined again (the refused seat kept from its session, `GroupFace::take_seat`
+    /// holding back a refused join as one under way).
+    #[cfg(feature = "group")]
+    #[test]
+    fn a_group_join_refused_after_the_open_is_joined_again_at_the_redial() {
+        let group_at = crate::tests::group_stack::GROUP;
+        let sim = Sim::new(SEED);
+        let (transport, asked, word) = bound_transport();
+        let engine = open_joining(&sim, &transport);
+        let refused = asked.port(group_at);
+        transport.event(refused, ProgramEvent::Closed).unwrap();
+        for _ in 0..2 {
+            assert_eq!(
+                SessionDrive::step_once(&*engine, 0),
+                Ok(()),
+                "the session goes on"
+            );
+        }
+        sim.advance_ms(999);
+        assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
+        assert_eq!(asked.opens(group_at), 1, "CONTROL: not before the redial");
+        sim.advance_ms(1);
+        assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
+        assert_eq!(asked.opens(group_at), 2, "joined again at the redial");
+        let again = asked.port(group_at);
+        transport.event(again, ProgramEvent::Connected).unwrap();
+        assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
+        assert!(asked.sent_on(again), "the join again's first JOIN");
+        assert!(!asked.sent_on(refused), "nothing on the refused join");
         drop(engine);
         transport.release_drive(word);
     }

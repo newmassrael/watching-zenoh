@@ -3843,12 +3843,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     pub(super) fn open_links(&self, until: OpenUntil) -> Result<(), OpenError> {
         let mut held = self.direct.dial().hold_slot();
         let slot = &mut held.0;
-        let listening = {
+        {
             let mut core = self.core.lock_called();
             let core = &mut core.0;
             #[cfg(feature = "key-set-closed")]
             core.install_key_gates();
-            let listening = core.open_ports()?;
+            core.open_ports()?;
             // Each group's row is made before its place takes the group's record, where the
             // tables take their memory on use (`Self::make_row`).
             core.join_groups(|core, at| {
@@ -3863,8 +3863,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             for group in core.transport.groups() {
                 self.direct.hold_group(group.at());
             }
-            listening
-        };
+        }
         // Each group's first step sends its first JOIN, with the session let go of as a read
         // steps it; a group whose link did not open fails the open.
         #[cfg(feature = "group")]
@@ -3892,7 +3891,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             }
             // An open that no endpoint answers ends once its retry is over, unless its face rests
             // (`Core::rest_or_require`).
-            let partial = core.rest_or_require(listening);
+            let partial = core.rest_or_require();
             let now_us = core.now_us();
             self.drive_link(face, core, slot, LinkInput::Open, now_us, &mut debt)
                 .map_err(|why| dial_refusal(why, partial))?;
@@ -5850,8 +5849,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             replays,
             brought_up,
             end,
+            // A port whose time to be listened on again came is listened on where ports are asked.
             #[cfg(feature = "listen")]
-            accepts: core.transport.links.ports_to_ask(),
+            accepts: core.transport.links.ports_to_ask()
+                || core.transport.links.port_due_again(now_us).is_some(),
             #[cfg(feature = "listen")]
             besides: core.besides_due().is_some(),
             #[cfg(feature = "listen")]
@@ -6419,25 +6420,32 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// Take the connections that wait on the ports the session listens on, each as a face of its
     /// own: a free row of the face table under the session's lock (`Core::take_face`), then the
     /// link's session made in that row's place (`Self::take_link`). Called with no face's slot
-    /// held. A connection the session takes no face for is closed unread. A port whose open under
-    /// way was refused is judged as the open judges one (`Core::port_refused`): `Err` when that
-    /// ends the session, which a handle reads closed from then on.
+    /// held. A connection the session takes no face for is closed unread. The ports whose time to
+    /// be listened on again came are listened on first (`Core::listen_again`). A port whose open
+    /// under way was refused is judged as the open judges one (`Core::port_refused`): `Err` when
+    /// that ends the session, which a handle reads closed from then on.
     #[cfg(feature = "listen")]
     fn accept_links(&self) -> Result<(), SessionClosed> {
         let mut port = 0;
+        let mut again = true;
         loop {
             let (opened, endpoint, at) = {
                 let Some(mut held) = self.live() else {
                     return Ok(());
                 };
                 let core = &mut held.0;
+                let now_us = core.now_us();
+                if core::mem::take(&mut again) && core.listen_again(now_us).is_err() {
+                    self.end_with_links();
+                    return Err(SessionClosed);
+                }
                 let Some(taken) = core.transport.next_accepted(&mut port) else {
                     return Ok(());
                 };
                 let (opened, endpoint, row) = match taken {
                     Ok(taken) => taken,
                     Err(refused) => {
-                        if core.port_refused(refused).is_err() {
+                        if core.port_refused(refused, now_us).is_err() {
                             self.end_with_links();
                             return Err(SessionClosed);
                         }

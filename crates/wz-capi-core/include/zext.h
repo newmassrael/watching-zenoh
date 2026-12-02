@@ -2227,12 +2227,25 @@ z_result_t zext_session_step(const z_loaned_session_t *session,
  *   a listener   (stream or datagram) whose open the program answers
  *                WOULD_BLOCK is under way as a dial is: the open returns
  *                Z_OK, and the first step after the program reports it
- *                CONNECTED listens on it. The step that hears it CLOSED
- *                ends the session, and answers Z_ERR_SESSION_CLOSED as every
- *                step after it does, when the open required its listeners
+ *                CONNECTED listens on it. Until then it is not listed as
+ *                listening, and a dial no endpoint answers rests on it only
+ *                while it may still listen. A listener the program reports
+ *                CLOSED is opened again at the open's pace
+ *                (Z_CONFIG_LISTEN_TIMEOUT_KEY), each again a new open the
+ *                program answers; once that time is over, the step that
+ *                hears it ends the session, and answers
+ *                Z_ERR_SESSION_CLOSED as every step after it does, when the
+ *                open required its listeners
  *                (Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY, on by default) or
  *                nothing else is left to listen on, dial or join; otherwise
  *                the listener is passed over.
+ *   a group      whose join (ZEXT_LINK_GROUP) the program answers
+ *                WOULD_BLOCK is under way too: the open returns Z_OK, and
+ *                nothing is sent to the group before the program reports it
+ *                CONNECTED; the step after that sends its first JOIN. A join
+ *                reported CLOSED is a group whose link was lost: the session
+ *                goes on and joins it again after the redial time, as it
+ *                joins a group lost later.
  *   the thread   that called z_open is the session's drive thread. Every call
  *                the library makes into the program's transport (open, send,
  *                close, drained) is made on it, inside a call of the

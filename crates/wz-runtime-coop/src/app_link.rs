@@ -80,7 +80,8 @@ use wz_session_core::group_locator::{GroupLocator, UdpGroup};
 use wz_session_core::link::LostCause;
 
 use crate::group_transport::{
-    GroupBuffer, GroupReceive, GroupRx, GroupSend, GroupSource, GroupTransport, SplitGroup,
+    GroupBuffer, GroupOpen, GroupReceive, GroupRx, GroupSend, GroupSource, GroupTransport,
+    SplitGroup,
 };
 use crate::ip_link::{owned_open_opened, OwnedLink};
 use crate::ip_stack::heap_link;
@@ -506,11 +507,12 @@ fn open_link(
     }
 }
 
-/// Open a port of `kind` for `locator`: as [`open_link`] waits for a link, where a wait can see
-/// the program's answer. A bound transport's program says the port listens on the drive thread
-/// alone, after this call, so there the port is kept under way and its listener answers where
-/// its open stands at the session's steps ([`Port::opening`]), as a dial begun is asked
-/// (`PendingAppLink`); a port the program refused at once is refused.
+/// Open a port of `kind` for `locator`, a listener's or a group's: as [`open_link`] waits for a
+/// link, where a wait can see the program's answer. A bound transport's program says the port
+/// listens on the drive thread alone, after this call, so there the port is kept under way and its
+/// listener, or the group's receive, answers where its open stands at the session's steps
+/// ([`Port::answer`]), as a dial begun is asked (`PendingAppLink`); a port the program refused at
+/// once is refused.
 fn open_port(
     session: &SessionTransport,
     waits: &AppWaits,
@@ -553,14 +555,20 @@ impl Port {
     /// Where the port's open stands, for its listener ([`LinkListener::opening`]), which asks
     /// until it listens.
     fn opening(&self) -> PortOpen {
-        if !self.under_way {
-            return PortOpen::Listening;
-        }
-        match self.held.open_answer() {
+        match Self::answer(&self.held, self.under_way) {
             None => PortOpen::UnderWay,
             Some(Ok(())) => PortOpen::Listening,
             Some(Err(refused)) => PortOpen::Refused(refused),
         }
+    }
+
+    /// Where the open of the port `held` stands, kept under way by its open when `under_way`:
+    /// `None` until the program said how it went, and up at once for a port whose open waited.
+    fn answer(held: &Held, under_way: bool) -> Option<Result<(), LinkOpenError>> {
+        if !under_way {
+            return Some(Ok(()));
+        }
+        held.open_answer()
     }
 }
 
@@ -1364,6 +1372,9 @@ pub struct AppGroupTransport {
 /// The half of an [`AppGroupTransport`] that receives.
 pub struct AppGroupReceive {
     held: Option<Rc<Held>>,
+    /// Whether the join was kept under way by its open ([`open_port`]): asked of the program
+    /// until it said how it went.
+    under_way: bool,
     /// What each datagram the program hands in is copied into, and kept until the next receive so
     /// that a datagram asked to be kept is lent again whole: a buffer the session lent, as long
     /// as the group's batch, or one of the transport's own, room for the widest datagram, both
@@ -1403,17 +1414,16 @@ impl AppGroupTransport {
         rx: GroupBuffer,
     ) -> Result<Self, LinkOpenError> {
         let rx = GroupRx::of_heap(rx, DATAGRAM_MAX).ok_or(LinkOpenError::Exhausted)?;
-        let held = Rc::new(open_link(
-            transport,
-            waits,
-            AppLinkKind::Group,
-            locator,
-            bound,
-        )?);
+        // A join the program of a bound transport answers later is kept under way, and no session
+        // is seated on the group until its receive says it joined (`GroupReceive::opening`).
+        let Port { held, under_way } =
+            open_port(transport, waits, AppLinkKind::Group, locator, bound)?;
+        let held = Rc::new(held);
         Ok(Self {
             held: Some(Rc::clone(&held)),
             receive: Some(AppGroupReceive {
                 held: Some(held),
+                under_way,
                 rx,
                 len: 0,
                 lent_from: None,
@@ -1631,6 +1641,18 @@ impl GroupReceive for AppGroupReceive {
     // Asked once the group is left, when no receive copies into the buffer again.
     fn give_back_rx(&mut self) -> Option<ByteBuf> {
         self.rx.give_back()
+    }
+
+    // A half that let go of the group's link joins nothing.
+    fn opening(&self) -> GroupOpen {
+        let Some(held) = self.held.as_deref() else {
+            return GroupOpen::Refused;
+        };
+        match Port::answer(held, self.under_way) {
+            None => GroupOpen::UnderWay,
+            Some(Ok(())) => GroupOpen::Joined,
+            Some(Err(_)) => GroupOpen::Refused,
+        }
     }
 
     fn close(&mut self) {
@@ -4297,6 +4319,50 @@ mod tests {
         assert!(matches!(listener.accept(), Ok(None)), "CONTROL: none yet");
         transport.accepted(port, "tcp/198.51.100.3:50000").unwrap();
         assert!(matches!(listener.accept(), Ok(Some(_))));
+        transport.release_drive(word);
+    }
+
+    /// A group joined on a transport bound to the test's thread, its program answering the join
+    /// as under way: the join returns the group, which is not open and whose receive answers
+    /// under way until the program reports it, joined once it reports it up and refused once it
+    /// reports it closed. The CONTROL is the same join on a transport no thread drives, which
+    /// waits for the program's answer and so is joined from its join. Turned red by a join of a
+    /// bound transport opened through the wait of `open_link` (`join_bounded` dropping
+    /// `under_way`), and by a receive whose `opening` answers joined whatever the program said.
+    #[test]
+    fn a_group_join_of_a_bound_transport_is_kept_under_way_until_the_program_reports_it() {
+        let endpoint = "udp/239.7.7.7:7447#iface=lan7";
+        let (_, unbound) = transport();
+        let mut joined = AppLinks::new(session(&unbound, 64))
+            .open_group(endpoint, &group_of(endpoint))
+            .expect("CONTROL: a group joined at once");
+        assert_eq!(
+            joined.split_receive().map(|receive| receive.opening()),
+            Some(GroupOpen::Joined),
+            "CONTROL"
+        );
+
+        let (script, transport) = bindable();
+        let word = transport.bind_drive().expect("the test's thread binds");
+        let links = AppLinks::new(session(&transport, 64));
+        for (report, then, open) in [
+            (ProgramEvent::Connected, GroupOpen::Joined, true),
+            (ProgramEvent::Closed, GroupOpen::Refused, false),
+        ] {
+            script.opens.lock().unwrap().clear();
+            *script.open_answer.lock().unwrap() = Some(ProgramOpen::Pending);
+            let mut group = links
+                .open_group(endpoint, &group_of(endpoint))
+                .expect("a join under way is not refused");
+            let receive = group.split_receive().expect("the group's receive");
+            assert_eq!(receive.opening(), GroupOpen::UnderWay, "{report:?}");
+            assert!(!group.open(), "a group under way is not open");
+            transport
+                .event(port_of(&script, AppLinkKind::Group), report)
+                .unwrap();
+            assert_eq!(receive.opening(), then, "after {report:?}");
+            assert_eq!(group.open(), open, "after {report:?}");
+        }
         transport.release_drive(word);
     }
 }
