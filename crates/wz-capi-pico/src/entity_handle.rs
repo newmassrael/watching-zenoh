@@ -74,10 +74,10 @@ impl EntityHandle {
     }
 
     /// The session's engine: read by the entity id door (`unstable-api`), the set read back
-    /// (`switch-doors`) and the tests.
+    /// (`link-set-reads`) and the tests.
     #[cfg(any(
         feature = "unstable-api",
-        feature = "switch-doors",
+        feature = "link-set-reads",
         all(test, not(feature = "engine-tokio"), feature = "peer")
     ))]
     pub(crate) fn engine(&self) -> &EngineHold {
@@ -85,10 +85,10 @@ impl EntityHandle {
     }
 
     /// The entity's row: read by the entity id door (`unstable-api`), the set read back
-    /// (`switch-doors`) and the tests.
+    /// (`link-set-reads`) and the tests.
     #[cfg(any(
         feature = "unstable-api",
-        feature = "switch-doors",
+        feature = "link-set-reads",
         all(test, not(feature = "engine-tokio"), feature = "peer")
     ))]
     pub(crate) fn row(&self) -> EntityRow {

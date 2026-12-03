@@ -1038,8 +1038,9 @@ impl DeclaredKeyexpr {
     /// The set of links the key's declaration was told to ([`Self::declare_on`]), every link for
     /// one on no set; `None` for a key that holds no declaration. The set is kept wherever
     /// `switch-doors` is built: each engine it selects keeps sets in the session core's rows (the
-    /// cooperative engine's `link-sets`, the tokio engine's shared application half).
-    #[cfg(feature = "switch-doors")]
+    /// cooperative engine's `link-sets`, the tokio engine's shared application half). Read by the
+    /// door of `keyexpr-on-links` alone.
+    #[cfg(feature = "keyexpr-on-links")]
     pub(crate) fn link_set(&self) -> Option<LinkRestriction> {
         self.declaration.as_ref().map(|d| d.links.restriction())
     }

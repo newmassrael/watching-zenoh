@@ -557,7 +557,7 @@ pub(crate) struct ConfigState {
     /// The rows that give an entity declared with no set of links its set
     /// (`zext_config_entity_links`), borrowed from the program; they replace the rows the
     /// config's document states (`crate::link_table::LinkTable::of_config`).
-    #[cfg(feature = "switch-doors")]
+    #[cfg(feature = "entity-link-table")]
     pub(crate) entity_links: crate::link_table::LinkTable,
     /// The closed key set the program states (`zext_config_key_set`), its arrays borrowed from
     /// the program and judged whole when they were handed.
@@ -637,7 +637,7 @@ impl ConfigState {
             addr_of_mut!((*at).time_base).write(None);
             #[cfg(all(feature = "multi-thread", not(feature = "engine-tokio")))]
             addr_of_mut!((*at).drive).write(Default::default());
-            #[cfg(feature = "switch-doors")]
+            #[cfg(feature = "entity-link-table")]
             addr_of_mut!((*at).entity_links).write(crate::link_table::LinkTable::EMPTY);
             #[cfg(feature = "key-set-closed")]
             addr_of_mut!((*at).key_set).write(None);
@@ -660,7 +660,7 @@ impl ConfigState {
             time_base,
             #[cfg(all(feature = "multi-thread", not(feature = "engine-tokio")))]
             drive,
-            #[cfg(feature = "switch-doors")]
+            #[cfg(feature = "entity-link-table")]
             entity_links,
             #[cfg(feature = "key-set-closed")]
             key_set,
@@ -679,7 +679,7 @@ impl ConfigState {
         addr_of_mut!((*at).time_base).write(time_base.clone());
         #[cfg(all(feature = "multi-thread", not(feature = "engine-tokio")))]
         addr_of_mut!((*at).drive).write(*drive);
-        #[cfg(feature = "switch-doors")]
+        #[cfg(feature = "entity-link-table")]
         addr_of_mut!((*at).entity_links).write(entity_links.clone());
         #[cfg(feature = "key-set-closed")]
         addr_of_mut!((*at).key_set).write(*key_set);

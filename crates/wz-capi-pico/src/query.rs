@@ -1609,7 +1609,8 @@ impl PlainQueryable {
     /// The queryable's row, for a test that reads the set it was declared on.
     #[cfg(all(
         test,
-        feature = "switch-doors",
+        feature = "entity-link-table",
+        feature = "link-set-reads",
         not(feature = "engine-tokio"),
         feature = "peer",
         feature = "config-policy",

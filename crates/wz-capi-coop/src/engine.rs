@@ -18181,7 +18181,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// groups its set and the session's scope take it to ([`Reach`]). A group the filters do not
     /// ask, whose members declare nothing, has no peer that declared a match. `None` for a filter
     /// the session does not hold.
-    #[cfg(feature = "link-sets")]
+    #[cfg(feature = "filter-links")]
     fn filter_links_in(
         core: &Core<L, C>,
         published: Published<'_>,
@@ -19473,15 +19473,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
         Self::holds_back_in(&core.0, self.core.published(), id)
     }
 
-    // A build that numbers no link has no answer by link (`link-sets`).
-    #[cfg(feature = "link-sets")]
+    // A build without the answer by link (`filter-links`, over `link-sets`) has none.
+    #[cfg(feature = "filter-links")]
     fn write_filter_links(&self, id: FilterId) -> Option<wz_capi_port::FilterLinks> {
         let core = self.live()?;
         Self::filter_links_in(&core.0, self.core.published(), id)
     }
 
-    // Read off the row, which keeps the set only where the build keeps sets (`link-sets`).
-    #[cfg(feature = "link-sets")]
+    // Read off the row, which keeps the set only where the build keeps sets (`link-sets`), in a
+    // build that reads one back (`set-reads`).
+    #[cfg(feature = "set-reads")]
     fn entity_link_set(&self, row: EntityRow) -> Option<LinkRestriction> {
         let declared = DeclaredRow::from_bits(row.bits())?;
         let guard = self.live()?;
@@ -19500,7 +19501,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
         Self::token_state_in(&core.0, declared)
     }
 
-    #[cfg(feature = "link-sets")]
+    #[cfg(feature = "set-reads")]
     fn write_filter_link_set(&self, id: FilterId) -> Option<LinkRestriction> {
         let core = self.live()?;
         let row = tables(&core.0.session.app)

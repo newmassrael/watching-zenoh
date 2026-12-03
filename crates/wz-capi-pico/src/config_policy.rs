@@ -244,7 +244,7 @@ impl PolicyStatements {
 
     /// The rows the `zext/entity-links` of the document `zext_config_document` was handed
     /// states, which its door read; none when the config was handed no document.
-    #[cfg(all(feature = "config-document", feature = "switch-doors"))]
+    #[cfg(all(feature = "config-document", feature = "entity-link-table"))]
     pub(crate) fn document_entity_links(&self) -> &[crate::link_table::ReadRow] {
         &self.document.entity_links
     }
@@ -374,7 +374,7 @@ struct DocumentRows {
     key_ids: wz_session_core::shared_key_ids::KeyIdsAtOpen,
     owned_address: Option<[u8; 4]>,
     /// The rows `zext/entity-links` states, in its order: what `zext_config_entity_links` lends.
-    #[cfg(feature = "switch-doors")]
+    #[cfg(feature = "entity-link-table")]
     entity_links: alloc::vec::Vec<crate::link_table::ReadRow>,
 }
 
@@ -535,7 +535,7 @@ fn next_member<'t>(lex: &mut Lexer<'t>) -> Result<Option<Json5Str<'t>>, Refused>
 }
 
 /// Into a list whose `[` is next, when `depth` admits one more level, or `Refused`.
-#[cfg(all(feature = "config-document", feature = "switch-doors"))]
+#[cfg(all(feature = "config-document", feature = "entity-link-table"))]
 fn open_list(lex: &mut Lexer<'_>, depth: usize) -> Result<(), Refused> {
     if depth == 0 || lex.peek() != Some(b'[') {
         return Err(Refused);
@@ -545,7 +545,7 @@ fn open_list(lex: &mut Lexer<'_>, depth: usize) -> Result<(), Refused> {
 }
 
 /// Whether an open list has another element, `false` past its `]`.
-#[cfg(all(feature = "config-document", feature = "switch-doors"))]
+#[cfg(all(feature = "config-document", feature = "entity-link-table"))]
 fn next_element(lex: &mut Lexer<'_>) -> Result<bool, Refused> {
     lex.skip_trivia()?;
     match lex.peek() {
@@ -559,7 +559,7 @@ fn next_element(lex: &mut Lexer<'_>) -> Result<bool, Refused> {
 }
 
 /// Past an element's value: its `,`, or the list's `]`, which the next [`next_element`] reads.
-#[cfg(all(feature = "config-document", feature = "switch-doors"))]
+#[cfg(all(feature = "config-document", feature = "entity-link-table"))]
 fn after_element(lex: &mut Lexer<'_>) -> Result<(), Refused> {
     lex.skip_trivia()?;
     match lex.peek() {
@@ -574,7 +574,7 @@ fn after_element(lex: &mut Lexer<'_>) -> Result<(), Refused> {
 
 /// The slots of a row's set, a list of whole numbers below `LINK_SLOTS`, each once, as the one
 /// bit a slot the door is lent; `depth` is how deep the list may nest.
-#[cfg(all(feature = "config-document", feature = "switch-doors"))]
+#[cfg(all(feature = "config-document", feature = "entity-link-table"))]
 fn read_slots(lex: &mut Lexer<'_>, depth: usize) -> Result<u64, Refused> {
     use wz_session_core::link_restriction::LINK_SLOTS;
     open_list(lex, depth)?;
@@ -618,7 +618,7 @@ impl DocumentRows {
     const MEMBER_DEPTH: usize = caps::CONFIG_DOCUMENT_DEPTH - 1;
 
     /// How deep a member of the `zext` member may nest, two levels below the document's object.
-    #[cfg(any(feature = "shared-key-ids", feature = "switch-doors"))]
+    #[cfg(any(feature = "shared-key-ids", feature = "entity-link-table"))]
     const EXT_MEMBER_DEPTH: usize = caps::CONFIG_DOCUMENT_DEPTH - 2;
 
     /// Whether the document states nothing, so a config resolves as one handed none.
@@ -631,7 +631,7 @@ impl DocumentRows {
         #[cfg(feature = "shared-key-ids")]
         let stated =
             stated || self.key_ids != wz_session_core::shared_key_ids::KeyIdsAtOpen::default();
-        #[cfg(feature = "switch-doors")]
+        #[cfg(feature = "entity-link-table")]
         let stated = stated || !self.entity_links.is_empty();
         !stated
     }
@@ -672,7 +672,7 @@ impl DocumentRows {
             self.key_ids = Default::default();
         }
         self.owned_address = None;
-        #[cfg(feature = "switch-doors")]
+        #[cfg(feature = "entity-link-table")]
         {
             self.entity_links = alloc::vec::Vec::new();
         }
@@ -764,10 +764,10 @@ impl DocumentRows {
                 self.read_owned_address(lex)?;
             } else if name.eq_str("entity-links") {
                 first(&mut seen.entity_links)?;
-                #[cfg(feature = "switch-doors")]
+                #[cfg(feature = "entity-link-table")]
                 self.read_entity_links(lex)?;
                 // A build without the doors that give an entity its set refuses it by name.
-                #[cfg(not(feature = "switch-doors"))]
+                #[cfg(not(feature = "entity-link-table"))]
                 return Err(Refused);
             } else {
                 return Err(Refused);
@@ -783,7 +783,7 @@ impl DocumentRows {
     /// (`crate::link_table::ReadRow::judged`); a slot past the last a set names, a slot named
     /// twice, a member a row does not have or states twice, a row without either member, and a
     /// list nested deeper than the document's depth are refused too. A list of no row states none.
-    #[cfg(feature = "switch-doors")]
+    #[cfg(feature = "entity-link-table")]
     fn read_entity_links(&mut self, lex: &mut Lexer<'_>) -> Result<(), Refused> {
         // The list, each row and each row's slots: three levels from the member down.
         open_list(lex, Self::EXT_MEMBER_DEPTH)?;
@@ -1037,7 +1037,7 @@ pub unsafe extern "C" fn zext_config_profile(
 /// its `zext/policies`, its `zext/limits`, the limits of a session it states, and, in a build with
 /// the `shared-key-ids` capability, its `zext/key-ids`, the key ids every node shares, under what
 /// `zext_config_key_ids` and `zext_config_key_wire_form_for` state, and, in a build with the
-/// `switch-doors` capability, its `zext/entity-links`, the rows `zext_config_entity_links` is
+/// `entity-link-table` capability, its `zext/entity-links`, the rows `zext_config_entity_links` is
 /// lent, which rows the program lends replace. The rest of the document is not read, so the document a zenoh-c program opens with configures these sessions alike. A
 /// second call replaces the first. Text that is no JSON5 object, a `zext` member whose shape is
 /// refused (one that is not an object, a value that is not a string, a limit's value that is
@@ -1924,7 +1924,7 @@ mod tests {
     /// that drops the member (`read_entity_links`), takes a row the lent door refuses
     /// (`ReadRow::judged`), takes a slot twice or past the last (`read_slots`), or keeps what a
     /// refused document stated.
-    #[cfg(all(feature = "config-document", feature = "switch-doors"))]
+    #[cfg(all(feature = "config-document", feature = "entity-link-table"))]
     #[test]
     fn the_document_door_reads_entity_links_as_the_lent_rows_are_judged() {
         use crate::link_table::{LinkTable, ReadRow};
@@ -1992,7 +1992,7 @@ mod tests {
 
     /// A build without the doors that give an entity its set refuses a document that states
     /// `zext/entity-links`, by name, and keeps the config as it was.
-    #[cfg(all(feature = "config-document", not(feature = "switch-doors")))]
+    #[cfg(all(feature = "config-document", not(feature = "entity-link-table")))]
     #[test]
     fn the_document_door_refuses_entity_links_without_the_doors() {
         let mut config = Config::new();

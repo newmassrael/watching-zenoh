@@ -358,6 +358,17 @@ rx-callback-offload = []
 # unconditionally (`SharedSession`'s `*_on_links`, the options of a publish and a query), so this
 # feature only carries the capability's name, as `lifecycle-doors` does.
 switch-doors = []
+# The pico ABI's doors of a publish's retry (`wz-capi-pico/publish-retry`), a key declared on a set
+# of links (`keyexpr-on-links`), a write filter answered link by link (`matching-links`), an
+# entity's set read back (`link-set-reads`) and a config's table of sets (`entity-link-table`).
+# The model has each unconditionally (`SharedSession`'s `*_on_links`, `write_filter_links`,
+# `entity_link_set`, the options of a publish), so these features only carry the capabilities'
+# names.
+publish-retry = []
+keyexpr-on-links = []
+matching-links = []
+link-set-reads = []
+entity-link-table = []
 # Where a liveliness token stands with the peers of its links, the pico ABI's
 # `zext_liveliness_token_state`. The model keeps the record under `liveliness`
 # (`SharedSession::token_state`), so this feature only carries the capability's name.

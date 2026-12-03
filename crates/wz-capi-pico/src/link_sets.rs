@@ -122,6 +122,7 @@ unsafe fn admitted_on(zs: *const z_loaned_session_t, links: *const zext_link_set
 ///
 /// # Safety
 /// As `z_declare_keyexpr`; `links` must be null or a readable set.
+#[cfg(feature = "keyexpr-on-links")]
 #[no_mangle]
 pub unsafe extern "C" fn zext_declare_keyexpr_on_links(
     zs: *const z_loaned_session_t,
