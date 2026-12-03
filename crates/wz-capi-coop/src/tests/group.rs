@@ -726,7 +726,7 @@ fn a_batch_step_on_a_group_holds_the_group_rows_send_place() {
 /// another thread holds the place leaves only once that thread lets go of it. Turned red by a
 /// step whose own sends reach the group's stage with the row's place not held
 /// (`CoopEngine::step_group`, `group::SendsHost`).
-#[cfg(all(feature = "threads", feature = "std"))]
+#[cfg(all(feature = "threads", feature = "std", not(wz_one_lock)))]
 #[test]
 fn a_beacon_due_while_the_groups_place_is_held_leaves_once_it_is_let_go() {
     let network = Arc::new(Network::default());
@@ -761,7 +761,7 @@ fn a_beacon_due_while_the_groups_place_is_held_leaves_once_it_is_let_go() {
 /// taken, and the Close leaves once that holder lets go of it. Turned red by a leave whose stop's
 /// sends reach the group with the row's place not held (`CoopEngine::leave_group_rows`,
 /// `CoopEngine::leave_group_row`).
-#[cfg(all(feature = "threads", feature = "std"))]
+#[cfg(all(feature = "threads", feature = "std", not(wz_one_lock)))]
 #[test]
 fn a_close_leaves_the_group_through_its_rows_send_place() {
     use wz_session_core::wire_const::T_MID_CLOSE;
@@ -809,7 +809,7 @@ fn a_close_leaves_the_group_through_its_rows_send_place() {
 /// thread holds the place, the read waits there and no join again is made. Turned red by an end
 /// read, and a join again placed in the row, with the row's place not held
 /// (`CoopEngine::group_look`, `GroupFace::changes_send_half`).
-#[cfg(all(feature = "threads", feature = "std"))]
+#[cfg(all(feature = "threads", feature = "std", not(wz_one_lock)))]
 #[test]
 fn a_lost_groups_link_goes_and_the_group_is_joined_again_under_its_rows_send_place() {
     let network = Arc::new(Network::default());
@@ -1459,7 +1459,7 @@ mod asked {
     /// a reply sent past the held place, or one dropped or left queued once the place is free
     /// (`RowReplies`, `CoopEngine::drain_group_replies`), or by a step that waits for the place
     /// once a member's JOIN re-armed its due (`GroupPump::owes_sends`).
-    #[cfg(all(feature = "threads", feature = "std"))]
+    #[cfg(all(feature = "threads", feature = "std", not(wz_one_lock)))]
     #[test]
     fn a_final_owed_while_the_groups_place_is_held_leaves_once_it_is_let_go() {
         use std::sync::atomic::Ordering::Relaxed;

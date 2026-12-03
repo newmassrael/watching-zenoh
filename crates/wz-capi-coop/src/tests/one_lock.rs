@@ -86,7 +86,7 @@ fn a_links_step_in_the_one_lock_form_waits_for_the_session() {
 /// for the lock its own thread holds.
 #[test]
 fn a_callback_in_the_one_lock_form_finds_the_session_free() {
-    let router = Router::start(CatchAll::None);
+    let router = Router::start(CatchAll::Held);
     let engine = open(&router);
     let watched: Arc<OnceLock<EngineHandle<Engine>>> = Arc::default();
     let sent = Arc::new(Mutex::new(Vec::new()));

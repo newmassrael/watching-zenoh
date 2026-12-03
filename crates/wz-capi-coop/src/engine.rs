@@ -5467,6 +5467,7 @@ fn send_through<L: CoopLinks + 'static, C: ClockSource + 'static>(
 fn lends_no_link<C: ClockSource + 'static, D: ?Sized + DynSink>(tx: LinkTx<'_, C, D>) -> bool {
     tx.lends_no_link()
 }
+
 /// Ask `ask` of the link of the face whose record holds `wire` where the caller may hold none of
 /// the faces' places: the take that decides a publish (`CoopEngine::put_on_faces`) asks every
 /// face's link how it names the put's key while a leg of another put may hold that face's place,

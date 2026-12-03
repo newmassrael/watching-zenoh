@@ -604,7 +604,8 @@ fn the_sessions_message_reading_counts_what_its_link_received() {
     feature = "threads",
     feature = "std",
     debug_assertions,
-    not(any(feature = "listen", feature = "group"))
+    not(any(feature = "listen", feature = "group")),
+    not(wz_one_lock)
 ))]
 #[test]
 fn a_droppable_publish_behind_the_one_faces_held_send_place_is_dropped_at_once() {

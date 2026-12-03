@@ -8329,13 +8329,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// Run `held` while this thread holds the send place of the dial role's face, as a send holds
     /// it: what a test of a publish that finds that place held runs beside one. `None`, with
     /// `held` not run, while the place holds no link. Compiled where its test runs: a debug
-    /// build on `std`'s locks, which keeps the bar `held` runs under.
+    /// build on `std`'s locks, which keeps the bar `held` runs under, whose place is a lock of
+    /// its own (not the one-lock form's flag, which only the session's lock keeps).
     #[cfg(all(
         test,
         feature = "std",
         feature = "threads",
         debug_assertions,
-        not(any(feature = "listen", feature = "group"))
+        not(any(feature = "listen", feature = "group")),
+        not(wz_one_lock)
     ))]
     pub(crate) fn holding_the_dial_send_place<U>(&self, held: impl FnOnce() -> U) -> Option<U> {
         // SAFETY: the hold lends nothing of the link: no handle on a cell of it is made.
@@ -8388,13 +8390,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// place runs beside one. `None`, with `held` not run, while the session joined no group or
     /// the row's place holds no group's send part yet. `held` runs with no bar on a wait for a
     /// face's place, unlike `Self::holding_the_send_place_of`'s: it may ask another engine,
-    /// whose places this thread then takes as any caller's does.
+    /// whose places this thread then takes as any caller's does. Not in the one-lock form, whose
+    /// places are flags only the session's lock keeps.
     #[cfg(all(
         test,
         feature = "std",
         feature = "threads",
         feature = "group",
-        feature = "app-transport"
+        feature = "app-transport",
+        not(wz_one_lock)
     ))]
     pub(crate) fn holding_the_group_place<U>(&self, held: impl FnOnce() -> U) -> Option<U> {
         let (_, row) = self.direct.group_rows().next()?;
@@ -8407,7 +8411,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
 
     /// How many replies the groups' sessions queued while their rows' send places were held, read
     /// under the session's lock: what a test of a reply made while another holder has a group's
-    /// place waits for before it reads what went out.
+    /// place waits for before it reads what went out. Not in the one-lock form, where no other
+    /// thread holds a place.
     #[cfg(all(
         test,
         feature = "std",
@@ -8415,7 +8420,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         feature = "group",
         feature = "app-transport",
         feature = "query",
-        feature = "queryable"
+        feature = "queryable",
+        not(wz_one_lock)
     ))]
     pub(crate) fn group_replies_queued(&self) -> usize {
         self.live().map_or(0, |held| {

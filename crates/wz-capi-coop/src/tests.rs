@@ -5010,12 +5010,14 @@ mod open_turn;
 #[cfg(wz_one_lock)]
 mod one_lock;
 // A link placed while the last link's parts are owed to the dial role's send place: the place is
-// held by the test's thread, which only the direct form with threads keeps apart from the
-// session's lock; a lost link dialled again at once needs no departure told (`connectivity`).
+// held by the test's thread, which only the face locks' form keeps apart from the session's lock
+// (not the one-lock form's); a lost link dialled again at once needs no departure told
+// (`connectivity`).
 #[cfg(all(
     feature = "std",
     feature = "threads",
     debug_assertions,
+    not(wz_one_lock),
     not(any(feature = "listen", feature = "group", feature = "connectivity"))
 ))]
 mod owed_placement;
