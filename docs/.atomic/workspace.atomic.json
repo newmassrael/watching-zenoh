@@ -12696,6 +12696,24 @@
       "carry_forward_bullets": [
         "Steps L5a and L5b of the closed link set, the value records step S11.5r, and the one-lock lane D6 follow in the next landings."
       ]
+    },
+    "Round 4899": {
+      "decision_summary": "- Layer Qz's zephyr-app boot failed because the acceptor e2e's reactive peer stated a lease of 0 ms in its OpenSyn: on a board's clock the acceptor expired it and sent Close(EXPIRED) right after its OpenAck. The acceptor was right; the peer now states the same lease as the acceptor (LEASE_MS, 10 s), and the fixtures' OpenSyn takes a lease, the lease-0 form kept for the frozen-clock tests that use it.",
+      "changes_bullets": [
+        "crates/wz-session-wire-fixtures: craft_opensyn_wire_with_lease and a lease argument on fixed::opensyn, held equal for every VLE width of a u32 lease.",
+        "crates/wz-mcu-session-acceptor: LEASE_MS for both ends of the e2e; tests/host_acceptor_moving_clock_e2e.rs runs the e2e on a clock every read moves 1 ms on, guarded in Layer C1n.",
+        "deploy/zephyr-app: a failed run prints its report and how long it ran on the board clock."
+      ],
+      "verification_bullets": [
+        "Layer Qz on a build machine: zephyr-app, zephyr-tls-loopback, zephyr-admin-loopback and zephyr-admin-node all PASS; before the change zephyr-app printed Close(EXPIRED) (0x23 0x05) as the peer's third datagram after 180-530 ms.",
+        "Control: with the peer's lease set back to 0 the moving-clock test fails NotEstablished and the frozen-clock test passes; with the fix both pass. wz-mcu-session-acceptor and wz-session-wire-fixtures tests and clippy -D warnings pass."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "guarded_count_gate on main reports four count guards off (run-ci.sh qos 44/46, zid_hex 10/11, multicast 64/71 and 112/102) and the tokio access-acl legs not compiling; taken as the next round."
+      ]
     }
   },
   "inventory_entries": {
