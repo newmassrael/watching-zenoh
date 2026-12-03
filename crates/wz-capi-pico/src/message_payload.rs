@@ -578,7 +578,7 @@ pub extern "C" fn zext_message_payload_storage_size(fields: usize, bytes: usize)
 /// gravestone on success and, on `_Z_ERR_CONFIG_INVALID_VALUE`, why: `message` names no message of
 /// the schema, or the storage is shorter than its size.
 ///
-/// Returns `Z_OK`; `Z_ERR_INVALID` for a message the catalog does not have; `Z_EINVAL` for a name
+/// Returns `Z_OK`; `Z_EINVAL` for a message the catalog does not have; `Z_EINVAL` for a name
 /// that is not UTF-8; `_Z_ERR_CONFIG_INVALID_VALUE` for a name the schema has no message of, a
 /// storage shorter than `zext_message_payload_storage_size` gives, or a size that overflows;
 /// `Z_ERR_NULL` for a null `this_`, `catalog`, `schema`, `message` or `options`, a null storage

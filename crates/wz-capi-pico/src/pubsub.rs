@@ -52,7 +52,7 @@ use crate::keyexpr::{declared_of, keyexpr_str, wire_key_of, DeclaredKeyexpr};
 use crate::option_fields::unstable_option_fields;
 use crate::publication::{DoorNode, WriteStatements};
 use crate::result::{
-    ZResult, Z_EINVAL, Z_ERR_GENERIC, Z_ERR_INVALID, Z_ERR_NULL, Z_ERR_SESSION_CLOSED,
+    ZResult, Z_EINVAL, Z_ERR_GENERIC, Z_ERR_NULL, Z_ERR_SESSION_CLOSED,
     Z_ERR_TIMESTAMP_GENERATION_FAILED, Z_ERR_TRANSPORT_NOT_AVAILABLE, Z_ERR_TRANSPORT_TX_FAILED,
     Z_OK,
 };
@@ -1797,7 +1797,7 @@ impl PlainPublisher {
     /// is declared with, the loan of its key, its id and the plain way a put that brings nothing
     /// of its own is sent, worked out from `declared`, which is let go of once read; the QoS and
     /// the encoding's packed id are the publisher's own ([`PublisherBits`]). Refused, nothing is
-    /// declared: an encoding whose packed id the bits cannot hold with `Z_ERR_INVALID`.
+    /// declared: an encoding whose packed id the bits cannot hold with `Z_EINVAL`.
     ///
     /// `existing` is the caller's own key when it is already a declaration (`declared_of`), which
     /// is shared rather than declared again.
@@ -1812,7 +1812,7 @@ impl PlainPublisher {
         let engine = session.engine;
         let encoding = declared.encoding.as_ref().map(OwnedEncoding::view);
         let bits = PublisherBits::of(declared.levels, encoding.map(|encoding| encoding.packed_id))
-            .ok_or(Z_ERR_INVALID)?;
+            .ok_or(Z_EINVAL)?;
         let (filter, entity) = crate::write_filter::declare_filtered(
             session,
             FilterPlane::Subscribers,
@@ -2105,7 +2105,7 @@ impl PlainPublisher {
             }
             // The encoding's id fitted the word when the publisher was declared, and the levels
             // fit their nine bits whatever they are, so the word always holds them.
-            let bits = PublisherBits::of(levels, seen.encoding()).ok_or(Z_ERR_INVALID)?;
+            let bits = PublisherBits::of(levels, seen.encoding()).ok_or(Z_EINVAL)?;
             // Whether its session lets a publish state a retry stands for the session's life.
             #[cfg(feature = "publish-retry")]
             let bits = bits.admitting_retry(seen.admits_retry());
@@ -3757,7 +3757,7 @@ unsafe fn session_write(
         }
         stated.apply(&mut opts);
         let Some(ke) = keyexpr_str(keyexpr) else {
-            return Z_ERR_INVALID;
+            return Z_EINVAL;
         };
         if let Err(code) = crate::keyexpr::written_key(ke) {
             return code;
@@ -6236,7 +6236,7 @@ mod tests {
     #[cfg(feature = "link-peer")]
     #[test]
     fn a_sample_and_its_clone_name_the_link_peer() {
-        use crate::result::{ZEXT_ERR_UNSUPPORTED, Z_ERR_INVALID, Z_OK};
+        use crate::result::{ZEXT_ERR_NOT_FOUND, ZEXT_ERR_UNSUPPORTED, Z_OK};
         let node = wz_session_core::session_zid::SessionZid::new(&[0xc1; 4]).expect("a zid");
         let read = |loaned: *const z_loaned_sample_t| {
             let mut out = crate::zid::z_id_t { id: [0; 16] };
@@ -6247,7 +6247,7 @@ mod tests {
         let mut id = [0u8; 16];
         id[..4].copy_from_slice(&[0xc1; 4]);
         let (named, none) = if crate::link_peer::CARRIED {
-            ((Z_OK, id), Z_ERR_INVALID)
+            ((Z_OK, id), ZEXT_ERR_NOT_FOUND)
         } else {
             ((ZEXT_ERR_UNSUPPORTED, [0; 16]), ZEXT_ERR_UNSUPPORTED)
         };

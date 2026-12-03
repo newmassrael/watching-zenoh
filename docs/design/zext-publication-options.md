@@ -105,7 +105,7 @@ Each door is its upstream twin when `publication` is NULL, and otherwise:
   that reaches it, not to a multicast group, not to the session's own subscribers. A node no
   established link reaches is sent nothing and the door answers `Z_OK` with outcome
   `ZEXT_SEND_NO_ROUTE`, read when the write is made; the write is never widened to the others, as
-  `zext_get_to_peer` never widens a get. An all-zero id is `Z_ERR_INVALID`. The session's
+  `zext_get_to_peer` never widens a get. An all-zero id is `Z_EINVAL`. The session's
   `targeted-publication` policy admits it (`ZEXT_ERR_POLICY_OFF` while it is off; section 6). A
   publisher's write is refused a destination with `ZEXT_ERR_UNSUPPORTED`: a publisher's reach is
   what its write filter counts and its matching listeners report, fixed when it is declared (below,
@@ -167,7 +167,7 @@ alone, so its matching status says whether the node it writes to wants the key. 
 remote (`allowed_destination` reads back `Z_LOCALITY_REMOTE`), since no node is the session's own;
 options declaring it `Z_LOCALITY_SESSION_LOCAL` are `Z_EINVAL`. It is admitted by the session's
 `targeted-publication` policy (`ZEXT_ERR_POLICY_OFF` while it is off), an all-zero id is
-`Z_ERR_INVALID`, and a refused declaration leaves `publisher` null with the options' moved
+`Z_EINVAL`, and a refused declaration leaves `publisher` null with the options' moved
 encoding spent, as `z_declare_publisher` spends it. The node is held in the publisher's write
 filter row (`WriteFilterRow::node`, set by `SessionEngine::address_write_filter` as the
 declaration's `FilteredRequest::node` asks), which every write and every matching read consults:
@@ -237,7 +237,7 @@ was declared for (section 1), which no change moves: a publisher's destination i
 filter counts and its matching listeners report, fixed when it is declared, and a destination that
 changed under them would make their answers lie. The destination it has is taken, so the settings
 read back are taken whole. `zext_publisher_encoding` writes the encoding the publisher was declared
-with as section 5's parts (`Z_ERR_INVALID` for one declared with none, `out` left as it was);
+with as section 5's parts (`ZEXT_ERR_NOT_FOUND` for one declared with none, `out` left as it was);
 changing it is a write's own (`z_publisher_put_options_t::encoding`), so no door changes a
 publisher's.
 

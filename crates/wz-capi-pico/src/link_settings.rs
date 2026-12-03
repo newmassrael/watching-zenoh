@@ -29,7 +29,7 @@ use crate::ffi::guarded;
 #[cfg(any(feature = "engine-tokio", not(feature = "app-transport")))]
 use crate::result::ZEXT_ERR_UNSUPPORTED;
 use crate::result::{
-    ZResult, ZEXT_ERR_POLICY_OFF, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_INVALID, Z_ERR_NULL,
+    ZResult, ZEXT_ERR_POLICY_OFF, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL,
     Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK,
 };
 use crate::session::OpenConfig;
@@ -101,7 +101,7 @@ fn width_of(code: zext_sn_resolution_t) -> Result<Option<SnResolution>, ZResult>
         ZEXT_SN_RESOLUTION_BITS_16 => Ok(Some(SnResolution::Bits16)),
         ZEXT_SN_RESOLUTION_BITS_32 => Ok(Some(SnResolution::Bits32)),
         ZEXT_SN_RESOLUTION_BITS_64 => Ok(Some(SnResolution::Bits64)),
-        _ => Err(Z_ERR_INVALID),
+        _ => Err(Z_EINVAL),
     }
 }
 
@@ -115,7 +115,7 @@ fn carrier_of(code: zext_link_carrier_t) -> Result<LinkCarrier, ZResult> {
         ZEXT_LINK_CARRIER_PROGRAM => Ok(LinkCarrier::Program),
         #[cfg(not(feature = "app-transport"))]
         ZEXT_LINK_CARRIER_PROGRAM => Err(ZEXT_ERR_UNSUPPORTED),
-        _ => Err(Z_ERR_INVALID),
+        _ => Err(Z_EINVAL),
     }
 }
 
@@ -125,12 +125,12 @@ fn carrier_of(code: zext_link_carrier_t) -> Result<LinkCarrier, ZResult> {
 fn settings_of(raw: &zext_link_settings_t) -> Result<LinkSettings, ZResult> {
     let sn_resolution = width_of(raw.sn_resolution)?;
     if raw.reserved != [0; 5] {
-        return Err(Z_ERR_INVALID);
+        return Err(Z_EINVAL);
     }
     let initial_sn = match raw.initial_sn_stated {
         0 => None,
         1 => Some(raw.initial_sn),
-        _ => return Err(Z_ERR_INVALID),
+        _ => return Err(Z_EINVAL),
     };
     let carrier = carrier_of(raw.carrier)?;
     Ok(LinkSettings {
@@ -144,7 +144,7 @@ fn settings_of(raw: &zext_link_settings_t) -> Result<LinkSettings, ZResult> {
 fn refusal_code(refused: LinkSettingsRefused) -> ZResult {
     match refused {
         LinkSettingsRefused::WidthOutsideDomain { .. } => ZEXT_ERR_POLICY_OFF,
-        LinkSettingsRefused::OriginPastRing { .. } => Z_ERR_INVALID,
+        LinkSettingsRefused::OriginPastRing { .. } => Z_EINVAL,
         LinkSettingsRefused::NoRoom => Z_ERR_SYSTEM_OUT_OF_MEMORY,
     }
 }
@@ -167,7 +167,7 @@ pub unsafe extern "C" fn zext_link_settings_default(settings: *mut zext_link_set
 /// `Z_OK`; `Z_ERR_NULL` for a NULL config, locator or settings; `Z_EINVAL` for a `struct_size`
 /// under the struct; `ZEXT_ERR_UNSUPPORTED` for a longer one with a byte set past this library's,
 /// and for `ZEXT_LINK_CARRIER_PROGRAM` in a build without the program's transport;
-/// `Z_ERR_INVALID` for a locator that is empty or not UTF-8, a width or carrier code no constant
+/// `Z_EINVAL` for a locator that is empty or not UTF-8, a width or carrier code no constant
 /// names, an `initial_sn_stated` other than 0 or 1, a reserved byte set, and an origin past the
 /// ring of the width the same statement states; `ZEXT_ERR_POLICY_OFF` for a width the build's
 /// `sn-resolution` domain leaves out; `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when the heap has no room
@@ -191,10 +191,10 @@ pub unsafe extern "C" fn zext_config_link_settings(
             Err(code) => return code,
         };
         let Ok(locator) = CStr::from_ptr(locator).to_str() else {
-            return Z_ERR_INVALID;
+            return Z_EINVAL;
         };
         if locator.is_empty() {
-            return Z_ERR_INVALID;
+            return Z_EINVAL;
         }
         let settings = match settings_of(&raw) {
             Ok(settings) => settings,
@@ -485,30 +485,30 @@ mod tests {
             );
             assert_eq!(
                 zext_config_link_settings(&mut config, c"".as_ptr(), &good),
-                Z_ERR_INVALID
+                Z_EINVAL
             );
             let not_utf8 = c"tcp/\xff:7447";
             assert_eq!(
                 zext_config_link_settings(&mut config, not_utf8.as_ptr(), &good),
-                Z_ERR_INVALID
+                Z_EINVAL
             );
         }
         let faults = [
-            (statement(5, None, ZEXT_LINK_CARRIER_CONFIG), Z_ERR_INVALID),
-            (statement(ZEXT_SN_RESOLUTION_BITS_8, None, 3), Z_ERR_INVALID),
+            (statement(5, None, ZEXT_LINK_CARRIER_CONFIG), Z_EINVAL),
+            (statement(ZEXT_SN_RESOLUTION_BITS_8, None, 3), Z_EINVAL),
             (
                 zext_link_settings_t {
                     initial_sn_stated: 2,
                     ..good
                 },
-                Z_ERR_INVALID,
+                Z_EINVAL,
             ),
             (
                 zext_link_settings_t {
                     reserved: [0, 0, 1, 0, 0],
                     ..good
                 },
-                Z_ERR_INVALID,
+                Z_EINVAL,
             ),
             // The origin past the ring of the width the same statement states: 8 bits' is 0x7F.
             (
@@ -517,7 +517,7 @@ mod tests {
                     Some(0x80),
                     ZEXT_LINK_CARRIER_CONFIG,
                 ),
-                Z_ERR_INVALID,
+                Z_EINVAL,
             ),
         ];
         for (raw, code) in faults {
@@ -586,7 +586,7 @@ mod tests {
                 origin: 0x80,
                 ring: 0x7F
             }),
-            Z_ERR_INVALID
+            Z_EINVAL
         );
         assert_eq!(
             refusal_code(LinkSettingsRefused::NoRoom),

@@ -38,7 +38,7 @@ Read on `f5814f3c6f`; the brief's facts were read on an older main and miss most
 | fact | where |
 |---|---|
 | A session of the multi-threaded arm may be opened without its read task (`auto_start_read_task` false) | `crates/wz-capi-pico/src/session.rs` `open_request` (`let start_read_task = options.is_null() \|\| (*options).auto_start_read_task;`) |
-| Such a session is stepped by the application with `zext_session_step(session, timeout_ms)`, refused with `ZEXT_ERR_READ_TASK_RUNS` (-26) while the read task runs | `crates/wz-capi-pico/src/session_step.rs` `zext_session_step`, `crates/wz-capi-core/include/zext.h` (the periodic run API section) |
+| Such a session is stepped by the application with `zext_session_step(session, timeout_ms)`, refused with `ZEXT_ERR_READ_TASK_RUNS` (-18) while the read task runs | `crates/wz-capi-pico/src/session_step.rs` `zext_session_step`, `crates/wz-capi-core/include/zext.h` (the periodic run API section) |
 | The port's step: `SessionDrive::step_once(most_ms)`, `Unsupported` unless an engine says otherwise | `crates/wz-capi-port/src/drive.rs` `SessionDrive::step_once`, `StepRefused` |
 | The cooperative engine's step and its read task run one body: the task loops `read_on_task` (direct form) or `read(false)` (round form), the step calls `read_within(most_ms)`, which is `read_direct(most_ms)` or the round's `read_within` | `crates/wz-capi-coop/src/engine.rs` `ReaderBody::run`, `impl SessionDrive for CoopEngine` `step_once`, `CoopEngine::read_within` (both forms); `crates/wz-capi-coop/src/engine/direct.rs` `read_direct`, `read_on_task`, `read_faces(task, most_ms)` |
 | The step reads, keeps the lease, redials and hands out on the caller's thread; a lease that lapses between steps is redialled by the steps | `crates/wz-capi-coop/src/tests/step.rs` `a_lease_that_runs_out_between_steps_is_dialled_again_by_the_steps` and the four tests beside it |
@@ -104,12 +104,12 @@ beside `time_base`, copied by the config's clone as `time_base` is), and `open_r
   handle keeps it (`PicoSessionHandle`, `crates/wz-capi-pico/src/session.rs`, a field
   `drive_thread: Option<ThreadId>`, `None` for a library-driven session), with the identity of
   `wz_platform::os::current`.
-- **Refused off the drive thread**, with a new code `ZEXT_ERR_NOT_DRIVE_THREAD` (-28) and nothing
+- **Refused off the drive thread**, with a new code `ZEXT_ERR_NOT_DRIVE_THREAD` (-20) and nothing
   done: `zext_session_step`, `zext_session_step_report` and `z_close` of an application-driven
   session. These are the calls whose work is the drive's (a step reads and dials, a close writes the
   Close and closes the links), so a call from elsewhere cannot be done without breaking P and is not
   deferred: the application learns at once that it called from the wrong thread.
-- **Refused in the mode**, with a new code `ZEXT_ERR_APP_DRIVEN` (-27): `zp_start_read_task`.
+- **Refused in the mode**, with a new code `ZEXT_ERR_APP_DRIVEN` (-19): `zp_start_read_task`.
   `zp_stop_read_task` answers `Z_OK` (there is nothing to stop) and `zp_read_task_is_running`
   answers false.
 - **Made off the drive thread and accepted**: a put, a delete, a publisher's put, a declaration, an
@@ -280,7 +280,7 @@ this mode no call of the library waits for a program event, on any thread:
 A program may call back into the library from inside its transport callbacks (`open`, `send`,
 `close`, `drained`) or from inside a subscriber's callback a step runs. A step made there would
 re-enter a step or a door that holds the session, so it is refused at once with a new code,
-`ZEXT_ERR_STEP_REENTERED` (-29), and nothing is done:
+`ZEXT_ERR_STEP_REENTERED` (-21), and nothing is done:
 
 - `AppTransport` marks the program call under way (the calling thread's word, in the table, set
   before and cleared after each of `open`, `send`, `close`, `drained`, through one

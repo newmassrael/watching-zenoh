@@ -768,7 +768,7 @@ mod against_the_open {
             (crate::config::Z_CONFIG_SESSION_ZID_KEY, "not-a-uuid"),
         ];
         let opened = open(&entries);
-        assert_eq!(opened, crate::result::Z_ERR_INVALID);
+        assert_eq!(opened, crate::result::Z_EINVAL);
         assert_eq!(door(&entries), opened);
     }
 
@@ -792,7 +792,7 @@ mod against_the_open {
     fn a_config_refused_for_its_transport_is_refused_before_its_tls_material_is_read() {
         use crate::config::Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_KEY;
         use crate::config_policy::zext_config_document;
-        use crate::result::{Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_INVALID};
+        use crate::result::{Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE};
         /// A config dialling one address whose root certificate names a missing file, under
         /// `document`.
         ///
@@ -819,8 +819,8 @@ mod against_the_open {
         unsafe {
             assert_eq!(door_of(made(application)), Z_ERR_CONFIG_INVALID_VALUE);
             assert_eq!(open_of(made(application)), Z_ERR_CONFIG_INVALID_VALUE);
-            assert_eq!(door_of(made(system)), Z_ERR_INVALID);
-            assert_eq!(open_of(made(system)), Z_ERR_INVALID);
+            assert_eq!(door_of(made(system)), Z_EINVAL);
+            assert_eq!(open_of(made(system)), Z_EINVAL);
         }
     }
 }

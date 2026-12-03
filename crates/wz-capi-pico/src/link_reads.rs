@@ -24,7 +24,7 @@ use crate::entity_handle::{entity_of, EntityHandle};
 use crate::keyexpr::DeclaredKeyexpr;
 use crate::link_slots::zext_link_set_t;
 #[cfg(feature = "keyexpr-on-links")]
-use crate::result::Z_ERR_INVALID;
+use crate::result::Z_EINVAL;
 use crate::result::{ZResult, Z_ERR_NULL, Z_OK};
 #[cfg(any(feature = "matching-links", feature = "link-set-reads"))]
 use crate::result::{ZEXT_ERR_UNSUPPORTED, Z_ERR_SESSION_CLOSED};
@@ -246,7 +246,7 @@ fn put_links(out: &Out<zext_entity_links_t>, links: LinkRestriction) -> ZResult 
 /// reads it. zenoh-pico's declared key has no set to read.
 ///
 /// `Z_OK`; `Z_ERR_NULL` for a NULL `out` or key; `Z_EINVAL` for a `struct_size` short of the
-/// struct; `Z_ERR_INVALID` for a key that holds no declaration (a view, a key made with no session,
+/// struct; `Z_EINVAL` for a key that holds no declaration (a view, a key made with no session,
 /// an entity's key), as `z_undeclare_keyexpr` refuses one. A refusal writes nothing.
 ///
 /// # Safety
@@ -270,7 +270,7 @@ pub unsafe extern "C" fn zext_keyexpr_link_set(
         // SAFETY: the caller's: `keyexpr` is a live loan.
         match unsafe { crate::keyexpr::declared_of(keyexpr) }.and_then(DeclaredKeyexpr::link_set) {
             Some(links) => put_links(&out, links),
-            None => Z_ERR_INVALID,
+            None => Z_EINVAL,
         }
     })
 }
@@ -841,7 +841,7 @@ mod tests {
                 let view = key("demo/sets/view");
                 let mut out = fresh_set();
                 let before = out;
-                assert_eq!(zext_keyexpr_link_set(&view, &mut out), Z_ERR_INVALID);
+                assert_eq!(zext_keyexpr_link_set(&view, &mut out), Z_EINVAL);
                 assert_eq!(
                     out, before,
                     "a view holds no declaration and is written nothing"
@@ -850,7 +850,7 @@ mod tests {
                 let empty = zext_link_set_t { slots: 0 };
                 assert_eq!(
                     zext_declare_keyexpr_on_links(zs, &mut refused, &text, &empty),
-                    Z_ERR_INVALID
+                    Z_EINVAL
                 );
                 assert!(crate::link_sets::tests::sessions::is_null(&refused));
                 for owned in [&mut on_set, &mut copy, &mut anywhere, &mut again] {

@@ -123,7 +123,7 @@ typedef struct zext_owned_decl_watch_t {
  * before this returns and watch is left NULL. Otherwise drop(context) runs once
  * the watch is dropped, or when the session is closed if that comes first.
  *
- * Z_OK; ZEXT_ERR_NULL for a NULL watch, call or session; ZEXT_ERR_INVALID for
+ * Z_OK; ZEXT_ERR_NULL for a NULL watch, call or session; Z_EINVAL for
  * another entity kind; ZEXT_ERR_SESSION_CLOSED for a closed session;
  * ZEXT_ERR_UNSUPPORTED when the session's engine does not watch, or the
  * build hears no declaration of that kind; ZEXT_ERR_SYSTEM_OUT_OF_MEMORY when
@@ -165,7 +165,7 @@ typedef struct zext_decl_watch_options_t {
 void zext_decl_watch_options_default(zext_decl_watch_options_t *options);
 
 /* zext_decl_watch_declare, declared as options say (NULL: the defaults).
- * Refused as zext_decl_watch_declare is, and besides: ZEXT_ERR_INVALID for a key
+ * Refused as zext_decl_watch_declare is, and besides: Z_EINVAL for a key
  * that is not UTF-8; Z_EINVAL for options whose struct_size is under the
  * struct's first version, ZEXT_ERR_UNSUPPORTED for options longer than this
  * build's with a byte set past it; ZEXT_ERR_UNSUPPORTED for a keyed watch of
@@ -187,7 +187,7 @@ z_result_t zext_decl_watch_declare_with_options(
  * callback and the moved parts of options are consumed on every path, as
  * z_get consumes them; on a refusal the callback's drop runs before this
  * returns. ZEXT_ERR_POLICY_OFF when the targeted-query policy is off;
- * ZEXT_ERR_INVALID for an all-zero peer; ZEXT_ERR_NULL for a NULL peer;
+ * Z_EINVAL for an all-zero peer; ZEXT_ERR_NULL for a NULL peer;
  * ZEXT_ERR_UNSUPPORTED when the session's engine cannot address a get to
  * one node; each sends nothing. Otherwise what z_get answers.
  *
@@ -297,7 +297,7 @@ typedef struct zext_key_set_t {
  * config or a session opened from it stands (static const arrays). A NULL set
  * takes the set back; a second call replaces the first. Z_OK; ZEXT_ERR_NULL for
  * a NULL config or a NULL array with a count; Z_EINVAL for a struct_size
- * short of the struct; ZEXT_ERR_INVALID for text that is not UTF-8, a kind no
+ * short of the struct; Z_EINVAL for text that is not UTF-8, a kind no
  * ZEXT_KEY_SET_* names, or arrays that are no table. A refused call leaves the
  * config as it was. z_open refuses with ZEXT_ERR_CONFIG_INVALID_VALUE a config
  * with a set whose session resolves key-set open, and with
@@ -364,10 +364,10 @@ z_result_t zext_redeclare(const z_loaned_session_t *session);
  * telling of the session's declarations has not reached the entity is told it
  * by that telling, and is not counted. Nothing the session holds changes.
  *
- * The number of links told (0 when none is up), ZEXT_ERR_INVALID for an entity
- * whose declaration no longer stands, ZEXT_ERR_SESSION_CLOSED for an entity of a
- * closed session, ZEXT_ERR_UNSUPPORTED when the session's engine keeps no
- * record of what it declared, ZEXT_ERR_NULL for a NULL entity. */
+ * The number of links told (0 when none is up), ZEXT_ERR_ENTITY_UNKNOWN for
+ * an entity whose declaration no longer stands, ZEXT_ERR_SESSION_CLOSED for an
+ * entity of a closed session, ZEXT_ERR_UNSUPPORTED when the session's engine
+ * keeps no record of what it declared, ZEXT_ERR_NULL for a NULL entity. */
 #if defined(WZ_FEATURE_REDECLARE) && WZ_FEATURE_REDECLARE == 1
 z_result_t zext_subscriber_redeclare(const z_loaned_subscriber_t *subscriber);
 #if defined(Z_FEATURE_QUERYABLE) && Z_FEATURE_QUERYABLE == 1
@@ -399,11 +399,11 @@ z_result_t zext_liveliness_token_redeclare(
  * shared-key-ids capability.
  *
  * Z_OK; ZEXT_ERR_NULL for a NULL config, a NULL array with entries, or a NULL
- * key; ZEXT_ERR_INVALID for a key that is not UTF-8 or not a canonical key
+ * key; Z_EINVAL for a key that is not UTF-8 or not a canonical key
  * expression, an id of 0, and an id or a key named twice. A refused call
  * leaves the config as it was.
  *
- * z_open then refuses with ZEXT_ERR_INVALID a session whose key-wire form, or
+ * z_open then refuses with Z_EINVAL a session whose key-wire form, or
  * the form stated for one of its endpoints, is shared and whose config
  * states no dictionary, and with ZEXT_ERR_OVERFLOW a dictionary of more entries
  * than the session's MAX_SHARED_KEY_IDS: the build's, or the value the
@@ -422,7 +422,7 @@ z_result_t zext_config_key_ids(z_loaned_config_t *config,
  * before the handshake. Part of the unstable surface, and present only in a
  * build with the shared-key-ids capability.
  *
- * Z_OK; ZEXT_ERR_NULL for a NULL config, locator or form; ZEXT_ERR_INVALID for text
+ * Z_OK; ZEXT_ERR_NULL for a NULL config, locator or form; Z_EINVAL for text
  * that is not UTF-8, an empty locator, or a form the policy has no value of;
  * ZEXT_ERR_POLICY_OFF for a form the build's domain of key-wire-form leaves
  * out. A refused call leaves the config as it was. */

@@ -35,7 +35,7 @@ use wz_capi_pico::config_policy::{
 use wz_capi_pico::device_requires::zext_config_device_requires;
 use wz_capi_pico::key_ids::{zext_config_key_ids, zext_config_key_wire_form_for};
 use wz_capi_pico::result::{
-    ZResult, ZEXT_ERR_POLICY_OFF, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_INVALID, Z_OK,
+    ZResult, ZEXT_ERR_POLICY_OFF, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_OK,
 };
 use wz_capi_pico::{
     z_config_clone, z_config_default, z_config_drop, z_config_loan, z_config_loan_mut,
@@ -98,7 +98,7 @@ fuzz_target!(|data: &[u8]| {
                 let (locator, form) = (r.c_field(), r.c_field());
                 let rc = twice(
                     "config_key_wire_form_for",
-                    &[Z_OK, Z_ERR_INVALID, ZEXT_ERR_POLICY_OFF],
+                    &[Z_OK, Z_EINVAL, ZEXT_ERR_POLICY_OFF],
                     // SAFETY: as above.
                     || unsafe {
                         zext_config_key_wire_form_for(loan, locator.as_ptr(), form.as_ptr())
@@ -106,7 +106,7 @@ fuzz_target!(|data: &[u8]| {
                 );
                 if locator.as_bytes().is_empty() {
                     assert_eq!(
-                        rc, Z_ERR_INVALID,
+                        rc, Z_EINVAL,
                         "config_key_wire_form_for: an empty locator answered {rc}"
                     );
                 }
@@ -181,7 +181,7 @@ fn key_ids(loan: *mut z_loaned_config_t, r: &mut Reader<'_>) {
         keys.push(r.c_field());
     }
     let pointers: Vec<_> = keys.iter().map(|key| key.as_ptr()).collect();
-    let rc = twice("config_key_ids", &[Z_OK, Z_ERR_INVALID], || {
+    let rc = twice("config_key_ids", &[Z_OK, Z_EINVAL], || {
         // SAFETY: `ids` and `pointers` hold `count` entries each, every key NUL-terminated.
         unsafe { zext_config_key_ids(loan, ids.as_ptr(), pointers.as_ptr(), count) }
     });

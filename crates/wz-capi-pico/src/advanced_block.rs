@@ -53,9 +53,7 @@ use crate::query::PlainQueryable;
 // A cache's room in the session's ring is the cooperative engine's alone.
 #[cfg(not(feature = "engine-tokio"))]
 use crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
-use crate::result::{
-    ZResult, Z_EINVAL, Z_ERR_GENERIC, Z_ERR_INVALID, Z_ERR_TRANSPORT_TX_FAILED, Z_OK,
-};
+use crate::result::{ZResult, Z_EINVAL, Z_ERR_GENERIC, Z_ERR_TRANSPORT_TX_FAILED, Z_OK};
 use crate::session::EngineHold;
 use crate::write_filter::PicoSession;
 
@@ -704,7 +702,7 @@ unsafe fn let_go_cache_answer(context: *mut c_void) {
 
 impl Block {
     /// Begin an advanced publisher on `keyexpr`: what can be refused without a declaration is
-    /// refused first (an `@adv` key no peer could take, `Z_ERR_INVALID`; a ring with no room for a
+    /// refused first (an `@adv` key no peer could take, `Z_EINVAL`; a ring with no room for a
     /// cache, `Z_ERR_SYSTEM_OUT_OF_MEMORY`; lent bytes that hold no record, `Z_EINVAL`), then its
     /// plain publisher is declared with `declared` (`Z_ERR_GENERIC` refused). The bytes `storage`
     /// lends the cache are given back on every refusal, after the cache let them go. Answers the publisher, the block with nothing declared beside it,
@@ -740,7 +738,7 @@ impl Block {
         // A key longer than a session stores is one no session would declare.
         let widest = adv_keyexpr.finish().map_err(|_| Z_ERR_GENERIC)?;
         wz_session_core::keyexpr_canon::check_outbound_keyexpr_pico_safe(widest)
-            .map_err(|_| Z_ERR_INVALID)?;
+            .map_err(|_| Z_EINVAL)?;
         let cache = match options.cache {
             Some(config) => Some(cache_of(session.engine, config, storage)?),
             // Lent bytes and no cache to lend them to: the declaration's own refusal.

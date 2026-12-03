@@ -557,7 +557,7 @@ pub unsafe extern "C" fn z_bytes_reader_seek(
             0 => 0i64,                 // SEEK_SET
             1 => (*reader).pos as i64, // SEEK_CUR
             2 => (*reader).len as i64, // SEEK_END
-            _ => return crate::result::Z_ERR_INVALID,
+            _ => return crate::result::Z_EINVAL,
         };
         let target = base.saturating_add(offset);
         // Out of range is an ERROR rather than a clamp: a program that seeks
@@ -1049,7 +1049,7 @@ pub unsafe extern "C" fn ze_deserialize_bool(
                 *dst = *octet != 0;
                 Z_OK
             }
-            _ => crate::result::Z_ERR_INVALID,
+            _ => crate::result::Z_EINVAL,
         }
     })
 }

@@ -25,8 +25,8 @@ use wz_capi_pico::message_payload::*;
 use wz_capi_pico::proto_file::zext_proto_file_t;
 use wz_capi_pico::result::{
     ZResult, ZEXT_ERR_PAYLOAD_ABSENT, ZEXT_ERR_PAYLOAD_PATH, ZEXT_ERR_PAYLOAD_RANGE,
-    ZEXT_ERR_PAYLOAD_TYPE, ZEXT_ERR_PAYLOAD_WIRE, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE,
-    Z_ERR_INVALID, Z_ERR_NULL, Z_ERR_OVERFLOW, Z_OK,
+    ZEXT_ERR_PAYLOAD_TYPE, ZEXT_ERR_PAYLOAD_WIRE, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL,
+    Z_ERR_OVERFLOW, Z_OK,
 };
 use wz_capi_pico::{
     z_internal_string_check, z_owned_string_t, z_string_data, z_string_drop, z_string_len,
@@ -461,7 +461,7 @@ fn a_schema_or_a_payload_that_cannot_be_made_is_refused_by_code() {
     let mut c = catalog();
     let mut s = schema(SCHEMA_SET).expect("the schema reads");
     let (rc, _) = payload(&c, 9, &s, "syn.door.Pose").expect_err("refused");
-    assert_eq!(rc, Z_ERR_INVALID, "a message the catalog has not");
+    assert_eq!(rc, Z_EINVAL, "a message the catalog has not");
     let (rc, why) = payload(&c, POSE, &s, "syn.door.Nope").expect_err("refused");
     assert_eq!(rc, Z_ERR_CONFIG_INVALID_VALUE);
     assert!(

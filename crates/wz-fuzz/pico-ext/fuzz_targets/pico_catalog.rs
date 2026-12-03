@@ -31,7 +31,8 @@ use wz_capi_pico::e2e_sender::{
 };
 use wz_capi_pico::message_catalog::*;
 use wz_capi_pico::result::{
-    ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_INVALID, Z_ERR_NULL, Z_OK,
+    ZEXT_ERR_NOT_FOUND, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL,
+    Z_OK,
 };
 use wz_fuzz_pico_ext::{empty_string, stated, take_string, Reader};
 
@@ -93,7 +94,7 @@ fuzz_target!(|data: &[u8]| {
         // SAFETY: `this` is a live loaned catalog; `past` is writable.
         let rc = unsafe { zext_message_catalog_entry(this, len, &mut past) };
         assert_eq!(
-            rc, Z_ERR_INVALID,
+            rc, Z_EINVAL,
             "message_catalog_entry: one past the last answered {rc}"
         );
         assert!(
@@ -254,7 +255,7 @@ fn made_for(
     stated(
         "message_catalog_e2e_sender_new",
         rc,
-        &[Z_OK, Z_ERR_INVALID, Z_ERR_CONFIG_INVALID_VALUE],
+        &[Z_OK, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE],
     );
     assert_eq!(unsafe { zext_internal_e2e_sender_check(&tx) }, rc == Z_OK);
     if rc == Z_OK {
@@ -277,7 +278,7 @@ fn made_for(
         stated(
             "message_catalog_e2e_receiver_new",
             rc,
-            &[Z_OK, Z_ERR_INVALID, Z_ERR_CONFIG_INVALID_VALUE],
+            &[Z_OK, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE],
         );
     } else {
         stated(
@@ -285,7 +286,7 @@ fn made_for(
             rc,
             &[
                 Z_OK,
-                Z_ERR_INVALID,
+                Z_EINVAL,
                 Z_ERR_CONFIG_INVALID_VALUE,
                 ZEXT_ERR_UNSUPPORTED,
             ],
@@ -312,7 +313,7 @@ fn made_for(
     stated(
         "message_catalog_supervision_rows",
         rc,
-        &[Z_OK, Z_ERR_INVALID, Z_ERR_CONFIG_INVALID_VALUE],
+        &[Z_OK, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE],
     );
     if rc == Z_OK {
         assert!(
@@ -349,7 +350,11 @@ fn ask(this: *const zext_loaned_message_catalog_t, name: &CString, live: bool) {
     };
     for rc in answers {
         if live {
-            stated("message_catalog_find", rc, &[Z_OK, Z_ERR_INVALID, Z_EINVAL]);
+            stated(
+                "message_catalog_find",
+                rc,
+                &[Z_OK, ZEXT_ERR_NOT_FOUND, Z_EINVAL],
+            );
         } else {
             assert_eq!(rc, Z_ERR_NULL, "the gravestone answered {rc}");
         }

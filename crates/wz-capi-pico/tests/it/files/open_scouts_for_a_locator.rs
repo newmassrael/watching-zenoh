@@ -5,7 +5,7 @@
 //! (`vendor/zenoh-pico/src/net/session.c` @
 //! `ret = _z_locators_by_scout(config, zid, &connect_locators);`), and fails with
 //! `_Z_ERR_SCOUT_NO_RESULTS` when nobody answers within the scouting budget. It used to be
-//! refused at once with `Z_ERR_INVALID`, which is how upstream's own tests of the local
+//! refused at once with `Z_EINVAL`, which is how upstream's own tests of the local
 //! switches, opening with `z_config_default` beside a router, failed on wz.
 //!
 //! The answering side is upstream's own: `pico_local_delivery_upstream_tests_on_wz` opens

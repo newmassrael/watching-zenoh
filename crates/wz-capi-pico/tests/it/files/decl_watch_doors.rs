@@ -39,7 +39,7 @@ use wz_capi_pico::liveliness::{
     z_liveliness_declare_token, z_liveliness_token_move, z_liveliness_undeclare_token,
     z_owned_liveliness_token_t,
 };
-use wz_capi_pico::result::{ZEXT_ERR_UNSUPPORTED, Z_ERR_INVALID, Z_ERR_SESSION_CLOSED};
+use wz_capi_pico::result::{ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_SESSION_CLOSED};
 use wz_capi_pico::zid::z_info_zid;
 use wz_capi_pico::{
     z_close, z_closure_query, z_closure_query_move, z_closure_sample, z_closure_sample_move,
@@ -631,10 +631,7 @@ fn a_refused_watch_and_a_closed_session_run_the_programs_drop_once() {
 
         let refused = Log::default();
         let (handle, rc) = watch(&session, 3, &refused);
-        assert_eq!(
-            rc, Z_ERR_INVALID,
-            "an entity code that is none of the three"
-        );
+        assert_eq!(rc, Z_EINVAL, "an entity code that is none of the three");
         assert!(handle._val.is_null(), "a refused watch is left empty");
         assert_eq!(
             refused.drops(),

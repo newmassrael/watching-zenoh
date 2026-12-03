@@ -97,7 +97,7 @@ z_result_t zext_message_catalog_new(zext_owned_message_catalog_t *this_,
 size_t zext_message_catalog_len(const zext_loaned_message_catalog_t *this_);
 
 /* The index of the message put on key_expr, of the message of id, and of the
- * node called name. Z_OK; ZEXT_ERR_INVALID (-1) when there is none; Z_EINVAL for
+ * node called name. Z_OK; ZEXT_ERR_NOT_FOUND when there is none; Z_EINVAL for
  * text that is not UTF-8; ZEXT_ERR_NULL for a NULL argument. */
 z_result_t zext_message_catalog_find(
     const zext_loaned_message_catalog_t *this_, const char *key_expr,
@@ -110,7 +110,7 @@ z_result_t zext_message_catalog_node(
     size_t *out_node);
 
 /* The entry of message index, written to out (zeroed on every error). Z_OK;
- * ZEXT_ERR_INVALID for no such message; ZEXT_ERR_NULL for a NULL argument. */
+ * Z_EINVAL for no such message; ZEXT_ERR_NULL for a NULL argument. */
 z_result_t zext_message_catalog_entry(
     const zext_loaned_message_catalog_t *this_, size_t index,
     zext_message_entry_t *out);
@@ -131,7 +131,7 @@ uint32_t zext_message_catalog_supervision_start_delay(
  * options says (NULL: the defaults); the handle zext_e2e_sender_new makes.
  * out holds the null state on every error; refusal may be NULL.
  *
- * Z_OK; ZEXT_ERR_INVALID for no such message or node; Z_EINVAL for an unknown
+ * Z_OK; Z_EINVAL for no such message or node; Z_EINVAL for an unknown
  * rollover; ZEXT_ERR_CONFIG_INVALID_VALUE when the node does not publish the
  * message, the message is not protected or an option is refused, refusal
  * saying why; ZEXT_ERR_NULL for a NULL catalog or out. */
@@ -147,7 +147,7 @@ z_result_t zext_message_catalog_e2e_sender_new(
  * lists, bound to its identity, or one stream when it lists none; the handle
  * zext_e2e_receiver_new makes. out holds the null state on every error.
  *
- * Z_OK; ZEXT_ERR_INVALID for no such message or node; ZEXT_ERR_UNSUPPORTED for
+ * Z_OK; Z_EINVAL for no such message or node; ZEXT_ERR_UNSUPPORTED for
  * a message that lists senders in a build without e2e-sender-demux;
  * ZEXT_ERR_CONFIG_INVALID_VALUE when the node does not subscribe to the message
  * or it is not protected, refusal saying why; ZEXT_ERR_NULL for a NULL catalog
@@ -167,7 +167,7 @@ z_result_t zext_message_catalog_e2e_receiver_new(
  * to written.
  *
  * Z_OK; ZEXT_ERR_OVERFLOW (-74) when capacity is less than the rows, before any
- * is added; ZEXT_ERR_INVALID for no such message or node;
+ * is added; Z_EINVAL for no such message or node;
  * ZEXT_ERR_CONFIG_INVALID_VALUE when the node does not subscribe to the message
  * or its reception is not supervised; the code of
  * zext_stream_supervisor_add when the supervisor refuses a row, the rows

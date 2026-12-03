@@ -26,7 +26,7 @@ use crate::abi::{
     handle_ref, impl_value_ownership, z_loaned_config_t, z_moved_config_t, z_owned_config_t,
 };
 use crate::ffi::guarded;
-use crate::result::{ZResult, Z_ERR_INVALID, Z_ERR_NULL, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK};
+use crate::result::{ZResult, Z_EINVAL, Z_ERR_NULL, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK};
 
 /// pico `Z_CONFIG_MODE_KEY` (config.h.in:84).
 pub const Z_CONFIG_MODE_KEY: u8 = 0x40;
@@ -754,7 +754,7 @@ pub unsafe extern "C" fn zp_config_insert(
         }
         let state = &mut *(handle as *mut ConfigState);
         let Some(val) = crate::abi::text_of(CStr::from_ptr(value).to_bytes()) else {
-            return Z_ERR_INVALID;
+            return Z_EINVAL;
         };
         state.insert(key, val)
     })
@@ -1359,7 +1359,7 @@ mod tests {
         let code = unsafe {
             zp_config_insert(z_config_loan_mut(&mut config.0), 0, invalid.as_ptr().cast())
         };
-        assert_eq!(code, Z_ERR_INVALID);
+        assert_eq!(code, Z_EINVAL);
         assert!(config.get(0).is_null());
     }
 

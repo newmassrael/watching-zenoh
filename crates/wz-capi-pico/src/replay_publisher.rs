@@ -66,7 +66,7 @@ use crate::query::{
 };
 use crate::replay_subscriber::quota_of_count;
 use crate::result::{
-    ZResult, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_INVALID, Z_ERR_NULL,
+    ZResult, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL,
     Z_ERR_SESSION_CLOSED, Z_OK,
 };
 use crate::session::z_loaned_session_t;
@@ -798,7 +798,7 @@ pub unsafe extern "C" fn zext_replay_serve_options_default(
 /// `_Z_ERR_CONFIG_INVALID_VALUE`. Returns `Z_ERR_NULL` for a null cache, keyexpr or suffix, the
 /// gravestone, or under `segmented` null options, profile or values; `Z_EINVAL` for a suffix or
 /// text that is not UTF-8, a cache that serves already, or a chunk size of 0 under `segmented`;
-/// `Z_ERR_INVALID` for a suffixed key that is not a key expression; `_Z_ERR_CONFIG_INVALID_VALUE`
+/// `Z_EINVAL` for a suffixed key that is not a key expression; `_Z_ERR_CONFIG_INVALID_VALUE`
 /// for a segment profile or values refused; otherwise what `z_declare_queryable` answers.
 ///
 /// # Safety
@@ -826,7 +826,7 @@ pub unsafe extern "C" fn zext_replay_publisher_serve(
         };
         let served = format!("{key}{suffix}");
         if wz_session_core::keyexpr_canon::outbound_key_gate(&served).is_err() {
-            return Z_ERR_INVALID;
+            return Z_EINVAL;
         }
         let mut queryable = locked(&handle.queryable);
         if queryable.is_some() {

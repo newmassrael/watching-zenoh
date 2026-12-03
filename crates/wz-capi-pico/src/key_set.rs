@@ -23,7 +23,7 @@ use wz_session_core::key_catalogue::{EntityId, EntityKind, EntityRow, KeyCatalog
 use crate::abi::z_loaned_config_t;
 use crate::config::ConfigState;
 use crate::ffi::guarded;
-use crate::result::{ZResult, Z_ERR_INVALID, Z_ERR_NULL, Z_OK};
+use crate::result::{ZResult, Z_EINVAL, Z_ERR_NULL, Z_OK};
 use crate::sized_in::{read_in, SizedIn};
 
 /// One entity of a key set: its kind (`ZEXT_KEY_SET_*`) and the key it is declared on, the key's
@@ -96,7 +96,7 @@ unsafe impl SizedIn for zext_key_set_t {
 }
 
 /// The `count` elements `at` points to, borrowed for as long as the program keeps them:
-/// `Z_ERR_NULL` for a null array of some elements, `Z_ERR_INVALID` for one not aligned for them.
+/// `Z_ERR_NULL` for a null array of some elements, `Z_EINVAL` for one not aligned for them.
 ///
 /// # Safety
 /// With a `count` above 0, `at` is null or points to `count` readable elements, which stay
@@ -109,14 +109,14 @@ unsafe fn borrowed<T>(at: *const T, count: usize) -> Result<&'static [T], ZResul
         return Err(Z_ERR_NULL);
     }
     if !at.is_aligned() {
-        return Err(Z_ERR_INVALID);
+        return Err(Z_EINVAL);
     }
     // SAFETY: the caller's, and `at` is neither null nor misaligned here.
     Ok(unsafe { core::slice::from_raw_parts(at, count) })
 }
 
 /// The table `set` lays out, judged whole: `Z_ERR_NULL` for an array of some elements that is
-/// null, `Z_ERR_INVALID` for text that is not UTF-8, a kind no `ZEXT_KEY_SET_*` names, or arrays
+/// null, `Z_EINVAL` for text that is not UTF-8, a kind no `ZEXT_KEY_SET_*` names, or arrays
 /// that break a property of a table (`KeyCatalogue::try_new`).
 ///
 /// # Safety
@@ -128,18 +128,18 @@ unsafe fn judged(set: &zext_key_set_t) -> Result<KeyCatalogue<'static>, ZResult>
     let offsets = unsafe { borrowed(set.offsets, set.offset_count) }?;
     let members = unsafe { borrowed(set.members.cast::<EntityId>(), set.member_count) }?;
     let rows = unsafe { borrowed(set.entities, set.entity_count) }?;
-    let text = core::str::from_utf8(text).map_err(|_| Z_ERR_INVALID)?;
+    let text = core::str::from_utf8(text).map_err(|_| Z_EINVAL)?;
     if rows
         .iter()
         .any(|row| EntityKind::of_index(row.kind).is_none())
     {
-        return Err(Z_ERR_INVALID);
+        return Err(Z_EINVAL);
     }
     // SAFETY: a row of the program's is laid out as the catalogue's (asserted above), and every
     // kind byte names a kind, so each row is a valid `EntityRow`; the borrow is the rows'.
     let entities: &'static [EntityRow] =
         unsafe { core::slice::from_raw_parts(rows.as_ptr().cast::<EntityRow>(), rows.len()) };
-    KeyCatalogue::try_new(text, ends, offsets, members, entities).map_err(|_| Z_ERR_INVALID)
+    KeyCatalogue::try_new(text, ends, offsets, members, entities).map_err(|_| Z_EINVAL)
 }
 
 /// Hand `config` the closed key set `set` lays out: a session opened from the config whose
@@ -151,7 +151,7 @@ unsafe fn judged(set: &zext_key_set_t) -> Result<KeyCatalogue<'static>, ZResult>
 /// the set back; a second call replaces the first.
 ///
 /// `Z_OK`; `Z_ERR_NULL` for a NULL config or a NULL array of some elements; `Z_EINVAL` for a
-/// `struct_size` short of the struct; `Z_ERR_INVALID` for a table that is not one. A refused call
+/// `struct_size` short of the struct; `Z_EINVAL` for a table that is not one. A refused call
 /// leaves the config as it was. `z_open` refuses with `Z_ERR_CONFIG_INVALID_VALUE` a config with a
 /// set whose session resolves `key-set` open.
 ///
@@ -288,7 +288,7 @@ mod tests {
                     text: BAD_TEXT.as_ptr().cast(),
                     ..two_keys()
                 },
-                Z_ERR_INVALID,
+                Z_EINVAL,
                 "text that is not UTF-8",
             ),
             (
@@ -296,7 +296,7 @@ mod tests {
                     entities: BAD_KIND.as_ptr(),
                     ..two_keys()
                 },
-                Z_ERR_INVALID,
+                Z_EINVAL,
                 "a kind past the last",
             ),
             (
@@ -304,7 +304,7 @@ mod tests {
                     text: UNSORTED.as_ptr().cast(),
                     ..two_keys()
                 },
-                Z_ERR_INVALID,
+                Z_EINVAL,
                 "keys out of order",
             ),
             (

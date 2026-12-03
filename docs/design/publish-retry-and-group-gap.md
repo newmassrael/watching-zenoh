@@ -60,7 +60,7 @@ z_result_t zext_publisher_delete_with_retry(
   as a NULL `links` is for the link-set doors.
 - **The order of the refusals** is the link-set doors' (`crates/wz-capi-pico/src/link_sets.rs`):
   the value first, whatever the session (the size rule above; `attempts` or `delay_ms` 0 or past
-  its range `Z_ERR_INVALID`); then a NULL session `Z_ERR_NULL`; then the session's own
+  its range `Z_EINVAL`); then a NULL session `Z_ERR_NULL`; then the session's own
   `publisher-admission-retry`, as its open resolved it, off `ZEXT_ERR_POLICY_OFF`; then an engine
   that cannot carry the retry out `ZEXT_ERR_UNSUPPORTED`. The payload and the options' moved
   values are consumed on every path, as `z_put` consumes them, and a refusal sends nothing.

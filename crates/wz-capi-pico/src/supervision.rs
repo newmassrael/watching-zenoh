@@ -30,7 +30,7 @@ use core::ffi::c_void;
 use wz_capi_port::observation::supervision as supervisor;
 use wz_capi_port::observation::Refusal;
 
-use crate::result::{ZResult, Z_ERR_GENERIC, Z_ERR_INVALID, Z_OK};
+use crate::result::{ZResult, Z_EINVAL, Z_ERR_GENERIC, Z_OK};
 
 /// The program's expiry hook: called once for each checkpoint that missed its deadline.
 #[allow(non_camel_case_types)]
@@ -50,7 +50,7 @@ pub const ZEXT_SUPERVISION_NO_SUCH_CHECKPOINT: u8 = supervisor::STATE_NO_SUCH_CH
 /// The pico code of a refusal of the supervision doors.
 fn code(refusal: Refusal) -> ZResult {
     match refusal {
-        Refusal::Invalid => Z_ERR_INVALID,
+        Refusal::Invalid => Z_EINVAL,
         Refusal::Full | Refusal::Unavailable => Z_ERR_GENERIC,
     }
 }
@@ -74,7 +74,7 @@ pub unsafe extern "C" fn zext_supervision_set_hook(
 }
 
 /// Begin supervising `checkpoint`, with a deadline `timeout_ms` after now and after each feed.
-/// `Z_ERR_INVALID` for a checkpoint the process does not watch (`SUPERVISION_CHECKPOINTS`), or a
+/// `Z_EINVAL` for a checkpoint the process does not watch (`SUPERVISION_CHECKPOINTS`), or a
 /// timeout of 0 or past 2147483647 ms. A checkpoint that is already supervised is left as it is.
 #[no_mangle]
 pub extern "C" fn zext_supervision_start(checkpoint: u8, timeout_ms: u32) -> ZResult {
@@ -85,7 +85,7 @@ pub extern "C" fn zext_supervision_start(checkpoint: u8, timeout_ms: u32) -> ZRe
 }
 
 /// The program made progress: start `checkpoint`'s deadline again. A checkpoint that is not
-/// armed ignores it. `Z_ERR_INVALID` for a checkpoint the process does not watch.
+/// armed ignores it. `Z_EINVAL` for a checkpoint the process does not watch.
 #[no_mangle]
 pub extern "C" fn zext_supervision_feed(checkpoint: u8) -> ZResult {
     crate::ffi::guarded(|| match supervisor::feed(checkpoint) {
@@ -95,7 +95,7 @@ pub extern "C" fn zext_supervision_feed(checkpoint: u8) -> ZResult {
 }
 
 /// Stop supervising `checkpoint`. `Z_ERR_GENERIC` when its expiry hook is running: it does not
-/// stop until the hook returns. `Z_ERR_INVALID` for a checkpoint the process does not watch.
+/// stop until the hook returns. `Z_EINVAL` for a checkpoint the process does not watch.
 #[no_mangle]
 pub extern "C" fn zext_supervision_stop(checkpoint: u8) -> ZResult {
     crate::ffi::guarded(|| match supervisor::stop(checkpoint) {

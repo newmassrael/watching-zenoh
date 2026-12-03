@@ -28,8 +28,9 @@ use wz_capi_pico::{
 const ORIGIN: u16 = 0x0102;
 /// The same value as the values text states it.
 const VALUES: &str = r#"{"origin": 258}"#;
-/// A code no door of the library returns, for a callback that stops a split.
-const STOPPED: ZResult = -42;
+/// A code no door of the library returns, for a callback that stops a split: positive and past
+/// zenoh-pico's own positive codes (1 to 6), so outside every band `zext/errors.h` reserves.
+const STOPPED: ZResult = 100;
 
 fn message(len: usize) -> Vec<u8> {
     (0..len).map(|i| (i * 7 + 3) as u8).collect()

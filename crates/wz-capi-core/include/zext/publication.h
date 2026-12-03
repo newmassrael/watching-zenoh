@@ -177,7 +177,7 @@ typedef struct zext_admission_retry_t {
  *
  * The payload and the options' moved values are consumed on every path, as
  * the upstream call consumes them; each refusal sends nothing. In this order:
- * the struct's size rule, and ZEXT_ERR_INVALID for a member zero or past its
+ * the struct's size rule, and Z_EINVAL for a member zero or past its
  * range; ZEXT_ERR_NULL for a NULL session; ZEXT_ERR_POLICY_OFF while
  * publisher-admission-retry is off, as the session's open resolved it;
  * ZEXT_ERR_UNSUPPORTED when the session's engine cannot carry a retry out.
@@ -204,7 +204,7 @@ z_result_t zext_delete_with_retry(const z_loaned_session_t *session,
  * retry states, as zext_put_with_retry makes a put. The publisher keeps, from
  * its declaration, whether its session's publisher-admission-retry is on,
  * which stands for the session's life. In this order: the struct's size rule
- * and ZEXT_ERR_INVALID for a member out of range; ZEXT_ERR_NULL for a NULL
+ * and Z_EINVAL for a member out of range; ZEXT_ERR_NULL for a NULL
  * publisher; ZEXT_ERR_POLICY_OFF while the publisher's session has the
  * policy off; ZEXT_ERR_UNSUPPORTED when its engine cannot carry a retry out.
  * The payload is consumed on every path, and the options' moved values as the
@@ -330,7 +330,7 @@ void zext_publication_options_default(zext_publication_options_t *options);
  * that node alone, on the one link that reaches it, to no multicast group and
  * to no subscriber of the session, admitted by the session's
  * targeted-publication policy (ZEXT_ERR_POLICY_OFF while it is off;
- * ZEXT_ERR_INVALID for an all-zero id; ZEXT_ERR_UNSUPPORTED on a publisher's
+ * Z_EINVAL for an all-zero id; ZEXT_ERR_UNSUPPORTED on a publisher's
  * write, whose reach is fixed when it is declared: zext_declare_publisher
  * below, or zext_put for a write of its own). The report is written last, on
  * every path that read the struct; a short report is Z_EINVAL, nothing sent. */
@@ -372,7 +372,7 @@ void zext_publisher_declare_options_default(
  * count that node's subscribers alone, and its allowed_destination reads
  * back as Z_LOCALITY_REMOTE (Z_EINVAL for options declaring it
  * Z_LOCALITY_SESSION_LOCAL). Admitted by the session's targeted-publication
- * policy: ZEXT_ERR_POLICY_OFF while it is off; ZEXT_ERR_INVALID for an all-zero
+ * policy: ZEXT_ERR_POLICY_OFF while it is off; Z_EINVAL for an all-zero
  * id; ZEXT_ERR_UNSUPPORTED from an engine that addresses no publisher. The
  * options' moved encoding is consumed on every path once publisher is a
  * valid out-parameter, and a refused declaration leaves publisher null. */
@@ -425,8 +425,8 @@ z_result_t zext_publisher_settings(const z_loaned_publisher_t *publisher,
 z_result_t zext_publisher_set_settings(const z_loaned_publisher_t *publisher,
                                        const zext_publisher_settings_t *settings);
 /* Writes the encoding the publisher was declared with as zext_encoding_parts
- * writes one, its schema valid while the publisher stands. ZEXT_ERR_INVALID for
- * a publisher declared with none, nothing written. */
+ * writes one, its schema valid while the publisher stands. ZEXT_ERR_NOT_FOUND
+ * for a publisher declared with none, nothing written. */
 z_result_t zext_publisher_encoding(const z_loaned_publisher_t *publisher,
                                    zext_encoding_parts_t *out);
 #endif

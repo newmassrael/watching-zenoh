@@ -21,7 +21,7 @@
 //! a program that holds that a peer lost one entity rather than all of them.
 
 use crate::result::{
-    ZResult, ZEXT_ERR_UNSUPPORTED, Z_ERR_INVALID, Z_ERR_NULL, Z_ERR_SESSION_CLOSED,
+    ZResult, ZEXT_ERR_UNSUPPORTED, Z_ERR_ENTITY_UNKNOWN, Z_ERR_NULL, Z_ERR_SESSION_CLOSED,
 };
 use crate::session::{session_handle, z_loaned_session_t};
 
@@ -31,7 +31,7 @@ pub(crate) fn result_of(told: Result<usize, wz_capi_port::RedeclareRefusal>) -> 
         Ok(links) => ZResult::try_from(links).unwrap_or(ZResult::MAX),
         Err(wz_capi_port::RedeclareRefusal::Closed) => Z_ERR_SESSION_CLOSED,
         Err(wz_capi_port::RedeclareRefusal::Unsupported) => ZEXT_ERR_UNSUPPORTED,
-        Err(wz_capi_port::RedeclareRefusal::Undeclared) => Z_ERR_INVALID,
+        Err(wz_capi_port::RedeclareRefusal::Undeclared) => Z_ERR_ENTITY_UNKNOWN,
     }
 }
 
@@ -55,7 +55,7 @@ unsafe fn redeclare_entity(loaned: *const core::ffi::c_void) -> ZResult {
 
 /// Tell the peer of every link of the subscriber's session that is up, and that the subscriber's
 /// links admit, its declaration again, under its id. The number of links told (0 when none is
-/// up), `Z_ERR_INVALID` for a subscriber whose declaration no longer stands, and the codes of
+/// up), `Z_ERR_ENTITY_UNKNOWN` for a subscriber whose declaration no longer stands, and the codes of
 /// [`zext_redeclare`] otherwise.
 ///
 /// # Safety
@@ -138,7 +138,10 @@ mod tests {
             result_of(Err(RedeclareRefusal::Unsupported)),
             ZEXT_ERR_UNSUPPORTED
         );
-        assert_eq!(result_of(Err(RedeclareRefusal::Undeclared)), Z_ERR_INVALID);
+        assert_eq!(
+            result_of(Err(RedeclareRefusal::Undeclared)),
+            Z_ERR_ENTITY_UNKNOWN
+        );
     }
 
     /// A null entity of each kind is refused before anything is read.

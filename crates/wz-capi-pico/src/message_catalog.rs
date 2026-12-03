@@ -34,7 +34,7 @@ use crate::abi::z_owned_string_t;
 use crate::bytes::{z_internal_string_null, z_string_copy_from_substr};
 use crate::ffi::{guard_val, guarded};
 use crate::result::{
-    ZResult, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_INVALID, Z_ERR_NULL, Z_OK,
+    ZResult, ZEXT_ERR_NOT_FOUND, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL, Z_OK,
 };
 use crate::sized::{Out, SizedOut};
 
@@ -267,14 +267,14 @@ unsafe fn answer_index(found: Option<usize>, out: *mut usize) -> ZResult {
             *out = index;
             Z_OK
         }
-        None => Z_ERR_INVALID,
+        None => ZEXT_ERR_NOT_FOUND,
     }
 }
 
 /// The index of the message put on `key_expr`, written to `out_index`.
 ///
-/// Returns `Z_OK`; `Z_ERR_INVALID` when no message is put on it; `Z_EINVAL` for a key that is not
-/// UTF-8; `Z_ERR_NULL` for a null argument or the gravestone.
+/// Returns `Z_OK`; `ZEXT_ERR_NOT_FOUND` when no message is put on it; `Z_EINVAL` for a key that
+/// is not UTF-8; `Z_ERR_NULL` for a null argument or the gravestone.
 ///
 /// # Safety
 /// `this_` is null or a loaned catalog; `key_expr` is null or a C string; `out_index` is null or
@@ -301,8 +301,8 @@ pub unsafe extern "C" fn zext_message_catalog_find(
 
 /// The index of the message of `id`, written to `out_index`.
 ///
-/// Returns `Z_OK`; `Z_ERR_INVALID` when no message has the id; `Z_ERR_NULL` for a null argument
-/// or the gravestone.
+/// Returns `Z_OK`; `ZEXT_ERR_NOT_FOUND` when no message has the id; `Z_ERR_NULL` for a null
+/// argument or the gravestone.
 ///
 /// # Safety
 /// `this_` is null or a loaned catalog; `out_index` is null or writable.
@@ -322,8 +322,8 @@ pub unsafe extern "C" fn zext_message_catalog_find_id(
 
 /// The index of the node called `name`, written to `out_node`.
 ///
-/// Returns `Z_OK`; `Z_ERR_INVALID` when no node has the name; `Z_EINVAL` for a name that is not
-/// UTF-8; `Z_ERR_NULL` for a null argument or the gravestone.
+/// Returns `Z_OK`; `ZEXT_ERR_NOT_FOUND` when no node has the name; `Z_EINVAL` for a name that
+/// is not UTF-8; `Z_ERR_NULL` for a null argument or the gravestone.
 ///
 /// # Safety
 /// `this_` is null or a loaned catalog; `name` is null or a C string; `out_node` is null or
@@ -350,7 +350,7 @@ pub unsafe extern "C" fn zext_message_catalog_node(
 
 /// The entry of message `index`, written to `out`, which is zeroed on every error but a short one.
 ///
-/// Returns `Z_OK`; `Z_ERR_INVALID` for a message the catalog does not have; `Z_ERR_NULL` for a
+/// Returns `Z_OK`; `Z_EINVAL` for a message the catalog does not have; `Z_ERR_NULL` for a
 /// null argument or the gravestone; `Z_EINVAL` for a `struct_size` short of the struct, nothing
 /// written then.
 ///
@@ -373,7 +373,7 @@ pub unsafe extern "C" fn zext_message_catalog_entry(
         };
         let (Some(message), Some(key)) = (held.catalog.messages().get(index), held.keys.get(index))
         else {
-            return Z_ERR_INVALID;
+            return Z_EINVAL;
         };
         let mut has = 0u8;
         let mut entry = zext_message_entry_t {
@@ -461,7 +461,7 @@ pub unsafe extern "C" fn zext_message_catalog_supervision_start_delay(
 ))]
 unsafe fn handle_refused(why: &HandleError, refusal: *mut z_owned_string_t) -> ZResult {
     match why {
-        HandleError::NoSuchMessage | HandleError::NoSuchNode => Z_ERR_INVALID,
+        HandleError::NoSuchMessage | HandleError::NoSuchNode => Z_EINVAL,
         other => {
             write_refusal(refusal, &other.to_string());
             Z_ERR_CONFIG_INVALID_VALUE
@@ -477,7 +477,7 @@ unsafe fn handle_refused(why: &HandleError, refusal: *mut z_owned_string_t) -> Z
 /// `out` holds the gravestone on every error. `refusal` may be null; when it is not, it holds the
 /// gravestone on success and the reason on `_Z_ERR_CONFIG_INVALID_VALUE`.
 ///
-/// Returns `Z_OK`; `Z_ERR_INVALID` for a message or a node the catalog does not have; `Z_EINVAL`
+/// Returns `Z_OK`; `Z_EINVAL` for a message or a node the catalog does not have; `Z_EINVAL`
 /// for a rollover this library does not know; `_Z_ERR_CONFIG_INVALID_VALUE` when the node does not
 /// publish the message, the message is not protected, or the options are refused; `Z_ERR_NULL`
 /// for a null catalog or `out`, or the gravestone.
@@ -541,7 +541,7 @@ fn wants_sender_slots(_catalog: &Catalog, _index: usize) -> bool {
 /// `out` holds the gravestone on every error. `refusal` may be null; when it is not, it holds the
 /// gravestone on success and the reason on `_Z_ERR_CONFIG_INVALID_VALUE`.
 ///
-/// Returns `Z_OK`; `Z_ERR_INVALID` for a message or a node the catalog does not have;
+/// Returns `Z_OK`; `Z_EINVAL` for a message or a node the catalog does not have;
 /// `ZEXT_ERR_UNSUPPORTED` for a message that lists senders in a build without
 /// `e2e-sender-demux`; `_Z_ERR_CONFIG_INVALID_VALUE` when the node does not subscribe to the
 /// message or the message is not protected; `Z_ERR_NULL` for a null catalog or `out`, or the
@@ -586,7 +586,7 @@ pub unsafe extern "C" fn zext_message_catalog_e2e_receiver_new(
 /// How many rows a reception supervisor of `node` takes for message `index`, written to
 /// `out_rows`: one per sender the entry lists, else one.
 ///
-/// Returns `Z_OK`; `Z_ERR_INVALID` for a message or a node the catalog does not have;
+/// Returns `Z_OK`; `Z_EINVAL` for a message or a node the catalog does not have;
 /// `_Z_ERR_CONFIG_INVALID_VALUE` when the node does not subscribe to the message or its reception
 /// is not supervised (`refusal` saying which, when it is not null); `Z_ERR_NULL` for a null
 /// catalog or `out_rows`, or the gravestone.
@@ -629,7 +629,7 @@ pub unsafe extern "C" fn zext_message_catalog_supervision_rows(
 /// entry lists, else one), and how many to `written`.
 ///
 /// Returns `Z_OK`; `Z_ERR_OVERFLOW` when `capacity` is less than the rows
-/// (`zext_message_catalog_supervision_rows`), before any is added; `Z_ERR_INVALID` for a message
+/// (`zext_message_catalog_supervision_rows`), before any is added; `Z_EINVAL` for a message
 /// or a node the catalog does not have; `_Z_ERR_CONFIG_INVALID_VALUE` when the node does not
 /// subscribe to the message or its reception is not supervised; a code of
 /// `zext_stream_supervisor_add` when the supervisor refuses a row, the rows before it added and

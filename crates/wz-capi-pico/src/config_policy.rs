@@ -1318,7 +1318,7 @@ mod tests {
             Z_OK
         );
         #[cfg(feature = "shared-key-ids")]
-        let no_key_ids = crate::result::Z_ERR_INVALID;
+        let no_key_ids = crate::result::Z_EINVAL;
         #[cfg(not(feature = "shared-key-ids"))]
         let no_key_ids = crate::result::ZEXT_ERR_UNSUPPORTED;
         assert_eq!(read_open_of(&config), Err(OpenRefused::KeyIds(no_key_ids)));

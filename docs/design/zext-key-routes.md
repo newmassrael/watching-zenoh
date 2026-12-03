@@ -86,8 +86,8 @@ z_result_t zext_declare_keyexpr_on_links(const z_loaned_session_t *session,
 - **The set is the key's.** A copy of the key (`z_keyexpr_clone`, a key made of its loan) holds
   the same declaration and keeps the same set; `zext_keyexpr_link_set` reads it off the key, so a
   key of a closed session still reads it, and a key that holds no declaration (a view, a key made
-  with no session, an entity's key) is `Z_ERR_INVALID`, as `z_undeclare_keyexpr` refuses one.
-- Refusals, in order: those of the `*_on_links` doors (a value of no slot `Z_ERR_INVALID`, a NULL
+  with no session, an entity's key) is `Z_EINVAL`, as `z_undeclare_keyexpr` refuses one.
+- Refusals, in order: those of the `*_on_links` doors (a value of no slot `Z_EINVAL`, a NULL
   session `Z_ERR_NULL`, `ZEXT_ERR_POLICY_OFF` while `entity-link-restriction` is off,
   `ZEXT_ERR_UNSUPPORTED` for an engine that cannot limit a declaration), then
   `z_declare_keyexpr`'s. `z_undeclare_keyexpr` retracts either.
@@ -140,7 +140,7 @@ z_result_t zext_keyexpr_link_set(const z_loaned_keyexpr_t *keyexpr, zext_entity_
 - `Z_OK` and the set; `Z_ERR_NULL` for a NULL entity or struct; `Z_EINVAL` for a `struct_size`
   under the base (the whole struct), writing nothing; `Z_ERR_SESSION_CLOSED` for an entity whose
   session is closed; `ZEXT_ERR_UNSUPPORTED` for an engine that keeps no set. A key that holds no
-  declaration (a view, a key made with no session, an entity's key) answers `Z_ERR_INVALID`; a
+  declaration (a view, a key made with no session, an entity's key) answers `Z_EINVAL`; a
   key declared with no set answers `restricted = false`.
 - Where it is read: a subscriber's, a queryable's and a token's set from its row
   (`SessionEngine::entity_link_set`), a publisher's and a querier's from its write filter's record
@@ -183,7 +183,7 @@ z_result_t zext_config_entity_links(z_loaned_config_t *config,
   size, which is what the first release (no `std`, no heap) needs; a table the program changes
   under a session is the program's fault, as a buffer it lends a channel is.
 - A count of 0 takes the table back; a second call replaces the first. Each row is judged at the
-  call: `Z_ERR_NULL` for a NULL config, a NULL array with rows or a NULL key; `Z_ERR_INVALID` for a
+  call: `Z_ERR_NULL` for a NULL config, a NULL array with rows or a NULL key; `Z_EINVAL` for a
   key that is not a canonical key expression and a set of no slot; a refused call leaves the
   config as it was. `z_open` refuses with `_Z_ERR_CONFIG_INVALID_VALUE` a config with rows whose
   session resolves `entity-link-restriction` off, before anything is dialled, as it refuses a

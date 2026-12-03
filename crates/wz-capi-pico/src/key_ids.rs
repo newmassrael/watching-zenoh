@@ -43,7 +43,7 @@ use crate::result::ZResult;
 #[cfg(not(feature = "shared-key-ids"))]
 use crate::result::ZEXT_ERR_UNSUPPORTED;
 #[cfg(feature = "shared-key-ids")]
-use crate::result::{ZEXT_ERR_POLICY_OFF, Z_ERR_INVALID, Z_ERR_NULL, Z_ERR_OVERFLOW, Z_OK};
+use crate::result::{ZEXT_ERR_POLICY_OFF, Z_EINVAL, Z_ERR_NULL, Z_ERR_OVERFLOW, Z_OK};
 
 /// The config behind a loaned handle, or `None` for a null one.
 ///
@@ -66,7 +66,7 @@ unsafe fn state_of<'c>(config: *mut z_loaned_config_t) -> Option<&'c mut ConfigS
 /// handed here, the document's stands.
 ///
 /// `Z_OK`; `Z_ERR_NULL` for a NULL config, a NULL array with entries, or a NULL key;
-/// `Z_ERR_INVALID` for a key that is not UTF-8 or not a canonical key expression, an id of 0, and
+/// `Z_EINVAL` for a key that is not UTF-8 or not a canonical key expression, an id of 0, and
 /// an id or a key named twice. A refused call leaves the config as it was. How many entries the
 /// session may hold is its `MAX_SHARED_KEY_IDS`, which the config's document may state, so
 /// `z_open` judges it (`admit_at_open`).
@@ -101,7 +101,7 @@ pub unsafe extern "C" fn zext_config_key_ids(
                 return Z_ERR_NULL;
             }
             let Ok(text) = CStr::from_ptr(*key).to_str() else {
-                return Z_ERR_INVALID;
+                return Z_EINVAL;
             };
             entries.push((*id, text));
         }
@@ -110,7 +110,7 @@ pub unsafe extern "C" fn zext_config_key_ids(
                 state.key_ids.ids = Some(alloc::sync::Arc::new(dictionary));
                 Z_OK
             }
-            Err(_) => Z_ERR_INVALID,
+            Err(_) => Z_EINVAL,
         }
     })
 }
@@ -122,11 +122,11 @@ pub unsafe extern "C" fn zext_config_key_ids(
 /// replaces the first. The peer's zid is not known before the handshake, so a link is named by
 /// its endpoint.
 ///
-/// `Z_OK`; `Z_ERR_NULL` for a NULL config, locator or form; `Z_ERR_INVALID` for text that is not
+/// `Z_OK`; `Z_ERR_NULL` for a NULL config, locator or form; `Z_EINVAL` for text that is not
 /// UTF-8, an empty locator, or a form the policy has no value of; `ZEXT_ERR_POLICY_OFF` for a
 /// form the build's domain of `key-wire-form` leaves out. A `shared` form needs the dictionary,
 /// which `z_open` checks: a config that states one with no dictionary is refused there with
-/// `Z_ERR_INVALID`. A refused call leaves the config as it was.
+/// `Z_EINVAL`. A refused call leaves the config as it was.
 ///
 /// # Safety
 /// `config` must be null or a live loaned config; `locator` and `form` must be null or
@@ -149,13 +149,13 @@ pub unsafe extern "C" fn zext_config_key_wire_form_for(
             CStr::from_ptr(locator).to_str(),
             CStr::from_ptr(form).to_str(),
         ) else {
-            return Z_ERR_INVALID;
+            return Z_EINVAL;
         };
         if locator.is_empty() {
-            return Z_ERR_INVALID;
+            return Z_EINVAL;
         }
         let Some(form) = key_wire_form_named(form) else {
-            return Z_ERR_INVALID;
+            return Z_EINVAL;
         };
         if !form_in_domain(form) {
             return ZEXT_ERR_POLICY_OFF;
@@ -172,7 +172,7 @@ pub unsafe extern "C" fn zext_config_key_wire_form_for(
 /// form stated for an endpoint replaces the document's for that endpoint. A `count` of 0 at the
 /// door states no dictionary, so the document's stands.
 ///
-/// `Z_ERR_INVALID` when the session's form, `policy`'s, or an endpoint's is `shared` and neither
+/// `Z_EINVAL` when the session's form, `policy`'s, or an endpoint's is `shared` and neither
 /// states a dictionary; `Z_ERR_OVERFLOW` when the dictionary has more entries than the session's
 /// `MAX_SHARED_KEY_IDS` in `limits` admits.
 #[cfg(feature = "shared-key-ids")]
@@ -184,7 +184,7 @@ pub(crate) fn admit_at_open(
     let at_open = cfg.key_ids.over(cfg.policies.document_key_ids()?);
     at_open
         .forms(policy.key_wire_form())
-        .map_err(|_| Z_ERR_INVALID)?;
+        .map_err(|_| Z_EINVAL)?;
     if let Err(KeyIdsRefused::TooMany { .. }) = at_open.check_limits(limits) {
         return Err(Z_ERR_OVERFLOW);
     }
@@ -289,12 +289,12 @@ mod tests {
         };
         assert_eq!(
             call(&mut state, &[0, 41], &good),
-            Z_ERR_INVALID,
+            Z_EINVAL,
             "id 0 is the literal's"
         );
         assert_eq!(
             call(&mut state, &[40, 40], &good),
-            Z_ERR_INVALID,
+            Z_EINVAL,
             "an id named twice"
         );
         assert_eq!(
@@ -303,7 +303,7 @@ mod tests {
                 &[40, 41],
                 &[c"lab//rig".as_ptr(), c"lab/x".as_ptr()]
             ),
-            Z_ERR_INVALID,
+            Z_EINVAL,
             "not a canonical key expression"
         );
         assert_eq!(
@@ -351,12 +351,12 @@ mod tests {
         );
         assert_eq!(
             state_for(&mut state, endpoint, c"Literal".as_ptr()),
-            Z_ERR_INVALID,
+            Z_EINVAL,
             "a form the policy has no value of"
         );
         assert_eq!(
             state_for(&mut state, c"".as_ptr(), c"literal".as_ptr()),
-            Z_ERR_INVALID,
+            Z_EINVAL,
             "an empty locator"
         );
         assert_eq!(
@@ -388,7 +388,7 @@ mod tests {
     #[test]
     fn the_open_needs_a_dictionary_for_a_shared_form_only() {
         let mut state = ConfigState::default();
-        assert_eq!(admits(&state, KeyWireForm::Shared), Err(Z_ERR_INVALID));
+        assert_eq!(admits(&state, KeyWireForm::Shared), Err(Z_EINVAL));
         for form in [KeyWireForm::Declared, KeyWireForm::Literal] {
             assert_eq!(admits(&state, form), Ok(()));
         }
@@ -397,7 +397,7 @@ mod tests {
             .set_link("tcp/192.0.2.7:7447", KeyWireForm::Shared);
         assert_eq!(
             admits(&state, KeyWireForm::Declared),
-            Err(Z_ERR_INVALID),
+            Err(Z_EINVAL),
             "an endpoint stated shared needs the dictionary too"
         );
         state.key_ids.ids = Some(alloc::sync::Arc::new(

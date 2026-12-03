@@ -32,7 +32,7 @@ was wrong, read from the struct names and not from their members, and is correct
   of the library's layout, so a member past the program's size reads as zero (a call as NULL, an
   option as its default where zero is the default, as each struct states); a `struct_size` under the
   struct's base is refused with `Z_EINVAL`; a larger one is taken only when every byte past the
-  library's struct is zero, else refused with `ZEXT_ERR_UNSUPPORTED` (-3), since a program that sets a
+  library's struct is zero, else refused with `ZEXT_ERR_UNSUPPORTED` (-10), since a program that sets a
   member expects it to act.
 - **An options struct's `*_default`** writes the library's defaults up to `min(struct_size, sizeof)`,
   leaving `struct_size` and the program's bytes past the library's struct as they were: the program

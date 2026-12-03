@@ -47,7 +47,7 @@ z_result_t zext_clock_source_register(zext_clock_read_fn *read,
                                         void *context, uint32_t *out_handle);
 
 /* Remove a clock registered earlier; the library then no longer calls the
- * callback. ZEXT_ERR_INVALID for a handle that is not registered. */
+ * callback. Z_EINVAL for a handle that is not registered. */
 z_result_t zext_clock_source_unregister(uint32_t handle);
 #endif
 
@@ -64,7 +64,7 @@ typedef uint8_t zext_clock_event_t;
 #define ZEXT_CLOCK_HOLDOVER_EXPIRED 2  /* the program's bound on running
                                             without a reference has passed */
 
-/* Z_OK; ZEXT_ERR_INVALID for another value. Reporting what is already so is not
+/* Z_OK; Z_EINVAL for another value. Reporting what is already so is not
  * an error. */
 #if defined(WZ_FEATURE_CLOCK_SOURCE) && WZ_FEATURE_CLOCK_SOURCE == 1
 z_result_t zext_clock_report(zext_clock_event_t event);
@@ -200,19 +200,19 @@ z_result_t zext_supervision_set_hook(zext_supervision_hook_fn *hook,
 
 /* Begin supervising a checkpoint, with a deadline timeout_ms after now and
  * after each feed. A checkpoint already supervised is left as it is. Z_OK;
- * ZEXT_ERR_INVALID for a checkpoint the process does not watch, or a timeout of
+ * Z_EINVAL for a checkpoint the process does not watch, or a timeout of
  * 0 or past 2147483647. */
 z_result_t zext_supervision_start(uint8_t checkpoint, uint32_t timeout_ms);
 
 /* The program made progress: start the checkpoint's deadline again. A
  * checkpoint that is not armed ignores it, so a feed after an expiry does not
  * hide it (the build's supervision-after-expiry policy can have such a feed
- * supervise the checkpoint again). Z_OK; ZEXT_ERR_INVALID for a checkpoint the
+ * supervise the checkpoint again). Z_OK; Z_EINVAL for a checkpoint the
  * process does not watch. */
 z_result_t zext_supervision_feed(uint8_t checkpoint);
 
 /* Stop supervising a checkpoint. Z_OK; ZEXT_ERR_GENERIC when its hook is running:
- * it does not stop until the hook returns; ZEXT_ERR_INVALID for a checkpoint the
+ * it does not stop until the hook returns; Z_EINVAL for a checkpoint the
  * process does not watch. */
 z_result_t zext_supervision_stop(uint8_t checkpoint);
 

@@ -38,7 +38,7 @@ typedef struct {
 
 /* Write into out the set of the count slots slots names; a slot named twice
  * is named once. Z_OK; ZEXT_ERR_NULL for a NULL out, or a NULL slots with a
- * count; ZEXT_ERR_INVALID for no slot or a slot past 63. A refused call leaves
+ * count; Z_EINVAL for no slot or a slot past 63. A refused call leaves
  * out as it was. */
 #if defined(WZ_FEATURE_SWITCH_DOORS) && WZ_FEATURE_SWITCH_DOORS == 1
 z_result_t zext_link_set_from_slots(const uint8_t *slots, size_t count,
@@ -55,7 +55,7 @@ z_result_t zext_link_set_from_slots(const uint8_t *slots, size_t count,
  * What the call moves in (a closure, a payload, the options' moved values) is
  * consumed on every path, as the upstream call consumes it, and a refused
  * declaration leaves its owned object NULL; each refusal declares and sends
- * nothing. ZEXT_ERR_INVALID for a set that names no slot; ZEXT_ERR_NULL for a NULL
+ * nothing. Z_EINVAL for a set that names no slot; ZEXT_ERR_NULL for a NULL
  * session; ZEXT_ERR_POLICY_OFF while entity-link-restriction is off;
  * ZEXT_ERR_UNSUPPORTED when the session's engine cannot limit a call to some
  * of its links. Otherwise what the upstream call answers. A publisher's set is
@@ -195,7 +195,7 @@ z_result_t zext_liveliness_token_link_set(
  * (zext_declare_keyexpr_on_links), read off the key itself, so a copy reads
  * the same and so does a key of a closed session: restricted is false for one
  * declared with no set. Z_OK; ZEXT_ERR_NULL for a NULL key or out; Z_EINVAL for a
- * struct_size short of the struct; ZEXT_ERR_INVALID for a key that holds no
+ * struct_size short of the struct; Z_EINVAL for a key that holds no
  * declaration (a view, a key made with no session, an entity's key). A
  * refusal writes nothing. Present only in a build with the keyexpr-on-links
  * capability. */
@@ -217,7 +217,7 @@ z_result_t zext_keyexpr_link_set(const z_loaned_keyexpr_t *keyexpr,
  * program's memory while the config or a session opened from it stands (a
  * static const array). A count of 0 takes the table back; a second call
  * replaces the first. Z_OK; ZEXT_ERR_NULL for a NULL config, a NULL rows with a
- * count, or a NULL key; ZEXT_ERR_INVALID for a key that is not a canonical key
+ * count, or a NULL key; Z_EINVAL for a key that is not a canonical key
  * expression and a set that names no slot. A refused call leaves the config
  * as it was. z_open refuses with ZEXT_ERR_CONFIG_INVALID_VALUE a config with rows
  * whose session resolves entity-link-restriction off.
@@ -298,7 +298,7 @@ void zext_link_settings_default(zext_link_settings_t *settings);
  * Z_OK; ZEXT_ERR_NULL for a NULL config, locator or settings; Z_EINVAL for a
  * struct_size under the struct; ZEXT_ERR_UNSUPPORTED for a longer one with a
  * byte set past this library's, and for ZEXT_LINK_CARRIER_PROGRAM in a build
- * without the app-transport capability; ZEXT_ERR_INVALID for a locator that is
+ * without the app-transport capability; Z_EINVAL for a locator that is
  * empty or not UTF-8, a width or carrier code no constant names, an
  * initial_sn_stated other than 0 or 1, a reserved byte set, and an origin past
  * the ring of the width the same statement states; ZEXT_ERR_POLICY_OFF for a
@@ -325,7 +325,7 @@ z_result_t zext_config_link_settings(z_loaned_config_t *config,
  * handshake named it, written to out. Not the message's source: a message
  * routed to this node names the node that sent it (z_sample_source_info, a
  * reply's replier), and its link's peer is the node that forwarded it. A
- * clone of the message keeps it. Z_OK; ZEXT_ERR_INVALID for a message of the
+ * clone of the message keeps it. Z_OK; ZEXT_ERR_NOT_FOUND for a message of the
  * session's own, one the program made, one recovered from a cache, and one
  * whose link named no node (a multicast group's), out left as it was;
  * ZEXT_ERR_UNSUPPORTED where the engine names no link's peer (the tokio

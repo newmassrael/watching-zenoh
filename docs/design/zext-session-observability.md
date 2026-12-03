@@ -204,7 +204,7 @@ Each tells the peer of every link that is up and that the entity's links admit (
 was declared on one) the entity's declaration again, under its id, as `zext_redeclare` tells every
 entity. Nothing the session holds changes. The answer is `zext_redeclare`'s: the number of links told
 (0 when none is up), `Z_ERR_SESSION_CLOSED`, `ZEXT_ERR_UNSUPPORTED` for an engine that keeps no record
-of its declarations, `Z_ERR_NULL`; and `Z_ERR_INVALID` for an entity that was undeclared.
+of its declarations, `Z_ERR_NULL`; and `ZEXT_ERR_ENTITY_UNKNOWN` for an entity that was undeclared.
 
 **Engines.** The cooperative engine sends the row's declaration through each face's link as its replay
 does (`tell`, judged by the row's links); a face whose replay has not yet passed the row is not told
@@ -360,7 +360,7 @@ z_result_t zext_query_link_peer(const z_loaned_query_t *query, z_id_t *out);
 z_result_t zext_reply_link_peer(const z_loaned_reply_t *reply, z_id_t *out);
 ```
 
-`Z_OK` with the zid the link's handshake gave; `Z_ERR_INVALID` for a message that came from the
+`Z_OK` with the zid the link's handshake gave; `ZEXT_ERR_NOT_FOUND` for a message that came from the
 session itself or that the program made, `out` left as it was; `Z_ERR_NULL`. A clone keeps it.
 
 **Engines.** The session's tables read a message off a face's records and do not know the zid the
@@ -371,10 +371,10 @@ query and a reply, whose views the tables build, are wrapped in `LinkedQuery` an
 which answer it and are the inner view otherwise. A reply a consolidating get holds keeps it in its
 row (`HeldReply`), and the views that hide a timestamp hand it on. The cooperative engine reads the
 face's peer as it hands each record out (`hand_lent_push_held`, `hand_query`, `hand_reply`,
-`hand_token`); a group's face names no node, so its messages answer `Z_ERR_INVALID`. The form that
+`hand_token`); a group's face names no node, so its messages answer `ZEXT_ERR_NOT_FOUND`. The form that
 hands messages out of the session's round (`wz_round`) keeps no face with them
 (`wz_capi_coop::LINK_PEER_CARRIED`), and the tokio engine's path of the C library is to be removed
-(P5): both answer the doors `ZEXT_ERR_UNSUPPORTED`, not `Z_ERR_INVALID`, so a program does not
+(P5): both answer the doors `ZEXT_ERR_UNSUPPORTED`, not `ZEXT_ERR_NOT_FOUND`, so a program does not
 read a message of a link as one of no link.
 
 **Size.** The capability is off by default and named by no release profile. Without it no view,
@@ -412,7 +412,7 @@ z_result_t zext_session_hold_transmit(const z_loaned_session_t *session, bool ho
 the link holds), on the calling thread, waiting at most `timeout_ms` in all (0: one try each); a put
 from another thread then finds every link held, as one behind a slow writer does, and answers as its
 congestion control says. `hold` false lets them go, from the thread that took them. `Z_OK`;
-`Z_ERR_GENERIC` (busy) when one was not taken in time, none then held; `Z_ERR_INVALID` for a hold
+`Z_ERR_GENERIC` (busy) when one was not taken in time, none then held; `Z_EINVAL` for a hold
 already held, a release with none, or a release from another thread; `Z_ERR_SESSION_CLOSED`. A link
 that comes up after is not held. A capability of its own, `transmit-hold`, which no release profile
 names.

@@ -21,7 +21,7 @@
 use wz_session_core::session_zid::SessionZid;
 
 use crate::pubsub::z_loaned_sample_t;
-use crate::result::{ZResult, ZEXT_ERR_UNSUPPORTED, Z_ERR_INVALID, Z_ERR_NULL, Z_OK};
+use crate::result::{ZResult, ZEXT_ERR_NOT_FOUND, ZEXT_ERR_UNSUPPORTED, Z_ERR_NULL, Z_OK};
 use crate::zid::z_id_t;
 
 /// Whether this build's engine names the node at the far end of each message's link.
@@ -33,8 +33,8 @@ pub(crate) const CARRIED: bool = false;
 
 /// The answer of a door to a message whose marshal was found (`Some`, with what the message
 /// carried) or not (`None`), written to `out` on `Z_OK` alone: `Z_ERR_NULL` for no message or no
-/// `out`, `ZEXT_ERR_UNSUPPORTED` from an engine that names no link's peer, `Z_ERR_INVALID` for a
-/// message that came over no link or whose link named no node.
+/// `out`, `ZEXT_ERR_UNSUPPORTED` from an engine that names no link's peer, `ZEXT_ERR_NOT_FOUND` for
+/// a message that came over no link or whose link named no node.
 fn answer(carried: Option<Option<SessionZid>>, out: *mut z_id_t, engine_names: bool) -> ZResult {
     // SAFETY: the caller's contract: `out` is null or writable.
     let (Some(carried), Some(out)) = (carried, unsafe { out.as_mut() }) else {
@@ -48,12 +48,12 @@ fn answer(carried: Option<Option<SessionZid>>, out: *mut z_id_t, engine_names: b
             *out = z_id_t::from_wire(zid.as_slice());
             Z_OK
         }
-        None => Z_ERR_INVALID,
+        None => ZEXT_ERR_NOT_FOUND,
     }
 }
 
 /// The node at the far end of the link `sample` came over, written to `out`: `Z_OK`;
-/// `Z_ERR_INVALID` for a sample of the session's own, one the program made, one recovered from a
+/// `ZEXT_ERR_NOT_FOUND` for a sample of the session's own, one the program made, one recovered from a
 /// cache and one whose link named no node, a group's among them, `out` left as it was;
 /// `ZEXT_ERR_UNSUPPORTED` from an engine that names none; `Z_ERR_NULL` for a null `sample` or
 /// `out`.
@@ -71,8 +71,8 @@ pub unsafe extern "C" fn zext_sample_link_peer(
     })
 }
 
-/// [`zext_sample_link_peer`] for a query a queryable was handed, or kept: `Z_ERR_INVALID` for a
-/// query of the session's own.
+/// [`zext_sample_link_peer`] for a query a queryable was handed, or kept: `ZEXT_ERR_NOT_FOUND` for
+/// a query of the session's own.
 ///
 /// # Safety
 /// `query` is null or a loaned query of this library; `out` is null or writable.
@@ -88,8 +88,8 @@ pub unsafe extern "C" fn zext_query_link_peer(
     })
 }
 
-/// [`zext_sample_link_peer`] for a reply a get was handed, or kept, on either arm: `Z_ERR_INVALID`
-/// for a reply of the session's own queryable.
+/// [`zext_sample_link_peer`] for a reply a get was handed, or kept, on either arm:
+/// `ZEXT_ERR_NOT_FOUND` for a reply of the session's own queryable.
 ///
 /// # Safety
 /// `reply` is null or a loaned reply of this library; `out` is null or writable.
@@ -128,7 +128,7 @@ mod tests {
         let mut out = untouched;
         assert_eq!(
             answer(Some(None), &mut out, true),
-            Z_ERR_INVALID,
+            ZEXT_ERR_NOT_FOUND,
             "a message of no link"
         );
         assert_eq!(out.id, untouched.id);

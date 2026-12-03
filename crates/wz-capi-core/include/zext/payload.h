@@ -336,7 +336,7 @@ size_t zext_message_payload_storage_size(size_t fields, size_t bytes);
 
 /* An empty payload of message index of catalog, of the message type named
  * message in schema, keeping its values in the storage options gives. Z_OK;
- * ZEXT_ERR_INVALID (-1) for a message the catalog has not;
+ * Z_EINVAL for a message the catalog has not;
  * ZEXT_ERR_CONFIG_INVALID_VALUE for a name the schema has no message of, a
  * storage shorter than zext_message_payload_storage_size gives or a size
  * that overflows, refusal saying why; Z_EINVAL for a name that is not UTF-8;

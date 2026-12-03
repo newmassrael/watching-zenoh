@@ -21,7 +21,7 @@ use wz_session_core::group_locator::{parse_group_locator, GroupLocatorError, IFA
 use wz_session_core::locator_grammar::{config_value, read_endpoint};
 
 use crate::ffi::guarded;
-use crate::result::{ZResult, ZEXT_ERR_UNSUPPORTED, Z_ERR_INVALID, Z_ERR_NULL, Z_OK};
+use crate::result::{ZResult, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_NULL, Z_OK};
 use crate::sized::{Out, SizedOut};
 
 /// No address: the member is not stated.
@@ -130,7 +130,7 @@ fn refusal_code(refused: GroupLocatorError) -> ZResult {
             | GroupLocatorError::MetadataNotKept
     );
     if invalid {
-        Z_ERR_INVALID
+        Z_EINVAL
     } else {
         ZEXT_ERR_UNSUPPORTED
     }
@@ -167,7 +167,7 @@ fn binding_of(locator: &str) -> Result<zext_group_binding_t, ZResult> {
 /// `locator`, valid as long as it is) and as the receiving side's address when it names one.
 ///
 /// `Z_OK`; `Z_ERR_NULL` for a NULL locator or out; `Z_EINVAL` for a `struct_size` under the
-/// struct, nothing written; `Z_ERR_INVALID` for a locator that is not UTF-8 or names no group the
+/// struct, nothing written; `Z_EINVAL` for a locator that is not UTF-8 or names no group the
 /// session joins; `ZEXT_ERR_UNSUPPORTED` for a key the build does not read (`bind=` without
 /// `multicast-locator-keys`) and a group of another kind than UDP. Nothing is written on a refusal.
 ///
@@ -188,7 +188,7 @@ pub unsafe extern "C" fn zext_group_binding(
             Err(code) => return code,
         };
         let Ok(locator) = CStr::from_ptr(locator).to_str() else {
-            return Z_ERR_INVALID;
+            return Z_EINVAL;
         };
         match binding_of(locator) {
             Ok(binding) => {
@@ -310,11 +310,11 @@ mod tests {
             assert_eq!(binding.group, zext_link_address_t::NONE, "{locator:?}");
             assert!(binding.iface.is_null(), "{locator:?}");
         };
-        untouched(c"tcp/192.0.2.1:7447", Z_ERR_INVALID);
-        untouched(c"udp/192.0.2.1:7447", Z_ERR_INVALID);
-        untouched(c"udp/239.7.7.7:7447#join=192.0.2.1", Z_ERR_INVALID);
-        untouched(c"udp/239.7.7.7:7447?rel=1", Z_ERR_INVALID);
-        untouched(c"udp/239.7.7.7:\xff", Z_ERR_INVALID);
+        untouched(c"tcp/192.0.2.1:7447", Z_EINVAL);
+        untouched(c"udp/192.0.2.1:7447", Z_EINVAL);
+        untouched(c"udp/239.7.7.7:7447#join=192.0.2.1", Z_EINVAL);
+        untouched(c"udp/239.7.7.7:7447?rel=1", Z_EINVAL);
+        untouched(c"udp/239.7.7.7:\xff", Z_EINVAL);
         let mut out = read(c"udp/239.7.7.7:7447").1;
         // SAFETY: each pointer is null, or live and whole.
         unsafe {

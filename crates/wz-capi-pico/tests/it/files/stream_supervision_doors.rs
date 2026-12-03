@@ -17,7 +17,7 @@ use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Mutex;
 
-use wz_capi_pico::result::{Z_ERR_INVALID, Z_ERR_NULL, Z_ERR_OVERFLOW, Z_OK};
+use wz_capi_pico::result::{Z_EINVAL, Z_ERR_NULL, Z_ERR_OVERFLOW, Z_OK};
 use wz_capi_pico::stream_supervision::*;
 
 /// The program's model clock: a time it sets, and whether it can say it.
@@ -253,7 +253,7 @@ fn an_absent_sender_is_not_judged_and_a_failing_condition_tells_nothing() {
     );
     assert_eq!(
         unsafe { zext_stream_supervisor_set_sender_present(this, 77, false) },
-        Z_ERR_INVALID,
+        Z_EINVAL,
         "no stream was added with that sender"
     );
     clock.set(21);
@@ -313,15 +313,15 @@ fn what_the_table_cannot_hold_is_refused_with_the_code_the_header_names() {
     unsafe {
         assert_eq!(
             zext_stream_supervisor_add(this, 10, 0, 1, true, std::ptr::null_mut()),
-            Z_ERR_INVALID
+            Z_EINVAL
         );
         assert_eq!(
             zext_stream_supervisor_add(this, 0, 2, 1, true, std::ptr::null_mut()),
-            Z_ERR_INVALID
+            Z_EINVAL
         );
         assert_eq!(
             zext_stream_supervisor_add(this, u32::MAX, 2, 1, true, std::ptr::null_mut()),
-            Z_ERR_INVALID
+            Z_EINVAL
         );
         for _ in 0..4 {
             assert_eq!(
@@ -336,7 +336,7 @@ fn what_the_table_cannot_hold_is_refused_with_the_code_the_header_names() {
         );
         assert_eq!(
             zext_stream_supervisor_received(this, 4, std::ptr::null(), 0),
-            Z_ERR_INVALID
+            Z_EINVAL
         );
         assert_eq!(
             zext_stream_supervisor_received(this, 0, std::ptr::null(), 3),
@@ -345,7 +345,7 @@ fn what_the_table_cannot_hold_is_refused_with_the_code_the_header_names() {
         let mut errors = 0u8;
         assert_eq!(
             zext_stream_supervisor_stream_errors(this, 4, &mut errors),
-            Z_ERR_INVALID
+            Z_EINVAL
         );
         assert_eq!(
             zext_stream_supervisor_stream_errors(this, 0, std::ptr::null_mut()),
@@ -387,11 +387,11 @@ fn a_task_of_the_library_polls_until_it_is_stopped() {
     let this = unsafe { zext_stream_supervisor_loan(&owned) };
     let stream = add(this, 10, 4);
     unsafe {
-        assert_eq!(zext_stream_supervisor_start_task(this, 0), Z_ERR_INVALID);
+        assert_eq!(zext_stream_supervisor_start_task(this, 0), Z_EINVAL);
         assert_eq!(zext_stream_supervisor_start_task(this, 5), Z_OK);
         assert_eq!(
             zext_stream_supervisor_start_task(this, 5),
-            Z_ERR_INVALID,
+            Z_EINVAL,
             "one task polls a supervisor"
         );
     }
