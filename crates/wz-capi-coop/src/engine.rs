@@ -6620,6 +6620,17 @@ struct LegAsk<'a> {
     get: &'a mut Option<PendingGetHandle>,
 }
 
+/// What the issue of a get keeps of it until it returns (`CoopEngine::get`): the asker's own leg,
+/// while no hold has ended it (`LegAsk::get`), and whether a hold of the issue ended a get, the
+/// asked one where no leg went out among them, which the issue hands out with no lock held
+/// (`CoopEngine::end_gets`).
+#[cfg(feature = "query")]
+#[derive(Default)]
+struct GetIssue {
+    asker: Option<PendingGetHandle>,
+    ended: core::cell::Cell<bool>,
+}
+
 /// What one get asks of the faces it reaches, read once before its walk (`CoopEngine::ask_legs`):
 /// a query, by its options, or a liveliness snapshot, which states none, by its timeout and how
 /// its end is told. Both kinds are issued by the one walk, the kind read off this as data.
@@ -16146,25 +16157,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 return Err(Declined::NotBuilt);
             }
         };
-        let mut asker = None;
-        // Whether a hold of the issue ended a get, the asked one where no leg went out among them.
-        let ended = core::cell::Cell::new(false);
-        let issued = self.ask_legs(
-            ask.keyexpr,
-            ask.wire,
-            asked_for,
-            fan,
-            callback,
-            &mut asker,
-            &ended,
-        );
-        if asker.is_some() {
+        let mut issue = GetIssue::default();
+        let issued = self.ask_legs(ask.keyexpr, ask.wire, asked_for, fan, callback, &mut issue);
+        if issue.asker.is_some() {
             if let Some(mut core) = self.live() {
-                self.end_asker_in(&mut core.0, &mut asker, &ended);
+                self.end_asker_in(&mut core.0, &mut issue.asker, &issue.ended);
             }
         }
         // What the issue ended it hands out itself, with no lock held.
-        self.end_gets(ended.get());
+        self.end_gets(issue.ended.get());
         #[cfg(wz_round)]
         if self.gets_ended.load(Ordering::Acquire) {
             self.deliver();
@@ -16183,9 +16184,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         asked_for: GetAsked<'_, '_>,
         fan: Option<&CancellableFan>,
         callback: ReplyCallback,
-        get: &mut Option<PendingGetHandle>,
-        ended: &core::cell::Cell<bool>,
+        issue: &mut GetIssue,
     ) -> Result<usize, Declined> {
+        let GetIssue { asker: get, ended } = issue;
+        let ended = &*ended;
         // One leg for each face whose link is up, when the destination admits a peer, and for a
         // query one to the session's own queryables, when it admits the session and the build has
         // them (`local-queryable`: zenoh-pico's default build asks none,
