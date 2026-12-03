@@ -146,6 +146,7 @@ crates/wz-capi-pico/tests/it/files/matching_multiface.rs	pending	clock,thread,ra
 crates/wz-capi-pico/tests/it/files/mutual_dial.rs	system	clock,socket	a node restarted on the host port its old dialler redials: the host port held and freed is its subject; waits on or reads the wall clock; binds or dials host sockets itself
 crates/wz-capi-pico/tests/it/files/open_refuses_a_refused_clock.rs	system	process	the open under an environment variable, read in a child process of the test binary: the process environment is its subject; runs a process of its own
 crates/wz-capi-pico/tests/it/files/open_scouts_for_a_locator.rs	pending	clock,thread	sessions through the C doors that scout over the host sockets; waits on or reads the wall clock; runs threads of its own
+crates/wz-capi-pico/tests/it/files/outbound_key_policy_faces.rs	pending	clock	sessions through the C doors over the host loopback; waits on or reads the wall clock
 crates/wz-capi-pico/tests/it/files/payload_release.rs	pending	clock	sessions through the C doors over the host loopback; waits on or reads the wall clock
 crates/wz-capi-pico/tests/it/files/placed_channel_doors.rs	pending	clock	sessions through the C doors over the host loopback; waits on or reads the wall clock
 crates/wz-capi-pico/tests/it/files/publisher_declared_options_roundtrip.rs	pending	clock	sessions through the C doors over the host loopback; waits on or reads the wall clock
