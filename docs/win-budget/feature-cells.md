@@ -468,6 +468,16 @@ alone.
   every door answers a null supervisor and the gravestone as its header says; (4) Linux: each of
   the seven small doors under 40 bytes. Expected about -300 on Linux; the Windows rows, read by the
   main session, lose the lock and the handle's reading of each door and its frame.
+- **Measured and not taken.** The one body was written (`Ask`, `ask` out of line, `poll_locked`
+  shared by the door and the task) and read on Linux: 6,129 -> 6,329 (+200). `ask` was 1,352
+  against the 1,295 the three large doors gave up and about 100 the seven small ones did; each
+  door kept a call, an `Ask` built in memory and its answer's mapping (42 to 79 bytes, so (4) is not
+  met), the match added a jump table, and the clock's reading went out of line (+117). The
+  handle's reading and the lock were about 20 to 50 bytes a door, less than the dispatch that
+  replaces them. Not landed; the test that every door answers no supervisor as its header says
+  (`ad3b378fe8`) is kept. The Windows excess (8,836 x64 and 9,568 x86 over 6,208, the x86 the
+  larger) is not unwind data alone, which x86 does not carry; the next step needs the Windows
+  rows by symbol, from the main session, before a structure is chosen for it.
 
 ### 3.9 app-transport (Linux 84,152; budget 24,000 / 23,000)
 
