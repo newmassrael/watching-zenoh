@@ -59,7 +59,7 @@ use wz_session_core::stream_supervisor::{
 use crate::ffi::{guard_val, guarded, SendPtr};
 #[cfg(feature = "multi-thread")]
 use crate::result::Z_ERR_GENERIC;
-use crate::result::{ZResult, Z_ERR_INVALID, Z_ERR_NULL, Z_ERR_OVERFLOW, Z_OK};
+use crate::result::{ZResult, Z_EINVAL, Z_ERR_NULL, Z_ERR_OVERFLOW, Z_OK};
 
 /// One row of the program's stream table: five 32-bit words the supervisor owns.
 #[repr(C)]
@@ -294,7 +294,7 @@ fn create_code(refusal: CreateRefused) -> ZResult {
         CreateRefused::DelayOutOfRange
         | CreateRefused::NoValueCell
         | CreateRefused::ValueCellTooLarge
-        | CreateRefused::ValueStorageShort => Z_ERR_INVALID,
+        | CreateRefused::ValueStorageShort => Z_EINVAL,
     }
 }
 
@@ -305,7 +305,7 @@ fn create_code(refusal: CreateRefused) -> ZResult {
 /// program says otherwise. `clock` may be null for the library's monotonic clock.
 ///
 /// `this_` holds the gravestone on every error. Returns `Z_ERR_NULL` for a null `this_` or
-/// `slots`, or a null `values` under `last-value`; `Z_ERR_INVALID` for a `slot_count` of 0 or past
+/// `slots`, or a null `values` under `last-value`; `Z_EINVAL` for a `slot_count` of 0 or past
 /// 2^32 - 1, a value area whose length overflows, a start delay past 2147483647, or under
 /// `last-value` a `value_cell` of 0 or past 2^32 - 1; `Z_OK` otherwise.
 ///
@@ -334,7 +334,7 @@ pub unsafe extern "C" fn zext_stream_supervisor_new(
             return Z_ERR_NULL;
         }
         if slot_count == 0 || u32::try_from(slot_count).is_err() {
-            return Z_ERR_INVALID;
+            return Z_EINVAL;
         }
         let streams = match crate::additional::runtime_facts() {
             Ok(facts) => facts.e2e_supervised_streams,
@@ -348,7 +348,7 @@ pub unsafe extern "C" fn zext_stream_supervisor_new(
                     return Z_ERR_NULL;
                 }
                 let Some(len) = slot_count.checked_mul(value_cell) else {
-                    return Z_ERR_INVALID;
+                    return Z_EINVAL;
                 };
                 core::ptr::write_bytes(values, 0, len);
                 core::slice::from_raw_parts_mut(values, len)
@@ -395,7 +395,7 @@ pub unsafe extern "C" fn zext_stream_supervisor_new(
 /// first reception; one that is not is supervised from its first. A stream of a sender marked
 /// absent is absent with it.
 ///
-/// Returns `Z_ERR_NULL` for a null supervisor or the gravestone; `Z_ERR_INVALID` for a period or a
+/// Returns `Z_ERR_NULL` for a null supervisor or the gravestone; `Z_EINVAL` for a period or a
 /// factor of 0, or a deadline past 2147483646 ms; `Z_ERR_OVERFLOW` when the table holds as many
 /// streams as its storage or as the process's `E2E_SUPERVISED_STREAMS` lends it; `Z_OK` otherwise.
 ///
@@ -425,7 +425,7 @@ pub unsafe extern "C" fn zext_stream_supervisor_add(
                 }
                 Z_OK
             }
-            Err(AddRefused::DeadlineOutOfRange) => Z_ERR_INVALID,
+            Err(AddRefused::DeadlineOutOfRange) => Z_EINVAL,
             Err(AddRefused::Full) => Z_ERR_OVERFLOW,
         }
     })
@@ -435,7 +435,7 @@ pub unsafe extern "C" fn zext_stream_supervisor_add(
 /// is kept under `last-value` and not read otherwise. A loss the stream was in is over.
 ///
 /// Returns `Z_ERR_NULL` for a null supervisor, the gravestone or a null payload with a length;
-/// `Z_ERR_INVALID` for a stream there is none of; `Z_ERR_OVERFLOW` under `last-value` for a
+/// `Z_EINVAL` for a stream there is none of; `Z_ERR_OVERFLOW` under `last-value` for a
 /// payload longer than the value cell, the reception recorded and no value kept; `Z_OK` otherwise.
 ///
 /// # Safety
@@ -463,7 +463,7 @@ pub unsafe extern "C" fn zext_stream_supervisor_received(
         let now = state.clock.now();
         match state.supervisor.received(stream as usize, now, payload) {
             Ok(()) => Z_OK,
-            Err(ReceiveRefused::NoSuchStream) => Z_ERR_INVALID,
+            Err(ReceiveRefused::NoSuchStream) => Z_EINVAL,
             Err(ReceiveRefused::ValueTooLong) => Z_ERR_OVERFLOW,
         }
     })
@@ -493,7 +493,7 @@ pub unsafe extern "C" fn zext_stream_supervisor_set_condition(
 /// of them was in is withdrawn without being told; once present again, their deadlines count from
 /// now. The error counts are left as they are.
 ///
-/// Returns `Z_ERR_NULL` for a null supervisor or the gravestone; `Z_ERR_INVALID` when no stream was
+/// Returns `Z_ERR_NULL` for a null supervisor or the gravestone; `Z_EINVAL` when no stream was
 /// added with that sender; `Z_OK` otherwise, also when the sender already was what it is marked.
 ///
 /// # Safety
@@ -512,7 +512,7 @@ pub unsafe extern "C" fn zext_stream_supervisor_set_sender_present(
         let now = state.clock.now();
         match state.supervisor.set_sender_present(sender, present, now) {
             Ok(()) => Z_OK,
-            Err(UnknownSender) => Z_ERR_INVALID,
+            Err(UnknownSender) => Z_EINVAL,
         }
     })
 }
@@ -565,7 +565,7 @@ pub unsafe extern "C" fn zext_stream_supervisor_poll(
 }
 
 /// Write the error count of stream `stream` to `out`. Returns `Z_ERR_NULL` for a null supervisor,
-/// the gravestone or a null `out`; `Z_ERR_INVALID` for a stream there is none of; `Z_OK`
+/// the gravestone or a null `out`; `Z_EINVAL` for a stream there is none of; `Z_OK`
 /// otherwise.
 ///
 /// # Safety
@@ -591,7 +591,7 @@ pub unsafe extern "C" fn zext_stream_supervisor_stream_errors(
                 *out = errors;
                 Z_OK
             }
-            None => Z_ERR_INVALID,
+            None => Z_EINVAL,
         }
     })
 }
@@ -658,7 +658,7 @@ pub unsafe extern "C" fn zext_stream_supervisor_notify(
 /// on its own cadence. The callback then runs on that task. It runs until
 /// `zext_stream_supervisor_stop_task` or the drop.
 ///
-/// Returns `Z_ERR_NULL` for a null supervisor or the gravestone; `Z_ERR_INVALID` for a period of 0
+/// Returns `Z_ERR_NULL` for a null supervisor or the gravestone; `Z_EINVAL` for a period of 0
 /// or when a task already polls this supervisor; `Z_ERR_GENERIC` when the host gave no thread;
 /// `Z_OK` otherwise.
 ///
@@ -675,11 +675,11 @@ pub unsafe extern "C" fn zext_stream_supervisor_start_task(
             return Z_ERR_NULL;
         };
         if period_ms == 0 {
-            return Z_ERR_INVALID;
+            return Z_EINVAL;
         }
         let mut task = locked(&handle.task);
         if task.is_some() {
-            return Z_ERR_INVALID;
+            return Z_EINVAL;
         }
         let stop = Arc::new((Mutex::new(false), Condvar::new()));
         let stop_of_task = Arc::clone(&stop);
@@ -927,7 +927,7 @@ mod tests {
                     None,
                     core::ptr::null_mut(),
                 ),
-                Z_ERR_INVALID
+                Z_EINVAL
             );
             assert!(!zext_internal_stream_supervisor_check(&owned));
             let loaned = zext_stream_supervisor_loan(&owned);

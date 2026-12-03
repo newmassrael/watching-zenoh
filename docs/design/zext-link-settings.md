@@ -115,7 +115,7 @@ needs no string and the struct no pointer.
 
 **The door's answers.** `Z_ERR_NULL` for a NULL config, locator or settings; `Z_EINVAL` for a
 `struct_size` under the struct; `ZEXT_ERR_UNSUPPORTED` for a longer one with a byte set past this
-library's; `Z_ERR_INVALID` for a locator that is empty or not UTF-8, a width or carrier code no
+library's; `Z_EINVAL` for a locator that is empty or not UTF-8, a width or carrier code no
 constant names, an `initial_sn_stated` other than 0 or 1, a reserved byte set, and a stated origin
 past the ring of the width the same statement states (`0x7F`, `0x3FFF`, `0x0FFFFFFF`,
 `2^63 - 1`, zenoh's rings); `ZEXT_ERR_POLICY_OFF` for a width the build's `sn-resolution` domain
@@ -267,7 +267,7 @@ states it and family 0 otherwise, where the system's sockets bind the interface'
 the system picks.
 
 Answers: `Z_ERR_NULL` for a NULL locator or out; `Z_EINVAL` for a `struct_size` under the struct,
-nothing written; `Z_ERR_INVALID` for a locator that is not UTF-8 or not a group's (the reading's
+nothing written; `Z_EINVAL` for a locator that is not UTF-8 or not a group's (the reading's
 refusal), and `ZEXT_ERR_UNSUPPORTED` for a key the build does not read (`bind=` without
 `multicast-locator-keys`), as `z_open` refuses the same locator, and for a group of another kind
 than UDP (`reth/`), which has no address to bind. Nothing is written on a refusal. Its struct is

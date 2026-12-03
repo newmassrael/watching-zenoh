@@ -277,7 +277,7 @@ z_result_t zext_session_history_queryables(const z_loaned_session_t *session,
  * the session meanwhile (a blocking put, a declaration would wait for its own
  * hold); its close of the session lets go of the hold first. Z_OK;
  * ZEXT_ERR_GENERIC when a link was not taken in time, none then held;
- * ZEXT_ERR_INVALID for a take while a hold is held, a let go with none held or
+ * Z_EINVAL for a take while a hold is held, a let go with none held or
  * from another thread; ZEXT_ERR_SESSION_CLOSED; ZEXT_ERR_UNSUPPORTED where the
  * engine keeps no such hold (the tokio engine, the single-threaded arm);
  * ZEXT_ERR_NULL for a NULL session. */

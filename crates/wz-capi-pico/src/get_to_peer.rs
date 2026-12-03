@@ -13,7 +13,7 @@
 //! The policy is the session's, as its open resolved it, and off unless the build states it
 //! (`WZ_POLICY_TARGETED_QUERY`). Off, the door refuses with `ZEXT_ERR_POLICY_OFF` and sends
 //! nothing, as the zenoh-c ABI's `wz_capi_c_get_ext` refuses a target; an id of no bytes is
-//! `Z_ERR_INVALID`. On, both engines ask the one link: the tokio engine's fan and the cooperative
+//! `Z_EINVAL`. On, both engines ask the one link: the tokio engine's fan and the cooperative
 //! engine's walk of its faces, whose `get-to-peer` this feature selects; an engine that cannot
 //! address a get to one node answers `ZEXT_ERR_UNSUPPORTED` and asks no link. The callback and the
 //! moved parts of the options are consumed on every path, a refusal included, as `z_get` consumes
@@ -50,7 +50,7 @@ use crate::get::{get_door, z_get_options_t, z_moved_closure_reply_t, GetFrom};
 #[cfg(feature = "get-to-peer")]
 use crate::prelude::Vec;
 #[cfg(feature = "get-to-peer")]
-use crate::result::{ZResult, ZEXT_ERR_POLICY_OFF, Z_ERR_INVALID, Z_ERR_NULL};
+use crate::result::{ZResult, ZEXT_ERR_POLICY_OFF, Z_EINVAL, Z_ERR_NULL};
 #[cfg(feature = "get-to-peer")]
 use crate::session::z_loaned_session_t;
 #[cfg(feature = "get-to-peer")]
@@ -95,7 +95,7 @@ pub(crate) fn targeted_by(policy: &SessionPolicy) -> bool {
 
 /// The node `peer` names, admitted by a session whose `targeted-query` policy is `enabled`, or
 /// the code the door answers: `Z_ERR_NULL` for no id, `ZEXT_ERR_POLICY_OFF` with the policy
-/// off, `Z_ERR_INVALID` for an id that names no node.
+/// off, `Z_EINVAL` for an id that names no node.
 #[cfg(feature = "get-to-peer")]
 fn addressed(peer: Option<&z_id_t>, enabled: bool) -> Result<Option<Vec<u8>>, ZResult> {
     let Some(peer) = peer else {
@@ -105,7 +105,7 @@ fn addressed(peer: Option<&z_id_t>, enabled: bool) -> Result<Option<Vec<u8>>, ZR
     match peer_target::admit(Some(&zid), enabled) {
         Ok(()) => Ok(Some(zid)),
         Err(PeerTargetError::PolicyOff) => Err(ZEXT_ERR_POLICY_OFF),
-        Err(PeerTargetError::Empty | PeerTargetError::TooLong(_)) => Err(Z_ERR_INVALID),
+        Err(PeerTargetError::Empty | PeerTargetError::TooLong(_)) => Err(Z_EINVAL),
     }
 }
 
@@ -129,7 +129,7 @@ pub(crate) unsafe fn target_of(
 }
 
 /// `z_get`, addressed to the node `peer` names (see the module doc). `ZEXT_ERR_POLICY_OFF` on a
-/// session whose `targeted-query` policy is off, `Z_ERR_INVALID` for an all-zero id, `Z_ERR_NULL`
+/// session whose `targeted-query` policy is off, `Z_EINVAL` for an all-zero id, `Z_ERR_NULL`
 /// for a null `peer` or session, and `ZEXT_ERR_UNSUPPORTED` from an engine that cannot address
 /// a get; each sends nothing. Otherwise what `z_get` answers.
 ///
@@ -194,7 +194,7 @@ mod tests {
         );
         assert_eq!(
             addressed(Some(&id(&[])), true),
-            Err(Z_ERR_INVALID),
+            Err(Z_EINVAL),
             "an all-zero id names no node"
         );
         assert_eq!(addressed(None, true), Err(Z_ERR_NULL));

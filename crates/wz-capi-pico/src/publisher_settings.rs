@@ -17,7 +17,9 @@ use crate::encoding_parts::{parts_of, zext_encoding_parts_t};
 use crate::locality::z_locality_t;
 use crate::publication::{QosBytes, StatedQos, QOS_KNOWN};
 use crate::pubsub::{publisher_at, z_loaned_publisher_t, QosLevels};
-use crate::result::{ZResult, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_INVALID, Z_ERR_NULL, Z_OK};
+use crate::result::{
+    ZResult, ZEXT_ERR_NOT_FOUND, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_NULL, Z_OK,
+};
 use crate::sized::{Out, SizedOut};
 use wz_session_core::locality::Locality;
 use wz_session_core::qos::CongestionControl;
@@ -194,7 +196,7 @@ pub unsafe extern "C" fn zext_publisher_set_settings(
 /// `zext_encoding_parts` writes an encoding's: the text of its id in the library's table and its
 /// schema where the publisher keeps it, valid while the publisher stands. `Z_OK`; `Z_ERR_NULL`
 /// for a null `publisher` or `out`; `Z_EINVAL` for a `struct_size` short of the struct;
-/// `Z_ERR_INVALID` for a publisher declared with no encoding. Nothing is written when refused.
+/// `ZEXT_ERR_NOT_FOUND` for a publisher declared with no encoding. Nothing is written when refused.
 ///
 /// # Safety
 /// `publisher` is null or a live loaned publisher; `out` is null or a struct of `struct_size`
@@ -219,7 +221,7 @@ pub unsafe extern "C" fn zext_publisher_encoding(
                 out.put(&parts_of(encoding.packed_id, encoding.schema));
                 Z_OK
             }
-            None => Z_ERR_INVALID,
+            None => ZEXT_ERR_NOT_FOUND,
         }
     })
 }
@@ -523,7 +525,7 @@ mod sessions {
     /// 6 is heard with 6 on its next bare put, its other settings as they were; refused changes
     /// leave it as it is, and the settings read back are taken whole. A publisher declared with
     /// an encoding reads it as its parts, the schema where the publisher keeps it, and one
-    /// declared with none answers `Z_ERR_INVALID`, nothing written. The bare put goes the plain
+    /// declared with none answers `ZEXT_ERR_NOT_FOUND`, nothing written. The bare put goes the plain
     /// way the filter's row keeps, worked out from priority 3: turned red by a change that leaves
     /// that plain form standing (`PlainPublisher::change_levels`'s `keep_plain`), or one that
     /// stores nothing.
@@ -649,7 +651,10 @@ mod sessions {
 
             // An encoding's parts, and none.
             let mut out = parts();
-            assert_eq!(zext_publisher_encoding(loaned, &mut out), Z_ERR_INVALID);
+            assert_eq!(
+                zext_publisher_encoding(loaned, &mut out),
+                ZEXT_ERR_NOT_FOUND
+            );
             assert_eq!(out, parts(), "nothing written");
             let mut encoding = z_owned_encoding_t::null_value();
             assert_eq!(

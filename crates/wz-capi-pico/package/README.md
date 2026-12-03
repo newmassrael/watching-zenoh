@@ -174,19 +174,20 @@ this build are listed in `RELEASE-NOTES.md` and `build-statement.json`. Its exte
 | (multi-threaded arm) | `zext_session_step`, `zext_session_step_report` | one step of a session opened without its read task, made on the program's own cycle, and what it left: when the session is next due, the links up, what was not sent |
 | (multi-threaded arm) | `zext_config_drive` | a session the application drives: no read task, every call into the program's transport on the thread that opened it, an open that waits for nothing |
 
-Each door returns zenoh-pico's result codes, and two of the library's own outside their range:
-`ZEXT_ERR_POLICY_OFF` (-2), a call the build's policy does not allow, and
-`ZEXT_ERR_UNSUPPORTED` (-3), a call this engine or build does not do; `zext_session_step`
-answers `ZEXT_ERR_READ_TASK_RUNS` (-26) while the session's read task runs, and a session the
-application drives answers `ZEXT_ERR_APP_DRIVEN` (-27) to a start of the read task,
-`ZEXT_ERR_NOT_DRIVE_THREAD` (-28) to a step or a close off its drive thread and
-`ZEXT_ERR_STEP_REENTERED` (-29) to a step from inside a step or a transport call; `z_open` answers
-`ZEXT_ERR_NO_OWNED_ADDRESS` (-30) for a zid to derive from the node's own address with none
-stated (below); a declaration a closed key set refuses answers `ZEXT_ERR_KEY_OUTSIDE_SET` (-31)
-or `ZEXT_ERR_KEY_ROLE_UNDECLARED` (-32). A door that refuses a text
+Each door returns zenoh-pico's result codes, and the library's own, which lie outside their range
+and are each named in `zext/errors.h`: `ZEXT_ERR_POLICY_OFF` (-9), a call the build's policy does
+not allow, `ZEXT_ERR_UNSUPPORTED` (-10), a call this engine or build does not do, and
+`ZEXT_ERR_NOT_FOUND` (-11), a look-up that found nothing; `zext_session_step`
+answers `ZEXT_ERR_READ_TASK_RUNS` (-18) while the session's read task runs, and a session the
+application drives answers `ZEXT_ERR_APP_DRIVEN` (-19) to a start of the read task,
+`ZEXT_ERR_NOT_DRIVE_THREAD` (-20) to a step or a close off its drive thread and
+`ZEXT_ERR_STEP_REENTERED` (-21) to a step from inside a step or a transport call; `z_open` answers
+`ZEXT_ERR_NO_OWNED_ADDRESS` (-22) for a zid to derive from the node's own address with none
+stated (below); a declaration a closed key set refuses answers `ZEXT_ERR_KEY_OUTSIDE_SET` (-33)
+or `ZEXT_ERR_KEY_ROLE_UNDECLARED` (-34). A door that refuses a text
 it reads (a profile, a catalog) writes why into the `z_owned_string_t` it is handed, which the
 program drops. The message payload's doors answer a refused call with `ZEXT_ERR_PAYLOAD_PATH`
-(-20), `_TYPE` (-21), `_RANGE` (-22), `_ABSENT` (-23) or `_WIRE` (-24), and
+(-41), `_TYPE` (-42), `_RANGE` (-43), `_ABSENT` (-44) or `_WIRE` (-45), and
 `zext_message_payload_refusal` gives the sentence of the last one.
 
 ## Configuration
@@ -261,13 +262,13 @@ A session's policies are composed lowest first: this build's defaults, the profi
 `zext_config_policy` statement. A config handed no document opens under this build's defaults.
 
 The door checks the document when it is handed, as the open will compose it, and answers
-`_Z_ERR_CONFIG_INVALID_VALUE` (-89), leaving the config with what it held before, for: text
+`ZEXT_ERR_CONFIG_INVALID_VALUE` (-89), leaving the config with what it held before, for: text
 that is no JSON5 object; a `zext` member that is not an object, that names a member other than
 these four, or that names one twice; a profile, a policy, a value or a limit this build does
 not have; a value of a policy that this build's domain leaves out; a policy or a limit only the
 build decides; a limit of a runtime rather than of a session; a limit's value that is neither a
 whole number nor `"unbounded"`; a refused part of `key-ids`. A NULL config or text answers
-`_Z_ERR_NULL`. The code is the whole answer: the door names no reason. `examples\profiles.c`
+`ZEXT_ERR_NULL`. The code is the whole answer: the door names no reason. `examples\profiles.c`
 hands it four refused documents and checks that each leaves the config as it was.
 
 ## Examples

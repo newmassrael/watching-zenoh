@@ -33,7 +33,7 @@ use wz_capi_pico::e2e_receiver::{
 };
 use wz_capi_pico::replay_publisher::*;
 use wz_capi_pico::replay_subscriber::*;
-use wz_capi_pico::result::{Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_INVALID};
+use wz_capi_pico::result::{Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE};
 use wz_capi_pico::{
     z_close, z_config_default, z_config_loan_mut, z_config_move, z_declare_publisher, z_open,
     z_owned_config_t, z_owned_publisher_t, z_owned_session_t, z_publisher_loan, z_publisher_move,
@@ -560,7 +560,7 @@ fn the_publisher_doors_refuse_by_name() {
                 std::ptr::null(),
                 std::ptr::null_mut(),
             ),
-            Z_ERR_INVALID,
+            Z_EINVAL,
             "an empty chunk is no key expression"
         );
         peer.serve();

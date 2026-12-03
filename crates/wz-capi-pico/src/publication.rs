@@ -43,7 +43,7 @@ use crate::abi::z_moved_bytes_t;
 #[cfg(feature = "publication-options")]
 use crate::pubsub::MovedBytes;
 #[cfg(feature = "publication-options")]
-use crate::result::{ZEXT_ERR_POLICY_OFF, Z_ERR_INVALID, Z_ERR_NULL, Z_OK};
+use crate::result::{ZEXT_ERR_POLICY_OFF, Z_EINVAL, Z_ERR_NULL, Z_OK};
 #[cfg(any(feature = "publication-options", feature = "publisher-settings"))]
 use crate::result::{ZEXT_ERR_UNSUPPORTED, Z_EINVAL};
 #[cfg(feature = "publication-options")]
@@ -281,23 +281,23 @@ struct Stated {
 }
 
 /// The node `id` names, as the wire carries an identity, with its trailing zero bytes cut:
-/// `Z_ERR_INVALID` for an id of no non-zero byte, which names no node.
+/// `Z_EINVAL` for an id of no non-zero byte, which names no node.
 #[cfg(feature = "publication-options")]
 fn node_of(id: &z_id_t) -> Result<SessionZid, ZResult> {
     let mut bytes = id.id.as_slice();
     while let [kept @ .., 0] = bytes {
         bytes = kept;
     }
-    SessionZid::new(bytes).map_err(|_| Z_ERR_INVALID)
+    SessionZid::new(bytes).map_err(|_| Z_EINVAL)
 }
 
 /// The code a target refused by the session's policy answers: `ZEXT_ERR_POLICY_OFF` while the
-/// policy is off, `Z_ERR_INVALID` for an identity of no node's shape.
+/// policy is off, `Z_EINVAL` for an identity of no node's shape.
 #[cfg(feature = "publication-options")]
 const fn target_refusal(refused: PeerTargetError) -> ZResult {
     match refused {
         PeerTargetError::PolicyOff => ZEXT_ERR_POLICY_OFF,
-        PeerTargetError::Empty | PeerTargetError::TooLong(_) => Z_ERR_INVALID,
+        PeerTargetError::Empty | PeerTargetError::TooLong(_) => Z_EINVAL,
     }
 }
 
@@ -730,7 +730,7 @@ unsafe impl crate::sized_in::SizedIn for zext_publisher_declare_options_t {
 }
 
 /// The node `declaration` states, admitted by `policy`, the snapshot of the session the
-/// publisher is declared on: `None` for no destination, whatever the policy; `Z_ERR_INVALID` for
+/// publisher is declared on: `None` for no destination, whatever the policy; `Z_EINVAL` for
 /// an all-zero id, which names no node; `ZEXT_ERR_POLICY_OFF` while `targeted-publication` is off.
 ///
 /// # Safety
@@ -1004,7 +1004,7 @@ mod tests {
     }
 
     /// A destination names a node by its id without the trailing zero bytes; an all-zero id is
-    /// `Z_ERR_INVALID`; the session's `targeted-publication` policy admits it
+    /// `Z_EINVAL`; the session's `targeted-publication` policy admits it
     /// (`ZEXT_ERR_POLICY_OFF` while it is off, `targeted-query` on or not) and a publisher's
     /// write, which reads no session's policy, is refused it. Turned red by a destination admitted
     /// while the policy is off, one admitted by the query's policy, or one a publisher sends.
@@ -1056,7 +1056,7 @@ mod tests {
             destination: &nobody,
             ..zext_publication_options_t::default()
         };
-        assert_eq!(answer(&options, Some(&on)), Z_ERR_INVALID);
+        assert_eq!(answer(&options, Some(&on)), Z_EINVAL);
     }
 
     /// The attachment is spent whenever the struct is read, a refused one included, and laid on
@@ -1256,7 +1256,7 @@ mod tests {
     }
 
     /// A publisher's destination is the node its id names, without the trailing zero bytes; an
-    /// all-zero id is `Z_ERR_INVALID`; the session's `targeted-publication` policy admits it
+    /// all-zero id is `Z_EINVAL`; the session's `targeted-publication` policy admits it
     /// (`ZEXT_ERR_POLICY_OFF` while it is off, `targeted-query` on or not), and no destination
     /// is admitted whatever the policy. A null declaration is no node, and a destination stated on
     /// no session is `Z_ERR_NULL`. Turned red by a destination admitted while the policy is off,
@@ -1298,7 +1298,7 @@ mod tests {
                 destination: &nobody,
                 ..zext_publisher_declare_options_t::default()
             };
-            assert_eq!(declared(&nobody, &on), Z_ERR_INVALID);
+            assert_eq!(declared(&nobody, &on), Z_EINVAL);
         }
         // SAFETY: null pointers are the cases under test; the declaration is a live struct.
         unsafe {

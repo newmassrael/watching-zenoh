@@ -38,7 +38,7 @@ use wz_capi_pico::{
     z_session_drop, z_session_loan, z_session_loan_mut, z_session_move, z_string_data,
     z_string_len, z_subscriber_move, z_undeclare_subscriber, z_view_keyexpr_from_str,
     z_view_keyexpr_loan, z_view_keyexpr_t, z_view_string_loan, z_view_string_t, zp_config_insert,
-    Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_ERR_INVALID, Z_OK,
+    Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_EINVAL, Z_OK,
 };
 
 // --- closure contexts ------------------------------------------------------
@@ -565,7 +565,7 @@ fn listener_survives_a_peer_disconnect_and_keeps_accepting() {
 fn declare_subscriber_rejects_a_pico_unsafe_keyexpr() {
     let _program = crate::programs::admit();
     // A non-canonical / pico-unsafe keyexpr (the `**/c/*` three-family bug) must
-    // be rejected with Z_ERR_INVALID up front — NOT silently recorded as a dead
+    // be rejected with Z_EINVAL up front — NOT silently recorded as a dead
     // subscription that never matches yet reports Z_OK. The moved closure must
     // still be consumed on the error path (its C drop runs), per pico's
     // z_move consume-on-all-paths contract. A build without the outbound key gate
@@ -598,7 +598,7 @@ fn declare_subscriber_rejects_a_pico_unsafe_keyexpr() {
         let gated = wz_session_core::keyexpr_canon::OUTBOUND_KEY_GATE;
         assert_eq!(
             rc,
-            if gated { Z_ERR_INVALID } else { Z_OK },
+            if gated { Z_EINVAL } else { Z_OK },
             "a pico-unsafe keyexpr must be rejected, not silently recorded"
         );
         if !gated {

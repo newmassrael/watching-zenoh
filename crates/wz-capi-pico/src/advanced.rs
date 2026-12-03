@@ -72,7 +72,7 @@ use crate::pubsub::{
     z_owned_subscriber_t, CClosure,
 };
 use crate::result::{
-    ZResult, Z_EINVAL, Z_ERR_GENERIC, Z_ERR_INVALID, Z_ERR_NULL, Z_ERR_SYSTEM_OUT_OF_MEMORY,
+    ZResult, Z_EINVAL, Z_ERR_GENERIC, Z_ERR_NULL, Z_ERR_SYSTEM_OUT_OF_MEMORY,
     Z_ERR_TIMESTAMP_GENERATION_FAILED, Z_ERR_TRANSPORT_TX_FAILED, Z_OK,
 };
 use crate::session::{engine_held, session_handle, z_loaned_session_t, EngineHold};
@@ -551,7 +551,7 @@ unsafe fn advanced_publisher_options<'a>(
 /// declares one: what can be refused without a declaration first; then the publisher, declared
 /// before the place is written, so a refused declaration leaves the place unwritten and the slot
 /// gives it back (refused: an `@adv` key no peer could take is the caller's key,
-/// `Z_ERR_INVALID`; a ring of cached samples with no room for a record, the full room's code,
+/// `Z_EINVAL`; a ring of cached samples with no room for a record, the full room's code,
 /// `Z_ERR_SYSTEM_OUT_OF_MEMORY`; a declaration refused, `Z_ERR_GENERIC`); then the rest of the
 /// block where it lies, as its cache's queryable and its heartbeat's job keep the place. Refused
 /// part way, what stood is retracted and the place let go of. Answers the state, bound where it
@@ -656,7 +656,7 @@ pub(crate) unsafe fn declare_advanced_publisher(
             return Z_ERR_NULL;
         };
         let Some(ke) = keyexpr_str(keyexpr) else {
-            return Z_ERR_INVALID;
+            return Z_EINVAL;
         };
         // pico validates this before declaring anything, and so must wz: a
         // heartbeat mode with a zero period is a publisher that would beacon in
@@ -667,7 +667,7 @@ pub(crate) unsafe fn declare_advanced_publisher(
                 != ZE_ADVANCED_PUBLISHER_HEARTBEAT_MODE_NONE
             && (*options).sample_miss_detection.heartbeat_period_ms == 0
         {
-            return Z_ERR_INVALID;
+            return Z_EINVAL;
         }
         // What the publisher inside is declared with: the embedded plain
         // options, read by the one function that reads them for a plain
@@ -1608,7 +1608,7 @@ unsafe fn declare_subscriber_state(
             Err(match refused {
                 // A bound that asks for nothing is the caller's, as upstream's own builder
                 // refuses it.
-                HostError::HistoryBoundZero { .. } => Z_ERR_INVALID,
+                HostError::HistoryBoundZero { .. } => Z_EINVAL,
                 _ => Z_ERR_GENERIC,
             })
         }

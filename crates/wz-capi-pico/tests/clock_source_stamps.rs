@@ -25,7 +25,7 @@ use wz_capi_pico::clock_source::{
     zext_clock_source_unregister, ZEXT_CLOCK_SYNC_ACQUIRED,
 };
 use wz_capi_pico::pubsub::{z_timestamp_new, z_timestamp_ntp64_time, z_timestamp_t};
-use wz_capi_pico::result::{Z_ERR_GENERIC, Z_ERR_INVALID, Z_OK};
+use wz_capi_pico::result::{Z_EINVAL, Z_ERR_GENERIC, Z_OK};
 use wz_capi_pico::{
     z_config_default, z_config_loan_mut, z_config_move, z_open, z_owned_config_t,
     z_owned_session_t, z_session_drop, z_session_loan, z_session_move, zp_config_insert,
@@ -117,7 +117,7 @@ fn a_registered_clock_is_the_clock_z_timestamp_new_stamps_with() {
 
         // ARM 4
         assert_eq!(zext_clock_source_unregister(handle), Z_OK);
-        assert_eq!(zext_clock_source_unregister(handle), Z_ERR_INVALID);
+        assert_eq!(zext_clock_source_unregister(handle), Z_EINVAL);
         let back = stamp(&session).expect("the system clock again");
         assert_eq!(
             back,

@@ -172,7 +172,7 @@ void zext_replay_serve_options_default(zext_replay_serve_options_t *this_);
 /* Declare the cache's queryable on keyexpr followed by suffix. options may be
  * NULL under frame-per-sample. Z_OK; ZEXT_ERR_NULL; Z_EINVAL for text that is not
  * UTF-8, a cache that serves already, or a chunk of 0 under segmented;
- * ZEXT_ERR_INVALID for a suffixed key that is no key expression;
+ * Z_EINVAL for a suffixed key that is no key expression;
  * ZEXT_ERR_CONFIG_INVALID_VALUE for a segment profile or values refused;
  * otherwise what z_declare_queryable answers. */
 z_result_t zext_replay_publisher_serve(
@@ -286,7 +286,7 @@ void zext_replay_subscriber_options_default(
  * receiver and context are taken on every path: on a refusal the receiver is
  * dropped and drop(context) runs before this returns. Z_OK; ZEXT_ERR_NULL;
  * ZEXT_ERR_SESSION_CLOSED; Z_EINVAL (-75) for an option out of range;
- * ZEXT_ERR_INVALID for a suffixed key that is no key expression; under
+ * Z_EINVAL for a suffixed key that is no key expression; under
  * replay-reply-shape segmented, ZEXT_ERR_NULL for no segment_profile and
  * ZEXT_ERR_CONFIG_INVALID_VALUE for one refused; otherwise what declaring the
  * subscription or the watch answers. Under segmented every payload, live or

@@ -119,7 +119,7 @@ typedef struct zext_moved_stream_supervisor_t {
  * state on every error.
  *
  * Z_OK; ZEXT_ERR_NULL for a NULL this_ or slots, or a NULL values under
- * last-value; ZEXT_ERR_INVALID for a slot_count of 0 or past 2^32 - 1, a start
+ * last-value; Z_EINVAL for a slot_count of 0 or past 2^32 - 1, a start
  * delay past 2147483647, or under last-value a value_cell of 0. */
 #if defined(WZ_FEATURE_E2E_SUPERVISION) && WZ_FEATURE_E2E_SUPERVISION == 1
 z_result_t zext_stream_supervisor_new(
@@ -133,7 +133,7 @@ z_result_t zext_stream_supervisor_new(
  * time out before its first reception. A stream of a sender marked absent is
  * absent with it.
  *
- * Z_OK; ZEXT_ERR_NULL for a NULL or dropped supervisor; ZEXT_ERR_INVALID for a
+ * Z_OK; ZEXT_ERR_NULL for a NULL or dropped supervisor; Z_EINVAL for a
  * period or factor of 0, or a deadline past 2147483646 ms; ZEXT_ERR_OVERFLOW when
  * the table is full. */
 z_result_t zext_stream_supervisor_add(
@@ -144,7 +144,7 @@ z_result_t zext_stream_supervisor_add(
  * is kept under last-value. A loss it was in is over.
  *
  * Z_OK; ZEXT_ERR_NULL for a NULL or dropped supervisor, or a NULL payload with a
- * length; ZEXT_ERR_INVALID for a stream there is none of; ZEXT_ERR_OVERFLOW under
+ * length; Z_EINVAL for a stream there is none of; ZEXT_ERR_OVERFLOW under
  * last-value for a payload longer than the cell: the reception counts, the
  * value is not kept. */
 z_result_t zext_stream_supervisor_received(
@@ -158,7 +158,7 @@ z_result_t zext_stream_supervisor_set_condition(
 
 /* Mark a sender present or absent. The error counts are left as they are.
  * Z_OK, also when it already was; ZEXT_ERR_NULL for a NULL or dropped supervisor;
- * ZEXT_ERR_INVALID when no stream was added with that sender. */
+ * Z_EINVAL when no stream was added with that sender. */
 z_result_t zext_stream_supervisor_set_sender_present(
     const zext_loaned_stream_supervisor_t *this_, uint32_t sender,
     bool present);
@@ -178,7 +178,7 @@ z_result_t zext_stream_supervisor_poll(
     const zext_loaned_stream_supervisor_t *this_, size_t *out_told);
 
 /* The stream's error count. Z_OK; ZEXT_ERR_NULL for a NULL or dropped supervisor
- * or a NULL out; ZEXT_ERR_INVALID for a stream there is none of. */
+ * or a NULL out; Z_EINVAL for a stream there is none of. */
 z_result_t zext_stream_supervisor_stream_errors(
     const zext_loaned_stream_supervisor_t *this_, uint32_t stream,
     uint8_t *out);
@@ -199,7 +199,7 @@ uint8_t zext_stream_supervisor_notify(
 
 /* The library polls every period_ms on a task of its own until stopped or
  * dropped; the callback then runs on that task. Z_OK; ZEXT_ERR_NULL for a NULL or
- * dropped supervisor; ZEXT_ERR_INVALID for a period of 0 or a task already
+ * dropped supervisor; Z_EINVAL for a period of 0 or a task already
  * running; ZEXT_ERR_GENERIC when the host gave no thread. Stopping waits for the
  * task, and is refused with ZEXT_ERR_GENERIC from the task itself. Declared in the
  * multi-threaded arm only, as the tasks of the drop-in are. */

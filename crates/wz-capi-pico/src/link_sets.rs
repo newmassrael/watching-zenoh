@@ -13,7 +13,7 @@
 //! from the ids the configuration names the links by.
 //!
 //! The order of the refusals, as the zenoh-c ABI's doors of the same capability answer them
-//! (`wz_capi_c_*_ext`): a value that is no set (no slot named) is `Z_ERR_INVALID` whatever the
+//! (`wz_capi_c_*_ext`): a value that is no set (no slot named) is `Z_EINVAL` whatever the
 //! session; then a session that is not there is `Z_ERR_NULL`; then the set is admitted by the
 //! session's own policy, as its open resolved it, and with the policy off the door answers
 //! `ZEXT_ERR_POLICY_OFF`. An engine that cannot carry a set out answers `ZEXT_ERR_UNSUPPORTED`.
@@ -43,13 +43,13 @@ use crate::pubsub::{
 };
 use crate::querier::{z_owned_querier_t, z_querier_options_t};
 use crate::query::{z_moved_closure_query_t, z_owned_queryable_t, z_queryable_options_t};
-use crate::result::{ZResult, ZEXT_ERR_POLICY_OFF, Z_ERR_INVALID, Z_ERR_NULL, Z_OK};
+use crate::result::{ZResult, ZEXT_ERR_POLICY_OFF, Z_EINVAL, Z_ERR_NULL, Z_OK};
 use crate::session::{z_loaned_session_t, z_subscriber_options_t};
 
 pub use crate::link_slots::zext_link_set_t;
 
 /// Write into `out` the set of the `count` slots `slots` names; a slot named twice is named
-/// once. `Z_ERR_NULL` for a null `out`, or a null `slots` with a count, and `Z_ERR_INVALID`
+/// once. `Z_ERR_NULL` for a null `out`, or a null `slots` with a count, and `Z_EINVAL`
 /// for no slot or a slot past 63; `out` is left as it was on either.
 ///
 /// # Safety
@@ -75,16 +75,16 @@ pub unsafe extern "C" fn zext_link_set_from_slots(
             unsafe { out.write(zext_link_set_t { slots: mask }) };
             Z_OK
         }
-        Ok(LinkRestriction::Any) | Err(_) => Z_ERR_INVALID,
+        Ok(LinkRestriction::Any) | Err(_) => Z_EINVAL,
     }
 }
 
-/// The set `links` states: no set for no pointer, `Z_ERR_INVALID` for a value that names no slot.
+/// The set `links` states: no set for no pointer, `Z_EINVAL` for a value that names no slot.
 fn shape(links: Option<&zext_link_set_t>) -> Result<LinkRestriction, ZResult> {
     links.map_or(Ok(LinkRestriction::Any), restriction_of)
 }
 
-/// The set a value names, `Z_ERR_INVALID` for one that names no slot.
+/// The set a value names, `Z_EINVAL` for one that names no slot.
 pub(crate) fn restriction_of(links: &zext_link_set_t) -> Result<LinkRestriction, ZResult> {
     let mask = links.slots;
     LinkRestriction::only((0..LINK_SLOTS).filter(|slot| mask & (1u64 << *slot) != 0))
@@ -95,7 +95,7 @@ pub(crate) fn restriction_of(links: &zext_link_set_t) -> Result<LinkRestriction,
 fn refusal(refused: LinkRestrictionError) -> ZResult {
     match refused {
         LinkRestrictionError::PolicyOff => ZEXT_ERR_POLICY_OFF,
-        LinkRestrictionError::Empty | LinkRestrictionError::SlotOutOfRange(_) => Z_ERR_INVALID,
+        LinkRestrictionError::Empty | LinkRestrictionError::SlotOutOfRange(_) => Z_EINVAL,
     }
 }
 
@@ -367,12 +367,12 @@ pub(crate) mod tests {
             let mut kept = zext_link_set_t { slots: 0xAA };
             assert_eq!(
                 zext_link_set_from_slots(named.as_ptr(), 0, &mut kept),
-                Z_ERR_INVALID,
+                Z_EINVAL,
                 "no slot is no set"
             );
             assert_eq!(
                 zext_link_set_from_slots([1u8, 64].as_ptr(), 2, &mut kept),
-                Z_ERR_INVALID,
+                Z_EINVAL,
                 "slot 64 is past the slots"
             );
             assert_eq!(kept.slots, 0xAA, "a refusal writes nothing");
@@ -387,16 +387,13 @@ pub(crate) mod tests {
         }
     }
 
-    /// No pointer states no set, a value that names no slot is `Z_ERR_INVALID` before the session
+    /// No pointer states no set, a value that names no slot is `Z_EINVAL` before the session
     /// is read, and a missing session is `Z_ERR_NULL` after it. Turned red by a shape that takes
     /// a value of no slot as every link, or that reads the session first.
     #[test]
     fn a_set_is_judged_before_the_session_and_a_missing_session_after() {
         assert_eq!(shape(None), Ok(LinkRestriction::Any));
-        assert_eq!(
-            shape(Some(&zext_link_set_t { slots: 0 })),
-            Err(Z_ERR_INVALID)
-        );
+        assert_eq!(shape(Some(&zext_link_set_t { slots: 0 })), Err(Z_EINVAL));
         assert_eq!(
             shape(Some(&zext_link_set_t {
                 slots: 1 | (1 << 32)
@@ -409,7 +406,7 @@ pub(crate) mod tests {
         unsafe {
             assert_eq!(
                 admitted_on(core::ptr::null(), &empty).admitted(),
-                Err(Z_ERR_INVALID)
+                Err(Z_EINVAL)
             );
             assert_eq!(
                 admitted_on(core::ptr::null(), &one).admitted(),
@@ -535,7 +532,7 @@ pub(crate) mod tests {
 
         /// On a session whose `entity-link-restriction` is off every door refuses a set by name
         /// (`ZEXT_ERR_POLICY_OFF`), consumes what the call moved in (each closure dropped once)
-        /// and leaves its out-parameter null; a value of no slot is `Z_ERR_INVALID`. The CONTROL is
+        /// and leaves its out-parameter null; a value of no slot is `Z_EINVAL`. The CONTROL is
         /// the subscriber door handed no set, which declares as `z_declare_subscriber` does.
         /// Turned red by a door that reads no admission (`admitted_on`), or a refusal that keeps
         /// the closure.
@@ -584,7 +581,7 @@ pub(crate) mod tests {
                         core::ptr::null(),
                         &zext_link_set_t { slots: 0 },
                     ),
-                    Z_ERR_INVALID,
+                    Z_EINVAL,
                     "a value of no slot"
                 );
                 assert_eq!(drops.load(Ordering::SeqCst), 2);

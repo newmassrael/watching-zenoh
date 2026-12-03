@@ -53,7 +53,7 @@ use crate::object_slot::{
 };
 use crate::refusal::{refusal_code, Door};
 use crate::result::{
-    ZResult, Z_ERR_INVALID, Z_ERR_NULL, Z_ERR_SESSION_CLOSED, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK,
+    ZResult, Z_EINVAL, Z_ERR_NULL, Z_ERR_SESSION_CLOSED, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK,
 };
 use crate::session::{engine_held, session_handle, z_loaned_session_t, EngineHold};
 
@@ -147,7 +147,7 @@ unsafe impl crate::sized_in::SizedIn for zext_decl_watch_options_t {
 }
 
 /// The key the options `options` narrow a watch to (null options: every key), borrowed for as
-/// long as the program lends it: `Z_ERR_INVALID` for a key that is not UTF-8, and the size rule's
+/// long as the program lends it: `Z_EINVAL` for a key that is not UTF-8, and the size rule's
 /// codes for a struct the program sized wrongly (`crate::sized_in::read_in`).
 ///
 /// # Safety
@@ -167,7 +167,7 @@ unsafe fn watch_key<'a>(
     // SAFETY: the caller's: a live loaned key expression.
     match unsafe { crate::keyexpr::keyexpr_str(options.keyexpr) } {
         Some(key) => Ok(Some(key)),
-        None => Err(Z_ERR_INVALID),
+        None => Err(Z_EINVAL),
     }
 }
 
@@ -286,7 +286,7 @@ fn tell(closure: &WatchClosure, entity: u8, event: &DeclWatchEvent<'_>) {
 ///
 /// The library takes `context` on every path: on a refusal `drop(context)` runs (when `drop` is
 /// not null) before this returns, and `watch` is left null. `Z_ERR_NULL` for a null `watch`,
-/// `call` or session; `Z_ERR_INVALID` for an `entity` that is none of the three;
+/// `call` or session; `Z_EINVAL` for an `entity` that is none of the three;
 /// `Z_ERR_SESSION_CLOSED` for a closed session; `ZEXT_ERR_UNSUPPORTED` when the session's engine
 /// does not watch, or this build hears no declaration of that kind; `_Z_ERR_SYSTEM_OUT_OF_MEMORY`
 /// when the session holds as many watches as its `MAX_DECL_WATCHES` admits, or as many observers
@@ -334,7 +334,7 @@ pub unsafe extern "C" fn zext_decl_watch_options_default(this_: *mut zext_decl_w
 /// key expression they name, a watch is told a declaration on a key that intersects it and the
 /// retraction of each such declaration, judged by the key it was declared on.
 ///
-/// Refused as `zext_decl_watch_declare` is, and besides: `Z_ERR_INVALID` for a key that is not
+/// Refused as `zext_decl_watch_declare` is, and besides: `Z_EINVAL` for a key that is not
 /// UTF-8; `Z_EINVAL` for options whose `struct_size` is under the struct's first version, and
 /// `ZEXT_ERR_UNSUPPORTED` for options longer than this build's with a byte set past it
 /// (`crate::sized_in`); `ZEXT_ERR_UNSUPPORTED` for a keyed watch of tokens, whose retractions
@@ -373,7 +373,7 @@ pub unsafe extern "C" fn zext_decl_watch_declare_with_options(
             return Z_ERR_NULL;
         };
         let Some(plane) = plane_of(entity) else {
-            return Z_ERR_INVALID;
+            return Z_EINVAL;
         };
         if handle.is_closed() {
             return Z_ERR_SESSION_CLOSED;
@@ -653,7 +653,7 @@ mod tests {
             // SAFETY: the rule's buffers hold their `struct_size` bytes, with no key expression.
             match unsafe { watch_key(at) } {
                 Ok(None) => Z_OK,
-                Ok(Some(_)) => Z_ERR_INVALID,
+                Ok(Some(_)) => Z_EINVAL,
                 Err(code) => code,
             }
         });

@@ -47,7 +47,7 @@ extern "C" {
  * ZEXT_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN
  * (-92), as the same locator over the system's sockets is; a config with
  * neither connect nor listen (it would scout on the system's sockets) with
- * ZEXT_ERR_UNSUPPORTED (-3). A stream is framed by the session exactly as a
+ * ZEXT_ERR_UNSUPPORTED (-10). A stream is framed by the session exactly as a
  * TCP socket is (the two-byte length before each batch), so the program
  * carries plain bytes. A datagram is one batch, taken whole or not at all: a
  * send answered with fewer bytes than it was given fails it. A group's
@@ -314,7 +314,7 @@ typedef struct zext_group_binding_t {
 /* Read the binding of the group locator names into out, no further than its
  * struct_size; iface points into locator and is valid as long as it is.
  * Z_OK; ZEXT_ERR_NULL for a NULL locator or out; Z_EINVAL for a struct_size
- * under the struct, nothing written; ZEXT_ERR_INVALID for a locator that is not
+ * under the struct, nothing written; Z_EINVAL for a locator that is not
  * UTF-8 or names no group a session joins; ZEXT_ERR_UNSUPPORTED for a key the
  * build does not read (bind= without the multicast-locator-keys capability)
  * and for a group of a kind other than UDP. Nothing is written on a refusal. */

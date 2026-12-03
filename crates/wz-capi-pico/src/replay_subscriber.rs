@@ -95,7 +95,7 @@ use crate::pubsub::{
     z_undeclare_subscriber,
 };
 use crate::result::{
-    ZResult, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_INVALID, Z_ERR_NULL,
+    ZResult, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL,
     Z_ERR_SESSION_CLOSED, Z_OK,
 };
 use crate::session::z_loaned_session_t;
@@ -893,7 +893,7 @@ pub unsafe extern "C" fn zext_replay_subscriber_options_default(
 /// (or its gravestone), options, slot table or `deliver`, or a null store under `hold-back`;
 /// `Z_ERR_SESSION_CLOSED` for a closed session; `Z_EINVAL` for a suffix that is not UTF-8, no
 /// slot, a deadline of 0 or past 2147483647, a depth of 0, a hold-back store with no room for one
-/// cell, a cell past 2^32 - 1, or a segment profile that is not UTF-8; `Z_ERR_INVALID` for a
+/// cell, a cell past 2^32 - 1, or a segment profile that is not UTF-8; `Z_EINVAL` for a
 /// suffixed key that is not a key expression; under `replay-reply-shape = segmented`, `Z_ERR_NULL`
 /// for no segment profile and `_Z_ERR_CONFIG_INVALID_VALUE` for one refused;
 /// `ZEXT_ERR_UNSUPPORTED` for a session whose replay policy has a value this door does not know
@@ -956,7 +956,7 @@ pub unsafe extern "C" fn zext_replay_subscriber_new(
         };
         let replay_key = format!("{key}{suffix}");
         if wz_session_core::keyexpr_canon::outbound_key_gate(&replay_key).is_err() {
-            return refuse(Z_ERR_INVALID);
+            return refuse(Z_EINVAL);
         }
         let options = match crate::sized_in::read_in(options) {
             Ok(options) => options,

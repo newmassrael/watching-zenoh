@@ -712,11 +712,11 @@ pub unsafe extern "C" fn z_hello_clone(
     hello: *const z_loaned_hello_t,
 ) -> ZResult {
     if dst.is_null() {
-        return crate::result::Z_ERR_INVALID;
+        return crate::result::Z_EINVAL;
     }
     *dst = z_owned_hello_t::null_value();
     let Some(state) = hello_state(hello) else {
-        return crate::result::Z_ERR_INVALID;
+        return crate::result::Z_EINVAL;
     };
     let Some(kept) = keep(state) else {
         return crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
@@ -1011,7 +1011,7 @@ struct ScoutConfig<'a> {
 }
 
 impl<'a> ScoutConfig<'a> {
-    /// The config's scouting keys, or `Z_ERR_INVALID` when it states an id `z_open` refuses: a
+    /// The config's scouting keys, or `Z_EINVAL` when it states an id `z_open` refuses: a
     /// caller that named an identity and scouted as another, or as nobody, would not know it.
     /// pico reads whatever its fixed indexes land on there (`vendor/zenoh-pico/src/api/api.c` @
     /// `_z_uuid_to_bytes(zid.id, zid_str);`), which is no id the caller named.
@@ -1046,7 +1046,7 @@ fn config_number(text: Option<&str>) -> Option<u64> {
 /// (`vendor/zenoh-pico/src/net/session.c` @
 /// `ret = _z_locators_by_scout(config, zid, &connect_locators);`). Nobody answering, or a
 /// node that answered with no locator, is `Z_ERR_SCOUT_NO_RESULTS`, as there; a group this
-/// crate cannot scout on is `Z_ERR_INVALID`, as `z_scout` answers it.
+/// crate cannot scout on is `Z_EINVAL`, as `z_scout` answers it.
 ///
 /// pico's lookup names the session's zid, which it minted when the config stated none; the
 /// engine mints this session's later, so a config that states none asks with a fresh one.
@@ -1060,7 +1060,7 @@ pub(crate) fn locators_by_scout(
 ) -> Result<ScoutedNode, ZResult> {
     let read = ScoutConfig::read(Some(cfg))?;
     let Some((group, port)) = parse_multicast_locator(read.locator) else {
-        return Err(crate::result::Z_ERR_INVALID);
+        return Err(crate::result::Z_EINVAL);
     };
     let zid = read.zid.or_else(fresh_scout_zid);
     // On the time base the config names, which `cfg` holds for the window, as the session opened
@@ -1118,7 +1118,7 @@ fn node_of(hello: FirstHello) -> Option<ScoutedNode> {
 ///
 /// The Scout names the id `Z_CONFIG_SESSION_ZID_KEY` states, and no asker when
 /// it states none, as upstream's starts from `_z_id_empty()`; an id `z_open`
-/// would refuse is refused here with the same `Z_ERR_INVALID`.
+/// would refuse is refused here with the same `Z_EINVAL`.
 ///
 /// # Safety
 /// `config` and `callback` must be live moved values; both are consumed.
@@ -1129,7 +1129,7 @@ pub unsafe extern "C" fn z_scout(
     options: *const z_scout_options_t,
 ) -> ZResult {
     if config.is_null() || callback.is_null() {
-        return crate::result::Z_ERR_INVALID;
+        return crate::result::Z_EINVAL;
     }
     // Take the closure APART first, exactly as upstream does: the context is
     // lifted out and the slot nulled, so the `drop` this function runs at the
@@ -1175,7 +1175,7 @@ pub unsafe extern "C" fn z_scout(
         if let Some(drop_fn) = user_drop {
             drop_fn(user_ctx);
         }
-        return crate::result::Z_ERR_INVALID;
+        return crate::result::Z_EINVAL;
     };
 
     let scouted = run_scout(
@@ -1342,7 +1342,7 @@ mod tests {
         ] {
             assert_eq!(
                 stated(Some(refused)),
-                Err(crate::result::Z_ERR_INVALID),
+                Err(crate::result::Z_EINVAL),
                 "the stated id `{refused}`"
             );
         }
@@ -1392,7 +1392,7 @@ mod tests {
         assert_eq!(what(""), Ok(SCOUTING_WHAT_DEFAULT));
     }
 
-    /// `z_scout` with a stated id the open refuses answers `Z_ERR_INVALID` before it scouts: the
+    /// `z_scout` with a stated id the open refuses answers `Z_EINVAL` before it scouts: the
     /// closure is never called and its drop runs once, as on every other exit.
     #[test]
     fn a_scout_refuses_a_stated_id_the_open_refuses() {
@@ -1423,7 +1423,7 @@ mod tests {
         };
         // SAFETY: both values are live locals, and `z_scout` consumes them.
         let rc = unsafe { z_scout(&mut config, &mut closure, core::ptr::null()) };
-        assert_eq!(rc, crate::result::Z_ERR_INVALID);
+        assert_eq!(rc, crate::result::Z_EINVAL);
         assert_eq!(drops.load(Ordering::SeqCst), 1, "the drop ran once");
         assert!(config._this.handle.is_null(), "the config was consumed");
     }

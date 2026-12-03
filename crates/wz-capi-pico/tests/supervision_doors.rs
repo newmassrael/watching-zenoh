@@ -18,7 +18,7 @@ use std::ffi::c_void;
 use std::sync::atomic::{AtomicU32, AtomicU8, Ordering};
 use std::time::Duration;
 
-use wz_capi_pico::result::{Z_ERR_GENERIC, Z_ERR_INVALID, Z_OK};
+use wz_capi_pico::result::{Z_EINVAL, Z_ERR_GENERIC, Z_OK};
 use wz_capi_pico::supervision::{
     zext_supervision_check, zext_supervision_feed, zext_supervision_healthy,
     zext_supervision_set_hook, zext_supervision_start, zext_supervision_state,
@@ -102,7 +102,7 @@ fn a_checkpoint_fed_in_time_stays_healthy_and_one_that_is_not_runs_the_hook_once
     // ARM 6: the doors refuse what they cannot use.
     assert_eq!(
         zext_supervision_start(SUPERVISION_CHECKPOINTS as u8, 100),
-        Z_ERR_INVALID
+        Z_EINVAL
     );
     assert_eq!(
         zext_supervision_start(0, 100),
@@ -111,11 +111,11 @@ fn a_checkpoint_fed_in_time_stays_healthy_and_one_that_is_not_runs_the_hook_once
     );
     assert_eq!(
         zext_supervision_feed(SUPERVISION_CHECKPOINTS as u8),
-        Z_ERR_INVALID
+        Z_EINVAL
     );
     assert_eq!(
         zext_supervision_stop(SUPERVISION_CHECKPOINTS as u8),
-        Z_ERR_INVALID
+        Z_EINVAL
     );
     assert_eq!(
         zext_supervision_state(SUPERVISION_CHECKPOINTS as u8),
@@ -124,7 +124,7 @@ fn a_checkpoint_fed_in_time_stays_healthy_and_one_that_is_not_runs_the_hook_once
     assert_eq!(zext_supervision_stop(0), Z_OK);
     assert_eq!(
         zext_supervision_start(0, 0),
-        Z_ERR_INVALID,
+        Z_EINVAL,
         "a timeout of 0 is refused"
     );
 }

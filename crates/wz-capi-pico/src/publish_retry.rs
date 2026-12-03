@@ -15,7 +15,7 @@
 //!
 //! The order of the refusals is the link-set doors' (`crate::link_sets`): the value first,
 //! whatever the session (the size rule; `attempts` or `delay_ms` zero or past its range is
-//! `Z_ERR_INVALID`); then a session that is not there is `Z_ERR_NULL`; then the retry is
+//! `Z_EINVAL`); then a session that is not there is `Z_ERR_NULL`; then the retry is
 //! admitted by the session's own policy, as its open resolved it, and with the policy off the
 //! door answers `ZEXT_ERR_POLICY_OFF`. An engine that cannot carry a retry out answers
 //! `ZEXT_ERR_UNSUPPORTED`. Each refusal sends nothing, and what the call moved in (a payload,
@@ -41,7 +41,7 @@ use crate::pubsub::{
     z_delete_options_t, z_loaned_publisher_t, z_publisher_delete_options_t,
     z_publisher_put_options_t, z_put_options_t,
 };
-use crate::result::{ZResult, ZEXT_ERR_POLICY_OFF, Z_ERR_INVALID, Z_ERR_NULL};
+use crate::result::{ZResult, ZEXT_ERR_POLICY_OFF, Z_EINVAL, Z_ERR_NULL};
 use crate::session::z_loaned_session_t;
 use crate::sized_in::{read_in, SizedIn};
 
@@ -66,7 +66,7 @@ unsafe impl SizedIn for zext_admission_retry_t {
 }
 
 /// The retry `retry` states: none for a null pointer; the size rule's code for a struct it
-/// refuses, and `Z_ERR_INVALID` for a member zero or past its range.
+/// refuses, and `Z_EINVAL` for a member zero or past its range.
 ///
 /// # Safety
 /// `retry` is null or points at a struct whose first field is `struct_size`, with that many bytes
@@ -77,8 +77,8 @@ unsafe fn shape(retry: *const zext_admission_retry_t) -> Result<Option<Admission
     }
     // SAFETY: the caller's.
     let read = unsafe { read_in(retry) }?;
-    let attempts = u8::try_from(read.attempts).map_err(|_| Z_ERR_INVALID)?;
-    let delay_ms = u16::try_from(read.delay_ms).map_err(|_| Z_ERR_INVALID)?;
+    let attempts = u8::try_from(read.attempts).map_err(|_| Z_EINVAL)?;
+    let delay_ms = u16::try_from(read.delay_ms).map_err(|_| Z_EINVAL)?;
     AdmissionRetry::new(attempts, delay_ms)
         .map(Some)
         .map_err(refusal)
@@ -88,7 +88,7 @@ unsafe fn shape(retry: *const zext_admission_retry_t) -> Result<Option<Admission
 fn refusal(refused: AdmissionRetryError) -> ZResult {
     match refused {
         AdmissionRetryError::PolicyOff => ZEXT_ERR_POLICY_OFF,
-        AdmissionRetryError::ZeroAttempts | AdmissionRetryError::ZeroDelay => Z_ERR_INVALID,
+        AdmissionRetryError::ZeroAttempts | AdmissionRetryError::ZeroDelay => Z_EINVAL,
     }
 }
 
@@ -225,7 +225,7 @@ mod tests {
     }
 
     /// The members are judged before anything else: each zero, and each past its range, is
-    /// `Z_ERR_INVALID`; the ends of each range are taken; no pointer states no retry. Turned red by
+    /// `Z_EINVAL`; the ends of each range are taken; no pointer states no retry. Turned red by
     /// a member narrowed without a check (a 256 read as 0), or a zero taken as a retry.
     #[test]
     fn each_member_is_held_to_its_range() {
@@ -235,7 +235,7 @@ mod tests {
             for (attempts, delay_ms) in [(0, 5), (3, 0), (256, 5), (3, 65_536), (u32::MAX, 5)] {
                 assert_eq!(
                     shape(&retry(attempts, delay_ms)),
-                    Err(Z_ERR_INVALID),
+                    Err(Z_EINVAL),
                     "attempts {attempts}, delay {delay_ms}"
                 );
             }
@@ -261,7 +261,7 @@ mod tests {
         unsafe {
             assert_eq!(
                 admitted_on(core::ptr::null(), &retry(0, 5)).admitted(),
-                Err(Z_ERR_INVALID)
+                Err(Z_EINVAL)
             );
             assert_eq!(
                 admitted_on(core::ptr::null(), &retry(3, 5)).admitted(),
@@ -273,11 +273,11 @@ mod tests {
             );
         }
         assert_eq!(refusal(AdmissionRetryError::PolicyOff), ZEXT_ERR_POLICY_OFF);
-        assert_eq!(refusal(AdmissionRetryError::ZeroDelay), Z_ERR_INVALID);
+        assert_eq!(refusal(AdmissionRetryError::ZeroDelay), Z_EINVAL);
     }
 
     /// A publisher's door judges the value before the publisher, as a session's door judges it
-    /// before the session: a value out of range is `Z_ERR_INVALID` on a null publisher, and a
+    /// before the session: a value out of range is `Z_EINVAL` on a null publisher, and a
     /// valid one or none is the null publisher's `Z_ERR_NULL`, which `z_publisher_delete`
     /// answers too (CONTROL). Turned red by a door that looks at the publisher first
     /// (`publisher_write`'s `stated.err()`), or one that refuses no retry.
@@ -288,7 +288,7 @@ mod tests {
             let null = core::ptr::null();
             assert_eq!(
                 zext_publisher_delete_with_retry(null, core::ptr::null(), &retry(0, 5)),
-                Z_ERR_INVALID
+                Z_EINVAL
             );
             assert_eq!(
                 zext_publisher_delete_with_retry(null, core::ptr::null(), &retry(3, 5)),
@@ -399,7 +399,7 @@ mod tests {
         }
 
         /// On a session whose `publisher-admission-retry` is off both doors refuse a retry by
-        /// name (`ZEXT_ERR_POLICY_OFF`), and a value out of range is `Z_ERR_INVALID` before the
+        /// name (`ZEXT_ERR_POLICY_OFF`), and a value out of range is `Z_EINVAL` before the
         /// policy is read. The CONTROL is the put door handed no retry, which answers as `z_put`
         /// answers on the same session. Turned red by a door that reads no admission
         /// (`admitted_on`), or one that refuses no retry.
@@ -435,7 +435,7 @@ mod tests {
                         core::ptr::null(),
                         &retry(0, 5)
                     ),
-                    Z_ERR_INVALID,
+                    Z_EINVAL,
                     "a value out of range, whatever the policy"
                 );
                 let mut upstream = payload();
@@ -481,7 +481,7 @@ mod tests {
 
         /// On a session whose `publisher-admission-retry` is off, a publisher's doors refuse a
         /// retry by name (`ZEXT_ERR_POLICY_OFF`), which the publisher kept from its session as it
-        /// was declared, and a value out of range is `Z_ERR_INVALID` before the policy is read.
+        /// was declared, and a value out of range is `Z_EINVAL` before the policy is read.
         /// The CONTROL is each door handed no retry, which answers as its upstream twin answers
         /// on the same publisher. Turned red by a publisher that keeps no policy
         /// (`PlainPublisher::admitting_retry` at its declaration), or a door that reads none.
@@ -515,7 +515,7 @@ mod tests {
                         core::ptr::null(),
                         &retry(3, 65_536)
                     ),
-                    Z_ERR_INVALID,
+                    Z_EINVAL,
                     "a value out of range, whatever the policy"
                 );
                 let mut upstream = payload();

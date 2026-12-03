@@ -25,7 +25,7 @@ use core::ffi::c_void;
 
 use wz_capi_port::observation::{clock, Refusal};
 
-use crate::result::{ZResult, Z_ERR_INVALID, Z_ERR_NULL, Z_ERR_OVERFLOW, Z_OK};
+use crate::result::{ZResult, Z_EINVAL, Z_ERR_NULL, Z_ERR_OVERFLOW, Z_OK};
 
 /// What a registered clock is read through: the time since the Unix epoch, as whole seconds and
 /// the nanoseconds within the second.
@@ -51,7 +51,7 @@ pub const ZEXT_CLOCK_HOLDOVER_EXPIRED: zext_clock_event_t = clock::HOLDOVER_EXPI
 fn code(refusal: Refusal) -> ZResult {
     match refusal {
         Refusal::Full => Z_ERR_OVERFLOW,
-        Refusal::Invalid | Refusal::Unavailable => Z_ERR_INVALID,
+        Refusal::Invalid | Refusal::Unavailable => Z_EINVAL,
     }
 }
 
@@ -86,7 +86,7 @@ pub unsafe extern "C" fn zext_clock_source_register(
     })
 }
 
-/// Remove a clock registered earlier. `Z_ERR_INVALID` for a handle that is not registered.
+/// Remove a clock registered earlier. `Z_EINVAL` for a handle that is not registered.
 ///
 /// After it returns the library no longer calls the callback, and the program may release the
 /// context. A call already running on another thread may still be inside the callback. With no
@@ -103,7 +103,7 @@ pub extern "C" fn zext_clock_source_unregister(handle: u32) -> ZResult {
 
 /// Tell the library whether the registered clock follows a reference: one of
 /// `ZEXT_CLOCK_SYNC_ACQUIRED`, `ZEXT_CLOCK_SYNC_LOST` and `ZEXT_CLOCK_HOLDOVER_EXPIRED`.
-/// `Z_ERR_INVALID` for another value. Reporting what is already so is not an error.
+/// `Z_EINVAL` for another value. Reporting what is already so is not an error.
 #[no_mangle]
 pub extern "C" fn zext_clock_report(event: zext_clock_event_t) -> ZResult {
     crate::ffi::guarded(|| match clock::report(event) {
@@ -124,7 +124,7 @@ mod tests {
                 Z_ERR_NULL
             );
         }
-        assert_eq!(zext_clock_source_unregister(u32::MAX), Z_ERR_INVALID);
-        assert_eq!(zext_clock_report(99), Z_ERR_INVALID);
+        assert_eq!(zext_clock_source_unregister(u32::MAX), Z_EINVAL);
+        assert_eq!(zext_clock_report(99), Z_EINVAL);
     }
 }

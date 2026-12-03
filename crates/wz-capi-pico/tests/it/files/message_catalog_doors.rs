@@ -18,7 +18,7 @@ use std::ffi::{CStr, CString};
 
 use wz_capi_pico::message_catalog::*;
 use wz_capi_pico::result::{
-    ZResult, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_INVALID, Z_ERR_NULL, Z_OK,
+    ZResult, ZEXT_ERR_NOT_FOUND, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL, Z_OK,
 };
 use wz_capi_pico::{
     z_internal_string_check, z_owned_string_t, z_string_data, z_string_drop, z_string_len,
@@ -107,7 +107,7 @@ fn each_entry_reads_back_as_the_catalog_states_it() {
         assert_eq!(index, POSE);
         assert_eq!(
             zext_message_catalog_find_id(this, 999, &mut index),
-            Z_ERR_INVALID
+            ZEXT_ERR_NOT_FOUND
         );
         let name = CString::new("south").unwrap();
         assert_eq!(
@@ -118,7 +118,7 @@ fn each_entry_reads_back_as_the_catalog_states_it() {
         let nobody = CString::new("east").unwrap();
         assert_eq!(
             zext_message_catalog_node(this, nobody.as_ptr(), &mut index),
-            Z_ERR_INVALID
+            ZEXT_ERR_NOT_FOUND
         );
 
         assert_eq!(
@@ -160,7 +160,7 @@ fn each_entry_reads_back_as_the_catalog_states_it() {
     assert_eq!(map.supervision_factor, 0);
 
     let (rc, none) = entry(&owned, 2);
-    assert_eq!(rc, Z_ERR_INVALID);
+    assert_eq!(rc, Z_EINVAL);
     assert!(none.key_expr.is_null(), "a refused entry is zeroed");
     release(&mut owned);
     let (rc, _) = entry(&owned, POSE);
@@ -370,8 +370,8 @@ mod e2e {
             assert!(take(&mut refusal).contains("does not publish"));
             assert_eq!(sender(MAP, SOUTH, &mut refusal), Z_ERR_CONFIG_INVALID_VALUE);
             assert!(take(&mut refusal).contains("not protected"));
-            assert_eq!(sender(9, NORTH, &mut refusal), Z_ERR_INVALID);
-            assert_eq!(sender(POSE, 9, &mut refusal), Z_ERR_INVALID);
+            assert_eq!(sender(9, NORTH, &mut refusal), Z_EINVAL);
+            assert_eq!(sender(POSE, 9, &mut refusal), Z_EINVAL);
             assert!(
                 !zext_internal_e2e_sender_check(&tx),
                 "a refusal leaves the null state"

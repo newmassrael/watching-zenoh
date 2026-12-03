@@ -42,8 +42,8 @@ use wz_capi_pico::message_catalog::*;
 use wz_capi_pico::message_payload::*;
 use wz_capi_pico::result::{
     ZResult, ZEXT_ERR_PAYLOAD_ABSENT, ZEXT_ERR_PAYLOAD_PATH, ZEXT_ERR_PAYLOAD_RANGE,
-    ZEXT_ERR_PAYLOAD_TYPE, ZEXT_ERR_PAYLOAD_WIRE, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE,
-    Z_ERR_INVALID, Z_ERR_NULL, Z_ERR_OVERFLOW, Z_OK,
+    ZEXT_ERR_PAYLOAD_TYPE, ZEXT_ERR_PAYLOAD_WIRE, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL,
+    Z_ERR_OVERFLOW, Z_OK,
 };
 use wz_fuzz_ingress_common::units;
 use wz_fuzz_pico_ext::{empty_string, stated, take_string, Reader};
@@ -147,7 +147,7 @@ fuzz_target!(|data: &[u8]| {
     let schema_held = unsafe { zext_internal_payload_schema_check(&schema) };
     if index >= unsafe { zext_message_catalog_len(catalog_loan) } {
         assert_eq!(
-            rc, Z_ERR_INVALID,
+            rc, Z_EINVAL,
             "message_payload_new: a message the catalog has not answered {rc}"
         );
     } else if !schema_held {

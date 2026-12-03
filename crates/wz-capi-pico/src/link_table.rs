@@ -27,7 +27,7 @@ use crate::abi::z_loaned_config_t;
 use crate::config::ConfigState;
 use crate::ffi::guarded;
 use crate::link_sets::{restriction_of, zext_link_set_t};
-use crate::result::{ZResult, Z_ERR_INVALID, Z_ERR_NULL, Z_OK};
+use crate::result::{ZResult, Z_EINVAL, Z_ERR_NULL, Z_OK};
 
 /// One row of a config's table: a canonical key expression, NUL-terminated, and the set an entity
 /// on a key it includes is declared on.
@@ -180,7 +180,7 @@ fn judged(row: &zext_entity_links_row_t) -> Option<ZResult> {
     }
     let canonical = row_key(row).is_some_and(|key| is_canon(key, KeyexprDialect::Pico));
     if !canonical || restriction_of(&row.links).is_err() {
-        return Some(Z_ERR_INVALID);
+        return Some(Z_EINVAL);
     }
     None
 }
@@ -192,7 +192,7 @@ fn judged(row: &zext_entity_links_row_t) -> Option<ZResult> {
 /// back; a second call replaces the first.
 ///
 /// `Z_OK`; `Z_ERR_NULL` for a NULL config, a NULL array with rows, or a NULL key;
-/// `Z_ERR_INVALID` for a key that is not a canonical key expression or a set of no slot. A refused
+/// `Z_EINVAL` for a key that is not a canonical key expression or a set of no slot. A refused
 /// call leaves the config as it was. `z_open` refuses a config with rows whose session resolves
 /// `entity-link-restriction` off.
 ///
@@ -279,8 +279,8 @@ mod tests {
         let no_slot = [row(c"lab/**", 0)];
         let refusals: [(*const zext_entity_links_row_t, usize, ZResult); 4] = [
             (null_key.as_ptr(), null_key.len(), Z_ERR_NULL),
-            (not_canon.as_ptr(), 1, Z_ERR_INVALID),
-            (no_slot.as_ptr(), 1, Z_ERR_INVALID),
+            (not_canon.as_ptr(), 1, Z_EINVAL),
+            (no_slot.as_ptr(), 1, Z_EINVAL),
             (core::ptr::null(), 1, Z_ERR_NULL),
         ];
         for (rows, count, code) in refusals {

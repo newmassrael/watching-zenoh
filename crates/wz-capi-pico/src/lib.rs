@@ -877,7 +877,7 @@ pub use querier::*;
 pub use query::*;
 #[cfg(any(feature = "query", feature = "queryable"))]
 pub use reply_keyexpr::*;
-pub use result::{ZResult, Z_ERR_GENERIC, Z_ERR_INVALID, Z_ERR_NULL, Z_OK};
+pub use result::{ZResult, Z_EINVAL, Z_ERR_GENERIC, Z_ERR_NULL, Z_OK};
 pub use serde::*;
 pub use session::*;
 

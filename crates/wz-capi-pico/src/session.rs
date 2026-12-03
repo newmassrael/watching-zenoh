@@ -508,15 +508,15 @@ fn resolve_pem(
     base64_key: u8,
 ) -> Result<Option<Vec<u8>>, ZResult> {
     if let Some(path) = cfg.get(path_key) {
-        let bytes = crate::os::read_file(path).ok_or(crate::result::Z_ERR_INVALID)?;
+        let bytes = crate::os::read_file(path).ok_or(crate::result::Z_EINVAL)?;
         return wz_tls_pem::pem_of_file(bytes)
             .map(Some)
-            .map_err(|_| crate::result::Z_ERR_INVALID);
+            .map_err(|_| crate::result::Z_EINVAL);
     }
     if let Some(b64) = cfg.get(base64_key) {
         return wz_tls_pem::pem_of_base64(b64)
             .map(Some)
-            .map_err(|_| crate::result::Z_ERR_INVALID);
+            .map_err(|_| crate::result::Z_EINVAL);
     }
     Ok(None)
 }
@@ -1467,7 +1467,7 @@ impl OpenRefused {
             #[cfg(not(any(feature = "scout", feature = "scout-mcu")))]
             Self::NoLocator => crate::result::Z_ERR_SCOUT_NO_RESULTS,
             #[cfg(not(feature = "peer"))]
-            Self::Role => crate::result::Z_ERR_INVALID,
+            Self::Role => crate::result::Z_EINVAL,
             #[cfg(not(feature = "multicast-transport"))]
             Self::Group => crate::result::Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN,
             #[cfg(not(feature = "engine-tokio"))]
@@ -1765,7 +1765,7 @@ unsafe fn open_request(
     // otherwise forces the mode to peer for any listen config and goes on
     // (`vendor/zenoh-pico/src/net/session.c` @ `static z_result_t _z_locators_by_config(`).
     // The core runs it (a listener bound before the dial, an accept loop beside the dial
-    // face), so it is not refused. Until R3090 it was, with `Z_ERR_INVALID`, and the comment
+    // face), so it is not refused. Until R3090 it was, with `Z_EINVAL`, and the comment
     // called it a follow-up. Its role is a peer's: `open_config` reads a listen config so.
     // On the tokio engine the handle's place is taken before anything opens, so a full pool
     // refuses the open and the open leaves nothing behind. The cooperative engine's arena holds
@@ -1851,11 +1851,11 @@ pub(crate) fn session_zid(open: &OpenConfig<'_>) -> Result<Option<SessionZid>, Z
 }
 
 /// The id the text of `Z_CONFIG_SESSION_ZID_KEY` names, `None` when the config states none, and
-/// `Z_ERR_INVALID` for text pico's reader cannot take, as [`session_zid`] reads it. `z_scout`
+/// `Z_EINVAL` for text pico's reader cannot take, as [`session_zid`] reads it. `z_scout`
 /// reads the key through this too, so a Scout names the node a later open stands on and is
 /// refused the id the open is refused.
 pub(crate) fn stated_zid(text: Option<&str>) -> Result<Option<SessionZid>, ZResult> {
-    text.map(|text| pico_uuid_wire(text).ok_or(crate::result::Z_ERR_INVALID))
+    text.map(|text| pico_uuid_wire(text).ok_or(crate::result::Z_EINVAL))
         .transpose()
 }
 
@@ -2728,7 +2728,7 @@ mod read_open_tests {
         ConfigState, Z_CONFIG_CONNECT_KEY, Z_CONFIG_MODE_KEY, Z_CONFIG_SESSION_ZID_KEY,
     };
     use crate::config_limits::Stated;
-    use crate::result::{Z_ERR_CONFIG_INVALID_MODE, Z_ERR_INVALID};
+    use crate::result::{Z_EINVAL, Z_ERR_CONFIG_INVALID_MODE};
 
     /// What the open's reading answers for a config holding `entries`.
     fn read(entries: &[(u8, &str)]) -> Result<(), OpenRefused> {
@@ -2751,7 +2751,7 @@ mod read_open_tests {
             read(&[(Z_CONFIG_MODE_KEY, "router"), zid]),
             Err(OpenRefused::Mode(Z_ERR_CONFIG_INVALID_MODE))
         );
-        assert_eq!(read(&[dial, zid]), Err(OpenRefused::Zid(Z_ERR_INVALID)));
+        assert_eq!(read(&[dial, zid]), Err(OpenRefused::Zid(Z_EINVAL)));
         assert_eq!(read(&[dial]), Ok(()));
     }
 
@@ -2765,7 +2765,7 @@ mod read_open_tests {
             OpenRefused::Mode(Z_ERR_CONFIG_INVALID_MODE).code(),
             Z_ERR_CONFIG_INVALID_MODE
         );
-        assert_eq!(OpenRefused::Zid(Z_ERR_INVALID).code(), Z_ERR_INVALID);
+        assert_eq!(OpenRefused::Zid(Z_EINVAL).code(), Z_EINVAL);
         #[cfg(not(any(feature = "scout", feature = "scout-mcu")))]
         {
             assert_eq!(read(&[]), Err(OpenRefused::NoLocator));
@@ -2783,7 +2783,7 @@ mod read_open_tests {
                 ]),
                 Err(OpenRefused::Role)
             );
-            assert_eq!(OpenRefused::Role.code(), Z_ERR_INVALID);
+            assert_eq!(OpenRefused::Role.code(), Z_EINVAL);
         }
         #[cfg(not(feature = "multicast-transport"))]
         {
@@ -4683,7 +4683,7 @@ unsafe fn open_on_coop(
         &clock,
     ) {
         Ok(tls) => links.with_tls(tls),
-        Err(_) => return crate::result::Z_ERR_INVALID,
+        Err(_) => return crate::result::Z_EINVAL,
     };
     // A group is joined on the host's sockets, under the session's two link policies, as the
     // tokio engine's group sockets are, and a `reth/` group on a raw packet socket.
@@ -5059,7 +5059,7 @@ fn coop_open_refusal(refused: &wz_capi_coop::OpenError) -> ZResult {
         OpenError::EntropyUnavailable => crate::result::Z_ERR_GENERIC,
         // `z_open` judged the form before this (`crate::key_ids::admit_at_open`), and the engine
         // judges it again with the same rule.
-        OpenError::KeyWireForm(_) => crate::result::Z_ERR_INVALID,
+        OpenError::KeyWireForm(_) => crate::result::Z_EINVAL,
         OpenError::Arena(ArenaRefused::Limit { .. }) | OpenError::SnResolution(_) => {
             crate::result::Z_ERR_CONFIG_INVALID_VALUE
         }
@@ -6990,7 +6990,7 @@ mod session_place_tests {
     fn a_declaration_reads_the_session_then_the_key() {
         use crate::abi::z_view_keyexpr_t;
         use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
-        use crate::result::Z_ERR_INVALID;
+        use crate::result::Z_EINVAL;
         // SAFETY: every pointer is to a live owned value of this frame, or null.
         unsafe {
             let mut view: z_view_keyexpr_t = core::mem::zeroed();
@@ -7007,7 +7007,7 @@ mod session_place_tests {
                 assert_eq!(
                     declaration_prologue(z_session_loan(&session), core::ptr::null(), on_closed)
                         .err(),
-                    Some(Z_ERR_INVALID)
+                    Some(Z_EINVAL)
                 );
             }
             assert_eq!(
@@ -7030,7 +7030,7 @@ mod session_place_tests {
                     OnClosed::Declare
                 )
                 .err(),
-                Some(Z_ERR_INVALID)
+                Some(Z_EINVAL)
             );
             let (_, read) = declaration_prologue(z_session_loan(&session), key, OnClosed::Declare)
                 .expect("a closed session is read where the declaration meets the close");

@@ -2385,7 +2385,7 @@ mod tests {
     #[cfg(feature = "link-peer")]
     #[test]
     fn a_reply_and_its_kept_copy_name_the_link_peer() {
-        use crate::result::{ZEXT_ERR_UNSUPPORTED, Z_ERR_INVALID, Z_OK};
+        use crate::result::{ZEXT_ERR_NOT_FOUND, ZEXT_ERR_UNSUPPORTED, Z_OK};
         let read = |marshal: &ReplyMarshal| {
             let mut out = crate::zid::z_id_t { id: [0; 16] };
             let loaned = marshal as *const ReplyMarshal as *const z_loaned_reply_t;
@@ -2396,7 +2396,7 @@ mod tests {
         let mut id = [0u8; 16];
         id[..4].copy_from_slice(&[0xc1; 4]);
         let (named, none) = if crate::link_peer::CARRIED {
-            ((Z_OK, id), Z_ERR_INVALID)
+            ((Z_OK, id), ZEXT_ERR_NOT_FOUND)
         } else {
             ((ZEXT_ERR_UNSUPPORTED, [0; 16]), ZEXT_ERR_UNSUPPORTED)
         };

@@ -196,8 +196,16 @@ is a public macro.
 
 **Rule.** An argument the door cannot use is `Z_EINVAL` (-75), zenoh-pico's
 code for it. The library's own `ZEXT_ERR_INVALID` (-1) goes. A door that
-answered -1 for a different meaning (such as "no such entry") gets a name of
-its own for that meaning.
+answered -1 for a different meaning gets a name of its own for that meaning:
+a look-up that finds nothing (a catalog's find, the peer of a message's
+link, a publisher's encoding) answers `ZEXT_ERR_NOT_FOUND`, and a redeclare
+of an entity whose declaration no longer stands answers
+`ZEXT_ERR_ENTITY_UNKNOWN`, the code zenoh-pico's undeclaration of a
+subscriber answers for one it no longer holds
+(`vendor/zenoh-pico/src/net/primitives.c` @
+`z_result_t _z_undeclare_subscriber(_z_subscriber_t *sub) {`). An identifier the library gave
+or declares (a stream, a clock handle, a checkpoint, a catalog index) that
+names nothing is an argument the door cannot use: `Z_EINVAL`.
 
 **Rationale.** Two codes for one condition make every caller test both. A
 reader cannot tell whether "invalid" meant "bad argument" or "absent".
@@ -207,10 +215,31 @@ reader cannot tell whether "invalid" meant "bad argument" or "absent".
 ### E3. One table, bands reserved
 
 **Rule.** All `ZEXT_ERR_*` codes live in one table in `zext/errors.h`, with
-no feature guard. The library's own codes use -1 to -64, outside
-zenoh-pico's range (-128 to -65). Each domain gets a reserved band within
-that range, written at the top of the table, and a new code takes the next
-value in its domain's band.
+no feature guard. The library's own codes use -9 to -64, outside
+zenoh-pico's result codes, which run from -128 to -65
+(`vendor/zenoh-pico/include/zenoh-pico/utils/result.h` @
+`_Z_ERR_NOT_READY = -65,`, the last of `_z_res_t`), and outside -1 to -8,
+zenoh-pico's key expression canon statuses
+(`vendor/zenoh-pico/include/zenoh-pico/api/constants.h` @
+`Z_KEYEXPR_CANON_CONTAINS_UNBOUND_DOLLAR = -8`), which
+`z_keyexpr_is_canon` and the canonizing doors answer as a `z_result_t`.
+Each domain gets a reserved band of eight within that range, written at the
+top of the table, and a new code takes the next value in its domain's band:
+
+| Band | Domain |
+|---|---|
+| -1 to -8 | zenoh-pico's key expression canon statuses; never a code of the library |
+| -9 to -16 | what any door answers (`POLICY_OFF`, `UNSUPPORTED`, `NOT_FOUND`) |
+| -17 to -24 | a session's open, scout, drive and step |
+| -25 to -32 | the program's transport (`LINK_*`) |
+| -33 to -40 | a closed key set (`KEY_*`) |
+| -41 to -48 | a catalog message's payload (`PAYLOAD_*`) |
+| -49 to -64 | not given out yet |
+
+The unit test `result::tests` of `wz-capi-pico` holds the table: every
+band inside -64 to -9 and none overlapping, every code inside its band, every
+constant the library returns named by a header, and every code name the
+headers and the package README use defined.
 
 **Rationale.** A guarded code disappears from a build that still returns it
 through another door. Bands keep a later code from colliding with a
