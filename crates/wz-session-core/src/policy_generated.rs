@@ -4854,6 +4854,20 @@ impl PolicyValue for MulticastDeclarations {
     }
 }
 
+impl MulticastDeclarations {
+    /// The domain the build states of `multicast-declarations`, read as though it carried
+    /// `carries-multicast-declarations`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, upstream's, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_MULTICAST_DECLARATIONS_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_MULTICAST_DECLARATIONS_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+}
+
 const _: () = assert!(
     MulticastDeclarations::stated().is_some(),
     "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
@@ -4961,6 +4975,20 @@ impl PolicyValue for LocalSubscriber {
     }
 }
 
+impl LocalSubscriber {
+    /// The domain the build states of `local-subscriber`, read as though it carried
+    /// `carries-local-subscriber`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, upstream's, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_LOCAL_SUBSCRIBER_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_LOCAL_SUBSCRIBER_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+}
+
 const _: () = assert!(
     LocalSubscriber::stated().is_some(),
     "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
@@ -5066,6 +5094,20 @@ impl PolicyValue for LocalQueryable {
     fn index(self) -> usize {
         self as usize
     }
+}
+
+impl LocalQueryable {
+    /// The domain the build states of `local-queryable`, read as though it carried
+    /// `carries-local-queryable`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, upstream's, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_LOCAL_QUERYABLE_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_LOCAL_QUERYABLE_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
 }
 
 const _: () = assert!(
@@ -5176,6 +5218,20 @@ impl PolicyValue for AdvancedSourceRetention {
     }
 }
 
+impl AdvancedSourceRetention {
+    /// The domain the build states of `advanced-source-retention`, read as though it carried
+    /// `carries-advanced-source-retention`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, upstream's, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_ADVANCED_SOURCE_RETENTION_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_ADVANCED_SOURCE_RETENTION_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+}
+
 const _: () = assert!(
     AdvancedSourceRetention::stated().is_some(),
     "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
@@ -5283,6 +5339,20 @@ impl PolicyValue for AdvancedNodeClock {
     }
 }
 
+impl AdvancedNodeClock {
+    /// The domain the build states of `advanced-node-clock`, read as though it carried
+    /// `carries-advanced-node-clock`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, upstream's, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_ADVANCED_NODE_CLOCK_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_ADVANCED_NODE_CLOCK_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+}
+
 const _: () = assert!(
     AdvancedNodeClock::stated().is_some(),
     "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
@@ -5388,6 +5458,20 @@ impl PolicyValue for AdvancedTimeGrammar {
     fn index(self) -> usize {
         self as usize
     }
+}
+
+impl AdvancedTimeGrammar {
+    /// The domain the build states of `advanced-time-grammar`, read as though it carried
+    /// `carries-advanced-time-grammar`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, upstream's, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_ADVANCED_TIME_GRAMMAR_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_ADVANCED_TIME_GRAMMAR_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
 }
 
 const _: () = assert!(
@@ -5498,6 +5582,20 @@ impl PolicyValue for AdvancedMissSelfRetract {
     }
 }
 
+impl AdvancedMissSelfRetract {
+    /// The domain the build states of `advanced-miss-self-retract`, read as though it carried
+    /// `carries-advanced-miss-self-retract`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, upstream's, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_ADVANCED_MISS_SELF_RETRACT_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_ADVANCED_MISS_SELF_RETRACT_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+}
+
 const _: () = assert!(
     AdvancedMissSelfRetract::stated().is_some(),
     "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
@@ -5603,6 +5701,20 @@ impl PolicyValue for ScoutGroupSocket {
     fn index(self) -> usize {
         self as usize
     }
+}
+
+impl ScoutGroupSocket {
+    /// The domain the build states of `scout-group-socket`, read as though it carried
+    /// `carries-scout-group-socket`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, upstream's, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_SCOUT_GROUP_SOCKET_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_SCOUT_GROUP_SOCKET_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
 }
 
 const _: () = assert!(
@@ -5712,6 +5824,20 @@ impl PolicyValue for ScoutRxVerdicts {
     }
 }
 
+impl ScoutRxVerdicts {
+    /// The domain the build states of `scout-rx-verdicts`, read as though it carried
+    /// `carries-scout-rx-verdicts`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, upstream's, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_SCOUT_RX_VERDICTS_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_SCOUT_RX_VERDICTS_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+}
+
 const _: () = assert!(
     ScoutRxVerdicts::stated().is_some(),
     "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
@@ -5817,6 +5943,20 @@ impl PolicyValue for ScoutingExtReadPast {
     fn index(self) -> usize {
         self as usize
     }
+}
+
+impl ScoutingExtReadPast {
+    /// The domain the build states of `scouting-ext-read-past`, read as though it carried
+    /// `carries-scouting-ext-read-past`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, upstream's, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_SCOUTING_EXT_READ_PAST_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_SCOUTING_EXT_READ_PAST_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
 }
 
 const _: () = assert!(
@@ -5926,6 +6066,20 @@ impl PolicyValue for TxProbe {
     }
 }
 
+impl TxProbe {
+    /// The domain the build states of `tx-probe`, read as though it carried
+    /// `carries-tx-probe`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, upstream's, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_TX_PROBE_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_TX_PROBE_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+}
+
 const _: () = assert!(
     TxProbe::stated().is_some(),
     "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
@@ -6031,6 +6185,20 @@ impl PolicyValue for TxFragmentCredit {
     fn index(self) -> usize {
         self as usize
     }
+}
+
+impl TxFragmentCredit {
+    /// The domain the build states of `tx-fragment-credit`, read as though it carried
+    /// `carries-tx-fragment-credit`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, upstream's, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_TX_FRAGMENT_CREDIT_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_TX_FRAGMENT_CREDIT_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
 }
 
 const _: () = assert!(
@@ -6140,6 +6308,20 @@ impl PolicyValue for TxHeldWait {
     }
 }
 
+impl TxHeldWait {
+    /// The domain the build states of `tx-held-wait`, read as though it carried
+    /// `carries-tx-held-wait`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, upstream's, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_TX_HELD_WAIT_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_TX_HELD_WAIT_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+}
+
 const _: () = assert!(
     TxHeldWait::stated().is_some(),
     "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
@@ -6245,6 +6427,20 @@ impl PolicyValue for TxStreamOwed {
     fn index(self) -> usize {
         self as usize
     }
+}
+
+impl TxStreamOwed {
+    /// The domain the build states of `tx-stream-owed`, read as though it carried
+    /// `carries-tx-stream-owed`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, upstream's, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_TX_STREAM_OWED_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_TX_STREAM_OWED_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
 }
 
 const _: () = assert!(
@@ -6354,6 +6550,20 @@ impl PolicyValue for DialInFlight {
     }
 }
 
+impl DialInFlight {
+    /// The domain the build states of `dial-in-flight`, read as though it carried
+    /// `carries-dial-in-flight`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, upstream's, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_DIAL_IN_FLIGHT_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_DIAL_IN_FLIGHT_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+}
+
 const _: () = assert!(
     DialInFlight::stated().is_some(),
     "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
@@ -6459,6 +6669,20 @@ impl PolicyValue for DialAddressReader {
     fn index(self) -> usize {
         self as usize
     }
+}
+
+impl DialAddressReader {
+    /// The domain the build states of `dial-address-reader`, read as though it carried
+    /// `carries-dial-address-reader`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, upstream's, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_DIAL_ADDRESS_READER_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_DIAL_ADDRESS_READER_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
 }
 
 const _: () = assert!(
@@ -6568,6 +6792,20 @@ impl PolicyValue for InterestFuture {
     }
 }
 
+impl InterestFuture {
+    /// The domain the build states of `interest-future`, read as though it carried
+    /// `carries-interest-future`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, upstream's, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_INTEREST_FUTURE_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_INTEREST_FUTURE_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+}
+
 const _: () = assert!(
     InterestFuture::stated().is_some(),
     "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
@@ -6673,6 +6911,20 @@ impl PolicyValue for InterestAnswer {
     fn index(self) -> usize {
         self as usize
     }
+}
+
+impl InterestAnswer {
+    /// The domain the build states of `interest-answer`, read as though it carried
+    /// `carries-interest-answer`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, upstream's, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_INTEREST_ANSWER_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_INTEREST_ANSWER_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
 }
 
 const _: () = assert!(
@@ -6782,6 +7034,20 @@ impl PolicyValue for QueryRepliesWithFinal {
     }
 }
 
+impl QueryRepliesWithFinal {
+    /// The domain the build states of `query-replies-with-final`, read as though it carried
+    /// `carries-query-replies-with-final`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, upstream's, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_QUERY_REPLIES_WITH_FINAL_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_QUERY_REPLIES_WITH_FINAL_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+}
+
 const _: () = assert!(
     QueryRepliesWithFinal::stated().is_some(),
     "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
@@ -6887,6 +7153,20 @@ impl PolicyValue for MulticastSendHold {
     fn index(self) -> usize {
         self as usize
     }
+}
+
+impl MulticastSendHold {
+    /// The domain the build states of `multicast-send-hold`, read as though it carried
+    /// `carries-multicast-send-hold`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, upstream's, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_MULTICAST_SEND_HOLD_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_MULTICAST_SEND_HOLD_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
 }
 
 const _: () = assert!(
@@ -6996,6 +7276,20 @@ impl PolicyValue for LinkAdmission {
     }
 }
 
+impl LinkAdmission {
+    /// The domain the build states of `link-admission`, read as though it carried
+    /// `carries-link-admission`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, upstream's, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_LINK_ADMISSION_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_LINK_ADMISSION_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+}
+
 const _: () = assert!(
     LinkAdmission::stated().is_some(),
     "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
@@ -7101,6 +7395,20 @@ impl PolicyValue for HandshakeRegions {
     fn index(self) -> usize {
         self as usize
     }
+}
+
+impl HandshakeRegions {
+    /// The domain the build states of `handshake-regions`, read as though it carried
+    /// `carries-handshake-regions`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, upstream's, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_HANDSHAKE_REGIONS_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_HANDSHAKE_REGIONS_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
 }
 
 const _: () = assert!(
@@ -7210,6 +7518,20 @@ impl PolicyValue for ExtBodyRules {
     }
 }
 
+impl ExtBodyRules {
+    /// The domain the build states of `ext-body-rules`, read as though it carried
+    /// `carries-ext-body-rules`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, upstream's, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_EXT_BODY_RULES_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_EXT_BODY_RULES_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+}
+
 const _: () = assert!(
     ExtBodyRules::stated().is_some(),
     "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
@@ -7315,6 +7637,20 @@ impl PolicyValue for OutboundKeyCanon {
     fn index(self) -> usize {
         self as usize
     }
+}
+
+impl OutboundKeyCanon {
+    /// The domain the build states of `outbound-key-canon`, read as though it carried
+    /// `carries-outbound-key-canon`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, upstream's, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_OUTBOUND_KEY_CANON_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_OUTBOUND_KEY_CANON_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
 }
 
 const _: () = assert!(
