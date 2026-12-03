@@ -207,101 +207,6 @@ unsafe fn hand(at: *mut core::ffi::c_void, handed: Handed<'_>) {
     }
 }
 
-/// A get's hand-out walked from inside a round's delivery, which has no room for it then, reaches
-/// the program in the next round, before what the link brings after it: the samples and the get's
-/// end keep the order they were walked in, and the row's own callback is never called. Turned red
-/// by a walk whose refused record is dropped (no `held 7`), or one moved into the round only after
-/// the link was read again (`2` before `held 7`), or a sample walked at no time of the engine's
-/// (`RoundDelivery::now_ms` left unset by the step).
-#[cfg(wz_round)]
-#[test]
-fn a_gets_hand_out_reaches_the_program_by_the_next_round_in_order() {
-    let sim = Sim::new(SEED);
-    let router = sim.stand_in(CatchAll::None);
-    let engine = sim.open(sim.config());
-    let plain = std::sync::Arc::new(AtomicUsize::new(0));
-    let called = plain.clone();
-    let row = engine
-        .declare_entity_on_wire(
-            "demo/c/**",
-            WireKey::literal(),
-            None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(move |_: &dyn SampleView| {
-                    called.fetch_add(1, Ordering::SeqCst);
-                }),
-            },
-        )
-        .expect("the session declares the subscriber")
-        .id;
-    let machine: &'static Machine = Box::leak(Box::new(Machine {
-        handed: Mutex::default(),
-        kept: Mutex::default(),
-        engine: AtomicPtr::new(core::ptr::from_ref::<Engine>(&*engine).cast_mut()),
-        row: Mutex::new(Some(row)),
-        sides: Mutex::default(),
-        walks: AtomicUsize::new(0),
-        sample_ms: AtomicU64::new(0),
-        end_ms: AtomicU64::new(0),
-    }));
-    // SAFETY: the machine is leaked, and its walk and its hand read it through shared borrows.
-    let column = unsafe {
-        Column::new(
-            core::ptr::NonNull::from(machine).cast::<core::ffi::c_void>(),
-            walk,
-            hand,
-        )
-    };
-    let (let_go, _) = counted_life();
-    // SAFETY: the machine and the let-go are leaked.
-    unsafe { engine.attach_column(row, column, let_go) }
-        .expect("a subscriber of the session holds a column");
-    sim.steps_until(&engine, 0, "the router to see the subscriber", || {
-        router.seen(|s| s.declares >= 1)
-    });
-    // The world's clock starts at zero: moved past it, a walk made at no time of the engine's is
-    // told apart from one made at the step's.
-    sim.advance_ms(1_000);
-
-    router.send(Command::Push("demo/c/a", b"1"));
-    sim.steps_until(&engine, 0, "the first sample and the get's end", || {
-        machine.handed.lock().unwrap().len() >= 2
-    });
-    router.send(Command::Push("demo/c/b", b"2"));
-    sim.steps_until(&engine, 0, "the second sample", || {
-        machine.handed.lock().unwrap().len() >= 3
-    });
-    assert_eq!(*machine.handed.lock().unwrap(), ["1", "held 7", "2"]);
-    assert!(
-        machine.kept.lock().unwrap().is_empty(),
-        "nothing is left owed"
-    );
-    assert_eq!(
-        plain.load(Ordering::SeqCst),
-        0,
-        "the row's own callback is not handed what its machine walks"
-    );
-    assert!(machine.walks.load(Ordering::SeqCst) >= 3);
-    // The world's clock was moved past zero before the first sample was pushed.
-    let (sample_ms, end_ms) = (
-        machine.sample_ms.load(Ordering::SeqCst),
-        machine.end_ms.load(Ordering::SeqCst),
-    );
-    assert_ne!(
-        sample_ms, 0,
-        "a dispatched sample is walked at the step's time"
-    );
-    assert!(
-        end_ms >= sample_ms,
-        "the get's end, walked after the first sample, is walked no earlier"
-    );
-    assert!(
-        end_ms <= engine.now_ms(),
-        "a walk is made at the engine's time"
-    );
-}
-
 /// A column's place is let go of once, with its row: by the row's undeclaration, and by the
 /// session's close for a subscriber the program never undeclared; a second column refused for a
 /// row that holds one runs nothing of its caller's. Turned red by a row dropped with its let-go
@@ -562,22 +467,12 @@ fn a_side_rows_hold_of_the_place_follows_the_engines_form() {
     let side = side_row(&engine, "demo/k/hb/**", row, Side::Heartbeat).expect("a side row");
     let plain = declared(&engine, "demo/k/plain");
     let stray = side_row(&engine, "demo/k/late/**", plain, Side::LatePublishers);
-    #[cfg(wz_round)]
-    assert!(stray.is_err(), "in rounds a side row carries a column");
-    #[cfg(not(wz_round))]
     assert!(
         stray.is_ok(),
         "walked by its route, a side row carries nothing"
     );
 
     engine.undeclare_entity(row);
-    #[cfg(wz_round)]
-    assert_eq!(
-        runs.load(Ordering::SeqCst),
-        0,
-        "the side row holds the place past its subscriber's row"
-    );
-    #[cfg(not(wz_round))]
     assert_eq!(
         runs.load(Ordering::SeqCst),
         1,

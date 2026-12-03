@@ -575,10 +575,6 @@ fn a_callback_that_undeclares_its_own_subscriber_does_not_wait_for_itself() {
         .expect("declared")
         .id;
     *own.lock().unwrap() = Some(id);
-    #[cfg(wz_round)]
-    let walks = || engine.takes.walks.load(Ordering::SeqCst);
-    #[cfg(wz_round)]
-    let before = walks();
     assert_eq!(
         put_own(&engine, "demo/self/a", b"v"),
         Ok(1),
@@ -590,8 +586,6 @@ fn a_callback_that_undeclares_its_own_subscriber_does_not_wait_for_itself() {
         1,
         "let go of once its own call returned, before the put did"
     );
-    #[cfg(wz_round)]
-    assert_eq!(walks() - before, 1, "one walk let the marked row go");
     assert_eq!(
         put_own(&engine, "demo/self/b", b"v"),
         Ok(0),
@@ -599,12 +593,6 @@ fn a_callback_that_undeclares_its_own_subscriber_does_not_wait_for_itself() {
     );
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert_eq!(dropped.load(Ordering::SeqCst), 1, "let go of once");
-    #[cfg(wz_round)]
-    assert_eq!(
-        walks() - before,
-        1,
-        "a put that leaves no row waiting walks no table"
-    );
 }
 
 /// An undeclare made inside a subscriber callback of another session waits for the subscriber's
@@ -717,7 +705,6 @@ fn an_undeclare_inside_another_sessions_callback_waits_for_the_call() {
 /// (`vendor/zenoh-pico/src/session/subscription.c` @ `_z_trigger_subscriptions_impl`). The
 /// CONTROL is the next put, which reaches the new subscriber. Turned red by a delivery that looks
 /// for the rows after a call in the tables as the call left them.
-#[cfg(not(wz_round))]
 #[test]
 fn a_subscriber_declared_inside_a_callback_is_handed_the_next_sample_and_not_that_one() {
     let router = Router::start(CatchAll::Held);
@@ -901,7 +888,6 @@ fn a_subscriber_undeclared_inside_a_callback_is_handed_that_sample_and_keeps_its
 /// as for one: every row a sample reaches is pinned in the one hold that reads it, and the calls
 /// after it take the lock no more. Turned red by a delivery that takes the lock again after each
 /// call to find the next row.
-#[cfg(not(wz_round))]
 #[test]
 fn a_put_takes_the_session_as_often_for_three_subscribers_as_for_one() {
     let router = Router::start(CatchAll::Held);
@@ -937,7 +923,6 @@ fn a_put_takes_the_session_as_often_for_three_subscribers_as_for_one() {
 /// row the sample reaches was pinned before the first call: no callback runs after the close. The
 /// CONTROL is the first subscriber, which ran. Turned red by a delivery that makes the calls it
 /// pinned without asking whether the session is still open.
-#[cfg(not(wz_round))]
 #[test]
 fn a_callback_that_closes_its_session_leaves_the_subscribers_after_it_unhanded() {
     use wz_capi_port::SessionDrive;

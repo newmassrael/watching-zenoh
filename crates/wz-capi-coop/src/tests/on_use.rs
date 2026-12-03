@@ -151,7 +151,7 @@ fn a_subscriber_declared_after_the_open_is_told_and_handed_a_push() {
 /// the faces of its rows past the dial role's), or by an attach that makes none (`direct::make_face_row` left out of
 /// `CoopEngine::attach_face`): the attached face then has no slot a read turns and never comes
 /// up.
-#[cfg(all(feature = "listen", not(wz_round)))]
+#[cfg(feature = "listen")]
 #[test]
 fn an_on_use_face_takes_its_read_slot_at_its_places_first_face() {
     use std::net::{IpAddr, Ipv4Addr, SocketAddr};

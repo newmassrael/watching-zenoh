@@ -372,13 +372,6 @@ mod tests {
             }
             assert_eq!(peer.tokens.count(), 2, "face {id} holds its peer's tokens");
         }
-        // The appearances are handed out, so the round has room for the retractions.
-        #[cfg(wz_round)]
-        {
-            // SAFETY: this thread is the round's one writer.
-            unsafe { state.delivery.round.seal() };
-            assert!(state.delivery.round.deliver(), "the appearances");
-        }
         let held_keys = budget.counts().used;
         let mut places = std::vec::Vec::new();
         for id in [5, 6] {
@@ -400,19 +393,8 @@ mod tests {
             !let_go_if_spent_in(&mut state, places[0]),
             "a place is not let go of while its tokens are owed"
         );
-        #[cfg(wz_round)]
-        {
-            assert!(
-                super::super::Dispatch::over(&mut state).retract_owed(&mut || true),
-                "every token retracted"
-            );
-            // SAFETY: this thread is the round's one writer.
-            unsafe { state.delivery.round.seal() };
-            assert!(state.delivery.round.deliver(), "the retractions");
-        }
         // The read hands each token it takes to the subscribers itself; here the test is that
         // read, and the subscriber's sink is told nothing.
-        #[cfg(not(wz_round))]
         {
             let mut news = wz_session_core::declare::liveliness_subscriber::TokenNews::default();
             while state

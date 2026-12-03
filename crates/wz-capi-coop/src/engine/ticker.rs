@@ -86,11 +86,7 @@ pub(super) struct Tickers {
     rows: usize,
     /// The changes of the jobs' dues since the table was made, a count that moves at every change
     /// and only then reads equal: what the session's due is read off (`Core::due_inputs`).
-    #[cfg(all(
-        not(wz_round),
-        feature = "threads",
-        any(feature = "listen", feature = "group")
-    ))]
+    #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
     moves: u32,
 }
 
@@ -100,21 +96,13 @@ impl Tickers {
         Self {
             entries: BoundedVec::new_static(),
             rows: rows.min(MAX_TICKERS),
-            #[cfg(all(
-                not(wz_round),
-                feature = "threads",
-                any(feature = "listen", feature = "group")
-            ))]
+            #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
             moves: 0,
         }
     }
 
     /// The count of the changes of the jobs' dues (`Self::moves`'s field).
-    #[cfg(all(
-        not(wz_round),
-        feature = "threads",
-        any(feature = "listen", feature = "group")
-    ))]
+    #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
     pub(super) fn moves(&self) -> u32 {
         self.moves
     }
@@ -122,11 +110,7 @@ impl Tickers {
     /// The jobs' dues may change now: counted where the session's due is read off the count.
     #[inline]
     fn moved(&mut self) {
-        #[cfg(all(
-            not(wz_round),
-            feature = "threads",
-            any(feature = "listen", feature = "group")
-        ))]
+        #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
         {
             self.moves = self.moves.wrapping_add(1);
         }
@@ -205,11 +189,7 @@ impl Tickers {
         let mut taken = Self {
             entries: BoundedVec::new_static(),
             rows: 0,
-            #[cfg(all(
-                not(wz_round),
-                feature = "threads",
-                any(feature = "listen", feature = "group")
-            ))]
+            #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
             moves: 0,
         };
         while let Some(entry) = self
@@ -532,11 +512,7 @@ mod tests {
     /// job taken for its run, its rearm, a stop and the close's taking of every job each move it.
     /// Turned red by a change that leaves the count as it stood (`Tickers::moved` left out of it),
     /// whose next due a hold would leave unread in the session's word.
-    #[cfg(all(
-        not(wz_round),
-        feature = "threads",
-        any(feature = "listen", feature = "group")
-    ))]
+    #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
     #[test]
     fn every_change_of_the_jobs_dues_moves_the_count() {
         /// That `tickers`' count moved past `seen`, which it is then.

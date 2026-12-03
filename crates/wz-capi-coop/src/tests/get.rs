@@ -372,13 +372,6 @@ fn a_latest_get_hands_each_key_it_held_after_its_final() {
             .collect();
         keys.sort_unstable();
         assert_eq!(keys, ["demo/m/a", "demo/m/b", "demo/m/b/c/deeper"]);
-        // A build whose read hands each reply to its get itself keeps no round to refuse one a place.
-        #[cfg(wz_round)]
-        assert_eq!(
-            engine.round_counts().held_over,
-            0,
-            "no reply was refused a place"
-        );
     });
 }
 
@@ -581,7 +574,6 @@ fn a_get_between_long_reads_ends_at_its_deadline() {
 /// still. CONTROL: each get is answered, after a first get and a rest that serve whatever the open
 /// left owed. Turned red by a leg held as a write of the face's tables (`registry::leg_place`),
 /// which owes the bookkeeping at the face's next look, once a get.
-#[cfg(not(wz_round))]
 #[test]
 fn a_run_of_answered_gets_runs_no_bookkeeping() {
     const GETS: usize = 20;
@@ -615,8 +607,8 @@ fn a_run_of_answered_gets_runs_no_bookkeeping() {
 /// get's and a ResponseFinal ends the leg it answers, the session's own ask, so neither stages
 /// anything for that peer and no read settles the face for them (`Dispatch::settle`). CONTROL:
 /// each get is answered and ended by its Final. Turned red by a reply that puts off a drain to the
-/// end of its frame (`after_pushes`, of `DirectSink`'s Final or of `FaceDispatch`'s replies),
-/// which settles the face once a get.
+/// end of its frame (`after_pushes`, of `DirectSink`'s Final), which settles
+/// the face once a get.
 #[test]
 fn a_run_of_answered_gets_settles_no_face() {
     const GETS: usize = 8;

@@ -9,63 +9,10 @@ use super::*;
 use wz_runtime_coop::faces::{Dial, DialNamed};
 // The work form's engine names these for every build; a read that steps each face where it lies
 // names them here.
-#[cfg(not(wz_round))]
 use wz_session_core::link_life::{LinkInput, LinkPhase};
 use wz_session_core::locator_directory::LocatorText;
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
-    /// Give a link taken off the port in row `port` of the list the session listens on a face,
-    /// numbered by that row (`link_sets::taken`), and run its session as the acceptor. A link that
-    /// arrives when the session holds as many faces as `max_faces`, or has as many handshakes
-    /// under way as `accept_pending`, is closed unread: its peer learns the node is full from the
-    /// close, where one left queued would wait for a handshake that never starts.
-    #[cfg(wz_round)]
-    pub(super) fn accept_face(
-        &mut self,
-        opened: OpenedLink<L::Pump, LinkCount>,
-        endpoint: Option<DialEndpoint>,
-        port: usize,
-    ) {
-        if !self.takes_a_face() {
-            return;
-        }
-        let id = self.engine.transport.links.next_face_id();
-        // The face's record first, with its tables: the link's task dispatches to them from its
-        // first step. A link past the places the open counted is closed unread, as one past
-        // `max_faces` is.
-        let Some(held) = self.place_for(id) else {
-            return;
-        };
-        if !self.push_face(held, Link::Idle, 0, super::link_sets::taken(port)) {
-            return;
-        }
-        let at = held.at();
-        let Ok(wire) = self.engine.open_wire(
-            &mut self.session,
-            &mut self.registry_lend,
-            held,
-            opened,
-            SessionRole::Acceptor,
-            endpoint.as_ref(),
-        ) else {
-            self.engine.remove_face(&mut self.session, at);
-            return;
-        };
-        self.engine.transport.links.advance_face_id();
-        self.engine
-            .transport
-            .links
-            .put_link(&mut self.session.faces, at, Link::Wire(wire));
-        // The handshake is given up at the acceptor's whole-handshake bound (`link_times`); the
-        // session's own timer in the state machine is the same bound and ends the task, so
-        // whichever is first removes the face.
-        let now_us = self.engine.clock.now_us();
-        if let Some(place) = self.session.faces.get_mut(at) {
-            // A taken link's handshake asks for nothing of the session.
-            let _ = place.row.life.input(LinkInput::Taken, now_us);
-        }
-    }
-
     /// Give a link taken off a port a face of its own whose link the read that took it makes in
     /// the face's place itself (`CoopEngine::accept_links`): the face's tables and its record,
     /// with no link yet, at a free row of the face table, whose place is handed back. `None`, the
@@ -74,7 +21,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// tables or place left. `make_row` makes the read's row of the place the face is given, and
     /// answers whether it did (`CoopEngine::make_row`). The face is numbered by `port`, the row of
     /// the port that took the link in the list the session listens on (`link_sets::taken`).
-    #[cfg(not(wz_round))]
     pub(super) fn take_face(
         &mut self,
         port: usize,
@@ -301,7 +247,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // The read's row of the place is made before the place takes the face, and before anything
         // is dialled: where the tables take their memory on use, one the allocator has no room for
         // is refused as a face past `max_faces` is.
-        #[cfg(not(wz_round))]
         if !self.make_row(core, held.at()) {
             return Err(refused(Refusal::FacesFull));
         }
@@ -322,7 +267,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 Dial::named(DialNamed::apart(named), begun),
             );
             // The read turns the face from its next turn on, which asks the dial where it lies.
-            #[cfg(not(wz_round))]
             self.direct.hold_face(at, true);
             let now_us = core.now_us();
             if let Some(place) = core.session.faces.get_mut(at) {

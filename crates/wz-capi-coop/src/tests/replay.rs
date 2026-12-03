@@ -667,7 +667,6 @@ fn a_face_taken_off_a_port_is_sent_the_initial_final_once_after_its_replay() {
 /// declaration was made in that window. Turned red, in a build that reaches no pace, by an
 /// announce that tells such a link at once (`announce_on`'s `emits_now`): the peer hears it
 /// twice.
-#[cfg(not(wz_round))]
 #[test]
 fn a_declaration_made_before_the_first_lap_is_told_once() {
     use std::sync::atomic::{AtomicBool, Ordering};

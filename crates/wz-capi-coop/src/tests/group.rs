@@ -94,7 +94,6 @@ fn two_members_learn_each_other_by_their_joins_and_a_put_crosses_the_group() {
 /// joined again. Turned red by a join again whose time lies in the group's join alone
 /// (`GroupFace::rejoin_at_us`, read only by `Core::dues`), the row due at no time
 /// (`CoopEngine::group_turn` leaving the row's due unwritten).
-#[cfg(not(wz_round))]
 #[test]
 fn a_lost_group_is_joined_again_at_its_rows_due() {
     let network = Arc::new(Network::default());
@@ -391,98 +390,6 @@ fn a_join_refused_after_the_stack_joined_lets_the_stacks_join_go() {
     SessionDrive::close(&*held);
 }
 
-/// The endpoint a [`LateDialStack`] answers late; any other unicast endpoint it refuses.
-#[cfg(all(wz_round, feature = "multicast-beside-unicast"))]
-const LATE: &str = "tcp/192.0.2.50:7447";
-
-/// A member's stack that also dials: it joins [`GROUP`] as [`MemberStack`] does, answers a dial
-/// of [`LATE`] up only once the session has asked it and gone on, and refuses any other; each
-/// unicast endpoint it is asked to open is recorded.
-#[cfg(all(wz_round, feature = "multicast-beside-unicast"))]
-struct LateDialStack {
-    member: MemberStack,
-    dialled: Arc<Mutex<Vec<String>>>,
-}
-
-#[cfg(all(wz_round, feature = "multicast-beside-unicast"))]
-impl AppPort for LateDialStack {
-    fn open(&self, link: LinkHandle, kind: AppLinkKind, locator: &str) -> ProgramOpen {
-        if kind == AppLinkKind::Group {
-            return self.member.open(link, kind, locator);
-        }
-        self.dialled.lock().unwrap().push(locator.to_owned());
-        if !locator.starts_with(LATE) {
-            return ProgramOpen::Refused;
-        }
-        let transport = self.member.transport.lock().unwrap().clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(20));
-            if let Some(transport) = transport.upgrade() {
-                let _ = transport.event(link, ProgramEvent::Connected);
-            }
-        });
-        ProgramOpen::Pending
-    }
-
-    fn send(&self, link: LinkHandle, bytes: &[u8]) -> ProgramSend {
-        self.member.send(link, bytes)
-    }
-
-    fn close(&self, link: LinkHandle) {
-        self.member.close(link);
-    }
-}
-
-/// A session whose groups hold every task cell dials [`LATE`], which answers after the dial was
-/// begun, and then a second endpoint. The late link's session finds no task cell: a cell is not
-/// the endpoint's, so the second endpoint would be refused the same, and the dial role dials it
-/// not; the open, which redials none, ends for want of a task. Turned red by a walk that goes on
-/// to the next endpoint after a late answer whose task was refused, which dials the second
-/// endpoint and ends with that endpoint's refusal. Only where a group's session is a task (the
-/// round's form) do the groups hold the cells.
-#[cfg(all(wz_round, feature = "multicast-beside-unicast"))]
-#[test]
-fn a_late_answer_refused_a_task_dials_no_further_endpoint() {
-    use wz_runtime_coop::executor::SpawnRefusal;
-    use wz_session_core::caps::MAX_TASKS;
-
-    const REFUSED: &str = "tcp/192.0.2.51:7447";
-    let network = Arc::new(Network::default());
-    let mut config = member_config(1, GROUP);
-    let join = config.groups[0].clone();
-    config.groups = vec![join; MAX_TASKS];
-    config.endpoints = vec![LATE.to_owned(), REFUSED.to_owned()];
-    config.redial_ms = None;
-    let dialled = Arc::new(Mutex::new(Vec::new()));
-    let own = Arc::new(Mutex::new(Weak::new()));
-    let transport = Arc::new(AppTransport::new(
-        Box::new(Table(Mutex::new(AppLinkTable::new()))),
-        Box::new(LateDialStack {
-            member: MemberStack {
-                network: Arc::clone(&network),
-                member: 1,
-                transport: Arc::clone(&own),
-            },
-            dialled: Arc::clone(&dialled),
-        }),
-    ));
-    *own.lock().unwrap() = Arc::downgrade(&transport);
-    let links = app_links(SessionTransport::new(transport, &config.limits));
-    let opened = Engine::open(links, PosixClock, PosixEntropy, config);
-    assert_eq!(
-        opened.err(),
-        Some(OpenError::NoTask(SpawnRefusal::NoTaskCell)),
-        "the open ends for want of a task"
-    );
-    let dialled = dialled.lock().unwrap();
-    assert_eq!(
-        dialled.len(),
-        1,
-        "only the late endpoint is dialled: {dialled:?}"
-    );
-    assert!(dialled[0].starts_with(LATE), "{dialled:?}");
-}
-
 /// Declare a subscriber on `keyexpr` of `engine`, and the payloads it is handed, in order.
 fn subscribe(engine: &Engine, keyexpr: &str) -> Arc<Mutex<Vec<Vec<u8>>>> {
     let heard = Arc::new(Mutex::new(Vec::<Vec<u8>>::new()));
@@ -653,7 +560,6 @@ fn a_members_put_tries_no_send_place_of_a_face_at_rest() {
 /// leg that sends on the group with the row's place not held
 /// (`CoopEngine::put_on_group_rows`, `CoopEngine::put_on_group_rows_held`), or a join whose
 /// send part never reaches the row's place (`CoopEngine::group_turn`).
-#[cfg(not(wz_round))]
 #[test]
 fn a_put_on_a_group_holds_the_group_rows_send_place() {
     let network = Arc::new(Network::default());
@@ -697,7 +603,6 @@ fn a_put_on_a_group_session_is_one_write() {
             .count()
     };
     let takes = member.takes.core.load(Ordering::SeqCst);
-    #[cfg(not(wz_round))]
     let held = member.takes.group_places_held.load(Ordering::Relaxed);
     #[cfg(wz_face_places)]
     let tried = member.takes.place_tries.load(Ordering::Relaxed);
@@ -708,7 +613,6 @@ fn a_put_on_a_group_session_is_one_write() {
         takes + 1,
         "the session was taken once"
     );
-    #[cfg(not(wz_round))]
     assert_eq!(
         member.takes.group_places_held.load(Ordering::Relaxed),
         held + 1,
@@ -798,7 +702,6 @@ fn a_plain_put_on_a_group_session_is_one_write() {
 /// held once for the one group before the session is taken, and the group's window counted.
 /// Turned red by a step written through the join's stage with the row's place not held
 /// (`CoopEngine::batch_group_rows`).
-#[cfg(not(wz_round))]
 #[test]
 fn a_batch_step_on_a_group_holds_the_group_rows_send_place() {
     let network = Arc::new(Network::default());
@@ -824,7 +727,7 @@ fn a_batch_step_on_a_group_holds_the_group_rows_send_place() {
 /// another thread holds the place leaves only once that thread lets go of it. Turned red by a
 /// step whose own sends reach the group's stage with the row's place not held
 /// (`CoopEngine::step_group`, `group::SendsHost`).
-#[cfg(all(feature = "threads", not(wz_round), feature = "std"))]
+#[cfg(all(feature = "threads", feature = "std"))]
 #[test]
 fn a_beacon_due_while_the_groups_place_is_held_leaves_once_it_is_let_go() {
     let network = Arc::new(Network::default());
@@ -859,7 +762,7 @@ fn a_beacon_due_while_the_groups_place_is_held_leaves_once_it_is_let_go() {
 /// taken, and the Close leaves once that holder lets go of it. Turned red by a leave whose stop's
 /// sends reach the group with the row's place not held (`CoopEngine::leave_group_rows`,
 /// `CoopEngine::leave_group_row`).
-#[cfg(all(feature = "threads", not(wz_round), feature = "std"))]
+#[cfg(all(feature = "threads", feature = "std"))]
 #[test]
 fn a_close_leaves_the_group_through_its_rows_send_place() {
     use wz_session_core::wire_const::T_MID_CLOSE;
@@ -907,7 +810,7 @@ fn a_close_leaves_the_group_through_its_rows_send_place() {
 /// thread holds the place, the read waits there and no join again is made. Turned red by an end
 /// read, and a join again placed in the row, with the row's place not held
 /// (`CoopEngine::group_turn`, `GroupFace::changes_send_half`).
-#[cfg(all(feature = "threads", not(wz_round), feature = "std"))]
+#[cfg(all(feature = "threads", feature = "std"))]
 #[test]
 fn a_lost_groups_link_goes_and_the_group_is_joined_again_under_its_rows_send_place() {
     let network = Arc::new(Network::default());
@@ -947,7 +850,7 @@ fn a_lost_groups_link_goes_and_the_group_is_joined_again_under_its_rows_send_pla
 /// datagram of the put whether the session's lock could be taken, finds it free every time. The
 /// CONTROL is that the put reached the stack at all. Turned red by a group's leg that sends under
 /// the session's lock (`CoopEngine::group_leg_held`).
-#[cfg(all(feature = "threads", not(wz_round), feature = "std"))]
+#[cfg(all(feature = "threads", feature = "std"))]
 #[test]
 fn a_put_on_a_group_is_written_with_the_session_free() {
     let network = Arc::new(Network::default());
@@ -971,7 +874,6 @@ fn a_put_on_a_group_is_written_with_the_session_free() {
 /// hold that keeps no group row's place (`KeptSend::keep`, `KeptSend::group_for`), or a group's
 /// arm that reaches the group's transmit state through its join and not through its row
 /// (`through_group`).
-#[cfg(not(wz_round))]
 #[test]
 fn an_operation_tells_the_group_through_the_group_rows_send_place() {
     let network = Arc::new(Network::default());
@@ -993,7 +895,6 @@ fn an_operation_tells_the_group_through_the_group_rows_send_place() {
 /// the group's place. Turned red by a row made awake (`DirectFace::init_at` writing `rests`
 /// false past the dial role's row), or a group's step that wakes its row. The face table is the
 /// direct read's, so a form that keeps the round has none to read.
-#[cfg(not(wz_round))]
 #[test]
 fn every_row_past_the_dial_roles_rests_from_its_making_the_groups_among_them() {
     let network = Arc::new(Network::default());
@@ -1024,7 +925,6 @@ fn every_row_past_the_dial_roles_rests_from_its_making_the_groups_among_them() {
 /// place, or by a mark past the bound of the rows a walk reaches (`PumpRows::walked`), where a
 /// read would find no row to step and the members would never meet. The marks are the direct
 /// read's, so a form that keeps the round has none to read.
-#[cfg(not(wz_round))]
 #[test]
 fn each_groups_row_is_marked_at_its_join_and_walked_by_the_groups_read() {
     let network = Arc::new(Network::default());
@@ -1392,7 +1292,6 @@ mod asked {
     /// takes the session and writes the query, and the get is answered as before. Turned red by a
     /// leg written through the join's stage with the row's place not held
     /// (`CoopEngine::ask_legs`).
-    #[cfg(not(wz_round))]
     #[test]
     fn a_gets_leg_to_a_group_holds_the_group_rows_send_place() {
         use std::sync::atomic::Ordering::Relaxed;
@@ -1427,7 +1326,7 @@ mod asked {
     /// a reply sent past the held place, or one dropped or left queued once the place is free
     /// (`RowReplies`, `CoopEngine::drain_group_replies`), or by a step that waits for the place
     /// once a member's JOIN re-armed its due (`GroupPump::owes_sends`).
-    #[cfg(all(feature = "threads", not(wz_round), feature = "std"))]
+    #[cfg(all(feature = "threads", feature = "std"))]
     #[test]
     fn a_final_owed_while_the_groups_place_is_held_leaves_once_it_is_let_go() {
         use std::sync::atomic::Ordering::Relaxed;
@@ -2588,7 +2487,6 @@ mod cut {
     /// frame again on the group's tick and not at the next beacon a minute away. CONTROL: before
     /// the put the row is due at that beacon, and the put's frame is held, not sent nor dropped.
     /// Turned red by a put that leaves its group's row due as it was (`CoopEngine::group_sent`).
-    #[cfg(not(wz_round))]
     #[test]
     fn a_put_whose_frame_the_socket_refused_marks_its_groups_row_due_at_once() {
         let network = Arc::new(Network::default());
@@ -2642,7 +2540,6 @@ mod cut {
     /// minute away. CONTROL: the open's JOIN alone has left once the reader waits. Turned red by a
     /// call that marks no row due (`CoopEngine::send_join_on_groups` without
     /// `CoopEngine::mark_group_due`), the reader then asleep until the beacon.
-    #[cfg(not(wz_round))]
     #[test]
     fn a_join_asked_while_the_read_task_waits_leaves_at_once() {
         let network = Arc::new(Network::default());
@@ -2990,7 +2887,6 @@ mod woken {
     /// name nothing. Turned red by a wait over the links made with the input left out of it
     /// (`CoopEngine::pump_wait` without its `rest_groups_on_their_input`), which on Winsock waits
     /// on an event no datagram sets, or by one that names it again at every wait.
-    #[cfg(not(wz_round))]
     #[test]
     fn a_wait_over_the_links_after_one_in_a_groups_receive_names_the_groups_input_once() {
         use std::sync::atomic::Ordering::SeqCst;
@@ -3016,7 +2912,6 @@ mod woken {
     /// Turned red by an ask that takes the session's lock where the word is read with nothing held
     /// (`CoopEngine::read_owed` through `CoopEngine::live`), one take a datagram, which a put of
     /// another thread then waits behind.
-    #[cfg(not(wz_round))]
     #[test]
     fn a_waiting_reads_ask_for_a_turn_takes_no_lock() {
         use std::sync::atomic::Ordering::SeqCst;
@@ -3053,7 +2948,6 @@ mod woken {
     /// `NotPlain`, nothing sent, for the general publish to send. Turned red by a put on the groups that
     /// answers `NotPlain` for the general publish to send the put again (`CoopEngine::put_on_faces`
     /// without its put on the groups of a session whose faces rest), which takes the session twice, or by one that names the key in the session's tables.
-    #[cfg(not(wz_round))]
     #[test]
     fn a_bare_put_through_its_filter_reaches_the_group_the_plain_way() {
         use std::sync::atomic::Ordering::SeqCst;
@@ -3252,7 +3146,6 @@ mod woken {
     /// at the stop. CONTROL: the datagram. Turned red by an ask that takes the session for a
     /// transport its groups hold for its life (`CoopEngine::has_transport` through `live`), or a
     /// step that takes it to read faces none of which is up (`CoopEngine::batch_all`).
-    #[cfg(not(wz_round))]
     #[test]
     fn a_batch_window_around_a_put_on_the_group_takes_the_session_for_the_put_alone() {
         use std::sync::atomic::Ordering::SeqCst;
@@ -3586,7 +3479,7 @@ mod in_place {
     /// run. The first frame's run settles what the subscriber's declaration owed where the face
     /// keeps its members' Interests. CONTROL: every frame's sample is heard. Turned red by a run's
     /// end that settles the face whatever the run owed (`DirectSink::drain_pushes`).
-    #[cfg(all(feature = "query", not(wz_round)))]
+    #[cfg(feature = "query")]
     #[test]
     fn a_members_frames_of_pushes_settle_nothing() {
         const FRAMES: u64 = 4;
@@ -3638,7 +3531,6 @@ mod in_place {
     /// member's first put. Turned red by a walk that steps the group's row before the look in the
     /// row before it, which reads the clock again for the group (`CoopEngine::group_turn`
     /// handed no reading), or by a read that makes no look while every face rests.
-    #[cfg(not(wz_round))]
     #[test]
     fn a_read_steps_the_groups_row_in_its_walk_at_the_reading_of_the_look_before_it() {
         use std::sync::atomic::Ordering::SeqCst;
@@ -3694,7 +3586,6 @@ mod in_place {
     /// A member's datagrams of one sample each, `FRAMES` of them after the member's first, read by
     /// the program's reads: the change `count` reads off the session's counts across them. CONTROL:
     /// every frame's sample is delivered.
-    #[cfg(not(wz_round))]
     fn over_member_samples(count: fn(&crate::engine::Takes) -> usize) -> usize {
         const FRAMES: u64 = 4;
         let network = Arc::new(Network::default());
@@ -3739,7 +3630,6 @@ mod in_place {
     /// lock go for no event. Turned red by a step that lets its lock go and takes it again around
     /// an event no plane reads (`DirectSink::event` without its `passed_over` branch), one release
     /// and one take of the session's lock a datagram.
-    #[cfg(not(wz_round))]
     #[test]
     fn a_members_datagrams_let_the_steps_lock_go_for_no_event() {
         assert_eq!(
@@ -3755,7 +3645,6 @@ mod in_place {
     /// lets go of before the subscriber's callback: no sample lets the step's lock go and takes
     /// the session again for its own hand. Turned red by a Push handed as every other record is
     /// (`DirectSink::record` without its Push arm), one release and one take a sample.
-    #[cfg(not(wz_round))]
     #[test]
     fn a_members_push_is_handed_under_the_steps_hold() {
         assert_eq!(
@@ -3771,7 +3660,6 @@ mod in_place {
     /// step is made under held. Turned red by a frame's end that lets the lock go and takes it again
     /// whatever it owes (`DirectSink::end_records` without its early end), one release and one take
     /// a datagram.
-    #[cfg(not(wz_round))]
     #[test]
     fn a_members_frame_of_samples_ends_under_the_steps_hold() {
         assert_eq!(
@@ -3789,7 +3677,6 @@ mod in_place {
     /// step sends the JOIN. CONTROL: the open's first turn of the row sent the first JOIN. Turned
     /// red by a call that leaves the JOIN to the next read (`CoopEngine::send_join_on_groups`
     /// without its `read_direct`), or by a read whose walk passes the group's row over.
-    #[cfg(not(wz_round))]
     #[test]
     fn a_join_asked_with_no_read_under_way_leaves_by_the_calls_own_read() {
         use std::sync::atomic::Ordering::SeqCst;
@@ -3826,7 +3713,6 @@ mod in_place {
     /// pass over the groups after the walk (`Core::upkeep_group` out of `CoopEngine::group_turn`):
     /// the new join's session is then built and stepped a read later, and the second read sends no
     /// JOIN.
-    #[cfg(not(wz_round))]
     #[test]
     fn a_lost_group_is_joined_again_and_stepped_by_the_next_turn_of_its_row() {
         let network = Arc::new(Network::default());
@@ -3858,7 +3744,6 @@ mod in_place {
     /// open, and each record is handed out once, in order. Turned red by a read whose entry tries
     /// the faces' rows alone (`PumpRows::read_rows` without the groups'): the callback's read
     /// then turns the dial role's face inside the call.
-    #[cfg(not(wz_round))]
     #[test]
     fn a_read_from_a_callback_of_a_groups_record_turns_no_face() {
         use std::sync::atomic::AtomicUsize;
@@ -3937,7 +3822,6 @@ mod in_place {
     /// owes the read no bookkeeping. Turned red by a sink that dispatches that name as a record
     /// (`DirectSink::event` without its `IterationEvent::MulticastSource` return), which counts a
     /// write of the face's tables once a datagram.
-    #[cfg(not(wz_round))]
     #[test]
     fn a_members_samples_write_none_of_the_faces_tables() {
         const FRAMES: u64 = 8;

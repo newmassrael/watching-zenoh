@@ -30,7 +30,6 @@ use wz_session_core::sink::SampleView;
 use wz_session_core::WhatAmI;
 
 use super::get::remote_get;
-#[cfg(not(wz_round))]
 use super::get::{ask, Leg};
 use super::sim::{each_seed, HandedSession, IpEngine, Sim, SimStream, SimTcpDial, SESSION_HOST};
 use super::{client_config, config_zid};
@@ -689,22 +688,6 @@ fn a_read_goes_on_with_the_input_its_step_left_held() {
             1,
             "the second batch is written"
         );
-        #[cfg(wz_round)]
-        {
-            let takes = |engine: &IpEngine| engine.takes.core.load(Ordering::SeqCst);
-            let (before, polls) = (takes(&listener), listener.link_polls());
-            let _ = SessionDrive::read(&*listener, false);
-            assert_eq!(
-                (takes(&listener) - before, received.load(Ordering::SeqCst)),
-                (3, 2 * PUTS),
-                "the read works out its wait, steps once a batch and hands both batches out"
-            );
-            assert!(
-                listener.link_polls() - polls <= 1,
-                "one move of the links at most, after the second batch"
-            );
-        }
-        #[cfg(not(wz_round))]
         {
             let takes = listener.takes.pump_reads.load(Ordering::SeqCst);
             let _ = SessionDrive::read(&*listener, false);
@@ -730,7 +713,6 @@ fn a_read_goes_on_with_the_input_its_step_left_held() {
 /// the world. Turned red by a read that turns a face at rest beside another (`FaceMarks::rests`
 /// in `CoopEngine::pump`, or a dial role that dials nothing not noted at rest by the open),
 /// or one that turns no face when every face rests. Run under each seed of `SEEDS`.
-#[cfg(not(wz_round))]
 #[test]
 fn a_listeners_read_passes_over_its_resting_dial_face() {
     each_seed(|seed| {
@@ -771,7 +753,6 @@ fn a_listeners_read_passes_over_its_resting_dial_face() {
 /// face goes. Turned red by walks of every row of the table (`PumpRows::walked`), or a bound
 /// that a face's going leaves where it was (`PumpRows::hold_face`). Run under each seed of
 /// `SEEDS`, every session handed to the world.
-#[cfg(not(wz_round))]
 #[test]
 fn a_listeners_walk_ends_at_its_last_held_row() {
     each_seed(|seed| {
@@ -817,7 +798,7 @@ fn a_listeners_walk_ends_at_its_last_held_row() {
 /// a hold that tries the place of every row the table made (`CoopEngine::hold_faces` walking
 /// `PumpRows::iter`), a critical section a row an operation does not send on. Run under each
 /// seed of `SEEDS`, every session handed to the world.
-#[cfg(all(not(wz_round), wz_face_places))]
+#[cfg(wz_face_places)]
 #[test]
 fn an_operation_tries_the_places_of_the_walked_rows_alone() {
     each_seed(|seed| {
@@ -850,7 +831,8 @@ fn an_operation_tries_the_places_of_the_walked_rows_alone() {
 /// (`CoopEngine::hold_faces`), or finds a face's wire by anything but the face it holds
 /// (`FacesMark::wire_of`). Run under each seed of `SEEDS`, every session handed to the world, so
 /// nothing but the operation holds a place while it runs and after.
-#[cfg(not(wz_round))]
+// Each face's place a lock of its own: the one-lock form holds the session's lock alone.
+#[cfg(wz_face_places)]
 #[test]
 fn an_operation_holds_every_face_with_a_link_and_lets_each_go() {
     each_seed(|seed| {
@@ -882,7 +864,8 @@ fn an_operation_holds_every_face_with_a_link_and_lets_each_go() {
 /// neither. Turned red by a face that answers its kept wire whatever the mark it is asked with
 /// (`KeptSend::wire_for`), which would hand another holder's place to an operation that never
 /// took it. Run under each seed of `SEEDS`, every session handed to the world.
-#[cfg(not(wz_round))]
+// Each face's place a lock of its own: the one-lock form holds the session's lock alone.
+#[cfg(wz_face_places)]
 #[test]
 fn a_face_held_by_an_operation_is_found_by_that_hold_alone() {
     each_seed(|seed| {
@@ -1025,7 +1008,8 @@ fn a_listeners_batch_step_takes_the_session_once_and_each_face_alone() {
 /// listener runs it. Turned red by a hold that runs the operation on a closed session
 /// (`CoopEngine::hold_faces` without `CoopEngine::live`), or that keeps the places it took. Run
 /// under each seed of `SEEDS`, every session handed to the world.
-#[cfg(not(wz_round))]
+// Each face's place a lock of its own: the one-lock form holds the session's lock alone.
+#[cfg(wz_face_places)]
 #[test]
 fn an_operation_on_a_closed_listener_runs_nothing_and_holds_nothing() {
     each_seed(|seed| {
@@ -1053,7 +1037,6 @@ fn an_operation_on_a_closed_listener_runs_nothing_and_holds_nothing() {
 /// the port, comes up and goes. Turned red by a row given a face and left at rest
 /// (`PumpRows::hold_face` not ending the row's `FaceMarks::rests`). Run under each seed of `SEEDS`,
 /// every session handed to the world.
-#[cfg(not(wz_round))]
 #[test]
 fn a_row_a_face_left_wakes_for_the_face_an_attach_gives_it() {
     each_seed(|seed| {
@@ -1089,7 +1072,6 @@ fn a_row_a_face_left_wakes_for_the_face_an_attach_gives_it() {
 /// unquiet for another that does not rest. Run under each seed of `SEEDS`, every session handed
 /// to the world, the clock moved 10 ms a turn while a face is waited to be found quiet, so what
 /// the bookkeeping owes after a face comes up falls due and is served.
-#[cfg(not(wz_round))]
 #[test]
 fn each_face_is_found_quiet_by_its_own_look_beside_another() {
     each_seed(|seed| {
@@ -1248,28 +1230,17 @@ fn a_composed_key_past_the_row_is_counted_where_the_session_reads_it() {
             "CONTROL: a composed key that fits the row is heard"
         );
         assert_eq!(listener.in_place_fallbacks().keyexpr_past_bound, 1);
-        #[cfg(wz_round)]
-        {
-            let counts = listener.round_counts();
-            assert_eq!(
-                (counts.held_over, counts.unplaced),
-                (1, 1),
-                "the round refused the blocking put past the row and counted it apart"
-            );
-        }
     });
 }
 
 /// The get a hook asked inside a wait of the world: the world's clock when it was asked, and its
 /// leg.
-#[cfg(not(wz_round))]
 type AskedGet = Arc<Mutex<Option<(u64, Arc<Mutex<Leg>>)>>>;
 
 /// A listener read on the test's thread, its wait bound 10 s, beside a client handed to the world
 /// that keeps each query on `demo/held/**` and never answers it; the world spends each wait that
 /// finds it at rest from now on. With the client, its hand, and the count of what the listener's
 /// subscriber on `demo/quiet/**` heard.
-#[cfg(not(wz_round))]
 fn beside_a_keeping_client(
     sim: &Sim,
 ) -> (
@@ -1317,7 +1288,6 @@ fn beside_a_keeping_client(
 
 /// `beside_a_keeping_client`, the listener read as its read task reads it
 /// (`CoopEngine::read_as_task`) until its face was found quiet.
-#[cfg(not(wz_round))]
 fn quiet_beside_a_keeping_client(
     sim: &Sim,
 ) -> (
@@ -1340,7 +1310,6 @@ fn quiet_beside_a_keeping_client(
 /// Ask `listener` a get of 300 ms on `demo/held/x` inside the first wait of its quiet pass that
 /// finds the world at rest, `also` run after it there, reading the listener as its read task
 /// reads it until the get was asked: the world's clock when it was asked, and its leg.
-#[cfg(not(wz_round))]
 fn ask_in_a_quiet_wait(
     sim: &Sim,
     listener: &EngineHold<IpEngine>,
@@ -1383,7 +1352,6 @@ fn ask_in_a_quiet_wait(
 /// world's clock, end the get within its 300 ms and 1 ms of the world's clock: each read's wait
 /// ends by the deadline the leg lowered the bookkeeping's due to, though the session's wait bound
 /// is 10 s. CONTROL: the get still open as the wait it was asked in came back.
-#[cfg(not(wz_round))]
 fn the_reads_end_the_get_by_its_deadline(
     sim: &Sim,
     listener: &EngineHold<IpEngine>,
@@ -1410,7 +1378,6 @@ fn the_reads_end_the_get_by_its_deadline(
 
 /// The reads after the run a get was asked in end the get by its deadline with zenoh's timeout
 /// reply.
-#[cfg(not(wz_round))]
 fn the_get_ends_by_its_deadline(sim: &Sim, listener: &EngineHold<IpEngine>, leg: &Arc<Mutex<Leg>>) {
     sim.reads_until(listener, "the get's deadline", || leg.lock().unwrap().ended);
     let replies = leg.lock().unwrap().replies.clone();
@@ -1427,7 +1394,6 @@ fn the_get_ends_by_its_deadline(sim: &Sim, listener: &EngineHold<IpEngine>, leg:
 /// quiet, the get open as that wait came back, the put heard. Turned red by a read whose wait
 /// keeps the bound it was gathered at, which waits the session's bound of 10 s past the get's
 /// 300 ms. Run under each seed of `SEEDS`.
-#[cfg(not(wz_round))]
 #[test]
 fn a_get_asked_during_a_quiet_read_ends_the_run_at_its_deadline() {
     each_seed(|seed| {
@@ -1451,7 +1417,6 @@ fn a_get_asked_during_a_quiet_read_ends_the_run_at_its_deadline() {
 /// asked in came back, and the get then ends by its deadline. Turned red by a get that wakes no
 /// read, whose wait then spends the session's bound of 10 s past the get's 300 ms. Run under each
 /// seed of `SEEDS`.
-#[cfg(not(wz_round))]
 #[test]
 fn a_get_asked_during_a_quiet_wait_wakes_it_and_the_run_ends_at_the_gets_deadline() {
     each_seed(|seed| {
@@ -1470,7 +1435,6 @@ fn a_get_asked_during_a_quiet_wait_wakes_it_and_the_run_ends_at_the_gets_deadlin
 /// never answers. CONTROL: the get, asked inside a wait of the read, is still open after it.
 /// Turned red by a wake made only by the read task's start, or none, where the read's wait spends
 /// the session's bound of 10 s past the get's 300 ms. Run under each seed of `SEEDS`.
-#[cfg(not(wz_round))]
 #[test]
 fn a_get_asked_during_a_programs_read_ends_its_wait() {
     const READS: usize = 64;
@@ -1515,7 +1479,6 @@ fn a_get_asked_during_a_programs_read_ends_its_wait() {
 /// keeps its due in a word of its own (`HalvesMaking::lend_due` not asked by
 /// `TransportState::place_actions`, or `PumpPlace::due` given none). Run under each seed of
 /// `SEEDS`.
-#[cfg(not(wz_round))]
 #[test]
 fn an_established_faces_row_holds_its_links_due() {
     each_seed(|seed| {
@@ -1537,7 +1500,6 @@ fn an_established_faces_row_holds_its_links_due() {
 /// of the session's face table, and no table of records is kept apart. CONTROL: the dial role's record and the
 /// client's face's are held. Turned red by a face table that keeps its records apart from the rows
 /// (`OwnRows` for the build's `Places`, `engine::transport`). Run under each seed of `SEEDS`.
-#[cfg(not(wz_round))]
 #[test]
 fn each_faces_record_lies_in_its_row() {
     each_seed(|seed| {
@@ -1558,7 +1520,6 @@ fn each_faces_record_lies_in_its_row() {
 /// link's due before the close. Turned red by a slot that lets its link go and keeps the lend
 /// (`DirectFace::drop_pump` without `end_lend`), the row then keeping the old link's due. Run
 /// under each seed of `SEEDS`.
-#[cfg(not(wz_round))]
 #[test]
 fn a_rows_due_word_holds_no_due_once_its_link_is_let_go() {
     const READS: usize = 64;
@@ -1598,7 +1559,6 @@ fn a_rows_due_word_holds_no_due_once_its_link_is_let_go() {
 /// red by a wait that keeps the bound with a count moved (`Core::idle_wait`), which spends the
 /// session's bound of 10 s before the look, or by a pass that steps the face with no look while
 /// the count is owed (`CoopEngine::quiet_reading`). Run under each seed of `SEEDS`.
-#[cfg(not(wz_round))]
 #[test]
 fn a_declaration_a_step_with_no_look_reads_is_looked_at_by_the_next_read_with_no_wait() {
     each_seed(|seed| {

@@ -111,16 +111,12 @@ compile_error!(
      with `scout-datagram` over its own stack"
 );
 
-// What holds an accepted link's input back from the work form's task until the face is up; a read
-// that steps each face where it lies brings the face up before it reads past the handshake.
-#[cfg(all(feature = "listen", wz_round))]
-mod admission_gate;
 // The memory a session's open reserves for what its limits size, and the rows it is laid out by.
 pub mod arena;
 // The calls the engine's rows are made through, as the round and the queries' plane name them:
 // only a build that keeps one of them names them. A get's call is its row's, read by the round
 // where the build keeps one and by the read that hands each record out otherwise.
-#[cfg(any(wz_round, feature = "queryable"))]
+#[cfg(feature = "queryable")]
 mod calls;
 mod engine;
 // The state of a session whose shape the build fixes, one struct the allocator hands zeroed: a
@@ -248,28 +244,24 @@ mod form;
 /// lock kind counts a link's parts so. Each part
 /// made of the tables the open lent and of nothing else: the open lends them before any link
 /// opens, so no stack of the engine names the heap for a link's cell or buffers.
-#[cfg(all(feature = "threads", not(wz_round), not(wz_on_use)))]
+#[cfg(all(feature = "threads", not(wz_one_lock), not(wz_on_use)))]
 pub type LinkCount = wz_runtime_coop::link_cells::OnLent<wz_runtime_coop::link_cells::OneFace>;
 /// How the handles on the parts of one link of the engine's sessions are counted: one task's,
 /// each part made of the tables the open lent.
-#[cfg(all(not(all(feature = "threads", not(wz_round))), not(wz_on_use)))]
+#[cfg(all(not(all(feature = "threads", not(wz_one_lock))), not(wz_on_use)))]
 pub type LinkCount = wz_runtime_coop::link_cells::OnLent<wz_runtime_coop::link_cells::OneTask>;
 /// How the handles on the parts of one link of the engine's sessions are counted where the tables
 /// take their memory on use: one face's, each part made on the heap as its link opens, so no stack
 /// and no transport of the session names a table of cells.
-#[cfg(all(feature = "threads", not(wz_round), wz_on_use))]
+#[cfg(all(feature = "threads", not(wz_one_lock), wz_on_use))]
 pub type LinkCount = wz_runtime_coop::link_cells::OnHeap<wz_runtime_coop::link_cells::OneFace>;
 /// One task's, each part made on the heap as its link opens.
-#[cfg(all(not(all(feature = "threads", not(wz_round))), wz_on_use))]
+#[cfg(all(not(all(feature = "threads", not(wz_one_lock))), wz_on_use))]
 pub type LinkCount = wz_runtime_coop::link_cells::OnHeap<wz_runtime_coop::link_cells::OneTask>;
 #[cfg(feature = "group-host")]
 pub mod host_group;
 // What an open reads its session's config from, and how the endpoints' texts reach its rows.
 pub mod open_source;
-// What the session hands its callbacks after its lock: one table a round, read where the records lie.
-// A build that puts nothing in it (`wz_round`, the crate's build script) has none.
-#[cfg(wz_round)]
-pub mod round;
 #[cfg(feature = "scout")]
 pub mod scout;
 #[cfg(feature = "scout-datagram")]

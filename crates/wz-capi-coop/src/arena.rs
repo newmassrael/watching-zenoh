@@ -79,13 +79,6 @@
 //!   buffer out of as it holds a lent cell, a face's chains open at once held to the same
 //!   `face_chains`, and a buffer the allocator refuses is refused and counted as one the table had
 //!   none free for (`OwnStaging` of `wz_session_core::chain_staging`);
-//! - with `listen` or `group`, the places of the droppable publishes the session keeps for the
-//!   faces they were not dropped on while a send holds it (`HANDED_LEG_BYTES`, under the build's),
-//!   each a link's batch long, with their flags and a row beside each for the rest of the
-//!   publish (`wz_session_core::handed`), lent with the links' tables. Where the tables take their
-//!   memory on use none of them is laid out: the rows are the table's own, counted to the same
-//!   and taken at its first publish, and each place a link's batch of its own, taken as it is
-//!   first needed (`wz_session_core::handed::OwnPlaces`);
 //! - the session's one table set, each declaration it announces and announces again over a new
 //!   link a row of it ([`EntityRows`]): the key expressions it declares
 //!   (`MAX_DECLARED_KEYEXPRS`), the write filters of its publishers (`MAX_PUBLISHERS`) and
@@ -176,8 +169,6 @@ use wz_session_core::limits::SessionLimits;
 #[cfg(not(wz_on_use))]
 use wz_session_core::locator_directory::LocatorText;
 use wz_session_core::peer_tables::{PeerPoolRows, PeerRows, KEEPS_INTEREST_ROWS, SHARES_ROWS};
-#[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
-use wz_session_core::policy::HeldPublishDrop;
 use wz_session_core::row_pool::MAX_POOL_ROWS;
 use wz_session_core::session_tables::TableRows;
 use wz_session_core::slot_observer::RequesterRows;
@@ -190,8 +181,6 @@ use crate::engine::FACE_PEER_ROW_BYTES;
 #[cfg(not(wz_on_use))]
 use crate::form::SessionLock;
 use crate::open_source::EndpointList;
-#[cfg(wz_round)]
-use crate::round::RoundRowCounts;
 use crate::CoopConfig;
 
 /// `?` where a const fn reads a result: the value of an `Ok`, or the `Err` handed back as it is.
@@ -274,9 +263,6 @@ pub enum ArenaPart {
     LinkRooms,
     ReassemblyFlags,
     ReassemblyBuffers,
-    HandedLegFlags,
-    HandedLegPlaces,
-    HandedLegs,
     PeerTables,
     FaceRows,
     FacePeers,
@@ -292,7 +278,6 @@ pub enum ArenaPart {
     LinkGates,
     LinkActionsFlags,
     LinkActions,
-    LinkRowGates,
     SessionHandleFlag,
     SessionHandle,
     QuerierPlaceFlags,
@@ -357,9 +342,6 @@ impl ArenaPart {
             Self::LinkRooms => ("link rooms", ""),
             Self::ReassemblyFlags => ("reassembly flags", "REASSEMBLY_CHAINS"),
             Self::ReassemblyBuffers => ("reassembly buffers", "REASSEMBLY_CHAINS"),
-            Self::HandedLegFlags => ("handed leg flags", "HANDED_LEG_BYTES"),
-            Self::HandedLegPlaces => ("handed leg places", "HANDED_LEG_BYTES"),
-            Self::HandedLegs => ("handed legs", "HANDED_LEG_BYTES"),
             Self::PeerTables => ("peer tables", "MAX_PENDING_DECLARES + MAX_PENDING_FINALS"),
             Self::FaceRows => ("face rows", "MAX_FACES + 1"),
             Self::FacePeers => ("face peers", "MAX_TASKS * MAX_GROUP_MEMBERS"),
@@ -375,7 +357,6 @@ impl ArenaPart {
             Self::LinkGates => ("link gates", LINK_BASIS),
             Self::LinkActionsFlags => ("link actions flags", LINK_BASIS),
             Self::LinkActions => ("link actions", LINK_BASIS),
-            Self::LinkRowGates => ("link row gates", LINK_BASIS),
             Self::SessionHandleFlag => ("session handle flag", ""),
             Self::SessionHandle => ("session handle", ""),
             Self::QuerierPlaceFlags => ("querier place flags", "MAX_QUERIERS"),
@@ -446,10 +427,9 @@ const LINK_ROWS: usize = (5 + cfg!(feature = "listen") as usize) * !cfg!(wz_on_u
 const REASSEMBLY_ROWS: usize = 2 * !cfg!(wz_on_use) as usize;
 /// The read slots and send places of the faces, where each face is read where it lies
 /// (`crate::engine::direct`) and the session has places past the dial role's (`TAKES_FACES`): a
-/// build whose links run as tasks (`wz_round`) has none, nor does one of the dial role's face
-/// alone, whose one row lies inline in the engine's place. A session whose tables take their
+/// build of the dial role's face alone has none, its one row lying inline in the engine's place. A session whose tables take their
 /// memory on use makes each such face at its place's first face, in an allocation of its own.
-const DIRECT_FACE_ROWS: usize = (!cfg!(wz_round) && TAKES_FACES && !cfg!(wz_on_use)) as usize;
+const DIRECT_FACE_ROWS: usize = (TAKES_FACES && !cfg!(wz_on_use)) as usize;
 /// The receive buffers of the groups the session may join and their flags (`group`): none where
 /// the tables take their memory on use, whose groups take their own as they are joined.
 const GROUP_RX_ROWS: usize = 2 * cfg!(all(feature = "group", not(wz_on_use))) as usize;
@@ -461,21 +441,11 @@ const GROUP_ROW_ROWS: usize = cfg!(all(feature = "group", not(wz_on_use))) as us
 /// is held by another (`group`, where the read steps each group's session itself), laid out at
 /// the open ([`ArenaPlan::lay_group_replies`]): none where the tables take their memory on use,
 /// whose table of groups takes them of the allocator, nor where each face's session is a task.
-const GROUP_REPLY_ROWS: usize =
-    2 * cfg!(all(feature = "group", not(wz_round), not(wz_on_use))) as usize;
+const GROUP_REPLY_ROWS: usize = 2 * cfg!(all(feature = "group", not(wz_on_use))) as usize;
 /// The slots of the datagrams the udp ports of a session that listens hold and their flags, and the
 /// rows of the peers the ports took and of the datagrams sorted for them (`udp-listen`): none
 /// where the tables take their memory on use, whose ports take theirs of the heap.
 const PORT_RX_ROWS: usize = 4 * cfg!(all(feature = "udp-listen", not(wz_on_use))) as usize;
-/// The places of the publishes the session keeps for its other faces, their flags and the rows
-/// beside them (`listen` or `group`, in the work form, `wz_round`): a build of the dial face
-/// alone owes no other face, nor does one that sends each face its own leg (`direct`). None where
-/// the tables take their memory on use, whose table takes its own as publishes are kept.
-const HANDED_ROWS: usize = 3 * cfg!(all(
-    wz_round,
-    any(feature = "listen", feature = "group"),
-    not(wz_on_use)
-)) as usize;
 /// The faces' rooms, laid out at the open ([`ArenaPlan::holding_rooms`]); the region holds each
 /// set's place of its room.
 const ROOM_ROWS: usize = 1;
@@ -494,10 +464,7 @@ const FACE_TABLE_ROWS: usize = cfg!(wz_face_spans) as usize;
 const FACE_PEER_ROWS: usize = cfg!(all(feature = "group", wz_face_spans)) as usize;
 /// The links' cells, their gates' and their sessions' actions', with the halves those hold beside
 /// them, each a table of flags and cells ([`ArenaPlan::holding_cells`]).
-const CELL_ROWS: usize = 6 + ROW_GATE_ROWS;
-/// The gates of the links that run as tasks, one for each link, in the session's gate table
-/// (`TransportState::row_gates`): only where links run as tasks and the arena lends them.
-const ROW_GATE_ROWS: usize = (cfg!(wz_round) && !cfg!(wz_on_use)) as usize;
+const CELL_ROWS: usize = 6;
 /// The ABI's handle's flag and place ([`ArenaPlan::holding`]): none where the tables take their
 /// memory on use, whose handle's place is an allocation of its own (`OwnHandle`).
 const HANDLE_ROWS: usize = 2 * !cfg!(wz_on_use) as usize;
@@ -561,7 +528,6 @@ pub const ARENA_ROWS: usize = ENDPOINT_ROWS
     + GROUP_ROW_ROWS
     + GROUP_REPLY_ROWS
     + PORT_RX_ROWS
-    + HANDED_ROWS
     + ROOM_ROWS
     + PEER_ROWS
     + FACE_TABLE_ROWS
@@ -1528,16 +1494,12 @@ pub struct TransportRows {
     /// The tables of `cell_bytes` the plan holds, by their place in `LinkCells::into_array`:
     /// what the lend walks.
     cells_held: HeldBits,
-    /// How many publishes the session keeps for its other faces at once, each in a place of a
-    /// link's batch (`HANDED_LEG_BYTES`).
-    #[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
-    handed_legs: usize,
     /// The receive buffers of the groups the session may join: how many, and the bytes of each.
     #[cfg(feature = "group")]
     group_rx: (usize, usize),
     /// How many replies each group's session queues at most while its row's send place is held
     /// (`MAX_MULTICAST_REPLIES`), each of a group's batch (`group_rx`).
-    #[cfg(all(feature = "group", not(wz_round)))]
+    #[cfg(feature = "group")]
     group_replies: usize,
     /// The slots of the datagrams the session's udp ports hold: how many, and the bytes of each.
     #[cfg(feature = "udp-listen")]
@@ -1551,13 +1513,6 @@ pub struct TransportRows {
 /// (`wz_runtime_coop::sync::LockKind::Flag`), which the handles placed in it are counted by.
 #[cfg(not(wz_on_use))]
 pub(crate) type LinkCellFlag = <SessionLock as wz_runtime_coop::sync::LockKind>::Flag;
-
-/// A gate of the session's gate table: a word of the session's lock kind
-/// (`wz_runtime_coop::sync::LockKind::Word`).
-#[cfg(wz_round)]
-pub(crate) type RowGateOf = wz_session_core::row_link::RowGate<
-    <crate::form::SessionLock as wz_runtime_coop::sync::LockKind>::Word,
->;
 
 /// The flag of the count of the outbound slots a listening session's links share where the tables
 /// take their memory on use: the links' kind's (`TransportRows::bound_links`).
@@ -1595,16 +1550,6 @@ pub(crate) struct TransportTables {
     /// The rows of the endpoints' texts, none written: lent, or, where the tables take their
     /// memory on use, counted to the endpoints the config names and taken at the first written.
     pub(crate) endpoints: EndpointTexts<crate::StatePolicy>,
-    /// The places of the publishes the session keeps for its other faces: lent, or, where the
-    /// tables take their memory on use, its own, counted to the plan's.
-    #[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
-    pub(crate) handed: HandedTable,
-    /// The session's gate table, one gate for each link that runs as a task: lent after the links'
-    /// cells where the plan laid out the table of their actions, empty otherwise.
-    #[cfg(all(wz_round, not(wz_on_use)))]
-    pub(crate) row_gates: wz_session_core::row_link::GateTable<
-        <SessionLock as wz_runtime_coop::sync::LockKind>::Word,
-    >,
 }
 
 impl TransportRows {
@@ -1622,11 +1567,9 @@ impl TransportRows {
         endpoint_rows: (0, 0),
         cell_bytes: NO_CELLS,
         cells_held: HeldBits(0),
-        #[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
-        handed_legs: 0,
         #[cfg(feature = "group")]
         group_rx: (0, 0),
-        #[cfg(all(feature = "group", not(wz_round)))]
+        #[cfg(feature = "group")]
         group_replies: 0,
         #[cfg(feature = "udp-listen")]
         port_rx: (0, 0),
@@ -1644,8 +1587,6 @@ impl TransportRows {
             #[cfg(feature = "group")]
             groups: self.group_rx_from(lend),
             cells: self.cells_from(lend),
-            #[cfg(wz_round)]
-            row_gates: self.row_gates_from(lend),
             // A chain's buffer is claimed when its first fragment arrives and given back when it
             // ends; the session holds the table for its life.
             reassembly: LentChainTable::over(
@@ -1653,11 +1594,6 @@ impl TransportRows {
                 self.face_chains,
             ),
             endpoints: EndpointTexts::over(lend.table(dials), lend.table(listens)),
-            #[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
-            handed: HandedTable::over(
-                lend.byte_cells(self.link_bytes, self.handed_legs),
-                lend.table(self.handed_legs),
-            ),
         }
     }
 
@@ -1686,8 +1622,6 @@ impl TransportRows {
             groups: self.groups_sized(),
             reassembly,
             endpoints: EndpointTexts::counted(dials, listens),
-            #[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
-            handed: HandedTable::counted(self.link_bytes, self.handed_legs),
         })
     }
 
@@ -1731,27 +1665,6 @@ impl TransportRows {
             }
         }
         LinkCells::from_array(cells)
-    }
-
-    /// The session's gate table, lent by `lend` after the links' cells: a gate for each link the
-    /// session may hold where the plan laid out the table of their actions, which a link that runs
-    /// as a task is made with; no gate where it laid out none.
-    #[cfg(all(wz_round, not(wz_on_use)))]
-    fn row_gates_from(
-        &self,
-        lend: &mut TableLender<'_>,
-    ) -> wz_session_core::row_link::GateTable<<SessionLock as wz_runtime_coop::sync::LockKind>::Word>
-    {
-        if !self.cells_held.places().any(|at| at == 2) {
-            return wz_session_core::row_link::GateTable::EMPTY;
-        }
-        // SAFETY: the rows are the arena's, lent for the session's life to the gate table alone,
-        // which the session keeps beside every link that holds a place on its gates.
-        unsafe {
-            wz_session_core::row_link::GateTable::of_lent(
-                lend.table::<RowGateOf, { usize::MAX }>(self.links),
-            )
-        }
     }
 
     /// The tables of the links' buffers, lent by `lend`: the pool of receive buffers the links
@@ -1830,10 +1743,6 @@ impl TransportRows {
 /// its faces' peers write and are owed, and the key arena every keyed row keeps its key in.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SessionRows {
-    /// The rows of the round's tables, none in a build that puts nothing in the round
-    /// (`wz_round`).
-    #[cfg(wz_round)]
-    round: RoundRowCounts,
     /// The rows of the engine's record of the session's declarations.
     entities: EntityRows,
     /// The tables of pending gets, and the rows of each.
@@ -1857,12 +1766,6 @@ pub struct SessionRows {
 impl SessionRows {
     /// The rows of no session: a vacant plan's.
     const NONE: Self = Self {
-        #[cfg(wz_round)]
-        round: RoundRowCounts {
-            records: 0,
-            callbacks: 0,
-            longest_key: 0,
-        },
         entities: EntityRows::NONE,
         gets: GetTables {
             rows: RequesterRows {
@@ -2250,11 +2153,9 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             endpoint_rows: (shape.dials, shape.listens),
             cell_bytes: NO_CELLS,
             cells_held: HeldBits(0),
-            #[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
-            handed_legs: 0,
             #[cfg(feature = "group")]
             group_rx: (0, 0),
-            #[cfg(all(feature = "group", not(wz_round)))]
+            #[cfg(feature = "group")]
             group_replies: 0,
             #[cfg(feature = "udp-listen")]
             port_rx: (0, 0),
@@ -2293,23 +2194,6 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         match pooled_buffers(links, limits) {
             Ok((_, tx_slots)) => self.transport.tx_slots = tx_slots,
             Err(refused) => self.refuse(refused),
-        }
-        #[cfg(wz_round)]
-        {
-            self.session.round = RoundRowCounts {
-                records: self.lent_to::<{ caps::DELIVERY_LANE_EVENTS }>(
-                    ArenaLimit::DeliveryLaneEvents,
-                    limits.delivery_lane_events(),
-                ),
-                callbacks: self.lent_to::<{ caps::DELIVERY_LANE_CALLBACKS }>(
-                    ArenaLimit::DeliveryLaneCallbacks,
-                    limits.delivery_lane_callbacks(),
-                ),
-                longest_key: self.lent_to::<{ caps::MAX_KEYEXPR_BYTES }>(
-                    ArenaLimit::MaxKeyexprBytes,
-                    limits.max_keyexpr_bytes(),
-                ),
-            };
         }
         self.session.key_bytes = self.lent_to::<{ caps::KEY_ARENA_BYTES }>(
             ArenaLimit::KeyArenaBytes,
@@ -2388,7 +2272,6 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             );
             // The replies a group's session queues while another holder has its row's send
             // place, each of the groups' batch (`ArenaPlan::lay_group_replies`).
-            #[cfg(not(wz_round))]
             {
                 self.transport.group_replies = self.lent_to::<{ caps::MAX_MULTICAST_REPLIES }>(
                     ArenaLimit::MaxMulticastReplies,
@@ -2455,33 +2338,6 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             self.transport.reassembly_chains,
             self.transport.reassembly_bytes,
         );
-        // The publishes the session keeps for its other faces while a send holds it, each in a
-        // place of a link's batch: a publish longer than one is dropped on every face, as one
-        // that finds every place held is. Under `every-face` a publish that finds the session
-        // held is dropped on every face, and the session reserves no place for one.
-        #[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
-        {
-            let bytes = self.lent_to::<{ caps::HANDED_LEG_BYTES }>(
-                ArenaLimit::HandedLegBytes,
-                Quota::at_most(limits.handed_leg_bytes()),
-            );
-            let legs = match (shape.keeps_handed, bytes.checked_div(link_bytes)) {
-                (true, Some(legs)) => legs,
-                _ => 0,
-            };
-            self.transport.handed_legs = legs;
-            // Counted in both forms; laid out only where the arena lends them.
-            #[cfg(not(wz_on_use))]
-            {
-                self.put_table(
-                    [ArenaPart::HandedLegFlags, ArenaPart::HandedLegPlaces],
-                    legs,
-                    link_bytes,
-                );
-                let rows = self.sized(Arena::table_bytes::<Handed>(legs));
-                self.put(ArenaPart::HandedLegs, 1, rows);
-            }
-        }
         // The rows of the session's own declarations, read once: the registries' rows below and
         // the declaration tables after them count the same limits.
         self.session.entities = match entity_rows(limits) {
@@ -2648,12 +2504,6 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             handle: claimed_place(handle, self.places.handle_bytes)?,
             abi_value: claimed_place(abi_value, self.places.abi_value_bytes)?,
         })
-    }
-
-    /// How many rows each table of the session's round of deliveries is lent.
-    #[cfg(wz_round)]
-    pub fn round(&self) -> RoundRowCounts {
-        self.session.round
     }
 
     /// The links the session may hold at once ([`links_of`]), whose buffers the plan holds: the
@@ -2950,15 +2800,6 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             gate: self.lay_cell_table(1, gate, laid.gate, bytes.gate),
             actions: self.lay_cell_table(2, actions, laid.actions, bytes.actions),
         };
-        // A link that runs as a task sends through a gate of the session's gate table, laid out
-        // with the table of the actions it sends: one for each link the session may hold. Where
-        // the tables take their memory on use the open takes that table of the heap
-        // (`HeapGates`), and the arena lays none out.
-        #[cfg(all(wz_round, not(wz_on_use)))]
-        if laid.actions == 0 && bytes.actions != 0 {
-            let rows = self.sized(Arena::table_bytes::<RowGateOf>(self.transport.links));
-            self.put(ArenaPart::LinkRowGates, 1, rows);
-        }
     }
 
     /// The bytes of the table of cells at `at` of [`LinkCells::into_array`]'s order, of the parts
@@ -3037,7 +2878,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     /// group's, whose row holds the group's session. Elsewhere the table is the dial role's one row,
     /// inline in the engine's place, and nothing is laid out. Laid out once, at the open, the plan
     /// not settled.
-    #[cfg(all(not(wz_round), not(wz_on_use)))]
+    #[cfg(not(wz_on_use))]
     pub(crate) const fn lay_direct_faces(&mut self, bytes: usize) {
         if TAKES_FACES {
             self.put(ArenaPart::DirectFaces, self.session.peers.sets(), bytes);
@@ -3062,7 +2903,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     /// `head_bytes` as the session's `MAX_MULTICAST_REPLIES`, then as many bodies of the groups'
     /// batch (`crate::engine::group::GroupTable`). A plan that counts no group, or no reply, lays
     /// none out. Laid out once, at the open, right after the rows of the groups.
-    #[cfg(all(feature = "group", not(wz_round), not(wz_on_use)))]
+    #[cfg(all(feature = "group", not(wz_on_use)))]
     pub(crate) const fn lay_group_replies(&mut self, head_bytes: usize) {
         let (groups, bytes) = self.transport.group_rx;
         let slots = groups.saturating_mul(self.transport.group_replies);
@@ -3074,7 +2915,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
 
     /// How many replies each group's session queues while another holder has its row's send
     /// place, and the bytes of each (`Self::lay_group_replies`).
-    #[cfg(all(feature = "group", not(wz_round)))]
+    #[cfg(feature = "group")]
     pub(crate) const fn group_replies(&self) -> (usize, usize) {
         (self.transport.group_replies, self.transport.group_rx.1)
     }
@@ -3685,16 +3526,6 @@ pub(crate) const FACE_SLOT_WORDS: usize = MAX_FACE_SETS.div_ceil(u64::BITS as us
 /// The faces a droppable publish that found the session held was dropped on.
 pub(crate) type DroppedOn = wz_session_core::handed::FaceSlots<FACE_SLOT_WORDS>;
 
-/// The publishes a session keeps for the faces they were not dropped on, of the storage of the
-/// session's state (`crate::StatePolicy`): lent from its arena, or taken on use.
-#[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
-pub(crate) type HandedTable =
-    wz_session_core::handed::HandedLegs<FACE_SLOT_WORDS, crate::StatePolicy>;
-
-/// One publish a session keeps for its other faces, in a row its arena lends.
-#[cfg(all(wz_round, any(feature = "listen", feature = "group"), not(wz_on_use)))]
-pub(crate) type Handed = wz_session_core::handed::HandedLeg<FACE_SLOT_WORDS>;
-
 /// The groups a session's plan counts at most: none in a build that joins no group; one, the
 /// session's transport, in a build whose session holds one group or its links, as zenoh-pico's
 /// holds one transport (docs/design/d2-multicast-one-transport.md); and as many as its task cells
@@ -3788,10 +3619,6 @@ pub struct PlanShape {
     /// The largest batch a group it joins sends, `0` for none.
     #[cfg(feature = "group")]
     pub group_batch: usize,
-    /// Whether its policy keeps a publish that found the session held for the faces it was not
-    /// dropped on (`held-faces`), which a place of the arena then holds.
-    #[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
-    pub keeps_handed: bool,
 }
 
 impl PlanShape {
@@ -3813,8 +3640,6 @@ impl PlanShape {
                 .map(|join| usize::from(join.profile.batch_size))
                 .max()
                 .unwrap_or(0),
-            #[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
-            keeps_handed: keeps_handed(&crate::engine::resolve_policy(config)),
         }
     }
 
@@ -3827,7 +3652,6 @@ impl PlanShape {
         batch: u16,
         policy: &wz_session_core::policy::SessionPolicy,
     ) -> Self {
-        #[cfg(not(all(wz_round, any(feature = "listen", feature = "group"))))]
         let _ = policy;
         Self {
             dials,
@@ -3840,8 +3664,6 @@ impl PlanShape {
             batch,
             #[cfg(feature = "group")]
             group_batch: 0,
-            #[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
-            keeps_handed: keeps_handed(policy),
         }
     }
 
@@ -3918,13 +3740,6 @@ impl PlanShape {
     }
 }
 
-/// Whether `policy` keeps a publish that found the session held for the faces it was not dropped
-/// on.
-#[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
-const fn keeps_handed(policy: &wz_session_core::policy::SessionPolicy) -> bool {
-    matches!(policy.held_publish_drop(), HeldPublishDrop::HeldFaces)
-}
-
 /// A row of a plan not laid out: what a plan holds past the rows it laid out.
 #[cfg(any(feature = "runtime-plan", test))]
 const UNLAID_ROW: ArenaRow = ArenaRow {
@@ -3998,30 +3813,6 @@ impl ArenaMemory for AllocatorMemory {
         // SAFETY: the caller's contract: the allocator gave `base` for `layout`, given back once.
         unsafe { alloc::alloc::dealloc(base.as_ptr(), layout) }
     }
-}
-
-/// An arena of `bytes` over memory of the allocator the test leaks, so it outlives every table and
-/// value lent from it: what a test of the round lends from where no session's arena is at hand, in
-/// every form, a session whose tables take their memory on use reserving none.
-// Built where `crate::round::leaked_placed` is, the one other reader being the round's host tests.
-#[cfg(all(
-    test,
-    wz_round,
-    any(
-        feature = "std",
-        feature = "remote-declaration-watch",
-        feature = "declarations-synced-event"
-    )
-))]
-pub(crate) fn leaked_arena(bytes: usize) -> &'static mut Arena {
-    let layout =
-        Layout::from_size_align(bytes.max(ARENA_ALIGN), ARENA_ALIGN).expect("a test's arena");
-    let base = AllocatorMemory
-        .reserve(layout)
-        .expect("the host has the memory");
-    // SAFETY: the allocator gave `layout` to this call alone, aligned as an arena's spans start
-    // and at least `bytes` long; it is never given back, so it outlives everything lent from it.
-    alloc::boxed::Box::leak(alloc::boxed::Box::new(unsafe { Arena::over(base, bytes) }))
 }
 
 /// The place a session's arena lends the ABI's handle of the session in
@@ -4962,23 +4753,15 @@ mod tests {
         plan.holding_cells(asked).expect("the cells fit");
         plan.holding_cells(asked).expect("held already");
         let parts: alloc::vec::Vec<_> = plan.rows().map(ArenaRow::part).collect();
-        // Where links run as tasks the session's gate table is laid out with the actions' cells,
-        // unless the tables take their memory on use, whose gate table the open takes of the heap.
-        let gate_table: &[&str] = if cfg!(all(wz_round, not(wz_on_use))) {
-            &["link row gates"]
-        } else {
-            &[]
-        };
-        let expected: alloc::vec::Vec<&str> = [
-            "link cell flags",
-            "link cells",
-            "link actions flags",
-            "link actions",
-        ]
-        .into_iter()
-        .chain(gate_table.iter().copied())
-        .collect();
-        assert_eq!(parts, expected);
+        assert_eq!(
+            parts,
+            [
+                "link cell flags",
+                "link cells",
+                "link actions flags",
+                "link actions",
+            ]
+        );
         assert_eq!(plan.rows().nth(1).map(|row| row.entry_bytes), Some(40));
         assert_eq!(plan.rows().nth(1).map(|row| row.count), Some(3));
         assert_eq!(plan.rows().nth(3).map(|row| row.entry_bytes), Some(56));

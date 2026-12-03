@@ -669,9 +669,6 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 # The tests run the engine against a router stand-in over the host's UDP sockets: a session that
 # accepts, which the engine itself never is, and holds a queryable a get asks.
 wz-runtime-posix = { path = "../wz-runtime-posix" }
-# The in-memory network, for a test of what one link gives the session that no socket's timing
-# decides (`admission_gate`).
-wz-session-mcu = { path = "../wz-session-mcu", default-features = false, features = ["test-support"] }
 # A test's stand-in peer is a session held over a link its test owns and read by key, which the
 # engine itself never holds, so only a test build carries the runtime's table of gates.
 wz-runtime-coop = { path = "../wz-runtime-coop", default-features = false, features = ["held-sessions"] }

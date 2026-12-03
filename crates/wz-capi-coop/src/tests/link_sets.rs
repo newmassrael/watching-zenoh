@@ -132,7 +132,6 @@ fn a_subscriber_on_a_set_is_declared_replayed_and_retracted_on_the_faces_of_its_
         "the replay to the face that came up again tells the rows of its slot alone"
     );
 
-    #[cfg(not(wz_round))]
     {
         engine.undeclare_entity(away);
         engine.undeclare_entity(every_row);
@@ -147,8 +146,6 @@ fn a_subscriber_on_a_set_is_declared_replayed_and_retracted_on_the_faces_of_its_
             "the subscriber the face was never told of is not retracted on it"
         );
     }
-    #[cfg(wz_round)]
-    let _ = (away, every_row);
 }
 
 /// A declaration request that states a set reaches the engine's declaration on that set: on a
