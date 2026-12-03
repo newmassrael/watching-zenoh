@@ -211,6 +211,49 @@ package's behaviours) are main's, from the commit that adds each capability.
 Order: U4-14, U4-15, U4-16 (the pico door alone); U4-19; U4-17; U4-21 (a) and (b), then U4-18 on
 the same seam; U4-20; U4-13 after D3-4; U4-12 with U1 P2.
 
+**The reading of U4-20.** The subscriber's machine read against `sub.c` (`vendor/zenoh-pico/src/api/advanced_subscriber.c`)
+at `0a393d829e`, retransmission on and off, each row zenoh-pico's behaviour, wz's, and the verdict:
+
+| row | zenoh-pico 1.10.2 | wz now | verdict |
+|---|---|---|---|
+| a first sample while the history get is out, `max_samples` 1 | delivered at once, `sub.c` 555-560 | held and spilled at once (`hold_sequenced`): the same delivery | same |
+| a first sample while the history get is out | held; past `max_samples` the oldest delivered with its run; 0 bounds nothing, `sub.c` 561-596 | `hold_sequenced`, `usize::MAX` for 0 | same |
+| the next number | delivered and the held run after it drained, `sub.c` 604-606, 423-442 | `deliver_and_flush` | same |
+| which number is ahead | serial arithmetic: `_z_seqnumber_diff`, a signed 32-bit difference, so the count goes on past `u32::MAX` (the live arm 607, the miss count 634, the flush 468, the beacon 1604) | `sn > last`: a number past the wrap reads as old and is dropped, one more than 2^31 ahead reads as ahead | **differs**: U4-22 |
+| a gap, recovering | held with no bound, `sub.c` 608-628 | held, and past the history's `max_samples` the oldest delivered (zenoh's bound on both holds) | **differs**: U4-23 |
+| a gap, not recovering | a miss of the gap's size, then delivered, `sub.c` 629-640 | the same | same (the arithmetic aside, U4-22) |
+| a timestamped sample | strictly newer, held while any get is out unless the depth is 1, the first at an instant kept, the whole source flushed past the depth, `sub.c` 649-713 | `deliver_unsequenced`, `hold_timestamped` | same |
+| a sample with neither | delivered, `sub.c` 714-718 | the same | same |
+| the live sample's ask | a live sample that leaves samples held with no get of its source out asks `_sn=<last+1>..`, a first sample held while the history get is out included (`_sn=..`), `sub.c` 1166-1185 | asks, but not for a first sample held while the history get is out | **differs**: U4-24 |
+| an ask that does not go out | the source's mark taken back, nothing flushed, `sub.c` 1186-1200, 1052-1065, 1404-1416, 1488-1497, 1622-1636 | an ask the walk's staging cannot keep is dropped with its mark set, so the source is never asked again; a get the engine refuses ends at once and flushes the source | **differs**: U4-25 |
+| a reply | handled as a sample when its key meets the subscriber's, no job started, `sub.c` 749-783 | the same (`Entry::Reply`) | same |
+| the history get's end | each sequenced source flushed when no get of it is out and its job started, then each timestamped source flushed, `sub.c` 796-827 | the same (`finish_history`, U4-18) | same |
+| a source's get's end | the mark taken back, the source flushed when no history get is out, `sub.c` 829-855 | `finish_recovery`, `finish_timestamped_recovery` | same |
+| a Delete token or beacon | ignored, `sub.c` 1334, 1510 | a Delete token marks the source gone for the sweep, only with `advanced-source-retention` (off in the preset) | same in the preset |
+| a late publisher's token | its source's mark set and its history asked on every Put, a get of it out or not, `sub.c` 1400, 1478 | asked only when no get of the source is out | **differs**: U4-26 |
+| a beacon's payload | exactly a `u32`, `sub.c` 1537-1552 | `heartbeat_number` | same |
+| a beacon from a source not met, the history get out | skipped with no row made, `sub.c` 1561-1565 | the row made, then skipped | **differs**: U4-26 |
+| a beacon of a source nothing of which was delivered | asks `_sn=..<hb>` even with a get of the source out, `sub.c` 1603-1604 | asks only with no get of the source out | **differs**: U4-26 |
+| a get's parameters | `_anyke` first, then `_max`, `_time`, `_sn`, `sub.c` 307-406 | `_max`, `_time`, `_sn`, then `_anyke` | **differs**: U4-27 |
+| a get's `_time` | the age as `ms * 0.001` in a `double` printed `%.17f`, trailing zeros trimmed, `sub.c` 352, `src/utils/time_range.c` 246-283: 100 ms reads `now(-0.10000000000000001s)` | the exact decimal, `now(-0.1s)` | **differs**: U4-27 |
+| a get's options | consolidation none, target all, the timeout (10 s for 0), `sub.c` 912-919 | `get_options` | same |
+| the sources' room | one heap entry for each source; one the heap refuses loses its sample (`handle_sample` returns the error) | a row of the fixed table (`MAX_ADVANCED_SOURCES`), the idle row met longest ago given to a new source; with none, the sample delivered unordered | a limit of the build, not a rule |
+
+**Steps the reading names.** Each is data the door hands the one machine (the Rust and zenoh-c hosts
+hand zenoh's rule), unless the coordinator makes it a switch as D-a to D-c were:
+
+| step | change | accepted when | tests |
+|---|---|---|---|
+| **U4-22** | serial arithmetic for which number is ahead and for a miss's size, in the pico door: the live arm, the flush and the beacon | a number past `u32::MAX` is delivered next, a gap across the wrap counted by its size; one 2^31 or more behind is dropped | across the wrap, each arm (red if the pico door compares with `>`) |
+| **U4-23** | the pico door holds a gap with no bound but the ring's | a recovering subscriber with `max_samples` 2 holds three samples of a gap and delivers none until its get ends | the pico door's and zenoh's (red if the pico door spills) |
+| **U4-24** | the pico door's live sample asks for its source when it is held while the history get is out | a first live sample under the history get asks `_sn=..` of its source; zenoh's does not | both (red if the pico door skips) |
+| **U4-25** | an ask the walk's staging cannot keep takes its source's mark back and lets go of what it kept (both doors); in the pico door a get the engine refuses takes the mark back and flushes nothing | a staging that refuses every ask: the source is asked again on its next trigger; the pico door's refused get leaves the held samples held | each trigger (red if the mark stays) |
+| **U4-26** | the pico door's late publisher asks on every Put, its beacon of a source not met while the history get is out makes no row, and its beacon of a source with nothing delivered asks with a get out | each case against zenoh's | each (red if the pico door gates) |
+| **U4-27** | the pico door writes a get's parameters as zenoh-pico does: `_anyke` first, the age as the `double`'s `%.17f` trimmed | the history, late publisher, recovery and periodic gets' text equal `sub.c`'s for 100 ms, 1 s, 1.5 s | each get (red if the pico door writes zenoh's order or the exact decimal) |
+
+Order of the reading's steps: U4-25 first (it is wrong in both doors), then U4-22, U4-24, U4-26,
+U4-23, U4-27.
+
 ## 2. U5: the multicast group at its end state
 
 The group as a face of the one session is plan row A, stepped by `group-face.md` (G0 to G6) and
