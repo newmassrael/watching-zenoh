@@ -481,16 +481,45 @@ struct Seen {
 #[cfg(feature = "config-document")]
 const IPV4_TEXT_MAX: usize = 15;
 
-/// The text of a string member decoded into the room an IPv4 address takes, or `Refused` for one
-/// longer than any address is written in, which names none.
+/// The room a text of the document is decoded into to be matched against what the reader knows:
+/// longer than every name, id and value it matches ([`KnownText`]).
 #[cfg(feature = "config-document")]
-struct AddressText {
-    bytes: [u8; IPV4_TEXT_MAX],
+const KNOWN_TEXT_MAX: usize = 64;
+
+/// A member's name or a string of the document decoded once into room of its own, then matched
+/// against each name, id or value the reader knows without being decoded again.
+#[cfg(feature = "config-document")]
+struct KnownText {
+    bytes: [u8; KNOWN_TEXT_MAX],
     len: usize,
 }
 
 #[cfg(feature = "config-document")]
-impl core::fmt::Write for AddressText {
+impl KnownText {
+    /// `text` decoded, or `None` for one longer than [`KNOWN_TEXT_MAX`], which is nothing the
+    /// reader knows.
+    fn of(text: &Json5Str<'_>) -> Option<Self> {
+        let mut known = Self {
+            bytes: [0; KNOWN_TEXT_MAX],
+            len: 0,
+        };
+        text.decode_into(&mut known).ok()?;
+        Some(known)
+    }
+
+    /// The decoded text's bytes.
+    fn as_bytes(&self) -> &[u8] {
+        self.bytes.get(..self.len).unwrap_or_default()
+    }
+
+    /// Whether the text is `known`.
+    fn is(&self, known: &str) -> bool {
+        self.as_bytes() == known.as_bytes()
+    }
+}
+
+#[cfg(feature = "config-document")]
+impl core::fmt::Write for KnownText {
     fn write_str(&mut self, text: &str) -> core::fmt::Result {
         let end = self.len.checked_add(text.len()).ok_or(core::fmt::Error)?;
         let room = self.bytes.get_mut(self.len..end).ok_or(core::fmt::Error)?;
@@ -660,9 +689,12 @@ impl DocumentRows {
         open_object(lex)?;
         let mut seen_member = false;
         while let Some(name) = next_member(lex)? {
-            if name.eq_str(EXT_MEMBER) {
+            // A name longer than any the reader knows is a member of zenoh's, stepped over.
+            let name = KnownText::of(&name);
+            let is = |member: &str| name.as_ref().is_some_and(|name| name.is(member));
+            if is(EXT_MEMBER) {
                 self.read_ext_member(lex, &mut seen_member, runtime.as_deref_mut())?;
-            } else if name.eq_str(RETIRED_MEMBER) {
+            } else if is(RETIRED_MEMBER) {
                 // Refused rather than stepped over as a member of zenoh's, which would drop what
                 // it states unread; the other ABIs' reader refuses it by the same name.
                 return Err(Refused);
@@ -698,42 +730,50 @@ impl DocumentRows {
         open_object(lex)?;
         let mut seen = Seen::default();
         while let Some(name) = next_member(lex)? {
-            if name.eq_str("version") {
-                first(&mut seen.version)?;
-                read_version(lex)?;
-            } else if name.eq_str("transport") {
-                first(&mut seen.transport)?;
-                self.read_transport(lex)?;
-            } else if name.eq_str("profile") {
-                first(&mut seen.profile)?;
-                self.read_profile(lex)?;
-            } else if name.eq_str("policies") {
-                first(&mut seen.policies)?;
-                self.read_policies(lex)?;
-            } else if name.eq_str("limits") {
-                first(&mut seen.limits)?;
-                self.read_limits(lex, runtime.as_deref_mut())?;
-            } else if name.eq_str("key-ids") {
-                first(&mut seen.key_ids)?;
-                // Read where it lies, into the rows of its entries, by the rules of the reader
-                // the other ABIs read it with: the member nests below `zext`, two levels down.
-                #[cfg(feature = "shared-key-ids")]
-                {
-                    self.key_ids = wz_session_core::shared_key_ids::read_member_in(
-                        lex,
-                        Self::EXT_MEMBER_DEPTH,
-                        wz_session_core::shared_key_ids::form_in_domain,
-                    )
-                    .map_err(|_| Refused)?;
+            let name = KnownText::of(&name).ok_or(Refused)?;
+            match name.as_bytes() {
+                b"version" => {
+                    first(&mut seen.version)?;
+                    read_version(lex)?;
                 }
-                // A build without the capability refuses the member by name.
-                #[cfg(not(feature = "shared-key-ids"))]
-                return Err(Refused);
-            } else if name.eq_str("owned-address") {
-                first(&mut seen.owned_address)?;
-                self.read_owned_address(lex)?;
-            } else {
-                return Err(Refused);
+                b"transport" => {
+                    first(&mut seen.transport)?;
+                    self.read_transport(lex)?;
+                }
+                b"profile" => {
+                    first(&mut seen.profile)?;
+                    self.read_profile(lex)?;
+                }
+                b"policies" => {
+                    first(&mut seen.policies)?;
+                    self.read_policies(lex)?;
+                }
+                b"limits" => {
+                    first(&mut seen.limits)?;
+                    self.read_limits(lex, runtime.as_deref_mut())?;
+                }
+                b"key-ids" => {
+                    first(&mut seen.key_ids)?;
+                    // Read where it lies, into the rows of its entries, by the rules of the reader
+                    // the other ABIs read it with: the member nests below `zext`, two levels down.
+                    #[cfg(feature = "shared-key-ids")]
+                    {
+                        self.key_ids = wz_session_core::shared_key_ids::read_member_in(
+                            lex,
+                            Self::EXT_MEMBER_DEPTH,
+                            wz_session_core::shared_key_ids::form_in_domain,
+                        )
+                        .map_err(|_| Refused)?;
+                    }
+                    // A build without the capability refuses the member by name.
+                    #[cfg(not(feature = "shared-key-ids"))]
+                    return Err(Refused);
+                }
+                b"owned-address" => {
+                    first(&mut seen.owned_address)?;
+                    self.read_owned_address(lex)?;
+                }
+                _ => return Err(Refused),
             }
             after_member(lex)?;
         }
@@ -747,16 +787,11 @@ impl DocumentRows {
         if !lex.at_string() {
             return Err(Refused);
         }
-        let mut text = AddressText {
-            bytes: [0; IPV4_TEXT_MAX],
-            len: 0,
-        };
-        lex.string()?.decode_into(&mut text)?;
-        let text = text
-            .bytes
-            .get(..text.len)
-            .and_then(|bytes| core::str::from_utf8(bytes).ok())
+        // Text longer than any address is written in names none.
+        let text = KnownText::of(&lex.string()?)
+            .filter(|text| text.len <= IPV4_TEXT_MAX)
             .ok_or(Refused)?;
+        let text = core::str::from_utf8(text.as_bytes()).map_err(|_| Refused)?;
         let address =
             wz_session_core::zid_derivation::parse_owned_address(text).map_err(|_| Refused)?;
         self.owned_address = Some(address);
@@ -770,11 +805,11 @@ impl DocumentRows {
         if !lex.at_string() {
             return Err(Refused);
         }
-        let id = lex.string()?;
+        let id = KnownText::of(&lex.string()?).ok_or(Refused)?;
         let transport = DocumentTransport::IDS
             .iter()
             .copied()
-            .find(|known| id.eq_str(known))
+            .find(|known| id.is(known))
             .and_then(DocumentTransport::from_id)
             .ok_or(Refused)?;
         #[cfg(not(feature = "app-transport"))]
@@ -790,10 +825,10 @@ impl DocumentRows {
         if !lex.at_string() {
             return Err(Refused);
         }
-        let id = lex.string()?;
+        let id = KnownText::of(&lex.string()?).ok_or(Refused)?;
         let profile = PROFILES
             .iter()
-            .find(|profile| id.eq_str(profile.id))
+            .find(|profile| id.is(profile.id))
             .ok_or(Refused)?;
         self.profile = Some(profile.id);
         Ok(())
@@ -807,16 +842,17 @@ impl DocumentRows {
             if !lex.at_string() {
                 return Err(Refused);
             }
-            let value = lex.string()?;
+            let policy = KnownText::of(&policy).ok_or(Refused)?;
+            let value = KnownText::of(&lex.string()?).ok_or(Refused)?;
             let entry = POLICIES
                 .iter()
-                .find(|entry| policy.eq_str(entry.id()))
+                .find(|entry| policy.is(entry.id()))
                 .ok_or(Refused)?;
             let value = entry
                 .values()
                 .iter()
                 .copied()
-                .find(|known| value.eq_str(known))
+                .find(|known| value.is(known))
                 .ok_or(Refused)?;
             if self.statements.holds(entry.id()) {
                 return Err(Refused);
@@ -839,17 +875,20 @@ impl DocumentRows {
     ) -> Result<(), Refused> {
         open_object(lex)?;
         while let Some(limit) = next_member(lex)? {
+            let limit = KnownText::of(&limit).ok_or(Refused)?;
             let value = if lex.at_number() {
                 number_as_u64(lex.number()?)
                     .and_then(|number| usize::try_from(number).ok())
                     .map(LimitValue::Integer)
                     .ok_or(Refused)?
-            } else if lex.at_string() && lex.string()?.eq_str(UNBOUNDED) {
+            } else if lex.at_string()
+                && KnownText::of(&lex.string()?).is_some_and(|text| text.is(UNBOUNDED))
+            {
                 LimitValue::Unbounded
             } else {
                 return Err(Refused);
             };
-            if let Some(entry) = SESSION_LIMITS.iter().find(|entry| limit.eq_str(entry.id())) {
+            if let Some(entry) = SESSION_LIMITS.iter().find(|entry| limit.is(entry.id())) {
                 self.limits
                     .state(LimitStatement::new(entry.id(), value))
                     .map_err(|_| Refused)?;
@@ -857,7 +896,7 @@ impl DocumentRows {
                 let rows = runtime.as_deref_mut().ok_or(Refused)?;
                 let entry = RUNTIME_LIMITS
                     .iter()
-                    .find(|entry| limit.eq_str(entry.id()))
+                    .find(|entry| limit.is(entry.id()))
                     .ok_or(Refused)?;
                 rows.state(entry.id(), value)?;
             }
@@ -1885,6 +1924,66 @@ mod tests {
         assert_eq!(
             kept.limits.value_of("MAX_SUBSCRIPTIONS"),
             Some(LimitValue::Integer(1))
+        );
+    }
+
+    /// Every name, id and value the document's reader matches a text against fits the room the
+    /// text is decoded into, so none is refused for its length. Turned red by a name, an id or a
+    /// value of the build longer than `KNOWN_TEXT_MAX`.
+    #[cfg(feature = "config-document")]
+    #[test]
+    fn every_text_the_reader_matches_fits_the_room_it_is_decoded_into() {
+        let members = [
+            "version",
+            "transport",
+            "profile",
+            "policies",
+            "limits",
+            "key-ids",
+            "owned-address",
+            EXT_MEMBER,
+            RETIRED_MEMBER,
+            UNBOUNDED,
+        ];
+        let policies = POLICIES
+            .iter()
+            .flat_map(|entry| core::iter::once(entry.id()).chain(entry.values().iter().copied()));
+        let known = members
+            .into_iter()
+            .chain(DocumentTransport::IDS)
+            .chain(PROFILES.iter().map(|profile| profile.id))
+            .chain(policies)
+            .chain(SESSION_LIMITS.iter().map(|entry| entry.id()))
+            .chain(RUNTIME_LIMITS.iter().map(|entry| entry.id()));
+        for text in known {
+            assert!(text.len() <= KNOWN_TEXT_MAX, "{text}");
+        }
+    }
+
+    /// A name or a value written with escapes is the one it decodes to: each is decoded once and
+    /// matched as decoded, a member of `zext`, a policy and a limit alike, and an escaped name that
+    /// decodes to no member is refused. Turned red by a match against the source's bytes, escapes
+    /// unresolved.
+    #[cfg(feature = "config-document")]
+    #[test]
+    fn a_name_written_with_escapes_is_the_one_it_decodes_to() {
+        let (entry, value) = one_allowed();
+        let mut config = Config::new();
+        let text = format!(
+            "{{ \"z\\u0065xt\": {{ \"p\\u006flicies\": {{ \"{}\": \"{value}\" }}, \
+             limits: {{ \"MAX_SUBSCRIPTION\\u0053\": 1 }} }} }}",
+            entry.id()
+        );
+        assert_eq!(config.document(&text), Z_OK, "{text}");
+        let document = &config.state().policies.document;
+        assert!(document.statements.value_of(entry.id()).is_some());
+        assert_eq!(
+            document.limits.value_of("MAX_SUBSCRIPTIONS"),
+            Some(LimitValue::Integer(1))
+        );
+        assert_eq!(
+            config.document("{ zext: { \"limit\\u0073x\": { MAX_SUBSCRIPTIONS: 1 } } }"),
+            Z_ERR_CONFIG_INVALID_VALUE
         );
     }
 
