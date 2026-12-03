@@ -23,6 +23,11 @@
  * 4. A set of links is the slots it names (zext_link_set_from_slots): the dialled link's slot 0
  *    and the first group's slot 32 name bits 0 and 32, and a slot past 63 is refused, the set left
  *    as it was.
+ * 5. The QoS and locality defaults are zenoh-pico's: the library's default priority and
+ *    reliability, what it writes into each options struct a program defaults (the congestion
+ *    control of a put and of a request, the priority, express, the reliability and, in a build
+ *    with session-local delivery, the locality), and, with the locality door, its reading of the
+ *    default locality, each held to the value zenoh-pico's own header states.
  *
  * Each check calls the doors of one capability, and zext.h declares a door only in a build that
  * has its capability, so a check runs only where the build has it: one the build leaves out is
@@ -89,6 +94,113 @@ static char *read_text(const char *path) {
     return text;
 }
 #endif
+
+/* Each options struct is filled with a pattern before the library defaults it: zenoh-pico's
+ * defaults are the enums' zero values (DROP, RELIABLE, ANY), so a field the library left unwritten
+ * would read as the default from zeroed storage. */
+#define POISON(options) memset(&(options), 0xA5, sizeof(options))
+
+static void check_defaults(void) {
+    CHECK(z_priority_default() == Z_PRIORITY_DEFAULT && Z_PRIORITY_DEFAULT == Z_PRIORITY_DATA,
+          "the default priority is %d, zenoh-pico's is %d", (int)z_priority_default(), (int)Z_PRIORITY_DATA);
+#if defined(Z_FEATURE_UNSTABLE_API)
+    CHECK(z_reliability_default() == Z_RELIABILITY_RELIABLE, "the default reliability is %d, zenoh-pico's is %d",
+          (int)z_reliability_default(), (int)Z_RELIABILITY_RELIABLE);
+#endif
+    CHECK(z_locality_default() == Z_LOCALITY_ANY, "the header's default locality is %d, zenoh-pico's is %d",
+          (int)z_locality_default(), (int)Z_LOCALITY_ANY);
+#if defined(WZ_FEATURE_LOCALITY_CHECK) && WZ_FEATURE_LOCALITY_CHECK == 1
+    CHECK(zext_locality_allows_local(z_locality_default()) && zext_locality_allows_remote(z_locality_default()),
+          "the library reads the default locality as refusing the session's own or other sessions' traffic");
+#endif
+
+#if Z_FEATURE_PUBLICATION == 1
+    z_put_options_t put;
+    POISON(put);
+    z_put_options_default(&put);
+    CHECK(put.congestion_control == z_internal_congestion_control_default_push() &&
+              put.priority == Z_PRIORITY_DEFAULT && !put.is_express,
+          "a put defaults to congestion control %d, priority %d, express %d", (int)put.congestion_control,
+          (int)put.priority, (int)put.is_express);
+#if defined(Z_FEATURE_UNSTABLE_API)
+    CHECK(put.reliability == Z_RELIABILITY_DEFAULT, "a put defaults to reliability %d", (int)put.reliability);
+#endif
+#if Z_FEATURE_LOCAL_SUBSCRIBER == 1
+    CHECK(put.allowed_destination == z_locality_default(), "a put defaults to locality %d",
+          (int)put.allowed_destination);
+#endif
+
+    z_delete_options_t del;
+    POISON(del);
+    z_delete_options_default(&del);
+    CHECK(del.congestion_control == z_internal_congestion_control_default_push() &&
+              del.priority == Z_PRIORITY_DEFAULT && !del.is_express,
+          "a delete defaults to congestion control %d, priority %d, express %d", (int)del.congestion_control,
+          (int)del.priority, (int)del.is_express);
+#if defined(Z_FEATURE_UNSTABLE_API)
+    CHECK(del.reliability == Z_RELIABILITY_DEFAULT, "a delete defaults to reliability %d", (int)del.reliability);
+#endif
+#if Z_FEATURE_LOCAL_SUBSCRIBER == 1
+    CHECK(del.allowed_destination == z_locality_default(), "a delete defaults to locality %d",
+          (int)del.allowed_destination);
+#endif
+
+    z_publisher_options_t pub;
+    POISON(pub);
+    z_publisher_options_default(&pub);
+    CHECK(pub.congestion_control == z_internal_congestion_control_default_push() &&
+              pub.priority == Z_PRIORITY_DEFAULT && !pub.is_express,
+          "a publisher defaults to congestion control %d, priority %d, express %d", (int)pub.congestion_control,
+          (int)pub.priority, (int)pub.is_express);
+#if defined(Z_FEATURE_UNSTABLE_API)
+    CHECK(pub.reliability == Z_RELIABILITY_DEFAULT, "a publisher defaults to reliability %d", (int)pub.reliability);
+#endif
+#if Z_FEATURE_LOCAL_SUBSCRIBER == 1
+    CHECK(pub.allowed_destination == z_locality_default(), "a publisher defaults to locality %d",
+          (int)pub.allowed_destination);
+#endif
+#endif
+
+#if Z_FEATURE_QUERY == 1
+    z_get_options_t get;
+    POISON(get);
+    z_get_options_default(&get);
+    CHECK(get.congestion_control == z_internal_congestion_control_default_request() &&
+              get.priority == Z_PRIORITY_DEFAULT && !get.is_express,
+          "a get defaults to congestion control %d, priority %d, express %d", (int)get.congestion_control,
+          (int)get.priority, (int)get.is_express);
+#if Z_FEATURE_LOCAL_QUERYABLE == 1
+    CHECK(get.allowed_destination == z_locality_default(), "a get defaults to locality %d",
+          (int)get.allowed_destination);
+#endif
+
+    z_querier_options_t querier;
+    POISON(querier);
+    z_querier_options_default(&querier);
+    CHECK(querier.congestion_control == z_internal_congestion_control_default_request() &&
+              querier.priority == Z_PRIORITY_DEFAULT && !querier.is_express,
+          "a querier defaults to congestion control %d, priority %d, express %d", (int)querier.congestion_control,
+          (int)querier.priority, (int)querier.is_express);
+#if Z_FEATURE_LOCAL_QUERYABLE == 1
+    CHECK(querier.allowed_destination == z_locality_default(), "a querier defaults to locality %d",
+          (int)querier.allowed_destination);
+#endif
+#endif
+
+#if Z_FEATURE_SUBSCRIPTION == 1 && Z_FEATURE_LOCAL_SUBSCRIBER == 1
+    z_subscriber_options_t sub;
+    POISON(sub);
+    z_subscriber_options_default(&sub);
+    CHECK(sub.allowed_origin == z_locality_default(), "a subscriber defaults to locality %d", (int)sub.allowed_origin);
+#endif
+#if Z_FEATURE_QUERYABLE == 1 && Z_FEATURE_LOCAL_QUERYABLE == 1
+    z_queryable_options_t qable;
+    POISON(qable);
+    z_queryable_options_default(&qable);
+    CHECK(qable.allowed_origin == z_locality_default(), "a queryable defaults to locality %d",
+          (int)qable.allowed_origin);
+#endif
+}
 
 int main(int argc, char **argv) {
     if (argc != 3) {
@@ -157,6 +269,8 @@ int main(int argc, char **argv) {
 #else
     printf("package-check: the set of links: not run, the build has no link sets\n");
 #endif
+
+    check_defaults();
 
     printf("package-check: %d check(s), %d failure(s)\n", checks, failures);
     return failures == 0 ? 0 : 1;
