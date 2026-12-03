@@ -370,7 +370,7 @@ impl<N: CountKind> LinkPlace<N> {
         tx: TxOf<N>,
     ) -> SetOpened<N, F> {
         let fits = socket.ends().is_some_and(StreamEnds::fit);
-        crate::ip_link::open_link::<N, F>(&self.cells, fits, |place| {
+        crate::ip_link::open_link::<N, F>(heap_link(&self.cells, fits)?, |place| {
             LinkBody::stream_in(place, |flow| {
                 let flow =
                     StreamFlow::erased_in(flow, socket, rx, 0, tx, StreamFraming::LengthPrefix);
@@ -403,7 +403,7 @@ impl<N: CountKind> LinkPlace<N> {
         #[cfg(feature = "udp-listen")]
         let socket = LinkSocket::<U, N::Shared, N::Ports>::Own(socket);
         let fits = datagram_ends_fit(&socket, peer);
-        crate::ip_link::open_link::<N, F>(&self.cells, fits, |place| {
+        crate::ip_link::open_link::<N, F>(heap_link(&self.cells, fits)?, |place| {
             LinkBody::datagram_in(place, |flow| {
                 let flow = DatagramFlow::with_peer_in(flow, socket, peer, rx, tx);
                 if self.owner_waits {
@@ -431,7 +431,7 @@ impl<N: CountKind> LinkPlace<N> {
     {
         let share = LinkSocket::<U, N::Shared, N::Ports>::Port(share);
         let fits = datagram_ends_fit(&share, Some(peer));
-        crate::ip_link::open_link::<N, F>(&self.cells, fits, |place| {
+        crate::ip_link::open_link::<N, F>(heap_link(&self.cells, fits)?, |place| {
             LinkBody::datagram_in(place, |flow| {
                 let flow = DatagramFlow::with_peer_in(flow, share, Some(peer), rx, tx);
                 if self.owner_waits {

@@ -33,7 +33,7 @@ use wz_session_core::link::{
 use wz_session_core::qos::Priority;
 use wz_session_core::reliability::Reliability;
 
-use crate::ip_stack::heap_link;
+use crate::ip_stack::{heap_link, LinkCell};
 pub use crate::link_body::NoLink;
 use crate::link_body::{write_tagged, LinkBody, ADDED};
 use crate::link_cells::{CellOwner, CellRc, CellRef, CountKind, HeapCells};
@@ -54,21 +54,22 @@ pub type BodyOf<N> = LinkBody<<N as CountKind>::Flag>;
 /// and one table of each trait where they are read behind one.
 pub type IpLink<N, X = NoLink> = LinkBody<<N as CountKind>::Flag, X>;
 
-/// The link `make` writes in a cell of `cells` (the heap's when none is lent), as the set `F`
-/// hands it to the session: refused [`LinkOpenError::Unsupported`] when `fits` says the rows of
-/// the build do not name both its ends, [`LinkOpenError::Exhausted`] past the cells. A link
-/// refused is never made, and what `make` would have made it of is let go of where it lies.
+/// The link `make` writes in `cell`, the cell `crate::ip_stack::heap_link` had for it, as the
+/// set `F` hands it to the session. The cell is had before `make` is built, so what `make`
+/// captures is gathered after the claim and written into the cell from where it lies: a maker
+/// built first holds it across the claim, and it is copied once more on the way, every word of
+/// it for a socket held in its words. A link refused is never made, and what `make` would have
+/// made it of is let go of where it lies.
 #[inline]
 pub(crate) fn open_link<N, F>(
-    cells: &N::Cells,
-    fits: bool,
+    cell: LinkCell<IpLink<N, F::Added>, N>,
     make: impl FnOnce(&mut MaybeUninit<IpLink<N, F::Added>>) -> &mut IpLink<N, F::Added>,
 ) -> crate::ip_stack::SetOpened<N, F>
 where
     N: CountKind,
     F: LinkSet<N>,
 {
-    let whole = heap_link::<IpLink<N, F::Added>, N>(cells, fits)?.made(make)?;
+    let whole = cell.made(make)?;
     Ok(F::opened(whole, DynLink::ref_into_dyn))
 }
 
