@@ -43,7 +43,7 @@ use crate::abi::z_moved_bytes_t;
 #[cfg(feature = "publication-options")]
 use crate::pubsub::MovedBytes;
 #[cfg(feature = "publication-options")]
-use crate::result::{ZEXT_ERR_POLICY_OFF, Z_EINVAL, Z_ERR_NULL, Z_OK};
+use crate::result::{ZEXT_ERR_POLICY_OFF, Z_ERR_NULL, Z_OK};
 #[cfg(any(feature = "publication-options", feature = "publisher-settings"))]
 use crate::result::{ZEXT_ERR_UNSUPPORTED, Z_EINVAL};
 #[cfg(feature = "publication-options")]
