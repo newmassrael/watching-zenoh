@@ -700,10 +700,10 @@ pub(crate) fn deliver_frame(
 ))]
 mod lent_delivery {
     use super::{
-        report_lent_record, DriverLoopOutcome, EventSink, FrameRecords, IterationEvent, RecordPlace,
+        report_lent_record, DriverLoopOutcome, EventSink, FrameExtensions, FrameRecords,
+        IterationEvent, RecordPlace,
     };
     use crate::network_message::try_for_each_record;
-    use alloc::vec::Vec;
 
     /// Walk the batch `outcome` carries where it lies and hand each record to `on_event` lent, a
     /// batch with no record as the empty frame the walk reports; `false`, with nothing handed,
