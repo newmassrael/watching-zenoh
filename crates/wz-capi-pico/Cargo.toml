@@ -201,7 +201,7 @@ os-zephyr = [
 # source (`wz-runtime-posix`: Linux, Android, QNX Neutrino and macOS through POSIX, Windows through
 # Winsock, the performance counter and the system's generator), the host layer of `src/os/unix.rs`
 # or `src/os/windows.rs` under the platform exports, and the port's `os` and the runtime's
-# critical sections made of the host's own calls (`wz-capi-coop`'s `host-sys` over
+# locks made of the host's own calls (`wz-capi-coop`'s `host-sys` over
 # `wz-host-sync`: pthreads, or Win32's slim lock, condition variable and threads). Which host is
 # read from the target, so one feature names both; a target that is neither a POSIX host nor an
 # MSVC Windows target is refused by name (`src/lib.rs`). This crate is the rlib: what a program
@@ -1157,9 +1157,10 @@ wz-abi-stamp = { path = "../wz-abi-stamp" }
 # duplicating it was the worse option.
 wz-capi-core = { path = "../wz-capi-core", default-features = false, optional = true }
 # The cooperative engine (`os-host`, `os-zephyr`), over the host's sockets and clock
-# (`wz-runtime-posix`). Its runtime's critical sections are a lock of the process (the
-# engine selects the runtime's `host-lock-sys`), so this library links no `critical-section`
-# implementation and exports nothing beside its C ABI. Without its default features: its host half
+# (`wz-runtime-posix`). On a host its runtime's critical sections take no lock: the engine reaches
+# each runtime only under the session's lock (the engine selects the runtime's `single-context`
+# beside `host-lock-sys`), so this library links no `critical-section` implementation and exports
+# nothing beside its C ABI. Without its default features: its host half
 # comes with `os-host`.
 wz-capi-coop = { path = "../wz-capi-coop", default-features = false, optional = true }
 # The PEM bytes a `Z_CONFIG_TLS_*` key names, read from a file path or a base64 token. This ABI is

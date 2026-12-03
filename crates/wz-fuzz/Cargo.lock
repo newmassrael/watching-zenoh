@@ -1352,6 +1352,7 @@ dependencies = [
 name = "wz-fuzz-session-heap"
 version = "0.1.0"
 dependencies = [
+ "critical-section",
  "libfuzzer-sys",
  "wz-fuzz-ingress-common",
  "wz-runtime-coop",
@@ -1362,6 +1363,7 @@ dependencies = [
 name = "wz-fuzz-session-slot"
 version = "0.1.0"
 dependencies = [
+ "critical-section",
  "libfuzzer-sys",
  "wz-fuzz-ingress-common",
  "wz-runtime-coop",

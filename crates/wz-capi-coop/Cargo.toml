@@ -97,9 +97,10 @@ wz-session-core = { path = "../wz-session-core", default-features = false, featu
     "keyexpr-dollar-star",
     "keyexpr-includes",
 ] }
-# `host-lock` comes with `std` below: on a host the runtime's critical sections are a lock of the
-# process and no `critical-section` implementation is linked (wz-runtime-coop's src/cs.rs); an MCU
-# image links its own.
+# `single-context` comes with `std` and `host-sys` below: on a host the engine reaches each
+# session's runtime only under the session's lock, so the runtime's critical sections take no lock
+# and no `critical-section` implementation is linked (wz-runtime-coop's src/cs.rs); an MCU image
+# links its own. `host-lock` comes with them for the locks of the values the runtime lends.
 # A session that reassembles stages its fragments into a slot table of its own
 # (`reassembly-slots`): a fragment is copied once, from where the link holds it into its slot.
 wz-runtime-coop = { path = "../wz-runtime-coop", default-features = false, features = [
@@ -138,9 +139,10 @@ wz-tls-mbedtls = { path = "../wz-tls-mbedtls", optional = true }
 wz-host-sync = { path = "../wz-host-sync" }
 
 [features]
-# The host: `std`'s mutex, threads and sleep behind the port's `os`, and the process's lock behind
-# the runtime's critical sections. Without it the engine is `no_std` with `alloc` and the image
-# supplies both (docs/upstream-parity.md section 5a).
+# The host: `std`'s mutex, threads and sleep behind the port's `os`, and the runtime's critical
+# sections taking no lock, since the engine reaches each runtime under the session's lock
+# (`single-context`). Without it the engine is `no_std` with `alloc` and the image supplies both
+# (docs/upstream-parity.md section 5a).
 default = [
     "std",
     "key-matching-listener",
@@ -163,7 +165,12 @@ default = [
     "face-send-places",
     "engine-rows",
 ]
-std = ["wz-capi-port/std", "wz-runtime-coop/host-lock", "wz-runtime-coop/std"]
+std = [
+    "wz-capi-port/std",
+    "wz-runtime-coop/host-lock",
+    "wz-runtime-coop/std",
+    "wz-runtime-coop/single-context",
+]
 # A read task beside the program's calls (pico's multi-threaded arm): the session is stepped by a
 # thread of its own, so a callback's call may end on one thread while another undeclares its row,
 # and the rows count their calls on an atomic latch (`row_callback::Threads`). Off, which is
@@ -173,10 +180,15 @@ std = ["wz-capi-port/std", "wz-runtime-coop/host-lock", "wz-runtime-coop/std"]
 # on zenoh-pico's single-threaded arm.
 threads = []
 # The host without `std` (the pico C ABI's `os-host`, a POSIX host or Windows): the port's `os` and the
-# runtime's critical sections made of the host's own calls (`os-sys`, `host-lock-sys`), so a host
-# library built without `std` runs the read task and holds the locks as one with `std` does, and
-# links no `critical-section` implementation, which it would export beside its C ABI.
-host-sys = ["wz-capi-port/os-sys", "wz-runtime-coop/host-lock-sys"]
+# runtime's locks made of the host's own calls (`os-sys`, `host-lock-sys`), and its critical
+# sections taking no lock (`single-context`), so a host library built without `std` runs the read
+# task and holds the locks as one with `std` does, and links no `critical-section`
+# implementation, which it would export beside its C ABI.
+host-sys = [
+    "wz-capi-port/os-sys",
+    "wz-runtime-coop/host-lock-sys",
+    "wz-runtime-coop/single-context",
+]
 # Periodic jobs on the session (`SessionEngine::start_ticker`): a job run from the call that steps
 # the session once its time has come, which the advanced publisher's heartbeat is. A build that
 # starts none leaves it out, so the job table, the cut to a read's wait and the run after a step
@@ -635,8 +647,8 @@ time-base = []
 [dev-dependencies]
 # A test build with neither `std` nor `host-sys` links the runtime without a host lock, so the
 # runtime's critical sections need an implementation in the test binary: critical-section's std
-# one, as `wz-runtime-coop`'s and `wz-runtime-posix`'s own tests take. A build with a host lock
-# takes its sections itself and reaches none of it.
+# one, as `wz-runtime-coop`'s and `wz-runtime-posix`'s own tests take. A host build's sections
+# take no lock (`single-context`) and reach none of it.
 critical-section = { version = "1", features = ["std"] }
 # The stand-in names the subscriber of each declaration it is told, in both forms its session reads
 # one in (owned and where its frame lies), so a test of the replay reads what was told in order.

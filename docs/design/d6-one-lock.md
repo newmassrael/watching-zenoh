@@ -289,7 +289,7 @@ The order, each step building in every form and carrying its tests:
 | a1 | a face's place over a raw lock its kind names (`LockKind::PlaceLock: RawMutex`, the owner's for `Confined`): `Flag` for an owner of one thread, `HostLock` for the threads form; the place's `LentMark` goes, its work done by the flag's try | the place's tests restated over the flag (`a_try_inside_a_confined_faces_own_lend_finds_it_held`, `a_try_inside_a_confined_faces_hold_finds_it_held_until_it_drops`: red when the try of a held flag is answered); `a_face_place_waits_as_the_lock_its_kind_names` (red when a place's lock is not its kind's); `the_flag_never_waits_for_another_thread` |
 | a2 | the lockset check (Eraser's, Savage et al. 1997) of an `OwnerHeld` in a debug build with `std`: each hold of the seat, a read slot, a send place and the session's lock marks the lock's address on its thread (`RankHeld`), each take of a value narrows the value's set of locks to those held at every take since a second thread first took it, and a take that narrows it to none fails; a runtime `std` feature names the thread-locals in place of `host-lock` | `a_value_taken_under_two_locks_with_none_in_common_fails`; `a_value_of_one_thread_needs_no_lock`; `a_value_always_taken_under_one_lock_passes`; `a_value_a_second_thread_takes_with_no_lock_fails`; `a_value_made_with_no_lock_is_kept_by_the_lock_it_is_shared_under`; the round form's suites (`WZ_COOP_VALUE_LOCKS=off`), whose values are `Confined` across threads, run under the check |
 | a3 | the threads form's `SessionLock` `Confined<UnderFaceLocks>` (its place the host's lock, its flags, words and counts atomics: `Holders`, chosen by the owner), whose contract is the check's discipline; the capi-coop suites run under the check, and each value it fails is moved under one holder, into an atomic, or, for the one value whose meaning is its own lock, a transmit conduit, behind that lock (`OwnLock`, below); the holder of each value is written in a table here; `ManyThreads` goes | `each_form_lends_a_links_values_under_its_own_lock_kind` restated (red when a form's kind, place lock or `OwnLock` is another); `a_conduit_another_thread_holds_is_not_taken_by_a_try` (red when the threads' `OwnLock` is `OwnerHeld`, whose try always runs: the dropping send would no longer drop behind another send); `one_tasks_value_of_its_own_lock_is_held_as_the_owner_holds_the_rest` (red when one task's `OwnLock` gains a lock or a cell); `a_value_of_its_own_lock_is_no_value_of_the_lockset_check`; `a_transmit_conduit_keeps_a_lock_of_its_own` and the `compile_fail` example of `OwnLocked`; `a_leg_is_written_while_the_reader_reads_the_same_link` (two threads, one link; for Miri, filter `held_by_threads_tests`) |
-| a4 | the runtime's own cells under the engine's lock on a host, chosen at build and not at run time, so a host library links no section; the entropy source under the session's lock; the fuzz targets and the host test binaries take `critical-section`'s `std` section | the cells' tests unchanged; a host library's symbols carry no `_critical_section_1_0_` |
+| a4 | the runtime's own cells under the engine's lock on a host, chosen at build and not at run time, so a host library links no section; the entropy source under the session's lock; the fuzz targets and the host test binaries take `critical-section`'s `std` section | the cells' tests unchanged; a host library's symbols carry no `_critical_section_1_0_`; `a_section_is_entered_while_another_thread_is_inside_one` (red when a `single-context` section takes the host's); `an_entropy_handle_counted_across_threads_draws_under_the_sessions_lock`; `an_entropy_source_of_threads_has_no_lock_of_its_own` (red when the threads' source keeps a lock of its own) |
 | a5 | the TLS locks and the app link's wait over `wz-host-sync` directly (`in_place::Mutex`, `in_place::Condvar`), by the host target and not by a feature of the runtime | that crate's lock tests unchanged |
 | a6 | `HostMutex`, `cs::host_std`, `cs::host_sys`, `host-lock`, `host-lock-sys`, `wz_value_locks` and the `host-lock` units of `scripts/lib/verify_plan.py` deleted | builds of every form |
 | a7 | each value typed by its holder: `R::Mutex` split into three families in `wz-session-core` (the seat's, the send place's, the session lock's) beside the conduit's own lock (`R::OwnLock`, a3), a3's table the input; deferred, not dropped | accepted when every value lent to a link's session names its holder in its type, and the lockset check of a2 never finds an empty set over the capi-coop suites |
@@ -326,6 +326,32 @@ owner holds the rest (`OwnerHeld`), so those forms pay no byte and no step for i
 The table states that a common lock exists for each value over what the suites reach; it does not
 yet name, value by value, which of the three it is. That is a7's work, which types each value by
 its holder and so turns this measurement into the compiler's.
+
+#### 4.3.3 a4: who reaches the runtime's cells, measured
+
+Measured on the same capi-coop suites (the default features, `listen,group`, the round form with
+`listen,group` and the one-thread form), each section a cell of the runtime takes written once by
+its site and by the ranks its thread held (a report device of the measurement, not committed):
+
+| reach | where | what it shows |
+|---|---|---|
+| the engine's runtime, a session of tasks (the round form) | executor passes and claims, gates, held gates, timers | every take holds the session's lock, or is made by the opening frame before the `Core` is behind its lock or by the engine's drop after it |
+| the engine's runtime, a session whose read steps its faces (the threads form) | none past the open | that runtime holds no task and no timer: its read thread reaches no cell of it |
+| a test's stand-in peers | their own runtimes | each on one thread (`Rc`), or on the router thread that owns it |
+| the session's entropy source | `place_link_session`, `begin_handshake`; the open's `session_zid` | every draw holds the session's lock, but the open's, made before the session is behind it |
+
+So the contract the executor's run-time flag stated for its task table (the removed
+`CoopRuntime::confine_tasks`) holds for every cell of the runtime, and a host library states it at
+build: `wz-capi-coop`'s `std` and `host-sys` select the runtime's `single-context`, whose sections
+take no lock of the process. The feature keeps its one meaning, widened from an image's loop to a
+host engine's lock: each runtime's cells are reached by one context at a time. Where the build has
+`host-lock` too, the sections still take none; `host-lock` stays for the values the runtime lends
+until a6.
+
+The entropy source is held as the lock kind holds the values it lends (`LockKind::hold_entropy`):
+one task's `RefCell` (the round, the one-thread and the direct forms, unchanged), and in the
+threads form an `OwnerHeld` under the session's lock, whose draws the lockset check reads, in
+place of a `HostMutex` of its own.
 
 ### 4.4 Locks that stay
 

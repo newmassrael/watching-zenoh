@@ -9,9 +9,13 @@
 //!
 //! - on an MCU, interrupts masked, by the `critical-section` implementation the image links (the
 //!   default here: [`with`] is `critical_section::with`);
-//! - on a host (`host-lock`), a lock of the process, reentrant on its thread, which this module
-//!   takes itself: the host's (`wz-host-sync`), which takes no memory when first taken, counted
-//!   on `std`'s thread-locals or, in a library built without `std`, on the thread's number
+//! - where one context at a time reaches the runtime's cells (`single-context`), nothing: an
+//!   image whose one loop is the only context that calls in, or a host library whose engine
+//!   reaches each runtime it owns only under its own lock (`wz-capi-coop`'s `std` and
+//!   `host-sys`), so such a library takes no lock of the process and links no section at all;
+//! - on any other host (`host-lock`), a lock of the process, reentrant on its thread, which this
+//!   module takes itself: the host's (`wz-host-sync`), which takes no memory when first taken,
+//!   counted on `std`'s thread-locals or, in a library built without `std`, on the thread's number
 //!   (`host-lock-sys`). A host program then links no `critical-section` implementation at all, and a
 //!   C library built over this runtime exports no `_critical_section_1_0_*` symbol beside its C
 //!   ABI, where another library's implementation could interpose it
@@ -26,14 +30,24 @@
 //! The session runs I/O inside those, and a host's process-wide lock held through a blocking
 //! write stops every session of the program, so on a host each such value has a lock of its own
 //! (`HostMutex`, which only a `host-lock` build has, and [`crate::sync`]); the crate's own cells (the timers, the tasks, the joins) do
-//! no I/O and stay on the process's section.
+//! no I/O and stay on the section, which a `single-context` build takes for none of them.
 
 pub use critical_section::{CriticalSection, Mutex};
 
 /// Run `f` inside a critical section; see the module doc.
 #[inline]
 pub fn with<R>(f: impl FnOnce(CriticalSection<'_>) -> R) -> R {
-    #[cfg(feature = "host-lock")]
+    #[cfg(feature = "single-context")]
+    {
+        // SAFETY: the build that selects `single-context` states that each runtime's cells are
+        // reached by one context at a time (the feature's doc in Cargo.toml): an image's one loop
+        // with no interrupt handler or other thread calling in, or the thread that holds the lock
+        // of the engine that owns the runtime. So no other context borrows a cell this one
+        // borrows, and a critical section against another has nothing to keep out. The token is
+        // a zero-sized proof, so it is made here and carries no state to restore.
+        f(unsafe { CriticalSection::new() })
+    }
+    #[cfg(all(feature = "host-lock", not(feature = "single-context")))]
     {
         host::with(f)
     }
@@ -41,25 +55,6 @@ pub fn with<R>(f: impl FnOnce(CriticalSection<'_>) -> R) -> R {
     {
         critical_section::with(f)
     }
-    #[cfg(all(not(feature = "host-lock"), feature = "single-context"))]
-    {
-        // SAFETY: the image that selects `single-context` states that no interrupt handler and
-        // no other thread calls into this runtime or a session of it (the feature's doc in
-        // Cargo.toml), so the one context that runs its loop is the only one that borrows a cell
-        // and a critical section against another has nothing to keep out. The token is a
-        // zero-sized proof, so it is made here and carries no state to restore.
-        f(unsafe { CriticalSection::new() })
-    }
-}
-
-/// [`with`], or `f` run with no section at all where `owned`: what the cells of a runtime
-/// confined to one lock of the engine that owns it take on a host (`ExecutorState::confine`),
-/// since that lock already keeps them to one thread and the host's section is a lock of the whole
-/// process. `f` is run once either way, so its body is laid out once.
-#[cfg(feature = "host-lock")]
-#[inline]
-pub fn with_unless<R>(owned: bool, f: impl FnOnce(CriticalSection<'_>) -> R) -> R {
-    host::with_unless(owned, f)
 }
 
 // The host's section has two makings, each a module of its own name, and the build names the one it
@@ -73,16 +68,21 @@ use host_sys as host;
 mod host_std {
     extern crate std;
 
-    use core::cell::{Cell, RefCell, UnsafeCell};
+    use core::cell::UnsafeCell;
+    #[cfg(not(feature = "single-context"))]
+    use core::cell::{Cell, RefCell};
     use core::mem::ManuallyDrop;
 
     use wz_host_sync::{Mutex, MutexGuard};
 
+    #[cfg(not(feature = "single-context"))]
     use super::CriticalSection;
 
     /// The process's critical section.
+    #[cfg(not(feature = "single-context"))]
     static LOCK: Mutex<()> = Mutex::new(());
 
+    #[cfg(not(feature = "single-context"))]
     std::thread_local! {
         /// How deep this thread is in critical sections: the lock is taken at the outermost.
         static DEPTH: Cell<usize> = const { Cell::new(0) };
@@ -97,8 +97,10 @@ mod host_std {
     /// call site of the runtime, and a section that held the guard would have each of them carry
     /// the guard's release (measured: 16 KB of text over the cooperative pico client, against a
     /// `critical-section` implementation's two calls).
+    #[cfg(not(feature = "single-context"))]
     struct Section;
 
+    #[cfg(not(feature = "single-context"))]
     impl Section {
         #[inline(never)]
         fn enter() -> Self {
@@ -114,6 +116,7 @@ mod host_std {
         }
     }
 
+    #[cfg(not(feature = "single-context"))]
     impl Drop for Section {
         #[inline(never)]
         fn drop(&mut self) {
@@ -246,22 +249,12 @@ mod host_std {
         }
     }
 
+    #[cfg(not(feature = "single-context"))]
     pub(super) fn with<R>(f: impl FnOnce(CriticalSection<'_>) -> R) -> R {
         let section = Section::enter();
         // SAFETY: this thread holds `LOCK`, taken at its outermost section, and keeps it until
         // that section ends; every critical section of this crate is entered through `with`, so
         // no other thread holds a token while this one does.
-        let token = unsafe { CriticalSection::new() };
-        let result = f(token);
-        drop(section);
-        result
-    }
-
-    pub(super) fn with_unless<R>(owned: bool, f: impl FnOnce(CriticalSection<'_>) -> R) -> R {
-        let section = (!owned).then(Section::enter);
-        // SAFETY: with a section, as in `with`; without one, the caller's cells are reached only
-        // under the lock of the engine that owns them, which keeps them to one thread
-        // (`super::with_unless`).
         let token = unsafe { CriticalSection::new() };
         let result = f(token);
         drop(section);
@@ -278,16 +271,21 @@ mod host_std {
 mod host_sys {
     use core::cell::UnsafeCell;
 
-    use wz_host_sync::{process_section, RawLock};
+    #[cfg(not(feature = "single-context"))]
+    use wz_host_sync::process_section;
+    use wz_host_sync::RawLock;
 
+    #[cfg(not(feature = "single-context"))]
     use super::CriticalSection;
 
     /// One level of this thread's critical sections, from [`Section::enter`] to drop: a level of
     /// the process's one section (`wz_host_sync::process_section`), whose words lie beside the
     /// first thread record, so the read thread's spawn and every section write one page of them.
     /// Entered and left out of line, for the reason the module above gives.
+    #[cfg(not(feature = "single-context"))]
     struct Section;
 
+    #[cfg(not(feature = "single-context"))]
     impl Section {
         #[inline(never)]
         fn enter() -> Self {
@@ -296,6 +294,7 @@ mod host_sys {
         }
     }
 
+    #[cfg(not(feature = "single-context"))]
     impl Drop for Section {
         #[inline(never)]
         fn drop(&mut self) {
@@ -405,6 +404,7 @@ mod host_sys {
         }
     }
 
+    #[cfg(not(feature = "single-context"))]
     pub(super) fn with<R>(f: impl FnOnce(CriticalSection<'_>) -> R) -> R {
         let section = Section::enter();
         // SAFETY: this thread holds the process's section, taken at its outermost level, and keeps
@@ -415,23 +415,12 @@ mod host_sys {
         drop(section);
         result
     }
-
-    pub(super) fn with_unless<R>(owned: bool, f: impl FnOnce(CriticalSection<'_>) -> R) -> R {
-        let section = (!owned).then(Section::enter);
-        // SAFETY: with a section, as in `with`; without one, the caller's cells are reached only
-        // under the lock of the engine that owns them, which keeps them to one thread
-        // (`super::with_unless`).
-        let token = unsafe { CriticalSection::new() };
-        let result = f(token);
-        drop(section);
-        result
-    }
 }
 
 #[cfg(feature = "host-lock")]
 pub use host::{HostHold, HostMutex};
 
-#[cfg(all(test, feature = "single-context", not(feature = "host-lock")))]
+#[cfg(all(test, feature = "single-context"))]
 mod single_context_tests {
     use core::cell::RefCell;
 
@@ -461,20 +450,57 @@ mod single_context_tests {
             assert!(cell.borrow(cs).try_borrow_mut().is_ok());
         });
     }
+
+    /// A section takes no lock of the process, on a host with its lock too (`host-lock`): a
+    /// section is entered and left on one thread while another thread is inside one. Turned red
+    /// by a `single-context` build whose sections take the host's section, where the second would
+    /// wait for the first, which waits for it.
+    #[test]
+    fn a_section_is_entered_while_another_thread_is_inside_one() {
+        extern crate std;
+
+        let (inside_tx, inside_rx) = std::sync::mpsc::channel::<()>();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let holder = std::thread::spawn(move || {
+            with(|_| {
+                inside_tx.send(()).expect("the test is listening");
+                // Bounded, so a section that waited reads as a wrong answer and not as a test
+                // that never ends.
+                let _ = release_rx.recv_timeout(std::time::Duration::from_secs(3));
+            });
+        });
+        inside_rx.recv().expect("the holder is inside its section");
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<u32>();
+        let entering = std::thread::spawn(move || {
+            let _ = done_tx.send(with(|_| 7));
+        });
+        let entered = done_rx.recv_timeout(std::time::Duration::from_secs(2));
+        let _ = release_tx.send(());
+        holder.join().expect("the holder ran");
+        entering.join().expect("the second section ran");
+        assert_eq!(
+            entered.ok(),
+            Some(7),
+            "a section waited for another thread's"
+        );
+    }
 }
 
 #[cfg(all(test, feature = "host-lock"))]
 mod tests {
     extern crate std;
 
+    #[cfg(not(feature = "single-context"))]
     use core::cell::RefCell;
     use std::sync::Arc;
+    #[cfg(not(feature = "single-context"))]
     use std::vec::Vec;
 
     use super::*;
 
     /// A section nested in another on the same thread does not wait on itself, and two threads'
     /// sections exclude each other: a cell updated under them loses no update.
+    #[cfg(not(feature = "single-context"))]
     #[test]
     fn sections_nest_on_a_thread_and_exclude_across_threads() {
         let cell = Arc::new(Mutex::new(RefCell::new(0u32)));

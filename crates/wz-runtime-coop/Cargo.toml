@@ -431,12 +431,18 @@ host-lock-sys = ["host-lock"]
 std = []
 
 # The runtime's critical sections take no lock: `cs::with` hands out the token without masking
-# interrupts. An image selects it when it states, and holds to, the contract the lock exists for
-# the want of: no interrupt handler and no other thread calls into this runtime or into a
-# session of it, so the cells it guards are touched by the one context that runs its loop. The
-# lock is then the cost of a call to the platform's `irq_lock` and `irq_unlock` at each of the
-# image's borrows, with no other thread to keep out. Not with `host-lock`, which is the lock of
-# a program that has threads (src/cs.rs).
+# interrupts and without the host's lock, whatever else the build names. A build selects it when
+# it states, and holds to, the contract the lock exists for the want of: each runtime's cells (its
+# tasks, timers, gates and tables) are touched by one context at a time for as long as it lives.
+# An image does so where no interrupt handler and no other thread calls into the runtime or into
+# a session of it, so the one context that runs its loop touches them; the lock would be the cost
+# of a call to the platform's `irq_lock` and `irq_unlock` at each borrow, with no one to keep
+# out. A host library does so where the engine that owns each runtime reaches it only under its
+# own lock, or in the one frame that owns the runtime before the engine puts it behind that lock
+# or after the engine let go of it, and hands no handle of it out of the lock (`wz-capi-coop`'s
+# `std` and `host-sys`); the process's lock (`host-lock`) would be a second one around what
+# the engine's already keeps to one thread, shared by every session of the program. A waker,
+# which only raises a flag, may be woken from anywhere (src/cs.rs).
 single-context = []
 
 # R311y22b — no [build-dependencies]: the reassembly buffer-pool codegen moved

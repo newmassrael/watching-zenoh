@@ -358,8 +358,9 @@ pub(crate) enum UnderCoreLock {}
 // reached by one thread at a time on the ground the engine's `Send` of `Confined` states: every
 // path to them holds the session's `CoreLock` (the links' tasks run in `Core::run_tasks`, under
 // `&mut Core`), the engine's drop reaches them with the lock's value owned (`CoreLock::dropping`),
-// and no handle of them is handed out of the lock. The session's runtime is confined to the lock
-// the same way (the open's `confine_tasks`): it and its local set are the `Core`'s, its tasks are
+// and no handle of them is handed out of the lock. The session's runtime is reached under the lock
+// the same way (the runtime's `single-context`, which a host build selects): it and its local set
+// are the `Core`'s, its tasks are
 // spawned and run and their handles held by the `Core` alone, and the group's pace holds the set
 // in an `Rc`.
 unsafe impl ConfinedOwner for UnderCoreLock {

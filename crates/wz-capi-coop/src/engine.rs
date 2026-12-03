@@ -68,9 +68,7 @@ use crate::arena::OwnHandle;
 #[cfg(not(wz_on_use))]
 use crate::arena::{ClaimedPlaces, PlaceTables};
 use crate::form::{CoopForm, Latch};
-use crate::form::{
-    LinkCount, LockForm, SessionLock, SharedCount, StateGuard, StateLock, UnderCoreLock,
-};
+use crate::form::{LinkCount, LockForm, SessionLock, SharedCount, StateGuard, StateLock};
 #[cfg(wz_round)]
 use crate::round::RoundGate;
 #[cfg(wz_round)]
@@ -4471,7 +4469,7 @@ type LinkHandle<C, D> = SessionHandle<C, D, SessionLock>;
 fn _a_link_session_lends_its_values_unlocked<C: ClockSource>(
     held: <SessionLock as wz_runtime_coop::sync::LockKind>::Mutex<u8>,
     _runtime: core::marker::PhantomData<LinkRuntime<C, dyn wz_session_core::link::BoxedLinkDriver>>,
-) -> wz_runtime_coop::sync::OwnerHeld<u8, UnderCoreLock> {
+) -> wz_runtime_coop::sync::OwnerHeld<u8, crate::form::UnderCoreLock> {
     held
 }
 
@@ -11077,8 +11075,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // each group's among them.
         let (wire, entropy, rooms_at) = written.and_then(|()| {
             // A heap with no room for the source's cell is memory the open cannot be given.
-            let mut entropy =
-                SessionEntropy::<SharedCount>::try_held(entropy).map_err(heap_refused)?;
+            let mut entropy = SessionEntropy::<SharedCount>::try_held_by::<SessionLock>(entropy)
+                .map_err(heap_refused)?;
             let wire = session_zid(&config, &policy, &lent.transport.endpoints, &mut entropy)?;
             #[cfg(not(wz_on_use))]
             let rooms_at = lent
@@ -11217,11 +11215,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let (runtime, local) = tables
             .made(clock.clone())
             .ok_or_else(|| heap_refused(tables.rows().reserved_bytes()))?;
-        // SAFETY: the runtime is the session's alone: it and its local set go into the `Core` made
-        // below and into no other value, the opening frame owns them until the `Core` is behind
-        // its `CoreLock`, and from then on every spawn, pass and handle of its tasks is reached
-        // under that lock (`UnderCoreLock`'s `ConfinedOwner`); this handle is dropped here.
-        unsafe { runtime.confine_tasks::<UnderCoreLock>() };
+        // The runtime is the session's alone: it and its local set go into the `Core` made below
+        // and into no other value, the opening frame owns them until the `Core` is behind its
+        // `CoreLock`, and from then on every spawn, pass and handle of its tasks is reached under
+        // that lock (`UnderCoreLock`'s `ConfinedOwner`). That is the contract a host build states
+        // for the runtime's cells by selecting its `single-context` (`std`, `host-sys`), so they
+        // take no lock of the process.
         let session_time = CoopTime::new(&runtime);
         // The ports go to the links first: their book is the heap's, the open's last refusal, and
         // the lend holds none of them (`PortsLent`).
@@ -12172,7 +12171,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     }
 
     /// Run `f` on the session's local set under the session's lock, for a test that spawns a
-    /// task of the session's: the runtime is confined to that lock (`confine_tasks`), so the set
+    /// task of the session's: the runtime's cells are reached under that lock (its
+    /// `single-context`), so the set
     /// is used under it and a handle of it taken out is used only once the engine has gone. A
     /// session whose read steps each face where it lies runs no link as a task.
     // Its one reader is `tests::admission_heap`, compiled with the link admission.
