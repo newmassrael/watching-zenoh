@@ -735,7 +735,9 @@ declarations-synced-event = [
 # `auto_start_admin_space` flag of the open options. Upstream refuses the switch without
 # `Z_FEATURE_QUERYABLE` (`vendor/zenoh-pico/CMakeLists.txt` @
 # `if(Z_FEATURE_ADMIN_SPACE AND NOT Z_FEATURE_QUERYABLE)`), so it implies `queryable`, and
-# forces it off without the unstable API, so it implies `unstable-api`.
+# forces it off without the unstable API, so it implies `unstable-api`. A layout switch: the open
+# options a program allocates gain `auto_start_admin_space`, so the stamp names it (`src/revision.rs`,
+# `admin_space`) and a build with it is an arm of its own (`configs/profiles/host-peer-ext-admin.conf`).
 admin-space = [
     "queryable",
     "unstable-api",
@@ -788,11 +790,11 @@ config-policy = [
 tables-on-use = ["wz-capi-coop?/tables-on-use"]
 # `conformance-digest`: `zext_conformance_digest`, the digest of the configuration the library
 # was built with (`src/conformance.rs`). wz's own: on in a build that names nothing and in a
-# package that ships a build statement (the host-peer-ext preset), off in the zenoh-pico preset.
+# package that ships a build statement (the host-peer-ext-admin preset), off in the zenoh-pico preset.
 conformance-digest = ["wz-capi-core?/conformance-digest"]
 # `device-requires`: `zext_config_device_requires`, the door that answers what an open of a
 # config would ask of the operating system (`src/device_requires.rs`). wz's own, which zenoh-pico
-# has not: on in a build that names nothing and in the host-peer-ext preset, off in the zenoh-pico
+# has not: on in a build that names nothing and in the host-peer-ext-admin preset, off in the zenoh-pico
 # preset. Part of the unstable surface, so it implies `unstable-api`, which alone is pico's
 # unstable API and carries no door of wz's. Either engine's open is read by it, so it selects
 # neither.
@@ -1060,7 +1062,7 @@ open-declared = ["wz-capi-core?/open-declared"]
 # (`wz-capi-coop`'s `link-peer`); the tokio engine answers the doors unsupported.
 link-peer = ["wz-capi-core?/link-peer", "wz-capi-coop?/link-peer", "wz-session-core/link-peer"]
 # wz's own doors that zenoh-pico has no switch for, each its own feature so a build made as
-# zenoh-pico is links none of them (the release's twin, `configs/profiles/host-peer.conf`): on in a
+# zenoh-pico is links none of them (the release's twin, `configs/profiles/host-peer-admin.conf`): on in a
 # build that names nothing, which has had each in every build, off in the zenoh-pico preset.
 # `session-step`: `zext_session_step` and `zext_session_step_report`, a step of a session the
 # program runs on its own cycle, which the read task does not need.

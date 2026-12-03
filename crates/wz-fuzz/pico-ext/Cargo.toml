@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 #
 # The targets of the pico C ABI's own doors (`zext_*`, fuzz_targets/), against the library as
-# the release package builds it: `wz-capi-pico` in the build `configs/profiles/host-peer-ext.conf`
+# the release package builds it: `wz-capi-pico` in the build `configs/profiles/host-peer-ext-admin.conf`
 # resolves to. A package of its own so the features cargo unifies for it are that build's alone
 # (../README.md).
 #

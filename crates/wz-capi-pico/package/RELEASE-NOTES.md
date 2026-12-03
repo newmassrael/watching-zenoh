@@ -14,8 +14,9 @@ SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
   multi-threaded arm, the unstable API, publication and subscription, queries and queryables,
   liveliness, scouting, unicast and multicast transports over tcp and udp, the advanced publisher
   and subscriber, and connectivity events.
-- The library's own extension doors of the build's profile, `host-peer-ext`: a transport the program supplies;
-  the policies and limits of a session chosen when it opens, by a configuration document;
+- The library's own extension doors of the build's profile, `host-peer-ext-admin`: a transport
+  the program supplies; the policies and limits of a session chosen when it opens, by a
+  configuration document;
   end-to-end protection, its receiving judge and a judge per sender; supervision of periodic
   streams; message instances; the message catalog; the replay cache and the declaration watch;
   key ids shared by every node of a deployment; and a time base the program supplies, whose time

@@ -55,7 +55,7 @@ Only the maintainer pushes a tag.
    Or, for a tag already pushed, dispatch the Release workflow with `tag` set to it
    (`gh workflow run release.yml -f tag=v0.1.0`).
 3. Wait for the run. When it is green, the draft release of the tag carries, for each of the two
-   packages, `wz-capi-pico-<version>-host-peer-ext-windows-<arch>-nostd-<commit>.zip` and its
+   packages, `wz-capi-pico-<version>-host-peer-ext-admin-windows-<arch>-nostd-<commit>.zip` and its
    `.zip.sha256`, and one `SHA256SUMS` naming the two. `<commit>` is the first ten digits of the
    tagged commit.
 4. Read the draft and publish it. The release job makes a draft on purpose: publishing is the

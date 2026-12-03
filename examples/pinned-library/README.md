@@ -16,7 +16,7 @@ wz=$(cargo metadata --format-version 1 --manifest-path Cargo.toml \
      | python3 -c 'import json, pathlib, sys; m = json.load(sys.stdin); print(next(pathlib.Path(p["manifest_path"]).parents[2] for p in m["packages"] if p["name"] == "wz-capi-pico"))')
 python3 "$wz/scripts/lib/capi_library_build.py" --print --manifest-path Cargo.toml \
     --crate wz-example-pinned-library --target x86_64-unknown-linux-gnu \
-    "$wz/configs/profiles/host-peer-ext.conf" > build.txt
+    "$wz/configs/profiles/host-peer-ext-admin.conf" > build.txt
 env $(tail -n +2 build.txt) sh -c "$(head -n 1 build.txt)"
 ```
 
@@ -28,7 +28,7 @@ presets' limits and policies, which the build reads from its environment.
 The Windows package of the library is wz's packager with this crate named:
 
 ```sh
-python "$wz/scripts/lib/pico_windows_package.py" --build OUT --profile host-peer-ext \
+python "$wz/scripts/lib/pico_windows_package.py" --build OUT --profile host-peer-ext-admin \
     --library pinned_pico --crate wz-example-pinned-library --manifest-path Cargo.toml --form single
 ```
 

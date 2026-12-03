@@ -10,7 +10,7 @@ own surface and to the lanes it cites.
 ## What it holds
 
 The owner's release criteria of 2026-11-23 for the Windows DLL (no_std, no heap after open,
-os-host, the one library of the package profile host-peer-ext) ask for a run of every zenoh-pico
+os-host, the one library of the package profile host-peer-ext-admin) ask for a run of every zenoh-pico
 feature on that DLL and production evidence for every door zenoh-pico does not have.
 `docs/release-proof-pico-windows.md` is the ledger of that evidence: for every public function,
 build switch, example and test of zenoh-pico at the pin, and every `zext_*` door, the lanes that
@@ -27,7 +27,7 @@ than the tree does:
   claim every `zext_*` function `zext.h` declares, every `#if` arm kept.
 * LANES. Every source file and workflow job a lane names exists, every program pattern matches a
   file, and `release form` is `yes` exactly when the host is Windows, the form `nostd` and the
-  profile `host-peer-ext`.
+  profile `host-peer-ext-admin`.
 * STATUSES. `proven`, `observed`, `unproven` and `none` are derived from the cited lanes (a gated
   lane of the release form, one that is not gated, lanes of other forms only, no lane) and a row
   stating another is refused. A lane cited on an API row names one of the row's names in its
@@ -94,7 +94,7 @@ ROW_SHAPE = {"api": r"A\d{2}", "criteria": r"C\d{2}", "ext": r"E\d{2}", "work": 
 HOSTS = ("linux", "windows", "macos")
 FORMS = ("std", "nostd")
 GATED = ("gate", "observed", "manual")
-RELEASE = ("windows", "nostd", "host-peer-ext")
+RELEASE = ("windows", "nostd", "host-peer-ext-admin")
 DERIVED = ("proven", "observed", "unproven", "none")
 STATED = ("absent", "n/a")
 TEST_KINDS = ("api", "program", "internal", "script")
@@ -508,7 +508,7 @@ def fixture_tables() -> dict[str, list[list[str]]]:
         "lanes": [
             ["L01", "a lane of another form", "\x60t/a.c\x60", "\x60src/x.rs\x60", "linux", "std", "p", "gate", "no"],
             ["L02", "the release form", "\x60t/a.c\x60 \x60ex/*.c\x60", "\x60wf.yml#job1\x60", "windows", "nostd",
-             "host-peer-ext", "gate", "yes"],
+             "host-peer-ext-admin", "gate", "yes"],
             ["L03", "a lane of other names", "\x60t/b.c\x60", "\x60src/x.rs\x60", "linux", "std", "p", "observed", "no"],
         ],
         "api": [

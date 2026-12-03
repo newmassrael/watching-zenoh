@@ -14,7 +14,7 @@ pico C ABI library.
 every program is compiled with MSVC's cl of the package's width against the package's own headers
 and the import library of every library of its form, as a program of that package is, and run with
 the package's release DLL beside it. That is the release form when the package is the one a release
-ships (the one library, profile `host-peer-ext`).
+ships (the one library, profile `host-peer-ext-admin`).
 
 `--host-library` runs them on Linux against the C library built here from a registered profile
 (`wz-capi-pico-lib` over the profile's features of the ABI crate, without `std`: `os-host`, the

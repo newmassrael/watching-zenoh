@@ -13,7 +13,7 @@
 //!
 //! A tool that describes this library for a device it cannot run on reads the family, the revision
 //! and the layout arm from the artifact's bytes (`wz-abi-stamp`; `docs/target-build-contract.md`
-//! T6). The four layout values are the switches that change the size of a struct a pico program
+//! T6). The five layout values are the switches that change the size of a struct a pico program
 //! allocates, each documented where its feature is declared in `Cargo.toml`: a program links the
 //! library of the arm it compiled its header against.
 //!
@@ -79,13 +79,18 @@
 /// derived zid needs an own address the config does not name: an addition, so a program built
 /// against 7 keeps working and one built against 8 may test for the new code.
 ///
-/// It moved to 9 with the Windows release library's doors: `zext.h` named
-/// `ZEXT_ERR_KEY_OUTSIDE_SET` and `ZEXT_ERR_KEY_ROLE_UNDECLARED`, the refusals of a key a closed
-/// key set does not hold and of a key whose role was not declared, and declared the doors of
-/// options for gets and declaration watches, publication options and publisher settings, link
+/// It moved to 9 with the Windows release library's doors and the admin space's arm. `zext.h`
+/// named `ZEXT_ERR_KEY_OUTSIDE_SET` and `ZEXT_ERR_KEY_ROLE_UNDECLARED`, the refusals of a key a
+/// closed key set does not hold and of a key whose role was not declared, and declared the doors
+/// of options for gets and declaration watches, publication options and publisher settings, link
 /// sets and their reads, put retry, channels in program memory, link facts and peers, history
-/// storage, session regions and tasks. Each is an addition behind its own capability, so a
-/// program built against 8 keeps working and one built against 9 may call what its build carries.
+/// storage, session regions and tasks: each an addition behind its own capability, so a program
+/// built against 8 keeps working and one built against 9 may call what its build carries. And the
+/// stamp's layout took a fifth value, `admin_space`: zenoh-pico's admin space grows the open
+/// options a program allocates (`z_open_options_t` gains `auto_start_admin_space`), so a library
+/// with it and one without are two arms of the header, and a tool that reads the stamp tells them
+/// apart. No arm changed: the arm the C ABI froze on 2026-12-02 (`host-peer-ext`) keeps the admin
+/// space off, and the arm with it is a profile of its own (`host-peer-ext-admin`).
 pub const WZ_CAPI_PICO_ABI_REVISION: u32 = 9;
 
 wz_abi_stamp::stamp!(
@@ -96,6 +101,7 @@ wz_abi_stamp::stamp!(
         ("unstable_api", cfg!(feature = "unstable-api")),
         ("local_subscriber", cfg!(feature = "local-subscriber")),
         ("local_queryable", cfg!(feature = "local-queryable")),
+        ("admin_space", cfg!(feature = "admin-space")),
     ],
 );
 

@@ -289,7 +289,18 @@ CEILING_CASES = {f"pico-release-windows-{arch}": arch for arch in ARCHES}
 # for Windows, so a feature that turns only such a switch on (`tls-mbedtls`, through `link-tls`)
 # asks nothing of zenoh-pico there and is held apart as a plane of wz's own, its row the bytes it
 # and what it links statically add over the twin, against zenoh-pico's DLL without it.
-LIKE_PROFILE = "host-peer"
+LIKE_PROFILE = "host-peer-admin"
+# The profiles that are another arm of the header than a frozen profile: each is the frozen profile
+# it names with one layout switch more (a capability that changes the size of a struct a program
+# allocates, `crates/wz-capi-pico/src/revision.rs`) and nothing else. A combination of layout
+# switches a frozen arm has not is another arm, never a change of the frozen one (owner's delegated
+# ruling, 2026-12-03): the C ABI froze `host-peer` and `host-peer-ext` on 2026-12-02 without the
+# admin space, whose `auto_start_admin_space` grows the open options, so the release and its twin
+# are those two and the admin space. The selftest holds each pair to that one difference.
+LAYOUT_ARMS = {
+    "host-peer-admin": ("host-peer", "admin-space"),
+    "host-peer-ext-admin": ("host-peer-ext", "admin-space"),
+}
 # The features the release DLL has over `LIKE_PROFILE`, as both profiles resolve, in two lists, each
 # feature held apart by a row of the twin and that feature alone, as capability_cost_gate.py pairs
 # a capability with the build without it: wz's own doors (`zext_*`), each to a size budget the
@@ -2535,11 +2546,11 @@ def selftest() -> int:
     except Refusal:
         pass
     expect("the name carries version, profile, host, width and ten digits of the commit",
-           package_name("0.1.0", "host-peer-ext", "x64", "0123456789abcdef")
-           == "wz-capi-pico-0.1.0-host-peer-ext-windows-x64-nostd-0123456789")
+           package_name("0.1.0", "host-peer-ext-admin", "x64", "0123456789abcdef")
+           == "wz-capi-pico-0.1.0-host-peer-ext-admin-windows-x64-nostd-0123456789")
     expect("the two widths make two names",
-           package_name("0.1.0", "host-peer-ext", "x86", "0123456789abcdef")
-           == "wz-capi-pico-0.1.0-host-peer-ext-windows-x86-nostd-0123456789")
+           package_name("0.1.0", "host-peer-ext-admin", "x86", "0123456789abcdef")
+           == "wz-capi-pico-0.1.0-host-peer-ext-admin-windows-x86-nostd-0123456789")
     expect("each width is built for its own target and compiled against with its own compiler",
            ARCHES == {"x64": ("x86_64-pc-windows-msvc", "x64"), "x86": ("i686-pc-windows-msvc", "x86")})
     expect("a manifest's target names its width",
@@ -2554,7 +2565,7 @@ def selftest() -> int:
            '\\VC\\Auxiliary\\Build\\vcvarsall.bat" x86 > nul\r\n' in script
            and script.endswith("cl /nologo /std:c11 /DZENOH_WINDOWS /c a.c\r\n"))
     expect("a profile name is a word list, not a path",
-           PROFILE_ID_RE.match("host-peer-ext") is not None and PROFILE_ID_RE.match("../x") is None
+           PROFILE_ID_RE.match("host-peer-ext-admin") is not None and PROFILE_ID_RE.match("../x") is None
            and PROFILE_ID_RE.match("a--b") is None)
 
     tree = "\n".join([
@@ -2783,7 +2794,7 @@ def selftest() -> int:
                  "policies": [{"id": "p", "value": "on", "upstream": "off"}]}
     notes = release_notes("# Notes\n\nwritten\n", {
         "name": "n", "version": "0.1.0", "commit": "c" * 40, "tree_clean": False, "rustc": "rustc 1.0.0",
-        "target": "i686-pc-windows-msvc", "profile": "host-peer-ext", "features": ["std", "a"],
+        "target": "i686-pc-windows-msvc", "profile": "host-peer-ext-admin", "features": ["std", "a"],
         "statement": statement})
     expect("the release notes keep the written part first", notes.startswith("# Notes\n\nwritten\n\n## This build"))
     expect("the release notes name the build's target", "target `i686-pc-windows-msvc`" in notes)
@@ -2797,13 +2808,13 @@ def selftest() -> int:
            "own calls (`os-host`)" in notes)
     split_notes = release_notes("# Notes\n", {
         "name": "n", "version": "0.1.0", "commit": "c" * 40, "tree_clean": True, "rustc": "rustc 1.0.0",
-        "target": "x86_64-pc-windows-msvc", "profile": "host-peer-ext", "features": ["std"],
+        "target": "x86_64-pc-windows-msvc", "profile": "host-peer-ext-admin", "features": ["std"],
         "statement": statement, "form": "split"})
     expect("the split form's notes name both libraries",
            "`wz_capi_pico.dll`, `wz_capi_pico_ext.dll` (a program links both)" in split_notes)
     named_notes = release_notes("# Notes\n", {
         "name": "n", "version": "0.1.0", "commit": "c" * 40, "tree_clean": True, "rustc": "rustc 1.0.0",
-        "target": "x86_64-pc-windows-msvc", "profile": "host-peer-ext", "features": ["std"],
+        "target": "x86_64-pc-windows-msvc", "profile": "host-peer-ext-admin", "features": ["std"],
         "statement": statement, "form": "single", "libraries": ("pinned_pico",)})
     expect("a package of another name's notes name its library and not wz's",
            "- Form: one library, `pinned_pico.dll`" in named_notes
@@ -2846,7 +2857,7 @@ def selftest() -> int:
         except Refusal:
             expect(f"{bad_manifest} is refused", True)
     expect("a profile's notes name its profile, and a build without the digest's door says it has none",
-           "- Profile: `host-peer-ext`" in notes and "configs/" not in notes
+           "- Profile: `host-peer-ext-admin`" in notes and "configs/" not in notes
            and "(the build has no `zext_conformance_digest()`)" in notes and "- Preset:" not in notes)
     preset_notes = release_notes("# Notes\n", {
         "name": "n", "version": "0.1.0", "commit": "c" * 40, "tree_clean": True, "rustc": "rustc 1.0.0",
@@ -2948,18 +2959,18 @@ def selftest() -> int:
            package_name("0.1.0", preset_word("zenoh-pico"), "x64", "0123456789abc")
            == "wz-capi-pico-0.1.0-zenoh-pico-preset-windows-x64-nostd-0123456789")
     expect("a manifest of a profile states no preset, and one of a preset no profile",
-           manifest_preset({"profile": "host-peer-ext", "preset": None}) is None
-           and manifest_preset({"profile": "host-peer-ext"}) is None
+           manifest_preset({"profile": "host-peer-ext-admin", "preset": None}) is None
+           and manifest_preset({"profile": "host-peer-ext-admin"}) is None
            and manifest_preset({"profile": None, "preset": "zenoh-pico"}) == "zenoh-pico")
     expect("a package's name gives its build the profile, or the preset's word",
-           build_word({"profile": "host-peer-ext", "preset": None}) == "host-peer-ext"
+           build_word({"profile": "host-peer-ext-admin", "preset": None}) == "host-peer-ext-admin"
            and build_word({"profile": None, "preset": "zenoh-pico"}) == "zenoh-pico-preset"
            and build_word({"profile": None, "preset": "zenoh-pico", "with": ["udp-listen"]})
            == "zenoh-pico-preset-with-udp-listen")
     expect("a manifest's added features are a list of distinct names on a preset, none when absent",
            manifest_with({"profile": None, "preset": "zenoh-pico"}) == []
            and manifest_with({"profile": None, "preset": "zenoh-pico", "with": ["udp-listen"]}) == ["udp-listen"])
-    for manifest in ({"profile": "host-peer-ext", "preset": None, "with": ["udp-listen"]},
+    for manifest in ({"profile": "host-peer-ext-admin", "preset": None, "with": ["udp-listen"]},
                      {"profile": None, "preset": "zenoh-pico", "with": "udp-listen"},
                      {"profile": None, "preset": "zenoh-pico", "with": ["a", "a"]},
                      {"profile": None, "preset": "zenoh-pico", "with": [""]}):
@@ -2979,7 +2990,7 @@ def selftest() -> int:
         except Refusal:
             pass
     for manifest, word in (({}, "neither"), ({"profile": "../x"}, "neither"),
-                           ({"profile": "host-peer-ext", "preset": "zenoh-pico"}, "a build is one"),
+                           ({"profile": "host-peer-ext-admin", "preset": "zenoh-pico"}, "a build is one"),
                            ({"profile": None, "preset": "zenoh-c"}, "zenoh-c")):
         try:
             manifest_preset(manifest)
@@ -3496,6 +3507,18 @@ def selftest() -> int:
         twin_decl = wz_config.load_decl()
         twin_table = wz_config.manifest_features(wz_config.MANIFESTS["pico"])
         twin = library_features(resolve_profile(twin_decl, LIKE_PROFILE)["features"], twin_table)
+        # Each layout arm is its frozen profile and its one layout switch: the features differ by
+        # that switch and what it implies alone, and the limits and policies not at all.
+        for arm, (frozen, switch) in LAYOUT_ARMS.items():
+            arm_plan, frozen_plan = resolve_profile(twin_decl, arm), resolve_profile(twin_decl, frozen)
+            added = set(arm_plan["features"]) - set(frozen_plan["features"])
+            expect(f"{arm} is {frozen} and {switch}, and nothing else",
+                   switch in added
+                   and added <= wz_config.closure(twin_decl["caps"], {switch})
+                   and set(frozen_plan["features"]) <= set(arm_plan["features"])
+                   and arm_plan["env"] == frozen_plan["env"])
+        expect("the release and its twin are layout arms of the frozen pair",
+               {LIKE_PROFILE, wz_config.PACKAGE_PICO_PROFILE.stem} <= set(LAYOUT_ARMS))
         release_plan = resolve_profile(twin_decl, wz_config.PACKAGE_PICO_PROFILE.stem)
         release_features = library_features(release_plan["features"], twin_table)
         # The config.h each width's package ships is rendered for that width's platform: a switch

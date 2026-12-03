@@ -110,7 +110,7 @@ runs:
           echo "pico library Windows package: \`with\` adds features to a preset, and no preset is named" >&2
           exit 1
         else
-          built_as=(--profile host-peer-ext)
+          built_as=(--profile host-peer-ext-admin)
         fi
         python scripts/lib/pico_windows_package.py --build "$WZ_PACKAGE_OUT" "${built_as[@]}" --arch "$WZ_PACKAGE_ARCH" --form "$WZ_PACKAGE_FORM" "${named[@]}"
 

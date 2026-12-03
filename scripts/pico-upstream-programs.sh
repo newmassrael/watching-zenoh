@@ -9,7 +9,7 @@
 #
 #   scripts/pico-upstream-programs.sh [<profile>] [-- <runner options>]
 #
-# <profile> is a registered profile (configs/profiles/), `host-peer-ext` when none is given: the
+# <profile> is a registered profile (configs/profiles/), `host-peer-ext-admin` when none is given: the
 # one the release package is built from. The runner options are those of
 # scripts/lib/pico_upstream_programs.py (`--sets tests,c11`, `--sets scripts` for zenoh-pico's
 # test scripts alone, `--only c11/z_sub`, `--no-control`).
@@ -25,7 +25,7 @@ set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
-profile="host-peer-ext"
+profile="host-peer-ext-admin"
 if [ "$#" -gt 0 ] && [ "$1" != "--" ]; then
     profile="$1"
     shift
