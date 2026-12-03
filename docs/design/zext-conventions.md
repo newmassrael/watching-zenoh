@@ -573,7 +573,11 @@ then a union of per-kind structs.
 
 **Rule.** Every struct is laid out with no compiler-inserted padding, on
 every target the ABI names. A gap is an explicit `reserved_*` member, which
-the program must set to zero. The gate checks this (G2).
+the program must set to zero, and a door refuses a struct handed to it with a
+reserved byte set (`ZEXT_ERR_UNSUPPORTED`), so a later revision that gives
+the byte a meaning never reads an old program's garbage as a request. The gate
+checks the layout (G2), and `pico_option_field_reader_gate.py` that every
+reserved member of an options struct is read.
 
 **Rationale.** Implicit padding differs between targets and carries stack
 garbage across the boundary. An explicit member can later become a field.
