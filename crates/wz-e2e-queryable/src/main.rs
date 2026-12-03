@@ -54,8 +54,8 @@ fn main() -> ExitCode {
                         log::info!(
                             "{BINARY}: QUERYABLE FIRED pattern='{}' rid={} keyexpr='{}' reply='{}'",
                             pattern_for_callback,
-                            query.rid(),
-                            query.keyexpr(),
+                            query.rid,
+                            query.keyexpr,
                             reply,
                         );
                     },

@@ -28,7 +28,7 @@ use std::net::{IpAddr, SocketAddr};
 
 use wz_link_lwip::tcp::{LwipTcpListener, TcpSocketPool};
 use wz_link_lwip::LwipLink;
-use wz_runtime_coop::ip_stack::IpDriver;
+use wz_runtime_coop::link_body::LinkBody;
 use wz_runtime_coop::session_drive::{
     Accept, Locator, PumpSlots, SessionDriveConfig, SessionRole, SlotStack,
 };
@@ -40,6 +40,7 @@ use wz_session_core::byte_cells::{ByteCells, ByteSource};
 use wz_session_core::close_reason::CloseReason;
 use wz_session_core::driver_loop::IterationEvent;
 use wz_session_core::entropy::EntropyUnavailable;
+use wz_session_core::link::BoxedLinkDriver;
 use wz_session_core::session_init_params::{cookie_bytes, SessionInitParams};
 use wz_session_core::session_slot::SessionSlots;
 use wz_session_core::session_timeouts::SessionTimeouts;
@@ -269,7 +270,7 @@ fn a_session_opens_over_ws_between_slot_nodes_and_costs_the_heap_nothing() {
         .with(|accepted| accepted.borrow_mut().take())
         .expect("the acceptor answered the dial's request");
     assert!(
-        matches!(driver, IpDriver::Ws(_)),
+        matches!(driver, LinkBody::Stream(_)) && !driver.batch_length_prefixed(),
         "the accepted link is a WebSocket's"
     );
     SERVER.with(|server| {
@@ -381,7 +382,7 @@ fn a_full_handshake_table_leaves_the_next_connection_queued_on_the_port() {
             }
         }
         let answered = answered.expect("the acceptor answered the request");
-        assert!(matches!(answered, IpDriver::Ws(_)));
+        assert!(matches!(answered, LinkBody::Stream(_)) && !answered.batch_length_prefixed());
         assert_eq!(
             QUEUE_LISTENER.waiting(),
             1,

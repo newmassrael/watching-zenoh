@@ -500,7 +500,7 @@ switchboard = ["wz-runtime-tokio?/switchboard", "wz-runtime-coop?/switchboard"]
 # ----- domain: query (10 atomic, 10 active / 0 reserved) -----
 # R311cj — query-attachment + -selector-parameters + -reply-err wire-up.
 # query-source-info is a full send+receive vertical (R311ia receive: the
-# queryable-side QueryView::source_info projection of the inbound Query
+# queryable-side QueryRef::source_info projection of the inbound Query
 # body source-info ext, id 0x01 ENC_ZBUF, shared codec with the Push
 # path; R311ib send: QueryOptions::with_source_info stamps it on the
 # outbound Query body ext-chain).

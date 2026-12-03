@@ -35,9 +35,7 @@ use wz_session_core::lifecycle_query::{
     count_links_over, order_close_over, Answered, CloseOrder, CloseVerdict, LifecycleQueries,
     RefusedReason, SessionDirectory, SessionLinks, SessionTarget, StatusVerdict,
 };
-use wz_session_core::query_sink::{
-    AnswerParts, BorrowedQuery, ErrParts, ProvenQuery, QueryView, ReplyError, ReplyOut,
-};
+use wz_session_core::query_sink::{AnswerParts, ErrParts, QueryRef, ReplyError, ReplyOut};
 use wz_session_core::sample::QosLevel;
 
 const NODE: &str = "a1b2";
@@ -134,18 +132,8 @@ impl ReplyOut for Recorder {
     }
 }
 
-fn query(keyexpr: &str) -> impl QueryView + '_ {
-    BorrowedQuery {
-        keyexpr,
-        parameters: None,
-        attachment: None,
-        source_info: None,
-        payload: None,
-        encoding: None,
-        rid: 1,
-        is_local: false,
-        qos: QosLevel::DEFAULT,
-    }
+fn query(keyexpr: &str) -> QueryRef<'_> {
+    QueryRef::new(1, keyexpr, QosLevel::DEFAULT)
 }
 
 fn node(
@@ -173,11 +161,9 @@ fn ask(
     key: &str,
 ) -> (Answered, Vec<String>) {
     let mut out = Recorder::default();
-    let view = query(key);
-    let proven = ProvenQuery {
-        inner: &view,
-        peer: wz_session_core::credential_identity::zid_from_key_text(COMMANDER),
-        encoding: None,
+    let proven = QueryRef {
+        requester: wz_session_core::credential_identity::zid_from_key_text(COMMANDER),
+        ..query(key)
     };
     let answered = node.answer(&proven, &mut out);
     let bodies = out

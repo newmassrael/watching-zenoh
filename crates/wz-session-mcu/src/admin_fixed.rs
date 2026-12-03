@@ -52,7 +52,7 @@ use wz_session_core::lifecycle_wire::VerbKey;
 use wz_session_core::lifecycle_wire::{write_verb_list, OpenKey, OPEN_VERB};
 use wz_session_core::locality::Locality;
 use wz_session_core::query::QueryableRegistry;
-use wz_session_core::query_sink::{FnQuerySink, QueryView, ReplyOut};
+use wz_session_core::query_sink::{FnQuerySink, QueryRef, ReplyOut};
 use wz_session_core::registry_error::RegisterError;
 use wz_session_core::slot_observer::{NoSink, ObserverSinks, RegistryTables};
 use wz_session_core::text_out::{FixedText, TextOut};
@@ -106,7 +106,7 @@ pub trait InBand: Sync + 'static {
     fn serve<const BODY: usize>(
         &self,
         arena: &mut AdminReplyArena<BODY>,
-        query: &dyn QueryView,
+        query: &QueryRef<'_>,
         out: &mut dyn ReplyOut,
         zid_hex: &str,
         whatami: &str,
@@ -119,7 +119,7 @@ impl<O: NodeOpening + Sync + 'static> InBand for O {
     fn serve<const BODY: usize>(
         &self,
         arena: &mut AdminReplyArena<BODY>,
-        query: &dyn QueryView,
+        query: &QueryRef<'_>,
         out: &mut dyn ReplyOut,
         zid_hex: &str,
         whatami: &str,
@@ -137,7 +137,7 @@ impl<O: NodeOpening + Sync + 'static> InBand for O {
 /// verifier before the monitor judges it (decision D17). Verbs given no verifier, and every build
 /// without `sealed-commands`, refuse such a query by name ([`SealRefused::NotVerified`]) and never
 /// judge it as the commander of the link it came over. A query with no attachment is judged for
-/// whom the link's key proved ([`QueryView::requester`], decision D12).
+/// whom the link's key proved ([`QueryRef::requester`], decision D12).
 ///
 /// The verifier comes with the key of the node's zid ([`SealHost`]): every reply to a sealed
 /// command whose signature verified (a verdict, the monitor's refusal, another request, a replay,
@@ -210,7 +210,7 @@ impl<N: wz_session_core::lifecycle_node::LifecycleNode + ?Sized> InBandVerbs<N> 
     fn serve_in<const BODY: usize>(
         &self,
         arena: &mut AdminReplyArena<BODY>,
-        query: &dyn QueryView,
+        query: &QueryRef<'_>,
         out: &mut dyn ReplyOut,
         zid_hex: &str,
         whatami: &str,
@@ -225,7 +225,7 @@ impl<N: wz_session_core::lifecycle_node::LifecycleNode + Sync + 'static> InBand 
     fn serve<const BODY: usize>(
         &self,
         arena: &mut AdminReplyArena<BODY>,
-        query: &dyn QueryView,
+        query: &QueryRef<'_>,
         out: &mut dyn ReplyOut,
         zid_hex: &str,
         whatami: &str,
@@ -672,7 +672,7 @@ impl<const BODY: usize, const SESSIONS: usize, O: InBand> ObserverSinks
 #[inline(never)]
 fn serve_open<const BODY: usize, O: NodeOpening>(
     arena: &mut AdminReplyArena<BODY>,
-    query: &dyn QueryView,
+    query: &QueryRef<'_>,
     out: &mut dyn ReplyOut,
     zid_hex: &str,
     whatami: &str,
@@ -688,7 +688,7 @@ fn serve_open<const BODY: usize, O: NodeOpening>(
         AdminLegEncoding::Json,
         |body| write_verb_list(body, &[OPEN_VERB]),
     );
-    let key = query.keyexpr();
+    let key = query.keyexpr;
     let Some(parsed) = OpenKey::parse(key) else {
         return;
     };
@@ -697,7 +697,7 @@ fn serve_open<const BODY: usize, O: NodeOpening>(
     }
     // A node that binds only the open verb verifies no sealed command: a query that carries one is
     // refused by name and never judged as the link's commander (decision D17).
-    if query.attachment().is_some() {
+    if query.attachment.is_some() {
         if let Some(tail) = node_key_tail(key, zid_hex, whatami) {
             let _ = arena.serve_leg(
                 query,
@@ -712,7 +712,7 @@ fn serve_open<const BODY: usize, O: NodeOpening>(
         return;
     }
     // The commander is whom the link's key proved asks, or nobody shown (decision D12).
-    let requester = query.requester();
+    let requester = query.requester;
     let verdict = open_verdict(
         opener,
         parsed.peer_zid,
@@ -752,7 +752,7 @@ fn node_key_tail<'k>(key: &'k str, zid_hex: &str, whatami: &str) -> Option<&'k s
 #[inline(never)]
 fn serve_verbs<const BODY: usize, N: wz_session_core::lifecycle_node::LifecycleNode + ?Sized>(
     arena: &mut AdminReplyArena<BODY>,
-    query: &dyn QueryView,
+    query: &QueryRef<'_>,
     out: &mut dyn ReplyOut,
     zid_hex: &str,
     whatami: &str,
@@ -789,7 +789,7 @@ fn serve_verbs<const BODY: usize, N: wz_session_core::lifecycle_node::LifecycleN
             write_verb_list(body, bound.get(..count).unwrap_or_default());
         },
     );
-    let key = query.keyexpr();
+    let key = query.keyexpr;
     let Some(parsed) = VerbKey::parse(key) else {
         return;
     };
@@ -798,7 +798,7 @@ fn serve_verbs<const BODY: usize, N: wz_session_core::lifecycle_node::LifecycleN
     }
     let peer = parsed.peer_zid;
     // The commander is whom the link's key proved asks, or nobody shown (decision D12).
-    let requester = query.requester();
+    let requester = query.requester;
     // A verb the build did not compile in is no query of this node's: nothing is replied, as for a
     // node that binds no opener.
     let (verb, command) = match parsed.verb {
@@ -836,11 +836,7 @@ fn serve_verbs<const BODY: usize, N: wz_session_core::lifecycle_node::LifecycleN
     // permit (decision D17); one that fails is refused by name and never judged as the link's.
     // Whatever a command whose signature verified is answered, the answer is sealed to it
     // (decision D21); a command refused before is answered plain, with no echo and no counter.
-    match claim_bound(
-        query.attachment(),
-        &command,
-        seal.map(|host| host.verifier()),
-    ) {
+    match claim_bound(query.attachment, &command, seal.map(|host| host.verifier())) {
         BoundClaim::Channel => {
             let _ = arena.serve_leg(
                 query,
@@ -911,7 +907,7 @@ fn serve_verbs<const BODY: usize, N: wz_session_core::lifecycle_node::LifecycleN
 #[allow(clippy::too_many_arguments)]
 fn serve_sealed<const BODY: usize>(
     arena: &mut AdminReplyArena<BODY>,
-    query: &dyn QueryView,
+    query: &QueryRef<'_>,
     out: &mut dyn ReplyOut,
     zid_hex: &str,
     whatami: &str,
@@ -1062,7 +1058,7 @@ pub enum VerbNameRefused {
 /// admin node's.
 ///
 /// The commander of every verb is whom the key of the link the query arrived on proved
-/// ([`QueryView::requester`], decision D12): the router's when the query came through one, the
+/// ([`QueryRef::requester`], decision D12): the router's when the query came through one, the
 /// asking node's own only on a secure session it holds with this node. A grant names a zid, so it
 /// takes effect for the link that proves that zid, and for no node behind it.
 #[cfg(feature = "client-verbs")]
@@ -1127,7 +1123,7 @@ impl<N: wz_session_core::lifecycle_node::LifecycleNode + ?Sized> InBandVerbs<N> 
     /// Answer one query that reached the verbs' queryable: the capability document and the verb
     /// the key names, for the commander the link or a sealed command proved. Nothing before the
     /// verbs are named.
-    pub fn answer(&self, query: &dyn QueryView, out: &mut dyn ReplyOut) {
+    pub fn answer(&self, query: &QueryRef<'_>, out: &mut dyn ReplyOut) {
         let Some((zid_hex, whatami)) = self.named() else {
             return;
         };
@@ -1381,7 +1377,7 @@ where
 /// One admin GET, answered from the node's status in the host's arena.
 fn answer_admin_query<const BODY: usize, const SESSIONS: usize, O: InBand>(
     held: &mut AdminQueryState<BODY, SESSIONS, O>,
-    query: &dyn QueryView,
+    query: &QueryRef<'_>,
     out: &mut dyn ReplyOut,
 ) {
     let identity = &held.identity;
@@ -1486,9 +1482,7 @@ mod sealed_tests {
     use wz_session_core::lifecycle_wire::{
         CloseOrder, MachineReport, OpenMode, OpenOutcome, SessionLinks,
     };
-    use wz_session_core::query_sink::{
-        AnswerParts, BorrowedQuery, ErrParts, ProvenQuery, ReplyError,
-    };
+    use wz_session_core::query_sink::{AnswerParts, ErrParts, QueryRef, ReplyError};
     use wz_session_core::sample::QosLevel;
     use wz_session_core::sealed_command::seal::{self, Echo};
     use wz_session_core::sealed_command::witness::{DigestEs256, DigestSigner};
@@ -1648,25 +1642,17 @@ mod sealed_tests {
     /// `serve`: the one reply staged.
     fn answered(
         attachment: Option<&[u8]>,
-        serve: impl FnOnce(&mut AdminReplyArena<1024>, &dyn QueryView, &mut Bodies, &str),
+        serve: impl FnOnce(&mut AdminReplyArena<1024>, &QueryRef<'_>, &mut Bodies, &str),
     ) -> Staged {
         let me = me();
         let key = std::format!("@/{me}/peer/session/close/{PEER}");
-        let view = BorrowedQuery {
-            keyexpr: &key,
-            parameters: None,
+        let view = QueryRef {
             attachment,
-            source_info: None,
-            payload: None,
-            encoding: None,
-            rid: 1,
-            is_local: false,
-            qos: QosLevel::DEFAULT,
+            ..QueryRef::new(1, &key, QosLevel::DEFAULT)
         };
-        let proven = ProvenQuery {
-            inner: &view,
-            peer: Some(ROUTER),
-            encoding: None,
+        let proven = QueryRef {
+            requester: Some(ROUTER),
+            ..view
         };
         let mut arena: AdminReplyArena<1024> = AdminReplyArena::new();
         let mut out = Bodies::default();
@@ -1940,9 +1926,7 @@ mod one_entry_tests {
     use wz_session_core::lifecycle_wire::{
         CloseOrder, MachineReport, OpenMode, OpenOutcome, SessionLinks,
     };
-    use wz_session_core::query_sink::{
-        AnswerParts, BorrowedQuery, ErrParts, ProvenQuery, ReplyError,
-    };
+    use wz_session_core::query_sink::{AnswerParts, ErrParts, QueryRef, ReplyError};
     use wz_session_core::sample::QosLevel;
 
     const ME: &str = "a1b2";
@@ -2017,21 +2001,13 @@ mod one_entry_tests {
     /// the door the admin queryable serves the verbs by: the document answered.
     fn close(verbs: &InBandVerbs<Granted>, attachment: Option<&[u8]>) -> String {
         let key = std::format!("@/{ME}/peer/session/close/c3d4");
-        let view = BorrowedQuery {
-            keyexpr: &key,
-            parameters: None,
+        let view = QueryRef {
             attachment,
-            source_info: None,
-            payload: None,
-            encoding: None,
-            rid: 1,
-            is_local: false,
-            qos: QosLevel::DEFAULT,
+            ..QueryRef::new(1, &key, QosLevel::DEFAULT)
         };
-        let proven = ProvenQuery {
-            inner: &view,
-            peer: Some(ROUTER),
-            encoding: None,
+        let proven = QueryRef {
+            requester: Some(ROUTER),
+            ..view
         };
         let mut arena: AdminReplyArena<1024> = AdminReplyArena::new();
         let mut out = Bodies::default();

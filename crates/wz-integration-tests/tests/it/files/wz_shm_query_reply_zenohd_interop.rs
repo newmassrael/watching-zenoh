@@ -711,7 +711,7 @@ async fn shm_get_to_wz_queryable(offer_shm: bool) -> Option<QueryableRun> {
             QueryableOptions::default(),
             move |query, _reply| {
                 seen.fetch_add(1, Ordering::SeqCst);
-                if let Some(value) = query.payload() {
+                if let Some(value) = query.payload {
                     sink.lock().expect("values").push(value.to_vec());
                 }
             },

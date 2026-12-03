@@ -18,7 +18,7 @@
 use core::ptr::NonNull;
 
 use wz_session_core::publish_options::PublishError;
-use wz_session_core::query_sink::{QueryView, ReplyOut};
+use wz_session_core::query_sink::{QueryRef, ReplyOut};
 use wz_session_core::sample::{SourceInfo, TimestampHint};
 
 use super::ring::{self, RecordRing, Room, Stamps};
@@ -211,7 +211,7 @@ impl LentCache {
     /// let go of answers nothing.
     pub fn answer<F: TimeFilter>(
         &self,
-        view: &dyn QueryView,
+        view: &QueryRef<'_>,
         out: &mut dyn ReplyOut,
         now_ntp64: u64,
         filter: &F,

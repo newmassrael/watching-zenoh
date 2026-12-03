@@ -72,7 +72,7 @@ use wz_session_core::group_membership::{
 use wz_session_core::link::SessionRuntime;
 use wz_session_core::locality::Locality;
 use wz_session_core::qos::Priority;
-use wz_session_core::query_sink::{QueryView, ReplyOut};
+use wz_session_core::query_sink::{QueryRef, ReplyOut};
 use wz_session_core::reply_sink::ReplyView;
 use wz_session_core::sink::SampleView;
 
@@ -442,7 +442,7 @@ where
             .declare_queryable(
                 &member_keyexpr,
                 QueryableOptions::default().with_complete(true),
-                move |_view: &dyn QueryView, out: &mut dyn ReplyOut| {
+                move |_view: &QueryRef<'_>, out: &mut dyn ReplyOut| {
                     // The queryable is declared on `reply_keyexpr` itself, so
                     // every query that reaches it intersects the reply key and
                     // a refusal cannot happen. Upstream unwraps on that same
@@ -911,8 +911,8 @@ mod tests {
             .declare_queryable(
                 ghost_ke.clone(),
                 crate::session::QueryableOptions::default(),
-                move |view: &dyn QueryView, out: &mut dyn ReplyOut| {
-                    let ke = view.keyexpr().to_string();
+                move |view: &QueryRef<'_>, out: &mut dyn ReplyOut| {
+                    let ke = view.keyexpr.to_string();
                     for (mid, time) in [("m1", 100u64), ("m2", 200u64)] {
                         out.send(AnswerParts::keyed_stamped(
                             &ke,

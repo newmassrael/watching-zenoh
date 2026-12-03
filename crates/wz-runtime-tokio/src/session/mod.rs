@@ -240,21 +240,17 @@ use crate::sink::SampleView;
 // an unused import.
 #[cfg(feature = "transport-unicast")]
 use crate::query::QueryableId;
-// R311gb-3b — the queryable callback signature dispatches through the
-// model-B query seam contracts (`QueryView` inbound accessor +
-// `ReplyOut` outbound emit). Both traits are unconditional so the
+// The queryable callback is handed the query as a record (`QueryRef`)
+// and answers through `ReplyOut`. Both are unconditional so the
 // type-ungated `Session::declare_queryable{_aliased}` Result-form
-// signatures compile in any consumer-feature subset; the registry hands
-// the handler `&dyn QueryView` + `&mut dyn ReplyOut` (the reply
-// accumulator `QueryResponder` impls `ReplyOut` directly, and the
-// dispatch builds a `BorrowedQuery` for the `QueryView` —
-// R311gb-3b-cleanup).
-// R311mn (B2) — the `QueryView` / `ReplyOut` seam traits are named only by
+// signatures compile in any consumer-feature subset; the reply
+// accumulator `QueryResponder` impls `ReplyOut` directly.
+// The record and the `ReplyOut` seam are named only by
 // the `transport-unicast`-gated `declare_queryable{_aliased}` signatures
 // (and the gated `queryable` submodule via `use super::*`); gate so the
 // multicast-only build is unused-import clean.
 #[cfg(feature = "transport-unicast")]
-use crate::query_sink::{QueryView, ReplyOut};
+use crate::query_sink::{QueryRef, ReplyOut};
 // R311s — `crate::reply` is type-ungated; `ReplyHandle` is the inner
 // success value of [`Session::query`]'s `Result<ReplyHandle, ...>` and is
 // used unconditionally. R311gb-3c — the z_get `on_reply` callback now
@@ -4395,7 +4391,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Multicast> {
         &self,
         keyexpr: impl Into<String>,
         options: QueryableOptions,
-        callback: impl FnMut(&dyn QueryView, &mut dyn ReplyOut) + Send + 'static,
+        callback: impl FnMut(&QueryRef<'_>, &mut dyn ReplyOut) + Send + 'static,
     ) -> Result<Queryable<R, T>, RegisterError> {
         let keyexpr_string = keyexpr.into();
         let (cell, sink) =
@@ -7715,7 +7711,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         &self,
         keyexpr: impl Into<String>,
         options: QueryableOptions,
-        callback: impl FnMut(&dyn QueryView, &mut dyn ReplyOut) + Send + 'static,
+        callback: impl FnMut(&QueryRef<'_>, &mut dyn ReplyOut) + Send + 'static,
     ) -> Result<Queryable<R, T>, QueryableError>
     where
         // R311ow — the routed queryable's RAII `Drop` emits the
@@ -7751,7 +7747,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         &self,
         keyexpr: &str,
         options: &QueryableOptions,
-        callback: impl FnMut(&dyn QueryView, &mut dyn ReplyOut) + Send + 'static,
+        callback: impl FnMut(&QueryRef<'_>, &mut dyn ReplyOut) + Send + 'static,
     ) -> Result<(QueryableId, queryable::QueryHandlerCell<R>), RegisterError>
     where
         SessionLinkActions<R, T>: Send + Sync + 'static,
@@ -7821,7 +7817,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         &self,
         keyexpr: impl Into<String>,
         options: QueryableOptions,
-        callback: impl FnMut(&dyn QueryView, &mut dyn ReplyOut) + Send + 'static,
+        callback: impl FnMut(&QueryRef<'_>, &mut dyn ReplyOut) + Send + 'static,
     ) -> Result<QueryableRow<R>, QueryableAliasError>
     where
         SessionLinkActions<R, T>: Send + Sync + 'static,
@@ -7893,7 +7889,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         mapping_id: wz_session_core::wire_id::ExprId,
         suffix: Option<&str>,
         options: QueryableOptions,
-        callback: impl FnMut(&dyn QueryView, &mut dyn ReplyOut) + Send + 'static,
+        callback: impl FnMut(&QueryRef<'_>, &mut dyn ReplyOut) + Send + 'static,
     ) -> Result<Queryable<R, T>, QueryableAliasError>
     where
         SessionLinkActions<R, T>: Send + Sync + 'static,
@@ -8295,7 +8291,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         #[cfg(feature = "adminspace-introspection-handlers")]
         let declarations_cache = Arc::clone(&self.admin_declarations);
 
-        let handler = move |view: &dyn QueryView, out: &mut dyn ReplyOut| {
+        let handler = move |view: &QueryRef<'_>, out: &mut dyn ReplyOut| {
             // R2645 — ONE call to the source per GET, so the permit, the config
             // rendering and the registry this reply reports all come from the SAME
             // moment. Reading them through three separate closures would let a
@@ -8387,7 +8383,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
                 // the config-write host logged — an asymmetry with itself.
                 log::error!(
                     "{}",
-                    wz_admin::adminspace::denied_read_diagnostic(view.keyexpr())
+                    wz_admin::adminspace::denied_read_diagnostic(view.keyexpr)
                 );
             }
             // A peer answers the graph of its `north` region, as upstream's peer
@@ -8442,7 +8438,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         mapping_id: wz_session_core::wire_id::ExprId,
         inline_suffix: Option<&str>,
         options: QueryableOptions,
-        callback: impl FnMut(&dyn QueryView, &mut dyn ReplyOut) + Send + 'static,
+        callback: impl FnMut(&QueryRef<'_>, &mut dyn ReplyOut) + Send + 'static,
     ) -> Result<Queryable<R, T>, QueryableAliasError>
     where
         SessionLinkActions<R, T>: Send + Sync + 'static,

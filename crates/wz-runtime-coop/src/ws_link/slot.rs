@@ -27,9 +27,10 @@ use wz_session_core::session_slot::SlotDriver;
 use super::handshake::{answer_request, client_keys, read_answer, send_request, OPEN_WAIT_US};
 use super::{WsFraming, WsSource};
 use crate::ip_stack::{named, opens_ipv6, IpDriver, IpStack};
+use crate::link_body::LinkBody;
 use crate::link_storage::{RxRegion, TxRegion};
 use crate::session_drive::{Accept, Bind, DriverPump, LinkOpenError, Locator, SlotStack};
-use crate::stream_link::{StreamDial, StreamDriver, StreamFraming, StreamListen, StreamSocket};
+use crate::stream_link::{StreamDial, StreamFlow, StreamFraming, StreamListen, StreamSocket};
 use crate::udp_link::{DatagramSocket, SERVICE_WAIT_MS};
 
 /// An [`IpStack`] whose `ws/` links run over the plain streams of its own dial, timed and keyed by
@@ -121,7 +122,7 @@ where
             }
             stream.wait_readable(wait_ms(deadline.saturating_sub(now)));
         };
-        out.write(IpDriver::Ws(StreamDriver::framed(
+        out.write(LinkBody::Stream(StreamFlow::framed(
             stream,
             rx,
             held,
@@ -306,7 +307,7 @@ where
                     let Some(Handshake { stream, rx, tx, .. }) = row.take() else {
                         continue;
                     };
-                    return Ok(Some(IpDriver::Ws(StreamDriver::framed(
+                    return Ok(Some(LinkBody::Stream(StreamFlow::framed(
                         stream,
                         RxRegion::table(rx),
                         held,
