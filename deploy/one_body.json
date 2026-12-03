@@ -1,0 +1,526 @@
+{
+  "about": "The one-body table of the size cases (docs/design/d7-one-body-helpers.md, sections 6 and 7; graded by scripts/lib/capability_cost_gate.py --one-body on the library each case's build leaves with its symbols). Each row names a helper made one body, as a pattern matched whole against each code symbol's demangled name with its generic arguments taken off, and the count of bodies the case links: more than one is the helper made generic again, none where one is stated is the helper inlined back or not linked, one where none is stated is a path the preset does not use. duplicate_instantiation_bytes is the case's figure of every generic body's instances past its largest (the same names with their generic arguments taken off), which may only fall: a reading under it passes and prints the figure to commit; null is none committed yet, which fails with the reading.",
+  "schema": 1,
+  "cases": {
+    "pico-api-coop-nostd": {
+      "duplicate_instantiation_bytes": 9120,
+      "bodies": [
+        {
+          "helper": "<wz_host_sync::RawLock>::lock",
+          "count": 1,
+          "why": "the host lock taken in one body for every lock of the library"
+        },
+        {
+          "helper": "<wz_host_sync::RawLock>::unlock",
+          "count": 1,
+          "why": "the host lock let go of in one body for every lock of the library"
+        },
+        {
+          "helper": "<wz_capi_coop::engine::CoreLock>::lock_called",
+          "count": 1,
+          "why": "the session's lock taken in one body at the sites off a message's path; where threads take it; on its path the take is in line"
+        },
+        {
+          "helper": "<wz_capi_coop::engine::CoreGuard as core::ops::drop::Drop>::drop",
+          "count": 1,
+          "why": "the session's lock released in its hold's out-of-line drop, a build of threads with a listener or a group (de3e25d85d)"
+        },
+        {
+          "helper": "<wz_capi_coop::engine::ticker::Tickers>::next_due_ms",
+          "count": 1,
+          "why": "the tickers' next due weighed in one body (644fdd8fee)"
+        },
+        {
+          "helper": "<wz_session_core::multicast_dispatch::MulticastDispatcher>::find_by_src",
+          "count": 1,
+          "why": "a group member found by its source in one body (76082fd0f0)"
+        },
+        {
+          "helper": "<wz_runtime_posix::multicast::HostGroupReceive as core::ops::drop::Drop>::drop",
+          "count": 1,
+          "why": "a group's receive half let go of in one body (b62cc1f25b)"
+        },
+        {
+          "helper": "<wz_capi_port::lodge::Kept as core::ops::drop::Drop>::drop",
+          "count": 1,
+          "why": "a kept count let go of in one body (fd43386d57)"
+        },
+        {
+          "helper": "wz_session_core::slot_map::find_lent_row",
+          "count": 1,
+          "why": "the one lookup body of every table over lent columns"
+        },
+        {
+          "helper": "wz_session_core::slot_map::next_lent_row",
+          "count": 1,
+          "why": "the one walk body of every table over lent columns"
+        },
+        {
+          "helper": "<wz_session_core::slot_map::Core>::find",
+          "count": 1,
+          "why": "the slot map's core: a slot found by its place and generation, one body for every table"
+        },
+        {
+          "helper": "<wz_session_core::slot_map::Core>::take_free",
+          "count": 1,
+          "why": "the slot map's core: a free slot taken, one body for every table"
+        },
+        {
+          "helper": "<wz_session_core::slot_map::Core>::retire",
+          "count": 1,
+          "why": "the slot map's core: a row removed or retired, one body for every table"
+        },
+        {
+          "helper": "<wz_session_core::slot_map::RawSlots>::take",
+          "count": 1,
+          "why": "a slot taken apart from its rows' type, one body for every row type"
+        },
+        {
+          "helper": "<wz_session_core::slot_map::RawSlots>::remove",
+          "count": 1,
+          "why": "a slot let go of apart from its rows' type, one body for every row type"
+        },
+        {
+          "helper": "wz_session_core::slot_map::take_lent_slot",
+          "count": 1,
+          "why": "a lent table's slot taken by its rows' stride, one body for every row type"
+        },
+        {
+          "helper": "wz_session_core::slot_map::add_free_lent_slot",
+          "count": 1,
+          "why": "a lent table grown by a free slot by its rows' stride, one body for every row type"
+        },
+        {
+          "helper": "wz_session_core::bounded::take_row_erased",
+          "count": 1,
+          "why": "a lent table's next row taken by its stride (LentSeq::push), one body for every row type"
+        },
+        {
+          "helper": "wz_session_core::bounded::drop_tail_erased",
+          "count": 1,
+          "why": "a lent table cut by its stride (LentSeq::truncate), one body for every row type"
+        },
+        {
+          "helper": "wz_session_core::bounded::drop_rows",
+          "count": 1,
+          "why": "a table's rows dropped by their stride, one body for every row type"
+        },
+        {
+          "helper": "wz_session_core::bounded::remove_erased",
+          "count": 1,
+          "why": "a lent table's value moved out by its stride (LentSeq::remove), one body for every row type"
+        },
+        {
+          "helper": "wz_session_core::session_tables::wire_form",
+          "count": 1,
+          "why": "an entity's key formed for the wire in one body (c04fb82fd6)"
+        },
+        {
+          "helper": "<wz_session_core::session_zid::SessionZid>::new",
+          "count": 1,
+          "why": "a zid off the wire or the API read in one body (5b8efcf1f7)"
+        },
+        {
+          "helper": "wz_session_core::bounded::push_heap_bytes",
+          "count": 1,
+          "why": "a heap text or buffer appended to in one body (8bfeb69d00)"
+        },
+        {
+          "helper": "wz_ext_pubsub::advanced_cache::ring::record_u32",
+          "count": 1,
+          "why": "a cache record's header word read in one body (9026fe6e32)"
+        },
+        {
+          "helper": "<wz_session_core::session_tables::SessionTables>::entity_row",
+          "count": 1,
+          "why": "an entity found by its declared row in one body (e55bb20025)"
+        },
+        {
+          "helper": "<wz_session_core::reassembly_dispatch::ReassemblyDispatcher>::census",
+          "count": 1,
+          "why": "a peer's chains counted in one walk of the slots (d0efe51125)"
+        },
+        {
+          "helper": "<wz_session_core::face_table::FaceTable as wz_capi_coop::engine::registry::FaceSets>::held",
+          "count": 1,
+          "why": "a held face found by its id in one body (a5df0e101f)"
+        },
+        {
+          "helper": "<wz_session_core::face_table::FaceTable as wz_capi_coop::engine::registry::FaceSets>::each",
+          "count": 1,
+          "why": "the faces that have not departed walked in one body (a86daefe53)"
+        },
+        {
+          "helper": "wz_capi_pico::session::pico_uuid_wire",
+          "count": 1,
+          "why": "a stated session id's text read in one body (48acaa6b3f)"
+        },
+        {
+          "helper": "wz_session_core::sample::timestamp_strictly_newer",
+          "count": 1,
+          "why": "two timestamps compared in one body (f474196a89)"
+        },
+        {
+          "helper": "<wz_capi_port::ext_listeners::ExtListenerRows>::each",
+          "count": 1,
+          "why": "an owner's listeners walked in one body (753fd1a6ec)"
+        },
+        {
+          "helper": "<wz_ext_pubsub::advanced_subscriber::state::State>::parts",
+          "count": 1,
+          "why": "a subscriber state's outlet handed out in one body (dec62043ba)"
+        },
+        {
+          "helper": "<wz_ext_pubsub::advanced_cache::ring::RecordRing>::let_go",
+          "count": 1,
+          "why": "a ring record let go of in one body (c636b5abfa)"
+        },
+        {
+          "helper": "wz_capi_pico::pubsub::take_moved_bytes",
+          "count": 1,
+          "why": "moved bytes a door keeps taken in one body (9fa922017e)"
+        },
+        {
+          "helper": "wz_session_core::session_tables::release_keyexpr",
+          "count": 1,
+          "why": "a key declaration's hold released in one body (5e842e4867)"
+        },
+        {
+          "helper": "<wz_runtime_coop::faces::SiteFacts>::clear",
+          "count": 1,
+          "why": "a face place's link facts cleared in one body (70ac09f597)"
+        },
+        {
+          "helper": "<wz_session_core::session_tables::SessionTables>::end_leg",
+          "count": 1,
+          "why": "a get's leg ended in one body, whatever ends it (466b71f9f6)"
+        },
+        {
+          "helper": "<wz_session_core::face::FaceLinkRow>::of_group_peer",
+          "count": 1,
+          "why": "a group member's row made in one body (edb6b3bea9)"
+        },
+        {
+          "helper": "<wz_capi_coop::engine::reach::ReachEngine>::reach",
+          "count": 1,
+          "why": "an engine reached from its handle in one body (ca03bf8ed5)"
+        },
+        {
+          "helper": "<wz_capi_coop::engine::CoopEngine as wz_capi_port::engine::SessionEngine>::filter_key_loan",
+          "count": 1,
+          "why": "a filter's key loan found in one body (e5022df1c0)"
+        },
+        {
+          "helper": "<wz_capi_coop::engine::CoopEngine as wz_capi_port::engine::SessionEngine>::filter_facts",
+          "count": 1,
+          "why": "a filter's facts found in one body (5c16989b8b)"
+        },
+        {
+          "helper": "wz_capi_pico::matching::declare_on_filter",
+          "count": 1,
+          "why": "a matching listener declared in one body (0b9adcc59a)"
+        },
+        {
+          "helper": "<wz_capi_port::WireKey>::names_in",
+          "count": 1,
+          "why": "a key named on the wire in one body (fc8cec12fc)"
+        },
+        {
+          "helper": "<wz_capi_pico::connectivity::Delivery>::retire",
+          "count": 1,
+          "why": "a connectivity listener retired in one body (2eb1d4835b)"
+        },
+        {
+          "helper": "wz_capi_pico::connectivity::event_of_row",
+          "count": 1,
+          "why": "a connectivity event made in one body (0a5d110957)"
+        },
+        {
+          "helper": "wz_session_core::inbound::parse_fragment_in_place",
+          "count": 1,
+          "why": "a fragment's head parsed in one body (e8a6b54359)"
+        },
+        {
+          "helper": "wz_session_core::sample::decode_source_info_payload",
+          "count": 1,
+          "why": "a source info's body decoded in one body (216242fb01)"
+        },
+        {
+          "helper": "<wz_runtime_posix::multicast::HostGroupTransport as wz_runtime_coop::group_transport::GroupTransport>::close",
+          "count": 1,
+          "why": "a group transport closed in one body (83ea91e267)"
+        },
+        {
+          "helper": "<wz_capi_coop::engine::group::GroupTx>::close_link",
+          "count": 1,
+          "why": "a group's link let go of in one body (81cfe34788)"
+        },
+        {
+          "helper": "<wz_capi_pico::config::entries::ConfigEntries>::get",
+          "count": 1,
+          "why": "a config value read in one body (143ca32dc7)"
+        },
+        {
+          "helper": "<wz_session_core::link_life::UnicastLink>::init_in",
+          "count": 1,
+          "why": "a unicast link built in one body (6238343d97)"
+        },
+        {
+          "helper": "<wz_session_core::declare::remote::RemoteDeclPeer>::forget",
+          "count": 1,
+          "why": "a peer's declarations of a kind forgotten in one body (1d79c9dcac)"
+        },
+        {
+          "helper": "<wz_session_core::face_row::FaceRow>::write_face",
+          "count": 1,
+          "why": "a face's row written in one body (49cc14f019)"
+        },
+        {
+          "helper": "<wz_capi_pico::keyexpr::KeyText>::owned",
+          "count": 1,
+          "why": "a key's text copied in one body (788dbf4eb7)"
+        },
+        {
+          "helper": "wz_capi_coop::engine::group::wire_key_of",
+          "count": 1,
+          "why": "a group's told key formed in one body (c4e15bee94)"
+        },
+        {
+          "helper": "<wz_session_mcu::group_drive::stage::GroupLink as wz_runtime_coop::group_transport::GroupTransport>::close",
+          "count": 1,
+          "why": "a group link closed in one body (f95878d539)"
+        },
+        {
+          "helper": "wz_session_core::face::inline_text",
+          "count": 1,
+          "why": "a face's inline text of every bound read in one body (8625e06f2b)"
+        },
+        {
+          "helper": "<wz_session_core::multicast_dispatch::MulticastDispatcher>::take_first_departed",
+          "count": 1,
+          "why": "a departed member's declarations taken out in one cold body, the empty check in line (6572e0b9c0)"
+        },
+        {
+          "helper": "wz_capi_coop::engine::replay::tell_group",
+          "count": 1,
+          "why": "a declaration told to a group in one body (c8a602109b)"
+        },
+        {
+          "helper": "<wz_capi_coop::engine::deliveries::Active as core::ops::drop::Drop>::drop",
+          "count": 1,
+          "why": "a delivery counted out, and the deferred run by the last out, in one body (311b69351c)"
+        },
+        {
+          "helper": "wz_session_core::bounded::placed_text::push_counted",
+          "count": 1,
+          "why": "a fixed text's counted append of every capacity in one body (bc8b9b3c49)"
+        }
+      ]
+    },
+    "pico-client-coop-nostd": {
+      "duplicate_instantiation_bytes": 2416,
+      "bodies": [
+        {
+          "helper": "<wz_host_sync::RawLock>::lock",
+          "count": 1,
+          "why": "the host lock taken in one body for every lock of the library"
+        },
+        {
+          "helper": "<wz_host_sync::RawLock>::unlock",
+          "count": 1,
+          "why": "the host lock let go of in one body for every lock of the library"
+        },
+        {
+          "helper": "<wz_capi_coop::engine::CoreLock>::lock_called",
+          "count": 0,
+          "why": "on one thread the flag's take is in line at every site, smaller than a call"
+        },
+        {
+          "helper": "<wz_capi_coop::engine::CoreGuard as core::ops::drop::Drop>::drop",
+          "count": 0,
+          "why": "one thread without a listener or a group: the release alone, inline, as a call would cost more"
+        },
+        {
+          "helper": "<wz_capi_coop::engine::ticker::Tickers>::next_due_ms",
+          "count": 0,
+          "why": "without wz-capi-coop's `ticker` no ticker table is built"
+        },
+        {
+          "helper": "<wz_session_core::multicast_dispatch::MulticastDispatcher>::find_by_src",
+          "count": 0,
+          "why": "no group: the dispatcher is not linked"
+        },
+        {
+          "helper": "<wz_runtime_posix::multicast::HostGroupReceive as core::ops::drop::Drop>::drop",
+          "count": 0,
+          "why": "no group: the receive half is not linked"
+        },
+        {
+          "helper": "<wz_capi_port::lodge::Kept as core::ops::drop::Drop>::drop",
+          "count": 0,
+          "why": "without `key-anchors` a key keeps no anchor, and no count is let go of"
+        },
+        {
+          "helper": "wz_session_core::slot_map::find_lent_row",
+          "count": 1,
+          "why": "the one lookup body of every table over lent columns"
+        },
+        {
+          "helper": "wz_session_core::slot_map::next_lent_row",
+          "count": 1,
+          "why": "the one walk body of every table over lent columns"
+        },
+        {
+          "helper": "<wz_session_core::slot_map::Core>::find",
+          "count": 1,
+          "why": "the slot map's core: a slot found by its place and generation, one body for every table"
+        },
+        {
+          "helper": "<wz_session_core::slot_map::Core>::take_free",
+          "count": 1,
+          "why": "the slot map's core: a free slot taken, one body for every table"
+        },
+        {
+          "helper": "<wz_session_core::slot_map::Core>::retire",
+          "count": 1,
+          "why": "the slot map's core: a row removed or retired, one body for every table"
+        },
+        {
+          "helper": "<wz_session_core::slot_map::RawSlots>::take",
+          "count": 1,
+          "why": "a slot taken apart from its rows' type, one body for every row type"
+        },
+        {
+          "helper": "<wz_session_core::slot_map::RawSlots>::remove",
+          "count": 1,
+          "why": "a slot let go of apart from its rows' type, one body for every row type"
+        },
+        {
+          "helper": "wz_session_core::slot_map::take_lent_slot",
+          "count": 1,
+          "why": "a lent table's slot taken by its rows' stride, one body for every row type"
+        },
+        {
+          "helper": "wz_session_core::slot_map::add_free_lent_slot",
+          "count": 1,
+          "why": "a lent table grown by a free slot by its rows' stride, one body for every row type"
+        },
+        {
+          "helper": "wz_session_core::bounded::take_row_erased",
+          "count": 1,
+          "why": "a lent table's next row taken by its stride (LentSeq::push), one body for every row type"
+        },
+        {
+          "helper": "wz_session_core::bounded::drop_tail_erased",
+          "count": 1,
+          "why": "a lent table cut by its stride (LentSeq::truncate), one body for every row type"
+        },
+        {
+          "helper": "wz_session_core::bounded::drop_rows",
+          "count": 1,
+          "why": "a table's rows dropped by their stride, one body for every row type"
+        },
+        {
+          "helper": "wz_session_core::session_tables::wire_form",
+          "count": 1,
+          "why": "an entity's key formed for the wire in one body (c04fb82fd6)"
+        },
+        {
+          "helper": "<wz_session_core::session_zid::SessionZid>::new",
+          "count": 1,
+          "why": "a zid off the wire or the API read in one body (5b8efcf1f7)"
+        },
+        {
+          "helper": "wz_session_core::bounded::push_heap_bytes",
+          "count": 1,
+          "why": "a heap text or buffer appended to in one body (8bfeb69d00)"
+        },
+        {
+          "helper": "<wz_session_core::session_tables::SessionTables>::entity_row",
+          "count": 1,
+          "why": "an entity found by its declared row in one body (e55bb20025)"
+        },
+        {
+          "helper": "<wz_session_core::reassembly_dispatch::ReassemblyDispatcher>::census",
+          "count": 1,
+          "why": "a peer's chains counted in one walk of the slots (d0efe51125)"
+        },
+        {
+          "helper": "<wz_session_core::face_table::FaceTable as wz_capi_coop::engine::registry::FaceSets>::held",
+          "count": 1,
+          "why": "a held face found by its id in one body (a5df0e101f)"
+        },
+        {
+          "helper": "<wz_session_core::face_table::FaceTable as wz_capi_coop::engine::registry::FaceSets>::each",
+          "count": 1,
+          "why": "the faces that have not departed walked in one body (a86daefe53)"
+        },
+        {
+          "helper": "wz_capi_pico::session::pico_uuid_wire",
+          "count": 1,
+          "why": "a stated session id's text read in one body (48acaa6b3f)"
+        },
+        {
+          "helper": "wz_session_core::session_tables::release_keyexpr",
+          "count": 1,
+          "why": "a key declaration's hold released in one body (5e842e4867)"
+        },
+        {
+          "helper": "<wz_runtime_coop::faces::SiteFacts>::clear",
+          "count": 1,
+          "why": "a face place's link facts cleared in one body (70ac09f597)"
+        },
+        {
+          "helper": "<wz_capi_coop::engine::CoopEngine as wz_capi_port::engine::SessionEngine>::filter_key_loan",
+          "count": 1,
+          "why": "a filter's key loan found in one body (e5022df1c0)"
+        },
+        {
+          "helper": "<wz_capi_coop::engine::CoopEngine as wz_capi_port::engine::SessionEngine>::filter_facts",
+          "count": 1,
+          "why": "a filter's facts found in one body (5c16989b8b)"
+        },
+        {
+          "helper": "wz_capi_pico::matching::declare_on_filter",
+          "count": 1,
+          "why": "a matching listener declared in one body (0b9adcc59a)"
+        },
+        {
+          "helper": "<wz_capi_port::WireKey>::names_in",
+          "count": 1,
+          "why": "a key named on the wire in one body (fc8cec12fc)"
+        },
+        {
+          "helper": "wz_session_core::inbound::parse_fragment_in_place",
+          "count": 1,
+          "why": "a fragment's head parsed in one body (e8a6b54359)"
+        },
+        {
+          "helper": "<wz_capi_pico::config::entries::ConfigEntries>::get",
+          "count": 1,
+          "why": "a config value read in one body (143ca32dc7)"
+        },
+        {
+          "helper": "<wz_session_core::link_life::UnicastLink>::init_in",
+          "count": 1,
+          "why": "a unicast link built in one body (6238343d97)"
+        },
+        {
+          "helper": "<wz_session_core::declare::remote::RemoteDeclPeer>::forget",
+          "count": 1,
+          "why": "a peer's declarations of a kind forgotten in one body (1d79c9dcac)"
+        },
+        {
+          "helper": "<wz_session_core::face_row::FaceRow>::write_face",
+          "count": 1,
+          "why": "a face's row written in one body (49cc14f019)"
+        },
+        {
+          "helper": "<wz_capi_pico::keyexpr::KeyText>::owned",
+          "count": 1,
+          "why": "a key's text copied in one body (788dbf4eb7)"
+        }
+      ]
+    }
+  }
+}

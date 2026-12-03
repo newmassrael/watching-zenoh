@@ -1757,6 +1757,8 @@ impl FragmentHead<InPlaceExtChain> {
     feature = "reassembly",
     any(feature = "session-unicast", wz_group_frames)
 ))]
+// Out of line: the unicast and the group reads each inlined the head's parse.
+#[inline(never)]
 pub(crate) fn parse_fragment_in_place(
     unit: &[u8],
 ) -> Option<Result<(FragmentHead<InPlaceExtChain>, usize), InboundParseError>> {
@@ -2017,14 +2019,14 @@ fn parse_unit_into(
         #[cfg(all(feature = "alloc", feature = "codec-join"))]
         wire_const::T_MID_JOIN => {
             let mut cursor = SceCursor::new(bytes);
-            refuse_join(&mut cursor)?;
+            refuse_join(&mut cursor, None)?;
             *out = InboundFrame::Refused { mid };
             Ok(bytes.len().saturating_sub(cursor.remaining()))
         }
         #[cfg(feature = "alloc")]
         wire_const::T_MID_OAM => {
             let mut cursor = SceCursor::new(bytes);
-            refuse_oam(&mut cursor)?;
+            refuse_oam(&mut cursor, &mut crate::ext_admit::transport_read_hook(mid))?;
             *out = InboundFrame::Refused { mid };
             Ok(bytes.len().saturating_sub(cursor.remaining()))
         }
@@ -2431,13 +2433,43 @@ pub(crate) fn read_control(bytes: &[u8]) -> Result<(ControlRead<'_>, usize), Inb
             // is judged where it lies and the chain by the verdict alone.
             #[cfg(feature = "codec-join")]
             wire_const::T_MID_JOIN => {
-                refuse_join(&mut cursor)?;
+                // Shown to the one hook the header named, which a JOIN's chain is judged by.
+                #[cfg(any(
+                    feature = "codec-init-body",
+                    feature = "codec-open-body",
+                    feature = "codec-close",
+                    feature = "codec-keep-alive"
+                ))]
+                refuse_join(&mut cursor, Some(&mut hook))?;
+                #[cfg(not(any(
+                    feature = "codec-init-body",
+                    feature = "codec-open-body",
+                    feature = "codec-close",
+                    feature = "codec-keep-alive"
+                )))]
+                refuse_join(&mut cursor, None)?;
                 (ControlFacts::Refused, none, ExtAdmission::Unjudged)
             }
             // A transport OAM likewise: its encoding and its chain are judged as the decoder judges
             // them, and nothing of it is kept.
             wire_const::T_MID_OAM => {
-                refuse_oam(&mut cursor)?;
+                #[cfg(any(
+                    feature = "codec-init-body",
+                    feature = "codec-open-body",
+                    feature = "codec-close",
+                    feature = "codec-keep-alive"
+                ))]
+                refuse_oam(&mut cursor, &mut hook)?;
+                #[cfg(not(any(
+                    feature = "codec-init-body",
+                    feature = "codec-open-body",
+                    feature = "codec-close",
+                    feature = "codec-keep-alive"
+                )))]
+                refuse_oam(
+                    &mut cursor,
+                    &mut crate::ext_admit::transport_read_hook(wire_const::T_MID_OAM),
+                )?;
                 (ControlFacts::Refused, none, ExtAdmission::Unjudged)
             }
             _ => {
@@ -2479,7 +2511,7 @@ pub(crate) fn read_control(bytes: &[u8]) -> Result<(ControlRead<'_>, usize), Inb
 #[inline(never)]
 fn read_keep_alive<'a>(
     cursor: &mut SceCursor<'a>,
-    hook: &mut crate::ext_admit::ChainAdmission<'a>,
+    hook: &mut crate::ext_admit::ChainAdmission<'_, 'a>,
 ) -> Result<(), InboundParseError> {
     let mut view = TransportKeepAliveView::default();
     TransportKeepAliveView::decode_with(cursor, &mut view, hook)?;
@@ -2492,11 +2524,11 @@ fn read_keep_alive<'a>(
 /// entry the view read is lent whole (`an_entry_the_view_reads_is_lent_whole`), and the owned
 /// decode stores it on the heap, which refuses no body, so a second walk of it refuses nothing.
 #[cfg(all(feature = "alloc", feature = "codec-join"))]
-fn refuse_join(cursor: &mut SceCursor<'_>) -> Result<(), InboundParseError> {
-    use wz_codecs::transport_join::TransportJoinView;
-    let mut view = TransportJoinView::default();
-    let hook = &mut crate::ext_admit::transport_read_hook(wz_codecs::wire_const::T_MID_JOIN);
-    TransportJoinView::decode_with(cursor, &mut view, hook)?;
+fn refuse_join<'a>(
+    cursor: &mut SceCursor<'a>,
+    hook: Option<&mut crate::ext_admit::TransportReadHook<'a>>,
+) -> Result<(), InboundParseError> {
+    let view = crate::join_decode::join_at(cursor, hook)?;
     if let Err(refused) = crate::session_zid::SessionZid::new(view.body.zid.into_inner()) {
         return Err(InboundParseError::InvalidZid(refused));
     }
@@ -2507,11 +2539,13 @@ fn refuse_join(cursor: &mut SceCursor<'_>) -> Result<(), InboundParseError> {
 /// as read, the reserved encoding), keeping nothing: neither its body nor a ZBuf extension of its
 /// chain is copied. The chain's refusals are its read's, as `refuse_join`'s are.
 #[cfg(feature = "alloc")]
-fn refuse_oam(cursor: &mut SceCursor<'_>) -> Result<(), InboundParseError> {
+fn refuse_oam<'a, H: wz_codecs::transport_oam::TransportOamHook<'a>>(
+    cursor: &mut SceCursor<'a>,
+    hook: &mut H,
+) -> Result<(), InboundParseError> {
     use wz_codecs::transport_oam::{TransportOamView, TransportOamViewVariant};
-    let mut view = TransportOamView::default();
-    let hook = &mut crate::ext_admit::transport_read_hook(wz_codecs::wire_const::T_MID_OAM);
-    TransportOamView::decode_with(cursor, &mut view, hook)?;
+    // The view built as its read returns it, with no default of it made first.
+    let view = cursor.read_frame(|reader| TransportOamView::read_with(reader, hook))?;
     if matches!(view.body, TransportOamViewVariant::Default { .. }) {
         return Err(InboundParseError::ReservedEncoding);
     }
@@ -2605,7 +2639,12 @@ pub(crate) fn control_extent(bytes: &[u8]) -> Option<Result<usize, InboundParseE
         // The owned decode of an OAM is the heap profile's (`parse_unit_into`): a build without
         // one reads the id as no message, and so does the caller's fallback.
         #[cfg(feature = "alloc")]
-        wire_const::T_MID_OAM => extent_of(bytes, refuse_oam),
+        wire_const::T_MID_OAM => extent_of(bytes, |cursor| {
+            refuse_oam(
+                cursor,
+                &mut crate::ext_admit::transport_read_hook(wire_const::T_MID_OAM),
+            )
+        }),
         _ => return None,
     };
     Some(read)

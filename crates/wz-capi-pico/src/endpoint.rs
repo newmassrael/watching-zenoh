@@ -98,18 +98,21 @@ impl<'a> PicoEndpoint<'a> {
     /// link's keys are read as data: inlined with them known, or with a search for the next kept
     /// pair of its own, the compiler writes the loop out once per key the longest link has and
     /// its first pair apart from the rest.
+    ///
+    /// Generic over no sink: each place the text goes is a [`PieceSink`], so the loop is one body
+    /// whichever of them a build has.
     #[inline(never)]
-    pub(crate) fn write_text(&self, separator: &str, mut put: impl FnMut(&str)) {
-        put(self.locator);
+    pub(crate) fn write_text(&self, separator: &str, sink: &mut PieceSink<'_, '_>) {
+        sink.put(self.locator);
         let mut before = separator;
         for (at, &key) in self.keys.iter().enumerate() {
             let Some(&Some(value)) = self.values.get(at) else {
                 continue;
             };
-            put(before);
-            put(key);
-            put("=");
-            put(value);
+            sink.put(before);
+            sink.put(key);
+            sink.put("=");
+            sink.put(value);
             before = ";";
         }
     }
@@ -117,9 +120,51 @@ impl<'a> PicoEndpoint<'a> {
     /// The bytes of the text pico keeps of the endpoint ([`Self::write_text`]).
     #[cfg(all(test, not(feature = "engine-tokio")))]
     pub(crate) fn text_len(&self, separator: &str) -> usize {
-        let mut len = 0usize;
-        self.write_text(separator, |piece| len = len.saturating_add(piece.len()));
-        len
+        let mut sink = PieceSink::Counted(0);
+        self.write_text(separator, &mut sink);
+        match sink {
+            PieceSink::Counted(len) => len,
+            _ => 0,
+        }
+    }
+}
+
+/// Where [`PicoEndpoint::write_text`] puts the text pico keeps of an endpoint, a piece at a time.
+pub(crate) enum PieceSink<'s, 't> {
+    /// Into the locator text a session is handed, which takes no piece once one did not fit:
+    /// `fits` is whether every piece so far did.
+    #[cfg(not(feature = "engine-tokio"))]
+    Kept {
+        kept: &'s mut wz_session_core::locator_directory::LocatorText,
+        fits: bool,
+    },
+    /// Into the text a link is reported by, which counts what it refuses itself.
+    #[cfg(feature = "connectivity")]
+    Lent(&'s mut wz_session_core::text_out::SliceText<'t>),
+    /// Never made: it holds the reported text's lifetime in a build that reports no link.
+    #[cfg(not(feature = "connectivity"))]
+    #[allow(dead_code)]
+    Never(core::convert::Infallible, core::marker::PhantomData<&'t ()>),
+    /// Into nothing, its bytes counted.
+    #[cfg(all(test, not(feature = "engine-tokio")))]
+    Counted(usize),
+}
+
+impl PieceSink<'_, '_> {
+    /// `piece` put after the pieces before it. Out of line: the text is put a piece at a time, and
+    /// each piece of each pair would carry the sink's choice and its put of its own.
+    #[inline(never)]
+    fn put(&mut self, piece: &str) {
+        match self {
+            #[cfg(not(feature = "engine-tokio"))]
+            Self::Kept { kept, fits } => *fits = *fits && keep_piece(kept, piece),
+            #[cfg(feature = "connectivity")]
+            Self::Lent(out) => wz_session_core::text_out::TextOut::push_str(*out, piece),
+            #[cfg(not(feature = "connectivity"))]
+            Self::Never(never, _) => match *never {},
+            #[cfg(all(test, not(feature = "engine-tokio")))]
+            Self::Counted(len) => *len = len.saturating_add(piece.len()),
+        }
     }
 }
 
@@ -226,9 +271,12 @@ fn kept_text<'a>(
             Err(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY)
         };
     }
-    let mut fits = true;
-    read.write_text("#", |piece| fits = fits && keep_piece(kept, piece));
-    if fits {
+    let mut sink = PieceSink::Kept {
+        kept: &mut *kept,
+        fits: true,
+    };
+    read.write_text("#", &mut sink);
+    if matches!(sink, PieceSink::Kept { fits: true, .. }) {
         Ok(kept.as_str())
     } else {
         Err(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY)

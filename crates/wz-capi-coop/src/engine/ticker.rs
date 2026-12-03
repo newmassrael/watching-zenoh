@@ -227,6 +227,8 @@ impl Tickers {
     }
 
     /// When the earliest job is next due, if any is waiting. A job that is running has no time.
+    // One body: each wait that weighs the tickers' due inlined the scan of the rows.
+    #[inline(never)]
     pub(super) fn next_due_ms(&self) -> Option<u64> {
         self.entries
             .iter()

@@ -59,13 +59,17 @@ reports no passed test, is a FAIL; a leg that never ran because the run stopped 
 
 ## Two drivers
 
-`WZ_LEGS_DRIVER` names how a leg runs once its key is built: `cargo` (the default) runs the leg's
-own `cargo test`; `exec` runs the test executables the build recorded for the key
-(`read_manifest`), those the leg selects (`selected`), each with the arguments (`exec_argv`),
-the working directory and the environment cargo gives a test (`exec_env`), and the library's doc
-tests through `cargo test --doc` when the leg selects the library, since rustdoc compiles a doc test
-when it runs it; `both` runs the two and FAILs a leg whose two counts differ, which is the reading
-that has to come back equal for every leg before `exec` becomes the default.
+`WZ_LEGS_DRIVER` names how a leg runs once its key is built. `exec` (the default) runs the test
+executables the build recorded for the key (`read_manifest`), those the leg selects
+(`selected`), each with the arguments (`exec_argv`), the working directory and the environment
+cargo gives a test (`exec_env`), and the library's doc tests, which rustdoc compiles when it runs
+them, through `cargo test --doc` run by the BUILDER right after the key's build (`doc_tests`), so
+the runner takes no lock of cargo. `cargo` runs the leg's own `cargo test`, which takes cargo's
+lock of the target to find its units current and so waits for the builder's next build: on a
+cargo-driver run a key's first leg read 42 s where the next key's build read 20 s. `both` runs the
+two and FAILs a leg whose two counts differ; on int-1202a's four shards it found the driver's own
+defects (a key that dropped a row's dependency features, a closed jobserver) and two tests that
+failed alike under either driver, which were the tests' and were fixed in them.
 
 ## The RocksDB engine
 
@@ -105,7 +109,7 @@ import time
 import zlib
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -719,6 +723,9 @@ class Built:
     output: str
     messages: Path
     seconds: int
+    #: The doc tests of each leg that selects the library, run by the builder (`doc_tests`): the
+    #: leg's index, then the exit and the output of its `cargo test --doc`.
+    docs: dict[int, tuple[int, str]] = field(default_factory=dict)
 
 
 class Slot:
@@ -842,6 +849,8 @@ class Slot:
                     self.inflight[key.id] = built.messages
                 if built.status == 0:
                     self.say(f"  nondefault-tests: build {key.id} -> {built.seconds}s\n")
+                    if self.driver != "cargo":
+                        self.doc_tests(key, built)
                 else:
                     self.say(f"  nondefault-tests: build {key.id} failed (exit {built.status});"
                              " each of its legs builds its own\n")
@@ -851,6 +860,24 @@ class Slot:
             self.fail(f"nondefault-tests: FAIL -- the build phase stopped: {err}\n")
         finally:
             self.ahead.put(None)
+
+    def doc_tests(self, key: Key, built: Built) -> None:
+        """Run the doc tests of the key's legs that select the library, here, between two builds.
+
+        rustdoc compiles a doc test when it runs it, under cargo's lock of the target, so a doc
+        test run by the runner would wait for the builder's next build; run by the builder it
+        holds the lock only when no build does, and the runner takes no lock of cargo at all."""
+        pkg = self.facts.packages.get(key.spelling.pkg) if self.facts else None
+        if pkg is None or not has_doctests(pkg):
+            return
+        for leg in key.legs:
+            if leg_target(leg) is not None:
+                continue
+            done = subprocess.run(["cargo", *doc_argv(leg)], cwd=self.crates,
+                                  env=self.env_with(leg.env), stdout=subprocess.PIPE,
+                                  stderr=subprocess.STDOUT, text=True, errors="replace",
+                                  check=False, pass_fds=self.pass_fds)
+            built.docs[leg.idx] = (exit_status(done.returncode), done.stdout)
 
     def cargo_leg(self, leg: Leg, built: Built) -> tuple[int, str]:
         argv = ["cargo", *leg_argv(leg)]
@@ -864,7 +891,7 @@ class Slot:
                               errors="replace", check=False, pass_fds=self.pass_fds)
         return exit_status(done.returncode), done.stdout
 
-    def exec_leg(self, leg: Leg, manifest) -> tuple[int, str]:
+    def exec_leg(self, leg: Leg, built: Built, manifest) -> tuple[int, str]:
         exes, out_dirs, linked = manifest
         pkg = self.facts.packages.get(leg.pkg) if self.facts else None
         if pkg is None:
@@ -883,13 +910,13 @@ class Slot:
             outputs.append(done.stdout)
             if done.returncode != 0:
                 return exit_status(done.returncode), "".join(outputs)
-        if leg_target(leg) is None and has_doctests(pkg):
-            done = subprocess.run(["cargo", *doc_argv(leg)], cwd=self.crates, env=base,
-                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                                  errors="replace", check=False, pass_fds=self.pass_fds)
-            outputs.append(done.stdout)
-            if done.returncode != 0:
-                return exit_status(done.returncode), "".join(outputs)
+        if leg.idx in built.docs:
+            status, output = built.docs[leg.idx]
+            outputs.append(output)
+            if status != 0:
+                return status, "".join(outputs)
+        elif leg_target(leg) is None and has_doctests(pkg):
+            return 1, "".join(outputs) + "the builder ran no doc tests for this leg\n"
         return 0, "".join(outputs)
 
     def leg(self, leg: Leg, built: Built, manifest) -> None:
@@ -899,11 +926,11 @@ class Slot:
             status, output = self.cargo_leg(leg, built)
             why = None
         elif self.driver == "exec":
-            status, output = self.exec_leg(leg, manifest)
+            status, output = self.exec_leg(leg, built, manifest)
             why = None
         else:
             status, output = self.cargo_leg(leg, built)
-            x_status, x_output = self.exec_leg(leg, manifest)
+            x_status, x_output = self.exec_leg(leg, built, manifest)
             why = disagreement(status, output, x_status, x_output)
         passed, out, err = judge(leg, status, output, round(time.monotonic() - started))
         if why is not None:
@@ -950,7 +977,7 @@ class Slot:
 def run(repo: Path, target: Path, slots: Path, order: list[Key]) -> int:
     if not order:
         return 0
-    driver = os.environ.get("WZ_LEGS_DRIVER", "cargo")
+    driver = os.environ.get("WZ_LEGS_DRIVER", "exec")
     if driver not in DRIVERS:
         print(f"nondefault-tests: FAIL -- WZ_LEGS_DRIVER={driver} is none of {', '.join(DRIVERS)}",
               file=sys.stderr)
