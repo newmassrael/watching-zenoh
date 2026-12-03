@@ -2267,6 +2267,28 @@ abis = ["core", "pico"]
 implies = []
 help = "A Scout or a Hello whose extension chain carries a mandatory extension, which neither message declares, is read past, as zenoh's reader does (wz-own). Off, such a message is refused, as zenoh-pico's scouting decode refuses it: a scouting window does not take the Hello and a responder does not answer the Scout."
 
+[[capability]]
+id = "declaration-refusal-excludes"
+kconfig = "WZ_CAP_DECLARATION_REFUSAL_EXCLUDES"
+# On in a build that names nothing and off in the zenoh-pico preset: zenoh-pico's peer sends a
+# declaration to each of its peers and drops each peer's send result
+# (`vendor/zenoh-pico/src/transport/common/tx.c` @
+# `static z_result_t _z_transport_tx_flush_buffer(`), so a peer that refused it
+# misses it. On, the refusing destination leaves the view (fail-stop exclusion): its link is ended
+# and its return is a join whose transfer repairs what it missed. In neither form is a change taken
+# back from the destinations that took it, and a client's one link refusing a declaration fails it
+# whole in both, as zenoh-pico's client does. A behaviour of the cooperative engine's fan-out of a
+# change (`crates/wz-capi-coop/src/engine/replay.rs` @ `fn exclude_refusing`), not a door. The
+# tokio engine's feature carries the name alone: a link that refuses an announcement there goes
+# untold and is not ended (`crates/wz-capi-core/src/faces.rs` @
+# `if let Some(sub) = announce_subscriber_on(&face.session, row, &keyexpr, &wire) {`), the form
+# with the capability off.
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = []
+help = "A peer whose link refuses a change of the session's declarations leaves the view (wz-own): its link is ended, no later change reaches it, and its return is a join whose transfer repairs what it missed. Off, the refusing peer misses the change and keeps a stale or missing row until its link ends, as zenoh-pico's peer reads no peer's refusal. In neither form is a change taken back from the peers that took it."
+
 # ## The upstream switches (a complete map: every upstream switch is classified)
 #
 # Every build switch of zenoh-pico (each `Z_FEATURE_*` its CMakeLists defines) and of zenoh-c

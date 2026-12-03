@@ -159,6 +159,7 @@ default = [
     "ext-body-rules",
     "scouting-ext-read-past",
     "outbound-key-canon",
+    "declaration-refusal-excludes",
     "multicast-locator-keys",
     "query-replies-with-final",
     "multicast-send-hold",
@@ -325,13 +326,15 @@ link-sets = ["wz-session-core/link-sets", "wz-session-core/publish-statements"]
 # Neither `listen` nor `group` turns it on, as zenoh-pico's unicast session answers none
 # (`vendor/zenoh-pico/src/session/interest.c` @ `// Nothing to do on unicast`); the pico ABI's
 # capability of the same name (deploy/wz-config.toml) names it, and the zenoh-pico preset leaves it
-# off. A group's members are answered by the session core wherever the build joins groups (its
-# `session-multicast` turns the core's answer on, as zenoh-pico answers an Interest on a multicast
-# transport); a link of a build without this feature then drops its peer's Interest unread
-# (`lent_interest`, `RecordActions::DROPS_INTERESTS`), so the core's answer reaches no link. A
+# off. A group's members are answered by the engine from its tables wherever the build joins
+# groups told in zenoh-pico's dialects, as zenoh-pico answers an Interest on a multicast
+# transport, and by nothing in zenoh's, as zenoh's router answers none on a group; where another
+# crate of the graph turns the core's answer on, a link of a build without this feature drops its
+# peer's Interest unread (`lent_interest`, `RecordActions::drops_interests`). A
 # client that only dials answers no Interest and has none of it. The `DeclareFinal` of the initial
 # interest that ends what a peer face is told when its link comes up
-# (`CoopConfig::initial_interest`) is sent by a build that listens or answers, as zenoh-pico's peer
+# (`CoopConfig::initial_interest`) is sent by a build that listens, joins groups or answers
+# (`wz_initial_final`, build.rs), as zenoh-pico's peer
 # ends its push to a new peer with it; a client build links none of that either. The feature is the
 # request; the engine's code reads the core's own statement of what it built (`wz_interest_answer`,
 # build.rs), since another crate of the graph can turn the core's on while this one is off. A link's
@@ -342,13 +345,11 @@ interest-answer = ["interest-future", "wz-session-core/interest-answer"]
 # What the answer keeps of a peer's subscriber Interest (`wz-session-core`'s `interest-future`): a
 # row of it, through which a subscription declared after a FUTURE Interest is announced to that
 # peer as its answer and an AGGREGATE Interest is answered under its own key. `interest-answer`
-# turns it on for the links; for a group's members it is a capability of its own, which the
-# zenoh-pico preset leaves off, as zenoh-pico's multicast answer keeps nothing of an Interest
-# (`vendor/zenoh-pico/src/session/interest.c` @ `z_result_t _z_interest_process_interest(`) and a
-# later declaration reaches the group as every declaration does. Off, a group's member is answered
-# what is declared now, one declaration for each subscription and the `DeclareFinal`, and the
-# engine keeps and reconciles no Interest (`wz_interest_future`, build.rs, read as
-# `wz_interest_answer` is).
+# turns it on for the links. A group's member keeps no Interest with it or without it, as
+# zenoh-pico's multicast answer keeps nothing of one
+# (`vendor/zenoh-pico/src/session/interest.c` @
+# `z_result_t _z_interest_process_interest(_z_session_t *zn, const _z_wireexpr_t *wireexpr,`): a later declaration reaches the group as every declaration does. Off, the engine keeps and
+# reconciles no Interest (`wz_interest_future`, build.rs, read as `wz_interest_answer` is).
 interest-future = ["wz-session-core/interest-future"]
 # The send's behaviours that zenoh-pico's transport does not have, each the session core's feature
 # of the same name: on in this crate's own build, and named by the pico ABI's capabilities of the
@@ -403,6 +404,11 @@ scouting-ext-read-past = ["wz-session-core/scouting-ext-read-past"]
 # a face is told a declaration of is refused when it is not in canon form or when a zenoh-pico
 # peer's canonizer aborts on it. Without it every key is sent as the program holds it.
 outbound-key-canon = ["wz-session-core/outbound-key-canon"]
+# `declaration-refusal-excludes`: a destination whose link refuses a change of the session's
+# declarations leaves the view, its link ended, so no later change reaches it and its return is a
+# join whose transfer repairs what it missed (`engine::replay::exclude_refusing`). Without it a
+# refusal is the refusing destination's miss alone, as zenoh-pico's peer reads no peer's refusal.
+declaration-refusal-excludes = []
 # `multicast-locator-keys`: a host group's `#ttl=`, `#bind=` and `#dscp=`, read by the session
 # core's feature of the same name and given to the group's sockets (`host_group`). Without it the
 # three are refused when the group's endpoint is read, and no send socket is marked.

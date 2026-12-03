@@ -107,6 +107,9 @@ default = [
     "scouting-ext-read-past",
     # The outbound key gate zenoh-pico does not have (`outbound-key-canon`).
     "outbound-key-canon",
+    # A refusing destination's exclusion (`declaration-refusal-excludes`), a name this engine
+    # carries without the behaviour.
+    "declaration-refusal-excludes",
     # The numbered key that states a session's limits (`config-limits`), read by the pico ABI.
     "config-limits",
     "multicast-locator-keys",
@@ -407,6 +410,13 @@ scouting-ext-read-past = []
 # session core with its defaults, which hold the gate, so the feature only carries the
 # capability's name.
 outbound-key-canon = []
+# A refusing destination leaves the view (`wz-capi-pico/declaration-refusal-excludes`): the feature
+# only carries the capability's name, and this engine does not keep that contract. A link that
+# refuses a declaration's announcement goes untold, its row stays, and the link is not ended
+# (`src/faces.rs` @ `if let Some(sub) = announce_subscriber_on(&face.session, row, &keyexpr, &wire) {`;
+# `wz-runtime-tokio/src/session/mod.rs` @ `/// announces a subscriber it registers. A refusal sends nothing and leaves the row as it was.`),
+# which is the form with the capability off.
+declaration-refusal-excludes = []
 # The numbered key a pico config states its session's limits by (`wz-capi-pico/config-limits`):
 # the pico ABI's own crate reads it on either engine, so the feature only carries the name.
 config-limits = []

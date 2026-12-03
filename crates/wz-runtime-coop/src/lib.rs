@@ -221,6 +221,16 @@ pub mod udp_link;
 #[cfg(feature = "session-unicast")]
 pub mod link_storage;
 
+// The one form of a link's receive and outbound memory and the book of its slots, which the stores
+// above lend.
+#[cfg(feature = "session-unicast")]
+pub mod link_region;
+
+// A platform's socket held by value beside the table of its type's calls: the one form of a socket
+// a link is written over.
+#[cfg(feature = "session-unicast")]
+pub mod erased_socket;
+
 // The cells a session's links' drivers live in, each named by counted handles as an `Rc` would
 // name it, lent from the session's arena: a link taken after the open takes no memory of the heap.
 #[cfg(all(feature = "session-unicast", not(feature = "session-slot")))]

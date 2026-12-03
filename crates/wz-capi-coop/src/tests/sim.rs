@@ -63,9 +63,7 @@ use wz_runtime_coop::session_drive::{
     Dialled, LinkListener, LinkOpenError, LinkProto, LinkWait, LinkWaits, Locator, OpenedLink,
     PendingDial, SessionDatagramLink, SessionLinks, SessionRole, StackWake, WaitOn,
 };
-use wz_runtime_coop::stream_link::{
-    LengthPrefix, NoDial, StreamDial, StreamDriver, StreamEnds, StreamListen, StreamSocket,
-};
+use wz_runtime_coop::stream_link::{NoDial, StreamDial, StreamEnds, StreamListen, StreamSocket};
 use wz_runtime_coop::udp_link::{DatagramSocket, Received};
 use wz_runtime_coop::ClockSource;
 use wz_session_core::datagram_peer::PeerBinding;
@@ -1494,15 +1492,6 @@ pub(super) struct SimStream {
 impl StreamSocket for SimStream {
     type Error = StreamReset;
 
-    type Link<
-        B: wz_runtime_coop::link_storage::RxStore + 'static,
-        X: TxStore + 'static,
-        W: wz_runtime_coop::session_drive::InputWaiter,
-    >
-        = StreamDriver<Self, B, X, LengthPrefix, W>
-    where
-        Self: 'static;
-
     // Every stream of the world names the handle a wait finds it ready by.
     const NAMES_INPUT_WAIT: bool = true;
 
@@ -2241,7 +2230,6 @@ impl Sim {
     /// (`LinkDropCause::WriterGone`) and reaches nothing, as a host's socket whose sends fail for
     /// good: a session learns of it only from the drop of its first write after, which closes its
     /// link's gate to the sends that follow.
-    #[cfg(feature = "query")]
     pub(super) fn lose_writes_to(&self, peer: SocketAddr) {
         self.net.state().writes_lost.insert(peer);
     }

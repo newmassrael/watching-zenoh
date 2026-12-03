@@ -14,30 +14,15 @@
 
 // An endpoint's text is cut at an ASCII separator by the locator grammar's one cut, which reads it a
 // byte at a time and searches for no character's encoding.
-use wz_session_core::locator_grammar::{read_endpoint, split_byte, split_once_byte as cut};
+#[cfg(not(feature = "engine-tokio"))]
+use wz_session_core::endpoint::{read_endpoint, Scheme};
+use wz_session_core::endpoint::{AddressText, ConfigText, EndpointText, EndpointView};
+use wz_session_core::locator_grammar::{split_byte, split_once_byte as cut};
+use wz_session_core::text_out::PieceOut;
 
-/// The most config keys a link pico declares reads: the raweth link's four ([`config_keys`]).
+/// The most config keys a link pico declares reads: the raweth link's four
+/// ([`Scheme::pico_config_keys`]).
 const MAX_KEYS: usize = 4;
-
-/// The config keys pico's link for `scheme` reads, in the order its mapping lists them: TCP's
-/// (`vendor/zenoh-pico/include/zenoh-pico/link/config/tcp.h` @ `#define TCP_CONFIG_MAPPING_BUILD`),
-/// UDP's, unicast and group alike (`vendor/zenoh-pico/include/zenoh-pico/link/config/udp.h` @
-/// `#define UDP_CONFIG_MAPPING_BUILD`), and the raweth link's
-/// (`vendor/zenoh-pico/src/transport/raweth/link.c` @ `#define RAWETH_CONFIG_MAPPING_BUILD`).
-/// `None` for a scheme whose config this ABI does not read here, which goes on as it was written.
-pub(crate) fn config_keys(scheme: &str) -> Option<&'static [&'static str]> {
-    match scheme {
-        "tcp" => Some(&["tout"]),
-        "udp" => Some(&["iface", "tout", "join"]),
-        "reth" => Some(&["iface", "ethtype", "mapping", "whitelist"]),
-        _ => None,
-    }
-}
-
-/// The scheme an endpoint's text opens with, empty when it names none.
-pub(crate) fn scheme_of(endpoint: &str) -> &str {
-    cut(endpoint, b'/').map_or("", |(scheme, _)| scheme)
-}
 
 /// An endpoint as pico reads it with a link's `keys`: views into the endpoint's own text.
 pub(crate) struct PicoEndpoint<'a> {
@@ -51,11 +36,9 @@ pub(crate) struct PicoEndpoint<'a> {
 }
 
 impl<'a> PicoEndpoint<'a> {
-    /// Read `endpoint` as pico's link of `keys` reads it.
-    pub(crate) fn read(endpoint: &'a str, keys: &'static [&'static str]) -> Self {
-        // The locator and the config, by the grammar's one reader of an endpoint.
-        let parts = read_endpoint(endpoint);
-        let (locator, config) = (parts.locator, parts.config);
+    /// Read the endpoint `view` shows as pico's link of `keys` reads it.
+    pub(crate) fn read(view: &EndpointView<'a>, keys: &'static [&'static str]) -> Self {
+        let (locator, config) = (view.locator, view.config);
         // Read into the value handed back, so no value is built apart and then moved in.
         let mut read = Self {
             locator,
@@ -90,31 +73,24 @@ impl<'a> PicoEndpoint<'a> {
         self.malformed
     }
 
-    /// Hands `put` the text pico keeps of the endpoint, piece by piece: the locator, then, when
-    /// a pair is kept, `separator` and the pairs, `key=value`, in its link's order of the keys,
-    /// joined by `;`.
-    ///
-    /// One loop over the keys, a key with no value passed over in it, and out of line, so the
-    /// link's keys are read as data: inlined with them known, or with a search for the next kept
-    /// pair of its own, the compiler writes the loop out once per key the longest link has and
-    /// its first pair apart from the rest.
-    ///
-    /// Generic over no sink: each place the text goes is a [`PieceSink`], so the loop is one body
-    /// whichever of them a build has.
-    #[inline(never)]
+    /// Puts into `sink` the text pico keeps of the endpoint, piece by piece: the locator, then,
+    /// when a pair is kept, `separator` and the pairs, `key=value`, in its link's order of the
+    /// keys, joined by `;`. Written by the endpoint's one writer
+    /// (`wz_session_core::endpoint::EndpointText::write`), out of line and generic over no sink,
+    /// so the link's keys are read as data there and the loop is one body with every other
+    /// locator and endpoint a build writes; each place the text goes here is a [`PieceSink`].
     pub(crate) fn write_text(&self, separator: &str, sink: &mut PieceSink<'_, '_>) {
-        sink.put(self.locator);
-        let mut before = separator;
-        for (at, &key) in self.keys.iter().enumerate() {
-            let Some(&Some(value)) = self.values.get(at) else {
-                continue;
-            };
-            sink.put(before);
-            sink.put(key);
-            sink.put("=");
-            sink.put(value);
-            before = ";";
+        EndpointText {
+            scheme: "",
+            address: AddressText::Text(self.locator),
+            metadata: "",
+            config: ConfigText::Pairs {
+                separator,
+                keys: self.keys,
+                values: &self.values,
+            },
         }
+        .write(sink);
     }
 
     /// The bytes of the text pico keeps of the endpoint ([`Self::write_text`]).
@@ -150,7 +126,7 @@ pub(crate) enum PieceSink<'s, 't> {
     Counted(usize),
 }
 
-impl PieceSink<'_, '_> {
+impl PieceOut for PieceSink<'_, '_> {
     /// `piece` put after the pieces before it. Out of line: the text is put a piece at a time, and
     /// each piece of each pair would carry the sink's choice and its put of its own.
     #[inline(never)]
@@ -180,9 +156,9 @@ impl PieceSink<'_, '_> {
 /// locator text of the stack that is let go of here.
 #[cfg(not(feature = "engine-tokio"))]
 pub(crate) fn checked_endpoint(endpoint: &str) -> Result<(), crate::result::ZResult> {
-    let scheme = scheme_of(endpoint);
+    let scheme = read_endpoint(endpoint).scheme;
     // A text with no scheme is the engine's to refuse, as an endpoint it cannot read.
-    if !scheme.is_empty() && !link_built(scheme) {
+    if scheme != Scheme::Unnamed && !link_built(scheme) {
         return Err(crate::result::Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN);
     }
     kept_text(
@@ -203,24 +179,24 @@ pub(crate) fn checked_endpoint(endpoint: &str) -> Result<(), crate::result::ZRes
 /// (`transport-link-unixpipe`, on Linux and Android; inert on a host with none), and `ws/` with WebSocket links over the host's TCP
 /// (`transport-link-ws`). A group is no unicast endpoint and is not judged here.
 #[cfg(not(feature = "engine-tokio"))]
-fn link_built(scheme: &str) -> bool {
-    // A table and not a `match` of booleans: in a build with every link the arms read as one
-    // pattern, and in one with fewer they do not, so no single form of a `match` holds for both.
-    const BUILT: [(&str, bool); 6] = [
-        ("tcp", true),
-        ("udp", cfg!(feature = "link-udp")),
-        ("tls", cfg!(feature = "tls-mbedtls")),
-        ("serial", cfg!(feature = "transport-link-serial")),
-        ("ws", cfg!(feature = "transport-link-ws")),
-        (
-            "unixpipe",
-            cfg!(all(
-                feature = "transport-link-unixpipe",
-                any(target_os = "linux", target_os = "android")
-            )),
-        ),
-    ];
-    BUILT.iter().any(|&(name, built)| built && name == scheme)
+fn link_built(scheme: Scheme) -> bool {
+    match scheme {
+        Scheme::Tcp => true,
+        Scheme::Udp => cfg!(feature = "link-udp"),
+        Scheme::Tls => cfg!(feature = "tls-mbedtls"),
+        Scheme::Serial => cfg!(feature = "transport-link-serial"),
+        Scheme::Ws => cfg!(feature = "transport-link-ws"),
+        Scheme::Unixpipe => cfg!(all(
+            feature = "transport-link-unixpipe",
+            any(target_os = "linux", target_os = "android")
+        )),
+        Scheme::Unnamed
+        | Scheme::Other
+        | Scheme::Quic
+        | Scheme::UnixsockStream
+        | Scheme::Vsock
+        | Scheme::Reth => false,
+    }
 }
 
 /// The text a session of the cooperative engine dials or listens on for a unicast `endpoint` the
@@ -255,10 +231,11 @@ fn kept_text<'a>(
     endpoint: &'a str,
     kept: &'a mut wz_session_core::locator_directory::LocatorText,
 ) -> Result<&'a str, crate::result::ZResult> {
-    let Some(keys) = config_keys(scheme_of(endpoint)) else {
+    let view = read_endpoint(endpoint);
+    let Some(keys) = view.scheme.pico_config_keys() else {
         return Ok(endpoint);
     };
-    let read = PicoEndpoint::read(endpoint, keys);
+    let read = PicoEndpoint::read(&view, keys);
     if read.is_malformed() {
         return Err(crate::result::Z_ERR_CONFIG_INVALID_VALUE);
     }
@@ -379,7 +356,8 @@ mod tests {
             ),
         ] {
             assert_eq!(dialled(written).as_deref(), Ok(expected), "{written}");
-            let read = PicoEndpoint::read(written, config_keys(scheme_of(written)).unwrap());
+            let view = read_endpoint(written);
+            let read = PicoEndpoint::read(&view, view.scheme.pico_config_keys().unwrap());
             assert_eq!(read.text_len("#"), expected.len(), "{written}");
         }
     }
@@ -403,8 +381,8 @@ mod tests {
     /// bound taken and one a byte past it refused.
     #[test]
     fn a_kept_text_past_its_room_is_refused() {
-        let keys = config_keys("udp").unwrap();
-        let read = PicoEndpoint::read("udp/127.0.0.1:9000#tout=5;iface=lo", keys);
+        let keys = Scheme::Udp.pico_config_keys().unwrap();
+        let read = PicoEndpoint::read(&read_endpoint("udp/127.0.0.1:9000#tout=5;iface=lo"), keys);
         let kept = "udp/127.0.0.1:9000#iface=lo;tout=5";
         assert_eq!(read.text_len("#"), kept.len());
         assert_eq!(engine_string("udp/127.0.0.1:9000#tout=5;iface=lo"), kept);
@@ -448,8 +426,8 @@ mod tests {
         assert_eq!(cut("\u{e9}#\u{fc}x", b'#'), Some(("\u{e9}", "\u{fc}x")));
         assert_eq!(cut("\u{e9}#", b'#'), Some(("\u{e9}", "")));
         assert_eq!(cut("\u{e9}\u{fc}", b'#'), None);
-        assert_eq!(scheme_of("tcp/127.0.0.1:9000"), "tcp");
-        assert_eq!(scheme_of("no-scheme"), "");
+        assert_eq!(read_endpoint("tcp/127.0.0.1:9000").scheme, Scheme::Tcp);
+        assert_eq!(read_endpoint("no-scheme").scheme, Scheme::Unnamed);
         assert_eq!(
             dialled("udp/127.0.0.1:9000?rel=1#;;iface=lo;").as_deref(),
             Ok("udp/127.0.0.1:9000#iface=lo")
@@ -547,8 +525,9 @@ mod tests {
     /// Every link's keys have room among the values a reading keeps.
     #[test]
     fn every_links_keys_fit_the_values_kept() {
-        for scheme in ["tcp", "udp", "reth"] {
-            assert!(config_keys(scheme).unwrap().len() <= MAX_KEYS, "{scheme}");
+        for scheme in Scheme::NAMED {
+            let keys = scheme.pico_config_keys().unwrap_or_default();
+            assert!(keys.len() <= MAX_KEYS, "{scheme:?}");
         }
     }
 }

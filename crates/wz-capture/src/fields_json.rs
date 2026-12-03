@@ -5965,8 +5965,7 @@ pub(crate) fn write_icmp_errors<W: DocOut>(errors: &crate::control::FlowErrors, 
 /// ```text
 /// "network":[{"direction":"a","packets":40,"ttl":{"min":64,"max":64},
 ///             "rst_ttl":null,"vlan_ids":[10],"interface_ids":[0],
-///             "ids_more":false,"vlan_ids_more":false,
-///             "interface_ids_more":false,
+///             "vlan_ids_more":false,"interface_ids_more":false,
 ///             "ip_checksum":{"valid":40,"invalid":0,"absent":0},
 ///             "transport_checksum":{"valid":40,"invalid":0,"absent":0,
 ///                                   "partial":0},
@@ -5981,9 +5980,8 @@ pub(crate) fn write_icmp_errors<W: DocOut>(errors: &crate::control::FlowErrors, 
 /// `interface_ids` the capture interfaces the packets were read off (the
 /// document's `capture_interfaces` names them), four of each at most.
 /// `vlan_ids_more` and `interface_ids_more` (revision 94) are `true` when
-/// their own list left an id out, and `ids_more` when either did: a reader
-/// of the interfaces reads `interface_ids_more`, which a fifth VLAN does not
-/// move. The two checksum
+/// their own list left an id out; a fifth VLAN does not move
+/// `interface_ids_more`. Their union, `ids_more`, was dropped at revision 96. The two checksum
 /// objects count each packet's verdict. `reassembled` counts the datagrams
 /// that arrived as IP fragments, `over_mtu` the packets whose IP header
 /// stated more than 1500 bytes, which a capture taken on the sending host
@@ -6022,9 +6020,7 @@ fn write_network<W: DocOut>(facts: &crate::ip_facts::FlowFacts, out: &mut W) {
             }
             out.close_array();
         }
-        out.key("ids_more");
-        out.bool(half.vlans.more || half.interfaces.more);
-        // Revision 94: each list's own.
+        // Revision 94: each list's own; their union went at 96.
         out.key("vlan_ids_more");
         out.bool(half.vlans.more);
         out.key("interface_ids_more");

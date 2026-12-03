@@ -18,7 +18,7 @@ use wz_runtime_coop::group_transport::GroupTransport;
 #[cfg(not(feature = "session-slot"))]
 use wz_runtime_coop::link_cells::{CellOwner, CellRc};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-use wz_runtime_coop::link_storage::HeapTx;
+use wz_runtime_coop::link_storage::TxRegion;
 #[cfg(not(feature = "session-slot"))]
 use wz_runtime_coop::owned_session::{place_held, TypedHold};
 use wz_runtime_coop::{ClockSource, CoopRuntime};
@@ -69,7 +69,7 @@ impl GroupTxPace for AtOnce {
 /// The store a lent driver encodes its frames into: buffers of the heap, once, where the build
 /// has one beside no session slot; a store of fixed size, by value in the driver, otherwise.
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-pub type LentStore = HeapTx;
+pub type LentStore = TxRegion;
 /// See the heap form of this alias.
 #[cfg(not(all(feature = "alloc", not(feature = "session-slot"))))]
 pub type LentStore = FixedTx;
@@ -110,7 +110,7 @@ fn store_budget(transport_budget: Option<u16>) -> Option<u16> {
 fn lent_driver(framing: &MulticastParams) -> Option<LentDriver> {
     let batch = usize::from(framing.batch_size);
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-    let store = HeapTx::try_new(HEAP_SLOTS, batch)?;
+    let store = TxRegion::try_heap(HEAP_SLOTS, batch)?;
     #[cfg(not(all(feature = "alloc", not(feature = "session-slot"))))]
     let store = FixedTx::new(batch);
     Some(GroupLinkDriver::over(LentPort::new(), AtOnce, store))

@@ -36,14 +36,9 @@ use core::mem::size_of;
 use core::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
 
 use wz_runtime_coop::group_transport::{GroupInterface, GroupTransport};
-wz_runtime_coop::with_heap_link_seams! {
-    #[cfg(feature = "alloc")]
-    pub use wz_runtime_coop::link_storage::HeapTx;
-}
-pub use wz_runtime_coop::link_storage::TxStore;
+pub use wz_runtime_coop::link_storage::{RxRegion, TxRegion, TxStore};
 use wz_runtime_coop::udp_link::Received;
 pub use wz_runtime_coop::udp_link::{DatagramSocket, SERVICE_WAIT_MS, UDP_RX_CAPACITY};
-use wz_session_core::byte_cells::ByteBuf;
 use wz_session_core::group_locator::sent_by_own;
 use zephyr_sys::socket::{
     bind, getsockname, poll, recvfrom, sendto, setsockopt, socket, IpMreqn, PollFd, SockLen,
@@ -856,17 +851,18 @@ impl DatagramSocket for ZephyrUdpSocket {
     }
 }
 
-/// The session's link over one [`ZephyrUdpSocket`], with its receive buffer in `B` and its outbound
-/// frames built in `T`: a `Vec<u8>` and `HeapTx` on the heap profile (`ZephyrUdpDriver`),
-/// claims on the image's byte tables on the fixed one ([`FixedUdpDriver`]). The driver is
-/// `wz_runtime_coop::udp_link::UdpDriver`; its constructors and its behaviour are documented there.
-pub type UdpDriver<B, T> = wz_runtime_coop::udp_link::UdpDriver<ZephyrUdpSocket, B, T>;
+/// The session's link over one [`ZephyrUdpSocket`], held as every platform's socket is, with its
+/// receive buffer and its outbound frames in regions of the heap on the heap profile
+/// (`ZephyrUdpDriver`) and of the image's byte tables on the fixed one ([`FixedUdpDriver`]). The
+/// driver is `wz_runtime_coop::udp_link::UdpDriver`; its constructors and its behaviour are
+/// documented there.
+pub type UdpDriver = wz_runtime_coop::udp_link::UdpDriver;
 
 wz_runtime_coop::with_heap_link_seams! {
-    /// The heap profile's driver: its receive buffer is a `Vec<u8>` of the capacity the link was
-    /// given, and its frames are encoded into a [`HeapTx`] of the capacity it was given, if any.
+    /// The heap profile's driver: its receive buffer is an [`RxRegion`] of the capacity the link
+    /// was given, and its frames are encoded into a [`TxRegion`] of the capacity it was given, if any.
     #[cfg(feature = "alloc")]
-    pub type ZephyrUdpDriver = UdpDriver<Vec<u8>, HeapTx>;
+    pub type ZephyrUdpDriver = UdpDriver;
 }
 
 /// The fixed-memory profile's driver: its receive buffer and the buffer its frames are built in
@@ -875,7 +871,7 @@ wz_runtime_coop::with_heap_link_seams! {
 /// session advertises and the second as long as the largest frame the link carries. A datagram
 /// longer than the receive buffer is truncated by the stack, which the session reads as a bad
 /// frame.
-pub type FixedUdpDriver = UdpDriver<ByteBuf, ByteBuf>;
+pub type FixedUdpDriver = UdpDriver;
 
 /// Zephyr's sockets as a stack of the slot profile's session host: the driver in the session's
 /// slot is a [`FixedUdpDriver`], and the drive loop pumps it through the driver itself, because

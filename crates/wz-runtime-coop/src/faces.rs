@@ -2189,6 +2189,10 @@ pub trait FacePlaces<F: FaceRecord<N>, N: CountKind = OneTask> {
     /// How many places the table has, held or free.
     fn places(&self) -> usize;
 
+    /// The kind of face place `at` holds, `None` for a free place or one past the places: what
+    /// says a place is a group's, which holds no face record.
+    fn kind(&self, at: usize) -> Option<face_table::FaceKind>;
+
     /// The face at place `at`, while one holds it.
     fn face(&self, at: usize) -> Option<&F>;
 
@@ -2234,8 +2238,8 @@ pub trait FacePlaces<F: FaceRecord<N>, N: CountKind = OneTask> {
         Self::Dial: 'a;
 
     /// The place `at`, held by the session and free of a face, to put a face in or build one in
-    /// where it lies; `None` at the dial role's place, at a place a face holds, at a place the
-    /// session holds no row at, and past the table.
+    /// where it lies; `None` at the dial role's place, at a place a face holds, at a group's place,
+    /// at a place the session holds no row at, and past the table.
     fn vacant(&mut self, at: usize) -> Option<VacantPlace<'_, F>>;
 
     /// Drop the face at `at` where it lies, and its dial, the place's row staying the session's:
@@ -2477,6 +2481,10 @@ where
         FaceTable::places(self)
     }
 
+    fn kind(&self, at: usize) -> Option<face_table::FaceKind> {
+        FaceTable::kind(self, at)
+    }
+
     fn face(&self, at: usize) -> Option<&F> {
         FaceTable::get(self, at)?.record.get()
     }
@@ -2512,7 +2520,8 @@ where
     }
 
     fn vacant(&mut self, at: usize) -> Option<VacantPlace<'_, F>> {
-        if at == 0 {
+        // A group's place holds no face record, and no face is put where a group lies.
+        if at == 0 || FaceTable::kind(self, at) == Some(face_table::FaceKind::Group) {
             return None;
         }
         FaceTable::get_mut(self, at)?.record.vacant()
@@ -8153,6 +8162,49 @@ mod tests {
             "and takes the next"
         );
         assert_eq!(FacePlaces::face(&table, 0).map(|face| face.id), Some(100));
+    }
+
+    /// A group's place is read as a group's by its kind, holds no face record and lends no place to
+    /// put a face in, while a free place of a taken face beside it does.
+    ///
+    /// # Control
+    ///
+    /// The taken face's free place beside it is lent. A `vacant` that read no kind reds the
+    /// group's `None`; a `kind` read off anything but the table's column reds the group's kind.
+    #[test]
+    fn a_groups_place_is_read_as_a_group_and_lent_to_no_face() {
+        let mut table: TestTable<TestFace, Answer> = table(face_numbered(10), 3);
+        assert!(table.let_go(2), "the taken place goes");
+        // SAFETY: the maker writes the place whole: its row, its told mark and a free record.
+        let made = unsafe {
+            table.take(2, face_table::FaceKind::Group, |place, _| {
+                let place = place.as_mut_ptr();
+                core::ptr::addr_of_mut!((*place).row).write(());
+                core::ptr::addr_of_mut!((*place).told).write(());
+                core::ptr::addr_of_mut!((*place).record).write(TablePlace::free());
+            })
+        };
+        assert!(made.is_some(), "the group takes the place");
+        assert_eq!(
+            FacePlaces::kind(&table, 2),
+            Some(face_table::FaceKind::Group)
+        );
+        assert!(
+            FacePlaces::face(&table, 2).is_none(),
+            "a group's place holds no face record"
+        );
+        assert!(
+            FacePlaces::vacant(&mut table, 2).is_none(),
+            "no face is put where a group lies"
+        );
+        assert_eq!(
+            FacePlaces::kind(&table, 1),
+            Some(face_table::FaceKind::Taken)
+        );
+        assert!(
+            FacePlaces::vacant(&mut table, 1).is_some(),
+            "CONTROL: a taken face's free place is lent"
+        );
     }
 
     /// A face is changed while the faces beside it are read, in the order of their places; a free
