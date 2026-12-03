@@ -14,10 +14,11 @@
 
 // An endpoint's text is cut at an ASCII separator by the locator grammar's one cut, which reads it a
 // byte at a time and searches for no character's encoding.
-use wz_session_core::endpoint::EndpointView;
 #[cfg(not(feature = "engine-tokio"))]
 use wz_session_core::endpoint::{read_endpoint, Scheme};
+use wz_session_core::endpoint::{AddressText, ConfigText, EndpointText, EndpointView};
 use wz_session_core::locator_grammar::{split_byte, split_once_byte as cut};
+use wz_session_core::text_out::PieceOut;
 
 /// The most config keys a link pico declares reads: the raweth link's four
 /// ([`Scheme::pico_config_keys`]).
@@ -72,31 +73,24 @@ impl<'a> PicoEndpoint<'a> {
         self.malformed
     }
 
-    /// Hands `put` the text pico keeps of the endpoint, piece by piece: the locator, then, when
-    /// a pair is kept, `separator` and the pairs, `key=value`, in its link's order of the keys,
-    /// joined by `;`.
-    ///
-    /// One loop over the keys, a key with no value passed over in it, and out of line, so the
-    /// link's keys are read as data: inlined with them known, or with a search for the next kept
-    /// pair of its own, the compiler writes the loop out once per key the longest link has and
-    /// its first pair apart from the rest.
-    ///
-    /// Generic over no sink: each place the text goes is a [`PieceSink`], so the loop is one body
-    /// whichever of them a build has.
-    #[inline(never)]
+    /// Puts into `sink` the text pico keeps of the endpoint, piece by piece: the locator, then,
+    /// when a pair is kept, `separator` and the pairs, `key=value`, in its link's order of the
+    /// keys, joined by `;`. Written by the endpoint's one writer
+    /// (`wz_session_core::endpoint::EndpointText::write`), out of line and generic over no sink,
+    /// so the link's keys are read as data there and the loop is one body with every other
+    /// locator and endpoint a build writes; each place the text goes here is a [`PieceSink`].
     pub(crate) fn write_text(&self, separator: &str, sink: &mut PieceSink<'_, '_>) {
-        sink.put(self.locator);
-        let mut before = separator;
-        for (at, &key) in self.keys.iter().enumerate() {
-            let Some(&Some(value)) = self.values.get(at) else {
-                continue;
-            };
-            sink.put(before);
-            sink.put(key);
-            sink.put("=");
-            sink.put(value);
-            before = ";";
+        EndpointText {
+            scheme: "",
+            address: AddressText::Text(self.locator),
+            metadata: "",
+            config: ConfigText::Pairs {
+                separator,
+                keys: self.keys,
+                values: &self.values,
+            },
         }
+        .write(sink);
     }
 
     /// The bytes of the text pico keeps of the endpoint ([`Self::write_text`]).
@@ -132,7 +126,7 @@ pub(crate) enum PieceSink<'s, 't> {
     Counted(usize),
 }
 
-impl PieceSink<'_, '_> {
+impl PieceOut for PieceSink<'_, '_> {
     /// `piece` put after the pieces before it. Out of line: the text is put a piece at a time, and
     /// each piece of each pair would carry the sink's choice and its put of its own.
     #[inline(never)]
