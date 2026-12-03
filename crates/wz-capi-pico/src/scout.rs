@@ -1841,6 +1841,10 @@ mod tests {
 
     /// A Hello with more locators than the table of views holds is handed whole, through copies,
     /// and a clone of a delivered hello, lent or not, owns copies that outlive the scouted Hello.
+    /// A build with the process pools keeps a clone in a slot of `SCOUT_HELLO_LOCATORS` rows, so
+    /// there the clone of the longer Hello is refused with `Z_ERR_SYSTEM_OUT_OF_MEMORY` and the
+    /// destination stays the gravestone. Turned red by a clone that keeps fewer locators than it
+    /// was lent, or by a pooled clone that writes past its slot instead of refusing.
     #[cfg(feature = "engine-tokio")]
     #[test]
     fn a_long_hello_is_handed_whole_and_a_clone_outlives_the_scouted_one() {
@@ -1848,6 +1852,7 @@ mod tests {
             caps::SCOUT_HELLO_LOCATORS.min(2),
             caps::SCOUT_HELLO_LOCATORS + 1,
         ] {
+            let kept = cfg!(not(wz_process_pools)) || count <= caps::SCOUT_HELLO_LOCATORS;
             let hello = scouted(count);
             let mut cloned = z_owned_hello_t::null_value();
             lend_hello(&hello, &mut |state: &mut HelloState| {
@@ -1855,12 +1860,20 @@ mod tests {
                 // SAFETY: a live hello, lent for this call, and a writable destination.
                 unsafe {
                     assert_eq!(z_string_array_len(zp_hello_locators(&loaned)), count);
-                    assert_eq!(z_hello_clone(&mut cloned, &loaned), crate::result::Z_OK);
+                    let rc = z_hello_clone(&mut cloned, &loaned);
+                    if kept {
+                        assert_eq!(rc, crate::result::Z_OK);
+                    } else {
+                        assert_eq!(rc, crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY);
+                        assert!(!z_internal_hello_check(&cloned), "nothing was kept");
+                    }
                 }
             });
             drop(hello);
-            // SAFETY: the clone is a live owned hello, dropped once.
-            unsafe { assert_the_clone_holds(&mut cloned, count) };
+            if kept {
+                // SAFETY: the clone is a live owned hello, dropped once.
+                unsafe { assert_the_clone_holds(&mut cloned, count) };
+            }
         }
     }
 
