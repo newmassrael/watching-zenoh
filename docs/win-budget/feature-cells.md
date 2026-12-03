@@ -508,6 +508,11 @@ alone.
   `listened_endpoint` 237, the reasons and the vocabulary in `.rodata` 1,240. 4,000 on x64 asks
   for about 1,900 more on Linux, which no body holds; read again with the Windows row.
 
+- **Read on `bf8f90e4f8`.** A dial is read under the session's `dial-address-reader` policy,
+  and the door's reading of an endpoint is out of line since: 8,073. What an endpoint needs is one
+  body the binds and the dials call (`0e30adb829`): 7,633; a JSON string's escape is one piece
+  from one table (`4487456a63`): 7,601, its text 224 less and the table 192 more.
+
 ### 3.7 switch-doors (Linux 8,464; budget 9,086 / 11,357)
 
 - **Cause.** Eight doors `zext_*_on_links` of about 190 bytes each, `declare_on` 1,811 beside
@@ -549,6 +554,11 @@ alone.
   8,088 (-48 on Linux, the two prologues having had one caller each); the publisher's and the
   querier's doors 89 bytes each, so (4) holds for all six declaring doors. The Windows row, two
   exported doors with smaller frames, is the main session's to read.
+
+- **Read on the final form (`bf8f90e4f8`).** The zext doors' final form states a set in each
+  door's options (`links_on`, `stated_on`) and has no door of its own for a set, so the one
+  door body for a set (`a51c63469a`) went with the doors it served: 10,168. The admission is one
+  body again, its mask read whole (`a8ac44195b`): 9,704.
 
 ### 3.8 e2e-supervision (Linux 6,208; budget 8,000 / 8,000)
 
@@ -708,11 +718,11 @@ the bytes that changed remain. A body new to the door is placed by its line tabl
 | door | before (`bbee609a95`) | after | commit |
 |---|---:|---:|---|
 | app-transport | 84,152 | | |
-| config-policy | 42,512 | 22,456 (A, B); 22,104 (CD1); 23,552 (on `0fce5e4029`); 21,360 (profiles as sets); 20,480 (names in one text a row) | `5562a45eea`, `a52b7fef64`; `08609fde90`; `d40d2141da`; `2b925a65d5`, `7f88c273dc` |
+| config-policy | 42,512 | 22,456 (A, B); 22,104 (CD1); 23,552 (on `0fce5e4029`); 21,360 (profiles as sets); 20,480 (names in one text a row); 22,712 (on `5c72f84315`, 59 policies) | `5562a45eea`, `a52b7fef64`; `08609fde90`; `d40d2141da`; `2b925a65d5`, `7f88c273dc`; `5c72f84315` |
 | config-document | 29,724 (over config-policy) | 49,844 (over config-policy after A); 46,636 (CD1); 40,884 (CD2); 36,152 (CD3, CD2's ids, CD4); 30,888 (one walk, on `cfb52e6f13`); 28,344 (the lexer) | `a52b7fef64`; `08609fde90`; `ab4697900f`, `9c2ae1ec7e`; `71eb8d309f`; `abac547319`; `67083221c3` |
 | shared-key-ids | 25,040 | 18,000 (A); 17,520 (A, B) | `a1febb2838`; `169bf353cd` |
-| time-base | 15,776 | 7,072 (TB1); 6,662 (on `0fce5e4029`); 5,318 (one wake loop, pool list); 5,126 (one read); 4,838 (one take) | `13ab09437c`; `7d5b11dd69`; `b043765b6f`; `66f0d09d2f` |
+| time-base | 15,776 | 7,072 (TB1); 6,662 (on `0fce5e4029`); 5,318 (one wake loop, pool list); 5,126 (one read); 4,838 (one take); 4,822 (on `5c72f84315`) | `13ab09437c`; `7d5b11dd69`; `b043765b6f`; `66f0d09d2f`; `5c72f84315` |
 | remote-declaration-watch | 10,784 | | |
-| device-requires | 9,960 | 9,696 (on `f6b3534813`); 6,312 (one reader); 5,776 (merged with `a10a47c394`); 5,384 (one opening) | `43c1d82592`; `6677d2b8e9`; `6f0d6bcb47` |
-| switch-doors | 8,464 | 8,888 (on `6677d2b8e9`); 8,136 (one admission); 8,088 (one door body) | `43f4235d03`; `a51c63469a` |
+| device-requires | 9,960 | 9,696 (on `f6b3534813`); 6,312 (one reader); 5,776 (merged with `a10a47c394`); 5,384 (one opening); 8,073 (on `bf8f90e4f8`, a dial read under the reader policy); 7,633 (needs in one body); 7,601 (escapes from one table) | `43c1d82592`; `6677d2b8e9`; `6f0d6bcb47`; `bf8f90e4f8`; `0e30adb829`; `4487456a63` |
+| switch-doors | 8,464 | 8,888 (on `6677d2b8e9`); 8,136 (one admission); 8,088 (one door body); 10,168 (on `bf8f90e4f8`, the doors in their final form); 9,704 (one admission) | `43f4235d03`; `a51c63469a`; `bf8f90e4f8`; `a8ac44195b` |
 | e2e-supervision | 6,208 | | |
