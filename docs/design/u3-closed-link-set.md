@@ -904,12 +904,20 @@ session reaches a link through one concrete type. Inside, one body that names no
 `stream_link`'s `StreamDriver`, `link_storage`'s stores and lender, and `IpLink`'s unicast
 variants):
 
-- `LinkBody`: the kind (`LinkKind`: `Udp`, `Tcp`, `Tls`, `Ws`, `Serial`, `Pipe`, each a
-  variant only under its feature), the flow (datagram or stream, read off the kind), the framing
-  (`LengthPrefix`, or the kind's own: a WebSocket frame, a serial frame), the socket as an
-  `ErasedSocket`, the receive and transmit regions as `LinkRegion`s, the stream's read state (the
-  length read so far and where the batch lies, pico's `flow_state`), the owed rest of a write
-  (under `tx-stream-owed` only), a datagram link's bound peer, and the first error.
+- `LinkBody`: a closed sum of the two flows, `enum LinkBody { Datagram(DatagramFlow),
+  Stream(StreamFlow) }` (`repr(u8)`, each variant written where its cell or slot lies), each
+  variant with its own bodies. A flow holds its socket as an `ErasedSocket`, its receive and
+  transmit regions, and its own state: a datagram flow its bound peer, the datagram a wait read
+  ahead and the one its session kept; a stream flow its framing (`LengthPrefix`, or a WebSocket's
+  frame), its read state (pico's `flow_state`), the owed rest of a write (under `tx-stream-owed`
+  only) and its first error. Read at L3 (`0cd23d17df`): what the two flows share is the lending of
+  transmit slots (`TxLender`'s acquire, storage, abort, spare, claimable) and whether the link's
+  owner waits for its input; the receive (a datagram's binding, read-ahead and kept datagram; a
+  stream's length, partial batch, moves and owed writes) and the send differ. One struct holding
+  both flows' fields would keep the same two bodies under the same tag test inside it, so the sum
+  type, a variant per flow with its own bodies, is the form; the shared slot lending is one body of
+  `TxLender`, called by both. The bytes L3 was estimated to remove (section 8.4) come from
+  simpler bodies, not from merging them: step L3s (section 8.5).
 - `ErasedSocket` (`wz_runtime_coop::erased_socket`, new): a platform socket held by value in
   `W` words beside a `&'static SocketOps` (open, read, write, read from, write to, wait, shut
   down, the ends, drop), the table made once per socket type by `SocketOps::of::<S>()` from its
@@ -927,10 +935,10 @@ variants):
   `listen_link`, `accept_link`, `read_batch` (a datagram: one read into the region; a stream:
   the length, then the batch, keeping what arrived of either across calls, as pico's flow states
   do), `write_batch` (a stream: the length into the headroom and the slot whole, the rest owed
-  under `tx-stream-owed`; a datagram: whole to the bound peer), `wait_room`, `close`. The
-  session core's traits (`SessionDatagramLink`, `BoxedLinkDriver`) are implemented once, for
-  `LinkBody`, each a forward to these bodies, so the session's actions and pump name one link type
-  and no tag test is inlined into an engine body.
+  under `tx-stream-owed`; a datagram: whole to the bound peer), `wait_room`, `close`, each the
+  flow's own. The session core's traits (`SessionDatagramLink`, `BoxedLinkDriver`) are
+  implemented for `LinkBody`, each the tag test and the flow's body, so the session's actions and
+  pump name one link type.
 - The open set and the wrappers go: `ws/`, `serial/` and `unixpipe/` are kinds and framings of the
   body, not stacks over the set, so `AddedLink`, `Kinds`, `PlacesLink`, `OwnedOpenSet`, `LinkSet`
   and `ClosedSet`'s `K` go. A group's driver is not a unicast link and stays apart:
@@ -1002,7 +1010,8 @@ the twin and the client by the main session. U3's code lands on U1 (`orw-s3-1130
 |---|---|---|---:|---|
 | L1 | `link_region`: one region form and one slot book; the stores family goes | wz-runtime-coop, wz-capi-coop (`arena`'s link tables) | -1,500 to -2,000 | a slot granted is not granted again until it is given back; an aborted slot is spare at once; a region the heap made is freed once, one a table lent is not freed (Miri) |
 | L2 | `erased_socket`: `SocketOps::of::<S>()`, every platform socket placed in it | wz-runtime-coop | +100 to +300 (the table) | a socket is dropped once, by the table of its type; a socket larger than its words does not compile; each op reaches the socket it was made for (Miri) |
-| L3 | `LinkBody`: `read_batch`, `write_batch`, `wait_room`, `close`; `UdpDriver`, `StreamDriver` and `IpLink`'s unicast variants go | wz-runtime-coop, wz-runtime-posix, wz-capi-coop | -2,800 to -3,500 | the drivers' tests rewritten over the body: a batch cut at every byte of its length and of its body arrives whole once; a datagram from another peer is dropped and counted; a stream's end after a whole batch hands the batch first; owed writes (with `tx-stream-owed`) |
+| L3 | `LinkBody`, the closed sum of the two flows (`DatagramFlow`, `StreamFlow`, the drivers renamed), each with its own read, write, room wait and close; `UdpDriver`, `StreamDriver`, `IpLink`'s unicast variants and the slot profile's `IpDriver` enum go (`0cd23d17df`) | wz-runtime-coop, wz-runtime-posix, wz-capi-coop | about 0: the bodies stay (L3s) | each flow's tests kept; the body's: a link written where it lies answers as its flow, a flow made by value is the link of its kind, a link its owner waits for names its socket's wait |
+| L3s | the flows' bodies made simpler: the stream's read state toward pico's flow states (the length read so far and the partial batch), the datagram's read-ahead and kept datagram folded into one; registered after L4, and started only when a measurement of the twin says which body holds the bytes | wz-runtime-coop | decided by that measurement | the flows' receive tests, unchanged |
 | L4 | `open_link`, `listen_link`, `accept_link` over the endpoint view; `IpDial`, `IpListenerOf`, `IpListener`, `PendingStream` go | wz-runtime-coop, wz-runtime-posix | -1,000 to -1,600 | `ip_stack`'s dial and accept tests; an accepted link carries its port's row |
 | L5 | `ws/`, `serial/`, `unixpipe/` as kinds and framings; `AddedLink`, `Kinds`, `PlacesLink`, `OwnedOpenSet`, `LinkSet` go | wz-runtime-coop, wz-capi-coop, wz-capi-pico, wz-runtime-posix | 0 on the twin | the three stacks' tests over the body |
 | L6 | the slot profile, Zephyr and lwIP on the body; `IpStack`, `IpDriver`, `UdpStack`, `Fixed*Driver` go | wz-runtime-coop, wz-runtime-zephyr, wz-session-lwip, wz-session-mcu, wz-mcu-session-acceptor | 0 on the twin; MCU builds measured | the slot profile's tests and `slot_frames_without_alloc` |
@@ -1014,7 +1023,7 @@ the twin and the client by the main session. U3's code lands on U1 (`orw-s3-1130
 | T5 | one ZID reader and writer | wz-session-core, wz-capi-pico | -600 to -900 | a ZID written and read back; a key text's identity read as now |
 | J | the ledger's rules (the main session's): `wz_runtime_coop::(pump_rows\|sync\|runtime_impl\|executor\|gates\|held_gates\|...)` to their jobs | `deploy/size_ledger.json` | 0 (moves 2,028 and U1's) | the ledger's own check |
 
-Order: L1, L2, L3, L4 (the link), then L5 and L6 (no second form left), L7 at any point; T1, T2, T3
+Order: L1, L2, L3, L4 (the link), L3s once measured, then L5 and L6 (no second form left), L7 at any point; T1, T2, T3
 beside L4 (the open reads the view), T4 and T5 at any point. The Miri units for
 `scripts/lib/verify_plan.py`:
 
