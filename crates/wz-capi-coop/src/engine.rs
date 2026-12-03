@@ -14243,7 +14243,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         put: &PutOn<'p>,
         droppable: bool,
     ) -> (Option<Answer<'p>>, Result<usize, FanoutError>) {
+        // A session whose transport is its group builds no face's leg: its put is the group's one
+        // write, and no face's row is looked at.
+        #[cfg(all(feature = "group", not(feature = "multicast-beside-unicast")))]
+        let faces_awake = !self.joins_groups && self.direct.any_awake();
         // A session's groups are rows the take reaches whatever its faces' state.
+        #[cfg(not(all(feature = "group", not(feature = "multicast-beside-unicast"))))]
         let faces_awake = self.direct.any_awake();
         #[cfg(feature = "group")]
         let reaches_rows = faces_awake || self.joins_groups;
@@ -14439,18 +14444,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             FIRST_FACE,
         );
         drop(core);
-        // Each group's row is sent its leg on the row's own place, after the take that decided
-        // the put, as each face is (`Self::put_on_group_rows`), so the put is decided once for
-        // faces and groups alike. A planned put's plan stands at an epoch no group was joined at,
-        // so a planned put is no group's.
-        #[cfg(feature = "group")]
+        // Where groups lie beside the links, each group's row is sent its leg on the row's own
+        // place, after the take that decided the put, as each face is (`Self::put_on_group_rows`),
+        // so the put is decided once for faces and groups alike. A planned put's plan stands at an
+        // epoch no group was joined at, so a planned put is no group's. Where the session's
+        // transport is its links or its group, a put that reached the faces is no group's.
+        #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
         let groups = match group_put {
             Some(group_put) if self.joins_groups => {
                 self.put_on_group_rows(group_put, droppable, groups_to)
             }
             _ => Ok(0),
         };
-        #[cfg(not(feature = "group"))]
+        #[cfg(not(all(feature = "group", feature = "multicast-beside-unicast")))]
         let groups: Result<usize, FanoutError> = Ok(0);
         // A group that failed answers the put, as the faces' failure would.
         let mut leg_on = |tx: LinkTxOf<'_, C, L>| -> Result<usize, FanoutError> {
@@ -14713,6 +14719,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         pass: Pass,
         tx: LinkTxOf<'_, C, L>,
     ) -> (Result<usize, FanoutError>, Option<u64>) {
+        // A session whose transport is its group has no link to send the put on: the put is the
+        // group's one write.
+        #[cfg(all(
+            feature = "group",
+            not(feature = "multicast-beside-unicast"),
+            not(wz_round)
+        ))]
+        if self.joins_groups {
+            let sent = self.put_on_group_rows_held(core, Self::group_put(put, leg.send), leg.reach);
+            return (sent, None);
+        }
         let (outcome, stuck) = self.send_on_links(core, leg, skip, pass, tx);
         if stuck.is_some() {
             return (outcome, stuck);
@@ -14722,7 +14739,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         if let sent @ Err(_) = self.publish_to_groups(core, put, leg.send, skip, leg.reach) {
             return (sent, None);
         }
-        #[cfg(all(feature = "group", not(wz_round)))]
+        #[cfg(all(feature = "group", feature = "multicast-beside-unicast", not(wz_round)))]
         if let sent @ Err(_) =
             self.put_on_group_rows_held(core, Self::group_put(put, leg.send), leg.reach)
         {
@@ -14860,15 +14877,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             return Err(FanoutError::ExceedsCapacity);
         };
         let (up, run) = Self::alone_run(&core.0, tx, probe, leg.reach);
-        // Each group is sent the put where the put's reach takes it (`Reach::groups`).
-        #[cfg(feature = "group")]
+        // Each group is sent the put where the put's reach takes it (`Reach::groups`), where groups
+        // lie beside the links: a session whose transport is its links holds no group.
+        #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
         let groups =
             self.put_on_group_rows_held(&core.0, Self::group_put(put, leg.send), leg.reach);
         drop(core);
-        // What the publish came to before the leg: the groups' failure, where a build has groups.
-        #[cfg(feature = "group")]
+        // What the publish came to before the leg: the groups' failure, where groups lie beside
+        // the links.
+        #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
         let outcome = groups.and(Ok(0));
-        #[cfg(not(feature = "group"))]
+        #[cfg(not(all(feature = "group", feature = "multicast-beside-unicast")))]
         let outcome = Ok(0);
         self.send_leg_alone(&leg, alone, tx, up, run, outcome)
     }

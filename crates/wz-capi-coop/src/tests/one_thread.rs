@@ -685,6 +685,56 @@ mod group {
         assert_eq!(carried, 1, "one datagram of the member's carries the put");
     }
 
+    /// A put of a member of one thread is one write: the session taken once to decide it, the
+    /// group's row's send place held once, and no face's send place tried where each face's leg is
+    /// sent apart. Counted inside one call on the member's thread, which no read steps meanwhile.
+    /// The first put, the CONTROL, takes the group's first JOIN out ahead of it. Turned red by a put
+    /// that takes the session again after its decision, by a group's leg written beside a face's
+    /// (`CoopEngine::put_on_faces`, `CoopEngine::fan_out_leg`), or by a face's place tried on a
+    /// session that holds no link. Twin of `group::a_put_on_a_group_session_is_one_write`.
+    #[test]
+    fn a_put_of_a_member_of_one_thread_is_one_write() {
+        let network = Arc::new(Network::default());
+        let member = {
+            let network = Arc::clone(&network);
+            OwnThread::open(move || {
+                open_member(&network, 1, member_config(1, GROUP)).expect("the member joins")
+            })
+        };
+        put(&member, "demo/group/first", b"control");
+        let (took, held, tried) = member.call(|engine| {
+            let counts = || {
+                #[cfg(wz_face_places)]
+                let tried = engine.takes.place_tries.load(Ordering::Relaxed);
+                #[cfg(not(wz_face_places))]
+                let tried = 0usize;
+                (
+                    engine.takes.core.load(Ordering::SeqCst),
+                    engine.takes.group_places_held.load(Ordering::Relaxed),
+                    tried,
+                )
+            };
+            let before = counts();
+            engine
+                .publish_on_wire_all(
+                    "demo/group/a",
+                    &WireKey::literal(),
+                    b"one-write",
+                    &PublishOptions::put().with_locality(Locality::Remote),
+                )
+                .expect("a put the group carries");
+            let after = counts();
+            (
+                after.0.saturating_sub(before.0),
+                after.1.saturating_sub(before.1),
+                after.2.saturating_sub(before.2),
+            )
+        });
+        assert_eq!(took, 1, "the session was taken once");
+        assert_eq!(held, 1, "the group's row's send place was held once");
+        assert_eq!(tried, 0, "no face's send place was tried");
+    }
+
     /// A member of one thread that joins a group after another declared a keyexpr on it asks the
     /// group for its members' keyexprs as it comes up, from its own reads, and so takes a put named
     /// by that declaration, which it never heard declared. Turned red by a read that leaves a

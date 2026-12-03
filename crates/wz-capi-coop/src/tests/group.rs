@@ -667,6 +667,64 @@ fn a_put_on_a_group_holds_the_group_rows_send_place() {
     SessionDrive::close(&*member);
 }
 
+/// A put on a group session is one write: the session taken once to decide it, the group's row's
+/// send place held once, no face's send place tried where each face's leg is sent apart, and one
+/// datagram of the member's on the group. The first put, the CONTROL, takes the group's first JOIN
+/// out ahead of it. Turned red by a put that takes the session again after its decision, by a
+/// group's leg written beside a face's leg (`CoopEngine::put_on_faces`), or by a face's place tried
+/// on a session that holds no link (`CoopEngine::on_face_legs`).
+#[cfg(not(wz_round))]
+#[test]
+fn a_put_on_a_group_session_is_one_write() {
+    use wz_session_core::wire_const::T_MID_JOIN;
+
+    let network = Arc::new(Network::default());
+    let member = open_member(&network, 1, member_config(1, GROUP)).expect("the member joins");
+    put(&member, "demo/group/first", b"control");
+    let frames = || {
+        network
+            .datagrams
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(from, datagram)| {
+                *from == 1
+                    && datagram
+                        .first()
+                        .is_some_and(|head| head & 0x1f != T_MID_JOIN)
+            })
+            .count()
+    };
+    let takes = member.takes.core.load(Ordering::SeqCst);
+    let held = member.takes.group_places_held.load(Ordering::Relaxed);
+    #[cfg(wz_face_places)]
+    let tried = member.takes.place_tries.load(Ordering::Relaxed);
+    let sent = frames();
+    put(&member, "demo/group/a", b"one-write");
+    assert_eq!(
+        member.takes.core.load(Ordering::SeqCst),
+        takes + 1,
+        "the session was taken once"
+    );
+    assert_eq!(
+        member.takes.group_places_held.load(Ordering::Relaxed),
+        held + 1,
+        "the group's row's send place was held once"
+    );
+    #[cfg(wz_face_places)]
+    assert_eq!(
+        member.takes.place_tries.load(Ordering::Relaxed),
+        tried,
+        "no face's send place was tried"
+    );
+    assert_eq!(
+        frames(),
+        sent + 1,
+        "one datagram of the member's carries the put"
+    );
+    SessionDrive::close(&*member);
+}
+
 /// A batch step reaches each group through the group row's send place, as a put's leg does:
 /// held once for the one group before the session is taken, and the group's window counted.
 /// Turned red by a step written through the join's stage with the row's place not held
