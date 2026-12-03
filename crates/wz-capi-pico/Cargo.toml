@@ -912,8 +912,8 @@ query-replies-with-final = [
 # the send returns, the next send offering it first and waiting for the socket within its own wait.
 # On in a build that names nothing and off in the zenoh-pico preset: there a send waits on the
 # socket until it takes the datagram, as zenoh-pico's group send blocks on its socket, and the
-# group's driver keeps no held slot. The tokio engine's group writes from a task of its own
-# whatever is named.
+# group's driver keeps no held slot. A session's group holds only while its policy of the same
+# name is on. The tokio engine's group writes from a task of its own whatever is named.
 multicast-send-hold = [
     "wz-capi-core?/multicast-send-hold",
     "wz-capi-coop?/multicast-send-hold",
