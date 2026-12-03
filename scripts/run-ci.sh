@@ -13609,11 +13609,13 @@ layer_c1co_pico_client_dials_a_listener() {
                     expect=8
                     admin=""
                 fi
-                # The build has no policy doors, so the session's own put reaches its own
-                # subscribers by the build's statement of its `local-subscriber` policy.
+                # The build has no policy doors, so the session's own put and get reach its own
+                # subscribers and queryables by the build's statement of its `local-subscriber`
+                # and `local-queryable` policies.
                 wz_test_args wz-capi-pico client_only_dials_a_listener
                 _runci_guarded_test "C1co ${engine}${answering} on a ${listener_engine} listener" "$expect" \
                     env WZ_PICO_LISTENER_BIN="$listener" WZ_POLICY_LOCAL_SUBSCRIBER=on \
+                    WZ_POLICY_LOCAL_QUERYABLE=on \
                     cargo test -p wz-capi-pico --no-default-features \
                     --features "${engine},link-udp,query${answering}${admin},liveliness-get,unstable-api,connectivity,local-subscriber,local-queryable,object-pool" \
                     "${WZ_TEST_ARGS[@]}" || return 1
@@ -13629,6 +13631,7 @@ layer_c1co_pico_client_dials_a_listener() {
             wz_test_args wz-capi-pico client_only_dials_a_listener
             _runci_guarded_test "C1co ${engine} advanced on a ${listener_engine} listener" 11 \
                 env WZ_PICO_LISTENER_BIN="$listener" WZ_POLICY_LOCAL_SUBSCRIBER=on \
+                WZ_POLICY_LOCAL_QUERYABLE=on \
                 cargo test -p wz-capi-pico --no-default-features \
                 --features "${engine},link-udp,query,queryable,liveliness,liveliness-get,advanced,unstable-api,connectivity,local-subscriber,local-queryable,object-pool" \
                 "${WZ_TEST_ARGS[@]}" || return 1
