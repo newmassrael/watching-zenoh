@@ -2045,7 +2045,8 @@ def cmd_selftest() -> int:
                    for place in ("<built-in>", "<command line>", "<scratch space>", ""))
                and shipped_file("shipped.h", work, tree) == str((work / "shipped.h").resolve())
                and shipped_file(str(pathlib.Path(other) / "outside.h"), work, tree) is None)
-    sub = {"zext/sub.h": "#ifndef SUB_H\n#define SUB_H\n#include <stdint.h>\n"
+    sub_name = "sub.h"
+    sub = {f"zext/{sub_name}": "#ifndef SUB_H\n#define SUB_H\n#include <stdint.h>\n"
                          "/* zext_sub returns ZEXT_ERR_SUB_ABSENT. */\n"
                          "#if defined(WZ_FEATURE_SUB) && WZ_FEATURE_SUB == 1\n"
                          "typedef struct zext_sub_t { uint8_t a; uint32_t b; } zext_sub_t;\n"
@@ -2055,9 +2056,9 @@ def cmd_selftest() -> int:
     expect("the header rules read a header the umbrella includes, by its own lines",
            set(sub_rules) == {
                "padding: struct <zext_sub_t>: 3 byte(s) at offset 1 before b",
-               f"feature guard: sub.h:6: typedef zext_sub_t stands under {sub_guard}",
-               f"feature guard: sub.h:6: struct zext_sub_t stands under {sub_guard}",
-               "error name: sub.h:4: a comment names ZEXT_ERR_SUB_ABSENT, which no shipped header "
+               f"feature guard: {sub_name}:6: typedef zext_sub_t stands under {sub_guard}",
+               f"feature guard: {sub_name}:6: struct zext_sub_t stands under {sub_guard}",
+               f"error name: {sub_name}:4: a comment names ZEXT_ERR_SUB_ABSENT, which no shipped header "
                "defines as an integer constant (1 mention(s))"})
     expect("a type key is public by the name inside its keyword and brackets",
            public_type("struct <z_held_t>") and public_type("zext_t") and public_type("enum zp_e")
