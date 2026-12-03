@@ -887,7 +887,7 @@ class ScriptCase:
 
     `kind` is how it plays: `alone` (its one program to its end), `pair` (the first program, a pause
     of `delay_s`, the second; then the one `waits_for` names to its end, a pause of `after_s`, and
-    the other stopped as `stop` says: `sigint`, `q` written to its standard input, or `none`, waited
+    the other stopped as `stopped_as` says: `sigint`, `q` written to its standard input, or `none`, waited
     for to end by itself), or `restore` (the link and router faults of `connection_restore.py`, the
     test function `test` with its `timeout_s`). `quotes` are texts that must occur in a file of
     zenoh-pico's tree (path, text): the command lines and the CI arguments the case copies, so a case
@@ -908,7 +908,7 @@ class ScriptCase:
     delay_s: float = 0.0
     waits_for: str | None = None
     after_s: float = 0.0
-    stop: str = "sigint"
+    stopped_as: str = "sigint"
     test: str | None = None
     timeout_s: float = 0.0
     tool: tuple[str, ...] = ()
@@ -988,7 +988,7 @@ def single_thread_cases() -> list[ScriptCase]:
                        (t("z_sub_expected_output"),)),
             ScriptProc("pub", ex("z_pub_st"), ("-n", "10"), t("z_pub_expected_status"),
                        (t("z_pub_expected_output"),))),
-            router=SCOUTED, own_network=SCOUTING_OWN_NETWORK, delay_s=2.0, waits_for="pub", stop="none",
+            router=SCOUTED, own_network=SCOUTING_OWN_NETWORK, delay_s=2.0, waits_for="pub", stopped_as="none",
             quotes=((SINGLE_THREAD, '/z_sub_st -n 10"'), (SINGLE_THREAD, '/z_pub_st -n 10"'),
                     (PICO_CI, "Z_FEATURE_MULTI_THREAD: 0"), (PICO_CI, "python3 ./build/tests/single_thread.py")),
             arms=(False,)),
@@ -1203,7 +1203,7 @@ VALGRIND = ("valgrind", "--leak-check=full")
 def memory_leak_cases() -> list[ScriptCase]:
     """Each call of the script's main, under valgrind. The script ignores SIGINT before it starts
     anything, and its programs inherit that, so the SIGINT it sends ends nothing: each program is
-    waited for to end by itself (`stop` `none`), and only its leak report is read.
+    waited for to end by itself (`stopped_as` `none`), and only its leak report is read.
 
     Linux alone: what the script holds a program to is valgrind's own report that every block of the
     whole process's heap was freed at its exit (`NO_LEAK_OUTPUT`). No tool of a Windows host reports
@@ -1219,7 +1219,7 @@ def memory_leak_cases() -> list[ScriptCase]:
     out = []
     for i, (function, args) in enumerate(MEMORY_LEAK_CALLS, 1):
         common = {"router": SCOUTED, "own_network": SCOUTING_OWN_NETWORK, "hosts": ("linux",), "bound_s": 180.0,
-                  "tool": VALGRIND, "stop": "none",
+                  "tool": VALGRIND, "stopped_as": "none",
                   "quotes": ((MEMORY_LEAK, 'VALGRIND_CMD = f"stdbuf -oL -eL valgrind --leak-check=full'),
                              (MEMORY_LEAK, "signal.signal(signal.SIGINT, signal.SIG_IGN)"))}
         name = f"{i:02d}_{function}"
@@ -1246,7 +1246,7 @@ def fragment_cases() -> list[ScriptCase]:
 
     # The pair sends a message of 10,000 bytes, past zenoh-pico's CMake default FRAG_MAX_SIZE and
     # within its host value, which its CI's `make` builds the pair at and the release profile states.
-    common = {"delay_s": 2.0, "waits_for": "tx", "after_s": 1.0, "stop": "q",
+    common = {"delay_s": 2.0, "waits_for": "tx", "after_s": 1.0, "stopped_as": "q",
               "quotes": ((FRAGMENT, 'z_rx_process.stdin.write("q\\n")'),
                          (PICO_CI, "CMAKE_GENERATOR=Ninja make\n          python3 ./build/tests/fragment.py"))}
     return [
@@ -1527,7 +1527,7 @@ def script_findings(pico: pathlib.Path) -> list[str]:
         if case.kind == "alone" and len(case.procs) != 1:
             findings.append(f"{case.id}: alone with {len(case.procs)} processes")
         if case.kind == "pair" and (len(case.procs) != 2 or case.waits_for not in roles
-                                    or case.stop not in ("sigint", "q", "none")):
+                                    or case.stopped_as not in ("sigint", "q", "none")):
             findings.append(f"{case.id}: a pair is two processes, one it waits for and a stop of sigint, q or none")
         if case.kind == "restore" and (case.test not in RESTORE_ROLES or case.router is None):
             findings.append(f"{case.id}: a restore case names a test of the script and has its router")
@@ -3061,11 +3061,11 @@ def play_script(case: ScriptCase, exes: dict[str, pathlib.Path], zenohd: pathlib
             if not runs[case.waits_for].end(deadline):
                 late.append(case.waits_for)
             time.sleep(case.after_s)
-            if case.stop == "none":
+            if case.stopped_as == "none":
                 if not runs[other.role].end(deadline):
                     late.append(other.role)
             else:
-                runs[other.role].stop(case.stop)
+                runs[other.role].stop(case.stopped_as)
     finally:
         for run in runs.values():
             run.close()

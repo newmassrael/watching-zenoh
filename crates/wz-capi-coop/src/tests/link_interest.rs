@@ -49,14 +49,14 @@ const FILTER_KEY: &str = "demo/foreign/pub";
 const FILTER_INTEREST: u64 = 2;
 
 /// The policies of a listener whose links answer their peers' Interests (the `interest-answer`
-/// policy on, which upstream leaves off), or `None` where the build's domain holds only off.
+/// policy on, which upstream leaves off).
 #[cfg(feature = "interest-answer")]
-fn answering() -> Option<SessionPolicy> {
+fn answering() -> SessionPolicy {
     let mut policy = SessionPolicy::defaults();
     policy
         .select_interest_answer(wz_session_core::policy::InterestAnswer::On)
-        .ok()?;
-    Some(policy)
+        .expect("a build carrying interest-answer admits it on");
+    policy
 }
 
 /// A listener of the world handed to it, opened under `policy`, holding a subscriber on
@@ -134,9 +134,7 @@ fn the_client_asks(
 #[cfg(feature = "interest-answer")]
 #[test]
 fn a_listener_answers_the_interest_of_a_pico_clients_write_filter() {
-    let Some(policy) = answering() else {
-        return;
-    };
+    let policy = answering();
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (_listener, client, heard) = a_client_dials_the_listener(&sim, policy, |_| {});
@@ -173,9 +171,7 @@ fn a_listener_answers_the_interest_of_a_pico_clients_querier() {
     use wz_capi_port::{QueryHolder, QueryableSink};
     use wz_session_core::query_sink::{QueryView, ReplyOut};
     const QUERIER_INTEREST: u64 = 3;
-    let Some(policy) = answering() else {
-        return;
-    };
+    let policy = answering();
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (_listener, client, _heard) = a_client_dials_the_listener(&sim, policy, |listener| {
@@ -238,9 +234,7 @@ fn a_coop_clients_queriers_match_a_coop_listeners_queryable_as_its_completeness_
     use wz_session_core::declare_form::InterestAsk;
     use wz_session_core::query_sink::{QueryView, ReplyOut};
     const CLIENT_KEY: &str = "demo/listener/a";
-    let Some(policy) = answering() else {
-        return;
-    };
+    let policy = answering();
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (_listener, _stand_in, _heard) =

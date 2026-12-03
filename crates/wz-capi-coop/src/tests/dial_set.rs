@@ -152,6 +152,18 @@ fn refused_port() -> RefusedPort {
     }
 }
 
+/// A TCP listener on a port below the ports the host gives a bind of port 0, and its number, handed
+/// once in the process as a router stand-in's is: a test that lets it go for a session to listen on
+/// has no socket another test binds on port 0 given the number in between.
+fn held_below_ephemeral() -> (TcpListener, u16) {
+    loop {
+        let port = super::router_port();
+        if let Ok(held) = TcpListener::bind(SocketAddr::from((LOOPBACK, port))) {
+            return (held, port);
+        }
+    }
+}
+
 /// A peer that listens and dials `endpoint`, under `persistence`.
 fn listening_peer(router: &Router, endpoint: String, persistence: OpenPersistence) -> CoopConfig {
     CoopConfig {
@@ -280,9 +292,7 @@ fn an_endpoint_dialled_beside_is_dialled_again_while_the_retry_lasts() {
 /// stand-in answers one session.
 #[test]
 fn a_port_held_elsewhere_is_listened_on_again_while_the_retry_lasts() {
-    let held =
-        std::net::TcpListener::bind(SocketAddr::from((LOOPBACK, 0))).expect("a free loopback port");
-    let port = held.local_addr().expect("its address").port();
+    let (held, port) = held_below_ephemeral();
     let config = |router: &Router, listen, listen_required| CoopConfig {
         listen: vec![format!("tcp/127.0.0.1:{port}")],
         persistence: OpenPersistence {
