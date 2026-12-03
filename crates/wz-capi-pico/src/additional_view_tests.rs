@@ -209,6 +209,17 @@ mod replay_sample_types {
     };
 }
 
+// The publisher the transfer sender puts on, when the replay doors do not already name it.
+#[cfg(all(feature = "transfer-sender", not(feature = "replay-cache")))]
+mod transfer_publisher_types {
+    use super::{view, InCore};
+
+    stands_for!(
+        view::pubsub::z_loaned_publisher_t => crate::pubsub::z_loaned_publisher_t,
+        view::pubsub::z_publisher_put_options_t => crate::pubsub::z_publisher_put_options_t,
+    );
+}
+
 #[cfg(feature = "transfer-receiver")]
 mod transfer_event_types {
     use super::{view, InCore};
@@ -430,6 +441,12 @@ fn every_function_and_value_of_the_sample_closure_is_the_core_s() {
         crate::closures::zext_moved_closure_replay_sample_t;
         _this
     );
+}
+
+#[cfg(feature = "transfer-sender")]
+#[test]
+fn every_function_the_transfer_sender_imports_has_the_core_s_signature() {
+    same_fn!(pubsub::z_publisher_put(_, _, _));
 }
 
 #[cfg(feature = "transfer-receiver")]

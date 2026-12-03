@@ -347,8 +347,9 @@ pub mod zid {
     }
 }
 
-/// The publisher and the subscriber the replay doors drive (`crate::pubsub`).
-#[cfg(feature = "replay-cache")]
+/// The publisher and the subscriber the replay doors drive, and the publisher the transfer sender
+/// puts on (`crate::pubsub`).
+#[cfg(any(feature = "replay-cache", feature = "transfer-sender"))]
 pub mod pubsub {
     /// A loaned publisher (pico `z_loaned_publisher_t`), four words of the core's: the replay
     /// publisher keeps a copy of the loan it is handed.

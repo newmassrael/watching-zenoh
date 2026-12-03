@@ -808,7 +808,11 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         # `_poll`, `_reset`, `_get_phase`, `_get_counts`, `_loan`, `_loan_mut`, `_move`, `_drop`
         # and the two `zext_internal_transfer_receiver_*` doors, the `transfer` closure's doors,
         # and the types and constants they take, declared in `zext.h`; off by default, as
-        # upstream has no such doors.
+        # upstream has no such doors. `transfer-sender` gates `pub mod transfer_sender`, whose
+        # public items are wz's own doors `zext_transfer_sender_options_default`, `_new`, `_put`,
+        # `_split`, `_get_frame_size`, `_get_next`, `_set_next`, `_loan`, `_loan_mut`, `_move`,
+        # `_drop` and the two `zext_internal_transfer_sender_*` doors, and the types and constants
+        # they take, declared in `zext.h`; off by default for the same reason.
         frozenset(
             {
                 "admin-space",
@@ -859,6 +863,7 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 "testing-doors",
                 "token-state",
                 "transfer-receiver",
+                "transfer-sender",
             }
         ),
     ),
@@ -869,7 +874,9 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
     # `message-catalog`, `message-payload`, `replay-cache` and `transfer-receiver` gate the
     # `pub mod` of their door files, and each of them but `message-payload` and
     # `transfer-receiver` (whose `e2e-receiver` does) gates `pub mod additional` too;
-    # `transfer-receiver` gates the transfer closure's view as well; `proto-text` gates the two doors that read a schema from text inside those files and `pub mod proto_file`;
+    # `transfer-receiver` gates the transfer closure's view as well; `transfer-sender` gates
+    # `pub mod transfer_sender` and, with `replay-cache`, the publisher's view it puts on;
+    # `proto-text` gates the two doors that read a schema from text inside those files and `pub mod proto_file`;
     # `event-ring`, `replay-cache` and `time-base` gate the modules of `src/core_view.rs`, the
     # core's C ABI as the doors import it, and their re-exports at the crate root, where the door
     # files name them; `time-base` gates too the two interface calls through which the doors hold
@@ -893,6 +900,7 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 "replay-cache",
                 "time-base",
                 "transfer-receiver",
+                "transfer-sender",
             }
         ),
     ),

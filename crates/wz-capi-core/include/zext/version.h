@@ -223,6 +223,7 @@ typedef uint32_t zext_capability_t;
 #define ZEXT_CAP_MULTICAST_BESIDE_UNICAST ((zext_capability_t)102)
 #define ZEXT_CAP_DECLARATION_REFUSAL_EXCLUDES ((zext_capability_t)103)
 #define ZEXT_CAP_TESTING_DOORS ((zext_capability_t)104)
+#define ZEXT_CAP_TRANSFER_SENDER ((zext_capability_t)105)
 #define ZEXT_CAP_TRANSFER_RECEIVER ((zext_capability_t)106)
 
 /* ================================================ types */

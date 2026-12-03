@@ -867,6 +867,11 @@ pub mod tls_memory;
 #[cfg(feature = "transfer-receiver")]
 #[cfg(not(wz_additional_apart))]
 pub mod transfer_receiver;
+// The cutting of a message larger than one frame into protected segments: wz doors (`zext.h`) of
+// the unstable surface, over the transfer sender of `wz-app-frame`.
+#[cfg(feature = "transfer-sender")]
+#[cfg(not(wz_additional_apart))]
+pub mod transfer_sender;
 // zenoh-pico's TLS keys, of the session and of a `tls/` locator, read into a session's material.
 #[cfg(any(
     feature = "engine-tokio",

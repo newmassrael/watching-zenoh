@@ -1093,6 +1093,7 @@ A parameter written as `zext_loaned_X_t *` without `const` is an L1 change.
 | `zext_link_event_with_cause_loan` / `_move`, `zext_internal_link_event_with_cause_null` / `_check` | zext/links.h | the L2 set over `zext_owned_link_event_with_cause_t` | L2 | as the event | W2-session |
 | `zext_X_loan_mut` for X in `segment_sender`, `e2e_sender`, `stream_supervisor`, `instance_keyer`, `message_payload` | the X's header | `zext_loaned_X_t *zext_X_loan_mut(zext_owned_X_t *this_)` | L1 | as X | W2-features (`segment_sender`: W2-routing) |
 | `zext_transfer_receiver_storage_size`, `_options_default`, `_new_in`, `_receive`, `_poll`, `_reset`, `_get_phase`, `_get_counts`, `_loan`, `_loan_mut`, `_move`, `_drop`, `zext_internal_transfer_receiver_null` / `_check` | zext/transfer.h | as the header states them (`docs/design/zext-transfer.md` section 8): `new_in` takes the moved `zext_moved_e2e_receiver_t` and the moved `zext_moved_closure_transfer_t` on every path, the refusal last | L1 L2 L5 L6 L7 E5 C1 C2 V3 | transfer-receiver | W2-features |
+| `zext_transfer_sender_options_default`, `_new`, `_put`, `_split`, `_get_frame_size`, `_get_next`, `_set_next`, `_loan`, `_loan_mut`, `_move`, `_drop`, `zext_internal_transfer_sender_null` / `_check` | zext/transfer.h | as the header states them (`docs/design/zext-transfer.md` section 8): `new` takes the moved `zext_moved_e2e_sender_t` on every path, `split` hands each frame to a `zext_transfer_frame_fn` with the context last, the refusal last | L1 L2 L7 E5 C1 V3 | transfer-sender | W2-features |
 | `zext_pfn_<door>_t` for every door | the door's header | a pointer typedef of the door's final signature | D1 | none (types are unconditional, H1) | the lane of the door |
 
 ### 3.3 Callback types
@@ -1108,6 +1109,7 @@ A parameter written as `zext_loaned_X_t *` without `const` is an L1 change.
 | `zext_replay_clock_fn` | removed: a time base in `zext_replay_subscriber_options_t` and in the replay publisher's options | C2 | W2-features |
 | `zext_get_end_fn` | `void (*)(zext_get_end_t end, void *context)`, a member of `zext_get_options_t` and `zext_liveliness_get_options_t` | C1 S3 | W2-routing |
 | `zext_segment_piece_fn` | `z_result_t (*)(const uint8_t *piece, size_t len, void *context)` (a visitor) | C1 | W2-routing |
+| `zext_transfer_frame_fn` | `z_result_t (*)(const uint8_t *frame, size_t len, void *context)` (a visitor) | C1 | W2-features |
 | `zext_history_release_fn` | `void (*)(void *bytes, void *context)` | C1 | W2-memory |
 | `zext_clock_read_fn` | `z_result_t (*)(uint64_t *secs, uint32_t *nanos, void *context)` (a calendar clock, C2 keeps it) | C1 E1 | W2-node |
 | `zext_snapshot_source_fn` | `z_result_t (*)(zext_resource_reading_t *out, void *context)` | C1 E1 | W2-node |
@@ -1142,6 +1144,7 @@ belongs to two families.
 | `zext_transfer_outcome_t` | zext/transfer.h | `ZEXT_TRANSFER_FIRST`, `ZEXT_TRANSFER_CONTINUING`, `ZEXT_TRANSFER_CLOSING`, `ZEXT_TRANSFER_WHOLE`, `ZEXT_TRANSFER_DUPLICATE`, `ZEXT_TRANSFER_DUPLICATE_DIFFERS`, `ZEXT_TRANSFER_LATE`, `ZEXT_TRANSFER_REFUSED`, `ZEXT_TRANSFER_NOT_INTACT`, `ZEXT_TRANSFER_NOT_SEGMENT`, `ZEXT_TRANSFER_UNSLOTTED` | W3-b |
 | `zext_transfer_refusal_t` | zext/transfer.h | `ZEXT_TRANSFER_REFUSAL_NONE`, `ZEXT_TRANSFER_REFUSAL_EMPTY_TOTAL`, `ZEXT_TRANSFER_REFUSAL_TOTAL_PAST_MAX`, `ZEXT_TRANSFER_REFUSAL_EMPTY_CHUNK`, `ZEXT_TRANSFER_REFUSAL_PAST_TOTAL`, `ZEXT_TRANSFER_REFUSAL_MISALIGNED`, `ZEXT_TRANSFER_REFUSAL_WRONG_LENGTH`, `ZEXT_TRANSFER_REFUSAL_END_MARKER_DISAGREES`, `ZEXT_TRANSFER_REFUSAL_TOTAL_DISAGREES` | W3-b |
 | `zext_transfer_ending_t` | zext/transfer.h | `ZEXT_TRANSFER_ENDING_NONE`, `ZEXT_TRANSFER_ENDING_SUPERSEDED`, `ZEXT_TRANSFER_ENDING_SILENCE`, `ZEXT_TRANSFER_ENDING_DEADLINE`, `ZEXT_TRANSFER_ENDING_RESET` | W3-b |
+| `zext_transfer_rollover_t` | zext/transfer.h | `ZEXT_TRANSFER_ROLLOVER_REFUSE`, `ZEXT_TRANSFER_ROLLOVER_RESTART` | W3-b |
 | `zext_transfer_phase_t` | zext/transfer.h | `ZEXT_TRANSFER_IDLE`, `ZEXT_TRANSFER_RECEIVING`, `ZEXT_TRANSFER_COMPLETE`, `ZEXT_TRANSFER_NO_RECEIVER` | W3-b |
 | `zext_instance_key_status_t` | zext/payload.h | `ZEXT_INSTANCE_KEY_INDEXED`, `ZEXT_INSTANCE_KEY_UNDECODABLE`, `ZEXT_INSTANCE_KEY_ABSENT`, `ZEXT_INSTANCE_KEY_NOT_LISTED` | W3-b |
 | `zext_instance_key_last_t` | zext/payload.h | `ZEXT_INSTANCE_KEY_LAST_NOT_KEPT`, `ZEXT_INSTANCE_KEY_LAST_RECORDED`, `ZEXT_INSTANCE_KEY_LAST_NOT_INTACT`, `ZEXT_INSTANCE_KEY_LAST_TOO_LONG` | W3-b |

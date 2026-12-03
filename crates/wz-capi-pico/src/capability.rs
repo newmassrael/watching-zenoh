@@ -126,6 +126,7 @@ capabilities! {
     102 "multicast-beside-unicast"
     103 "declaration-refusal-excludes"
     104 "testing-doors"
+    105 "transfer-sender"
     106 "transfer-receiver"
 }
 

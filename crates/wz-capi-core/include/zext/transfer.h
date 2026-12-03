@@ -92,6 +92,14 @@ typedef uint8_t zext_transfer_phase_t;
 /* a NULL or dropped receiver, or no such stream */
 #define ZEXT_TRANSFER_NO_RECEIVER ((zext_transfer_phase_t)255)
 
+/* What a sender does after the message that carried the largest transfer
+ * number its field holds (zext_transfer_sender_options_t's rollover). */
+typedef uint8_t zext_transfer_rollover_t;
+/* refuse the next message */
+#define ZEXT_TRANSFER_ROLLOVER_REFUSE ((zext_transfer_rollover_t)0)
+/* go back to first_transfer */
+#define ZEXT_TRANSFER_ROLLOVER_RESTART ((zext_transfer_rollover_t)1)
+
 /* ================================================ the receiver
  *
  * A TRANSFER is one message of the program's, up to a size the program
@@ -324,6 +332,152 @@ ZEXT_API bool ZEXT_CALL zext_internal_transfer_receiver_check(
     const zext_owned_transfer_receiver_t *this_);
 #endif /* WZ_FEATURE_TRANSFER_RECEIVER */
 
+/* ================================================ the sender
+ *
+ * THE SENDER cuts one message into the segments a segment profile describes
+ * (segment_bytes each, the last the rest), protects each on one stream of the
+ * e2e sender it was handed (zext/e2e.h), and puts each frame on a publisher or
+ * hands it to the program's visitor, in order. Part of the unstable surface,
+ * and present only in a build with the transfer-sender capability.
+ *
+ * A message either part would refuse (empty, longer than the profile's
+ * total_max, more segments than the protection's counter has frames left, a
+ * value past its field, a transfer number spent under
+ * ZEXT_TRANSFER_ROLLOVER_REFUSE) is refused before any segment and moves
+ * neither the transfer number nor the counter. Once the first frame went out
+ * the number is used, and a frame that fails stops the transfer there.
+ *
+ * Nothing is allocated per message: the area a segment and its frame are
+ * written into is allocated once, when the sender is made.
+ *
+ * OWNERSHIP. The sender is the program's from _new until _drop, which leaves
+ * the null state; it takes the e2e sender on every path. A refusal string is
+ * the program's to drop.
+ *
+ * THREADS. One sender may be called from several threads, each door under its
+ * lock, so the frames of two messages never interleave; a visitor runs inside
+ * that lock and must not call its own sender. */
+
+typedef struct zext_owned_transfer_sender_t {
+  void *_handle;
+} zext_owned_transfer_sender_t;
+typedef struct zext_loaned_transfer_sender_t {
+  void *_handle;
+} zext_loaned_transfer_sender_t;
+typedef struct zext_moved_transfer_sender_t {
+  zext_owned_transfer_sender_t _this;
+} zext_moved_transfer_sender_t;
+
+/* How a sender is made: 16 bytes and two words, with no padding. */
+typedef struct zext_transfer_sender_options_t {
+  size_t struct_size; /* sizeof this struct, set by the program */
+#if SIZE_MAX == 0xFFFFFFFFu
+  uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
+#endif
+  uint64_t first_transfer; /* the number the first message carries */
+  size_t stream;           /* the protection's stream the frames count on */
+  zext_transfer_rollover_t rollover; /* ZEXT_TRANSFER_ROLLOVER_* */
+  uint8_t reserved[sizeof(size_t) - 1]; /* zero */
+} zext_transfer_sender_options_t;
+
+/* How far one put or split went. */
+typedef struct zext_transfer_result_t {
+  size_t struct_size; /* sizeof this struct, set by the program */
+#if SIZE_MAX == 0xFFFFFFFFu
+  uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
+#endif
+  uint64_t transfer; /* the number the segments carried; 0 when refused */
+  size_t segments;   /* how many segments the message was cut into; 0 when
+                        refused */
+  size_t sent;       /* how many frames went out */
+} zext_transfer_result_t;
+
+/* What a split hands each protected frame to, with the context the split was
+ * given last (rule C1). frame is valid only during the call. Anything but
+ * Z_OK stops the transfer, and the split returns it. */
+typedef z_result_t ZEXT_CALL
+zext_transfer_frame_fn(const uint8_t *frame, size_t len, void *context);
+
+#if defined(WZ_FEATURE_TRANSFER_SENDER) && WZ_FEATURE_TRANSFER_SENDER == 1
+/* A first transfer of 0 on stream 0, refusing after the largest number. */
+ZEXT_API void ZEXT_CALL
+zext_transfer_sender_options_default(zext_transfer_sender_options_t *this_);
+
+/* A sender that cuts each message into segments of segment_bytes as
+ * segment_profile_json describes, with the program's fields in values_json,
+ * and protects each on options' stream of protection, made as options says
+ * (NULL: the defaults). It takes protection on every path, and this_ holds the
+ * null state on every error; refusal may be NULL.
+ *
+ * Z_OK; ZEXT_ERR_NULL for a NULL this_, segment_profile_json or values_json,
+ * or a NULL or dropped protection; Z_EINVAL for text that is not UTF-8, a
+ * struct_size short of the struct, or a rollover this library does not know;
+ * ZEXT_ERR_CONFIG_INVALID_VALUE (-89) for a segment profile or values refused,
+ * a segment_bytes of 0 or not the profile's, a stream the protection does not
+ * keep, or a segment whose frame the protection's length field cannot state,
+ * refusal saying why. */
+ZEXT_API z_result_t ZEXT_CALL zext_transfer_sender_new(
+    zext_owned_transfer_sender_t *this_, zext_moved_e2e_sender_t *protection,
+    const char *segment_profile_json, const char *values_json,
+    size_t segment_bytes, const zext_transfer_sender_options_t *options,
+    z_owned_string_t *refusal);
+
+/* Cut message into segments and put each protected frame on publisher, in
+ * order. result and refusal may be NULL; refusal holds the null state when
+ * every frame went out and says why otherwise.
+ *
+ * Z_OK when every frame was put; Z_EINVAL when the message was refused before
+ * any segment (no number used) or a frame could not be protected after the
+ * transfer started (result.sent says how far it went); the code of the put
+ * that failed, after result.sent frames; ZEXT_ERR_NULL for a NULL or dropped
+ * sender, a NULL publisher, or a NULL message with a length. A result whose
+ * struct_size is short of the struct is refused with Z_EINVAL before anything
+ * is sent, nothing written to it. */
+ZEXT_API z_result_t ZEXT_CALL zext_transfer_sender_put(
+    const zext_loaned_transfer_sender_t *this_,
+    const z_loaned_publisher_t *publisher, const uint8_t *message, size_t len,
+    zext_transfer_result_t *result, z_owned_string_t *refusal);
+
+/* As zext_transfer_sender_put, each protected frame handed to emit with
+ * context in place of a put; what emit returned when it returned anything but
+ * Z_OK, and ZEXT_ERR_NULL for a NULL emit. */
+ZEXT_API z_result_t ZEXT_CALL zext_transfer_sender_split(
+    const zext_loaned_transfer_sender_t *this_, const uint8_t *message,
+    size_t len, zext_transfer_frame_fn *emit, void *context,
+    zext_transfer_result_t *result, z_owned_string_t *refusal);
+
+/* The bytes of the largest frame: the protection's header, the segment header
+ * and a whole segment. Z_OK; ZEXT_ERR_NULL for a NULL or dropped sender or a
+ * NULL out. */
+ZEXT_API z_result_t ZEXT_CALL zext_transfer_sender_get_frame_size(
+    const zext_loaned_transfer_sender_t *this_, size_t *out);
+
+/* The number the next message carries, written to out; false, out untouched,
+ * for a NULL or dropped sender, a NULL out, or a number spent. */
+ZEXT_API bool ZEXT_CALL zext_transfer_sender_get_next(
+    const zext_loaned_transfer_sender_t *this_, uint64_t *out);
+
+/* Make value the number the next message carries; a value past the transfer
+ * field is refused by the next message. Z_OK; ZEXT_ERR_NULL for a NULL or
+ * dropped sender. */
+ZEXT_API z_result_t ZEXT_CALL zext_transfer_sender_set_next(
+    zext_loaned_transfer_sender_t *this_, uint64_t value);
+
+ZEXT_API const zext_loaned_transfer_sender_t *ZEXT_CALL
+zext_transfer_sender_loan(const zext_owned_transfer_sender_t *this_);
+ZEXT_API zext_loaned_transfer_sender_t *ZEXT_CALL
+zext_transfer_sender_loan_mut(zext_owned_transfer_sender_t *this_);
+ZEXT_API zext_moved_transfer_sender_t *ZEXT_CALL
+zext_transfer_sender_move(zext_owned_transfer_sender_t *this_);
+/* Not from a visitor. */
+ZEXT_API void ZEXT_CALL
+zext_transfer_sender_drop(zext_moved_transfer_sender_t *this_);
+ZEXT_API void ZEXT_CALL
+zext_internal_transfer_sender_null(zext_owned_transfer_sender_t *this_);
+ZEXT_API bool ZEXT_CALL zext_internal_transfer_sender_check(
+    const zext_owned_transfer_sender_t *this_);
+#endif /* WZ_FEATURE_TRANSFER_SENDER */
+
 /* ================================================ pointer types of the doors (rule D1) */
 
 typedef z_result_t (ZEXT_CALL *zext_pfn_transfer_receiver_storage_size_t)(
@@ -363,6 +517,42 @@ typedef void (ZEXT_CALL *zext_pfn_internal_transfer_receiver_null_t)(
     zext_owned_transfer_receiver_t *this_);
 typedef bool (ZEXT_CALL *zext_pfn_internal_transfer_receiver_check_t)(
     const zext_owned_transfer_receiver_t *this_);
+typedef void (ZEXT_CALL *zext_pfn_transfer_sender_options_default_t)(
+    zext_transfer_sender_options_t *this_);
+typedef z_result_t (ZEXT_CALL *zext_pfn_transfer_sender_new_t)(
+    zext_owned_transfer_sender_t *this_, zext_moved_e2e_sender_t *protection,
+    const char *segment_profile_json, const char *values_json,
+    size_t segment_bytes, const zext_transfer_sender_options_t *options,
+    z_owned_string_t *refusal);
+typedef z_result_t (ZEXT_CALL *zext_pfn_transfer_sender_put_t)(
+    const zext_loaned_transfer_sender_t *this_,
+    const z_loaned_publisher_t *publisher, const uint8_t *message, size_t len,
+    zext_transfer_result_t *result, z_owned_string_t *refusal);
+typedef z_result_t (ZEXT_CALL *zext_pfn_transfer_sender_split_t)(
+    const zext_loaned_transfer_sender_t *this_, const uint8_t *message,
+    size_t len, zext_transfer_frame_fn *emit, void *context,
+    zext_transfer_result_t *result, z_owned_string_t *refusal);
+typedef z_result_t (ZEXT_CALL *zext_pfn_transfer_sender_get_frame_size_t)(
+    const zext_loaned_transfer_sender_t *this_, size_t *out);
+typedef bool (ZEXT_CALL *zext_pfn_transfer_sender_get_next_t)(
+    const zext_loaned_transfer_sender_t *this_, uint64_t *out);
+typedef z_result_t (ZEXT_CALL *zext_pfn_transfer_sender_set_next_t)(
+    zext_loaned_transfer_sender_t *this_, uint64_t value);
+typedef const zext_loaned_transfer_sender_t *(
+    ZEXT_CALL *zext_pfn_transfer_sender_loan_t)(
+    const zext_owned_transfer_sender_t *this_);
+typedef zext_loaned_transfer_sender_t *(
+    ZEXT_CALL *zext_pfn_transfer_sender_loan_mut_t)(
+    zext_owned_transfer_sender_t *this_);
+typedef zext_moved_transfer_sender_t *(
+    ZEXT_CALL *zext_pfn_transfer_sender_move_t)(
+    zext_owned_transfer_sender_t *this_);
+typedef void (ZEXT_CALL *zext_pfn_transfer_sender_drop_t)(
+    zext_moved_transfer_sender_t *this_);
+typedef void (ZEXT_CALL *zext_pfn_internal_transfer_sender_null_t)(
+    zext_owned_transfer_sender_t *this_);
+typedef bool (ZEXT_CALL *zext_pfn_internal_transfer_sender_check_t)(
+    const zext_owned_transfer_sender_t *this_);
 
 #ifdef __cplusplus
 }

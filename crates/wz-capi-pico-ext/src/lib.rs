@@ -5,8 +5,8 @@
 //!
 //! The doors of the additional features of the pico C ABI (`zext_e2e_*`,
 //! `zext_stream_supervisor_*`, `zext_instance_keyer_*`, `zext_replay_*`,
-//! `zext_message_catalog_*`, `zext_message_payload_*`, `zext_transfer_receiver_*` and
-//! `zext_additional_interface`) as a library of their own, which runs over the core library
+//! `zext_message_catalog_*`, `zext_message_payload_*`, `zext_transfer_receiver_*`,
+//! `zext_transfer_sender_*` and `zext_additional_interface`) as a library of their own, which runs over the core library
 //! (`wz-capi-pico` built with `--cfg wz_additional_apart`) and reaches it through C only.
 //!
 //! Nothing here is written for this library. The doors are the core crate's own files, compiled
@@ -51,11 +51,13 @@ pub mod core_view;
 pub use core_view::closures;
 #[cfg(feature = "event-ring")]
 pub use core_view::event_log;
+#[cfg(any(feature = "replay-cache", feature = "transfer-sender"))]
+pub use core_view::pubsub;
 #[cfg(feature = "time-base")]
 pub use core_view::time_base;
 pub use core_view::{abi, bytes, ext_interface, keyexpr, session};
 #[cfg(feature = "replay-cache")]
-pub use core_view::{decl_watch, get, get_end, pubsub, query, zid};
+pub use core_view::{decl_watch, get, get_end, query, zid};
 
 // The doors, gated as the core's crate root gates them.
 #[cfg(any(
@@ -107,7 +109,8 @@ pub mod replay_subscriber;
     feature = "e2e-receiver",
     feature = "instance-key",
     feature = "message-catalog",
-    feature = "replay-cache"
+    feature = "replay-cache",
+    feature = "transfer-sender"
 ))]
 #[path = "../../wz-capi-pico/src/sized.rs"]
 mod sized;
@@ -135,3 +138,6 @@ pub mod stream_supervision;
 #[cfg(feature = "transfer-receiver")]
 #[path = "../../wz-capi-pico/src/transfer_receiver.rs"]
 pub mod transfer_receiver;
+#[cfg(feature = "transfer-sender")]
+#[path = "../../wz-capi-pico/src/transfer_sender.rs"]
+pub mod transfer_sender;
