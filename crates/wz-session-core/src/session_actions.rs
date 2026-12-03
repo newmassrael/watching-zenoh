@@ -10291,7 +10291,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// pico's dbuf-clear (rx.c:112-113).
     pub fn admit_rx_frame_sn(&self, priority: Priority, reliable: bool, sn: u64) -> bool {
         !matches!(
-            self.admit_rx_frame_sn_judged(priority, reliable, sn),
+            self.admit_rx_head(crate::peer_rx::RxHead {
+                priority,
+                reliable,
+                sn
+            }),
             crate::sn::RxAdmit::Stale
         )
     }
@@ -10299,19 +10303,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// [`Self::admit_rx_frame_sn`] with the gate's whole verdict: the same
     /// conduit and the same baseline move, and a forward jump of the sequence
     /// number reported as [`crate::sn::RxAdmit::Gap`] instead of folded into a
-    /// pass.
-    pub fn admit_rx_frame_sn_judged(
-        &self,
-        priority: Priority,
-        reliable: bool,
-        sn: u64,
-    ) -> crate::sn::RxAdmit {
+    /// pass. The head is judged by the session's one peer row, as a group's
+    /// member's is by its own ([`crate::peer_rx::PeerRx::admit_head`]).
+    pub fn admit_rx_head(&self, head: crate::peer_rx::RxHead) -> crate::sn::RxAdmit {
         // R311y215 — the SN gate is per-(priority, reliable) conduit; a non-QoS
         // session passes `Priority::DEFAULT` and gates on the single conduit. The conduit's
         // baseline and the ring the peer's capabilities give are words of the gates', so a frame
         // is judged under no lock.
-        self.peer
-            .admit_frame(priority, reliable, crate::sn::from_wire(sn))
+        self.peer.admit_head(head)
     }
 
     /// Record that the peer's `DeclareFinal` of the initial interest arrived,

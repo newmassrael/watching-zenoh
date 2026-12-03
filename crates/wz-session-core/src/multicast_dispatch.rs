@@ -362,62 +362,37 @@ pub struct MulticastMember {
     pub locator: SocketAddr,
 }
 
-/// Outcome of one [`MulticastDispatcher::ingest_frame_by_src`] admission
-/// (§3.1 `Frame -> per-peer RxDispatch`, the §2.3 SN gate applied
-/// per-peer).
+/// What [`MulticastDispatcher::admit_member_head`] made of the head of a `Frame` or a `Fragment`
+/// from a group's source address: zenoh-pico judges both on one `_sn_rx_sns` of the member
+/// (`_z_multicast_handle_frame`, `_z_multicast_handle_fragment_inner`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FrameIngest {
-    /// The frame SN strictly follows the peer's last-seen SN on its
-    /// channel; the baseline advanced and the peer's lease refreshed.
-    /// The caller delivers the frame payload to the application layer.
-    Admitted,
-    /// The frame SN is stale / duplicated / outside the half-window
-    /// (zenoh-pico "message dropped because it is out of order"). The
-    /// payload must be dropped. The peer's lease WAS refreshed — pico
-    /// marks `_received = true` before its SN gate, so even an
-    /// out-of-order frame proves the peer is alive (liveness is
-    /// independent of data validity).
-    OutOfOrder,
-    /// No live peer is keyed at the source address (zenoh-pico "Dropping
-    /// _Z_FRAME from unknown peer" — a peer must JOIN before its data is
-    /// admitted).
+pub enum HeadIngest {
+    /// The member keyed at the address was heard and its gates judged the head.
+    /// [`sn::RxAdmit::Stale`] drops it, and a fragment's channel chain with it, as pico clears
+    /// the channel's buffer; any other verdict admits it, a gap included, as pico's multicast
+    /// receive does. `peer_idx` is the member's row, the key of its reassembly chains
+    /// ([`multicast_chain_key`]); `sn_mask` the ring its JOIN gave, which a chain's continuation
+    /// is compared on.
+    Judged {
+        peer_idx: usize,
+        sn_mask: sn::Sn,
+        verdict: sn::RxAdmit,
+    },
+    /// No member is keyed at the address (pico "Dropping _Z_FRAME from unknown peer"): a peer
+    /// JOINs before its data is admitted.
     UnknownPeer,
-    /// The session FSM is not in `Running` (mirror of
-    /// [`JoinOutcome::SessionNotRunning`]).
+    /// The session's machine is not `Running` (as [`JoinOutcome::SessionNotRunning`]).
     SessionNotRunning,
 }
 
-/// Outcome of one [`MulticastDispatcher::ingest_fragment_by_src`] admission
-/// (§3.1 `Fragment -> per-peer RxDispatch`; zenoh-pico
-/// `_z_multicast_handle_fragment_inner`'s channel SN gate). The fragment
-/// SN rides the SAME per-channel ring the data frames mint from — pico
-/// gates fragments with the identical `_z_sn_precedes` check and advances
-/// the identical `_sn_rx_sns` tracker — so this is the fragment twin of
-/// [`FrameIngest`], extended with what the reassembly Router needs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FragmentIngest {
-    /// The fragment SN passed the peer's per-channel half-window gate; the
-    /// baseline advanced and the lease refreshed. `peer_idx` is the peer's
-    /// pool-slot index — the multicast reassembly chain key
-    /// ([`multicast_chain_key`]; unique among live peers, and eviction
-    /// aborts the slot's chains before the index can be recycled).
-    /// `sn_mask` is the peer's JOIN-advertised SN ring mask, which the
-    /// reassembly continuation gate compares at.
-    Admitted {
-        peer_idx: usize,
-        sn_mask: crate::sn::Sn,
-    },
-    /// The fragment SN is stale / duplicated / outside the half-window.
-    /// The fragment must be dropped AND the channel's in-progress
-    /// reassembly chain aborted (pico clears the channel dbuf + state on
-    /// an out-of-order fragment, multicast/rx.c). The lease WAS refreshed
-    /// (liveness before validity, as [`FrameIngest::OutOfOrder`]).
-    OutOfOrder { peer_idx: usize },
-    /// No live peer is keyed at the source address (pico "Dropping
-    /// Z_FRAGMENT from unknown peer").
-    UnknownPeer,
-    /// The session FSM is not in `Running`.
-    SessionNotRunning,
+impl HeadIngest {
+    /// The gate's verdict; `None` for a head no member's gates judged.
+    pub fn verdict(self) -> Option<sn::RxAdmit> {
+        match self {
+            Self::Judged { verdict, .. } => Some(verdict),
+            Self::UnknownPeer | Self::SessionNotRunning => None,
+        }
+    }
 }
 
 /// Outcome of one [`MulticastDispatcher::ingest_join`] call.
@@ -2404,141 +2379,33 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
             .is_some_and(|p| p.rx.honours_fragment_markers())
     }
 
-    /// Admit one inbound data Frame from the peer at source address `src`
-    /// against its per-channel SN gate (§3.1 `Frame -> per-peer RxDispatch`;
-    /// the §2.3 half-window rule, zenoh-pico `_z_multicast_handle_frame`).
-    ///
-    /// On [`FrameIngest::Admitted`] the channel baseline advances to `sn`
-    /// and the caller delivers the frame payload to the application layer.
-    /// [`FrameIngest::OutOfOrder`] drops the payload but still refreshes
-    /// the lease — pico sets `_received = true` BEFORE its SN gate
-    /// (`_z_multicast_handle_frame`), so any frame from a known address is
-    /// liveness even when its data is stale. An unknown peer (no JOIN yet)
-    /// is not attributed at all.
-    pub fn ingest_frame_by_src(
+    /// Judge the head of a `Frame` or a `Fragment` from the member at source address `src`, at
+    /// `now_ms`, by the gate a link's head passes ([`crate::peer_rx::PeerRx::admit_head`]), on
+    /// the member's conduit and channel (§3.1 `Frame -> per-peer RxDispatch`, the §2.3 half-window
+    /// rule). A frame and a fragment ride one ring of numbers, and an admitted head moves its
+    /// channel's baseline to its number. The member is heard before it is judged, as pico marks
+    /// the peer received before its SN check: a stale head from a known address is liveness all
+    /// the same.
+    pub fn admit_member_head(
         &self,
         src: SocketAddr,
-        reliable: bool,
-        frame_sn: u64,
+        head: crate::peer_rx::RxHead,
         now_ms: u64,
-    ) -> FrameIngest {
-        self.ingest_frame_by_src_qos(
-            src,
-            crate::qos::Priority::DEFAULT,
-            reliable,
-            frame_sn,
-            now_ms,
-        )
-    }
-
-    /// R311y227 — the priority-carrying twin of [`Self::ingest_frame_by_src`]: the
-    /// frame is admitted against the peer's `(priority, channel)` conduit (the
-    /// per-priority SN gate a qos peer's per-conduit streams need — zenoh
-    /// `peer.priority_rx[priority]`, multicast/rx.rs). `priority` is the frame's
-    /// decoded `ext_qos` band ([`crate::multicast_rx`]); DEFAULT (the wrapper's
-    /// value, and every non-qos frame's decoded band) selects the single DEFAULT
-    /// conduit, byte-identical to the pre-R311y227 2-channel gate. Under a
-    /// non-`transport-qos` build `priority` is ignored (one conduit).
-    pub fn ingest_frame_by_src_qos(
-        &self,
-        src: SocketAddr,
-        priority: crate::qos::Priority,
-        reliable: bool,
-        frame_sn: u64,
-        now_ms: u64,
-    ) -> FrameIngest {
+    ) -> HeadIngest {
         if !self.running {
-            return FrameIngest::SessionNotRunning;
+            return HeadIngest::SessionNotRunning;
         }
-        let Some(idx) = self.find_by_src(src) else {
-            return FrameIngest::UnknownPeer;
+        let Some((peer_idx, slot)) = self
+            .find_by_src(src)
+            .and_then(|idx| Some((idx, self.peers.get(idx)?)))
+        else {
+            return HeadIngest::UnknownPeer;
         };
-        let Some(slot) = self.peers.get(idx) else {
-            return FrameIngest::UnknownPeer;
-        };
-        // Liveness before validity (pico `_received = true` precedes the
-        // SN gate): any frame from a known address refreshes the lease.
         slot.rx.heard(now_ms);
-        if slot
-            .rx
-            .admit_frame(priority, reliable, sn::from_wire(frame_sn))
-            == sn::RxAdmit::Stale
-        {
-            return FrameIngest::OutOfOrder;
-        }
-        FrameIngest::Admitted
-    }
-
-    /// Admit one inbound transport Fragment from the peer at source address
-    /// `src` against its per-channel SN gate (zenoh-pico
-    /// `_z_multicast_handle_fragment_inner`: fragments ride the same
-    /// per-channel SN ring as data frames — the identical `_z_sn_precedes`
-    /// gate advances the identical `_sn_rx_sns` tracker).
-    ///
-    /// On [`FragmentIngest::Admitted`] the channel baseline advances to
-    /// `frame_sn` and the caller feeds the fragment to the reassembly
-    /// Router under the returned chain key / ring mask (the chain-internal
-    /// consecutiveness gate is the Router's, [`crate::sn::consecutive`] —
-    /// pico's `_z_sn_consecutive` dbuf-drop twin). On
-    /// [`FragmentIngest::OutOfOrder`] the caller must abort the channel's
-    /// in-progress chain (pico clears the dbuf on the rejected channel).
-    /// Lease semantics mirror [`ingest_frame_by_src`]: any fragment from a
-    /// known address refreshes the lease before the gate.
-    ///
-    /// [`ingest_frame_by_src`]: MulticastDispatcher::ingest_frame_by_src
-    pub fn ingest_fragment_by_src(
-        &self,
-        src: SocketAddr,
-        reliable: bool,
-        frame_sn: u64,
-        now_ms: u64,
-    ) -> FragmentIngest {
-        self.ingest_fragment_by_src_qos(
-            src,
-            crate::qos::Priority::DEFAULT,
-            reliable,
-            frame_sn,
-            now_ms,
-        )
-    }
-
-    /// R311y227 — the priority-carrying twin of [`Self::ingest_fragment_by_src`]:
-    /// a fragment rides the SAME per-`(priority, channel)` conduit SN ring as a
-    /// data frame (zenoh-pico `_z_multicast_handle_fragment_inner`), so a qos
-    /// peer's fragment chain gates on its own priority conduit. `priority` is the
-    /// fragment's decoded `ext_qos`; DEFAULT selects the single DEFAULT conduit
-    /// (byte-identical to the pre-R311y227 gate; the reassembly chain key already
-    /// keys per priority via the decoded band the caller passes on).
-    pub fn ingest_fragment_by_src_qos(
-        &self,
-        src: SocketAddr,
-        priority: crate::qos::Priority,
-        reliable: bool,
-        frame_sn: u64,
-        now_ms: u64,
-    ) -> FragmentIngest {
-        if !self.running {
-            return FragmentIngest::SessionNotRunning;
-        }
-        let Some(idx) = self.find_by_src(src) else {
-            return FragmentIngest::UnknownPeer;
-        };
-        let Some(slot) = self.peers.get(idx) else {
-            return FragmentIngest::UnknownPeer;
-        };
-        // Liveness before validity (pico `_received = true` precedes the
-        // SN gate): any fragment from a known address refreshes the lease.
-        slot.rx.heard(now_ms);
-        if slot
-            .rx
-            .admit_frame(priority, reliable, sn::from_wire(frame_sn))
-            == sn::RxAdmit::Stale
-        {
-            return FragmentIngest::OutOfOrder { peer_idx: idx };
-        }
-        FragmentIngest::Admitted {
-            peer_idx: idx,
+        HeadIngest::Judged {
+            peer_idx,
             sn_mask: slot.rx.gates().ring(),
+            verdict: slot.rx.admit_head(head),
         }
     }
 
@@ -2877,16 +2744,24 @@ pub(crate) fn ingest_multicast_fragment_in_place<
         markers,
         payload,
     } = fragment;
-    let (peer_idx, sn_mask) = match dispatcher
-        .get()
-        .ingest_fragment_by_src_qos(src, priority, reliable, sn, now_ms)
-    {
-        FragmentIngest::Admitted { peer_idx, sn_mask } => (peer_idx, sn_mask),
-        FragmentIngest::OutOfOrder { peer_idx } => {
+    let head = crate::peer_rx::RxHead {
+        priority,
+        reliable,
+        sn,
+    };
+    let (peer_idx, sn_mask) = match dispatcher.get().admit_member_head(src, head, now_ms) {
+        HeadIngest::Judged {
+            peer_idx,
+            verdict: crate::sn::RxAdmit::Stale,
+            ..
+        } => {
             reasm.abort_channel(&multicast_chain_key(peer_idx), priority, reliable);
             return;
         }
-        FragmentIngest::UnknownPeer | FragmentIngest::SessionNotRunning => return,
+        HeadIngest::Judged {
+            peer_idx, sn_mask, ..
+        } => (peer_idx, sn_mask),
+        HeadIngest::UnknownPeer | HeadIngest::SessionNotRunning => return,
     };
     let key = multicast_chain_key(peer_idx);
     reasm.set_fragmentation_markers(dispatcher.get().peer_honours_fragment_markers(peer_idx));
@@ -3007,6 +2882,16 @@ pub fn abort_peer_chains<const SLOTS: usize, const CAP: usize, S, P>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sn::RxAdmit;
+
+    /// The head of a frame of the DEFAULT conduit numbered `sn` on `reliable`'s channel.
+    fn frame_head(reliable: bool, sn: u64) -> crate::peer_rx::RxHead {
+        crate::peer_rx::RxHead {
+            priority: crate::qos::Priority::DEFAULT,
+            reliable,
+            sn,
+        }
+    }
     use core::net::{IpAddr, Ipv4Addr, SocketAddr};
 
     const ZID_A: SessionZid = SessionZid::from_array([0xAA; 16]);
@@ -4191,8 +4076,8 @@ mod tests {
     fn frame_from_unknown_peer_is_dropped() {
         let d = running_dispatcher::<4>(5_000);
         assert_eq!(
-            d.ingest_frame_by_src(SRC_A, true, 0, 0),
-            FrameIngest::UnknownPeer
+            d.admit_member_head(SRC_A, frame_head(true, 0), 0),
+            HeadIngest::UnknownPeer
         );
     }
 
@@ -4202,8 +4087,8 @@ mod tests {
     fn frame_refused_when_session_not_running() {
         let d = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
         assert_eq!(
-            d.ingest_frame_by_src(SRC_A, true, 0, 0),
-            FrameIngest::SessionNotRunning
+            d.admit_member_head(SRC_A, frame_head(true, 0), 0),
+            HeadIngest::SessionNotRunning
         );
     }
 
@@ -4225,17 +4110,20 @@ mod tests {
             JoinOutcome::Admitted
         );
         assert_eq!(
-            d.ingest_frame_by_src(SRC_A, true, 42, 10),
-            FrameIngest::Admitted
+            d.admit_member_head(SRC_A, frame_head(true, 42), 10)
+                .verdict(),
+            Some(RxAdmit::Accept)
         );
         assert_eq!(
-            d.ingest_frame_by_src(SRC_A, true, 42, 20),
-            FrameIngest::OutOfOrder,
+            d.admit_member_head(SRC_A, frame_head(true, 42), 20)
+                .verdict(),
+            Some(RxAdmit::Stale),
             "duplicate SN must be stale"
         );
         assert_eq!(
-            d.ingest_frame_by_src(SRC_A, true, 43, 30),
-            FrameIngest::Admitted
+            d.admit_member_head(SRC_A, frame_head(true, 43), 30)
+                .verdict(),
+            Some(RxAdmit::Accept)
         );
     }
 
@@ -4253,18 +4141,21 @@ mod tests {
         };
         d.ingest_join(ZID_A, SRC_A, baseline, 0);
         assert_eq!(
-            d.ingest_frame_by_src(SRC_A, true, 10, 1),
-            FrameIngest::Admitted
+            d.admit_member_head(SRC_A, frame_head(true, 10), 1)
+                .verdict(),
+            Some(RxAdmit::Accept)
         );
         // The best-effort channel still expects 100 — the reliable advance
         // did not touch it.
         assert_eq!(
-            d.ingest_frame_by_src(SRC_A, false, 10, 2),
-            FrameIngest::OutOfOrder
+            d.admit_member_head(SRC_A, frame_head(false, 10), 2)
+                .verdict(),
+            Some(RxAdmit::Stale)
         );
         assert_eq!(
-            d.ingest_frame_by_src(SRC_A, false, 100, 3),
-            FrameIngest::Admitted
+            d.admit_member_head(SRC_A, frame_head(false, 100), 3)
+                .verdict(),
+            Some(RxAdmit::Accept)
         );
     }
 
@@ -4276,14 +4167,16 @@ mod tests {
         let mut d = running_dispatcher::<4>(5_000);
         d.ingest_join(ZID_A, SRC_A, sn0(), 0); // lease deadline 5_000
         assert_eq!(
-            d.ingest_frame_by_src(SRC_A, true, 0, 100),
-            FrameIngest::Admitted
+            d.admit_member_head(SRC_A, frame_head(true, 0), 100)
+                .verdict(),
+            Some(RxAdmit::Accept)
         );
         // Replay of SN 0 at t=4_900: payload dropped, lease refreshed
         // (deadline now 9_900).
         assert_eq!(
-            d.ingest_frame_by_src(SRC_A, true, 0, 4_900),
-            FrameIngest::OutOfOrder
+            d.admit_member_head(SRC_A, frame_head(true, 0), 4_900)
+                .verdict(),
+            Some(RxAdmit::Stale)
         );
         assert_eq!(d.sweep(5_200), 0, "stale frame is still liveness");
         assert_eq!(d.sweep(10_000), 1, "lease from the replay then lapses");
@@ -4296,8 +4189,9 @@ mod tests {
         let mut d = running_dispatcher::<4>(5_000);
         d.ingest_join(ZID_A, SRC_A, sn0(), 0); // deadline 5_000
         assert_eq!(
-            d.ingest_frame_by_src(SRC_A, true, 0, 4_000),
-            FrameIngest::Admitted
+            d.admit_member_head(SRC_A, frame_head(true, 0), 4_000)
+                .verdict(),
+            Some(RxAdmit::Accept)
         ); // deadline now 9_000
         assert_eq!(d.sweep(6_000), 0);
         assert_eq!(d.peer_state(&ZID_A), Some(MulticastPeerState::Active));
@@ -4318,24 +4212,26 @@ mod tests {
         };
         d.ingest_join(ZID_A, SRC_A, baseline, 0);
         assert_eq!(
-            d.ingest_frame_by_src(SRC_A, true, 0, 1),
-            FrameIngest::Admitted
+            d.admit_member_head(SRC_A, frame_head(true, 0), 1).verdict(),
+            Some(RxAdmit::Accept)
         );
         // Distance 64 > half(63): dropped.
         assert_eq!(
-            d.ingest_frame_by_src(SRC_A, true, 64, 2),
-            FrameIngest::OutOfOrder
+            d.admit_member_head(SRC_A, frame_head(true, 64), 2)
+                .verdict(),
+            Some(RxAdmit::Stale)
         );
-        // Distance 63 = half: admitted (gap-tolerant within the window).
+        // Distance 63 = half: admitted (gap-tolerant within the window), 62 numbers missing.
         assert_eq!(
-            d.ingest_frame_by_src(SRC_A, true, 63, 3),
-            FrameIngest::Admitted
+            d.admit_member_head(SRC_A, frame_head(true, 63), 3)
+                .verdict(),
+            Some(RxAdmit::Gap { missing: 62 })
         );
         // Wrap across the ring seam: 63 -> 1 is distance 66 (stale), but a
         // re-JOIN re-seeds the baseline and recovers the stream.
         assert_eq!(
-            d.ingest_frame_by_src(SRC_A, true, 1, 4),
-            FrameIngest::OutOfOrder
+            d.admit_member_head(SRC_A, frame_head(true, 1), 4).verdict(),
+            Some(RxAdmit::Stale)
         );
         let rejoin = JoinBaseline {
             sn_res: 0x00,
@@ -4349,8 +4245,8 @@ mod tests {
             JoinOutcome::Refreshed
         );
         assert_eq!(
-            d.ingest_frame_by_src(SRC_A, true, 1, 6),
-            FrameIngest::Admitted,
+            d.admit_member_head(SRC_A, frame_head(true, 1), 6).verdict(),
+            Some(RxAdmit::Accept),
             "a refresh JOIN re-seeds the SN baseline (pico re-copies _sn_rx_sns)"
         );
     }
@@ -4364,8 +4260,8 @@ mod tests {
     fn fragment_from_unknown_peer_is_dropped() {
         let d = running_dispatcher::<4>(5_000);
         assert_eq!(
-            d.ingest_fragment_by_src(SRC_A, true, 0, 0),
-            FragmentIngest::UnknownPeer
+            d.admit_member_head(SRC_A, frame_head(true, 0), 0),
+            HeadIngest::UnknownPeer
         );
     }
 
@@ -4374,8 +4270,8 @@ mod tests {
     fn fragment_refused_when_session_not_running() {
         let d = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
         assert_eq!(
-            d.ingest_fragment_by_src(SRC_A, true, 0, 0),
-            FragmentIngest::SessionNotRunning
+            d.admit_member_head(SRC_A, frame_head(true, 0), 0),
+            HeadIngest::SessionNotRunning
         );
     }
 
@@ -4398,22 +4294,26 @@ mod tests {
             d.ingest_join(ZID_A, SRC_A, baseline, 0),
             JoinOutcome::Admitted
         );
-        let admitted = d.ingest_fragment_by_src(SRC_A, true, 42, 10);
+        let admitted = d.admit_member_head(SRC_A, frame_head(true, 42), 10);
         assert!(
-            matches!(admitted, FragmentIngest::Admitted { sn_mask, .. }
+            matches!(admitted, HeadIngest::Judged { sn_mask, verdict: RxAdmit::Accept, .. }
                 if sn_mask == sn::mask_from_res(0x02)),
             "first fragment at the advertised next_sn is admitted with the peer ring mask"
         );
         assert!(
             matches!(
-                d.ingest_fragment_by_src(SRC_A, true, 42, 20),
-                FragmentIngest::OutOfOrder { .. }
+                d.admit_member_head(SRC_A, frame_head(true, 42), 20),
+                HeadIngest::Judged {
+                    verdict: RxAdmit::Stale,
+                    ..
+                }
             ),
             "duplicate fragment SN must be stale"
         );
         assert_eq!(
-            d.ingest_frame_by_src(SRC_A, true, 43, 30),
-            FrameIngest::Admitted,
+            d.admit_member_head(SRC_A, frame_head(true, 43), 30)
+                .verdict(),
+            Some(RxAdmit::Accept),
             "a data frame continues the ring the fragment advanced"
         );
     }
@@ -4443,19 +4343,21 @@ mod tests {
             JoinOutcome::Admitted
         );
         assert_eq!(
-            d.ingest_frame_by_src(SRC_A, true, 0x7F, 10),
-            FrameIngest::Admitted
+            d.admit_member_head(SRC_A, frame_head(true, 0x7F), 10)
+                .verdict(),
+            Some(RxAdmit::Accept)
         );
         assert!(
             matches!(
-                d.ingest_fragment_by_src(SRC_A, true, 0, 20),
-                FragmentIngest::Admitted { sn_mask, .. } if sn_mask == sn::mask_from_res(0x00)
+                d.admit_member_head(SRC_A, frame_head(true, 0), 20),
+                HeadIngest::Judged { sn_mask, verdict: RxAdmit::Accept, .. } if sn_mask == sn::mask_from_res(0x00)
             ),
             "the fragment past the seam of the JOIN's ring, under that ring"
         );
         assert_eq!(
-            d.ingest_frame_by_src(SRC_A, true, 0, 30),
-            FrameIngest::OutOfOrder,
+            d.admit_member_head(SRC_A, frame_head(true, 0), 30)
+                .verdict(),
+            Some(RxAdmit::Stale),
             "a duplicate is stale"
         );
         let rejoin = JoinBaseline {
@@ -4467,8 +4369,9 @@ mod tests {
             JoinOutcome::Refreshed
         );
         assert_eq!(
-            d.ingest_frame_by_src(SRC_A, true, 0, 50),
-            FrameIngest::Admitted,
+            d.admit_member_head(SRC_A, frame_head(true, 0), 50)
+                .verdict(),
+            Some(RxAdmit::Accept),
             "the re-JOIN's seed makes the refused frame the next one"
         );
     }
@@ -4481,13 +4384,19 @@ mod tests {
         let mut d = running_dispatcher::<4>(5_000);
         d.ingest_join(ZID_A, SRC_A, sn0(), 0); // lease deadline 5_000
         assert!(matches!(
-            d.ingest_fragment_by_src(SRC_A, true, 0, 100),
-            FragmentIngest::Admitted { .. }
+            d.admit_member_head(SRC_A, frame_head(true, 0), 100),
+            HeadIngest::Judged {
+                verdict: RxAdmit::Accept,
+                ..
+            }
         ));
         // Replay at t=4_900: dropped, lease refreshed (deadline 9_900).
         assert!(matches!(
-            d.ingest_fragment_by_src(SRC_A, true, 0, 4_900),
-            FragmentIngest::OutOfOrder { .. }
+            d.admit_member_head(SRC_A, frame_head(true, 0), 4_900),
+            HeadIngest::Judged {
+                verdict: RxAdmit::Stale,
+                ..
+            }
         ));
         assert_eq!(d.sweep(5_200), 0, "stale fragment is still liveness");
         assert_eq!(d.sweep(10_000), 1, "lease from the replay then lapses");
@@ -4507,16 +4416,25 @@ mod tests {
         };
         d.ingest_join(ZID_A, SRC_A, baseline, 0);
         assert!(matches!(
-            d.ingest_fragment_by_src(SRC_A, true, 10, 1),
-            FragmentIngest::Admitted { .. }
+            d.admit_member_head(SRC_A, frame_head(true, 10), 1),
+            HeadIngest::Judged {
+                verdict: RxAdmit::Accept,
+                ..
+            }
         ));
         assert!(matches!(
-            d.ingest_fragment_by_src(SRC_A, false, 10, 2),
-            FragmentIngest::OutOfOrder { .. }
+            d.admit_member_head(SRC_A, frame_head(false, 10), 2),
+            HeadIngest::Judged {
+                verdict: RxAdmit::Stale,
+                ..
+            }
         ));
         assert!(matches!(
-            d.ingest_fragment_by_src(SRC_A, false, 100, 3),
-            FragmentIngest::Admitted { .. }
+            d.admit_member_head(SRC_A, frame_head(false, 100), 3),
+            HeadIngest::Judged {
+                verdict: RxAdmit::Accept,
+                ..
+            }
         ));
     }
 
@@ -4849,8 +4767,8 @@ mod tests {
             assert!(cap.drops.is_empty());
             assert_eq!(r.active_chains(), 0, "slot reclaimed after completion");
             assert_eq!(
-                d.ingest_frame_by_src(SRC_A, true, 7, 2),
-                FrameIngest::Admitted,
+                d.admit_member_head(SRC_A, frame_head(true, 7), 2).verdict(),
+                Some(RxAdmit::Accept),
                 "the channel ring advanced across both fragment SNs"
             );
         }

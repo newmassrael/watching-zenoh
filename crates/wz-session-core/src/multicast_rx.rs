@@ -48,9 +48,7 @@ use crate::link::RxBytes;
 use crate::multicast_dispatch::ingest_multicast_fragment_in_place;
 #[cfg(feature = "reassembly")]
 use crate::multicast_dispatch::{abort_peer_chains, multicast_chain_key, LapseWalk};
-use crate::multicast_dispatch::{
-    FrameIngest, JoinOutcome, MulticastDispatcher, TableGrowth, TableRef,
-};
+use crate::multicast_dispatch::{JoinOutcome, MulticastDispatcher, TableGrowth, TableRef};
 #[cfg(feature = "transport-qos")]
 use crate::multicast_join::join_qos;
 use crate::multicast_join::{judge_join, JoinMismatch};
@@ -740,15 +738,21 @@ where
     // A frame read on from where an earlier walk stopped was counted and admitted then.
     if resume.is_none() {
         stats.transport_message_received();
+        let head = crate::peer_rx::RxHead {
+            priority,
+            reliable,
+            sn,
+        };
         match dispatcher
             .get()
-            .ingest_frame_by_src_qos(src, priority, reliable, sn, now_ms)
+            .admit_member_head(src, head, now_ms)
+            .verdict()
         {
-            FrameIngest::Admitted => {}
-            FrameIngest::OutOfOrder => {
+            Some(crate::sn::RxAdmit::Stale) => {
                 return done(MulticastRxNext::FrameOutOfOrder { reliable, priority })
             }
-            _ => return done(MulticastRxNext::Done),
+            Some(_) => {}
+            None => return done(MulticastRxNext::Done),
         }
     }
     let records_at = resume.unwrap_or(payload_at).min(bytes.len());

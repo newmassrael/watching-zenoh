@@ -1174,18 +1174,16 @@ fn awaited_in(
 fn refuse_frame<R: SessionRuntime, T: TimeSource>(
     actions: &SessionLinkActions<R, T>,
     to_engine: &mut Option<crate::session_fsm_unicast::SessionFsmUnicastEvent>,
-    priority: crate::qos::Priority,
-    reliable: bool,
-    sn: u64,
+    head: crate::peer_rx::RxHead,
 ) -> Option<DriverLoopOutcome> {
     use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
-    if !actions.negotiated_qos() && priority != crate::qos::Priority::DEFAULT {
+    if !actions.negotiated_qos() && head.priority != crate::qos::Priority::DEFAULT {
         *to_engine = Some(E::LinkLost);
         return Some(DriverLoopOutcome::LinkLost(
             crate::link::LostCause::UnknownPriority,
         ));
     }
-    refuse_by_sn(actions, to_engine, priority, reliable, sn)
+    refuse_by_sn(actions, to_engine, head)
 }
 
 /// What [`admit_head_in_place`] made of the head of a `Frame` or a `Fragment`.
@@ -1205,9 +1203,7 @@ enum HeadAdmission {
 #[cfg(feature = "codec-frame")]
 #[derive(Clone, Copy)]
 struct HeadGates {
-    priority: crate::qos::Priority,
-    reliable: bool,
-    sn: u64,
+    head: crate::peer_rx::RxHead,
     received_ms: u64,
 }
 
@@ -1227,19 +1223,14 @@ fn admit_head_in_place<
     head: HeadGates,
     on_event: &mut F,
 ) -> HeadAdmission {
-    let HeadGates {
-        priority,
-        reliable,
-        sn,
-        received_ms,
-    } = head;
+    let HeadGates { head, received_ms } = head;
     // The datagram's bytes were counted when it was read (`account_datagram`); the head is one
     // transport message of it.
     #[cfg(any(feature = "transport-stats", feature = "resource-snapshot"))]
     note_rx_transport_message(actions);
     actions.stamp_rx_activity_at(received_ms);
     let mut to_engine = None;
-    let Some(refused) = refuse_frame(actions, &mut to_engine, priority, reliable, sn) else {
+    let Some(refused) = refuse_frame(actions, &mut to_engine, head) else {
         return HeadAdmission::Admitted;
     };
     if let Some(event) = to_engine {
@@ -1266,9 +1257,7 @@ fn admit_head_in_place<
 fn refuse_by_sn<R: SessionRuntime, T: TimeSource>(
     actions: &SessionLinkActions<R, T>,
     to_engine: &mut Option<crate::session_fsm_unicast::SessionFsmUnicastEvent>,
-    priority: crate::qos::Priority,
-    reliable: bool,
-    sn: u64,
+    head: crate::peer_rx::RxHead,
 ) -> Option<DriverLoopOutcome> {
     use crate::policy::ReliableGapReconnect as Mode;
     use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
@@ -1278,15 +1267,15 @@ fn refuse_by_sn<R: SessionRuntime, T: TimeSource>(
     let mode = actions.params.policy.reliable_gap_reconnect();
     // One judgement of the gate whatever the mode: a gap passes unless the mode reacts to it on
     // the reliable channel.
-    match actions.admit_rx_frame_sn_judged(priority, reliable, sn) {
+    match actions.admit_rx_head(head) {
         RxAdmit::Accept => None,
         RxAdmit::Stale => Some(DriverLoopOutcome::RxSnRejected {
-            priority,
-            reliable,
-            sn,
+            priority: head.priority,
+            reliable: head.reliable,
+            sn: head.sn,
         }),
         RxAdmit::Gap { .. }
-            if reliable
+            if head.reliable
                 && !matches!(mode, Mode::Off)
                 && crate::sn::reacts_to_gap(mode, actions.peer_declarations_settled()) =>
         {
@@ -1806,9 +1795,11 @@ fn fragment_without_router<
     on_event: &mut F,
 ) -> DatagramPath {
     let gates = HeadGates {
-        priority: head.priority(),
-        reliable: head.reliable,
-        sn: head.sn,
+        head: crate::peer_rx::RxHead {
+            priority: head.priority(),
+            reliable: head.reliable,
+            sn: head.sn,
+        },
         received_ms,
     };
     if admit_head_in_place(actions, engine, gates, on_event) == HeadAdmission::Admitted {
@@ -2375,9 +2366,11 @@ fn frame_in_place<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::Event
         HeadAdmission::Admitted
     } else {
         let gates = HeadGates {
-            priority,
-            reliable,
-            sn,
+            head: crate::peer_rx::RxHead {
+                priority,
+                reliable,
+                sn,
+            },
             received_ms,
         };
         admit_head_in_place(actions, engine, gates, on_event)
@@ -2632,9 +2625,11 @@ where
     // The copying `Fragment` arm's two gates, in its order; a fragment the SN gate drops clears
     // its channel's chain, as the copying loop's report does.
     let gates = HeadGates {
-        priority,
-        reliable,
-        sn,
+        head: crate::peer_rx::RxHead {
+            priority,
+            reliable,
+            sn,
+        },
         received_ms: now_ms,
     };
     match admit_head_in_place(actions, engine, gates, on_event) {
