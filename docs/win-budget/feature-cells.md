@@ -155,6 +155,9 @@ then Windows x64 by the same ratio as today.
   where `POLICIES` is.
 - **Expected.** Step 1 about -2.2 KB, step 2 about -1.9 KB on Linux (more on x64, where each
   `&str` is 16 bytes too, and less on x86).
+- **Read after step 1 (`d40d2141da`).** 23,552 to 21,360 (`.data.rel.ro` 5,160 to 2,968; text
+  and `.rodata` as they were): `PROFILES` holds two sets of 35 bytes and their ids, and no
+  statement is linked.
 - **Confirmation.** `wz_config.py --check` and `sce_feature_model.py --check` green with the
   generator's change; a reader of a profile gets the same statements in the order of `POLICIES`;
   a document naming a profile resolves to the same policy as before.
@@ -695,7 +698,7 @@ the bytes that changed remain. A body new to the door is placed by its line tabl
 | door | before (`bbee609a95`) | after | commit |
 |---|---:|---:|---|
 | app-transport | 84,152 | | |
-| config-policy | 42,512 | 22,456 (A, B); 22,104 (CD1) | `5562a45eea`, `a52b7fef64`; `08609fde90` |
+| config-policy | 42,512 | 22,456 (A, B); 22,104 (CD1); 23,552 (on `0fce5e4029`); 21,360 (profiles as sets) | `5562a45eea`, `a52b7fef64`; `08609fde90`; `d40d2141da` |
 | config-document | 29,724 (over config-policy) | 49,844 (over config-policy after A); 46,636 (CD1); 40,884 (CD2); 36,152 (CD3, CD2's ids, CD4); 30,888 (one walk, on `cfb52e6f13`); 28,344 (the lexer) | `a52b7fef64`; `08609fde90`; `ab4697900f`, `9c2ae1ec7e`; `71eb8d309f`; `abac547319`; `67083221c3` |
 | shared-key-ids | 25,040 | 18,000 (A); 17,520 (A, B) | `a1febb2838`; `169bf353cd` |
 | time-base | 15,776 | 7,072 (TB1); 6,662 (on `0fce5e4029`); 5,318 (one wake loop, pool list); 5,126 (one read); 4,838 (one take) | `13ab09437c`; `7d5b11dd69`; `b043765b6f`; `66f0d09d2f` |
