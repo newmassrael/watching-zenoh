@@ -18,7 +18,7 @@ const FACTS: [(&str, &str); 2] = [
         "DEP_WZ_SESSION_CORE_UNICAST_RUNTIME_ITEMS",
         "wz_unicast_runtime_items",
     ),
-    // `SessionRuntime::wrap_actions`.
+    // `WrapsActions`.
     ("DEP_WZ_SESSION_CORE_WRAP_ACTIONS", "wz_wrap_actions"),
 ];
 

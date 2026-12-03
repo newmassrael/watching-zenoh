@@ -352,16 +352,17 @@ impl Pair {
         // Each session owns its link. Nothing here is measured: the windows below are one
         // acceptor iteration each, which reads the link where the socket holds it whichever
         // handle the pump reads it by.
-        let (acceptor_actions, acceptor_link) = session_actions(
+        let (_acceptor_key, acceptor_link) = session_actions(
             links.open_acceptor(port).expect("bind the acceptor"),
             params(0xa1),
             CoopTime::new(&runtime),
         )
         .expect("the heap has room");
+        // The session's own handle on its actions, as its pump and its event sink hold it.
+        let acceptor_actions = acceptor_link.actions().clone();
         let mut acceptor = Pump::try_new(
             runtime.clone(),
             acceptor_link,
-            acceptor_actions.clone(),
             wz_runtime_coop::session_runtime::SessionEntropy::try_new(Counting(1))
                 .expect("the heap has room"),
             CoopTime::new(&runtime),
@@ -369,7 +370,7 @@ impl Pair {
         )
         .expect("the heap has room");
 
-        let (initiator_actions, initiator_link) = session_actions(
+        let (_initiator_key, initiator_link) = session_actions(
             links
                 .open_initiator(Locator::udp(std::net::SocketAddr::from((
                     [127, 0, 0, 1],
@@ -380,10 +381,10 @@ impl Pair {
             CoopTime::new(&runtime),
         )
         .expect("the heap has room");
+        let initiator_actions = initiator_link.actions().clone();
         let mut initiator = Pump::try_new(
             runtime.clone(),
             initiator_link,
-            initiator_actions.clone(),
             wz_runtime_coop::session_runtime::SessionEntropy::try_new(Counting(0))
                 .expect("the heap has room"),
             CoopTime::new(&runtime),

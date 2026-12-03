@@ -47,8 +47,6 @@
 use crate::prelude::*;
 
 use wz_capi_port::{HeldQueryId, QueryHolder, QueryableSink, Refusal};
-use wz_platform::os::{self, ThreadId};
-use wz_platform::sync::Lock;
 
 use super::CoopLinks;
 use wz_runtime_coop::ClockSource;
@@ -66,6 +64,8 @@ use wz_session_core::sample::{EncodingHint, SourceInfo};
 use crate::calls::CoopCalls;
 
 use super::CoopEngine;
+
+pub(super) mod answering;
 
 /// One of the session's own queryables, as a row of the session's tables holds it: the row keeps
 /// the key the queryable answers for, whether it answers for the whole of it, the declaration its
@@ -239,8 +239,7 @@ pub(crate) use wz_session_core::query_plane::{FinalHold, KeptRow};
 pub(super) use wz_session_core::query_plane::{FinalHolds, HeldFinals, Kept, KeptRows};
 
 /// The queries the plane answers and the answers of those programs keep, of the session's policy:
-/// named where a value of it is made apart from the open's own lending (`state_places`, tests).
-#[cfg(any(test, not(wz_lent)))]
+/// named where a value of it is made (`state_places`, tests).
 pub(super) type PlaneHolds = FinalHolds<crate::StatePolicy, Kept<crate::StatePolicy>>;
 
 #[cfg(feature = "local-queryable")]
@@ -350,14 +349,14 @@ impl QueryView for OwnGet<'_> {
 
 /// A plane that holds the Finals of at most `rows` queries at once, in rows lent from an arena
 /// the test leaks, or counted where the tables take their memory on use. Only the registry's tests
-/// ask one, which a build that plans at the open runs, or one whose tables take their memory on
-/// use where its faces can depart, and only with the queryables a plane holds Finals for
-/// (`test_faces::state_of`).
+/// ask one, which a build whose faces' sets are lent their rows runs, or one whose tables take
+/// their memory on use where its faces can depart, and only with the queryables a plane holds
+/// Finals for (`test_faces::state_of`).
 #[cfg(all(
     test,
     feature = "queryable",
     any(
-        wz_lent,
+        wz_face_spans,
         all(wz_on_use, feature = "std", feature = "liveliness", feature = "listen")
     )
 ))]
@@ -375,7 +374,7 @@ pub(super) fn leaked_plane(rows: usize) -> Box<QueryPlane> {
 }
 
 /// The Finals of at most `rows` queries, in rows lent from an arena the test leaks.
-#[cfg(all(test, wz_lent, feature = "queryable"))]
+#[cfg(all(test, wz_face_spans, feature = "queryable"))]
 fn leaked_holds(rows: usize) -> PlaneHolds {
     use wz_session_core::bounded::Arena;
     let held = Arena::table_bytes::<FinalHold>(rows)
@@ -408,54 +407,6 @@ fn leaked_holds(rows: usize) -> PlaneHolds {
     )
 }
 
-/// The query each thread's callback is answering now: the thread, its engine (by address), the
-/// generation of its link and its request id, the innermost of a thread last. One set for the
-/// process, as the thread-local slot it replaces was one per thread across every engine: a
-/// callback that steps another session and answers that session's query from inside its own
-/// answers the inner one until it returns, and a hold is taken only on the innermost. Kept here
-/// rather than in a thread-local because an MCU kernel gives a Rust image none.
-static ANSWERING: Lock<Vec<(ThreadId, usize, u64, wz_session_core::wire_id::RequestId)>> =
-    Lock::new(Vec::new());
-
-/// This thread answers a query, from [`Self::enter`] to drop.
-pub(super) struct Answering {
-    thread: ThreadId,
-}
-
-impl Answering {
-    pub(super) fn enter(
-        engine: usize,
-        generation: u64,
-        rid: wz_session_core::wire_id::RequestId,
-    ) -> Self {
-        let thread = os::current();
-        ANSWERING.with(|a| a.push((thread, engine, generation, rid)));
-        Self { thread }
-    }
-
-    /// The query this thread answers innermost: its engine, generation and request id.
-    fn innermost() -> Option<(usize, u64, wz_session_core::wire_id::RequestId)> {
-        let thread = os::current();
-        ANSWERING.with(|a| {
-            a.iter()
-                .rev()
-                .find(|(t, ..)| *t == thread)
-                .map(|&(_, engine, generation, rid)| (engine, generation, rid))
-        })
-    }
-}
-
-impl Drop for Answering {
-    fn drop(&mut self) {
-        let thread = self.thread;
-        ANSWERING.with(|a| {
-            if let Some(innermost) = a.iter().rposition(|(t, ..)| *t == thread) {
-                a.remove(innermost);
-            }
-        });
-    }
-}
-
 /// The session as a queryable's callbacks hold queries through ([`QueryHolder`]).
 pub(super) struct CoopHolder<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> {
     pub(super) engine: super::EngineHandle<CoopEngine<L, C>>,
@@ -464,7 +415,12 @@ pub(super) struct CoopHolder<L: CoopLinks + 'static, C: ClockSource + Clone + 's
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> QueryHolder for CoopHolder<L, C> {
     fn keep_query(&self, view: &dyn QueryView) -> Result<Option<HeldQueryId>, Refusal> {
         let engine = self.engine.upgrade().ok_or(Refusal::Closed)?;
-        let Some((at, generation, rid)) = Answering::innermost() else {
+        let Some(answering::Answer {
+            engine: at,
+            generation,
+            rid,
+        }) = answering::HEADS.innermost()
+        else {
             return Ok(None);
         };
         // Only the query this thread is answering, of this engine, can be kept: a hold taken

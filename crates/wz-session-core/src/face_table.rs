@@ -9,12 +9,12 @@
 //! A face's value is many kilobytes and is written where it lies, never moved: a place is handed
 //! to its maker uninitialised ([`FaceTable::take`]) and the value is dropped where it lies when
 //! the face goes ([`FaceTable::let_go`]). Where the places lie is the store's
-//! ([`PlaceStore`]): a span of the session's arena for each place, one after another, laid out
-//! at the open and written by nothing until a face first takes the place, so a place no face takes
-//! leaves its pages untouched ([`Strided::lent`]); an array of a region the build lays out
-//! ([`Strided::over`]); or an allocation of its own made at the place's first use, where the
-//! session's tables take their memory on use (`Allocated`). The kinds are a column apart from
-//! the places, so a walk of the held faces reads no free place's bytes.
+//! ([`PlaceStore`]): places a stride apart, in spans of the session's arena or in an array of a
+//! region the build lays out, written by nothing until a face first takes the place, so a place no
+//! face takes leaves its pages untouched ([`Strided::over`]); or an allocation of its own made at
+//! the place's first use, where the session's tables take their memory on use (`Allocated`).
+//! The kinds are a column apart from the places, so a walk of the held faces reads no free place's
+//! bytes.
 
 use core::marker::PhantomData;
 use core::mem::MaybeUninit;
@@ -23,9 +23,7 @@ use core::ptr::{addr_of_mut, NonNull};
 
 #[cfg(feature = "alloc")]
 use crate::bounded::OnUse;
-use crate::bounded::{
-    Arena, BoundedVec, LendRefused, Lent, PlacedRows, Profile, Storage, TableLender, ARENA_ALIGN,
-};
+use crate::bounded::{BoundedVec, Lent, PlacedRows, Profile, Storage, TableLender};
 #[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
 use crate::face_plane::{Announced, FaceReports, Untold, UntoldChange};
 use crate::session_zid::SessionZid;
@@ -93,28 +91,6 @@ unsafe impl<Pl: Send> Send for Strided<Pl> {}
 unsafe impl<Pl: Sync> Sync for Strided<Pl> {}
 
 impl<Pl> Strided<Pl> {
-    /// `places` places, each a span of `arena` of a value and `extra` bytes after it, rounded up to
-    /// the arena's alignment, lent now whole and written by nothing here. Refused, taking nothing,
-    /// when the arena has not the spans; `places` of none take nothing.
-    pub fn lent(arena: &mut Arena, places: usize, extra: usize) -> Result<Self, LendRefused> {
-        const {
-            assert!(
-                core::mem::align_of::<Pl>() <= ARENA_ALIGN,
-                "a place starts on the arena's alignment"
-            )
-        };
-        let stride = core::mem::size_of::<Pl>()
-            .checked_add(extra)
-            .and_then(Arena::span);
-        let base = arena.lend_span(stride.and_then(|stride| stride.checked_mul(places)))?;
-        Ok(Self {
-            base,
-            stride: stride.unwrap_or(0),
-            places,
-            _places: PhantomData,
-        })
-    }
-
     /// The `places` places that lie at `base`, `stride` bytes apart.
     ///
     /// # Safety

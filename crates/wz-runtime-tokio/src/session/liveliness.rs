@@ -616,10 +616,12 @@ pub(super) fn token_declare_error(e: SendDeclareError) -> LivelinessAliasError {
             LivelinessAliasError::UnknownMapping(id)
         }
         // A declaration is reliable and blocking by its QoS, so no queue
-        // profile drops it at a held conduit.
+        // profile drops it at a held conduit, and no session of this crate
+        // asks its sends to try for room.
         SendDeclareError::ReservedMappingIdZero
         | SendDeclareError::MissingKeyexpr
-        | SendDeclareError::HeldConduit => {
+        | SendDeclareError::HeldConduit
+        | SendDeclareError::NoRoom => {
             unreachable!(
                 "a token declaration's prepare/seam \
              returned {e:?} unexpectedly"

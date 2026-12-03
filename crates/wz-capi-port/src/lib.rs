@@ -71,6 +71,7 @@
 
 extern crate alloc;
 
+#[cfg(feature = "shared-sinks")]
 use alloc::boxed::Box;
 use alloc::sync::Arc;
 use core::mem::ManuallyDrop;
@@ -193,6 +194,22 @@ pub enum SubscriberSink {
     /// without `shared-sinks` has no such form to call or drop.
     #[cfg(feature = "shared-sinks")]
     Shared(Arc<SharedSampleFn>),
+    /// A side subscription of a subscriber whose callbacks share a machine: each sample is walked
+    /// through the column of its route's row as its route's side ([`column::Entry::Side`]), by
+    /// the route its engine's form has, and no callback is called.
+    #[cfg(feature = "column-sides")]
+    Column(ColumnRoute),
+}
+
+/// Where a side subscription's deliveries go ([`SubscriberSink::Column`]): the subscriber row whose
+/// column walks them, and the side they are walked as.
+#[cfg(feature = "column-sides")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ColumnRoute {
+    /// The subscriber row whose column walks the deliveries.
+    pub row: EntityRow,
+    /// What they are walked as.
+    pub side: column::Side,
 }
 
 /// A Rust program's subscriber callback, as [`SubscriberSink::Shared`] shares it: upstream zenoh's
@@ -440,6 +457,9 @@ impl SubscriberSink {
             },
             #[cfg(feature = "shared-sinks")]
             Self::Shared(call) => call(sample),
+            // An engine walks a column's side row before any call; one without columns walks none.
+            #[cfg(feature = "column-sides")]
+            Self::Column(_) => {}
         }
     }
 
@@ -456,6 +476,23 @@ impl SubscriberSink {
             },
             #[cfg(feature = "shared-sinks")]
             Self::Shared(call) => shown(sample, shows_timestamp, |sample| call(sample)),
+            #[cfg(feature = "column-sides")]
+            Self::Column(_) => {}
+        }
+    }
+
+    /// A side subscription walked through the column of `row` as `side`.
+    #[cfg(feature = "column-sides")]
+    pub fn column(row: EntityRow, side: column::Side) -> Self {
+        Self::Column(ColumnRoute { row, side })
+    }
+
+    /// The route of a side subscription, none for a callback.
+    #[cfg(feature = "column-sides")]
+    pub fn column_route(&self) -> Option<ColumnRoute> {
+        match self {
+            Self::Column(route) => Some(*route),
+            _ => None,
         }
     }
 }
@@ -651,17 +688,26 @@ pub enum LivelinessSink {
     /// ([`SubscriberSink::Plain`]).
     Plain(ManuallyDrop<PlainCallback<LivelinessMarshal>>),
     /// A Rust program's closure, shared ([`Self::shared`]), or minted for each leg
-    /// ([`Self::per_leg`]).
+    /// ([`Self::per_leg`]). A C library hands none, so a build without `shared-sinks` has no such
+    /// form, as a subscriber's sink has none ([`SubscriberSink::Shared`]).
+    #[cfg(feature = "shared-sinks")]
     Shared(ManuallyDrop<Arc<dyn SharedLiveliness>>),
+    /// A side subscription of a subscriber whose callbacks share a machine: each change is walked
+    /// through the column of the row as a token ([`column::Entry::Token`]), by the route its
+    /// engine's form has, and no callback is called.
+    #[cfg(feature = "column-sides")]
+    Column(EntityRow),
 }
 
 /// A Rust program's liveliness callback, as [`LivelinessSink::shared`] takes it and as
 /// [`LivelinessSink::per_leg`] mints one for each leg.
+#[cfg(feature = "shared-sinks")]
 pub type SharedLivelinessFn = dyn for<'a> Fn(LivelinessSample<'a>) + Send + Sync;
 
 /// A Rust program's liveliness callback, as [`LivelinessSink::Shared`] shares it: called for
 /// each change, and, for one made per leg, minted again for each leg an engine tells the
 /// subscription through.
+#[cfg(feature = "shared-sinks")]
 pub trait SharedLiveliness: Send + Sync {
     /// Hand `sample` to the callback.
     fn call(&self, sample: LivelinessSample<'_>);
@@ -672,8 +718,10 @@ pub trait SharedLiveliness: Send + Sync {
 }
 
 /// A callback called the same way through every leg ([`LivelinessSink::shared`]).
+#[cfg(feature = "shared-sinks")]
 struct EveryLeg<F>(F);
 
+#[cfg(feature = "shared-sinks")]
 impl<F: for<'a> Fn(LivelinessSample<'a>) + Send + Sync> SharedLiveliness for EveryLeg<F> {
     fn call(&self, sample: LivelinessSample<'_>) {
         (self.0)(sample);
@@ -686,11 +734,13 @@ impl<F: for<'a> Fn(LivelinessSample<'a>) + Send + Sync> SharedLiveliness for Eve
 
 /// A callback minted for each leg ([`LivelinessSink::per_leg`]), with the leg minted when it was
 /// made, through which a call made through no leg of its own is told.
+#[cfg(feature = "shared-sinks")]
 struct PerLeg<M> {
     mint: M,
     first: Box<SharedLivelinessFn>,
 }
 
+#[cfg(feature = "shared-sinks")]
 impl<M: Fn() -> Box<SharedLivelinessFn> + Send + Sync> SharedLiveliness for PerLeg<M> {
     fn call(&self, sample: LivelinessSample<'_>) {
         (self.first)(sample);
@@ -784,6 +834,7 @@ impl LivelinessSink {
     }
 
     /// A Rust program's closure, shared.
+    #[cfg(feature = "shared-sinks")]
     pub fn shared(call: impl for<'a> Fn(LivelinessSample<'a>) + Send + Sync + 'static) -> Self {
         Self::Shared(ManuallyDrop::new(Arc::new(EveryLeg(call))))
     }
@@ -794,6 +845,7 @@ impl LivelinessSink {
     /// a session of a key once however many faces hold it; a leg's callback is let go of when the
     /// leg goes. One leg is minted here, which a call made through no leg of its own is told
     /// through ([`Self::call`]).
+    #[cfg(feature = "shared-sinks")]
     pub fn per_leg(mint: impl Fn() -> Box<SharedLivelinessFn> + Send + Sync + 'static) -> Self {
         let first = mint();
         Self::Shared(ManuallyDrop::new(Arc::new(PerLeg { mint, first })))
@@ -802,9 +854,12 @@ impl LivelinessSink {
     /// The callback of one more leg of the subscription, for an engine that tells it through
     /// several: one for a callback minted per leg ([`Self::per_leg`]), none for one that is
     /// called the same way through every leg ([`Self::call`]).
+    #[cfg(feature = "shared-sinks")]
     pub fn mint_leg(&self) -> Option<Box<SharedLivelinessFn>> {
         match self {
             Self::Plain(_) => None,
+            #[cfg(feature = "column-sides")]
+            Self::Column(_) => None,
             Self::Shared(shared) => shared.mint_leg(),
         }
     }
@@ -814,7 +869,27 @@ impl LivelinessSink {
         match self {
             // SAFETY: the constructor's contract: the call may be made from here, now.
             Self::Plain(plain) => unsafe { (plain.marshal)(plain.call, plain.context, sample) },
+            #[cfg(feature = "shared-sinks")]
             Self::Shared(shared) => shared.call(sample),
+            // As a subscriber's side row's ([`SubscriberSink::Column`]).
+            #[cfg(feature = "column-sides")]
+            Self::Column(_) => {}
+        }
+    }
+
+    /// A side subscription walked through the column of `row`.
+    #[cfg(feature = "column-sides")]
+    pub fn column(row: EntityRow) -> Self {
+        Self::Column(row)
+    }
+
+    /// The subscriber row whose column walks this side subscription's changes, none for a
+    /// callback.
+    #[cfg(feature = "column-sides")]
+    pub fn column_route(&self) -> Option<EntityRow> {
+        match self {
+            Self::Column(row) => Some(*row),
+            _ => None,
         }
     }
 }
@@ -829,7 +904,11 @@ impl Drop for LivelinessSink {
             // sink is; nothing reads them after.
             Self::Plain(plain) => unsafe { ManuallyDrop::drop(plain) },
             // SAFETY: as the plain form's.
+            #[cfg(feature = "shared-sinks")]
             Self::Shared(shared) => unsafe { ManuallyDrop::drop(shared) },
+            // A row of the column, which holds nothing to let go of here.
+            #[cfg(feature = "column-sides")]
+            Self::Column(_) => {}
         }
     }
 }
@@ -2133,6 +2212,90 @@ mod shared_sink_tests {
     use wz_session_core::reliability::Reliability;
     use wz_session_core::sample::SampleKind;
 
+    /// A liveliness sink lets its closure go with it, once, whichever form holds it: the shared
+    /// one and the one minted per leg let their closures go, and the plain one runs its drop
+    /// once. Turned red by a drop that keeps a shared form's count (the closure never let go
+    /// of), lets it go while the sink is held, or runs the plain drop twice or not at all.
+    #[test]
+    fn a_liveliness_sink_lets_its_closure_go_once_with_it() {
+        let held = Arc::new(());
+        let kept = Arc::clone(&held);
+        let shared = LivelinessSink::shared(move |_sample: LivelinessSample<'_>| {
+            let _ = &kept;
+        });
+        let kept = Arc::clone(&held);
+        let per_leg = LivelinessSink::per_leg(move || -> Box<SharedLivelinessFn> {
+            let _ = &kept;
+            Box::new(|_sample: LivelinessSample<'_>| {})
+        });
+        assert_eq!(Arc::strong_count(&held), 3, "each closure holds its copy");
+        drop(shared);
+        assert_eq!(Arc::strong_count(&held), 2, "the shared closure let go");
+        drop(per_leg);
+        assert_eq!(Arc::strong_count(&held), 1, "the minting closure let go");
+
+        static DROPS: AtomicUsize = AtomicUsize::new(0);
+        unsafe fn told(_context: *mut core::ffi::c_void, _sample: LivelinessSample<'_>) {}
+        unsafe fn dropped(_context: *mut core::ffi::c_void) {
+            DROPS.fetch_add(1, Ordering::SeqCst);
+        }
+        // SAFETY: `told` reads nothing of its context, and `dropped` only counts.
+        let plain = unsafe { LivelinessSink::raw(told, core::ptr::null_mut(), Some(dropped)) };
+        assert_eq!(DROPS.load(Ordering::SeqCst), 0, "held, not dropped");
+        drop(plain);
+        assert_eq!(DROPS.load(Ordering::SeqCst), 1, "the plain drop, once");
+    }
+
+    /// A Rust callback minted per leg is minted anew for each leg an engine asks for, and a call
+    /// made through no leg of its own is told through the leg minted when the sink was made; one
+    /// shared the same way through every leg mints none. Turned red by a `mint_leg` that hands
+    /// back the first leg, or a `call` that mints a leg of its own.
+    #[test]
+    fn a_liveliness_sink_minted_per_leg_tells_its_legs_apart() {
+        use core::sync::atomic::{AtomicUsize, Ordering};
+        use wz_session_core::declare::liveliness_sample::LivelinessSampleKind;
+        static MINTED: AtomicUsize = AtomicUsize::new(0);
+        static TOLD: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)];
+        let sink = LivelinessSink::per_leg(|| -> Box<SharedLivelinessFn> {
+            let leg = MINTED.fetch_add(1, Ordering::SeqCst);
+            Box::new(move |_sample: LivelinessSample<'_>| {
+                if let Some(told) = TOLD.get(leg) {
+                    told.fetch_add(1, Ordering::SeqCst);
+                }
+            })
+        });
+        let sample = LivelinessSample {
+            kind: LivelinessSampleKind::Put,
+            keyexpr: "demo/legs",
+            token_id: 1,
+        };
+        assert_eq!(
+            MINTED.load(Ordering::SeqCst),
+            1,
+            "one leg minted with the sink"
+        );
+        sink.call(sample);
+        let second = sink.mint_leg().expect("a callback minted per leg mints");
+        second(sample);
+        second(sample);
+        assert_eq!(
+            MINTED.load(Ordering::SeqCst),
+            2,
+            "one more for the leg asked for"
+        );
+        assert_eq!(
+            TOLD.each_ref().map(|told| told.load(Ordering::SeqCst)),
+            [1, 2],
+            "each leg told what came through it"
+        );
+        assert!(
+            LivelinessSink::shared(|_sample: LivelinessSample<'_>| {})
+                .mint_leg()
+                .is_none(),
+            "a shared callback is one for every leg"
+        );
+    }
+
     /// A Rust closure, which reads the sample itself, is handed the session's sample when it is to
     /// see the timestamp and one with none when it is not, and the session's sample keeps its
     /// own. Turned red by the shared arm of `call_ref` handing the sample on without `shown`.
@@ -2388,39 +2551,63 @@ mod tests {
         );
     }
 
-    /// A plain sink takes no word of its own beside its parts: the shared form fits around the
+    /// A plain sink takes no word of its own beside its parts: its one other form, a Rust
+    /// closure (`shared-sinks`) or a side subscription's route (`column-sides`), fits around the
     /// functions a plain one holds, so a row keeps a C program's callback in the bytes of its
-    /// parts. Turned red by a form that adds a tag word to either sink.
+    /// parts. A build with both, an engine with a Rust API that hosts the advanced plane, has one
+    /// null function to tell three forms apart by, and its subscribers' sinks take a tag word.
+    /// Turned red by a form that adds a tag word to either sink where one other form is built.
     #[test]
     fn a_plain_sink_is_as_large_as_its_parts() {
-        assert_eq!(
-            core::mem::size_of::<SubscriberSink>(),
-            core::mem::size_of::<PlainCallback<SampleMarshal>>()
-        );
-        assert_eq!(
-            core::mem::size_of::<LivelinessSink>(),
-            core::mem::size_of::<PlainCallback<LivelinessMarshal>>()
-        );
+        #[cfg(not(all(feature = "shared-sinks", feature = "column-sides")))]
+        {
+            assert_eq!(
+                core::mem::size_of::<SubscriberSink>(),
+                core::mem::size_of::<PlainCallback<SampleMarshal>>()
+            );
+            assert_eq!(
+                core::mem::size_of::<LivelinessSink>(),
+                core::mem::size_of::<PlainCallback<LivelinessMarshal>>()
+            );
+        }
         assert_eq!(
             core::mem::size_of::<MatchingSink>(),
             core::mem::size_of::<PlainCallback<MatchingMarshal>>()
         );
     }
 
-    /// Without `shared-sinks` a subscriber's and a matching listener's sinks have their plain form
-    /// alone: each binding below names every form its sink has, so the build that turns it red is
-    /// one that keeps a shared form without the feature (it no longer compiles).
+    /// Without `shared-sinks` a subscriber's, a liveliness subscriber's and a matching listener's
+    /// sinks have no shared form: each binding below names every form its sink has (a side
+    /// subscription's route with `column-sides`), so the build that turns it red is one that keeps
+    /// a shared form without the feature (it no longer compiles).
     #[cfg(not(feature = "shared-sinks"))]
     #[test]
     fn without_shared_sinks_a_sink_has_its_plain_form_alone() {
         unsafe fn note(_context: *mut core::ffi::c_void, _sample: &SampleRef<'_>) {}
         unsafe fn told(_context: *mut core::ffi::c_void, _matching: bool) {}
+        unsafe fn heard(_context: *mut core::ffi::c_void, _sample: LivelinessSample<'_>) {}
         let context = 0x2a_usize as *mut core::ffi::c_void;
-        // SAFETY: neither function is called, and neither sink is given a drop.
+        // SAFETY: no function is called, and no sink is given a drop.
         let subscriber = unsafe { SubscriberSink::raw(note, context, None) };
         // SAFETY: as above.
+        let tokens = unsafe { LivelinessSink::raw(heard, context, None) };
+        // SAFETY: as above.
         let matching = unsafe { MatchingSink::raw(told, context, None) };
+        #[cfg(not(feature = "column-sides"))]
         let SubscriberSink::Plain(plain) = &subscriber;
+        #[cfg(feature = "column-sides")]
+        let SubscriberSink::Plain(plain) = &subscriber
+        else {
+            panic!("a raw sink is plain")
+        };
+        assert_eq!(plain.context as usize, 0x2a, "the plain form's context");
+        #[cfg(not(feature = "column-sides"))]
+        let LivelinessSink::Plain(plain) = &tokens;
+        #[cfg(feature = "column-sides")]
+        let LivelinessSink::Plain(plain) = &tokens
+        else {
+            panic!("a raw sink is plain")
+        };
         assert_eq!(plain.context as usize, 0x2a, "the plain form's context");
         let MatchingSink::Plain(plain) = &matching;
         assert_eq!(plain.context as usize, 0x2a, "the plain form's context");
@@ -2606,91 +2793,6 @@ mod tests {
             2,
             "no call with no function"
         );
-    }
-
-    /// A Rust callback minted per leg is minted anew for each leg an engine asks for, and a call
-    /// made through no leg of its own is told through the leg minted when the sink was made; one
-    /// shared the same way through every leg mints none. Turned red by a `mint_leg` that hands
-    /// back the first leg, or a `call` that mints a leg of its own.
-    #[test]
-    fn a_liveliness_sink_minted_per_leg_tells_its_legs_apart() {
-        use core::sync::atomic::{AtomicUsize, Ordering};
-        use wz_session_core::declare::liveliness_sample::LivelinessSampleKind;
-        static MINTED: AtomicUsize = AtomicUsize::new(0);
-        static TOLD: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)];
-        let sink = LivelinessSink::per_leg(|| -> Box<SharedLivelinessFn> {
-            let leg = MINTED.fetch_add(1, Ordering::SeqCst);
-            Box::new(move |_sample: LivelinessSample<'_>| {
-                if let Some(told) = TOLD.get(leg) {
-                    told.fetch_add(1, Ordering::SeqCst);
-                }
-            })
-        });
-        let sample = LivelinessSample {
-            kind: LivelinessSampleKind::Put,
-            keyexpr: "demo/legs",
-            token_id: 1,
-        };
-        assert_eq!(
-            MINTED.load(Ordering::SeqCst),
-            1,
-            "one leg minted with the sink"
-        );
-        sink.call(sample);
-        let second = sink.mint_leg().expect("a callback minted per leg mints");
-        second(sample);
-        second(sample);
-        assert_eq!(
-            MINTED.load(Ordering::SeqCst),
-            2,
-            "one more for the leg asked for"
-        );
-        assert_eq!(
-            TOLD.each_ref().map(|told| told.load(Ordering::SeqCst)),
-            [1, 2],
-            "each leg told what came through it"
-        );
-        assert!(
-            LivelinessSink::shared(|_sample: LivelinessSample<'_>| {})
-                .mint_leg()
-                .is_none(),
-            "a shared callback is one for every leg"
-        );
-    }
-
-    /// A liveliness sink lets its closure go with it, once, whichever form holds it: the shared
-    /// one and the one minted per leg let their closures go, and the plain one runs its drop
-    /// once. Turned red by a drop that keeps a shared form's count (the closure never let go
-    /// of), lets it go while the sink is held, or runs the plain drop twice or not at all.
-    #[test]
-    fn a_liveliness_sink_lets_its_closure_go_once_with_it() {
-        use core::sync::atomic::{AtomicUsize, Ordering};
-        let held = Arc::new(());
-        let kept = Arc::clone(&held);
-        let shared = LivelinessSink::shared(move |_sample: LivelinessSample<'_>| {
-            let _ = &kept;
-        });
-        let kept = Arc::clone(&held);
-        let per_leg = LivelinessSink::per_leg(move || -> Box<SharedLivelinessFn> {
-            let _ = &kept;
-            Box::new(|_sample: LivelinessSample<'_>| {})
-        });
-        assert_eq!(Arc::strong_count(&held), 3, "each closure holds its copy");
-        drop(shared);
-        assert_eq!(Arc::strong_count(&held), 2, "the shared closure let go");
-        drop(per_leg);
-        assert_eq!(Arc::strong_count(&held), 1, "the minting closure let go");
-
-        static DROPS: AtomicUsize = AtomicUsize::new(0);
-        unsafe fn told(_context: *mut core::ffi::c_void, _sample: LivelinessSample<'_>) {}
-        unsafe fn dropped(_context: *mut core::ffi::c_void) {
-            DROPS.fetch_add(1, Ordering::SeqCst);
-        }
-        // SAFETY: `told` reads nothing of its context, and `dropped` only counts.
-        let plain = unsafe { LivelinessSink::raw(told, core::ptr::null_mut(), Some(dropped)) };
-        assert_eq!(DROPS.load(Ordering::SeqCst), 0, "held, not dropped");
-        drop(plain);
-        assert_eq!(DROPS.load(Ordering::SeqCst), 1, "the plain drop, once");
     }
 
     #[test]

@@ -12,15 +12,13 @@
 use std::sync::atomic::{AtomicPtr, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
-use wz_capi_port::column::{Column, ColumnOut, Entry, Handed, Staged};
+use wz_capi_port::column::{Column, ColumnOut, Entry, Handed, Side, Staged};
 use wz_capi_port::{EntityRow, SessionEngine, SubscriberSink, WireKey};
 use wz_session_core::locality::Locality;
 use wz_session_core::sink::SampleView;
 
 use super::sim::{Sim, SimEngine};
-use super::CatchAll;
-#[cfg(any(wz_round, feature = "query"))]
-use super::Command;
+use super::{CatchAll, Command};
 
 /// The seed of the world every test here runs in.
 const SEED: u64 = 0x5eed_c01a;
@@ -39,6 +37,8 @@ struct Machine {
     /// The engine and the row, set once the column is attached.
     engine: AtomicPtr<Engine>,
     row: Mutex<Option<EntityRow>>,
+    /// What its side rows were walked with, as each came.
+    sides: Mutex<Vec<String>>,
     /// How many walks were made.
     walks: AtomicUsize,
     /// The engine's time the first sample and the last get's end were walked at.
@@ -89,23 +89,50 @@ fn declared(engine: &Engine, keyexpr: &str) -> EntityRow {
 
 /// A column over a leaked machine of `engine`'s row `row`, which no test here walks.
 fn leaked_column(engine: &Engine, row: EntityRow) -> Column {
+    leaked_machine(engine, row).1
+}
+
+/// As [`leaked_column`], with the machine to read.
+fn leaked_machine(engine: &Engine, row: EntityRow) -> (&'static Machine, Column) {
     let machine: &'static Machine = Box::leak(Box::new(Machine {
         handed: Mutex::default(),
         kept: Mutex::default(),
         engine: AtomicPtr::new(core::ptr::from_ref::<Engine>(engine).cast_mut()),
         row: Mutex::new(Some(row)),
+        sides: Mutex::default(),
         walks: AtomicUsize::new(0),
         sample_ms: AtomicU64::new(0),
         end_ms: AtomicU64::new(0),
     }));
     // SAFETY: the machine is leaked, and its walk and its hand read it through shared borrows.
-    unsafe {
+    let column = unsafe {
         Column::new(
             core::ptr::NonNull::from(machine).cast::<core::ffi::c_void>(),
             walk,
             hand,
         )
-    }
+    };
+    (machine, column)
+}
+
+/// A side subscription of `engine`'s on `keyexpr`, routed to the column of `row` as its `side`.
+fn side_row(
+    engine: &Engine,
+    keyexpr: &str,
+    row: EntityRow,
+    side: Side,
+) -> Result<EntityRow, wz_capi_port::Refusal> {
+    engine
+        .declare_entity_on_wire(
+            keyexpr,
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: SubscriberSink::column(row, side),
+            },
+        )
+        .map(|declared| declared.id)
 }
 
 /// The machine's walk.
@@ -128,6 +155,19 @@ unsafe fn walk(at: *mut core::ffi::c_void, entry: Entry<'_>, now_ms: u64, staged
             if !staged.hand_held(at) {
                 kept.push(at);
             }
+        }
+        Entry::Side(side, sample) => {
+            let payload = String::from_utf8(sample.payload.to_vec()).expect("text");
+            machine
+                .sides
+                .lock()
+                .unwrap()
+                .push(format!("{side:?} {payload}"));
+        }
+        #[cfg(feature = "liveliness")]
+        Entry::Token(token) => {
+            let told = format!("token {:?} {}", token.kind, token.keyexpr);
+            machine.sides.lock().unwrap().push(told);
         }
         Entry::Owed => {
             let mut left = Vec::new();
@@ -200,6 +240,7 @@ fn a_gets_hand_out_reaches_the_program_by_the_next_round_in_order() {
         kept: Mutex::default(),
         engine: AtomicPtr::new(core::ptr::from_ref::<Engine>(&*engine).cast_mut()),
         row: Mutex::new(Some(row)),
+        sides: Mutex::default(),
         walks: AtomicUsize::new(0),
         sample_ms: AtomicU64::new(0),
         end_ms: AtomicU64::new(0),
@@ -466,5 +507,127 @@ fn a_jobs_run_after_a_teardown_it_does_not_wait_for_reaches_a_standing_place() {
         runs.load(Ordering::SeqCst),
         1,
         "and the place went with the job"
+    );
+}
+
+/// A side subscription's sample is walked through the column of the subscriber its route names, as
+/// that side, in every form of the engine: in rounds at the side row's dispatch, under the lock,
+/// through the column it carries, and elsewhere where the engine hands the call, by the route's
+/// row. It is no entry of the subscriber's own, and nothing is handed the side row itself. Turned
+/// red by a side delivery that bypasses the walk (the side row's sink called, which calls nothing).
+#[test]
+fn a_side_rows_sample_is_walked_through_its_subscribers_column() {
+    let sim = Sim::new(SEED);
+    let router = sim.stand_in(CatchAll::None);
+    let engine = sim.open(sim.config());
+    let row = declared(&engine, "demo/s/main");
+    let (machine, column) = leaked_machine(&engine, row);
+    let (life, _) = counted_life();
+    // SAFETY: the machine and the life are leaked.
+    unsafe { engine.attach_column(row, column, life) }
+        .expect("a subscriber of the session holds a column");
+    side_row(&engine, "demo/s/hb/**", row, Side::Heartbeat).expect("a side row of a column");
+    sim.steps_until(&engine, 0, "the router to see both subscribers", || {
+        router.seen(|s| s.declares >= 2)
+    });
+
+    router.send(Command::Push("demo/s/hb/a", b"h"));
+    sim.steps_until(&engine, 0, "the side's sample to be walked", || {
+        !machine.sides.lock().unwrap().is_empty()
+    });
+    assert_eq!(*machine.sides.lock().unwrap(), ["Heartbeat h"]);
+    assert!(
+        machine.handed.lock().unwrap().is_empty(),
+        "a side's sample is no entry of the subscriber's own"
+    );
+}
+
+/// A side row's hold of the column's place follows the engine's form: in rounds the side row
+/// carries the column, so the place stands past the subscriber's row until the side row goes, and
+/// a side row naming a subscriber that holds no column is refused; where the engine walks by the
+/// route's row the side row holds nothing, and the place goes with the subscriber's row. Either
+/// way it goes once its last hold does. Turned red by a carried column whose hold the side row's
+/// drop keeps (the place outliving its last hold), or a side row that carries none in rounds.
+#[test]
+fn a_side_rows_hold_of_the_place_follows_the_engines_form() {
+    let sim = Sim::new(SEED);
+    // Kept standing for the open to reach; the test sends it nothing.
+    let _router = sim.stand_in(CatchAll::None);
+    let engine = sim.open(sim.config());
+    let row = declared(&engine, "demo/k/main");
+    let (life, runs) = counted_life();
+    // SAFETY: the machine and the life are leaked.
+    unsafe { engine.attach_column(row, leaked_column(&engine, row), life) }
+        .expect("a subscriber of the session holds a column");
+    let side = side_row(&engine, "demo/k/hb/**", row, Side::Heartbeat).expect("a side row");
+    let plain = declared(&engine, "demo/k/plain");
+    let stray = side_row(&engine, "demo/k/late/**", plain, Side::LatePublishers);
+    #[cfg(wz_round)]
+    assert!(stray.is_err(), "in rounds a side row carries a column");
+    #[cfg(not(wz_round))]
+    assert!(
+        stray.is_ok(),
+        "walked by its route, a side row carries nothing"
+    );
+
+    engine.undeclare_entity(row);
+    #[cfg(wz_round)]
+    assert_eq!(
+        runs.load(Ordering::SeqCst),
+        0,
+        "the side row holds the place past its subscriber's row"
+    );
+    #[cfg(not(wz_round))]
+    assert_eq!(
+        runs.load(Ordering::SeqCst),
+        1,
+        "the side row holds nothing, the place goes with its subscriber's row"
+    );
+    engine.undeclare_entity(side);
+    assert_eq!(
+        runs.load(Ordering::SeqCst),
+        1,
+        "the place goes once, with its last hold"
+    );
+}
+
+/// A side liveliness subscription's changes are walked through the column of the subscriber its
+/// route names, in every form, as the side subscription's samples are: a token that appears and
+/// one that goes. Turned red by a change handed to the side row's sink, which calls nothing.
+#[cfg(feature = "liveliness")]
+#[test]
+fn a_side_liveliness_rows_changes_are_walked_through_its_subscribers_column() {
+    let sim = Sim::new(SEED);
+    let router = sim.stand_in(CatchAll::None);
+    let engine = sim.open(sim.config());
+    let row = declared(&engine, "demo/l/main");
+    let (machine, column) = leaked_machine(&engine, row);
+    let (life, _) = counted_life();
+    // SAFETY: the machine and the life are leaked.
+    unsafe { engine.attach_column(row, column, life) }
+        .expect("a subscriber of the session holds a column");
+    engine
+        .declare_entity_on_wire(
+            "demo/l/pub/**",
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::LivelinessSubscriber {
+                history: false,
+                sink: wz_capi_port::LivelinessSink::column(row),
+            },
+        )
+        .expect("a side liveliness row of a column");
+    sim.steps_until(&engine, 0, "the router to see the Interest", || {
+        router.seen(|s| s.interests >= 1)
+    });
+
+    router.send(Command::DeclareToken(1, "demo/l/pub/a"));
+    router.send(Command::UndeclareToken(1));
+    sim.steps_until(&engine, 0, "both changes to be walked", || {
+        machine.sides.lock().unwrap().len() >= 2
+    });
+    assert_eq!(
+        *machine.sides.lock().unwrap(),
+        ["token Put demo/l/pub/a", "token Delete demo/l/pub/a"]
     );
 }

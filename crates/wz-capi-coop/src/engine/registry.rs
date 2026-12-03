@@ -11,8 +11,8 @@
 //!   its link, and its set, what ONE peer wrote (its key aliases, its subscribers, queryables and
 //!   tokens, its interests, the replies and Finals its queries are owed), which is scoped by that
 //!   peer's transport session and so cannot be shared, and how the face reads its peer's
-//!   Responses. The session's gets asked of the face are legs of the session's one relation of
-//!   them ([`Legs`]), keyed by the face, not a table of the face's. A face's row is a column of its
+//!   Responses. The session's gets asked of the face are bits of each get's row, at the face's
+//!   place ([`GetColumn`]), not a table of the face's. A face's row is a column of its
 //!   record in the face table ([`RowHold`]): its set built where the record lies as the face is
 //!   made (`Sets::make_set`), never moved, and gone with the record. The registry keeps no
 //!   table of the rows and no mark of which face holds which place: every dispatch of a face is
@@ -31,9 +31,9 @@
 //! observer this replaces (`ApplicationLayerObserver`), which the heap tests of `slot_observer`
 //! hold.
 //!
-//! What builds each face's set ([`Sets`]), what the faces' departures count ([`Departed`]), the legs of
-//! the session's gets ([`Legs`]), its delivery and its declaration watches are parts of the
-//! session's state, each written at its place by the open (`PartsAt`), and this module keeps no
+//! What builds each face's set ([`Sets`]), what the faces' departures count ([`Departed`]), the
+//! read of the session's own queryables' replies, its delivery and its declaration watches are parts
+//! of the session's state, each written at its place by the open (`PartsAt`), and this module keeps no
 //! value of its own beside them. A dispatch of a face is handed the session's state and the face
 //! table together, each borrowed for it ([`Dispatch`]).
 //!
@@ -46,17 +46,19 @@
     feature = "declarations-synced-event"
 ))]
 use super::decl_watch::WatchObserver;
-#[cfg(wz_lent)]
-use wz_session_core::bounded::{Arena, LendRefused, TableLender};
+#[cfg(all(test, wz_face_spans, feature = "group"))]
+use wz_session_core::bounded::TableLender;
+#[cfg(wz_face_spans)]
+use wz_session_core::bounded::{Arena, LendRefused};
 use wz_session_core::driver_loop::InPlaceRecord;
 
 use crate::RowPolicy;
 use wz_session_core::driver_loop::IterationEvent;
-#[cfg(wz_lent)]
-use wz_session_core::key_arena::{lend_region, KeySpace};
-#[cfg(wz_lent)]
+#[cfg(wz_face_spans)]
+use wz_session_core::key_arena::KeySpace;
+#[cfg(wz_face_spans)]
 use wz_session_core::limits::SessionLimits;
-#[cfg(wz_lent)]
+#[cfg(all(test, wz_face_spans))]
 use wz_session_core::peer_tables::lend_peer_pools;
 #[cfg(not(wz_round))]
 use wz_session_core::pubsub::LentPush;
@@ -75,17 +77,11 @@ use wz_session_core::slot_observer::NoSink;
 use wz_session_core::slot_observer::OtherPeers;
 use wz_session_core::slot_observer::{ObserverSinks, SlotObserverOf, TakenAhead};
 
-#[cfg(wz_lent)]
-use super::CoopTables;
 #[cfg(feature = "query")]
 use super::GetCall;
 use super::{RoundDelivery, SubscriberRow};
-#[cfg(wz_lent)]
-use crate::arena::{FacePeers, GetTables};
-#[cfg(all(feature = "query", any(feature = "liveliness-get", wz_on_use)))]
-use wz_session_core::get_legs::GetLegs;
-#[cfg(feature = "query")]
-use wz_session_core::get_legs::{LegChain, LegFaces, LegHeads, Legs as CoreLegs};
+#[cfg(wz_face_spans)]
+use crate::arena::FacePeers;
 use wz_session_core::session_state::{MatchingRead, SessionState};
 #[cfg(feature = "query")]
 use wz_session_core::session_tables::{GetKind, PendingGetHandle};
@@ -98,9 +94,9 @@ use wz_session_core::session_tables::{PeerDeclarations, Plane};
 use crate::prelude::*;
 use core::mem::ManuallyDrop;
 use core::mem::MaybeUninit;
-#[cfg(wz_lent)]
+#[cfg(wz_face_spans)]
 use core::ptr;
-#[cfg(any(wz_lent, wz_round))]
+#[cfg(any(wz_face_spans, wz_round))]
 use core::ptr::NonNull;
 
 /// A face of the session, named for as long as the session holds it.
@@ -111,166 +107,152 @@ pub(super) type FaceId = u64;
 pub(super) const DIAL_FACE: FaceId = 1 << 62;
 
 /// The places of the face table a get may hold a leg on at once: every place the face table has.
-#[cfg(all(feature = "query", not(any(wz_lent, wz_on_use))))]
+#[cfg(all(feature = "query", not(wz_on_use)))]
 const LEG_PLACES: usize = FACE_SETS;
-#[cfg(all(feature = "query", any(wz_lent, wz_on_use)))]
+#[cfg(all(feature = "query", wz_on_use))]
 const LEG_PLACES: usize = crate::arena::MAX_FACE_SETS;
 
-/// The holders of a get's legs: each place of the face table and, where the session answers its
-/// own gets, its own queryables (`LOCAL_FACE`).
+/// The places of a get's column: each place of the face table and, where the session answers its
+/// own gets, its own queryables ([`LOCAL_PLACE`]).
 #[cfg(feature = "query")]
-const LEG_FACES: usize = LEG_PLACES + cfg!(feature = "local-queryable") as usize;
+pub(super) const LEG_FACES: usize = LEG_PLACES + cfg!(feature = "local-queryable") as usize;
 
-/// The most legs of the session's queries held at once: a query has at most one leg on each
-/// holder, so no more than the session holds pending on every holder. The rows a region keeps for
-/// them and the most a plan lends them (`described::LegRows`, `described::legs_places`).
-#[cfg(feature = "query")]
-const QUERY_LEGS: usize = wz_session_core::caps::MAX_PENDING_QUERIES.saturating_mul(LEG_FACES);
-
-/// The most legs of the session's liveliness snapshots held at once, as [`QUERY_LEGS`] counts a
-/// query's.
-#[cfg(feature = "liveliness-get")]
-const SNAPSHOT_LEGS: usize =
-    wz_session_core::caps::MAX_PENDING_LIVELINESS_GETS.saturating_mul(LEG_FACES);
-
-/// The bound both relations of legs are typed with: a leg for each get the session's table holds,
-/// of either kind, on each holder. Each relation is held to its own kind's legs by the rows it is
-/// lent or laid out (`QUERY_LEGS`, `SNAPSHOT_LEGS`); typed alike, the two are one type, so a
-/// walk of the legs is one body for both kinds, and the same whatever their bounds are.
-#[cfg(feature = "query")]
-const LEG_BOUND: usize =
-    wz_session_core::session_tables::PENDING_GET_ROWS.saturating_mul(LEG_FACES);
-
-#[cfg(feature = "query")]
-const _: () = assert!(
-    LEG_BOUND >= QUERY_LEGS,
-    "the relations' bound holds every query's legs"
-);
-#[cfg(feature = "liveliness-get")]
-const _: () = assert!(
-    LEG_BOUND >= SNAPSHOT_LEGS,
-    "the relations' bound holds every snapshot's legs"
-);
-
-/// The legs of the session's gets, one relation for the session, each leg keyed by the face it was
-/// asked of and chained by it from the face's row (`FaceLegs`): the session core's legs part
-/// ([`CoreLegs`]) at this engine's keys, policy and bounds, its snapshots' relation where the
-/// session asks snapshots and the chain of its own queryables' legs under `LOCAL_FACE` where it
-/// has them. What a get is (its gate, consolidation, deadline, callback and the Finals it is owed)
-/// is its row's; the engine hands every reply and Final of a face to these legs itself, in both
-/// forms, so the observer's fan carries none. The session's state holds them as its gets' part
-/// (`SessionParts::Gets`).
-#[cfg(feature = "query")]
-pub(super) type Legs =
-    CoreLegs<FaceId, PendingGetHandle, RowPolicy, LEG_BOUND, SnapshotLegs, OwnLegsOf>;
-
-/// The legs of the session's liveliness snapshots, under their Interest ids: none where the
-/// session asks no snapshot.
-#[cfg(feature = "liveliness-get")]
-pub(super) type SnapshotLegs = GetLegs<FaceId, PendingGetHandle, RowPolicy, LEG_BOUND>;
-#[cfg(all(feature = "query", not(feature = "liveliness-get")))]
-pub(super) type SnapshotLegs = wz_session_core::get_legs::NoLegs;
-
-/// The legs on the session's own queryables, which no face's row holds, and how their replies are
-/// read: none where the session has no queryable of its own.
+/// The place of a get's leg on the session's own queryables in the get's column: one past every
+/// place of the face table, which no face takes, so the leg outlives every link.
 #[cfg(feature = "local-queryable")]
-pub(super) type OwnLegsOf = wz_session_core::get_legs::OwnQueryables;
-#[cfg(all(feature = "query", not(feature = "local-queryable")))]
-pub(super) type OwnLegsOf = wz_session_core::get_legs::NoLegs;
+pub(super) const LOCAL_PLACE: usize = LEG_PLACES;
 
-/// The heads of the chains of face `face`'s legs, in its row in the face table: `None` for a face
-/// the table does not hold.
+/// The column of a pending get's row naming the faces its legs are owed a Final by
+/// (`CoopRows::GetLegs`): a bit for each of the column's places, and the member Finals of each
+/// group the get is asked of, as many groups as the session joins at most
+/// (`crate::arena::GROUP_FACES`). A get's legs are its row's alone, so a get's end, its cancel and
+/// its sweep forget nothing anywhere else.
 #[cfg(feature = "query")]
-fn face_legs(faces: &mut dyn FaceSets, face: FaceId) -> Option<&mut FaceLegs> {
+pub(super) type GetColumn = wz_session_core::get_legs::OwedLegs<
+    { LEG_FACES.div_ceil(u64::BITS as usize) },
+    { crate::arena::GROUP_FACES },
+>;
+/// See the form of a build that asks gets: a build that asks none keeps no column.
+#[cfg(not(feature = "query"))]
+pub(super) type GetColumn = wz_session_core::get_legs::OwedLegs<0, 0>;
+
+/// The place of face `face`'s legs in a get's column: its place in the face table, or
+/// [`LOCAL_PLACE`] for the session's own queryables; `None` for a face the table does not hold,
+/// which is asked nothing. Owing a leg is not a write of the face's peer tables
+/// (`MatchingRead::written`): a leg is the session's own ask, which no answer read off the peers'
+/// declarations depends on, so it owes neither the session's bookkeeping, nor a read of the
+/// matching listeners, nor a new send epoch; its deadline owes the bookkeeping by time instead
+/// (`Ledger::owe_leg_due`).
+#[cfg(feature = "query")]
+pub(super) fn leg_place(faces: &dyn FaceSets, face: FaceId) -> Option<usize> {
+    #[cfg(feature = "local-queryable")]
+    if face == LOCAL_FACE {
+        return Some(LOCAL_PLACE);
+    }
     let held = faces.held(face);
-    faces.set_mut(held).map(|row| &mut row.legs)
+    faces.set(held).map(|_| held.at())
 }
 
-#[cfg(feature = "query")]
-impl LegHeads for FaceLegs {
-    fn queries(&mut self) -> &mut LegChain {
-        &mut self.queries
-    }
+/// The state's gets' part (`SessionParts::Gets`): how the replies of the session's own queryables
+/// are read, as a face reads its peer's (the key gate of the session's key-set policy). A get's
+/// legs are its row's column ([`GetColumn`]), so this is all the part holds.
+#[cfg(feature = "local-queryable")]
+pub(super) type OwnReplies = wz_session_core::reply::ReplyReceive;
 
-    fn snapshots(&mut self) -> Option<&mut LegChain> {
-        #[cfg(feature = "liveliness-get")]
-        {
-            Some(&mut self.snapshots)
-        }
-        #[cfg(not(feature = "liveliness-get"))]
-        {
-            None
-        }
-    }
+/// The get whose leg on the session's own queryables a reply or a Final of theirs carrying `rid`
+/// answers: the row the id names, while its column holds [`LOCAL_PLACE`]. `None` for an id that
+/// names no live get, or one the session's own queryables owe nothing.
+#[cfg(feature = "local-queryable")]
+pub(super) fn own_get_of(
+    tables: &super::CoopTables,
+    rid: wz_session_core::wire_id::RequestId,
+) -> Option<PendingGetHandle> {
+    use wz_session_core::get_legs::LegColumn;
+    let (get, row) = tables.pending_get(rid)?;
+    row.owed().owes(LOCAL_PLACE).then_some(get)
 }
 
-/// The face table as the session core's legs reach it: each face's heads in its row, and the
-/// session's own queryables under `LOCAL_FACE`, which no row is.
-#[cfg(feature = "query")]
-impl LegFaces<FaceId> for dyn FaceSets + '_ {
-    type Heads = FaceLegs;
-
-    fn heads_of(&mut self, face: FaceId) -> Option<&mut FaceLegs> {
-        face_legs(self, face)
-    }
-
-    fn holds(&self, face: FaceId) -> bool {
-        self.set(self.held(face)).is_some()
-    }
-
-    fn is_own(face: FaceId) -> bool {
-        #[cfg(feature = "local-queryable")]
-        {
-            face == LOCAL_FACE
-        }
-        #[cfg(not(feature = "local-queryable"))]
-        {
-            let _ = face;
-            false
-        }
-    }
-}
-
-/// The legs of a session whose tables take their memory on use: no leg held, the queries' legs
-/// at most `rows.queries` and, with `liveliness-get`, the snapshots' at most
-/// `rows.liveliness_gets`, each taking its memory at its first leg and held to its own kind's
-/// legs (`QUERY_LEGS`, `SNAPSHOT_LEGS`), which the relations' shared bound does not state. A leg
-/// keeps no key and states no quota (its get's row does).
-#[cfg(all(feature = "query", wz_on_use))]
-pub(super) fn counted_legs(rows: wz_session_core::slot_observer::RequesterRows) -> Legs {
-    #[cfg(feature = "liveliness-get")]
-    let snapshots = GetLegs::counted(rows.liveliness_gets.min(SNAPSHOT_LEGS));
-    #[cfg(not(feature = "liveliness-get"))]
-    let snapshots = wz_session_core::get_legs::NoLegs;
-    Legs::of(
-        GetLegs::counted(rows.queries.min(QUERY_LEGS)),
-        snapshots,
-        OwnLegsOf::default(),
-    )
+/// The pending snapshot the Interest id `interest_id` names, while the face at place `at` owes it
+/// a Final: what a token or a DeclFinal of that face answers. `None` for an id that names no
+/// pending snapshot, or one that face was not asked.
+#[cfg(feature = "liveliness-get")]
+fn snapshot_asked_of(
+    tables: &super::CoopTables,
+    interest_id: u64,
+    at: usize,
+) -> Option<PendingGetHandle> {
+    use wz_session_core::get_legs::LegColumn;
+    let get = tables
+        .snapshot_get(wz_session_core::wire_id::interest_id_as_read(interest_id))
+        .ok()?;
+    let (_, row) = tables.pending_get(wz_session_core::session_tables::request_of(get))?;
+    row.owed().owes(at).then_some(get)
 }
 
 /// What builds each face's set where its record lies as the face is made, and how many places the
 /// session's faces take: from the span the open reserved for the face's place, its peer's rows in
 /// the session's pools, where the open lends the tables, or counted where they take their memory on
-/// use; a build whose region lays its one face's set out builds none. The session's table of faces
+/// use, or over the rows a region keeps for the place. The session's table of faces
 /// holds it as its maker ([`FaceTable`]'s `maker`), which each taker of a place is handed to make
 /// the face's row there.
 pub(super) struct Sets {
-    #[cfg(any(wz_lent, wz_on_use))]
     source: sets::SetSource,
 }
 
 impl Sets {
-    /// The sets' part that builds each face's set from `source`.
-    #[cfg(any(wz_lent, wz_on_use))]
-    pub(super) fn of(source: sets::SetSource) -> Self {
-        Self { source }
+    /// The sets' part of a region whose faces come and go: each place of the face table, of
+    /// `header` bytes, right after the span its set is lent its rows from, reserved from `arena`
+    /// after the head as one run, each set's keys in `keys`, its peer's tables of `peers`' rows,
+    /// held to `limits`. Refused when the arena has not the run.
+    #[cfg(wz_face_spans)]
+    pub(super) fn reserved(
+        arena: &mut Arena,
+        keys: KeySpace,
+        peers: &FacePeers,
+        limits: SessionLimits,
+        header: usize,
+    ) -> Result<Self, LendRefused> {
+        sets::SetSource::reserved(arena, keys, peers, limits, header).map(Self::of)
     }
 
-    /// The sets' part of a session of the build's shape: its one face's set lies in its region.
-    #[cfg(not(any(wz_lent, wz_on_use)))]
-    pub(super) const fn none() -> Self {
-        Self {}
+    /// Write at `at` the session's table of its faces over the places these sets reserved, none
+    /// held, these sets building each face's set as the face takes a place, a face's place and its
+    /// rows lying in one run, the groups' members in `members` (`group`): written where it lies,
+    /// never in a frame.
+    ///
+    /// # Safety
+    /// `at` is aligned and valid for writes of a table, which nothing else reaches during the call;
+    /// what it held is overwritten without a drop.
+    #[cfg(wz_face_spans)]
+    pub(super) unsafe fn write_face_table<Rec>(
+        self,
+        at: NonNull<FaceTable<Rec>>,
+        #[cfg(feature = "group")] members: FacePeerRows,
+    ) {
+        const {
+            assert!(
+                core::mem::align_of::<FacePlace<Rec>>() <= wz_session_core::bounded::ARENA_ALIGN,
+                "a block's place is aligned for a place"
+            )
+        };
+        let (blocks, stride, count) = self.source.places_at();
+        debug_assert!(
+            stride >= core::mem::size_of::<FacePlace<Rec>>() || count == 0,
+            "a place's bytes come before the next place's span"
+        );
+        // SAFETY: the places were lent at the open, `count` of them `stride` bytes apart, each on
+        // the arena's alignment and of at least a place's bytes before the next one's span; the
+        // arena outlives the table, and only the table reaches a place.
+        let places = unsafe { wz_session_core::face_table::Strided::over(blocks, stride, count) };
+        #[cfg(not(feature = "group"))]
+        let members = wz_session_core::face_table::NoPeers;
+        // SAFETY: the caller's contract.
+        unsafe { FaceTable::write_in(at, places, self, members) };
+    }
+
+    /// The sets' part that builds each face's set from `source`.
+    pub(super) fn of(source: sets::SetSource) -> Self {
+        Self { source }
     }
 
     /// Build in `place`, which is overwritten without dropping what it held, the set columns of
@@ -279,7 +261,6 @@ impl Sets {
     /// counted, a set of no rows for the dial role's face of a session that dials nothing
     /// (`sets::SetSource::build`). The face's record holds the row where it lies from then on, and
     /// writes the face's number and life into it ([`FaceRow::write_face`]).
-    #[cfg(any(wz_lent, wz_on_use))]
     pub(super) fn make_set(&mut self, at: usize, place: &mut MaybeUninit<RowHold>) {
         self.source.build(at, place);
     }
@@ -287,7 +268,7 @@ impl Sets {
     /// How many places the session's faces take: the places of every table of the session's faces,
     /// as the table made by these sets has them (`FaceTable::places`). Read by the tests that build
     /// a face table of their own (`test_faces`).
-    #[cfg(all(test, any(wz_lent, wz_on_use)))]
+    #[cfg(all(test, any(wz_face_spans, wz_on_use)))]
     pub(super) fn face_places(&self) -> usize {
         self.source.places()
     }
@@ -411,40 +392,22 @@ fn admit_to(
     }
 }
 
-/// The interest id of a snapshot's leg as the legs key it: the id the Interest carries on the
-/// wire.
-#[cfg(feature = "liveliness-get")]
-pub(super) const fn snapshot_leg(interest_id: u64) -> wz_session_core::wire_id::RequestId {
-    wz_session_core::wire_id::interest_id_as_read(interest_id)
-}
-
 /// The session's snapshots as the observer's fan of one face reads them: the engine hands every
-/// reply, token and Final its faces read to the legs and the gets' rows itself
-/// (`Dispatch::dispatch_record`), so the fan hands them none; it only keeps a token that answers
-/// a snapshot pending on that face from the liveliness subscribers.
+/// reply, token and Final its faces read to the gets' rows itself (`Dispatch::dispatch_record`),
+/// so the fan hands them none; it only keeps a token that answers a snapshot from the liveliness
+/// subscribers. Every Interest of the snapshots' range is a snapshot's and no subscriber's
+/// (`wz_session_core::wire_id::SNAPSHOT_INTERESTS`), so the keep reads the id alone, under the
+/// fan's hold of the tables: whether the snapshot is pending and asked of the face is the
+/// admission's to read (`Dispatch::admit_token`), which drops a stale answer and counts it.
 #[cfg(feature = "liveliness-get")]
-pub(super) struct SnapshotAsks<'a> {
-    snapshots: &'a SnapshotLegs,
-    chain: LegChain,
-}
+pub(super) struct SnapshotAsks;
 
 #[cfg(feature = "liveliness-get")]
-impl<'a> SnapshotAsks<'a> {
-    /// The snapshots of `legs` pending on the face whose chain of them is `chain`.
-    fn of(legs: &'a Legs, chain: LegChain) -> Self {
-        Self {
-            snapshots: &legs.snapshots,
-            chain,
-        }
-    }
-}
-
-#[cfg(feature = "liveliness-get")]
-impl wz_session_core::slot_observer::RequesterTables for SnapshotAsks<'_> {
+impl wz_session_core::slot_observer::RequesterTables for SnapshotAsks {
     fn claims(&self, interest_id: u64) -> bool {
-        self.snapshots
-            .get_of(&self.chain, snapshot_leg(interest_id))
-            .is_some()
+        wz_session_core::wire_id::interest_id_as_read(interest_id)
+            & wz_session_core::wire_id::SNAPSHOT_INTERESTS
+            != 0
     }
 
     // A snapshot's end stages no prune: the engine declares again from its own entries, and keeps
@@ -460,14 +423,14 @@ impl wz_session_core::slot_observer::RequesterTables for SnapshotAsks<'_> {
 /// in a build that asks them; none otherwise, the engine handing every reply and Final to the legs
 /// itself, so the fan and the drains keep no path for gets.
 #[cfg(feature = "liveliness-get")]
-type FaceAsks<'a> = SnapshotAsks<'a>;
+type FaceAsks = SnapshotAsks;
 #[cfg(not(feature = "liveliness-get"))]
-type FaceAsks<'a> = NoRequesters;
+type FaceAsks = NoRequesters;
 
 /// What a lent Push's sample borrows beside the frame and the face's peer, held by the walk that
 /// hands it out (`pinned`).
 #[cfg(not(wz_round))]
-pub(super) type PeerRoom = wz_session_core::pubsub::LentRoom<RowPolicy>;
+pub(super) type PeerRoom = wz_session_core::pubsub::LentRoom<crate::FacePolicy>;
 
 /// What [`Dispatch::lend_token`] read a peer's Declare as, under the session's lock, for the read
 /// that hands it out with the lock let go of.
@@ -495,25 +458,10 @@ pub(super) type Replies = ();
 /// ([`wz_session_core::face_row::FaceRow`]) of the build's storage policy, its number, the life of
 /// its link and the columns of what its peer wrote and what the session asked of it. Written where
 /// its record holds it and never moved: a row can be many kilobytes.
-pub(super) type FaceRow = wz_session_core::face_row::FaceRow<RowPolicy, Replies, FaceLegs>;
-
-/// The heads of a face's chains of the session's get legs, a column of its row: one for its queries'
-/// legs and, with `liveliness-get`, one for its snapshots'.
-#[cfg(feature = "query")]
-#[derive(Default)]
-pub(super) struct FaceLegs {
-    pub(super) queries: LegChain,
-    #[cfg(feature = "liveliness-get")]
-    pub(super) snapshots: LegChain,
-}
-
-/// See the form of a build that asks gets: a face of a build that asks none chains no leg.
-#[cfg(not(feature = "query"))]
-pub(super) type FaceLegs = ();
+pub(super) type FaceRow = wz_session_core::face_row::FaceRow<crate::FacePolicy, Replies>;
 
 /// A face's row as its place of the face table holds it ([`FacePlace`]): the row itself, its set
-/// columns written where the place lies as the face is made ([`Sets::make_set`], or the region's
-/// at the open), its number and life after ([`FaceRow::write_face`]), and released where it lies as
+/// columns written where the place lies as the face is made ([`Sets::make_set`]), its number and life after ([`FaceRow::write_face`]), and released where it lies as
 /// the face goes ([`let_go_set`]).
 #[repr(transparent)]
 pub(super) struct RowHold(ManuallyDrop<FaceRow>);
@@ -568,14 +516,14 @@ impl Drop for RowHold {
 /// The row is not used, or released, again.
 #[inline(never)]
 unsafe fn let_go_set(row: &mut RowHold) {
-    #[cfg(all(wz_lent, any(feature = "listen", feature = "group")))]
+    #[cfg(all(wz_face_spans, any(feature = "listen", feature = "group")))]
     {
         row.give_back();
         // SAFETY: the caller's contract: the life, whole, is not read again.
         unsafe { ptr::drop_in_place(&mut row.life) };
     }
     // SAFETY: the caller's contract.
-    #[cfg(not(all(wz_lent, any(feature = "listen", feature = "group"))))]
+    #[cfg(not(all(wz_face_spans, any(feature = "listen", feature = "group"))))]
     unsafe {
         ManuallyDrop::drop(&mut row.0)
     };
@@ -673,22 +621,18 @@ pub(super) fn place_is_spent<Rec>(place: &FacePlace<Rec>) -> bool {
 /// of it, and the engine's record of the face's link `Rec`, which no dispatch reads.
 pub(super) type FacePlace<Rec> = wz_session_core::face_table::FacePlace<RowHold, Told, Rec>;
 
-/// Where the places of the face table lie: a span of the session's arena for each place, lent at
-/// the open and written by nothing until a face takes it.
-#[cfg(wz_lent)]
-pub(super) type FacePlaceStore<Rec> = wz_session_core::face_table::Strided<FacePlace<Rec>>;
 /// See the lent form: an allocation of its own for each place, made at its first face.
 #[cfg(wz_on_use)]
 pub(super) type FacePlaceStore<Rec> = wz_session_core::face_table::Allocated<FacePlace<Rec>>;
 /// See the lent form: the array of places the build's region lays out (`placed`).
-#[cfg(not(any(wz_lent, wz_on_use)))]
+#[cfg(not(wz_on_use))]
 pub(super) type FacePlaceStore<Rec> = wz_session_core::face_table::Strided<FacePlace<Rec>>;
 
 /// The places the face table has at most.
-#[cfg(any(wz_lent, wz_on_use))]
+#[cfg(wz_on_use)]
 pub(super) const FACE_PLACES: usize = crate::arena::MAX_FACE_SETS;
 /// See the forms that make their rows at run time: the region's one face.
-#[cfg(not(any(wz_lent, wz_on_use)))]
+#[cfg(not(wz_on_use))]
 pub(super) const FACE_PLACES: usize = FACE_SETS;
 
 /// The session's table of its faces (`SessionParts::Faces`): each face's row by its place, the
@@ -710,16 +654,17 @@ pub(super) type FaceTable<Rec> = wz_session_core::face_table::FaceTable<
 >;
 
 /// The rows of the peers of the face table, a group's members, lying apart from the table: lent
-/// from the session's arena at the open where its tables are lent, taken at the first member where
-/// they take their memory on use. Inline, at the build's bound of every group's members, they made
-/// the table a value of tens of kilobytes that each frame of the open held while writing it.
+/// from the session's arena after its head at the open where faces come and go, taken at the first
+/// member where the tables take their memory on use. Inline, at the build's bound of every group's
+/// members, they made the table a value of tens of kilobytes that each frame of the open held
+/// while writing it.
 #[cfg(feature = "group")]
 pub(super) type FacePeerRows =
-    wz_session_core::face_table::PeerRows<GROUP_PEERS, FACE_PLACES, RowPolicy>;
+    wz_session_core::face_table::PeerRows<GROUP_PEERS, FACE_PLACES, crate::FacePolicy>;
 
 /// The bytes of one row of [`FacePeerRows`], which the plan counts for each it lends
 /// (`crate::arena::ArenaPart::FacePeers`).
-#[cfg(all(feature = "group", wz_lent))]
+#[cfg(all(feature = "group", wz_face_spans))]
 pub(crate) const FACE_PEER_ROW_BYTES: usize = FacePeerRows::ROW_BYTES;
 
 /// The rows of the peers of the face table: the members of every group the plan counts.
@@ -985,9 +930,7 @@ fn others_of(_others: &dyn OtherSets) -> OtherFaces<'_> {
     NoOtherPeers
 }
 
-// What builds each face's set where its record lies, in the forms whose tables the session makes
-// at run time.
-#[cfg(any(wz_lent, wz_on_use))]
+// What builds each face's set where its record lies, in each form of the session's tables.
 mod sets;
 // The registry's and each set's descriptions, read by the forms that lay their tables out at the
 // open: the region's and the plan's.
@@ -995,25 +938,24 @@ mod sets;
 mod described;
 // What the arena's plan counts of the registry and of a set, by the part of its report: the lines
 // of the same descriptions the open walks.
-#[cfg(all(feature = "query", wz_lent))]
-pub(crate) use described::leg_bytes;
-#[cfg(all(test, wz_lent))]
-use described::registry_row_bytes;
-#[cfg(wz_lent)]
-pub(crate) use described::{registry_bytes, set_peer_bytes};
+#[cfg(wz_face_spans)]
+pub(crate) use described::set_peer_bytes;
 // The registry made by value, its tables counted at the open, where they take their memory at
 // their first row.
 #[cfg(wz_on_use)]
 mod counted;
-#[cfg(not(any(wz_lent, wz_on_use)))]
+#[cfg(not(wz_on_use))]
 pub(crate) mod placed;
 
-/// The faces a session whose shape the build fixes holds: the dial role's alone, a build of that
-/// form taking no face beside it (`listen` and `group` each lend their tables, `wz_lent`). What
-/// its region keeps that face's set and a place of each face's room for (`RegistryRegion`,
-/// `StatePlaces`).
-#[cfg(not(any(wz_lent, wz_on_use)))]
+/// The faces a session whose shape the build fixes holds: the dial role's alone where it takes no
+/// face beside it, and every face the build admits where faces come and go (`wz_face_spans`).
+/// What its region keeps a place and a set's header of each face's for, and a place of its room
+/// (`RegistryRegion`, `StatePlaces`).
+#[cfg(not(any(wz_on_use, wz_face_spans)))]
 pub(in crate::engine) const FACE_SETS: usize = 1;
+/// See the form of a session of its dial role's face alone.
+#[cfg(wz_face_spans)]
+pub(in crate::engine) const FACE_SETS: usize = crate::arena::MAX_FACE_SETS;
 
 /// A face as the dispatch of its link or group names it: its place in the face table and its id,
 /// read once as the dispatch is made ([`FaceSets::held`]). The set at the place is the face's while
@@ -1055,21 +997,6 @@ pub(super) struct HistoryCursor {
 /// get's leg to them outlives every link.
 #[cfg(feature = "local-queryable")]
 pub(super) const LOCAL_FACE: FaceId = u64::MAX;
-
-/// Whether `id` names the session's own queryables, which no face is: never in a build that
-/// answers none of its own gets.
-#[cfg(all(feature = "query", any(feature = "listen", feature = "group")))]
-const fn is_local(id: FaceId) -> bool {
-    #[cfg(feature = "local-queryable")]
-    {
-        id == LOCAL_FACE
-    }
-    #[cfg(not(feature = "local-queryable"))]
-    {
-        let _ = id;
-        false
-    }
-}
 
 /// What the application's tables hold on this engine: the heap profile's registrations, but for
 /// the session's own subscribers and queryables, which are rows of the session's one table set,
@@ -1148,15 +1075,6 @@ impl AppHold {
     pub(super) fn new(app: App) -> Self {
         Self {
             app: ManuallyDrop::new(app),
-        }
-    }
-
-    /// The application's half of no rows, its tables made rowless, before a walk of its
-    /// description lends them their rows (`PartsAt::init`).
-    #[cfg(wz_lent)]
-    fn rowless() -> Self {
-        Self {
-            app: ManuallyDrop::new(App::over(CoopTables::rowless())),
         }
     }
 }
@@ -1390,182 +1308,6 @@ impl<Rec: 'static> Registered<Rec> {
     }
 }
 
-/// What a session's plan counts for its parts (`PartsAt::init`): the rows of the
-/// application's tables, those of the legs of the session's gets, and those of each face's peer's
-/// tables with how many faces the session holds at once.
-#[cfg(wz_lent)]
-pub(super) struct RegistryRows {
-    pub(super) app: wz_session_core::session_tables::TableRows,
-    pub(super) gets: GetTables,
-    pub(super) peers: FacePeers,
-    /// The rows of the face table's peers: a row for each member of each group the plan counts
-    /// (`crate::arena::ArenaPlan::face_peer_rows`).
-    #[cfg(feature = "group")]
-    pub(super) members: usize,
-}
-
-/// Where the parts of the session's state its one walk lends are written (`Self::init`): the
-/// application's half, the legs of the gets where the session asks them, what the faces'
-/// departures count, and the session's table of faces with what builds each face's row.
-#[cfg(wz_lent)]
-pub(super) struct PartsAt<Rec> {
-    pub(super) app: NonNull<AppHold>,
-    #[cfg(feature = "query")]
-    pub(super) gets: NonNull<Legs>,
-    pub(super) departed: NonNull<Departed>,
-    pub(super) faces: NonNull<FaceTable<Rec>>,
-}
-
-#[cfg(wz_lent)]
-impl<Rec: 'static> PartsAt<Rec> {
-    /// A session that holds nothing and has been told nothing: each of its parts written at its
-    /// place, their tables held to the session limits its open resolved and lent from `arena`: the
-    /// pools of what the peers write, `rows.peers` counting them; the span of each place a face's
-    /// set is lent its rows from as the face is made (`sets::SetSource`), which the state holds as
-    /// its sets' part (`SessionParts::Sets`); every table of the parts, by one walk of each one's
-    /// description (`described`), the application's of `rows.app` and, where the session asks
-    /// gets, the legs' of them, which the state holds as its gets' part (`SessionParts::Gets`). What the peers declare
-    /// keeps its keys in `keys`, the session's key arena, as the session's own declarations
-    /// do. Refused when the arena has not the rows, which one reserved by the plan that counts them
-    /// always has, or when `limits` admit more declaration watchers than the build.
-    ///
-    /// Each part is written at its place from the value it is made of, so none is built in a frame
-    /// and moved to where it is kept; their tables are then lent their rows there
-    /// (`Self::lend_rows`). Refused, nothing is left at any place: a refusal of the rows lets go of
-    /// each written there, with what it was lent.
-    ///
-    /// # Safety
-    /// Each place of `self` is aligned and valid for writes of the part it names, which nothing
-    /// else reaches during the call. On `Ok` a whole one lies at each, the caller's to drop.
-    #[cfg(wz_lent)]
-    pub(super) unsafe fn init(
-        self,
-        limits: &SessionLimits,
-        arena: &mut Arena,
-        keys: KeySpace,
-        rows: RegistryRows,
-    ) -> Result<(), LendRefused> {
-        // The rows each line of the descriptions is lent: the application's tables' and lists',
-        // and the legs of the session's gets.
-        let counts = super::CoopTables::row_counts(&rows.app)
-            .and(&App::list_counts(limits)?)
-            .and(&rows.gets.legs().counts());
-        // The session's pools of what its peers write, which each face's tables find through the
-        // key arena's directory.
-        lend_peer_pools(arena, keys, rows.peers.pools)?;
-        // The span each place's set is lent its rows from, reserved here and written by nothing
-        // until a face first takes the place: on a host the pages of the places no face took stay
-        // unresident. Every span an arena lends starts on one alignment, so the order the open
-        // lends them in moves none of the bytes the plan counts.
-        let sets = sets::SetSource::reserved(arena, keys, &rows.peers, *limits)?;
-        // The places of the session's table of faces: a span of one place's row and told column for
-        // each, written by nothing until a face takes the place.
-        let places = wz_session_core::face_table::Strided::lent(arena, rows.peers.sets(), 0)?;
-        // The rows of the groups' members, a span apart from the table of faces, which holds them
-        // by its handle to it: written by nothing until a member takes a row.
-        #[cfg(feature = "group")]
-        let members = {
-            let mut lend = TableLender::new(arena);
-            let members = FacePeerRows::lent(&mut lend, rows.members);
-            lend.finish()?;
-            members
-        };
-        let PartsAt {
-            app: app_at,
-            #[cfg(feature = "query")]
-                gets: gets_at,
-            departed: departed_at,
-            faces: faces_at,
-        } = self;
-        // SAFETY: the caller's: each place of `self` is aligned and valid for writes, which nothing
-        // else reaches, so the place of each field is too; each is written once below, whole,
-        // before any is read, each table of no rows, as their descriptions describe them to the
-        // lend.
-        unsafe {
-            app_at.as_ptr().write(AppHold::rowless());
-            #[cfg(feature = "query")]
-            gets_at.as_ptr().write(Legs::default());
-            departed_at.as_ptr().write(Departed::new());
-            #[cfg(feature = "group")]
-            FaceTable::write_in(faces_at, places, Sets::of(sets), members);
-            #[cfg(not(feature = "group"))]
-            FaceTable::write_in(
-                faces_at,
-                places,
-                Sets::of(sets),
-                wz_session_core::face_table::NoPeers,
-            );
-        }
-        // SAFETY: each lies whole at its place, written above, and nothing else reaches any.
-        let app = unsafe { &mut *app_at.as_ptr() };
-        // SAFETY: as the application's half's.
-        #[cfg(feature = "query")]
-        let gets = unsafe { &mut *gets_at.as_ptr() };
-        let lent = Self::lend_rows(
-            app,
-            #[cfg(feature = "query")]
-            gets,
-            arena,
-            keys,
-            &counts,
-        );
-        if lent.is_ok() {
-            app.tables.limit_to(&rows.app);
-            app.limit_to(limits);
-        } else {
-            // SAFETY: each lies whole at its place and nothing reads it after this: refused, each
-            // is let go of where it lies, with every row it was lent, the application's half first
-            // as the session's state lets it go, so nothing is left there.
-            unsafe {
-                ptr::drop_in_place(app_at.as_ptr());
-                #[cfg(feature = "query")]
-                ptr::drop_in_place(gets_at.as_ptr());
-                ptr::drop_in_place(departed_at.as_ptr());
-                ptr::drop_in_place(faces_at.as_ptr());
-            }
-        }
-        lent
-    }
-
-    /// Lend the tables of the application's half and of the legs of the gets written rowless here
-    /// the rows of their descriptions (`counts`), one walk of each in that order from one lender. Lent whole and given up whole: a refused table leaves the ones after
-    /// it rowless, and `Self::init` lets go of each with what it was lent.
-    #[cfg(wz_lent)]
-    #[inline(always)]
-    fn lend_rows(
-        app: &mut AppHold,
-        #[cfg(feature = "query")] gets: &mut Legs,
-        arena: &mut Arena,
-        keys: KeySpace,
-        counts: &wz_session_core::bounded::RowCounts,
-    ) -> Result<(), LendRefused> {
-        let mut lend = TableLender::new(arena);
-        // SAFETY: each description is its type's own (`AppHold::places`,
-        // `described::legs_places`): each line names a table of the value at its base, which
-        // holds no value (each written of no rows by `Self::init`), and states the bytes of its
-        // rows, and each key line a table's handle to the key arena, which holds no key; no value is reached by
-        // anything else during the call, and `keys` is the session's, which outlives them all.
-        unsafe {
-            lend_region(
-                NonNull::from(&mut *app).cast::<u8>(),
-                keys,
-                &AppHold::LINES,
-                counts,
-                &mut lend,
-            );
-            #[cfg(feature = "query")]
-            lend_region(
-                NonNull::from(&mut *gets).cast::<u8>(),
-                keys,
-                &described::LEGS_LINES,
-                counts,
-                &mut lend,
-            );
-        }
-        lend.finish()
-    }
-}
-
 /// What the in-place receive cost the peers of every face `faces` holds, summed: among it each key
 /// past the row a face composes keys in, refused where it lay.
 pub(super) fn in_place_fallbacks(
@@ -1598,48 +1340,43 @@ fn face_set<'f>(
     faces.set_mut(face)
 }
 
-/// Whether a leg of a get may be held on the face `id` names: a face `faces` holds, or the
-/// session's own queryables for `LOCAL_FACE`. Holding or forgetting a leg is not a write of the
-/// face's peer tables (`MatchingRead::written`): a leg is the session's own ask, which no answer
-/// read off the peers' declarations depends on, so it owes neither the session's bookkeeping, nor
-/// a read of the matching listeners, nor a new send epoch; its deadline owes the bookkeeping by
-/// time instead (`Ledger::owe_leg_due`).
-#[cfg(feature = "query")]
-pub(super) fn asks(faces: &dyn FaceSets, id: FaceId) -> bool {
-    wz_session_core::get_legs::asks(faces, id)
-}
-
 impl Departed {
-    /// Face `face` goes: its loss ended its legs on their gets' rows, and any left in the state's
-    /// `legs` go with it; what its set holds is read by no walk of the faces from here, and goes
-    /// with the face's record, which its caller drops or keeps with its place while it still owes
-    /// its departure or its lost link's tokens. The dial role's face never goes.
+    /// Face `face` goes: its loss ended its legs on their gets' rows, and no get's column keeps
+    /// its place after (`SessionTables::forget_face_legs`); what its set holds is read by no walk
+    /// of the faces from here, and goes with the face's record, which its caller drops or keeps
+    /// with its place while it still owes its departure or its lost link's tokens. The dial role's
+    /// face never goes.
     #[cfg(any(feature = "listen", feature = "group"))]
     pub(super) fn remove_face(
         &mut self,
-        #[cfg(feature = "query")] legs: &mut Legs,
+        #[cfg(feature = "query")] tables: &mut super::CoopTables,
         matching: &MatchingRead,
-        face: FaceId,
+        face: HeldFace,
     ) {
-        if face == DIAL_FACE {
+        if face.id == DIAL_FACE {
             return;
         }
         matching.wrote();
         #[cfg(feature = "query")]
-        legs.let_go_of(|id| id == face);
+        tables.forget_face_legs(face.at());
     }
 
     /// Every face but the dial role's went with its record, its tables with it: nothing they owed is
-    /// owed any more, and the legs on them in the state's `legs` go; the dial role's and the
+    /// owed any more, and no get's column keeps the places `gone` names; the dial role's and the
     /// session's own stay.
     pub(super) fn faces_ended(
         &mut self,
-        #[cfg(all(feature = "query", any(feature = "listen", feature = "group")))] legs: &mut Legs,
+        #[cfg(all(feature = "query", any(feature = "listen", feature = "group")))]
+        tables: &mut super::CoopTables,
+        #[cfg(all(feature = "query", any(feature = "listen", feature = "group")))]
+        gone: core::ops::Range<usize>,
         matching: &MatchingRead,
     ) {
         matching.wrote();
         #[cfg(all(feature = "query", any(feature = "listen", feature = "group")))]
-        legs.let_go_of(|id| id != DIAL_FACE && !is_local(id));
+        for at in gone {
+            tables.forget_face_legs(at);
+        }
     }
 }
 
@@ -1680,7 +1417,7 @@ pub(super) fn peer_link(
 /// application's part, the delivery, the face's set, what the observer's fan reads of the session's
 /// gets on that face and the sets of the faces beside it.
 type WithFace<'w> =
-    dyn FnMut(&mut App, &mut RoundDelivery, &mut FaceRow, &mut FaceAsks<'_>, &dyn OtherSets) + 'w;
+    dyn FnMut(&mut App, &mut RoundDelivery, &mut FaceRow, &mut FaceAsks, &dyn OtherSets) + 'w;
 
 impl<Rec: 'static> Dispatch<'_, Rec> {
     /// What the declaration watches are told after a dispatch of face `face`: that its peer ended
@@ -1745,17 +1482,13 @@ impl<Rec: 'static> Dispatch<'_, Rec> {
         let SessionState {
             faces,
             app,
-            #[cfg(feature = "liveliness-get")]
-            gets,
             delivery,
             ..
         } = &mut *self.state;
         let app: &mut App = app;
-        #[cfg(feature = "liveliness-get")]
-        let legs: &Legs = gets;
         faces.split_with(face, &mut |set, others| {
             #[cfg(feature = "liveliness-get")]
-            let mut asks = SnapshotAsks::of(legs, set.legs.snapshots);
+            let mut asks = SnapshotAsks;
             #[cfg(not(feature = "liveliness-get"))]
             let mut asks = NoRequesters;
             with(app, delivery, set, &mut asks, others)
@@ -1763,19 +1496,15 @@ impl<Rec: 'static> Dispatch<'_, Rec> {
     }
 
     /// What a lost link of face `id` takes with it: what its peer declared, the gets asked of it,
-    /// each leg on it ended on its get's row (`SessionTables::end_leg`) as its peer can send no
-    /// Final now, the last leg of a get ending it answered, which the delivery after the hold hands
+    /// each leg on it ended on its get's row (`SessionTables::lose_face_legs`) as its peer can send
+    /// no Final now, the last leg of a get ending it answered, which the delivery after the hold hands
     /// out; and its peer's tokens, retracted as the round of deliveries takes each, the rest owed.
     /// The face's tables keep their rows for the link that comes up next.
     pub(super) fn lose_face(&mut self, id: FaceId) {
         self.flush_declarations_on_link_loss(id);
         #[cfg(feature = "query")]
-        if let Some(legs) = face_legs(&mut self.state.faces, id) {
-            let tables = &mut self.state.app.tables;
-            self.state.gets.end_every_leg_of(legs, |get| {
-                // A get already ended or retired has no leg to end: nothing to say.
-                let _ = tables.end_leg(get);
-            });
+        if let Some(at) = leg_place(&self.state.faces, id) {
+            self.state.app.tables.lose_face_legs(at);
         }
         #[cfg(feature = "liveliness")]
         self.state.departed.lose_tokens(&mut self.state.faces, id);
@@ -1812,10 +1541,6 @@ impl<Rec: 'static> Dispatch<'_, Rec> {
         let faces = &mut self.state.faces;
         match event {
             IterationEvent::MulticastPeerArrived(arrived) => {
-                // A Join of a role the protocol does not define admits no member.
-                let Some(whatami) = arrived.whatami else {
-                    return;
-                };
                 let Ok(zid) =
                     wz_session_core::session_zid::SessionZid::new(arrived.peer.as_slice())
                 else {
@@ -1824,7 +1549,7 @@ impl<Rec: 'static> Dispatch<'_, Rec> {
                 let facts = wz_session_core::face_table::PeerFacts {
                     zid,
                     addr: arrived.locator,
-                    whatami,
+                    whatami: arrived.whatami,
                 };
                 let Some(id) = faces.add_peer(at, facts) else {
                     return;
@@ -2042,50 +1767,33 @@ impl<Rec: 'static> Dispatch<'_, Rec> {
         }
     }
 
-    /// A Final of the leg `rid` names on face `face` came: the leg ends at the last its face
-    /// owes, and then that leg of its get's row, the last leg ending the get answered, which the
-    /// delivery after the hold hands out.
+    /// A Final of the get `rid` names came from face `face`: the leg the face owes it ends in the
+    /// get's column, a group's member taking one from its group's count, the last leg ending the
+    /// get answered, which the delivery after the hold hands out. A Final of a face the get does
+    /// not hold owed is stray, and ends nothing. Read by the face's place alone, with no look at
+    /// the face: a face that left holds no bit of any get (`SessionTables::forget_face_legs`).
     #[cfg(feature = "query")]
     fn end_get_leg(&mut self, face: HeldFace, rid: wz_session_core::wire_id::RequestId) {
-        let Some(set) = face_set(
-            #[cfg(all(test, feature = "std"))]
-            &mut self.state.delivery.counts,
-            &self.state.matching,
-            &mut self.state.faces,
-            face,
-            false,
-        ) else {
-            return;
-        };
-        if let Some(get) = self.state.gets.queries.end_leg(&mut set.legs.queries, rid) {
+        if let Some(get) = wz_session_core::session_tables::get_of_request(rid) {
             // A get already ended or retired has no leg left to end: nothing to say.
-            let _ = self.state.app.tables.end_leg(get);
+            let _ = self.state.app.tables.answer_leg(get, face.at());
         }
     }
 
     /// The DeclFinal of the snapshot `interest_id` names on face `face` came: its leg there ends,
-    /// as a query's leg ends at its Final ([`Self::end_get_leg`]).
+    /// as a query's leg ends at its Final ([`Self::end_get_leg`]). An id of the snapshots' range
+    /// whose snapshot is no longer pending is a late answer: dropped, and counted.
     #[cfg(feature = "liveliness-get")]
     fn end_snapshot_leg(&mut self, face: HeldFace, interest_id: u64) {
-        let Some(set) = face_set(
-            #[cfg(all(test, feature = "std"))]
-            &mut self.state.delivery.counts,
-            &self.state.matching,
-            &mut self.state.faces,
-            face,
-            false,
-        ) else {
-            return;
-        };
-        let leg = snapshot_leg(interest_id);
-        if let Some(get) = self
-            .state
-            .gets
-            .snapshots
-            .end_leg(&mut set.legs.snapshots, leg)
-        {
-            // A snapshot already ended or retired has no leg left to end: nothing to say.
-            let _ = self.state.app.tables.end_leg(get);
+        let tables = &mut self.state.app.tables;
+        match tables.snapshot_get(wz_session_core::wire_id::interest_id_as_read(interest_id)) {
+            Ok(get) => {
+                // A Final of a face the snapshot was not asked of is stray: nothing to say.
+                let _ = tables.answer_leg(get, face.at());
+            }
+            Err(wz_session_core::session_tables::NotPending::Stale) => tables.count_stale_answer(),
+            // An Interest of another kind (a subscriber's, a filter's) is no snapshot's.
+            Err(wz_session_core::session_tables::NotPending::NotOurs) => {}
         }
     }
 
@@ -2202,6 +1910,8 @@ impl<Rec: 'static> Dispatch<'_, Rec> {
         #[cfg(feature = "liveliness-get")] key: &mut wz_session_core::wireexpr_resolve::KeyexprRow,
         news: &mut wz_session_core::declare::liveliness_subscriber::TokenNews,
     ) -> TokenLent {
+        #[cfg(feature = "liveliness-get")]
+        let at = face.at();
         let looked = face_set(
             #[cfg(all(test, feature = "std"))]
             &mut self.state.delivery.counts,
@@ -2227,10 +1937,8 @@ impl<Rec: 'static> Dispatch<'_, Rec> {
         // interest a pending get names is left to the get's legs.
         #[cfg(feature = "liveliness-get")]
         {
-            let snapshots = &self.state.gets.snapshots;
-            // The face's snapshots are the session's legs chained from its row.
-            let asked = face.legs.snapshots;
-            let pending = |id| snapshots.get_of(&asked, snapshot_leg(id)).is_some();
+            // A snapshot is the face's while its column holds the face's place.
+            let pending = |id| snapshot_asked_of(&app.tables, id, at).is_some();
             // The engine reads no count of keys past the room; the claim needs one to write to.
             let mut oversize = 0;
             let claimed = wz_session_core::declare::liveliness_get::claim_answering_token_view(
@@ -2387,10 +2095,10 @@ impl<Rec: 'static> Dispatch<'_, Rec> {
         &mut self,
         reply: &dyn wz_session_core::reply_sink::ReplyView,
     ) -> Option<GetCall> {
-        if !self.state.gets.own.replies.admits_key(reply) {
+        if !self.state.gets.admits_key(reply) {
             return None;
         }
-        let get = self.state.gets.own_get_of(reply.rid())?;
+        let get = own_get_of(&self.state.app.tables, reply.rid())?;
         admit_to(&mut self.state.app.tables, get, GetKind::Query, reply)
     }
 
@@ -2398,9 +2106,10 @@ impl<Rec: 'static> Dispatch<'_, Rec> {
     /// of its get's row, the last ending the get answered.
     #[cfg(feature = "local-queryable")]
     pub(super) fn end_local_leg(&mut self, rid: wz_session_core::wire_id::RequestId) {
-        if let Some(get) = self.state.gets.end_own_leg(rid) {
-            // A get already ended or retired has no leg left to end: nothing to say.
-            let _ = self.state.app.tables.end_leg(get);
+        if let Some(get) = own_get_of(&self.state.app.tables, rid) {
+            // A get already ended or retired, or no longer owed by the session's own queryables,
+            // has no leg left to end there: nothing to say.
+            let _ = self.state.app.tables.answer_leg(get, LOCAL_PLACE);
         }
     }
 
@@ -2422,19 +2131,19 @@ impl<Rec: 'static> Dispatch<'_, Rec> {
             face,
             false,
         )?;
-        let chain = set.legs.snapshots;
         let own = wz_session_core::pubsub::LocalSubscribers::own_space(&self.state.app.tables);
         let spaces = set
             .peer
             .subscribers
             .mapping_spaces_over(own)
             .from_sender(record.sender());
-        let snapshots = &self.state.gets.snapshots;
+        let tables = &self.state.app.tables;
+        let at = face.at();
         // The engine reads no count of keys past the room; the claim needs one to write to.
         let mut oversize = 0;
         wz_session_core::declare::liveliness_get::claim_answering_token_view(
             declare,
-            |id| snapshots.get_of(&chain, snapshot_leg(id)).is_some(),
+            |id| snapshot_asked_of(tables, id, at).is_some(),
             spaces,
             room,
             &mut oversize,
@@ -2480,21 +2189,15 @@ impl<Rec: 'static> Dispatch<'_, Rec> {
         interest_id: u64,
         reply: &dyn wz_session_core::reply_sink::ReplyView,
     ) -> Option<GetCall> {
-        let chain = face_set(
+        face_set(
             #[cfg(all(test, feature = "std"))]
             &mut self.state.delivery.counts,
             &self.state.matching,
             &mut self.state.faces,
             face,
             false,
-        )?
-        .legs
-        .snapshots;
-        let get = self
-            .state
-            .gets
-            .snapshots
-            .get_of(&chain, snapshot_leg(interest_id))?;
+        )?;
+        let get = snapshot_asked_of(&self.state.app.tables, interest_id, face.at())?;
         admit_to(&mut self.state.app.tables, get, GetKind::Snapshot, reply)
     }
 
@@ -2773,11 +2476,11 @@ unsafe fn let_go(app: &mut ManuallyDrop<App>) {
 
 /// A face table of the registry's tests, as the engine's is to the registry: each face's set built
 /// where its place lies by the registry under test, and released with the face.
-#[cfg(all(test, any(wz_lent, wz_on_use)))]
+#[cfg(all(test, any(wz_face_spans, wz_on_use)))]
 pub(super) mod test_faces {
     use super::*;
     #[cfg(any(
-        wz_lent,
+        wz_face_spans,
         all(feature = "std", feature = "liveliness", feature = "listen")
     ))]
     use wz_session_core::face_table::FaceKind;
@@ -2799,7 +2502,7 @@ pub(super) mod test_faces {
         ),
         wz_round,
         any(
-            wz_lent,
+            wz_face_spans,
             all(feature = "std", feature = "liveliness", feature = "listen")
         )
     ))]
@@ -2819,7 +2522,7 @@ pub(super) mod test_faces {
         ),
         not(wz_round),
         any(
-            wz_lent,
+            wz_face_spans,
             all(feature = "std", feature = "liveliness", feature = "listen")
         )
     ))]
@@ -2837,7 +2540,7 @@ pub(super) mod test_faces {
             feature = "declarations-synced-event"
         )),
         any(
-            wz_lent,
+            wz_face_spans,
             all(feature = "std", feature = "liveliness", feature = "listen")
         )
     ))]
@@ -2851,7 +2554,7 @@ pub(super) mod test_faces {
     /// the declaration watches of the build, and a plane of watchers of the faces with none, each
     /// the state's own and placed in memory the test leaks. What a test hands a dispatch.
     #[cfg(any(
-        wz_lent,
+        wz_face_spans,
         all(feature = "std", feature = "liveliness", feature = "listen")
     ))]
     pub(in crate::engine) fn state_of(
@@ -2915,9 +2618,6 @@ pub(super) mod test_faces {
             key_ids: None,
             #[cfg(not(feature = "shared-key-ids"))]
             key_ids: (),
-            #[cfg(feature = "local-queryable")]
-            local_requests: wz_session_core::session_state::LocalRequests::default(),
-            #[cfg(not(feature = "local-queryable"))]
             local_requests: (),
             matching: wz_session_core::session_state::MatchingRead::default(),
             replay_pacing: None,
@@ -2946,7 +2646,7 @@ pub(super) mod test_faces {
     /// as the engine makes a face's: the key it is found by. Read by the lent registry's tests and
     /// by the on-use registry's test of owed tokens.
     #[cfg(any(
-        wz_lent,
+        wz_face_spans,
         all(feature = "std", feature = "liveliness", feature = "listen")
     ))]
     pub(in crate::engine) fn put_in(
@@ -2984,7 +2684,7 @@ pub(super) mod test_faces {
 
     /// Face `id` at the first free place of `state`'s table of faces: `None` past every place.
     #[cfg(any(
-        all(wz_lent, any(feature = "listen", feature = "group")),
+        all(wz_face_spans, any(feature = "listen", feature = "group")),
         all(feature = "std", feature = "liveliness", feature = "listen")
     ))]
     pub(in crate::engine) fn add_in(
@@ -2997,14 +2697,13 @@ pub(super) mod test_faces {
 
     /// The face `face` names goes from `state`'s table of faces, as the engine takes a face out
     /// that is owed nothing: its place with its row.
-    #[cfg(all(wz_lent, any(feature = "listen", feature = "group")))]
+    #[cfg(all(wz_face_spans, any(feature = "listen", feature = "group")))]
     pub(in crate::engine) fn remove_in(state: &mut super::super::SessionState<()>, face: HeldFace) {
-        // The legs of a test's gets are its own, held apart from what its faces hold.
         state.departed.remove_face(
             #[cfg(feature = "query")]
-            &mut Legs::default(),
+            &mut state.app.tables,
             &MatchingRead::default(),
-            face.id(),
+            face,
         );
         if face.at() != 0 {
             state.faces.let_go(face.at());
@@ -3012,17 +2711,16 @@ pub(super) mod test_faces {
     }
 
     /// The face `face` names goes from `state`'s table of faces as the engine takes out a face
-    /// still owed (`Core::keep_departed`): its place kept, departed, with its set.
+    /// still owed (`EngineHalf::keep_departed`): its place kept, departed, with its set.
     #[cfg(all(feature = "std", feature = "liveliness", feature = "listen"))]
     pub(in crate::engine) fn depart_in(state: &mut super::super::SessionState<()>, face: HeldFace) {
         let owed = state.faces.get(face.at()).is_some_and(super::place_is_owed);
         assert!(owed, "a face still owed keeps its place");
-        // The legs of a test's gets are its own, held apart from what its faces hold.
         state.departed.remove_face(
             #[cfg(feature = "query")]
-            &mut Legs::default(),
+            &mut state.app.tables,
             &MatchingRead::default(),
-            face.id(),
+            face,
         );
         if let Some(place) = state.faces.get_mut(face.at()) {
             place.told.departed = true;
@@ -3030,7 +2728,7 @@ pub(super) mod test_faces {
     }
 
     /// Let go of the place at `at` of `state`'s table of faces, with its set, where it is a
-    /// departed face's owed nothing (`Core::let_go_if_spent`): whether it was.
+    /// departed face's owed nothing (`EngineHalf::let_go_if_spent`): whether it was.
     #[cfg(all(feature = "std", feature = "liveliness", feature = "listen"))]
     pub(in crate::engine) fn let_go_if_spent_in(
         state: &mut super::super::SessionState<()>,
@@ -3045,7 +2743,7 @@ pub(super) mod test_faces {
 
     /// The row of face `id`, which `faces` holds.
     #[cfg(any(
-        all(wz_lent, any(feature = "listen", feature = "group")),
+        all(wz_face_spans, any(feature = "listen", feature = "group")),
         all(feature = "std", feature = "liveliness", feature = "listen")
     ))]
     pub(in crate::engine) fn row_in(faces: &mut FaceTable<()>, id: FaceId) -> &mut FaceRow {
@@ -3107,12 +2805,12 @@ pub(super) mod test_faces {
         /// face's record with its set.
         #[cfg(any(feature = "listen", feature = "group"))]
         pub(in crate::engine) fn remove(&mut self, departed: &mut Departed, face: HeldFace) {
-            // The legs of a test's gets are its own, held apart from what its faces hold.
+            // A test's gets are rows of tables of its own, apart from what its faces hold.
             departed.remove_face(
                 #[cfg(feature = "query")]
-                &mut Legs::default(),
+                &mut super::super::CoopTables::new(),
                 &MatchingRead::default(),
-                face.id(),
+                face,
             );
             if face.at() != 0 && self.ids.get(face.at()) == Some(&Some(face.id())) {
                 self.ids[face.at()] = None;
@@ -3245,280 +2943,58 @@ pub(super) mod test_faces {
     }
 }
 
-// The legs of the session's gets in every form: one relation keyed by face, whose walks name the
-// face they act on.
+// A get's legs are its row's column, read by place: each place of the face table, the session's
+// own queryables one place past them, and the member Finals of each group the session joins.
 #[cfg(all(test, feature = "query"))]
 mod leg_tests {
     use super::*;
-    use wz_session_core::get_legs::LegChains;
+    use wz_session_core::get_legs::{LegColumn, LegOwes};
 
-    /// A get's handle of row `at`.
-    fn get(at: u32) -> PendingGetHandle {
-        PendingGetHandle::from_bits(core::num::NonZeroU32::new(at).expect("not zero"))
-            .expect("an index of its own")
-    }
-
-    /// A face table that holds no face.
-    struct NoFaces;
-
-    /// `faces` as the session core's legs reach a face table.
-    fn none(faces: &mut NoFaces) -> &mut dyn FaceSets {
-        faces
-    }
-
-    impl FaceSets for NoFaces {
-        fn set(&self, _face: HeldFace) -> Option<&FaceRow> {
-            None
-        }
-
-        fn set_mut(&mut self, _face: HeldFace) -> Option<&mut FaceRow> {
-            None
-        }
-
-        fn split_with(
-            &mut self,
-            _face: HeldFace,
-            _with: &mut dyn FnMut(&mut FaceRow, &dyn OtherSets),
-        ) -> bool {
-            false
-        }
-
-        fn held(&self, id: FaceId) -> HeldFace {
-            HeldFace::new(usize::MAX, id)
-        }
-
-        fn each(&self, _each: &mut dyn FnMut(FaceId, &FaceRow)) {}
-
-        #[cfg(all(feature = "liveliness", not(wz_round)))]
-        fn retracting(&self) -> bool {
-            false
-        }
-
-        #[cfg(feature = "liveliness")]
-        fn each_retracting(&mut self, _each: &mut dyn FnMut(&mut FaceRow) -> bool) {}
-    }
-
-    /// The legs of the session's gets as a session of the build under test holds them, each
-    /// relation with its rows: counted where the tables take their memory on use, otherwise
-    /// placed over rows laid out beside them, as the region lays them (`placed`). Leaked, so the
-    /// rows outlive the relations.
-    #[cfg(wz_on_use)]
-    fn held_legs() -> &'static mut Legs {
-        #[cfg(feature = "liveliness-get")]
-        let liveliness_gets = SNAPSHOT_LEGS;
-        #[cfg(not(feature = "liveliness-get"))]
-        let liveliness_gets = 0;
-        alloc::boxed::Box::leak(alloc::boxed::Box::new(counted_legs(
-            wz_session_core::slot_observer::RequesterRows {
-                queries: QUERY_LEGS,
-                liveliness_gets,
-            },
-        )))
-    }
-
-    /// See the form of a build whose tables take their memory on use.
-    #[cfg(not(wz_on_use))]
-    fn held_legs() -> &'static mut Legs {
-        /// The legs and their rows in one block, as a region keeps them.
-        #[repr(C)]
-        struct Laid {
-            legs: Legs,
-            rows: super::described::LegRows,
-        }
-        let layout = core::alloc::Layout::new::<Laid>();
-        // SAFETY: `Laid` holds rows of at least one leg, so it is not of zero bytes.
-        let at = unsafe { alloc::alloc::alloc_zeroed(layout) }.cast::<Laid>();
-        let at = core::ptr::NonNull::new(at).expect("the host has the memory");
-        // SAFETY: `at` is valid for a `Laid`, all zero, and leaked: the legs are written whole,
-        // the rows are `MaybeUninit` (`LegRows: ZeroEmpty`), and the description is the legs'
-        // at their offset with their rows at theirs, every line inside the block.
-        unsafe {
-            core::ptr::addr_of_mut!((*at.as_ptr()).legs).write(Legs::default());
-            wz_session_core::bounded::place_seqs(
-                at.cast::<u8>(),
-                super::described::legs_places(
-                    core::mem::offset_of!(Laid, legs),
-                    core::mem::offset_of!(Laid, rows),
-                )
-                .seq_lines(),
-            );
-            &mut (*at.as_ptr()).legs
-        }
-    }
-
-    /// The chains of the query legs of three faces, as their rows hold them: the dial role's, 5
-    /// and 6; no other face holds one.
-    #[derive(Default)]
-    struct Chains {
-        dial: FaceLegs,
-        five: FaceLegs,
-        six: FaceLegs,
-    }
-
-    impl LegChains<FaceId> for Chains {
-        fn chain_of(&mut self, face: FaceId) -> Option<&mut LegChain> {
-            match face {
-                DIAL_FACE => Some(&mut self.dial.queries),
-                5 => Some(&mut self.five.queries),
-                6 => Some(&mut self.six.queries),
-                _ => None,
-            }
-        }
-    }
-
-    /// The loss of a face ends the legs of its chain alone, each get handed back once for each leg
-    /// it had there, and leaves its chain empty; a get its row retired is forgotten on every face,
-    /// out of each face's chain. Turned red by a loss that ends another face's legs or leaves one of
-    /// its own, or by a forget that keeps a face's leg or leaves it in the face's chain.
+    /// The column has a bit for every place of the face table and, with `local-queryable`, the
+    /// session's own queryables' one past them, and none past those. Turned red by a column width
+    /// read off the face table alone (`GetColumn`), which would refuse the own queryables' leg.
     #[test]
-    fn a_lost_face_ends_its_own_legs_and_a_retired_get_leaves_every_face() {
-        let legs = held_legs();
-        let mut faces = Chains::default();
-        let id = wz_session_core::wire_id::request_id_at(1, 0);
-        let other = wz_session_core::wire_id::request_id_at(1, 1);
-        assert!(legs
-            .queries
-            .hold(&mut faces.dial.queries, DIAL_FACE, id, get(1)));
-        assert!(legs.queries.hold(&mut faces.five.queries, 5, id, get(1)));
-        assert!(legs.queries.hold(&mut faces.five.queries, 5, other, get(2)));
-        let mut ended: [Option<PendingGetHandle>; 2] = [None; 2];
-        let mut count = 0;
-        legs.end_every_leg_of(&mut faces.five, |handed| {
-            if let Some(slot) = ended.get_mut(count) {
-                *slot = Some(handed);
-            }
-            count += 1;
-        });
-        assert_eq!(count, 2, "face 5's two legs, each once");
-        assert!(ended.contains(&Some(get(1))) && ended.contains(&Some(get(2))));
-        assert!(
-            faces.five.queries.is_empty(),
-            "the lost face's chain is empty"
-        );
-        assert_eq!(
-            legs.queries.get_of(&faces.dial.queries, id),
-            Some(get(1)),
-            "CONTROL: the dial role's face keeps its leg"
-        );
-        assert!(legs.queries.hold(&mut faces.six.queries, 6, id, get(1)));
-        assert_eq!(legs.queries.forget(get(1), &mut faces), 2);
-        assert!(legs.queries.is_empty(), "the retired get has no leg left");
-        assert!(faces.dial.queries.is_empty() && faces.six.queries.is_empty());
-    }
-
-    /// The legs on faces that went are let go of with no end handed back, and the faces kept keep
-    /// theirs. Turned red by a let-go that keeps a gone face's leg or takes a kept face's.
-    #[cfg(any(feature = "listen", feature = "group"))]
-    #[test]
-    fn the_legs_of_faces_that_went_are_let_go_of() {
-        let legs = held_legs();
-        let mut faces = Chains::default();
-        let id = wz_session_core::wire_id::request_id_at(1, 0);
-        assert!(legs
-            .queries
-            .hold(&mut faces.dial.queries, DIAL_FACE, id, get(1)));
-        assert!(legs.queries.hold(&mut faces.five.queries, 5, id, get(1)));
-        legs.let_go_of(|face| face != DIAL_FACE);
-        assert_eq!(legs.queries.len(), 1);
-        assert_eq!(legs.queries.get_of(&faces.dial.queries, id), Some(get(1)));
-    }
-
-    /// A leg is asked only of a face the face table holds, or of the session's own queryables,
-    /// which no face is, and is held only there: a leg of the session's own queryables lies in the
-    /// chain the legs keep, found and ended by its id. Turned red by `asks` or a hold
-    /// answering a face the table does not hold, or by a leg of the session's own that its reply or
-    /// its Final does not find.
-    #[test]
-    fn a_leg_is_asked_only_of_a_face_held() {
-        assert!(!asks(&NoFaces, DIAL_FACE), "no face is held");
-        let legs = held_legs();
-        let id = wz_session_core::wire_id::request_id_at(1, 0);
-        assert!(
-            !legs.hold(GetKind::Query, none(&mut NoFaces), DIAL_FACE, id, get(1), 1),
-            "no row holds the face's chain"
-        );
-        assert!(legs.queries.is_empty());
+    fn the_column_holds_every_face_place_and_the_own_queryables_alone() {
+        let mut owed = GetColumn::NONE;
+        for at in 0..LEG_PLACES {
+            assert_eq!(owed.owe(at, LegOwes::Final), Some(1), "face place {at}");
+        }
         #[cfg(feature = "local-queryable")]
-        {
-            assert!(
-                asks(&NoFaces, LOCAL_FACE),
-                "the session's own queryables are always asked"
-            );
-            assert!(legs.hold(
-                GetKind::Query,
-                none(&mut NoFaces),
-                LOCAL_FACE,
-                id,
-                get(1),
-                1
-            ));
-            assert_eq!(legs.own_get_of(id), Some(get(1)));
-            assert_eq!(legs.end_own_leg(id), Some(get(1)));
-            assert_eq!(legs.own_get_of(id), None, "its one Final ended it");
-        }
+        assert_eq!(
+            owed.owe(LOCAL_PLACE, LegOwes::Final),
+            Some(1),
+            "the session's own queryables"
+        );
+        let past = LEG_PLACES + usize::from(cfg!(feature = "local-queryable"));
+        assert!(
+            past >= LEG_FACES && !owed.owes(past),
+            "CONTROL: nothing is owed past the column's places"
+        );
     }
 
-    /// A leg is held in the relation of its get's kind, by the one hold of both: a face the table
-    /// does not hold holds neither kind, the session's own queryables hold a query's leg and no
-    /// snapshot's, and each relation answers its own room. Turned red by a hold or a forget that
-    /// reads the other kind's relation (a snapshot's leg held, or let go of, among the queries').
+    /// The column counts the Finals of as many groups as the session joins at most, each by its
+    /// place, and refuses a group past that bound (`arena::GROUP_FACES`) with nothing changed.
+    /// Turned red by a column of fewer group counts than the groups a session joins, or by a
+    /// refused group that clears or takes another group's count.
     #[test]
-    fn a_leg_is_held_in_the_relation_of_its_kind() {
-        let legs = held_legs();
-        let id = wz_session_core::wire_id::request_id_at(1, 0);
-        assert!(legs.has_room(GetKind::Query));
-        assert_eq!(
-            legs.has_room(GetKind::Snapshot),
-            cfg!(feature = "liveliness-get"),
-            "a build that asks for no snapshot has no room for one"
-        );
-        assert!(!legs.hold(
-            GetKind::Snapshot,
-            none(&mut NoFaces),
-            DIAL_FACE,
-            id,
-            get(1),
-            1
-        ));
-        assert_eq!(
-            legs.forget_on(GetKind::Snapshot, none(&mut NoFaces), DIAL_FACE, get(1)),
-            0
-        );
-        #[cfg(feature = "local-queryable")]
-        {
-            assert!(
-                !legs.hold(
-                    GetKind::Snapshot,
-                    none(&mut NoFaces),
-                    LOCAL_FACE,
-                    id,
-                    get(2),
-                    1
-                ),
-                "the session's own queryables answer no snapshot"
-            );
-            assert!(legs.queries.is_empty());
-            assert!(
-                legs.hold(
-                    GetKind::Query,
-                    none(&mut NoFaces),
-                    LOCAL_FACE,
-                    id,
-                    get(1),
-                    1
-                ),
-                "CONTROL: they answer a query"
-            );
+    fn a_group_past_the_joined_bound_is_refused_and_the_others_keep_their_counts() {
+        let mut owed = GetColumn::NONE;
+        let groups = crate::arena::GROUP_FACES;
+        for group in 0..groups {
             assert_eq!(
-                legs.forget_on(GetKind::Snapshot, none(&mut NoFaces), LOCAL_FACE, get(1)),
-                0,
-                "a snapshot's forget leaves the query's leg"
+                owed.owe(group, LegOwes::Members(2)),
+                Some(2),
+                "group {group}"
             );
-            assert_eq!(
-                legs.forget_on(GetKind::Query, none(&mut NoFaces), LOCAL_FACE, get(1)),
-                1
-            );
-            assert!(legs.queries.is_empty());
+        }
+        assert_eq!(
+            owed.owe(groups, LegOwes::Members(1)),
+            None,
+            "a group past the bound"
+        );
+        assert!(!owed.owes(groups), "a refused group sets no bit");
+        for group in 0..groups {
+            assert_eq!(owed.group_finals(group), 2, "group {group} keeps its count");
         }
     }
 }
@@ -3527,7 +3003,7 @@ mod leg_tests {
 // does; a build of the region's form is held by the region's tests (`crate::tests::region`). Each
 // test builds the registry of the build under test, so those of faces beside the dial role's are
 // built where the build takes such faces (`listen`, `group`).
-#[cfg(all(test, wz_lent))]
+#[cfg(all(test, wz_face_spans))]
 mod tests {
     //! Each face's set is lent its rows from its place's span of the session's arena as the face is
     //! made: the session takes no memory but its arena.
@@ -3538,9 +3014,8 @@ mod tests {
     use super::test_faces::{put_in, TestFaces};
     use super::*;
     use crate::arena::{AllocatorMemory, SessionArena};
-    use wz_session_core::bounded::{seq_rows, BoundedVec, RowCount, RowCounts, SeqPlace};
-    use wz_session_core::peer_tables::{PeerPoolRows, PeerRows, PeerTables};
-    use wz_session_core::slot_observer::RequesterRows;
+    use wz_session_core::bounded::{seq_rows, BoundedVec, RowCounts, SeqPlace};
+    use wz_session_core::peer_tables::{PeerPoolRows, PeerRows};
 
     /// Without the declaration watches the observers this engine may hold are none: the lists'
     /// sink has no value, so a list holds nothing to drop and frees nothing. Turned red by boxed
@@ -3565,16 +3040,46 @@ mod tests {
     #[cfg(not(feature = "query"))]
     #[test]
     fn without_query_a_face_keeps_no_table_of_gets() {
-        assert_eq!(core::mem::size_of::<FaceAsks<'static>>(), 0);
-        assert!(!core::mem::needs_drop::<FaceAsks<'static>>());
+        assert_eq!(core::mem::size_of::<FaceAsks>(), 0);
+        assert!(!core::mem::needs_drop::<FaceAsks>());
     }
 
     /// A session's state, its parts lent their tables from `arena` and its keys kept in the key
     /// arena lent from it, and that arena: the state first, so its tables go before the memory they
-    /// lie in.
+    /// lie in. Where the tables lie in a region, its block last: the state's handles let go of
+    /// what lies in it first.
     struct Held {
         state: super::super::SessionState<()>,
         arena: SessionArena,
+        _block: RegionMemory,
+    }
+
+    /// A zeroed region of a session whose engine keeps no record beside a face's row, given back
+    /// when dropped.
+    struct RegionMemory(NonNull<crate::region::StateRegion<()>>);
+
+    impl RegionMemory {
+        fn zeroed() -> Self {
+            let layout = core::alloc::Layout::new::<crate::region::StateRegion<()>>();
+            // SAFETY: the layout is of a type of some bytes.
+            let at = unsafe { alloc::alloc::alloc_zeroed(layout) };
+            Self(NonNull::new(at.cast()).expect("the test allocator answers"))
+        }
+    }
+
+    impl Drop for RegionMemory {
+        fn drop(&mut self) {
+            // SAFETY: the region is dropped once, in place (its handles' fields are `MaybeUninit`s
+            // the drop leaves to the handles, dropped before it), then the block goes back with
+            // the layout it was given with.
+            unsafe {
+                core::ptr::drop_in_place(self.0.as_ptr());
+                alloc::alloc::dealloc(
+                    self.0.as_ptr().cast::<u8>(),
+                    core::alloc::Layout::new::<crate::region::StateRegion<()>>(),
+                );
+            }
+        }
     }
 
     /// A registry whose arena lends the tables of `faces` faces, one row of each table, and pools
@@ -3602,61 +3107,61 @@ mod tests {
         try_held_as(faces, pools, dial, observer_rows()).expect("the arena has the rows")
     }
 
-    /// The session's state [`held_as`] opens, the application's tables and lists lent `rows`, each
-    /// part written at its place in this frame and read out of it into the state as the engine's is
-    /// made (`test_faces::state_of`), or why the open refused it.
+    /// The session's state [`held_as`] opens where its tables lie in a region: the application's
+    /// half in the region's head, bound to `rows`, and, lent from an arena after it,
+    /// the pools and a span for each place's set, as the engine's open lends them; or why the open
+    /// refused it.
     fn try_held_as(
         faces: usize,
         pools: PeerPoolRows,
         dial: bool,
         rows: wz_session_core::session_tables::TableRows,
     ) -> Result<Held, LendRefused> {
+        let limits = SessionLimits::defaults();
+        let block = RegionMemory::zeroed();
         let mut arena =
             SessionArena::of_bytes(1 << 20, &AllocatorMemory).expect("the host has the memory");
-        let keys = arena
-            .arena_mut()
-            .lend_keys(4096, SessionLimits::defaults().max_keyexpr_bytes_held())
-            .expect("the arena holds the key arena");
-        let mut app = MaybeUninit::<AppHold>::uninit();
-        #[cfg(feature = "query")]
-        let mut gets = MaybeUninit::<Legs>::uninit();
-        let mut departed = MaybeUninit::<Departed>::uninit();
-        let mut table = MaybeUninit::<FaceTable<()>>::uninit();
-        // SAFETY: the places are this frame's, aligned and valid for writes, and nothing else
-        // reaches them; on `Ok` a whole value lies in each, read out of it once.
+        let peers = test_peers(faces, pools, dial);
+        // SAFETY: the block is a zeroed region this test alone reaches, which stands until after
+        // the state, whose handles let go of what lies in it first (`Held`).
         let state = unsafe {
-            PartsAt {
-                app: NonNull::from(&mut app).cast::<AppHold>(),
-                #[cfg(feature = "query")]
-                gets: NonNull::from(&mut gets).cast::<Legs>(),
-                departed: NonNull::from(&mut departed).cast::<Departed>(),
-                faces: NonNull::from(&mut table).cast::<FaceTable<()>>(),
-            }
-            .init(
-                &SessionLimits::defaults(),
+            let keys = crate::region::StateRegion::place(block.0, &limits);
+            let registry = crate::region::StateRegion::registry_at(block.0);
+            lend_peer_pools(arena.arena_mut(), keys, peers.pools)?;
+            let sets = Sets::reserved(
                 arena.arena_mut(),
                 keys,
-                RegistryRows {
-                    app: rows,
-                    gets: test_gets(faces),
-                    peers: test_peers(faces, pools, dial),
-                    #[cfg(feature = "group")]
-                    members: GROUP_PEERS,
-                },
+                &peers,
+                limits,
+                core::mem::size_of::<FacePlace<()>>(),
             )?;
-            #[cfg(feature = "query")]
-            let gets = gets.assume_init();
-            #[cfg(not(feature = "query"))]
-            let gets = super::super::NoGets;
+            #[cfg(feature = "group")]
+            let members = {
+                let mut lend = TableLender::new(arena.arena_mut());
+                let members = FacePeerRows::lent(&mut lend, GROUP_PEERS);
+                lend.finish()?;
+                members
+            };
+            let app = placed::RegistryRegion::bind(registry, &limits, &rows);
+            let mut table = MaybeUninit::<FaceTable<()>>::uninit();
+            sets.write_face_table(
+                NonNull::from(&mut table).cast::<FaceTable<()>>(),
+                #[cfg(feature = "group")]
+                members,
+            );
             super::test_faces::state_of(
-                app.assume_init(),
-                departed.assume_init(),
+                app,
+                Departed::new(),
                 table.assume_init(),
                 keys,
-                gets,
+                Default::default(),
             )
         };
-        Ok(Held { state, arena })
+        Ok(Held {
+            state,
+            arena,
+            _block: block,
+        })
     }
 
     /// The application's rows a test's registry is lent: a row for a liveliness subscriber, which
@@ -3665,17 +3170,6 @@ mod tests {
         wz_session_core::session_tables::TableRows {
             liveliness_subscribers: 1,
             ..Default::default()
-        }
-    }
-
-    /// The tables of gets a test's registry of `faces` faces is lent: one row each.
-    fn test_gets(faces: usize) -> GetTables {
-        GetTables {
-            rows: RequesterRows {
-                queries: 1,
-                liveliness_gets: 0,
-            },
-            tables: faces + usize::from(cfg!(feature = "local-queryable")),
         }
     }
 
@@ -3709,13 +3203,6 @@ mod tests {
             "a table of {} bytes holds the {inline} of its members' rows",
             core::mem::size_of::<FaceTable<()>>()
         );
-    }
-
-    /// The counts the registry's own lines are lent for a test's registry.
-    fn registry_counts() -> RowCounts {
-        let rows = observer_rows();
-        super::super::CoopTables::row_counts(&rows)
-            .and(&App::list_counts(&SessionLimits::defaults()).expect("the build's watchers"))
     }
 
     /// Hold what a walk lent through `lines` at `base`, a value of `size` bytes, to the lines:
@@ -3822,120 +3309,13 @@ mod tests {
         drop(faces);
     }
 
-    /// What the arena's plan reports of the build's registry is the registry's description read by
-    /// part: each part the lines of the counts it names, every other line lent none under them,
-    /// each what its table's own description counts, and together what the open's walk lends; no
-    /// line of the legs of the session's gets, which the state's gets' part holds;
-    /// a set's peer's tables the set's lines of their counts, which no line of the registry's
-    /// describes: each face's record holds its set. Turned red by a part read off other lines than
-    /// the ones the open walks, by a line of sets or of marks left in the registry's description,
-    /// by legs a set describes, or by a peer's part without the row its side composes keys in.
-    #[test]
-    fn the_plans_parts_of_the_registry_are_the_lines_of_their_counts() {
-        let takes_faces = cfg!(any(feature = "listen", feature = "group"));
-        let faces = if takes_faces { 3 } else { 1 };
-        let pools = PeerPoolRows {
-            aliases: 16,
-            remote_decls: 16,
-            interests: 16,
-        };
-        let held = held_as(faces, pools, true);
-        let counts = registry_counts();
-        // The walk of the application's half's description, the one the registry lends.
-        let (_, walked) = laid_as_described(
-            (&held.state.app as *const AppHold).cast::<u8>(),
-            core::mem::size_of::<AppHold>(),
-            AppHold::LINES.seq_lines(),
-            &counts,
-        );
-        let watchers =
-            App::decl_watcher_rows(&SessionLimits::defaults()).expect("the build's watchers");
-        let lists = registry_bytes(&RowCounts::NONE.with(RowCount::DeclWatchers, watchers));
-        assert_eq!(
-            lists,
-            App::arena_bytes(watchers),
-            "the lists are the engine's own observer's"
-        );
-        let tables_rows = observer_rows();
-        let tables = registry_bytes(&super::super::CoopTables::row_counts(&tables_rows));
-        assert_eq!(
-            tables,
-            CoopTables::arena_bytes(&tables_rows),
-            "the tables are the session's one table set"
-        );
-        assert_eq!(
-            registry_row_bytes(RowCount::FaceSets),
-            None,
-            "no table of sets: each face's record holds its own"
-        );
-        assert_eq!(
-            registry_row_bytes(RowCount::HeldSets),
-            None,
-            "no marks: the face table says which face holds each place"
-        );
-        let gets = test_gets(faces);
-        assert_eq!(
-            registry_bytes(&gets.legs().counts()),
-            Some(0),
-            "no line of the registry's is the legs': they are the state's gets' part"
-        );
-        #[cfg(feature = "query")]
-        {
-            let legs = leg_bytes(gets.legs()).expect("small");
-            let shares = leg_bytes(gets.rows).expect("small") * gets.tables;
-            assert!(legs <= shares, "the plan's shares hold the one relation");
-        }
-        let peers = test_peers(faces, pools, true);
-        assert_eq!(
-            lists.expect("small") + tables.expect("small"),
-            walked,
-            "the parts add up to what the open's walk lent"
-        );
-        assert_eq!(
-            set_peer_bytes(peers.rows),
-            PeerTables::<RowPolicy>::arena_bytes(PeerRows {
-                finals: 0,
-                ..peers.rows
-            }),
-            "a face's peer tables are the set's lines of the peer's counts and its compose row"
-        );
-    }
-
-    /// The legs of the session's gets lie where the state's gets' part holds them: one walk of the
-    /// legs' own description at that place, each relation lent its count of legs on every face, and
-    /// the bytes the walk lent what the plan reports of them. Turned red by a line of the legs'
-    /// left in the registry's description, by a relation lent another count, or by a plan's part
-    /// read off lines other than the ones the legs are lent by.
-    #[cfg(feature = "query")]
-    #[test]
-    fn the_legs_are_lent_at_the_gets_part_exactly_their_lines() {
-        let faces = if cfg!(any(feature = "listen", feature = "group")) {
-            3
-        } else {
-            1
-        };
-        let held = held(faces);
-        let rows = test_gets(faces).legs();
-        let (first, walked) = laid_as_described(
-            (&held.state.gets as *const Legs).cast::<u8>(),
-            core::mem::size_of::<Legs>(),
-            super::described::LEGS_LINES.seq_lines(),
-            &rows.counts(),
-        );
-        assert!(first.is_some(), "CONTROL: the legs are lent rows");
-        assert_eq!(
-            Some(walked),
-            leg_bytes(rows),
-            "the plan reports what the walk lent"
-        );
-    }
-
     /// What builds each face's set lies where the state's sets' part holds it: as many places as
     /// the plan counts sets, a span reserved for each place whose face has a peer, of one peer's
-    /// tables' bytes, back to back from the first such place, and a face made through the part at
-    /// the last place is lent its rows from that place's span. Turned red by a part that keeps
+    /// tables' bytes, each right before its place, and a face taken at the last place lies in one
+    /// run with the rows its set is lent from that place's span. Turned red by a part that keeps
     /// another count of places than the plan's, a span for the dial role's place of a session that
-    /// dials nothing, or spans of another size than one peer's tables.
+    /// dials nothing, spans of another size than one peer's tables, or a place that lies apart
+    /// from its span (`SetSource::reserved`'s run, `SetSource::build`'s span).
     #[cfg(any(feature = "listen", feature = "group"))]
     #[test]
     fn the_sets_part_holds_a_span_for_each_place_the_plan_counts() {
@@ -3947,6 +3327,9 @@ mod tests {
         let span = set_peer_bytes(test_peers(3, pools, true).rows)
             .and_then(Arena::span)
             .expect("a peer's tables have bytes");
+        let stride = Arena::span(core::mem::size_of::<FacePlace<()>>())
+            .map(|place| place + span)
+            .expect("a place has bytes");
         for dial in [true, false] {
             let mut held = held_as(3, pools, dial);
             let peers = test_peers(3, pools, dial);
@@ -3966,51 +3349,25 @@ mod tests {
                 .span_start(first)
                 .expect("a place whose face has a peer");
             let last = places - 1;
-            let mut faces = TestFaces::with_dial(held.state.faces.maker_mut());
-            let face = faces.put(held.state.faces.maker_mut(), last, 5);
+            let face = put_in(&mut held.state, last, 5);
             assert_eq!(face.at(), last, "CONTROL: the last place");
-            if let Some(row) = first_row(faces.of(5), &peers.rows.counts()) {
+            let place = held.state.faces.get(last).expect("the place is held")
+                as *const FacePlace<()> as usize;
+            assert_eq!(
+                place,
+                start + (last - first) * stride + span,
+                "the last place lies right after its own span, dial {dial}"
+            );
+            let row = row_in(&mut held.state.faces, 5);
+            if let Some(row) = first_row(row, &peers.rows.counts()) {
                 assert_eq!(
                     row,
-                    start + (last - first) * span,
-                    "the last place's span, one peer's tables past the one before, dial {dial}"
+                    place - span,
+                    "the face's rows start its place's span, dial {dial}"
                 );
             }
-            holds_no_final(faces.of(5));
-            drop(faces);
+            holds_no_final(row_in(&mut held.state.faces, 5));
         }
-    }
-
-    /// The walk refuses a count past a line's room as a table past its bound: an open that counts
-    /// one subscription past the build's bound of the application's one table of entities, whose
-    /// rows the subscriptions are (`SUBSCRIBER_ROWS`, the subscriptions' bound and, where the
-    /// build lays them out, the other kinds' beside them), is refused. No row of another kind is
-    /// counted, so the line is lent the subscriptions alone whichever count it reads. The CONTROL
-    /// is the same open counting the table's own rows. Turned red by an entities' line of another
-    /// room, or by a walk that lends a line past its room.
-    #[test]
-    fn a_count_past_a_lines_room_refuses_the_open() {
-        use wz_session_core::session_tables::{TableRows, SUBSCRIBER_ROWS};
-
-        let pools = PeerPoolRows {
-            aliases: 16,
-            remote_decls: 16,
-            interests: 16,
-        };
-        let past = SUBSCRIBER_ROWS + 1;
-        let rows = TableRows {
-            subscribers: past,
-            ..TableRows::default()
-        };
-        assert!(matches!(
-            try_held_as(1, pools, true, rows),
-            Err(LendRefused::OverCeiling { rows, ceiling })
-                if rows == past && ceiling == SUBSCRIBER_ROWS
-        ));
-        assert!(
-            try_held_as(1, pools, true, observer_rows()).is_ok(),
-            "CONTROL: an open that counts none"
-        );
     }
 
     /// A face's set takes the keys of what its peer declares in the session's key arena, and gives
@@ -4035,57 +3392,6 @@ mod tests {
             held.state.keys.counts().used,
             0,
             "the face's key went with its record"
-        );
-    }
-
-    /// The application's half is a value of its own beside the registry: dropped, it gives back
-    /// the keys its tables kept in the session's key arena, by its own drop, while the registry
-    /// stands. The CONTROL is the key the declaration holds before the drop. Turned red by a hold
-    /// whose drop does not let its tables go (`AppHold`'s `Drop` not calling `let_go`), whose key
-    /// then stays counted.
-    #[test]
-    fn the_applications_half_gives_back_its_keys_as_it_drops_apart_from_the_registry() {
-        let pools = PeerPoolRows {
-            aliases: 16,
-            remote_decls: 16,
-            interests: 16,
-        };
-        let rows = wz_session_core::session_tables::TableRows {
-            keyexprs: 1,
-            ..observer_rows()
-        };
-        let mut held = try_held_as(1, pools, true, rows).expect("the arena has the rows");
-        held.state
-            .app
-            .tables
-            .declare_keyexpr("demo/app/half")
-            .expect("a row for the key");
-        assert!(
-            held.state.keys.counts().used > 0,
-            "CONTROL: the declaration keeps its key in the session's key arena"
-        );
-        // Bound in the reverse of the order they go in: the application's half here, the rest at
-        // the end of the scope, the state's other parts before the arena their tables were lent from.
-        let Held {
-            state,
-            arena: _arena,
-        } = held;
-        let SessionState {
-            keys,
-            matching,
-            app,
-            ..
-        } = state;
-        drop(app);
-        assert_eq!(
-            keys.counts().used,
-            0,
-            "the key went with the application's half"
-        );
-        assert_eq!(
-            matching.written(),
-            0,
-            "the faces' writes stand apart from it, untouched"
         );
     }
 
@@ -4209,7 +3515,7 @@ mod tests {
     /// and keeps every token owed. Where the read hands each token itself it takes them one at a
     /// time (`Departed::take_lost_token`), and the CONTROL is that the session still owes them once
     /// both faces went. Turned red by a set given back as its face goes rather than kept with its
-    /// place (`Core::keep_departed`), by a retraction that skips a departed face's set
+    /// place (`EngineHalf::keep_departed`), by a retraction that skips a departed face's set
     /// (`FaceSets::each_retracting`), by a place let go of while its tokens are owed
     /// (`place_is_spent`), or by a retraction in another order.
     #[cfg(all(feature = "std", feature = "liveliness", feature = "listen"))]

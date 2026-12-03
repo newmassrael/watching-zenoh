@@ -171,6 +171,34 @@ impl<R, const N: usize> RowStore for OnceRows<R, N> {
     }
 }
 
+/// The rows lent from the session's arena at the open, each made where it lies at its place's
+/// first use.
+impl<R, const N: usize> RowStore for crate::once_rows::LentOnceRows<R, N> {
+    type Row = R;
+    type Bound = AtomicUsize;
+
+    #[inline(always)]
+    fn row(&self, at: usize) -> Option<&R> {
+        self.get(at)
+    }
+
+    #[inline(always)]
+    unsafe fn first(&self) -> &R {
+        // SAFETY: the store holds its first row made (the caller's contract), and a made row
+        // keeps its value until the store's drop.
+        unsafe { self.get(0).unwrap_unchecked() }
+    }
+
+    #[inline(always)]
+    fn slots(&self) -> impl DoubleEndedIterator<Item = Option<&R>> + ExactSizeIterator {
+        self.rows()
+    }
+
+    fn made_mut(&mut self) -> impl Iterator<Item = &mut R> {
+        self.iter_mut()
+    }
+}
+
 /// What a walk of the rows reads off a row: the marks of its read half
 /// (`wz_session_core::face_read`), whether it holds a face or a group and whether that rests.
 pub trait RowMarks {

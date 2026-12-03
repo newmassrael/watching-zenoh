@@ -152,6 +152,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> EngineHolder
 {
     type Handle = EngineHandle<CoopEngine<L, C>>;
 
+    /// A build that keeps the round of deliveries takes a column's outs in it.
+    const COLUMN_ROUNDS: bool = cfg!(wz_round);
+
     fn downgrade(this: &Self) -> Self::Handle {
         Self::downgrade(this)
     }

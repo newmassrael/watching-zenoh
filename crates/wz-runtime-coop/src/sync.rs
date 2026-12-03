@@ -1008,7 +1008,8 @@ impl<K: LockKind, X: Send + 'static> wz_session_core::transport_place::Transport
 }
 
 /// The locks a session whose faces are read beside its calls takes, by the one order a thread takes
-/// them in: a face's read slot, then the face's send place, then the session's lock. A read holds
+/// them in: the session's reader's seat, then a face's read slot, then the face's send place, then
+/// the session's lock. The one reader sits in the seat while it reads, and a read holds
 /// its face's slot, lends the face's place to step its link and waits for the session's lock
 /// inside, so a wait the other way (on a slot under a place or the session's lock, on a place under
 /// the session's lock) is the edge that would close a cycle, and a debug build fails it at once
@@ -1016,6 +1017,9 @@ impl<K: LockKind, X: Send + 'static> wz_session_core::transport_place::Transport
 /// Locks of one rank are taken in an order of their own (the face table's), which is not checked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum HoldRank {
+    /// The session's reader's seat: what the one reader of the session's links holds across its
+    /// read, before any face's read slot.
+    Seat,
     /// A face's read slot: what the read holds across its step of the face.
     ReadSlot,
     /// A face's send place (`FacePlace`): what a send holds, and the read lends in its step.
@@ -1030,7 +1034,7 @@ pub enum HoldRank {
     feature = "host-lock",
     not(feature = "host-lock-sys")
 ))]
-const RANKS: usize = 3;
+const RANKS: usize = 4;
 
 /// The mark of a hold of a lock of a [`HoldRank`] on the calling thread, from its making to its
 /// drop, on return and on unwind alike. Kept in a debug build whose critical sections count on
@@ -1583,10 +1587,15 @@ mod face_place_tests {
             feature = "host-lock",
             not(feature = "host-lock-sys")
         ));
-        let ranks = [HoldRank::ReadSlot, HoldRank::SendPlace, HoldRank::Session];
+        let ranks = [
+            HoldRank::Seat,
+            HoldRank::ReadSlot,
+            HoldRank::SendPlace,
+            HoldRank::Session,
+        ];
         for (at, &held) in ranks.iter().enumerate() {
             let _held = RankHeld::waited(held);
-            assert_eq!(RankHeld::later_held(HoldRank::ReadSlot), marked && at > 0);
+            assert_eq!(RankHeld::later_held(HoldRank::Seat), marked && at > 0);
             for (other_at, &other) in ranks.iter().enumerate() {
                 let waited = catch_unwind(|| drop(RankHeld::waited(other)));
                 assert_eq!(
