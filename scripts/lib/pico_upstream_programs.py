@@ -5,7 +5,8 @@
 pico C ABI library.
 
     pico_upstream_programs.py --package ZIP --zenohd EXE [--sets SETS] [--only IDS] [--no-control]
-    pico_upstream_programs.py --host-library PROFILE --zenohd EXE [--sets SETS] [--only IDS] [--no-control]
+    pico_upstream_programs.py --host-library PROFILE --zenohd EXE [--mbedtls PREFIX] [--sets SETS] [--only IDS]
+                              [--no-control]
     pico_upstream_programs.py --list
     pico_upstream_programs.py --selftest
 
@@ -38,9 +39,10 @@ linked beside a program and change none of its text (`crates/wz-capi-pico/tests/
 `unbuffered_stdout.c` beside every one, so what a program prints reaches the file it is read from line
 by line and a program that ends only when stopped is read as surely as one that returns; on Windows,
 for the Unix programs, `msvc-posix/unistd.h`, the POSIX calls they make beside the API (getopt, sleep
-and two thread calls); and `pico_task_calls.c`, zenoh-pico's two task calls of its system layer,
-beside the two tests that start their own tasks, when they are built against the library under
-test. Where a program reads zenoh-pico's private layer, the read is replaced by exact match with the
+and two thread calls), and `msvc-posix/getopt.h`, which the TLS examples include for getopt; and
+`pico_task_calls.c`, zenoh-pico's two task calls of its system layer, beside the two tests that start
+their own tasks, when they are built against the library under test. Where a program reads zenoh-pico's
+private layer, the read is replaced by exact match with the
 public call that means the same: the client test's reads, the integration lane's own replacements
 read from its file. Every program left out is in `NOT_RUN` with its reason, and the selftest holds
 the table to the vendored tree, so a program upstream adds is a red there until it is placed.
@@ -63,6 +65,15 @@ zenohd started afresh for each scenario. A routed API test is handed the router'
 `argv[1]`, as upstream's `tests/api.sh` hands it. The programs that find a router by scouting
 (`examples/windows`, the C99 ping and pong) find this one the way they are written to. The
 latency pair plays as two peers on one link and no router, the way its querier can be answered.
+
+THE TLS LINK is played where the library's header states it (`WZ_FEATURE_LINK_TLS`; zenoh-pico's own
+switch is 0 in every header of wz, `tls_guard`): the two TLS examples against a router that also
+listens on tls/ with the material they carry (`inline_pems`), the TLS configuration test alone, with
+the crypto library of the vendored Mbed TLS beside it for its own call of Mbed TLS (`vendored_crypto`),
+and the cases of `tls_verify.sh` and of `routed.sh`'s TLS arm, with the certificates their text makes
+with openssl. zenoh-pico's control has the link where its build does: on Linux over the Mbed TLS 3 of
+`scripts/install-mbedtls.sh` (`--mbedtls`), and on Windows, where its port has none, not at all, so
+there the library is judged by the scenario's own checks alone (`Runner.uncontrolled`).
 
 THE NETWORK is the scenario's own on Linux: each plays in a network namespace of its own made by
 `scripts/lib/netns-sandbox.sh` (this script again with `--play`, its router and its processes
@@ -97,12 +108,14 @@ from __future__ import annotations
 
 import argparse
 import ast
+import base64
 import io
 import json
 import os
 import pathlib
 import re
 import select
+import shlex
 import shutil
 import signal
 import socket
@@ -125,6 +138,10 @@ HARNESS = CRATES / "wz-capi-pico" / "tests" / "c" / "upstream"
 UNBUFFERED = HARNESS / "unbuffered_stdout.c"
 MSVC_POSIX = HARNESS / "msvc-posix"
 TASK_CALLS = HARNESS / "pico_task_calls.c"
+# The Mbed TLS the library vendors: a program's own calls of Mbed TLS are linked with its crypto
+# library on the library's side (`Program.crypto`, `vendored_crypto`).
+VENDORED_MBEDTLS = ROOT / "vendor" / "mbedtls"
+VENDORED_CRYPTO = ROOT / "vendor" / "tf-psa-crypto"
 # The integration lane's file, whose replacements a program it also runs carries here
 # (`Program.lane_corrections`): one statement of each replacement for the two runs of the program.
 INTEGRATION_LANE = CRATES / "wz-integration-tests" / "tests" / "it" / "files" / "pico_upstream_api_tests_on_wz.rs"
@@ -143,6 +160,8 @@ PORT = "{port}"
 # of both is `tcp/127.0.0.1:<a free port>`, the first process listening on it and the second
 # dialling it.
 LISTEN = "{listen}"
+# The router's `tls/` listener in a program's arguments (`Scenario.tls`): `tls/127.0.0.1:<its port>`.
+TLS_ROUTER = "{tls_router}"
 # How long a router gets to accept and to say its scout listener is up, a process to say it is up,
 # and the pause after it did before the other side starts: a declaration crosses the router in well
 # under it.
@@ -198,7 +217,11 @@ class Program:
     `(found, replacement)` pairs, each `found` occurring once in the program, made in order;
     `lane_corrections` names the `Build` of the integration lane whose corrections follow them.
     `task_calls`: the library under test is linked with `TASK_CALLS` beside the program. A program
-    whose file is C++ (`cxx`) is compiled as upstream's `tests/cpp` CMake project compiles it."""
+    whose file is C++ (`cxx`) is compiled as upstream's `tests/cpp` CMake project compiles it.
+    `tls`: its body is its arm of the tls/ link (`tls_guard`). `crypto`: it calls Mbed TLS itself,
+    and is linked with an Mbed TLS crypto library (`Library.crypto`). `iface_lo`: how many times its
+    text writes the group interface `#iface=lo`, which a host with no interface of that name builds
+    as its own loopback's name (`with_loopback`)."""
 
     path: str
     body: str | None = "z_open"
@@ -206,6 +229,9 @@ class Program:
     corrections: tuple[tuple[str, str], ...] = ()
     lane_corrections: str | None = None
     task_calls: bool = False
+    tls: bool = False
+    crypto: bool = False
+    iface_lo: int = 0
 
     @property
     def name(self) -> str:
@@ -277,9 +303,11 @@ FIXED_NETWORK = {
 # had it. Nothing of the program's verdict reads that number (its counts and its exit status do), so
 # the line it prints is the harness's fact and not the library's. `z_test_peer_unicast` and
 # `z_test_peer_multicast` start their sessions with zenoh-pico's own task calls (`TASK_CALLS`).
+# `z_tls_config_test` is the tls/ link's: its two sessions meet over `tls/` with the root, the
+# certificate and the key it carries, each encoded with Mbed TLS's own base64 (`Program.crypto`).
 PROGRAM_TESTS = ("z_wildcard_subscription_test", "z_multi_pubsub_test", "z_multi_queryable_test",
                  "z_condvar_wait_until_test", "z_test_fragment_tx", "z_test_fragment_rx", "z_perf_tx", "z_perf_rx",
-                 "z_test_peer_unicast", "z_test_peer_multicast")
+                 "z_test_peer_unicast", "z_test_peer_multicast", "z_tls_config_test")
 # zenoh-pico's C++ test programs (`tests/cpp`, its own CMake project over the installed library):
 # each is the subject once, and the call its body imports is its stub check (it compiles to an
 # empty `main` without `Z_FEATURE_UNSTABLE_API` and `Z_FEATURE_QUERY`).
@@ -302,6 +330,81 @@ def example(make, name: str) -> Program:
     return make(name, body=BODY_OF.get(name, "z_open"))
 
 
+# zenoh-pico's programs of the tls/ link gate their body on `Z_FEATURE_LINK_TLS`, which in zenoh-pico's
+# own header also declares its TLS stream over the headers of Mbed TLS 3. A header of wz states that
+# switch 0 and the link by `WZ_FEATURE_LINK_TLS` (deploy/wz-config.toml, `header_unstated`), so the
+# guard is read as either: it asks each library's header whether its build carries the tls/ link, the
+# one question it asks. The body calls the public API with the `Z_CONFIG_TLS_*` keys, which every
+# header defines
+# (`vendor/zenoh-pico/include/zenoh-pico/config.h.in` @ `#define Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_KEY 0x4B`).
+TLS_SWITCH = "Z_FEATURE_LINK_TLS == 1"
+TLS_EITHER = "(Z_FEATURE_LINK_TLS == 1 || WZ_FEATURE_LINK_TLS == 1)"
+
+
+def tls_guard(guard: str) -> tuple[tuple[str, str], ...]:
+    """The correction of a TLS program's guard, its whole `#if` line `guard`: the switch read as either."""
+    return ((guard, guard.replace(TLS_SWITCH, TLS_EITHER)),)
+
+
+# The root, the certificate and the key the TLS examples carry in their text, each base64 of a PEM (the
+# `*_BASE64` keys read them so), and the file of the router's tls/ listener each is written to.
+INLINE_PEMS = {"SERVER_CA_PEM": "ca.pem", "SERVER_CERT_PEM": "server.pem", "SERVER_KEY_PEM": "server-key.pem"}
+INLINE_PEM_RE = re.compile(r'static const char (SERVER_(?:CA|CERT|KEY)_PEM)\[\] =\s*((?:"[^"\n]*"\s*)+);')
+
+
+def inline_pems(text: str, name: str) -> dict[str, bytes]:
+    """The files the material a TLS program's text carries makes, by file name; refused when the text
+    lacks one of `INLINE_PEMS` or one is not base64 of a PEM, so a constant upstream moves reds rather
+    than leaving a router with nothing to listen with."""
+    found: dict[str, bytes] = {}
+    for m in INLINE_PEM_RE.finditer(text):
+        joined = "".join(re.findall(r'"([^"\n]*)"', m.group(2)))
+        try:
+            pem = base64.b64decode(joined, validate=True)
+        except ValueError:
+            raise Refusal(f"{name}'s {m.group(1)} is not base64") from None
+        if not pem.startswith(b"-----BEGIN "):
+            raise Refusal(f"{name}'s {m.group(1)} is not base64 of a PEM")
+        found[m.group(1)] = pem
+    missing = sorted(set(INLINE_PEMS) - set(found))
+    if missing:
+        raise Refusal(f"{name} carries no {', '.join(missing)} in its text")
+    return {INLINE_PEMS[key]: pem for key, pem in found.items()}
+
+
+# The interface zenoh-pico's multicast programs write into their locators. zenoh-pico on Windows reads
+# `iface` as an adapter's name, the GUID the system knows it by
+# (`vendor/zenoh-pico/src/link/transport/udp/udp_multicast_windows.c` @
+# `if (_z_str_eq(tmp->AdapterName, iface) == true) {`), and no adapter is named `lo`: on a Windows host
+# a program is built with its loopback adapter's name in that place (`with_loopback`), the same group on
+# the same interface.
+IFACE_LO = '#iface=lo"'
+# Each adapter of a Windows host as .NET lists it: its id (the adapter name zenoh-pico compares), its
+# type, its status and whether it has IPv4.
+ADAPTERS_PS = ("[System.Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces() | ForEach-Object { "
+               "'{0}|{1}|{2}|{3}' -f $_.Id, $_.NetworkInterfaceType, $_.OperationalStatus, "
+               "$_.Supports([System.Net.NetworkInformation.NetworkInterfaceComponent]::IPv4) }")
+
+
+def with_loopback(text: str, program: Program, adapter: str) -> str:
+    """The program's text with `adapter` for the interface `lo` its multicast locators name; refused
+    when the text names it another number of times than the table says (`Program.iface_lo`)."""
+    count = text.count(IFACE_LO)
+    if count != program.iface_lo:
+        raise Refusal(f"{program.name} names the interface lo {count} times, and the table says "
+                      f"{program.iface_lo}: the program changed")
+    return text.replace(IFACE_LO, f'#iface={adapter}"')
+
+
+def windows_loopback(listing: str) -> str | None:
+    """The id of the first loopback adapter that is up with IPv4 in a listing of `ADAPTERS_PS`."""
+    for line in listing.splitlines():
+        words = line.strip().split("|")
+        if len(words) == 4 and words[1] == "Loopback" and words[2] == "Up" and words[3] == "True" and words[0]:
+            return words[0]
+    return None
+
+
 PROGRAM_LIST = (
     [test(n, body=None) for n in ALONE_TESTS]
     + [test(n, proxy=n in PROXIED_TESTS, lane_corrections=CLIENT_TEST_CORRECTIONS if n == "z_client_test" else None)
@@ -309,10 +412,16 @@ PROGRAM_LIST = (
     + [test("z_wildcard_subscription_test"),
        test("z_multi_pubsub_test"), test("z_multi_queryable_test"),
        test("z_condvar_wait_until_test", body="z_condvar_wait_until"),
-       test("z_test_fragment_tx"), test("z_test_fragment_rx"), test("z_perf_tx"), test("z_perf_rx"),
-       test("z_test_peer_unicast", task_calls=True), test("z_test_peer_multicast", task_calls=True)]
+       test("z_test_fragment_tx", iface_lo=1), test("z_test_fragment_rx", iface_lo=1), test("z_perf_tx", iface_lo=1),
+       test("z_perf_rx", iface_lo=1),
+       test("z_test_peer_unicast", task_calls=True), test("z_test_peer_multicast", task_calls=True, iface_lo=4),
+       test("z_tls_config_test", tls=True, crypto=True, corrections=tls_guard("#if Z_FEATURE_LINK_TLS == 1\n"))]
     + [Program(f"tests/cpp/{n}.cpp", body=body) for n, body in CXX_TESTS.items()]
     + [example(c11, n) for n in C11_EXAMPLES]
+    + [c11("z_pub_tls", tls=True,
+           corrections=tls_guard("#if Z_FEATURE_PUBLICATION == 1 && Z_FEATURE_LINK_TLS == 1\n")),
+       c11("z_sub_tls", tls=True,
+           corrections=tls_guard("#if Z_FEATURE_SUBSCRIPTION == 1 && Z_FEATURE_LINK_TLS == 1\n"))]
     + [example(c99, n) for n in C99_EXAMPLES]
     + [example(win, n) for n in WINDOWS_EXAMPLES]
 )
@@ -321,7 +430,6 @@ PROGRAMS = {p.path: p for p in PROGRAM_LIST}
 # zenoh-pico's programs of the same directories that are not run here, each with its reason.
 _SINGLE_THREAD = ("a program of zenoh-pico's single-threaded arm (`Z_FEATURE_MULTI_THREAD 0`); the library "
                   "run here is the multi-threaded one, so its header compiles the program to its stub")
-_TLS = "a program of the TLS link, which the library run here does not carry"
 # A program that reads zenoh-pico's private structs as members or links its `_z_*` helpers measures zenoh-pico's
 # internals, not the public C ABI that is the contract of a drop-in: it is run on neither library, and the
 # completeness scoreboard counts it on neither (`private_internals`). Each reason names the private reads.
@@ -364,8 +472,6 @@ NOT_RUN = {
     "examples/unix/c99/z_sub_st.c": _SINGLE_THREAD,
     "examples/windows/z_pub_st.c": _SINGLE_THREAD,
     "examples/windows/z_sub_st.c": _SINGLE_THREAD,
-    "examples/unix/c11/z_pub_tls.c": _TLS,
-    "examples/unix/c11/z_sub_tls.c": _TLS,
     "tests/z_api_admin_space_test.c": _PRIVATE_ADMIN_SPACE,
     "tests/z_api_source_info_test.c": _PRIVATE_SOURCE_INFO,
     "tests/z_api_timestamp_test.c": _PRIVATE_TIMESTAMP,
@@ -418,8 +524,9 @@ class Scenario:
     whether a program of it finds that router by multicast scouting, which then must be up; why it
     needs a network of its own besides a scout (a port or group its program fixes); how many times the second
     process may be started; how long one start of it may take before it is started again; the
-    bound of the whole scenario; and the hosts it plays on (a program that joins a group on the
-    interface `lo` names one Windows has not, and plays on Linux alone)."""
+    bound of the whole scenario; the hosts it plays on; and whether its router also listens on
+    `tls/` with the root, the certificate and the key the subject carries in its text
+    (`inline_pems`), handed to a program as `TLS_ROUTER`."""
 
     subject: Proc
     peer: Proc | None = None
@@ -433,6 +540,7 @@ class Scenario:
     bound_s: float = 90.0
     router_port: int | None = None
     hosts: tuple[str, ...] = HOSTS
+    tls: bool = False
 
     @property
     def id(self) -> str:
@@ -576,6 +684,14 @@ def c11_only_scenarios() -> list[Scenario]:
                  witnesses=(("subject", NUMBERS),), router=False, bound_s=60.0),
         Scenario(p(c11, "z_queryable_lat", LAT_QUERYABLE), p(c11, "z_get_lat", LAT_QUERIER), first="subject",
                  witnesses=(("peer", NUMBERS),), router=False, bound_s=60.0),
+        # The tls/ pair: the subject is a client of the router's tls/ listener, which listens with the
+        # root, the certificate and the key the subject carries and verifies by its default, without
+        # the name; its counterpart is the program of the same role over the router's TCP listener,
+        # which zenoh-pico's build has on every host.
+        Scenario(p(c11, "z_pub_tls", ("-e", TLS_ROUTER, "-n", "10")), p(c11, "z_sub", E, ends=False, ready=UP),
+                 witnesses=(("peer", SUB_GOT_PUB),), tls=True),
+        Scenario(p(c11, "z_sub_tls", ("-e", TLS_ROUTER, "-n", "1"), ready=UP), p(c11, "z_pub", E, ends=False),
+                 first="subject", witnesses=(("subject", SUB_GOT_PUB),), tls=True),
     ]
 
 
@@ -617,10 +733,11 @@ def program_test_scenarios() -> list[Scenario]:
     reads; the perf pair the same way, the receiving side ending on the end packet; the unicast
     peer test alone, its four sessions on the ports it fixes (upstream's `unicast_peer_test` job); the
     multicast peer test alone, its four sessions in the group it fixes on `lo` (upstream's
-    `multicast_peer_test` job), on Linux, since a Windows host has no interface of that name; and
-    each C++ program alone (`add_test` of `tests/cpp`). The peer arms of the fragment and perf
-    pairs join the same group on `lo`: `fragment.py` plays that of the fragment pair
-    (`SCRIPT_CASES`), and the perf pair's is not played."""
+    `multicast_peer_test` job), on a Windows host on its loopback adapter (`with_loopback`); the
+    TLS configuration test alone (`add_test`), its two sessions on the port it fixes; and each C++
+    program alone (`add_test` of `tests/cpp`). The peer arms of the fragment and perf pairs join the
+    same group on `lo`: `fragment.py` plays that of the fragment pair (`SCRIPT_CASES`), and the perf
+    pair's is played by no script or CI job of zenoh-pico at the pin, so it has no case here."""
     fixed = {"router_port": FIXED_ROUTER_PORT, "own_network": FIXED_ROUTER}
     return [
         Scenario(p(test, "z_wildcard_subscription_test", (ROUTER,)), bound_s=TEST_BOUND_S),
@@ -641,8 +758,12 @@ def program_test_scenarios() -> list[Scenario]:
         # Each of the four nodes puts five samples and queries five times; each asserts it received
         # fifteen of each from the other three, and the asserts are the verdict.
         Scenario(p(test, "z_test_peer_multicast"), router=False, witnesses=PEER_MULTICAST_HEARD,
-                 own_network="its four sessions join the fixed group udp/224.0.0.224:7447 on lo", bound_s=120.0,
-                 hosts=("linux",)),
+                 own_network="its four sessions join the fixed group udp/224.0.0.224:7447 on the loopback",
+                 bound_s=120.0),
+        # A peer listens on tls/127.0.0.1:7447 and a client dials it, one put between them; its exit
+        # status is the verdict (`add_test`).
+        Scenario(p(test, "z_tls_config_test"), router=False,
+                 own_network="its two sessions meet on the fixed tls/127.0.0.1:7447", bound_s=60.0),
     ] + [Scenario(Proc(f"tests/cpp/{n}.cpp"), router=False, bound_s=60.0) for n in CXX_TESTS]
 
 
@@ -672,6 +793,9 @@ IFACE = "{iface}"
 # A status the script reads off a program it stopped with SIGINT (Python's `-SIGINT`), which this
 # runner reads as stopped (None) on every host: a Windows process has no SIGINT, and is ended.
 SCRIPT_SIGINT = -2
+# A placeholder in a case's arguments or listeners: the directory the case plays in, where it makes its
+# certificates, which the script names `$TESTDIR` (`ScriptCase.certificates`).
+TESTDIR = "{testdir}"
 
 
 @dataclass(frozen=True)
@@ -692,8 +816,9 @@ class ScriptProc:
     script holds it to (a value of its text, a literal for a shell script, or None: unchecked); the
     texts it must print (each a value of the script's text, a substring, or a pattern when it is
     one); what the script replaces in the output before it reads it; whether its standard error
-    must be empty; and whether the texts are read from its standard error (`memory_leak.py` reads
-    valgrind's report there)."""
+    must be empty; whether the texts are read from its standard error (`memory_leak.py` reads
+    valgrind's report there); and whether the script holds it to fail, any status but 0
+    (`tls_verify.sh`'s refused handshakes)."""
 
     role: str
     program: str
@@ -703,17 +828,20 @@ class ScriptProc:
     normalise: tuple[tuple[str, str], ...] = ()
     quiet: bool = False
     reads_err: bool = False
+    fails: bool = False
 
 
 @dataclass(frozen=True)
 class RouterPlan:
     """The router a script case plays beside: its listeners (none: the harness's own on a free
-    port, for programs that find it by scouting), its multicast scouting, and whether a program of
-    the case finds it by scouting."""
+    port, for programs that find it by scouting), its multicast scouting, whether a program of
+    the case finds it by scouting, and the file of the case's directory it reads its configuration
+    from (`-c`), which the case writes from its script (`ScriptCase.certificates`)."""
 
     listen: tuple[str, ...] = ()
     scouting: bool = True
     found_by_scout: bool = False
+    config: str | None = None
 
 
 @dataclass(frozen=True)
@@ -729,7 +857,10 @@ class ScriptCase:
     whose source moved is a finding. `tool` is a host program the script runs its programs under.
     `build` is `make` for a case whose script sends what the library's own build does not carry, which
     upstream's CI builds with zenoh-pico's `make` (`MAKE_SWITCHES`): it plays on the library and the
-    control built at those values (`make_values`), and on the library's own build otherwise."""
+    control built at those values (`make_values`), and on the library's own build otherwise.
+    `certificates`: the case first writes the files its script writes and runs the `openssl`
+    commands it runs (`script_tls_steps`), in the directory it plays in (`TESTDIR`), and needs the
+    tls/ link of the library."""
 
     script: str
     name: str
@@ -748,6 +879,7 @@ class ScriptCase:
     tool: tuple[str, ...] = ()
     quotes: tuple[tuple[str, str], ...] = ()
     build: str | None = None
+    certificates: bool = False
 
     @property
     def id(self) -> str:
@@ -771,7 +903,9 @@ ROUTED_PEER_CLIENT = "tests/routed_peer_client.py"
 MEMORY_LEAK = "tests/memory_leak.py"
 FRAGMENT = "tests/fragment.py"
 RESTORE = "tests/connection_restore.py"
+TLS_VERIFY = "tests/tls_verify.sh"
 PICO_CI = ".github/workflows/ci.yml"
+PICO_CMAKE = "CMakeLists.txt"
 
 # The router upstream's CI starts for the scripts that scout: a stock zenohd, its defaults.
 SCOUTED = RouterPlan(found_by_scout=True)
@@ -843,10 +977,14 @@ def no_router_cases() -> list[ScriptCase]:
                    quiet=True),), own_network=NO_ROUTER_NETWORK, bound_s=60.0) for n in NO_ROUTER_PROGRAMS]
 
 
-# `routed.sh`'s locators without its TLS arm (the release library carries no TLS link), each a router
-# of its own on that one listener and the client test handed it as its one argument.
+# `routed.sh`'s locators, each a router of its own on that one listener and the client test handed it
+# as its one argument: those it always plays, and those of its TLS arm (`--enable-tls`, which
+# upstream's CMake plays when its build has the tls/ link), with the certificates the arm makes and
+# its router's configuration of them.
 ROUTED_LOCATORS = (("tcp4", "tcp/127.0.0.1:7447"), ("tcp6", "tcp/[::1]:7447"), ("udp4", "udp/127.0.0.1:7447"),
                    ("udp6", "udp/[::1]:7447"))
+ROUTED_TLS_LOCATORS = (("tls4", "tls/127.0.0.1:7447#root_ca_certificate=$TESTDIR/ca.pem"),
+                       ("tls6", "tls/[::1]:7447#root_ca_certificate=$TESTDIR/ca.pem"))
 
 
 def routed_cases() -> list[ScriptCase]:
@@ -860,7 +998,103 @@ def routed_cases() -> list[ScriptCase]:
                                ("tests/z_client_test.c", "#define FRAGMENT_MSG_LEN 100000"),
                                ("tests/z_client_test.c", "if (is_reliable) {")),
                        build="make" if locator.startswith("tcp/") else None)
-            for name, locator in ROUTED_LOCATORS]
+            for name, locator in ROUTED_LOCATORS] + [
+        # Over tls/, a link the client test reads as unreliable, it puts no fragmented message, and
+        # plays on the library's own build.
+        ScriptCase(ROUTED, name, "alone",
+                   (ScriptProc("client", "tests/z_client_test.c", (locator.replace("$TESTDIR", TESTDIR),), 0),),
+                   router=RouterPlan(listen=(locator.replace("$TESTDIR", TESTDIR),), config="zenohd_tls.json"),
+                   own_network="its router listens on the fixed port 7447", bound_s=TEST_BOUND_OF["z_client_test"],
+                   certificates=True,
+                   quotes=((ROUTED, '"$TESTBIN" "$LOCATOR"'), (ROUTED, './zenohd -c zenohd_tls.json'),
+                           (ROUTED, '-l "$LOCATOR"'),
+                           (PICO_CMAKE, "add_test(z_client_test bash ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/routed.sh "
+                                        "z_client_test --enable-tls)"),
+                           ("tests/z_client_test.c", 'is_reliable = strncmp(argv[1], "tcp", 3) == 0;')))
+        for name, locator in ROUTED_TLS_LOCATORS]
+
+
+# The calls of `tls_verify.sh`'s `run_test`, in its order: the case, what the locator adds to
+# `$LOC_BASE`, whether the script expects the client to succeed (`1`) or to be refused (`0`), and the
+# configuration its router reads (`script_findings` holds this to the text). Each case is the client test
+# alone, handed that locator and `--msgs=1`, beside a router of its own that listens on `$LOC_BASE`.
+TLS_LOC_BASE = "tls/127.0.0.1:7447"
+TLS_VERIFY_CALLS = (
+    ("01_verify_name", "#root_ca_certificate=$TESTDIR/ca.pem", "0", "zenohd_tls.json"),
+    ("02_no_verify_name", "#root_ca_certificate=$TESTDIR/ca.pem;verify_name_on_connect=0", "1", "zenohd_tls.json"),
+    ("03_mtls_no_client_cert", "#root_ca_certificate=$TESTDIR/ca.pem;enable_mtls=1", "0", "zenohd_tls_mtls.json"),
+    ("04_mtls_client_cert", "#root_ca_certificate=$TESTDIR/ca.pem;enable_mtls=1;"
+     "connect_private_key=$TESTDIR/client-key.pem;connect_certificate=$TESTDIR/client.pem;verify_name_on_connect=0",
+     "1", "zenohd_tls_mtls.json"),
+)
+TLS_VERIFY_CALL_RE = re.compile(r'(?m)^run_test "\$LOC_BASE([^"]*)" ([01])(?: (\S+))?[ \t]*$')
+TLS_VERIFY_DEFAULT_CONFIG = 'config_file="${3:-zenohd_tls.json}"'
+
+
+def tls_verify_calls(text: str) -> tuple[tuple[str, str, str], ...]:
+    """The `run_test` calls of `tls_verify.sh`'s text, each its locator's addition, its expectation and
+    its router's configuration (the script's default when it names none)."""
+    return tuple((m.group(1), m.group(2), m.group(3) or "zenohd_tls.json") for m in TLS_VERIFY_CALL_RE.finditer(text))
+
+
+def tls_verify_cases() -> list[ScriptCase]:
+    """Each `run_test` of the script. Over tls/ the client test puts no fragmented message (it reads the
+    link as unreliable), so every case plays on the library's own build."""
+    out = []
+    for name, suffix, expect, config in TLS_VERIFY_CALLS:
+        locator = (TLS_LOC_BASE + suffix).replace("$TESTDIR", TESTDIR)
+        client = ScriptProc("client", "tests/z_client_test.c", (locator, "--msgs=1"), 0 if expect == "1" else None,
+                            fails=expect == "0")
+        out.append(ScriptCase(
+            TLS_VERIFY, name, "alone", (client,), router=RouterPlan(listen=(TLS_LOC_BASE,), config=config),
+            own_network="its router listens on the fixed port 7447", bound_s=TEST_BOUND_OF["z_client_test"],
+            certificates=True,
+            quotes=((TLS_VERIFY, '"$TESTBIN" "$locator" --msgs=1'), (TLS_VERIFY, f'LOC_BASE="{TLS_LOC_BASE}"'),
+                    (TLS_VERIFY, '-l "$LOC_BASE"'), (TLS_VERIFY, '-c "$config_file"'),
+                    (TLS_VERIFY, TLS_VERIFY_DEFAULT_CONFIG),
+                    (PICO_CMAKE, "add_test(z_tls_verify_test bash ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/tls_verify.sh "
+                                 "z_client_test)"),
+                    ("tests/z_client_test.c", 'is_reliable = strncmp(argv[1], "tcp", 3) == 0;'))))
+    return out
+
+
+# What a script with a TLS arm writes and runs before it plays a program: each file it writes with a
+# here-document (`cat > NAME <<EOF`) and each `openssl` command, in the order of its text. A case that
+# makes certificates makes them so, in its own directory, with `$TESTDIR` that directory.
+HEREDOC_RE = re.compile(r"(?ms)^[ \t]*cat > (\S+) <<EOF\n(.*?)^[ \t]*EOF[ \t]*$")
+OPENSSL_RE = re.compile(r"(?m)^[ \t]*(openssl [^\n]*?(?:\\\n[^\n]*?)*)[ \t]*$")
+
+
+def script_tls_steps(text: str) -> list[tuple]:
+    """The steps of a script's text that make its certificates, in its order: `("write", name, body)` for
+    a here-document and `("run", words)` for an `openssl` command, its continued lines joined."""
+    steps: list[tuple[int, tuple]] = []
+    for m in HEREDOC_RE.finditer(text):
+        steps.append((m.start(), ("write", m.group(1), m.group(2))))
+    for m in OPENSSL_RE.finditer(text):
+        steps.append((m.start(), ("run", tuple(shlex.split(re.sub(r"\\\n[ \t]*", " ", m.group(1)))))))
+    return [step for _, step in sorted(steps, key=lambda s: s[0])]
+
+
+def certificates_made(script: str, work: pathlib.Path) -> str:
+    """The certificates and the files of `script`'s TLS arm made in `work` (`script_tls_steps`): empty
+    when they were, else why not."""
+    openssl = shutil.which("openssl")
+    if openssl is None:
+        return "the case makes its certificates with openssl, which this host does not have on its PATH"
+    try:
+        steps = script_tls_steps((PICO / script).read_text(encoding="utf-8"))
+    except OSError as err:
+        return f"{script} cannot be read: {err}"
+    for step in steps:
+        if step[0] == "write":
+            (work / step[1]).write_text(step[2].replace("$TESTDIR", work.as_posix()), encoding="utf-8", newline="\n")
+            continue
+        done = subprocess.run([openssl, *step[1][1:]], cwd=work, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                              stdin=subprocess.DEVNULL, encoding="utf-8", errors="replace")
+        if done.returncode != 0:
+            return f"{' '.join(step[1][:3])} of {script} ended {done.returncode}: {tail(done.stdout, 5)}"
+    return ""
 
 
 # The locators upstream's CI hands `routed_peer_client.py`: its router listens on both.
@@ -916,7 +1150,13 @@ VALGRIND = ("valgrind", "--leak-check=full")
 def memory_leak_cases() -> list[ScriptCase]:
     """Each call of the script's main, under valgrind. The script ignores SIGINT before it starts
     anything, and its programs inherit that, so the SIGINT it sends ends nothing: each program is
-    waited for to end by itself (`stop` `none`), and only its leak report is read."""
+    waited for to end by itself (`stop` `none`), and only its leak report is read.
+
+    Linux alone: what the script holds a program to is valgrind's own report that every block of the
+    whole process's heap was freed at its exit (`NO_LEAK_OUTPUT`). No tool of a Windows host reports
+    that of a process run to its end: the C runtime's debug heap sees only the C runtime's heap, where
+    the release DLL takes the process heap itself (`HeapAlloc`, `crates/wz-capi-pico/src/os/no_std_host.rs`),
+    and the heap snapshots of the system's tools are taken of a live process, not at its exit."""
     leak = (ScriptText(None, "NO_LEAK_OUTPUT"),)
 
     def proc(role: str, command: str) -> ScriptProc:
@@ -1040,7 +1280,6 @@ SCRIPTS_NOT_PLAYED = {
                           "`multicast_peer_test` job runs it",
     "tests/raweth.py": "a program of the raw Ethernet link, which the library run here does not carry",
     "tests/single_thread.py": _SINGLE_THREAD,
-    "tests/tls_verify.sh": _TLS,
 }
 
 
@@ -1118,6 +1357,14 @@ def shell_locators(pico: pathlib.Path) -> tuple[str, ...]:
     return tuple(found.group(1).split())
 
 
+def shell_tls_locators(pico: pathlib.Path) -> tuple[str, ...]:
+    """The locators `routed.sh`'s TLS arm adds to `LOCATORS`."""
+    found = re.search(r'(?m)^[ \t]*LOCATORS="\$LOCATORS ([^"]*)"$', (pico / ROUTED).read_text(encoding="utf-8"))
+    if found is None:
+        raise Refusal(f"{ROUTED} adds no locators of a TLS arm")
+    return tuple(found.group(1).split())
+
+
 def expected_statuses(value) -> tuple[int | None, ...]:
     """A status the script holds a program to, as this runner reads one: an exit byte, or None for
     the SIGINT the script stopped it with."""
@@ -1135,6 +1382,7 @@ class Want:
     normalise: tuple[tuple[str, str], ...]
     quiet: bool
     reads_err: bool
+    fails: bool = False
 
 
 def wants_of(pico: pathlib.Path, case: ScriptCase) -> dict[str, Want]:
@@ -1152,7 +1400,7 @@ def wants_of(pico: pathlib.Path, case: ScriptCase) -> dict[str, Want]:
         for value in contains + patterns:
             if not isinstance(value, str) or not value:
                 raise Refusal(f"{case.id}: an output the script expects is not a text")
-        out[proc.role] = Want(statuses, contains, patterns, proc.normalise, proc.quiet, proc.reads_err)
+        out[proc.role] = Want(statuses, contains, patterns, proc.normalise, proc.quiet, proc.reads_err, proc.fails)
     return out
 
 
@@ -1168,6 +1416,8 @@ def script_findings_of(case: ScriptCase, records: list[Record], wants: dict[str,
             shown = "was stopped" if rec.status is None else f"exited {rec.status}"
             wanted = " or ".join("stopped" if s is None else str(s) for s in want.statuses)
             why.append(f"the {rec.role} {shown}, where the script expects {wanted}")
+        if want.fails and rec.status == 0:
+            why.append(f"the {rec.role} exited 0, where the script expects it to fail")
         text = rec.err if want.reads_err else rec.text
         for pattern, replacement in want.normalise:
             text = re.sub(pattern, replacement, text)
@@ -1186,7 +1436,8 @@ def script_findings_of(case: ScriptCase, records: list[Record], wants: dict[str,
 
 def script_cases() -> list[ScriptCase]:
     return (attachment_cases() + modularity_cases() + no_router_cases() + routed_cases()
-            + routed_peer_client_cases() + memory_leak_cases() + fragment_cases() + restore_cases())
+            + routed_peer_client_cases() + memory_leak_cases() + fragment_cases() + restore_cases()
+            + tls_verify_cases())
 
 
 SCRIPT_CASES = script_cases()
@@ -1232,6 +1483,13 @@ def script_findings(pico: pathlib.Path) -> list[str]:
             findings.append(f"{case.id}: names a multicast interface, which this runner finds on Linux alone")
         if case.router is not None and case.router.found_by_scout and case.own_network != SCOUTING_OWN_NETWORK:
             findings.append(f"{case.id}: a program finds its router by scouting, so it needs a network of its own")
+        names_testdir = any(TESTDIR in a for proc in case.procs for a in proc.args) or (
+            case.router is not None and (case.router.config is not None
+                                         or any(TESTDIR in loc for loc in case.router.listen)))
+        if names_testdir and not case.certificates:
+            findings.append(f"{case.id}: names files of its directory that it does not make")
+        if any(proc.fails and proc.status is not None for proc in case.procs):
+            findings.append(f"{case.id}: holds a process to fail and to a status at once")
         for path, text in case.quotes:
             try:
                 if text not in (pico / path).read_text(encoding="utf-8"):
@@ -1247,6 +1505,16 @@ def script_findings(pico: pathlib.Path) -> list[str]:
          f"{NO_ROUTER} runs other programs than NO_ROUTER_PROGRAMS"),
         (lambda: shell_locators(pico) == tuple(loc for _, loc in ROUTED_LOCATORS),
          f"{ROUTED} names other locators than ROUTED_LOCATORS"),
+        (lambda: shell_tls_locators(pico) == tuple(loc for _, loc in ROUTED_TLS_LOCATORS),
+         f"{ROUTED}'s TLS arm names other locators than ROUTED_TLS_LOCATORS"),
+        (lambda: tls_verify_calls((pico / TLS_VERIFY).read_text(encoding="utf-8"))
+         == tuple(call[1:] for call in TLS_VERIFY_CALLS),
+         f"{TLS_VERIFY} makes other calls of run_test than TLS_VERIFY_CALLS"),
+        (lambda: all(config in {step[1] for step in script_tls_steps((pico / case.script).read_text(encoding="utf-8"))
+                                if step[0] == "write"}
+                     for case in SCRIPT_CASES if case.router is not None
+                     for config in ([case.router.config] if case.router.config else [])),
+         "a case reads a router configuration its script does not write"),
         (lambda: script_calls(pico, MEMORY_LEAK, {"failure_mode", "pub_and_sub", "query_and_queryable"})
          == list(MEMORY_LEAK_CALLS), f"{MEMORY_LEAK}'s main makes other calls than MEMORY_LEAK_CALLS"),
         (lambda: script_calls(pico, RESTORE, set(RESTORE_ROLES)) == list(RESTORE_CALLS),
@@ -1360,6 +1628,14 @@ def order_of(sc: Scenario) -> list[tuple[str, Proc]]:
     return pair if sc.first == "subject" else pair[::-1]
 
 
+def needs_tls(sc: Scenario | ScriptCase) -> bool:
+    """Whether a scenario or a script case needs the tls/ link of the library it plays on: a program of
+    the tls/ link, a router that listens on tls/, or a script case that makes its certificates."""
+    if isinstance(sc, ScriptCase):
+        return sc.certificates
+    return sc.tls or any(proc.program in PROGRAMS and PROGRAMS[proc.program].tls for _, proc in order_of(sc))
+
+
 @dataclass
 class Record:
     """What one process of a scenario did: its last start's output, its exit status (None when it
@@ -1457,6 +1733,9 @@ def scenario_findings(sc: Scenario) -> list[str]:
             findings.append(f"{sc.id}: its peer {proc.program} is of neither its subject's set nor the C11 one")
         if (ROUTER in proc.args) and not sc.router:
             findings.append(f"{sc.id}: {proc.program} is handed a router the scenario does not start")
+        if TLS_ROUTER in proc.args and not (sc.router and sc.tls):
+            findings.append(f"{sc.id}: {proc.program} is handed a tls/ listener of a router the scenario does not "
+                            "start")
     if sc.first is not None and sc.first not in ("subject", "peer"):
         findings.append(f"{sc.id}: starts with a {sc.first}, which is neither its subject nor its peer")
     elif sc.first is not None and sc.peer is None:
@@ -1485,6 +1764,10 @@ def scenario_findings(sc: Scenario) -> list[str]:
         findings.append(f"{sc.id}: a witness names the port of a router the scenario does not start")
     if sc.router_port is not None and not sc.router:
         findings.append(f"{sc.id}: fixes the port of a router the scenario does not start")
+    if sc.tls and (sc.router_port is not None or sc.subject.program not in PROGRAMS
+                   or not PROGRAMS[sc.subject.program].tls):
+        findings.append(f"{sc.id}: its router listens on tls/ with the material of a subject of the tls/ link, on "
+                        "free ports")
     if sc.router_port is not None and sc.own_network is None:
         findings.append(f"{sc.id}: fixes its router's port and does not need a network of its own, where another "
                         "process may hold that port")
@@ -1546,6 +1829,27 @@ class Library:
     includes: list[pathlib.Path]
     link: list[str]
     runtime: list[pathlib.Path]
+    # Whether its build carries the tls/ link, as its header states it (`header_tls`).
+    tls: bool = False
+    # The Mbed TLS crypto library a program that calls Mbed TLS itself is built with beside it (None:
+    # no such program is built against it).
+    crypto: Crypto | None = None
+
+
+@dataclass
+class Crypto:
+    """An Mbed TLS crypto library: its include directories and what links it (Linux: cc's words;
+    Windows: its static library)."""
+
+    includes: list[pathlib.Path]
+    link: list[str]
+
+
+def header_tls(header: str) -> bool:
+    """Whether a library's config.h states that its build carries the tls/ link: zenoh-pico's switch,
+    or wz's own capability macro where its header states that switch 0 (`TLS_EITHER`)."""
+    on, _ = wz_config.pico_flag_states(header)
+    return "Z_FEATURE_LINK_TLS" in on or wz_config.wz_feature_states(header).get("WZ_FEATURE_LINK_TLS") == 1
 
 
 def say(line: str) -> None:
@@ -1565,7 +1869,9 @@ class Linux:
 
     def compile(self, program: Program, lib: Library, work: pathlib.Path) -> pathlib.Path | None:
         src = prepared(program, work)
-        includes = list(lib.includes) + ([PICO / "tests"] if program.set == "tests" else [])
+        crypto = lib.crypto if program.crypto and lib.crypto is not None else Crypto([], [])
+        includes = (list(lib.includes) + ([PICO / "tests"] if program.set == "tests" else [])
+                    + list(crypto.includes))
         extra = ([PICO / "tests" / "utils" / "tcp_proxy.c"] if program.proxy else []) + units_of(program, lib)
         defines = ["Z_ADVANCED_PUBSUB_TEST_USE_TCP_PROXY"] if program.proxy else []
         exe = work / program.name
@@ -1577,7 +1883,7 @@ class Linux:
                                else ("cc", "-std=gnu11", []))
         cmd = ([compiler, std, "-DZENOH_LINUX", "-pthread"] + [f"-I{d}" for d in includes]
                + [f"-D{d}" for d in defines] + lang + [str(src)] + [str(x) for x in extra]
-               + (["-x", "none"] if lang else []) + ["-o", str(exe)] + lib.link)
+               + (["-x", "none"] if lang else []) + ["-o", str(exe)] + lib.link + crypto.link)
         built = subprocess.run(cmd, cwd=work, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                encoding="utf-8", errors="replace")
         if built.returncode != 0:
@@ -1598,6 +1904,17 @@ class Windows:
         self.vs = pwp.vs_root()
         self.vcvars = vcvars
         self.width = width
+        self.adapters: str | None = None
+
+    def loopback(self) -> str | None:
+        """The name zenoh-pico knows this host's loopback adapter by (`IFACE_LO`), or None when the
+        system lists none that is up with IPv4."""
+        if self.adapters is None:
+            listed = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", ADAPTERS_PS],
+                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, encoding="utf-8",
+                                    errors="replace")
+            self.adapters = listed.stdout if listed.returncode == 0 else ""
+        return windows_loopback(self.adapters)
 
     def run_in_vs(self, work: pathlib.Path, name: str, lines: list[str]) -> bool:
         """Whether every line, run in order in the environment `vcvarsall.bat` sets up for the width,
@@ -1611,8 +1928,10 @@ class Windows:
         return subprocess.run(["cmd.exe", "/c", str(bat)]).returncode == 0
 
     def compile(self, program: Program, lib: Library, work: pathlib.Path) -> pathlib.Path | None:
-        src = prepared(program, work)
-        includes = list(lib.includes) + ([PICO / "tests"] if program.set == "tests" else [])
+        src = prepared(program, work, self.loopback() if program.iface_lo else None)
+        crypto = lib.crypto if program.crypto and lib.crypto is not None else Crypto([], [])
+        includes = (list(lib.includes) + ([PICO / "tests"] if program.set == "tests" else [])
+                    + list(crypto.includes))
         if program.set in ("c11", "c99"):
             includes.append(MSVC_POSIX)
         exe = work / f"{program.name}.exe"
@@ -1623,8 +1942,8 @@ class Windows:
         # the harness units beside it stay C, by their extension.
         language = ["/EHsc", "/std:c++14"] if program.cxx else ["/experimental:c11atomics"]
         words = (["/MD", "/utf-8"] + language + [f'/I"{d}"' for d in includes]
-                 + [f'"{src}"'] + [f'"{u}"' for u in units_of(program, lib)] + [f'"{x}"' for x in lib.link]
-                 + [f'/Fe:"{exe}"'])
+                 + [f'"{src}"'] + [f'"{u}"' for u in units_of(program, lib)]
+                 + [f'"{x}"' for x in lib.link + crypto.link] + [f'/Fe:"{exe}"'])
         if not pwp.run_cl(self.vs, self.vcvars, work, program.name, " ".join(words)) or not exe.is_file():
             return None
         for dll in lib.runtime:
@@ -1638,17 +1957,20 @@ class Windows:
         return dumpbin_imports(listing.read_text(encoding="utf-8", errors="replace"))
 
 
-def prepared(program: Program, work: pathlib.Path) -> pathlib.Path:
-    """The program's source to compile: upstream's file, or a copy with its correction made."""
+def prepared(program: Program, work: pathlib.Path, adapter: str | None = None) -> pathlib.Path:
+    """The program's source to compile: upstream's file, or a copy with its correction made and, given
+    `adapter`, that interface in the place of `lo` (`with_loopback`)."""
     src = PICO / program.path
     if not src.is_file():
         raise Refusal(f"{src} is missing; run `git submodule update --init vendor/zenoh-pico`")
     corrections = corrections_of(program)
-    if not corrections:
+    if not corrections and adapter is None:
         return src
+    text = corrected(src.read_text(encoding="utf-8"), corrections, program.name)
+    if adapter is not None:
+        text = with_loopback(text, program, adapter)
     copy = work / src.name
-    copy.write_text(corrected(src.read_text(encoding="utf-8"), corrections, program.name),
-                    encoding="utf-8", newline="\n")
+    copy.write_text(text, encoding="utf-8", newline="\n")
     return copy
 
 
@@ -1667,9 +1989,11 @@ def package_library(archive: pathlib.Path, scratch: pathlib.Path) -> tuple[Libra
     lib = Library(LIBRARY, f"{top.name} (release)", [top / "include"],
                   [str(top / "release" / "lib" / f"{name}.lib") for name in libraries],
                   [top / "release" / "bin" / f"{name}.dll" for name in libraries])
-    for path in [pathlib.Path(x) for x in lib.link] + lib.runtime:
+    header = top / "include" / "zenoh-pico" / "config.h"
+    for path in [pathlib.Path(x) for x in lib.link] + lib.runtime + [header]:
         if not path.is_file():
             raise Refusal(f"{archive.name} has no {path.relative_to(top).as_posix()}")
+    lib.tls = header_tls(header.read_text(encoding="utf-8"))
     return lib, features, arch
 
 
@@ -1723,10 +2047,10 @@ def host_library(profile: str, scratch: pathlib.Path,
         platform = wz_config.platform_of_triple(decl, target)
     except ValueError as err:
         raise Refusal(f"the host's target is no declared platform to render its header for: {err}") from err
-    (arm / "zenoh-pico" / "config.h").write_text(pwp.arm_header(decl, features, plan["env"], platform),
-                                                 encoding="utf-8", newline="\n")
+    header = pwp.arm_header(decl, features, plan["env"], platform)
+    (arm / "zenoh-pico" / "config.h").write_text(header, encoding="utf-8", newline="\n")
     link = ["-L", str(libdir), f"-l{pwp.LIBRARY}", f"-Wl,-rpath,{libdir}"]
-    return Library(LIBRARY, f"{said} without std ({target})", [arm], link, []), features
+    return Library(LIBRARY, f"{said} without std ({target})", [arm], link, [], header_tls(header)), features
 
 
 def export_pico(into: pathlib.Path) -> pathlib.Path:
@@ -1791,19 +2115,38 @@ def unstated_values(values: dict[str, int], header: str) -> list[str]:
                   if re.search(rf"^#define Z_{name} {value}[ \t]*$", header, re.M) is None)
 
 
+def batch_words(words: list[str]) -> str:
+    """A command line of a batch file: each word with a space or a backslash quoted."""
+    return " ".join(f'"{w}"' if " " in w or "\\" in w else w for w in words)
+
+
+def mbedtls_prefix(prefix: pathlib.Path | None) -> pathlib.Path:
+    """The prefix of the Mbed TLS 3 zenoh-pico's CMake finds through pkg-config when its build has the
+    tls/ link (it refuses Mbed TLS 4, `vendor/zenoh-pico/CMakeLists.txt` @ `Never accept 4.x or newer`),
+    as `scripts/install-mbedtls.sh` installs it; refused when there is none."""
+    if prefix is None or not (prefix / "lib" / "pkgconfig" / "mbedtls.pc").is_file():
+        raise Refusal("zenoh-pico built as the same build has the tls/ link (Z_FEATURE_LINK_TLS 1), which its CMake "
+                      f"builds over an Mbed TLS 3 it finds through pkg-config, and {prefix or 'no prefix'} has none: "
+                      "run scripts/install-mbedtls.sh and pass its prefix with --mbedtls")
+    return prefix
+
+
 def reference_library(host, features: list[str], target: str, scratch: pathlib.Path,
-                      values: dict[str, int] | None = None) -> Library:
+                      values: dict[str, int] | None = None, mbedtls: pathlib.Path | None = None) -> Library:
     """zenoh-pico built as the same build as the library of `features`: every switch the declaration
     answers set from those features for the library's `target` (`wz_config.pico_reference`, a switch
     zenoh-pico's port for that target has not left off), and the value switches of `values`
     at those values, a shared library, no examples and no tests; its headers are its source tree's
-    with the config.h its CMake generated on top."""
+    with the config.h its CMake generated on top. With the tls/ link it is built over the Mbed TLS 3
+    under `mbedtls` (`mbedtls_prefix`), whose headers its own then include and whose crypto library a
+    program that calls Mbed TLS itself is linked with."""
     table = wz_config.manifest_features(wz_config.MANIFESTS["pico"])
     try:
         enabled = wz_config.enabled_features(table, features)
     except KeyError as err:
         raise Refusal(f"the library names a feature this tree's wz-capi-pico does not have: {err}") from None
     switches = {**wz_config.pico_reference(wz_config.load_decl(), enabled, target), **REFERENCE_CORRECTIONS}
+    tls_prefix = mbedtls_prefix(mbedtls) if switches.get("Z_FEATURE_LINK_TLS") == 1 else None
     src = export_pico(scratch / "pico-src")
     build = scratch / "pico-build"
     configure = ["cmake", "-S", str(src), "-B", str(build), "-DCMAKE_BUILD_TYPE=Release", "-DBUILD_SHARED_LIBS=ON",
@@ -1811,11 +2154,14 @@ def reference_library(host, features: list[str], target: str, scratch: pathlib.P
                  *reference_flags(values or {})]
     if host.name == "windows":
         # NMake in the environment of the package's width: the compiler of that width builds it.
-        quoted = " ".join(f'"{w}"' if " " in w or "\\" in w else w for w in configure)
         built = host.run_in_vs(scratch, "pico-reference",
-                               [quoted + ' -G "NMake Makefiles"', f'cmake --build "{build}"'])
+                               [batch_words(configure) + ' -G "NMake Makefiles"', f'cmake --build "{build}"'])
     else:
-        built = (subprocess.run(configure).returncode == 0
+        env = dict(os.environ)
+        if tls_prefix is not None:
+            found = [env["PKG_CONFIG_PATH"]] if env.get("PKG_CONFIG_PATH") else []
+            env["PKG_CONFIG_PATH"] = os.pathsep.join([str(tls_prefix / "lib" / "pkgconfig")] + found)
+        built = (subprocess.run(configure, env=env).returncode == 0
                  and subprocess.run(["cmake", "--build", str(build), "--parallel", str(os.cpu_count() or 1)])
                  .returncode == 0)
     if not built:
@@ -1832,17 +2178,53 @@ def reference_library(host, features: list[str], target: str, scratch: pathlib.P
     shutil.copytree(src / "include", include)
     shutil.copytree(build / "include", include, dirs_exist_ok=True)
     label = "zenoh-pico (control)" if not values else "zenoh-pico (control) at its make values"
+    tls = header_tls(header)
+    crypto = (Crypto([tls_prefix / "include"], [str(tls_prefix / "lib" / "libmbedcrypto.a")])
+              if tls and tls_prefix is not None else None)
+    includes = [include] + ([tls_prefix / "include"] if tls_prefix is not None else [])
     if host.name == "windows":
         def one(pattern: str) -> pathlib.Path:
             hits = [x for x in build.rglob(pattern) if "CMakeFiles" not in x.relative_to(build).parts]
             if len(hits) != 1:
                 raise Refusal(f"the reference build left {len(hits)} {pattern} under {build}, not one")
             return hits[0]
-        return Library(REFERENCE, label, [include], [str(one("zenohpico.lib"))], [one("zenohpico.dll")])
+        return Library(REFERENCE, label, includes, [str(one("zenohpico.lib"))], [one("zenohpico.dll")], tls, crypto)
     libdir = build / "lib"
     if not (libdir / "libzenohpico.so").exists():
         raise Refusal(f"the reference build left no libzenohpico.so in {libdir}")
-    return Library(REFERENCE, label, [include], ["-L", str(libdir), "-lzenohpico", f"-Wl,-rpath,{libdir}"], [])
+    return Library(REFERENCE, label, includes, ["-L", str(libdir), "-lzenohpico", f"-Wl,-rpath,{libdir}"], [], tls,
+                   crypto)
+
+
+def vendored_crypto(host, scratch: pathlib.Path) -> Crypto:
+    """The crypto library of the Mbed TLS the library vendors (`vendor/mbedtls` over
+    `vendor/tf-psa-crypto`, as `crates/wz-tls-mbedtls/build.rs` builds it, at their default
+    configuration), built and installed under `scratch` for a program that calls Mbed TLS itself and is
+    built against the library under test: the library links its Mbed TLS inside and exports none of it."""
+    for tree in (VENDORED_MBEDTLS, VENDORED_CRYPTO):
+        if not (tree / "CMakeLists.txt").is_file():
+            raise Refusal(f"{tree} is empty; run `git submodule update --init vendor/mbedtls vendor/tf-psa-crypto`")
+    build, prefix = scratch / "mbedtls-build", scratch / "mbedtls"
+    configure = ["cmake", "-S", str(VENDORED_MBEDTLS), "-B", str(build), "-DCMAKE_BUILD_TYPE=Release",
+                 f"-DCMAKE_INSTALL_PREFIX={prefix}", f"-DTF_PSA_CRYPTO_DIR={VENDORED_CRYPTO}",
+                 "-DENABLE_PROGRAMS=OFF", "-DENABLE_TESTING=OFF", "-DGEN_FILES=OFF", "-DMBEDTLS_FATAL_WARNINGS=OFF",
+                 "-DTF_PSA_CRYPTO_FATAL_WARNINGS=OFF", "-DUSE_SHARED_MBEDTLS_LIBRARY=OFF",
+                 "-DUSE_STATIC_MBEDTLS_LIBRARY=ON"]
+    if host.name == "windows":
+        built = host.run_in_vs(scratch, "mbedtls", [batch_words(configure) + ' -G "NMake Makefiles"',
+                                                    f'cmake --build "{build}"', f'cmake --install "{build}"'])
+    else:
+        built = (subprocess.run(configure).returncode == 0
+                 and subprocess.run(["cmake", "--build", str(build), "--parallel", str(os.cpu_count() or 1)])
+                 .returncode == 0
+                 and subprocess.run(["cmake", "--install", str(build)]).returncode == 0)
+    if not built:
+        raise Refusal("the vendored Mbed TLS did not build")
+    name = "tfpsacrypto.lib" if host.name == "windows" else "libtfpsacrypto.a"
+    hits = sorted(prefix.rglob(name))
+    if len(hits) != 1:
+        raise Refusal(f"the vendored Mbed TLS installed {len(hits)} {name} under {prefix}, not one")
+    return Crypto([prefix / "include"], [str(hits[0])])
 
 
 # ---------------------------------------------------------------------------
@@ -1891,13 +2273,16 @@ class Router:
     each of them added."""
 
     def __init__(self, zenohd: pathlib.Path, work: pathlib.Path, scouts: bool, port: int | None = None,
-                 listen: tuple[str, ...] = (), scouting: bool = True, log_name: str = "zenohd.log"):
+                 listen: tuple[str, ...] = (), scouting: bool = True, log_name: str = "zenohd.log",
+                 config: pathlib.Path | None = None):
         # A scenario whose programs write the router's port in their text names it; any other gets
         # a free one.
         self.port = port if port is not None else (listen_port(listen) if listen else free_port())
+        self.listen = listen
         self.log = work / log_name
         self.out = open(self.log, "wb")
-        words = [w for locator in listen for w in ("-l", locator)] if listen else ["-l", f"tcp/0.0.0.0:{self.port}"]
+        words = ["-c", str(config)] if config is not None else []
+        words += [w for locator in listen for w in ("-l", locator)] if listen else ["-l", f"tcp/0.0.0.0:{self.port}"]
         if not scouting:
             words.append("--no-multicast-scouting")
         self.proc = subprocess.Popen([str(zenohd), *words, "--rest-http-port", "none"],
@@ -1928,6 +2313,11 @@ class Router:
     def locator(self) -> str:
         return f"tcp/127.0.0.1:{self.port}"
 
+    @property
+    def tls_locator(self) -> str:
+        """Its tls/ listener, which a program dials as it is written ('' when it has none)."""
+        return next((locator for locator in self.listen if locator.startswith("tls/")), "")
+
     def stop(self) -> None:
         if self.proc.poll() is None:
             self.proc.kill()
@@ -1951,12 +2341,12 @@ class Running:
     """One start of a process of a scenario, its output going to a file of its own."""
 
     def __init__(self, role: str, proc: Proc, exe: pathlib.Path, locator: str, listen: str, work: pathlib.Path,
-                 start: int):
+                 start: int, tls_locator: str = ""):
         self.role = role
         self.proc = proc
         self.log = work / f"{role}-{start}.log"
         self.out = open(self.log, "wb")
-        args = [a.replace(ROUTER, locator).replace(LISTEN, listen) for a in proc.args]
+        args = [a.replace(ROUTER, locator).replace(LISTEN, listen).replace(TLS_ROUTER, tls_locator) for a in proc.args]
         # A pong waits on its standard input for a `q`: an open pipe nobody writes keeps it waiting.
         self.popen = subprocess.Popen([str(exe), *args], cwd=exe.parent, stdin=subprocess.PIPE, stdout=self.out,
                                       stderr=subprocess.STDOUT)
@@ -2008,6 +2398,7 @@ def play(sc: Scenario, exes: dict[str, pathlib.Path], router: Router | None, wor
     scenario's attempts."""
     deadline = time.monotonic() + sc.bound_s
     locator = router.locator if router is not None else ""
+    tls = router.tls_locator if router is not None else ""
     port = router.port if router is not None else None
     order = order_of(sc)
     listen_port = free_port() if any(LISTEN in proc.args for _, proc in order) else None
@@ -2016,14 +2407,15 @@ def play(sc: Scenario, exes: dict[str, pathlib.Path], router: Router | None, wor
     starts = {role: 1 for role, _ in order}
     try:
         first_role, first = order[0]
-        running[first_role] = Running(first_role, first, exes[first_role], locator, listen, work, 1)
+        running[first_role] = Running(first_role, first, exes[first_role], locator, listen, work, 1, tls)
         if len(order) == 2:
             wait_ready(running[first_role], first.ready, min(deadline, time.monotonic() + READY_S),
                        listen_port if LISTEN in first.args else None)
             time.sleep(SETTLE_S)
             second_role, second = order[1]
             if running[first_role].poll() is None or first.ends:
-                running[second_role] = Running(second_role, second, exes[second_role], locator, listen, work, 1)
+                running[second_role] = Running(second_role, second, exes[second_role], locator, listen, work, 1,
+                                               tls)
         while time.monotonic() < deadline:
             texts = {role: run.text() for role, run in running.items()}
             witnessed = not missing_witnesses(sc, texts, port)
@@ -2043,7 +2435,7 @@ def play(sc: Scenario, exes: dict[str, pathlib.Path], router: Router | None, wor
                 if not witnessed and (ended_clean or overdue) and starts[role] < sc.attempts:
                     run.stop()
                     starts[role] += 1
-                    running[role] = Running(role, again, exes[role], locator, listen, work, starts[role])
+                    running[role] = Running(role, again, exes[role], locator, listen, work, starts[role], tls)
             time.sleep(POLL_S)
     finally:
         for run in running.values():
@@ -2084,9 +2476,15 @@ def play_scenario(sc: Scenario, exes: dict[str, pathlib.Path], zenohd: pathlib.P
     try:
         if sc.router:
             try:
-                router = Router(zenohd, work, sc.scouts, sc.router_port)
+                if sc.tls:
+                    listen, config = tls_listeners(sc, work)
+                    router = Router(zenohd, work, sc.scouts, listen=listen, config=config)
+                else:
+                    router = Router(zenohd, work, sc.scouts, sc.router_port)
             except RouterDown as err:
                 return PlayResult(str(err), [], None, err.log)
+            except Refusal as err:
+                return PlayResult(f"the router's tls/ listener has no material: {err}", [], None, None)
             if sc.scouts and not router.scouting:
                 return PlayResult(f"zenohd logged no '{ROUTER_SCOUT_LINE}' within {ROUTER_READY_S:.0f} s: multicast "
                                   "scouting is not up here, and a program of the scenario finds the router only by "
@@ -2097,6 +2495,27 @@ def play_scenario(sc: Scenario, exes: dict[str, pathlib.Path], zenohd: pathlib.P
             router.stop()
     return PlayResult("", records, router.port if router is not None else None,
                       router.text() if router is not None else None)
+
+
+def tls_listeners(sc: Scenario, work: pathlib.Path) -> tuple[tuple[str, ...], pathlib.Path]:
+    """The listeners of a router that also listens on tls/ with the root, the certificate and the key
+    the subject carries in its text (`inline_pems`), and the configuration that names them: the TCP
+    listener on every address every router of a scenario has, and a tls/ one on the loopback, each on
+    a free port."""
+    program = PROGRAMS[sc.subject.program]
+    files = inline_pems((PICO / program.path).read_text(encoding="utf-8"), program.name)
+    for name, pem in files.items():
+        (work / name).write_bytes(pem)
+    config = work / "zenohd-tls.json"
+    config.write_text(json.dumps({"transport": {"link": {"tls": {
+        "root_ca_certificate": (work / "ca.pem").as_posix(),
+        "listen_private_key": (work / "server-key.pem").as_posix(),
+        "listen_certificate": (work / "server.pem").as_posix()}}}}, indent=2), encoding="utf-8")
+    tcp = free_port()
+    tls = free_port()
+    while tls == tcp:
+        tls = free_port()
+    return (f"tcp/0.0.0.0:{tcp}", f"tls/127.0.0.1:{tls}"), config
 
 
 def play_sandboxed(sc: Scenario | ScriptCase, exes: dict[str, pathlib.Path], zenohd: pathlib.Path,
@@ -2520,15 +2939,21 @@ def play_script(case: ScriptCase, exes: dict[str, pathlib.Path], zenohd: pathlib
     if iface is None:
         return PlayResult("this host has no interface other than lo that is up and multicast capable, which the "
                           "case hands its multicast locator", [], None, None)
+    if case.certificates:
+        unmade = certificates_made(case.script, work)
+        if unmade:
+            return PlayResult(unmade, [], None, None)
+    testdir = work.as_posix()
     router = None
     runs: dict[str, ScriptRun] = {}
     late: list[str] = []
     try:
         if case.router is not None:
-            listen = tuple(loc.replace(IFACE, iface) for loc in case.router.listen)
+            listen = tuple(loc.replace(IFACE, iface).replace(TESTDIR, testdir) for loc in case.router.listen)
             try:
                 router = Router(zenohd, work, case.router.found_by_scout, listen=listen,
-                                scouting=case.router.scouting)
+                                scouting=case.router.scouting,
+                                config=work / case.router.config if case.router.config else None)
             except RouterDown as err:
                 return PlayResult(str(err), [], None, err.log)
             if case.router.found_by_scout and not router.scouting:
@@ -2538,7 +2963,7 @@ def play_script(case: ScriptCase, exes: dict[str, pathlib.Path], zenohd: pathlib
         deadline = time.monotonic() + case.bound_s
 
         def start(proc: ScriptProc) -> ScriptRun:
-            args = tuple(a.replace(IFACE, iface) for a in proc.args)
+            args = tuple(a.replace(IFACE, iface).replace(TESTDIR, testdir) for a in proc.args)
             runs[proc.role] = ScriptRun(proc, exes[proc.role], args, case.tool, work)
             return runs[proc.role]
 
@@ -2603,10 +3028,12 @@ def linux_network() -> Network:
 
 @dataclass
 class Built:
-    """A program compiled against one library, or why it is not."""
+    """A program compiled against one library, or why it is not, and whether that measured the library
+    (a host that cannot give the program what it is built with measures nothing of it)."""
 
     exe: pathlib.Path | None
     why: str = ""
+    measured: bool = True
 
 
 class Runner:
@@ -2630,6 +3057,16 @@ class Runner:
         program = PROGRAMS[path]
         work = self.scratch / "build" / letter / program.set / program.name
         work.mkdir(parents=True, exist_ok=True)
+        if program.iface_lo and self.host.name == "windows" and self.host.loopback() is None:
+            done = Built(None, f"{program.path} names the interface lo, and this host lists no loopback adapter "
+                               "that is up with IPv4 to name in its place", measured=False)
+            self.built[key] = done
+            return done
+        if program.crypto and self.libs[letter].crypto is None:
+            done = Built(None, f"{program.path} calls Mbed TLS itself, and no Mbed TLS crypto library is built "
+                               f"beside {self.libs[letter].label}", measured=False)
+            self.built[key] = done
+            return done
         exe = self.host.compile(program, self.libs[letter], work)
         if exe is None:
             done = Built(None, f"{program.path} did not compile or link against {self.libs[letter].label}")
@@ -2661,7 +3098,7 @@ class Runner:
         for role, proc in order_of(sc):
             built = self.build(proc.program, letters[role])
             if built.exe is None:
-                return built.why, letters[role] == LIBRARY, ""
+                return built.why, letters[role] == LIBRARY and built.measured, ""
             exes[role] = built.exe
         reason = sc.own_network_reason
         if reason is not None and self.network.mode == "shared":
@@ -2682,7 +3119,7 @@ class Runner:
         for proc in case.procs:
             built = self.build(proc.program, letter)
             if built.exe is None:
-                return built.why, letter == LIBRARY, ""
+                return built.why, letter == LIBRARY and built.measured, ""
             exes[proc.role] = built.exe
         if case.own_network is not None and self.network.mode == "shared":
             return (f"it needs a network of its own ({case.own_network}), and {self.network.why}", False, "")
@@ -2704,7 +3141,18 @@ class Runner:
         if tool and shutil.which(tool[0]) is None:
             self.line(sc, subject, f"NOT-MEASURED: it runs its programs under {tool[0]}, which this host does not have")
             return "NOT-MEASURED"
-        if self.control:
+        if isinstance(sc, ScriptCase) and sc.certificates and shutil.which("openssl") is None:
+            self.line(sc, subject, "NOT-MEASURED: it makes its certificates with openssl, which this host does not "
+                                   "have on its PATH")
+            return "NOT-MEASURED"
+        if needs_tls(sc) and not subject.tls:
+            self.line(sc, subject, "NOT-MEASURED: it needs the tls/ link, which the library's header does not state "
+                                   "(WZ_FEATURE_LINK_TLS is not 1)")
+            return "NOT-MEASURED"
+        uncontrolled = self.uncontrolled(sc)
+        if self.control and uncontrolled:
+            self.line(sc, reference, f"NOT-MEASURED: {uncontrolled}")
+        elif self.control:
             why, _, shown = self.attempt(sc, {"subject": REFERENCE, "peer": REFERENCE}, "control")
             self.line(sc, reference, "PASS" if not why else f"FAIL: {why}")
             if why:
@@ -2719,6 +3167,18 @@ class Runner:
         self.line(sc, subject, f"{verdict}: {why}")
         print(shown, flush=True)
         return verdict
+
+    def uncontrolled(self, sc: Scenario | ScriptCase) -> str:
+        """Why the control does not play a scenario that needs the tls/ link (empty when it does): zenoh-pico
+        built as the same build has none on this host. The library is then judged by the scenario's own
+        checks alone, its peers zenoh-pico's programs that need no tls/ link."""
+        if not needs_tls(sc) or self.libs[REFERENCE].tls:
+            return ""
+        why = ("zenoh-pico's TLS stream is POSIX sockets only, which its Windows port has not "
+               "(`vendor/zenoh-pico/src/link/transport/upper/tls_stream.c` @ `#include <sys/socket.h>`)"
+               if self.host.name == "windows" else "its config.h states Z_FEATURE_LINK_TLS 0")
+        return (f"it needs the tls/ link, and zenoh-pico built as the same build has none here ({why}); the library "
+                "is judged without a control")
 
     def tally(self, scenarios: list[Scenario | ScriptCase]) -> dict[str, int]:
         """How many of the scenarios pass, fail and are not measured on the library under test."""
@@ -2769,8 +3229,11 @@ def cmd_run(args: argparse.Namespace) -> int:
                 tally[verdict] += n
             labels.append(runner.libs[LIBRARY].label)
 
+        mbedtls = pathlib.Path(args.mbedtls) if args.mbedtls else None
         if own:
-            reference = reference_library(host, features, target, scratch)
+            reference = reference_library(host, features, target, scratch, mbedtls=mbedtls)
+            if any(PROGRAMS[proc.program].crypto for sc in own if isinstance(sc, Scenario) for _, proc in order_of(sc)):
+                subject.crypto = vendored_crypto(host, scratch)
             count(Runner(host, subject, reference, zenohd, scratch, not args.no_control, network), own)
         if made and subject is not None and args.package:
             for sc in made:
@@ -2782,7 +3245,7 @@ def cmd_run(args: argparse.Namespace) -> int:
             at = scratch / "make"
             at.mkdir()
             made_subject, made_features = host_library(args.host_library, at, values)
-            made_reference = reference_library(host, made_features, target, at, values)
+            made_reference = reference_library(host, made_features, target, at, values, mbedtls)
             count(Runner(host, made_subject, made_reference, zenohd, at, not args.no_control, network), made)
         say(f"pico-upstream on {host.name} {host.width}: {tally['PASS']}/{len(scenarios)} scenario(s) "
             f"pass on {' and '.join(labels) or 'no library'}; {tally['FAIL']} fail, "
@@ -2838,7 +3301,8 @@ def selftest() -> int:
     expect("a runner holds the library under test and the reference by their two letters",
            sorted(arms) == sorted([LIBRARY, REFERENCE]) and LIBRARY != REFERENCE, sorted(arms))
     expect("the harness units exist",
-           UNBUFFERED.is_file() and (MSVC_POSIX / "unistd.h").is_file() and TASK_CALLS.is_file())
+           UNBUFFERED.is_file() and (MSVC_POSIX / "unistd.h").is_file() and (MSVC_POSIX / "getopt.h").is_file()
+           and TASK_CALLS.is_file())
     expect("every test the integration lane runs is run here, and the test programs of public calls",
            {p.name for p in PROGRAM_LIST if p.set == "tests"}
            == set(ALONE_TESTS) | set(ROUTED_TESTS) | set(PROGRAM_TESTS) | set(CXX_TESTS)
@@ -3141,6 +3605,103 @@ def selftest() -> int:
            len(restore) == len(RESTORE_CALLS)
            and all(RESTORE_DIAL in proc.args for case in restore for proc in case.procs)
            and all(case.router == RESTORE_ROUTER for case in restore))
+
+    tls_programs = [p for p in PROGRAM_LIST if p.tls]
+    expect("the programs of the tls/ link are the two TLS examples and the TLS configuration test, each with its "
+           "guard read as either switch, and the test alone calls Mbed TLS itself",
+           {p.name for p in tls_programs} == {"z_pub_tls", "z_sub_tls", "z_tls_config_test"}
+           and all(TLS_EITHER in corrected((PICO / p.path).read_text(encoding="utf-8"), corrections_of(p), p.name)
+                   for p in tls_programs)
+           and {p.name for p in PROGRAM_LIST if p.crypto} == {"z_tls_config_test"})
+    pub_tls_text = (PICO / c11("z_pub_tls").path).read_text(encoding="utf-8")
+    pems = inline_pems(pub_tls_text, "z_pub_tls")
+    expect("a TLS example's material is read as the three PEM files of the router's listener",
+           sorted(pems) == sorted(INLINE_PEMS.values())
+           and all(pem.startswith(b"-----BEGIN ") for pem in pems.values()))
+    expect("a TLS program's text that lacks a PEM, or carries one that is not base64 of a PEM, is refused",
+           refused(lambda: inline_pems(pub_tls_text.replace("SERVER_KEY_PEM[]", "OTHER_KEY[]"), "t"))
+           and refused(lambda: inline_pems("".join(f'static const char {n}[] = "aGVsbG8=";\n' for n in INLINE_PEMS),
+                                           "t")))
+    pub_tls = SCENARIO_BY_ID["c11/z_pub_tls"]
+    expect("a TLS example dials the router's tls/ listener, and its peer the TCP one",
+           pub_tls.tls and TLS_ROUTER in pub_tls.subject.args and pub_tls.peer is not None
+           and ROUTER in pub_tls.peer.args and scenario_findings(pub_tls) == [], scenario_findings(pub_tls))
+    expect("a tls/ listener handed to a program of a scenario whose router has none is a finding",
+           any("tls/ listener" in f
+               for f in scenario_findings(Scenario(pub_tls.subject, pub_tls.peer, witnesses=pub_tls.witnesses))))
+    expect("a header states the tls/ link by zenoh-pico's switch or by wz's own macro",
+           header_tls("#define Z_FEATURE_LINK_TLS 1\n")
+           and header_tls("#define Z_FEATURE_LINK_TLS 0\n#define WZ_FEATURE_LINK_TLS 1\n")
+           and not header_tls("#define Z_FEATURE_LINK_TLS 0\n#define WZ_FEATURE_LINK_TLS 0\n"))
+    expect("zenoh-pico's build with the tls/ link is refused without the prefix of an Mbed TLS 3",
+           refused(lambda: mbedtls_prefix(None)) and refused(lambda: mbedtls_prefix(pathlib.Path("none"))))
+
+    def runner_of(reference_tls: bool) -> Runner:
+        return Runner(Linux(), Library(LIBRARY, "w", [], [], [], True), Library(REFERENCE, "p", [], [], [],
+                                                                                 reference_tls),
+                      pathlib.Path("zenohd"), pathlib.Path("."), True)
+
+    tls_config = SCENARIO_BY_ID["tests/z_tls_config_test"]
+    tv_cases = [case for case in SCRIPT_CASES if case.script == TLS_VERIFY]
+    expect("a scenario of the tls/ link plays without a control where zenoh-pico has no tls/ link, with one where "
+           "it has, and a scenario of no tls/ link always with one",
+           needs_tls(tls_config) and needs_tls(pub_tls) and needs_tls(tv_cases[0])
+           and not needs_tls(SCENARIO_BY_ID["c11/z_pub"])
+           and runner_of(False).uncontrolled(tls_config) != "" and runner_of(True).uncontrolled(tls_config) == ""
+           and runner_of(False).uncontrolled(SCENARIO_BY_ID["c11/z_pub"]) == "")
+    expect("the TLS configuration test plays alone on the port it fixes",
+           not tls_config.router and tls_config.peer is None and tls_config.own_network is not None)
+    lo_programs = {p.name for p in PROGRAM_LIST if p.iface_lo}
+    expect("the programs that name the interface lo are the multicast peer test and the fragment and perf pairs, "
+           "each as many times as the table says",
+           lo_programs == {"z_test_peer_multicast", "z_test_fragment_tx", "z_test_fragment_rx", "z_perf_tx",
+                           "z_perf_rx"}
+           and all((PICO / p.path).read_text(encoding="utf-8").count(IFACE_LO) == p.iface_lo
+                   for p in PROGRAM_LIST if p.iface_lo))
+    multicast = PROGRAMS["tests/z_test_peer_multicast.c"]
+    multicast_text = (PICO / multicast.path).read_text(encoding="utf-8")
+    expect("a Windows build names its loopback adapter in the place of lo, every time",
+           with_loopback(multicast_text, multicast, "{X}").count('#iface={X}"') == multicast.iface_lo
+           and IFACE_LO not in with_loopback(multicast_text, multicast, "{X}"))
+    expect("a program that names lo otherwise than the table says is refused",
+           refused(lambda: with_loopback(multicast_text + IFACE_LO, multicast, "{X}")))
+    expect("the multicast peer test plays on both hosts",
+           SCENARIO_BY_ID["tests/z_test_peer_multicast"].hosts == HOSTS)
+    adapters = "{A}|Ethernet|Up|True\n{B}|Loopback|Down|True\n{C}|Loopback|Up|False\n{D}|Loopback|Up|True\n"
+    expect("the loopback adapter is the first loopback that is up with IPv4",
+           windows_loopback(adapters) == "{D}" and windows_loopback("{A}|Ethernet|Up|True\n") is None
+           and windows_loopback("") is None)
+    verify_steps = script_tls_steps((PICO / TLS_VERIFY).read_text(encoding="utf-8"))
+    routed_steps = script_tls_steps((PICO / ROUTED).read_text(encoding="utf-8"))
+    expect("tls_verify.sh writes four files and runs openssl five times, each file before the command that reads it",
+           [s[1] for s in verify_steps if s[0] == "write"]
+           == ["server.cnf", "client.cnf", "zenohd_tls.json", "zenohd_tls_mtls.json"]
+           and [s[1][0] for s in verify_steps if s[0] == "run"] == ["openssl"] * 5
+           and verify_steps[0][:2] == ("write", "server.cnf"), verify_steps)
+    expect("an openssl command continued on the next line is read whole, its quoted word one word",
+           any(s[0] == "run" and s[1][-2:] == ("-extensions", "san") for s in verify_steps)
+           and any(s[0] == "run" and "/CN=Test CA" in s[1] for s in verify_steps))
+    expect("routed.sh's TLS arm writes its two files and runs openssl three times",
+           [s[1] for s in routed_steps if s[0] == "write"] == ["server.cnf", "zenohd_tls.json"]
+           and sum(1 for s in routed_steps if s[0] == "run") == 3, routed_steps)
+    expect("tls_verify.sh's run_test calls are read as the case table writes them",
+           tls_verify_calls((PICO / TLS_VERIFY).read_text(encoding="utf-8"))
+           == tuple(call[1:] for call in TLS_VERIFY_CALLS))
+    expect("a refused handshake is held to fail and an accepted one to 0, beside a router of the configuration "
+           "its call names, on the library's own build",
+           [(case.procs[0].fails, case.procs[0].status) for case in tv_cases]
+           == [(True, None), (False, 0), (True, None), (False, 0)]
+           and [case.router.config for case in tv_cases] == [call[3] for call in TLS_VERIFY_CALLS]
+           and all(case.certificates and case.build is None and TESTDIR in case.procs[0].args[0] for case in tv_cases))
+    expect("routed.sh's TLS arm is a case per locator, with its certificates",
+           [case.id for case in SCRIPT_CASES if case.script == ROUTED and case.certificates]
+           == [f"{SCRIPTS}/routed/{name}" for name, _ in ROUTED_TLS_LOCATORS])
+    want_fail = {"c": Want(None, (), (), (), False, False, True)}
+    fail_case = ScriptCase("tests/s.py", "y", "alone", (ScriptProc("c", ex("z_sub"), fails=True),))
+    expect("a process the script holds to fail is red when it exits 0, and holds with any other status",
+           any("expects it to fail" in f
+               for f in script_findings_of(fail_case, [Record("c", Proc(ex("z_sub")), 0, "")], want_fail))
+           and script_findings_of(fail_case, [Record("c", Proc(ex("z_sub")), 1, "")], want_fail) == [])
     print(f"  pico-upstream selftest: {ok}/{ok + bad} arm(s) pass")
     return 1 if bad else 0
 
@@ -3154,6 +3715,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--sets")
     parser.add_argument("--only")
     parser.add_argument("--no-control", action="store_true")
+    parser.add_argument("--mbedtls")
     parser.add_argument("--list", action="store_true")
     parser.add_argument("--selftest", action="store_true")
     parser.add_argument("--play")
