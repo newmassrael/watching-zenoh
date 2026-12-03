@@ -280,7 +280,7 @@ zext_keyexpr_get_link_set(const z_loaned_keyexpr_t *keyexpr,
  * ZEXT_ERR_CONFIG_INVALID_VALUE a config with rows whose session resolves
  * entity-link-restriction off.
  *
- * The config's document may state the same rows (zext_config_document, in a
+ * The config's document may state the same rows (zext_config_apply_document, in a
  * build with the config-document capability) as zext/entity-links, a list of
  * { key, links } whose links are the slots of the set as whole numbers:
  * { key: "lab/rig", links: [0, 2] }. A row this call would refuse, a slot past

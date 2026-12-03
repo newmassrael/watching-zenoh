@@ -15,7 +15,7 @@ What the debt names, read in the tree:
    derives from the two zids (`crates/wz-session-core/src/initial_sn.rs`, called by
    `SessionLinkActions::derive_open_initial_sn`); a group's conduits start at 0
    (`MulticastTxConduits::new`, `GroupTxCore`).
-3. **The program's transport is all or nothing.** `zext_config_transport` makes every link of the
+3. **The program's transport is all or nothing.** `zext_config_set_transport` makes every link of the
    session ride the program's stack and none the system's sockets (`ConfigState::transport`, the
    open choosing `PicoLinks::Right` or `::Left` for the whole session).
 4. **A group link's `open` is handed no local binding.** The program's `open(context, link,
@@ -85,7 +85,7 @@ typedef struct zext_link_settings_t {
 } zext_link_settings_t;
 
 void zext_link_settings_default(zext_link_settings_t *settings);
-z_result_t zext_config_link_settings(z_loaned_config_t *config, const char *locator,
+z_result_t zext_config_set_link_settings(z_loaned_config_t *config, const char *locator,
                                        const zext_link_settings_t *settings);
 ```
 
@@ -253,7 +253,7 @@ typedef struct zext_group_binding_t {
   size_t iface_len;
 } zext_group_binding_t;
 
-z_result_t zext_group_binding(const char *locator, zext_group_binding_t *out);
+z_result_t zext_group_binding_from_locator(const char *locator, zext_group_binding_t *out);
 ```
 
 In the `app-transport` capability, beside the transport's other doors. The program calls it from
@@ -308,7 +308,7 @@ Through the C ABI, each failing without its door:
   dial the one link and to listen on nothing; the arena plan of an open over both reading a region
   of its own that reserves no less than an open over either stack alone; the one wait over both
   ending for the program's input and for the system's wake;
-- `zext_group_binding` over each key, and from inside the program's `open` of a group.
+- `zext_group_binding_from_locator` over each key, and from inside the program's `open` of a group.
 
 Unit tests in the session core for the origin (stated, projected, kept across a re-handshake) and
 the group's start, and in each engine for the resolution of a link's statement.

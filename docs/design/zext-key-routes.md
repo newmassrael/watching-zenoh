@@ -21,9 +21,9 @@ header's SIZED STRUCTS rule (`docs/design/zext-abi-extensibility.md` section 1,
 
 | Item | Door | Capability |
 |---|---|---|
-| 1. A key expression declared on some links | `zext_declare_keyexpr_on_links`, `zext_keyexpr_link_set` | `keyexpr-on-links` |
+| 1. A key expression declared on some links | `zext_declare_keyexpr_on_links`, `zext_keyexpr_get_link_set` | `keyexpr-on-links` |
 | 2a. An entity's set read back | `zext_{publisher,subscriber,queryable,querier,liveliness_token}_link_set` | `link-set-reads` |
-| 2b. A set given by a table of the config | `zext_config_entity_links` | `entity-link-table` |
+| 2b. A set given by a table of the config | `zext_config_set_entity_links` | `entity-link-table` |
 | 3. Whether a key is routed, per link | `zext_publisher_get_matching_links`, `zext_querier_get_matching_links` | `matching-links` |
 | 4. Local declarations against a closed key set | every engine's declaration asks the session's key gate; `zext_config_key_set` | policy `key-set`, `key-set-closed` |
 | 5. A token's state | `zext_liveliness_token_state` | `token-state` |
@@ -84,7 +84,7 @@ z_result_t zext_declare_keyexpr_on_links(const z_loaned_session_t *session,
   it on every link. An engine lends no declaration on a set with an entity's key (`lent_key`,
   `lent_entry_key`), so a key the program makes of the entity's key names it whole.
 - **The set is the key's.** A copy of the key (`z_keyexpr_clone`, a key made of its loan) holds
-  the same declaration and keeps the same set; `zext_keyexpr_link_set` reads it off the key, so a
+  the same declaration and keeps the same set; `zext_keyexpr_get_link_set` reads it off the key, so a
   key of a closed session still reads it, and a key that holds no declaration (a view, a key made
   with no session, an entity's key) is `Z_EINVAL`, as `z_undeclare_keyexpr` refuses one.
 - Refusals, in order: those of the `*_on_links` doors (a value of no slot `Z_EINVAL`, a NULL
@@ -125,18 +125,18 @@ typedef struct zext_entity_links_t {
   zext_link_set_t links;  /* its set when restricted; no slot otherwise */
 } zext_entity_links_t;
 
-z_result_t zext_publisher_link_set(const z_loaned_publisher_t *publisher, zext_entity_links_t *out);
-z_result_t zext_subscriber_link_set(const z_loaned_subscriber_t *subscriber, zext_entity_links_t *out);
-z_result_t zext_queryable_link_set(const z_loaned_queryable_t *queryable, zext_entity_links_t *out);
-z_result_t zext_querier_link_set(const z_loaned_querier_t *querier, zext_entity_links_t *out);
-z_result_t zext_liveliness_token_link_set(const z_loaned_liveliness_token_t *token, zext_entity_links_t *out);
-z_result_t zext_keyexpr_link_set(const z_loaned_keyexpr_t *keyexpr, zext_entity_links_t *out);
+z_result_t zext_publisher_get_link_set(const z_loaned_publisher_t *publisher, zext_entity_links_t *out);
+z_result_t zext_subscriber_get_link_set(const z_loaned_subscriber_t *subscriber, zext_entity_links_t *out);
+z_result_t zext_queryable_get_link_set(const z_loaned_queryable_t *queryable, zext_entity_links_t *out);
+z_result_t zext_querier_get_link_set(const z_loaned_querier_t *querier, zext_entity_links_t *out);
+z_result_t zext_liveliness_token_get_link_set(const z_loaned_liveliness_token_t *token, zext_entity_links_t *out);
+z_result_t zext_keyexpr_get_link_set(const z_loaned_keyexpr_t *keyexpr, zext_entity_links_t *out);
 ```
 
 - One door per kind, as zenoh-pico reads an entity's key (`z_publisher_keyexpr`,
   `z_subscriber_keyexpr`, `z_queryable_keyexpr`): each handle is its own type, and a door of one
   type cannot be handed another. A liveliness subscriber is a `z_owned_subscriber_t` in
-  zenoh-pico, so `zext_subscriber_link_set` reads it.
+  zenoh-pico, so `zext_subscriber_get_link_set` reads it.
 - `Z_OK` and the set; `Z_ERR_NULL` for a NULL entity or struct; `Z_EINVAL` for a `struct_size`
   under the base (the whole struct), writing nothing; `Z_ERR_SESSION_CLOSED` for an entity whose
   session is closed; `ZEXT_ERR_UNSUPPORTED` for an engine that keeps no set. A key that holds no
@@ -166,7 +166,7 @@ typedef struct zext_entity_links_row_t {   /* fixed: the program allocates an ar
   zext_link_set_t links;  /* at least one slot */
 } zext_entity_links_row_t;
 
-z_result_t zext_config_entity_links(z_loaned_config_t *config,
+z_result_t zext_config_set_entity_links(z_loaned_config_t *config,
                                       const zext_entity_links_row_t *rows, size_t count);
 ```
 

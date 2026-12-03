@@ -222,7 +222,7 @@ typedef struct zext_replay_publisher_slot_t {
 /* One sample handed to the program: 136 bytes on a 64-bit target. It and the
  * frame it points to are valid only for the call; struct_size states the
  * bytes the library filled (THE STRUCTS A CALLBACK IS HANDED, at
- * zext_decl_event_t in routing.h). */
+ * zext_declaration_event_t in routing.h). */
 typedef struct zext_replay_sample_t {
   size_t struct_size;
 #if SIZE_MAX == 0xFFFFFFFFu
@@ -275,7 +275,7 @@ typedef struct zext_replay_subscriber_counts_t {
   uint64_t unjoined_pieces; /* segmented: not a piece, bad CRC, no place */
   uint64_t declarations_lost; /* added in minor version 3: declarations of the
                                  publishers' queryables the watch lost
-                                 (ZEXT_DECL_LOST); not zero, the rounds may
+                                 (ZEXT_DECLARATION_LOST); not zero, the rounds may
                                  miss a publisher or wait on one that went */
 } zext_replay_subscriber_counts_t;
 

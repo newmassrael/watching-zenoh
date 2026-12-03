@@ -110,7 +110,7 @@ zext_config_get_device_requires(const z_loaned_config_t *config,
  * member's zext/version states the version of the document's format, 1,
  * and any other refuses the document. Its zext/transport states what the
  * links of the session open on: "system", the system's sockets, as when it
- * is not stated, or "application", the transport zext_config_transport
+ * is not stated, or "application", the transport zext_config_set_transport
  * hands the config; z_open refuses with ZEXT_ERR_CONFIG_INVALID_VALUE a
  * config whose document states "application" and that was handed none, and
  * a library without the app-transport capability refuses the document. Its

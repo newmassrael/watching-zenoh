@@ -675,9 +675,9 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         # the doors ask through (one datagram socket of the engine's stack, for an image).
         # `remote-declaration-watch` and `declarations-synced-event` each gate `pub mod
         # decl_watch` (either one is enough), whose public items are wz's own doors
-        # `zext_decl_watch_declare` and `zext_decl_watch_drop`, the event struct, the owned
-        # watch and the constants they take, declared in `zext.h`, off by default as the
-        # observation plane's doors are.
+        # `zext_declare_declaration_listener` and `zext_undeclare_declaration_listener`, the event
+        # struct, the owned listener and the constants they take, declared in `zext.h`, off by
+        # default as the observation plane's doors are.
         # `e2e-supervision` gates `pub mod stream_supervision`, whose public items are wz's own
         # doors `zext_stream_supervisor_new`, `_add`, `_received`, `_set_condition`,
         # `_set_sender_present`, `_set_callback`, `_poll`, `_stream_errors`, `_node_errors`,
@@ -686,14 +686,14 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         # `zext.h`; off by default, as upstream has no such doors.
         # `app-transport` gates `pub mod app_transport`, whose public items are wz's own doors
         # `zext_transport_new`, `_received`, `_event`, `_accepted`, `_loan`, `_move`, `_drop`,
-        # `zext_config_transport` and the two `zext_internal_transport_*` doors, and the types
+        # `zext_config_set_transport` and the two `zext_internal_transport_*` doors, and the types
         # and constants they take, declared in `zext.h`; off by default, as upstream has no such
         # doors.
         # `link-event-cause` gates, beside `app-transport`, `pub mod link_cause`, and inside it
-        # wz's own doors `zext_link_event_cause`, `_clone` and `_drop` and the structs
-        # `zext_link_event_with_cause_t` and `zext_link_event_with_cause_callback_t`, and in `pub mod connectivity`
-        # the door `zext_declare_link_events_listener`, declared in `zext.h`; off by default, as
-        # upstream has no such doors.
+        # wz's own doors `zext_link_event_get_cause`, `_clone` and `_drop` and the structs
+        # `zext_owned_link_event_with_cause_t` and `zext_owned_closure_link_event_with_cause_t`,
+        # and in `pub mod connectivity` the door `zext_declare_link_events_listener`, declared in
+        # `zext.h`; off by default, as upstream has no such doors.
         # `time-base` gates `pub mod time_base`, whose public items are wz's own doors
         # `zext_time_base_new`, `_advanced`, `_loan`, `_move`, `_drop`,
         # `zext_config_set_time_base` and the two `zext_internal_time_base_*` doors, and the types
@@ -760,8 +760,8 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         # `keyexpr-on-links` each gate `pub mod link_reads`, whose public items are the doors that
         # read a write filter link by link, an entity's set and a key's set, and the structs they
         # write; `entity-link-table` gates `pub mod link_table`, whose public items are
-        # `zext_config_entity_links` and the row it takes. All declared in `zext.h`; off by default,
-        # as upstream has no such doors.
+        # `zext_config_set_entity_links` and the row it takes. All declared in `zext.h`; off by
+        # default, as upstream has no such doors.
         # `placed-channels` gates `pub mod placed_channel`, whose public items are wz's own doors
         # `zext_channel_options_default`, `zext_channel_storage_held` and, for each of the sample,
         # query and reply kinds, `zext_channel_*_bytes`, `_place`, `_try_recv`, `_recv`, `_counts`,
@@ -770,11 +770,11 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         # Each of the following gates wz's own doors, declared in `zext.h` and off by default, as
         # upstream has no such doors, and the types and constants they take: `encoding-parts`
         # `pub mod encoding_parts` (`zext_encoding_parts`); `key-set-closed` `pub mod key_set`
-        # (`zext_config_key_set`); `link-facts` `pub mod link_facts` (`zext_link_facts`,
-        # `zext_session_links`); `link-peer` `pub mod link_peer` (`zext_sample_link_peer`,
-        # `zext_query_link_peer`, `zext_reply_link_peer`); `link-settings` `pub mod link_settings`
-        # (`zext_link_settings_default`, `zext_config_link_settings`); `open-declared`
-        # `pub mod open_declared` (`zext_open_declared`, `zext_close_declared`);
+        # (`zext_config_key_set`); `link-facts` `pub mod link_facts` (`zext_link_get_facts`,
+        # `zext_session_get_links`); `link-peer` `pub mod link_peer` (`zext_sample_get_link_peer`,
+        # `zext_query_get_link_peer`, `zext_reply_get_link_peer`); `link-settings`
+        # `pub mod link_settings` (`zext_link_settings_default`, `zext_config_set_link_settings`);
+        # `open-declared` `pub mod open_declared` (`zext_open`, `zext_close`);
         # `publisher-settings` `pub mod publisher_settings` (`zext_publisher_settings`,
         # `zext_publisher_set_settings`, `zext_publisher_encoding`) and, beside
         # `publication-options`, the `ZEXT_QOS_*` mask of `pub mod publication`;

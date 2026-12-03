@@ -1354,7 +1354,7 @@ os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = ["connectivity"]
-help = "Which end opened each link and whether its declarations are synced (zext_link_facts, zext_session_links, wz-own doors)."
+help = "Which end opened each link and whether its declarations are synced (zext_link_get_facts, zext_session_get_links, wz-own doors)."
 
 # pico's admin space (`Z_FEATURE_ADMIN_SPACE`, off in upstream's default and in the reference
 # build): `zp_start_admin_space` / `zp_stop_admin_space`, a queryable answering pico's
@@ -1412,7 +1412,7 @@ abis = ["core", "pico"]
 implies = []
 help = "pico's multi-threaded C ABI (task doors, host sync, blocking channels); off, the single-threaded one."
 
-# A step of a session the program runs on its own cycle (zext_session_step, zext_session_step_report),
+# A step of a session the program runs on its own cycle (zext_session_step and its report),
 # opened without its read task; the read task steps the session without it. On in a build that names
 # nothing, which has had the doors in every build of the multi-threaded arm, and off in the
 # zenoh-pico preset: zenoh-pico's multi-threaded arm has no call that steps a session on the
@@ -1424,11 +1424,11 @@ os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = ["multi-thread"]
-help = "One step of a session the program runs on its own cycle, and what it left (zext_session_step, zext_session_step_report, wz-own doors)."
+help = "One step of a session the program runs on its own cycle, and what it left (zext_session_step and its report, wz-own door)."
 
-# How the session a config opens is driven (zext_config_drive): by the library's read task, or by
-# the application on the one thread that opened it. On in a build that names nothing and off in the
-# zenoh-pico preset, which has no such door.
+# How the session a config opens is driven (zext_config_set_drive): by the library's read task, or
+# by the application on the one thread that opened it. On in a build that names nothing and off in
+# the zenoh-pico preset, which has no such door.
 [[capability]]
 id = "config-drive"
 kconfig = "WZ_CAP_CONFIG_DRIVE"
@@ -1436,7 +1436,7 @@ os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = ["multi-thread"]
-help = "A session driven by the application on the thread that opened it, chosen per config (zext_config_drive, wz-own door)."
+help = "A session driven by the application on the thread that opened it, chosen per config (zext_config_set_drive, wz-own door)."
 
 # A session's declarations told to its peers again (zext_redeclare), for a program that holds that a
 # peer lost them. On in a build that names nothing and off in the zenoh-pico preset, which has no
@@ -1476,7 +1476,7 @@ os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = []
-help = "A session opened and closed with its declarations (zext_open_declared, zext_close_declared, wz-own doors)."
+help = "A session opened and closed with its declarations (zext_open, zext_close, wz-own doors)."
 
 # The node at the far end of the link each sample, query and reply came over, as the link's
 # handshake named it. Off by default: without it the views of a message keep no room for it, so the
@@ -1490,7 +1490,7 @@ os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = []
-help = "The node at the far end of each message's link (zext_sample_link_peer, zext_query_link_peer, zext_reply_link_peer, wz-own doors)."
+help = "The node at the far end of each message's link (zext_sample_get_link_peer, zext_query_get_link_peer, zext_reply_get_link_peer, wz-own doors)."
 
 # A get addressed to one node by its zenoh id (zext_get_to_peer), admitted by the session's
 # targeted-query policy; without it no door names a target and the policy's refusal of one stays in
@@ -1912,7 +1912,7 @@ os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = ["unstable-api"]
-help = "A transport the program supplies in place of the system's sockets: the session calls the program's open, send and close, and the program hands in what its stack received and what happened to each link (zext_transport_*, zext_config_transport, wz-own doors)."
+help = "A transport the program supplies in place of the system's sockets: the session calls the program's open, send and close, and the program hands in what its stack received and what happened to each link (zext_transport_*, zext_config_set_transport, wz-own doors)."
 
 [[capability]]
 id = "time-base"
@@ -2006,7 +2006,7 @@ os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = ["unstable-api"]
-help = "What one link is opened with apart from the session's: the width of the sequence numbers it offers, its first sequence number and the stack that carries it, the program's transport or the system's sockets, stated whole for its endpoint (zext_config_link_settings and zext_link_settings_default, wz-own doors)."
+help = "What one link is opened with apart from the session's: the width of the sequence numbers it offers, its first sequence number and the stack that carries it, the program's transport or the system's sockets, stated whole for its endpoint (zext_config_set_link_settings and zext_link_settings_default, wz-own doors)."
 
 [[capability]]
 id = "rx-callback-offload"
@@ -2072,7 +2072,7 @@ os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = ["switch-doors"]
-help = "A key expression declared to the nodes behind a set of links only, and the set a declared key was told to, read back (zext_declare_keyexpr_on_links, zext_keyexpr_link_set, wz-own doors)."
+help = "A key expression declared to the nodes behind a set of links only, and the set a declared key was told to, read back (zext_declare_keyexpr_on_links, zext_keyexpr_get_link_set, wz-own doors)."
 
 [[capability]]
 id = "matching-links"
@@ -2099,13 +2099,13 @@ os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = ["switch-doors"]
-help = "The set of links a publisher, a subscriber, a queryable, a querier or a liveliness token was declared on, read back (zext_publisher_link_set, zext_subscriber_link_set, zext_queryable_link_set, zext_querier_link_set, zext_liveliness_token_link_set, wz-own doors)."
+help = "The set of links a publisher, a subscriber, a queryable, a querier or a liveliness token was declared on, read back (zext_publisher_get_link_set, zext_subscriber_get_link_set, zext_queryable_get_link_set, zext_querier_get_link_set, zext_liveliness_token_get_link_set, wz-own doors)."
 
 [[capability]]
 id = "entity-link-table"
 kconfig = "WZ_CAP_ENTITY_LINK_TABLE"
 # Off by default: zenoh-pico's config gives no entity a set of links. The pico ABI's table of a
-# config, lent by the program (zext_config_entity_links) or stated by its document
+# config, lent by the program (zext_config_set_entity_links) or stated by its document
 # (zext/entity-links), that gives an entity declared with no set the set of the first row whose
 # key includes its key; a door over the sets switch-doors states, which it implies. Without it a
 # document that states zext/entity-links is refused by name.
@@ -2114,7 +2114,7 @@ os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = ["switch-doors"]
-help = "A config's table of rows that gives an entity declared with no set of links the set of the first row whose key includes its key, lent by the program or stated by the config's document as zext/entity-links (zext_config_entity_links, wz-own door)."
+help = "A config's table of rows that gives an entity declared with no set of links the set of the first row whose key includes its key, lent by the program or stated by the config's document as zext/entity-links (zext_config_set_entity_links, wz-own door)."
 
 [[capability]]
 id = "token-state"

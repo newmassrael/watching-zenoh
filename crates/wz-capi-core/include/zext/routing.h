@@ -424,7 +424,7 @@ zext_liveliness_token_redeclare(const z_loaned_liveliness_token_t *token);
  * dictionary handed before. Every node of the deployment must hand the same
  * dictionary; a peer without it cannot read a key named by one of its ids.
  * The config's document may state the same as zext/key-ids
- * (zext_config_document): a dictionary handed here replaces the
+ * (zext_config_apply_document): a dictionary handed here replaces the
  * document's, a form stated for an endpoint here replaces the document's
  * for that endpoint, and what is not stated here is the document's.
  * Part of the unstable surface, and present only in a build with the

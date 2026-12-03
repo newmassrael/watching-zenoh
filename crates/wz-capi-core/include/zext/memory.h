@@ -493,7 +493,7 @@ ZEXT_API z_result_t ZEXT_CALL zext_tls_memory_release(void);
  *
  * What a session holds at most, part by part, computed from the limits it
  * opened under: the snapshot its open resolved from the config, the limits of
- * a document handed to zext_config_document included. A program reads it
+ * a document handed to zext_config_apply_document included. A program reads it
  * once its session is open, to know what the limits it chose cost before the
  * session runs. Part of the unstable surface,
  * and present only in a build with the session-memory capability.

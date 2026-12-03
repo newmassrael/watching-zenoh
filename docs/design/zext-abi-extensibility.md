@@ -80,7 +80,7 @@ new type). A layout pin holds each size.
 the freeze, their other members kept in their order (ABI revision 7,
 `crates/wz-capi-pico/src/revision.rs`): `zext_session_step_report_t` had no size, and is a result
 struct written through `sized.rs`'s `Out` (`Z_EINVAL` for a short one, the session not stepped);
-`zext_decl_event_t` and `zext_stream_loss_t` carried a `uint32_t struct_size` in a word they had
+`zext_declaration_event_t` and `zext_stream_loss_t` carried a `uint32_t struct_size` in a word they had
 reserved, after their first members, so the library's own size now heads them. A struct also has no
 tail padding: the step report names its last two bytes `reserved` (zero), since a member a later
 header appended in a compiler's padding would lie under the `struct_size` an older library writes.
@@ -144,7 +144,7 @@ other → `OTHER`), the number kept as `native_code`; one table in the host runt
 reach the session alike.
 
 **To the application.** zenoh-pico's link event (`z_loaned_link_event_t`) has a fixed layout with
-no room for it, so the cause travels beside the event: `zext_link_event_cause(const
+no room for it, so the cause travels beside the event: `zext_link_event_get_cause(const
 z_loaned_link_event_t *event, zext_link_cause_t *out)` answers the cause of the `DELETE` event the
 link events listener is being handed, read inside the callback (a `PUT` event and a copy kept past
 the callback answer `UNSTATED`). A dial that never opened produces no link event in zenoh-pico; its

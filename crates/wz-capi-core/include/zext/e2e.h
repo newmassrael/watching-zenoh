@@ -50,7 +50,7 @@ extern "C" {
  * kept for the loss to hand back. The supervisor writes both when it is made
  * and owns them until it is dropped. How many streams one supervisor holds is
  * at most the process's E2E_SUPERVISED_STREAMS
- * (zext_runtime_limits_document), itself at most the build's.
+ * (zext_runtime_limits_apply_document), itself at most the build's.
  *
  * TIME is milliseconds in 32 bits that wrap, which the library derives from
  * the program's time base given at creation (zext/node.h), or reads from its
@@ -75,7 +75,7 @@ typedef struct zext_stream_slot_t {
  * 32-bit one, with no padding. It and the value it points to are valid only for the call. */
 typedef struct zext_stream_loss_t {
   size_t struct_size;   /* the bytes the library filled (THE STRUCTS A
-                           CALLBACK IS HANDED, at zext_decl_event_t in
+                           CALLBACK IS HANDED, at zext_declaration_event_t in
                            routing.h) */
   uint32_t stream;      /* the number zext_stream_supervisor_add gave it */
   uint32_t sender;      /* the sender it was added with */

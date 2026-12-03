@@ -86,7 +86,8 @@ pub const WZ_CAPI_PICO_ABI_MAJOR: u32 = 1;
 ///
 /// It moved to 7 when the last structs without a `size_t` size first took one: the report of a
 /// step (`zext_session_step_report_t`), which had none, and the two structs a callback is handed
-/// whose size was a 32-bit word among their fields (`zext_decl_event_t`, `zext_stream_loss_t`).
+/// whose size was a 32-bit word among their fields (`zext_declaration_event_t`,
+/// `zext_stream_loss_t`).
 /// So a program built against 6 hands a report whose first field the library reads as its size,
 /// and reads an event or a loss at offsets they no longer have.
 ///

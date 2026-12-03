@@ -1434,7 +1434,7 @@ CASES: tuple[Case, ...] = (
          # Every extension door is on, so the case is no zenoh-pico bundle and has no win target:
          # it may not grow (owner, 2026-11-28, docs/upstream-parity.md D9 rule 10).
          ceiling_target=TARGET_RATCHET,
-         # 816 exports: `zext_session_step_report` and `zext_config_drive`, the report of a step
+         # 816 exports: `zext_session_step_report` and `zext_config_set_drive`, the report of a step
          # and the drive a config chooses (docs/design/app-driven-session.md), which the
          # multi-threaded arm has. 814 with `zext_session_step`, the step of a session opened
          # without its read task, which the multi-threaded arm has. 813 with `zext_callbacks_refused` (d80d315d1) and

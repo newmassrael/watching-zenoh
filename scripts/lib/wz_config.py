@@ -3896,8 +3896,9 @@ def emit_config_schema(decl: dict) -> str:
             "additionalProperties": False,
         }
     # `zext/entity-links`, read by the pico ABI's document door in a build with the
-    # `entity-link-table` capability: the rows `zext_config_entity_links` is lent, each a canonical key expression and
-    # the slots of its set, which the reader judges as that door does (a slot below 64, each once).
+    # `entity-link-table` capability: the rows `zext_config_set_entity_links` is lent, each a
+    # canonical key expression and the slots of its set, which the reader judges as that door does
+    # (a slot below 64, each once).
     if any(pol["id"] == "entity-link-restriction" for pol in decl["policies"]):
         members["entity-links"] = {
             "description": ("The set of links an entity declared with none takes: the first row "

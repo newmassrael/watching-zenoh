@@ -206,8 +206,8 @@ the tasks, so a later engine with more roles adds rows, not doors.
 **The doors** (capability `session-step`, multi-threaded arm):
 
 ```c
-z_result_t zext_session_task_count(const z_loaned_session_t *session, size_t *out);
-z_result_t zext_session_task_name(const z_loaned_session_t *session, size_t index,
+z_result_t zext_session_get_task_count(const z_loaned_session_t *session, size_t *out);
+z_result_t zext_session_get_task_name(const z_loaned_session_t *session, size_t index,
                                   const char **out);
 z_result_t zext_session_task_arm(const z_loaned_session_t *session, size_t index);
 z_result_t zext_session_task_run(const z_loaned_session_t *session, size_t index);
@@ -273,7 +273,7 @@ leaves the rows it no longer covers idle rather than lend them to applications.
 **The door** (capability `queryable`):
 
 ```c
-z_result_t zext_session_history_queryables(const z_loaned_session_t *session, size_t share);
+z_result_t zext_session_set_history_queryables(const z_loaned_session_t *session, size_t share);
 ```
 
 The share is every kept row at the open; the door states it from then on. `Z_OK`; `Z_EINVAL` for
@@ -299,12 +299,12 @@ is left to the structural lane.
 | Part | Door | Where it is stated |
 |---|---|---|
 | a dial and a listener | `Z_CONFIG_CONNECT_KEY`, `Z_CONFIG_LISTEN_KEY` (`zp_config_insert`) | upstream's config keys |
-| what one link is opened with (its sequence width, its first number, its stack) | `zext_link_settings_t`, `zext_config_link_settings(config, locator, settings)` | the per-link settings lane |
+| what one link is opened with (its sequence width, its first number, its stack) | `zext_link_settings_t`, `zext_config_set_link_settings(config, locator, settings)` | the per-link settings lane |
 | a group, its binding and interface | the group's locator and its `bind=` and `iface=` keys | the config keys, read per link |
 | the session's policies and limits | `zext_config_set_policy`, `zext_config_apply_document` (`zext/limits`) | existing |
 | the session's arena over the program's memory | `zext_config_session_region` | section 3 |
 | the TLS library's memory | `zext_tls_memory_place` | section 2 |
-| the rows kept for history caches | `MAX_HISTORY_QUERYABLES`, `zext_session_history_queryables` | section 5 |
+| the rows kept for history caches | `MAX_HISTORY_QUERYABLES`, `zext_session_set_history_queryables` | section 5 |
 | the session's tasks on the program's threads | `zext_session_task_arm`, `_run`, `_cancel` | section 4 |
 | a put's bounded retry for links with no room | `zext_admission_retry_t`, `zext_put_with_retry`, `zext_publisher_put_with_retry` | the admission retry lane |
 | links that share one receive task | none: every link of a session shares its one read task | the engine as it is |
@@ -341,9 +341,9 @@ callback runs on the thread that reads its link); no door above states it, and n
 | `zext_config_session_region` | function | 3 | `object-pool-region` |
 | `zext_session_region_state_t` | sized struct | 3 | `object-pool-region` |
 | `zext_session_region_state` | function | 3 | `object-pool-region` |
-| `zext_session_task_count` | function | 4 | `session-step` |
-| `zext_session_task_name` | function | 4 | `session-step` |
+| `zext_session_get_task_count` | function | 4 | `session-step` |
+| `zext_session_get_task_name` | function | 4 | `session-step` |
 | `zext_session_task_arm` | function | 4 | `session-step` |
 | `zext_session_task_run` | function | 4 | `session-step` |
 | `zext_session_task_cancel` | function | 4 | `session-step` |
-| `zext_session_history_queryables` | function | 5 | `queryable` |
+| `zext_session_set_history_queryables` | function | 5 | `queryable` |

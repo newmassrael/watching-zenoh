@@ -164,7 +164,7 @@ session that dials waits in `z_open` for the far end's answer, so a second sessi
 thread can never give it: two sessions that talk to each other are two processes, or two threads
 each stepping its own session. zenoh-pico's mutex, condition variable and task doors and the read
 and lease task doors are declared in the multi-threaded arm alone, and so are the library's own
-doors that step a session in place of the read task (`zext_session_step`, `zext_config_drive`),
+doors that step a session in place of the read task (`zext_session_step`, `zext_config_set_drive`),
 which this build does not have: here the program steps every session itself.
 <!-- arm: end -->
 
@@ -214,8 +214,8 @@ this build are listed in `RELEASE-NOTES.md` and `build-statement.json`. Its exte
 | time-base | `zext_time_base_*`, `zext_config_set_time_base` | a time the program supplies in place of the system's clock, which the timers of a session opened from a config naming it run on, for a session run in a simulation |
 | (every build) | `zext_redeclare`, `zext_get_to_peer` | declarations re-sent; a get addressed to one node |
 | (every build) | `zext_version_info` | which library a program runs on: its ABI major and revision, the switches that decide its types' layout, and its engine, to compare with what the program was compiled against (`ZEXT_ABI_MAJOR`, `ZEXT_ABI_REVISION`, `ZEXT_LAYOUT`) |
-| (multi-threaded arm) | `zext_session_step`, `zext_session_step_report` | one step of a session opened without its read task, made on the program's own cycle, and what it left: when the session is next due, the links up, what was not sent |
-| (multi-threaded arm) | `zext_config_drive` | a session the application drives: no read task, every call into the program's transport on the thread that opened it, an open that waits for nothing |
+| (multi-threaded arm) | `zext_session_step` | one step of a session opened without its read task, made on the program's own cycle, and what it left: when the session is next due, the links up, what was not sent |
+| (multi-threaded arm) | `zext_config_set_drive` | a session the application drives: no read task, every call into the program's transport on the thread that opened it, an open that waits for nothing |
 
 Each door returns zenoh-pico's result codes, and the library's own, which lie outside their range
 and are each named in `zext/errors.h`: `ZEXT_ERR_POLICY_OFF` (-9), a call the build's policy does
