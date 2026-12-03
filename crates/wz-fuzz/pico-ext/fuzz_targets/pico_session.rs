@@ -229,9 +229,13 @@ fn view(key: &CStr) -> z_view_keyexpr_t {
     view
 }
 
-/// The entities the session is opened with, at places that stay while it stands.
+/// The entities the session is opened with, and the closures their declarations move in, at
+/// places that stay while it stands: `zext_open_declared` reads each moved closure through the
+/// declaration's pointer, after `declarations` has returned.
 struct Entities {
     seen: Box<Seen>,
+    samples: Box<z_owned_closure_sample_t>,
+    queries: Box<z_owned_closure_query_t>,
     subscriber: Box<z_owned_subscriber_t>,
     queryable: Box<z_owned_queryable_t>,
     publisher: Box<z_owned_publisher_t>,
@@ -245,6 +249,8 @@ impl Entities {
         unsafe {
             Self {
                 seen: Box::default(),
+                samples: Box::new(core::mem::zeroed()),
+                queries: Box::new(core::mem::zeroed()),
                 subscriber: Box::new(core::mem::zeroed()),
                 queryable: Box::new(core::mem::zeroed()),
                 publisher: Box::new(core::mem::zeroed()),
@@ -258,17 +264,15 @@ impl Entities {
     fn declarations(&mut self) -> [zext_declaration_t; 4] {
         let context = &*self.seen as *const Seen as *mut c_void;
         let size = core::mem::size_of::<zext_declaration_t>();
-        // SAFETY: every closure is written before it is moved; each handle and key is a place of
-        // `self`, which outlives the session.
+        // SAFETY: every closure is written before it is moved; each closure, handle and key is a
+        // place of `self`, which outlives the session.
         unsafe {
-            let mut samples: z_owned_closure_sample_t = core::mem::zeroed();
             assert_eq!(
-                z_closure_sample(&mut samples, Some(on_sample), None, context),
+                z_closure_sample(&mut *self.samples, Some(on_sample), None, context),
                 Z_OK
             );
-            let mut queries: z_owned_closure_query_t = core::mem::zeroed();
             assert_eq!(
-                z_closure_query(&mut queries, Some(on_query), None, context),
+                z_closure_query(&mut *self.queries, Some(on_query), None, context),
                 Z_OK
             );
             let every = z_view_keyexpr_loan(&self.keys[0]);
@@ -277,7 +281,7 @@ impl Entities {
                     struct_size: size,
                     kind: ZEXT_DECLARE_SUBSCRIBER,
                     keyexpr: every,
-                    callback: z_closure_sample_move(&mut samples).cast(),
+                    callback: z_closure_sample_move(&mut *self.samples).cast(),
                     options: core::ptr::null_mut(),
                     entity: (&mut *self.subscriber as *mut z_owned_subscriber_t).cast(),
                 },
@@ -285,7 +289,7 @@ impl Entities {
                     struct_size: size,
                     kind: ZEXT_DECLARE_QUERYABLE,
                     keyexpr: every,
-                    callback: z_closure_query_move(&mut queries).cast(),
+                    callback: z_closure_query_move(&mut *self.queries).cast(),
                     options: core::ptr::null_mut(),
                     entity: (&mut *self.queryable as *mut z_owned_queryable_t).cast(),
                 },
