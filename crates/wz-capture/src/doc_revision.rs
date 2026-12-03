@@ -4478,6 +4478,23 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         planes: &[],
         carries: SESSION_TABLE_R15_CARRIES,
     },
+    // Revision 18 ADDS the since door's keys and retires nothing: `window`
+    // (`after_seq`, the cursor asked from, `through_seq`, the cursor to ask
+    // from next, and `whole`, whether the rows are the whole table), each
+    // row's `row_id` and `change_seq` before the full door's members, and
+    // `gone`, the rows that went after the cursor by their `row_id` and
+    // `change_seq`. The full door writes none of them; a row the since door
+    // writes is the full door's row behind its two names. No word moves. A
+    // consumer pinned to revision 17 loses nothing.
+    DocumentShape {
+        document: SESSION_TABLE,
+        revision: 18,
+        keys: SESSION_TABLE_R18_KEYS,
+        retiring: &[],
+        families: SESSION_TABLE_R15_FAMILIES,
+        planes: &[],
+        carries: SESSION_TABLE_R15_CARRIES,
+    },
     // The selector's verdict over the field document's rows, with none
     // of what the field document renders beside it.
     //
@@ -47234,6 +47251,99 @@ pub const SESSION_TABLE_R17_KEYS: &[&str] = &[
     "zenoh_evidence",
 ];
 
+/// The keys the `session_table` document carries at revision 18: revision
+/// 17's PLUS the since door's `window` (`after_seq`, `through_seq`,
+/// `whole`), each row's `row_id` and `change_seq`, and `gone`.
+pub const SESSION_TABLE_R18_KEYS: &[&str] = &[
+    "acceptor",
+    "addr",
+    "after_seq",
+    "announced_version",
+    "bytes",
+    "caps",
+    "cell",
+    "chain_bytes",
+    "change_seq",
+    "check",
+    "checks",
+    "confirmed",
+    "count",
+    "crossed_at_packet",
+    "decryption",
+    "direction_basis",
+    "document",
+    "dropped_by_limits",
+    "encrypted",
+    "eps_basis",
+    "evicted_stream_anomalies",
+    "excluded",
+    "explained",
+    "family",
+    "first_seen_ts_ns",
+    "flow",
+    "flows",
+    "frames",
+    "frames_per_flow",
+    "frames_total",
+    "gone",
+    "high",
+    "high_to_low",
+    "initiator",
+    "key_source",
+    "last_seen_ts_ns",
+    "link",
+    "log2_lr_max_millibits",
+    "log2_lr_millibits",
+    "log2_lr_min_millibits",
+    "log2_lr_no_max_millibits",
+    "log2_lr_no_millibits",
+    "log2_lr_no_min_millibits",
+    "low",
+    "low_to_high",
+    "max_flows_per_table",
+    "max_scout_askers",
+    "message",
+    "millibits",
+    "model",
+    "name",
+    "no_at_millibits",
+    "no_millibits",
+    "ok",
+    "out_of_order",
+    "partial_overlaps",
+    "phase",
+    "port",
+    "q_basis",
+    "reason",
+    "refusal",
+    "residual",
+    "retransmits",
+    "revision",
+    "row_id",
+    "scout_askers",
+    "scouting",
+    "sessions",
+    "skipped",
+    "skipped_packets",
+    "stream_anomalies",
+    "stream_bytes",
+    "stream_bytes_per_direction",
+    "stream_bytes_total",
+    "strength",
+    "through_seq",
+    "undecoded",
+    "unit_readings",
+    "units",
+    "unstated",
+    "violated",
+    "whole",
+    "why",
+    "window",
+    "yes_at_millibits",
+    "zenoh",
+    "zenoh_evidence",
+];
+
 /// The value families the `session_table` document declares at revision 15:
 /// revision 13's, with the `direction_basis` family a flow carries.
 pub const SESSION_TABLE_R15_FAMILIES: &[ValueFamily] = &[
@@ -65277,7 +65387,9 @@ mod tests {
             // `direction_basis` arrives with its family, nothing retires.
             // To 16 when `dropped_by_limits.caps` gained `chain_bytes`.
             // To 17 when `dropped_by_limits.caps` gained `stream_bytes_total`.
-            (SESSION_TABLE, 17),
+            // To 18 when the since door wrote `window`, `row_id`,
+            // `change_seq` and `gone`.
+            (SESSION_TABLE, 18),
             // The selector's verdict over the field document's rows.
             // To 2 on the same move as fields 27: the word on a `Request`, a
             // `ResponseFinal` and a del row stopped being `unjudged`.

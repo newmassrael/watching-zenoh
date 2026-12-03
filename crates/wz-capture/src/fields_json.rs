@@ -1371,7 +1371,7 @@ fn container_fingerprint(capture: &[u8], consumed: usize) -> u64 {
 
 /// FNV-1a over `bytes`, from `seed`: a change detector and not a security digest,
 /// the same on every build.
-fn fnv1a(seed: u64, bytes: &[u8]) -> u64 {
+pub(crate) fn fnv1a(seed: u64, bytes: &[u8]) -> u64 {
     let mut hash = seed;
     for byte in bytes {
         hash ^= u64::from(*byte);

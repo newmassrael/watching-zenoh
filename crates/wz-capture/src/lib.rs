@@ -7969,6 +7969,20 @@ impl Dissection {
         self.datagram_flows.revision(idx)
     }
 
+    /// [`Self::list_birth`] of the flow `flow` names, in whichever table holds
+    /// it: a key names one flow at a time, and a stream flow and a datagram
+    /// flow never share one, because the key carries the link's kind.
+    pub fn flow_birth(&self, flow: &FlowKey) -> Option<u64> {
+        self.flows
+            .position(flow)
+            .map(|at| self.flows.born(at))
+            .or_else(|| {
+                self.datagram_flows
+                    .position(flow)
+                    .map(|at| self.datagram_flows.born(at))
+            })
+    }
+
     /// Which INSTANCE of a flow the list `origin` of `flow` belongs to: a number
     /// the flow entered its table with, that no flow which entered that table
     /// before it had, so a flow evicted and opened again under the same key is
