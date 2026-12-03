@@ -241,6 +241,17 @@ pub(super) fn plan_over<L: CoopLinks + 'static, C: ClockSource + Clone + 'static
     held: &crate::arena::HeldPlaces,
 ) -> Result<ArenaPlan, ArenaRefused> {
     let mut plan = ArenaPlan::vacant();
+    plan_into::<L, C, { crate::arena::ARENA_ROWS }>(&mut plan, config, held)?;
+    Ok(plan)
+}
+
+/// [`plan_over`] laid out on `plan`, a plan of any form as made: the one an open whose build
+/// lays its plans out at the open makes (`arena::OpenPlan`) among them.
+fn plan_into<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, const ROWS: usize>(
+    plan: &mut ArenaPlan<ROWS>,
+    config: &CoopConfig,
+    held: &crate::arena::HeldPlaces,
+) -> Result<(), ArenaRefused> {
     plan.count(config, &config.limits)?;
     #[cfg(all(wz_round, not(wz_on_use)))]
     let tables = crate::engine::RuntimeTables::of::<C>(config);
@@ -249,7 +260,7 @@ pub(super) fn plan_over<L: CoopLinks + 'static, C: ClockSource + Clone + 'static
     #[cfg(not(wz_on_use))]
     let runtime = tables.placed_bytes::<C>().ok_or(ArenaRefused::TooLarge)?;
     crate::engine::lay_out_open(
-        &mut plan,
+        plan,
         &crate::engine::OpenHolds {
             #[cfg(all(not(wz_on_use), wz_round))]
             cells: crate::engine::cells_of::<C, crate::engine::SinkOf<L>>(
@@ -276,8 +287,7 @@ pub(super) fn plan_over<L: CoopLinks + 'static, C: ClockSource + Clone + 'static
             #[cfg(wz_face_spans)]
             face_row: CoopEngine::<L, C>::FACE_ROW_BYTES,
         },
-    )?;
-    Ok(plan)
+    )
 }
 
 /// The arena an open of `config` in the simulated world reserves, with no place of the ABI's.
@@ -3614,6 +3624,54 @@ fn the_walk_of_a_config_lays_out_the_region_of_its_shape() {
                 walked.map(|walked| walked.reserved_bytes())
             ),
         }
+    }
+}
+
+/// The CPU an open by its config's rows takes to lay its plan out (`PlanFrom::Config`): the rows
+/// its limits size, the runtime's span and the places after them, on the plan the open makes
+/// (`arena::OpenPlan`), against what an open by a region took to admit the same config
+/// (`RegionSet::admitted`), for a client and a listener, with a place of the ABI's. Run with
+/// `cargo test -p wz-capi-coop --release --features runtime-plan --lib
+/// the_walk_of_an_open_measured -- --ignored --nocapture`.
+#[cfg(all(not(wz_on_use), feature = "runtime-plan"))]
+#[test]
+#[ignore = "a measurement printed for reading, not a check"]
+fn the_walk_of_an_open_measured() {
+    use crate::arena::{
+        admitted_faces, admitted_handshakes, HeldPlaces, OpenPlan, OpenRegions, PlanShape,
+        RegionSet,
+    };
+    use std::hint::black_box;
+    use std::time::Instant;
+
+    const TIMES: u32 = 200_000;
+    let held = HeldPlaces::handle(core::alloc::Layout::from_size_align(40, 8).expect("a layout"));
+    let listener = CoopConfig {
+        listen: vec![String::from("tcp/127.0.0.1:7447")],
+        max_faces: admitted_faces(&SessionLimits::BUILD).expect("the build admits faces"),
+        accept_pending: admitted_handshakes(&SessionLimits::BUILD)
+            .expect("the build admits handshakes"),
+        limits: SessionLimits::BUILD,
+        ..client_config()
+    };
+    for (name, config) in [("client", dialer_client(1)), ("listener", listener)] {
+        let laid =
+            SimEngine::open_regions(SessionLimits::BUILD, [Ok(PlanShape::of(&config))], held);
+        let regions: &OpenRegions = &laid;
+        let begun = Instant::now();
+        for _ in 0..TIMES {
+            let mut open = OpenPlan::blank();
+            let walked = plan_into::<SimLinks, SetClock, 0>(&mut open, black_box(&config), &held);
+            black_box(walked.is_ok());
+            black_box(&open);
+        }
+        let walk = begun.elapsed() / TIMES;
+        let begun = Instant::now();
+        for _ in 0..TIMES {
+            black_box(regions.admitted(black_box(&config)).is_ok());
+        }
+        let admit = begun.elapsed() / TIMES;
+        std::println!("open-walk: {name}: walk {walk:?}, admission by a region {admit:?}");
     }
 }
 
