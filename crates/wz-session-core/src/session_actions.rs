@@ -18042,9 +18042,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// Initiator echoes the InitAck's cookie verbatim on OpenSyn, captured
     /// into `inbound_opensyn_cookie`; this admits it only if this node
     /// minted it (the MAC) in THIS handshake (the nonce). Mismatch ->
-    /// `false` -> the dispatcher drops the `OpenSynReceived` event so the FSM
-    /// stays at SentInitAck instead of sending its OpenAck and advancing to
-    /// Established.
+    /// `false` -> the dispatcher does not hand the engine `OpenSynReceived`, so
+    /// no OpenAck goes out and the session does not reach Established; what
+    /// the attempt does instead is `handshake-stray-message`'s (`drive.rs`).
     ///
     /// R2782 — the peer's zid is no longer an input. R86 bound the cookie to
     /// the zid held from the InitSyn; since R2769 the zid rides INSIDE the
