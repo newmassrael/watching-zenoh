@@ -120,19 +120,22 @@ impl HostWalk {
     }
 
     /// Begin a dial over `links` of the next address the network begins, passing over each one
-    /// it refuses at once: the stack's dial, or the refusal of the last address tried, which is
-    /// `refused` when none is left to try. Out of line: every dial a face passes on is begun by
-    /// this one shell, and the walk itself is `next_locator`'s, generic over nothing.
+    /// it refuses at once, on the stack that began `earlier`, the dial refused
+    /// (`SessionLinks::begin_initiator_as`): the stack's dial, or the refusal of the last address
+    /// tried, which is `refused` when none is left to try. Out of line: every dial a face passes
+    /// on is begun by this one shell, and the walk itself is `next_locator`'s, generic over
+    /// nothing.
     #[cfg(feature = "dial-in-flight")]
     #[inline(never)]
     pub(crate) fn pass_on<N: CountKind, L: SessionLinks<N>>(
         &mut self,
         links: &L,
+        earlier: &L::Dial,
         refused: LinkOpenError,
     ) -> Result<L::Dial, LinkOpenError> {
         let mut last = refused;
         while let Some(to) = self.next_locator() {
-            match links.begin_initiator(to) {
+            match links.begin_initiator_as(earlier, to) {
                 Ok(pending) => return Ok(pending),
                 Err(why) => last = why,
             }

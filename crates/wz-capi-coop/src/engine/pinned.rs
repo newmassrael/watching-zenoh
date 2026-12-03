@@ -82,6 +82,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let Some(sample) = sample else {
             return;
         };
+        #[cfg(feature = "link-peer")]
+        let sample = sample.with_link_peer(link_peer_of(&held.0.session.faces, face));
         let class = super::registry::peer_class(&held.0.session.faces, face);
         let link = super::registry::peer_link(&held.0.session.faces, face);
         let mut fan = PinnedFanOut::new(sample.keyexpr, class).through(link);

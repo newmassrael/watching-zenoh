@@ -3934,6 +3934,7 @@ fn a_stand_in_asks_a_query_and_hears_its_reply_and_final() {
             WireKey::literal(),
             None,
             wz_capi_port::EntityOrder::Queryable {
+                history: false,
                 complete: false,
                 allowed_origin: Locality::Remote,
                 sink: wz_capi_port::QueryableSink::shared(move |query, out, _| {

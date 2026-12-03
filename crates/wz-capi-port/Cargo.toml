@@ -140,8 +140,11 @@ wz-host-sync = { path = "../wz-host-sync", optional = true }
 wz-platform = { path = "../wz-platform", default-features = false, features = ["image-stand-in"] }
 # The tests state each statement a publish may make (`publish-statements`), which the refusal of
 # an engine that honours none is read against; the library takes the session core without them.
+# A watch's key is judged with the wildcards the build's matcher has, which the test of it states.
 wz-session-core = { path = "../wz-session-core", default-features = false, features = [
     "publish-statements",
+    "keyexpr-wildcard-single",
+    "keyexpr-wildcard-double",
 ] }
 
 [lints]

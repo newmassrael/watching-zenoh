@@ -35,7 +35,9 @@ use wz_capi_port::group::GroupJoin;
 use wz_capi_port::{FanoutError, FilterPlane, WireKey};
 #[cfg(wz_round)]
 use wz_runtime_coop::executor::SpawnRefusal;
-use wz_runtime_coop::group_transport::{GroupReceive, GroupSend, GroupTransport, SplitGroup};
+use wz_runtime_coop::group_transport::{
+    GroupOpen, GroupReceive, GroupSend, GroupTransport, SplitGroup,
+};
 use wz_runtime_coop::session_drive::{DynSink, LinkWait, LinkWaits, WaitOn};
 use wz_runtime_coop::transport::GroupRecord;
 use wz_runtime_coop::ClockSource;
@@ -54,10 +56,13 @@ use wz_session_core::interest_build::InterestKinds;
 use wz_session_core::lent_control::{declare_kexpr, interest_exact, interest_final};
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::link::SessionRuntime;
+#[cfg(not(wz_round))]
+use wz_session_core::link_life::RetryPace;
 use wz_session_core::locality::Locality;
 use wz_session_core::metadata::PushMetadata;
 use wz_session_core::multicast_dispatch::MulticastConfig;
 use wz_session_core::multicast_params::{MulticastOutcome, MulticastParams};
+use wz_session_core::multicast_peer_lost::{MulticastPeerId, MulticastPeerLostReason};
 use wz_session_core::multicast_reply_sink::{asks_for_declarations, MulticastReplySink};
 use wz_session_core::multicast_tx::{
     multicast_tx_declaration, multicast_tx_group_announcement, multicast_tx_group_retraction,
@@ -914,6 +919,81 @@ pub(super) struct FaceCells {
     /// lends it to the join it seats (`GroupPump::lend_to_face`); `None` before the seat.
     #[cfg(not(wz_round))]
     row_due: Cell<Option<RowDue>>,
+    /// The members the session let go of for a gap on their reliable channel, not yet arrived
+    /// again ([`GapLost`]).
+    gap_lost: RefCell<GapLost>,
+    /// Whether a member let go for a gap arrived again, which owes the group the asks a join of
+    /// it makes ([`GroupFace::renew_asks`]).
+    asks_again: Cell<bool>,
+}
+
+impl FaceCells {
+    /// Note `event` against the join's members, before it is handed out: a member let go for a
+    /// gap on its reliable channel is kept, and its arrival again owes the group the asks a join
+    /// makes. A member let go of for a gap held declarations this node then retracted, and
+    /// zenoh-pico asks nothing of a member that arrives, so nothing else tells it what that
+    /// member declared. A member that left another way is owed nothing: its arrival is a JOIN
+    /// as any first one, which the member answers by declaring as it does to every new peer.
+    fn note_members(&self, event: &IterationEvent<'_, '_>) {
+        match event {
+            IterationEvent::MulticastPeerLost(lost)
+                if lost.reason == MulticastPeerLostReason::ReliableGap =>
+            {
+                self.gap_lost.borrow_mut().lost(lost.peer);
+            }
+            IterationEvent::MulticastPeerArrived(arrived)
+                if self.gap_lost.borrow_mut().arrived(&arrived.peer) =>
+            {
+                self.asks_again.set(true);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The members of one join of a group let go of for a gap on their reliable channel and not yet
+/// arrived again, as many as the group's member table holds: when every row holds one, the row
+/// noted first gives way, as a member that never came back is the one least likely to.
+struct GapLost {
+    ids: [Option<MulticastPeerId>; GROUP_MEMBERS],
+}
+
+impl GapLost {
+    /// No member let go of.
+    const fn new() -> Self {
+        Self {
+            ids: [None; GROUP_MEMBERS],
+        }
+    }
+
+    /// Keep `peer`, let go of for a gap; one kept already is kept once.
+    fn lost(&mut self, peer: MulticastPeerId) {
+        if self.ids.iter().flatten().any(|id| *id == peer) {
+            return;
+        }
+        if let Some(free) = self.ids.iter_mut().find(|id| id.is_none()) {
+            *free = Some(peer);
+            return;
+        }
+        if self.ids.is_empty() {
+            return;
+        }
+        self.ids.rotate_left(1);
+        if let Some(last) = self.ids.last_mut() {
+            *last = Some(peer);
+        }
+    }
+
+    /// Whether `peer`, arriving, was let go of for a gap: kept no more.
+    fn arrived(&mut self, peer: &MulticastPeerId) -> bool {
+        match self.ids.iter_mut().find(|id| id.as_ref() == Some(peer)) {
+            Some(id) => {
+                *id = None;
+                true
+            }
+            None => false,
+        }
+    }
 }
 
 /// A handle on the cells of one join of a group, which the group's row holds for the session's
@@ -1180,6 +1260,10 @@ impl<R: GroupReceive> GroupReceive for RoundReceive<R> {
         self.inner.carrier_up()
     }
 
+    fn opening(&self) -> GroupOpen {
+        self.inner.opening()
+    }
+
     fn service(&self) {
         self.inner.service();
     }
@@ -1372,6 +1456,9 @@ pub(super) struct GroupJoining<K: ?Sized + DynSink, C: ClockSource, G: SplitGrou
     /// The generation a member's query is held and answered under (`queryable`).
     #[cfg(feature = "queryable")]
     pub(super) generation: u64,
+    /// Where every conduit of the group starts, when its endpoint states it (`link-settings`).
+    #[cfg(feature = "link-settings")]
+    pub(super) initial_sn: Option<u64>,
 }
 
 /// The parts of a group's session one join makes beside its face (`GroupFace::made`), which
@@ -1429,6 +1516,46 @@ where
     }
 }
 
+/// Where the open of a group stands until a join of it is joined: a join the stack refuses before
+/// any was joined, or one whose session ends at its first step (its link did not open), is judged
+/// as the open judges a group it could not join (`Core::group_refused`), and is tried again at
+/// the pace of the open's persistence, counted from the group's first refusal, as a port is. A
+/// join is joined once its session went past its first step.
+#[cfg(not(wz_round))]
+#[derive(Clone, Copy, Debug)]
+pub(super) struct GroupOpening {
+    /// No join of the group was joined yet.
+    first: bool,
+    /// The session of the group's join the stack joined is seated, and has not gone past its first
+    /// step yet: its link may still not open (`GroupFace::went_on`).
+    seated: bool,
+    /// The stack refused a join of the group again when asked for it, not judged yet.
+    refused: bool,
+    /// The pace the group's joins are tried again at, from its first refusal on.
+    pace: Option<RetryPace>,
+    /// When the group is joined again, set while the session of the refused join has not ended
+    /// yet: its end, once read, joins the group again then, not at the redial.
+    again_us: Option<u64>,
+}
+
+#[cfg(not(wz_round))]
+impl GroupOpening {
+    /// The open of a group none of whose joins was made yet.
+    const FIRST: Self = Self {
+        first: true,
+        seated: false,
+        refused: false,
+        pace: None,
+        again_us: None,
+    };
+
+    /// The open of a group a join of which was joined: over.
+    const JOINED: Self = Self {
+        first: false,
+        ..Self::FIRST
+    };
+}
+
 /// One group of the session: its face, its task, its stage, its members and its stop, and its
 /// transmit state made in the runtime of the session's clock `C`, sending through the type the
 /// session's links are sent through, `K` (`SinkOf`).
@@ -1456,6 +1583,13 @@ pub(super) struct GroupFace<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup> 
     end_read: bool,
     /// When the group, whose session ended on its own, is joined again.
     rejoin_at_us: Option<u64>,
+    /// Where the open of the group stands until a join of it is joined, carried from each join to
+    /// the join again that takes its place (`Core::upkeep_group`).
+    #[cfg(not(wz_round))]
+    opening: GroupOpening,
+    /// Whether the session passed the group over, its first join refused with nothing to try
+    /// again: it is joined again no more, and holds no transport.
+    passed_over: bool,
     /// The group's stage, which the session's messages and the group's replies are sent through,
     /// framed and numbered, on the thread that sends them, where each face's session is a task.
     #[cfg(wz_round)]
@@ -1560,6 +1694,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
                     if owes_join_ahead(&event, told) {
                         tx.join_ahead(&shared);
                     }
+                    shared.host().note_members(&event);
                     dispatch(event, &replies);
                 }
             },
@@ -1675,6 +1810,8 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
             gates,
             #[cfg(feature = "queryable")]
             generation,
+            #[cfg(feature = "link-settings")]
+            initial_sn,
         } = joining;
         let room = transport.room_wait();
         let input = receive.input_wait();
@@ -1687,6 +1824,8 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
             end: GroupEnd::default(),
             #[cfg(not(wz_round))]
             row_due: Cell::new(None),
+            gap_lost: RefCell::new(GapLost::new()),
+            asks_again: Cell::new(false),
         });
         // The session core's config for a group, the tokio engine's group face's too, with each
         // member's declarations kept apart: the group's events feed one session's tables.
@@ -1719,7 +1858,16 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
                         |driver| place_group::<K, C, G>(hold(driver)?, &gates),
                     )
                 },
-                |held| held.placed(&params, &limits),
+                |held| {
+                    let core = held.placed(&params, &limits);
+                    // Its conduits start where its endpoint states, before its first Join
+                    // (`link-settings`).
+                    #[cfg(feature = "link-settings")]
+                    if let Some(origin) = initial_sn {
+                        core.start_at(origin);
+                    }
+                    core
+                },
             )
         }?;
         #[cfg(wz_round)]
@@ -1760,6 +1908,9 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
             #[cfg(not(wz_round))]
             end_read: false,
             rejoin_at_us: None,
+            #[cfg(not(wz_round))]
+            opening: GroupOpening::FIRST,
+            passed_over: false,
             #[cfg(feature = "queryable")]
             generation,
             #[cfg(all(wz_round, feature = "queryable"))]
@@ -2109,7 +2260,154 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     /// again, which places the next join's transport in the row (`CoopEngine::group_look`).
     #[cfg(not(wz_round))]
     pub(super) fn changes_send_half(&self, now_us: u64) -> bool {
-        self.seat.is_some() || self.finished() == Some(true) || self.rejoin_due(now_us)
+        (self.seat.is_some() && !self.join_under_way())
+            || self.finished() == Some(true)
+            || self.rejoin_due(now_us)
+    }
+
+    /// Whether the stack has not said yet whether it joined the group for the join this face owes
+    /// the group's read slot (`GroupReceive::opening`): a program that answers the join after
+    /// the call that asked for it returned. No session is seated on the group until it says, so
+    /// none sends the group a JOIN it never joined; one it refused is seated all the same, and its
+    /// session ends at its open as a group whose link was lost (`GroupStep::opened`), so a join
+    /// refused late is read as one that failed to open after the session's open returned, once
+    /// the session judged it (`Core::group_join_judged`).
+    #[cfg(not(wz_round))]
+    fn join_under_way(&self) -> bool {
+        self.seat_opening() == GroupOpen::UnderWay
+    }
+
+    /// Where the join this face owes the group's read slot stands, as its receive says; joined
+    /// once its seat was taken.
+    #[cfg(not(wz_round))]
+    fn seat_opening(&self) -> GroupOpen {
+        self.seat.as_ref().map_or(GroupOpen::Joined, |seat| {
+            seat.seat.seed.transport.rx.opening()
+        })
+    }
+
+    /// Whether no join of the group was joined yet and the stack refused this one, a refusal the
+    /// session has not judged yet: refused after the call that asked for it returned, its seat
+    /// not taken yet, or refused at once when asked for a join again (`Self::refused_again`).
+    #[cfg(not(wz_round))]
+    pub(super) fn first_join_refused(&self) -> bool {
+        self.opening.first && (self.opening.refused || self.seat_opening() == GroupOpen::Refused)
+    }
+
+    /// Whether the session of a join the stack joined, none of the group's joins joined before
+    /// it, ended at its first step, the group not judged yet: its link did not open.
+    #[cfg(not(wz_round))]
+    pub(super) fn link_did_not_open(&self) -> bool {
+        self.opening.first && self.opening.seated && !self.passed_over && self.has_ended()
+    }
+
+    /// The session of the join seated went past its first step without ending: the group is
+    /// joined, its open over. Whether that changed what the group is.
+    #[cfg(not(wz_round))]
+    pub(super) fn went_on(&mut self) -> bool {
+        if !(self.opening.first && self.opening.seated) || self.has_ended() {
+            return false;
+        }
+        self.opening = GroupOpening::JOINED;
+        true
+    }
+
+    /// Where the open of the group stands, for the join again that takes this one's place.
+    #[cfg(not(wz_round))]
+    pub(super) fn opening(&self) -> GroupOpening {
+        self.opening
+    }
+
+    /// Go on with the open of the group where the join this one took the place of left it: its
+    /// pace, and whether any join of the group was joined.
+    #[cfg(not(wz_round))]
+    pub(super) fn carry_opening(&mut self, before: GroupOpening) {
+        self.opening = GroupOpening {
+            pace: before.pace,
+            ..if before.first {
+                GroupOpening::FIRST
+            } else {
+                GroupOpening::JOINED
+            }
+        };
+    }
+
+    /// The pace the group's joins are tried again at, kept from its first refusal on.
+    #[cfg(not(wz_round))]
+    pub(super) fn open_pace(&self) -> Option<RetryPace> {
+        self.opening.pace
+    }
+
+    /// Join the group again at `at_us`, on the session's clock, at the pace `pace` moved to:
+    /// its join was refused before any was joined. A session of the refused join still to end
+    /// joins it again once its end is read (`Self::take_open_again`).
+    #[cfg(not(wz_round))]
+    pub(super) fn retry_open(&mut self, pace: RetryPace, at_us: u64) {
+        self.opening = GroupOpening {
+            pace: Some(pace),
+            ..GroupOpening::FIRST
+        };
+        if self.finished().is_none() {
+            self.rejoin_at_us = Some(at_us);
+        } else {
+            self.opening.again_us = Some(at_us);
+        }
+    }
+
+    /// When the group, whose join was refused before any was joined, is joined again once the
+    /// refused join's session ended, taken as that end is read.
+    #[cfg(not(wz_round))]
+    pub(super) fn take_open_again(&mut self) -> Option<u64> {
+        self.opening.again_us.take()
+    }
+
+    /// The stack refused the join of the group again when asked: one made before any was joined
+    /// is judged as the open judges it (`Core::group_refused`), not joined again at its old time.
+    #[cfg(not(wz_round))]
+    pub(super) fn refused_again(&mut self) -> bool {
+        if !self.opening.first {
+            return false;
+        }
+        self.opening.refused = true;
+        self.rejoin_at_us = None;
+        true
+    }
+
+    /// Pass the group over: its join, refused, is not made again, and the group holds no
+    /// transport. A session seated on the refused join all the same ends at its open.
+    #[cfg(not(wz_round))]
+    pub(super) fn pass_over(&mut self) {
+        self.passed_over = true;
+        self.rejoin_at_us = None;
+        self.opening.refused = false;
+        self.opening.again_us = None;
+    }
+
+    /// Whether the group is joined again once its session ended on its own: not once the session
+    /// passed it over.
+    pub(super) fn rejoins(&self) -> bool {
+        !self.passed_over
+    }
+
+    /// Whether the group is joined (`GroupRecord::joined`): its stack said it joined, and the
+    /// session did not pass it over. A group whose session ended on its own counts until it is
+    /// joined again, as the open holds its row from the open to the close.
+    pub(super) fn joined(&self) -> bool {
+        #[cfg(not(wz_round))]
+        if self.opening.first || self.seat_opening() != GroupOpen::Joined {
+            return false;
+        }
+        !self.passed_over
+    }
+
+    /// Whether the group still stands for the session: joined, under way, or to be joined again;
+    /// not once its session ended for good or the session passed it over.
+    pub(super) fn stands(&self) -> bool {
+        #[cfg(not(wz_round))]
+        if !self.passed_over && self.opening.again_us.is_some() {
+            return true;
+        }
+        !self.passed_over && (!self.has_ended() || self.rejoin_at_us.is_some())
     }
 
     /// When the group is to be joined again, while it waits to be: read where the engine's reader
@@ -2160,10 +2458,21 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     }
 
     /// What this join owes the group's read slot, taken once by the holder of that slot, which
-    /// builds the join's session in its row (`CoopEngine::group_look`).
+    /// builds the join's session in its row (`CoopEngine::group_look`): not while the stack has
+    /// not said whether it joined (`Self::join_under_way`).
+    /// A join the stack joined is seated; the group is joined once its session went past its
+    /// first step (`Self::went_on`).
     #[cfg(not(wz_round))]
     pub(super) fn take_seat(&mut self) -> Option<JoinSeat<K, C, G>> {
-        self.seat.take()
+        let opening = self.seat_opening();
+        if opening == GroupOpen::UnderWay {
+            return None;
+        }
+        let seat = self.seat.take();
+        if seat.is_some() && opening == GroupOpen::Joined {
+            self.opening.seated = true;
+        }
+        seat
     }
 
     /// Whether the group's session runs over a stack that gives no wait for its input, so that it
@@ -2177,10 +2486,15 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     /// it has not stepped yet, or when it ended and its end is still to be read; no later than its
     /// tick while its driver holds a frame the socket refused, as the task's own sweep tick offers
     /// it again; once its end was read, when it is joined again. `None`: nothing is
-    /// due.
+    /// due, as while the stack has not said whether it joined (`Self::join_under_way`): what it
+    /// says reaches the session with the step that follows it.
     // Out of line: the read's wait and the turn of the group's row read it alike.
     #[inline(never)]
     pub(super) fn due_us(&self) -> Option<u64> {
+        #[cfg(not(wz_round))]
+        if self.join_under_way() {
+            return None;
+        }
         match self.finished() {
             Some(true) => Some(0),
             Some(false) if self.counts().holds() => {
@@ -2396,15 +2710,35 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     }
 
     /// Whether the join owes the group an ask the read's turn makes through the row's send place:
-    /// its members' keyexprs once its first JOIN has left, or the tokens of the session's
-    /// liveliness subscribers. Read under the session's lock, owing nothing it reads.
+    /// its members' keyexprs once its first JOIN has left, the tokens of the session's liveliness
+    /// subscribers, or both again for a member let go of for a gap that arrived again
+    /// ([`Self::renew_asks`]). Read under the session's lock, owing nothing it reads.
     #[cfg(not(wz_round))]
     pub(super) fn owes_asks(&self) -> bool {
+        if self.cells().asks_again.get() {
+            return true;
+        }
         #[cfg(feature = "liveliness")]
         if self.liveliness_ask_owed.get() {
             return true;
         }
         self.keyexpr_ask_owed.get() && self.counts().announced() && !self.has_ended()
+    }
+
+    /// Whether a member let go of for a gap on its reliable channel arrived again since this was
+    /// last asked (`FaceCells::note_members`), which owes the group again what a join of it asks:
+    /// its members' keyexprs, owed again here where the group is told keyexprs, and what the
+    /// caller asks once this answers `true`, the tokens of the session's liveliness subscribers
+    /// and the declarations its write filters ask for. Asked ahead of the asks, by the read's
+    /// turn (`Core::ask_group`) or the round's bookkeeping (`Core::ask_group_for_keyexprs`).
+    pub(super) fn renew_asks(&self) -> bool {
+        if !self.cells().asks_again.replace(false) {
+            return false;
+        }
+        if self.declarations.declares_keyexprs() {
+            self.keyexpr_ask_owed.set(true);
+        }
+        true
     }
 
     /// Ask the group for its members' keyexprs, the ones held now, by `interest_id`, as
@@ -3210,6 +3544,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static>
         if owes_join_ahead(event, self.reads.answering.told) {
             self.reads.replies.join_ahead(&self.reads.shared);
         }
+        self.reads.shared.host().note_members(event);
     }
 
     /// How the group answers a member's Interest, and the sink it answers through: what the
@@ -3691,6 +4026,10 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
         GroupFace::stop(self);
     }
 
+    fn joined(&self) -> bool {
+        GroupFace::joined(self)
+    }
+
     #[cfg(feature = "query")]
     fn asks_queries(&self) -> bool {
         self.declarations().asks_queries()
@@ -3868,6 +4207,17 @@ pub(super) struct FilterAsk<'a> {
     pub(super) plane: FilterPlane,
     pub(super) keyexpr: &'a str,
     pub(super) wire: &'a WireKey,
+}
+
+/// The ABI's form of a key the session's tables name `form` on the wire, for a group asked again
+/// for the declarations on a write filter's key (`Core::ask_filters_of`): the declaration's id
+/// and the rest of the key by its length, read against the key handed beside it
+/// ([`WireKey::names_in`]), so the tables stay the one place the form lies and nothing of the key
+/// is copied.
+// Out of line: each entity a group is told of inlined the cut of its key's tail.
+#[inline(never)]
+pub(super) fn wire_key_of(form: WireForm<'_>) -> WireKey {
+    WireKey::aliased_tail(form.mapping, form.suffix.len())
 }
 
 /// What an Interest the session asked the groups asked for, which says whether a group's
@@ -4097,6 +4447,104 @@ pub(super) fn awaited_alone(
             Some(ms.min(WAKE_LEFT_MOST_MS))
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod gap_asks_tests {
+    use super::*;
+    use wz_session_core::multicast_peer_arrived::MulticastPeerArrived;
+    use wz_session_core::multicast_peer_lost::MulticastPeerLost;
+
+    fn peer(byte: u8) -> MulticastPeerId {
+        MulticastPeerId::from_wire(&[byte, 0x5a])
+    }
+
+    fn cells() -> FaceCells {
+        FaceCells {
+            took: Cell::new(false),
+            stop: Cell::new(false),
+            #[cfg(not(wz_round))]
+            end: GroupEnd::default(),
+            #[cfg(not(wz_round))]
+            row_due: Cell::new(None),
+            gap_lost: RefCell::new(GapLost::new()),
+            asks_again: Cell::new(false),
+        }
+    }
+
+    fn lost(byte: u8, reason: MulticastPeerLostReason) -> MulticastPeerLost {
+        MulticastPeerLost {
+            peer: peer(byte),
+            reason,
+        }
+    }
+
+    fn arrived(byte: u8) -> MulticastPeerArrived {
+        MulticastPeerArrived {
+            peer: peer(byte),
+            whatami: wz_session_core::WhatAmI::Peer,
+            locator: SocketAddr::from(([10, 0, 0, byte], 7447)),
+        }
+    }
+
+    /// A member let go of for a gap is kept until it arrives again, once, and an arrival of a
+    /// member never kept is none of them. Turned red by an arrival that does not clear its row,
+    /// or a member kept twice.
+    #[test]
+    fn a_member_let_go_for_a_gap_is_kept_until_it_arrives_again() {
+        let mut kept = GapLost::new();
+        kept.lost(peer(1));
+        kept.lost(peer(1));
+        assert!(!kept.arrived(&peer(2)), "a member never let go of");
+        assert!(kept.arrived(&peer(1)));
+        assert!(!kept.arrived(&peer(1)), "kept once, and arrived once");
+    }
+
+    /// When every row holds a member, the one kept first gives way to the next. Turned red by a
+    /// full table that drops the newest, or by a row written past the table.
+    #[test]
+    fn a_full_table_gives_way_from_its_first_member() {
+        let mut kept = GapLost::new();
+        let first = u8::try_from(GROUP_MEMBERS).expect("the build's members fit a byte");
+        for byte in 0..first {
+            kept.lost(peer(byte));
+        }
+        kept.lost(peer(first));
+        assert!(kept.arrived(&peer(first)), "the newest is kept");
+        if GROUP_MEMBERS > 1 {
+            assert!(!kept.arrived(&peer(0)), "the first gave way");
+            assert!(kept.arrived(&peer(1)));
+        }
+    }
+
+    /// The arrival again of a member let go of for a gap owes the group the asks a join makes;
+    /// one let go of any other way, and a member that never left, owe none. Turned red by a
+    /// departure of another reason kept (`FaceCells::note_members`), or an arrival again that
+    /// owes nothing.
+    #[test]
+    fn only_an_arrival_after_a_gap_owes_the_asks_again() {
+        let cells = cells();
+        for reason in [
+            MulticastPeerLostReason::Closed,
+            MulticastPeerLostReason::LeaseExpired,
+            MulticastPeerLostReason::CapabilitiesChanged,
+        ] {
+            cells.note_members(&IterationEvent::MulticastPeerLost(lost(1, reason)));
+            cells.note_members(&IterationEvent::MulticastPeerArrived(arrived(1)));
+            assert!(!cells.asks_again.get(), "{reason:?} owes no asks");
+        }
+        cells.note_members(&IterationEvent::MulticastPeerLost(lost(
+            2,
+            MulticastPeerLostReason::ReliableGap,
+        )));
+        cells.note_members(&IterationEvent::MulticastPeerArrived(arrived(3)));
+        assert!(!cells.asks_again.get(), "another member arrived");
+        cells.note_members(&IterationEvent::MulticastPeerArrived(arrived(2)));
+        assert!(
+            cells.asks_again.get(),
+            "the member let go for a gap arrived again"
+        );
     }
 }
 

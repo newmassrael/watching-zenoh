@@ -169,6 +169,18 @@ pub trait SessionDatagramLink: LinkReadiness {
         false
     }
 
+    /// Hands this link to `keep`, which keeps it where a set holds a link it did not open
+    /// (`HoldsLink::hold`). The provided form calls `keep`; a link type of which no value exists
+    /// answers with no body, so no image compiles the holding of one. That holding declares a
+    /// cell written with the link, and an unoptimised build keeps, for a type with no value, the
+    /// compiler's message naming the type by its crate's path.
+    fn kept_by<R>(self, keep: impl FnOnce(Self) -> R) -> R
+    where
+        Self: Sized,
+    {
+        keep(self)
+    }
+
     /// The next inbound datagram from the link's peer as a frame, or `None`
     /// when none is queued. A link has one peer, fixed once known
     /// (`wz_session_core::datagram_peer`): an initiator's from its dial, an
@@ -237,6 +249,16 @@ pub trait SessionDatagramLink: LinkReadiness {
     /// reads it, and a wait on the stack would not see it (`input_wait`, the heap profile's).
     fn holds_input(&self) -> bool {
         false
+    }
+
+    /// Whether what the link holds ([`Self::holds_input`]) includes a whole unit the next
+    /// receive hands over with no read of its stack. A stream link whose last read filled its
+    /// buffer holds input whose rest the stack still holds, which only a read brings: a read that
+    /// takes one face's input after another goes on to the next face there, rather than reading
+    /// one peer's stream for as long as that peer sends. The provided form is
+    /// [`Self::holds_input`], for a link that holds its input a whole unit at a time.
+    fn holds_whole_unit(&self) -> bool {
+        self.holds_input()
     }
 
     /// Whether the link has input waiting in its stack that it cannot read: it receives into a
@@ -455,6 +477,24 @@ pub trait LinkWaits: Send + Sync {
     fn wake(&self) -> Option<StackWake> {
         None
     }
+
+    /// Have every wake of this stack's links wake `waker` as well, from now on: how a wait made
+    /// by another stack beside these links ends for their input and room as for its own
+    /// (`crate::either_links::BothWaits`). `true` once it does; `false` for a stack that
+    /// cannot, the provided form's, whose links a wait beside them looks at between bounded waits.
+    fn wake_beside(&self, waker: &core::task::Waker) -> bool {
+        let _ = waker;
+        false
+    }
+
+    /// Whether an entry of `on` that names a link of this stack's has what it waits for now,
+    /// without waiting; each asked that has not keeps this stack's wake, so what comes for it later
+    /// wakes it (and whatever [`Self::wake_beside`] named). An entry of another stack's is not
+    /// asked. The provided form answers `true`: a stack that cannot tell is looked at again.
+    fn any_ready(&self, on: &[LinkWait]) -> bool {
+        let _ = on;
+        true
+    }
 }
 
 /// The waits of a stack whose links name nothing to wait on: each of them waits in its own loop,
@@ -513,6 +553,10 @@ impl<T: SessionDatagramLink + ?Sized> SessionDatagramLink for Rc<T> {
 
     fn holds_input(&self) -> bool {
         (**self).holds_input()
+    }
+
+    fn holds_whole_unit(&self) -> bool {
+        (**self).holds_whole_unit()
     }
 
     #[cfg(feature = "session-unicast-accept")]
@@ -594,6 +638,10 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
         (**self).holds_input()
     }
 
+    fn holds_whole_unit(&self) -> bool {
+        (**self).holds_whole_unit()
+    }
+
     #[cfg(feature = "session-unicast-accept")]
     fn waits_for_buffer(&self) -> bool {
         (**self).waits_for_buffer()
@@ -671,6 +719,10 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
 
     fn holds_input(&self) -> bool {
         (**self).holds_input()
+    }
+
+    fn holds_whole_unit(&self) -> bool {
+        (**self).holds_whole_unit()
     }
 
     #[cfg(feature = "session-unicast-accept")]
@@ -1614,6 +1666,64 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
         let _ = (endpoint, group);
         Err(LinkOpenError::Unsupported)
     }
+
+    /// [`Self::begin_initiator`] at `to`, the next address of the host a dial that began as
+    /// `earlier` dials (`crate::dial`): on the stack that began `earlier`, for a value that holds
+    /// more than one. The provided form is [`Self::begin_initiator`].
+    fn begin_initiator_as(
+        &self,
+        earlier: &Self::Dial,
+        to: Locator,
+    ) -> Result<Self::Dial, LinkOpenError> {
+        let _ = earlier;
+        self.begin_initiator(to)
+    }
+
+    /// The dial of `endpoint` (`crate::dial`) over the stack a link stated to ride `carrier`
+    /// rides (`link-settings`). The provided form dials over these links whatever is stated: a
+    /// stack of one network carries every link of its session, and the open refused a statement
+    /// that names another (`crate::either_links::EitherLinks::Both` routes each).
+    #[cfg(all(
+        feature = "link-settings",
+        feature = "alloc",
+        target_has_atomic = "ptr"
+    ))]
+    fn begin_dial_on(
+        &self,
+        endpoint: &str,
+        carrier: wz_session_core::link_settings::LinkCarrier,
+    ) -> Result<crate::dial::Begun<Self::Dial>, crate::transport::Refusal>
+    where
+        Self: Sized,
+    {
+        let _ = carrier;
+        crate::dial::begin::<N, Self>(endpoint, self)
+    }
+
+    /// [`Self::open_listener`] over the stack a link stated to ride `carrier` rides
+    /// (`link-settings`), as [`Self::begin_dial_on`] dials.
+    #[cfg(all(feature = "link-settings", feature = "alloc"))]
+    fn open_listener_on(
+        &self,
+        at: Locator,
+        carrier: wz_session_core::link_settings::LinkCarrier,
+    ) -> Result<Self::Listener, LinkOpenError> {
+        let _ = carrier;
+        self.open_listener(at)
+    }
+
+    /// [`Self::open_group`] over the stack a link stated to ride `carrier` rides
+    /// (`link-settings`), as [`Self::begin_dial_on`] dials.
+    #[cfg(all(feature = "link-settings", feature = "alloc"))]
+    fn open_group_on(
+        &self,
+        endpoint: &str,
+        group: &wz_session_core::group_locator::GroupLocator,
+        carrier: wz_session_core::link_settings::LinkCarrier,
+    ) -> Result<Self::Group, LinkOpenError> {
+        let _ = carrier;
+        self.open_group(endpoint, group)
+    }
 }
 
 /// The accepting end of a stream protocol: a port a node listens on, and the links of the
@@ -1654,6 +1764,28 @@ pub trait LinkListener<
     fn asked_when_ready(&self) -> bool {
         false
     }
+
+    /// Where the port's open stands: [`PortOpen::Listening`], the default, for a stack whose
+    /// listen answers once the port listens. A stack that hears whether a port listens only after
+    /// the call that opened it returned (a program's transport stepped on the caller's thread,
+    /// `crate::app_link`) answers [`PortOpen::UnderWay`] until then, and [`PortOpen::Refused`]
+    /// once its open failed. The node asks a port that is not listening yet at every step, and
+    /// asks it for no connection before it listens.
+    fn opening(&self) -> PortOpen {
+        PortOpen::Listening
+    }
+}
+
+/// Where the open of a port stands ([`LinkListener::opening`]).
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PortOpen {
+    /// The port listens.
+    Listening,
+    /// The stack has not said yet whether the port listens.
+    UnderWay,
+    /// The stack refused the port after its listen returned: it never listened.
+    Refused(LinkOpenError),
 }
 
 /// The listener of a stack that listens on nothing ([`SessionLinks::Listener`]), for the links
@@ -1722,6 +1854,13 @@ where
             Self::Own(port) => port.asked_when_ready(),
         }
     }
+
+    fn opening(&self) -> PortOpen {
+        match self {
+            Self::Stack(port) => port.opening(),
+            Self::Own(port) => port.opening(),
+        }
+    }
 }
 
 /// A listener a stack hands out boxed, behind the table of [`LinkListener`]: the ports of a stack
@@ -1745,6 +1884,10 @@ impl<P: SharedPump<N>, N: crate::link_cells::CountKind, T: LinkListener<P, N> + 
 
     fn asked_when_ready(&self) -> bool {
         (**self).asked_when_ready()
+    }
+
+    fn opening(&self) -> PortOpen {
+        (**self).opening()
     }
 }
 
@@ -3207,6 +3350,10 @@ impl<D: SessionDatagramLink + 'static> SessionDatagramLink for DriverPump<D> {
 
     fn holds_input(&self) -> bool {
         self.0.holds_input()
+    }
+
+    fn holds_whole_unit(&self) -> bool {
+        self.0.holds_whole_unit()
     }
 
     #[cfg(feature = "session-unicast-accept")]

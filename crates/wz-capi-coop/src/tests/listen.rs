@@ -285,6 +285,7 @@ fn a_listener_hears_and_asks_every_client_it_has_taken() {
                 WireKey::literal(),
                 None,
                 wz_capi_port::EntityOrder::Queryable {
+                    history: false,
                     complete: false,
                     allowed_origin: Locality::Any,
                     sink: QueryableSink::shared(
@@ -458,31 +459,60 @@ fn a_full_listener_takes_a_lost_faces_place_once_its_lease_ends_and_not_before()
     });
 }
 
-/// A connection that arrives while as many handshakes are under way as the session allows is
-/// closed unread; one inside the bound is kept, and the handshake under way is not disturbed.
-/// Run under each seed of `SEEDS`, the absences read once the world rests.
+/// A connection that arrives while as many handshakes are under way as the session takes at once
+/// waits on its port, neither taken nor closed, as zenoh-pico's accept task leaves the next
+/// connection queued while it runs the handshake of the one it took; the handshake under way is not
+/// disturbed. Once that handshake is let go at its bound, the waiting connection is taken, and let
+/// go at its own bound in turn; a client that dials then is taken after them. CONTROL: the first
+/// connection is inside the bound and is kept. Turned red by a listener that takes a connection
+/// past its handshakes and closes it unread (`Core::hold_ports_while_handshaking`), or that does
+/// not take it once the handshake under way ends. Run under each seed of `SEEDS`: the world does
+/// not rest while a connection waits on a port, so the waiting one is read after a run of turns,
+/// and the bounds pass on a clock moved 10 ms a turn.
 #[test]
-fn a_connection_past_accept_pending_is_closed_unread() {
+fn a_connection_past_accept_pending_waits_on_its_port_until_a_handshake_ends() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let (listener, endpoint) = world_listening(&sim, |config| config.accept_pending = 1);
+        let (listener, endpoint) = world_listening(&sim, |config| {
+            config.accept_pending = 1;
+            config.timeouts.accepting_inactivity_ms = 300;
+        });
         let pending = raw_dial(&endpoint, 3);
         sim.turns_to_rest();
         assert!(
             !closed_by_peer(&pending),
             "CONTROL: the first connection is inside the bound and is kept"
         );
-        let over = raw_dial(&endpoint, 4);
-        sim.turns_until(
-            "the listener to close the second handshake's connection",
-            || closed_by_peer(&over),
+        let waiting = raw_dial(&endpoint, 4);
+        let mut turns = 0;
+        sim.turns_until("a run of turns with the connection on the port", || {
+            turns += 1;
+            turns > 50
+        });
+        assert!(
+            !closed_by_peer(&waiting),
+            "a connection past the handshakes waits on its port"
         );
-        sim.turns_to_rest();
         assert!(
             !closed_by_peer(&pending),
             "and the handshake under way is not disturbed"
         );
-        assert_eq!(listener.faces_up(), 0);
+        sim.turns_with_time(10, "the first handshake to be let go at its bound", || {
+            closed_by_peer(&pending)
+        });
+        assert!(
+            !closed_by_peer(&waiting),
+            "the waiting connection is taken, not closed, as the handshake ends"
+        );
+        sim.turns_with_time(
+            10,
+            "the waiting connection, taken, to be let go at its own bound",
+            || closed_by_peer(&waiting),
+        );
+        let _client = world_client(&sim, &endpoint, 5, 0xc1);
+        sim.turns_until("a client to be taken after them", || {
+            listener.faces_up() == 1
+        });
     });
 }
 
@@ -904,6 +934,71 @@ fn a_face_held_by_an_operation_is_found_by_that_hold_alone() {
     });
 }
 
+/// A face that comes up between an operation's walk of the faces and its take of the session's
+/// lock is held by that operation all the same: its hold walks the faces again, so it reaches every
+/// face that is up through the wire it keeps, none by a try, which another sender holding the
+/// face's place would make fail and so lose what the operation tells that face. The operation runs
+/// on a thread of its own and stops after its walk (`Takes::after_faces_walked`), which found no
+/// face, while the test brings a client up: the operation holds no face's place then, so the reads
+/// that bring the client up wait for none. CONTROL: with the hook set and nothing coming up, the
+/// hold walks once. Turned red by a hold that keeps the lock it takes after its walk whatever came
+/// up between (`CoopEngine::hold_faces`), which reaches the client's face by a try, or by a face
+/// brought up uncounted (`DirectIo::bring_up`). Run under each seed of `SEEDS`, every session
+/// handed to the world.
+#[cfg(all(feature = "std", wz_face_places))]
+#[test]
+fn a_face_that_comes_up_while_an_operation_waits_for_the_lock_is_held_by_it() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = world_listening(&sim, |config| config.max_faces = 2);
+        let walked_again = || listener.takes.faces_walked_again.load(Ordering::SeqCst);
+        let set_hook = |hook: Box<dyn FnOnce() + Send>| {
+            *listener
+                .takes
+                .after_faces_walked
+                .lock()
+                .expect("the hook's lock") = Some(hook);
+        };
+
+        // CONTROL: nothing comes up after the walk.
+        let before = walked_again();
+        set_hook(Box::new(|| {}));
+        assert_eq!(
+            listener.faces_reached_by_an_operation(),
+            (0, 0),
+            "CONTROL: no face is up"
+        );
+        assert_eq!(walked_again(), before, "CONTROL: the faces are walked once");
+
+        let (tell_walked, walked) = std::sync::mpsc::channel::<()>();
+        let (go, wait_for_go) = std::sync::mpsc::channel::<()>();
+        set_hook(Box::new(move || {
+            let _ = tell_walked.send(());
+            let _ = wait_for_go.recv();
+        }));
+        let session: &IpEngine = &listener;
+        std::thread::scope(|scope| {
+            let operation = scope.spawn(move || session.faces_reached_by_an_operation());
+            walked
+                .recv()
+                .expect("the operation's thread walked the faces");
+            let _client = world_client(&sim, &endpoint, 3, 0xc1);
+            sim.turns_until("the client's face", || listener.faces_up() == 1);
+            go.send(()).expect("the operation waits for the word");
+            assert_eq!(
+                operation.join().expect("the operation's thread"),
+                (1, 0),
+                "the face that came up after the walk is reached through the hold"
+            );
+        });
+        assert_eq!(
+            walked_again() - before,
+            1,
+            "the faces are walked again once, for the face that came up"
+        );
+    });
+}
+
 /// A put of a listener with two clients takes the session once, to answer it and read the faces
 /// it goes to, and sends each face its leg with that face's send place alone held
 /// (`CoopEngine::put_on_faces`): a droppable put that finds one face's place held by another
@@ -988,6 +1083,114 @@ fn a_listeners_put_takes_the_session_once_and_is_dropped_on_a_held_face_alone() 
     });
 }
 
+/// The take that decides a publisher's first bare put at a send epoch plans its way only when
+/// every link up names the key as the session does, and asks each link by a try of its face's
+/// place, as it holds the session's lock and no face's place (`CoopEngine::keep_plan`). A face
+/// whose place another sender holds is not asked: the take may not wait for a place under the
+/// lock, so it keeps no plan, and the put still reaches the other face. Once the place is free the
+/// next bare put asks again and keeps the plan, and the put after it is written from the plan.
+/// The place is held by the test's own thread, as a send holds it. Turned red by a try under the
+/// deciding take that a debug build fails on (`found_held`), by a plan kept past a face not
+/// asked, or by one not kept once the place is free. Run under each seed of `SEEDS`, every
+/// session handed to the world.
+#[cfg(all(
+    debug_assertions,
+    not(feature = "host-sys"),
+    wz_face_places,
+    feature = "shared-key-ids"
+))]
+#[test]
+fn a_plan_that_finds_a_faces_place_held_keeps_nothing_and_the_next_put_plans() {
+    use wz_capi_port::{BareWrite, FanoutError, FilterPlane, FilteredPut, FilteredWrite};
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = world_listening(&sim, |config| config.max_faces = 2);
+        let first = world_client(&sim, &endpoint, 3, 0xc1);
+        let second = world_client(&sim, &endpoint, 4, 0xc2);
+        let heard = [
+            counting(&first, "demo/plan/**"),
+            counting(&second, "demo/plan/**"),
+        ];
+        sim.turns_until("both faces", || listener.faces_up() == 2);
+        let hold = listener
+            .acquire_keyexpr("demo/plan/x")
+            .expect("a session with ids left declares");
+        let wire = WireKey::aliased(hold.mapping_id(), None).at_row(hold.row());
+        let filter = listener
+            .declare_write_filter(
+                FilterPlane::Subscribers,
+                "demo/plan/x",
+                &wire,
+                None,
+                false,
+                None,
+            )
+            .expect("a session with ids left declares")
+            .id;
+        sim.turns_until("the filter to open", || {
+            !listener.write_filter_active(filter)
+        });
+        let params = PublishOptions::put()
+            .with_congestion_control(CongestionControl::Drop)
+            .plain_put_params()
+            .expect("a plain put");
+        listener.keep_write_filter_plain(filter, Some((params, wire.declared())));
+        sim.turns_to_rest();
+        let bare = FilteredWrite::Bare(BareWrite::of_plain(&params));
+        let heard_each = || {
+            let mut each: Vec<usize> = heard.iter().map(|n| n.load(Ordering::SeqCst)).collect();
+            each.sort_unstable();
+            each
+        };
+        let planned = || listener.plan_state(filter).1;
+        let plans = || listener.takes.plans.load(Ordering::SeqCst);
+
+        let asked = listener.plan_links();
+        let held = listener
+            .holding_the_send_place_of(1, || listener.publish_filtered(filter, b"v", bare))
+            .expect("a client's face holds its link at the first place past the dial role's");
+        assert_eq!(
+            held,
+            FilteredPut::Sent(Err(FanoutError::HeldConduit)),
+            "CONTROL: the put is dropped on the held face and its caller told"
+        );
+        assert!(
+            listener.plan_links() > asked,
+            "CONTROL: the first bare put at the epoch asks the links"
+        );
+        assert!(!planned(), "no plan is kept past a face not asked");
+        sim.turns_until("the other client to hear the put", || {
+            heard_each() == [0, 1]
+        });
+        sim.turns_to_rest();
+
+        let (asked, before) = (listener.plan_links(), plans());
+        assert_eq!(
+            listener.publish_filtered(filter, b"v", bare),
+            FilteredPut::Sent(Ok(0))
+        );
+        assert_eq!(
+            listener.plan_links() - asked,
+            2,
+            "with the place free each face is asked"
+        );
+        assert!(planned(), "the plan is kept once every face was asked");
+        assert_eq!(
+            listener.publish_filtered(filter, b"v", bare),
+            FilteredPut::Sent(Ok(0))
+        );
+        assert_eq!(
+            plans() - before,
+            1,
+            "the put after it is written from the plan"
+        );
+        sim.turns_until("both clients to hear both puts", || heard_each() == [2, 3]);
+        sim.turns_to_rest();
+        assert_eq!(heard_each(), [2, 3], "each face was sent each put once");
+    });
+}
+
 /// A batch step of a listener with two clients takes the session once, to read which faces are
 /// up, and steps each face's window under a hold of that face's send place alone
 /// (`CoopEngine::on_face_legs`), so a step waits behind no send on another face; the dial role's
@@ -1022,6 +1225,64 @@ fn a_listeners_batch_step_takes_the_session_once_and_each_face_alone() {
                 "one take of the session and each face's place alone as the window {what}"
             );
         }
+    });
+}
+
+/// A listener's put to a client, in a batch window the listener's program opened before the client
+/// dialled in, is held in the client's link until the window is flushed, as zenoh-pico's window
+/// holds what its transport sends to a peer it takes later: the window is the session's, and a link
+/// brought up while it is open opens its own. CONTROL: `a_window_stopped_before_a_client_dials_in_leaves_its_link_unbatched`.
+/// Turned red by a link that comes up unbatched (`DirectIo::bring_up`, `Core::bring_up`) or a
+/// window step that records nothing (`CoopEngine::batch_all`). Run under each seed of `SEEDS`.
+#[test]
+fn a_window_opened_before_a_client_dials_in_holds_the_puts_to_it() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = world_listening(&sim, |_| {});
+        assert_eq!(
+            listener.batch_all(BatchStep::Start),
+            0,
+            "no link is up to open a window on"
+        );
+        let client = world_client(&sim, &endpoint, 3, 0xc1);
+        sim.turns_until("the client's face", || listener.faces_up() == 1);
+        let heard = hearing(&client, "demo/window/**");
+        sim.turns_to_rest();
+        put(&listener, "demo/window/late", b"held");
+        sim.turns_to_rest();
+        assert!(
+            heard.lock().unwrap().is_empty(),
+            "the put lies in the window of the link that came up after it opened"
+        );
+        assert_eq!(
+            listener.batch_all(BatchStep::Flush),
+            1,
+            "the late link's window is flushed"
+        );
+        sim.turns_until("the flushed put", || heard.lock().unwrap().len() == 1);
+        assert_eq!(heard.lock().unwrap()[0], b"held".to_vec());
+        assert_eq!(listener.batch_all(BatchStep::Stop), 1);
+    });
+}
+
+/// A window the listener's program opened and stopped before a client dialled in leaves the
+/// client's link unbatched: a put to it arrives with no flush. The CONTROL of
+/// `a_window_opened_before_a_client_dials_in_holds_the_puts_to_it`; turned red by a stop that leaves
+/// the session's window recorded open. Run under each seed of `SEEDS`.
+#[test]
+fn a_window_stopped_before_a_client_dials_in_leaves_its_link_unbatched() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = world_listening(&sim, |_| {});
+        assert_eq!(listener.batch_all(BatchStep::Start), 0);
+        assert_eq!(listener.batch_all(BatchStep::Stop), 0);
+        let client = world_client(&sim, &endpoint, 3, 0xc1);
+        sim.turns_until("the client's face", || listener.faces_up() == 1);
+        let heard = hearing(&client, "demo/window/**");
+        sim.turns_to_rest();
+        put(&listener, "demo/window/late", b"direct");
+        sim.turns_until("the put", || heard.lock().unwrap().len() == 1);
+        assert_eq!(heard.lock().unwrap()[0], b"direct".to_vec());
     });
 }
 
@@ -1305,6 +1566,7 @@ fn beside_a_keeping_client(
             WireKey::literal(),
             None,
             wz_capi_port::EntityOrder::Queryable {
+                history: false,
                 complete: false,
                 allowed_origin: Locality::Any,
                 sink: QueryableSink::shared(

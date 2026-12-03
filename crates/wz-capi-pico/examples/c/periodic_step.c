@@ -25,7 +25,7 @@
  *
  * The step is the multi-threaded arm's door, and the cooperative engine's: a library on the
  * tokio engine answers ZEXT_ERR_UNSUPPORTED, which fails the run. Built against the library
- * with the time-base capability, as the package profile host-peer-ext has it.
+ * with the time-base capability, as the package profile host-peer-ext-admin has it.
  *
  * The package tests hold the run to the line below as well as to its exit status
  * (example_common.h):

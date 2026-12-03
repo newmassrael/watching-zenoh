@@ -1792,6 +1792,9 @@ impl From<SendWireError> for LivelinessSubscriberAliasError {
                 LivelinessSubscriberAliasError::FragmentChainAbandoned
             }
             SendWireError::HeldConduit => LivelinessSubscriberAliasError::HeldConduit,
+            // An Interest its link did not take within its deadline, the session kept: the
+            // transport did not take it now, as above.
+            SendWireError::Expired => LivelinessSubscriberAliasError::NotEstablished,
             // A link that refuses a frame it lends no slot for exists only in a lend-only build,
             // which this crate refuses to be built in (`lib.rs`): the arm keeps the match whole
             // there, so the refusal stays the one error such a build reports.

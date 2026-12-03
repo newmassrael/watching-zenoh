@@ -8,9 +8,9 @@
 use std::any::Any;
 
 use wz_capi_port::{
-    BatchStep, CalledFromReadTask, FanoutError, FilterId, FilterPlane, FilteredPut, MatchId,
-    MatchingSink, PeerIdentity, ReadTaskStartRefused, Refusal, SessionClosed, SessionDrive,
-    SessionEngine, WireKey,
+    BatchStep, CalledFromReadTask, FanoutError, FilterId, FilterPlane, FilteredPut, FilteredWrite,
+    MatchId, MatchingSink, PeerIdentity, ReadTaskStartRefused, Refusal, SessionClosed,
+    SessionDrive, SessionEngine, WireKey,
 };
 use wz_capi_port::{Declared, EntityOrder, EntityRow};
 use wz_session_core::declare_form::{InterestAsk, RetractionKey};
@@ -392,6 +392,61 @@ impl SessionEngine for SharedSession {
         all
     }
 
+    // Each unicast face's facts are read off its session's actions as its row is: the role its
+    // establishment noted, both sides of its declarations, and what the link at the row's place
+    // among the session's links did not write. A group's member is one by its row.
+    #[cfg(feature = "link-facts")]
+    fn face_link_facts_at(
+        &self,
+        at: usize,
+    ) -> Option<(
+        wz_session_core::face::FaceLinkRow,
+        wz_session_core::face::LinkTexts,
+        wz_capi_port::LinkFacts,
+    )> {
+        use wz_capi_port::{LinkFacts, LinkRole};
+        use wz_session_core::face::{FaceLinkRow, FaceSnapshot};
+        let mut at = at;
+        for session in SharedSession::face_sessions(self) {
+            let actions = session.actions();
+            let Some(face) = FaceSnapshot::of_actions(actions) else {
+                continue;
+            };
+            match at.checked_sub(face.links.len()) {
+                Some(rest) => at = rest,
+                None => {
+                    let (row, texts) = FaceLinkRow::of_snapshot(&face, at)?;
+                    let facts = LinkFacts {
+                        role: if actions.link_accepted() {
+                            LinkRole::Accepted
+                        } else {
+                            LinkRole::Dialled
+                        },
+                        declarations_synced: LinkFacts::synced(
+                            actions.declarations_synced(),
+                            actions.meets_remote_as_peer_hat(),
+                            actions.peer_declarations_settled(),
+                        ),
+                        lost_frames: actions.link_lost_frames_at(at),
+                    };
+                    return Some((row, texts, facts));
+                }
+            }
+        }
+        #[cfg(feature = "multicast-transport")]
+        for face in self.group_member_snapshots() {
+            match at.checked_sub(face.links.len()) {
+                Some(rest) => at = rest,
+                None => {
+                    let (row, texts) = FaceLinkRow::of_snapshot(&face, at)?;
+                    let facts = LinkFacts::unstated(&row);
+                    return Some((row, texts, facts));
+                }
+            }
+        }
+        None
+    }
+
     // Every watch of the port is the record's, which watches the registry once: the registry tells
     // a face from the task that changed it, outside its lock, so only the record orders what a
     // history reads against what is told after it.
@@ -440,9 +495,10 @@ impl SessionEngine for SharedSession {
     fn declare_decl_watch(
         &self,
         plane: wz_capi_port::DeclPlane,
+        key: wz_capi_port::DeclWatchKey<'_>,
         sink: wz_capi_port::DeclWatchSink,
     ) -> Result<wz_capi_port::DeclWatchId, Refusal> {
-        SharedSession::declare_decl_watch(self, plane, sink)
+        SharedSession::declare_decl_watch(self, plane, key, sink)
     }
 
     #[cfg(any(
@@ -548,6 +604,26 @@ impl SessionEngine for SharedSession {
 
     fn acquire_keyexpr(&self, keyexpr: &str) -> Result<wz_capi_port::KeyHold, Refusal> {
         self.declared(|| SharedSession::acquire_keyexpr(self, keyexpr.to_owned()))
+    }
+
+    // A closed session admits: what follows refuses its declaration as it refuses any.
+    fn admit_declared(
+        &self,
+        keyexpr: &str,
+        kind: wz_session_core::key_gate::EntityKind,
+    ) -> Result<(), Refusal> {
+        if self.is_closed() {
+            return Ok(());
+        }
+        SharedSession::admit_declared(self, keyexpr, kind).map_err(Refusal::KeyNotDeclared)
+    }
+
+    fn acquire_keyexpr_on(
+        &self,
+        keyexpr: &str,
+        links: LinkRestriction,
+    ) -> Result<wz_capi_port::KeyHold, Refusal> {
+        self.declared(|| SharedSession::acquire_keyexpr_on(self, keyexpr.to_owned(), links))
     }
 
     fn declare_matching_listener(
@@ -661,6 +737,24 @@ impl SessionEngine for SharedSession {
         SharedSession::write_filter_holds_back(self, id)
     }
 
+    fn write_filter_links(&self, id: FilterId) -> Option<wz_capi_port::FilterLinks> {
+        SharedSession::write_filter_links(self, id)
+    }
+
+    // The registry names its entities by their ids, which the rows it answers are.
+    fn entity_link_set(&self, row: EntityRow) -> Option<LinkRestriction> {
+        SharedSession::entity_link_set(self, row.as_id()?)
+    }
+
+    fn write_filter_link_set(&self, id: FilterId) -> Option<LinkRestriction> {
+        SharedSession::write_filter_link_set(self, id)
+    }
+
+    #[cfg(feature = "liveliness")]
+    fn token_state(&self, row: EntityRow) -> Option<wz_capi_port::TokenState> {
+        SharedSession::token_state(self, row.as_id()?)
+    }
+
     fn undeclare_write_filter(&self, id: FilterId) {
         SharedSession::undeclare_write_filter(self, id)
     }
@@ -707,22 +801,26 @@ impl SessionEngine for SharedSession {
         &self,
         filter: FilterId,
         payload: &[u8],
-        opts: Option<&PublishOptions>,
+        write: FilteredWrite<'_>,
     ) -> FilteredPut {
-        match opts {
+        // A bare write rides as the plain way the session's filter entry keeps, which its send
+        // reads where it decides how it waits.
+        match write {
             // A link that names keys its own way is sent a bare write the general way.
             #[cfg(feature = "shared-key-ids")]
-            None if SharedSession::names_keys_by_link(self) => {
+            FilteredWrite::Bare(_) if SharedSession::names_keys_by_link(self) => {
                 if SharedSession::write_filter_holds_back(self, filter) {
                     FilteredPut::Suppressed
                 } else {
                     FilteredPut::NotPlain
                 }
             }
-            None => SharedSession::put_kept_plain(self, filter, payload),
+            FilteredWrite::Bare(_) => SharedSession::put_kept_plain(self, filter, payload),
             // On the key the filter's entry keeps, named as it names it, to the links the session's
             // `write-filter-scope` sends it to.
-            Some(opts) => SharedSession::publish_through_filter(self, filter, payload, opts),
+            FilteredWrite::Options(opts) => {
+                SharedSession::publish_through_filter(self, filter, payload, opts)
+            }
         }
     }
 
@@ -902,7 +1000,9 @@ impl SessionEngine for SharedSession {
                 Ok(declared.by_id())
             }
             #[cfg(feature = "queryable")]
+            // The runtime keeps no rows for history caches: a cache's queryable is any queryable.
             EntityOrder::Queryable {
+                history: _,
                 complete,
                 allowed_origin,
                 sink,

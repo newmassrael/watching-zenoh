@@ -743,48 +743,6 @@ impl<T: TxStore> TxLender<T> {
     }
 }
 
-/// A link's receive buffer and the book of its outbound slots, as what asks of them without
-/// sending reads them: the facts of the stores that a datagram link and a stream link keep alike
-/// (the place of a slot, whether a slot may stay held, whether the pool has one, whether the
-/// receive waits for a buffer). A closed set's link (`crate::ip_link::IpLink`) answers each of
-/// them through this one view after its tag picks the variant's, so each is one body and not one
-/// for each kind of link.
-#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-pub struct LinkStores<'a, B, T: TxStore> {
-    rx: &'a core::cell::RefCell<B>,
-    tx: &'a TxLender<T>,
-}
-
-#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-impl<'a, B: RxStore, T: TxStore> LinkStores<'a, B, T> {
-    /// The stores of a link that receives into `rx` and lends the slots of `tx`.
-    pub(crate) fn of(rx: &'a core::cell::RefCell<B>, tx: &'a TxLender<T>) -> Self {
-        Self { rx, tx }
-    }
-
-    /// The first byte of `slot` and its whole length ([`TxLender::storage`]).
-    pub fn storage(&self, slot: TxSlot) -> (*mut u8, usize) {
-        self.tx.storage(slot)
-    }
-
-    /// Whether a slot the link holds may stay held past the call that holds it
-    /// ([`TxLender::spare`]).
-    pub fn spare(&self) -> bool {
-        self.tx.spare()
-    }
-
-    /// Whether the store has the memory for a slot now ([`TxLender::claimable`]).
-    pub fn claimable(&self) -> bool {
-        self.tx.claimable()
-    }
-
-    /// Whether the link has input it cannot read for want of a buffer of its pool
-    /// ([`RxStore::starved`]); `false` while a receive holds the buffer.
-    pub fn waits_for_buffer(&self) -> bool {
-        self.rx.try_borrow().is_ok_and(|buf| buf.starved())
-    }
-}
-
 /// The datagrams a link's copying receive let go of because the heap had no room for the copy
 /// ([`copied_receive`]), held by the link until its loop takes them for the session's receive
 /// drops ([`SessionDatagramLink::take_rx_dropped`]).

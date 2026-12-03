@@ -35,7 +35,7 @@ unstable API); a ratio read from them charges wz for code pico leaves out. `refe
 the original as `wz_preset`.
 
 **The engine.** Arm W is built on the engine the package for a host ships on, which its profile
-`configs/profiles/host-peer-ext.conf` chooses on the global axis `engine`, unless `PICO_CMP_ENGINE`
+`configs/profiles/host-peer-ext-admin.conf` chooses on the global axis `engine`, unless `PICO_CMP_ENGINE`
 (`tokio` or `coop`) names the other to compare them. `wz_config.py --bench-engine` is the one place a
 bench learns it, and `--bench-cargo-args` and `--bench-config-h` give the build and its header on it: on
 the tokio engine the crate's default build, on the cooperative one that build with what selects the
@@ -594,7 +594,7 @@ zenoh-pico --arch x64`: x64, the single library without `std`, the form a releas
 `docs/c-abi-engine-and-memory.md` E7, of configs/zenoh-pico_defconfig alone). Its manifest states `preset`
 `zenoh-pico`, and `windows-plan` refuses it unless its features and its build statement's digest are the
 preset's, so a plan of it says `wz_preset` `zenoh-pico` and the run's rows are judged against the table. The
-release package (`package-windows`, the profile `host-peer-ext`) runs the same matrix, but its plan states no
+release package (`package-windows`, the profile `host-peer-ext-admin`) runs the same matrix, but its plan states no
 preset, the runner says so, and the gate judges no row of it against this table. The preset package runs none of
 the examples in its test (they call wz's own doors, which the preset is built without) and no release carries it.
 Arm W's udp cells run on a second package of the same commit, the preset with `udp-listen`

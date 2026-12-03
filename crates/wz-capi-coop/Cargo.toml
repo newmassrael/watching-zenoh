@@ -203,6 +203,12 @@ host-sys = [
     "wz-capi-port/os-sys",
     "wz-runtime-coop/single-context",
 ]
+# The rows the process's table of engines grows by on the heap policy (`engine-rows`), carved from
+# the host's fresh pages (`wz-host-sync`'s `pages`) in place of the global allocator: a row is
+# never given back, so one of the allocator's would be a block the program still holds once its
+# last session closed, where zenoh-pico's program holds none. A page holds the rows of many opens.
+# A host's: an image maps no pages, and its rows are the heap's or its static table's.
+host-pages = []
 # Periodic jobs on the session (`SessionEngine::start_ticker`): a job run from the call that steps
 # the session once its time has come, which the advanced publisher's heartbeat is. A build that
 # starts none leaves it out, so the job table, the cut to a read's wait and the run after a step
@@ -334,6 +340,40 @@ link-admission = ["listen", "wz-runtime-coop/link-admission"]
 # refuses every set by name and its rows and faces keep no byte of one, as the zenoh-pico preset
 # builds it.
 link-sets = ["wz-session-core/link-sets", "wz-session-core/publish-statements"]
+# `filter-links`: a write filter answered link by link (`SessionEngine::write_filter_links`): on
+# which faces and groups that are up a peer declared what the filter counts, and to which a write of
+# its entity goes now, each by the slot `link-sets` numbers it with. Without it the engine answers
+# none, as the port provides, and the build keeps no byte of the answer.
+filter-links = ["link-sets"]
+# `set-reads`: the set of links an entity, or a write filter's entity, was declared on, read off
+# its row (`SessionEngine::entity_link_set`, `SessionEngine::write_filter_link_set`). Without it
+# the engine reads none back, as the port provides.
+set-reads = ["link-sets"]
+# `admission-retry`: a publish that states a bounded retry for links with no room (policy
+# `publisher-admission-retry`), as the tokio engine carries one out: the faces are offered the
+# frame without waiting, and when none took it the publisher waits with nothing of the session
+# held, has every link write what it owes, and offers it again to the faces that had no room.
+# Carried out where each face's legs are sent apart on a build that listens; every other arm, a
+# build without it and a session whose policy is off refuse a stated retry by name.
+admission-retry = ["wz-session-core/publish-statements", "tx-probe"]
+# `publish-target`: a publish addressed to one node (its options' target, `wz-session-core`'s
+# `publish-statements`), as the tokio engine honours one: it goes to the face whose peer is that
+# node alone, to no group and to no subscriber of the session, and a node no face reaches is sent
+# nothing. Without it the engine refuses such a publish by name, and its reach of a put keeps no
+# byte of a target, as the zenoh-pico preset builds it.
+publish-target = ["wz-session-core/publish-statements"]
+# `get-to-peer`: a get addressed to one node (its options' target, policy `targeted-query`), as the
+# tokio engine asks one: on the face whose peer is that node alone, of no group and of none of the
+# session's own queryables, and of nobody when no face reaches the node, the get then over with no
+# reply. Without it the engine refuses such a get by name and asks no link.
+get-to-peer = ["query"]
+# `link-peer`: each sample, query and reply a face's link carried names the node at the link's far
+# end, as its handshake named it (`wz-session-core`'s `link-peer`), read off the face as the
+# message is handed out. The form that steps its faces as tasks of one set (`wz_round`) hands its
+# messages out of the session's round, which keeps no face, and states none
+# (`LINK_PEER_CARRIED`). Without it no message names one and the views keep no byte of it, as the
+# zenoh-pico preset builds it.
+link-peer = ["wz-session-core/link-peer"]
 # The answering end of a peer's Interest on a link (`wz-session-core`'s `interest-answer`): what
 # the application registers after a peer asked is staged for that peer's face before each drain.
 # Neither `listen` nor `group` turns it on, as zenoh-pico's unicast session answers none
@@ -545,6 +585,17 @@ connectivity = [
     "wz-runtime-coop/connectivity",
     "wz-session-core/face-departures",
 ]
+# What a connectivity reader is told of one link beside its row
+# (`SessionEngine::face_link_facts_at`): which end opened it and whether the two ends have told
+# each other their declarations, read off what the face keeps of its link as it came up, and the
+# frames the link did not write, which its transmit half counts (`wz-session-core`'s
+# `link-loss-count`). The pico ABI's `link-facts`; without it the engine answers the port's
+# unstated facts.
+link-facts = [
+    "connectivity",
+    "wz-session-core/link-loss-count",
+    "wz-runtime-coop/link-loss-count",
+]
 # The process's table of engines (`RowClaim`, `EngineHandle`): a row for each session open at once,
 # which a holder that must not keep its session open reaches the engine through, and which an ABI's
 # pools hold to a count of sessions (`RowClaim::hold_to`). In a build with a reader of it: the
@@ -594,6 +645,15 @@ query = [
     "wz-session-core/codec-response",
     "wz-session-core/codec-response-final",
 ]
+# The closed key set (`wz-session-core`'s `key-set-closed`): the session's `key-set` policy is
+# honoured as its open resolved it, `closed` installing a gate over the catalogue the ABI hands the
+# engine before its open (`CoopEngine::hold_key_set`), or over no key, on the session's tables, each
+# face's replies and its own queryables' replies. Without it every gate is the build's.
+key-set-closed = ["wz-session-core/key-set-closed"]
+# What a link states apart from the session's (`OpenInput::link_settings`): the width each link and
+# each group offers and the origin it starts at, by the endpoint it is dialled to, taken on or joined
+# on (`docs/design/zext-link-settings.md`). Without it every link opens as the session's.
+link-settings = ["wz-runtime-coop/link-settings", "wz-session-core/link-settings"]
 # The key ids every node of a deployment shares (`CoopEngine::open_with_key_ids`): the session holds
 # the dictionary it is opened with, every link of it reads an id only the dictionary names, and a
 # key goes on the wire as the session's key-wire form says. Without it a session opened with a
@@ -630,6 +690,13 @@ resource-snapshot = [
 # the observers, the queue and the settling after each frame are not in the text.
 remote-declaration-watch = []
 declarations-synced-event = []
+# A hold of the links' transmit admission kept across the program's calls
+# (`SessionDrive::hold_transmit`), for a test that makes another thread's sends find every link
+# held. Kept where each link's send place is a lock of its own beside a read task (`threads` with
+# the host's value locks): a build of one thread has no other thread to hold the place against,
+# and the round's sends hold the session's lock, which no hold of the program may keep. Elsewhere
+# the drive answers the port's refusal.
+transmit-hold = []
 # The lend-only send (`wz-session-core`'s `tx-lend-only`): every frame is encoded into a slot the
 # link lends from the session's arena, and a send that finds every slot out is refused and counted
 # (`SessionLinkActions::tx_refusals`), never built on the heap. A SELECTOR, off by default, named by

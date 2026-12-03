@@ -24,6 +24,7 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use wz_capi_pico::app_transport::{
@@ -101,6 +102,10 @@ struct Pipe {
     drops: AtomicUsize,
     /// A send that found its pair gone.
     orphan_sends: AtomicUsize,
+    /// Set while a test cuts a pair and then tells each end how it went: a send that finds its
+    /// pair gone would block meanwhile, as a stack's does that has not heard its peer went, so no
+    /// send's answer ends a link before the test has said how it ended.
+    holding: AtomicBool,
     /// Set while the pipe refuses new dials.
     refusing: AtomicBool,
     /// Whether the dialling side's stream sends are answered partly and with would-blocks.
@@ -115,18 +120,17 @@ struct Pipe {
     refusals: Mutex<Vec<ZResult>>,
     /// The threads that tell a transport of a link a moment after the call that began it (a dial
     /// up, a stream writable again), which reach the transport through its slot.
-    later_threads: Mutex<Vec<std::thread::JoinHandle<()>>>,
+    later_threads: Mutex<Vec<JoinHandle<()>>>,
 }
 
 impl Pipe {
+    /// The loan of `side`'s transport, or null once the program dropped it, which every call
+    /// refuses by name.
     fn loan(&self, side: Side) -> *const zext_loaned_transport_t {
-        let raw = *self
-            .transports
-            .lock()
-            .unwrap()
-            .get(&side)
-            .expect("both transports are made before any session opens");
-        unsafe { zext_transport_loan(raw as *const zext_owned_transport_t) }
+        match self.transports.lock().unwrap().get(&side) {
+            Some(&raw) => unsafe { zext_transport_loan(raw as *const zext_owned_transport_t) },
+            None => std::ptr::null(),
+        }
     }
 
     /// Run `tell` on a thread of its own a moment from now, as a program's own thread reports a
@@ -141,9 +145,9 @@ impl Pipe {
     }
 
     /// Wait for every thread [`Self::later`] started: one still running when a transport's slot
-    /// is freed would loan the freed slot.
+    /// is freed would loan the freed slot. An event such a thread tells can make the session send
+    /// again, and that send can start another thread, so the set is taken until it stays empty.
     fn settle(&self) {
-        // An event told may bring a send that starts another, so until a look finds none.
         loop {
             let threads = std::mem::take(&mut *self.later_threads.lock().unwrap());
             if threads.is_empty() {
@@ -305,6 +309,9 @@ unsafe extern "C" fn on_send(
     }
     let Some(peer) = pipe.peer_of(ctx.side, link) else {
         pipe.orphan_sends.fetch_add(1, Ordering::SeqCst);
+        if pipe.holding.load(Ordering::SeqCst) {
+            return ZEXT_LINK_WOULD_BLOCK;
+        }
         return ZEXT_LINK_CLOSED;
     };
     // A datagram is handed over whole, with the address the other side knows this one by.
@@ -938,6 +945,42 @@ fn a_dial_the_program_refuses_fails_the_open_and_leaves_no_link() {
     });
 }
 
+/// The program drops its transport while one of its own threads is about to tell an event
+/// through it: the drop waits for that thread, whose event is refused by name, and a loan taken
+/// after the drop is null rather than the freed slot.
+#[test]
+fn a_transport_the_program_drops_waits_for_the_events_its_threads_still_tell() {
+    let _program = crate::programs::admit();
+    let pipe = Arc::new(Pipe::default());
+    let transport = make_transport(&pipe, Side::Dialling);
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let teller = Arc::clone(&told);
+    pipe.later(move |pipe| {
+        // A link closed since is refused by name; the event is then moot.
+        let code = unsafe {
+            zext_transport_event(pipe.loan(Side::Dialling), 42, ZEXT_LINK_EVENT_CONNECTED)
+        };
+        teller.lock().unwrap().push(code);
+    });
+    drop_transport(&pipe, transport);
+    assert_eq!(
+        told.lock().unwrap().as_slice(),
+        [ZEXT_ERR_LINK_UNKNOWN],
+        "the thread told its event before the transport went"
+    );
+    assert!(
+        pipe.later_threads.lock().unwrap().is_empty(),
+        "no thread is left"
+    );
+    assert!(
+        pipe.loan(Side::Dialling).is_null(),
+        "a dropped transport lends nothing"
+    );
+    wait_until("the transport to drop", Duration::from_secs(10), || {
+        pipe.drops.load(Ordering::SeqCst) == 1
+    });
+}
+
 #[test]
 fn the_programs_calls_are_refused_by_name() {
     let _program = crate::programs::admit();
@@ -1361,7 +1404,15 @@ fn a_two_member_group_carries_a_put_and_a_get() {
 /// question is answered with none. The listener reads the answer from the tokens its tables hold,
 /// with no second record of them, so a session that answered from an empty record turns the first
 /// assertion red.
-#[cfg(feature = "liveliness-get")]
+///
+/// Only a session that answers a peer's Interest on a unicast face has the case: the tokio engine,
+/// and the cooperative one built with `interest-answer`. Without it the cooperative engine answers
+/// none, as zenoh-pico's unicast session answers none, which the library's facts name
+/// (`BEYOND_PRESET_INTEREST_ANSWER`, `src/revision.rs`).
+#[cfg(all(
+    feature = "liveliness-get",
+    any(feature = "interest-answer", feature = "engine-tokio")
+))]
 mod living {
     use super::*;
     use wz_capi_pico::liveliness::{
@@ -1601,6 +1652,7 @@ mod link_cause {
             wait_for_peer(&dialler);
             let (dialler_told, mut dialler_links) = listen_links(&dialler);
             let (listener_told, mut listener_links) = listen_links(&listener);
+            pipe.holding.store(true, Ordering::SeqCst);
             let (link, peer) = {
                 let mut peers = pipe.peers.lock().unwrap();
                 let (&(_, link), &peer) = peers
@@ -1625,6 +1677,7 @@ mod link_cause {
                 zext_transport_event(pipe.loan(Side::Listening), peer, ZEXT_LINK_EVENT_CLOSED),
                 Z_OK
             );
+            pipe.holding.store(false, Ordering::SeqCst);
             wait_until_told(
                 "both ends to be told their link went",
                 Duration::from_secs(10),

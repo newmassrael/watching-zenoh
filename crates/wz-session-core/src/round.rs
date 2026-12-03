@@ -120,6 +120,9 @@ pub trait ReplyCall: RoundCall {
 pub enum DeclEventKind {
     /// A peer declared an entity.
     Declared,
+    /// A peer held a declaration when the watch was declared: told in the watch's catch-up, ahead
+    /// of every live event.
+    Initial,
     /// A peer retracted the entity it had declared.
     Undeclared,
     /// A peer has sent every declaration it held when its link came up.
@@ -137,7 +140,8 @@ pub struct DeclEvent<'a> {
     /// The id of the declaration, for a declaration and a retraction; how many events were lost,
     /// for a loss.
     pub id: u64,
-    /// The key of a declaration; empty for the others.
+    /// The key of a declaration, and of the declaration a retraction retracts where the peer's
+    /// table kept it; empty for the others.
     pub keyexpr: &'a str,
     /// The zenoh id of the peer it came from, as its link's handshake gave it, when it names one.
     pub peer: Option<&'a [u8]>,

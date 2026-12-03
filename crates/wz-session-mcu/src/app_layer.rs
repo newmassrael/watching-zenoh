@@ -473,9 +473,12 @@ where
         }
         mailbox.drain(|request, sink| match self.get(request, sink) {
             Ok(_) => Disposition::Asked,
-            // No free pending row now, or the session is between transports: both pass.
+            // No free pending row now, the session is between transports, or its link took
+            // nothing within the deadline: each passes.
             Err(GetError::Register(RegisterError::TableFull))
-            | Err(GetError::Send(SendWireError::TransportUnavailable)) => Disposition::Retry,
+            | Err(GetError::Send(SendWireError::TransportUnavailable | SendWireError::Expired)) => {
+                Disposition::Retry
+            }
             Err(_) => Disposition::Reject,
         });
     }

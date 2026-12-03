@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 #
 # The targets of the pico C ABI's own doors (`zext_*`, fuzz_targets/), against the library as
-# the release package builds it: `wz-capi-pico` in the build `configs/profiles/host-peer-ext.conf`
+# the release package builds it: `wz-capi-pico` in the build `configs/profiles/host-peer-ext-admin.conf`
 # resolves to. A package of its own so the features cargo unifies for it are that build's alone
 # (../README.md).
 #
@@ -88,6 +88,40 @@ link-admission = ["wz-capi-pico/link-admission"]
 accept-cookie = ["wz-capi-pico/accept-cookie"]
 face-send-places = ["wz-capi-pico/face-send-places"]
 concurrent-reads = ["wz-capi-pico/concurrent-reads"]
+callbacks-refused = ["wz-capi-pico/callbacks-refused"]
+get-to-peer = ["wz-capi-pico/get-to-peer"]
+redeclare = ["wz-capi-pico/redeclare"]
+config-drive = ["wz-capi-pico/config-drive"]
+session-step = ["wz-capi-pico/session-step"]
+tls-mbedtls = ["wz-capi-pico/tls-mbedtls"]
+link-tls = ["wz-capi-pico/link-tls"]
+segment-sender = ["wz-capi-pico/segment-sender"]
+resource-snapshot = ["wz-capi-pico/resource-snapshot"]
+supervision = ["wz-capi-pico/supervision"]
+event-ring = ["wz-capi-pico/event-ring"]
+clock-source = ["wz-capi-pico/clock-source"]
+get-options = ["wz-capi-pico/get-options"]
+link-peer = ["wz-capi-pico/link-peer"]
+open-declared = ["wz-capi-pico/open-declared"]
+link-facts = ["wz-capi-pico/link-facts"]
+session-memory = ["wz-capi-pico/session-memory"]
+object-pool-region = ["wz-capi-pico/object-pool-region"]
+object-pool = ["wz-capi-pico/object-pool"]
+token-state = ["wz-capi-pico/token-state"]
+key-set-closed = ["wz-capi-pico/key-set-closed"]
+placed-channels = ["wz-capi-pico/placed-channels"]
+locality-check = ["wz-capi-pico/locality-check"]
+encoding-parts = ["wz-capi-pico/encoding-parts"]
+publisher-settings = ["wz-capi-pico/publisher-settings"]
+publication-options = ["wz-capi-pico/publication-options"]
+link-event-cause = ["wz-capi-pico/link-event-cause"]
+switch-doors = ["wz-capi-pico/switch-doors"]
+publish-retry = ["wz-capi-pico/publish-retry"]
+keyexpr-on-links = ["wz-capi-pico/keyexpr-on-links"]
+matching-links = ["wz-capi-pico/matching-links"]
+link-set-reads = ["wz-capi-pico/link-set-reads"]
+entity-link-table = ["wz-capi-pico/entity-link-table"]
+link-settings = ["wz-capi-pico/link-settings"]
 
 [dependencies]
 libfuzzer-sys = "0.4.10"
@@ -132,6 +166,55 @@ bench = false
 [[bin]]
 name = "pico_payload"
 path = "fuzz_targets/pico_payload.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pico_stream_supervisor"
+path = "fuzz_targets/pico_stream_supervisor.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pico_node"
+path = "fuzz_targets/pico_node.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pico_statements"
+path = "fuzz_targets/pico_statements.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pico_session"
+path = "fuzz_targets/pico_session.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pico_replies"
+path = "fuzz_targets/pico_replies.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pico_tls"
+path = "fuzz_targets/pico_tls.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pico_links"
+path = "fuzz_targets/pico_links.rs"
 test = false
 doc = false
 bench = false

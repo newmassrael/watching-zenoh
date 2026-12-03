@@ -230,13 +230,15 @@ pub enum DriverLoopOutcome {
     #[cfg(feature = "codec-init-body")]
     InitRegionRejected,
     /// A handshake message (an Init or an Open) arrived in a handshake step that awaits another
-    /// one, and the session's `handshake-stray-message` is `fail`: the attempt ends with
-    /// `framing.error` and so a Close(INVALID), as upstream's establishment ends on any message
-    /// but the one it reads next.
+    /// one, or the OpenSyn an acceptor awaits arrived with a cookie it refuses, and the session's
+    /// `handshake-stray-message` is `fail`: the attempt ends with `framing.error` and so a
+    /// Close(INVALID), as upstream's establishment ends on any message but the one it reads next
+    /// and its acceptor on an unknown cookie.
     #[cfg(any(feature = "codec-init-body", feature = "codec-open-body"))]
     HandshakeStrayRejected,
-    /// The same message under `handshake-stray-message = ignore`: dropped before it is admitted
-    /// or merged, and the step goes on waiting for its own message under the deadline it had.
+    /// The same message under `handshake-stray-message = ignore` (or `ignore-and-replay`, for a
+    /// message that repeats no answered step): dropped before it is admitted or merged, and the
+    /// step goes on waiting for its own message under the deadline it had.
     #[cfg(any(feature = "codec-init-body", feature = "codec-open-body"))]
     HandshakeStrayIgnored,
     /// Under `handshake-stray-message = ignore-and-replay`, the peer repeated the step this

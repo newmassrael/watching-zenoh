@@ -269,12 +269,16 @@ fn a_failure_carries_the_cause_its_socket_names_and_the_other_flow_is_refused() 
     assert_eq!(
         stream.write(b""),
         Err(SocketFault {
-            lost: Some(LostCause::OsError(7))
+            lost: Some(LostCause::OsError(7)),
+            no_room: false,
         })
     );
     assert_eq!(
         datagram.send_to(at(1), b""),
-        Err(SocketFault { lost: None })
+        Err(SocketFault {
+            lost: None,
+            no_room: false,
+        })
     );
     journal.borrow_mut().clear();
 
