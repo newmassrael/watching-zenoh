@@ -623,7 +623,7 @@ static void pt_wake(struct pt_link *l) {
 
 // Hand `len` bytes of `l` in; past the receive bound, wait for the transport's drained (or a 10 ms tick,
 // as a program that gives no drained would retry) and hand the same bytes in again. A call longer than the
-// link can ever hold is refused with Z_EINVAL and takes nothing (zext.h, THE RECEIVE BOUND): the bound is
+// link can ever hold is refused with Z_EINVAL and takes nothing (zext/transport.h, THE RECEIVE BOUND): the bound is
 // the build's APP_LINK_QUEUE_BYTES, 2050 bytes in zenoh-pico's preset, which no call tells the program, so
 // the bytes go again in calls of half the length, and the link keeps the length that was taken. 0 while the
 // link lives; -1 when it is closing, or when the transport refused the bytes otherwise, which is said.

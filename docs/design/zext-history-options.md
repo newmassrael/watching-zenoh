@@ -38,7 +38,7 @@ overflow policy, and to read one session's history stamps from a clock the progr
 
 ## 3. The doors (for review)
 
-All are in `zext.h`, section "an advanced publisher's history", in a library built with the
+All are in `zext/memory.h`, section "an advanced publisher's history", in a library built with the
 `advanced` capability. The publisher door is declared where the drop-in header has
 `Z_FEATURE_ADVANCED_PUBLICATION`, the subscriber door where it has
 `Z_FEATURE_ADVANCED_SUBSCRIPTION`.

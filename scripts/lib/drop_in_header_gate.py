@@ -24,7 +24,8 @@ UPSTREAM  the functions zenoh-pico's own header declares at the pinned source
           needed, and the header is read under three configurations whose union is the set:
           upstream's defaults, every switch on, and every switch on but single-threaded (the
           thread switch changes which functions exist rather than adding some).
-EXT       the functions `crates/wz-capi-core/include/zext.h` declares, every one `zext_*`.
+EXT       the functions `crates/wz-capi-core/include/zext.h` declares through the `zext/`
+          headers it includes (`ext_headers`), every one `zext_*`.
 
 A switch whose header needs a library the pinned source does not carry is left off in the
 all-on configuration, and is listed with the reason. The list is held too: a switch on it that
@@ -136,6 +137,12 @@ def upstream_functions(pico: pathlib.Path) -> tuple[set[str], list[str]]:
     return out, findings
 
 
+def ext_headers(ext: pathlib.Path) -> list[pathlib.Path]:
+    """The files that declare wz's doors: `ext` (`zext.h`) and the headers of the `zext/` directory
+    beside it, which `ext` includes, in name order after it."""
+    return [ext, *sorted((ext.parent / "zext").glob("*.h"))]
+
+
 def check(pico: pathlib.Path, drop_in: pathlib.Path, ext: pathlib.Path) -> list[str]:
     if shutil.which("cc") is None:
         return ["no `cc` on PATH: the headers cannot be preprocessed, and nothing here was read"]
@@ -236,6 +243,15 @@ def cmd_selftest() -> int:
         ext.write_text("int wz_watch(void);\n", encoding="utf-8")
         expect("a function in zext.h without the prefix is a finding",
                any("not zext_*" in f for f in findings(clean)))
+        (root / "zext").mkdir()
+        (root / "zext" / "doors.h").write_text("int wz_split(void);\n", encoding="utf-8")
+        ext.write_text('#include "zext/doors.h"\nint zext_watch(void);\n', encoding="utf-8")
+        expect("a function a zext/ header declares, which zext.h includes, is read as zext.h's",
+               any("wz_split" in f and "not zext_*" in f for f in findings(clean)))
+        expect("the extension headers are zext.h and then the zext/ headers in name order",
+               ext_headers(ext) == [ext, root / "zext" / "doors.h"])
+        (root / "zext" / "doors.h").unlink()
+        (root / "zext").rmdir()
         ext.write_text("int zext_watch(void);\n", encoding="utf-8")
         (pico / "include" / "zenoh-pico.h").write_text(
             (pico / "include" / "zenoh-pico.h").read_text().replace('#include "mbedtls/ssl.h"\n', ""),

@@ -24,7 +24,8 @@ than the tree does:
   `Z_FEATURE_*` switches of zenoh-pico's CMake (`upstream_switch_map.pico_switches`), each with its
   default. The example and test rows are exactly the programs of those directories (the tests'
   with the C++ programs of `tests/cpp`). The door rows
-  claim every `zext_*` function `zext.h` declares, every `#if` arm kept.
+  claim every `zext_*` function `zext.h` declares through the `zext/` headers it includes, every
+  `#if` arm kept.
 * LANES. Every source file and workflow job a lane names exists, every program pattern matches a
   file, and `release form` is `yes` exactly when the host is Windows, the form `nostd` and the
   profile `host-peer-ext-admin`.
@@ -463,7 +464,7 @@ def populations(root: pathlib.Path, pico: pathlib.Path, ext: pathlib.Path) -> tu
                            and set(row.get("upstream_absent_on", [])) & windows},
         "examples": examples,
         "tests": tests,
-        "ext": ext_doors(ext.read_text(encoding="utf-8")),
+        "ext": ext_doors("\n".join(p.read_text(encoding="utf-8") for p in dig.ext_headers(ext))),
     }, findings
 
 

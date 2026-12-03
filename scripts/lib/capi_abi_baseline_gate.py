@@ -7,9 +7,10 @@ registered the debt this gate answers.
 Design: docs/design/capi-abi-baseline.md. What a C program compiled against the shipped headers
 depends on -- the prototypes of the functions it calls, the layouts of the types it allocates or
 passes, the values it compiles in -- is read from DWARF of a probe object: the shipped headers
-(zenoh-pico.h through the config.h of the library's arm, and zext.h) compiled by each target's C
-compiler with -g. No fact is parsed out of header text, because a header's layout is not in its
-text: it is a compiler's reading of the text for one data model.
+(zenoh-pico.h through the config.h of the library's arm, and zext.h with the zext/ headers it
+includes) compiled by each target's C compiler with -g. No fact is parsed out of header text,
+because a header's layout is not in its text: it is a compiler's reading of the text for one data
+model.
 
     --check              compare every arm and target with its baseline, and read each arm's C++
                          linkage (also with no argument)
@@ -32,8 +33,9 @@ allocates the public type allocates it too. A pointer freezes only its pointee's
 
 ADDITIONS: a new function, type or macro; an enumerator added to an enum the baseline lists as
 open; a member appended to a sized struct (its first member, at offset 0, is struct_size); the
-interface minor (ZEXT_INTERFACE_MINOR) raised, which zext.h moves when a function or a field is
-added (its major moves when one changes meaning or goes, so a change of the major is a break).
+interface minor (ZEXT_INTERFACE_MINOR) raised, which zext/version.h moves when a function or a
+field is added (its major moves when one changes meaning or goes, so a change of the major is a
+break).
 BREAKS: everything else that differs.
 
 --write refuses additions unless WZ_CAPI_PICO_ABI_REVISION has moved past the revision the baseline
@@ -64,9 +66,10 @@ exported was never linkable, so a frozen baseline may lose it when all three of 
      prototype, member, enumerator or macro changed, so nothing that is still declared held such
      a type by value and only the removed functions can have brought it in. A public type that
      goes, or any type whose definition changes, is still a break;
-  2. zext.h still declares each removed function, only under #if blocks that name capability macros
+  2. the extension headers (zext.h and the zext/ headers it includes) still declare each removed
+     function, only under #if blocks of the file that declares it that name capability macros
      (WZ_FEATURE_*, Z_FEATURE_*) and nothing else, and the arm's own config.h turns them off: the
-     declaration is not in zext.h preprocessed with that config.h for that target;
+     declaration is not in those headers preprocessed with that config.h for that target;
   3. --reason names why.
 The change is recorded in the baseline's changes as {"erratum": ERRATUM, "functions": [...]} with its
 reason, and "types": [...] when types left with the functions. Any other break of a frozen baseline
@@ -98,6 +101,7 @@ import tempfile
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts" / "lib"))
 from artifact_root import artifact  # noqa: E402
+import drop_in_header_gate as dig  # noqa: E402  the one list of the extension headers
 
 PICO_INCLUDE = ROOT / "vendor" / "zenoh-pico" / "include"
 EXT_INCLUDE = ROOT / "crates" / "wz-capi-core" / "include"
@@ -170,8 +174,8 @@ NOTATION_CHANGE = "format 2: notation"
 ERRATUM = "declared, never exported by this arm"
 REMOVED_RE = re.compile(r"function (\S+) removed")
 TYPE_REMOVED_RE = re.compile(r"type ([^:]+) removed")
-#: The interface version of zext.h's doors, which zext.h states above its two macros: "The major
-#: version moves when a function or a field changes meaning or goes, the minor when one is added".
+#: The interface version of zext.h's doors, which zext/version.h states above its two macros: "The
+#: major version moves when a function or a field changes meaning or goes, the minor when one is added".
 #: So a raised minor is an addition, and a lowered one, as any change of the major, is a break.
 INTERFACE_MINOR = "ZEXT_INTERFACE_MINOR"
 INT_MACRO_RE = re.compile(r"= (\d+)")
@@ -681,62 +685,89 @@ def capability_condition(condition: str) -> bool:
     return bool(names) and all(CAPABILITY_MACRO_RE.fullmatch(n) for n in names)
 
 
-def guard_proof(header: str, names: list[str], preprocess) -> dict[str, str | None]:
-    """For each function in 'names': None when 'header' declares it only under capability guards
-    that 'preprocess' (the header's text preprocessed as one arm and target read it) turns off;
-    otherwise why not. A marker line is put before each declaration, so the preprocessor itself
-    says whether the declaration is in the arm's reading."""
-    lines = header.splitlines()
-    code = code_of(lines)
+def guard_proof(headers: dict[str, str], names: list[str], preprocess) -> dict[str, str | None]:
+    """For each function in 'names': None when the file of 'headers' (each header's text by its
+    path under the include directory) that declares it declares it only under capability guards
+    that 'preprocess' (the headers, as marked, preprocessed as one arm and target read them) turns
+    off; otherwise why not. A marker line is put before each declaration, in the file that holds
+    it, so the preprocessor itself says whether the declaration is in the arm's reading."""
+    codes = {path: code_of(text.splitlines()) for path, text in headers.items()}
     proof: dict[str, str | None] = {}
-    marks: dict[int, str] = {}
+    marks: dict[str, dict[int, str]] = {}
     for name in names:
-        at = next((i for i, c in enumerate(code) if not c.lstrip().startswith("#")
-                   and re.search(rf"\b{re.escape(name)}\s*\(", c)), None)
-        if at is None:
+        found = next(((path, i) for path, code in codes.items() for i, c in enumerate(code)
+                      if not c.lstrip().startswith("#") and re.search(rf"\b{re.escape(name)}\s*\(", c)),
+                     None)
+        if found is None:
             proof[name] = "the headers declare no such function"
             continue
-        conditions = enclosing_conditions(code, at)
+        path, at = found
+        conditions = enclosing_conditions(codes[path], at)
         other = [c for c in conditions if not capability_condition(c)]
         if not conditions:
             proof[name] = "declared under no guard"
         elif other:
             proof[name] = f"declared under #if {other[0]}, which names more than capability macros"
         else:
-            marks[at] = name
+            marks.setdefault(path, {})[at] = name
     if marks:
-        marked = []
-        for i, line in enumerate(lines):
-            if i in marks:
-                marked.append(ERRATUM_MARK + marks[i])
-            marked.append(line)
-        seen = set(re.findall(ERRATUM_MARK + r"(\w+)", preprocess("\n".join(marked) + "\n")))
-        for at, name in marks.items():
-            proof[name] = (f"the arm's config.h turns its guard on: "
-                           f"{' && '.join(enclosing_conditions(code, at))}" if name in seen else None)
+        marked = {}
+        for path, text in headers.items():
+            at_names = marks.get(path)
+            if not at_names:
+                marked[path] = text
+                continue
+            lines = []
+            for i, line in enumerate(text.splitlines()):
+                if i in at_names:
+                    lines.append(ERRATUM_MARK + at_names[i])
+                lines.append(line)
+            marked[path] = "\n".join(lines) + "\n"
+        seen = set(re.findall(ERRATUM_MARK + r"(\w+)", preprocess(marked)))
+        for path, at_names in marks.items():
+            for at, name in at_names.items():
+                proof[name] = (f"the arm's config.h turns its guard on: "
+                               f"{' && '.join(enclosing_conditions(codes[path], at))}"
+                               if name in seen else None)
     return proof
+
+
+def ext_headers() -> dict[str, str]:
+    """The text of each extension header a program includes, by its path under EXT_INCLUDE: zext.h
+    and the zext/ headers it includes (drop_in_header_gate.ext_headers)."""
+    return {p.relative_to(EXT_INCLUDE).as_posix(): p.read_text(encoding="utf-8")
+            for p in dig.ext_headers(EXT_INCLUDE / "zext.h")}
 
 
 def preprocessed(work: pathlib.Path, target_flags: list[str], flags: list[str]) -> str:
     return run([ZIG, "cc", *target_flags, "-E", "-P", *flags, "probe_head.c"], work)
 
 
+def write_tree(root: pathlib.Path, files: dict[str, str]) -> None:
+    """Each of 'files' (text by relative path) written under 'root'."""
+    for rel, text in files.items():
+        dest = root / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(text, encoding="utf-8")
+
+
 def guard_prover(arm_header: str, target: str, why_not: str | None):
-    """The guard proof of the shipped zext.h for one arm and target: the arm's config.h and the
-    target's platform, as the probe reads them, with the marked copy of zext.h ahead of the shipped
-    one on the include path. Without the pinned compiler it raises Unjudged."""
+    """The guard proof of the shipped extension headers for one arm and target: the arm's config.h
+    and the target's platform, as the probe reads them, with the marked copies of zext.h and of the
+    zext/ headers ahead of the shipped ones on the include path, so each include among them
+    resolves to a marked copy. Without the pinned compiler it raises Unjudged."""
     def prove(names: list[str]) -> dict[str, str | None]:
         if why_not:
             raise Unjudged(why_not)
 
-        def preprocess(marked: str) -> str:
+        def preprocess(marked: dict[str, str]) -> str:
             with tempfile.TemporaryDirectory() as tmp:
                 work = pathlib.Path(tmp)
                 includes, _ = stage(work, arm_header, target)
-                (work / "overlay" / "zext.h").write_text(marked, encoding="utf-8")
+                write_tree(work / "overlay", marked)
                 return preprocessed(work, TARGETS[target]["flags"], ["-std=gnu11", *includes])
 
-        return guard_proof((EXT_INCLUDE / "zext.h").read_text(encoding="utf-8"), names, preprocess)
+        return guard_proof(ext_headers(), names, preprocess)
     return prove
 
 
@@ -1294,16 +1325,16 @@ def selftest_facts(header: str) -> dict:
         return probe_in(work, TARGETS["x86_64-linux-gnu"]["flags"], [], [str(work.resolve())])
 
 
-def selftest_prover(header: str):
+def selftest_prover(header: str, included: dict[str, str] | None = None):
     """The guard proof of a fixture header, preprocessed as it is: its own first lines are the
-    arm's config.h."""
+    arm's config.h. 'included' holds the headers it includes, by their path beside it."""
     def prove(names: list[str]) -> dict[str, str | None]:
-        def preprocess(marked: str) -> str:
+        def preprocess(marked: dict[str, str]) -> str:
             with tempfile.TemporaryDirectory() as tmp:
                 work = pathlib.Path(tmp)
-                (work / "probe_head.c").write_text(marked, encoding="utf-8")
+                write_tree(work, marked)
                 return preprocessed(work, TARGETS["x86_64-linux-gnu"]["flags"], [])
-        return guard_proof(header, names, preprocess)
+        return guard_proof({"probe_head.c": header, **(included or {})}, names, preprocess)
     return prove
 
 
@@ -1336,6 +1367,9 @@ def cmd_selftest() -> int:
                       "#endif"])
     expect("a declaration's guards are read without the include guard, an #else as its #if false",
            enclosing_conditions(nested, 6) == ["!(defined(A) && A == 1)"])
+    expect("a header in a directory under a shipped include directory is shipped, a sibling tree not",
+           in_shipped("/w/include/zext/errors.h", ["/w/include"])
+           and not in_shipped("/w/include2/zext.h", ["/w/include"]))
     expect("a guard of capability macros alone is a capability guard, any other name is not",
            capability_condition("defined(WZ_FEATURE_X) && WZ_FEATURE_X == 1 && Z_FEATURE_Q == 1")
            and not capability_condition("!(defined(A) && A == 1)")
@@ -1408,6 +1442,17 @@ def cmd_selftest() -> int:
     expect("a committed erratum is judged by the same guards",
            judge_history(gated, dropped, prove=selftest_prover(SELFTEST_GUARDED)) == []
            and judge_history(gated, dropped, prove=selftest_prover(GATED_ON + SELFTEST_GUARDED)) != [])
+    split = {"zext/doors.h": "#ifndef INCLUDE_ZEXT_DOORS_H\n#define INCLUDE_ZEXT_DOORS_H\n"
+                             + SELFTEST_GUARDED.removeprefix(SELFTEST_INCLUDES) + "#endif\n"}
+    umbrella = SELFTEST_INCLUDES + '#include "zext/doors.h"\n'
+    expect("a function a header of the umbrella's declares is proven by that header's guard",
+           selftest_prover(umbrella, split)(["z_gated", "z_kept", "z_other", "z_none"])
+           == {"z_gated": None, "z_kept": "declared under no guard",
+               "z_other": ("declared under #if defined(Z_OTHER_SWITCH), which names more than "
+                           "capability macros"),
+               "z_none": "the headers declare no such function"}
+           and selftest_prover(GATED_ON + umbrella, split)(["z_gated"])["z_gated"]
+           == "the arm's config.h turns its guard on: defined(WZ_FEATURE_GATED) && WZ_FEATURE_GATED == 1")
     held_on, why = judge_write(None, selftest_facts(GATED_ON + SELFTEST_HELD), 1, None)
     held_on["frozen"] = True
     held_off, why = judge_write(held_on, selftest_facts(SELFTEST_HELD), 1, "fixture",
