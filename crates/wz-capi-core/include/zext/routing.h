@@ -665,12 +665,12 @@ typedef void (ZEXT_CALL *zext_pfn_keyexpr_options_default_t)(
 typedef z_result_t (ZEXT_CALL *zext_pfn_declare_keyexpr_t)(
     const z_loaned_session_t *session, z_owned_keyexpr_t *declared,
     const z_loaned_keyexpr_t *keyexpr, const zext_keyexpr_options_t *ext);
-typedef z_result_t (ZEXT_CALL *zext_pfn_config_key_set_t)(
+typedef z_result_t (ZEXT_CALL *zext_pfn_config_set_key_set_t)(
     z_loaned_config_t *config, const zext_key_set_t *set);
-typedef z_result_t (ZEXT_CALL *zext_pfn_liveliness_token_state_t)(
+typedef z_result_t (ZEXT_CALL *zext_pfn_liveliness_token_get_state_t)(
     const z_loaned_liveliness_token_t *token,
     zext_liveliness_token_state_t *out);
-typedef z_result_t (ZEXT_CALL *zext_pfn_redeclare_t)(
+typedef z_result_t (ZEXT_CALL *zext_pfn_session_redeclare_t)(
     const z_loaned_session_t *session);
 typedef z_result_t (ZEXT_CALL *zext_pfn_subscriber_redeclare_t)(
     const z_loaned_subscriber_t *subscriber);
@@ -678,10 +678,10 @@ typedef z_result_t (ZEXT_CALL *zext_pfn_queryable_redeclare_t)(
     const z_loaned_queryable_t *queryable);
 typedef z_result_t (ZEXT_CALL *zext_pfn_liveliness_token_redeclare_t)(
     const z_loaned_liveliness_token_t *token);
-typedef z_result_t (ZEXT_CALL *zext_pfn_config_key_ids_t)(
+typedef z_result_t (ZEXT_CALL *zext_pfn_config_set_key_ids_t)(
     z_loaned_config_t *config, const uint16_t *ids, const char *const *keys,
     size_t count);
-typedef z_result_t (ZEXT_CALL *zext_pfn_config_key_wire_form_for_t)(
+typedef z_result_t (ZEXT_CALL *zext_pfn_config_set_key_wire_form_t)(
     z_loaned_config_t *config, const char *locator, const char *form);
 
 /* The doors that name zenoh-pico's liveliness types. */
