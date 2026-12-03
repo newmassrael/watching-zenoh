@@ -6086,6 +6086,35 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         planes: &[],
         carries: SELECTOR_FIELDS_R1_CARRIES,
     },
+    // THE CAPTURE INTERFACES JOIN THE LANGUAGE, and no key moves on either
+    // document.
+    //
+    // * The verdict (14): two fixed fields arrive, last in the table's order:
+    //   `iface`, whether any interface the row's direction was read off has the
+    //   name, with `==`, `!=` and `in`, and `iface.all`, whether every one
+    //   has, with `==` and `!=`. A selector that names one reads `ok:true`, the
+    //   unknown-field refusal may offer them among its nearest names, and
+    //   `iface.all in {...}` is refused at the operator.
+    // * The field list (10) carries both under `fields` with their operators
+    //   and no `words`.
+    DocumentShape {
+        document: SELECTOR_DIAGNOSE,
+        revision: 14,
+        keys: SELECTOR_DIAGNOSE_R7_KEYS,
+        retiring: &[],
+        families: SELECTOR_DIAGNOSE_R7_FAMILIES,
+        planes: &[],
+        carries: SELECTOR_DIAGNOSE_R7_CARRIES,
+    },
+    DocumentShape {
+        document: SELECTOR_FIELDS,
+        revision: 10,
+        keys: SELECTOR_FIELDS_R5_KEYS,
+        retiring: &[],
+        families: SELECTOR_FIELDS_R1_FAMILIES,
+        planes: &[],
+        carries: SELECTOR_FIELDS_R1_CARRIES,
+    },
 ];
 
 // The key sets below are MEASURED, never transcribed: each was printed by the
@@ -61878,7 +61907,9 @@ mod tests {
             // To 12 when `zids` and `session` joined, and `time` and the
             // intervals began to read dates, clock times and units.
             // To 13 when `time` began to read a zone rule after a time.
-            (SELECTOR_DIAGNOSE, 13),
+            // To 14 when `iface` and `iface.all`, the capture interfaces,
+            // joined.
+            (SELECTOR_DIAGNOSE, 14),
             // The node names of a selector resolved to the zids a caller's
             // table gives them.
             // To 2 when the rule binder's three refusals joined.
@@ -61894,7 +61925,9 @@ mod tests {
             // To 8 when `zids` and `session`, the two ends, joined.
             // To 9 when an omitted `queryable_info` began to be shown as its
             // default, with `from_default`.
-            (SELECTOR_FIELDS, 9),
+            // To 10 when `iface` and `iface.all`, the capture interfaces,
+            // joined.
+            (SELECTOR_FIELDS, 10),
             // To 2 when the success branch named the kind each line was read
             // as and a refused key named its chunk, byte and reason.
             // To 3 when a line could be a `.proto` file, `schema_file`.

@@ -599,12 +599,17 @@ OPTIONS:
                         zid == cbf383be
                         value contains \"temp=\"    value == 0x00ff
                         node == \"front camera\"
+                        iface == eth0         iface.all != wlan0
                       joined with and / or / not and parentheses. `value` is
                       the payload as the publisher put it (a quoted text, with
                       \\\" \\\\ and \\xNN escapes, or 0x and whole bytes); a record
                       whose payload cannot be told is UNDECIDED, never a
                       non-match. A `node` is a name, resolved to the zid it
-                      stands for by --node-names. A zid is written as the
+                      stands for by --node-names. `iface` is any capture
+                      interface the record's direction was read off, by the
+                      name the capture gives it, and `iface.all` every one;
+                      an interface the capture does not name leaves it
+                      UNDECIDED. A zid is written as the
                       nodes plane prints it, whole or as a prefix of eight
                       digits or more; a prefix that begins two nodes of the
                       capture is named in the report and judges nothing. The

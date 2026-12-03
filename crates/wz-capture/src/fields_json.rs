@@ -8181,7 +8181,7 @@ impl RowJudgement {
         grouping: &crate::node::SessionGrouping,
         map: Option<&crate::payload::formats::FormatMap<'_>>,
     ) -> Self {
-        let resolved = filter.resolved_against(grouping.named_zids());
+        let resolved = grouping.resolve(filter);
         if resolved.is_ambiguous() {
             return Self {
                 walk: None,

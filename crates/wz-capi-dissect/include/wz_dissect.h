@@ -2721,6 +2721,8 @@ int wz_dissect_pcap_census_bounded(const unsigned char *bytes, size_t len,
  *   row          an integer, the row's place, from 0         == != < <= > >=
  *   zids         either end's zid, or a prefix of it         == !=
  *   session      the two ends' zids, a/b, either order       == !=
+ *   iface        an interface name, any of the row's         == !=
+ *   iface.all    an interface name, every one of the row's   == !=
  *
  * THE END-TO-END JUDGE'S VERDICT. A Push carrying a put under a key a profile
  * rule covers is a FRAME, and so (since field-document revision 66, selection
@@ -2850,6 +2852,26 @@ int wz_dissect_pcap_census_bounded(const unsigned char *bytes, size_t len,
  * unknown the answer is UNDECIDED unless the other end settles it (`zids == X`
  * is `yes` when the known end is X, `session == X/Y` is `no` when the known
  * end is neither), and `!=` and `not` are undecided with it, as for `zid`.
+ *
+ * (selector_diagnose revision 14, selector_fields revision 10) THE CAPTURE
+ * INTERFACES. `iface == eth0` is `yes` on a row when ANY interface the row's
+ * direction of its flow was read off is named eth0, by the name the capture's
+ * interface descriptions give it (the field document's `capture_interfaces`
+ * names the ids the flow's `network.interface_ids` lists); `iface.all ==
+ * eth0` asks whether EVERY one is. `!=` is the negation of each, as for
+ * `addr`: `iface != eth0` is `no` on every row with eth0 among its
+ * interfaces. `iface in {eth0, eth1}` is any of the names, and `iface.all`
+ * takes no list. A name is compared byte for byte; quote one that is not a
+ * word. An interface the capture cannot name leaves a row UNDECIDED where it
+ * could change the answer, and `!=` and `not` with it: a description that
+ * states no name, an id two sections of the file name differently (a flow
+ * keeps the id and not the section), a direction read off more interfaces
+ * than a flow keeps (four, `ids_more`), a classic pcap or a file with no
+ * descriptions, and a serial line. An interface that is named decides where
+ * it can: `iface == eth0` is `yes` on a row read off eth0 and off an
+ * unnamed interface. The names are read against the capture as it is when the
+ * door is called, and a door that keeps a memory between calls begins it again
+ * when a direction gains an interface or a section names an id again.
  *
  * `value` compares the application payload of a Put, a Reply or an Err as the
  * publisher put it: after the transport has decompressed and reassembled the
@@ -4375,7 +4397,7 @@ int wz_dissect_selector_term(const char *node, int verb, const char *selector,
  * this BUILD's, not a capture's), returns WZ_DISSECT_OK and a string you free
  * with wz_dissect_string_free:
  *
- *     {"document":{"name":"selector_fields","revision":9},
+ *     {"document":{"name":"selector_fields","revision":10},
  *      "matches":true,
  *      "fields":[{"name":"key","operators":["==","!=","in","contains","matches"]},
  *                {"name":"dir","operators":["==","!=","in"],"words":["a","b"]},
