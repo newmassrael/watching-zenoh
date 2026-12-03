@@ -1847,15 +1847,20 @@ mod stalled_link {
                 Err(FanoutError::HeldConduit),
                 "a put by options is told"
             );
-            // Where each face keeps its own send place the put takes the session, which is free,
-            // and that take answers a bare put the session's own subscriber wants not plain; its
-            // caller's put by options is then the one dropped at the face's place. Where the
-            // session is the conduit the bare put is dropped before any take and answered once.
+            // Where the blocking put waits for its face's room with the session let go (each face
+            // keeping its own send place, or the round probing each face, `waits_unheld`), the
+            // put takes the session, which is free, and that take answers a bare put the session's
+            // own subscriber wants not plain; its caller's put by options is then the one dropped
+            // at the face the waiting put holds. Where the blocking put waits under the session,
+            // the conduit, the bare put is dropped before any take and answered once.
             assert_eq!(
                 declared,
                 (
                     FilteredPut::Sent(Err(FanoutError::HeldConduit)),
-                    cfg!(wz_face_places)
+                    cfg!(any(
+                        wz_face_places,
+                        all(wz_round, feature = "listen", feature = "tx-probe")
+                    ))
                 ),
                 "a declared publisher's bare put is told"
             );

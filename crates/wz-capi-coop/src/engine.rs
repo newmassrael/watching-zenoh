@@ -4648,7 +4648,7 @@ impl LinkLeg<'_> {
             // without any wait; one that waits under the session asks for a slot without one, and
             // waits for room its link's stack answers as its own send waits.
             #[cfg(wz_round)]
-            let probed = if waits_unheld(send, meta) {
+            let probed = if waits_unheld(send, self.meta) {
                 actions.probe_push_qos(key, parts, send)
             } else {
                 actions.try_send_push_qos(key, parts, send)
@@ -9421,10 +9421,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         self.engine.transport.links.links_moved(&self.session.faces);
         // The connections that arrived come first, so their handshakes are moved on in this pass.
         #[cfg(feature = "listen")]
-        self.accept_links(last)?;
+        self.accept_links(now_us, last)?;
         // A group whose link was lost is let go of, and joined again when its time comes.
         #[cfg(feature = "group")]
-        self.poll_groups(redial_ms);
+        self.poll_groups(redial_ms, now_us);
         #[cfg(not(feature = "group"))]
         let _ = redial_ms;
         // From the last face to the first: a face that is gone is removed, which moves none of the
@@ -10344,11 +10344,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         self.announce(DeclaredRow::of(handle), None, legs);
     }
 
-    /// Move each group on (`Self::upkeep_group`), where each group's session is a task of the
-    /// session's local set: the round's bookkeeping walks the face table for them.
+    /// Move each group on (`Self::upkeep_group`) at `now_us`, the step's reading of the clock,
+    /// where each group's session is a task of the session's local set: the round's bookkeeping
+    /// walks the face table for them.
     #[cfg(all(feature = "group", wz_round))]
-    fn poll_groups(&mut self, redial_ms: Option<u64>) {
-        let now_us = self.engine.clock.now_us();
+    fn poll_groups(&mut self, redial_ms: Option<u64>, now_us: u64) {
         for at in 0..self.session.faces.places() {
             self.upkeep_group(at, now_us, redial_ms);
         }
@@ -10622,10 +10622,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// (`Self::hold_ports_while_handshaking`). The ports whose time to be listened on again came
     /// are listened on first (`Self::listen_again`). A port whose open under way was refused is
     /// judged as the open judges one (`Self::port_refused`), held or not: `Err` when that ends
-    /// the session, the refusal in `last`.
+    /// the session, the refusal in `last`. `now_us` is the step's reading of the clock, which
+    /// the move of the faces after the ports shares.
     #[cfg(all(feature = "listen", wz_round))]
-    fn accept_links(&mut self, last: &mut Option<TransportRefusal>) -> Result<(), SessionEnds> {
-        let now_us = self.now_us();
+    fn accept_links(
+        &mut self,
+        now_us: u64,
+        last: &mut Option<TransportRefusal>,
+    ) -> Result<(), SessionEnds> {
         let mut judged = self.listen_again(now_us);
         let mut at = 0;
         while judged.is_ok() {
@@ -13993,6 +13997,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     #[cfg(all(test, feature = "std"))]
     pub(crate) fn clock_reads(&self) -> usize {
         self.core.lock().0.engine.clock_reads.get()
+    }
+
+    /// Leave the links unsettled and the step's bookkeeping owed, as a step that left a face
+    /// dialling or a port to ask leaves them (`Core::settle_ledger`): the next step moves the
+    /// links (`Core::move_links`). What a test of the cost of that move sets up. Under the lock,
+    /// uncounted as a take.
+    #[cfg(all(test, feature = "std", wz_round))]
+    pub(crate) fn unsettle_links(&self) {
+        let mut core = self.core.lock();
+        core.0.engine.links_settled = None;
+        core.0.engine.ledger.owe();
     }
 
     /// How often a put looked its write filter's row up since the open (`Self::filter_row`):
@@ -20896,7 +20911,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
                 .live_on_link(|core, tx| {
                     #[cfg(wz_round)]
                     if let Some(open) = window_open(step) {
-                        core.batching = open;
+                        core.engine.batching = open;
                     }
                     let links = core
                         .up_wires_at()

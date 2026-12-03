@@ -25,7 +25,6 @@
 //! after which the session tells the group it leaves.
 
 use core::cell::Cell;
-#[cfg(not(wz_round))]
 use core::cell::RefCell;
 use core::net::SocketAddr;
 

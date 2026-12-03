@@ -1962,6 +1962,37 @@ fn a_read_step_reads_the_clock_once_and_takes_the_session_for_its_wait_and_its_s
     );
 }
 
+/// A read step that moves the session's links reads the clock once, as one that leaves them
+/// settled does: the ports listened on again and the connections taken off them, each group and
+/// each face are moved at the step's one reading, which a build that listens or joins groups
+/// shares with the rest of the step as any other does. The links are left unsettled before the
+/// read, as a step that left a face dialling leaves them, so the read's step moves them; the
+/// CONTROL is that one move. Turned red by a move that reads the clock again for the ports
+/// (`Core::accept_links` reading its own) or for the groups (`Core::poll_groups`, whose own
+/// reading no count sees but which the step's would replace).
+#[cfg(wz_round)]
+#[test]
+fn a_read_step_that_moves_the_links_reads_the_clock_once() {
+    let router = Router::start(CatchAll::None);
+    let engine = open(&router);
+    until(&engine, "the declarations to be told", || {
+        engine.declarations_synced()
+    });
+    engine.unsettle_links();
+    let (reads, polls) = (engine.clock_reads(), engine.link_polls());
+    let _ = SessionDrive::read(&*engine, false);
+    assert_eq!(
+        engine.link_polls() - polls,
+        1,
+        "CONTROL: the read's step moved the links"
+    );
+    assert_eq!(
+        engine.clock_reads() - reads,
+        1,
+        "one reading for the step and its move of the links"
+    );
+}
+
 /// The session's step ends a chain of its one reassembly Router once the chain is past its
 /// deadline, though no link's receive sweeps it, and not before: a step at once leaves a chain
 /// staged now on the Router's epoch open, as one measured on another epoch would not be. The
