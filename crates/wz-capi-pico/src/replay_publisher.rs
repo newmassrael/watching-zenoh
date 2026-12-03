@@ -224,6 +224,16 @@ impl Default for zext_replay_serve_options_t {
     }
 }
 
+impl zext_replay_serve_options_t {
+    /// Whether every reserved byte is zero, as the program must leave it.
+    fn reserved_zero(&self) -> bool {
+        self.reserved_size
+            .iter()
+            .chain(&self.reserved_tail)
+            .all(|byte| *byte == 0)
+    }
+}
+
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are the defaults.
 unsafe impl crate::sized_in::SizedIn for zext_replay_serve_options_t {
     const BASE: usize = core::mem::size_of::<Self>();
@@ -854,7 +864,8 @@ pub unsafe extern "C" fn zext_replay_serve_options_default(
 ///
 /// `refusal` may be null; when it is not, it holds the gravestone on success and the reason on
 /// `_Z_ERR_CONFIG_INVALID_VALUE`. Returns `Z_ERR_NULL` for a null cache, keyexpr or suffix, the
-/// gravestone, or under `segmented` null options, profile or values; `Z_EINVAL` for a suffix or
+/// gravestone, or under `segmented` null options, profile or values; `ZEXT_ERR_UNSUPPORTED` under
+/// `segmented` for a reserved byte of `options` set; `Z_EINVAL` for a suffix or
 /// text that is not UTF-8, a cache that serves already, or a chunk size of 0 under `segmented`;
 /// `Z_EINVAL` for a suffixed key the session's outbound key gate refuses (its
 /// `outbound-key-canon` on), and for one that is not a key expression; `_Z_ERR_CONFIG_INVALID_VALUE`
@@ -905,6 +916,9 @@ pub unsafe extern "C" fn zext_replay_publisher_serve(
                 Ok(options) => options,
                 Err(code) => return code,
             };
+            if !options.reserved_zero() {
+                return ZEXT_ERR_UNSUPPORTED;
+            }
             if options.segment_profile.is_null() || options.segment_values.is_null() {
                 return Z_ERR_NULL;
             }
@@ -1088,6 +1102,24 @@ pub unsafe extern "C" fn zext_internal_replay_publisher_check(
 
 #[cfg(test)]
 mod tests {
+
+    /// Every reserved byte this target has is seen set, and the defaults' as zero, so the serving
+    /// door refuses options with one set. Turned red by a check that leaves `reserved_size` or
+    /// `reserved_tail` unread.
+    #[test]
+    fn a_reserved_byte_set_is_seen() {
+        let defaults = zext_replay_serve_options_t::default();
+        assert!(defaults.reserved_zero());
+        for at in 0..defaults.reserved_size.len() + defaults.reserved_tail.len() {
+            let mut set = defaults;
+            if let Some(byte) = set.reserved_size.get_mut(at) {
+                *byte = 1;
+            } else {
+                set.reserved_tail[at - defaults.reserved_size.len()] = 1;
+            }
+            assert!(!set.reserved_zero(), "byte {at}");
+        }
+    }
 
     /// The options are sized by the program: the default door writes no further than the program's
     /// `struct_size` and keeps it, and the doors' reading takes this build's struct, a struct of the

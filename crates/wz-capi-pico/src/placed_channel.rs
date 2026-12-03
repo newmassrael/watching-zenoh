@@ -355,8 +355,8 @@ struct Shape {
     bytes: usize,
 }
 
-/// The shape `options` states: the options' refusals (`crate::sized_in`), `Z_EINVAL` for a
-/// capacity of 0 or a policy this library does not have, `_Z_ERR_SYSTEM_OUT_OF_MEMORY` for bytes past
+/// The shape `options` states: the options' refusals (`crate::sized_in`),
+/// `ZEXT_ERR_UNSUPPORTED` for a reserved byte set, `Z_EINVAL` for a capacity of 0 or a policy this library does not have, `_Z_ERR_SYSTEM_OUT_OF_MEMORY` for bytes past
 /// what an object may take.
 ///
 /// # Safety
@@ -364,6 +364,9 @@ struct Shape {
 unsafe fn shape(options: *const zext_channel_options_t, kind: Kind) -> Result<Shape, ZResult> {
     // SAFETY: the caller's.
     let options = unsafe { read_in(options)? };
+    if options.reserved != [0; 7] {
+        return Err(crate::result::ZEXT_ERR_UNSUPPORTED);
+    }
     let full = Full::of_tag(options.full).ok_or(Z_EINVAL)?;
     if options.capacity == 0 {
         return Err(Z_EINVAL);
@@ -1132,6 +1135,19 @@ mod tests {
             // SAFETY: the helper hands a sized struct of its own, or null.
             |at| unsafe { zext_channel_options_default(at) },
         );
+    }
+
+    /// A reserved byte set is refused as a member this library does not have, 0 written. Turned red
+    /// by a shape that leaves `reserved` unread.
+    #[test]
+    fn a_reserved_byte_set_is_refused() {
+        let mut set = options(4, ZEXT_CHANNEL_FULL_REFUSE);
+        set.reserved[6] = 1;
+        let mut bytes = usize::MAX;
+        // SAFETY: each pointer is a live local.
+        let code = unsafe { zext_channel_sample_storage_size(&set, &mut bytes) };
+        assert_eq!(code, crate::result::ZEXT_ERR_UNSUPPORTED);
+        assert_eq!(bytes, 0, "nothing is answered for a refused shape");
     }
 
     /// The storage size is the state and one owned element a place, and a shape no channel has is

@@ -358,7 +358,8 @@ pub unsafe extern "C" fn zext_e2e_receiver_options_default(
 ///
 /// Returns `Z_ERR_NULL` for a null `this_` or `profile_json`; `Z_EINVAL` for text that is not
 /// UTF-8, a keying this library does not know, or a null `senders` with a length;
-/// `ZEXT_ERR_UNSUPPORTED` for sender keying in a build without `e2e-sender-demux`;
+/// `ZEXT_ERR_UNSUPPORTED` for a reserved byte of `options` set, and for sender keying in a build
+/// without `e2e-sender-demux`;
 /// `_Z_ERR_CONFIG_INVALID_VALUE` for a profile, expected values or option that is refused (no
 /// stream, a gap above the profile's ceiling, sender keying under a profile whose cell names no
 /// sender, more slots than `E2E_SENDER_SLOTS`, a bound list that does not fit); `Z_OK` otherwise.
@@ -404,6 +405,14 @@ pub unsafe extern "C" fn zext_e2e_receiver_new(
             Ok(options) => options,
             Err(code) => return code,
         };
+        if options
+            .reserved_size
+            .iter()
+            .chain(&options.reserved)
+            .any(|byte| *byte != 0)
+        {
+            return crate::result::ZEXT_ERR_UNSUPPORTED;
+        }
         let keying = match options.keying {
             ZEXT_E2E_KEYING_INDEXED => Keying::Indexed {
                 streams: options.streams,
@@ -673,6 +682,39 @@ mod tests {
         });
     }
     use super::*;
+
+    /// Every reserved byte this target has is refused set, before the profile is read: a profile
+    /// that is no profile answers its own refusal with the reserved bytes zero. Turned red by a
+    /// door that leaves `reserved` or `reserved_size` unread.
+    #[test]
+    fn a_reserved_byte_set_is_refused() {
+        let make = |options: &zext_e2e_receiver_options_t| {
+            let mut receiver = zext_owned_e2e_receiver_t {
+                handle: core::ptr::null_mut(),
+            };
+            // SAFETY: each pointer is a live local or a NUL-terminated literal; no refusal text.
+            unsafe {
+                zext_e2e_receiver_new(
+                    &mut receiver,
+                    c"not a profile".as_ptr(),
+                    core::ptr::null(),
+                    options,
+                    core::ptr::null_mut(),
+                )
+            }
+        };
+        let defaults = zext_e2e_receiver_options_t::default();
+        assert_eq!(make(&defaults), Z_ERR_CONFIG_INVALID_VALUE);
+        for at in 0..defaults.reserved_size.len() + defaults.reserved.len() {
+            let mut set = defaults;
+            if let Some(byte) = set.reserved_size.get_mut(at) {
+                *byte = 1;
+            } else {
+                set.reserved[at - defaults.reserved_size.len()] = 1;
+            }
+            assert_eq!(make(&set), crate::result::ZEXT_ERR_UNSUPPORTED, "byte {at}");
+        }
+    }
 
     /// A verdict is refused, untouched, to a struct a byte short of its own, before the receiver
     /// is read. Turned red by a write before the size is read.

@@ -197,9 +197,15 @@ whatever the major; it records `<name>-<major>.dll`, the file the program
 loads. Cargo names a `cdylib` by its target, which holds no `-`, so the
 package links the one library twice
 (`scripts/lib/pico_windows_package.py`, `named_link`): the second link
-reads a module-definition file of the first link's exports, each data export
-marked `DATA`, whose `LIBRARY` is `<name>-<major>.dll`. The packaging
-refuses a second link whose export table differs from the first's, and its
+writes `<name>-<major>.dll` itself (`/OUT`, given after rustc's own), with
+`/IMPLIB` and `/PDB` keeping `<name>.lib` and `<name>.pdb`. The export
+directory records the output file's name under both linkers: lld-link
+(`rust-lld`, which links the released DLL) takes it from `/OUT` alone, and
+MSVC's link.exe ignores a `LIBRARY` name that differs (LNK4070). The second
+link also reads a module-definition file of the first link's exports, each
+data export marked `DATA`, whose `LIBRARY` is the same `<name>-<major>.dll`.
+The packaging reads the second link's files where it wrote them, and
+refuses one whose export table differs from the first's, and its
 package check refuses a DLL whose export directory, or whose import
 library's entries, name another file than the one it ships as. The symbols
 keep the name the link wrote (`<name>.pdb`). The split form, which no
@@ -573,7 +579,11 @@ then a union of per-kind structs.
 
 **Rule.** Every struct is laid out with no compiler-inserted padding, on
 every target the ABI names. A gap is an explicit `reserved_*` member, which
-the program must set to zero. The gate checks this (G2).
+the program must set to zero, and a door refuses a struct handed to it with a
+reserved byte set (`ZEXT_ERR_UNSUPPORTED`), so a later revision that gives
+the byte a meaning never reads an old program's garbage as a request. The gate
+checks the layout (G2), and `pico_option_field_reader_gate.py` that every
+reserved member of an options struct is read.
 
 **Rationale.** Implicit padding differs between targets and carries stack
 garbage across the boundary. An explicit member can later become a field.
