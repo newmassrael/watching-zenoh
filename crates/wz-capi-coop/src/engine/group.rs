@@ -25,7 +25,6 @@
 //! after which the session tells the group it leaves.
 
 use core::cell::Cell;
-#[cfg(not(wz_round))]
 use core::cell::RefCell;
 use core::net::SocketAddr;
 
@@ -1855,7 +1854,12 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
                             room,
                             link: sender,
                         },
-                        |driver| place_group::<K, C, G>(hold(driver)?, &gates),
+                        // A held datagram is the session's to have only by its policy: off, as
+                        // zenoh-pico's group send, a send waits on the socket.
+                        |driver| {
+                            let driver = driver.with_send_hold(params.policy.multicast_send_hold());
+                            place_group::<K, C, G>(hold(driver)?, &gates)
+                        },
                     )
                 },
                 |held| {

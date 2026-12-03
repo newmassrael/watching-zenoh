@@ -19,6 +19,7 @@ use std::sync::Arc;
 use wz_capi_port::{SessionEngine, SubscriberSink, WireKey};
 use wz_session_core::interest_build::InterestKinds;
 use wz_session_core::locality::Locality;
+use wz_session_core::policy::SessionPolicy;
 use wz_session_core::sink::SampleView;
 use wz_session_core::wire_id::ExprId;
 use wz_session_core::WhatAmI;
@@ -47,14 +48,27 @@ const FILTER_KEY: &str = "demo/foreign/pub";
 /// spent none.
 const FILTER_INTEREST: u64 = 2;
 
-/// A listener of the world handed to it, holding a subscriber on `demo/**` that counts what it
-/// hears on [`FILTER_KEY`], and a client stand-in that dialled it, once the listener holds the
-/// client's face and the world rests. `declare` declares what else the listener holds first.
+/// The policies of a listener whose links answer their peers' Interests (the `interest-answer`
+/// policy on, which upstream leaves off), or `None` where the build's domain holds only off.
+#[cfg(feature = "interest-answer")]
+fn answering() -> Option<SessionPolicy> {
+    let mut policy = SessionPolicy::defaults();
+    policy
+        .select_interest_answer(wz_session_core::policy::InterestAnswer::On)
+        .ok()?;
+    Some(policy)
+}
+
+/// A listener of the world handed to it, opened under `policy`, holding a subscriber on
+/// `demo/**` that counts what it hears on [`FILTER_KEY`], and a client stand-in that dialled it,
+/// once the listener holds the client's face and the world rests. `declare` declares what else
+/// the listener holds first.
 fn a_client_dials_the_listener(
     sim: &Sim,
+    policy: SessionPolicy,
     declare: impl FnOnce(&HandedSession),
 ) -> (HandedSession, StandIn, Arc<AtomicUsize>) {
-    let listener = sim.open_handed(
+    let listener = sim.open_handed_under(
         SESSION_HOST,
         CoopConfig {
             whatami: WhatAmI::Peer,
@@ -63,6 +77,7 @@ fn a_client_dials_the_listener(
             initial_interest: true,
             ..client_config()
         },
+        policy,
     );
     let heard = Arc::new(AtomicUsize::new(0));
     let count = heard.clone();
@@ -109,18 +124,22 @@ fn the_client_asks(
     client.send(Command::AskAggregated(interest, FILTER_KEY_ID, kinds));
 }
 
-/// A listener built with `interest-answer` answers the client's write filter: the subscriber on
-/// `demo/**`, which the filter's key falls under, declared in answer to Interest 2, and the
-/// `DeclareFinal` of Interest 2. The client's put after it is heard, as zenoh-pico's publisher's
-/// is once its filter opens. Turned red by an Interest that names its key by the sender's mapping
-/// resolved in the receiver's, an aggregated Interest answered with nothing, or a link of a build
-/// with the feature that drops its peer's Interest (`lent_interest`).
+/// A listener built with `interest-answer`, under the policy of that name on, answers the
+/// client's write filter: the subscriber on `demo/**`, which the filter's key falls under,
+/// declared in answer to Interest 2, and the `DeclareFinal` of Interest 2. The client's put after
+/// it is heard, as zenoh-pico's publisher's is once its filter opens. Turned red by an Interest
+/// that names its key by the sender's mapping resolved in the receiver's, an aggregated Interest
+/// answered with nothing, or a link that drops its peer's Interest under the policy on
+/// (`lent_interest`).
 #[cfg(feature = "interest-answer")]
 #[test]
 fn a_listener_answers_the_interest_of_a_pico_clients_write_filter() {
+    let Some(policy) = answering() else {
+        return;
+    };
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let (_listener, client, heard) = a_client_dials_the_listener(&sim, |_| {});
+        let (_listener, client, heard) = a_client_dials_the_listener(&sim, policy, |_| {});
         the_client_asks(
             &sim,
             &client,
@@ -140,7 +159,8 @@ fn a_listener_answers_the_interest_of_a_pico_clients_write_filter() {
     });
 }
 
-/// A listener built with `interest-answer` answers the Interest of a querier's write filter on
+/// A listener built with `interest-answer`, under the policy of that name on, answers the
+/// Interest of a querier's write filter on
 /// `demo/listener/a` with one declaration under the Interest's key, stamped with its id and not
 /// complete, as the one queryable it holds there (`demo/listener/**`) is not, then its
 /// `DeclareFinal`: a BEST_MATCHING querier matches the listener, an ALL_COMPLETE one does not.
@@ -153,9 +173,12 @@ fn a_listener_answers_the_interest_of_a_pico_clients_querier() {
     use wz_capi_port::{QueryHolder, QueryableSink};
     use wz_session_core::query_sink::{QueryView, ReplyOut};
     const QUERIER_INTEREST: u64 = 3;
+    let Some(policy) = answering() else {
+        return;
+    };
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let (_listener, client, _heard) = a_client_dials_the_listener(&sim, |listener| {
+        let (_listener, client, _heard) = a_client_dials_the_listener(&sim, policy, |listener| {
             listener
                 .declare_entity_on_wire(
                     "demo/listener/**",
@@ -215,27 +238,31 @@ fn a_coop_clients_queriers_match_a_coop_listeners_queryable_as_its_completeness_
     use wz_session_core::declare_form::InterestAsk;
     use wz_session_core::query_sink::{QueryView, ReplyOut};
     const CLIENT_KEY: &str = "demo/listener/a";
+    let Some(policy) = answering() else {
+        return;
+    };
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let (_listener, _stand_in, _heard) = a_client_dials_the_listener(&sim, |listener| {
-            listener
-                .declare_entity_on_wire(
-                    "demo/listener/**",
-                    WireKey::literal(),
-                    None,
-                    wz_capi_port::EntityOrder::Queryable {
-                        complete: false,
-                        history: false,
-                        allowed_origin: Locality::Any,
-                        sink: QueryableSink::shared(
-                            |_query: &dyn QueryView,
-                             _out: &mut dyn ReplyOut,
-                             _holder: &dyn QueryHolder| {},
-                        ),
-                    },
-                )
-                .expect("the listener declares its queryable");
-        });
+        let (_listener, _stand_in, _heard) =
+            a_client_dials_the_listener(&sim, policy, |listener| {
+                listener
+                    .declare_entity_on_wire(
+                        "demo/listener/**",
+                        WireKey::literal(),
+                        None,
+                        wz_capi_port::EntityOrder::Queryable {
+                            complete: false,
+                            history: false,
+                            allowed_origin: Locality::Any,
+                            sink: QueryableSink::shared(
+                                |_query: &dyn QueryView,
+                                 _out: &mut dyn ReplyOut,
+                                 _holder: &dyn QueryHolder| {},
+                            ),
+                        },
+                    )
+                    .expect("the listener declares its queryable");
+            });
         let client = sim.open_handed(
             CLIENT_HOST_COOP,
             CoopConfig {
@@ -296,17 +323,18 @@ fn a_coop_clients_queriers_match_a_coop_listeners_queryable_as_its_completeness_
     });
 }
 
-/// A listener built without `interest-answer`, as the zenoh-pico preset builds a peer, answers the
-/// same Interest with nothing, as zenoh-pico's unicast session answers none: no `DeclareFinal` and
-/// no declaration name Interest 2. The CONTROL is the client's put after the Interest, which the
-/// listener hears, so the Interest was read and not lost on the way. Turned red by an answer that
-/// reaches a link of a build without the feature.
-#[cfg(not(feature = "interest-answer"))]
+/// A listener whose links answer no Interest answers the same Interest with nothing, as
+/// zenoh-pico's unicast session answers none: one built without `interest-answer`, as the
+/// zenoh-pico preset builds a peer, or with it under the session's policy of that name off, the
+/// default. No `DeclareFinal` and no declaration name Interest 2. The CONTROL is the client's put
+/// after the Interest, which the listener hears, so the Interest was read and not lost on the way.
+/// Turned red by an answer that reaches a link that answers none.
 #[test]
-fn a_listener_without_the_answer_leaves_a_pico_clients_filter_unanswered() {
+fn a_listener_that_answers_no_interest_leaves_a_pico_clients_filter_unanswered() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let (_listener, client, heard) = a_client_dials_the_listener(&sim, |_| {});
+        let (_listener, client, heard) =
+            a_client_dials_the_listener(&sim, SessionPolicy::defaults(), |_| {});
         the_client_asks(
             &sim,
             &client,

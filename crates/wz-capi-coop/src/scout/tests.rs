@@ -18,6 +18,7 @@ use wz_runtime_posix::net::PosixUdpSocket;
 use wz_runtime_posix::scouting::ScoutMember;
 use wz_runtime_posix::PosixClock;
 use wz_session_core::caps;
+use wz_session_core::ext_admit::ScoutingExtRule;
 #[cfg(feature = "scout-rx-verdicts")]
 use wz_session_core::scout_initiator::ScoutRxIgnored;
 use wz_session_core::scouting_host::decode_scouted_hello;
@@ -93,6 +94,9 @@ fn ask(
         what: WHAT,
         zid,
         budget_ms,
+        on_group: false,
+        rx_verdicts: false,
+        chains: ScoutingExtRule::Refuse,
     }
 }
 
@@ -283,6 +287,42 @@ fn the_window_over_one_datagram_socket_finds_who_answers() {
     assert_eq!(responder.scouts(), 2, "one Scout for each window");
 }
 
+/// A window reads past a Hello's unknown mandatory extension only where its host asks (the
+/// session's `scouting-ext-read-past` policy): under `Refuse`, as zenoh-pico's scout reads the
+/// chain, such a Hello is not taken and the plain one beside it is; under `ReadPast` both are.
+/// Turned red by a window that reads chains by the build's rule rather than its ask's
+/// (`scout_datagram::window`, `HelloTable::stage`).
+#[test]
+fn a_window_reads_past_a_hellos_mandatory_extension_only_where_its_host_asks() {
+    let mut mandatory = hello_datagram(0, &[0x11; 4], &["udp/10.0.0.1:7447"]);
+    // Z: a chain follows the body, of one entry: id 5, unit, mandatory, the last.
+    mandatory[0] |= 0x80;
+    mandatory.push(0x15);
+    let responder = Responder::start(vec![
+        mandatory,
+        hello_datagram(1, &[0x22; 4], &["tcp/10.0.0.2:7447"]),
+    ]);
+    for chains in [ScoutingExtRule::Refuse, ScoutingExtRule::ReadPast] {
+        let mut seen = Vec::new();
+        crate::scout_datagram::run_scout::<PosixUdpSocket, _>(
+            &PosixClock,
+            ScoutAsk {
+                chains,
+                ..ask(responder.at, None, 300)
+            },
+            &mut table(),
+            &mut [0u8; 2048],
+            |hello| seen.push(read(hello).0.zid[0]),
+        );
+        let taken: &[u8] = if chains == ScoutingExtRule::ReadPast {
+            &[0x22, 0x11]
+        } else {
+            &[0x22]
+        };
+        assert_eq!(seen, taken, "{chains:?}");
+    }
+}
+
 /// The same window asked of an IPv6 address: its socket is of the address's family, so the Scout
 /// leaves from an IPv6 socket and the responder's Hello, which advertises an IPv6 locator, comes
 /// back on it. Needs the host's IPv6 loopback, which the responder binds.
@@ -400,7 +440,7 @@ fn a_dead_ask_member_does_not_end_the_window() {
 }
 
 /// With no ask member the group socket asks, the floor a host whose interface enumeration fails
-/// still scouts on.
+/// still scouts on where the session's `scout-group-socket` policy opens the group socket.
 #[cfg(feature = "scout-group-socket")]
 #[test]
 fn the_group_socket_asks_when_nothing_else_can() {
@@ -563,6 +603,36 @@ fn a_window_over_a_table_records_in_it() {
     let (first, locators) = read(kept.first().expect("the answer is recorded"));
     assert_eq!(first.zid[0], 0x44);
     assert_eq!(locators, ["tcp/10.0.0.4:7447"]);
+}
+
+/// A window over a table reads a datagram it does not take for its verdict only when its host
+/// asks (the session's `scout-rx-verdicts` policy): off, as zenoh-pico's one error, its own Scout
+/// looped back and a Hello cut short are counted in one count and under no verdict; on, each under
+/// its own. Turned red by a window that reads verdicts whatever `read_verdicts` was told, or never.
+#[cfg(feature = "scout-rx-verdicts")]
+#[test]
+fn a_window_reads_verdicts_only_where_its_host_asks() {
+    for verdicts in [false, true] {
+        let mut kept = table();
+        let mut window = ScoutWindow::new(params(1_000, false));
+        window.read_verdicts(verdicts);
+        let scout = window.open().expect("a window opens with a Scout");
+        window.sent(0, true);
+        window.datagram(&mut *kept, &scout);
+        window.datagram(&mut *kept, &[0x22, 0x09]);
+        let counts = window.ignored_counts();
+        assert_eq!(
+            counts.total(),
+            2,
+            "every datagram not taken is counted once"
+        );
+        let by_verdict = if verdicts { (1, 1) } else { (0, 0) };
+        assert_eq!(
+            (counts.self_echo, counts.undecodable),
+            by_verdict,
+            "verdicts read: {verdicts}"
+        );
+    }
 }
 
 /// The window reads each datagram into the buffer its caller lends and no further: a Hello longer

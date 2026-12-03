@@ -5465,6 +5465,88 @@ fn a_peers_subscriber_interest_is_answered_out_of_the_tables() {
     );
 }
 
+/// Tables told to keep no peer's Interest (the `interest-future` policy off) answer a subscriber
+/// Interest as zenoh-pico's multicast answer does: an AGGREGATE one by one declaration for each
+/// subscription it reaches and its Final, with no row kept and no entity id taken, and a FUTURE one
+/// with nothing told of a subscription declared later. The CONTROL is the same Interests on tables
+/// told to keep them: one aggregate declaration, a kept row, and the later subscription told.
+/// Turned red by tables that keep a row whatever they were told, or keep none when told to.
+#[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
+#[test]
+fn tables_told_to_keep_no_interest_answer_one_by_subscription() {
+    use crate::pubsub::{SubInterestReply, SubscriberPeer};
+    for keeps in [false, true] {
+        let mut tables = SessionTables::<Sinks>::new();
+        tables.keep_interests(keeps);
+        for key in ["a/b", "a/c"] {
+            tables
+                .declare_subscriber(key, Locality::Any, KeyForm::default(), Counted::default())
+                .unwrap();
+        }
+        let mut peer: SubscriberPeer = SubscriberPeer::default();
+        let before = tables.next_entity_id();
+        let told = peer.answer_subscriber_interest(&mut tables, 7, Some("a/*"), true, true, true);
+        let staged = peer.take_staged_sub_interest_replies();
+        let concrete = staged
+            .iter()
+            .filter(|item| matches!(item, SubInterestReply::Concrete { interest_id: 7, .. }))
+            .count();
+        let aggregate = staged
+            .iter()
+            .filter(|item| matches!(item, SubInterestReply::Aggregate { interest_id: 7 }))
+            .count();
+        assert!(
+            matches!(
+                staged.last(),
+                Some(SubInterestReply::Final { interest_id: 7 })
+            ),
+            "keeps {keeps}: the answer ends with its Final"
+        );
+        let later = tables
+            .declare_subscriber("a/d", Locality::Any, KeyForm::default(), Counted::default())
+            .unwrap();
+        peer.stage_registered(&tables, u64::from(later.id));
+        let pushed = peer.take_staged_sub_interest_replies();
+        if keeps {
+            assert_eq!(
+                (told, concrete, aggregate),
+                (1, 0, 1),
+                "CONTROL: one aggregate"
+            );
+            assert_eq!(
+                peer.interest_count(),
+                1,
+                "CONTROL: the Interest's row is kept"
+            );
+            assert_ne!(
+                tables.next_entity_id(),
+                before,
+                "CONTROL: the row took an id"
+            );
+            assert!(
+                !pushed.is_empty(),
+                "CONTROL: the later subscription is told"
+            );
+        } else {
+            assert_eq!(
+                (told, concrete, aggregate),
+                (2, 2, 0),
+                "one by subscription"
+            );
+            assert_eq!(peer.interest_count(), 0, "nothing of the Interest is kept");
+            assert_eq!(
+                tables.next_entity_id().map(|id| id.saturating_sub(1)),
+                Some(later.id),
+                "no id was taken but the later subscription's"
+            );
+            assert!(
+                pushed.is_empty(),
+                "a later subscription is told no Interest"
+            );
+        }
+    }
+}
+
 /// The table set's queryables are matched by the functions the queryable registry's are: a remote
 /// query reaches the queryables that answer peers, in declaration order; an `AllComplete` query
 /// only the complete one; a session-local one only those that answer the session; and the

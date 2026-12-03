@@ -15,10 +15,11 @@
 //! is one more this build does not carry; a build with unixpipe links (`unixpipe`) reads
 //! `unixpipe/` with its `#file_mask` the same way. Whether a stack carries the protocol or the family is
 //! the stack's to answer when it opens the link; a stack built without IPv6 reads its endpoints with
-//! [`parse_locator_for`], so its image holds the IPv4 reader alone. A build without
-//! `dial-address-reader` hands a resolving network's resolver every host a dial names, an address
-//! as well as a name, as zenoh-pico does (`read_dial_host`), so its dials link no reader of
-//! addresses.
+//! [`parse_locator_for`], so its image holds the IPv4 reader alone. A dial under the
+//! `dial-address-reader` policy off, the only value of a build without that capability, hands a
+//! resolving network's resolver every host it names, an address as well as a name, as zenoh-pico
+//! does ([`read_dial_host`]), so a build without it links no reader of addresses for its dials;
+//! [`dial_reader`] picks the reading.
 //!
 //! Written once for every engine over this runtime: the session shell's dialler and connection
 //! manager, and a transport that dials and listens for a C ABI's session.
@@ -171,8 +172,8 @@ impl<'a> NamedHost<'a> {
 /// [`parse_locator`] reads, or, where that reader finds no address, a host name and a port,
 /// `<scheme>/<host>:<port>` (zenoh-pico hands the same host to its resolver,
 /// `vendor/zenoh-pico/src/link/transport/tcp/tcp_posix.c` @ `getaddrinfo(`). Every other refusal
-/// is that reader's. The open's dial and the config door read a dial with this one function, so
-/// the two never judge a text apart.
+/// is that reader's. The reading of a dial under the `dial-address-reader` policy on
+/// ([`dial_reader`]).
 ///
 /// The network's resolver is what decides whether a name names a host, so a name is refused here
 /// only where handing it on would go wrong: past [`HOST_NAME_MAX`] bytes, which the resolver's
@@ -188,7 +189,7 @@ impl<'a> NamedHost<'a> {
 /// ([`DialRefused::NoResolver`]).
 ///
 /// Without `dial-address-reader` a network that resolves is handed every host the text names,
-/// as `read_dial_host` reads it, and the reader of addresses reads for a network without a
+/// as [`read_dial_host`] reads it, and the reader of addresses reads for a network without a
 /// resolver alone.
 pub fn read_dial_target(endpoint: &str, resolves: bool) -> Result<DialTarget<'_>, DialRefused> {
     #[cfg(not(feature = "dial-address-reader"))]
@@ -212,8 +213,8 @@ pub fn read_dial_target(endpoint: &str, resolves: bool) -> Result<DialTarget<'_>
 }
 
 /// A dial's endpoint text read for a network whose resolver reads every host a dial names, an
-/// address as well as a name (`dial-address-reader` off): the host is handed to the resolver as
-/// written, as zenoh-pico hands each endpoint's host to `getaddrinfo`
+/// address as well as a name (the `dial-address-reader` policy off): the host is handed to the
+/// resolver as written, as zenoh-pico hands each endpoint's host to `getaddrinfo`
 /// (`vendor/zenoh-pico/src/link/endpoint.c` @ `char *_z_endpoint_parse_host(`), so an address is
 /// read by the resolver's grammar and no reader of addresses is linked for the dial. The host is
 /// the text before the last `:`, out of the brackets an IPv6 address is written in, and the port
@@ -227,7 +228,6 @@ pub fn read_dial_target(endpoint: &str, resolves: bool) -> Result<DialTarget<'_>
 /// ([`DialRefused::PeerNamedByAddress`]), a name being a host whose last label opens with a letter,
 /// as [`read_dial_target`] tells one. A host the resolver answers no address for is the dial's
 /// refusal of a link the other end did not take, as a name's is.
-#[cfg(not(feature = "dial-address-reader"))]
 pub fn read_dial_host(endpoint: &str) -> Result<DialTarget<'_>, DialRefused> {
     let (link, parts) = match reading(endpoint) {
         Reading::Read(read) => return read.map(DialTarget::At),
@@ -251,12 +251,45 @@ pub fn read_dial_host(endpoint: &str) -> Result<DialTarget<'_>, DialRefused> {
     Ok(DialTarget::Named(NamedHost { host, port, link }))
 }
 
-/// [`read_dial_target`] over a network without a resolver (`dial-address-reader` off, where a
-/// dial's plan names its reader): an address read by the reader of addresses, and a name refused
+/// [`read_dial_target`] over a network without a resolver, under either value of the
+/// `dial-address-reader` policy: an address read by the reader of addresses, and a name refused
 /// as one no dial reaches ([`DialRefused::NoResolver`]).
-#[cfg(not(feature = "dial-address-reader"))]
 pub fn read_dial_address(endpoint: &str) -> Result<DialTarget<'_>, DialRefused> {
     read_dial_target(endpoint, false)
+}
+
+/// [`read_dial_target`] over a network that resolves, under the `dial-address-reader` policy
+/// on: an address read by the reader of addresses, and a name alone handed to the resolver.
+#[cfg(feature = "dial-address-reader")]
+pub fn read_dial_by_reader(endpoint: &str) -> Result<DialTarget<'_>, DialRefused> {
+    read_dial_target(endpoint, true)
+}
+
+/// How a dial's endpoint text is read: the reader of one of a dial's texts.
+pub type DialReader<'a> = fn(&'a str) -> Result<DialTarget<'a>, DialRefused>;
+
+/// The reading of a dial over a network that `resolves` host names or not, under the
+/// `dial-address-reader` policy `reads_addresses` (off, the only value a build without that
+/// capability holds, where `reads_addresses` is not read): a network without a resolver reads an
+/// address alone ([`read_dial_address`]); one that resolves is handed every host under the policy
+/// off, as zenoh-pico hands it to `getaddrinfo` ([`read_dial_host`]), and a name alone under the
+/// policy on ([`read_dial_target`]). The open's dial (`crate::dial`) and the config door read a
+/// dial by what this picks, so the two never judge a text apart.
+// Always inlined, so a stack's constant and a build's policy pick the reader where it is asked
+// for, and a build links the readers its stacks read with and no other.
+#[inline(always)]
+pub fn dial_reader<'a>(resolves: bool, reads_addresses: bool) -> DialReader<'a> {
+    if !resolves {
+        return read_dial_address;
+    }
+    #[cfg(feature = "dial-address-reader")]
+    if reads_addresses {
+        let by_reader: DialReader<'a> = read_dial_by_reader;
+        return by_reader;
+    }
+    #[cfg(not(feature = "dial-address-reader"))]
+    let _ = reads_addresses;
+    read_dial_host
 }
 
 /// The host name and port of an IP scheme's address, cut by the view's one cut of a host from its
@@ -630,17 +663,17 @@ mod tests {
         );
     }
 
-    /// Without `dial-address-reader` a dial over a network that resolves hands every host its text
-    /// names to the resolver as written, an address as a name is, out of the brackets an IPv6
-    /// address is written in, with its port read as every reader here reads one; a text that names
-    /// no host or port, or one the resolver's buffer cannot be handed, is refused before it, and so
-    /// is a name over a link that names its peer by its address. Over a network without a resolver
-    /// the reader of addresses reads as with it. Turned red by an address read here over a network
-    /// that resolves (`DialTarget::At`), by brackets handed to the resolver, or by a refused text
-    /// handed on.
-    #[cfg(not(feature = "dial-address-reader"))]
+    /// Under the `dial-address-reader` policy off, as in a build without it, a dial over a network
+    /// that resolves hands every host its text names to the resolver as written, an address as a
+    /// name is, out of the brackets an IPv6 address is written in, with its port read as every
+    /// reader here reads one; a text that names no host or port, or one the resolver's buffer
+    /// cannot be handed, is refused before it, and so is a name over a link that names its peer by
+    /// its address. Over a network without a resolver the reader of addresses reads as with it.
+    /// Turned red by an address read here over a network that resolves (`DialTarget::At`), by
+    /// brackets handed to the resolver, or by a refused text handed on.
     #[test]
     fn a_dial_without_its_address_reader_hands_every_host_to_the_resolver() {
+        let hands_on = dial_reader(true, false);
         for (text, host, port) in [
             ("tcp/127.0.0.1:7447", "127.0.0.1", 7447),
             ("udp/127.1:7447", "127.1", 7447),
@@ -649,7 +682,7 @@ mod tests {
             ("tcp/localhost:00080", "localhost", 80),
             ("tls/127.0.0.1:7447", "127.0.0.1", 7447),
         ] {
-            let Ok(DialTarget::Named(name)) = read_dial_target(text, true) else {
+            let Ok(DialTarget::Named(name)) = hands_on(text) else {
                 panic!("{text} is handed to the resolver");
             };
             std::assert_eq!((name.host(), name.port()), (host, port), "{text}");
@@ -666,13 +699,13 @@ mod tests {
             ("quic/127.0.0.1:7447", DialRefused::Unsupported),
             ("tls/router.example:7447", DialRefused::PeerNamedByAddress),
         ] {
-            std::assert_eq!(read_dial_target(text, true), Err(why), "{text}");
+            std::assert_eq!(hands_on(text), Err(why), "{text}");
         }
         let past = std::format!("tcp/{}:7447", "a".repeat(HOST_NAME_MAX + 1));
-        std::assert_eq!(read_dial_target(&past, true), Err(DialRefused::BadAddress));
+        std::assert_eq!(hands_on(&past), Err(DialRefused::BadAddress));
         let at = SocketAddr::from(([127, 0, 0, 1], 7447));
         std::assert_eq!(
-            read_dial_target("tcp/127.0.0.1:7447", false),
+            dial_reader(false, false)("tcp/127.0.0.1:7447"),
             Ok(DialTarget::At(Locator::tcp(at))),
             "CONTROL: a network without a resolver reads the address"
         );

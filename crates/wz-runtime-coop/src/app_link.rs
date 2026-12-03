@@ -1110,8 +1110,8 @@ struct PendingAppLink<N: CountKind> {
     to: SocketAddr,
     /// A `udp/` link once up, else a `tcp/` one.
     datagram: bool,
-    /// Whether the link is waited on by its owner once it is up, as its links' are.
-    owner_waits: OwnerWaits,
+    /// How the link is set once it is up, as its links' are.
+    making: LinkMaking,
     /// Where the link is placed once it is up, as its links' are.
     cells: N::Cells,
 }
@@ -1137,7 +1137,7 @@ where
                         peer: self.to,
                         reads_sources: true,
                     };
-                    self.owner_waits
+                    self.making
                         .place_datagram::<N>(&self.cells, socket, self.to, rx, tx)
                 } else {
                     let stream = AppStreamSocket {
@@ -1145,8 +1145,7 @@ where
                         local: SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0),
                         peer: self.to,
                     };
-                    self.owner_waits
-                        .place_stream::<N>(&self.cells, stream, rx, tx)
+                    self.making.place_stream::<N>(&self.cells, stream, rx, tx)
                 })
             }
         }
@@ -1651,8 +1650,9 @@ pub struct AppLinks<N: CountKind = OneTask> {
     /// session the links serve when it lent some, where every link claims its buffers and none
     /// allocates; the link's own otherwise, or always where the kind's buffers are the heap's.
     lent: N::Buffers,
-    /// Whether each link is waited on by its owner ([`Self::waited_by_owner`]).
-    owner_waits: OwnerWaits,
+    /// How each link is set where it lies ([`Self::waited_by_owner`],
+    /// [`SessionLinks::owe_streams`]).
+    making: LinkMaking,
     /// Where every link is placed ([`SessionLinks::lend_cells`]): in a cell of the session's
     /// table when it lent the links one, and none on the heap; on the heap otherwise.
     cells: N::Cells,
@@ -1662,23 +1662,38 @@ pub struct AppLinks<N: CountKind = OneTask> {
     group_rx: N::Groups,
 }
 
-/// Whether the links of an [`AppLinks`] are waited on by their owner
-/// ([`AppLinks::waited_by_owner`]), carried to the links a begun dial and a listener make later.
+/// How the links of an [`AppLinks`] are set where they lie, carried to the links a begun dial and
+/// a listener make later: whether each is waited on by its owner ([`AppLinks::waited_by_owner`]),
+/// and whether a stream link keeps what its stream did not take ([`SessionLinks::owe_streams`]).
 #[derive(Debug, Clone, Copy)]
-struct OwnerWaits(bool);
+struct LinkMaking {
+    owner_waits: bool,
+    #[cfg(feature = "tx-stream-owed")]
+    owes_streams: bool,
+}
 
-impl OwnerWaits {
+impl LinkMaking {
+    /// Links waited on in their loop, a stream link keeping what its stream did not take where the
+    /// build can.
+    const DEFAULT: Self = Self {
+        owner_waits: false,
+        #[cfg(feature = "tx-stream-owed")]
+        owes_streams: true,
+    };
+
     /// A stream link as the links open it, set where it lies.
     fn stream<C: CellFlag>(self, link: &mut StreamDriver<C>) -> &mut StreamDriver<C> {
-        if self.0 {
+        if self.owner_waits {
             link.wait_by_owner();
         }
+        #[cfg(feature = "tx-stream-owed")]
+        link.owe_stream(self.owes_streams);
         link
     }
 
     /// A datagram link as the links open it, set where it lies.
     fn datagram<C: CellFlag>(self, link: &mut UdpDriver<C>) -> &mut UdpDriver<C> {
-        if self.0 {
+        if self.owner_waits {
             link.wait_by_owner();
         }
         link
@@ -1740,7 +1755,7 @@ impl AppLinks {
             datagram_rx: UDP_RX_CAPACITY,
             open_bound: None,
             lent: None,
-            owner_waits: OwnerWaits(false),
+            making: LinkMaking::DEFAULT,
             cells: None,
             group_rx: None,
         }
@@ -1764,7 +1779,7 @@ impl<N: CountKind> AppLinks<N> {
             datagram_rx: self.datagram_rx,
             open_bound: self.open_bound,
             lent: Default::default(),
-            owner_waits: self.owner_waits,
+            making: self.making,
             cells: Default::default(),
             group_rx: Default::default(),
         }
@@ -1777,7 +1792,7 @@ impl<N: CountKind> AppLinks<N> {
     /// the owner's wait; an image's links give no such wait and still wait in their loop.
     #[must_use]
     pub fn waited_by_owner(mut self) -> Self {
-        self.owner_waits = OwnerWaits(true);
+        self.making.owner_waits = true;
         self
     }
 
@@ -1844,14 +1859,13 @@ where
                     ip.at,
                     self.open_bound.as_ref(),
                 )?;
-                self.owner_waits
+                self.making
                     .place_datagram::<N>(&self.cells, socket, ip.at, rx, tx)
             }
             LinkProto::Tcp => {
                 let (rx, tx) = self.lent.buffers(STREAM_RX_CAPACITY, 0, 0)?;
                 let stream = self.dial.dial(ip.at)?;
-                self.owner_waits
-                    .place_stream::<N>(&self.cells, stream, rx, tx)
+                self.making.place_stream::<N>(&self.cells, stream, rx, tx)
             }
             LinkProto::Tls => Err(LinkOpenError::Unsupported),
         }
@@ -1879,7 +1893,7 @@ where
             buffers: Some(buffers),
             to: ip.at,
             datagram,
-            owner_waits: self.owner_waits,
+            making: self.making,
             cells: self.cells,
         })))
     }
@@ -1895,7 +1909,7 @@ where
             LinkProto::Tcp => Ok(Box::new(AppLinkListener {
                 listener: self.dial.port(ip.at)?,
                 lent: self.lent,
-                owner_waits: self.owner_waits,
+                making: self.making,
                 cells: self.cells,
             })),
             LinkProto::Udp => {
@@ -1912,7 +1926,7 @@ where
                     at: ip.at,
                     datagram_rx: self.datagram_rx,
                     lent: self.lent,
-                    owner_waits: self.owner_waits,
+                    making: self.making,
                     cells: self.cells,
                 }))
             }
@@ -1943,6 +1957,13 @@ where
     /// through `cells`.
     fn lend_cells(&mut self, cells: N::Cells) {
         self.cells = cells;
+    }
+
+    /// Every stream link opened from now on, and every one a listener opened after this takes,
+    /// keeps what its stream did not take as `owes` says.
+    #[cfg(feature = "tx-stream-owed")]
+    fn owe_streams(&mut self, owes: bool) {
+        self.making.owes_streams = owes;
     }
 
     /// Every group the links join from now on takes its receive buffer through `groups`.
@@ -1982,8 +2003,8 @@ struct AppDatagramListener<N: CountKind> {
     datagram_rx: usize,
     /// Where each accepted link's buffers are taken, as its links' are ([`AppLinks`]).
     lent: N::Buffers,
-    /// Whether each accepted link is waited on by its owner, as its links' are.
-    owner_waits: OwnerWaits,
+    /// How each accepted link is set where it lies, as its links' are.
+    making: LinkMaking,
     /// Where each accepted link is placed, as its links' are.
     cells: N::Cells,
 }
@@ -2016,7 +2037,7 @@ where
         // Claimed once the source is taken, as an IP listener claims: one the session's tables
         // have no buffers left for is let go of, not left waiting.
         let (rx, tx) = self.lent.buffers(self.datagram_rx, 0, 0)?;
-        self.owner_waits
+        self.making
             .place_datagram::<N>(&self.cells, socket, peer, rx, tx)
             .map(Some)
     }
@@ -2037,8 +2058,8 @@ struct AppLinkListener<N: CountKind> {
     listener: AppStreamListener,
     /// Where each accepted link's buffers are taken, as its links' are ([`AppLinks`]).
     lent: N::Buffers,
-    /// Whether each accepted link is waited on by its owner, as its links' are.
-    owner_waits: OwnerWaits,
+    /// How each accepted link is set where it lies, as its links' are.
+    making: LinkMaking,
     /// Where each accepted link is placed, as its links' are.
     cells: N::Cells,
 }
@@ -2056,7 +2077,7 @@ where
             return Ok(None);
         };
         let (rx, tx) = self.lent.buffers(STREAM_RX_CAPACITY, 0, 0)?;
-        self.owner_waits
+        self.making
             .place_stream::<N>(&self.cells, stream, rx, tx)
             .map(Some)
     }

@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! Delivery to the session's own subscribers: a put reaches them inside the call, after it has
-//! gone out on the link, by the destination it is made with and the origin each subscriber
-//! admits; and a write filter or a matching listener that counts the session's own entities
-//! counts them.
+//! Delivery to the session's own subscribers, which a session's `local-subscriber` policy turns on:
+//! a put reaches them inside the call, after it has gone out on the link, by the destination it is
+//! made with and the origin each subscriber admits; and a write filter or a matching listener that
+//! counts the session's own entities counts them. With the policy off, as upstream's, the session
+//! delivers nothing to them and counts none of them.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -17,7 +18,7 @@ use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::sink::SampleView;
 
-use super::{open, until, CatchAll, Engine, Router};
+use super::{open, open_delivering, until, CatchAll, Engine, Router};
 use crate::EngineHold;
 
 /// What each subscriber of [`subscribe_putting`] was handed: its index and the payload.
@@ -64,7 +65,7 @@ fn put(engine: &Engine, key: &str, destination: Locality) {
 #[test]
 fn a_put_reaches_the_sessions_own_subscribers_by_destination_and_origin() {
     let router = Router::start(CatchAll::Held);
-    let engine = open(&router);
+    let engine = open_delivering(&router);
     let (_, any) = subscribe(&engine, "demo/l/**", Locality::Any);
     let (_, own) = subscribe(&engine, "demo/l/**", Locality::SessionLocal);
     let (_, remote) = subscribe(&engine, "demo/l/**", Locality::Remote);
@@ -115,13 +116,97 @@ fn a_put_reaches_the_sessions_own_subscribers_by_destination_and_origin() {
     );
 }
 
+/// With the session's `local-subscriber` policy off, as zenoh-pico's default build, a put reaches
+/// no subscriber of the session whatever its destination and their origin, and still reaches the
+/// router. CONTROL: the same build under the policy on delivers it
+/// (`a_put_reaches_the_sessions_own_subscribers_by_destination_and_origin`). Turned red by a
+/// delivery read off the build rather than the session's policy.
+#[test]
+fn with_the_policy_off_a_put_reaches_no_subscriber_of_the_session() {
+    let router = Router::start(CatchAll::Held);
+    let engine = open(&router);
+    let (_, any) = subscribe(&engine, "demo/l/**", Locality::Any);
+    let (_, own) = subscribe(&engine, "demo/l/**", Locality::SessionLocal);
+    until(&engine, "the router to hold the subscribers", || {
+        router.seen(|s| s.declares) >= 2
+    });
+    put(&engine, "demo/l/a", Locality::Any);
+    put(&engine, "demo/l/b", Locality::SessionLocal);
+    assert_eq!(
+        (any.load(Ordering::SeqCst), own.load(Ordering::SeqCst)),
+        (0, 0),
+        "no subscriber of the session is handed its own put"
+    );
+    until(&engine, "the router to hear the put", || {
+        router.seen(|s| s.samples.len()) == 1
+    });
+}
+
+/// With the session's `local-subscriber` policy off, a write filter and a matching listener that
+/// ask to count the session's own subscribers count none of them, so a plain put that one of them
+/// would want is held back by its filter rather than given way to the general publish. CONTROL:
+/// the same build under the policy on counts them
+/// (`a_filter_and_a_listener_count_the_sessions_own_subscribers_when_asked`). Turned red by a
+/// count or a give-way read off the build rather than the session's policy.
+#[test]
+fn with_the_policy_off_a_filter_and_a_listener_count_none_of_the_sessions_own() {
+    let router = Router::start(CatchAll::None);
+    let engine = open(&router);
+    let matched = Arc::new(Mutex::new(Vec::new()));
+    let into = matched.clone();
+    engine
+        .declare_matching_listener(
+            FilterPlane::Subscribers,
+            "demo/l/x",
+            wz_capi_port::MatchingSink::shared(move |matching| into.lock().unwrap().push(matching)),
+            true,
+        )
+        .expect("a session with rows left declares");
+    let filter = engine
+        .declare_write_filter(
+            FilterPlane::Subscribers,
+            "demo/l/x",
+            &WireKey::literal(),
+            Some(InterestAsk {
+                mapping_id: 0,
+                suffix: Some("demo/l/x"),
+                aggregate: false,
+            }),
+            true,
+            None,
+        )
+        .expect("a session with ids left declares")
+        .id;
+    until(&engine, "the router to see the Interest", || {
+        router.seen(|s| s.interests) >= 1
+    });
+
+    let (_, _) = subscribe(&engine, "demo/l/**", Locality::Any);
+    assert!(
+        matched.lock().unwrap().is_empty(),
+        "a listener counting the session's own is told no match"
+    );
+    assert!(
+        engine.write_filter_active(filter),
+        "a filter counting the session's own is opened by none of them"
+    );
+    let params = PublishOptions::put()
+        .plain_put_params()
+        .expect("a plain put");
+    assert_eq!(
+        engine.put_plain_filtered(filter, b"v", &params),
+        FilteredPut::Suppressed,
+        "a plain put nothing the filter counts wants is held back"
+    );
+}
+
 /// A matching listener and a subscriber are numbered in spaces of their own, so the two may hold
 /// the same number: retracting the listener that holds the subscriber's number leaves the
 /// subscriber's callback where it was.
 #[test]
 fn retracting_a_matching_listener_leaves_the_subscriber_of_its_number() {
     let router = Router::start(CatchAll::None);
-    let engine = open(&router);
+    let engine = open_delivering(&router);
     let (subscriber, count) = subscribe(&engine, "demo/l/same", Locality::SessionLocal);
     let number = u64::from(
         engine
@@ -159,7 +244,7 @@ fn retracting_a_matching_listener_leaves_the_subscriber_of_its_number() {
 #[test]
 fn a_filter_and_a_listener_count_the_sessions_own_subscribers_when_asked() {
     let router = Router::start(CatchAll::None);
-    let engine = open(&router);
+    let engine = open_delivering(&router);
     let heard = |log: &Arc<Mutex<Vec<bool>>>| log.lock().unwrap().clone();
     let listen = |count_local: bool| {
         let log = Arc::new(Mutex::new(Vec::new()));
@@ -249,7 +334,7 @@ fn a_filter_and_a_listener_count_the_sessions_own_subscribers_when_asked() {
 #[test]
 fn a_put_made_inside_a_callback_reaches_it_again_to_depth_three() {
     let router = Router::start(CatchAll::None);
-    let engine = open(&router);
+    let engine = open_delivering(&router);
     let handed = Arc::new(Mutex::new(Vec::<(usize, Vec<u8>)>::new()));
     let answers = Arc::new(Mutex::new(Vec::new()));
     let session = EngineHold::downgrade(&engine);
@@ -312,7 +397,7 @@ fn a_put_made_inside_a_callback_reaches_it_again_to_depth_three() {
 #[test]
 fn a_put_made_inside_a_callback_reaches_the_other_subscribers_inside_it() {
     let router = Router::start(CatchAll::None);
-    let engine = open(&router);
+    let engine = open_delivering(&router);
     let handed = Arc::new(Mutex::new(Vec::<(usize, Vec<u8>)>::new()));
     let inner = Arc::new(Mutex::new(None));
     subscribe_putting(&engine, &handed, &inner, "demo/l/side");
@@ -409,7 +494,7 @@ fn an_undeclare_on_another_thread_waits_for_the_running_call() {
     use std::time::Duration;
 
     let router = Router::start(CatchAll::Held);
-    let engine = open(&router);
+    let engine = open_delivering(&router);
     let dropped = Arc::new(AtomicUsize::new(0));
     let (entered, inside) = channel::<()>();
     let (release, released) = channel::<()>();
@@ -486,7 +571,7 @@ fn an_undeclare_waiting_for_a_running_call_is_woken_by_its_let_go() {
     use std::time::Duration;
 
     let router = Router::start(CatchAll::Held);
-    let engine = open(&router);
+    let engine = open_delivering(&router);
     let (entered, inside) = channel::<()>();
     let (release, released) = channel::<()>();
     let (entered, released) = (Mutex::new(entered), Mutex::new(released));
@@ -546,7 +631,7 @@ fn an_undeclare_waiting_for_a_running_call_is_woken_by_its_let_go() {
 #[test]
 fn a_callback_that_undeclares_its_own_subscriber_does_not_wait_for_itself() {
     let router = Router::start(CatchAll::Held);
-    let engine = open(&router);
+    let engine = open_delivering(&router);
     let dropped = Arc::new(AtomicUsize::new(0));
     let calls = Arc::new(AtomicUsize::new(0));
     let own: Arc<Mutex<Option<EntityRow>>> = Arc::default();
@@ -777,7 +862,7 @@ fn an_undeclare_inside_another_sessions_callback_waits_for_the_call() {
     use std::time::Duration;
 
     let (router, other_router) = (Router::start(CatchAll::Held), Router::start(CatchAll::Held));
-    let (one, other) = (open(&router), open(&other_router));
+    let (one, other) = (open_delivering(&router), open_delivering(&other_router));
     let dropped = Arc::new(AtomicUsize::new(0));
     let let_go = Arc::new(AtomicBool::new(false));
     let (entered, inside) = channel::<()>();
@@ -879,7 +964,7 @@ fn an_undeclare_inside_another_sessions_callback_waits_for_the_call() {
 #[test]
 fn a_subscriber_declared_inside_a_callback_is_handed_the_next_sample_and_not_that_one() {
     let router = Router::start(CatchAll::Held);
-    let engine = open(&router);
+    let engine = open_delivering(&router);
     let (first, late) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
     let declared: Arc<Mutex<Option<EntityRow>>> = Arc::default();
     let session = EngineHold::downgrade(&engine);
@@ -955,7 +1040,7 @@ fn a_subscriber_declared_inside_a_callback_is_handed_the_next_sample_and_not_tha
 #[test]
 fn a_subscriber_undeclared_inside_a_callback_is_handed_that_sample_and_keeps_its_slot() {
     let router = Router::start(CatchAll::Held);
-    let engine = open(&router);
+    let engine = open_delivering(&router);
     let (first, gone, late) = (
         Arc::new(AtomicUsize::new(0)),
         Arc::new(AtomicUsize::new(0)),
@@ -1063,7 +1148,7 @@ fn a_subscriber_undeclared_inside_a_callback_is_handed_that_sample_and_keeps_its
 #[test]
 fn a_put_takes_the_session_as_often_for_three_subscribers_as_for_one() {
     let router = Router::start(CatchAll::Held);
-    let engine = open(&router);
+    let engine = open_delivering(&router);
     let (_, one) = subscribe(&engine, "demo/takes/one", Locality::Any);
     let three: Vec<Arc<AtomicUsize>> = (0..3)
         .map(|_| subscribe(&engine, "demo/takes/three", Locality::Any).1)
@@ -1101,7 +1186,7 @@ fn a_callback_that_closes_its_session_leaves_the_subscribers_after_it_unhanded()
     use wz_capi_port::SessionDrive;
 
     let router = Router::start(CatchAll::Held);
-    let engine = open(&router);
+    let engine = open_delivering(&router);
     let closing = Arc::new(AtomicUsize::new(0));
     let session = EngineHold::downgrade(&engine);
     engine

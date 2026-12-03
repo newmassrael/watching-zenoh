@@ -514,4 +514,57 @@ mod tests {
             ][..]
         );
     }
+    /// A policy that turns on what a capability's code does admits `on` only in a build that
+    /// carries that code (the session core's `carries-<capability>`), and there exactly where the
+    /// domain the build states admits it (`STATED_DOMAIN`, generated beside the policy); `off`,
+    /// upstream's, is the whole domain of a build without it. Turned red by a domain that reads no
+    /// carrier (the default build, which states every value and carries none) or that leaves `on`
+    /// out of a build that carries it (the build with every `carries-*`).
+    #[test]
+    fn a_capabilitys_policy_admits_on_only_where_the_build_carries_it() {
+        macro_rules! carried {
+            ($policy:ident, $feature:literal) => {{
+                let carried = cfg!(feature = $feature);
+                assert_eq!(
+                    $policy::DOMAIN.contains($policy::On),
+                    carried && $policy::STATED_DOMAIN.contains($policy::On),
+                    "{}: on is admitted exactly where the build carries it",
+                    $feature
+                );
+                assert_eq!(
+                    $policy::DOMAIN.contains($policy::Off),
+                    !carried || $policy::STATED_DOMAIN.contains($policy::Off),
+                    "{}: off, upstream's, is the whole domain where the build does not carry it",
+                    $feature
+                );
+            }};
+        }
+        carried!(MulticastDeclarations, "carries-multicast-declarations");
+        carried!(LocalSubscriber, "carries-local-subscriber");
+        carried!(LocalQueryable, "carries-local-queryable");
+        carried!(AdvancedSourceRetention, "carries-advanced-source-retention");
+        carried!(AdvancedNodeClock, "carries-advanced-node-clock");
+        carried!(AdvancedTimeGrammar, "carries-advanced-time-grammar");
+        carried!(
+            AdvancedMissSelfRetract,
+            "carries-advanced-miss-self-retract"
+        );
+        carried!(ScoutGroupSocket, "carries-scout-group-socket");
+        carried!(ScoutRxVerdicts, "carries-scout-rx-verdicts");
+        carried!(ScoutingExtReadPast, "carries-scouting-ext-read-past");
+        carried!(TxProbe, "carries-tx-probe");
+        carried!(TxFragmentCredit, "carries-tx-fragment-credit");
+        carried!(TxHeldWait, "carries-tx-held-wait");
+        carried!(TxStreamOwed, "carries-tx-stream-owed");
+        carried!(DialInFlight, "carries-dial-in-flight");
+        carried!(DialAddressReader, "carries-dial-address-reader");
+        carried!(InterestFuture, "carries-interest-future");
+        carried!(InterestAnswer, "carries-interest-answer");
+        carried!(QueryRepliesWithFinal, "carries-query-replies-with-final");
+        carried!(MulticastSendHold, "carries-multicast-send-hold");
+        carried!(LinkAdmission, "carries-link-admission");
+        carried!(HandshakeRegions, "carries-handshake-regions");
+        carried!(ExtBodyRules, "carries-ext-body-rules");
+        carried!(OutboundKeyCanon, "carries-outbound-key-canon");
+    }
 }

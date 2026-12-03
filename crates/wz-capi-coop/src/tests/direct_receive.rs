@@ -1095,7 +1095,9 @@ fn a_read_from_a_callback_of_the_sessions_own_put_reads_nothing() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let _router = sim.stand_in(CatchAll::None);
-        let engine = sim.open(sim.config());
+        let config = sim.config();
+        let policy = super::delivering_locally(&config);
+        let engine = sim.open_under(config, policy);
         let reads: Arc<Mutex<Vec<(bool, usize)>>> = Arc::default();
         let session = EngineHold::downgrade(&engine);
         engine
@@ -1145,7 +1147,9 @@ fn a_put_of_the_sessions_own_hands_every_row_its_hold_found() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let _router = sim.stand_in(CatchAll::None);
-        let engine = sim.open(sim.config());
+        let config = sim.config();
+        let policy = super::delivering_locally(&config);
+        let engine = sim.open_under(config, policy);
         let seen: Arc<Mutex<Vec<(u8, bool)>>> = Arc::default();
         let later: Arc<Mutex<Option<wz_capi_port::EntityRow>>> = Arc::default();
         let session = EngineHold::downgrade(&engine);
@@ -2353,11 +2357,12 @@ fn a_reply_its_final_and_a_declaration_each_take_the_session_once() {
     });
 }
 
-/// An Interest a link answers none of is dropped by the one dispatch with the session not taken,
-/// as a record no plane of the session reads is. The CONTROL is the count of the Interests handed.
+/// An Interest a link answers none of (a build without `interest-answer`, or the session's policy
+/// of that name off, the default) is dropped by the one dispatch with the session not taken, as a
+/// record no plane of the session reads is. The CONTROL is the count of the Interests handed.
 /// Turned red by a dispatch that takes the session before it reads whether the face drops the
-/// record (`DirectSink::on_record`).
-#[cfg(all(wz_interest_answer, not(feature = "interest-answer"), not(wz_round)))]
+/// record (`DirectSink::on_record`), or by a link that answers under the policy off.
+#[cfg(all(wz_interest_answer, not(wz_round)))]
 #[test]
 fn an_interest_a_link_drops_is_handed_with_the_session_not_taken() {
     use wz_session_core::driver_loop::RecordKind;

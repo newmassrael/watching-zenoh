@@ -1482,11 +1482,71 @@ fn open(router: &Router) -> EngineHold<Engine> {
 }
 
 fn open_with(config: CoopConfig) -> EngineHold<Engine> {
-    Engine::open(
+    let policy = crate::engine::resolve_policy(&config);
+    open_with_policy(config, policy)
+}
+
+/// [`open_with`] under `policy`, the snapshot of the session's policies a test selected.
+fn open_with_policy(
+    config: CoopConfig,
+    policy: wz_session_core::policy::SessionPolicy,
+) -> EngineHold<Engine> {
+    Engine::open_with_policy(
         host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
         PosixClock,
         PosixEntropy,
         config,
+        policy,
+    )
+    .expect("the session opens")
+}
+
+/// The policies of a session that admits its links (`link-admission` on), which upstream leaves
+/// off, or `None` where the build's domain has no such value.
+#[cfg(feature = "link-admission")]
+fn admitting() -> Option<wz_session_core::policy::SessionPolicy> {
+    let mut policy = wz_session_core::policy::SessionPolicy::defaults();
+    policy
+        .select_link_admission(wz_session_core::policy::LinkAdmission::On)
+        .ok()?;
+    Some(policy)
+}
+
+/// The policy a session opened on `config` runs under, with its own put reaching its own
+/// subscribers and its own get its own queryables, as far as the build carries each
+/// (`local-subscriber` and `local-queryable` on, which upstream leaves off): what a test of that
+/// delivery opens under.
+#[cfg(any(feature = "local-subscriber", feature = "local-queryable"))]
+fn delivering_locally(config: &CoopConfig) -> wz_session_core::policy::SessionPolicy {
+    let mut policy = crate::engine::resolve_policy(config);
+    #[cfg(feature = "local-subscriber")]
+    policy
+        .select_local_subscriber(wz_session_core::policy::LocalSubscriber::On)
+        .expect("a build carrying local-subscriber admits it on");
+    #[cfg(feature = "local-queryable")]
+    policy
+        .select_local_queryable(wz_session_core::policy::LocalQueryable::On)
+        .expect("a build carrying local-queryable admits it on");
+    policy
+}
+
+/// [`open`] under [`delivering_locally`]: a session whose own put and get reach its own
+/// subscribers and queryables.
+#[cfg(any(feature = "local-subscriber", feature = "local-queryable"))]
+fn open_delivering(router: &Router) -> EngineHold<Engine> {
+    open_delivering_with(config(router))
+}
+
+/// [`open_with`] under [`delivering_locally`].
+#[cfg(any(feature = "local-subscriber", feature = "local-queryable"))]
+fn open_delivering_with(config: CoopConfig) -> EngineHold<Engine> {
+    let policy = delivering_locally(&config);
+    Engine::open_with_policy(
+        host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
+        PosixClock,
+        PosixEntropy,
+        config,
+        policy,
     )
     .expect("the session opens")
 }
@@ -1686,8 +1746,8 @@ fn a_stepped_client_session_declares_receives_and_publishes() {
             "demo/b",
             &WireKey::literal(),
             b"world",
-            // For peers only: with `local-subscriber` the session's own subscriber (the one above,
-            // which expects what the router pushed) would be handed it too.
+            // For peers only: with the `local-subscriber` policy on the session's own subscriber
+            // (the one above, which expects what the router pushed) would be handed it too.
             &PublishOptions::put().with_locality(Locality::Remote),
         )
         .expect("a put the link carries");
@@ -1700,19 +1760,44 @@ fn a_stepped_client_session_declares_receives_and_publishes() {
     });
 }
 
+/// A session open to `router` whose links answer their peers' Interests (the `interest-answer`
+/// policy on, which upstream leaves off, and nothing else selected), or `None` where the build's
+/// domain holds only off.
+#[cfg(feature = "interest-answer")]
+fn open_answering(router: &Router) -> Option<EngineHold<Engine>> {
+    let config = config(router);
+    let mut policy = crate::engine::resolve_policy(&config);
+    policy
+        .select_interest_answer(wz_session_core::policy::InterestAnswer::On)
+        .ok()?;
+    Some(
+        Engine::open_with_policy(
+            host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
+            PosixClock,
+            PosixEntropy,
+            config,
+            policy,
+        )
+        .expect("the session opens"),
+    )
+}
+
 /// A subscriber the program declares after a peer asked for the session's subscribers, current and
-/// future, is told to that peer in answer to its Interest by the declaration itself: the session is
-/// not stepped after it, so no record, keep-alive or lease check of the link's can stage the
-/// answer. The CONTROL is the declaration itself, which reaches the peer unstepped too, so what
-/// the session sends outside a step is seen. Turned red by an answer staged only by the next event
-/// of the link's session. A build answers a link's Interest only with this crate's
-/// `interest-answer`, whatever the session core answers for the groups.
+/// future, is told to that peer in answer to its Interest by the declaration itself, under the
+/// `interest-answer` policy on, which keeps what a link is asked with `interest-future` left
+/// off: the session is not stepped after it, so no record, keep-alive or lease check of the
+/// link's can stage the answer. The CONTROL is the declaration itself, which reaches the peer
+/// unstepped too, so what the session sends outside a step is seen. Turned red by an answer staged
+/// only by the next event of the link's session, by a link that drops the Interest under the
+/// policy on, or by a session whose links answer and keep nothing of what they are asked.
 #[cfg(feature = "interest-answer")]
 #[test]
 fn a_subscriber_declared_after_a_peers_interest_is_answered_by_the_declaration() {
     const INTEREST: u64 = 41;
     let router = Router::start(CatchAll::None);
-    let engine = open(&router);
+    let Some(engine) = open_answering(&router) else {
+        return;
+    };
     router.send(Command::AskSubscribers(INTEREST, "demo/**"));
     until(&engine, "the session to answer the Interest", || {
         router.seen(|s| s.interest_finals.contains(&INTEREST))
@@ -1757,8 +1842,9 @@ fn a_subscriber_declared_after_a_peers_interest_is_answered_by_the_declaration()
 /// statements), whichever crate of the graph turned the core's on: a face's FUTURE Interests are
 /// kept wherever the core keeps their rows. A group's member is answered by the engine from its
 /// tables whatever the core builds (`tests/group.rs`). A link answers only with this crate's
-/// `interest-answer`, which turns the core's on; where the core answers without it the link drops
-/// the Interest unread, which the two tests of a link's answer beside this one hold. Turned red by
+/// `interest-answer`, which turns the core's on, and the session's policy of that name on; where
+/// the core answers without either the link drops the Interest unread, which the two tests of a
+/// link's answer beside this one hold. Turned red by
 /// `build.rs` relaying this crate's own features instead of the core's metadata: a group's build,
 /// Layer C1's workspace graph (where `wz-tls-mbedtls` lists this crate with `listen` and other
 /// members take the core with its defaults) would answer a link in the core and not drop it.
@@ -1778,17 +1864,19 @@ fn the_engines_answer_is_compiled_where_the_session_core_answers() {
     );
 }
 
-/// A session built without this crate's `interest-answer` (as the zenoh-pico preset builds a peer)
-/// answers no Interest a peer asks on a link, as zenoh-pico's unicast session answers none: no
-/// `DeclareFinal` names it, and a subscriber declared after it reaches the peer as a declaration
-/// and not as an answer. The CONTROL is that declaration. It runs where the session listens, joins
-/// groups or its core answers, which another crate of the graph turns on: there the link drops the
-/// Interest unread where the core answers (`lent_interest`) and has no answer where it does not. Turned red by the core's answer reaching a
-/// link of a build without the feature (`RecordActions::drops_interests` false for a link, or the
-/// drop taken out of the link's dispatch).
-#[cfg(all(wz_initial_final, not(feature = "interest-answer")))]
+/// A session whose links answer no Interest answers none a peer asks on a link, as zenoh-pico's
+/// unicast session answers none: one built without this crate's `interest-answer` (as the
+/// zenoh-pico preset builds a peer), or with it under the session's policy of that name off, the
+/// default. No `DeclareFinal` names the Interest, and a subscriber declared after it reaches the
+/// peer as a declaration and not as an answer. The CONTROL is that declaration. It runs where the
+/// session listens, joins groups or its core answers, which another crate of the graph turns on:
+/// there the link drops the Interest unread where the core answers (`lent_interest`) and has no
+/// answer where it does not. Turned red by the core's answer reaching a link that answers none
+/// (`RecordActions::drops_interests` false for a link, the policy not read, or the drop taken
+/// out of the link's dispatch).
+#[cfg(wz_initial_final)]
 #[test]
-fn a_build_without_the_answer_answers_no_interest_on_a_link() {
+fn a_link_that_answers_no_interest_leaves_a_peers_unanswered() {
     const INTEREST: u64 = 41;
     let router = Router::start(CatchAll::None);
     let engine = open(&router);
@@ -1991,6 +2079,37 @@ fn a_read_step_reads_the_clock_once_and_takes_the_session_for_its_wait_and_its_s
         engine.takes.core.load(Ordering::SeqCst) - takes,
         1 + end_takes,
         "one take for the wait and one for the step or the pass's end"
+    );
+}
+
+/// A read step that moves the session's links reads the clock once, as one that leaves them
+/// settled does: the ports listened on again and the connections taken off them, each group and
+/// each face are moved at the step's one reading, which a build that listens or joins groups
+/// shares with the rest of the step as any other does. The links are left unsettled before the
+/// read, as a step that left a face dialling leaves them, so the read's step moves them; the
+/// CONTROL is that one move. Turned red by a move that reads the clock again for the ports
+/// (`Core::accept_links` reading its own) or for the groups (`Core::poll_groups`, whose own
+/// reading no count sees but which the step's would replace).
+#[cfg(wz_round)]
+#[test]
+fn a_read_step_that_moves_the_links_reads_the_clock_once() {
+    let router = Router::start(CatchAll::None);
+    let engine = open(&router);
+    until(&engine, "the declarations to be told", || {
+        engine.declarations_synced()
+    });
+    engine.unsettle_links();
+    let (reads, polls) = (engine.clock_reads(), engine.link_polls());
+    let _ = SessionDrive::read(&*engine, false);
+    assert_eq!(
+        engine.link_polls() - polls,
+        1,
+        "CONTROL: the read's step moved the links"
+    );
+    assert_eq!(
+        engine.clock_reads() - reads,
+        1,
+        "one reading for the step and its move of the links"
     );
 }
 
@@ -4115,6 +4234,45 @@ fn an_advanced_session_holds_a_fixed_table_of_listener_rows_of_its_own() {
     );
 }
 
+/// A session's listener rows call a miss listener with their lock released, so it may be retracted
+/// from inside its own call, only where the session's `advanced-miss-self-retract` policy is on
+/// and the build counts calls; off, as by default, they are called with the lock held, as
+/// zenoh-pico calls its miss handlers. Turned red by rows made reentrant by the build alone
+/// (`reentrant_listeners` in `Engine::open`).
+#[cfg(feature = "advanced")]
+#[test]
+fn a_sessions_listener_rows_are_reentrant_only_under_its_policy() {
+    use wz_capi_port::ext_listeners::ExtListenerRows;
+    use wz_session_core::policy::AdvancedMissSelfRetract;
+
+    for value in [AdvancedMissSelfRetract::Off, AdvancedMissSelfRetract::On] {
+        let router = Router::start(CatchAll::None);
+        let config = config(&router);
+        let mut policy = crate::engine::resolve_policy(&config);
+        if policy.select_advanced_miss_self_retract(value).is_err() {
+            assert_eq!(value, AdvancedMissSelfRetract::On, "every build admits off");
+            continue;
+        }
+        let engine = Engine::open_with_policy(
+            host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
+            PosixClock,
+            PosixEntropy,
+            config,
+            policy,
+        )
+        .expect("the session opens");
+        let rows = engine
+            .ext_listeners()
+            .expect("an advanced session holds listener rows");
+        assert_eq!(
+            rows.is_reentrant(),
+            value == AdvancedMissSelfRetract::On && ExtListenerRows::BUILT_REENTRANT,
+            "{}",
+            value.id()
+        );
+    }
+}
+
 /// The C handle's drive is the engine's own allocation, held by value: the engine it hands out is
 /// the one it holds, and letting go of it closes the session while the engine itself lives on in
 /// the other holders, as an entity declared on a session that is dropped finds it closed.
@@ -4868,8 +5026,9 @@ fn an_endpoint_refusal_reads_as_its_endpoint_and_its_reason() {
 
 /// A dial refused before any link is made names its endpoint and its cause: a text that names no
 /// address the build reads, and no host either, is refused by the locator, a protocol the links do
-/// not carry by the links. Without `dial-address-reader` an address is the host's resolver's to
-/// read, so the text refused is one that names no port, which no resolver is asked about. The
+/// not carry by the links. Under the `dial-address-reader` policy off, the default, an address is
+/// the host's resolver's to read, so the text refused is one that names no port, which no resolver
+/// is asked about. The
 /// endpoint is named by its row, and reads through the config as its text did. Turned red by a
 /// refusal that names the other cause, another row, or reads as another text.
 #[test]
@@ -4878,9 +5037,6 @@ fn a_dial_refused_at_once_names_its_endpoint_and_its_cause() {
     use wz_runtime_coop::locator_text::DialRefused;
     use wz_runtime_coop::session_drive::LinkOpenError;
 
-    #[cfg(feature = "dial-address-reader")]
-    let unread = "tcp/127.0.0.256:7447";
-    #[cfg(not(feature = "dial-address-reader"))]
     let unread = "tcp/127.0.0.1:0";
     for (endpoint, why, read) in [
         (
@@ -5400,6 +5556,13 @@ mod tx_pool;
 // A stream link that owes its stream what it did not take: the stall the tests make.
 #[cfg(feature = "tx-stream-owed")]
 mod tx_expiry;
+// What a session tells its links of the policies of its links.
+#[cfg(any(
+    feature = "tx-stream-owed",
+    feature = "dial-in-flight",
+    feature = "dial-address-reader"
+))]
+mod link_policies;
 
 /// The round is kept by exactly the builds that queue a record into it (`wz_round`, the crate's
 /// build script): a build whose read task runs beside the program's calls with no face's locks to
