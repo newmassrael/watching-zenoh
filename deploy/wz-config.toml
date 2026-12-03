@@ -1519,7 +1519,7 @@ implies = ["unstable-api", "query"]
 help = "A get told how it ended (zext_get, zext_liveliness_get, zext_get_options_default, wz-own doors)."
 
 # How many of the program's callbacks the library did not run because the threads inside callbacks
-# filled its table (zext_callbacks_refused). On in a build that names nothing and off in the
+# filled its table (zext_callbacks_get_refused). On in a build that names nothing and off in the
 # zenoh-pico preset, which has no such door.
 [[capability]]
 id = "callbacks-refused"
@@ -1528,7 +1528,7 @@ os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = []
-help = "How many callbacks the library did not run for want of room in its table of threads inside callbacks (zext_callbacks_refused, wz-own door)."
+help = "How many callbacks the library did not run for want of room in its table of threads inside callbacks (zext_callbacks_get_refused, wz-own door)."
 
 # zenoh-pico's two predicates of a locality (whether it admits the session's own traffic, and the
 # traffic of others), which its library keeps in an internal header, exported as doors
@@ -3705,7 +3705,7 @@ ABI library built without std and with threads: the entries of the table
 that marks each such thread, since the library has no thread-local storage.
 A thread delivers as a session's read task, or as a program thread whose
 call delivers in place. A callback a thread past it would run is not run
-and is counted (zext_callbacks_refused). The single-threaded arm holds
+and is counted (zext_callbacks_get_refused). The single-threaded arm holds
 one entry whatever this says, as one thread calls the library at a time.
 '''
 

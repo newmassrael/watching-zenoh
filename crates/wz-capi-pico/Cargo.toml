@@ -1086,7 +1086,7 @@ redeclare = ["unstable-api", "wz-capi-core?/redeclare"]
 get-to-peer = ["query", "wz-capi-core?/get-to-peer", "wz-capi-coop?/get-to-peer"]
 # `get-options`: `zext_get` and `zext_liveliness_get`, a get whose program is told how it ended.
 get-options = ["unstable-api", "query", "wz-capi-core?/get-options"]
-# `callbacks-refused`: `zext_callbacks_refused`, how many callbacks the library did not run
+# `callbacks-refused`: `zext_callbacks_get_refused`, how many callbacks the library did not run
 # because the threads inside callbacks filled its table.
 callbacks-refused = ["wz-capi-core?/callbacks-refused"]
 # `placed-channels`: channels for samples, queries and replies laid out over memory the program

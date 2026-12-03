@@ -14,7 +14,8 @@
  *    answers another digest.
  * 2. The configuration sample the package ships is one the library accepts: the message catalog
  *    is read by zext_message_catalog_new and declares at least one message. A catalog the
- *    library refuses prints the refusal.
+ *    library refuses prints the refusal. The catalog is lent, moved and dropped through the
+ *    generic zext_loan, zext_move and zext_drop, which pick its doors by its type.
  * 3. The doors of the additional features run over the core they were built with: the version of
  *    the extension interface they need (zext_additional_interface) is the core's
  *    (zext_interface_version). In a package of one library both are that library's; in a package
@@ -38,7 +39,7 @@
  *    payload halfway between the build's Z_BATCH_UNICAST_SIZE and Z_FRAG_MAX_SIZE, and the
  *    listener's subscriber is handed it once, every byte as sent. A put of one frame, heard first,
  *    is the control that the path delivers at all.
- * 8. The library ran every callback the checks above handed it: zext_callbacks_refused(), the
+ * 8. The library ran every callback the checks above handed it: zext_callbacks_get_refused(), the
  *    count of callbacks a library without std leaves unrun when the threads inside callbacks fill
  *    its table, reads 0 through the DLL.
  *
@@ -465,9 +466,9 @@ int main(int argc, char **argv) {
         }
         CHECK(rc == Z_OK, "zext_message_catalog_new refused the sample (rc %d)", (int)rc);
         if (rc == Z_OK) {
-            size_t messages = zext_message_catalog_len(zext_message_catalog_loan(&catalog));
+            size_t messages = zext_message_catalog_len(zext_loan(catalog));
             CHECK(messages > 0, "the sample catalog declares no message");
-            zext_message_catalog_drop(zext_message_catalog_move(&catalog));
+            zext_drop(zext_move(catalog));
         }
         free(text);
     }
@@ -520,7 +521,7 @@ int main(int argc, char **argv) {
 
 #if defined(WZ_FEATURE_CALLBACKS_REFUSED) && WZ_FEATURE_CALLBACKS_REFUSED == 1
     /* Read after the sessions above ran their callbacks, two threads at most inside one at once. */
-    size_t refused = zext_callbacks_refused();
+    size_t refused = zext_callbacks_get_refused();
     CHECK(refused == 0, "the library left %u callback(s) unrun, its table of threads inside callbacks full",
           (unsigned)refused);
 #else

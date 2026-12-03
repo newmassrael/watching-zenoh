@@ -14,6 +14,7 @@
 #define INCLUDE_ZEXT_NODE_H
 
 #include "errors.h"
+#include "handles.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -327,25 +328,8 @@ z_result_t zext_snapshot_read(uint8_t *out, size_t capacity, size_t *length);
  * reference goes.
  */
 
-/* The calls the program supplies. now_ns is required; drop may be NULL.
- * struct_size is sizeof(zext_time_base_t) as the program's header declares
- * it (THE SIZE OF A TABLE, at zext_transport_new). */
-typedef struct zext_time_base_t {
-  size_t struct_size; /* sizeof this struct, set by the program */
-  void *context;
-  uint64_t (*now_ns)(void *context);
-  void (*drop)(void *context);
-} zext_time_base_t;
-
-typedef struct zext_owned_time_base_t {
-  void *_handle;
-} zext_owned_time_base_t;
-typedef struct zext_loaned_time_base_t {
-  void *_handle;
-} zext_loaned_time_base_t;
-typedef struct zext_moved_time_base_t {
-  zext_owned_time_base_t _this;
-} zext_moved_time_base_t;
+/* The time base's types (zext_time_base_t and its owned, loaned and moved
+ * forms) are declared in zext/handles.h. */
 
 /* A time base over the calls in time_base, which are copied. this_ holds the
  * null state on every error. Z_OK; ZEXT_ERR_NULL for a NULL this_ or time_base,
