@@ -131,13 +131,14 @@ fn a_hellos_unknown_mandatory_extension_is_the_presets_to_refuse() {
     );
 }
 
-/// Both records a window keeps a Hello in take it or refuse it as the build's preset says: a Hello
-/// carrying an unknown mandatory extension is a scouted Hello and a table's exactly when the
-/// build's rule reads past it, and one carrying an extension that is not mandatory is both in
-/// every build. Turned red by a read of the chain under a rule other than
-/// `ScoutingExtRule::BUILD`.
+/// The heap list's read of a Hello follows the build's preset, and a table's the rule its host
+/// asked for, zenoh-pico's until it asks: a Hello carrying an unknown mandatory extension is a
+/// scouted Hello exactly when the build's rule reads past it and a table's exactly when the
+/// table's rule does, and one carrying an extension that is not mandatory is both under every
+/// rule; a Hello a table took under its rule reads back by it. Turned red by a heap read under a
+/// rule other than `ScoutingExtRule::BUILD`, or a table that stages or reads by the build's rule.
 #[test]
-fn a_windows_reads_of_a_hello_follow_the_builds_rule() {
+fn a_windows_reads_of_a_hello_follow_their_rule() {
     use self::hello_table::HelloTable;
     use self::window::HelloRecord;
 
@@ -147,9 +148,30 @@ fn a_windows_reads_of_a_hello_follow_the_builds_rule() {
     assert_eq!(decode_scouted_hello(&mandatory).is_some(), taken);
     assert!(decode_scouted_hello(&plain).is_some());
     let mut table = alloc::boxed::Box::new(HelloTable::new());
-    // A survey: the Hellos advertise no locator, which a lookup would not take.
-    assert_eq!(table.stage(&mandatory, false), taken);
-    assert!(table.stage(&plain, false));
+    assert_eq!(
+        table.chains(),
+        ScoutingExtRule::Refuse,
+        "zenoh-pico's until asked"
+    );
+    for rule in [ScoutingExtRule::ReadPast, ScoutingExtRule::Refuse] {
+        table.read_chains_by(rule);
+        table.clear();
+        assert_eq!(table.chains(), rule, "a cleared table keeps its rule");
+        // A survey: the Hellos advertise no locator, which a lookup would not take.
+        let reads_past = rule == ScoutingExtRule::ReadPast;
+        assert_eq!(table.stage(&mandatory, false), reads_past, "{rule:?}");
+        if reads_past {
+            table.commit();
+            assert!(
+                table
+                    .first()
+                    .and_then(|hello| hello.read(&mut []))
+                    .is_some(),
+                "a Hello taken under its rule reads back by it"
+            );
+        }
+        assert!(table.stage(&plain, false), "{rule:?}");
+    }
 }
 
 /// Without the verdicts a window keeps one count of what it did not take, read as the total.
@@ -160,6 +182,19 @@ fn without_verdicts_a_window_counts_what_it_did_not_take_in_one_count() {
     let mut counts = IgnoredCounts::default();
     counts.count_one();
     counts.count_one();
+    assert_eq!(counts.total(), 2);
+}
+
+/// A datagram a window read for no verdict (its `scout-rx-verdicts` policy off) is counted in one
+/// count beside the verdicts, and the total holds both. Turned red by a total that leaves the
+/// unread count out.
+#[cfg(feature = "scout-rx-verdicts")]
+#[test]
+fn a_datagram_read_for_no_verdict_is_counted_in_the_total() {
+    let mut counts = IgnoredCounts::default();
+    counts.count_one();
+    counts.count(&ScoutRxIgnored::SelfEcho);
+    assert_eq!(counts.self_echo, 1);
     assert_eq!(counts.total(), 2);
 }
 

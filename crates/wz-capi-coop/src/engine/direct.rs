@@ -183,12 +183,13 @@ pub(crate) trait RecordActions:
     /// The sink the face's records are answered through.
     fn sink(&self) -> &Self::Sink;
 
-    /// Whether the face drops a peer's Interest unread: a link, in a build whose session core
-    /// answers Interests (`wz_interest_answer`, which another crate of the graph can turn on)
-    /// while the build answers none on its links (`interest-answer` off), as zenoh-pico's unicast
+    /// Whether the face drops a peer's Interest unread, in a build whose session core answers
+    /// Interests (`wz_interest_answer`, which another crate of the graph can turn on): a link,
+    /// where the session's links answer none (`links_answer` false: a build without this crate's
+    /// `interest-answer`, or the session's policy of that name off), as zenoh-pico's unicast
     /// session answers none.
-    #[cfg(all(wz_interest_answer, not(feature = "interest-answer")))]
-    fn drops_interests(&self) -> bool;
+    #[cfg(wz_interest_answer)]
+    fn drops_interests(&self, links_answer: bool) -> bool;
 
     /// The peer the face's records come from, as a declaration watch hears it.
     #[cfg(any(
@@ -212,10 +213,10 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> RecordActions for &LinkActio
         self
     }
 
-    #[cfg(all(wz_interest_answer, not(feature = "interest-answer")))]
+    #[cfg(wz_interest_answer)]
     #[inline(always)]
-    fn drops_interests(&self) -> bool {
-        true
+    fn drops_interests(&self, links_answer: bool) -> bool {
+        !links_answer
     }
 
     #[cfg(any(
@@ -249,9 +250,9 @@ where
         self
     }
 
-    #[cfg(all(wz_interest_answer, not(feature = "interest-answer")))]
+    #[cfg(wz_interest_answer)]
     #[inline(always)]
-    fn drops_interests(&self) -> bool {
+    fn drops_interests(&self, _links_answer: bool) -> bool {
         false
     }
 
@@ -277,11 +278,11 @@ impl<A: RecordActions, G: RecordActions> RecordActions for FaceSink<A, G> {
         self
     }
 
-    #[cfg(all(wz_interest_answer, not(feature = "interest-answer")))]
-    fn drops_interests(&self) -> bool {
+    #[cfg(wz_interest_answer)]
+    fn drops_interests(&self, links_answer: bool) -> bool {
         match self {
-            FaceSink::Link(link) => link.drops_interests(),
-            FaceSink::Group(group) => group.drops_interests(),
+            FaceSink::Link(link) => link.drops_interests(links_answer),
+            FaceSink::Group(group) => group.drops_interests(links_answer),
         }
     }
 
@@ -444,16 +445,17 @@ impl<X: RecordActions> RecordsLent<'_, X> {
     }
 
     /// Whether the face drops `record` unread: a peer's Interest, where the face drops them
-    /// (`RecordActions::drops_interests`), stages nothing for it.
+    /// (`RecordActions::drops_interests`, `links_answer` whether the session's links answer),
+    /// stages nothing for it.
     #[inline(always)]
-    fn drops(&self, record: &InPlaceRecord<'_, '_>) -> bool {
-        #[cfg(all(wz_interest_answer, not(feature = "interest-answer")))]
+    fn drops(&self, record: &InPlaceRecord<'_, '_>, links_answer: bool) -> bool {
+        #[cfg(wz_interest_answer)]
         {
-            self.answer.drops_interests() && record.kind() == RecordKind::Interest
+            self.answer.drops_interests(links_answer) && record.kind() == RecordKind::Interest
         }
-        #[cfg(not(all(wz_interest_answer, not(feature = "interest-answer"))))]
+        #[cfg(not(wz_interest_answer))]
         {
-            let _ = record;
+            let _ = (record, links_answer);
             false
         }
     }
@@ -967,7 +969,10 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSink<'a
             }
             return RecordHanded::Done;
         }
-        if self.records.drops(record) {
+        if self
+            .records
+            .drops(record, self.engine.answers_link_interests())
+        {
             return RecordHanded::Done;
         }
         self.hand_control(record)
@@ -4409,6 +4414,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             let core = &mut core.0;
             #[cfg(feature = "key-set-closed")]
             core.install_key_gates();
+            #[cfg(wz_interest_future)]
+            core.keep_peer_interests();
             core.open_ports()?;
             // Each group's row is made before its place takes the group's record, where the
             // tables take their memory on use (`Self::make_row`).

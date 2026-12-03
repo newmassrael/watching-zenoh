@@ -80,6 +80,11 @@ pub struct HelloTable {
     /// fit stages nothing, and its commit is counted as refused.
     staged: usize,
     refused: usize,
+    /// Whether a Hello's chain is read past an unknown mandatory entry
+    /// ([`ScoutingExtRule::ReadPast`]) or refused at it ([`ScoutingExtRule::Refuse`]), as the
+    /// host asked for its window ([`Self::read_chains_by`]): refused until it asks, as zenoh-pico's
+    /// scout reads it. A flag, so an empty table stays all zero.
+    reads_past: bool,
 }
 
 impl Default for HelloTable {
@@ -97,6 +102,24 @@ impl HelloTable {
             held: 0,
             staged: 0,
             refused: 0,
+            reads_past: false,
+        }
+    }
+
+    /// Read each Hello's chain by `chains` from the next Hello staged on, and each Hello recorded
+    /// by it when it is read: a host asks it of each window it lends the table to,
+    /// `ScoutingExtRule::under` the session's `scouting-ext-read-past` policy. A cleared table
+    /// keeps it.
+    pub fn read_chains_by(&mut self, chains: ScoutingExtRule) {
+        self.reads_past = chains == ScoutingExtRule::ReadPast;
+    }
+
+    /// The rule each Hello's chain is read by ([`Self::read_chains_by`]).
+    pub fn chains(&self) -> ScoutingExtRule {
+        if self.reads_past {
+            ScoutingExtRule::ReadPast
+        } else {
+            ScoutingExtRule::Refuse
         }
     }
 
@@ -128,6 +151,7 @@ impl HelloTable {
         let end = *self.ends.get(k)?;
         Some(TableHello {
             bytes: self.bytes.get(start..end)?,
+            chains: self.chains(),
         })
     }
 
@@ -164,10 +188,11 @@ impl HelloTable {
         // Walked from the last end down: each Hello begins where the one before it ends, so one
         // pass reads each bound once, where an iterator of entries reversed bounds-checked both.
         let mut ends = self.ends.get(..self.held).unwrap_or_default();
+        let chains = self.chains();
         while let Some((&end, before)) = ends.split_last() {
             let start = before.last().copied().unwrap_or(0);
             if let Some(bytes) = self.bytes.get(start..end) {
-                on_hello(TableHello { bytes });
+                on_hello(TableHello { bytes, chains });
             }
             ends = before;
         }
@@ -178,7 +203,7 @@ impl HelloTable {
 impl HelloRecord for HelloTable {
     fn stage(&mut self, bytes: &[u8], exit_on_first: bool) -> bool {
         self.staged = 0;
-        let Some(advertised) = advertised_locators(bytes) else {
+        let Some(advertised) = advertised_locators(bytes, self.chains()) else {
             return false;
         };
         if !hello_advances_window(exit_on_first, advertised) {
@@ -212,9 +237,9 @@ impl HelloRecord for HelloTable {
 }
 
 /// How many locators the Hello `bytes` advertises, or `None` when it is no Hello a window takes:
-/// one that does not read, whose chain the build's rule refuses, or that names a zid no node has.
-fn advertised_locators(bytes: &[u8]) -> Option<usize> {
-    let hello = read_hello(bytes, ScoutingExtRule::BUILD)?.body;
+/// one that does not read, whose chain `chains` refuses, or that names a zid no node has.
+fn advertised_locators(bytes: &[u8], chains: ScoutingExtRule) -> Option<usize> {
+    let hello = read_hello(bytes, chains)?.body;
     SessionZid::new(hello.zid.into_inner()).ok()?;
     Some(hello.locators.as_ref().map_or(0, |list| list.inner().len()))
 }
@@ -223,6 +248,8 @@ fn advertised_locators(bytes: &[u8]) -> Option<usize> {
 #[derive(Clone, Copy, Debug)]
 pub struct TableHello<'a> {
     bytes: &'a [u8],
+    /// The rule the table staged it by, which reads it again.
+    chains: ScoutingExtRule,
 }
 
 /// What a recorded Hello says, read by [`TableHello::read`].
@@ -252,7 +279,7 @@ impl<'a> TableHello<'a> {
     /// found) calls the one read.
     #[inline(never)]
     pub fn read(self, views: &mut [&'a str]) -> Option<HelloSummary<'a>> {
-        let hello = read_hello(self.bytes, ScoutingExtRule::BUILD)?.body;
+        let hello = read_hello(self.bytes, self.chains)?.body;
         // Lent, not checked again: `stage` took the Hello only when its zid names a node.
         let zid: &'a [u8] = hello.zid.into_inner();
         let locator_len = RuntimeLimits::BUILD.max_locator_len_held();

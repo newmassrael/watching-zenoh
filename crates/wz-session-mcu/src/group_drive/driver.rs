@@ -8,9 +8,11 @@
 //! buffer to the socket (`vendor/zenoh-pico/src/transport/common/tx.c` @
 //! `static z_result_t _z_transport_tx_send_n_msg_inner(`).
 //!
-//! What a socket with no room makes of a frame is the build's (`multicast-send-hold`). Without
-//! it the send waits on the socket until it takes the frame, as zenoh-pico's blocking socket
-//! does, and holds nothing. With it the frame's slot is held, the send returns, and the next ask
+//! What a socket with no room makes of a frame is the build's (`multicast-send-hold`) and, in a
+//! build with it, the session's policy of the same name, which its holder tells the driver
+//! ([`GroupLinkDriver::with_send_hold`]; a driver told nothing holds). Without the hold the send
+//! waits on the socket until it takes the frame, as zenoh-pico's blocking socket does, and holds
+//! nothing. With it the frame's slot is held, the send returns, and the next ask
 //! for room offers the held frames first and waits on the socket while it refuses one, as a link
 //! whose queue is full answers its senders. A frame handed over with no ask while others are held
 //! (a cut chain's drop marker, a window's flush) is held behind them: the walk asks no room for a
@@ -289,8 +291,10 @@ pub struct GroupLinkDriver<L, P, S: TxStore> {
     lost: Cell<u32>,
     /// Whether the frame handed over next may wait for the socket: what the last ask for room
     /// allowed, taken by the send. A frame handed over with no ask (a window's flush) may.
-    #[cfg(not(feature = "multicast-send-hold"))]
     may_wait: Cell<bool>,
+    /// Whether a frame the socket refuses is held ([`Self::with_send_hold`]).
+    #[cfg(feature = "multicast-send-hold")]
+    holds_sends: bool,
     /// The frames the socket has not taken, in the order they were handed over: no more than the
     /// slots the driver lends, each holding one.
     #[cfg(feature = "multicast-send-hold")]
@@ -328,10 +332,30 @@ impl<L: GroupPort, P: GroupTxPace, S: TxStore> GroupLinkDriver<L, P, S> {
             pace,
             tx: TxLender::new(store),
             lost: Cell::new(0),
-            #[cfg(not(feature = "multicast-send-hold"))]
             may_wait: Cell::new(true),
             #[cfg(feature = "multicast-send-hold")]
+            holds_sends: true,
+            #[cfg(feature = "multicast-send-hold")]
             held: core::cell::RefCell::new(heapless::Deque::new()),
+        }
+    }
+
+    /// The driver whose socket with no room holds the frame it refused as `holds` says: the
+    /// session's `multicast-send-hold` policy, which upstream leaves off. Off, a send waits on
+    /// the socket until it takes the frame, as zenoh-pico's group send does. A build without the
+    /// hold holds nothing whatever it is told.
+    pub fn with_send_hold(self, holds: bool) -> Self {
+        #[cfg(feature = "multicast-send-hold")]
+        {
+            Self {
+                holds_sends: holds,
+                ..self
+            }
+        }
+        #[cfg(not(feature = "multicast-send-hold"))]
+        {
+            let _ = holds;
+            self
         }
     }
 
@@ -397,6 +421,92 @@ impl<L: GroupPort, P: GroupTxPace, S: TxStore> GroupLinkDriver<L, P, S> {
             let _ = self.outcome(sent);
             self.held.borrow_mut().pop_front();
             self.tx.release(held.slot);
+        }
+    }
+
+    /// Send the frame `start .. start + len` of `slot`, waiting on a full socket until it takes
+    /// it when the last ask for room allowed a wait.
+    fn send_waiting(&self, slot: TxSlot, start: usize, len: usize) -> LinkSendOutcome {
+        let may_wait = self.may_wait.replace(true);
+        let Some(frame) = self.tx.take(slot, start, len) else {
+            return LinkSendOutcome::Dropped(LinkDropCause::Oversize);
+        };
+        loop {
+            match self.offer(frame) {
+                // A frame whose ask allowed no wait is not waited for: its sender may be the
+                // group's own step, which runs inside the wait the host would pass to. The frame
+                // has its number, so its drop is the emit's to count, as the transport's.
+                Some(GroupSend::Full) if !may_wait => {
+                    return LinkSendOutcome::Dropped(LinkDropCause::NoTxSlot);
+                }
+                // A group whose session ended is written by nothing: the frame is lost with its
+                // link, as a stage's wait answers a producer of an ended group.
+                Some(GroupSend::Full) if self.pace.ended() => {
+                    return LinkSendOutcome::Dropped(LinkDropCause::NoTxSlot);
+                }
+                Some(GroupSend::Full) => {
+                    self.pace.pass();
+                    let _ = self.pace.wait_writable(u64::MAX);
+                }
+                sent => return self.outcome(sent),
+            }
+        }
+    }
+
+    /// Send the frame `start .. start + len` of `slot`, holding it in its slot when the socket
+    /// refuses it.
+    #[cfg(feature = "multicast-send-hold")]
+    fn send_holding(&self, slot: TxSlot, start: usize, len: usize) -> LinkSendOutcome {
+        let behind = self.offer_again();
+        let Some((start, end)) = self.tx.seal(slot, start, len, |_, start| Some(start)) else {
+            self.tx.release(slot);
+            return LinkSendOutcome::Dropped(LinkDropCause::Oversize);
+        };
+        let held = Held {
+            slot,
+            start,
+            len: end.saturating_sub(start),
+        };
+        // A frame handed over while others are held is one the walk asked no room for (a cut
+        // chain's drop marker, a window's flush): it follows them in its slot, in the order it
+        // came, since dropping the marker would leave a member waiting on a chain that never ends.
+        if behind {
+            return self.hold(held);
+        }
+        // SAFETY: the session handed the slot over, so the driver alone holds it until it is
+        // released, and `seal` found `start .. end` inside it.
+        let frame = unsafe { self.tx.held(slot, start, end) };
+        match self.offer(frame) {
+            Some(GroupSend::Full) => self.hold(held),
+            sent => {
+                self.tx.release(slot);
+                self.outcome(sent)
+            }
+        }
+    }
+
+    // A link whose queue is full: the held frame is offered first, and while the socket refuses
+    // it the ask runs the host's tasks and waits on the socket, once, for as long as it may.
+    #[cfg(feature = "multicast-send-hold")]
+    fn room_behind_held(&self, wait: RoomWait) -> RoomAnswer {
+        if !self.offer_again() {
+            return RoomAnswer::at_once(LinkRoom::Free);
+        }
+        let wait_us = wait.wait_us();
+        if wait_us > 0 && !self.pace.ended() {
+            let started = self.pace.now_us();
+            self.pace.pass();
+            let room = self.pace.wait_writable(wait_us);
+            if room && !self.offer_again() {
+                return RoomAnswer {
+                    room: LinkRoom::Free,
+                    waited_us: self.pace.now_us().saturating_sub(started).min(wait_us),
+                };
+            }
+        }
+        RoomAnswer {
+            room: LinkRoom::Congested,
+            waited_us: wait_us,
         }
     }
 }
@@ -515,7 +625,6 @@ impl<L: GroupPort, P: GroupTxPace, S: TxStore> BoxedLinkDriver for GroupLinkDriv
         self.tx.storage(slot)
     }
 
-    #[cfg(not(feature = "multicast-send-hold"))]
     fn tx_slot_send(
         &self,
         slot: TxSlot,
@@ -524,67 +633,11 @@ impl<L: GroupPort, P: GroupTxPace, S: TxStore> BoxedLinkDriver for GroupLinkDriv
         _reliability: Reliability,
         _priority: Priority,
     ) -> LinkSendOutcome {
-        let may_wait = self.may_wait.replace(true);
-        let Some(frame) = self.tx.take(slot, start, len) else {
-            return LinkSendOutcome::Dropped(LinkDropCause::Oversize);
-        };
-        loop {
-            match self.offer(frame) {
-                // A frame whose ask allowed no wait is not waited for: its sender may be the
-                // group's own step, which runs inside the wait the host would pass to. The frame
-                // has its number, so its drop is the emit's to count, as the transport's.
-                Some(GroupSend::Full) if !may_wait => {
-                    return LinkSendOutcome::Dropped(LinkDropCause::NoTxSlot);
-                }
-                // A group whose session ended is written by nothing: the frame is lost with its
-                // link, as a stage's wait answers a producer of an ended group.
-                Some(GroupSend::Full) if self.pace.ended() => {
-                    return LinkSendOutcome::Dropped(LinkDropCause::NoTxSlot);
-                }
-                Some(GroupSend::Full) => {
-                    self.pace.pass();
-                    let _ = self.pace.wait_writable(u64::MAX);
-                }
-                sent => return self.outcome(sent),
-            }
+        #[cfg(feature = "multicast-send-hold")]
+        if self.holds_sends {
+            return self.send_holding(slot, start, len);
         }
-    }
-
-    #[cfg(feature = "multicast-send-hold")]
-    fn tx_slot_send(
-        &self,
-        slot: TxSlot,
-        start: usize,
-        len: usize,
-        _reliability: Reliability,
-        _priority: Priority,
-    ) -> LinkSendOutcome {
-        let behind = self.offer_again();
-        let Some((start, end)) = self.tx.seal(slot, start, len, |_, start| Some(start)) else {
-            self.tx.release(slot);
-            return LinkSendOutcome::Dropped(LinkDropCause::Oversize);
-        };
-        let held = Held {
-            slot,
-            start,
-            len: end.saturating_sub(start),
-        };
-        // A frame handed over while others are held is one the walk asked no room for (a cut
-        // chain's drop marker, a window's flush): it follows them in its slot, in the order it
-        // came, since dropping the marker would leave a member waiting on a chain that never ends.
-        if behind {
-            return self.hold(held);
-        }
-        // SAFETY: the session handed the slot over, so the driver alone holds it until it is
-        // released, and `seal` found `start .. end` inside it.
-        let frame = unsafe { self.tx.held(slot, start, end) };
-        match self.offer(frame) {
-            Some(GroupSend::Full) => self.hold(held),
-            sent => {
-                self.tx.release(slot);
-                self.outcome(sent)
-            }
-        }
+        self.send_waiting(slot, start, len)
     }
 
     fn tx_slot_abort(&self, slot: TxSlot) {
@@ -593,35 +646,13 @@ impl<L: GroupPort, P: GroupTxPace, S: TxStore> BoxedLinkDriver for GroupLinkDriv
 
     // Without the hold there is nothing to offer before the frame is built: the room is the
     // socket's at the send, which waits there only if this ask allowed a wait.
-    #[cfg(not(feature = "multicast-send-hold"))]
     fn wait_for_room(&self, _priority: Priority, wait: RoomWait) -> RoomAnswer {
+        #[cfg(feature = "multicast-send-hold")]
+        if self.holds_sends {
+            return self.room_behind_held(wait);
+        }
         self.may_wait.set(wait.wait_us() > 0);
         RoomAnswer::at_once(LinkRoom::Free)
-    }
-
-    // A link whose queue is full: the held frame is offered first, and while the socket refuses
-    // it the ask runs the host's tasks and waits on the socket, once, for as long as it may.
-    #[cfg(feature = "multicast-send-hold")]
-    fn wait_for_room(&self, _priority: Priority, wait: RoomWait) -> RoomAnswer {
-        if !self.offer_again() {
-            return RoomAnswer::at_once(LinkRoom::Free);
-        }
-        let wait_us = wait.wait_us();
-        if wait_us > 0 && !self.pace.ended() {
-            let started = self.pace.now_us();
-            self.pace.pass();
-            let room = self.pace.wait_writable(wait_us);
-            if room && !self.offer_again() {
-                return RoomAnswer {
-                    room: LinkRoom::Free,
-                    waited_us: self.pace.now_us().saturating_sub(started).min(wait_us),
-                };
-            }
-        }
-        RoomAnswer {
-            room: LinkRoom::Congested,
-            waited_us: wait_us,
-        }
     }
 
     // The group's session task opens and closes the transport.
@@ -784,6 +815,13 @@ mod tests {
         (GroupDriver::new(link.sender(), host, 64), wire)
     }
 
+    /// [`driver`] told not to hold what a full socket refuses, as a session whose
+    /// `multicast-send-hold` policy is off tells it; what a build without the hold does anyway.
+    fn waiting(room: usize, open: bool) -> (GroupDriver<Socket, Host>, Rc<RefCell<Wire>>) {
+        let (driver, wire) = driver(room, open);
+        (driver.with_send_hold(false), wire)
+    }
+
     /// As a link of the session's set the driver is the send half alone: it hands no input and
     /// holds none, and its service puts nothing on the socket. Turned red by a driver that reads
     /// the group's datagrams, which are its pump's.
@@ -851,17 +889,16 @@ mod tests {
         assert_eq!(driver.lost(), 1);
     }
 
-    /// Without the hold a full socket is waited on inside the send until it takes the frame, and
+    /// Not holding, a full socket is waited on inside the send until it takes the frame, and
     /// nothing is held: each refusal is followed by one pass of the host and one wait on the
     /// socket's writability before the frame is offered again, and the transport's own wait,
     /// which answers at once here, is never what the send waits on. Turned red by a send that
     /// returns on a full socket, offers the frame twice with no wait between (a spin), or waits on
     /// the transport's wait instead of the host's (which here never frees room, so the send would
-    /// not end).
-    #[cfg(not(feature = "multicast-send-hold"))]
+    /// not end), and in a build with the hold by a driver that holds though told not to.
     #[test]
     fn a_full_socket_is_waited_on_before_each_offer_inside_the_send() {
-        let (driver, wire) = driver(0, true);
+        let (driver, wire) = waiting(0, true);
         wire.borrow_mut().fills = 2;
         assert_eq!(
             driver.send_blocking(&[7], Reliability::Reliable),
@@ -878,19 +915,18 @@ mod tests {
         );
     }
 
-    /// Without the hold a frame whose ask for room allowed no wait is not waited for: a full socket
+    /// Not holding, a frame whose ask for room allowed no wait is not waited for: a full socket
     /// refusing it is a congestion drop answered to the walk, with no pass of the host and no wait
     /// on the socket, and the next frame, handed over with no ask, waits as before. The CONTROL is
     /// a frame whose ask allowed a wait, which waits once and leaves. Turned red by an at-once
     /// frame that passes, waits or is answered anything but a drop, or an ask whose zero wait
     /// outlives its frame.
-    #[cfg(not(feature = "multicast-send-hold"))]
     #[test]
     fn a_frame_asked_at_once_is_not_waited_for_on_a_full_socket() {
         use wz_session_core::link::{LinkRoom, RoomWait};
         use wz_session_core::qos::Priority;
 
-        let (driver, wire) = driver(0, true);
+        let (driver, wire) = waiting(0, true);
         let answer = driver.wait_for_room(Priority::DEFAULT, RoomWait::Drop { wait_us: 0 });
         assert_eq!(answer.room, LinkRoom::Free, "nothing is held to refuse it");
         assert_eq!(
@@ -932,13 +968,12 @@ mod tests {
         assert_eq!((wire.waits, wire.passes), (2, 2));
     }
 
-    /// Without the hold a frame a full socket refuses after the group's session ended is a drop,
+    /// Not holding, a frame a full socket refuses after the group's session ended is a drop,
     /// and nothing waits for a socket nothing will drain. Turned red by a send that waits on an
     /// ended group.
-    #[cfg(not(feature = "multicast-send-hold"))]
     #[test]
     fn a_full_socket_of_an_ended_group_is_a_drop() {
-        let (driver, wire) = driver(0, true);
+        let (driver, wire) = waiting(0, true);
         wire.borrow_mut().ended = true;
         assert_eq!(
             driver.send_blocking(&[7], Reliability::Reliable),

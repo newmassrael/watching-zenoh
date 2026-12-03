@@ -493,6 +493,8 @@ unsafe fn advanced_publisher_options<'a>(
         metadata: None,
         // The options state no set; the door gives the one its session's config gives the key.
         links: wz_session_core::link_restriction::LinkRestriction::Any,
+        // The options state no reading; the door gives the one its session's policy gives.
+        time_grammar: false,
     };
     // R2485 — NONE is what a publisher with neither switch gets, and pico spells
     // that rule in one place: `vendor/zenoh-pico/src/api/advanced_publisher.c` @
@@ -694,7 +696,11 @@ pub(crate) unsafe fn declare_advanced_publisher(
         ) else {
             return Z_ERR_SYSTEM_OUT_OF_MEMORY;
         };
-        let block_options = advanced_publisher_options(options);
+        // The cache reads a query's `_time` as its session's policy says.
+        let block_options = BlockOptions {
+            time_grammar: handle.ext.time_grammar,
+            ..advanced_publisher_options(options)
+        };
         // The set its session's config gives the publisher's key, which every part of it takes.
         #[cfg(feature = "entity-link-table")]
         let block_options = BlockOptions {
@@ -1344,6 +1350,14 @@ impl AdvSubState {
     }
 }
 
+/// Whether an advanced subscriber of a session under `policy` lets go of the sources that went
+/// away (`advanced-source-retention`): upstream zenoh's sweep where the policy is on, and
+/// otherwise zenoh-pico's subscriber, which keeps each source until it goes. A build without the
+/// capability holds only off.
+pub(crate) fn sweeps_sources(policy: &wz_session_core::policy::SessionPolicy) -> bool {
+    cfg!(feature = "advanced-source-retention") && policy.advanced_source_retention()
+}
+
 /// The wz options one C `ze_advanced_subscriber_options_t` maps to.
 unsafe fn advanced_subscriber_options(
     options: *const ze_advanced_subscriber_options_t,
@@ -1589,7 +1603,7 @@ unsafe fn declare_subscriber_state(
     // SAFETY: the caller's key is a live loan for this call, past the declaration below.
     let entities =
         unsafe { PlainEntities::new(keyexpr, crate::write_filter::session_mode(handle), links) };
-    let opts = advanced_subscriber_options(options);
+    let opts = advanced_subscriber_options(options).with_source_sweep(handle.ext.sweeps_sources);
     // The subscriber is declared in the state's place, which was filled with none.
     // SAFETY: as above; nothing else reaches the field until the state is handed out.
     let place = unsafe { &mut *core::ptr::addr_of_mut!((*state).subscriber) };
@@ -1647,9 +1661,10 @@ unsafe fn give_back_core(context: *mut c_void) {
 /// go of its sample callback after the last call; every miss listener it owns, background and
 /// handled, is retracted, as zenoh-pico clears its miss handlers at the undeclare; the release
 /// waits for the closures still running (pico's `_z_sync_group_wait`) unless it is made from
-/// inside a callback, where without `advanced-miss-self-retract` it waits for the listener rows'
-/// lock as zenoh-pico's waits for its subscriber's; and the place goes back with the last of the
-/// handle, the listeners' handles and the closures.
+/// inside a callback, where without `advanced-miss-self-retract` (the capability, or its policy
+/// on the session) it waits for the listener rows' lock as zenoh-pico's waits for its
+/// subscriber's; and the place goes back with the last of the handle, the listeners' handles and
+/// the closures.
 ///
 /// # Safety
 /// `state` is a live handle [`declare_subscriber_state`] made, let go of once.
@@ -3362,6 +3377,33 @@ mod tests {
         assert_eq!(detection.metadata.as_deref(), Some("room/kitchen"));
     }
 
+    /// A session's advanced subscriber keeps each source, as zenoh-pico's does, unless the
+    /// session's `advanced-source-retention` policy is on, and a build without the capability
+    /// refuses it on. Turned red by a sweep that reads the build alone (`sweeps_sources`).
+    #[test]
+    fn a_subscriber_sweeps_its_sources_only_under_its_policy() {
+        use wz_session_core::policy::{AdvancedSourceRetention, SessionPolicy};
+        let mut policy = SessionPolicy::defaults();
+        policy
+            .select_advanced_source_retention(AdvancedSourceRetention::Off)
+            .expect("every build admits advanced-source-retention off");
+        assert!(!sweeps_sources(&policy), "off, as zenoh-pico's subscriber");
+        #[cfg(feature = "advanced-source-retention")]
+        {
+            policy
+                .select_advanced_source_retention(AdvancedSourceRetention::On)
+                .expect("a build carrying advanced-source-retention admits it on");
+            assert!(sweeps_sources(&policy));
+        }
+        #[cfg(not(feature = "advanced-source-retention"))]
+        assert!(
+            policy
+                .select_advanced_source_retention(AdvancedSourceRetention::On)
+                .is_err(),
+            "a build without the capability refuses it on"
+        );
+    }
+
     /// The door's subscriber follows zenoh-pico's rules, given options or none: its keys spell a
     /// zid as zenoh-pico does and it reads a publisher's as zenoh-pico does. Turned red by
     /// `advanced_subscriber_options` leaving zenoh's default, or setting it only past the null
@@ -3681,6 +3723,67 @@ mod tests {
         drop(engine);
         // SAFETY: the session is live and owned here, and given up by this call.
         unsafe { z_session_drop(z_session_move(&mut session)) };
+    }
+
+    /// A cached publisher's cache reads a query's `_time` as its session's `advanced-time-grammar`
+    /// policy says: as zenoh-pico's cache where it is off, as by default, and with zenoh's whole
+    /// grammar where the session states it on; a build without the capability refuses it on.
+    /// Turned red by a cache that reads the build's grammar whatever its session says
+    /// (`time_grammar` in `ze_declare_advanced_publisher`).
+    #[cfg(all(
+        not(feature = "engine-tokio"),
+        feature = "peer",
+        feature = "config-policy"
+    ))]
+    #[test]
+    fn a_cached_publishers_cache_reads_time_by_its_sessions_policy() {
+        use crate::session::{
+            listening_on_loopback_with, session_handle, z_session_drop, z_session_loan,
+            z_session_move,
+        };
+        for on in [false, true] {
+            let mut stated = Z_OK;
+            let mut session = listening_on_loopback_with(|config| {
+                if on {
+                    // SAFETY: the config is live for the call; the strings are C strings.
+                    stated = unsafe {
+                        crate::config_policy::zext_config_policy(
+                            config,
+                            c"advanced-time-grammar".as_ptr(),
+                            c"on".as_ptr(),
+                        )
+                    };
+                }
+            });
+            assert_eq!(
+                stated == Z_OK,
+                !on || cfg!(feature = "advanced-time-grammar"),
+                "a build without the capability refuses it on"
+            );
+            let reads = on && cfg!(feature = "advanced-time-grammar");
+            // SAFETY: the session is live and owned by this frame.
+            let loaned = unsafe { z_session_loan(&session) };
+            // SAFETY: as above.
+            let handle = unsafe { session_handle(loaned) }.expect("an open session has its handle");
+            assert_eq!(handle.ext.time_grammar, reads, "on: {on}");
+            // SAFETY: the options are plain data, filled by their default before they are read.
+            let mut options: ze_advanced_publisher_options_t = unsafe { core::mem::zeroed() };
+            // SAFETY: as above.
+            unsafe { ze_advanced_publisher_options_default(&mut options) };
+            options.cache.is_enabled = true;
+            let mut publisher = declared_advanced_publisher(loaned, c"demo/adv/grammar", &options);
+            // SAFETY: the publisher is live until its undeclare below.
+            let grammar =
+                unsafe { crate::advanced_block::cache_reads_time_grammar(publisher.handle.cast()) };
+            assert_eq!(grammar, reads, "on: {on}");
+            // SAFETY: the publisher is live and owned here, and given up by this call.
+            let code = unsafe {
+                ze_undeclare_advanced_publisher(ze_advanced_publisher_move(&mut publisher))
+            };
+            assert_eq!(code, Z_OK);
+            // SAFETY: the session is live and owned here, and given up by this call.
+            unsafe { z_session_drop(z_session_move(&mut session)) };
+        }
     }
 
     /// An advanced publisher holds its session's engine through its place alone: its publisher,
@@ -4329,8 +4432,10 @@ mod tests {
     /// An advanced subscriber that recovers runs a periodic job beside the part its host keeps in
     /// the subscriber's place: an owned one gives the place back with its undeclare, and a
     /// background one by the time its session's close returns, the job ending with the session.
-    /// Turned red by a part whose place is never given back, or a close that leaves a job holding
-    /// it in a session that runs no job again.
+    /// The job is the periodic re-ask of the last sample, which zenoh-pico's subscriber runs, so
+    /// the session runs it whatever its `advanced-source-retention` policy says. Turned red by a
+    /// part whose place is never given back, or a close that leaves a job holding it in a session
+    /// that runs no job again.
     #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
     #[test]
     fn a_recovering_advanced_subscribers_place_goes_back_with_its_job() {
@@ -4368,6 +4473,11 @@ mod tests {
         // SAFETY: `options` is live.
         unsafe { ze_advanced_subscriber_options_default(&mut options) };
         options.recovery.is_enabled = true;
+        options.recovery.last_sample_miss_detection.is_enabled = true;
+        options
+            .recovery
+            .last_sample_miss_detection
+            .periodic_queries_period_ms = 1000;
         options.history.is_enabled = true;
         let places = free(&engine);
 
