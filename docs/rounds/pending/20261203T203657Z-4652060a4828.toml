@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/what-it-does", "watching-zenoh/local-ci-gates"]
+decision = '''
+- Vasan's heap-use-after-free was a test that freed the arena before a key it held.
+'''
+changes = '''
+- session_tables test: the retracted key is dropped while its arena lives.
+- inbound test under session-fixed-storage hands ChainRules::BUILD to read_control.
+'''
+verification = '''
+- ASan kit-pico 3681, kit-client 1584, default 2147 pass with no report.
+- session-core lib 2147 pass; check --tests with session-fixed-storage clean.
+- Every pre-push gate: PASS.
+'''
+carry = '''
+- Vasan's library configuration was not reproduced locally.
+'''
