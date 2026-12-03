@@ -452,8 +452,8 @@ config-limits = []
 # carries the capability's name.
 multicast-locator-keys = []
 # The query plane's behaviour zenoh-pico does not have (`wz-capi-pico/query-replies-with-final`):
-# the tokio engine's runtime takes the session core with its defaults, which hold a query's
-# replies for its Final, so the feature only carries the capability's name.
+# this engine raises no hold of a query's replies for its Final whatever is named, so the feature
+# only carries the capability's name, and the policy is off in every build of it.
 query-replies-with-final = []
 # A group's send socket that holds the datagram it had no room for
 # (`wz-capi-pico/multicast-send-hold`): this engine's group writes from a task of its own whatever
