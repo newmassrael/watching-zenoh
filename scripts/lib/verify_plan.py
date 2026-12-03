@@ -167,6 +167,10 @@ UNITS: tuple[Unit, ...] = (
     # the head read back through an address the frame exposed.
     Unit("answer-heads", "wz-capi-coop", "args", ("--features", "queryable"), lanes=MIRI,
          filters=("engine::query::answering::",)),
+    # A watch of a time base dropped while another thread wakes its waker, and one dropped from
+    # inside its own wake: the order the time base's wake section forces, read by the interpreter.
+    Unit("time-base-watch", "wz-node-time", "args", ("--features", "time-base"), lanes=MIRI,
+         filters=("time_base::tests::an_unwatch_", "time_base::tests::a_watch_dropped_")),
 )
 
 # What a lane sets for its own builds and a resolution must not see: the feature sets are read with
