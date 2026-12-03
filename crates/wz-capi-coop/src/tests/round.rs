@@ -25,7 +25,7 @@ use wz_session_core::sample::{QosLevel, Sample, SampleKind, SourceInfo};
 use wz_session_core::sink::{BorrowedSample, SampleView};
 
 #[cfg(feature = "query")]
-use crate::engine::{GetCall, GetShown, ReplyRow};
+use crate::engine::{CallEnd, GetCall, GetShown, ReplyRow};
 use crate::engine::{SubscriberCall, SubscriberRow};
 use crate::round::{ReadRoom, Round, RoundCounts, RoundGate};
 
@@ -396,7 +396,10 @@ fn a_row_that_sees_no_timestamp_hands_a_sample_without_one_as_it_lies() {
         at != core::ptr::from_ref(&stamped) as usize && !shown,
         "CONTROL: a timestamp is hidden in a copy"
     );
-    assert!(!call.end(), "the row is not undeclared");
+    assert!(
+        matches!(call.end(), CallEnd::Running),
+        "the row is not undeclared"
+    );
 }
 
 /// The samples of a datagram a link lends are read where they lie: one record for a sample

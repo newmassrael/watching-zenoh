@@ -17651,7 +17651,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// where it lies, its callback dropped after the lock; the last call of one an undeclaration
     /// waits for wakes it. The one end of every kind's call, as zenoh-pico's last drop of a
     /// subscription's record frees it (`vendor/zenoh-pico/src/session/subscription.c` @
-    /// `_z_subscription_rc_drop(sub);`).
+    /// `_z_subscription_rc_drop(sub);`). Where the round is kept, its delivery's walk lets the
+    /// rows go instead.
+    #[cfg(not(wz_round))]
     fn entity_call_ended(&self, end: CallEnd) {
         self.call_ended(end, |tables, at| tables.release_entity_over(at));
     }
@@ -17665,6 +17667,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     }
 
     /// The work of [`Self::entity_call_ended`] and its kin, `take` giving the row back by its place.
+    #[cfg(any(feature = "query", not(wz_round)))]
     #[inline(always)]
     fn call_ended<R>(
         &self,
