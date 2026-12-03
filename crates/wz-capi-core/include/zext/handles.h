@@ -451,6 +451,9 @@ struct zext_moved_transport_t;
 struct zext_owned_segment_sender_t;
 struct zext_loaned_segment_sender_t;
 struct zext_moved_segment_sender_t;
+struct zext_owned_declaration_listener_t;
+struct zext_loaned_declaration_listener_t;
+struct zext_moved_declaration_listener_t;
 struct zext_owned_channel_sample_t;
 struct zext_loaned_channel_sample_t;
 struct zext_moved_channel_sample_t;
@@ -506,6 +509,20 @@ ZEXT_API struct zext_moved_segment_sender_t *ZEXT_CALL
 zext_segment_sender_move(struct zext_owned_segment_sender_t *this_);
 ZEXT_API void ZEXT_CALL
 zext_segment_sender_drop(struct zext_moved_segment_sender_t *this_);
+#endif
+
+/* remote-declaration-watch or declarations-synced-event */
+#if (defined(WZ_FEATURE_REMOTE_DECLARATION_WATCH) && \
+     WZ_FEATURE_REMOTE_DECLARATION_WATCH == 1) || \
+    (defined(WZ_FEATURE_DECLARATIONS_SYNCED_EVENT) && \
+     WZ_FEATURE_DECLARATIONS_SYNCED_EVENT == 1)
+ZEXT_API const struct zext_loaned_declaration_listener_t *ZEXT_CALL
+zext_declaration_listener_loan(
+    const struct zext_owned_declaration_listener_t *listener);
+ZEXT_API struct zext_moved_declaration_listener_t *ZEXT_CALL
+zext_declaration_listener_move(struct zext_owned_declaration_listener_t *listener);
+ZEXT_API void ZEXT_CALL zext_declaration_listener_drop(
+    struct zext_moved_declaration_listener_t *listener);
 #endif
 
 /* placed-channels */
@@ -854,6 +871,41 @@ zext_internal_generic_closure_declaration_event_drop(struct zext_moved_closure_d
     (defined(WZ_FEATURE_DECLARATIONS_SYNCED_EVENT) && \
      WZ_FEATURE_DECLARATIONS_SYNCED_EVENT == 1)
   zext_closure_declaration_event_drop(this_);
+#else
+  (void)this_;
+#endif
+}
+
+/* declaration listener: remote-declaration-watch or declarations-synced-event */
+static inline const struct zext_loaned_declaration_listener_t *
+zext_internal_generic_declaration_listener_loan(const struct zext_owned_declaration_listener_t *this_) {
+#if (defined(WZ_FEATURE_REMOTE_DECLARATION_WATCH) && \
+     WZ_FEATURE_REMOTE_DECLARATION_WATCH == 1) || \
+    (defined(WZ_FEATURE_DECLARATIONS_SYNCED_EVENT) && \
+     WZ_FEATURE_DECLARATIONS_SYNCED_EVENT == 1)
+  return zext_declaration_listener_loan(this_);
+#else
+  return (const struct zext_loaned_declaration_listener_t *)(const void *)this_;
+#endif
+}
+static inline struct zext_moved_declaration_listener_t *
+zext_internal_generic_declaration_listener_move(struct zext_owned_declaration_listener_t *this_) {
+#if (defined(WZ_FEATURE_REMOTE_DECLARATION_WATCH) && \
+     WZ_FEATURE_REMOTE_DECLARATION_WATCH == 1) || \
+    (defined(WZ_FEATURE_DECLARATIONS_SYNCED_EVENT) && \
+     WZ_FEATURE_DECLARATIONS_SYNCED_EVENT == 1)
+  return zext_declaration_listener_move(this_);
+#else
+  return (struct zext_moved_declaration_listener_t *)(void *)this_;
+#endif
+}
+static inline void
+zext_internal_generic_declaration_listener_drop(struct zext_moved_declaration_listener_t *this_) {
+#if (defined(WZ_FEATURE_REMOTE_DECLARATION_WATCH) && \
+     WZ_FEATURE_REMOTE_DECLARATION_WATCH == 1) || \
+    (defined(WZ_FEATURE_DECLARATIONS_SYNCED_EVENT) && \
+     WZ_FEATURE_DECLARATIONS_SYNCED_EVENT == 1)
+  zext_declaration_listener_drop(this_);
 #else
   (void)this_;
 #endif
@@ -1266,6 +1318,17 @@ inline struct zext_moved_closure_declaration_event_t *zext_move(
 inline void zext_drop(struct zext_moved_closure_declaration_event_t *x) {
   zext_internal_generic_closure_declaration_event_drop(x);
 }
+inline const struct zext_loaned_declaration_listener_t *zext_loan(
+    const struct zext_owned_declaration_listener_t &x) {
+  return zext_internal_generic_declaration_listener_loan(&x);
+}
+inline struct zext_moved_declaration_listener_t *zext_move(
+    struct zext_owned_declaration_listener_t &x) {
+  return zext_internal_generic_declaration_listener_move(&x);
+}
+inline void zext_drop(struct zext_moved_declaration_listener_t *x) {
+  zext_internal_generic_declaration_listener_drop(x);
+}
 inline const struct zext_loaned_closure_link_event_with_cause_t *zext_loan(
     const struct zext_owned_closure_link_event_with_cause_t &x) {
   return zext_internal_generic_closure_link_event_with_cause_loan(&x);
@@ -1423,6 +1486,8 @@ struct zext_internal_generic_none;
       const struct zext_owned_closure_supervision_t *: zext_internal_generic_closure_supervision_loan, \
       struct zext_owned_closure_declaration_event_t *: zext_internal_generic_closure_declaration_event_loan, \
       const struct zext_owned_closure_declaration_event_t *: zext_internal_generic_closure_declaration_event_loan, \
+      struct zext_owned_declaration_listener_t *: zext_internal_generic_declaration_listener_loan, \
+      const struct zext_owned_declaration_listener_t *: zext_internal_generic_declaration_listener_loan, \
       struct zext_owned_closure_link_event_with_cause_t *: zext_internal_generic_closure_link_event_with_cause_loan, \
       const struct zext_owned_closure_link_event_with_cause_t *: zext_internal_generic_closure_link_event_with_cause_loan, \
       struct zext_owned_e2e_sender_t *: zext_internal_generic_e2e_sender_loan, \
@@ -1460,6 +1525,7 @@ struct zext_internal_generic_none;
       struct zext_owned_time_base_t *: zext_internal_generic_time_base_move, \
       struct zext_owned_closure_supervision_t *: zext_internal_generic_closure_supervision_move, \
       struct zext_owned_closure_declaration_event_t *: zext_internal_generic_closure_declaration_event_move, \
+      struct zext_owned_declaration_listener_t *: zext_internal_generic_declaration_listener_move, \
       struct zext_owned_closure_link_event_with_cause_t *: zext_internal_generic_closure_link_event_with_cause_move, \
       struct zext_owned_e2e_sender_t *: zext_internal_generic_e2e_sender_move, \
       struct zext_owned_e2e_receiver_t *: zext_internal_generic_e2e_receiver_move, \
@@ -1483,6 +1549,7 @@ struct zext_internal_generic_none;
       struct zext_moved_time_base_t *: zext_internal_generic_time_base_drop, \
       struct zext_moved_closure_supervision_t *: zext_internal_generic_closure_supervision_drop, \
       struct zext_moved_closure_declaration_event_t *: zext_internal_generic_closure_declaration_event_drop, \
+      struct zext_moved_declaration_listener_t *: zext_internal_generic_declaration_listener_drop, \
       struct zext_moved_closure_link_event_with_cause_t *: zext_internal_generic_closure_link_event_with_cause_drop, \
       struct zext_moved_e2e_sender_t *: zext_internal_generic_e2e_sender_drop, \
       struct zext_moved_e2e_receiver_t *: zext_internal_generic_e2e_receiver_drop, \
