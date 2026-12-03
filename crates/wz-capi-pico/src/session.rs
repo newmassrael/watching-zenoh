@@ -105,6 +105,20 @@ pub(crate) fn is_group_endpoint(endpoint: &str) -> bool {
         .is_some()
 }
 
+/// Whether `endpoint` is a `udp/` locator of a multicast group that names no interface: one
+/// zenoh-pico's listen has no link for. Its multicast link takes a group only with `#iface=`
+/// (`vendor/zenoh-pico/src/link/multicast/udp.c` @ `if (iface == NULL) {`) and its listen has no
+/// unicast UDP link, so the listen's last arm answers `_Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN`
+/// (`vendor/zenoh-pico/src/link/link.c` @ `z_result_t _z_listen_link(`). zenoh's link would join
+/// such a group on one interface of the host's choosing; the pico preset's contract is pico's.
+pub(crate) fn is_unpinned_group_endpoint(endpoint: &str) -> bool {
+    let parts = wz_session_core::locator_grammar::read_endpoint(endpoint);
+    parts.scheme == "udp"
+        && !is_group_endpoint(endpoint)
+        && wz_session_core::address_text::read_socket_addr(parts.address.as_bytes())
+            .is_some_and(|address| address.ip().is_multicast())
+}
+
 #[cfg(test)]
 mod group_endpoint_tests {
     use super::is_group_endpoint;
@@ -1267,6 +1281,9 @@ pub(crate) enum OpenRefused {
     /// (`zext_config_key_set`) on a session whose `key-set` is open, or a `closed` this build or
     /// its engine does not install.
     KeySet(ZResult),
+    /// A listen locator of a group that names no interface ([`is_unpinned_group_endpoint`]),
+    /// refused as pico's listen refuses it.
+    UnpinnedGroup,
 }
 
 impl OpenRefused {
@@ -1298,6 +1315,7 @@ impl OpenRefused {
             Self::Endpoint(code) => code,
             #[cfg(feature = "entity-link-table")]
             Self::EntityLinks => crate::result::Z_ERR_CONFIG_INVALID_VALUE,
+            Self::UnpinnedGroup => crate::result::Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN,
         }
     }
 }
@@ -1418,6 +1436,11 @@ pub(crate) fn read_open<'cfg>(
     #[cfg(not(feature = "peer"))]
     if open.listen.is_some() || open.dial_whatami != WhatAmI::Client {
         return Err(OpenRefused::Role);
+    }
+    // Whatever the build listens on over `udp/`, a group with no interface is none of it: a
+    // listener bound on a group's address joins nothing and hears nothing.
+    if open.listen.is_some_and(is_unpinned_group_endpoint) {
+        return Err(OpenRefused::UnpinnedGroup);
     }
     // The locator pico opens its one transport on is that transport when it names a group, which
     // a build without the multicast transport has no link for; otherwise each unicast endpoint the
@@ -1685,6 +1708,10 @@ pub(crate) fn session_zid(open: &OpenConfig<'_>) -> Result<Option<SessionZid>, Z
 /// `Z_ERR_INVALID` for text pico's reader cannot take, as [`session_zid`] reads it. `z_scout`
 /// reads the key through this too, so a Scout names the node a later open stands on and is
 /// refused the id the open is refused.
+///
+/// Out of line: the open and the scout each read the key, and the reader inlined into each was a
+/// copy of it.
+#[inline(never)]
 pub(crate) fn stated_zid(text: Option<&str>) -> Result<Option<SessionZid>, ZResult> {
     text.map(|text| pico_uuid_wire(text).ok_or(crate::result::Z_ERR_INVALID))
         .transpose()
@@ -2627,6 +2654,51 @@ mod read_open_tests {
                 crate::result::Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN
             );
         }
+    }
+
+    /// A listen locator of a `udp/` group that names no interface is refused with pico's
+    /// `_Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN`, of either family and whatever the build listens on
+    /// over `udp/`, as zenoh-pico's listen has no link for it. The CONTROLS are the same group
+    /// naming an interface, a unicast `udp/` endpoint to listen on and the group address to dial
+    /// (pico dials it over its unicast UDP link), none of which this rule refuses. Turned red by an
+    /// open that binds a listener on a group's address or joins a group on an interface nobody
+    /// named.
+    #[cfg(feature = "peer")]
+    #[test]
+    fn a_group_to_listen_on_that_names_no_interface_is_refused_as_pico_refuses_it() {
+        use crate::config::Z_CONFIG_LISTEN_KEY;
+        use crate::session::is_unpinned_group_endpoint;
+
+        let listening =
+            |endpoint: &str| read(&[(Z_CONFIG_MODE_KEY, "peer"), (Z_CONFIG_LISTEN_KEY, endpoint)]);
+        for group in [
+            "udp/224.0.0.224:7447",
+            "udp/[ff02::1]:7447",
+            "udp/224.0.0.224:7447#tout=5;join=224.0.0.9",
+            "udp/224.0.0.224:7447?rel=1",
+            "udp/224.0.0.224:7447?iface=lo",
+        ] {
+            assert!(is_unpinned_group_endpoint(group), "{group}");
+            assert_eq!(listening(group), Err(OpenRefused::UnpinnedGroup), "{group}");
+        }
+        assert_eq!(
+            OpenRefused::UnpinnedGroup.code(),
+            crate::result::Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN
+        );
+        for other in [
+            "udp/224.0.0.224:7447#iface=lo",
+            "udp/127.0.0.1:7447",
+            "udp/localhost:7447",
+            "tcp/224.0.0.224:7447",
+        ] {
+            assert!(!is_unpinned_group_endpoint(other), "{other}");
+            assert_ne!(listening(other), Err(OpenRefused::UnpinnedGroup), "{other}");
+        }
+        assert_ne!(
+            read(&[(Z_CONFIG_CONNECT_KEY, "udp/224.0.0.224:7447")]),
+            Err(OpenRefused::UnpinnedGroup),
+            "CONTROL: a group address to dial is pico's unicast UDP link"
+        );
     }
 }
 

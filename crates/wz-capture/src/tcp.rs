@@ -1376,6 +1376,50 @@ impl Remembered {
             }
         }
     }
+
+    /// Whether a copy of the segment may still be read off one of
+    /// `read_off`: an interface that sighted it fewer times than another did
+    /// is a copy short for each, and one it was not counted on is short of
+    /// every sighting.
+    fn owes_copies(&self, read_off: &[u32]) -> bool {
+        let counted = &self.seen[..usize::from(self.interfaces)];
+        let most = counted.iter().map(|(_, times)| *times).max().unwrap_or(0);
+        read_off.iter().any(
+            |interface| match counted.iter().find(|(at, _)| at == interface) {
+                Some((_, times)) => *times < most,
+                None => true,
+            },
+        )
+    }
+}
+
+/// The capture interfaces one direction was read off, the first
+/// [`COPY_INTERFACES`] of them in order of first sight.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct ReadOff {
+    ids: [u32; COPY_INTERFACES],
+    len: u8,
+}
+
+impl ReadOff {
+    /// The direction read off `interface` once more; whether that is the
+    /// first time, and there was room to note it.
+    fn note(&mut self, interface: u32) -> bool {
+        if self.ids().contains(&interface) {
+            return false;
+        }
+        let Some(slot) = self.ids.get_mut(usize::from(self.len)) else {
+            return false;
+        };
+        *slot = interface;
+        self.len += 1;
+        true
+    }
+
+    /// The interfaces noted, in order of first sight.
+    fn ids(&self) -> &[u32] {
+        &self.ids[..usize::from(self.len)]
+    }
 }
 
 /// What a copy of a segment repeats beyond its sequence number and length: its
@@ -1419,31 +1463,56 @@ fn fingerprint(seg: &Segment<'_>) -> u64 {
 ///
 /// Bounded: each direction remembers its last [`COPIES_HELD`] distinct
 /// segments, the least recently sighted given up first, and counts each one's
-/// sightings on at most [`COPY_INTERFACES`] interfaces.
+/// sightings on at most [`COPY_INTERFACES`] interfaces. A segment given up
+/// while a copy of it may still be read ([`Self::given_up`]) is counted, since
+/// that copy is then judged [`Sighting::Sent`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SegmentCopies {
     /// Per direction, `a` then `b`, least recently sighted first.
     held: [VecDeque<Remembered>; 2],
+    /// Per direction, the interfaces its segments were read off.
+    read_off: [ReadOff; 2],
+    /// Per direction, the segments given up while they owed a copy
+    /// ([`Self::given_up`]).
+    dropped: [u64; 2],
+    /// Per direction, the segments given up while they owed no interface the
+    /// direction had been read off a copy: each owes one to the next
+    /// interface the direction is read off, which never sighted it.
+    unowed: [u64; 2],
 }
 
 impl SegmentCopies {
     /// One sighting of `seg`, on the interface its packet was read off
     /// (`seg.ip.interface`; a segment that names none is never a copy).
     pub fn sight(&mut self, seg: &Segment<'_>) -> Sighting {
-        let held = &mut self.held[usize::from(!seg.from_low)];
+        let d = usize::from(!seg.from_low);
         let len = u32::try_from(seg.payload.len()).unwrap_or(u32::MAX);
         let fingerprint = fingerprint(seg);
         let interface = seg.ip.interface.unwrap_or(NO_INTERFACE);
+        if self.read_off[d].note(interface) {
+            self.dropped[d] += core::mem::take(&mut self.unowed[d]);
+        }
+        let held = &mut self.held[d];
         let found = held
             .iter()
             .rposition(|r| r.seq == seg.seq && r.len == len && r.fingerprint == fingerprint);
-        if let Some(mut remembered) = found.and_then(|at| held.remove(at)) {
-            let sighting = remembered.sight(interface);
-            held.push_back(remembered);
-            return sighting;
+        // A segment sighted again becomes the most recently sighted: it moves
+        // to the back and the ones behind it each one place forward.
+        if let Some(at) = found {
+            held.make_contiguous()[at..].rotate_left(1);
+        }
+        if let Some(remembered) = found.and(held.back_mut()) {
+            return remembered.sight(interface);
         }
         if held.len() >= COPIES_HELD {
-            let _ = held.pop_front();
+            match held
+                .pop_front()
+                .map(|oldest| oldest.owes_copies(self.read_off[d].ids()))
+            {
+                Some(true) => self.dropped[d] += 1,
+                Some(false) => self.unowed[d] += 1,
+                None => {}
+            }
         }
         let mut seen = [(0, 0); COPY_INTERFACES];
         seen[0] = (interface, 1);
@@ -1455,6 +1524,19 @@ impl SegmentCopies {
             interfaces: 1,
         });
         Sighting::Sent
+    }
+
+    /// Per direction, `a` then `b`, the segments given up to stay within
+    /// [`COPIES_HELD`] while a copy of them could still be read: an interface
+    /// the direction is read off, by the time of the sighting that counts it,
+    /// had sighted them fewer times than another had, or not at all. Such a
+    /// copy read later is judged [`Sighting::Sent`], a transmission. A
+    /// segment given up before the direction was read off a second interface
+    /// is counted when it is, so this is 0 while the direction has been read
+    /// off one interface only. Interfaces past the first [`COPY_INTERFACES`]
+    /// add nothing.
+    pub fn given_up(&self) -> [u64; 2] {
+        self.dropped
     }
 
     /// Segments direction `d` (0 for `a`) remembers now.
@@ -2132,6 +2214,49 @@ mod tests {
             Sighting::Sent,
             "1 is sighted twice on 1 now"
         );
+    }
+
+    /// A segment is counted as given up when an interface its direction is
+    /// read off had sighted it fewer times than another, and one that trails
+    /// past the bound before it is first read counts the segments given up
+    /// before it; on one interface, or on two in step, nothing is.
+    #[test]
+    fn a_segment_given_up_while_its_copy_may_come_is_counted() {
+        let data = |k: usize| seg(1000 + 10 * k as u32, 0x18, b"0123456789", k);
+        let mut one = SegmentCopies::default();
+        for k in 0..COPIES_HELD + 10 {
+            assert_eq!(one.sight(&on(0, data(k))), Sighting::Sent);
+        }
+        assert_eq!(one.given_up(), [0, 0], "one interface");
+
+        let mut paired = SegmentCopies::default();
+        for k in 0..COPIES_HELD + 10 {
+            assert_eq!(paired.sight(&on(0, data(k))), Sighting::Sent);
+            assert_eq!(paired.sight(&on(1, data(k))), Sighting::Copy);
+        }
+        assert_eq!(paired.given_up(), [0, 0], "two in step");
+
+        // Interface 1 sights the even segments only: of the ten given up, the
+        // five odd ones owed it a copy.
+        let mut odd = SegmentCopies::default();
+        for k in 0..COPIES_HELD + 10 {
+            assert_eq!(odd.sight(&on(0, data(k))), Sighting::Sent);
+            if k % 2 == 0 {
+                assert_eq!(odd.sight(&on(1, data(k))), Sighting::Copy);
+            }
+        }
+        assert_eq!(odd.given_up(), [5, 0]);
+
+        // Interface 1 is first read after three segments were given up: they
+        // count then, with the one its own new memory displaces.
+        let mut trailing = SegmentCopies::default();
+        for k in 0..COPIES_HELD + 3 {
+            assert_eq!(trailing.sight(&on(0, data(k))), Sighting::Sent);
+        }
+        assert_eq!(trailing.given_up(), [0, 0], "read off one interface so far");
+        assert_eq!(trailing.sight(&on(1, data(0))), Sighting::Sent, "given up");
+        assert_eq!(trailing.given_up(), [4, 0]);
+        assert_eq!(trailing.held(0), COPIES_HELD);
     }
 
     /// An interface past the [`COPY_INTERFACES`] a segment counts is a copy,

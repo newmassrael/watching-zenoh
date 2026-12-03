@@ -137,6 +137,9 @@ fn refused(why: OpenRefused) -> Refused {
             "the open refuses this config: it gives entities sets of links and its session's \
              entity-link-restriction is off"
         }
+        OpenRefused::UnpinnedGroup => {
+            "the open refuses this config: a group to listen on names no interface (#iface=)"
+        }
     };
     (why.code(), reason)
 }

@@ -343,6 +343,12 @@ pub struct Half {
     /// transmission they copy and observed no further
     /// ([`TcpFacts::observe_sighting`]).
     pub folded_copies: u64,
+    /// Segments given up from those remembered to fold copies into while a
+    /// copy of them could still be read off another interface
+    /// ([`crate::tcp::SegmentCopies::given_up`]): such a copy is observed as
+    /// a transmission, so `folded_copies` may be short by as many, and the
+    /// retransmissions and SYNs long.
+    pub copies_given_up: u64,
     /// The last acknowledgement seen.
     pub last_ack: Option<Moment>,
     /// Retransmissions by kind: timeout, fast, spurious.
@@ -526,17 +532,23 @@ impl TcpFacts {
     /// when it is a copy of one already observed, read off another interface
     /// ([`crate::tcp::SegmentCopies`]), counted in its direction's
     /// [`Half::folded_copies`] and observed no further, since the segment it
-    /// copies was.
+    /// copies was. A remembered segment given up while a copy of it may still
+    /// come is counted in [`Half::copies_given_up`].
     pub fn observe_sighting(
         &mut self,
         s: &Segment<'_>,
         at_ns: Option<u64>,
     ) -> crate::tcp::Sighting {
+        let d = usize::from(!s.from_low);
+        let given_up = self.copies.given_up()[d];
         let sighting = self.copies.sight(s);
         match sighting {
             crate::tcp::Sighting::Sent => self.observe(s.from_low, s, at_ns),
-            crate::tcp::Sighting::Copy => self.halves[usize::from(!s.from_low)].folded_copies += 1,
+            crate::tcp::Sighting::Copy => self.halves[d].folded_copies += 1,
         }
+        // After `observe`: a SYN that begins a new connection begins its
+        // halves, and a copy given up now is misread in that connection.
+        self.halves[d].copies_given_up += self.copies.given_up()[d] - given_up;
         sighting
     }
 
@@ -1414,6 +1426,46 @@ pub(crate) mod tests {
             h
         });
         assert_eq!(*one.halves(), unfolded);
+    }
+
+    /// The segments a direction gives up while a copy of them may still be
+    /// read off another interface are counted in that direction's half, and
+    /// not while it has been read off one interface.
+    #[test]
+    fn a_copy_given_up_is_counted_in_its_direction() {
+        let mut f = TcpFacts::default();
+        handshake(&mut f);
+        let data = |k: usize| S {
+            a_to_b: true,
+            seq: 101 + 10 * k as u32,
+            ack: Some(501),
+            window: 502,
+            len: 10,
+            packet: 10 + k,
+            interface: Some(0),
+            ..S::default()
+        };
+        for k in 0..crate::tcp::COPIES_HELD + 2 {
+            let sighting = sight(&mut f, data(k), 1_000_000 + k as u64);
+            assert_eq!(sighting, crate::tcp::Sighting::Sent);
+        }
+        assert_eq!(f.halves()[0].copies_given_up, 0, "one interface");
+        let late = S {
+            interface: Some(1),
+            packet: 100,
+            ..data(0)
+        };
+        let sighting = sight(&mut f, late, 2_000_000_000);
+        assert_eq!(
+            sighting,
+            crate::tcp::Sighting::Sent,
+            "its memory was given up"
+        );
+        // The two given up before interface 1 was read, and the one this
+        // sighting's own memory displaced.
+        assert_eq!(f.halves()[0].copies_given_up, 3);
+        assert_eq!(f.halves()[0].folded_copies, 0);
+        assert_eq!(f.halves()[1].copies_given_up, 0);
     }
 
     /// Read again off the SAME interface a segment is sent again, whatever the
