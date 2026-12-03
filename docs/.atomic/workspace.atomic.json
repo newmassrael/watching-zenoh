@@ -12406,6 +12406,28 @@
         "The pico-ext fuzz package was not checked here; hosted fuzz builds it.",
         "Its feature set holds tls-mbedtls with multi-thread, the open DLL break."
       ]
+    },
+    "Round 4885": {
+      "decision_summary": "- The doors of zext_testing.h leave the release export set behind testing-doors.\n- ZEXT_ABI_REVISION raised is an addition, as the interface minor raised is.",
+      "changes_bullets": [
+        "testing-doors capability 104, default off, refused in a release profile.",
+        "The release-proof ledger reads zext_testing.h no more.",
+        "capi_abi_baseline_gate: raise-only macros, with two selftest arms.",
+        "ABI revision 13; 30 baselines record the two additions."
+      ],
+      "verification_bullets": [
+        "ABI gate --check PASS revision 13, 30 baselines; selftest PASS.",
+        "Every pre-push gate: PASS.",
+        "capi-pico capability id and version info tests, and lib with testing-doors: pass.",
+        "capi-pico clippy with testing-doors: clean."
+      ],
+      "impact_refs": [
+        "watching-zenoh/what-it-does",
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "None from this item."
+      ]
     }
   },
   "inventory_entries": {
