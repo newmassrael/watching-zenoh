@@ -308,7 +308,7 @@ pub unsafe extern "C" fn zext_interface_bytes_view(
 ///
 /// Returns `Z_OK` once `body` has returned; `Z_ERR_NULL` for no `body`, which runs nothing;
 /// `_Z_ERR_SYSTEM_OUT_OF_MEMORY`, running nothing, when the build marks the threads in callbacks
-/// in a table of fixed room (no `std`) and other threads fill it (`zext_callbacks_refused`).
+/// in a table of fixed room (no `std`) and other threads fill it (`zext_callbacks_get_refused`).
 ///
 /// # Safety
 /// `body` is null or safe to call with `context`.

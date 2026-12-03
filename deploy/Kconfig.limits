@@ -259,7 +259,7 @@ config WZ_LIMIT_CALLBACK_THREADS
 	  that marks each such thread, since the library has no thread-local storage.
 	  A thread delivers as a session's read task, or as a program thread whose
 	  call delivers in place. A callback a thread past it would run is not run
-	  and is counted (zext_callbacks_refused). The single-threaded arm holds
+	  and is counted (zext_callbacks_get_refused). The single-threaded arm holds
 	  one entry whatever this says, as one thread calls the library at a time.
 
 config WZ_LIMIT_ENGINE_ROWS

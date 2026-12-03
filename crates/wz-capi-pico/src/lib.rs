@@ -478,6 +478,17 @@ pub mod connectivity;
 // surface (the clock of the observation plane).
 #[cfg(feature = "clock-source")]
 pub mod clock_source;
+// The closures the wz doors take (`zext/handles.h`), one per event a door tells a program of again
+// and again, in a build with the capability of a door that takes one.
+#[cfg(any(
+    feature = "supervision",
+    feature = "e2e-supervision",
+    feature = "replay-cache",
+    feature = "link-event-cause",
+    feature = "remote-declaration-watch",
+    feature = "declarations-synced-event"
+))]
+pub mod closures;
 // What the peers of a session declare and retract, told to C: wz doors (`zext.h`) in a build with
 // either capability that reads them (the declaration watch).
 #[cfg(any(
