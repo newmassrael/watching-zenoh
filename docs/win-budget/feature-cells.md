@@ -238,6 +238,39 @@ then Windows x64 by the same ratio as today.
   open (a host's pages a session does not use are never resident; an image's allocator would hold
   the ceiling's bytes), or (b) the walk at the open and the lexer stay, and the budget is read
   again against them. Neither is taken by this lane without that decision.
+- **Decided: (c), every open of a build that reads limits walks its plan.** A build with
+  `config-limits` or `config-document` lays out the rows of every session from its config at the
+  open (`PlanFrom::Config`, over `NoRegions`, a set of no region), so one input makes one plan by
+  one path. The open by a region beside it (`PlanFrom::RegionsElseConfig`) is removed, and the
+  build carries no region: no `PRESET_REGIONS`, no admission of a config by a region
+  (`RegionSet::admitted`) and no open by one (`by_region`). (a) is not taken: a limit stated
+  lower would no longer make the arena smaller. (b) is not taken: it keeps both paths linked. A
+  build that reads no limit opens by its regions as before.
+  - **Accepted when** (1) a session of the preset's config of each shape the build opens, under
+    the opening limits and policy, reserves the plan, the bytes and the refusal of the region the
+    build laid out for that shape, byte for byte, which a test holds; (2) the CPU the open's walk
+    takes is measured and written here; (3) `PRESET_REGIONS`, `admitted` and `by_region` are gone
+    from the library's symbols. A config that dials fewer endpoints than the region holds rows for
+    (the region holds `MAX_STATIC_CONNECT`, 8) now reserves the rows of its own dials, fewer bytes
+    than the region did: the plan is its config's.
+  - **Expected.** About -5 KB: `PRESET_REGIONS` 3,160 (`.rodata`), `admitted::<Counted>` 1,665
+    and the open's branch between the two paths.
+  - **Read (`abac547319`, on `cfb52e6f13`).** 30,888 over config-policy, against 36,152 at
+    `71eb8d309f`; config-policy's library, which opens by its regions, grew 9,176 with the work
+    merged under it, which moved neither side of the row apart. Body by body the row moved
+    -5,224, all of it this step's: `PRESET_REGIONS` -3,160, `admitted::<Counted>` -1,665,
+    `assemble` -404 over `NoRegions`, `from_config` -83. (3) holds: no `PRESET_REGIONS`, no
+    `RegionSet` body, and no line of `by_region` or of an admission in `assemble`'s code.
+  - **(1)** is held by `wz-capi-coop`'s `the_walk_of_a_config_lays_out_the_region_of_its_shape`
+    (the walk and the region of a client of 1 and of 8 dials, a listener that dials and one that
+    does not, on `udp/` too, and a config past the build's faces: one plan, its bytes and its
+    places, or one refusal) and `wz-capi-pico`'s
+    `a_listener_of_the_preset_reserves_the_arena_of_its_region` (a real open of the preset's
+    listener reserves its region's bytes, in a build of either kind).
+  - **(2), the CPU** (`a8d9826974`, `the_walk_of_an_open_measured`, opt-level 3 with debug
+    assertions, an i9-14900HX): the walk takes 229 ns for a client and 249 ns for a listener,
+    where the admission by a region took 22 ns; an open pays about 0.2 us more, once, before its
+    first dial.
 - **Confirmation.** Linux: section 5's reading, the door's library less config-policy's, after
   each step; Windows: the row, read by the main session on the tip of the last step.
 
@@ -489,7 +522,7 @@ the bytes that changed remain. A body new to the door is placed by its line tabl
 |---|---:|---:|---|
 | app-transport | 84,152 | | |
 | config-policy | 42,512 | 22,456 (A, B); 22,104 (CD1) | `5562a45eea`, `a52b7fef64`; `08609fde90` |
-| config-document | 29,724 (over config-policy) | 49,844 (over config-policy after A); 46,636 (CD1); 40,884 (CD2); 36,152 (CD3, CD2's ids, CD4) | `a52b7fef64`; `08609fde90`; `ab4697900f`, `9c2ae1ec7e`; `71eb8d309f` |
+| config-document | 29,724 (over config-policy) | 49,844 (over config-policy after A); 46,636 (CD1); 40,884 (CD2); 36,152 (CD3, CD2's ids, CD4); 30,888 (one walk, on `cfb52e6f13`) | `a52b7fef64`; `08609fde90`; `ab4697900f`, `9c2ae1ec7e`; `71eb8d309f`; `abac547319` |
 | shared-key-ids | 25,040 | 18,000 (A); 17,520 (A, B) | `a1febb2838`; `169bf353cd` |
 | time-base | 15,776 | 7,072 (TB1) | `13ab09437c` |
 | remote-declaration-watch | 10,784 | | |

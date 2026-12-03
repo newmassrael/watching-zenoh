@@ -241,6 +241,17 @@ pub(super) fn plan_over<L: CoopLinks + 'static, C: ClockSource + Clone + 'static
     held: &crate::arena::HeldPlaces,
 ) -> Result<ArenaPlan, ArenaRefused> {
     let mut plan = ArenaPlan::vacant();
+    plan_into::<L, C, { crate::arena::ARENA_ROWS }>(&mut plan, config, held)?;
+    Ok(plan)
+}
+
+/// [`plan_over`] laid out on `plan`, a plan of any form as made: the one an open whose build
+/// lays its plans out at the open makes (`arena::OpenPlan`) among them.
+fn plan_into<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, const ROWS: usize>(
+    plan: &mut ArenaPlan<ROWS>,
+    config: &CoopConfig,
+    held: &crate::arena::HeldPlaces,
+) -> Result<(), ArenaRefused> {
     plan.count(config, &config.limits)?;
     #[cfg(all(wz_round, not(wz_on_use)))]
     let tables = crate::engine::RuntimeTables::of::<C>(config);
@@ -249,7 +260,7 @@ pub(super) fn plan_over<L: CoopLinks + 'static, C: ClockSource + Clone + 'static
     #[cfg(not(wz_on_use))]
     let runtime = tables.placed_bytes::<C>().ok_or(ArenaRefused::TooLarge)?;
     crate::engine::lay_out_open(
-        &mut plan,
+        plan,
         &crate::engine::OpenHolds {
             #[cfg(all(not(wz_on_use), wz_round))]
             cells: crate::engine::cells_of::<C, crate::engine::SinkOf<L>>(
@@ -276,8 +287,7 @@ pub(super) fn plan_over<L: CoopLinks + 'static, C: ClockSource + Clone + 'static
             #[cfg(wz_face_spans)]
             face_row: CoopEngine::<L, C>::FACE_ROW_BYTES,
         },
-    )?;
-    Ok(plan)
+    )
 }
 
 /// The arena an open of `config` in the simulated world reserves, with no place of the ABI's.
@@ -3556,6 +3566,115 @@ fn a_region_with_the_engines_places_holds_every_row_an_open_lays_out() {
     assert_eq!(region.reserved_bytes(), at_open.reserved_bytes());
 }
 
+/// For a config of each shape a region is laid out for, under the region's limits, the walk an
+/// open by the config runs (`PlanFrom::Config`) lays out the region's plan, its sums, its layers'
+/// rows and its places, byte for byte, and refuses a config the region's making refuses under the
+/// same refusal: a build that reads limits opens every session by the walk (`NoRegions`), one
+/// that reads none by its regions, and one config is one arena either way. Turned red by a region
+/// or a walk that lays a row, a cell or a place the other does not, or reads a number of the
+/// config the other reads apart.
+#[cfg(not(wz_on_use))]
+#[test]
+fn the_walk_of_a_config_lays_out_the_region_of_its_shape() {
+    use crate::arena::{admitted_faces, admitted_handshakes, ArenaRegion, HeldPlaces, PlanShape};
+
+    let held = HeldPlaces::handle(core::alloc::Layout::from_size_align(40, 8).expect("a layout"));
+    let listener = |dials: usize, listen: &str| CoopConfig {
+        endpoints: vec![String::from("tcp/127.0.0.1:7448"); dials],
+        listen: vec![String::from(listen)],
+        max_faces: admitted_faces(&SessionLimits::BUILD).expect("the build admits faces"),
+        accept_pending: admitted_handshakes(&SessionLimits::BUILD)
+            .expect("the build admits handshakes"),
+        limits: SessionLimits::BUILD,
+        ..client_config()
+    };
+    let mut configs = vec![
+        dialer_client(1),
+        dialer_client(caps::MAX_STATIC_CONNECT),
+        listener(0, "tcp/127.0.0.1:7447"),
+        listener(1, "tcp/127.0.0.1:7447"),
+    ];
+    #[cfg(feature = "udp-listen")]
+    configs.extend([
+        listener(0, "udp/127.0.0.1:7447"),
+        listener(1, "udp/127.0.0.1:7447"),
+    ]);
+    let over = CoopConfig {
+        max_faces: usize::MAX,
+        ..listener(0, "tcp/127.0.0.1:7447")
+    };
+    assert!(
+        plan_over::<SimLinks, SetClock>(&over, &held).is_err(),
+        "CONTROL: the walk refuses a config past the build's faces"
+    );
+    configs.push(over);
+    for config in &configs {
+        let region = ArenaRegion::of(PlanShape::of(config), config.limits)
+            .and_then(|rows| SimEngine::open_region(rows, held));
+        let walked = plan_over::<SimLinks, SetClock>(config, &held);
+        match (region, walked) {
+            (Ok(region), Ok(walked)) => {
+                assert_eq!(region.reserved_bytes(), walked.reserved_bytes());
+                assert_eq!(*region.region().plan(), as_an_open_reads(walked));
+            }
+            (Err(by_region), Err(by_walk)) => assert_eq!(by_region, by_walk),
+            (region, walked) => panic!(
+                "the region {:?} and the walk {:?} answer apart",
+                region.map(|region| region.reserved_bytes()),
+                walked.map(|walked| walked.reserved_bytes())
+            ),
+        }
+    }
+}
+
+/// The CPU an open by its config's rows takes to lay its plan out (`PlanFrom::Config`): the rows
+/// its limits size, the runtime's span and the places after them, on the plan the open makes
+/// (`arena::OpenPlan`), against what an open by a region took to admit the same config
+/// (`RegionSet::admitted`), for a client and a listener, with a place of the ABI's. Run with
+/// `cargo test -p wz-capi-coop --release --features runtime-plan --lib
+/// the_walk_of_an_open_measured -- --ignored --nocapture`.
+#[cfg(all(not(wz_on_use), feature = "runtime-plan"))]
+#[test]
+#[ignore = "a measurement printed for reading, not a check"]
+fn the_walk_of_an_open_measured() {
+    use crate::arena::{
+        admitted_faces, admitted_handshakes, HeldPlaces, OpenPlan, OpenRegions, PlanShape,
+        RegionSet,
+    };
+    use std::hint::black_box;
+    use std::time::Instant;
+
+    const TIMES: u32 = 200_000;
+    let held = HeldPlaces::handle(core::alloc::Layout::from_size_align(40, 8).expect("a layout"));
+    let listener = CoopConfig {
+        listen: vec![String::from("tcp/127.0.0.1:7447")],
+        max_faces: admitted_faces(&SessionLimits::BUILD).expect("the build admits faces"),
+        accept_pending: admitted_handshakes(&SessionLimits::BUILD)
+            .expect("the build admits handshakes"),
+        limits: SessionLimits::BUILD,
+        ..client_config()
+    };
+    for (name, config) in [("client", dialer_client(1)), ("listener", listener)] {
+        let laid =
+            SimEngine::open_regions(SessionLimits::BUILD, [Ok(PlanShape::of(&config))], held);
+        let regions: &OpenRegions = &laid;
+        let begun = Instant::now();
+        for _ in 0..TIMES {
+            let mut open = OpenPlan::blank();
+            let walked = plan_into::<SimLinks, SetClock, 0>(&mut open, black_box(&config), &held);
+            black_box(walked.is_ok());
+            black_box(&open);
+        }
+        let walk = begun.elapsed() / TIMES;
+        let begun = Instant::now();
+        for _ in 0..TIMES {
+            black_box(regions.admitted(black_box(&config)).is_ok());
+        }
+        let admit = begun.elapsed() / TIMES;
+        std::println!("open-walk: {name}: walk {walk:?}, admission by a region {admit:?}");
+    }
+}
+
 /// A place of the ABI's that asks for more alignment than a span of the arena starts on refuses
 /// the region when it is laid out, as it refuses an open over a config, and leaves no region to
 /// open by. Turned red by a region laid out past the refusal of its places.
@@ -3788,11 +3907,12 @@ fn every_form_of_a_set_of_regions_admits_by_one_rule() {
 }
 
 /// An open handed a set of regions takes the region of its config's shape and reserves the plan
-/// that config lays out, and refuses a config of other limits before it dials; with the config's
-/// own rows beside the set (`runtime-plan`), that config opens by its rows. A stand-in serves one
-/// session, so each open that dials has one of its own at the address. Turned red by an open by a
-/// set that reserves another region's arena, opens a config of other limits by a region, or
-/// refuses one the set does not admit where the walk is beside it.
+/// that config lays out, and refuses a config of other limits before it dials; an open by the
+/// config's rows alone (`runtime-plan`) reserves the region's plan for the set's own config and
+/// opens one of other limits by its rows. A stand-in serves one session, so each open that dials
+/// has one of its own at the address. Turned red by an open by a set that reserves another
+/// region's arena, opens a config of other limits by a region, or an open by the rows that
+/// reserves other than the region's for the region's own config.
 #[test]
 fn an_open_by_a_set_of_regions_takes_the_region_of_its_shape() {
     use crate::arena::{HeldPlaces, OpenRegions, OpenStorage, PlanFrom, PlanShape};
@@ -3847,17 +3967,24 @@ fn an_open_by_a_set_of_regions_takes_the_region_of_its_shape() {
         );
         #[cfg(feature = "runtime-plan")]
         {
-            let either = PlanFrom::RegionsElseConfig {
-                regions: own,
-                held: &HeldPlaces::NONE,
+            let by_rows = |config: CoopConfig| {
+                sim.try_open_made_in(
+                    sim.entropy(),
+                    move || config,
+                    SessionPolicy::defaults(),
+                    OpenStorage {
+                        memory: &AllocatorMemory,
+                        plan: PlanFrom::config(&HeldPlaces::NONE),
+                    },
+                )
             };
             let router = sim.stand_in(CatchAll::None);
-            let engine = open_by(sim.config(), either).expect("the session opens by its region");
+            let engine = by_rows(sim.config()).expect("the session opens by its config's rows");
             assert_eq!(Some(engine.arena_bytes()), own_plan.reserved_bytes());
             drop(engine);
             drop(router);
             let _router = sim.stand_in(CatchAll::None);
-            let engine = open_by(other(), either).expect("the session opens by its config's rows");
+            let engine = by_rows(other()).expect("the session opens by its config's rows");
             let plan = sim_plan(&other()).expect("the other limits lay an arena out");
             assert_eq!(Some(engine.arena_bytes()), plan.reserved_bytes());
         }
