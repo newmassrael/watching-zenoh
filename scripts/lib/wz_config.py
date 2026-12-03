@@ -3917,6 +3917,17 @@ def emit_rust_conformance_items(decl: dict) -> str:
          rust_word(pol["default"])]
         for pol in decl["policies"]])
     out += ["];"]
+    carried = [[rust_word(pol["kconfig"]), rust_word(pol["capability"])]
+               for pol in decl["policies"] if "capability" in pol]
+    out += [
+        "",
+        "/// Each policy that turns on what a capability's code carries: its environment name and the",
+        "/// capability. A build without that capability's feature takes upstream's value alone.",
+    ]
+    if carried:
+        out += ["pub const CARRIED: &[(&str, &str)] = &["] + rust_tuple_rows(carried) + ["];"]
+    else:
+        out.append("pub const CARRIED: &[(&str, &str)] = &[];")
     return "\n".join(out) + "\n"
 
 
@@ -3946,10 +3957,14 @@ def statement_vectors(decl: dict) -> list[dict]:
       nothing stated); each capability and layout switch on alone.
     - Each limit one above its default (one below, for a parameter at the top of its range), and
       one bound at the largest value read. Each policy at each value other than upstream's.
-      Reading these does not depend on the ABI, so the ABIs take turns.
+      Reading these does not depend on the ABI, so the ABIs take turns; a policy that turns on
+      what a capability carries (`capability`) takes the turns of the ABIs that have it, in a
+      build with that capability on, and the same value without it is a refused vector.
     - Seeded random builds: each name, limit and policy stated with probability one half. A
       parameter is drawn inside its declared range, as a build that states one outside it does
-      not compile; a bound, which has no range, from 32 bits.
+      not compile; a bound, which has no range, from 32 bits; a carried policy from its values
+      when the draw turned its capability on and as upstream's value otherwise, as a build
+      without the code allows no other.
     """
     out: list[dict] = []
 
@@ -3957,12 +3972,16 @@ def statement_vectors(decl: dict) -> list[dict]:
         digest = env_statement(decl, abi, features, env, {})["digest"]
         out.append({"case": case, "abi": abi, "features": features, "env": env, "digest": digest})
 
-    def refuse(case: str, abi: str, features: list[str]) -> None:
-        """A build the declaration refuses: it has no digest, and both readers refuse it."""
+    def refuse(case: str, abi: str, features: list[str], env: dict[str, str], words: str) -> None:
+        """A build the declaration refuses: it has no digest, and both readers refuse it. The
+        refusal is the one `words` names, so a vector refused for another reason is not taken
+        for it."""
         try:
-            env_statement(decl, abi, features, {}, {})
-        except PresetError:
-            out.append({"case": case, "abi": abi, "features": features, "env": {},
+            env_statement(decl, abi, features, env, {})
+        except ValueError as exc:
+            if words not in str(exc):
+                raise PresetError(f"{abi} {case}: refused for another reason: {exc}") from exc
+            out.append({"case": case, "abi": abi, "features": features, "env": env,
                         "refused": True})
             return
         raise PresetError(f"{abi} {case}: the build is stated where it should be refused")
@@ -3985,7 +4004,8 @@ def statement_vectors(decl: dict) -> list[dict]:
     # sides (`statement_engine`, `statement_platform`).
     add("the cooperative engine", "pico", ["os-host"], {})
     add("the zephyr platform", "pico", ["os-zephyr"], {})
-    refuse("the tokio engine beside a cooperative feature", "pico", ["engine-tokio", "os-host"])
+    refuse("the tokio engine beside a cooperative feature", "pico", ["engine-tokio", "os-host"], {},
+           "names one engine")
     for i, lim in enumerate(decl["limits"]):
         if lim["kind"] == "parameter" and lim["default"] == lim["range"][1]:
             add(f"{lim['id']} one below its default", ABIS[i % len(ABIS)], [],
@@ -3998,9 +4018,19 @@ def statement_vectors(decl: dict) -> list[dict]:
     turn = 0
     for pol in decl["policies"]:
         for value in policy_values(pol):
-            if value != pol["default"]:
+            if value == pol["default"]:
+                continue
+            cid = pol.get("capability")
+            if cid is None:
                 add(f"{pol['id']} {value}", ABIS[turn % len(ABIS)], [], {pol["kconfig"]: value})
                 turn += 1
+                continue
+            abis = [abi for abi in ABIS if abi in decl["caps"][cid]["abis"]]
+            abi = abis[turn % len(abis)]
+            turn += 1
+            add(f"{pol['id']} {value} with {cid}", abi, [cid], {pol["kconfig"]: value})
+            refuse(f"{pol['id']} {value} without {cid}", abi, [], {pol["kconfig"]: value},
+                   f"turns on what capability {cid} carries")
     draw = vector_draws(STATEMENT_VECTOR_SEED)
     for abi in ABIS:
         for n in range(STATEMENT_VECTOR_RANDOM):
@@ -4017,6 +4047,9 @@ def statement_vectors(decl: dict) -> list[dict]:
             for pol in decl["policies"]:
                 if next(draw) % 2:
                     values = policy_values(pol)
+                    cid = pol.get("capability")
+                    if cid is not None and cid not in features:
+                        values = values[:1]
                     env[pol["kconfig"]] = values[next(draw) % len(values)]
             add(f"random {n}", abi, features, env)
     return out
@@ -6563,6 +6596,10 @@ def cmd_selftest() -> int:
            all(f'("{cid}", ' in items or f'        "{cid}",' in items for cid in decl["order"])
            and all(f'"{lim["kconfig"]}"' in items for lim in decl["limits"])
            and all(f'"{pol["kconfig"]}"' in items for pol in decl["policies"]))
+    expect("the build script is told each policy a capability carries, by its environment name",
+           all(f'    ("{pol["kconfig"]}", "{pol["capability"]}"),' in items
+               for pol in decl["policies"] if "capability" in pol)
+           and "pub const CARRIED: &[(&str, &str)] = &[\n" in items)
     expect("a word that would need escaping is refused, never escaped",
            not _refuses_word("a-cap") and _refuses_word('a"cap') and _refuses_word("a cap"))
     # The vectors the build script's test reproduces (decision C15): the environment is read as the
@@ -6610,6 +6647,19 @@ def cmd_selftest() -> int:
     expect("the two-engine pico statement is a refused vector with no digest",
            any(v["case"] == "the tokio engine beside a cooperative feature" for v in refused)
            and all("digest" not in v for v in refused))
+    carried_pols = [pol for pol in decl["policies"] if "capability" in pol]
+    vector_cases = {v["case"]: v for v in vectors}
+    expect("a carried policy's other value is a build with its capability, and the same value "
+           "without it a refused vector",
+           all("digest" in vector_cases[f"{pol['id']} on with {pol['capability']}"]
+               and vector_cases[f"{pol['id']} on with {pol['capability']}"]["features"]
+               == [pol["capability"]]
+               and vector_cases[f"{pol['id']} on without {pol['capability']}"].get("refused")
+               for pol in carried_pols))
+    expect("no stated vector turns a carried policy on without its capability",
+           not any(v["env"].get(pol["kconfig"], pol["default"]) != policy_values(pol)[0]
+                   and pol["capability"] not in v["features"]
+                   for v in vectors if not v.get("refused") for pol in carried_pols))
     vectors = [v for v in vectors if not v.get("refused")]
     by_case = {(v["abi"], v["case"]): v["digest"] for v in vectors}
     twins = [(abi, case, twin) for (abi, case) in by_case for c, twin in same_as.items()
