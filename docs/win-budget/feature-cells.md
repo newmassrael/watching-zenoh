@@ -394,6 +394,15 @@ alone.
   one `DeviceRequires::to_json` gave for the same facts, which a test holds over the cases of
   each kind of endpoint, a refused one and an unknown one; (4) the door reads each locator it
   names at most once, by the open's own reading. Expected about -3 KB.
+- **Done.** `43c1d82592`: a `RequirementReader` takes each endpoint as its open read it and
+  answers a `Requirement` of facility sets; `DeviceRequires` is built from it for the readers that
+  list words, and one generic writer (`write_json`) writes both. The pico door hands its locators
+  in one at a time: no `collect`, no `read_all`, no `ReadFacts`. 9,696 -> 6,312: the door with
+  the reader inlined +394, `push_words` over the set 589, `push_json_string` copying runs between
+  escapes 887; gone `to_json` -1,806, `device_requires_of` -1,424, `push_words` over a list -761,
+  the `collect` -723, `Facilities::words` -602, `read_all` -486. Merged with `a10a47c394`
+  (`6677d2b8e9`): 5,776, the door 3,019 with every step inlined, `push_words` 589, `read_open`
+  +158 net of `open_request`; no `GenericShunt` and no locator parser in the delta.
 
 ### 3.7 switch-doors (Linux 8,464; budget 9,086 / 11,357)
 
@@ -545,6 +554,6 @@ the bytes that changed remain. A body new to the door is placed by its line tabl
 | shared-key-ids | 25,040 | 18,000 (A); 17,520 (A, B) | `a1febb2838`; `169bf353cd` |
 | time-base | 15,776 | 7,072 (TB1) | `13ab09437c` |
 | remote-declaration-watch | 10,784 | | |
-| device-requires | 9,960 | | |
+| device-requires | 9,960 | 9,696 (on `f6b3534813`); 6,312 (one reader); 5,776 (merged with `a10a47c394`) | `43c1d82592`; `6677d2b8e9` |
 | switch-doors | 8,464 | | |
 | e2e-supervision | 6,208 | | |
