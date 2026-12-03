@@ -1850,7 +1850,7 @@ pub(crate) fn report(class: usize) -> ClassReport {
     })
 }
 
-/// Why a number names no pool `zext_object_pool_kind` reports.
+/// Why a number names no pool `zext_object_pool_get_kind` reports.
 #[cfg(any(test, feature = "object-pool"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum KindNotReported {

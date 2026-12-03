@@ -1551,7 +1551,7 @@ mod engine_tests {
     /// What a test storage's release counted.
     struct Released(core::sync::atomic::AtomicUsize);
 
-    unsafe extern "C" fn count_release(context: *mut c_void, _bytes: *mut c_void) {
+    unsafe extern "C" fn count_release(_bytes: *mut c_void, context: *mut c_void) {
         // SAFETY: the tests hand a live `Released`.
         unsafe {
             (*context.cast::<Released>())
@@ -1564,16 +1564,17 @@ mod engine_tests {
     /// `released`.
     fn lent(words: &mut [u64], overflow: u8, released: &Released) -> HistoryStorage {
         let storage = crate::history_storage::zext_history_storage_t {
-            reserved: [0; core::mem::size_of::<usize>() - 1],
-            struct_size: core::mem::size_of::<crate::history_storage::zext_history_storage_t>(),
             bytes: words.as_mut_ptr().cast(),
             len: words.len() * 8,
             release: Some(count_release),
             release_context: core::ptr::from_ref(released).cast_mut().cast(),
             overflow,
+            reserved: [0; 7],
         };
-        // SAFETY: the struct and its bytes are live, and the bytes outlive the publisher.
-        unsafe { crate::history_storage::take(&storage) }.expect("storage the door takes")
+        // SAFETY: the bundle and its bytes are live, and the bytes outlive the publisher.
+        unsafe { crate::history_storage::take(&storage) }
+            .expect("storage the door takes")
+            .expect("bytes lent")
     }
 
     /// A publisher whose cache lies in lent bytes that refuse a new sample keeps its depth and
@@ -1682,7 +1683,7 @@ mod engine_tests {
     /// Turned red by a put that proposes from the node clock with a history clock set.
     #[test]
     fn a_history_clock_stamps_the_sessions_samples_under_trusted_only() {
-        unsafe extern "C" fn at_ten(_: *mut c_void, secs: *mut u64, nanos: *mut u32) -> i8 {
+        unsafe extern "C" fn at_ten(secs: *mut u64, nanos: *mut u32, _: *mut c_void) -> i8 {
             // SAFETY: the library hands writable places.
             unsafe {
                 *secs = 10;

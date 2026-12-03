@@ -566,7 +566,7 @@ pub(crate) struct ConfigState {
     #[cfg(feature = "key-set-closed")]
     pub(crate) key_set: Option<wz_session_core::key_catalogue::KeyCatalogue<'static>>,
     /// The region of the program's memory the session opened from this config reserves its arena
-    /// in (`zext_config_session_region`), in place of the build's memory.
+    /// in (`zext_config_set_session_region`), in place of the build's memory.
     #[cfg(all(feature = "object-pool-region", not(feature = "engine-tokio")))]
     pub(crate) region: Option<crate::session_region::SessionRegion>,
 }

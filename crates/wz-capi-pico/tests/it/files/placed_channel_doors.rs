@@ -20,11 +20,11 @@ use std::time::{Duration, Instant};
 use wz_capi_pico::placed_channel::{
     zext_channel_counts_t, zext_channel_full_t, zext_channel_options_default,
     zext_channel_options_t, zext_channel_query_drop, zext_channel_query_loan,
-    zext_channel_query_move, zext_channel_query_place, zext_channel_query_recv,
-    zext_channel_reply_counts, zext_channel_reply_drop, zext_channel_reply_loan,
-    zext_channel_reply_move, zext_channel_reply_place, zext_channel_reply_recv,
-    zext_channel_reply_try_recv, zext_channel_sample_counts, zext_channel_sample_drop,
-    zext_channel_sample_loan, zext_channel_sample_move, zext_channel_sample_place,
+    zext_channel_query_move, zext_channel_query_new_in, zext_channel_query_recv,
+    zext_channel_reply_drop, zext_channel_reply_get_counts, zext_channel_reply_loan,
+    zext_channel_reply_move, zext_channel_reply_new_in, zext_channel_reply_recv,
+    zext_channel_reply_try_recv, zext_channel_sample_drop, zext_channel_sample_get_counts,
+    zext_channel_sample_loan, zext_channel_sample_move, zext_channel_sample_new_in,
     zext_channel_sample_recv, zext_channel_sample_try_recv, zext_channel_storage_held,
     zext_loaned_channel_query_t, zext_owned_channel_query_t, zext_owned_channel_reply_t,
     zext_owned_channel_sample_t, ZEXT_CHANNEL_FULL_DROP_OLDEST, ZEXT_CHANNEL_FULL_REFUSE,
@@ -207,12 +207,12 @@ unsafe fn ask(
     let mut handle: zext_owned_channel_reply_t = std::mem::zeroed();
     assert!(!zext_channel_storage_held(storage.at()));
     assert_eq!(
-        zext_channel_reply_place(
+        zext_channel_reply_new_in(
+            &mut callback,
+            &mut handle,
             storage.at(),
             std::mem::size_of::<Storage>(),
-            &options(capacity, ZEXT_CHANNEL_FULL_REFUSE),
-            &mut callback,
-            &mut handle
+            &options(capacity, ZEXT_CHANNEL_FULL_REFUSE)
         ),
         Z_OK
     );
@@ -237,7 +237,7 @@ unsafe fn ask(
         let started = Instant::now();
         loop {
             let mut counts = counts_struct();
-            assert_eq!(zext_channel_reply_counts(channel, &mut counts), Z_OK);
+            assert_eq!(zext_channel_reply_get_counts(channel, &mut counts), Z_OK);
             if counts.closed {
                 break;
             }
@@ -268,7 +268,7 @@ unsafe fn ask(
         }
     }
     let mut counts = counts_struct();
-    assert_eq!(zext_channel_reply_counts(channel, &mut counts), Z_OK);
+    assert_eq!(zext_channel_reply_get_counts(channel, &mut counts), Z_OK);
     zext_channel_reply_drop(zext_channel_reply_move(&mut handle));
     assert!(
         !zext_channel_storage_held(storage.at()),
@@ -289,12 +289,12 @@ unsafe fn with_a_placed_queryable(
     let mut callback: z_owned_closure_query_t = std::mem::zeroed();
     let mut queries: zext_owned_channel_query_t = std::mem::zeroed();
     assert_eq!(
-        zext_channel_query_place(
+        zext_channel_query_new_in(
+            &mut callback,
+            &mut queries,
             query_storage.at(),
             std::mem::size_of::<Storage>(),
-            &options(4, ZEXT_CHANNEL_FULL_REFUSE),
-            &mut callback,
-            &mut queries
+            &options(4, ZEXT_CHANNEL_FULL_REFUSE)
         ),
         Z_OK
     );
@@ -411,12 +411,12 @@ fn a_subscriber_through_a_placed_ring_keeps_the_newest() {
         let mut callback: z_owned_closure_sample_t = std::mem::zeroed();
         let mut handle: zext_owned_channel_sample_t = std::mem::zeroed();
         assert_eq!(
-            zext_channel_sample_place(
+            zext_channel_sample_new_in(
+                &mut callback,
+                &mut handle,
                 storage.at(),
                 std::mem::size_of::<Storage>(),
-                &options(2, ZEXT_CHANNEL_FULL_DROP_OLDEST),
-                &mut callback,
-                &mut handle
+                &options(2, ZEXT_CHANNEL_FULL_DROP_OLDEST)
             ),
             Z_OK
         );
@@ -458,14 +458,14 @@ fn a_subscriber_through_a_placed_ring_keeps_the_newest() {
             "no sample arrived, so nothing below measures the ring"
         );
         let mut before = counts_struct();
-        assert_eq!(zext_channel_sample_counts(channel, &mut before), Z_OK);
+        assert_eq!(zext_channel_sample_get_counts(channel, &mut before), Z_OK);
         for text in [c"1", c"2", c"3", c"4", c"5"] {
             put(&publisher, text);
         }
         let started = Instant::now();
         let mut counts = counts_struct();
         loop {
-            assert_eq!(zext_channel_sample_counts(channel, &mut counts), Z_OK);
+            assert_eq!(zext_channel_sample_get_counts(channel, &mut counts), Z_OK);
             if counts.taken >= before.taken + 5 {
                 break;
             }
