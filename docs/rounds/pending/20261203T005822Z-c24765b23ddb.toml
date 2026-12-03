@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/local-ci-gates", "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session"]
+decision = '''
+The cooperative engine's round form keeps a monitor's discipline: under the core lock an operation only tries, a NoRoom mints nothing, and a wait releases the lock on a condition before it retries; a live declaration that finds no room books its face, waits and reads its row again, and a transfer or Final resumes where it stopped. The session arena no longer lends the tables: the region holds each set's place, a get's legs are a column of its row, and the build's plan limits are read only as storage sizes. The reader's seat keeps what the reader owns in its place and sitting only marks it taken, under a lock and condition with threads and a flag with one thread, read by Miri in both forms.
+'''
+changes = '''
+crates/wz-capi-coop: engine (round form, rooms, legs as columns, replay told by one body, reader seat, one end of a wait), arena.rs (no lent tables), engine/plan.rs (storage sizes only). crates/wz-runtime-coop: held sessions by key, crossing-link admission (rival_link), held gates. crates/wz-session-core: rooms and legs relations, slot observer limits that refuse instead of skipping. crates/wz-capi-port, wz-capi-pico, wz-ext-pubsub, wz-session-lwip follow.
+scripts/lib: verify_plan.py (seat and seat-one-thread Miri units, arena-cells reads test_axes::), limit_read_gate.py (one allowed build assertion), nondefault-tests-gate.sh and nondefault_feature_legs_gate.py (tables-on-use leg, its exemption gone), feature_public_surface_census.py (callback-outlet). docs: logic census rows for plan, seat, answering and held gates; system-layer row for region_pages.
+'''
+verification = '''
+Gated tip c24765b23d (after merging main ab0226c5d6): the round-fed gate bundle and the upstream citation anchors, each run alone; the two legs of the second non-default shard that failed on ff482b5efa, rerun on the fixes (wz-session-lwip slot_frames_without_alloc with -D warnings, wz-capi-coop's sixteen-feature whole crate). Per crate on 9b3f786941: clippy -D warnings and tests of wz-session-core, wz-capi-coop (default and all features), wz-capi-core, wz-capi-pico, wz-capi-port, wz-runtime-coop, wz-abi-stamp, wz-tls-pem. Miri: seat 3, seat-one-thread 2 and lane-arena 50 passed. Sizes on ff482b5efa: pico-api-coop-nostd 583,083 B, pico-client-coop-nostd 186,252 B, receive Ir per message 0.99 of zenoh-pico.
+'''
+carry = '''
+Miri units lane-arena-round, arena-cells and answer-heads were still running when this landed; their result is read when they end, and a failure is paid as its own item. The first non-default shard was rerunning on ff482b5efa; it is read the same way. The snapshot race in the router stand-in was not reproduced and is held to the next full shard. Lanes waiting on this core now merge main: U3 link steps, D6.3 to D6.5, S11 consumers, D8 listeners, PO and D2.
+'''
