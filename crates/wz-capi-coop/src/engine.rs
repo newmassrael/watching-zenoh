@@ -12832,6 +12832,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         self.live_on_link(|core, tx| decide(core, &mut Legs::now(tx, own)))
     }
 
+    /// [`Self::planned`] of an operation whose declaration fails whole where a link refuses it
+    /// (`Core::announce_whole`), and whether a write after the lock refused it: never, where no
+    /// plan is written, as each refusal is found under the hold as the face is sent to.
+    #[cfg(not(wz_plans))]
+    #[inline(always)]
+    fn planned_whole<U>(
+        &self,
+        decide: impl FnOnce(&mut Core<L, C>, &mut Legs<'_, C, L>) -> U,
+    ) -> Option<(U, bool)> {
+        self.planned(decide).map(|decided| (decided, false))
+    }
+
     /// A publish's leg to the faces (`LinkTx`), for one that takes the session's lock its own
     /// way: one leg through nothing, where each face's record holds its link and is reached under
     /// that lock.
@@ -15447,7 +15459,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // of the call, past the lock, as what a key keeps may re-enter the session as it goes.
         #[cfg(feature = "liveliness")]
         let mut unkept: Option<WireKey> = None;
-        let declared = self.planned(|core, legs| {
+        // The row the declaration was made in, which a refusal at a plan's write takes back.
+        let mut made = None;
+        let declared = self.planned_whole(|core, legs| {
             // Taken once: the declaration runs once.
             let Some(order) = unmade.take() else {
                 return Err(Declined::NoEntityId);
@@ -15607,7 +15621,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             });
             #[cfg(not(feature = "group"))]
             let ask = None;
-            if !interest && core.announce(row, ask, legs) {
+            if !interest && core.announce_whole(row, ask, legs) {
                 // A client's one link refused it: the declaration fails whole, as zenoh-pico's
                 // client takes back a subscription its one transport refused and answers the
                 // refusal (`vendor/zenoh-pico/src/net/primitives.c` @
@@ -15619,6 +15633,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 }
                 return Err(Declined::ExceedsCapacity);
             }
+            made = Some(row);
             #[cfg(feature = "liveliness")]
             if let Some(handle) = row.handle().filter(|_| interest && asks_now) {
                 core.ask_liveliness_subscriber(handle, legs);
@@ -15644,11 +15659,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         });
         drop(unmade);
         drop(refused);
-        let declared = match declared {
-            Some(Ok(declared)) => declared,
-            Some(Err(why)) => return Err(why),
+        let (declared, refused_at_write) = match declared {
+            Some((Ok(declared), refused_at_write)) => (declared, refused_at_write),
+            Some((Err(why), _)) => return Err(why),
             None => return Err(Declined::Closed),
         };
+        // A client's one link refused it at the plan's write, after the lock: it fails whole, as one
+        // refused under the lock does, taken back as an undeclaration, which tells each destination
+        // the decision told it, a group among them, its retraction, and lets its callback go.
+        if let (true, Some(row)) = (refused_at_write, made) {
+            self.undeclare_row(row);
+            return Err(Declined::ExceedsCapacity);
+        }
         if counted {
             self.deliver();
         }
@@ -18102,7 +18124,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
 
     #[inline(never)]
     fn acquire_keyexpr(&self, keyexpr: &str) -> Result<KeyHold, Declined> {
-        self.planned(|core, legs| -> Result<KeyHold, Declined> {
+        // The declaration a new key was made in, which a refusal at a plan's write takes back.
+        let mut made = None;
+        let held = self.planned_whole(|core, legs| -> Result<KeyHold, Declined> {
             // A key the session declared already is held once more; any other takes a row and an
             // id. The table refuses it, before an id is taken or anything is sent, when it is full,
             // when the key cannot be held, or when every id is taken. An id of the shared
@@ -18139,10 +18163,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
                     .keyexprs()
                     .get(declared.handle)
                     .is_some_and(|row| outbound_key_gate(row.key()).is_err());
-                if refused || core.announce(DeclaredRow::of(declared.handle), None, legs) {
+                if refused || core.announce_whole(DeclaredRow::of(declared.handle), None, legs) {
                     tables_mut(&mut core.session.app).undeclare_keyexpr(declared.handle);
                     return Err(Declined::ExceedsCapacity);
                 }
+                made = Some(declared.handle);
             }
             #[cfg(test)]
             self.takes.holds.fetch_add(1, Ordering::Relaxed);
@@ -18150,8 +18175,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
             // region, in the span lent at its open, or in the rows their table took at its first
             // (`RowPolicy`), none of which moves while the session's state stands.
             Ok(unsafe { KeyHold::taken(id, declared.handle).placed_at(declared.count()) })
-        })
-        .unwrap_or(Err(Declined::Closed))
+        });
+        let Some((held, refused_at_write)) = held else {
+            return Err(Declined::Closed);
+        };
+        // A client's one link refused the new key at the plan's write, after the lock: it fails
+        // whole, as one refused under the lock does, its hold given back as a holder's is, which
+        // retracts it where the decision told it unless another hold took it since.
+        if let (true, Some(handle), Ok(_)) = (refused_at_write, made, &held) {
+            wz_capi_port::KeyHolds::release_keyexpr(self, handle);
+            return Err(Declined::ExceedsCapacity);
+        }
+        held
     }
 
     fn key_arena(&self) -> Option<&dyn SessionKeys> {

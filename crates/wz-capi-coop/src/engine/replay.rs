@@ -561,6 +561,45 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             })
     }
 
+    /// The link of the face at `at` refused a change at a plan's write: whether the face leaves the
+    /// view for it, as one that refused under the lock does ([`exclude_refusing`]), where a refusal
+    /// excludes (`declaration-refusal-excludes`); its link is then the caller's to end, after the
+    /// session's lock as every end of a link is. Without the feature a refusal is the refusing
+    /// face's miss alone, and nothing leaves.
+    #[cfg(wz_plans)]
+    pub(super) fn excluded_at_write(&mut self, at: usize) -> bool {
+        #[cfg(feature = "declaration-refusal-excludes")]
+        if let Some(face) = self
+            .engine
+            .transport
+            .links
+            .face_mut(&mut self.session.faces, at)
+        {
+            face.replay.excluded = true;
+            return true;
+        }
+        #[cfg(not(feature = "declaration-refusal-excludes"))]
+        let _ = at;
+        false
+    }
+
+    /// [`Self::announce`] of a declaration its caller takes back when it fails whole: whether it
+    /// failed under the lock. Where the session is a client ([`fails_whole`]) and the faces are
+    /// told by a plan, a refusal its write finds after the lock fails it too, which the write
+    /// reports to the caller (`CoopEngine::planned_whole`).
+    pub(super) fn announce_whole(
+        &mut self,
+        declared: DeclaredRow,
+        ask: GroupAsk<'_>,
+        legs: &mut Legs<'_, C, L>,
+    ) -> bool {
+        let failed = self.announce(declared, ask, legs);
+        if !failed && fails_whole(true, self.engine.config.whatami) {
+            legs.fails_whole_at_write(declared);
+        }
+        failed
+    }
+
     /// Tell each face of the declaration `declared` names ([`fan_out`]) through `legs`, read off
     /// its row once before any face is walked, and each group the declaration's links reach, in
     /// the group's own words (`GroupFace::tell`), with `ask`, what the declaration asks the groups
@@ -572,7 +611,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// replay telling it again in its next turn; only where the session is a client, whose one
     /// link is every destination it has, does a refusal fail it ([`fails_whole`]), and then no
     /// group is told of it. A refusal found at a plan's write, after the lock, is the face's
-    /// replay's to answer (`Core::refused_at_write`). Call it once for each declaration.
+    /// replay's to answer (`Core::refused_at_write`), and a client's caller's to take back where
+    /// it fails the declaration whole ([`Self::announce_whole`]). Call it once for each
+    /// declaration.
     // Out of line: every kind's declaration announces through it, and the message of each kind is
     // built by the one send of a change (`Delta`'s `send_to`).
     #[inline(never)]
@@ -1518,6 +1559,17 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static> Legs<'a, C, L> {
             return false;
         }
         super::lends_no_link(self.tx)
+    }
+
+    /// Mark `row` as the declaration the operation fails whole where a plan's write refuses it
+    /// ([`Core::announce_whole`]). Sends made now find a refusal as they are made, and mark nothing.
+    fn fails_whole_at_write(&mut self, row: DeclaredRow) {
+        #[cfg(wz_plans)]
+        if let Some(draft) = self.draft.as_mut() {
+            draft.fails_whole(row);
+        }
+        #[cfg(not(wz_plans))]
+        let _ = row;
     }
 
     /// How many declarations a turn of a transfer tells through these legs at most: a plan's room,

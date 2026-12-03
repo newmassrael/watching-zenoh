@@ -1619,13 +1619,15 @@ enum LegsLeft {
 }
 
 /// What the write of a leg found refused (`write_entries`): the declaration whose place the
-/// face's replay goes back to, whether the leg told the face anything before it, and whether it
-/// left the replay's Final untold.
+/// face's replay goes back to, whether the leg told the face anything before it, whether it
+/// left the replay's Final untold, and whether the declaration the plan fails whole
+/// (`Plan::whole`) is the one refused or one left untold after it.
 #[cfg(wz_plans)]
 struct LegRefused {
     row: Option<DeclaredRow>,
     told: bool,
     owes_final: bool,
+    whole: bool,
 }
 
 /// An operation's own message as a plan's write tells it a face: whether that face's link took it,
@@ -1667,13 +1669,16 @@ fn write_entries<C: ClockSource + 'static, D: ?Sized + DynSink>(
 ) -> Option<LegRefused> {
     let mut refused: Option<LegRefused> = None;
     let mut told = false;
+    let whole = plan.whole();
     for index in (0..plan::PLAN_ENTRIES).filter(|index| entries & (1 << index) != 0) {
         let Some(entry) = plan.entry(index) else {
             continue;
         };
+        let fails_whole = whole.is_some() && entry.row == whole;
         if let Some(refused) = refused.as_mut() {
             refused.owes_final |= entry.told.is_final();
             if entry.told.is_declaration() || entry.told.is_final() {
+                refused.whole |= fails_whole;
                 continue;
             }
         }
@@ -1684,6 +1689,7 @@ fn write_entries<C: ClockSource + 'static, D: ?Sized + DynSink>(
                 row: entry.row,
                 told,
                 owes_final: false,
+                whole: fails_whole,
             });
         }
     }
@@ -6902,6 +6908,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         Some(decided)
     }
 
+    /// [`Self::planned`] of an operation whose declaration fails whole where a link refuses it
+    /// (`Core::announce_whole`), and whether a write refused it after the lock: the operation's
+    /// to take back, as it does one refused under the lock.
+    #[cfg(wz_plans)]
+    #[inline(always)]
+    pub(super) fn planned_whole<U>(
+        &self,
+        decide: impl FnOnce(&mut Core<L, C>, &mut Legs<'_, C, L>) -> U,
+    ) -> Option<(U, bool)> {
+        let mut planning = self.begin_plan()?;
+        let decided = {
+            let (core, mut legs) = planning.parts();
+            decide(core, &mut legs)
+        };
+        let refused = self.finish_plan(planning, None);
+        Some((decided, refused))
+    }
+
     /// A slot of the session's room, taken first (`plan::PlanRoom::take`, which waits for one
     /// while every slot is taken), then what a decision holds (`Self::hold_for_plan`), and the
     /// legs it writes into: what an operation decides through. `None` once the session is closed.
@@ -6918,13 +6942,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     }
 
     /// The decision `planning` made is done: its hold let go of, the session's lock first, then
-    /// its legs written (`Self::write_plan`), then its slot given back.
+    /// its legs written (`Self::write_plan`), then its slot given back: whether a write refused
+    /// the declaration the plan fails whole (`PlanSlot::refused_whole`).
     #[cfg(wz_plans)]
     #[inline(never)]
-    fn finish_plan(&self, planning: Planning<'_, L, C>, own: Option<&dyn SendTo<C, SinkOf<L>>>) {
+    fn finish_plan(
+        &self,
+        planning: Planning<'_, L, C>,
+        own: Option<&dyn SendTo<C, SinkOf<L>>>,
+    ) -> bool {
         let Planning { slot, held, .. } = planning;
         drop(held);
         self.write_plan(&slot, own);
+        slot.refused_whole()
     }
 
     /// What a decision into a plan holds where each face keeps its own send place: the place of
@@ -7120,6 +7150,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 write_entries(slot.plan(), leg.entries, &wire.actions, noted)
             };
             if let Some(refused) = refused {
+                if refused.whole {
+                    slot.note_refused_whole();
+                }
                 self.leg_refused(face, at, slot.at(), refused);
             }
         } else {
@@ -7138,22 +7171,34 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// and its next turn is due as the pace's answer to a refusal says, or the link ends where the
     /// pace gives the replay up. Each other slot's leg to the face leaves its declarations at or
     /// past that place, and a Final, to the replay too, so the face is told in one order; its
-    /// retractions are written as they are. The face is marked due and the reader woken, so the
-    /// turn is made. A declaration that went since it was decided is told again by nothing.
+    /// retractions are written as they are. Where a refusal excludes
+    /// (`declaration-refusal-excludes`) the face leaves the view and its link ends, as one that
+    /// refused under the lock does (`Core::excluded_at_write`). The face is marked due and the
+    /// reader woken, so the turn is made. A declaration that went since it was decided is told
+    /// again by nothing.
     #[cfg(wz_plans)]
     #[cold]
     #[inline(never)]
     fn leg_refused(&self, face: &DirectFace<L, C>, at: usize, slot: usize, refused: LegRefused) {
         // A build that reaches no pace forgets a refused live declaration, as it always has: it
         // keeps no replay to put back, and its laps are told under the face's place, not planned.
-        if !ReplayPacing::REACHABLE {
+        // Where a refusal excludes, the refusing link ends all the same.
+        if !ReplayPacing::REACHABLE && !cfg!(feature = "declaration-refusal-excludes") {
             return;
         }
         let Some(mut live) = self.live() else {
             return;
         };
         let core = &mut live.0;
-        let Some(place) = refused.row.and_then(|row| core.held_place(row)) else {
+        let excluded = core.excluded_at_write(at);
+        let place = refused
+            .row
+            .and_then(|row| core.held_place(row))
+            .filter(|_| ReplayPacing::REACHABLE);
+        let Some(place) = place else {
+            if excluded {
+                self.end_refusing(face, at, live);
+            }
             return;
         };
         let mut owes_final = refused.owes_final;
@@ -7184,14 +7229,36 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             face.legs.leave_untold(other, untold);
         }
         let now_ms = core.engine.clock.now_us() / 1000;
-        if core.refused_at_write(at, place, refused.told, owes_final, now_ms) == TurnEnd::EndsLink {
-            core.engine
-                .transport
-                .links
-                .abort_link(&core.session.faces, at);
+        let ends = core.refused_at_write(at, place, refused.told, owes_final, now_ms);
+        if excluded || ends == TurnEnd::EndsLink {
+            self.end_refusing(face, at, live);
+            return;
         }
         core.engine.ledger.owe();
         drop(live);
+        self.wake_face(face);
+    }
+
+    /// End the link of `face`, the face at place `at`, which refused a change at a plan's write
+    /// (`Self::leg_refused`), under the session's lock `live` holds, which is let go of before
+    /// the face is marked due and the reader woken.
+    #[cfg(wz_plans)]
+    #[cold]
+    #[inline(never)]
+    fn end_refusing(&self, face: &DirectFace<L, C>, at: usize, mut live: LiveCore<'_, L, C>) {
+        let core = &mut live.0;
+        core.engine
+            .transport
+            .links
+            .abort_link(&core.session.faces, at);
+        core.engine.ledger.owe();
+        drop(live);
+        self.wake_face(face);
+    }
+
+    /// Mark `face` due and wake the reader, so the face's turn is made.
+    #[cfg(wz_plans)]
+    fn wake_face(&self, face: &DirectFace<L, C>) {
         face.read.due.lower_pump_us(0);
         if let Some(waker) = &self.reader_wake {
             waker.wake_by_ref();
