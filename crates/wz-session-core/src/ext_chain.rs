@@ -1133,6 +1133,7 @@ fn keep_handshake_entry(
     {
         if entries.refused_header.is_none()
             && crate::ext_admit::judge_ext_chain(
+                crate::ext_admit::ChainRules::BUILD,
                 crate::ext_admit::ExtCarrier::Transport(mid),
                 [entry.header],
             )

@@ -106,13 +106,16 @@ pub(super) fn read_response_view<'f>(
 ) -> Result<ExtAdmission, CodecError> {
     #[cfg(feature = "storage-profile")]
     {
-        let mut hook = ChainAdmission::response(&mut out.exts);
+        let mut hook = ChainAdmission::response(crate::ext_admit::ChainRules::BUILD, &mut out.exts);
         ResponseView::decode_with(cursor, &mut out.view, &mut hook)?;
         Ok(hook.verdict())
     }
     #[cfg(not(feature = "storage-profile"))]
     {
-        let mut hook = ChainAdmission::new(ExtCarrier::Network(NetworkEnvelope::Response));
+        let mut hook = ChainAdmission::new(
+            crate::ext_admit::ChainRules::BUILD,
+            ExtCarrier::Network(NetworkEnvelope::Response),
+        );
         ResponseView::decode_with(cursor, &mut out.view, &mut hook)?;
         Ok(hook.verdict())
     }

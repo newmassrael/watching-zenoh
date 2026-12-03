@@ -402,6 +402,7 @@ impl InboundFrame {
             // still has this variant.
             #[cfg(feature = "alloc")]
             InboundFrame::Oam { extensions, .. } => crate::ext_admit::judge_ext_chain(
+                crate::ext_admit::ChainRules::BUILD,
                 crate::ext_admit::ExtCarrier::Transport(wire_const::T_MID_OAM),
                 extensions.iter().map(|e| e.header),
             ),
@@ -1205,6 +1206,7 @@ fn judge_transport_chain<C: crate::ext_chain::ChainHeaders + ?Sized>(
     chain: &C,
 ) -> crate::ext_admit::ExtAdmission {
     crate::ext_admit::judge_ext_chain(
+        crate::ext_admit::ChainRules::BUILD,
         crate::ext_admit::ExtCarrier::Transport(mid),
         chain.chain_headers(),
     )
@@ -1539,7 +1541,12 @@ impl InPlaceExtChain {
             more = entry.z();
             #[cfg(feature = "session-unicast")]
             if refused.is_none()
-                && crate::ext_admit::judge_ext_chain(carrier, [entry.header]).is_refusal()
+                && crate::ext_admit::judge_ext_chain(
+                    crate::ext_admit::ChainRules::BUILD,
+                    carrier,
+                    [entry.header],
+                )
+                .is_refusal()
             {
                 refused = Some(entry.header);
             }
@@ -1559,7 +1566,11 @@ impl InPlaceExtChain {
         }
         Ok(Self {
             #[cfg(feature = "session-unicast")]
-            admission: crate::ext_admit::judge_ext_chain(carrier, refused),
+            admission: crate::ext_admit::judge_ext_chain(
+                crate::ext_admit::ChainRules::BUILD,
+                carrier,
+                refused,
+            ),
             #[cfg(feature = "reassembly")]
             markers,
             priority: priority.unwrap_or(crate::qos::Priority::DEFAULT),
@@ -2052,7 +2063,13 @@ fn parse_unit_into(
         #[cfg(feature = "alloc")]
         wire_const::T_MID_OAM => {
             let mut cursor = SceCursor::new(bytes);
-            refuse_oam(&mut cursor, &mut crate::ext_admit::transport_read_hook(mid))?;
+            refuse_oam(
+                &mut cursor,
+                &mut crate::ext_admit::transport_read_hook(
+                    crate::ext_admit::ChainRules::BUILD,
+                    mid,
+                ),
+            )?;
             *out = InboundFrame::Refused { mid };
             Ok(bytes.len().saturating_sub(cursor.remaining()))
         }
@@ -2360,7 +2377,10 @@ pub(crate) fn read_control(bytes: &[u8]) -> Result<(ControlRead<'_>, usize), Inb
         feature = "codec-close",
         feature = "codec-keep-alive"
     ))]
-    let mut hook = ChainAdmission::new(Transport(header & 0x1F));
+    let mut hook = ChainAdmission::new(
+        crate::ext_admit::ChainRules::BUILD,
+        Transport(header & 0x1F),
+    );
     // Each arm names the message's facts, the chain the judgement reads beside them and the
     // admission of the chain the message carried: the message's one read shows each entry of that
     // chain to the crate's chain hook, which answers its refusals, its admission and what the
@@ -2494,7 +2514,10 @@ pub(crate) fn read_control(bytes: &[u8]) -> Result<(ControlRead<'_>, usize), Inb
                 )))]
                 refuse_oam(
                     &mut cursor,
-                    &mut crate::ext_admit::transport_read_hook(wire_const::T_MID_OAM),
+                    &mut crate::ext_admit::transport_read_hook(
+                        crate::ext_admit::ChainRules::BUILD,
+                        wire_const::T_MID_OAM,
+                    ),
                 )?;
                 (ControlFacts::Refused, none, ExtAdmission::Unjudged)
             }
@@ -2668,7 +2691,10 @@ pub(crate) fn control_extent(bytes: &[u8]) -> Option<Result<usize, InboundParseE
         wire_const::T_MID_OAM => extent_of(bytes, |cursor| {
             refuse_oam(
                 cursor,
-                &mut crate::ext_admit::transport_read_hook(wire_const::T_MID_OAM),
+                &mut crate::ext_admit::transport_read_hook(
+                    crate::ext_admit::ChainRules::BUILD,
+                    wire_const::T_MID_OAM,
+                ),
             )
         }),
         _ => return None,
@@ -4229,7 +4255,11 @@ mod control_read_tests {
             if !chain.is_empty() {
                 assert_eq!(
                     message.ext_admission(),
-                    judge_ext_chain(carrier, chain.iter().copied()),
+                    judge_ext_chain(
+                        crate::ext_admit::ChainRules::BUILD,
+                        carrier,
+                        chain.iter().copied()
+                    ),
                     "{chain:02x?}: as the rule judges the headers"
                 );
             }
@@ -4461,7 +4491,12 @@ mod head_read_tests {
         let mut priority = Priority::DEFAULT;
         for entry in crate::ext_view::walked(view.extensions.as_ref()) {
             if refused.is_none()
-                && crate::ext_admit::judge_ext_chain(carrier, [entry.header]).is_refusal()
+                && crate::ext_admit::judge_ext_chain(
+                    crate::ext_admit::ChainRules::BUILD,
+                    carrier,
+                    [entry.header],
+                )
+                .is_refusal()
             {
                 refused = Some(entry.header);
             }
@@ -4475,7 +4510,11 @@ mod head_read_tests {
             (view.header & R) != 0,
             view.sn,
             priority,
-            crate::ext_admit::judge_ext_chain(carrier, refused),
+            crate::ext_admit::judge_ext_chain(
+                crate::ext_admit::ChainRules::BUILD,
+                carrier,
+                refused,
+            ),
             wire.len() - cursor.remaining(),
         ))
     }

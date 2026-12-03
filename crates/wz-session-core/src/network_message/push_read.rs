@@ -86,7 +86,7 @@ pub(crate) fn read_push<'f>(
     out: &mut PushView<'f>,
     exts: &mut PushExts<'f>,
 ) -> Result<ExtAdmission, CodecError> {
-    let mut hook = ChainAdmission::push(exts);
+    let mut hook = ChainAdmission::push(crate::ext_admit::ChainRules::BUILD, exts);
     PushView::decode_with(cursor, out, &mut hook)?;
     Ok(hook.verdict())
 }
@@ -104,7 +104,10 @@ pub(super) fn read_push_owned<'f>(
     out: &mut PushIn<Kept<'f>>,
 ) -> Result<ExtAdmission, CodecError> {
     let mut view = PushView::default();
-    let mut hook = ChainAdmission::new(ExtCarrier::Network(NetworkEnvelope::Push));
+    let mut hook = ChainAdmission::new(
+        crate::ext_admit::ChainRules::BUILD,
+        ExtCarrier::Network(NetworkEnvelope::Push),
+    );
     PushView::decode_with(cursor, &mut view, &mut hook)?;
     view.into_builder(out)?;
     Ok(hook.verdict())
@@ -157,6 +160,7 @@ mod tests {
         let consumed = bytes.len() - cursor.remaining();
         let admission = crate::ext_admit::then_judge(
             crate::ext_admit::judge_entries(
+                crate::ext_admit::ChainRules::BUILD,
                 ExtCarrier::Network(NetworkEnvelope::Push),
                 view.extensions
                     .as_ref()
@@ -166,6 +170,7 @@ mod tests {
                 PushViewVariant::CodecZenohMsgPut(put)
                 | PushViewVariant::Default { body: put, .. } => judge_put_view(put),
                 PushViewVariant::CodecZenohMsgDel(del) => crate::ext_admit::judge_entries(
+                    crate::ext_admit::ChainRules::BUILD,
                     ExtCarrier::Zenoh(ZenohBody::Del),
                     del.extensions
                         .as_ref()
