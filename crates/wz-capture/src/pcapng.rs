@@ -488,6 +488,10 @@ pub struct PcapngFile {
     /// R311y658 (§1.2a) — the Decryption Secrets Blocks' payloads, in
     /// first-seen order. Empty for a file that carried none.
     pub decryption_secrets: Vec<DecryptionSecrets>,
+    /// Every interface the IDBs number, with the section it is numbered in
+    /// and the name it states, in file order. [`Self::interfaces`] holds the
+    /// last section's list only.
+    pub interface_names: Vec<InterfaceName>,
 }
 
 /// R311y658 (§1.2a) — one Decryption Secrets Block's payload, KEPT.
@@ -1138,6 +1142,31 @@ pub struct InterfaceDescription {
     pub comments: Vec<Comment>,
 }
 
+/// The interface an Interface Description Block numbers, and the name it
+/// states: what a walk yields for each IDB it reads, so a reader that keeps
+/// no capture bytes can still say which interface a packet's id names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InterfaceName {
+    /// The section, counted from 0 as [`InterfaceDescription::section`] counts.
+    pub section: usize,
+    /// The interface id within the section.
+    pub id: u32,
+    /// `if_name`, when the IDB states one and it is UTF-8.
+    pub name: Option<alloc::string::String>,
+}
+
+/// The `if_name` an IDB's `options` state, with the NUL padding some writers
+/// leave inside the value taken off; `None` where there is none or it is not
+/// UTF-8. The one reading of the option, for the walk and for
+/// [`interface_descriptions`].
+fn if_name(options: &OptionList<'_>) -> Option<alloc::string::String> {
+    options
+        .iter()
+        .find(|o| o.code == OPT_IF_NAME)
+        .and_then(|o| core::str::from_utf8(o.value).ok())
+        .map(|s| alloc::string::String::from(s.trim_end_matches('\0')))
+}
+
 /// Every interface a pcapng capture's IDBs describe, in file order, read by
 /// the block walk's byte-order and length rules. A block that breaks them ends
 /// the scan where it stands: the interfaces before it are returned, and a
@@ -1157,11 +1186,7 @@ pub fn interface_descriptions(bytes: &[u8]) -> Vec<InterfaceDescription> {
             continue;
         }
         let options = OptionList::new(&body[8..], swapped);
-        let name = options
-            .iter()
-            .find(|o| o.code == OPT_IF_NAME)
-            .and_then(|o| core::str::from_utf8(o.value).ok())
-            .map(|s| alloc::string::String::from(s.trim_end_matches('\0')));
+        let name = if_name(&options);
         let ts_offset = options
             .iter()
             .find(|o| o.code == OPT_IF_TSOFFSET && o.value.len() == 8)
@@ -1466,6 +1491,8 @@ pub enum PcapngYield {
         /// How many, since the previous packet on that interface.
         dropped: u64,
     },
+    /// An Interface Description Block: the interface it numbers and its name.
+    Interface(InterfaceName),
 }
 
 /// R2373 (open-debt item 661) — why a walk stopped.
@@ -1506,7 +1533,7 @@ pub enum Walk {
 /// [`PcapngYield`] with the packet's bytes BORROWED from the
 /// container, for [`PcapngCursor::advance_with`].
 ///
-/// The three non-packet yields are the owned values [`PcapngYield`] carries:
+/// The non-packet yields are the owned values [`PcapngYield`] carries:
 /// they are small, they are the walk's own accounting, and a sink that wants
 /// only packets ignores them.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1526,6 +1553,8 @@ pub enum PcapngYieldRef<'a> {
         /// How many, since the previous packet on that interface.
         dropped: u64,
     },
+    /// An Interface Description Block: the interface it numbers and its name.
+    Interface(InterfaceName),
 }
 
 /// R2373 (open-debt item 661) — a RESUMABLE walk over a pcapng container.
@@ -1684,6 +1713,7 @@ impl PcapngCursor {
                     interface_id,
                     dropped,
                 },
+                PcapngYieldRef::Interface(i) => PcapngYield::Interface(i),
             });
             ControlFlow::Continue(())
         })? {
@@ -1830,11 +1860,18 @@ impl PcapngCursor {
                     let snaplen = u32_at(body, 4, swapped);
                     let ts_resol =
                         scan_tsresol(&body[8..], swapped).unwrap_or(Interface::DEFAULT_TSRESOL);
+                    let id = self.interfaces.len() as u32;
                     self.interfaces.push(Interface {
                         link_type,
                         ts_resol,
                         snaplen,
                     });
+                    stop |= on(PcapngYieldRef::Interface(InterfaceName {
+                        section: self.sections.saturating_sub(1),
+                        id,
+                        name: if_name(&OptionList::new(&body[8..], swapped)),
+                    }))
+                    .is_break();
                 }
                 BT_EPB => {
                     // interface_id u32, ts_high u32, ts_low u32, captured u32,
@@ -2098,6 +2135,7 @@ pub fn parse(bytes: &[u8]) -> Result<PcapngFile, PcapngError> {
     let mut packets: Vec<Packet> = Vec::new();
     let mut interface_stats: Vec<InterfaceStats> = Vec::new();
     let mut dsb: Vec<DecryptionSecrets> = Vec::new();
+    let mut interface_names: Vec<InterfaceName> = Vec::new();
     // R311y607 — what the tool admitted losing, from both block types that can
     // say it. One ledger, because the two state it differently (a running total
     // and an increment) and only the ledger knows how each adds up.
@@ -2113,6 +2151,7 @@ pub fn parse(bytes: &[u8]) -> Result<PcapngFile, PcapngError> {
         PcapngYield::PacketBlockDrops { dropped, .. } => {
             reported_drops.note_block_increment(dropped);
         }
+        PcapngYield::Interface(i) => interface_names.push(i),
     })?;
     // A FILE does not grow, so the tail a follower would wait for is this
     // reader's truncation.
@@ -2128,6 +2167,7 @@ pub fn parse(bytes: &[u8]) -> Result<PcapngFile, PcapngError> {
         reported_drops,
         skipped_blocks: cursor.skipped,
         decryption_secrets: dsb,
+        interface_names,
     })
 }
 
@@ -3491,6 +3531,7 @@ mod tests {
                         interface_id,
                         dropped,
                     },
+                    PcapngYieldRef::Interface(i) => PcapngYield::Interface(i),
                 });
                 ControlFlow::Continue(())
             })
@@ -3502,7 +3543,8 @@ mod tests {
         assert!(
             kinds(|y| matches!(y, PcapngYield::Packet(_))) >= 4
                 && kinds(|y| matches!(y, PcapngYield::Stats(_))) == 1
-                && kinds(|y| matches!(y, PcapngYield::PacketBlockDrops { .. })) == 1,
+                && kinds(|y| matches!(y, PcapngYield::PacketBlockDrops { .. })) == 1
+                && kinds(|y| matches!(y, PcapngYield::Interface(_))) >= 1,
             "the fixture must exercise every yield the walk produces: {owned:?}"
         );
     }
@@ -3581,11 +3623,13 @@ mod tests {
         let mut order: Vec<&'static str> = Vec::new();
         let walk = cursor
             .advance_with(&file, |y| {
-                order.push(match y {
+                let kind = match y {
                     PcapngYieldRef::PacketBlockDrops { .. } => "drops",
                     PcapngYieldRef::Packet(_) => "packet",
-                    _ => "other",
-                });
+                    // The interface description ahead of the block is passed.
+                    _ => return ControlFlow::Continue(()),
+                };
+                order.push(kind);
                 ControlFlow::Break(())
             })
             .expect("the fixture reads");

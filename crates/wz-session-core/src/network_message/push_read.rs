@@ -43,7 +43,7 @@ impl<'f> PushExts<'f> {
         let eid = crate::ext_header::ext_eid(entry.header);
         #[cfg(feature = "pubsub-qos")]
         if eid == crate::ext_header::network_eid::QOS {
-            self.qos = Some(entry.clone());
+            crate::ext_view::ExtEntryView::keep_in(entry, &mut self.qos);
         }
         #[cfg(feature = "pubsub-ts-stack")]
         if eid == crate::ext_header::ext_eid(crate::ts_stack::TS_STACK_EXT_HEADER) {
@@ -59,11 +59,11 @@ impl<'f> PushExts<'f> {
         let eid = crate::ext_header::ext_eid(entry.header);
         #[cfg(feature = "pubsub-attachment")]
         if eid == attachment {
-            self.attachment = Some(entry.clone());
+            crate::ext_view::ExtEntryView::keep_in(entry, &mut self.attachment);
         }
         #[cfg(feature = "pubsub-source-info")]
         if eid == crate::ext_header::body_eid::SOURCE_INFO {
-            self.source_info = Some(entry.clone());
+            crate::ext_view::ExtEntryView::keep_in(entry, &mut self.source_info);
         }
         #[cfg(not(feature = "pubsub-attachment"))]
         let _ = attachment;
@@ -86,9 +86,8 @@ pub(crate) fn read_push<'f>(
     out: &mut PushView<'f>,
     exts: &mut PushExts<'f>,
 ) -> Result<ExtAdmission, CodecError> {
-    let mut hook = ChainAdmission::push();
+    let mut hook = ChainAdmission::push(exts);
     PushView::decode_with(cursor, out, &mut hook)?;
-    *exts = hook.take_push_exts();
     Ok(hook.verdict())
 }
 
@@ -536,6 +535,33 @@ mod tests {
                 assert_eq!(again, fresh, "{first:02x?} then {second:02x?}");
             }
         }
+    }
+
+    /// The entries a delivery reads, kept into a record that held another Push's, are this Push's
+    /// alone, as a fresh record keeps them. Turned red by a hook that keeps into the record without
+    /// emptying it first (`ChainAdmission::push`).
+    #[test]
+    fn the_entries_kept_into_a_record_that_held_another_pushs_are_this_ones_alone() {
+        let all = shapes();
+        let mut compared = 0usize;
+        for first in &all {
+            for second in &all {
+                let mut view = PushView::default();
+                let mut exts = PushExts::default();
+                let held = read_push(&mut SceCursor::new(first), &mut view, &mut exts);
+                assert!(held.is_ok(), "{first:02x?}: {held:?}");
+                let read = read_push(&mut SceCursor::new(second), &mut view, &mut exts);
+                assert!(read.is_ok(), "{first:02x?} then {second:02x?}: {read:?}");
+                let fresh = delivery_exts(second).map(|(kept, _)| kept);
+                assert_eq!(
+                    Some(DeliveryExts::kept(&exts)),
+                    fresh,
+                    "{first:02x?} then {second:02x?}"
+                );
+                compared += 1;
+            }
+        }
+        assert_eq!(compared, all.len() * all.len());
     }
 
     /// Cut anywhere, a record is refused with the codec's error, and with any one byte changed to

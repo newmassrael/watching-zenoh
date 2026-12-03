@@ -229,9 +229,9 @@ impl RawLock {
         }
     }
 
-    /// Wait until the lock is the calling thread's. In line, as every take of a free lock is one
-    /// exchange; the wait of a held one is out of line.
-    #[inline]
+    /// Wait until the lock is the calling thread's: one body, a call at each take, as a take of the
+    /// host's mutex is a call; the wait of a held one is out of line beyond it.
+    #[inline(never)]
     pub fn lock(&self) {
         if !self.try_lock() {
             self.lock_contended();
@@ -308,11 +308,13 @@ impl RawLock {
             .is_ok()
     }
 
-    /// Let the lock go, and hand it to a thread asleep on it if one is counted.
+    /// Let the lock go, and hand it to a thread asleep on it if one is counted. Out of line: the
+    /// exchange, its test and the hand-over's call were a copy at each of the image's releases,
+    /// where a site keeps a call, as a release of the host's mutex is a call.
     ///
     /// # Safety
     /// The calling thread holds the lock.
-    #[inline]
+    #[inline(never)]
     pub unsafe fn unlock(&self) {
         if self
             .state
@@ -348,25 +350,6 @@ impl RawLock {
         }
         sys::wake_one(&self.state);
     }
-
-    /// [`Self::lock`] as a call of one body. A caller with many sites off the receive's path
-    /// (a door's shared set, taken at a declaration and never at a sample) pays a call at each
-    /// site in place of the exchange and its branch, which the receive's own takes keep in line.
-    #[inline(never)]
-    pub fn lock_called(&self) {
-        self.lock();
-    }
-
-    /// [`Self::unlock`] as a call of one body, the release of a take made by
-    /// [`Self::lock_called`].
-    ///
-    /// # Safety
-    /// The calling thread holds the lock.
-    #[inline(never)]
-    pub unsafe fn unlock_called(&self) {
-        // SAFETY: the caller holds the lock (this function's contract).
-        unsafe { self.unlock() }
-    }
 }
 
 #[cfg(any(unix, windows))]
@@ -396,17 +379,6 @@ unsafe impl RawMutex for RawLock {
     unsafe fn unlock(&self) {
         // SAFETY: the caller holds the lock (the trait's contract).
         unsafe { RawLock::unlock(self) }
-    }
-
-    #[inline]
-    fn lock_called(&self) {
-        RawLock::lock_called(self);
-    }
-
-    #[inline]
-    unsafe fn unlock_called(&self) {
-        // SAFETY: the caller holds the lock (the trait's contract).
-        unsafe { RawLock::unlock_called(self) }
     }
 }
 

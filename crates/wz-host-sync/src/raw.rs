@@ -35,23 +35,6 @@ pub unsafe trait RawMutex: Sized {
     /// # Safety
     /// The calling thread holds the lock.
     unsafe fn unlock(&self);
-
-    /// [`Self::lock`] as a call of one body, for a caller whose sites are many and off the
-    /// receive's path. A lock whose take is no larger than a call keeps the take.
-    #[inline]
-    fn lock_called(&self) {
-        self.lock();
-    }
-
-    /// [`Self::unlock`] as a call of one body, the release of a take made by [`Self::lock_called`].
-    ///
-    /// # Safety
-    /// The calling thread holds the lock.
-    #[inline]
-    unsafe fn unlock_called(&self) {
-        // SAFETY: the caller holds the lock (this function's contract).
-        unsafe { self.unlock() }
-    }
 }
 
 /// The lock of a build of one thread: a flag read and written with loads and stores, as zenoh-pico's
@@ -165,9 +148,8 @@ mod tests {
     use super::{Flag, RawMutex};
     use crate::in_place::Mutex;
 
-    /// A flag taken is held: a try meanwhile is refused, a release clears it, a try then takes it,
-    /// and a called take holds it as an inline one does. Turned red by a take that does not set the
-    /// flag or a release that does not clear it.
+    /// A flag taken is held: a try meanwhile is refused, a release clears it, and a try then takes
+    /// it. Turned red by a take that does not set the flag or a release that does not clear it.
     #[test]
     fn a_flag_is_taken_held_and_let_go() {
         let flag = Flag::new();
@@ -176,13 +158,6 @@ mod tests {
         // SAFETY: this thread holds it.
         unsafe { flag.unlock() };
         assert!(flag.try_lock(), "a clear flag is taken by a try");
-        // SAFETY: this thread holds it.
-        unsafe { RawMutex::unlock_called(&flag) };
-        RawMutex::lock_called(&flag);
-        assert!(
-            !flag.try_lock(),
-            "a called take holds it as an inline one does"
-        );
         // SAFETY: this thread holds it.
         unsafe { flag.unlock() };
     }

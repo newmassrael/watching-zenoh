@@ -6065,7 +6065,7 @@ mod tests {
             sn: 0,
             messages: vec![NetworkMessage::Push(Box::new(push))],
             has_ext: false,
-            extensions: Vec::new(),
+            extensions: crate::driver_loop::FrameExtensions::new(),
         };
         // A build that lends every record hands the Push lent, taken by its kind.
         crate::driver_loop::deliver_frame(&outcome, |event| {

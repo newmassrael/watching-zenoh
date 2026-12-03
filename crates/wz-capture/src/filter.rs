@@ -76,6 +76,8 @@
 //! | `row` | an integer, the row's place in the documents' row order, from 0 | `==` `!=` `<` `<=` `>` `>=` | the plane was not given the row's facts, or was not told where the documents place it (a build without `dissect`, which has no document to place a row) |
 //! | `zids` | either end's zid, the sender's or the receiver's, as `zid` takes it | `==` `!=` | an end that is not the node is one this capture never saw name itself, or the value is an ambiguous prefix |
 //! | `session` | the two zids of a session, either order, `a/b`, each as `zid` takes it | `==` `!=` | an end that is one of the two is matched with one this capture never saw name itself, or a value is an ambiguous prefix |
+//! | `iface` | the name a capture interface's description gives it (`eth0`), a word or a quoted text: `yes` when ANY interface the row's direction was read off has it | `==` `!=` | no interface of the direction has the name and one of them is an interface the capture cannot name (see below), or the plane was not given the row's interfaces |
+//! | `iface.all` | the same name: `yes` when EVERY interface the row's direction was read off has it | `==` `!=` | every interface of the direction this capture can name has the name and one of them it cannot name, or the plane was not given the row's interfaces |
 //!
 //! The table is the language's field list as it is WRITTEN. The list the
 //! parser reads and the one the field list document prints are one
@@ -126,6 +128,43 @@
 //! ([`crate::filter::RecordView::receiver_zid`]), so an end this capture never
 //! saw name itself leaves undecided what it could have decided, as `zid` does.
 //! Both read a value as `zid` reads one, a prefix included.
+//!
+//! ## `iface` reads the interfaces a row's direction was captured on
+//!
+//! A pcapng capture numbers its interfaces in each section's Interface
+//! Description Blocks, and each packet names the one it was read off. A flow
+//! keeps, per direction, the first [`crate::ip_facts::IDS_HELD`] interface ids
+//! its packets carried and whether there were more ([`crate::ip_facts`]); an
+//! `iface` term compares the NAMES the capture's descriptions give those ids
+//! (`if_name`) with the value, byte for byte. A direction read off two
+//! interfaces (a capture of every interface, a bond, a tap on both sides of a
+//! bridge) has two names to answer with, and the field says how they combine:
+//!
+//! * `iface == eth0` is `yes` when ANY interface of the direction is `eth0`,
+//!   as `addr` is either end's and `msg` any message's. `!=` is its negation:
+//!   `iface != eth0` is `no` on every row whose direction was read off
+//!   `eth0`, whatever other interface it was read off too. `in {eth0, eth1}`
+//!   is `== eth0 or == eth1`.
+//! * `iface.all == eth0` is `yes` when EVERY interface of the direction is
+//!   `eth0`: the rows read off `eth0` and nothing else. `!=` is its negation.
+//!   `in` is refused: read term by term it would be "all `eth0`, or all
+//!   `eth1`", which is not "every interface is one of these".
+//!
+//! An interface the capture cannot name is UNDECIDED, never another name: its
+//! description states no name; two sections number its id and name it
+//! differently (a flow keeps an id without its section, so the capture cannot
+//! say which was meant); no description numbers it (a classic pcap names no
+//! interface at all); or the direction was read off more interfaces than its
+//! flow keeps (the document's `network.interface_ids_more`). Such an interface
+//! leaves the answer undecided only where it could change it, the rule of the whole
+//! language: `iface == eth0` is `yes` over a direction read off `eth0` and
+//! an unnamed interface, and `iface.all == eth0` is `no` over one read off
+//! `wlan0` and an unnamed one. A row of the serial line, whose interfaces no
+//! flow keeps, and a row a plane judges with no census of its lists are
+//! undecided. The names are read against the capture once, before any row is
+//! judged ([`crate::filter::Filter::interfaces_named_by`]), by the
+//! whole-capture entry points, and a fold kept between calls begins again when
+//! a direction is read off one more interface or the names move.
 //!
 //! ## Any other word is a PATH into the record's dissection
 //!
@@ -620,7 +659,8 @@ pub enum Record {
 }
 
 /// THE ROW'S FACTS, as the `msg`, `src`, `dst`, `addr`, `sport`, `dport`,
-/// `port`, `link`, `flow`, `packet` and `row` terms read them.
+/// `port`, `link`, `flow`, `packet`, `row`, `iface` and `iface.all` terms
+/// read them.
 ///
 /// One value per message row, built by [`RowFacts::of`] for every reader of a
 /// row, so a census plane judging a record and the field document judging the
@@ -660,6 +700,10 @@ pub struct RowFacts<'a> {
     /// so a row's answer to a `zenoh` term is as true as the capture it was
     /// judged over, and the since door reports the rows it moved as revised.
     pub zenoh: Option<crate::session_table::ZenohVerdict>,
+    /// The capture interfaces the row's direction of its flow was read off, or
+    /// `None` where the plane was handed none (a list no census named, the
+    /// serial line): what an `iface` term reads ([`Self::with_interfaces`]).
+    pub interfaces: Option<DirectionInterfaces>,
 }
 
 /// The names of the messages one record or row rode in, outermost first, held
@@ -735,7 +779,14 @@ impl<'a> RowFacts<'a> {
             src,
             dst,
             zenoh,
+            interfaces: None,
         }
+    }
+
+    /// These facts, with the capture interfaces the row's direction was read
+    /// off: what a plane that holds a census of the lists hands an `iface` term.
+    pub fn with_interfaces(self, interfaces: Option<DirectionInterfaces>) -> Self {
+        Self { interfaces, ..self }
     }
 
     /// These facts for the unread remainder of the row's batch: a record that
@@ -746,6 +797,148 @@ impl<'a> RowFacts<'a> {
             ..self
         }
     }
+}
+
+/// The capture interfaces one direction of a flow was read off, as an `iface`
+/// term reads them: the interface ids its packets carried, the first
+/// [`crate::ip_facts::IDS_HELD`] in order of first sight, and whether more
+/// were seen. Each id is numbered within its section, as a packet names it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DirectionInterfaces {
+    ids: [u32; crate::ip_facts::IDS_HELD],
+    len: u8,
+    more: bool,
+}
+
+impl DirectionInterfaces {
+    /// The interfaces a direction's packets were counted on
+    /// ([`crate::ip_facts::HalfFacts::interfaces`]).
+    pub fn of(seen: &crate::ip_facts::Ids) -> Self {
+        let mut out = Self {
+            more: seen.more,
+            ..Self::default()
+        };
+        for &id in &seen.held {
+            let Some(slot) = out.ids.get_mut(usize::from(out.len)) else {
+                out.more = true;
+                break;
+            };
+            *slot = id;
+            out.len += 1;
+        }
+        out
+    }
+
+    /// The ids, in order of first sight.
+    pub fn ids(&self) -> &[u32] {
+        &self.ids[..usize::from(self.len)]
+    }
+
+    /// Whether the direction was read off an interface [`Self::ids`] does not
+    /// hold.
+    pub fn more(&self) -> bool {
+        self.more
+    }
+
+    /// The answer of an `iface` term over this direction, its name already read
+    /// against the capture: `matching` the ids the capture names by it, `other`
+    /// the ids it names by another name. An id in neither is one the capture
+    /// cannot name. `every` asks whether every interface has the name, and
+    /// otherwise whether any has.
+    fn judge(&self, every: bool, matching: &[u32], other: &[u32]) -> Truth {
+        let ids = self.ids();
+        let untold = self.more
+            || ids.is_empty()
+            || ids
+                .iter()
+                .any(|id| !matching.contains(id) && !other.contains(id));
+        let (decides, answer) = if every {
+            (ids.iter().any(|id| other.contains(id)), Truth::No)
+        } else {
+            (ids.iter().any(|id| matching.contains(id)), Truth::Yes)
+        };
+        if decides {
+            answer
+        } else if untold {
+            Truth::Unknown
+        } else {
+            answer.not()
+        }
+    }
+}
+
+/// THE NAMES ONE CAPTURE GIVES ITS INTERFACE IDS, as an `iface` term is read
+/// against them ([`Filter::interfaces_named_by`]).
+///
+/// A flow keeps the id a packet named its interface by and not the section the
+/// id is numbered in, so an id is named only where every description that
+/// numbers it, in every section, states one and the same name. An id no
+/// description numbers, one a description numbers with no name, and one two
+/// sections name differently are ids this capture cannot name.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct InterfaceNames {
+    /// `(id, name)` for each id the capture names, sorted by id.
+    named: Vec<(u32, String)>,
+}
+
+impl InterfaceNames {
+    /// The names `described` give, in the walk's order
+    /// ([`crate::Dissection::interface_names`]).
+    pub fn of(described: &[crate::pcapng::InterfaceName]) -> Self {
+        let mut ids: Vec<u32> = described.iter().map(|i| i.id).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        let named = ids
+            .into_iter()
+            .filter_map(|id| {
+                let mut names = described
+                    .iter()
+                    .filter(|i| i.id == id)
+                    .map(|i| i.name.as_deref());
+                let first = names.next()??;
+                names
+                    .all(|name| name == Some(first))
+                    .then(|| (id, String::from(first)))
+            })
+            .collect();
+        Self { named }
+    }
+
+    /// The name the capture gives `id`, or `None` where it cannot name it.
+    pub fn name_of(&self, id: u32) -> Option<&str> {
+        self.named
+            .binary_search_by_key(&id, |(at, _)| *at)
+            .ok()
+            .map(|at| self.named[at].1.as_str())
+    }
+
+    /// The ids named `name`, and the ids named anything else, each sorted.
+    fn split(&self, name: &str) -> (Vec<u32>, Vec<u32>) {
+        let mut matching = Vec::new();
+        let mut other = Vec::new();
+        for (id, named) in &self.named {
+            if named == name {
+                matching.push(*id);
+            } else {
+                other.push(*id);
+            }
+        }
+        (matching, other)
+    }
+}
+
+/// Which of the row facts that MOVE after a row was judged a selector reads:
+/// the flow's word for whether its bytes are zenoh, which moves when the flow's
+/// first Init arrives, and the interfaces a direction was read off, which grow
+/// as its packets arrive and whose names move when a later section names an id
+/// again. A fold kept between calls begins again when a fact it reads moved
+/// (`crate::node::SessionGrouping`'s `continues_as`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct MovingFacts {
+    /// A `zenoh` term.
+    pub(crate) word: bool,
+    /// An `iface` or `iface.all` term.
+    pub(crate) interfaces: bool,
 }
 
 /// What a record's payload is, as the `value` term reads it.
@@ -910,6 +1103,8 @@ selector_fields! {
     Row => "row",
     Zids => "zids",
     Session => "session",
+    Iface => "iface",
+    IfaceAll => "iface.all",
 }
 
 /// The words a `msg` term takes: every message name a row or a record can
@@ -982,9 +1177,12 @@ impl Field {
             | Self::E2eCounter
             | Self::E2eTimeout
             | Self::Zids
-            | Self::Session => EQUALITY,
-            // The binder replaces a `node` term whole, one name per term.
-            Self::Node => &["==", "!="],
+            | Self::Session
+            | Self::Iface => EQUALITY,
+            // The binder replaces a `node` term whole, one name per term, and
+            // `iface.all in {a, b}` read term by term would not be "every
+            // interface is one of these".
+            Self::Node | Self::IfaceAll => &["==", "!="],
             Self::Bytes
             | Self::Time
             | Self::Elapsed
@@ -1361,6 +1559,23 @@ enum Term {
         rows: Vec<(u64, u64)>,
         lists: Vec<u64>,
     },
+    /// An interface of the row's direction has this name (`iface`), or every
+    /// one has (`iface.all`, `every`), before the name was read against a
+    /// capture: no plane can name an interface by it, so it is undecided
+    /// ([`Filter::interfaces_named_by`]). `!=` is built as the negation.
+    Iface {
+        every: bool,
+        name: String,
+    },
+    /// An `iface` term read against a capture's interface names: `matching`
+    /// the ids it names `name`, `other` the ids it names otherwise, each
+    /// sorted. An id in neither is one the capture cannot name.
+    IfaceIn {
+        every: bool,
+        name: String,
+        matching: Vec<u32>,
+        other: Vec<u32>,
+    },
 }
 
 /// Which end of a row an address or port term asks about.
@@ -1551,6 +1766,19 @@ impl Term {
             Self::Zenoh { want, negated } => match record.row.map(|row| row.zenoh) {
                 None | Some(None) => Truth::Unknown,
                 Some(Some(word)) => Truth::of((word == *want) != *negated),
+            },
+            // A name no capture was asked about names no interface yet: a
+            // plane that holds no census of the capture's interfaces cannot
+            // say, and `no` would drop the row as one read off another.
+            Self::Iface { .. } => Truth::Unknown,
+            Self::IfaceIn {
+                every,
+                matching,
+                other,
+                ..
+            } => match record.row.and_then(|row| row.interfaces) {
+                None => Truth::Unknown,
+                Some(seen) => seen.judge(*every, matching, other),
             },
             // Undecided where the judge could not be asked; a part the record
             // does not carry (every part of a record that is not a frame) is
@@ -2244,6 +2472,23 @@ impl Filter {
             .any_term(&|term| matches!(term, Term::Zenoh { .. }))
     }
 
+    /// `true` when some term reads the capture interfaces a row's direction
+    /// was read off (`iface`, `iface.all`): a row fact that moves after a row
+    /// was judged, as the flow's word does.
+    pub fn reads_interfaces(&self) -> bool {
+        self.root
+            .any_term(&|term| matches!(term, Term::Iface { .. } | Term::IfaceIn { .. }))
+    }
+
+    /// The row facts that move after a row was judged which this selector
+    /// reads, for a fold kept between calls.
+    pub(crate) fn moving_facts(&self) -> MovingFacts {
+        MovingFacts {
+            word: self.reads_flow_word(),
+            interfaces: self.reads_interfaces(),
+        }
+    }
+
     /// `true` when some term reads the zids the capture names (`zid`, `zids`,
     /// `session`): a fold kept between calls must then begin again when the
     /// nodes the capture names move, since a prefix is read against them
@@ -2281,6 +2526,8 @@ impl Filter {
                     | Term::Packet { .. }
                     | Term::Row { .. }
                     | Term::RowIn { .. }
+                    | Term::Iface { .. }
+                    | Term::IfaceIn { .. }
             )
         })
     }
@@ -2353,6 +2600,21 @@ impl Filter {
             root: self.root.numbered(lists, id_of),
         }
     }
+
+    /// Read this selector's `iface` terms against the names ONE capture gives
+    /// its interface ids, and return the filter that judges by them.
+    ///
+    /// Each term's name is read into the ids the capture names by it and the
+    /// ids it names otherwise, once, before any row is judged; an id in
+    /// neither is one the capture cannot name, and leaves a row undecided where
+    /// it could change the answer. A term already read is read again, so the
+    /// filter a capture that grew is judged by names what the capture names
+    /// now.
+    pub fn interfaces_named_by(&self, names: &InterfaceNames) -> Filter {
+        Filter {
+            root: self.root.interfaces_named(names),
+        }
+    }
 }
 
 impl Node {
@@ -2369,6 +2631,28 @@ impl Node {
                     .map(|list| list as u64)
                     .collect(),
             )),
+            Self::Term(_) => self.clone(),
+        }
+    }
+
+    fn interfaces_named(&self, names: &InterfaceNames) -> Node {
+        match self {
+            Self::Any => Self::Any,
+            Self::Ambiguous => Self::Ambiguous,
+            Self::Or(nodes) => Self::Or(nodes.iter().map(|n| n.interfaces_named(names)).collect()),
+            Self::And(nodes) => {
+                Self::And(nodes.iter().map(|n| n.interfaces_named(names)).collect())
+            }
+            Self::Not(inner) => Self::Not(alloc::boxed::Box::new(inner.interfaces_named(names))),
+            Self::Term(Term::Iface { every, name } | Term::IfaceIn { every, name, .. }) => {
+                let (matching, other) = names.split(name);
+                Self::Term(Term::IfaceIn {
+                    every: *every,
+                    name: name.clone(),
+                    matching,
+                    other,
+                })
+            }
             Self::Term(_) => self.clone(),
         }
     }
@@ -4840,8 +5124,10 @@ fn build_fixed(
         },
     };
     // A `node` term is replaced whole by the binder, span for span; a list of
-    // names would need one span per name, and a node is named once.
-    if known == Field::Node && matches!(op_word, "in" | "not in") {
+    // names would need one span per name, and a node is named once. An
+    // `iface.all` list read term by term would be "every interface is `a`, or
+    // every one is `b`", which is not what the list says.
+    if matches!(known, Field::Node | Field::IfaceAll) && matches!(op_word, "in" | "not in") {
         return Err(refuse_op(op_word));
     }
     match (cmp, known) {
@@ -5167,6 +5453,18 @@ fn build_fixed(
             }
             let term = Term::Session {
                 pair: [first, second],
+            };
+            return Ok(negate_if(negated, term));
+        }
+        // A name compared byte for byte with the one an interface description
+        // states. An interface can be named more than once on a row (a
+        // direction read off two), so `!=` is the negation of `==`, as for an
+        // address.
+        Field::Iface | Field::IfaceAll => {
+            let negated = equality_negation(op, known.name(), op_at)?;
+            let term = Term::Iface {
+                every: known == Field::IfaceAll,
+                name: value,
             };
             return Ok(negate_if(negated, term));
         }

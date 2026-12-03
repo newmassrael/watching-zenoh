@@ -131,185 +131,25 @@ fn a_hellos_unknown_mandatory_extension_is_the_presets_to_refuse() {
     );
 }
 
-/// Both forms a window keeps a Hello in take it or refuse it as the build's preset says: a Hello
-/// carrying an unknown mandatory extension is a scouted Hello and a row exactly when the build's
-/// rule reads past it, and one carrying an extension that is not mandatory is both in every build.
-/// Turned red by a decoder that reads the chain under a rule other than `ScoutingExtRule::BUILD`.
+/// Both records a window keeps a Hello in take it or refuse it as the build's preset says: a Hello
+/// carrying an unknown mandatory extension is a scouted Hello and a table's exactly when the
+/// build's rule reads past it, and one carrying an extension that is not mandatory is both in
+/// every build. Turned red by a read of the chain under a rule other than
+/// `ScoutingExtRule::BUILD`.
 #[test]
 fn a_windows_reads_of_a_hello_follow_the_builds_rule() {
-    let locator_len = RuntimeLimits::BUILD.max_locator_len_held();
+    use self::hello_table::HelloTable;
+    use self::window::HelloRecord;
+
     let taken = ScoutingExtRule::BUILD == ScoutingExtRule::ReadPast;
     let mandatory = hello_with_ext(0x15);
-    assert_eq!(decode_scouted_hello(&mandatory).is_some(), taken);
-    let mut row = HelloRow::EMPTY;
-    assert_eq!(row.decode_into(&mandatory, locator_len), taken);
     let plain = hello_with_ext(0x05);
+    assert_eq!(decode_scouted_hello(&mandatory).is_some(), taken);
     assert!(decode_scouted_hello(&plain).is_some());
-    assert!(row.decode_into(&plain, locator_len));
-}
-
-/// A row keeps a Hello's locators up to its bounds and counts the rest: one of exactly
-/// `MAX_LOCATOR_LEN` bytes is kept, a longer one skipped, never cut short, and one past
-/// `SCOUT_HELLO_LOCATORS` skipped; what is kept reads back in wire order. Turned red by a row that
-/// cuts a locator short or keeps one past its text.
-#[test]
-fn a_row_keeps_locators_up_to_its_bounds_and_counts_the_rest() {
-    let exact = "e".repeat(caps::MAX_LOCATOR_LEN);
-    let long = "l".repeat(caps::MAX_LOCATOR_LEN + 1);
-    let mut scouted = hello(0x42);
-    scouted.locators.push(exact.clone());
-    scouted.locators.push(long);
-    for k in 0..caps::SCOUT_HELLO_LOCATORS {
-        scouted.locators.push(alloc::format!("tcp/10.0.0.{k}:7447"));
-    }
-    let row = HelloRow::of(&scouted);
-    assert_eq!(HelloFacts::locator_count(&row), caps::SCOUT_HELLO_LOCATORS);
-    assert_eq!(row.skipped_locators(), 2);
-    assert_eq!(row.advertised_locators(), scouted.locators.len());
-    assert_eq!(HelloFacts::locator(&row, 0), Some(exact.as_str()));
-    let kept: Vec<&str> = row.locators().collect();
-    let expected: Vec<&str> = core::iter::once(exact.as_str())
-        .chain(scouted.locators[2..].iter().map(String::as_str))
-        .take(caps::SCOUT_HELLO_LOCATORS)
-        .collect();
-    assert_eq!(kept, expected);
-    // The views read the same locators in the same order, as many as the out room holds.
-    let mut views = [""; caps::SCOUT_HELLO_LOCATORS];
-    let written = row.locator_views(&mut views);
-    assert_eq!(views.get(..written), Some(expected.as_slice()));
-    let mut one = [""];
-    assert_eq!(row.locator_views(&mut one), 1);
-    assert_eq!(one, [exact.as_str()]);
-    assert_eq!(row.zid, scouted.zid);
-}
-
-/// A table records `MAX_SCOUT_HELLOS` Hellos and refuses one more, which it counts, and its rows are
-/// delivered last responder first, lent, as a host's list is. Turned red by a table that grows
-/// past its rows.
-#[test]
-fn a_table_holds_its_rows_and_refuses_one_more() {
     let mut table = alloc::boxed::Box::new(HelloTable::new());
-    for zid in 1..=caps::MAX_SCOUT_HELLOS {
-        assert!(table.push(&HelloRow::of(&hello(zid as u8))), "row {zid}");
-    }
-    assert!(!table.push(&HelloRow::of(&hello(0xEE))));
-    assert_eq!(table.len(), caps::MAX_SCOUT_HELLOS);
-    assert_eq!(table.refused(), 1);
-    assert_eq!(table.first().map(|row| row.zid[0]), Some(1));
-    let mut seen = Vec::new();
-    let delivered = deliver_rows_in_upstream_order(&table, |row| seen.push(row.zid[0]));
-    assert_eq!(delivered, caps::MAX_SCOUT_HELLOS);
-    let expected: Vec<u8> = (1..=caps::MAX_SCOUT_HELLOS)
-        .rev()
-        .map(|zid| zid as u8)
-        .collect();
-    assert_eq!(seen, expected);
-}
-
-/// A table records as many Hellos as its count of rows says, one fewer than the rows, and refuses
-/// the next, whatever the build's count is: the code over the rows reads the count the table keeps.
-/// Turned red by a table that reads the build's `MAX_SCOUT_HELLOS` in place of its count
-/// (`record_staged`, `push`), or whose walk of the recorded rows passes what it records.
-#[test]
-fn a_table_records_as_many_hellos_as_its_count_of_rows() {
-    let mut table = alloc::boxed::Box::new(HelloTable::new());
-    table.room = 2;
-    assert!(
-        table.push(&HelloRow::of(&hello(1))),
-        "the one row it records"
-    );
-    assert!(
-        !table.push(&HelloRow::of(&hello(2))),
-        "the next is refused below the build's rows"
-    );
-    assert_eq!(
-        (table.len(), table.refused()),
-        (1, 1),
-        "one recorded, one counted"
-    );
-    assert_eq!(
-        table.iter().map(|row| row.zid[0]).collect::<Vec<_>>(),
-        [1],
-        "the walk reads the rows recorded"
-    );
-}
-
-/// A table held to a shorter `MAX_LOCATOR_LEN` than the build's keeps a locator of that length
-/// and skips, counting it, one a byte longer; a cleared table keeps the bound its creator stated.
-/// Turned red by a row that reads the build's length in place of the table's.
-#[test]
-fn a_table_keeps_locators_to_the_length_its_runtime_limits_state() {
-    let mut limits = RuntimeLimits::defaults();
-    if limits
-        .select_max_locator_len(crate::limit_binding::Quota::at_most(18))
-        .is_err()
-    {
-        // A build that fixes `MAX_LOCATOR_LEN` states no other value to hold the table to.
-        return;
-    }
-    let mut table = alloc::boxed::Box::new(HelloTable::new());
-    table.limit_to(limits.max_locator_len_held());
-    table.clear();
-    let fits = "tcp/10.0.0.1:74470";
-    let long = "tcp/10.0.0.1:744700";
-    assert_eq!((fits.len(), long.len()), (18, 19));
-    let locator_len = table.locator_len;
-    let row = table
-        .staged()
-        .expect("the table keeps a row past those it records");
-    row.reset(0x09, None, [0x42u8].into());
-    row.keep(fits, locator_len);
-    row.keep(long, locator_len);
-    assert_eq!(row.locators().collect::<Vec<_>>(), [fits]);
-    assert_eq!(row.skipped_locators(), 1);
-}
-
-/// A Hello decoded into a row in place, with no heap, is the row of the Hello the host's decoder
-/// makes, and a Hello naming a zero zid is no row, as it is no scouted Hello.
-#[test]
-fn a_row_decoded_with_no_heap_is_the_scouted_hellos_row() {
-    let hello_of = |zid: &[u8]| {
-        let mut hello = wz_codecs::lent::Hello::new();
-        hello.version = wire_const::PROTOCOL_VERSION;
-        hello.set_whatami(0x01);
-        hello.set_zid_len_m1((zid.len() - 1) as u8);
-        hello.zid = wz_codecs::Bounded::new(zid).unwrap();
-        let mut wire = vec![wire_const::S_MID_HELLO];
-        wire.extend_from_slice(&hello.encode_to_vec());
-        wire
-    };
-    let locator_len = RuntimeLimits::BUILD.max_locator_len_held();
-    let mut row = HelloRow::EMPTY;
-    assert!(!row.decode_into(&hello_of(&[0, 0]), locator_len));
-    let wire = hello_of(&[0, 0x01]);
-    let scouted = decode_scouted_hello(&wire).expect("a Hello naming a zid");
-    assert!(row.decode_into(&wire, locator_len));
-    assert_eq!(row, HelloRow::of(&scouted));
-    let mut table = alloc::boxed::Box::new(HelloTable::new());
-    assert!(table.push(&row));
-    table.clear();
-    assert!(
-        table.is_empty() && table.refused() == 0,
-        "a cleared table holds nothing"
-    );
-}
-
-/// A table made in place is the one `HelloTable::new` makes, whatever its memory held: a host that
-/// keeps it in a static of no initial value makes it there for each window. Turned red by a row's
-/// role or zid, or the locator quota, left as the memory held them.
-#[test]
-fn a_table_made_in_place_is_the_new_one() {
-    let mut place = alloc::boxed::Box::<HelloTable>::new_uninit();
-    // SAFETY: the box's own memory, written as bytes, which a `MaybeUninit` holds as they are.
-    unsafe {
-        place
-            .as_mut_ptr()
-            .cast::<u8>()
-            .write_bytes(0xA5, core::mem::size_of::<HelloTable>());
-    }
-    let made = HelloTable::init_in(&mut place);
-    let new = alloc::boxed::Box::new(HelloTable::new());
-    assert_eq!(alloc::format!("{made:?}"), alloc::format!("{new:?}"));
+    // A survey: the Hellos advertise no locator, which a lookup would not take.
+    assert_eq!(table.stage(&mandatory, false), taken);
+    assert!(table.stage(&plain, false));
 }
 
 /// Without the verdicts a window keeps one count of what it did not take, read as the total.

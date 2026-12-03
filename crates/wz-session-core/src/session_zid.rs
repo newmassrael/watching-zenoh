@@ -68,6 +68,8 @@ impl core::fmt::Display for ZidError {
 impl SessionZid {
     /// The zid `src` spells, or the refusal when it is not one to [`ZID_MAX`]
     /// bytes long or its bytes are all zero.
+    // Out of line: each reader of a zid off the wire or the API inlined the copy and the check.
+    #[inline(never)]
     pub fn new(src: &[u8]) -> Result<Self, ZidError> {
         let len = src.len();
         // The buffer holds as many bytes as the bound, so a length outside the

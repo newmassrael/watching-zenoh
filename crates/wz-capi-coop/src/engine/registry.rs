@@ -764,6 +764,8 @@ impl<Rec: 'static> FaceSets for FaceTable<Rec> {
         true
     }
 
+    // Out of line: each reader of a face by its id inlined the walk of the held places.
+    #[inline(never)]
     fn held(&self, id: FaceId) -> HeldFace {
         let at = self
             .held_places()
@@ -772,6 +774,8 @@ impl<Rec: 'static> FaceSets for FaceTable<Rec> {
         HeldFace::new(at.unwrap_or(usize::MAX), id)
     }
 
+    // Out of line: each walk of the faces inlined the walk of the held places and the filter.
+    #[inline(never)]
     fn each(&self, each: &mut dyn FnMut(FaceId, &FaceRow)) {
         for (_, place) in self
             .held_places()
@@ -2701,9 +2705,8 @@ pub(super) mod test_faces {
             &MatchingRead::default(),
             face,
         );
-        if face.at() != 0 {
-            state.faces.let_go(face.at());
-        }
+        // The dial role's place is kept by the table itself (`FaceTable::let_go`).
+        state.faces.let_go(face.at());
     }
 
     /// The face `face` names goes from `state`'s table of faces as the engine takes out a face

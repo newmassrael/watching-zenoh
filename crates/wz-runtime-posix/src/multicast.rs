@@ -21,6 +21,7 @@
 use alloc::vec::Vec;
 use core::ffi::c_int;
 use core::fmt;
+use core::mem::ManuallyDrop;
 use core::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6};
 
 use wz_runtime_coop::group_transport::{
@@ -912,14 +913,14 @@ pub struct HostGroupTransport<S: MulticastSocket> {
 /// datagram is read into, and the datagram it lent and was asked to keep.
 pub struct HostGroupReceive<S: MulticastSocket> {
     /// The joined socket the group is read on, `None` once the session has released the link.
-    read: Option<S>,
+    read: ManuallyDrop<Option<S>>,
     /// The address the group's own send socket sends from: what it sends comes back on the joined
     /// socket while the loopback is on, the system's default, and is dropped on receipt.
     own: Option<SocketAddr>,
     /// The group and its port, which a failed receive is reported against.
     group: SocketAddr,
     /// What each datagram is read into: a buffer the session lent, or the half's own.
-    rx: GroupRx<Vec<u8>>,
+    rx: ManuallyDrop<GroupRx<Vec<u8>>>,
     /// The length and source of the datagram the last receive lent, which lies in `rx` until the
     /// next receive reads into it.
     lent: Option<(usize, SocketAddr)>,
@@ -983,6 +984,20 @@ impl<S: MulticastSocket> HostGroupTransport<S> {
     }
 }
 
+// One body for every holder's drop: a transport, a split reader and a group's side each drop a
+// receive half, and the socket's close and the buffer's release inlined into each was most of their
+// drop glue.
+impl<S: MulticastSocket> Drop for HostGroupReceive<S> {
+    #[inline(never)]
+    fn drop(&mut self) {
+        // SAFETY: each is dropped once, here, and nothing reads it after.
+        unsafe {
+            ManuallyDrop::drop(&mut self.read);
+            ManuallyDrop::drop(&mut self.rx);
+        }
+    }
+}
+
 impl<S: MulticastSocket> HostGroupReceive<S> {
     /// The half that reads `read`, joined to `group`, into `rx`, dropping what `own` sent.
     fn of(
@@ -992,10 +1007,10 @@ impl<S: MulticastSocket> HostGroupReceive<S> {
         rx: GroupRx<Vec<u8>>,
     ) -> Self {
         Self {
-            read,
+            read: ManuallyDrop::new(read),
             own,
             group,
-            rx,
+            rx: ManuallyDrop::new(rx),
             lent: None,
             kept: None,
             failed: false,
@@ -1024,7 +1039,7 @@ impl<S: MulticastSocket> HostGroupReceive<S> {
         if !self.waits {
             return false;
         }
-        let Some(socket) = &self.read else {
+        let Some(socket) = &*self.read else {
             return false;
         };
         let deadline_us = since_us.saturating_add(timeout_us);
@@ -1073,7 +1088,7 @@ impl<S: MulticastSocket> HostGroupReceive<S> {
         if self.kept.is_some() {
             return ReadyRead::Kept;
         }
-        let Some(socket) = &self.read else {
+        let Some(socket) = &*self.read else {
             return ReadyRead::Unread;
         };
         match socket.try_recv(self.rx.as_mut_slice()) {
@@ -1110,7 +1125,7 @@ impl<S: MulticastSocket> HostGroupReceive<S> {
             self.lent = Some((len, from));
             return true;
         }
-        let Some(socket) = &self.read else {
+        let Some(socket) = &*self.read else {
             return false;
         };
         // Dropped here, as zenoh-pico's link drops it too.
@@ -1145,7 +1160,7 @@ impl<S: MulticastSocket> HostGroupReceive<S> {
     /// Receive nothing more. Closing the joined socket is leaving the group: the host drops its
     /// memberships with it.
     fn stop(&mut self) {
-        self.read = None;
+        *self.read = None;
         self.lent = None;
         self.kept = None;
     }
@@ -1186,6 +1201,8 @@ impl<S: MulticastSocket + 'static> GroupTransport for HostGroupTransport<S> {
                 .is_none_or(|receive| receive.read.is_some())
     }
 
+    // Out of line: each holder of a group's transport inlined the stop of both halves.
+    #[inline(never)]
     fn close(&mut self) {
         self.write = None;
         if let Some(receive) = &mut self.receive {

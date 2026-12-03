@@ -10,7 +10,7 @@
 //! among them, it opens the one: a socket the stack binds on first send
 //! (`vendor/zenoh-pico/src/link/transport/udp/udp_zephyr.c` @ `_z_udp_zephyr_open`), the Scout
 //! written to the group from it, and the responders' unicast Hellos read back on it. That is this
-//! window: the session's rules (`wz_session_core::scouting_host`) pumped over any
+//! window: the session's window (`wz_session_core::scouting_host::window`) run over any
 //! [`DatagramSocket`], so an image scouts on the socket type its links already use. The host's
 //! window with a socket for each interface is `scout`.
 //!
@@ -24,16 +24,59 @@ use core::net::SocketAddr;
 
 use wz_capi_port::ScoutAsk;
 use wz_runtime_coop::udp_link::{unspecified_like, DatagramSocket};
-use wz_runtime_coop::{ClockSource, CoopRuntime};
-use wz_session_core::scouting_host::{
-    deliver_rows_in_upstream_order, HelloRow, HelloTable, LentWindowState, ScoutParams,
-    ScoutWindowPlace,
-};
+use wz_runtime_coop::ClockSource;
+use wz_session_core::scouting_host::hello_table::{HelloTable, TableHello};
+use wz_session_core::scouting_host::window::{ScoutIo, ScoutWindow};
+use wz_session_core::scouting_host::ScoutParams;
 
-/// How long one wait for a Hello lasts before the window reads its clock again: a few
-/// milliseconds, so the window answers a Hello at once and ends close to its budget without
-/// spinning, as the host's window sleeps between reads.
-const READ_WAIT_MS: c_int = 2;
+/// A window's one socket, the group its Scout goes to and the clock it is timed by, as its loop
+/// reads them.
+struct SocketIo<'c, U, C> {
+    socket: U,
+    group: SocketAddr,
+    /// A read of the socket failed: the window has no socket left.
+    lost: bool,
+    clock: &'c C,
+}
+
+impl<U: DatagramSocket, C: ClockSource> ScoutIo for SocketIo<'_, U, C> {
+    fn send(&mut self, scout: &[u8]) -> bool {
+        self.socket.send_to(self.group, scout).is_ok()
+    }
+
+    fn drain(&mut self, buffer: &mut [u8], on_datagram: &mut dyn FnMut(&[u8])) -> bool {
+        let mut any = false;
+        loop {
+            match self.socket.try_recv(buffer) {
+                Ok(Some((len, _from))) => {
+                    // Cut to the buffer, as the stack cuts a datagram longer than the read.
+                    let len = len.min(buffer.len());
+                    any = true;
+                    on_datagram(buffer.get(..len).unwrap_or_default());
+                }
+                Ok(None) => break,
+                Err(_) => {
+                    self.lost = true;
+                    break;
+                }
+            }
+        }
+        any
+    }
+
+    fn gone(&self) -> bool {
+        self.lost
+    }
+
+    fn wait(&mut self, ms: u32) {
+        self.socket
+            .wait_readable(c_int::try_from(ms).unwrap_or(c_int::MAX));
+    }
+
+    fn now_us(&self) -> u64 {
+        self.clock.now_us()
+    }
+}
 
 /// Scout `group` for `budget_ms` over a socket of `U`, reading each datagram into `buffer`
 /// (zenoh-pico reads a scout into one of its multicast batch size), record each peer that answered
@@ -43,50 +86,28 @@ const READ_WAIT_MS: c_int = 2;
 ///
 /// `ask.zid` is the asker the Scout names, `None` for none; a configured zid that is not one is
 /// the ABI's to refuse before it scouts.
-pub fn run_scout<U, C>(
+pub fn run_scout<U: DatagramSocket, C: ClockSource>(
     clock: &C,
     ask: ScoutAsk,
     table: &mut HelloTable,
     buffer: &mut [u8],
-    on_hello: impl FnMut(&HelloRow),
-) -> usize
-where
-    U: DatagramSocket,
-    C: ClockSource + Clone + 'static,
-{
-    let params = ScoutParams {
-        what: ask.what,
-        zid: ask.zid,
-        timeout_ms: ask.budget_ms,
-        exit_on_first: false,
-    };
-    let group = SocketAddr::new(ask.group, ask.port);
-    window::<U, C>(clock, group, params, table, buffer);
-    deliver_rows_in_upstream_order(table, on_hello)
+    on_hello: impl FnMut(TableHello<'_>),
+) -> usize {
+    window::<U, C>(clock, ask, false, table, buffer);
+    table.deliver_in_upstream_order(on_hello)
 }
 
-/// Scout `group` for `budget_ms` and answer the FIRST node that replies, as `table` keeps its
-/// row, or `None` when none does in the window: zenoh-pico's open-time lookup, which `_z_open` runs
-/// when its config names no locator. `table` is where the window records it and `buffer` what it
+/// Scout `group` for `budget_ms` and answer the FIRST node that replies, as `table` keeps it, or
+/// `None` when none does in the window: zenoh-pico's open-time lookup, which `_z_open` runs when
+/// its config names no locator. `table` is where the window records it and `buffer` what it
 /// reads into, as [`run_scout`]'s.
-pub fn scout_first<'t, U, C>(
+pub fn scout_first<'t, U: DatagramSocket, C: ClockSource>(
     clock: &C,
     ask: ScoutAsk,
     table: &'t mut HelloTable,
     buffer: &mut [u8],
-) -> Option<&'t HelloRow>
-where
-    U: DatagramSocket,
-    C: ClockSource + Clone + 'static,
-{
-    let params = ScoutParams {
-        what: ask.what,
-        zid: ask.zid,
-        timeout_ms: ask.budget_ms,
-        exit_on_first: true,
-    };
-    let group = SocketAddr::new(ask.group, ask.port);
-    window::<U, C>(clock, group, params, table, buffer);
+) -> Option<TableHello<'t>> {
+    window::<U, C>(clock, ask, true, table, buffer);
     table.first()
 }
 
@@ -97,107 +118,39 @@ fn scout_bind(group: SocketAddr) -> SocketAddr {
     SocketAddr::new(unspecified_like(group.ip()), 0)
 }
 
-/// One window: the Scout sent once, every datagram that arrives read into `buffer` until the
-/// machine resolves, and the Hellos recorded in `table`. A read that fails ends the window with
-/// what it has, as a lost member does in the host's window. Its own state lies in this frame's
-/// place: the window makes no allocation.
-fn window<U, C>(
+/// One window over a socket of `U` bound for `ask`'s group, recording in `table`, which it
+/// clears. A socket that cannot be bound is a window nobody answers.
+fn window<U: DatagramSocket, C: ClockSource>(
     clock: &C,
-    group: SocketAddr,
-    params: ScoutParams,
+    ask: ScoutAsk,
+    exit_on_first: bool,
     table: &mut HelloTable,
     buffer: &mut [u8],
-) where
-    U: DatagramSocket,
-    C: ClockSource + Clone + 'static,
-{
-    // Built in this frame's place and pumped from it: the machine is made in a frame that has
-    // returned before the first datagram is read.
-    let mut place = ScoutWindowPlace::<LentWindowState<CoopRuntime<C>>>::empty();
-    // SAFETY: `table` outlives the place, which this frame drops before it returns, nothing else
-    // reaches it while the window is pumped, and the window is pumped where the place holds it.
-    let window = unsafe { place.build_over(params, table) };
+) {
+    table.clear();
+    let group = SocketAddr::new(ask.group, ask.port);
     let Ok(socket) = U::bind(scout_bind(group)) else {
         return;
     };
-    let sent = window
-        .open()
-        .is_some_and(|scout| socket.send_to(group, &scout).is_ok());
-    // The start is read rounded UP to the millisecond, as the host's window reads it, so the
-    // window stays open for at least its budget.
-    window.sent(clock.now_us().div_ceil(1000), sent);
-    while !window.resolved() {
-        socket.wait_readable(READ_WAIT_MS);
-        let mut lost = false;
-        while !window.resolved() {
-            match socket.try_recv(buffer) {
-                Ok(Some((len, _from))) => {
-                    // Cut to the buffer, as the stack cuts a datagram longer than the read.
-                    let len = len.min(buffer.len());
-                    window.datagram(buffer.get(..len).unwrap_or_default())
-                }
-                Ok(None) => break,
-                Err(_) => {
-                    lost = true;
-                    break;
-                }
-            }
-        }
-        window.tick(clock.now_us() / 1000);
-        if lost {
-            break;
-        }
-    }
+    let params = ScoutParams {
+        what: ask.what,
+        zid: ask.zid,
+        timeout_ms: ask.budget_ms,
+        exit_on_first,
+    };
+    let mut io = SocketIo {
+        socket,
+        group,
+        lost: false,
+        clock,
+    };
+    ScoutWindow::new(params).run(&mut io, table, buffer);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use core::net::{Ipv4Addr, Ipv6Addr};
-
-    /// A window built in its place is the window built by value: it opens to the same Scout, stays
-    /// open until its budget passes and then ends alike, and its actions go when the place goes.
-    /// Turned red by a place that writes another window, or drops its window otherwise than once.
-    #[test]
-    fn a_window_built_in_its_place_is_the_window_built_by_value() {
-        use alloc::sync::Arc;
-        use wz_runtime_posix::PosixClock;
-        use wz_session_core::scouting_host::{ScoutOutcome, ScoutWindow, SharedWindowState};
-
-        let params = ScoutParams {
-            what: 0x03,
-            zid: None,
-            timeout_ms: 100,
-            exit_on_first: false,
-        };
-        let mut by_value =
-            ScoutWindow::<SharedWindowState<CoopRuntime<PosixClock>>>::new(params.clone());
-        let mut place = ScoutWindowPlace::<SharedWindowState<CoopRuntime<PosixClock>>>::empty();
-        let in_place = place.build(params);
-        let scout = in_place.open();
-        assert!(scout.is_some(), "a window opens with a Scout");
-        assert_eq!(scout, by_value.open(), "the same Scout either way");
-        in_place.sent(0, true);
-        by_value.sent(0, true);
-        in_place.tick(99);
-        by_value.tick(99);
-        assert!(
-            !in_place.resolved() && !by_value.resolved(),
-            "CONTROL: open inside its budget"
-        );
-        in_place.tick(100);
-        by_value.tick(100);
-        assert!(in_place.resolved() && by_value.resolved());
-        assert_eq!(in_place.outcome(), ScoutOutcome::TimedOut);
-        assert_eq!(by_value.outcome(), ScoutOutcome::TimedOut);
-        let actions = Arc::clone(in_place.shared_actions());
-        let held = Arc::strong_count(&actions);
-        drop(place);
-        assert!(
-            Arc::strong_count(&actions) < held,
-            "the window, and the actions its machine held, went with its place"
-        );
-    }
 
     /// The window's socket is of the group's family, unbound to any one address of it, and on a
     /// port the stack picks.
