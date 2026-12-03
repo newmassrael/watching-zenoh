@@ -559,6 +559,15 @@ alone.
   door's options (`links_on`, `stated_on`) and has no door of its own for a set, so the one
   door body for a set (`a51c63469a`) went with the doors it served: 10,168. The admission is one
   body again, its mask read whole (`a8ac44195b`): 9,704.
+- **Read on the final form, the door bodies.** A door's options are read by one body out of line
+  (`9d8e321c1b`; the six option structs share one layout, so their reads are one function): 9,352,
+  each declaring door 78 bytes less. Every door that declares on a set goes through one body again
+  (`ec913db63e`): the upstream doors call it with no set, so `declare_entity` is inlined in it once
+  (`declare_on` 738, `declare` a forwarding call, `declare_entity` -696); the querier's kind writes
+  its handle and is handed the set (`declare_querier_into`, `declare_querier_at` inlined in it,
+  `zext_declare_querier` -173): 9,032, the base 16 bytes less. What is left: the cooperative
+  engine's part, 4,938 (not this lane's), and the three doors that read options of their own
+  (`zext_put` 333, `zext_declare_publisher` 309, `zext_get` 287).
 
 ### 3.8 e2e-supervision (Linux 6,208; budget 8,000 / 8,000)
 
@@ -724,5 +733,5 @@ the bytes that changed remain. A body new to the door is placed by its line tabl
 | time-base | 15,776 | 7,072 (TB1); 6,662 (on `0fce5e4029`); 5,318 (one wake loop, pool list); 5,126 (one read); 4,838 (one take); 4,822 (on `5c72f84315`) | `13ab09437c`; `7d5b11dd69`; `b043765b6f`; `66f0d09d2f`; `5c72f84315` |
 | remote-declaration-watch | 10,784 | | |
 | device-requires | 9,960 | 9,696 (on `f6b3534813`); 6,312 (one reader); 5,776 (merged with `a10a47c394`); 5,384 (one opening); 8,073 (on `bf8f90e4f8`, a dial read under the reader policy); 7,633 (needs in one body); 7,601 (escapes from one table) | `43c1d82592`; `6677d2b8e9`; `6f0d6bcb47`; `bf8f90e4f8`; `0e30adb829`; `4487456a63` |
-| switch-doors | 8,464 | 8,888 (on `6677d2b8e9`); 8,136 (one admission); 8,088 (one door body); 10,168 (on `bf8f90e4f8`, the doors in their final form); 9,704 (one admission) | `43f4235d03`; `a51c63469a`; `bf8f90e4f8`; `a8ac44195b` |
+| switch-doors | 8,464 | 8,888 (on `6677d2b8e9`); 8,136 (one admission); 8,088 (one door body); 10,168 (on `bf8f90e4f8`, the doors in their final form); 9,704 (one admission); 9,352 (one options read); 9,032 (one door body) | `43f4235d03`; `a51c63469a`; `bf8f90e4f8`; `a8ac44195b`; `9d8e321c1b`; `ec913db63e` |
 | e2e-supervision | 6,208 | | |
