@@ -63,18 +63,21 @@ unsafe fn open_alone() -> z_owned_session_t {
     let endpoint = CString::new(format!("tcp/127.0.0.1:{}", free_port())).unwrap();
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
-    // A session's own put reaches its own subscribers only under its `local-subscriber` policy, which
-    // upstream leaves off; a build without the policy doors states it in its environment
-    // (`WZ_POLICY_LOCAL_SUBSCRIBER=on`).
+    // A session's own put reaches its own subscribers, and its own get its own queryables, only
+    // under its `local-subscriber` and `local-queryable` policies, which upstream leaves off; a
+    // build without the policy doors states them in its environment
+    // (`WZ_POLICY_LOCAL_SUBSCRIBER=on`, `WZ_POLICY_LOCAL_QUERYABLE=on`).
     #[cfg(feature = "config-policy")]
-    assert_eq!(
-        wz_capi_pico::config_policy::zext_config_policy(
-            z_config_loan_mut(&mut cfg),
-            c"local-subscriber".as_ptr(),
-            c"on".as_ptr()
-        ),
-        Z_OK
-    );
+    for policy in [c"local-subscriber", c"local-queryable"] {
+        assert_eq!(
+            wz_capi_pico::config_policy::zext_config_policy(
+                z_config_loan_mut(&mut cfg),
+                policy.as_ptr(),
+                c"on".as_ptr()
+            ),
+            Z_OK
+        );
+    }
     assert_eq!(
         zp_config_insert(
             z_config_loan_mut(&mut cfg),
