@@ -49,7 +49,7 @@ use wz_session_core::limit_binding::Quota;
 /// The major version of this interface.
 pub const ZEXT_INTERFACE_MAJOR: u16 = 1;
 /// The minor version of this interface.
-pub const ZEXT_INTERFACE_MINOR: u16 = 4;
+pub const ZEXT_INTERFACE_MINOR: u16 = 5;
 
 /// `replay_reply_shape` of the session facts: one reply per frame, as it was sent.
 pub const ZEXT_REPLAY_SHAPE_FRAME_PER_SAMPLE: u8 = 0;
@@ -268,6 +268,42 @@ pub unsafe extern "C" fn zext_interface_declare_history_queryable(
     options: *const crate::query::z_queryable_options_t,
 ) -> ZResult {
     crate::query::declare_history_queryable(session, queryable, keyexpr, callback, options)
+}
+
+/// Another hold of the program's time base, written to `out`, which the caller ends with
+/// `zext_time_base_drop`: a door that keeps its deadlines by the time base holds it for as long as
+/// it lives, as a config and a session do. Added in minor version 5.
+///
+/// Returns `Z_OK`; `Z_ERR_NULL` for a null `out`, or a null time base or its gravestone, with
+/// `out` the gravestone.
+///
+/// # Safety
+/// `time_base` is null or a loan of a live time base; `out` is null or writable.
+#[cfg(feature = "time-base")]
+#[no_mangle]
+pub unsafe extern "C" fn zext_interface_time_base_hold(
+    time_base: *const crate::time_base::zext_loaned_time_base_t,
+    out: *mut crate::time_base::zext_owned_time_base_t,
+) -> ZResult {
+    guarded(|| crate::time_base::hold_into(time_base, out))
+}
+
+/// The time base's reading now as whole milliseconds kept in 32 bits that wrap, written to
+/// `out`: the form a door that compares its deadlines by wrapping difference keeps, derived by
+/// the core from the program's nanoseconds. Added in minor version 5.
+///
+/// Returns `Z_OK`; `Z_ERR_NULL` for a null `out`, or a null time base or its gravestone, with
+/// nothing written.
+///
+/// # Safety
+/// `time_base` is null or a loan of a live time base; `out` is null or writable.
+#[cfg(feature = "time-base")]
+#[no_mangle]
+pub unsafe extern "C" fn zext_interface_time_base_now_ms32(
+    time_base: *const crate::time_base::zext_loaned_time_base_t,
+    out: *mut u32,
+) -> ZResult {
+    guarded(|| crate::time_base::now_ms32_into(time_base, out))
 }
 
 /// Write where the bytes of `bytes` are into `*data` and `*len`, in place: the payload is one
@@ -609,5 +645,75 @@ mod tests {
             unsafe { zext_interface_run_in_callback(None, core::ptr::null_mut()) },
             Z_ERR_NULL
         );
+    }
+
+    /// A hold outlives the program's own reference and reads the program's time as wrapping
+    /// milliseconds; a null loan, the gravestone and a null out are refused by name. Turned red by
+    /// a hold that is not a reference of its own (the read after the program's drop), or a
+    /// reading not derived from the program's nanoseconds.
+    #[cfg(feature = "time-base")]
+    #[test]
+    fn a_hold_of_the_time_base_reads_its_time_in_wrapping_milliseconds() {
+        use crate::time_base::{
+            zext_owned_time_base_t, zext_time_base_drop, zext_time_base_loan, zext_time_base_move,
+            zext_time_base_new, zext_time_base_t,
+        };
+        use core::sync::atomic::{AtomicU64, Ordering};
+
+        unsafe extern "C" fn now_ns(context: *mut c_void) -> u64 {
+            (*context.cast_const().cast::<AtomicU64>()).load(Ordering::SeqCst)
+        }
+
+        let now = AtomicU64::new((u64::from(u32::MAX) + 7) * 1_000_000 + 999_999);
+        let calls = zext_time_base_t {
+            struct_size: size_of::<zext_time_base_t>(),
+            context: core::ptr::addr_of!(now).cast_mut().cast::<c_void>(),
+            now_ns: Some(now_ns),
+            drop: None,
+        };
+        // SAFETY: locals the doors may write, a time base whose context outlives every hold.
+        unsafe {
+            let mut program: zext_owned_time_base_t = core::mem::zeroed();
+            assert_eq!(zext_time_base_new(&mut program, &calls), Z_OK);
+            let mut held: zext_owned_time_base_t = core::mem::zeroed();
+            assert_eq!(
+                zext_interface_time_base_hold(zext_time_base_loan(&program), &mut held),
+                Z_OK
+            );
+            zext_time_base_drop(zext_time_base_move(&mut program));
+            let mut ms = 0u32;
+            assert_eq!(
+                zext_interface_time_base_now_ms32(zext_time_base_loan(&held), &mut ms),
+                Z_OK
+            );
+            assert_eq!(ms, 6, "whole milliseconds, wrapped at 2^32");
+            assert_eq!(
+                zext_interface_time_base_now_ms32(zext_time_base_loan(&program), &mut ms),
+                Z_ERR_NULL,
+                "the gravestone"
+            );
+            assert_eq!(
+                zext_interface_time_base_now_ms32(core::ptr::null(), &mut ms),
+                Z_ERR_NULL
+            );
+            assert_eq!(
+                zext_interface_time_base_now_ms32(
+                    zext_time_base_loan(&held),
+                    core::ptr::null_mut()
+                ),
+                Z_ERR_NULL
+            );
+            let mut again: zext_owned_time_base_t = core::mem::zeroed();
+            assert_eq!(
+                zext_interface_time_base_hold(zext_time_base_loan(&program), &mut again),
+                Z_ERR_NULL,
+                "no hold of the gravestone"
+            );
+            assert_eq!(
+                zext_interface_time_base_hold(zext_time_base_loan(&held), core::ptr::null_mut()),
+                Z_ERR_NULL
+            );
+            zext_time_base_drop(zext_time_base_move(&mut held));
+        }
     }
 }

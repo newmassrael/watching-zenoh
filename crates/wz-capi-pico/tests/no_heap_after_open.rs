@@ -1082,11 +1082,11 @@ impl MessagePayload {
     unsafe fn round(&mut self) {
         use wz_capi_pico::message_payload::{
             zext_message_payload_decode, zext_message_payload_encode,
-            zext_message_payload_get_uint, zext_message_payload_loan, zext_message_payload_set_int,
-            zext_message_payload_set_uint,
+            zext_message_payload_get_uint, zext_message_payload_loan_mut,
+            zext_message_payload_set_int, zext_message_payload_set_uint,
         };
         self.serial += 1;
-        let sending = zext_message_payload_loan(&self.sending);
+        let sending = zext_message_payload_loan_mut(&mut self.sending);
         assert_eq!(
             zext_message_payload_set_uint(sending, c"serial".as_ptr(), self.serial),
             Z_OK
@@ -1102,7 +1102,7 @@ impl MessagePayload {
             Z_OK,
             "the payload encodes into the room"
         );
-        let receiving = zext_message_payload_loan(&self.receiving);
+        let receiving = zext_message_payload_loan_mut(&mut self.receiving);
         assert_eq!(
             zext_message_payload_decode(receiving, bytes.as_ptr(), written),
             Z_OK,
@@ -1144,7 +1144,7 @@ struct Supervision {
 impl Supervision {
     unsafe fn new() -> Self {
         use wz_capi_pico::stream_supervision::{
-            zext_stream_slot_t, zext_stream_supervisor_add, zext_stream_supervisor_loan,
+            zext_stream_slot_t, zext_stream_supervisor_add, zext_stream_supervisor_loan_mut,
             zext_stream_supervisor_new,
         };
         let mut supervision = Self {
@@ -1161,8 +1161,7 @@ impl Supervision {
                 supervision.values.as_mut_ptr(),
                 SUPERVISED_CELL,
                 0,
-                None,
-                std::ptr::null_mut(),
+                std::ptr::null(),
             ),
             Z_OK,
             "the supervisor is made over the program's storage"
@@ -1170,7 +1169,7 @@ impl Supervision {
         // A deadline far past a window, so a round's poll judges the stream and tells no loss.
         assert_eq!(
             zext_stream_supervisor_add(
-                zext_stream_supervisor_loan(&supervision.supervisor),
+                zext_stream_supervisor_loan_mut(&mut supervision.supervisor),
                 1_000,
                 2,
                 1,

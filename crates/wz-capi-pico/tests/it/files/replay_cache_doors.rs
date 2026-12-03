@@ -27,6 +27,10 @@ use std::time::{Duration, Instant};
 
 use wz_app_frame::e2e_frame::{build, Values};
 use wz_app_frame::e2e_profile::Profile;
+use wz_capi_pico::closures::{
+    zext_closure_replay_sample, zext_closure_replay_sample_move,
+    zext_owned_closure_replay_sample_t, zext_replay_sample_t as SampleEvent,
+};
 use wz_capi_pico::e2e_receiver::{
     zext_e2e_receiver_move, zext_e2e_receiver_new, zext_owned_e2e_receiver_t, ZEXT_E2E_FIRST,
     ZEXT_E2E_OK,
@@ -97,9 +101,9 @@ struct Got {
 
 type Seen = Arc<Mutex<Vec<Got>>>;
 
-unsafe extern "C" fn on_sample(context: *mut c_void, sample: *const zext_replay_sample_t) {
+unsafe extern "C" fn on_sample(sample: *const SampleEvent, context: *mut c_void) {
     let seen = &*context.cast_const().cast::<Seen>();
-    let sample = &*sample;
+    let sample = &*sample.cast::<zext_replay_sample_t>();
     // The library states the bytes it filled, which a program built later reads fields under.
     assert_eq!(
         sample.struct_size,
@@ -293,6 +297,15 @@ impl Listener {
         let seen: Seen = Arc::new(Mutex::new(Vec::new()));
         let context = Box::into_raw(Box::new(seen.clone())).cast::<c_void>();
         let ke = view(KEY);
+        let mut callback = zext_owned_closure_replay_sample_t {
+            context: std::ptr::null_mut(),
+            call: None,
+            drop: None,
+        };
+        assert_eq!(
+            zext_closure_replay_sample(&mut callback, Some(on_sample), Some(on_drop), context),
+            Z_OK
+        );
         let mut subscriber: zext_owned_replay_subscriber_t = std::mem::zeroed();
         assert_eq!(
             zext_replay_subscriber_new(
@@ -301,10 +314,8 @@ impl Listener {
                 z_view_keyexpr_loan(&ke),
                 SUFFIX.as_ptr(),
                 zext_e2e_receiver_move(&mut receiver),
+                zext_closure_replay_sample_move(&mut callback),
                 &options,
-                Some(on_sample),
-                Some(on_drop),
-                context,
             ),
             Z_OK
         );

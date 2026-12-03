@@ -2,35 +2,46 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 //
 //! Reception supervision per stream through the `zext_stream_supervisor_*` doors, driven as a C
-//! program drives them, on a model clock the program registers.
+//! program drives them, on a model time base the program makes.
 //!
 //! The rules themselves (the edge, the re-basing, the start delay, the absent senders, the ceiling)
 //! are the unit tests of `wz-session-core`'s `stream_supervisor`. What those cannot show is the
-//! part a C program relies on: that the table lives in the program's storage, that the clock it
-//! gives is the one judged by (and a clock that cannot say stops the judging), that each loss
-//! reaches its callback once with the stream's number and sender, that a refusal comes back as the
-//! code the header names, and that a task the library runs polls on its own.
+//! part a C program relies on: that the table lives in the program's storage, that the time base it
+//! gives is the one judged by, that each loss reaches its closure once with the stream's number and
+//! sender, that a refusal comes back as the code the header names, and that a task the library runs
+//! polls on its own.
 
 #![cfg(feature = "e2e-supervision")]
 
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+#[cfg(feature = "time-base")]
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Mutex;
 
+use wz_capi_pico::closures::{
+    zext_closure_stream_loss, zext_closure_stream_loss_move, zext_owned_closure_stream_loss_t,
+    zext_stream_loss_t as LossEvent,
+};
 use wz_capi_pico::result::{Z_EINVAL, Z_ERR_NULL, Z_ERR_OVERFLOW, Z_OK};
 use wz_capi_pico::stream_supervision::*;
+#[cfg(feature = "time-base")]
+use wz_capi_pico::time_base::{
+    zext_owned_time_base_t, zext_time_base_drop, zext_time_base_loan, zext_time_base_move,
+    zext_time_base_new, zext_time_base_t,
+};
 
-/// The program's model clock: a time it sets, and whether it can say it.
+/// The program's model time: the milliseconds it sets, which its time base hands the library as
+/// nanoseconds.
+#[cfg(feature = "time-base")]
 struct ModelClock {
     now: AtomicU32,
-    known: AtomicBool,
 }
 
+#[cfg(feature = "time-base")]
 impl ModelClock {
     fn at(now: u32) -> Self {
         Self {
             now: AtomicU32::new(now),
-            known: AtomicBool::new(true),
         }
     }
 
@@ -39,13 +50,10 @@ impl ModelClock {
     }
 }
 
-unsafe extern "C" fn read_clock(context: *mut c_void, now_ms: *mut u32) -> i8 {
+#[cfg(feature = "time-base")]
+unsafe extern "C" fn read_ns(context: *mut c_void) -> u64 {
     let clock = &*(context as *const ModelClock);
-    if !clock.known.load(Ordering::SeqCst) {
-        return 1;
-    }
-    *now_ms = clock.now.load(Ordering::SeqCst);
-    0
+    u64::from(clock.now.load(Ordering::SeqCst)) * 1_000_000
 }
 
 /// One loss as the callback saw it, owned.
@@ -67,9 +75,9 @@ impl Losses {
     }
 }
 
-unsafe extern "C" fn on_loss(context: *mut c_void, loss: *const zext_stream_loss_t) {
+unsafe extern "C" fn on_loss(loss: *const LossEvent, context: *mut c_void) {
     let losses = &*(context as *const Losses);
-    let loss = &*loss;
+    let loss = &*loss.cast::<zext_stream_loss_t>();
     // The library states the bytes it filled, which a program built later reads fields under.
     assert_eq!(loss.struct_size, std::mem::size_of::<zext_stream_loss_t>());
     let value = (!loss.value.is_null())
@@ -89,15 +97,34 @@ struct Storage {
     values: [u8; 32],
 }
 
-/// A supervisor over `storage`, judged by `clock`, telling `losses`; its start delay is
-/// `start_delay_ms`.
+/// A supervisor over `storage`, judged by a time base over `clock` (the library's own clock for
+/// none), telling `losses`; its start delay is `start_delay_ms`. The program's time base is
+/// dropped once the supervisor holds it.
 fn supervisor(
     storage: &mut Storage,
-    clock: &ModelClock,
+    #[cfg(feature = "time-base")] clock: Option<&ModelClock>,
     losses: &Losses,
     start_delay_ms: u32,
 ) -> zext_owned_stream_supervisor_t {
     unsafe {
+        #[cfg(feature = "time-base")]
+        let mut time_base: Option<zext_owned_time_base_t> = clock.map(|clock| {
+            let calls = zext_time_base_t {
+                struct_size: std::mem::size_of::<zext_time_base_t>(),
+                context: clock as *const ModelClock as *mut c_void,
+                now_ns: Some(read_ns),
+                drop: None,
+            };
+            let mut made = std::mem::zeroed::<zext_owned_time_base_t>();
+            assert_eq!(zext_time_base_new(&mut made, &calls), Z_OK);
+            made
+        });
+        #[cfg(feature = "time-base")]
+        let reading = time_base
+            .as_ref()
+            .map_or(std::ptr::null(), |made| zext_time_base_loan(made));
+        #[cfg(not(feature = "time-base"))]
+        let reading = std::ptr::null();
         let mut owned = std::mem::zeroed::<zext_owned_stream_supervisor_t>();
         assert_eq!(
             zext_stream_supervisor_new(
@@ -107,17 +134,33 @@ fn supervisor(
                 storage.values.as_mut_ptr(),
                 8,
                 start_delay_ms,
-                Some(read_clock),
-                clock as *const ModelClock as *mut c_void,
+                reading,
             ),
             Z_OK
         );
+        #[cfg(feature = "time-base")]
+        if let Some(made) = time_base.as_mut() {
+            zext_time_base_drop(zext_time_base_move(made));
+        }
         assert!(zext_internal_stream_supervisor_check(&owned));
+        let mut closure = zext_owned_closure_stream_loss_t {
+            context: std::ptr::null_mut(),
+            call: None,
+            drop: None,
+        };
+        assert_eq!(
+            zext_closure_stream_loss(
+                &mut closure,
+                Some(on_loss),
+                None,
+                losses as *const Losses as *mut c_void,
+            ),
+            Z_OK
+        );
         assert_eq!(
             zext_stream_supervisor_set_callback(
-                zext_stream_supervisor_loan(&owned),
-                Some(on_loss),
-                losses as *const Losses as *mut c_void,
+                zext_stream_supervisor_loan_mut(&mut owned),
+                zext_closure_stream_loss_move(&mut closure),
             ),
             Z_OK
         );
@@ -142,7 +185,7 @@ fn poll(this: *const zext_loaned_stream_supervisor_t) -> usize {
     told
 }
 
-fn add(this: *const zext_loaned_stream_supervisor_t, period: u32, sender: u32) -> u32 {
+fn add(this: *mut zext_loaned_stream_supervisor_t, period: u32, sender: u32) -> u32 {
     let mut stream = u32::MAX;
     assert_eq!(
         unsafe { zext_stream_supervisor_add(this, period, 2, sender, true, &mut stream) },
@@ -159,25 +202,23 @@ fn drop_supervisor(owned: &mut zext_owned_stream_supervisor_t) {
     }
 }
 
+#[cfg(feature = "time-base")]
 #[test]
-fn a_stream_that_stops_is_told_once_after_the_start_delay_from_the_first_clocked_poll() {
+fn a_stream_that_stops_is_told_once_after_the_start_delay_from_the_first_poll() {
     let _program = crate::programs::admit();
     let mut storage = storage();
     let clock = ModelClock::at(5_000);
-    clock.known.store(false, Ordering::SeqCst);
     let losses = Losses::default();
-    let mut owned = supervisor(&mut storage, &clock, &losses, 100);
-    let this = unsafe { zext_stream_supervisor_loan(&owned) };
+    let mut owned = supervisor(&mut storage, Some(&clock), &losses, 100);
+    let this = unsafe { zext_stream_supervisor_loan_mut(&mut owned) };
     // A deadline of 15 x 2 = 30 ms.
     let stream = add(this, 15, 0xB0B);
 
-    assert_eq!(poll(this), 0);
     assert_eq!(
         unsafe { zext_stream_supervisor_phase(this) },
         ZEXT_STREAM_UNCLOCKED,
-        "the clock could not say"
+        "no poll yet"
     );
-    clock.known.store(true, Ordering::SeqCst);
     assert_eq!(poll(this), 0);
     assert_eq!(
         unsafe { zext_stream_supervisor_phase(this) },
@@ -235,14 +276,15 @@ fn a_stream_that_stops_is_told_once_after_the_start_delay_from_the_first_clocked
     drop_supervisor(&mut owned);
 }
 
+#[cfg(feature = "time-base")]
 #[test]
 fn an_absent_sender_is_not_judged_and_a_failing_condition_tells_nothing() {
     let _program = crate::programs::admit();
     let mut storage = storage();
     let clock = ModelClock::at(0);
     let losses = Losses::default();
-    let mut owned = supervisor(&mut storage, &clock, &losses, 0);
-    let this = unsafe { zext_stream_supervisor_loan(&owned) };
+    let mut owned = supervisor(&mut storage, Some(&clock), &losses, 0);
+    let this = unsafe { zext_stream_supervisor_loan_mut(&mut owned) };
     let fitted = add(this, 10, 1);
     let absent = add(this, 10, 2);
     assert_eq!(poll(this), 0);
@@ -302,14 +344,52 @@ fn an_absent_sender_is_not_judged_and_a_failing_condition_tells_nothing() {
     drop_supervisor(&mut owned);
 }
 
+/// With no time base the supervisor judges by the library's monotonic clock, in a build with the
+/// time-base capability and in one without: its first poll activates it, and a stream received
+/// well inside its deadline is not told lost.
+#[test]
+fn a_supervisor_with_no_time_base_runs_on_the_library_s_clock() {
+    let _program = crate::programs::admit();
+    let mut storage = storage();
+    let losses = Losses::default();
+    #[cfg(feature = "time-base")]
+    let mut owned = supervisor(&mut storage, None, &losses, 0);
+    #[cfg(not(feature = "time-base"))]
+    let mut owned = supervisor(&mut storage, &losses, 0);
+    let stream = add(
+        unsafe { zext_stream_supervisor_loan_mut(&mut owned) },
+        60_000,
+        3,
+    );
+    let this = unsafe { zext_stream_supervisor_loan(&owned) };
+    assert_eq!(
+        unsafe { zext_stream_supervisor_phase(this) },
+        ZEXT_STREAM_UNCLOCKED
+    );
+    assert_eq!(poll(this), 0);
+    assert_eq!(
+        unsafe { zext_stream_supervisor_phase(this) },
+        ZEXT_STREAM_ACTIVE
+    );
+    assert_eq!(
+        unsafe { zext_stream_supervisor_received(this, stream, std::ptr::null(), 0) },
+        Z_OK
+    );
+    assert_eq!(poll(this), 0);
+    assert!(losses.take().is_empty());
+    drop_supervisor(&mut owned);
+}
+
 #[test]
 fn what_the_table_cannot_hold_is_refused_with_the_code_the_header_names() {
     let _program = crate::programs::admit();
     let mut storage = storage();
-    let clock = ModelClock::at(0);
     let losses = Losses::default();
-    let mut owned = supervisor(&mut storage, &clock, &losses, 0);
-    let this = unsafe { zext_stream_supervisor_loan(&owned) };
+    #[cfg(feature = "time-base")]
+    let mut owned = supervisor(&mut storage, None, &losses, 0);
+    #[cfg(not(feature = "time-base"))]
+    let mut owned = supervisor(&mut storage, &losses, 0);
+    let this = unsafe { zext_stream_supervisor_loan_mut(&mut owned) };
     unsafe {
         assert_eq!(
             zext_stream_supervisor_add(this, 10, 0, 1, true, std::ptr::null_mut()),
@@ -361,7 +441,7 @@ fn what_the_table_cannot_hold_is_refused_with_the_code_the_header_names() {
         }
     }
     drop_supervisor(&mut owned);
-    let this = unsafe { zext_stream_supervisor_loan(&owned) };
+    let this = unsafe { zext_stream_supervisor_loan_mut(&mut owned) };
     assert_eq!(
         unsafe { zext_stream_supervisor_set_condition(this, true) },
         Z_ERR_NULL,
@@ -373,8 +453,8 @@ fn what_the_table_cannot_hold_is_refused_with_the_code_the_header_names() {
     );
 }
 
-/// The library's own task polls: a loss reaches the callback with no poll of the program's.
-#[cfg(feature = "multi-thread")]
+/// The library's own task polls: a loss reaches the closure with no poll of the program's.
+#[cfg(all(feature = "multi-thread", feature = "time-base"))]
 #[test]
 fn a_task_of_the_library_polls_until_it_is_stopped() {
     let _program = crate::programs::admit();
@@ -383,8 +463,8 @@ fn a_task_of_the_library_polls_until_it_is_stopped() {
     let mut storage = storage();
     let clock = ModelClock::at(0);
     let losses = Losses::default();
-    let mut owned = supervisor(&mut storage, &clock, &losses, 0);
-    let this = unsafe { zext_stream_supervisor_loan(&owned) };
+    let mut owned = supervisor(&mut storage, Some(&clock), &losses, 0);
+    let this = unsafe { zext_stream_supervisor_loan_mut(&mut owned) };
     let stream = add(this, 10, 4);
     unsafe {
         assert_eq!(zext_stream_supervisor_start_task(this, 0), Z_EINVAL);

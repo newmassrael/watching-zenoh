@@ -86,6 +86,108 @@ pub(crate) fn runtime_facts() -> Result<crate::ext_interface::zext_runtime_facts
     }
 }
 
+/// The time base a door of the additional features is handed: the core's loan in a build with the
+/// time base's doors, and in one without, where no program can make one, a pointer only ever null.
+#[cfg(all(
+    feature = "time-base",
+    any(feature = "e2e-supervision", feature = "replay-cache")
+))]
+pub(crate) type TimeBaseLoan = crate::time_base::zext_loaned_time_base_t;
+/// The time base a door of the additional features is handed: the core's loan in a build with the
+/// time base's doors, and in one without, where no program can make one, a pointer only ever null.
+#[cfg(all(
+    not(feature = "time-base"),
+    any(feature = "e2e-supervision", feature = "replay-cache")
+))]
+pub(crate) type TimeBaseLoan = core::ffi::c_void;
+
+/// A hold of the program's time base, ended when the door that keeps it goes.
+#[cfg(all(
+    feature = "time-base",
+    any(feature = "e2e-supervision", feature = "replay-cache")
+))]
+pub(crate) struct HeldTimeBase(crate::time_base::zext_owned_time_base_t);
+
+// SAFETY: a hold is a reference the core counts, read through the core's doors, which any thread
+// may call.
+#[cfg(all(
+    feature = "time-base",
+    any(feature = "e2e-supervision", feature = "replay-cache")
+))]
+unsafe impl Send for HeldTimeBase {}
+
+#[cfg(all(
+    feature = "time-base",
+    any(feature = "e2e-supervision", feature = "replay-cache")
+))]
+impl Drop for HeldTimeBase {
+    fn drop(&mut self) {
+        use crate::time_base::{zext_time_base_drop, zext_time_base_move};
+        // SAFETY: the hold this door took, ended once.
+        unsafe { zext_time_base_drop(zext_time_base_move(&mut self.0)) };
+    }
+}
+
+/// What a door of the additional features keeps its deadlines by: the program's time base, held
+/// for as long as the door lives, or the host's monotonic clock from the door's creation when the
+/// program gives none. Either reads as milliseconds in 32 bits that wrap, the time base's derived
+/// by the core.
+#[cfg(any(feature = "e2e-supervision", feature = "replay-cache"))]
+pub(crate) enum Clock {
+    #[cfg(feature = "time-base")]
+    Program(HeldTimeBase),
+    Host(wz_host_sync::Instant),
+}
+
+#[cfg(any(feature = "e2e-supervision", feature = "replay-cache"))]
+impl Clock {
+    /// The clock of `time_base`: a hold of it, or the host's clock from now for a null one.
+    /// `Err` with `Z_ERR_NULL` for the gravestone, and in a build without the time base's doors
+    /// `ZEXT_ERR_UNSUPPORTED` for any time base at all.
+    ///
+    /// # Safety
+    /// `time_base` is null or a loan of a live time base.
+    pub(crate) unsafe fn of(time_base: *const TimeBaseLoan) -> Result<Self, ZResult> {
+        if time_base.is_null() {
+            return Ok(Self::Host(wz_host_sync::Instant::now()));
+        }
+        #[cfg(feature = "time-base")]
+        {
+            use crate::ext_interface::zext_interface_time_base_hold;
+            // SAFETY: a pointer is all-zero bytes, the gravestone, until the core writes a hold.
+            let mut held: crate::time_base::zext_owned_time_base_t = core::mem::zeroed();
+            match zext_interface_time_base_hold(time_base, &mut held) {
+                Z_OK => Ok(Self::Program(HeldTimeBase(held))),
+                code => Err(code),
+            }
+        }
+        #[cfg(not(feature = "time-base"))]
+        {
+            Err(ZEXT_ERR_UNSUPPORTED)
+        }
+    }
+
+    /// Milliseconds in 32 bits that wrap; `None` when the time base cannot be read.
+    pub(crate) fn now(&self) -> Option<u32> {
+        match self {
+            #[cfg(feature = "time-base")]
+            Self::Program(held) => {
+                use crate::ext_interface::zext_interface_time_base_now_ms32;
+                use crate::time_base::zext_time_base_loan;
+                let mut now = 0u32;
+                // SAFETY: the hold this clock keeps, and a local the core writes.
+                (unsafe {
+                    zext_interface_time_base_now_ms32(zext_time_base_loan(&held.0), &mut now)
+                } == Z_OK)
+                    .then_some(now)
+            }
+            // Milliseconds since the creation, in the 32 bits the door compares: the truncation is
+            // the wrap it is written to survive.
+            Self::Host(origin) => Some(origin.elapsed().as_millis() as u32),
+        }
+    }
+}
+
 /// Whether doors built against the interface version `needed` (major, minor) run over a core that
 /// answers `answered`: the same major version, and the same minor version or a later one.
 fn runs_on(needed: (u16, u16), answered: (u16, u16)) -> bool {

@@ -176,7 +176,7 @@ fuzz_target!(|data: &[u8]| {
             let Some((&op, rest)) = unit.split_first() else {
                 continue;
             };
-            operate(&payload, op, rest);
+            operate(&mut payload, op, rest);
         }
     }
 
@@ -190,6 +190,11 @@ fuzz_target!(|data: &[u8]| {
 fn loan(p: &Payload) -> *const zext_loaned_message_payload_t {
     // SAFETY: a cast of an owned payload slot.
     unsafe { zext_message_payload_loan(p) }
+}
+
+fn loan_mut(p: &mut Payload) -> *mut zext_loaned_message_payload_t {
+    // SAFETY: a cast of an owned payload slot.
+    unsafe { zext_message_payload_loan_mut(p) }
 }
 
 fn key_is_the_catalogs(p: &Payload, catalog: *const zext_loaned_message_catalog_t, index: usize) {
@@ -291,11 +296,11 @@ fn held_to(door: &str, p: &Payload, rc: ZResult, before: &Result<Vec<u8>, ZResul
     }
 }
 
-fn operate(p: &Payload, op: u8, rest: &[u8]) {
+fn operate(p: &mut Payload, op: u8, rest: &[u8]) {
     let mut r = Reader::new(rest);
     if op >= 16 {
         // SAFETY: `p` is a live payload.
-        let rc = unsafe { zext_message_payload_reset(loan(p)) };
+        let rc = unsafe { zext_message_payload_reset(loan_mut(p)) };
         assert_eq!(
             rc, Z_OK,
             "message_payload_reset: a live payload answered {rc}"
@@ -313,7 +318,7 @@ fn operate(p: &Payload, op: u8, rest: &[u8]) {
     if op >= 8 {
         let before = encode(p);
         // SAFETY: `p` is a live payload; `path` is NUL-terminated.
-        let rc = unsafe { zext_message_payload_clear(loan(p), path.as_ptr()) };
+        let rc = unsafe { zext_message_payload_clear(loan_mut(p), path.as_ptr()) };
         stated(
             "message_payload_clear",
             rc,
@@ -338,17 +343,17 @@ fn operate(p: &Payload, op: u8, rest: &[u8]) {
     let at = path.as_ptr();
     let rc = match op % 8 {
         // SAFETY (each arm): `p` is a live payload and `at` a NUL-terminated path.
-        1 => unsafe { zext_message_payload_set_int(loan(p), at, r.u64() as i64) },
-        2 => unsafe { zext_message_payload_set_uint(loan(p), at, r.u64()) },
-        3 => unsafe { zext_message_payload_set_double(loan(p), at, f64::from_bits(r.u64())) },
-        4 => unsafe { zext_message_payload_set_bool(loan(p), at, r.u8() & 1 != 0) },
+        1 => unsafe { zext_message_payload_set_int(loan_mut(p), at, r.u64() as i64) },
+        2 => unsafe { zext_message_payload_set_uint(loan_mut(p), at, r.u64()) },
+        3 => unsafe { zext_message_payload_set_double(loan_mut(p), at, f64::from_bits(r.u64())) },
+        4 => unsafe { zext_message_payload_set_bool(loan_mut(p), at, r.u8() & 1 != 0) },
         5 => {
             let value = r.c_field();
-            unsafe { zext_message_payload_set_string(loan(p), at, value.as_ptr()) }
+            unsafe { zext_message_payload_set_string(loan_mut(p), at, value.as_ptr()) }
         }
         6 => {
             let value = r.rest();
-            unsafe { zext_message_payload_set_bytes(loan(p), at, value.as_ptr(), value.len()) }
+            unsafe { zext_message_payload_set_bytes(loan_mut(p), at, value.as_ptr(), value.len()) }
         }
         _ => {
             read_every_kind(p, &path);
@@ -359,10 +364,10 @@ fn operate(p: &Payload, op: u8, rest: &[u8]) {
     held_to("message_payload_set", p, rc, &before);
 }
 
-fn decode(p: &Payload, bytes: &[u8]) {
+fn decode(p: &mut Payload, bytes: &[u8]) {
     let before = encode(p);
     // SAFETY: `p` is a live payload; `bytes` is readable.
-    let rc = unsafe { zext_message_payload_decode(loan(p), bytes.as_ptr(), bytes.len()) };
+    let rc = unsafe { zext_message_payload_decode(loan_mut(p), bytes.as_ptr(), bytes.len()) };
     stated(
         "message_payload_decode",
         rc,
@@ -391,7 +396,7 @@ fn decode(p: &Payload, bytes: &[u8]) {
         return;
     };
     // SAFETY: `first` is readable.
-    let rc = unsafe { zext_message_payload_decode(loan(p), first.as_ptr(), first.len()) };
+    let rc = unsafe { zext_message_payload_decode(loan_mut(p), first.as_ptr(), first.len()) };
     assert_eq!(
         rc, Z_OK,
         "message_payload_decode: refused ({rc}) the bytes the payload encoded: {first:02x?}"
@@ -510,7 +515,7 @@ fn drop_payload(p: &mut Payload) {
             zext_message_payload_key_expr(loan(p)).is_null(),
             "a dropped payload has a key"
         );
-        let rc = zext_message_payload_decode(loan(p), core::ptr::null(), 0);
+        let rc = zext_message_payload_decode(loan_mut(p), core::ptr::null(), 0);
         assert_eq!(
             rc, Z_ERR_NULL,
             "message_payload_decode: a dropped payload answered {rc}"

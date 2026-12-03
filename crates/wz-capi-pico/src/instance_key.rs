@@ -641,10 +641,10 @@ pub unsafe extern "C" fn zext_instance_keyer_last(
 /// `Z_ERR_NULL` for a null keyer, the gravestone, or a null value with a length.
 ///
 /// # Safety
-/// `this_` is null or a loaned keyer; `value` is readable for `len` bytes.
+/// `this_` is null or a mutably loaned keyer; `value` is readable for `len` bytes.
 #[no_mangle]
 pub unsafe extern "C" fn zext_instance_keyer_set_last(
-    this_: *const zext_loaned_instance_keyer_t,
+    this_: *mut zext_loaned_instance_keyer_t,
     instance: usize,
     value: *const u8,
     len: usize,
@@ -855,6 +855,18 @@ pub unsafe extern "C" fn zext_instance_keyer_protect(
 pub unsafe extern "C" fn zext_instance_keyer_loan(
     this_: *const zext_owned_instance_keyer_t,
 ) -> *const zext_loaned_instance_keyer_t {
+    this_.cast::<zext_loaned_instance_keyer_t>()
+}
+
+/// Borrow a keyer mutably, for a door that changes what the program set. A pointer cast, as the
+/// loan is.
+///
+/// # Safety
+/// `this_` is null or an owned keyer.
+#[no_mangle]
+pub unsafe extern "C" fn zext_instance_keyer_loan_mut(
+    this_: *mut zext_owned_instance_keyer_t,
+) -> *mut zext_loaned_instance_keyer_t {
     this_.cast::<zext_loaned_instance_keyer_t>()
 }
 

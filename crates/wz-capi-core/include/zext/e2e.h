@@ -14,6 +14,7 @@
 
 #include "api.h"
 #include "errors.h"
+#include "handles.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -30,14 +31,13 @@ extern "C" {
  * the node's each go up by one, stopping at 255.
  *
  * WHEN ANYTHING IS JUDGED. Nothing is judged until start_delay_ms has passed
- * since the first poll that had a clock, and then only while the program's
+ * since the first poll, and then only while the program's
  * condition holds (zext_stream_supervisor_set_condition; it holds until the
  * program says otherwise). Each time the two come to hold together, every
  * stream that can time out has its deadline counted again from that poll and
  * every error count is reset to 0, so a stream that never arrived is lost one
  * deadline after the activation. An awaited stream can time out from the
- * start; one that is not is supervised from its first reception. A poll
- * without a clock judges nothing and the next poll with one activates again.
+ * start; one that is not is supervised from its first reception.
  *
  * ABSENT SENDERS. A sender the program marks absent has none of its streams
  * judged, and a loss one was in is withdrawn without being told, until it is
@@ -52,16 +52,17 @@ extern "C" {
  * at most the process's E2E_SUPERVISED_STREAMS
  * (zext_runtime_limits_document), itself at most the build's.
  *
- * TIME is milliseconds in 32 bits that wrap: the program's clock, given at
- * creation, or the library's monotonic clock when it gives none.
+ * TIME is milliseconds in 32 bits that wrap, which the library derives from
+ * the program's time base given at creation (zext/node.h), or reads from its
+ * own monotonic clock when the program gives none.
  *
  * THE POLL is the program's to call on its own cadence, which is how a
  * single-threaded program and the cooperative engine drive it; a build with
  * tasks can have the library poll on a task of its own.
  *
  * THREADS. One supervisor may be called from several threads, each door under
- * its lock. The clock and the callback run inside that lock on the thread that
- * polls, so neither may call a door of its own supervisor. */
+ * its lock. The time base and the closure run inside that lock on the thread
+ * that polls, so neither may call a door of its own supervisor. */
 
 /* One row of the program's table, owned by the supervisor while it lives. Its
  * size is fixed with this header, as an array of rows the program allocates
@@ -69,10 +70,6 @@ extern "C" {
 typedef struct zext_stream_slot_t {
   uint32_t _opaque[5];
 } zext_stream_slot_t;
-
-/* The program's clock: writes the milliseconds of a monotonic source and
- * returns 0, or returns anything else when it cannot say what time it is. */
-typedef int8_t ZEXT_CALL zext_stream_clock_fn(void *context, uint32_t *now_ms);
 
 /* One loss, as the callback reads it: 40 bytes on a 64-bit target, 24 on a
  * 32-bit one, with no padding. It and the value it points to are valid only for the call. */
@@ -89,9 +86,6 @@ typedef struct zext_stream_loss_t {
                            under status-only or when none was kept */
   size_t value_len;
 } zext_stream_loss_t;
-
-typedef void ZEXT_CALL zext_stream_loss_fn(void *context,
-                                           const zext_stream_loss_t *loss);
 
 /* Where the two gates stand. */
 #define ZEXT_STREAM_UNCLOCKED 0 /* no poll has had a clock */
@@ -116,17 +110,21 @@ typedef struct zext_moved_stream_supervisor_t {
 
 /* A supervisor of no stream yet over slot_count rows at slots and, under
  * last-value, slot_count cells of value_cell bytes at values (not read under
- * status-only, where it may be NULL). clock may be NULL. this_ holds the null
- * state on every error.
+ * status-only, where it may be NULL). It reads the time of time_base, which it
+ * holds until it is dropped, or the library's monotonic clock for a NULL one;
+ * the start delay runs from its first poll. this_ holds the null state on
+ * every error.
  *
- * Z_OK; ZEXT_ERR_NULL for a NULL this_ or slots, or a NULL values under
- * last-value; Z_EINVAL for a slot_count of 0 or past 2^32 - 1, a start
- * delay past 2147483647, or under last-value a value_cell of 0. */
+ * Z_OK; ZEXT_ERR_NULL for a NULL this_ or slots, a NULL values under
+ * last-value, or a dropped time base; ZEXT_ERR_UNSUPPORTED for a time base
+ * in a build without the time base's doors; Z_EINVAL for a slot_count of 0
+ * or past 2^32 - 1, a start delay past 2147483647, or under last-value a
+ * value_cell of 0. */
 #if defined(WZ_FEATURE_E2E_SUPERVISION) && WZ_FEATURE_E2E_SUPERVISION == 1
 ZEXT_API z_result_t ZEXT_CALL zext_stream_supervisor_new(
     zext_owned_stream_supervisor_t *this_, zext_stream_slot_t *slots,
     size_t slot_count, uint8_t *values, size_t value_cell,
-    uint32_t start_delay_ms, zext_stream_clock_fn *clock, void *clock_context);
+    uint32_t start_delay_ms, const zext_loaned_time_base_t *time_base);
 
 /* Supervise a stream of period_ms that may miss factor periods, from sender,
  * and write its number to out_stream (which may be NULL). An awaited stream can
@@ -137,7 +135,7 @@ ZEXT_API z_result_t ZEXT_CALL zext_stream_supervisor_new(
  * period or factor of 0, or a deadline past 2147483646 ms; ZEXT_ERR_OVERFLOW when
  * the table is full. */
 ZEXT_API z_result_t ZEXT_CALL
-zext_stream_supervisor_add(const zext_loaned_stream_supervisor_t *this_,
+zext_stream_supervisor_add(zext_loaned_stream_supervisor_t *this_,
                            uint32_t period_ms, uint16_t factor, uint32_t sender,
                            bool awaited, uint32_t *out_stream);
 
@@ -156,22 +154,22 @@ zext_stream_supervisor_received(const zext_loaned_stream_supervisor_t *this_,
 /* Whether the program's condition holds. Z_OK; ZEXT_ERR_NULL for a NULL or
  * dropped supervisor. */
 ZEXT_API z_result_t ZEXT_CALL zext_stream_supervisor_set_condition(
-    const zext_loaned_stream_supervisor_t *this_, bool holds);
+    zext_loaned_stream_supervisor_t *this_, bool holds);
 
 /* Mark a sender present or absent. The error counts are left as they are.
  * Z_OK, also when it already was; ZEXT_ERR_NULL for a NULL or dropped supervisor;
  * Z_EINVAL when no stream was added with that sender. */
 ZEXT_API z_result_t ZEXT_CALL zext_stream_supervisor_set_sender_present(
-    const zext_loaned_stream_supervisor_t *this_, uint32_t sender,
-    bool present);
+    zext_loaned_stream_supervisor_t *this_, uint32_t sender, bool present);
 
-/* Set the callback, or clear it with NULL; a loss is counted either way. The
- * callback must be safe to call from the thread that polls, and context must
- * stay valid, for as long as it is set. Z_OK; ZEXT_ERR_NULL for a NULL or dropped
- * supervisor. */
+/* Set the closure each loss is told to, or clear it with a NULL one; a loss
+ * is counted either way. The closure is taken on every path: the one it
+ * replaces is dropped, and on a refusal it is dropped before this returns.
+ * It must be safe to call from the thread that polls for as long as it is
+ * set. Z_OK; ZEXT_ERR_NULL for a NULL or dropped supervisor. */
 ZEXT_API z_result_t ZEXT_CALL zext_stream_supervisor_set_callback(
-    const zext_loaned_stream_supervisor_t *this_, zext_stream_loss_fn *call,
-    void *context);
+    zext_loaned_stream_supervisor_t *this_,
+    zext_moved_closure_stream_loss_t *callback);
 
 /* Look at every stream now and tell the callback once for each newly lost;
  * out_told (which may be NULL) receives how many. Z_OK; ZEXT_ERR_NULL for a NULL
@@ -216,10 +214,13 @@ zext_stream_supervisor_stop_task(const zext_loaned_stream_supervisor_t *this_);
 
 ZEXT_API const zext_loaned_stream_supervisor_t *ZEXT_CALL
 zext_stream_supervisor_loan(const zext_owned_stream_supervisor_t *this_);
+ZEXT_API zext_loaned_stream_supervisor_t *ZEXT_CALL
+zext_stream_supervisor_loan_mut(zext_owned_stream_supervisor_t *this_);
 ZEXT_API zext_moved_stream_supervisor_t *ZEXT_CALL
 zext_stream_supervisor_move(zext_owned_stream_supervisor_t *this_);
-/* Stops the task first; the storage is the program's again once it returns.
- * Not from the callback or the clock. */
+/* Stops the task first; the storage is the program's again once it returns,
+ * the time base's hold has ended and the closure's drop has run. Not from the
+ * closure or the time base. */
 ZEXT_API void ZEXT_CALL
 zext_stream_supervisor_drop(zext_moved_stream_supervisor_t *this_);
 ZEXT_API void ZEXT_CALL
@@ -336,11 +337,13 @@ zext_e2e_sender_next(const zext_loaned_e2e_sender_t *this_, size_t stream,
 /* Make value the stream's next counter. Z_OK; Z_EINVAL for a value the counter
  * field cannot hold or no such stream; ZEXT_ERR_NULL. */
 ZEXT_API z_result_t ZEXT_CALL
-zext_e2e_sender_set(const zext_loaned_e2e_sender_t *this_, size_t stream,
+zext_e2e_sender_set(zext_loaned_e2e_sender_t *this_, size_t stream,
                     uint64_t value);
 
 ZEXT_API const zext_loaned_e2e_sender_t *ZEXT_CALL
 zext_e2e_sender_loan(const zext_owned_e2e_sender_t *this_);
+ZEXT_API zext_loaned_e2e_sender_t *ZEXT_CALL
+zext_e2e_sender_loan_mut(zext_owned_e2e_sender_t *this_);
 ZEXT_API zext_moved_e2e_sender_t *ZEXT_CALL
 zext_e2e_sender_move(zext_owned_e2e_sender_t *this_);
 ZEXT_API void ZEXT_CALL zext_e2e_sender_drop(zext_moved_e2e_sender_t *this_);

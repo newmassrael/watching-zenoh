@@ -337,10 +337,10 @@ pub unsafe extern "C" fn zext_e2e_sender_next(
 /// not have; `Z_ERR_NULL` for a null sender or the gravestone.
 ///
 /// # Safety
-/// `this_` is null or a loaned sender.
+/// `this_` is null or a mutably loaned sender.
 #[no_mangle]
 pub unsafe extern "C" fn zext_e2e_sender_set(
-    this_: *const zext_loaned_e2e_sender_t,
+    this_: *mut zext_loaned_e2e_sender_t,
     stream: usize,
     value: u64,
 ) -> ZResult {
@@ -363,6 +363,18 @@ pub unsafe extern "C" fn zext_e2e_sender_set(
 pub unsafe extern "C" fn zext_e2e_sender_loan(
     this_: *const zext_owned_e2e_sender_t,
 ) -> *const zext_loaned_e2e_sender_t {
+    this_.cast::<zext_loaned_e2e_sender_t>()
+}
+
+/// Borrow a sender mutably, for a door that changes what the program set. A pointer cast, as the
+/// loan is.
+///
+/// # Safety
+/// `this_` is null or an owned sender.
+#[no_mangle]
+pub unsafe extern "C" fn zext_e2e_sender_loan_mut(
+    this_: *mut zext_owned_e2e_sender_t,
+) -> *mut zext_loaned_e2e_sender_t {
     this_.cast::<zext_loaned_e2e_sender_t>()
 }
 

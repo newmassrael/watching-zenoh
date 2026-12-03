@@ -593,7 +593,7 @@ static int probe_seen(void) {
  * from their pieces under segmented) for a receiver of pieces. */
 static int record_live;
 
-static void on_replay(void *context, const zext_replay_sample_t *sample) {
+static void on_replay(const zext_replay_sample_t *sample, void *context) {
     (void)context;
     int wanted = record_live ? sample->from_replay == 0 : sample->from_replay == 1;
     if (!wanted) return;
@@ -604,8 +604,6 @@ static void on_replay(void *context, const zext_replay_sample_t *sample) {
         seen_add("other", sample->frame, 0);
     }
 }
-
-static void on_replay_drop(void *context) { (void)context; }
 
 static zext_replay_publisher_slot_t replay_slots[4];
 static uint8_t *held_store;
@@ -637,9 +635,11 @@ static int make_replay_subscriber(const z_loaned_session_t *session, const z_loa
     options.round_ms = 20000;
     options.segment_profile = segment_profile;
     record_live = live;
-    z_result_t rc = zext_replay_subscriber_new(subscriber, session, keyexpr, suffix,
-                                                 zext_e2e_receiver_move(&receiver), &options, on_replay,
-                                                 on_replay_drop, NULL);
+    zext_owned_closure_replay_sample_t on_samples;
+    z_result_t rc = zext_closure_replay_sample(&on_samples, on_replay, NULL, NULL);
+    if (rc != Z_OK) return refused("replay closure", rc, NULL);
+    rc = zext_replay_subscriber_new(subscriber, session, keyexpr, suffix, zext_e2e_receiver_move(&receiver),
+                                    zext_closure_replay_sample_move(&on_samples), &options);
     free(segment_profile);
     if (rc != Z_OK) return refused("replay subscriber", rc, NULL);
     return 0;

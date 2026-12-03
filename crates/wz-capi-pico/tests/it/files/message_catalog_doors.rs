@@ -504,7 +504,7 @@ mod e2e {
     }
 }
 
-#[cfg(feature = "e2e-supervision")]
+#[cfg(all(feature = "e2e-supervision", feature = "time-base"))]
 mod supervision {
     use super::*;
 
@@ -512,22 +512,45 @@ mod supervision {
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::sync::Mutex;
 
+    use wz_capi_pico::closures::{
+        zext_closure_stream_loss, zext_closure_stream_loss_move, zext_owned_closure_stream_loss_t,
+        zext_stream_loss_t as LossEvent,
+    };
     use wz_capi_pico::result::Z_ERR_OVERFLOW;
     use wz_capi_pico::stream_supervision::*;
+    use wz_capi_pico::time_base::{
+        zext_loaned_time_base_t, zext_owned_time_base_t, zext_time_base_drop, zext_time_base_loan,
+        zext_time_base_move, zext_time_base_new, zext_time_base_t,
+    };
 
+    /// The program's model time in milliseconds, which its time base hands over as nanoseconds.
     struct ModelClock(AtomicU32);
 
-    unsafe extern "C" fn read_clock(context: *mut c_void, now_ms: *mut u32) -> i8 {
-        *now_ms = (*(context as *const ModelClock)).0.load(Ordering::SeqCst);
-        0
+    unsafe extern "C" fn read_ns(context: *mut c_void) -> u64 {
+        u64::from((*(context as *const ModelClock)).0.load(Ordering::SeqCst)) * 1_000_000
+    }
+
+    /// The program's time base over `clock`.
+    fn time_base(clock: &ModelClock) -> zext_owned_time_base_t {
+        let calls = zext_time_base_t {
+            struct_size: std::mem::size_of::<zext_time_base_t>(),
+            context: clock as *const ModelClock as *mut c_void,
+            now_ns: Some(read_ns),
+            drop: None,
+        };
+        unsafe {
+            let mut made: zext_owned_time_base_t = std::mem::zeroed();
+            assert_eq!(zext_time_base_new(&mut made, &calls), Z_OK);
+            made
+        }
     }
 
     #[derive(Default)]
     struct Losses(Mutex<Vec<(u32, u32, u8)>>);
 
-    unsafe extern "C" fn on_loss(context: *mut c_void, loss: *const zext_stream_loss_t) {
+    unsafe extern "C" fn on_loss(loss: *const LossEvent, context: *mut c_void) {
         let losses = &*(context as *const Losses);
-        let loss = &*loss;
+        let loss = &*loss.cast::<zext_stream_loss_t>();
         losses
             .0
             .lock()
@@ -541,7 +564,11 @@ mod supervision {
         _values: Box<[u8; 64]>,
     }
 
-    fn supervisor(start_delay_ms: u32, clock: &ModelClock, losses: &Losses) -> Supervisor {
+    fn supervisor(
+        start_delay_ms: u32,
+        time_base: *const zext_loaned_time_base_t,
+        losses: &Losses,
+    ) -> Supervisor {
         let mut slots: Box<[zext_stream_slot_t; 4]> = Box::new(unsafe { std::mem::zeroed() });
         let mut values = Box::new([0u8; 64]);
         unsafe {
@@ -554,16 +581,28 @@ mod supervision {
                     values.as_mut_ptr(),
                     16,
                     start_delay_ms,
-                    Some(read_clock),
-                    clock as *const ModelClock as *mut c_void,
+                    time_base,
+                ),
+                Z_OK
+            );
+            let mut closure = zext_owned_closure_stream_loss_t {
+                context: std::ptr::null_mut(),
+                call: None,
+                drop: None,
+            };
+            assert_eq!(
+                zext_closure_stream_loss(
+                    &mut closure,
+                    Some(on_loss),
+                    None,
+                    losses as *const Losses as *mut c_void,
                 ),
                 Z_OK
             );
             assert_eq!(
                 zext_stream_supervisor_set_callback(
-                    zext_stream_supervisor_loan(&owned),
-                    Some(on_loss),
-                    losses as *const Losses as *mut c_void,
+                    zext_stream_supervisor_loan_mut(&mut owned),
+                    zext_closure_stream_loss_move(&mut closure),
                 ),
                 Z_OK
             );
@@ -583,12 +622,15 @@ mod supervision {
         let delay = unsafe { zext_message_catalog_supervision_start_delay(this) };
         let clock = ModelClock(AtomicU32::new(1_000));
         let (by_catalog, by_hand) = (Losses::default(), Losses::default());
-        let mut a = supervisor(delay, &clock, &by_catalog);
-        let mut b = supervisor(delay, &clock, &by_hand);
+        let mut program_time = time_base(&clock);
+        let reading = unsafe { zext_time_base_loan(&program_time) };
+        let mut a = supervisor(delay, reading, &by_catalog);
+        let mut b = supervisor(delay, reading, &by_hand);
         unsafe {
+            zext_time_base_drop(zext_time_base_move(&mut program_time));
             let (sa, sb) = (
-                zext_stream_supervisor_loan(&a.owned),
-                zext_stream_supervisor_loan(&b.owned),
+                zext_stream_supervisor_loan_mut(&mut a.owned),
+                zext_stream_supervisor_loan_mut(&mut b.owned),
             );
             let mut rows = 0usize;
             assert_eq!(
@@ -625,7 +667,7 @@ mod supervision {
             );
             assert_eq!(streams[0], by_hand_stream);
 
-            // The first clocked poll starts the delay, the delay's end activates, and a deadline
+            // The first poll starts the delay, the delay's end activates, and a deadline
             // of 40 x 4 ms after it the stream that never arrived is lost, on both.
             for (now, told) in [(1_000, 0), (1_750, 0), (1_910, 0), (1_911, 1)] {
                 clock.0.store(now, Ordering::SeqCst);

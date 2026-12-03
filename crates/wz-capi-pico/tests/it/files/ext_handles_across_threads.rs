@@ -403,7 +403,7 @@ fn a_catalog_and_a_schema_are_read_by_threads_at_once() {
                         std::ptr::null_mut(),
                     );
                     assert_eq!(rc, Z_OK, "thread {thread}'s payload");
-                    let mine = zext_message_payload_loan(&payload);
+                    let mine = zext_message_payload_loan_mut(&mut payload);
                     start.wait();
                     for round in 0..ROUNDS {
                         let mut entry = zext_message_entry_t::default();

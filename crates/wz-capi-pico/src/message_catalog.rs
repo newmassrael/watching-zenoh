@@ -636,7 +636,8 @@ pub unsafe extern "C" fn zext_message_catalog_supervision_rows(
 /// counted in `written`; `Z_ERR_NULL` for a null argument or the gravestone.
 ///
 /// # Safety
-/// `this_` is null or a loaned catalog; `supervisor` is null or a loaned supervisor; `out_streams`
+/// `this_` is null or a loaned catalog; `supervisor` is null or a mutably loaned supervisor;
+/// `out_streams`
 /// is writable for `capacity` numbers; `written` and `refusal` are null or writable.
 #[cfg(feature = "e2e-supervision")]
 #[no_mangle]
@@ -645,7 +646,7 @@ pub unsafe extern "C" fn zext_message_catalog_supervise(
     this_: *const zext_loaned_message_catalog_t,
     index: usize,
     node: usize,
-    supervisor: *const crate::stream_supervision::zext_loaned_stream_supervisor_t,
+    supervisor: *mut crate::stream_supervision::zext_loaned_stream_supervisor_t,
     out_streams: *mut u32,
     capacity: usize,
     written: *mut usize,

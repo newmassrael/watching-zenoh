@@ -449,8 +449,8 @@ fn the_last_value_of_an_instance_is_set_by_the_program() {
         options.storage = storage.as_mut_ptr();
         options.storage_len = storage.len();
         options.value_capacity = 4;
-        let k = keyer(SCHEMA_SET, DESCRIPTION, Some(&options)).expect("made");
-        let loan = zext_instance_keyer_loan(&k);
+        let mut k = keyer(SCHEMA_SET, DESCRIPTION, Some(&options)).expect("made");
+        let loan = zext_instance_keyer_loan_mut(&mut k);
         assert_eq!(
             zext_instance_keyer_set_last(loan, 0, b"dflt".as_ptr(), 4),
             Z_OK
@@ -471,9 +471,14 @@ fn the_last_value_of_an_instance_is_set_by_the_program() {
         );
         drop_keyer(k);
 
-        let without = keyer(SCHEMA_SET, DESCRIPTION, None).expect("made");
+        let mut without = keyer(SCHEMA_SET, DESCRIPTION, None).expect("made");
         assert_eq!(
-            zext_instance_keyer_set_last(zext_instance_keyer_loan(&without), 0, b"x".as_ptr(), 1),
+            zext_instance_keyer_set_last(
+                zext_instance_keyer_loan_mut(&mut without),
+                0,
+                b"x".as_ptr(),
+                1
+            ),
             Z_EINVAL,
             "a keyer that keeps no last values"
         );
