@@ -20,6 +20,8 @@ use wz_capi_port::{
 use wz_session_core::locality::Locality;
 use wz_session_core::sink::SampleView;
 
+#[cfg(feature = "local-queryable")]
+use super::open_delivering;
 use super::{open, until, CatchAll, Command, Engine, Router};
 
 /// Counts its own drop: held by a callback, so the callback's drop is read off the count.
@@ -324,7 +326,7 @@ fn a_get_cancelled_after_a_step_ended_the_session_is_let_go_of_then() {
     use wz_capi_port::cancellation::{register_fan, CancellationToken};
 
     let router = Router::start(CatchAll::None);
-    let engine = open(&router);
+    let engine = open_delivering(&router);
     super::settle(&router, &engine, Command::Silence);
     let kept = keeping(&engine, "demo/ended/q/**");
     let token = CancellationToken::new().expect("a token place is free");
@@ -392,7 +394,7 @@ unsafe fn owner_end(owner: *mut core::ffi::c_void, tag: u64) {
 #[test]
 fn an_owners_gets_cancelled_after_a_step_ended_the_session_are_ended_then() {
     let router = Router::start(CatchAll::None);
-    let engine = open(&router);
+    let engine = open_delivering(&router);
     super::settle(&router, &engine, Command::Silence);
     let kept = keeping(&engine, "demo/ended/o/**");
     let owner: &'static Owner = Box::leak(Box::default());
@@ -479,7 +481,7 @@ fn a_kept_query_released_after_a_step_ended_the_session_lets_go_of_its_row() {
 #[test]
 fn a_kept_query_released_after_a_step_ended_the_session_ends_the_get_it_held_open() {
     let router = Router::start(CatchAll::None);
-    let engine = open(&router);
+    let engine = open_delivering(&router);
     super::settle(&router, &engine, Command::Silence);
     let kept = keeping(&engine, "demo/ended/l/**");
     let (issued, leg) = super::get::ask(&engine, "demo/ended/l/a", &local_get(), None, None);
