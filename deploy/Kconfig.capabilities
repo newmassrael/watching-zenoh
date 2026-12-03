@@ -109,7 +109,7 @@ config WZ_CAP_ADVANCED
 	select WZ_CAP_TIMESTAMPING
 	select WZ_CAP_UNSTABLE_API
 	help
-	  The advanced publisher and subscriber (cache, history, miss detection).
+	  The advanced publisher and subscriber (cache, history, miss detection), and the doors that lend a publisher's cache or a subscriber's held samples bytes of the program's own, sized for that entity, full bytes evicting the oldest or refusing the new.
 	  zenoh-pico's switches for it, either of which asks for it: Z_FEATURE_ADVANCED_PUBLICATION, Z_FEATURE_ADVANCED_SUBSCRIPTION.
 	  Exported by: pico, c.
 
