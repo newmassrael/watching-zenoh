@@ -12592,6 +12592,27 @@
       "carry_forward_bullets": [
         "Vasan's library configuration was not reproduced locally."
       ]
+    },
+    "Round 4894": {
+      "decision_summary": "- A policy the tokio engine runs one way is that value alone on an engine-tokio build.\n- A document stating another value is refused at open, Z_ERR_CONFIG_INVALID_VALUE.",
+      "changes_bullets": [
+        "wz-config.toml [policy.engine_fixed] tokio: five policies with the engine's value.",
+        "session-core fixed-by-engine-tokio; the generated domain admits that value alone.",
+        "Conformance statements apply the engine's value on pico tokio.",
+        "Feature model and three out/ machines regenerated."
+      ],
+      "verification_bullets": [
+        "capi-pico engine_fixed 5 pass; capi-pico lib 743 pass.",
+        "session-core lib 2150 pass; its engine-fixed test passes with the leg feature.",
+        "conformance-build 16 pass; every pre-push gate: PASS."
+      ],
+      "impact_refs": [
+        "watching-zenoh/what-it-does",
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "tokio scout, local-subscriber/queryable and interest policies to the policy."
+      ]
     }
   },
   "inventory_entries": {
