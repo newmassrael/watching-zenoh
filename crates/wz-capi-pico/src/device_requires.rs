@@ -146,9 +146,9 @@ enum Role {
     /// An endpoint dialled, read with wz's reader of addresses as the session's
     /// `dial-address-reader` policy says (`locator_text::dial_reader`).
     Dial {
-        // The tokio engine's runtime reads every endpoint with its own grammar whatever the
-        // policy says, so its door reads no policy.
-        #[cfg_attr(feature = "engine-tokio", allow(dead_code))]
+        // Read by the cooperative engine's reading alone: the tokio engine's runtime hands every
+        // host a dial names to its resolver, the policy's off, whatever the policy says.
+        #[cfg(not(feature = "engine-tokio"))]
         reads_addresses: bool,
     },
     /// A unicast endpoint listened on.
@@ -163,6 +163,7 @@ fn requirement_of(cfg: &ConfigState) -> Result<String, Refused> {
     // refuses it, is refused here with its code, and what it admitted is described.
     let mut stated = crate::config_limits::Stated::OPENING;
     let reading = read_open(cfg, &mut stated).map_err(refused)?;
+    #[cfg(not(feature = "engine-tokio"))]
     let reads_addresses = reading.policy.dial_address_reader();
     let OpenConfig {
         connect, listen, ..
@@ -200,7 +201,13 @@ fn requirement_of(cfg: &ConfigState) -> Result<String, Refused> {
     let (dial_must_succeed, bind_must_succeed) = (true, true);
     let listen = read_all(&listens, Role::Listen)?;
     let groups = read_all(&groups, Role::Group)?;
-    let connect = read_all(&dials, Role::Dial { reads_addresses })?;
+    let connect = read_all(
+        &dials,
+        Role::Dial {
+            #[cfg(not(feature = "engine-tokio"))]
+            reads_addresses,
+        },
+    )?;
     Ok(device_requires_of(&ReadFacts {
         connect,
         dial_must_succeed,
