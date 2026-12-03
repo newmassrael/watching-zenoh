@@ -144,6 +144,17 @@ plus thin typed wrappers"). It has four `#[inline(never)]` entry pairs over `(si
 The pattern is the one `alloc::raw_vec` uses for its non-generic `finish_grow`. Here it is applied
 to every allocation of the image, not only to growth.
 
+The entries over the global heap have one body. The `no_std` leaf crate `wz-heap` holds
+`GlobalHeap`, the first implementation of `wz_runtime_core::Allocator`; its body is the pair
+`wz_heap::take_block` / `give_block`. `on_use`'s entries take through the pair, and
+`wz_session_core::on_use` re-exports it. The blocks the session core, the cooperative runtime and
+the engine take for themselves go through the same pair: the runtime's task table and fitted
+cells, a kept value's head, the timer's slots, a once-made row, the peer planner, the cache ring
+and the allocator's `ArenaMemory`. `wz-runtime-core` keeps its charter and holds no
+implementation. `image` takes from an `ArenaMemory` and makes no call of its own.
+`object` keeps its own body because a door answers a block of no bytes as a dangling address,
+the shape it hands to a `Box`.
+
 An entry does not make a call site smaller. The allocator's methods are already out of line
 (`CHeap` in `wz-capi-pico/src/os/no_std_host.rs`), so what the line of the `#[global_allocator]`
 static keeps at each of its 162 bodies (breakdown 5) is the call's argument setup: the size, the
@@ -226,8 +237,8 @@ not kept at a smaller gain.
 | **D5.2** | rows inline in the region form: `Region`'s rows a field beside the table's head; `StateRegion` is the tables with their rows | `place_region`, `place_seqs`, `RegionLines` descriptions (`StateRegion::DESCRIPTION`, `REGISTRY_REGION_LINES`), `RegistryRegion::bind` | D5.1 | -2,000 / -1,200 |
 | **D5.3** | the image: `Core`, the transport's and the engine's values and the face rows fields of one `#[repr(C)]` type, taken zeroed by `image::take`; the open writes the zid, the texts, the lowered counts and the dial face's life where they lie | `lend_session`, `SessionLent`, `LentHold`, `engine_of`'s second write, `assemble`'s moves, `lend_peer_pools`, `Sets::reserved`, `Departed::lent` at the open; `ArenaPlan` in a build without `runtime-plan` | D5.2; lane U1's S1 (the pump) is read first so the face rows' read half is not laid out twice | -4,000 / -2,500 |
 | **D5.4** | `RegionPlan::of`: the image's tail offsets from one `const fn` of the limits; with `runtime-plan` the same function at the open, its result the head's one plan value, read by the accessors (folded to constants elsewhere) | `lay_out_open`, `OpenPlan`'s run-time walk, `region_plan`/`lay_region_plan` | D5.3 | -1,000 / 0 |
-| **D5.5** | rows own no heap: `GroupSlot`'s and `MemberDeclarations`' vectors, `OwedKeyexprs`, the listener's `Listening` vector, `Arc<dyn Fn>` session callbacks, `Rc<dyn Pace>` become rows of tables the plan counts or plain fields (P11 triples, an enum for the pace) | drop glue of those types; their `dealloc` sites | D5.3 | -3,000 / -500 |
-| **D5.6** | one allocation entry per kind (2.4): every remaining `Box`, `Vec`, `String` and `Arc` of the image goes through `image`, `on_use` or `object`; the census of D5.0 becomes a ratchet. Accepted on the site count (C3), since an entry leaves a call site's size as it was (2.4). Its first part, the doors' `object` entry with a link's texts refused as a value, is read before D5.5. Read (`3420bdaa50` against `2ba62534de`, api): +254 bytes, of which the three `object` bodies are +36 and the allocation refused as a value where the doors aborted before is +218 (a link's texts +144, a scouted hello's and a string array's copies +74), zenoh-pico's own contract (`_Z_ERR_SYSTEM_OUT_OF_MEMORY`), accepted on correctness; the doors' +670 and the driver's -428 are the line tables moving `Connectivity::fan`'s code into the doors. The pico ABI's direct allocator calls fell from 14 to 10 (`edf5b8021c`), 4 of them outside `image`, `on_use`, `object` and `os` (`object_slot` 1, `process_pool` 3) | allocator call sites, each with its argument setup (162 bodies carry the entry's line today); `finish_grow` callers | D5.5 (the doors' part waits on nothing) | -2,500 / -1,000 |
+| **D5.5** | rows own no heap: `GroupSlot`'s and `MemberDeclarations`' vectors, the listener's `Listening` vector, `Arc<dyn Fn>` session callbacks, `Rc<dyn Pace>` become rows of tables the plan counts or plain fields (P11 triples, an enum for the pace). Out of scope: `GroupKeyexprAnswers` (`declared` and `owed`, the latter `OwedKeyexprs`). Since `994e838921` the cooperative engine answers a member's keyexpr ask from its session table (`CoopTables`), so neither vector is in a pico or coop image; their one user is `wz-runtime-tokio`'s `GroupKeyexprs`, and they go with that table when the tokio engine moves onto the one session core | drop glue of those types; their `dealloc` sites | D5.3 | -3,000 / -500 |
+| **D5.6** | one allocation entry per kind (2.4): every remaining `Box`, `Vec`, `String` and `Arc` of the image goes through `image`, `on_use` or `object`; the census of D5.0 becomes a ratchet. Accepted on the site count (C3), since an entry leaves a call site's size as it was (2.4). Its first part, the doors' `object` entry with a link's texts refused as a value, is read before D5.5. Read (`3420bdaa50` against `2ba62534de`, api): +254 bytes, of which the three `object` bodies are +36 and the allocation refused as a value where the doors aborted before is +218 (a link's texts +144, a scouted hello's and a string array's copies +74), zenoh-pico's own contract (`_Z_ERR_SYSTEM_OUT_OF_MEMORY`), accepted on correctness; the doors' +670 and the driver's -428 are the line tables moving `Connectivity::fan`'s code into the doors. The pico ABI's direct allocator calls fell from 14 to 10 (`edf5b8021c`), 4 of them outside `image`, `on_use`, `object` and `os` (`object_slot` 1, `process_pool` 3). The entries over the global heap have one body, `wz-heap`'s `GlobalHeap` (2.4, C3) | allocator call sites, each with its argument setup (162 bodies carry the entry's line today); `finish_grow` callers | D5.5 (the doors' part waits on nothing) | -2,500 / -1,000 |
 
 The sum of the floors is -13,000 on the api twin and -5,500 on the client, inside the breakdown's
 estimate for S5 (8 to 15 KB api, 5 to 8 KB client) plus the allocation sites S5 names. Each
@@ -292,11 +303,28 @@ change a site's size (2.4).
 - Measurement: the D5.0 census.
 - Pass, end of D5.6, per cell:
   - at most 16 sites;
-  - every direct call of the global allocator lies in one of `image`, `on_use`, `object` or
-    `wz_capi_pico::os`, which is where the sites are counted;
+  - every direct call of the global allocator lies in one of `wz_heap`, `object` or
+    `wz_capi_pico::os`, which is where the sites are counted (`image` and `on_use` take through
+    an `ArenaMemory` and `wz_heap`);
   - no drop of an `Arc<dyn ..>` or `Rc<dyn ..>` in `wz-capi-coop`, `wz-session-core` or
     `wz-runtime-coop`.
 - Each step: the count never rises.
+- The one body (`wz-heap`, 2.4), pass at its commits:
+  - `wz-heap` is `no_std`, its one dependency `wz-runtime-core` with no feature;
+  - `GlobalHeap` implements `wz_runtime_core::Allocator`, and its `alloc` and `dealloc` are
+    `take_block(layout, false)` and `give_block`;
+  - `wz-runtime-core` still holds no implementation;
+  - `take_block(layout, zeroed)` and `give_block` are `#[inline(never)]` and generic over nothing;
+  - a layout of no bytes answers `None` and takes nothing, and a refusal of the heap answers
+    `None`; a unit test holds each of the two, and one holds a zeroed block reading zero;
+  - `wz-session-core` and `wz-runtime-coop` name `wz-heap` only under their `alloc` feature,
+    and each builds without that feature;
+  - `wz_session_core::on_use` re-exports the pair and `wz-capi-coop` takes through it;
+  - outside test code, `wz-session-core`, `wz-runtime-coop` and `wz-capi-coop` make no direct
+    call of `alloc::alloc::{alloc, alloc_zeroed, dealloc, realloc}`;
+  - a `Box` made over a block of the pair holds a block of the global allocator, so its drop
+    gives the block back to the same heap;
+  - the crate has its rows in the census (`crates.md`, `files.md`, slice S9).
 
 **C4 Instructions.**
 - Measurement: callgrind with toggle-collect, through `scripts/pico-compare.sh`'s opprofile.
