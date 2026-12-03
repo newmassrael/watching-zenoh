@@ -3030,14 +3030,15 @@ mod in_place {
         SessionDrive::close(&*session);
     }
 
-    /// A read of a member that dials nothing steps the group's row where its walk reaches it,
-    /// after the look the read makes of the dial role's face for the session's bookkeeping (the
-    /// face rests, the one face the read turns, in the row before the group's), and at that look's
-    /// reading of the clock: each read turns the one face once and steps the group with no reading
-    /// of its own, and each frame handed in is delivered by the read after it. CONTROL: the
-    /// member's first put. Turned red by a walk that steps the group's row before the look in the
-    /// row before it, which reads the clock again for the group (`CoopEngine::group_turn`
-    /// handed no reading), or by a read that makes no look while every face rests.
+    /// A read of a member that dials nothing steps the group's row where its walk reaches it, and
+    /// looks at no face: the dial role's rests and its life's entry does not come, the session's
+    /// bookkeeping being the session's own entry, served at the pass's end. Where the read makes
+    /// its pass's reading of the clock with nothing held (a build with threads), the group is
+    /// stepped at that reading, with none of its own; elsewhere the group's step makes the read's
+    /// one reading. Each frame handed in is delivered by the read after it. CONTROL: the member's
+    /// first put. Turned red by a read that looks at the resting face for the bookkeeping, or by a
+    /// walk that hands the group no reading where the pass made one (`CoopEngine::group_turn`),
+    /// which reads the clock again for the group.
     #[cfg(not(wz_round))]
     #[test]
     fn a_read_steps_the_groups_row_in_its_walk_at_the_reading_of_the_look_before_it() {
@@ -3080,13 +3081,18 @@ mod in_place {
         }
         assert_eq!(
             session.takes.face_turns.load(SeqCst) - turns,
-            FRAMES as usize,
-            "one look a read, the dial role's, for the session's bookkeeping"
+            0,
+            "no look at the resting face for the session's bookkeeping"
         );
+        let own_readings = if cfg!(feature = "threads") {
+            0
+        } else {
+            FRAMES as usize
+        };
         assert_eq!(
             session.takes.group_steps_own_clock.load(SeqCst) - own_clock,
-            0,
-            "the group stepped at the reading of the look before it"
+            own_readings,
+            "the group stepped at the pass's reading where the pass made one"
         );
         SessionDrive::close(&*session);
     }
@@ -3184,11 +3190,12 @@ mod in_place {
     }
 
     /// A JOIN asked of a session no read is under way on leaves inside the call, by a read of the
-    /// rows made at once with no wait: its walk looks at the dial role's face for the session's
-    /// bookkeeping (the face rests, a member that dials nothing) and turns the group's row, whose
-    /// step sends the JOIN. CONTROL: the open's first turn of the row sent the first JOIN. Turned
+    /// rows made at once with no wait: its walk turns the group's row, whose step sends the JOIN,
+    /// and looks at no face, the dial role's resting (a member that dials nothing) with no entry
+    /// of its life come. CONTROL: the open's first turn of the row sent the first JOIN. Turned
     /// red by a call that leaves the JOIN to the next read (`CoopEngine::send_join_on_groups`
-    /// without its `read_direct`), or by a read whose walk passes the group's row over.
+    /// without its `read_direct`), by a read whose walk passes the group's row over, or by one that
+    /// looks at the resting face.
     #[cfg(not(wz_round))]
     #[test]
     fn a_join_asked_with_no_read_under_way_leaves_by_the_calls_own_read() {
@@ -3212,8 +3219,8 @@ mod in_place {
         assert_eq!(network.beacons_of(1), 2, "the JOIN left inside the call");
         assert_eq!(
             member.takes.face_turns.load(SeqCst) - turns,
-            1,
-            "by one read, whose walk looked at the dial role's face once"
+            0,
+            "by one read, whose walk looked at no face"
         );
         SessionDrive::close(&*member);
     }

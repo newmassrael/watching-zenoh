@@ -2331,6 +2331,23 @@ pub(crate) struct Takes {
         any(feature = "listen", feature = "group")
     ))]
     pub(crate) quiet_ends_at_deadline: core::sync::atomic::AtomicUsize,
+    /// The reads of the read task that ended where a wait on the kept set spent the session's
+    /// wait bound with nothing found and nothing due by then (`direct`,
+    /// `CoopEngine::pass_on_kept`).
+    #[cfg(all(
+        not(wz_round),
+        feature = "threads",
+        any(feature = "listen", feature = "group")
+    ))]
+    pub(crate) bound_ends: core::sync::atomic::AtomicUsize,
+    /// The session's clock, in microseconds, at the last service of its bookkeeping by its own
+    /// entry (`direct`, `CoopEngine::serve_session`).
+    #[cfg(all(
+        not(wz_round),
+        feature = "threads",
+        any(feature = "listen", feature = "group")
+    ))]
+    pub(crate) served_at_us: core::sync::atomic::AtomicU64,
     /// The faces a read stepped with no look (`direct`, `CoopEngine::row_turn`).
     #[cfg(all(
         not(wz_round),
@@ -2368,14 +2385,6 @@ pub(crate) struct Takes {
     /// `CoopEngine::pass_wait_due`).
     #[cfg(not(wz_round))]
     pub(crate) pass_wait_dues: core::sync::atomic::AtomicUsize,
-    /// The looks that found a face not quiet, by the first term of the judgment it failed
-    /// (`direct::NotQuiet`, its place in `NotQuiet::ALL`).
-    #[cfg(all(
-        not(wz_round),
-        feature = "threads",
-        any(feature = "listen", feature = "group")
-    ))]
-    pub(crate) not_quiet: [core::sync::atomic::AtomicUsize; direct::NotQuiet::ALL.len()],
     /// The KeepAlives the faces' links sent, each when its timer found a tick the line was silent
     /// in (`direct`).
     #[cfg(not(wz_round))]
@@ -2731,37 +2740,6 @@ impl Takes {
         };
         ended.fetch_add(1, Ordering::Relaxed);
         self.quiet_waits_ended.fetch_add(1, Ordering::Release);
-    }
-
-    /// Count a look that found a face not quiet by the term it failed, `why`.
-    #[cfg(all(
-        not(wz_round),
-        feature = "threads",
-        any(feature = "listen", feature = "group")
-    ))]
-    fn not_quiet(&self, why: direct::NotQuiet) {
-        self.not_quiet[why as usize].fetch_add(1, Ordering::Relaxed);
-    }
-
-    /// The looks that found a face not quiet, each term that failed with its count, what a
-    /// stalled test of the read task on a host's links prints (`tests::listen_host`, `std`).
-    #[cfg(all(
-        feature = "std",
-        not(wz_round),
-        feature = "threads",
-        feature = "listen",
-        feature = "query",
-        feature = "queryable"
-    ))]
-    pub(crate) fn not_quiet_named(&self) -> alloc::string::String {
-        direct::NotQuiet::ALL
-            .iter()
-            .zip(&self.not_quiet)
-            .filter_map(|(why, count)| {
-                let count = count.load(Ordering::SeqCst);
-                (count != 0).then(|| alloc::format!("{why:?} {count}, "))
-            })
-            .collect()
     }
 
     /// Count the wait a read is about to make.
@@ -9976,8 +9954,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// (`direct::SessionDue`): `DUE_READ_ANEW` while the session owes a look of its own whatever
     /// the time (its bookkeeping owed, a count it follows moved, a port to ask, a lost link's tokens
     /// to retract, a clock the program moves with no wake to end a wait on); else the earlier of
-    /// the bookkeeping's due and a periodic job's, `NO_DUE` for neither. The same dues the pass's
-    /// take of the lock reads (`CoopEngine::quiet_dues`), read once for every reading of the clock.
+    /// the bookkeeping's due and a periodic job's, `NO_DUE` for neither: what the end of a read's
+    /// pass reads (`CoopEngine::end_pass`), read once for every reading of the clock.
     #[cfg(all(
         not(wz_round),
         feature = "threads",
@@ -11040,7 +11018,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     feature = "threads",
                     any(feature = "listen", feature = "group")
                 ))]
-                direct::SessionDue::new(clock.clone(), Core::<L, C>::left_due_ms),
+                direct::SessionDue::new(
+                    clock.clone(),
+                    config.idle_wait_ms,
+                    Core::<L, C>::left_due_ms,
+                ),
             )
         };
         let at = core_at.as_ptr();

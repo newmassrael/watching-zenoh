@@ -256,6 +256,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 let _ = place.row.life.input(LinkInput::Open, now_us);
                 let _ = place.row.life.input(LinkInput::DialPending, now_us);
             }
+            // The dial begun here holds the session's lock and not the face's read slot, so only
+            // a look notes when the dial is next asked and given up: the life's entry is armed at
+            // once, an event of the face, which only a look or an arm moves.
+            #[cfg(not(wz_round))]
+            if let Some(face) = self.direct.get(at) {
+                self.arm_life(face, now_us);
+            }
         }
         Ok(id)
     }

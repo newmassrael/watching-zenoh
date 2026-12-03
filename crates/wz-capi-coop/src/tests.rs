@@ -1793,7 +1793,13 @@ fn an_operation_lets_the_session_go_for_the_next_one_on_another_thread() {
 /// wait has that deadline to work out, and reads the clock once for it. The session's lock is
 /// taken twice: for the wait and for the step. The counts are otherwise the same in every build,
 /// one with groups among them, the session having joined none: the sweep of the gets, each face
-/// and the look for a due job share the step's reading and its take. Turned red by a step that
+/// and the look for a due job share the step's reading and its take. Where a read steps a face with
+/// no look (a build with threads that takes faces), the step reads the clock with nothing of the
+/// session held and the session's clock once, for the wait, and the second take hands the wait's
+/// buffer back at the pass's end; where the session has one reader, the read keeps that buffer for
+/// the next read and takes the session once. A build whose read looks at its faces (one with no
+/// threads that takes faces) serves the session's entry at the reading of the last look, under a
+/// take of its own after the look's: three takes. Turned red by a step that
 /// reads the clock again for its link, a wait that reads it with nothing to bound, or a read that
 /// takes the session for the groups of a session that joined none (a pass over them beside the
 /// walk of `CoopEngine::pump`, whose groups' rows move their groups in their own turns).
@@ -1811,9 +1817,16 @@ fn a_read_step_reads_the_clock_once_and_takes_the_session_for_its_wait_and_its_s
     );
     let _ = SessionDrive::read(&*engine, false);
     let wait_reads = usize::from(cfg!(not(wz_round)));
+    // A read that steps a face with no look reads the clock for its step with nothing of the
+    // session held, and looks at no life whose entry did not come.
+    let step_reads = usize::from(!cfg!(all(
+        not(wz_round),
+        feature = "threads",
+        any(feature = "listen", feature = "group")
+    )));
     assert_eq!(
         engine.clock_reads() - reads,
-        1 + wait_reads,
+        step_reads + wait_reads,
         "one reading for the step, and one for a wait bounded by the link's own deadlines"
     );
     assert_eq!(
@@ -1821,10 +1834,30 @@ fn a_read_step_reads_the_clock_once_and_takes_the_session_for_its_wait_and_its_s
         0,
         "the step's tasks ran on its one reading, with none of their own"
     );
+    // A read whose pass stepped its face with no look keeps the buffer of waits for the next
+    // read where the session has one reader, and takes the session for nothing else. A read
+    // whose step is a look, in a build that takes faces with no threads, takes the session for
+    // the look and again for the session's own entry at the pass's end, whose due is read under
+    // the lock there.
+    let end_takes = if cfg!(all(
+        not(wz_round),
+        feature = "threads",
+        not(feature = "concurrent-reads"),
+        any(feature = "listen", feature = "group")
+    )) {
+        0
+    } else if cfg!(all(
+        not(feature = "threads"),
+        any(feature = "listen", feature = "group")
+    )) {
+        2
+    } else {
+        1
+    };
     assert_eq!(
         engine.takes.core.load(Ordering::SeqCst) - takes,
-        2,
-        "one take for the wait and one for the step"
+        1 + end_takes,
+        "one take for the wait and one for the step or the pass's end"
     );
 }
 

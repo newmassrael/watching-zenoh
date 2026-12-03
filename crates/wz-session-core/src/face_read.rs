@@ -11,8 +11,8 @@
 //! - The face's dues, its life's and its pump's, are entries of the session's timers
 //!   (`crate::session_timers::RowTimers`), which a read waits for through their one bound.
 //! - [`FaceMarks`]: what a walk of many rows reads to pass a row over: whether the row holds a
-//!   face or a group's session ([`RowKind`]), whether the face rests, and until when its last look
-//!   found it quiet. A table of one face, the dial role's, has nothing to pass over and keeps none.
+//!   face or a group's session ([`RowKind`]), and whether the face rests. A table of one face, the
+//!   dial role's, has nothing to pass over and keeps none.
 //!
 //! The session half of the row (its number, its life, its peer's tables) is
 //! `crate::face_row`'s, under the session's lock.
@@ -64,26 +64,21 @@ impl RowKind {
 const KIND_BITS: u64 = 0b11;
 /// The bit of the marks word set while the face rests.
 const RESTS_BIT: u64 = 0b100;
-/// The quiet word of a face not found quiet: no reading of the clock is before it.
-const NOT_QUIET: u64 = 0;
 
 /// The marks a walk of a table of faces reads off each row with no lock held: the row's kind and
-/// whether its face rests (a quiet face the read passes over while it turns another: no pump, no
-/// dial, no life to look at, no chain staged), in one word written under the session's lock, which
-/// every change of a row's face or rest is made under, so its writers come one at a time; and until
-/// when the face's last look found it quiet (its link up, nothing owed), in a word of its own
-/// written by the holder of the face's read slot.
+/// whether its face rests (a face the read passes over: no pump, no dial, no life to look at, no
+/// chain staged), in one word written under the session's lock, which every change of a row's face
+/// or rest is made under, so its writers come one at a time. When a face that does not rest is
+/// looked at is its life's entry of the session's timers, not a mark.
 pub struct FaceMarks<W> {
     marks: W,
-    quiet_until_us: W,
 }
 
 impl<W: WordCell> FaceMarks<W> {
-    /// The marks of a row holding `kind`, resting or not, not found quiet.
+    /// The marks of a row holding `kind`, resting or not.
     pub fn new(kind: RowKind, rests: bool) -> Self {
         Self {
             marks: W::new(Self::word(kind, rests)),
-            quiet_until_us: W::new(NOT_QUIET),
         }
     }
 
@@ -127,23 +122,6 @@ impl<W: WordCell> FaceMarks<W> {
     pub fn set_rests(&self, rests: bool) {
         let kind = self.kind();
         self.marks.store(Self::word(kind, rests), Ordering::Release);
-    }
-
-    /// Until when the face's last look found it quiet, on the session's clock in microseconds;
-    /// `None` where it did not.
-    #[inline(always)]
-    pub fn quiet_until_us(&self) -> Option<u64> {
-        let until_us = self.quiet_until_us.load(Ordering::Acquire);
-        (until_us != NOT_QUIET).then_some(until_us)
-    }
-
-    /// Show what the face's look found of its steps with no look: until `until_us`, or none. A
-    /// quiet until 0 is none, no reading of the clock coming before it. By the holder of the
-    /// face's read slot.
-    #[inline(always)]
-    pub fn mark_quiet(&self, until_us: Option<u64>) {
-        self.quiet_until_us
-            .store(until_us.unwrap_or(NOT_QUIET), Ordering::Release);
     }
 }
 
@@ -193,26 +171,5 @@ mod tests {
         marks_keep_apart::<Cell<u64>>();
         #[cfg(target_has_atomic = "64")]
         marks_keep_apart::<core::sync::atomic::AtomicU64>();
-    }
-
-    #[test]
-    fn a_quiet_mark_holds_its_deadline_until_it_is_cleared() {
-        let marks = FaceMarks::<Cell<u64>>::new(RowKind::Face, false);
-        assert_eq!(
-            marks.quiet_until_us(),
-            None,
-            "a face not looked at is not quiet"
-        );
-        marks.mark_quiet(Some(1_500));
-        assert_eq!(marks.quiet_until_us(), Some(1_500));
-        assert!(!marks.rests(), "the quiet mark leaves the rest alone");
-        marks.mark_quiet(None);
-        assert_eq!(
-            marks.quiet_until_us(),
-            None,
-            "a step that ended the link clears it"
-        );
-        marks.mark_quiet(Some(0));
-        assert_eq!(marks.quiet_until_us(), None, "a quiet until 0 is none");
     }
 }

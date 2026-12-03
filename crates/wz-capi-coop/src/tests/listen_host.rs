@@ -86,7 +86,7 @@ fn read_state(side: &Engine) -> String {
         "quiet waits {}/{} (last bound {} ms, {} at nothing, {} ended ready, {} at bound), \
          kept {}, polls {}, quiet steps {}, face turns {}, walk looks {}, pump reads {}, \
          quiet faces {}, faces up {}, holds input {}, owes write {}, due word {}, \
-         not quiet at looks: {}, keep-alives sent {}",
+         keep-alives sent {}",
         load(&takes.quiet_waits_begun),
         load(&takes.quiet_waits_ended),
         load(&takes.quiet_wait_bound_ms),
@@ -104,14 +104,13 @@ fn read_state(side: &Engine) -> String {
         side.holds_input(),
         side.owes_write(),
         side.quiet_due_word(),
-        takes.not_quiet_named(),
         load(&takes.keep_alives),
     )
 }
 
 /// [`until`] for an event of read tasks: past [`STALL`] the run stalled, and the message carries
 /// what each of `sides`' tasks counted of itself ([`read_state`]), half a second apart, so a
-/// stall names whether a task waits on and on or spins, and what its looks found unquiet.
+/// stall names whether a task waits on and on or spins.
 fn until_reporting(what: &str, sides: &[(&str, &Engine)], mut done: impl FnMut() -> bool) {
     let stalled = Instant::now() + STALL;
     while !done() {
@@ -245,7 +244,7 @@ fn client(endpoint: &str, id: u8) -> Stepped {
 /// from each client in turn, each its own batch, are each read by a step of its own face in that
 /// run, and cost the faces a few turns between them, not one a batch. The CONTROL is the takes,
 /// one a put at least. Turned red by a pass that steps no face with no look where a second face
-/// does not rest (`CoopEngine::quiet_pass`), or a wait that leaves a face's link out
+/// does not rest (`CoopEngine::face_pass`), or a wait that leaves a face's link out
 /// (`LinkSupervisor::idle_wait`), whose puts would then wait for the deadline.
 #[test]
 fn a_quiet_read_of_two_faces_turns_them_once_a_deadline_not_once_a_batch() {
@@ -356,8 +355,8 @@ fn a_quiet_read_turns_its_face_once_a_deadline_not_once_a_batch() {
 /// each its own batch, costs the face a few turns, not one a batch. The chain's deadline is the
 /// face's pump's due, served by the step that comes then, not a look at every pass. CONTROL: a
 /// chain is open in the face's Router before each put, and the takes are one a put at least.
-/// Turned red by a staged chain that makes the face's look due (`CoopEngine::look_due` reading
-/// the Router) or keeps the face from being found quiet (`CoopEngine::quiet_until`).
+/// Turned red by a staged chain that arms the face's life (`CoopEngine::arm_life`) rather than
+/// its pump's due, or keeps the face from being stepped with no look (`CoopEngine::step_owed`).
 #[test]
 fn a_chain_staged_in_a_quiet_faces_router_costs_the_face_no_look_a_batch() {
     use wz_session_core::extfragment::FragmentMarkers;
@@ -765,7 +764,7 @@ fn a_connection_arriving_during_a_quiet_read_is_taken_at_once() {
 /// deadline is never past the look's reading and `idle_wait_ms`, however far the face's own due
 /// lies, so the wait the stop finds under way was asked that bound at most, and has come back once
 /// the stop returns. CONTROL: the face was found quiet and its quiet read was waiting. Turned red
-/// by a deadline without that bound (`CoopEngine::quiet_until`), whose wait would be asked the
+/// by a deadline without that bound (`CoopEngine::pass_on_kept`), whose wait would be asked the
 /// time to the pump's keep-alive.
 #[test]
 fn the_read_tasks_stop_ends_a_quiet_read_within_one_wait_bound() {
@@ -849,7 +848,7 @@ fn a_faces_keep_alive_runs_no_bookkeeping() {
 /// whose lease is short and whose wait bound is long keeps its one client's link up across eight
 /// KeepAlives while nothing but keep-alives crosses it. CONTROL: the face was found quiet, and
 /// the listener waited in quiet reads meanwhile. Turned red by a quiet read whose deadline
-/// leaves out the pump's due (`CoopEngine::quiet_until`, or the run's own after each step),
+/// leaves out the pump's due (`CoopEngine::timers_due_us`, or the run's own after each step),
 /// which would wait past the lease the client holds the listener to, and so lose the link before
 /// the KeepAlives are sent.
 #[test]
@@ -1109,7 +1108,7 @@ impl Work {
 /// wake, the one read, the one write and the one try of the face's read slot; its two takes of the
 /// session's lock, the dispatch of the sample and the put's decision, stand for zenoh-pico's two
 /// takes of its session's mutexes. The read pass reads the session's own due off the word its last
-/// hold left, with no take (`CoopEngine::quiet_now_us`), and neither hold reads that due anew:
+/// hold left, with no take (`SessionDue`), and neither hold reads that due anew:
 /// the dispatch and the put change nothing it is read off (`Core::left_due_ms`).
 const ONE_TRIP: Work = Work {
     takes: 2,
@@ -1159,8 +1158,8 @@ fn round_trip(ping: &Engine, pong: &Engine, heard: &AtomicUsize) -> (Work, Work)
 /// answer; each trip is read from both read tasks at rest to both at rest. CONTROL: every answer
 /// was taken by the listener's session. Turned red by a second wait or a whole turn a message
 /// costs (`CoopEngine::pass_on_kept` answering `Gather`), a lock take more or less on either side
-/// (a pass that takes the lock for the session's dues, `CoopEngine::quiet_dues`, as zenoh-pico's
-/// read task does not), a run's end that takes the lock after the callback
+/// (a pass that takes the lock for the session's entry where none came, `CoopEngine::end_pass`,
+/// as zenoh-pico's read task does not), a run's end that takes the lock after the callback
 /// (`DirectSink::drain_pushes`), a put held for another thread rather than written in its own
 /// call, or a hold that reads the session's due whatever it changed (`Core::left_due_ms`).
 #[test]

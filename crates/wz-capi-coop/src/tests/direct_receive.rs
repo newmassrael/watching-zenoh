@@ -1257,10 +1257,12 @@ fn a_stream_of_batches_still_sends_the_keep_alive_on_time() {
 /// A session whose every read finds its link holding input, so that no read waits or works out a
 /// wait, read without a pause for several of its short leases with a get nobody answers pending:
 /// the get still ends at its deadline while the reads go on, and the router's lease of the
-/// session is still kept, since the look at the life after each read serves what fell due whether
-/// or not the read waited. Each such read reads the session's clock once, for that look, and none
-/// for a wait; where the session's one reader keeps its wait set across reads, each is served by
-/// that set with no look at all, and what falls due ends the set for a read that looks. The
+/// session is still kept, since what fell due is served whether or not the read waited. Where a
+/// read looks at each face it turns, each such read reads the session's clock once, for that look,
+/// and none for a wait; where it steps a face with no look (`STEPS_WITH_NO_LOOK`), it reads the
+/// session's clock not at all, its pass reading the clock with nothing of the session held, and
+/// where the session's one reader keeps its wait set across reads, each is served by that set,
+/// and what falls due ends the set for a pass gathered whole. The
 /// CONTROLs are the reads the kept set served and the leg halfway to its deadline: still open.
 /// Turned red by a read on held input that leaves the look at the life or the pump's due work to
 /// the next read that waits (`CoopEngine::row_turn`), that still reads the clock for its wait
@@ -1327,7 +1329,7 @@ fn reads_on_held_input_still_serve_what_falls_due() {
         );
         assert_eq!(
             engine.clock_reads() - clock_before,
-            READS - kept,
+            if STEPS_WITH_NO_LOOK { 0 } else { READS - kept },
             "one reading of the session's clock for each look at the life, none for a wait"
         );
         let mut opts = super::get::remote_get();
@@ -2088,6 +2090,15 @@ const KEPT_ACROSS_READS: bool = cfg!(all(
     not(feature = "concurrent-reads")
 ));
 
+/// Whether a read steps a face with no look at its life, which it looks at only where its life's
+/// entry comes (`direct::CoopEngine::row_turn`): a build with threads that takes faces. Elsewhere
+/// each read looks at the face it turns.
+#[cfg(not(wz_round))]
+const STEPS_WITH_NO_LOOK: bool = cfg!(all(
+    feature = "threads",
+    any(feature = "listen", feature = "group")
+));
+
 /// The passes the reader's kept set served (`Takes::kept_turns`): none where no set is kept.
 #[cfg(not(wz_round))]
 fn kept_turns(takes: &crate::engine::Takes) -> usize {
@@ -2364,11 +2375,13 @@ fn a_read_that_handed_its_records_in_its_walk_enters_no_delivery() {
 }
 
 /// A read that finds a face's link holding input it already took from its stack waits for
-/// nothing and takes nothing of the session for that wait: the session is taken once, for the
-/// look at the face's life, where a read that waits takes it for the wait too. A read the set the
-/// one reader keeps across reads serves takes nothing of the session for its wait either way, so
-/// there the two reads take it alike. The CONTROLs are the count of the reads that found input
-/// held, and the two reads served the same way. Turned red by a wait that takes the session's
+/// nothing and takes nothing of the session for that wait. Where a read looks at each face it
+/// turns, the session is taken once, for that look, where a read that waits takes it for the wait
+/// too. Where it steps a face with no look (`STEPS_WITH_NO_LOOK`), the read on held input takes
+/// nothing of the session at all, where a read that waits takes it for its wait and to hand the
+/// buffer back at its pass's end; a read the set the one reader keeps across reads serves takes
+/// nothing either way. The CONTROLs are the count of the reads that found input held, the two
+/// reads served the same way, and the takes of the read that waits. Turned red by a wait that takes the session's
 /// lock before it reads the faces' facts (`CoopEngine::link_wait`), or by a pass on the kept set
 /// that takes it for a read on held input (`CoopEngine::pass_on_kept`).
 #[cfg(not(wz_round))]
@@ -2406,11 +2419,20 @@ fn a_read_on_held_input_takes_nothing_of_the_session_for_its_wait() {
             (KEPT_ACROSS_READS, KEPT_ACROSS_READS),
             "CONTROL: both reads are served by the set kept across reads exactly where one is"
         );
-        assert_eq!(
-            on_held + usize::from(!held_kept),
-            waiting,
-            "the read on held input took the session for its wait"
-        );
+        if STEPS_WITH_NO_LOOK {
+            assert_eq!(
+                waiting,
+                if waited_kept { 0 } else { 2 },
+                "CONTROL: a read that waits takes the session for its wait and its pass's end alone"
+            );
+            assert_eq!(on_held, 0, "the read on held input took the session");
+        } else {
+            assert_eq!(
+                on_held + usize::from(!held_kept),
+                waiting,
+                "the read on held input took the session for its wait"
+            );
+        }
     });
 }
 
