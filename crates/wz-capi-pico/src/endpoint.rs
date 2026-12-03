@@ -255,6 +255,20 @@ fn kept_text<'a>(
     endpoint: &'a str,
     kept: &'a mut wz_session_core::locator_directory::LocatorText,
 ) -> Result<&'a str, crate::result::ZResult> {
+    // A `tls/` link's config is its TLS material, read with the session's into the session's
+    // (`crate::tls_config`), so the engine is handed the locator alone.
+    #[cfg(feature = "tls-mbedtls")]
+    if scheme_of(endpoint) == "tls" {
+        let read = crate::tls_config::LocatorTls::read(endpoint);
+        if read.is_malformed() {
+            return Err(crate::result::Z_ERR_CONFIG_INVALID_VALUE);
+        }
+        return if read.locator.len() <= kept.capacity() {
+            Ok(read.locator)
+        } else {
+            Err(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY)
+        };
+    }
     let Some(keys) = config_keys(scheme_of(endpoint)) else {
         return Ok(endpoint);
     };
@@ -393,8 +407,35 @@ mod tests {
             Err(Z_ERR_CONFIG_INVALID_VALUE)
         );
         assert_eq!(
-            dialled("tls/127.0.0.1:9000#root_ca_certificate=x").as_deref(),
-            Ok("tls/127.0.0.1:9000#root_ca_certificate=x")
+            dialled("ws/127.0.0.1:9000#path=x").as_deref(),
+            Ok("ws/127.0.0.1:9000#path=x")
+        );
+    }
+
+    /// A `tls/` endpoint is handed to the engine as its locator, its config being the TLS
+    /// material the open reads apart, and refused as pico refuses it when a pair before the first
+    /// unknown key has no `=`. Turned red by a `tls/` endpoint handed over as written, which the
+    /// engine refuses for its config.
+    #[cfg(feature = "tls-mbedtls")]
+    #[test]
+    fn a_tls_endpoint_is_handed_over_as_its_locator() {
+        for (written, expected) in [
+            (
+                "tls/127.0.0.1:9000#root_ca_certificate=/ca.pem;verify_name_on_connect=0",
+                "tls/127.0.0.1:9000",
+            ),
+            (
+                "tls/127.0.0.1:9000?rel=1#enable_mtls=1",
+                "tls/127.0.0.1:9000",
+            ),
+            ("tls/127.0.0.1:9000#iface=lo;garbage", "tls/127.0.0.1:9000"),
+            ("tls/127.0.0.1:9000", "tls/127.0.0.1:9000"),
+        ] {
+            assert_eq!(dialled(written).as_deref(), Ok(expected), "{written}");
+        }
+        assert_eq!(
+            dialled("tls/127.0.0.1:9000#enable_mtls=1;garbage"),
+            Err(Z_ERR_CONFIG_INVALID_VALUE)
         );
     }
 
@@ -473,14 +514,14 @@ mod tests {
         let malformed = "tcp/127.0.0.1:9000#tout";
         assert_eq!(checked_endpoint(malformed), Err(Z_ERR_CONFIG_INVALID_VALUE));
         assert_eq!(engine_string(malformed), malformed);
-        let unread = "tls/127.0.0.1:9000#root_ca_certificate=x";
-        let unread_checked = if cfg!(feature = "tls-mbedtls") {
-            Ok(())
+        let tls = "tls/127.0.0.1:9000#root_ca_certificate=x";
+        let (tls_checked, tls_handed) = if cfg!(feature = "tls-mbedtls") {
+            (Ok(()), "tls/127.0.0.1:9000")
         } else {
-            Err(Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN)
+            (Err(Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN), tls)
         };
-        assert_eq!(checked_endpoint(unread), unread_checked);
-        assert_eq!(engine_string(unread), unread);
+        assert_eq!(checked_endpoint(tls), tls_checked);
+        assert_eq!(engine_string(tls), tls_handed);
     }
 
     /// A scheme this build has no link for is refused before anything is opened, as zenoh-pico

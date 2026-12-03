@@ -53,24 +53,6 @@ use crate::config::{
     Z_CONFIG_SESSION_ZID_KEY,
 };
 use crate::config_policy::PolicyStatements;
-// The twelve TLS key constants are consumed ONLY by `resolve_tls_config`, which
-// exists only when a certificate has a backend that could consume it. Importing
-// them at module scope would make the no-backend build carry twelve unused
-// imports, which `-D warnings` rejects — so the import rides the same cfg as its
-// single consumer rather than the consumer being widened to justify the import.
-#[cfg(any(
-    feature = "transport-link-tls",
-    feature = "transport-link-quic",
-    feature = "tls-mbedtls"
-))]
-use crate::config::{
-    Z_CONFIG_TLS_CONNECT_CERTIFICATE_BASE64_KEY, Z_CONFIG_TLS_CONNECT_CERTIFICATE_KEY,
-    Z_CONFIG_TLS_CONNECT_PRIVATE_KEY_BASE64_KEY, Z_CONFIG_TLS_CONNECT_PRIVATE_KEY_KEY,
-    Z_CONFIG_TLS_ENABLE_MTLS_KEY, Z_CONFIG_TLS_LISTEN_CERTIFICATE_BASE64_KEY,
-    Z_CONFIG_TLS_LISTEN_CERTIFICATE_KEY, Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_BASE64_KEY,
-    Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_KEY, Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_BASE64_KEY,
-    Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_KEY, Z_CONFIG_TLS_VERIFY_NAME_ON_CONNECT_KEY,
-};
 use crate::ffi::guarded;
 use crate::prelude::*;
 // The read-task doors' refusals, which only the multi-threaded arm has.
@@ -89,7 +71,7 @@ use wz_capi_port::BatchStep;
 #[cfg(feature = "multi-thread")]
 use wz_capi_port::ReadTaskStartRefused;
 #[cfg(any(feature = "engine-tokio", feature = "tls-mbedtls"))]
-use wz_platform::tls_material::CapiTlsConfig;
+use wz_platform::tls_material::SessionTls;
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::policy::{SessionPolicy, SnResolution};
 use wz_session_core::session_init_params::{KeepAliveConf, LinkRxConf, TxQueueConf};
@@ -478,166 +460,6 @@ fn pico_link_policy(policy: &SessionPolicy, limits: &SessionLimits) -> (TxQueueC
         TxQueueConf::pico_of_snapshot(policy, limits),
         policy.sn_resolution(),
     )
-}
-
-/// Resolve one certificate value from its PATH key or its `*_BASE64` inline key.
-///
-/// pico offers both forms for every TLS certificate value and they mean the same
-/// thing, so this collapses them at the boundary: the path is read off disk by the
-/// host layer (`crate::os::read_file`, the C library's own reading, so a library
-/// without `std` reads it too), the inline blob is base64-decoded, and both yield PEM
-/// bytes through `wz-tls-pem`'s one resolution.
-///
-/// PATH WINS when both are set, matching the examples' own precedence — each of
-/// them inserts the inline blob only in the `else` arm of "did the user pass a
-/// path" (`z_pub_tls.c:150-176`). Encoding the same precedence here means a
-/// caller that sets both by hand gets the answer the example would have given.
-///
-/// A value that is present but unreadable or undecodable is an ERROR, never a
-/// silent `None`: `None` means "the caller configured no such material", and
-/// letting a corrupt one collapse into it would open a session with less
-/// protection than was asked for.
-#[cfg(any(
-    feature = "transport-link-tls",
-    feature = "transport-link-quic",
-    feature = "tls-mbedtls"
-))]
-fn resolve_pem(
-    cfg: &ConfigState,
-    path_key: u8,
-    base64_key: u8,
-) -> Result<Option<Vec<u8>>, ZResult> {
-    if let Some(path) = cfg.get(path_key) {
-        let bytes = crate::os::read_file(path).ok_or(crate::result::Z_ERR_INVALID)?;
-        return wz_tls_pem::pem_of_file(bytes)
-            .map(Some)
-            .map_err(|_| crate::result::Z_ERR_INVALID);
-    }
-    if let Some(b64) = cfg.get(base64_key) {
-        return wz_tls_pem::pem_of_base64(b64)
-            .map(Some)
-            .map_err(|_| crate::result::Z_ERR_INVALID);
-    }
-    Ok(None)
-}
-
-/// Read pico's twelve TLS config keys into the ABI-neutral [`CapiTlsConfig`].
-///
-/// The boolean keys are compared against `"true"` because that is the literal
-/// the examples insert (`z_pub_tls.c:225` writes `"true"` / `"false"`), and
-/// anything else — including an absent key — is pico's `false` default.
-///
-/// Gated on the two link features because the PEM loaders it calls are: wz's
-/// `tls_config` module is itself `cfg(any(transport-link-tls,
-/// transport-link-quic))`, since without either backend there is nothing that
-/// could consume a certificate. The `not` arm below is not a stub — it is the
-/// correct answer for that build, where a `tls/` or `quic/` endpoint is rejected
-/// at bind/dial as `Unsupported` and the cert keys have no consumer to reach.
-#[cfg(any(
-    feature = "transport-link-tls",
-    feature = "transport-link-quic",
-    feature = "tls-mbedtls"
-))]
-pub(crate) fn resolve_tls_config(cfg: &ConfigState) -> Result<CapiTlsConfig, ZResult> {
-    let enable_mtls = cfg.get(Z_CONFIG_TLS_ENABLE_MTLS_KEY) == Some("true");
-    // The mTLS material is read only when mTLS is ON. pico gates its own
-    // insertion the same way (`if (enable_mtls)`), so reading it unconditionally
-    // would make wz present a client cert in a configuration where pico does not.
-    let (connect_cert_pem, connect_key_pem) = if enable_mtls {
-        (
-            resolve_pem(
-                cfg,
-                Z_CONFIG_TLS_CONNECT_CERTIFICATE_KEY,
-                Z_CONFIG_TLS_CONNECT_CERTIFICATE_BASE64_KEY,
-            )?,
-            resolve_pem(
-                cfg,
-                Z_CONFIG_TLS_CONNECT_PRIVATE_KEY_KEY,
-                Z_CONFIG_TLS_CONNECT_PRIVATE_KEY_BASE64_KEY,
-            )?,
-        )
-    } else {
-        (None, None)
-    };
-    Ok(CapiTlsConfig {
-        root_ca_pem: resolve_pem(
-            cfg,
-            Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_KEY,
-            Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_BASE64_KEY,
-        )?,
-        verify_name_on_connect: cfg.get(Z_CONFIG_TLS_VERIFY_NAME_ON_CONNECT_KEY) == Some("true"),
-        connect_cert_pem,
-        connect_key_pem,
-        listen_cert_pem: resolve_pem(
-            cfg,
-            Z_CONFIG_TLS_LISTEN_CERTIFICATE_KEY,
-            Z_CONFIG_TLS_LISTEN_CERTIFICATE_BASE64_KEY,
-        )?,
-        listen_key_pem: resolve_pem(
-            cfg,
-            Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_KEY,
-            Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_BASE64_KEY,
-        )?,
-        require_client_auth: enable_mtls,
-    })
-}
-
-/// The no-TLS-backend build: no certificate can reach a consumer, so the
-/// cert-free config is the honest resolution. The keys still PARSE into the
-/// config map (`zp_config_insert` is scheme-agnostic), which is what keeps a
-/// program written against the full key set compiling and running here — it just
-/// cannot open a `tls/` endpoint, and the runtime says so at bind/dial.
-#[cfg(all(
-    feature = "engine-tokio",
-    not(any(
-        feature = "transport-link-tls",
-        feature = "transport-link-quic",
-        feature = "tls-mbedtls"
-    ))
-))]
-pub(crate) fn resolve_tls_config(_cfg: &ConfigState) -> Result<CapiTlsConfig, ZResult> {
-    Ok(CapiTlsConfig::default())
-}
-
-/// The files [`resolve_tls_config`] reads: each of its keys that names the PEM by path, the
-/// client certificate's two only when mTLS is on, as it reads them. Read by
-/// `zext_config_device_requires` only, so it is in a build with `device-requires`.
-#[cfg(all(
-    feature = "device-requires",
-    any(
-        feature = "transport-link-tls",
-        feature = "transport-link-quic",
-        feature = "tls-mbedtls"
-    )
-))]
-pub(crate) fn tls_files_named(cfg: &ConfigState) -> Vec<String> {
-    let mut keys = vec![
-        Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_KEY,
-        Z_CONFIG_TLS_LISTEN_CERTIFICATE_KEY,
-        Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_KEY,
-    ];
-    if cfg.get(Z_CONFIG_TLS_ENABLE_MTLS_KEY) == Some("true") {
-        keys.extend([
-            Z_CONFIG_TLS_CONNECT_CERTIFICATE_KEY,
-            Z_CONFIG_TLS_CONNECT_PRIVATE_KEY_KEY,
-        ]);
-    }
-    keys.into_iter()
-        .filter_map(|key| cfg.get(key).map(str::to_owned))
-        .collect()
-}
-
-/// The no-TLS-backend build reads no certificate file.
-#[cfg(all(
-    feature = "device-requires",
-    not(any(
-        feature = "transport-link-tls",
-        feature = "transport-link-quic",
-        feature = "tls-mbedtls"
-    ))
-))]
-pub(crate) fn tls_files_named(_cfg: &ConfigState) -> Vec<String> {
-    Vec::new()
 }
 
 // --- ABI structs (session owned = pico rc `{ void* _val; void* _cnt }`) ----
@@ -1368,9 +1190,10 @@ pub(crate) struct OpenReading<'cfg> {
     pub(crate) persistence: OpenPersistence,
     /// The id the session opens on ([`session_zid`]).
     zid: Option<SessionZid>,
-    /// The TLS material the config's keys name, resolved to PEM bytes ([`resolve_tls_config`]).
+    /// The TLS material the config's keys and its `tls/` locators name, resolved to PEM bytes
+    /// (`crate::tls_config::resolve_session_tls`).
     #[cfg(any(feature = "engine-tokio", feature = "tls-mbedtls"))]
-    tls: CapiTlsConfig,
+    tls: SessionTls,
     /// The policies the session runs under ([`resolve_open`]).
     policy: SessionPolicy,
     /// The key ids every node shares that the config states, admitted for the key-wire form.
@@ -1399,7 +1222,8 @@ pub(crate) enum OpenRefused {
     /// ([`transport_refused`]).
     #[cfg(feature = "app-transport")]
     NoTransport(ZResult),
-    /// A TLS key whose material cannot be read or decoded ([`resolve_tls_config`]).
+    /// A TLS key whose material cannot be read or decoded
+    /// (`crate::tls_config::resolve_session_tls`).
     #[cfg(any(feature = "engine-tokio", feature = "tls-mbedtls"))]
     TlsMaterial(ZResult),
     /// A policy or a limit the build refuses ([`resolve_open`]).
@@ -1547,7 +1371,8 @@ pub(crate) fn read_open<'cfg>(
     // or trust-free session: a caller that asked for TLS and silently got
     // something else is the one outcome worse than a failed z_open.
     #[cfg(any(feature = "engine-tokio", feature = "tls-mbedtls"))]
-    let tls = resolve_tls_config(cfg).map_err(OpenRefused::TlsMaterial)?;
+    let tls =
+        crate::tls_config::resolve_session_tls(cfg, &open).map_err(OpenRefused::TlsMaterial)?;
     let policy = resolve_open(cfg, stated).map_err(OpenRefused::Resolution)?;
     // A table that gives entities their sets, lent or stated by the document, asks for the
     // policy that lets an entity have one.
@@ -1751,14 +1576,20 @@ unsafe fn open_request(
     let entity_links = crate::link_table::LinkTable::of_config(cfg);
     #[cfg(all(feature = "key-set-closed", not(feature = "engine-tokio")))]
     let key_set = cfg.key_set;
-    // The tokio engine holds the texts it dials and listens on as its own.
+    // The tokio engine holds the texts it dials and listens on as its own, a `tls/` endpoint's
+    // config left out, as its material was read off it with the session's.
     #[cfg(feature = "engine-tokio")]
-    let listen = open.listen.map(String::from);
+    let listen = open
+        .listen
+        .map(|endpoint| String::from(crate::tls_config::engine_endpoint(endpoint)));
     #[cfg(feature = "engine-tokio")]
     let connect: Vec<String> = if open.connect.is_empty() {
         scouted
     } else {
-        open.connect.iter().map(String::from).collect()
+        open.connect
+            .iter()
+            .map(|endpoint| String::from(crate::tls_config::engine_endpoint(endpoint)))
+            .collect()
     };
     // A config carrying BOTH connect and listen is pico's dual-role listen-and-dial peer:
     // `_z_locators_by_config` refuses the pair only in a build without unicast peers and
@@ -2991,10 +2822,11 @@ pub(crate) struct OpenRequest {
     drive: crate::drive_mode::Drive,
     #[cfg(feature = "admin-space")]
     start_admin_space: bool,
-    /// The TLS material the config's keys name, resolved to PEM bytes: the tokio engine builds
-    /// rustls configs from it, the cooperative engine the Mbed TLS channel's dial and listen.
+    /// The TLS material the config's keys and its `tls/` locators name, resolved to PEM bytes:
+    /// the tokio engine builds rustls configs from it, the cooperative engine the Mbed TLS
+    /// channel's dial and listen.
     #[cfg(any(feature = "engine-tokio", feature = "tls-mbedtls"))]
-    tls: CapiTlsConfig,
+    tls: SessionTls,
     /// The policies and the session limits the session runs under ([`resolve_open`]), handed to
     /// the engine and kept with the session's handle: the engine's tables are held to the limits,
     /// whichever engine the session opens on.
@@ -4676,7 +4508,7 @@ unsafe fn open_on_coop(
     // value does at the keys, and never degrades to a session without the protection asked for.
     // An inbound handshake is timed on the session's clock, as the session's own handshake is.
     #[cfg(feature = "tls-mbedtls")]
-    let links = match wz_capi_coop::tls::HostTls::from_config(
+    let links = match wz_capi_coop::tls::HostTls::from_session(
         crate::coop_host::tcp_dial(),
         &request.tls,
         limits.pico_accept_timeout_ms() as u64,
