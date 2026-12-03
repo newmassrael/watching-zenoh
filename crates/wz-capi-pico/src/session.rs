@@ -232,7 +232,9 @@ const fn pico_batch(bytes: usize) -> u16 {
 ///
 /// The handshake's region extensions, which zenoh-pico's transport does not have, are read only
 /// under the `handshake-regions` policy of `policy`, the open's snapshot: off, the default, the
-/// session passes them over and announces no bound, as pico does.
+/// session passes them over and announces no bound, as pico does. Its peers' extension chains are
+/// judged by the rules zenoh-pico's reader does not have only under the `ext-body-rules` policy:
+/// off, the default, the session reads a chain as pico reads it.
 fn pico_link_rx(policy: &SessionPolicy, limits: &SessionLimits) -> LinkRxConf {
     LinkRxConf {
         buffer_size: wz_session_core::session_init_params::RX_BUFFER_SIZE,
@@ -240,6 +242,7 @@ fn pico_link_rx(policy: &SessionPolicy, limits: &SessionLimits) -> LinkRxConf {
         tcp_mtu: wz_session_core::session_init_params::TcpLinkMtu::Widest,
         wider_init_ack_batch: wz_session_core::session_init_params::WiderInitAckBatch::Refuse,
         handshake_regions: policy.handshake_regions(),
+        chain_rules: wz_session_core::ext_admit::ChainRules::under(policy),
     }
 }
 
@@ -580,6 +583,14 @@ type SecuredLinks = <crate::coop_host::Links as wz_capi_coop::ComposedLinks>::Wi
 >;
 #[cfg(all(not(feature = "engine-tokio"), not(feature = "tls-mbedtls")))]
 type SecuredLinks = crate::coop_host::Links;
+
+// The stream of the host's `tls/` link is held where every link holds its socket; one that
+// outgrows that place fails the build here, when it is checked for the host's target.
+#[cfg(all(not(feature = "engine-tokio"), feature = "tls-mbedtls"))]
+const _: () = assert!(
+    wz_capi_coop::tls::stream_fits_a_link::<crate::coop_host::TcpDial>(),
+    "TlsStream over the host's TCP socket outgrows the place a link holds its socket in"
+);
 
 /// The joiner of the groups a cooperative session joins on the host: its UDP groups, and its
 /// `reth/` groups beside them where the build has the raweth transport (`raweth-transport`).
@@ -6626,6 +6637,45 @@ mod build_numbers {
                 },
                 pico_link_rx(&defaults, &limits),
                 "the policy moves the regions alone"
+            );
+        }
+    }
+
+    /// An open's links judge their peers' extension chains by the rules zenoh-pico's reader does not
+    /// have only under the session's `ext-body-rules` policy, off by default, and the policy moves
+    /// nothing else they are told. Turned red by `pico_link_rx` stating the build's rules
+    /// (`ChainRules::BUILD`) or zenoh's default.
+    #[test]
+    fn an_opens_links_judge_chains_by_the_rules_the_policy_states() {
+        use wz_session_core::ext_admit::ChainRules;
+        use wz_session_core::policy::ExtBodyRules;
+        let limits = SessionLimits::defaults();
+        let defaults = SessionPolicy::defaults();
+        assert_eq!(
+            pico_link_rx(&defaults, &limits).chain_rules,
+            ChainRules::under(&defaults)
+        );
+        for value in [ExtBodyRules::On, ExtBodyRules::Off] {
+            let mut policy = SessionPolicy::defaults();
+            // A value outside the build's domain has nothing to select.
+            if policy.select_ext_body_rules(value).is_err() {
+                continue;
+            }
+            let link_rx = pico_link_rx(&policy, &limits);
+            // Whether the session core this library links has the rules to turn on.
+            let has_rules = ChainRules::BUILD != ChainRules::Pico;
+            assert_eq!(
+                link_rx.chain_rules == ChainRules::Pico,
+                !(value == ExtBodyRules::On && has_rules),
+                "under {value:?}"
+            );
+            assert_eq!(
+                LinkRxConf {
+                    chain_rules: ChainRules::under(&defaults),
+                    ..link_rx
+                },
+                pico_link_rx(&defaults, &limits),
+                "the policy moves the rules alone"
             );
         }
     }

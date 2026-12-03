@@ -168,6 +168,13 @@ carries-link-admission = []
 carries-handshake-regions = []
 carries-ext-body-rules = []
 carries-outbound-key-canon = []
+# A build of the pico ABI whose sessions run on the tokio engine (`wz-capi-core`), which runs
+# some policies' behaviour one way whatever a session states (the policy's `engine_fixed` in
+# deploy/wz-config.toml): their generated domains allow that value alone and default to it, so a
+# statement of the other is refused rather than run as something the engine does not do. Turned on
+# by `wz-capi-pico`'s `engine-tokio` (`wz_config.py --check`); carries no code. The zenoh-c ABI
+# carries none of those capabilities, and its sessions read none of those policies.
+fixed-by-engine-tokio = []
 
 # `south-subregions`: a node whose south is a list of subregions a remote is placed in by rule (the
 # pin's `gateway/south` given as a list): `region_partition::SouthPartition::Custom`, its filters,

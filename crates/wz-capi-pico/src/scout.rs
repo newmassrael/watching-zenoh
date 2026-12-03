@@ -316,6 +316,7 @@ mod window {
             on_group: _,
             rx_verdicts: _,
             chains: _,
+            chain_rules: _,
         } = ask;
         Ok(wz_capi_core::scouting::run_scout(
             *clock, group, port, what, zid, budget_ms, policy, on_hello,
@@ -342,6 +343,7 @@ mod window {
             on_group: _,
             rx_verdicts: _,
             chains: _,
+            chain_rules: _,
         } = ask;
         Ok(wz_capi_core::scouting::scout_first(
             *clock, group, port, what, zid, budget_ms, policy,
@@ -1149,7 +1151,8 @@ pub(crate) fn locators_by_scout(
 /// window that reads the scouting group's own socket beside its ask sockets only under the
 /// session's `scout-group-socket` policy, a datagram it does not take for its verdict only under
 /// its `scout-rx-verdicts` policy, and a Hello past an unknown mandatory extension only under its
-/// `scouting-ext-read-past` policy, each of which zenoh-pico's scout leaves off.
+/// `scouting-ext-read-past` policy, and a Hello's chain by C33's rules only under its
+/// `ext-body-rules` policy, each of which zenoh-pico's scout leaves off.
 fn scout_ask(
     (group, port): (core::net::IpAddr, u16),
     what: u8,
@@ -1166,6 +1169,7 @@ fn scout_ask(
         on_group: policy.scout_group_socket(),
         rx_verdicts: policy.scout_rx_verdicts(),
         chains: ScoutingExtRule::under(policy),
+        chain_rules: wz_session_core::ext_admit::ChainRules::under(policy),
     }
 }
 
@@ -1576,6 +1580,37 @@ mod tests {
                 .is_err(),
             "a build without the capability refuses it on"
         );
+    }
+
+    /// A scout judges a Hello's chain by C33's rules only under the session's `ext-body-rules`
+    /// policy: off, as zenoh-pico's scouting decode, its ask states zenoh-pico's rules, and the
+    /// policy moves nothing else it asks. Turned red by an ask that states the build's rules
+    /// (`ChainRules::BUILD`) rather than the policy's (`scout_ask`).
+    #[test]
+    fn a_scout_judges_a_hellos_chain_by_the_rules_its_policy_states() {
+        use wz_session_core::ext_admit::ChainRules;
+        use wz_session_core::policy::ExtBodyRules;
+        let at = (core::net::IpAddr::from([224, 0, 0, 224]), 7446);
+        let defaults = scout_ask(at, 3, None, 100, &SessionPolicy::defaults());
+        for value in [ExtBodyRules::Off, ExtBodyRules::On] {
+            let mut policy = SessionPolicy::defaults();
+            // A value outside the build's domain has nothing to select.
+            if policy.select_ext_body_rules(value).is_err() {
+                continue;
+            }
+            let ask = scout_ask(at, 3, None, 100, &policy);
+            let has_rules = ChainRules::BUILD != ChainRules::Pico;
+            assert_eq!(
+                ask.chain_rules == ChainRules::Pico,
+                !(value == ExtBodyRules::On && has_rules),
+                "under {value:?}"
+            );
+            assert_eq!(
+                (ask.chains, ask.on_group, ask.rx_verdicts),
+                (defaults.chains, defaults.on_group, defaults.rx_verdicts),
+                "the policy moves the rules alone"
+            );
+        }
     }
 
     /// `z_scout` with a stated id the open refuses answers `Z_EINVAL` before it scouts: the

@@ -28,8 +28,8 @@ extern "C" {
 
 /* ================================================ constants
  *
- * THE VERSION (rules V1, V2 and V5 of docs/design/zext-conventions.md). A
- * program sees two numbers of this library and no other.
+ * THE VERSION (rules V1, V2 and V5). A program sees two numbers of this
+ * library and no other.
  *
  * ZEXT_ABI_MAJOR names the library's file: <name>-1.dll on Windows, the
  * SONAME lib<name>.so.1 elsewhere. It moves only when a door or a struct

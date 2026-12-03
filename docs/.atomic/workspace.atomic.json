@@ -12428,6 +12428,256 @@
       "carry_forward_bullets": [
         "None from this item."
       ]
+    },
+    "Round 4886": {
+      "decision_summary": "- ext-body-rules: every chain judge reads the ChainRules its session states.\n- Transport, handshake and scouting chains follow the policy, not the build.",
+      "changes_bullets": [
+        "InboundFrame::ext_admission and the transport parsers take ChainRules.",
+        "Handshake slots keep the first refused header by the session's rules.",
+        "ScoutingFrame, read_hello and HelloTable judge by the asked rules.",
+        "A pico scout asks with ChainRules::under(policy); coop windows use it.",
+        "Five tests whose red is a reader that reads the build value."
+      ],
+      "verification_bullets": [
+        "Every pre-push gate: PASS after merging origin/main.",
+        "session-core lib 2147 and capi-pico lib 743 pass, scout test included.",
+        "capi-coop scout 16 pass; capi-pico clippy all targets clean.",
+        "Before the merge: session-core reduced and all-features legs, clippy per crate."
+      ],
+      "impact_refs": [
+        "watching-zenoh/what-it-does",
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "tokio engine: scout and the four visible policies to the policy (option B).",
+        "The timing policies and dial-address-reader stated as engine-fixed values.",
+        "Responder, heap Hello list, observer and capture still read the build."
+      ]
+    },
+    "Round 4887": {
+      "decision_summary": "- The ABI gate reads docs/abi/releases.toml on the floor interpreter.",
+      "changes_bullets": [
+        "capi_abi_baseline_gate reads the ledger with wz_config.read_decl_toml.",
+        "A duplicated tempfile import removed."
+      ],
+      "verification_bullets": [
+        "python_floor_lint: 0 findings over 299 scripts.",
+        "capi_abi_baseline_gate --selftest PASS and --check PASS revision 13."
+      ],
+      "impact_refs": [
+        "watching-zenoh/what-it-does",
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "pico_option_field_reader_gate: 62 fields of the R0 options read through traits."
+      ]
+    },
+    "Round 4888": {
+      "decision_summary": "- A tls/ link's stream crosses threads and fits the place a link holds its socket in.\n- The socket place is sized by the largest layered stream, checked where the host composes it.\n- Each release profile's pico library is clippied on every change (Layer C1pc).",
+      "changes_bullets": [
+        "wz-tls-mbedtls: Send for the channel's ffi owners under host-lock, SAFETY stated.",
+        "RingBytes lent and returned under the global lock, so a drop on any thread is safe.",
+        "erased_socket: SOCKET_WORDS from the larger of a platform socket and a layered stream.",
+        "capi-pico: a const assert that the host's TLS stream fits a link's socket place.",
+        "run-ci.sh Layer C1pc: clippy of wz-capi-pico for the mt and st release profiles."
+      ],
+      "verification_bullets": [
+        "Windows host: both release profiles compile and link for x86_64-pc-windows-msvc.",
+        "wz-capi-pico mt and st: check, clippy and a release lib build on Linux.",
+        "wz-tls-mbedtls lib 24 pass; wz-runtime-coop erased_socket 6 pass; clippy per crate.",
+        "Every pre-push gate: PASS after merging origin/main."
+      ],
+      "impact_refs": [
+        "watching-zenoh/what-it-does",
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "LayeredStream mirrors the TLS stream by its parts; the composer should size the place.",
+        "Package step refused on Windows: lld names the DLL by /OUT, not by the .def LIBRARY."
+      ]
+    },
+    "Round 4889": {
+      "decision_summary": "- The option field gate reads the R0 shapes: trait impls and generic doors.\n- A door refuses an options struct whose reserved byte is set.",
+      "changes_bullets": [
+        "pico_option_field_reader_gate: trait methods, generic readers, read_in copies.",
+        "Six selftest controls keep a wrong credit red.",
+        "Channel, e2e sender and receiver, replay serve doors refuse a reserved byte set.",
+        "zext-conventions S1 states the refusal."
+      ],
+      "verification_bullets": [
+        "pico_option_field_reader_gate --check OK, 11 listed; --selftest OK.",
+        "capi-pico lib 837 pass with the six door features; clippy all targets clean.",
+        "Every pre-push gate and python_floor_lint: PASS."
+      ],
+      "impact_refs": [
+        "watching-zenoh/what-it-does",
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "None from this item."
+      ]
+    },
+    "Round 4890": {
+      "decision_summary": "- Layer B2's stale out/ is repaid by regenerating it from the model at the pin.",
+      "changes_bullets": [
+        "out/wz-session-core: three machines regenerated by scripts/regen-codegen.sh."
+      ],
+      "verification_bullets": [
+        "regen-codegen.sh rc 0; session-core lib 2147 pass on the regenerated tree."
+      ],
+      "impact_refs": [
+        "watching-zenoh/what-it-does",
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "None from this item."
+      ]
+    },
+    "Round 4891": {
+      "decision_summary": "- The shipped DLL is linked under the name it ships as, by /OUT, on lld-link and link.exe.",
+      "changes_bullets": [
+        "named_link hands /DEF, /OUT, /IMPLIB and /PDB into scratch after rustc's own.",
+        "The packager reads the linked files from scratch, never cargo's stale first link.",
+        "A selftest arm drives a linker that names the DLL by its output file.",
+        "zext-conventions V5 states how the name is built."
+      ],
+      "verification_bullets": [
+        "Windows host: host-peer-ext-admin and its st arm package with rc 0, x64 and x86.",
+        "pico_windows_package --selftest OK; every pre-push gate PASS."
+      ],
+      "impact_refs": [
+        "watching-zenoh/what-it-does",
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "The release proof on the landed SHA: stability, mock cells and size reads."
+      ]
+    },
+    "Round 4892": {
+      "decision_summary": "- The single-threaded package is measured as the multi-threaded ones are: size and perf.",
+      "changes_bullets": [
+        "size_facts reads the arm from the package's build statement, st cases of their own.",
+        "Two st ceiling rows, empty ratchet rows the first Windows judge fills.",
+        "perf_probe steps a single-threaded session itself, zp_spin_once as pico's st examples.",
+        "capability_cost_gate and the release proof W04 follow the arms."
+      ],
+      "verification_bullets": [
+        "pico_windows_package, perf_matrix and capability_cost_gate selftests: OK.",
+        "perf_probe.c compiles warning-free against st and mt config.h.",
+        "Every pre-push gate, completeness and logic coverage: PASS."
+      ],
+      "impact_refs": [
+        "watching-zenoh/what-it-does",
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "The st size rows and the st perf matrix are measured on the Windows host."
+      ]
+    },
+    "Round 4893": {
+      "decision_summary": "- Vasan's heap-use-after-free was a test that freed the arena before a key it held.",
+      "changes_bullets": [
+        "session_tables test: the retracted key is dropped while its arena lives.",
+        "inbound test under session-fixed-storage hands ChainRules::BUILD to read_control."
+      ],
+      "verification_bullets": [
+        "ASan kit-pico 3681, kit-client 1584, default 2147 pass with no report.",
+        "session-core lib 2147 pass; check --tests with session-fixed-storage clean.",
+        "Every pre-push gate: PASS."
+      ],
+      "impact_refs": [
+        "watching-zenoh/what-it-does",
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "Vasan's library configuration was not reproduced locally."
+      ]
+    },
+    "Round 4894": {
+      "decision_summary": "- A policy the tokio engine runs one way is that value alone on an engine-tokio build.\n- A document stating another value is refused at open, Z_ERR_CONFIG_INVALID_VALUE.",
+      "changes_bullets": [
+        "wz-config.toml [policy.engine_fixed] tokio: five policies with the engine's value.",
+        "session-core fixed-by-engine-tokio; the generated domain admits that value alone.",
+        "Conformance statements apply the engine's value on pico tokio.",
+        "Feature model and three out/ machines regenerated."
+      ],
+      "verification_bullets": [
+        "capi-pico engine_fixed 5 pass; capi-pico lib 743 pass.",
+        "session-core lib 2150 pass; its engine-fixed test passes with the leg feature.",
+        "conformance-build 16 pass; every pre-push gate: PASS."
+      ],
+      "impact_refs": [
+        "watching-zenoh/what-it-does",
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "tokio scout, local-subscriber/queryable and interest policies to the policy."
+      ]
+    },
+    "Round 4895": {
+      "decision_summary": "- The reds of hosted run 47129797247 are repaid at their causes, group by group.\n- C1cn takes six shards and C1bf its measured costs, by the rules ci.yml states.",
+      "changes_bullets": [
+        "runtime-tokio, app-frame, capi-coop: an import, benches and a split arm repaired.",
+        "session-core: datagram, Declare and frame-walk reads gated by their codecs.",
+        "Tests: verdict reader overlap on Windows, plane lock before the heap refuses.",
+        "nondefault-tests-gate claims the capi tests the census left unclaimed.",
+        "c1cn_census_weights and allfeat_clippy_costs from the run's measured times."
+      ],
+      "verification_bullets": [
+        "Every pre-push gate, census_shard_plan and allfeat_clippy_plan selftests: PASS.",
+        "Per crate clippy and check of the touched crates through bx: clean.",
+        "Leg tests of capi-port and capi-coop pass; nondefault_feature_legs PASS."
+      ],
+      "impact_refs": [
+        "watching-zenoh/what-it-does",
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "macOS: other refused-heap tests may meet the lazily boxed mutex; untested.",
+        "C1cn and C1bf shard balance is judged by the next hosted run.",
+        "wz-capi-coop's census legs near the point no shard count helps."
+      ]
+    },
+    "Round 4896": {
+      "decision_summary": "- A shipped file names no internal name, source path or renamed header; the core refuses it.\n- A consumer of a built package reads its library names from the manifest.",
+      "changes_bullets": [
+        "pico_upstream_programs: packaged_library reads names and the ABI major.",
+        "zext headers cite zenoh-pico's public API; source citations moved to the conventions.",
+        "The packager renames the umbrella header in shipped prose and in the notices.",
+        "shipped_names text rules; the packager checks include/ and config/ with them."
+      ],
+      "verification_bullets": [
+        "pico_windows_package, pico_upstream_programs and shipped_names selftests: OK.",
+        "ABI gate PASS revision 13; drop-in header gate and every pre-push gate: PASS.",
+        "The delivery gate's names check over the shipped headers: 0 findings."
+      ],
+      "impact_refs": [
+        "watching-zenoh/what-it-does",
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "A Windows package build at the landed SHA confirms the renamed stage."
+      ]
+    },
+    "Round 4897": {
+      "decision_summary": "- Every vendor keyword of a shipped schema and the catalog format is x-zext-, the public namespace.\n- The core refuses its internal name anywhere in a shipped file but an interface macro.",
+      "changes_bullets": [
+        "wz_config emits x-zext- keywords; deploy/wz-config.schema.json regenerated.",
+        "message-catalog schema, readers, fixtures and zext/catalog.h renamed alike.",
+        "shipped_names: the code-span and JSON-key exceptions removed; selftest arms added."
+      ],
+      "verification_bullets": [
+        "shipped_names, message_catalog and pico_windows_package selftests: OK.",
+        "wz-app-frame 87 and wz-app-schema 6 pass; clippy of the touched crates clean.",
+        "Every pre-push gate: PASS."
+      ],
+      "impact_refs": [
+        "watching-zenoh/what-it-does",
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "The Windows release package build at the landed SHA."
+      ]
     }
   },
   "inventory_entries": {

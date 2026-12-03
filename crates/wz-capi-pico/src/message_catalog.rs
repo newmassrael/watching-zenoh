@@ -497,7 +497,8 @@ unsafe fn handle_refused(why: &HandleError, refusal: *mut z_owned_string_t) -> Z
 /// the gravestone on success and the reason on `_Z_ERR_CONFIG_INVALID_VALUE`.
 ///
 /// Returns `Z_OK`; `Z_EINVAL` for a message or a node the catalog does not have; `Z_EINVAL`
-/// for a rollover this library does not know; `_Z_ERR_CONFIG_INVALID_VALUE` when the node does not
+/// for a rollover this library does not know; `ZEXT_ERR_UNSUPPORTED` for a reserved byte of
+/// `options` set; `_Z_ERR_CONFIG_INVALID_VALUE` when the node does not
 /// publish the message, the message is not protected, or the options are refused; `Z_ERR_NULL`
 /// for a null `this_` or catalog, or the gravestone.
 ///

@@ -5,7 +5,7 @@
 
 use core::net::IpAddr;
 
-use wz_session_core::ext_admit::ScoutingExtRule;
+use wz_session_core::ext_admit::{ChainRules, ScoutingExtRule};
 use wz_session_core::session_zid::SessionZid;
 
 /// One scout as the ABI asks it: the multicast group and port the Scout is sent to, the kinds of
@@ -38,4 +38,7 @@ pub struct ScoutAsk {
     /// `scouting-ext-read-past` policy (`ScoutingExtRule::under`); off, as zenoh-pico's scout,
     /// such a Hello is refused.
     pub chains: ScoutingExtRule,
+    /// The rules a Hello's extension chain is judged by: C33's as well under the session's
+    /// `ext-body-rules` policy (`ChainRules::under`); off, as zenoh-pico's scout, zenoh-pico's.
+    pub chain_rules: ChainRules,
 }

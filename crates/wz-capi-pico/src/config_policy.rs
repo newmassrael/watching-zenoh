@@ -2758,3 +2758,82 @@ mod build_default_tests {
         assert_eq!(core::mem::size_of::<PolicyStatements>(), 0);
     }
 }
+
+/// The policies the tokio engine runs one way whatever a session states (their `engine_fixed` in
+/// deploy/wz-config.toml): a library on that engine opens each at the engine's value, and a config
+/// that states the other value is refused with `Z_ERR_CONFIG_INVALID_VALUE`, the code its open's
+/// resolution gives it, rather than opened as something the engine does not do.
+#[cfg(all(test, feature = "engine-tokio", feature = "config-policy"))]
+mod engine_fixed_tests {
+    use super::PolicyStatements;
+    use crate::result::{ZResult, Z_ERR_CONFIG_INVALID_VALUE};
+    use wz_session_core::policy::SessionPolicy;
+
+    /// The policies a session opened from a config that states `policy` at `value` runs under, as
+    /// the open resolves them, or the code that refuses the config.
+    fn opened(policy: &str, value: &str) -> Result<SessionPolicy, ZResult> {
+        let mut statements = PolicyStatements::none();
+        statements.state_policy(policy, value)?;
+        crate::session::resolve_snapshots(&statements).map(|(policy, _)| policy)
+    }
+
+    /// Red on a tokio library whose `tx-probe` domain is the policy's, not the engine's `on`.
+    #[test]
+    fn the_tokio_engine_refuses_tx_probe_off() {
+        assert_eq!(
+            opened("tx-probe", "off").err(),
+            Some(Z_ERR_CONFIG_INVALID_VALUE)
+        );
+        assert!(opened("tx-probe", "on").is_ok_and(|policy| policy.tx_probe()));
+        assert!(SessionPolicy::defaults().tx_probe());
+    }
+
+    /// Red on a tokio library whose `tx-stream-owed` domain is the policy's, not the engine's `on`.
+    #[test]
+    fn the_tokio_engine_refuses_tx_stream_owed_off() {
+        assert_eq!(
+            opened("tx-stream-owed", "off").err(),
+            Some(Z_ERR_CONFIG_INVALID_VALUE)
+        );
+        assert!(opened("tx-stream-owed", "on").is_ok_and(|policy| policy.tx_stream_owed()));
+        assert!(SessionPolicy::defaults().tx_stream_owed());
+    }
+
+    /// Red on a tokio library whose `dial-in-flight` domain is the policy's, not the engine's `on`.
+    #[test]
+    fn the_tokio_engine_refuses_dial_in_flight_off() {
+        assert_eq!(
+            opened("dial-in-flight", "off").err(),
+            Some(Z_ERR_CONFIG_INVALID_VALUE)
+        );
+        assert!(opened("dial-in-flight", "on").is_ok_and(|policy| policy.dial_in_flight()));
+        assert!(SessionPolicy::defaults().dial_in_flight());
+    }
+
+    /// Red on a tokio library whose `dial-address-reader` domain is the policy's, not the
+    /// engine's `on`.
+    #[test]
+    fn the_tokio_engine_refuses_dial_address_reader_off() {
+        assert_eq!(
+            opened("dial-address-reader", "off").err(),
+            Some(Z_ERR_CONFIG_INVALID_VALUE)
+        );
+        assert!(
+            opened("dial-address-reader", "on").is_ok_and(|policy| policy.dial_address_reader())
+        );
+        assert!(SessionPolicy::defaults().dial_address_reader());
+    }
+
+    /// Red on a tokio library whose `query-replies-with-final` domain is the policy's, not the
+    /// engine's `off`.
+    #[test]
+    fn the_tokio_engine_refuses_query_replies_with_final_on() {
+        assert_eq!(
+            opened("query-replies-with-final", "on").err(),
+            Some(Z_ERR_CONFIG_INVALID_VALUE)
+        );
+        assert!(opened("query-replies-with-final", "off")
+            .is_ok_and(|policy| !policy.query_replies_with_final()));
+        assert!(!SessionPolicy::defaults().query_replies_with_final());
+    }
+}

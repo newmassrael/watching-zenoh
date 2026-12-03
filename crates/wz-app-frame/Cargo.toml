@@ -85,6 +85,7 @@ replay = ["alloc"]
 [[bench]]
 name = "e2e_receiver_cost"
 harness = false
+required-features = ["alloc"]
 
 # What the end-to-end stream sender costs per protected frame and what the segment sender costs per
 # message it splits, each under a rule that rolls its number over inside the measured loop and one
@@ -93,6 +94,7 @@ harness = false
 [[bench]]
 name = "sender_cost"
 harness = false
+required-features = ["alloc"]
 
 [dependencies]
 # Every build links it: the message catalog's static tables, which an image with no allocator links,

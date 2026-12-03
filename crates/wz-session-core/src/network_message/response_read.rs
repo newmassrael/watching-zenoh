@@ -101,21 +101,19 @@ impl<'f> ResponseExts<'f> {
 /// from the read's one decode of each. The cursor is past the record on success; on an error
 /// `out` is not to be read.
 pub(super) fn read_response_view<'f>(
+    rules: crate::ext_admit::ChainRules,
     cursor: &mut SceCursor<'f>,
     out: &mut ResponseRead<'f>,
 ) -> Result<ExtAdmission, CodecError> {
     #[cfg(feature = "storage-profile")]
     {
-        let mut hook = ChainAdmission::response(crate::ext_admit::ChainRules::BUILD, &mut out.exts);
+        let mut hook = ChainAdmission::response(rules, &mut out.exts);
         ResponseView::decode_with(cursor, &mut out.view, &mut hook)?;
         Ok(hook.verdict())
     }
     #[cfg(not(feature = "storage-profile"))]
     {
-        let mut hook = ChainAdmission::new(
-            crate::ext_admit::ChainRules::BUILD,
-            ExtCarrier::Network(NetworkEnvelope::Response),
-        );
+        let mut hook = ChainAdmission::new(rules, ExtCarrier::Network(NetworkEnvelope::Response));
         ResponseView::decode_with(cursor, &mut out.view, &mut hook)?;
         Ok(hook.verdict())
     }
@@ -129,7 +127,8 @@ mod tests {
     fn reading(bytes: &[u8]) -> Result<(ResponseView<'_>, usize, ExtAdmission), CodecError> {
         let mut cursor = SceCursor::new(bytes);
         let mut read = ResponseRead::default();
-        let admission = read_response_view(&mut cursor, &mut read)?;
+        let admission =
+            read_response_view(crate::ext_admit::ChainRules::BUILD, &mut cursor, &mut read)?;
         Ok((read.view, bytes.len() - cursor.remaining(), admission))
     }
 
@@ -141,7 +140,8 @@ mod tests {
         let mut cursor = SceCursor::new(bytes);
         let mut view = ResponseView::default();
         ResponseView::decode_into(&mut cursor, &mut view)?;
-        let admission = super::super::response_view_admission(&view);
+        let admission =
+            super::super::response_view_admission(crate::ext_admit::ChainRules::BUILD, &view);
         Ok((view, bytes.len() - cursor.remaining(), admission))
     }
 
@@ -284,10 +284,18 @@ mod tests {
         for first in &all {
             for second in &all {
                 let mut read = ResponseRead::default();
-                let first_read = read_response_view(&mut SceCursor::new(first), &mut read);
+                let first_read = read_response_view(
+                    crate::ext_admit::ChainRules::BUILD,
+                    &mut SceCursor::new(first),
+                    &mut read,
+                );
                 assert!(first_read.is_ok(), "{first:02x?}: {first_read:?}");
-                let again = read_response_view(&mut SceCursor::new(second), &mut read)
-                    .map(|verdict| (read.view.clone(), verdict));
+                let again = read_response_view(
+                    crate::ext_admit::ChainRules::BUILD,
+                    &mut SceCursor::new(second),
+                    &mut read,
+                )
+                .map(|verdict| (read.view.clone(), verdict));
                 let fresh = reading(second).map(|(view, _, verdict)| (view, verdict));
                 assert_eq!(again, fresh, "{first:02x?} then {second:02x?}");
             }
@@ -307,7 +315,11 @@ mod tests {
         let mut kept_any = 0usize;
         for shape in &all {
             let mut read = ResponseRead::default();
-            let verdict = read_response_view(&mut SceCursor::new(shape), &mut read);
+            let verdict = read_response_view(
+                crate::ext_admit::ChainRules::BUILD,
+                &mut SceCursor::new(shape),
+                &mut read,
+            );
             assert!(verdict.is_ok(), "{shape:02x?}: {verdict:?}");
             assert_eq!(read.exts, ResponseExts::walked(&read.view), "{shape:02x?}");
             if read.exts != ResponseExts::default() {
@@ -315,8 +327,16 @@ mod tests {
             }
             for first in &all {
                 let mut held = ResponseRead::default();
-                let _ = read_response_view(&mut SceCursor::new(first), &mut held);
-                let verdict = read_response_view(&mut SceCursor::new(shape), &mut held);
+                let _ = read_response_view(
+                    crate::ext_admit::ChainRules::BUILD,
+                    &mut SceCursor::new(first),
+                    &mut held,
+                );
+                let verdict = read_response_view(
+                    crate::ext_admit::ChainRules::BUILD,
+                    &mut SceCursor::new(shape),
+                    &mut held,
+                );
                 assert!(verdict.is_ok(), "{first:02x?} then {shape:02x?}");
                 assert_eq!(held.exts, read.exts, "{first:02x?} then {shape:02x?}");
             }
@@ -371,6 +391,7 @@ mod tests {
             };
             let mut view = wz_codecs::push::PushView::default();
             super::super::push_read::read_push(
+                crate::ext_admit::ChainRules::BUILD,
                 &mut SceCursor::new(&push),
                 &mut view,
                 &mut super::super::PushExts::default(),

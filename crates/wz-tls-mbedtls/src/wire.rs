@@ -12,10 +12,11 @@
 //! made, moved into a session's slot and moved again on the way, and each move is a copy on the
 //! stack the node runs on, so what the stream held inside it would be copied at each of them.
 
+use core::mem::ManuallyDrop;
 #[cfg(feature = "alloc")]
 use core::ptr::NonNull;
 
-use wz_session_core::byte_cells::ByteBuf;
+use wz_session_core::byte_cells::{ByteBuf, ByteSource};
 
 use crate::channel::{Io, Transport};
 
@@ -67,9 +68,17 @@ pub(crate) enum RingBytes {
     /// A buffer of the program's heap, as the box that made it handed it over.
     #[cfg(feature = "alloc")]
     Heap(NonNull<[u8]>),
-    /// A cell of a table the image declares.
-    Lent(ByteBuf),
+    /// A cell of a table the image declares, claimed by [`Self::lent`] and given back by the drop.
+    Lent(ManuallyDrop<ByteBuf>),
 }
+
+// SAFETY: the bytes are this value's alone, wherever it is dropped. A heap buffer goes back to
+// the program's allocator, which takes a buffer back on any thread. A table's cell is claimed
+// (`RingBytes::lent`) and given back (the drop) under the library's lock, which a build with
+// `host-lock` has, so its flag is written by one thread at a time, each write ordered after the
+// last by the lock, whichever thread the stream ends on.
+#[cfg(feature = "host-lock")]
+unsafe impl Send for RingBytes {}
 
 impl RingBytes {
     /// A cell of [`CELL_BYTES`], from the heap.
@@ -77,6 +86,12 @@ impl RingBytes {
     pub(crate) fn heap() -> Self {
         let bytes = alloc::vec![0u8; CELL_BYTES].into_boxed_slice();
         Self::Heap(NonNull::from(alloc::boxed::Box::leak(bytes)))
+    }
+
+    /// A cell of `table`, claimed under the library's lock, which the drop gives it back under:
+    /// `None` when every cell is out.
+    pub(crate) fn lent(table: &'static (dyn ByteSource + Sync)) -> Option<Self> {
+        crate::lock::locked(|| table.claim()).map(|buf| Self::Lent(ManuallyDrop::new(buf)))
     }
 
     /// The first byte and how many there are, valid for as long as this is held.
@@ -89,12 +104,18 @@ impl RingBytes {
     }
 }
 
-#[cfg(feature = "alloc")]
 impl Drop for RingBytes {
     fn drop(&mut self) {
-        if let Self::Heap(bytes) = *self {
-            // SAFETY: the pointer is the one `heap` took from its box, given back once, here.
-            drop(unsafe { alloc::boxed::Box::from_raw(bytes.as_ptr()) });
+        match self {
+            #[cfg(feature = "alloc")]
+            Self::Heap(bytes) => {
+                // SAFETY: the pointer is the one `heap` took from its box, given back once, here.
+                drop(unsafe { alloc::boxed::Box::from_raw(bytes.as_ptr()) });
+            }
+            Self::Lent(buf) => crate::lock::locked(|| {
+                // SAFETY: the claim is dropped once, here, and nothing reads it after.
+                unsafe { ManuallyDrop::drop(buf) }
+            }),
         }
     }
 }
@@ -328,10 +349,10 @@ impl Transport for Wire {
 /// session or a stream on.
 #[cfg(test)]
 pub(crate) fn test_wire() -> Wire {
-    use wz_session_core::byte_cells::{ByteCells, ByteSource};
+    use wz_session_core::byte_cells::ByteCells;
     let table: &'static ByteCells<CELL_BYTES, 1> =
         std::boxed::Box::leak(std::boxed::Box::new(ByteCells::new()));
-    Wire::over(RingBytes::Lent(table.claim().expect("the cell is free"))).expect("two rings")
+    Wire::over(RingBytes::lent(table).expect("the cell is free")).expect("two rings")
 }
 
 #[cfg(test)]
@@ -414,8 +435,8 @@ mod ring {
     #[test]
     fn a_wire_takes_its_rings_from_the_two_halves_of_its_cell_and_gives_the_cell_back() {
         let table: &'static ByteCells<CELL_BYTES, 1> = Box::leak(Box::new(ByteCells::new()));
-        let mut wire = Wire::over(RingBytes::Lent(table.claim().expect("the cell is free")))
-            .expect("two rings");
+        let mut wire =
+            Wire::over(RingBytes::lent(table).expect("the cell is free")).expect("two rings");
         assert!(table.claim().is_none(), "the wire holds the one cell");
         assert_eq!(
             wire.send(b"0123456789"),
@@ -448,11 +469,11 @@ mod ring {
     fn a_cell_too_small_for_its_state_and_two_rings_makes_no_wire() {
         let short: &'static ByteCells<{ STATE_BYTES + 1 }, 1> =
             Box::leak(Box::new(ByteCells::new()));
-        assert!(Wire::over(RingBytes::Lent(short.claim().expect("the cell is free"))).is_none());
+        assert!(Wire::over(RingBytes::lent(short).expect("the cell is free")).is_none());
         assert_eq!(short.in_use(), 0, "the refused cell went back");
         let least: &'static ByteCells<{ STATE_BYTES + 2 }, 1> =
             Box::leak(Box::new(ByteCells::new()));
-        let mut wire = Wire::over(RingBytes::Lent(least.claim().expect("the cell is free")))
+        let mut wire = Wire::over(RingBytes::lent(least).expect("the cell is free"))
             .expect("two rings of one byte");
         assert_eq!(wire.send(b"xy"), Io::Done(1), "a ring of one byte");
         assert_eq!(wire.push_in(b"z"), 1);

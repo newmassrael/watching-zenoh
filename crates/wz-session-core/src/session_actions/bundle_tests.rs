@@ -1702,7 +1702,8 @@ mod handshake_records {
             0x02,
             0x03,
         ];
-        let (read, _) = read_control(&wire).expect("an InitAck");
+        let (read, _) =
+            read_control(crate::ext_admit::ChainRules::BUILD, &wire).expect("an InitAck");
         let facts = *read.facts();
         actions.observe_control(&facts, crate::session_actions::TurnTime(0));
         assert_eq!(
@@ -2064,7 +2065,8 @@ mod lent_handshake {
         let sent = link.sent.lock().expect("the sends");
         assert_eq!(sent.len(), 2, "both OpenSyns were sent");
         let bound_of = |bytes: &[u8]| {
-            let (read, _) = read_control(bytes).expect("an Open the reader reads");
+            let (read, _) = read_control(crate::ext_admit::ChainRules::BUILD, bytes)
+                .expect("an Open the reader reads");
             read.chain().remote_bound().ok()
         };
         // The reader of a build without the regions answers none whatever the Open carries, so

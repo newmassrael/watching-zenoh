@@ -3,9 +3,9 @@
  * SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
  *
  * zext/routing.h -- declarations and queries among the session's peers: the
- * declaration listener, a get and the declaring doors with what wz adds to
- * upstream's options (a set of links, one node, the end told), a closed key
- * set, a token's state, declarations told again and the key ids a
+ * declaration listener, a get and the declaring doors with what this library
+ * adds to upstream's options (a set of links, one node, the end told), a
+ * closed key set, a token's state, declarations told again and the key ids a
  * deployment shares.
  *
  * Part of zext.h, whose opening comment states the rules every declaration

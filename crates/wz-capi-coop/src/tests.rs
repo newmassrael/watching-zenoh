@@ -837,18 +837,18 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                                 seen.subscribers.push(subscriber.id);
                                 seen.declared_kinds.push("subscriber");
                             }
-                            wz_codecs::declare::DeclareViewVariant::CodecZenohDeclKexpr(_) => {
+                            wz_codecs::declare::DeclareViewVariant::CodecZenohDeclKexpr(key) => {
                                 seen.declared_kinds.push("keyexpr");
+                                #[cfg(feature = "link-sets")]
+                                seen.keyexprs.push(key.id);
+                                #[cfg(not(feature = "link-sets"))]
+                                let _ = key;
                             }
                             #[cfg(not(wz_round))]
                             wz_codecs::declare::DeclareViewVariant::CodecZenohUndeclSubscriber(
                                 gone,
                             ) => {
                                 seen.undeclared_subscribers.push(gone.id);
-                            }
-                            #[cfg(feature = "link-sets")]
-                            wz_codecs::declare::DeclareViewVariant::CodecZenohDeclKexpr(key) => {
-                                seen.keyexprs.push(key.id);
                             }
                             #[cfg(all(feature = "link-sets", not(wz_round)))]
                             wz_codecs::declare::DeclareViewVariant::CodecZenohUndeclKexpr(gone) => {
