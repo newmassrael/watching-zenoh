@@ -1086,14 +1086,14 @@ fn a_link_a_step_ends_is_looked_at_in_that_turn() {
     );
 }
 
-/// A program's read made while the read task sits in the reader's seat reads nothing and returns
-/// within its bound, the session's wait bound for a read of no bound of its own: it waits for the
-/// seat, not on the links, and is refused it. CONTROL: the read task waits in a quiet read, so it
-/// sits in the seat. Turned red by a read that waits on the links beside the task (`seat_refusals`
-/// unmoved, `readers_most` past one), or one that waits for the seat past its bound.
+/// A program's read made while the read task sits in the reader's seat reads nothing and answers
+/// at once: it waits neither on the links nor for the seat, however long the session's wait bound.
+/// CONTROL: the read task waits in a quiet read, so it sits in the seat. Turned red by a read that
+/// waits on the links beside the task (`seat_refusals` unmoved, `readers_most` past one), or one
+/// that waits for the seat (its bound, which is long).
 #[test]
-fn a_program_read_beside_the_read_task_reads_nothing_within_its_bound() {
-    const BOUND_MS: u32 = 300;
+fn a_program_read_beside_the_read_task_reads_nothing_and_answers_at_once() {
+    const BOUND_MS: u32 = 5_000;
     let (listener, endpoint) = listening(|config| {
         config.idle_wait_ms = BOUND_MS;
         config.lease_ms = 60_000;
@@ -1114,8 +1114,8 @@ fn a_program_read_beside_the_read_task_reads_nothing_within_its_bound() {
         "the program's read found the seat taken and read nothing"
     );
     assert!(
-        took < Duration::from_millis(u64::from(BOUND_MS) * 10),
-        "the program's read returned within its bound of {BOUND_MS} ms ({took:?})"
+        took < Duration::from_millis(u64::from(BOUND_MS) / 2),
+        "the program's read answered at once, not after the bound of {BOUND_MS} ms ({took:?})"
     );
     assert_eq!(
         listener.takes.readers_most.load(Ordering::SeqCst),

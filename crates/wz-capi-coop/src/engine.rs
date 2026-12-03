@@ -1903,7 +1903,7 @@ pub struct CoopEngine<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> 
     unlinked_writes: UnlinkedWrites,
     /// The seat of the session's one reader ([`seat`]): the read task's for its run, a program's
     /// read's for one read, the open's for its handshake's turns. A read that finds it taken reads
-    /// nothing.
+    /// nothing. Its mark lies in the session's state, under the session's lock (`EngineHalf::seat`).
     seat: seat::ReaderSeat<ReaderOwn>,
     /// The slots of the operations' plans, and the one wait object of the faces' writers
     /// ([`plan::PlanRoom`]), reserved at the open by the session's `PLAN_SLOTS`.
@@ -2789,6 +2789,11 @@ struct InTurns<S> {
     lock: S,
     #[cfg(feature = "threads")]
     turns: SessionTurns,
+    /// The condition paired with the session's lock: a reader that must read waits on it for the
+    /// reader's seat (`seat::SeatMonitor`), and the hold that frees the seat, or ends what the
+    /// reader waits for, tells it before the lock is let go.
+    #[cfg(feature = "threads")]
+    changed: os::Condvar,
 }
 
 #[cfg(feature = "threads")]
@@ -2903,6 +2908,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> CoreLock<L, C> {
             SessionTurns::init_at(NonNull::new_unchecked(core::ptr::addr_of_mut!(
                 (*at.as_ptr()).0.turns
             )));
+            #[cfg(feature = "threads")]
+            os::condvar_in(NonNull::new_unchecked(core::ptr::addr_of_mut!(
+                (*at.as_ptr()).0.changed
+            )));
             let cell = <CoopForm as LockForm>::init_lock_at(NonNull::new_unchecked(
                 core::ptr::addr_of_mut!((*at.as_ptr()).0.lock),
             ));
@@ -3013,6 +3022,46 @@ fn session_held_here(lock: *const ()) -> bool {
     wz_platform::sync::SessionHeld::held_on_this_thread(lock).unwrap_or(true)
 }
 
+/// The session's lock as the reader's seat takes it: its mark is a field of the session's state,
+/// and a wait for it is a wait on the condition paired with the lock.
+impl<L: CoopLinks + 'static, C: ClockSource + 'static> seat::SeatMonitor for CoreLock<L, C> {
+    type Held<'a>
+        = SeatHeld<'a, L, C>
+    where
+        Self: 'a;
+
+    fn hold(&self) -> SeatHeld<'_, L, C> {
+        SeatHeld(self.lock_called())
+    }
+
+    #[cfg(feature = "threads")]
+    fn wait<'a>(&'a self, held: SeatHeld<'a, L, C>) -> SeatHeld<'a, L, C> {
+        SeatHeld(held.0.wait(&self.0.changed))
+    }
+
+    #[cfg(feature = "threads")]
+    fn tell(&self, _held: &SeatHeld<'_, L, C>) {
+        self.0.changed.notify_all();
+    }
+}
+
+/// A hold of [`CoreLock`] as the reader's seat takes it, which reaches the seat's mark.
+struct SeatHeld<'a, L: CoopLinks + 'static, C: ClockSource + 'static>(CoreGuard<'a, L, C>);
+
+impl<L: CoopLinks + 'static, C: ClockSource + 'static> Deref for SeatHeld<'_, L, C> {
+    type Target = seat::SeatMark;
+
+    fn deref(&self) -> &seat::SeatMark {
+        &self.0 .0.engine.seat
+    }
+}
+
+impl<L: CoopLinks + 'static, C: ClockSource + 'static> DerefMut for SeatHeld<'_, L, C> {
+    fn deref_mut(&mut self) -> &mut seat::SeatMark {
+        &mut self.0 .0.engine.seat
+    }
+}
+
 /// A hold of [`CoreLock`]: the key arena is marked held from its taking to its drop.
 struct CoreGuard<'a, L: CoopLinks + 'static, C: ClockSource + 'static> {
     guard: StateGuard<'a, Confined<Core<L, C>>>,
@@ -3033,6 +3082,56 @@ struct CoreGuard<'a, L: CoopLinks + 'static, C: ClockSource + 'static> {
 }
 
 impl<'a, L: CoopLinks + 'static, C: ClockSource + 'static> CoreGuard<'a, L, C> {
+    /// What a hold does before the lock is let go of, by its drop or by a wait: the session's due
+    /// written, and the key arena marked let go.
+    #[inline(always)]
+    fn letting_go(&mut self) {
+        // Written by every hold, whatever it changed: a word only some holds wrote would be stale
+        // after the others, and a stale word skips a due. Written before the lock is let go of, so
+        // a read of the word after a hold reads at least what that hold left.
+        #[cfg(all(
+            not(wz_round),
+            feature = "threads",
+            any(feature = "listen", feature = "group")
+        ))]
+        self.due.leave(&self.guard.0);
+        self.guard.0.session.keys.owner_lock_released();
+    }
+
+    /// Let the lock go, wait on `changed` until told, and hold the lock again: the hold made
+    /// again as a take makes it, its thread's marks kept across the wait.
+    #[cfg(feature = "threads")]
+    fn wait(self, changed: &os::Condvar) -> Self {
+        let mut this = core::mem::ManuallyDrop::new(self);
+        this.letting_go();
+        // SAFETY: `this` is never dropped, so each field is read out of it once and owned here
+        // alone; the guard goes to the wait, which hands it back holding the lock again.
+        let (guard, held, rank) = unsafe {
+            (
+                core::ptr::read(&this.guard),
+                core::ptr::read(&this._held),
+                core::ptr::read(&this._rank),
+            )
+        };
+        #[cfg(all(
+            not(wz_round),
+            feature = "threads",
+            any(feature = "listen", feature = "group")
+        ))]
+        let due = this.due;
+        Self::taken(
+            changed.wait(guard),
+            held,
+            rank,
+            #[cfg(all(
+                not(wz_round),
+                feature = "threads",
+                any(feature = "listen", feature = "group")
+            ))]
+            due,
+        )
+    }
+
     /// The proof that this hold holds the lock that guards the session's key arena, for as long as
     /// the hold is borrowed: what a key an object of the C ABI holds apart is shared and let go of
     /// through, and nothing else makes one.
@@ -3099,17 +3198,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> Drop for CoreGuard<'_, L,
         inline(never)
     )]
     fn drop(&mut self) {
-        // Written by every hold, whatever it changed: a word only some holds wrote would be stale
-        // after the others, and a stale word skips a due. Written before the lock is let go of, so
-        // a read of the word after a hold reads at least what that hold left.
-        #[cfg(all(
-            not(wz_round),
-            feature = "threads",
-            any(feature = "listen", feature = "group")
-        ))]
-        self.due.leave(&self.guard.0);
         // Before the lock is let go of, which the guard's own drop does after this body.
-        self.guard.0.session.keys.owner_lock_released();
+        self.letting_go();
     }
 }
 
@@ -4832,18 +4922,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> ReaderBody<L, C> 
         // Where the read steps each face itself, the task sits in the reader's seat for its whole
         // run, once a program's read in it stood up: a read of the program's beside it reads
         // nothing (`direct`).
+        // The wait for the seat is given up once the run is over: the stop tells it
+        // (`CoopEngine::stop_reader`).
+        let running = || self.engine.reader_run.load(Ordering::Acquire) == self.run;
         #[cfg(not(wz_round))]
-        let mut seat = loop {
-            if self.engine.reader_run.load(Ordering::Acquire) != self.run {
-                return;
-            }
-            if let Some(seat) = self.engine.seat.sit(NO_STEP_BOUND_MS) {
-                break seat;
-            }
+        let Some(mut seat) = self.engine.seat.sit_while(&self.engine.core, running) else {
+            return;
         };
         // Each step blocks in the read of the session's links, so the loop waits there and spins
         // nowhere; it ends once the engine starts another run or the session's read fails.
-        while self.engine.reader_run.load(Ordering::Acquire) == self.run {
+        while running() {
+            // A read sits by itself and answers at once where a program's read sits: the task
+            // waits for that read to stand up rather than read again at once.
+            #[cfg(wz_round)]
+            self.engine.seat.wait_free(&self.engine.core, running);
             #[cfg(wz_round)]
             let read = self.engine.read(false);
             #[cfg(not(wz_round))]
@@ -4917,6 +5009,9 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static> {
     /// Apart from the session's being closed, which a step that loses the dial role's link says
     /// too, so the close that follows such a step still lets them go, and once.
     released: bool,
+    /// Whether a reader sits in the session's reader's seat, and how many wait for it
+    /// ([`seat::SeatMark`]): the seat's one mark, under the session's lock.
+    seat: seat::SeatMark,
     /// The session's own due as the last hold that read it left it, with what it was read off
     /// (`Self::left_due_ms`): a hold that changed none of that leaves the same due unread again.
     #[cfg(all(
@@ -11323,6 +11418,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             addr_of_mut!((*at).engine.config).write(config);
             addr_of_mut!((*at).engine.policy).write(policy);
             addr_of_mut!((*at).engine.released).write(false);
+            addr_of_mut!((*at).engine.seat).write(seat::SeatMark::new());
             #[cfg(all(feature = "resource-snapshot", feature = "group"))]
             addr_of_mut!((*at).engine.retired_groups)
                 .write(wz_session_core::resource_snapshot::BuildReceiveLedger::new());
@@ -11461,6 +11557,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                         config: _,
                         policy: _,
                         released: _,
+                        seat: _,
                         #[cfg(test)]
                             services: _,
                         #[cfg(test)]
@@ -11672,7 +11769,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         #[cfg(any(feature = "query", feature = "queryable"))]
         let reply_keys = core.engine.config.reply_keys;
         let longest_key = resolve_limits(&core.engine.config).max_keyexpr_bytes();
-        let idle_wait_ms = core.engine.config.idle_wait_ms;
         // The slots the session's value names, at most the room's, which holds the build's; a
         // value of no bound takes every slot the room holds (`PlanRoom::init_at`).
         #[cfg(wz_plans)]
@@ -11756,11 +11852,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             #[cfg(wz_round)]
             addr_of_mut!((*at).input_held).write(AtomicBool::new(false));
             addr_of_mut!((*at).unlinked_writes).write(UnlinkedWrites::new());
-            seat::ReaderSeat::init_at(
-                NonNull::new_unchecked(addr_of_mut!((*at).seat)),
-                reader_own,
-                idle_wait_ms,
-            );
+            seat::ReaderSeat::init_at(NonNull::new_unchecked(addr_of_mut!((*at).seat)), reader_own);
             #[cfg(wz_plans)]
             plan::PlanRoom::init_at(
                 NonNull::new_unchecked(addr_of_mut!((*at).plans)),
@@ -11931,7 +12023,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     #[inline(never)]
     fn open_links(&self, until: OpenUntil) -> Result<(), OpenError> {
         // The open is the session's reader until it returns the engine, which nothing reads before.
-        let mut seat = self.seat.sit_when_free();
+        let mut seat = self.seat.sit_when_free(&self.core);
         let mut held = self.core.lock_called();
         let core = &mut held.0;
         core.engine.transport.listen_on_config()?;
@@ -17361,6 +17453,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 }
             }
         };
+        // A task still waiting for the reader's seat gives the wait up.
+        seat::tell_waiting(&self.core);
         if let Some(task) = task {
             // The step it is in ends now, not at its wait's bound, and the task stands up from the
             // reader's seat: its wait is ended by the session's wake, which every read waits on
@@ -18976,7 +19070,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// in it waits on the links and steps what they bring.
     #[cfg(wz_round)]
     fn read_within(&self, most_ms: u32) -> Result<(), SessionClosed> {
-        let Some(mut seat) = self.seat.sit(most_ms) else {
+        let Some(mut seat) = self.seat.sit(&self.core) else {
             return if self.closed.load(Ordering::Acquire) {
                 Err(SessionClosed)
             } else {

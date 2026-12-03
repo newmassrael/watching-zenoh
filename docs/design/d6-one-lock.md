@@ -386,6 +386,13 @@ Unit("lane-arena", "wz-capi-coop", "args", ("--features", "threads"), lanes=MIRI
 - D6.6: option (b), one `RawMutex` trait with `in_place::Mutex<T, R>` its only typed shell; `Flag`
   behaves as `OneThreadLock`; `wz-host-sync` with no host is `core` only; feature names and defaults
   unchanged; the Zephyr kernel mutex as a third body is the next step (4.1.1), not this one.
+- D6.3 before D6.2: the seat's mark is a field of the session's state under its lock now
+  (`EngineHalf::seat`), a read answers at once, and the two readers that must read (the open, the
+  read task) wait on a condition paired with today's session lock (`InTurns::changed`); the stop
+  tells the task's wait. D6.2 later changes the lock's body under it. The seat's Miri units
+  (`seat::`) read the overlap of a stand-up and a wait.
+- D6.5 in three steps: values with one holder (D6.5a), the Zephyr kernel mutex as the third body of
+  `RawMutex` and the image's `HostLock`, then the round's deletion (D6.5b). D6.4 waits for PO.
 
 ## 12. What this note does not claim
 
