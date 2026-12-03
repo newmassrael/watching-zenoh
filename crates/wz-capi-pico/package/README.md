@@ -3,13 +3,12 @@ SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseR
 SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 
-# wz pico C ABI library for Windows
+# pico C ABI library for Windows
 
 This package holds `wz_capi_pico.dll`, a library that exports zenoh-pico's C API (`z_*`, `zp_*`)
-with watching-zenoh's session engine behind it, and wz's own extension doors (`zext_*`). A
-program written for zenoh-pico compiles against the headers of this package and links this
-library in place of zenoh-pico's. The packaging script is `scripts/lib/pico_windows_package.py`
-in the watching-zenoh repository; this file is `crates/wz-capi-pico/package/README.md` there.
+with a session engine of its own behind it, and extension doors of its own (`zext_*`). A program
+written for zenoh-pico compiles against the headers of this package and links this library in
+place of zenoh-pico's.
 
 The library is made for one width of Windows, which the package's name (`windows-x64` or
 `windows-x86`) and the `target` of its `manifest.json` (`x86_64-pc-windows-msvc` or
@@ -25,7 +24,7 @@ the same commit and profile and carry the same headers.
 | `release/lib/wz_capi_pico.lib` | its import library, which a program links |
 | `debug/bin/`, `debug/lib/` | the same two files of the debug build |
 | `include/zenoh-pico.h`, `include/zenoh-pico/` | zenoh-pico's own headers, with the `config.h` of this library's build |
-| `include/zext.h` | the declarations of wz's own doors |
+| `include/zext.h` | the declarations of the library's own doors |
 | `examples/` | C programs that use the library, each a complete exchange that checks itself |
 | `config/` | a message catalog sample and the schemas of the catalog and of the run-time configuration |
 | `build-statement.json` | what this build is: every capability with whether it is in, every limit and policy value |
@@ -140,7 +139,7 @@ inside the declaration, before its peers are asked for the rest, as zenoh-pico's
 declaring thread, one at a time with no lock of the library held, every one of them whatever their
 number, and from inside a callback as well.
 
-## wz's own doors in this build
+## The library's own doors in this build
 
 Every door is declared in `zext.h` with its arguments, its results and its refusals; a door of a
 capability this build does not have is declared there too and does not link. The capabilities of
@@ -169,7 +168,7 @@ this build are listed in `RELEASE-NOTES.md` and `build-statement.json`. Its exte
 | (multi-threaded arm) | `zext_session_step`, `zext_session_step_report` | one step of a session opened without its read task, made on the program's own cycle, and what it left: when the session is next due, the links up, what was not sent |
 | (multi-threaded arm) | `zext_config_drive` | a session the application drives: no read task, every call into the program's transport on the thread that opened it, an open that waits for nothing |
 
-Each door returns zenoh-pico's result codes, and wz's own two outside their range:
+Each door returns zenoh-pico's result codes, and two of the library's own outside their range:
 `ZEXT_ERR_POLICY_OFF` (-2), a call the build's policy does not allow, and
 `ZEXT_ERR_UNSUPPORTED` (-3), a call this engine or build does not do; `zext_session_step`
 answers `ZEXT_ERR_READ_TASK_RUNS` (-26) while the session's read task runs, and a session the
@@ -187,7 +186,7 @@ program drops. The message payload's doors answer a refused call with `ZEXT_ERR_
 
 A session is configured as zenoh-pico configures it: `z_config_default`, then `zp_config_insert`
 with zenoh-pico's keys (`Z_CONFIG_MODE_KEY`, `Z_CONFIG_CONNECT_KEY`, `Z_CONFIG_LISTEN_KEY`, ...).
-What is wz's own is in `config\`:
+The library's own files are in `config\`:
 
 * `message-catalog.sample.json5`: a message catalog of two nodes, a protected and supervised
   periodic message and an event message with a replay depth and a segment profile. Every name and
@@ -293,21 +292,20 @@ a line of its output, and the package's test holds its run to them. Every exampl
 
 `manifest.json` lists every other file with its size and SHA-256. In PowerShell,
 `Get-FileHash -Algorithm SHA256 release\bin\wz_capi_pico.dll` prints the hash to compare. The
-repository's `scripts/lib/pico_windows_package.py --verify <package>` checks every file at once,
-and reports a file that differs, one that is missing and one the manifest does not list.
+packaging script's `--verify` checks every file of an extracted package at once, and reports a
+file that differs, one that is missing and one the manifest does not list.
 
 ## Where a release's packages are
 
-A release of watching-zenoh (a `v<version>` tag) carries two packages, x64 and x86, each the one
+A release of the library (a `v<version>` tag) carries two packages, x64 and x86, each the one
 library without Rust's standard library (`-nostd` in the name), as assets of its GitHub release,
 each zip with its `.zip.sha256`, and one `SHA256SUMS` naming the two. `sha256sum -c SHA256SUMS`
 in the download directory (or `Get-FileHash -Algorithm SHA256` of a zip, compared with its line)
 checks that a download is the zip
-the release workflow built and tested; `docs/release.md` in the repository says how a release is
-made and how to check one.
+the release workflow built and tested.
 
 ## Licence
 
-The library is watching-zenoh, under the watching-zenoh Non-Commercial License 1.0 (`LICENSE`) or a
+The library is under the watching-zenoh Non-Commercial License 1.0 (`LICENSE`) or a
 commercial licence (`LICENSE-COMMERCIAL.md`). Read section 4 of `LICENSE` before using it in or
 for an organisation. The packages it links keep their own licences: `THIRD-PARTY-NOTICES.md`.
