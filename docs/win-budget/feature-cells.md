@@ -126,6 +126,18 @@ then Windows x64 by the same ratio as today.
   `write_layer` 922, the doors 1,140) read again then.
 - **Confirmation.** Linux: no `ArenaPlan::lay_out` and no `SESSION_LIMITS` in the door's library;
   config-document's and config-limits' libraries still carry both. Windows: the row.
+- **Read after A and B.** 42,512 to 22,456 (text 15,808, `.rodata` 1,608, `.data.rel.ro` 5,040).
+  A config that states no limit opens by the build's regions (`PlanFrom::Regions`), laid out when
+  the build is compiled under each value of `held-publish-drop` the build allows
+  (`arena::under_each_held_publish_drop`, two layouts of each shape where a shape reads the
+  policy); `runtime-plan` is turned on by `config-limits` and `config-document`, which state
+  limits; the open resolves the policies alone (`policy_document::resolve_policy_into`), so no
+  table of the limits is linked. What remains: the engine's bodies that read a policy the build
+  now lets a config select (`look` +1,935, `leg_refused` 1,350, `get_on` +865,
+  `session_zid` +730, `write_lent` +627: about 6.3 KB, each a branch the build folded while
+  the policy's domain was one value), the table and its names (`POLICIES` 1,904 in `.data.rel.ro`
+  with the names' pointers, C), `write_layer` 922, the doors 1,012, `z_open` +1,847.
+  12,000 needs C and about 5 KB of the engine's reads of a selectable policy.
 
 ### 3.3 config-document (Linux 29,724 over config-policy; budget 22,000 / 20,000)
 
@@ -142,6 +154,12 @@ then Windows x64 by the same ratio as today.
 - **Expected.** Per the reading after config-policy's fixes; not estimated before it.
 - **Confirmation.** Linux: the library with both doors less the library with config-policy;
   Windows: the row.
+
+- **Read after config-policy's A.** The open's walk of a plan moved with `runtime-plan` from
+  config-policy's row to this one: 29,724 to 49,844 over config-policy (72,236 to 72,300 over
+  host-peer, the library itself unchanged). A document states limits, which size the session's
+  arena, so the walk is this door's; its cost is read again here: the arena's walk (6,473) and the
+  engine's opens over a counted plan (6,827).
 
 ### 3.4 time-base (Linux 15,776; budget 5,000 / 5,000)
 
@@ -182,6 +200,19 @@ then Windows x64 by the same ratio as today.
   most of the nine: many small bodies) read again on the commit.
 - **Confirmation.** Linux: `hand_out` and `deliver` the base build's size plus the call; Windows:
   the row.
+
+- **Attribution read again.** `hand_out` is not the watch's: it is the face plane's telling
+  (`told.rs` 1,225, `face_plane.rs` 654), the same bytes the base build inlines into
+  `deliver`'s closure, put out of line once the watch's delivery calls it a second time. The
+  watch's own bytes are its delivery inlined into that closure (`decl_watch.rs` 1,285 of it, with
+  `next_call`, the copy of each event's key and the walk of the peers' tables for a catch-up:
+  about 3.6 KB in all), the declare door with the observers it installs (1,834), the drop door
+  (994), the close's return of the sinks (+880), the table's sizing (`under` 655), the observer
+  (`heard` 442), the dispatch's hold of an event (+386) and the program's sink (373). No body
+  holds the 3.8 KB to 7,000 (5.9 KB at today's Windows ratio): the watch is a plane of its own
+  beside the session's entities, with its own rows, room, copy of events and catch-up walk. The
+  structural step is the watch as an entity of the session's tables whose events go through the
+  round every other entity's do; it is a design of its own, not started here.
 
 ### 3.6 device-requires (Linux 9,960; budget 4,000 / 4,000)
 
@@ -343,8 +374,8 @@ the bytes that changed remain. A body new to the door is placed by its line tabl
 | door | before (`bbee609a95`) | after | commit |
 |---|---:|---:|---|
 | app-transport | 84,152 | | |
-| config-policy | 42,512 | | |
-| config-document | 29,724 (over config-policy) | | |
+| config-policy | 42,512 | 22,456 (A, B) | `5562a45eea`, `a52b7fef64` |
+| config-document | 29,724 (over config-policy) | 49,844 (over config-policy after A) | `a52b7fef64` |
 | shared-key-ids | 25,040 | 18,000 (A); 17,520 (A, B) | `a1febb2838`; `169bf353cd` |
 | time-base | 15,776 | 7,072 (TB1) | `13ab09437c` |
 | remote-declaration-watch | 10,784 | | |
