@@ -11211,8 +11211,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // each group's among them.
         let (wire, entropy, rooms_at) = written.and_then(|()| {
             // A heap with no room for the source's cell is memory the open cannot be given.
+            // Where reads lead and follow each other, faces are stepped side by side and each link
+            // draws as its handshake asks, under its own read slot: the source keeps a lock of its
+            // own. Elsewhere one reader draws, under the session's lock or in the seat, and the
+            // source is held as the session's lock kind holds its values.
+            #[cfg(not(wz_leaders))]
             let mut entropy = SessionEntropy::<SharedCount>::try_held_by::<SessionLock>(entropy)
                 .map_err(heap_refused)?;
+            #[cfg(wz_leaders)]
+            let mut entropy =
+                SessionEntropy::<SharedCount>::try_locked(entropy).map_err(heap_refused)?;
             let wire = session_zid(&config, &policy, &lent.transport.endpoints, &mut entropy)?;
             #[cfg(not(wz_on_use))]
             let rooms_at = lent
