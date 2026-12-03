@@ -395,7 +395,7 @@ config WZ_CAP_ENCODING_PARTS
 	default n
 	select WZ_CAP_UNSTABLE_API
 	help
-	  An encoding read as its id, its text and its schema in place, with no heap (zext_encoding_parts, wz-own door).
+	  An encoding read as its id, its text and its schema in place, with no heap (zext_encoding_get_parts, wz-own door).
 	  Exported by: pico.
 
 config WZ_CAP_PUBLICATION_OPTIONS
@@ -412,7 +412,7 @@ config WZ_CAP_PUBLISHER_SETTINGS
 	select WZ_CAP_UNSTABLE_API
 	select WZ_CAP_ENCODING_PARTS
 	help
-	  A live publisher's QoS read back and changed, and its declared encoding read in place (zext_publisher_settings, zext_publisher_set_settings, zext_publisher_encoding, wz-own doors).
+	  A live publisher's QoS read back and changed, and its declared encoding read in place (zext_publisher_get_settings, zext_publisher_set_settings, zext_publisher_get_encoding, wz-own doors).
 	  Exported by: pico.
 
 config WZ_CAP_LINK_TLS

@@ -44,10 +44,10 @@ extern "C" {
  *
  * OWNERSHIP. A sender is owned by the program from zext_segment_sender_new
  * until zext_segment_sender_drop, which leaves the null state; a second drop
- * does nothing. The doors that use it take the loan; zext_segment_sender_set,
- * which changes the number the next message carries, takes the mutable loan
- * (zext_segment_sender_loan_mut). A refusal string, when one is written, is
- * the program's to drop with z_string_drop.
+ * does nothing. The doors that use it take the loan, but for
+ * zext_segment_sender_set_next, which changes the number the next message
+ * carries and takes the mutable loan (zext_segment_sender_loan_mut). A refusal
+ * string, when one is written, is the program's to drop with z_string_drop.
  *
  * THREADS. One sender may be called from several threads: a message's pieces
  * are written and handed on under one lock, so two messages on one sender never
@@ -89,10 +89,11 @@ typedef struct zext_segment_put_options_t {
   const void *timestamp;
 } zext_segment_put_options_t;
 
-/* What a split hands each piece to. piece is valid only during the call.
- * Anything but Z_OK stops the split, which returns it. */
+/* What a split hands each piece to, with the context the split was given
+ * last (rule C1: a visitor's context comes last). piece is valid only during
+ * the call. Anything but Z_OK stops the split, which returns it. */
 typedef z_result_t ZEXT_CALL
-zext_segment_piece_fn(void *context, const uint8_t *piece, size_t len);
+zext_segment_piece_fn(const uint8_t *piece, size_t len, void *context);
 
 /* A sender for the profile profile_json describes, with the program's fields in
  * values_json, whose first message carries first_transfer. this_ holds the null
@@ -142,14 +143,14 @@ ZEXT_API z_result_t ZEXT_CALL zext_segment_sender_split(
  * largest was sent and the sender does not restart, or for a NULL argument or
  * a dropped sender. */
 ZEXT_API bool ZEXT_CALL
-zext_segment_sender_next(const zext_loaned_segment_sender_t *this_,
-                         uint64_t *out);
+zext_segment_sender_get_next(const zext_loaned_segment_sender_t *this_,
+                             uint64_t *out);
 
 /* Make value the number the next message carries. A value past the transfer
  * field's width is refused by the next message, as a first number is. Z_OK;
  * ZEXT_ERR_NULL for a NULL or dropped sender. */
-ZEXT_API z_result_t ZEXT_CALL
-zext_segment_sender_set(zext_loaned_segment_sender_t *this_, uint64_t value);
+ZEXT_API z_result_t ZEXT_CALL zext_segment_sender_set_next(
+    zext_loaned_segment_sender_t *this_, uint64_t value);
 
 ZEXT_API const zext_loaned_segment_sender_t *ZEXT_CALL
 zext_segment_sender_loan(const zext_owned_segment_sender_t *this_);
@@ -273,8 +274,8 @@ typedef struct zext_encoding_parts_t {
  * Z_EINVAL for a struct_size short of the struct, nothing written. */
 #if defined(WZ_FEATURE_ENCODING_PARTS) && WZ_FEATURE_ENCODING_PARTS == 1
 ZEXT_API z_result_t ZEXT_CALL
-zext_encoding_parts(const z_loaned_encoding_t *encoding,
-                    zext_encoding_parts_t *out);
+zext_encoding_get_parts(const z_loaned_encoding_t *encoding,
+                        zext_encoding_parts_t *out);
 #endif
 
 /* ================================================ what a write states
@@ -430,8 +431,8 @@ typedef struct zext_publisher_settings_t {
 /* Writes every member, stated naming them all. Z_OK; ZEXT_ERR_NULL for a NULL
  * publisher or out; Z_EINVAL for a struct_size short of the struct. */
 ZEXT_API z_result_t ZEXT_CALL
-zext_publisher_settings(const z_loaned_publisher_t *publisher,
-                        zext_publisher_settings_t *out);
+zext_publisher_get_settings(const z_loaned_publisher_t *publisher,
+                            zext_publisher_settings_t *out);
 /* Changes the members stated names, from the publisher's next write on; a
  * write in flight on another thread is sent wholly with the settings before
  * or wholly with those after. allowed_destination is taken only as the one
@@ -444,12 +445,13 @@ zext_publisher_settings(const z_loaned_publisher_t *publisher,
 ZEXT_API z_result_t ZEXT_CALL
 zext_publisher_set_settings(const z_loaned_publisher_t *publisher,
                             const zext_publisher_settings_t *settings);
-/* Writes the encoding the publisher was declared with as zext_encoding_parts
- * writes one, its schema valid while the publisher stands. ZEXT_ERR_NOT_FOUND
- * for a publisher declared with none, nothing written. */
+/* Writes the encoding the publisher was declared with as
+ * zext_encoding_get_parts writes one, its schema valid while the publisher
+ * stands. ZEXT_ERR_NOT_FOUND for a publisher declared with none, nothing
+ * written. */
 ZEXT_API z_result_t ZEXT_CALL
-zext_publisher_encoding(const z_loaned_publisher_t *publisher,
-                        zext_encoding_parts_t *out);
+zext_publisher_get_encoding(const z_loaned_publisher_t *publisher,
+                            zext_encoding_parts_t *out);
 #endif
 
 /* ================================================ pointer types of the doors (rule D1) */
@@ -469,9 +471,9 @@ typedef z_result_t (ZEXT_CALL *zext_pfn_segment_sender_split_t)(
     const zext_loaned_segment_sender_t *this_, const uint8_t *message,
     size_t len, size_t chunk_bytes, zext_segment_piece_fn *emit, void *context,
     zext_segment_result_t *result, z_owned_string_t *refusal);
-typedef bool (ZEXT_CALL *zext_pfn_segment_sender_next_t)(
+typedef bool (ZEXT_CALL *zext_pfn_segment_sender_get_next_t)(
     const zext_loaned_segment_sender_t *this_, uint64_t *out);
-typedef z_result_t (ZEXT_CALL *zext_pfn_segment_sender_set_t)(
+typedef z_result_t (ZEXT_CALL *zext_pfn_segment_sender_set_next_t)(
     zext_loaned_segment_sender_t *this_, uint64_t value);
 typedef const zext_loaned_segment_sender_t *(
     ZEXT_CALL *zext_pfn_segment_sender_loan_t)(
@@ -507,7 +509,7 @@ typedef bool (ZEXT_CALL *zext_pfn_locality_allows_local_t)(
     z_locality_t locality);
 typedef bool (ZEXT_CALL *zext_pfn_locality_allows_remote_t)(
     z_locality_t locality);
-typedef z_result_t (ZEXT_CALL *zext_pfn_encoding_parts_t)(
+typedef z_result_t (ZEXT_CALL *zext_pfn_encoding_get_parts_t)(
     const z_loaned_encoding_t *encoding, zext_encoding_parts_t *out);
 typedef void (ZEXT_CALL *zext_pfn_publication_options_default_t)(
     zext_publication_options_t *options);
@@ -533,12 +535,12 @@ typedef z_result_t (ZEXT_CALL *zext_pfn_declare_publisher_t)(
     const z_loaned_session_t *session, z_owned_publisher_t *publisher,
     const z_loaned_keyexpr_t *keyexpr, const z_publisher_options_t *options,
     const zext_publisher_declare_options_t *declaration);
-typedef z_result_t (ZEXT_CALL *zext_pfn_publisher_settings_t)(
+typedef z_result_t (ZEXT_CALL *zext_pfn_publisher_get_settings_t)(
     const z_loaned_publisher_t *publisher, zext_publisher_settings_t *out);
 typedef z_result_t (ZEXT_CALL *zext_pfn_publisher_set_settings_t)(
     const z_loaned_publisher_t *publisher,
     const zext_publisher_settings_t *settings);
-typedef z_result_t (ZEXT_CALL *zext_pfn_publisher_encoding_t)(
+typedef z_result_t (ZEXT_CALL *zext_pfn_publisher_get_encoding_t)(
     const z_loaned_publisher_t *publisher, zext_encoding_parts_t *out);
 
 #ifdef __cplusplus

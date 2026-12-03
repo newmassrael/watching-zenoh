@@ -1544,9 +1544,9 @@ abis = ["core", "pico"]
 implies = ["unstable-api"]
 help = "zenoh-pico's two predicates of a locality, exported (zext_locality_allows_local, zext_locality_allows_remote, wz-own doors)."
 
-# An encoding read as its id, the id's text and its schema where they lie (zext_encoding_parts), for
-# a program without a heap, which zenoh-pico's z_encoding_to_string allocates for. Off by default
-# (docs/design/zext-publication-options.md, section 5).
+# An encoding read as its id, the id's text and its schema where they lie
+# (zext_encoding_get_parts), for a program without a heap, which zenoh-pico's z_encoding_to_string
+# allocates for. Off by default (docs/design/zext-publication-options.md, section 5).
 [[capability]]
 id = "encoding-parts"
 kconfig = "WZ_CAP_ENCODING_PARTS"
@@ -1555,7 +1555,7 @@ os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = ["unstable-api"]
-help = "An encoding read as its id, its text and its schema in place, with no heap (zext_encoding_parts, wz-own door)."
+help = "An encoding read as its id, its text and its schema in place, with no heap (zext_encoding_get_parts, wz-own door)."
 
 # What one write states beside upstream's options: a QoS of its own for this write, an attachment
 # on a delete, the one node it goes to (admitted by the session's targeted-publication policy) and a
@@ -1574,8 +1574,8 @@ help = "A write's own QoS, an attachment on a delete, one destination node and a
 
 # A live publisher's settings, read back and changed for its next writes (its destination read and
 # never changed), and the encoding it was declared with read as its parts
-# (zext_publisher_settings, zext_publisher_set_settings, zext_publisher_encoding). Off by default
-# (docs/design/zext-publication-options.md, section 2).
+# (zext_publisher_get_settings, zext_publisher_set_settings, zext_publisher_get_encoding). Off by
+# default (docs/design/zext-publication-options.md, section 2).
 [[capability]]
 id = "publisher-settings"
 kconfig = "WZ_CAP_PUBLISHER_SETTINGS"
@@ -1584,7 +1584,7 @@ os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = ["unstable-api", "encoding-parts"]
-help = "A live publisher's QoS read back and changed, and its declared encoding read in place (zext_publisher_settings, zext_publisher_set_settings, zext_publisher_encoding, wz-own doors)."
+help = "A live publisher's QoS read back and changed, and its declared encoding read in place (zext_publisher_get_settings, zext_publisher_set_settings, zext_publisher_get_encoding, wz-own doors)."
 
 # The tls/ link, dial and accept: the one capability zenoh-pico's `Z_FEATURE_LINK_TLS` maps to,
 # whichever secure channel carries it. It has no code of its own and cannot be turned on without a

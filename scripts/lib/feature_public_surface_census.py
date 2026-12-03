@@ -769,14 +769,14 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         # constants they take, declared in `zext.h`; off by default, as upstream has no such doors.
         # Each of the following gates wz's own doors, declared in `zext.h` and off by default, as
         # upstream has no such doors, and the types and constants they take: `encoding-parts`
-        # `pub mod encoding_parts` (`zext_encoding_parts`); `key-set-closed` `pub mod key_set`
+        # `pub mod encoding_parts` (`zext_encoding_get_parts`); `key-set-closed` `pub mod key_set`
         # (`zext_config_key_set`); `link-facts` `pub mod link_facts` (`zext_link_get_facts`,
         # `zext_session_get_links`); `link-peer` `pub mod link_peer` (`zext_sample_get_link_peer`,
         # `zext_query_get_link_peer`, `zext_reply_get_link_peer`); `link-settings`
         # `pub mod link_settings` (`zext_link_settings_default`, `zext_config_set_link_settings`);
         # `open-declared` `pub mod open_declared` (`zext_open`, `zext_close`);
-        # `publisher-settings` `pub mod publisher_settings` (`zext_publisher_settings`,
-        # `zext_publisher_set_settings`, `zext_publisher_encoding`) and, beside
+        # `publisher-settings` `pub mod publisher_settings` (`zext_publisher_get_settings`,
+        # `zext_publisher_set_settings`, `zext_publisher_get_encoding`) and, beside
         # `publication-options`, the `ZEXT_QOS_*` mask of `pub mod publication`;
         # `publication-options` the doors of `pub mod publication` (`zext_put`, `zext_delete`,
         # `zext_publisher_put`, `zext_publisher_delete`, `zext_declare_publisher` and their two

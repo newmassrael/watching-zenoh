@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! `zext_encoding_parts`: an encoding read as its id, its text and its schema, apart and in place.
+//! `zext_encoding_get_parts`: an encoding read as its id, its text and its schema, apart and in
+//! place.
 //!
 //! zenoh-pico renders an encoding only as an owned string `id;schema`
 //! (`vendor/zenoh-pico/src/api/encoding.c` @
@@ -94,7 +95,7 @@ pub(crate) fn parts_of(packed_id: u32, schema: Option<&[u8]>) -> zext_encoding_p
 /// `encoding` is null or a live loaned encoding; `out` is null or a struct of `struct_size`
 /// writable bytes.
 #[no_mangle]
-pub unsafe extern "C" fn zext_encoding_parts(
+pub unsafe extern "C" fn zext_encoding_get_parts(
     encoding: *const z_loaned_encoding_t,
     out: *mut zext_encoding_parts_t,
 ) -> ZResult {
@@ -155,7 +156,10 @@ mod tests {
                 z_encoding_from_str(&mut owned, c"text/plain;utf8".as_ptr()),
                 Z_OK
             );
-            assert_eq!(zext_encoding_parts(z_encoding_loan(&owned), &mut out), Z_OK);
+            assert_eq!(
+                zext_encoding_get_parts(z_encoding_loan(&owned), &mut out),
+                Z_OK
+            );
             let held = encoding_view(z_encoding_loan(&owned)).expect("made");
             assert_eq!(
                 out.struct_size,
@@ -180,13 +184,13 @@ mod tests {
         let mut out = empty();
         // SAFETY: a null encoding and a live local.
         unsafe {
-            assert_eq!(zext_encoding_parts(core::ptr::null(), &mut out), Z_OK);
+            assert_eq!(zext_encoding_get_parts(core::ptr::null(), &mut out), Z_OK);
             assert_eq!(out.id, ENCODING_ID_DEFAULT);
             assert_eq!(text(out.mime, out.mime_len), b"zenoh/bytes");
             assert!(out.schema.is_null());
             assert_eq!(out.schema_len, 0);
             assert_eq!(
-                zext_encoding_parts(core::ptr::null(), core::ptr::null_mut()),
+                zext_encoding_get_parts(core::ptr::null(), core::ptr::null_mut()),
                 Z_ERR_NULL
             );
         }
@@ -211,7 +215,10 @@ mod tests {
                 ),
                 Z_OK
             );
-            assert_eq!(zext_encoding_parts(z_encoding_loan(&owned), &mut out), Z_OK);
+            assert_eq!(
+                zext_encoding_get_parts(z_encoding_loan(&owned), &mut out),
+                Z_OK
+            );
             assert_eq!(out.id, unlisted);
             assert!(out.mime.is_null());
             assert_eq!(out.mime_len, 0);
@@ -229,7 +236,7 @@ mod tests {
         crate::sized::a_short_struct_is_refused_untouched::<zext_encoding_parts_t, _>(
             |at| {
                 // SAFETY: `at` is a live struct of this build's size.
-                unsafe { zext_encoding_parts(core::ptr::null(), at) }
+                unsafe { zext_encoding_get_parts(core::ptr::null(), at) }
             },
             Z_EINVAL,
         );

@@ -1966,7 +1966,7 @@ mod sessions {
                 #[cfg(feature = "publisher-settings")]
                 {
                     use crate::publisher_settings::{
-                        zext_publisher_set_settings, zext_publisher_settings,
+                        zext_publisher_get_settings, zext_publisher_set_settings,
                         zext_publisher_settings_t, ZEXT_QOS_DESTINATION,
                     };
                     let mut read = zext_publisher_settings_t {
@@ -1974,7 +1974,7 @@ mod sessions {
                         ..zext_publisher_settings_t::default()
                     };
                     assert_eq!(
-                        zext_publisher_settings(z_publisher_loan(&publisher), &mut read),
+                        zext_publisher_get_settings(z_publisher_loan(&publisher), &mut read),
                         Z_OK
                     );
                     assert_eq!(

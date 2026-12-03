@@ -118,17 +118,17 @@ unsafe fn release(sender: &mut zext_owned_segment_sender_t) {
 
 unsafe fn next_of(sender: &zext_owned_segment_sender_t) -> Option<u64> {
     let mut out = u64::MAX;
-    zext_segment_sender_next(zext_segment_sender_loan(sender), &mut out).then_some(out)
+    zext_segment_sender_get_next(zext_segment_sender_loan(sender), &mut out).then_some(out)
 }
 
-unsafe extern "C" fn collect(context: *mut c_void, piece: *const u8, len: usize) -> ZResult {
+unsafe extern "C" fn collect(piece: *const u8, len: usize, context: *mut c_void) -> ZResult {
     let pieces = &mut *context.cast::<Vec<Vec<u8>>>();
     pieces.push(std::slice::from_raw_parts(piece, len).to_vec());
     Z_OK
 }
 
 /// Accepts as many pieces as the counter behind `context` says, then stops the split.
-unsafe extern "C" fn stop_after(context: *mut c_void, _piece: *const u8, _len: usize) -> ZResult {
+unsafe extern "C" fn stop_after(_piece: *const u8, _len: usize, context: *mut c_void) -> ZResult {
     let left = &mut *context.cast::<usize>();
     if *left == 0 {
         return STOPPED;
@@ -381,7 +381,7 @@ fn the_number_is_refused_past_its_largest_value_unless_the_sender_restarts() {
         assert_eq!(next_of(&refusing), None);
         // `set` gives the stream a number again.
         assert_eq!(
-            zext_segment_sender_set(zext_segment_sender_loan_mut(&mut refusing), 3),
+            zext_segment_sender_set_next(zext_segment_sender_loan_mut(&mut refusing), 3),
             Z_OK
         );
         assert_eq!(split(&refusing, &msg, 8).result.transfer, 3);
@@ -390,7 +390,7 @@ fn the_number_is_refused_past_its_largest_value_unless_the_sender_restarts() {
         // Restarting goes back to the number the sender was made with, not to 0.
         let mut restarting = demo(1, ZEXT_SEGMENT_ROLLOVER_RESTART);
         assert_eq!(
-            zext_segment_sender_set(zext_segment_sender_loan_mut(&mut restarting), 255),
+            zext_segment_sender_set_next(zext_segment_sender_loan_mut(&mut restarting), 255),
             Z_OK
         );
         let outcome = split(&restarting, &msg, 8);
@@ -507,12 +507,15 @@ fn a_dropped_sender_is_the_null_state_and_a_second_drop_does_nothing() {
 
         assert_eq!(next_of(&sender), None);
         assert_eq!(
-            zext_segment_sender_set(zext_segment_sender_loan_mut(&mut sender), 4),
+            zext_segment_sender_set_next(zext_segment_sender_loan_mut(&mut sender), 4),
             Z_ERR_NULL
         );
         // The mutable loan of no sender is none, and a set of none is refused.
         assert!(zext_segment_sender_loan_mut(std::ptr::null_mut()).is_null());
-        assert_eq!(zext_segment_sender_set(std::ptr::null_mut(), 4), Z_ERR_NULL);
+        assert_eq!(
+            zext_segment_sender_set_next(std::ptr::null_mut(), 4),
+            Z_ERR_NULL
+        );
         let msg = message(4);
         let outcome = split(&sender, &msg, 8);
         assert_eq!(outcome.rc, Z_ERR_NULL);

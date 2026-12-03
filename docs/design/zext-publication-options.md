@@ -218,15 +218,15 @@ typedef struct zext_publisher_settings_t {
   uint8_t reserved[7];
 } zext_publisher_settings_t;
 
-z_result_t zext_publisher_settings(const z_loaned_publisher_t *publisher,
+z_result_t zext_publisher_get_settings(const z_loaned_publisher_t *publisher,
                                    zext_publisher_settings_t *out);
 z_result_t zext_publisher_set_settings(const z_loaned_publisher_t *publisher,
                                        const zext_publisher_settings_t *settings);
-z_result_t zext_publisher_encoding(const z_loaned_publisher_t *publisher,
+z_result_t zext_publisher_get_encoding(const z_loaned_publisher_t *publisher,
                                    zext_encoding_parts_t *out);
 ```
 
-`zext_publisher_settings` writes every member it has, `stated` naming them all. `zext_publisher_set_settings`
+`zext_publisher_get_settings` writes every member it has, `stated` naming them all. `zext_publisher_set_settings`
 changes the members `stated` names, from the next write on; a write in flight on another thread is
 sent wholly with the settings before the change or wholly with those after it. The members are bytes
 of zenoh-pico's values, as in section 1, and `reserved` keeps the struct free of padding on every
@@ -236,7 +236,7 @@ with `ZEXT_ERR_UNSUPPORTED`, the publisher left as it was, and no member names t
 was declared for (section 1), which no change moves: a publisher's destination is what its write
 filter counts and its matching listeners report, fixed when it is declared, and a destination that
 changed under them would make their answers lie. The destination it has is taken, so the settings
-read back are taken whole. `zext_publisher_encoding` writes the encoding the publisher was declared
+read back are taken whole. `zext_publisher_get_encoding` writes the encoding the publisher was declared
 with as section 5's parts (`ZEXT_ERR_NOT_FOUND` for one declared with none, `out` left as it was);
 changing it is a write's own (`z_publisher_put_options_t::encoding`), so no door changes a
 publisher's.
@@ -370,7 +370,7 @@ typedef struct zext_encoding_parts_t {
   size_t schema_len;
 } zext_encoding_parts_t;
 
-z_result_t zext_encoding_parts(const z_loaned_encoding_t *encoding, zext_encoding_parts_t *out);
+z_result_t zext_encoding_get_parts(const z_loaned_encoding_t *encoding, zext_encoding_parts_t *out);
 ```
 
 A NULL encoding reads as the default it is taken for (`zenoh/bytes`, no schema), as

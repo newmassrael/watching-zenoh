@@ -1102,8 +1102,8 @@ placed-channels = ["wz-capi-core?/placed-channels"]
 # predicates of a locality, which its library keeps to itself. They read no session, so they select
 # no engine.
 locality-check = ["unstable-api", "wz-capi-core?/locality-check"]
-# `encoding-parts`: `zext_encoding_parts`, an encoding read as its id, its text and its schema where
-# they lie, with no heap. It reads no session, so it selects no engine.
+# `encoding-parts`: `zext_encoding_get_parts`, an encoding read as its id, its text and its schema
+# where they lie, with no heap. It reads no session, so it selects no engine.
 encoding-parts = ["unstable-api", "wz-capi-core?/encoding-parts"]
 # `publication-options`: `zext_put`, `zext_delete`, `zext_publisher_put` and `zext_publisher_delete`,
 # a write with a QoS of its own, an attachment on a delete, one node it goes to and a report of what
@@ -1117,8 +1117,8 @@ publication-options = [
     "wz-capi-core?/publication-options",
     "wz-capi-coop?/publish-target",
 ]
-# `publisher-settings`: `zext_publisher_settings` and `zext_publisher_set_settings`, a live
-# publisher's QoS read back and changed for its next writes, and `zext_publisher_encoding`, the
+# `publisher-settings`: `zext_publisher_get_settings` and `zext_publisher_set_settings`, a live
+# publisher's QoS read back and changed for its next writes, and `zext_publisher_get_encoding`, the
 # encoding it was declared with read as `encoding-parts` reads one. The settings are the
 # publisher's own word, which every engine's publish reads alike, so it selects no engine.
 publisher-settings = ["unstable-api", "encoding-parts", "wz-capi-core?/publisher-settings"]
