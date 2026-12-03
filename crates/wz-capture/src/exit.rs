@@ -40,7 +40,7 @@
 //! `Exiting` unconsumed panics, and `an_unretired_flow_is_a_panic` is the
 //! probe that shows it does.
 
-use core::ops::{Deref, DerefMut};
+use core::ops::Deref;
 
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
@@ -88,11 +88,19 @@ pub(crate) trait ExitingFlow {
 
     /// The key the flow is found by in its table ([`FlowTable::position`]).
     fn key(&self) -> FlowKey;
+
+    /// Read the bytes of the segments that sat in a lent container through
+    /// `lent` from now on ([`FlowTable::lend_all`]).
+    fn lend(&mut self, lent: &alloc::sync::Arc<crate::lent::LentContainers>);
 }
 
 impl ExitingFlow for FlowDissection {
     fn key(&self) -> FlowKey {
         self.flow
+    }
+
+    fn lend(&mut self, lent: &alloc::sync::Arc<crate::lent::LentContainers>) {
+        self.lent = Some(lent.clone());
     }
 
     fn perform_exit(&mut self) -> ExitTally {
@@ -136,6 +144,10 @@ impl ExitingFlow for FlowDissection {
 impl ExitingFlow for DatagramDissection {
     fn key(&self) -> FlowKey {
         self.flow
+    }
+
+    fn lend(&mut self, lent: &alloc::sync::Arc<crate::lent::LentContainers>) {
+        self.lent = Some(lent.clone());
     }
 
     fn perform_exit(&mut self) -> ExitTally {
@@ -206,7 +218,8 @@ impl<F: ExitingFlow> Drop for Exiting<F> {
 /// A thin wrapper over [`Vec`] that deliberately does NOT re-export `remove`,
 /// `drain`, `retain`, `pop` or `clear`: reading and appending are ordinary, and
 /// taking a flow out is the act this module exists to constrain. The deref to
-/// a slice keeps every read site — indexing, iteration, `len` — unchanged.
+/// a shared slice keeps every read site — indexing, iteration, `len` —
+/// unchanged; a change goes through the handouts that stamp (below).
 ///
 /// # Finding a flow by its key
 ///
@@ -220,10 +233,38 @@ impl<F: ExitingFlow> Drop for Exiting<F> {
 /// positions down, the one step that still follows the flow count. The rows are
 /// never reordered (the slice the deref hands out is never sorted or swapped),
 /// which is what keeps the positions true.
+///
+/// # A row's revision
+///
+/// A reader that wrote a flow once and wants to know whether anything about it
+/// can read differently now asks [`Self::revision`]. The table hands a row out
+/// to be changed only through [`Self::row_mut`], [`Self::find_mut`] and
+/// [`Self::iter_mut`], and each of them stamps what it hands out (one row, or
+/// every row at once) from one counter that only moves forward; the deref is to
+/// a shared slice and nothing else reaches a row. So two equal revisions of one
+/// row mean that nobody held it to change in between, and a row that left and
+/// came back under the same key is born with a stamp no earlier row had
+/// ([`Self::born`]). The one handout that does not stamp is
+/// [`Self::lend_all`]: what it changes is where the bytes a row's messages are
+/// read again from are found, which no fact about the flow is.
 #[derive(Debug)]
 pub(crate) struct FlowTable<F: ExitingFlow> {
     rows: Vec<F>,
     positions: BTreeMap<FlowKey, usize>,
+    /// One entry per row, beside it: when it entered and when it was last
+    /// handed out to be changed.
+    stamps: Vec<RowStamps>,
+    /// When every row was last handed out at once ([`Self::iter_mut`]).
+    every: u64,
+    /// The last stamp given.
+    clock: u64,
+}
+
+/// The two stamps of one row of a [`FlowTable`].
+#[derive(Debug, Clone, Copy)]
+struct RowStamps {
+    born: u64,
+    changed: u64,
 }
 
 impl<F: ExitingFlow> Default for FlowTable<F> {
@@ -231,21 +272,36 @@ impl<F: ExitingFlow> Default for FlowTable<F> {
         Self {
             rows: Vec::new(),
             positions: BTreeMap::new(),
+            stamps: Vec::new(),
+            every: 0,
+            clock: 0,
         }
     }
 }
 
 impl<F: ExitingFlow> FlowTable<F> {
+    /// The next stamp.
+    fn tick(&mut self) -> u64 {
+        self.clock += 1;
+        self.clock
+    }
+
     /// Append a newly observed flow. Its key must not be in the table already.
     pub(crate) fn push(&mut self, flow: F) {
         let previous = self.positions.insert(flow.key(), self.rows.len());
         debug_assert!(previous.is_none(), "a flow key entered its table twice");
         self.rows.push(flow);
+        let born = self.tick();
+        self.stamps.push(RowStamps {
+            born,
+            changed: born,
+        });
     }
 
     /// Remove the flow at `idx`, obliging the caller to retire it.
     pub(crate) fn take(&mut self, idx: usize) -> Exiting<F> {
         let flow = self.rows.remove(idx);
+        self.stamps.remove(idx);
         self.positions.remove(&flow.key());
         for at in self.positions.values_mut() {
             if *at > idx {
@@ -270,9 +326,44 @@ impl<F: ExitingFlow> FlowTable<F> {
         self.position(key).map(|at| &self.rows[at])
     }
 
-    /// The flow with `key`, if it is held, to change.
+    /// The flow with `key`, if it is held, to change: stamped as
+    /// [`Self::row_mut`] stamps it.
     pub(crate) fn find_mut(&mut self, key: &FlowKey) -> Option<&mut F> {
-        self.position(key).map(|at| &mut self.rows[at])
+        let at = self.position(key)?;
+        Some(self.row_mut(at))
+    }
+
+    /// The flow at `idx`, to change, and its revision moved.
+    pub(crate) fn row_mut(&mut self, idx: usize) -> &mut F {
+        let changed = self.tick();
+        self.stamps[idx].changed = changed;
+        &mut self.rows[idx]
+    }
+
+    /// Every flow, to change, and every revision moved.
+    pub(crate) fn iter_mut(&mut self) -> core::slice::IterMut<'_, F> {
+        self.every = self.tick();
+        self.rows.iter_mut()
+    }
+
+    /// Hand every flow the containers its bytes are read again from. No revision
+    /// moves: see the type's doc.
+    pub(crate) fn lend_all(&mut self, lent: &alloc::sync::Arc<crate::lent::LentContainers>) {
+        for row in &mut self.rows {
+            row.lend(lent);
+        }
+    }
+
+    /// The revision of the flow at `idx`: equal at two reads exactly when
+    /// nothing held it to change in between. See the type's doc.
+    pub(crate) fn revision(&self, idx: usize) -> u64 {
+        self.stamps[idx].changed.max(self.every)
+    }
+
+    /// The stamp the flow at `idx` entered the table with, which no other flow
+    /// that ever entered it has.
+    pub(crate) fn born(&self, idx: usize) -> u64 {
+        self.stamps[idx].born
     }
 }
 
@@ -289,26 +380,11 @@ impl<'a, F: ExitingFlow> IntoIterator for &'a FlowTable<F> {
     }
 }
 
-impl<'a, F: ExitingFlow> IntoIterator for &'a mut FlowTable<F> {
-    type Item = &'a mut F;
-    type IntoIter = core::slice::IterMut<'a, F>;
-
-    fn into_iter(self) -> Self::IntoIter {
-        self.rows.iter_mut()
-    }
-}
-
 impl<F: ExitingFlow> Deref for FlowTable<F> {
     type Target = [F];
 
     fn deref(&self) -> &[F] {
         &self.rows
-    }
-}
-
-impl<F: ExitingFlow> DerefMut for FlowTable<F> {
-    fn deref_mut(&mut self) -> &mut [F] {
-        &mut self.rows
     }
 }
 
@@ -515,5 +591,69 @@ mod tests {
         carry.absorb_stream(d.take_stream_flow_for_test(0));
         assert_eq!(carry.flows(), 1);
         assert_eq!(carry.messages(), 1, "the flow's decoded message is carried");
+    }
+
+    /// A ROW'S REVISION moves when the row is handed out to change, and only
+    /// then: a packet on one flow moves its revision and no other's, a
+    /// container lent to every flow moves none, and a pass handed every flow
+    /// moves them all.
+    #[test]
+    fn a_rows_revision_moves_only_when_it_is_handed_out_to_change() {
+        use crate::datagram_tests::tcp_packet_on;
+        let keep_alive = [1, 0, wz_session_core::wire_const::T_MID_KEEP_ALIVE];
+        let mut d = Dissection::with_limits(DissectionLimits::default());
+        let link = crate::link::LINKTYPE_ETHERNET;
+        d.push_packet(link, 0, &tcp_packet_on(1000, 1, &keep_alive));
+        d.push_packet(link, 1, &tcp_packet_on(2000, 1, &keep_alive));
+        assert_eq!(d.flows().len(), 2, "the fixture makes two flows");
+        let (a, b) = (d.flow_revision(0), d.flow_revision(1));
+        assert_ne!(a, b, "each flow was changed at its own packet");
+        d.push_packet(link, 2, &tcp_packet_on(2000, 4, &keep_alive));
+        assert_eq!(d.flow_revision(0), a, "no packet arrived on the first flow");
+        assert!(d.flow_revision(1) > b, "a packet arrived on the second");
+        let b = d.flow_revision(1);
+        let lent: alloc::sync::Arc<dyn crate::LentCapture> =
+            alloc::sync::Arc::new(alloc::vec![0u8; 8]);
+        d.lend(&lent, 0, 0);
+        assert_eq!((d.flow_revision(0), d.flow_revision(1)), (a, b));
+        d.reopen_unopened();
+        assert!(d.flow_revision(0) > a && d.flow_revision(1) > b);
+    }
+
+    /// A flow that a ceiling dropped and that came back under its key is BORN
+    /// again: told apart from the flow it replaced by a birth no flow before it
+    /// had.
+    #[test]
+    fn a_flow_that_comes_back_under_its_key_is_born_again() {
+        use crate::datagram_tests::tcp_packet_on;
+        let keep_alive = [1, 0, wz_session_core::wire_const::T_MID_KEEP_ALIVE];
+        let limits = DissectionLimits {
+            max_flows_per_table: Some(1),
+            ..DissectionLimits::default()
+        };
+        let mut d = Dissection::with_limits(limits);
+        let link = crate::link::LINKTYPE_ETHERNET;
+        let stream = crate::MessageListOrigin::Stream;
+        d.push_packet(link, 0, &tcp_packet_on(1000, 1, &keep_alive));
+        let first = d.flows()[0].flow;
+        let born = d.list_birth(&first, stream).expect("the flow is held");
+        d.push_packet(link, 1, &tcp_packet_on(2000, 1, &keep_alive));
+        assert_eq!(d.flows().len(), 1, "the ceiling holds one flow");
+        assert_eq!(
+            d.list_birth(&first, stream),
+            None,
+            "the first flow was dropped"
+        );
+        let second = d.flows()[0].flow;
+        let second_born = d.list_birth(&second, stream).expect("held");
+        assert!(second_born > born);
+        d.push_packet(link, 2, &tcp_packet_on(1000, 4, &keep_alive));
+        assert_eq!(d.flows()[0].flow, first, "the first key is back");
+        assert!(d.list_birth(&first, stream).expect("held") > second_born);
+        assert_eq!(
+            d.list_birth(&first, crate::MessageListOrigin::Serial),
+            None,
+            "a serial line is in neither table"
+        );
     }
 }
