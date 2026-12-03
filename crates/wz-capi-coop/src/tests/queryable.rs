@@ -9,6 +9,7 @@
 //! (`Sim::rest`), where nothing more is coming.
 
 use std::sync::{Arc, Mutex};
+use wz_session_core::query_sink::AnswerParts;
 
 use wz_capi_port::{HeldQueryId, QueryHolder, QueryableSink, SessionDrive, SessionEngine, WireKey};
 use wz_session_core::limit_binding::Quota;
@@ -56,7 +57,7 @@ fn a_query_is_answered_and_its_final_follows_the_reply() {
         declare(&engine, "demo/q/**", move |_, query, out| {
             // A step from inside the callback: the session's lock is free.
             let _ = SessionDrive::read(&*reentered, false);
-            out.reply_keyed(query.keyexpr(), b"one")
+            out.send(AnswerParts::keyed(query.keyexpr(), b"one"))
                 .expect("a reply on the query's own key");
         });
         sim.steps_until(&engine, 0, "the router to see the queryable", || {
@@ -100,9 +101,9 @@ fn two_replies_and_the_holds(sim: &Sim, config: crate::CoopConfig) -> (Vec<&'sta
     let router = sim.stand_in(CatchAll::None);
     let engine = sim.open(config);
     declare(&engine, "demo/h/**", move |_, query, out| {
-        out.reply_keyed(query.keyexpr(), b"one")
+        out.send(AnswerParts::keyed(query.keyexpr(), b"one"))
             .expect("a reply on the query's own key");
-        out.reply_keyed(query.keyexpr(), b"two")
+        out.send(AnswerParts::keyed(query.keyexpr(), b"two"))
             .expect("a reply on the query's own key");
     });
     sim.steps_until(&engine, 0, "the router to see the queryable", || {
@@ -199,7 +200,7 @@ fn a_query_between_pushes_is_answered_then_finalled_once() {
         let router = sim.stand_in(CatchAll::None);
         let engine = sim.open(sim.config());
         declare(&engine, "demo/between/**", move |_, query, out| {
-            out.reply_keyed(query.keyexpr(), b"one")
+            out.send(AnswerParts::keyed(query.keyexpr(), b"one"))
                 .expect("a reply on the query's own key");
         });
         sim.steps_until(&engine, 0, "the router to see the queryable", || {
@@ -253,7 +254,7 @@ fn a_kept_query_holds_its_final_until_it_is_dropped() {
 
         let held = kept.lock().unwrap().take().expect("the kept query");
         engine.reply_held(held, "demo/k/a", &mut |out| {
-            out.reply_keyed("demo/k/a", b"later")
+            out.send(AnswerParts::keyed("demo/k/a", b"later"))
                 .expect("a reply on the query's own key");
         });
         sim.steps_until(&engine, 0, "the late reply", || {
@@ -293,7 +294,7 @@ fn replies_to_a_kept_query_take_no_keep_and_its_release_sends_the_final() {
         let held = kept.lock().unwrap().take().expect("the kept query");
         for payload in [&b"one"[..], &b"two"[..]] {
             engine.reply_held(held, "demo/t/a", &mut |out| {
-                out.reply_keyed("demo/t/a", payload)
+                out.send(AnswerParts::keyed("demo/t/a", payload))
                     .expect("a reply on the query's own key");
             });
         }
@@ -332,7 +333,7 @@ fn a_query_two_queryables_answer_hears_both_replies_before_its_one_final() {
         let engine = sim.open(sim.config());
         for keyexpr in ["demo/two/**", "demo/two/*"] {
             declare(&engine, keyexpr, move |_, query, out| {
-                out.reply_keyed(query.keyexpr(), b"one")
+                out.send(AnswerParts::keyed(query.keyexpr(), b"one"))
                     .expect("a reply on the query's own key");
             });
         }
@@ -367,7 +368,7 @@ fn a_query_one_of_two_queryables_keeps_sends_its_final_after_the_keep() {
             *slot.lock().unwrap() = holder.keep_query(query).expect("room to keep the query");
         });
         declare(&engine, "demo/keep2/*", move |_, query, out| {
-            out.reply_keyed(query.keyexpr(), b"now")
+            out.send(AnswerParts::keyed(query.keyexpr(), b"now"))
                 .expect("a reply on the query's own key");
         });
         sim.steps_until(&engine, 0, "the router to see the queryables", || {
@@ -486,10 +487,11 @@ fn replies_go_out_as_they_are_made_with_no_count_and_the_payload_bound() {
         let (refusal, slot) = (refused.clone(), kept.clone());
         declare(&engine, "demo/r/**", move |holder, query, out| {
             for _ in 0..many {
-                out.reply_keyed(query.keyexpr(), b"small")
+                out.send(AnswerParts::keyed(query.keyexpr(), b"small"))
                     .expect("a reply under the bound");
             }
-            *refusal.lock().unwrap() = Some(out.reply_keyed(query.keyexpr(), &[0u8; 17]));
+            *refusal.lock().unwrap() =
+                Some(out.send(AnswerParts::keyed(query.keyexpr(), &[0u8; 17])));
             *slot.lock().unwrap() = holder.keep_query(query).expect("room to keep the query");
         });
         sim.steps_until(&engine, 0, "the router to see the queryable", || {
@@ -506,7 +508,7 @@ fn replies_go_out_as_they_are_made_with_no_count_and_the_payload_bound() {
         );
         let held = kept.lock().unwrap().take().expect("the kept query");
         engine.reply_held(held, "demo/r/a", &mut |out| {
-            out.reply_keyed("demo/r/a", b"later")
+            out.send(AnswerParts::keyed("demo/r/a", b"later"))
                 .expect("a reply on the query's own key");
         });
         engine.release_held(held);
@@ -611,7 +613,7 @@ fn keeping_answering_and_letting_go_of_a_query_allocate_nothing() {
             let (held, keeping) = kept.lock().unwrap().take().expect("the kept query");
             let answering = counted(|| {
                 engine.reply_held(held, "demo/z/a", &mut |out| {
-                    out.reply_keyed("demo/z/a", b"late")
+                    out.send(AnswerParts::keyed("demo/z/a", b"late"))
                         .expect("a reply on the query's own key");
                 });
             });

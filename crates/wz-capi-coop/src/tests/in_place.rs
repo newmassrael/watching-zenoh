@@ -59,7 +59,9 @@ fn a_push_read_in_place_reaches_the_subscriber() {
 /// round lets go of the block at the session's next step, and the arena is back to what it held
 /// before the alias. The CONTROL is the Push after the undeclaration, which the session can no
 /// longer resolve and drops: one sample reaches the callback. Turned red by a round that copies
-/// the key (the arena smaller while the callback runs) or never lets go of the block.
+/// the key (the arena smaller while the callback runs) or never lets go of the block. A round of
+/// a session whose tables take their memory on use is told no key arena to read in, and copies
+/// every key: its callback runs with the arena back to what it held before the alias.
 #[test]
 fn a_key_named_by_an_alias_the_peer_undeclares_is_read_where_the_alias_kept_it() {
     let router = Router::start(CatchAll::None);
@@ -107,9 +109,14 @@ fn a_key_named_by_an_alias_the_peer_undeclares_is_read_where_the_alias_kept_it()
     until(&engine, "the alias's block back", || {
         engine.key_counts().used == before
     });
+    let while_called = if cfg!(all(wz_round, wz_on_use)) {
+        before
+    } else {
+        declared
+    };
     assert_eq!(
         *got.lock().unwrap(),
-        [("demo/alias".to_owned(), b"v".to_vec(), Some(declared))],
+        [("demo/alias".to_owned(), b"v".to_vec(), Some(while_called))],
         "the key read where the alias kept it, after the alias was undeclared"
     );
 }
@@ -205,7 +212,7 @@ fn an_outcome_holds_a_batch_of_no_size() {
         sn: 0,
         messages: FrameRecords::new(),
         has_ext: false,
-        extensions: Vec::new(),
+        extensions: wz_session_core::driver_loop::FrameExtensions::new(),
         priority: wz_session_core::qos::Priority::DEFAULT,
     };
     let DriverLoopOutcome::FramePayload { messages, .. } = &outcome else {

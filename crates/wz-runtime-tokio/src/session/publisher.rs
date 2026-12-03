@@ -833,6 +833,11 @@ impl From<PublishError> for PublishAliasError {
             PublishError::ExceedsCacheRoom => PublishAliasError::ExceedsCacheRoom,
             PublishError::FeatureDisabled => PublishAliasError::FeatureDisabled,
             PublishError::Expired => PublishAliasError::Expired,
+            // No session of this crate asks its sends to try for room, so none answers that it
+            // found none.
+            PublishError::NoRoom => {
+                unreachable!("a publish of a session that waits for room answered NoRoom")
+            }
         }
     }
 }

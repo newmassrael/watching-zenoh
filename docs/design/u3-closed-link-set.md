@@ -7,7 +7,9 @@ and their write, and the links' storage is one cell type. This note reads where 
 engine stands against that ruling at the twin's scale, names every implementor and caller the
 change reaches, and lays the steps in the order they land. It is lane T-LINK's design
 (`docs/c-abi-migration/twin-areas.md` section 9 is its reading of the faces' links; its steps
-TL1 to TL4 are folded in below).
+TL1 to TL4 are folded in below). Section 8 carries the lane past the closed set: the residue
+the size justification ledger of 2026-12-03 leaves in the links job, and lane S10's one endpoint
+grammar for the text job, as one design.
 
 ## 1. Reading
 
@@ -246,7 +248,10 @@ link keep alike are one view (`link_storage::LinkStores`), which `IpLink` takes 
 (`UdpDriver::stores`, `StreamLink::stores`) and answers `tx_slot_storage`, `tx_slot_spare`,
 `tx_slot_claimable` and `waits_for_buffer` through once; the link the set adds answers for its own.
 Test: `a_closed_link_answers_its_stores_as_its_variant` (`ip_stack`). Measured: twin 578,799 B
-(-674), client 177,433 to 177,414 B (-19). U3 so far: -2,451 B on the twin.
+(-674), client 177,433 to 177,414 B (-19). U3 so far: -2,451 B on the twin. The view is gone
+since: a stream link's slot answers read a slot of a pool that the link's service gives back on
+another thread under the send half's hold, so each variant answers them under that hold
+(`TxHalf`) and `IpLink` forwards all four to its variant.
 
 **The rest of C1, read against the twin's bodies.** After C1a the closed link's tag tests that
 remain are the read (`recv_with` 1,076 B for a stream, 552 B for a datagram, `service`, `lost`) and
@@ -563,6 +568,75 @@ the actions' table in the direct form (`TransportState::actions_cells`, the aren
 table, `ActionsCell`'s cell bytes in `engine.rs`); the round form keeps it, its links being
 tasks. The face's row grows by an `ActionsCell`, which the arena's tests read off `size_of`.
 
+**TL1d, as ruled (main session, 2026-12-01) and as landed.** The three forms above were ruled on
+the long-term basis; the step itself had landed on 2026-11-30:
+
+- *1, approved as proposed* (`a32d79d8a1`): the row's word `actions_placed` says whether the last
+  link's actions are present, set at the placement and cleared by the parts' drop of them; a dial
+  placed over present actions waits `Made` with its handshake owed (`handshake_owed`) and the look
+  after the pay begins it; `take_link` pays the place before the session's lock; `let_go` owes its
+  emptying. `link_life` is unchanged.
+- *2, the handle* (`72b2d36060`, `61edeaedc2`): a place the pump resolves per step is rejected,
+  as it moves the session core's seam for every runtime. `CoopActions` keeps its `Cell` arm only
+  while a real user holds it, and two do: the task form's links (`TransportState::make_wire`,
+  `wz_round`) and every session whose actions lie on the heap or in a cell of their own
+  (`owned_session::held_actions` for the drive loop's sessions, wz-session-lwip and a group's
+  driver; `SessionRuntime::wrap_actions`). Those two are the debt that retires `Cell`, paid in the
+  closed-set step (below); a direct face's actions are `Row` alone.
+- *3, approved*: `take_out` puts the record `Idle` before `slot.clear` (`61edeaedc2`), and in a
+  debug build `drop_link` asserts that the face's record holds no wire, written on lane U1's row
+  layout (`orw-s3-1130`: `DirectFace`, `LinkRx`, the pump's `PumpRows`) in the commit after this
+  note.
+
+**Retiring `CoopActions::Cell`, as ruled (main session, 2026-12-01).** Each holder that still makes
+`Cell` moves onto an owner's place, one commit for each, and the arm goes with the last:
+
+- *The task form's links* (`TransportState::make_wire`, `wz_round`, ruling b1): the link's end
+  (`RoundEnd`'s owners, which the face's `OwedSlot` keeps until the task's pass is over) owns the
+  actions' cell uncounted, and every handle on the actions is `Row`. The wire drops its session
+  before its end, and the task's handles go with the task before the owners. The snapshot's
+  `KernelCount`, which keeps a reading past the wire, holds a gate handle that resolves to nothing
+  once the owner retires the gate, as the direct form's does.
+- *The sessions the drive loop spawns* (`owned_session::held_actions`, wz-session-mcu's nodes,
+  wz-session-lwip, a group's driver, `SessionRuntime::wrap_actions`; ruling a2): the session's own
+  holders (its pump, its binding, its records) hold `Row` into the owner's cell, and the program is
+  handed a generational handle on the gate beside the actions, whose reads can fail. The open set's
+  promise that a send through a handle kept past the session finds no link and answers that its
+  writer went is then a type the program handles, not a count that keeps the actions alive. The
+  callers in wz-session-mcu and wz-session-lwip and the app layer's event sinks take the fallible
+  read. Keeping `Cell` for this profile, or a counted program handle (`SlotRef`'s form), were the
+  choices not taken.
+
+**Where the program's handle reads its gate (ruling g2, main session, 2026-12-01).** A gate beside
+the actions in the owner's cell is freed with them, so a handle kept past the session could not
+read it. The gates of the sessions a drive loop spawns lie in a table its runtime owns (lent cells,
+as the engine's session tables are), one slot for each session, each with a generation; the
+program's handle is the slot and the generation, counts nothing, and reads the actions only while
+the slot holds that generation. That the table outlives every handle is a rule of the types: the
+handle borrows the table's owner, or the table is `'static` where its runtime is (an MCU's
+executor, so a fixed table falls out of the same model). The number of slots is the runtime's
+configured bound on its sessions, and an open past it is refused naming that bound. A program
+closure that outlives a call (an event sink) takes its handle from the runtime it lives under.
+A gate in its own counted cell, and a process-wide table of its own bound, were the choices not
+taken.
+Each runtime form keeps its own sizing rule (ruling r1): a reserved runtime
+(`CoopRuntime::try_reserved`) lays out `rows.tasks` slots and refuses an open past them naming
+that bound; a growing one (`CoopRuntime::try_new`) grows its table in chunks that never move, as
+its task table grows with no bound; the slot profile's static runtime holds a fixed table.
+
+**The bundle a runtime wraps by value (ruling w1, main session, 2026-12-01).** `wrap_actions`, the
+seam `SessionLinkActions::new_generic` and `joined` make a session's handle through, has no runtime
+and no holder: a cooperative handle names a row somebody keeps and counts nothing, so there is no
+owner to make one of a bundle by value. It leaves `SessionRuntime` for a capability of its own,
+`WrapsActions` (wz-session-core `link`), which the tokio runtime and the core's test runtime
+implement and the cooperative runtime does not: the constructors that need it do not compile over
+a runtime that cannot answer them. Answering `HeapRefused` from the cooperative runtime, which
+names a refusal that is not one, was the choice not taken.
+
+With that the `Cell` arm had no maker left and went: `CoopActions` is one reference that counts
+nothing (`PlacedRef`), `Clone` and not `Copy` so that code written once for the slot profile's
+counted handle and for this one clones and lets go of a handle alike.
+
 **TL3, read on int-1130b (`567bb8cb0e`).** TL3 writes the made link into the face's row; it is
 not a plan step alone, because what reaches the link today is three counted handles on one cell
 that the stack claims, and none of them is the engine's to choose:
@@ -735,4 +809,288 @@ The bytes of G1, G2, L1, C1a and C3a are measured on the twin as section 6 state
 C1 and C2 are read off the bodies of section 1.2 and the arms each removes, and TL1, TL3 and TL4 are
 twin-areas 9.3's. The closed-set step's bytes, and the non-round arena's smaller cell tables, are
 read off the twin at the merge, not here. A step whose measurement on the twin or the client is
-above its base is paid inside the step before the next lands.
+above its base is paid inside the step before the next lands. Section 8's readings are the twin's
+and the client's at `7e1cd6bf3e` as 8.1 states; its targets and its steps' bytes are estimates read
+against zenoh-pico's bodies, and are judged on the finished replacement (8.8).
+
+## 8. The residue past the closed set: links and text (lanes U3 and S10)
+
+The closed set (section 6) took the open forms off the cooperative engine's path; it did not
+bring the link job to zenoh-pico's size. The size justification ledger of 2026-12-03 (the main
+session's reading of main `7e1cd6bf3e`, section 9) reads, after every lane now running, two jobs
+above parity that no running lane closes: links +13.9 KB ("the open set of links and the IP stack
+are split over `posix::net`, `coop::link_storage` and `stream_link`"), named to this lane with a
+target of -10 to -14 KB, and text +6.0 KB ("address text, locator grammar and interface
+enumeration apart"), named to S10, one locator grammar, with this lane, -4 to -6 KB. This section is
+the design of both, one lane: the link's open reads the endpoint's text, and both replace the same
+seam (a link made from an endpoint). Nothing of it is written before the main session's GO.
+
+### 8.1 Reading
+
+`pico-api-coop-nostd` (the twin) at main `7e1cd6bf3e`: the size ledger's explain JSON
+(`crates/target/size-ledger/explain-pico-api-coop-nostd.json`, schema 6, zenoh-pico
+`6a881c21dad1` built the same way), each byte given to a job by the `jobs` rules of
+`deploy/size_ledger.json` at that commit. Owner bytes are line-table bytes: a line inlined into
+another body counts for the module that wrote it. The JSON names at most 20 bodies an owner; what
+it does not name is given as a remainder.
+
+**links: wz 18,498, zenoh-pico 6,712.**
+
+| part | owners and their bytes | wz | zenoh-pico's same work | pico |
+|---|---|---:|---|---:|
+| the link proper | `wz_runtime_coop::` `link_storage` 3,209, `stream_link` 2,570, `ip_stack` 1,455, `udp_link` 1,080, `ip_link` 1,010, `dial` 717; `wz_runtime_posix::` `stream` 1,215, `resolve` 178 | 11,434 | `tcp_posix.c` 1,562, `udp_posix.c` 1,497, `link.c` 1,468, `unicast/udp.c` 789, `unicast/tcp.c` 771 | 6,087 |
+| a unicast link's socket and waits in `posix::net` | `PosixUdpSocket::open` 575, `IdleWait::wait`'s poll 414, `dial::begin`'s lines 280, `receive` 273, `name_of` 195, `poll_writable` 179, `RawAddr::of` 130, `wake` 120, `send_to` 120, `socket_addr_at` 111, `set_nonblocking` 97, and lines inlined in `begin_initiator` and `open_links` | 2,671 | `network.c` 444 (`_z_socket_wait_readable` 316), `socket.h` 80 | 524 |
+| `posix::net`'s bodies the JSON does not name | 27 bodies | 863 | | |
+| a group's and the scouting window's socket in `posix::net` | `MulticastSocket::drop_sent_by` 638, `window_hellos` 254, `open_group` 194, `group_turn` 131, `set_multicast_interface` 129, `join_group` 79, `GroupPlace::step` 77 | 1,502 | `udp_multicast_posix.c`, placed in pico's multicast job | 0 |
+| other modules the row `wz_runtime_coop\|wz_runtime_posix` places here | `pump_rows` 628, `sync` 377, `runtime_impl` 362, `executor` 294, `gates` 183, `transport` 73, `session_runtime` 60, `owned_session` 27, `local` 17, `reassembly_rx` 5, `now_us` 2 | 2,028 | | 0 |
+| raweth stubs | | 0 | `transport/raweth/*.c`, `link.h` | 101 |
+
+zenoh-pico does part of what wz's link does in other jobs: the reassembly of a streamed batch
+across reads is its transport's read (`src/transport/unicast/read.c` @
+`static bool _z_unicast_client_read(`, 225 B, and the peer's flow states inside
+`_zp_unicast_read_task_fn`, 1,300 B whole, tasks job), the length of a stream batch is read and
+written by the transport (`src/transport/common/rx.c` @ `size_t _z_read_stream_size(`, 8 B,
+`_z_link_recv_t_msg_cap_flow_stream` 176 B; `src/transport/common/tx.c` @
+`void __unsafe_z_prepare_wbuf(`, 86 B, `__unsafe_z_finalize_wbuf` 72 B, unicast job). With those,
+pico's link work is about 7.3 KB named and 7.9 KB with an estimated 600 B of the read task's flow
+states. wz's is 14,105 B named and at most 14,968 B with `posix::net`'s remainder.
+
+**text: wz 17,603, zenoh-pico 10,041.**
+
+| part | owners and their bytes | wz | zenoh-pico's same work | pico |
+|---|---|---:|---|---:|
+| endpoint and address grammar | `address_text` 2,471 (`host::write_ip` 982, `read_socket_addr_v6` 347, `read_socket_addr` 274, `host::read` 259), `locator_grammar` 1,743 (738 of it inlined in `TransportState::open_group`, `read_endpoint` 334, `config_value` 171), `wz_capi_pico::endpoint` 1,421 (bodies named `read`, the ABI's endpoint and config readers, 547; `write_text` 512 in two instances; `kept_text` 290, `checked_endpoint` 133), `locator_text` 918 (`read_dial_host` 453, inlined in `open_links` 337, `is_host_name` 168) | 6,553 | `endpoint.c` 3,154, `endpoint.h` 118, `config/udp.c` 499, `config/tcp.c` 363, `common/address.c` 316, `tcp/address.c` 193, `udp/address.c` 184 | 4,827 |
+| interface enumeration | `wz_runtime_posix::interfaces` 2,693: four questions, each a closure over one walk (`unicast_of_interface_in` 354 and 206, `indices_of_address_in` 353 and 270, `unicast_of_multicast_in` 306 and 87, `multicast_interfaces_in` 255 and 77), `each_interface` 310, 384 inlined in `open_group` | 2,693 | `common/endpoints.c` 495 (and `udp_posix.c`'s interface iterator, 388, counted in links) | 495 |
+| a ZID's text | `credential_identity` 1,140 (`zid_from_key_text` 404), `session_zid` 822, `wz_capi_pico::zid` 589, `zid_hex` 329 | 2,880 | `utils/uuid.c` 494 | 494 |
+| text sinks | `text_out` 2,915 (642 of it the decimal and hex writers pico takes from `snprintf`, ledger (A)) | 2,915 | `utils/string.c` 1,511, `string.h` 763 (621 of it an advanced subscriber's) | 2,274 |
+| configuration | `wz_capi_pico::config` 1,387 | 1,387 | `protocol/config.c` 1,641, `net/config.c` 310 | 1,951 |
+| string arrays | `wz_capi_pico::string_array` 1,175 | 1,175 | (pico's string vector is placed in collections) | 0 |
+
+`pico-client-coop-nostd` at the same commit: links wz 9,450 against 6,559 (the link proper and
+its `posix::net` lines 8,325), text 5,049 against 9,380 (the grammar 2,419), already under pico.
+
+### 8.2 What zenoh-pico does, read
+
+- **One link value, one table.** `_z_link_t` is the endpoint, a type tag, a union of the
+  platform's sockets, nine function pointers, the MTU and the flow capability
+  (`include/zenoh-pico/link/link.h` @ `typedef struct _z_link_t {`). A link's maker fills it per
+  protocol (`src/link/unicast/tcp.c` @ `z_result_t _z_new_link_tcp(`, 295 B; `unicast/udp.c`
+  `_z_new_link_udp_unicast` 305 B); each table entry is a forward of a few bytes to the platform
+  file (`_z_f_link_read_tcp` 15 B, `_z_f_link_write_tcp` 27 B).
+- **The open tests the scheme once.** `_z_open_link` reads the endpoint text into an
+  `_z_endpoint_t`, tests each scheme in an `if` chain under its feature and calls the link's
+  open (`src/link/link.c` @ `z_result_t _z_open_link(`, 356 B; `_z_listen_link` 502 B).
+- **The platform is a file.** `src/link/transport/tcp/tcp_posix.c` resolves the host with
+  `getaddrinfo` (@ `if (getaddrinfo(s_address, s_port, &hints, &ep->_iptcp) != 0) {`), opens,
+  sets `SO_RCVTIMEO` and `TCP_NODELAY`, and connects (`_z_tcp_open` 390 B, `_z_tcp_listen` 484 B,
+  `_z_tcp_accept` 329 B); a read is one `recv` (`_z_tcp_read` 34 B, `_z_tcp_read_exact` 117 B).
+- **The write loops.** `_z_link_send_wbuf` writes each slice of the transport's buffer until it
+  is taken whole, a short stream write being an error (`src/link/link.c` @
+  `z_result_t _z_link_send_wbuf(`, 254 B). Nothing is owed across calls.
+- **The read keeps its state in the peer.** A stream's partial length and partial batch are the
+  peer's `flow_state` and `flow_buff` (`src/transport/unicast/read.c` @
+  `case _Z_FLOW_STATE_PENDING_SIZE:`); a datagram is one `recv` into the transport's buffer.
+- **One endpoint reader, one writer.** `_z_endpoint_from_string` is `_z_locator_from_string`
+  (protocol, address, metadata) and the config read with the keys the scheme's mapping declares
+  (`src/link/endpoint.c` @ `z_result_t _z_endpoint_from_string(`); a link reads its own fields
+  from that value (`_z_endpoint_parse_host` 178 B, `_z_endpoint_parse_port` 279 B), and the host
+  goes to `getaddrinfo` whether it is a name or an address. `_z_endpoint_to_string` (289 B) and
+  `_z_locator_to_string` (221 B) write it back.
+
+### 8.3 The structure
+
+Outside, typed thin shells: each platform keeps its socket traits (`DatagramSocket`,
+`StreamSocket`, `StreamDial`, `StreamListen`), the build's features choose the kinds, and the
+session reaches a link through one concrete type. Inside, one body that names no type parameter.
+
+**L. One link body** (`wz_runtime_coop::link_body`, new; replaces `udp_link`'s `UdpDriver`,
+`stream_link`'s `StreamDriver`, `link_storage`'s stores and lender, and `IpLink`'s unicast
+variants):
+
+- `LinkBody`: the kind (`LinkKind`: `Udp`, `Tcp`, `Tls`, `Ws`, `Serial`, `Pipe`, each a
+  variant only under its feature), the flow (datagram or stream, read off the kind), the framing
+  (`LengthPrefix`, or the kind's own: a WebSocket frame, a serial frame), the socket as an
+  `ErasedSocket`, the receive and transmit regions as `LinkRegion`s, the stream's read state (the
+  length read so far and where the batch lies, pico's `flow_state`), the owed rest of a write
+  (under `tx-stream-owed` only), a datagram link's bound peer, and the first error.
+- `ErasedSocket` (`wz_runtime_coop::erased_socket`, new): a platform socket held by value in
+  `W` words beside a `&'static SocketOps` (open, read, write, read from, write to, wait, shut
+  down, the ends, drop), the table made once per socket type by `SocketOps::of::<S>()` from its
+  trait. It is pico's function table with the type kept at the edge: one indirect call per system
+  call, no box. Its `unsafe` (the value placed in the words, read as `S` by the table of `S`
+  alone, dropped once) is this module's alone; size and alignment are checked at compile time
+  (`const` assertion per `S`), the rest under Miri.
+- `LinkRegion` (`wz_runtime_coop::link_region`, new): the bytes a link reads into and lends
+  slots of, one form, `(base, len)` and who gives them back (the session's table that lent them,
+  or the allocation the heap profile made at the open); the slot book over it is one non-generic
+  body (`acquire`, `grant`, `abort`, `spare`, `claimable`) over `(base, stride, count)`.
+  `RxStore`, `TxStore`, `BufferSource`, `HeapBuffers`, `LentBuffers`, `HeapLinkTx`, `PooledRx`,
+  `PooledTx`, `SlottedTx`, `TxLender` and `LinkStores` go; its `unsafe` is the module's alone.
+- The operations, each one `#[inline(never)]` body: `open_link(&EndpointView, &SocketOps)`,
+  `listen_link`, `accept_link`, `read_batch` (a datagram: one read into the region; a stream:
+  the length, then the batch, keeping what arrived of either across calls, as pico's flow states
+  do), `write_batch` (a stream: the length into the headroom and the slot whole, the rest owed
+  under `tx-stream-owed`; a datagram: whole to the bound peer), `wait_room`, `close`. The
+  session core's traits (`SessionDatagramLink`, `BoxedLinkDriver`) are implemented once, for
+  `LinkBody`, each a forward to these bodies, so the session's actions and pump name one link type
+  and no tag test is inlined into an engine body.
+- The open set and the wrappers go: `ws/`, `serial/` and `unixpipe/` are kinds and framings of the
+  body, not stacks over the set, so `AddedLink`, `Kinds`, `PlacesLink`, `OwnedOpenSet`, `LinkSet`
+  and `ClosedSet`'s `K` go. A group's driver is not a unicast link and stays apart:
+  `enum SetLink { Unicast(LinkBody), Group(G) }` until the group is one transport of its own (lane
+  D2, section 8.6).
+- One body for every profile: the slot profile's `IpStack`, `IpDriver`, `UdpStack`,
+  `FixedUdpDriver` and `FixedStreamDriver`, and the Zephyr and lwIP sockets, are the same
+  `LinkBody` over their `SocketOps` and a region the image declares; no second link form is left.
+- `posix::net` keeps a unicast socket's calls; a group socket's (`MulticastSocket` for
+  `PosixUdpSocket`) move to `multicast.rs` and the scouting window's to `scouting.rs`, where the
+  ledger's rules place them with their jobs.
+
+**T. One endpoint text** (S10; `wz_session_core::endpoint`, new from `locator_grammar`'s endpoint
+half, `locator_text`'s scheme and host readers and `wz_capi_pico::endpoint`'s keys):
+
+- `EndpointView<'a>`: the scheme (`Scheme`, a tag), the host, the port, the metadata and the
+  config, views into the text, read by one `#[inline(never)]` body, `read_endpoint`, with no type
+  parameter. `Scheme` carries what pico's link of the scheme declares: its config keys (pico's
+  mappings: `include/zenoh-pico/link/config/tcp.h` @ `#define TCP_CONFIG_MAPPING_BUILD`, `udp.h`
+  @ `#define UDP_CONFIG_MAPPING_BUILD`) and whether the build carries it.
+- Every reader takes the view: the dial (`read_dial_target`, `read_dial_host`), the listen, a
+  group's open (its `#iface=`, `#join=` and `#bind=` by `config_value` on the view, not the
+  grammar inlined in `open_group`), the scouting window's group, the pico ABI's checks
+  (`checked_endpoint`, `kept_text`) and `zp_config_insert`'s endpoint rows.
+- One writer: `write_endpoint(&EndpointView, &mut dyn TextOut)` and `write_locator(&Locator,
+  &mut dyn TextOut)`, called by the pico ABI's kept text, the connectivity rows and the faces'
+  texts; the `write_text::<_>` and `write_locator::<_>` instances go. An address is read and
+  written by the host library where the build names `host-address-text`, as pico's is, through
+  `address_text`'s one reader and writer, called and never inlined.
+- One interface walk with one visit: `each_interface(question, out)` over a `Question` tag (an
+  interface's unicast addresses, the indices holding an address, the multicast interfaces, the
+  unicast addresses of those), one body; the four closures go.
+- A ZID's text: one reader and one writer (`zid_hex::read`, `zid_hex::write`), called by the key
+  text's identity, `z_id_to_string` and the session's id; the copies inlined at each go.
+
+### 8.4 What it removes, and the targets
+
+Measured bytes are the twin's at `7e1cd6bf3e`; targets are estimates, read against pico's bodies of
+8.2.
+
+| case, job | today | what goes | target | change |
+|---|---:|---|---:|---:|
+| api links, link work (8.1's first two rows and the remainder) | 14,105 to 14,968 | `UdpDriver`, `StreamDriver` and their pumps (`pump_turn`'s link lines 2,776, `tx_slot_send` 1,082, `begin_initiator`'s 1,889, `pump` 829), the stores and lender (`link_storage` 3,209), `IpLink`'s tag tests (`ip_link` 1,010), `IpLinks`' open and listen forms (`ip_stack` 1,455) | 8,000 to 9,000 | -5,000 to -7,000 |
+| api links, group and scouting sockets | 1,502 | moved to `multicast.rs` and `scouting.rs` | 0 in links | -1,502 here, +1,502 in multicast and scouting |
+| api links, other `wz_runtime_coop` modules | 2,028 | none: a row of the ledger's rules (8.5, J) | 2,028 | 0 |
+| api text, grammar | 6,553 | the readers and writers inlined at each caller, `PicoEndpoint`, `locator_text`'s scheme reader, two `write_text` instances | 3,000 to 3,500 | -3,100 to -3,600 |
+| api text, interfaces | 2,693 | four closures over the walk | 1,100 to 1,400 | -1,300 to -1,600 |
+| api text, ZID text | 2,880 | the reader inlined at four callers | 2,000 to 2,300 | -600 to -900 |
+| api text, sinks | 2,915 | the writers' instances per sink | 2,500 to 2,700 | -200 to -400 |
+| api total | 586,465 | | | -10,200 to -13,500 (links -5,000 to -7,000, text -5,200 to -6,500), image bytes |
+| client links | 9,450 | as api | 7,000 to 7,500 | -1,950 to -2,450 |
+| client text | 5,049 | as api, the grammar | 3,900 to 4,300 | -700 to -1,100 |
+
+Read against the ledger's targets: the image bytes U3 removes from links are -5 to -7 KB. The
+ledger's -10 to -14 KB for the job is reached only with the moves of 8.5 (J): the group's and the
+scouting window's 1.5 KB in their files, the 2.0 KB of other modules in their jobs, and the +2.6
+KB U1 and PO add to the job (ledger 7.2; U1's new module of `wz_runtime_coop` is `held_gates`), which
+by its owners is the same catch-all row's, to be read at U1's merge.
+Those move bytes between jobs; they are not removed. Text, -5.2 to -6.5 KB, meets the ledger's -4 to
+-6 KB by itself.
+
+### 8.5 Steps
+
+Each step is a commit (or a few) that builds and keeps every test of the area; each is measured on
+the twin and the client by the main session. U3's code lands on U1 (`orw-s3-1130`), which edits
+`stream_link`, `udp_link`, `owned_session`, `session_drive` and the posted read of a socket.
+
+| step | change | crates | estimate (api), B | tests |
+|---|---|---|---:|---|
+| L1 | `link_region`: one region form and one slot book; the stores family goes | wz-runtime-coop, wz-capi-coop (`arena`'s link tables) | -1,500 to -2,000 | a slot granted is not granted again until it is given back; an aborted slot is spare at once; a region the heap made is freed once, one a table lent is not freed (Miri) |
+| L2 | `erased_socket`: `SocketOps::of::<S>()`, every platform socket placed in it | wz-runtime-coop | +100 to +300 (the table) | a socket is dropped once, by the table of its type; a socket larger than its words does not compile; each op reaches the socket it was made for (Miri) |
+| L3 | `LinkBody`: `read_batch`, `write_batch`, `wait_room`, `close`; `UdpDriver`, `StreamDriver` and `IpLink`'s unicast variants go | wz-runtime-coop, wz-runtime-posix, wz-capi-coop | -2,800 to -3,500 | the drivers' tests rewritten over the body: a batch cut at every byte of its length and of its body arrives whole once; a datagram from another peer is dropped and counted; a stream's end after a whole batch hands the batch first; owed writes (with `tx-stream-owed`) |
+| L4 | `open_link`, `listen_link`, `accept_link` over the endpoint view; `IpDial`, `IpListenerOf`, `IpListener`, `PendingStream` go | wz-runtime-coop, wz-runtime-posix | -1,000 to -1,600 | `ip_stack`'s dial and accept tests; an accepted link carries its port's row |
+| L5 | `ws/`, `serial/`, `unixpipe/` as kinds and framings; `AddedLink`, `Kinds`, `PlacesLink`, `OwnedOpenSet`, `LinkSet` go | wz-runtime-coop, wz-capi-coop, wz-capi-pico, wz-runtime-posix | 0 on the twin | the three stacks' tests over the body |
+| L6 | the slot profile, Zephyr and lwIP on the body; `IpStack`, `IpDriver`, `UdpStack`, `Fixed*Driver` go | wz-runtime-coop, wz-runtime-zephyr, wz-session-lwip, wz-session-mcu, wz-mcu-session-acceptor | 0 on the twin; MCU builds measured | the slot profile's tests and `slot_frames_without_alloc` |
+| L7 | `posix::net` split: the group's socket to `multicast.rs`, the scouting window's to `scouting.rs` | wz-runtime-posix | 0 (moves 1,502 between jobs) | unchanged |
+| T1 | `endpoint`: `EndpointView`, `Scheme` with pico's keys; every reader takes it | wz-session-core, wz-runtime-coop, wz-capi-pico, wz-capi-coop | -1,800 to -2,100 | every endpoint of `locator_grammar`'s and `endpoint.rs`' tests read to the same parts; a key pico's link does not declare ends the read where pico's does; a scheme the build does not carry is refused by name |
+| T2 | one endpoint and locator writer over `&mut dyn TextOut`, the sinks' instances with it | wz-session-core, wz-capi-pico, wz-capi-coop | -800 to -1,100 | a read endpoint is written back as it was written; a text past its room is refused whole |
+| T3 | a group's and the scouting window's locator through the view | wz-runtime-coop, wz-session-core, wz-capi-coop | -700 to -800 | the group's `#iface=`/`#join=` tests |
+| T4 | one interface walk and visit | wz-runtime-posix | -1,300 to -1,600 | `interfaces`' table tests, each question answered as now |
+| T5 | one ZID reader and writer | wz-session-core, wz-capi-pico | -600 to -900 | a ZID written and read back; a key text's identity read as now |
+| J | the ledger's rules (the main session's): `wz_runtime_coop::(pump_rows\|sync\|runtime_impl\|executor\|gates\|held_gates\|...)` to their jobs | `deploy/size_ledger.json` | 0 (moves 2,028 and U1's) | the ledger's own check |
+
+Order: L1, L2, L3, L4 (the link), then L5 and L6 (no second form left), L7 at any point; T1, T2, T3
+beside L4 (the open reads the view), T4 and T5 at any point. The Miri units for
+`scripts/lib/verify_plan.py`:
+
+    Unit("link-body", "wz-runtime-coop", "args", (), lanes=MIRI,
+         filters=("link_region::", "erased_socket::", "link_body::")),
+    Unit("link-body-threads", "wz-runtime-coop", "args", ("--features", "threads"), lanes=MIRI,
+         filters=("link_region::", "link_body::")),
+
+### 8.6 Where it meets the other lanes
+
+- **U1** (`orw-s3-1130`, landing): the coop round's form, the reader seat, `wz_lent` out of the
+  arena, held sessions' gates and a socket's posted read. U3's code starts on U1 merged; the posted
+  read (`read_posted`, `posted_read`) is an op of `SocketOps` and `read_batch` keeps its contract.
+- **D1** (one reader): D1 owns who reads which face and when, and the dispatch of a batch; U3 owns
+  the bytes from the socket to one whole batch. The seam is `SessionDatagramLink::recv_with` /
+  `take_input`, kept as it is; `faces.rs`' idle wait is D1's.
+- **D2** (the group as one transport, stopped): the group's driver, `HostGroups`, `MulticastSocket`
+  and `SetLink::Group` are D2's; L7 moves the group socket's code without changing it.
+- **D4, D9**: no shared body. **D7** (one-body helpers): the slot book of L1 is a body of the form D7
+  writes its helpers in; no shared file.
+- **D8** (panic and heap, `NodeClock`/`FdWake` without `Arc`): `FdWake` and `PosixWaits` stay in
+  `net.rs` and are D8's; L7 does not move them.
+- **S10's bodies D7 and D8 also edit**: T1 changes the top of `wz_capi_pico::endpoint` (the reading
+  of the endpoint and its scheme's keys) and `connectivity.rs`' `write_group_text` (it reads the
+  view and its scheme's pico keys), beside D7's `PieceSink`; T5 makes `text_out::hexadecimal`
+  public, one line apart from D7's and D8's hunks of `text_out.rs`. T2 is written on D7's
+  `PieceSink`, with D7's branch merged into this one, so the endpoint's one writer is D7's sink.
+- **PO** (build-time open) and **mem-provider-1203** (the arena's source of memory, after U1): the
+  regions of L1 are laid out by whoever lays out the session's memory; U3 takes a region from the
+  arena's provider and adds no allocation path of its own; the heap profile's region is allocated at
+  the open through the same provider.
+- **iocp-1201** (Windows completion ports): the Windows sockets are `SocketOps` of their own; a
+  posted read is the same op.
+
+### 8.7 Entity link sets (`docs/design/entity-link-sets.md`)
+
+That design numbers a face by how it came to be (the dial role slot 0, the port in row `k` of the
+listen list slot `k + 1`, the group in row `k` slot `32 + k`) and keeps the slot in the face's
+record (`crates/wz-capi-coop/src/engine/link_sets.rs` @ `pub(super) fn taken(row: usize) -> FaceLink {`,
+called from `engine/faces_added.rs` with the port's row). U3 changes what a face's link is, not
+how a face is numbered:
+
+- `accept_link` hands the accepted link with its port's row, as the listener's accept does now, so
+  `taken(port)` reads the same row; a port that breaks renumbers none.
+- A group's face and its slot are D2's (`SetLink::Group`), untouched here.
+- The write filter per link (`write-filter-scope`, part B) decides above the link, in the engine's
+  fan-out (`engine/filter_scope.rs`), and a send reaches the face's link through the same handle as
+  before; U3 changes neither.
+- S10's endpoint view does not take part in resolving a configured id to a slot: an id names a row
+  of the listen list or of the groups, never a text, so one reader of the text changes no slot.
+
+The tests of `crates/wz-capi-coop/src/engine/link_sets.rs` and `src/tests/link_sets.rs` are kept
+unchanged and pass at each step.
+
+### 8.8 Acceptance
+
+Judged on the finished replacement (L1 to L7, T1 to T5), not step by step:
+
+1. **api** (`pico-api-coop-nostd`): the link work (8.1's first two rows, and their successors
+   `link_body`, `link_region`, `erased_socket`, `posix::net`'s unicast part) at most 9,000 B;
+   the text job at most 12,600 B; the image at least 9,000 B under its base (the base the main
+   session reads U3's merge against).
+2. **client** (`pico-client-coop-nostd`): links at least 1,500 B lower, text not higher, the image
+   not larger.
+3. **Receive Ir**: the window harness of `docs/win-budget/ir-receive.md` (shipped nostd form) per
+   received message not above its base; the send count of a put not above its base.
+4. **No old path beside the new**: none of `UdpDriver`, `StreamDriver`, `FixedUdpDriver`,
+   `FixedStreamDriver`, `IpDriver`, `IpStack`, `UdpStack`, `AddedLink`, `Kinds`, `PlacesLink`,
+   `OwnedOpenSet`, `LinkSet`, `RxStore`, `TxStore`, `BufferSource`, `TxLender`, `LinkStores`,
+   `copied_receive`, `PicoEndpoint`, `locator_text::scheme_of` is left in the tree, and the twin's
+   symbols name none; one `impl SessionDatagramLink` and one `impl BoxedLinkDriver` of a unicast
+   link on the cooperative path (`LinkBody`), besides the group's driver (D2) and the P5 edges of
+   section 2.2.
+5. **Contract**: the twin's and pico preset's wire bytes unchanged (the drivers' and the stacks'
+   tests, the pico interop lanes); `tx-stream-owed` stays the one switch of owed writes, off in the
+   pico preset as now.

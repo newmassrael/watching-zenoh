@@ -863,7 +863,9 @@ pub struct ArenaBytes {
 }
 
 impl ArenaBytes {
-    /// The bytes, where their block holds them.
+    /// The bytes, where their block holds them. Out of line: every reader of a key's text reads it
+    /// here, and the store's bounds read inlined at each was a copy of them.
+    #[inline(never)]
     pub fn as_bytes(&self) -> &[u8] {
         if self.at == NIL {
             return &[];

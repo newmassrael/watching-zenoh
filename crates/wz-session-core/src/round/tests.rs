@@ -2,7 +2,6 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 use super::*;
-use crate::bounded::ARENA_ALIGN;
 use crate::plane_lock::StdLocks;
 use crate::session_tables::{Absent, Present};
 use crate::wire_id::RequestId;
@@ -62,6 +61,7 @@ impl SampleCall for Call {
             ColumnOut::Held(at) => format!("held {at}"),
             ColumnOut::Miss { nb, .. } => format!("miss {nb}"),
             ColumnOut::Ask(ask) => format!("ask {}", ask.tag),
+            ColumnOut::Job(job) => format!("job {job:?}"),
         };
         self.log.note(format!("{} {out}", self.row));
     }
@@ -223,19 +223,23 @@ impl RoundCalls for KeptOnUse {
     type TablePolicy = crate::bounded::OnUse;
 }
 
-/// One block of an arena's memory, aligned as an arena's spans start.
-#[derive(Clone, Copy)]
-#[repr(C, align(16))]
-struct Block([u8; ARENA_ALIGN]);
-
-/// A round of a few records, placed with its tables in an arena over memory the test process
-/// leaks, so the memory outlives the round, which its owner drops.
+/// A round of a few records, placed with its tables in memory the test process leaks, so the
+/// memory outlives the round, which its owner drops.
 pub(crate) fn round<C: RoundCalls<TablePolicy = Lent>>() -> Placed<Round<C>> {
     round_of(4, 4)
 }
 
+/// A place for one `T` the test process leaks, holding no value.
+fn leaked_place<T>() -> NonNull<T> {
+    NonNull::from(std::boxed::Box::leak(std::boxed::Box::new(
+        MaybeUninit::<T>::uninit(),
+    )))
+    .cast::<T>()
+}
+
 /// A round of `records` records owing `callbacks` callbacks at most, each no more than the build's
-/// bound, as [`round`] makes one.
+/// bound, as [`round`] makes one: its tables over rows as a region keeps them, the round at a
+/// place of its own.
 fn round_of<C: RoundCalls<TablePolicy = Lent>>(
     records: usize,
     callbacks: usize,
@@ -245,58 +249,35 @@ fn round_of<C: RoundCalls<TablePolicy = Lent>>(
         callbacks: caps::DELIVERY_LANE_CALLBACKS.min(callbacks),
         longest_key: caps::MAX_KEYEXPR_BYTES,
     };
-    let bytes: usize = [
-        Arena::table_bytes::<Entry<C>>(counts.records),
-        Arena::table_bytes::<Owed<C>>(counts.callbacks),
-        Arena::table_bytes::<u8>(counts.key_bytes::<C::Form>()),
-        Arena::table_bytes::<Round<C>>(1),
-    ]
-    .into_iter()
-    .map(|bytes| bytes.expect("in the address space"))
-    .sum();
-    let blocks = bytes.div_ceil(ARENA_ALIGN).max(1);
-    let region: &'static mut [Block] = std::vec![Block([0; ARENA_ALIGN]); blocks].leak();
-    // SAFETY: the region is aligned to `ARENA_ALIGN`, as its blocks are, holds at least `bytes`
-    // bytes, and is leaked, so nothing else uses it and it outlives the round and its tables.
-    let mut arena = unsafe { Arena::over(NonNull::from(region).cast::<u8>(), bytes) };
-    let rows = RoundRows::lent(&mut arena, counts).expect("the arena has the rows");
-    Round::placed_over(&mut arena, rows).expect("the arena has the round")
+    // SAFETY: the rows and the round's place are leaked, holding no value, reached by the tables
+    // and the round alone, and never given back.
+    unsafe {
+        let rows = RoundRows::placed_in(leaked_place::<RoundRowPlaces<C>>(), counts);
+        Round::placed_at(leaked_place::<Round<C>>(), rows)
+    }
 }
 
-/// A round placed in its session's arena is built there whole: nothing owed and no datagram lent,
-/// beside the rows it reads. Turned red by a placed round whose fields are not all written, or one
-/// placed past what the arena has.
+/// A round placed at a place of its own is built there whole: nothing owed and no datagram lent.
+/// Turned red by a placed round whose fields are not all written, or one written elsewhere.
 #[test]
-fn a_round_placed_in_an_arena_is_built_there_whole() {
+fn a_round_placed_at_its_place_is_built_there_whole() {
     let counts = RoundRowCounts {
         records: caps::DELIVERY_LANE_EVENTS.min(4),
         callbacks: caps::DELIVERY_LANE_CALLBACKS.min(4),
         longest_key: caps::MAX_KEYEXPR_BYTES,
     };
-    let bytes: usize = [
-        Arena::table_bytes::<Entry<Kept>>(counts.records),
-        Arena::table_bytes::<Owed<Kept>>(counts.callbacks),
-        Arena::table_bytes::<u8>(counts.key_bytes::<<Kept as RoundCalls>::Form>()),
-        Arena::table_bytes::<Round<Kept>>(1),
-    ]
-    .into_iter()
-    .map(|bytes| bytes.expect("in the address space"))
-    .sum();
-    let blocks = bytes.div_ceil(ARENA_ALIGN).max(1);
-    let region: &'static mut [Block] = std::vec![Block([0; ARENA_ALIGN]); blocks].leak();
-    let base = NonNull::from(region).cast::<u8>();
-    // SAFETY: the region is aligned to `ARENA_ALIGN`, as its blocks are, holds at least `bytes`
-    // bytes, and is leaked, so nothing else uses it and it outlives the round and its rows.
-    let mut arena = unsafe { Arena::over(base, bytes) };
-    let rows = RoundRows::lent(&mut arena, counts).expect("the arena has the rows");
-    let round = Round::<Kept>::placed_over(&mut arena, rows).expect("the arena has the round");
+    let at = leaked_place::<Round<Kept>>();
+    // SAFETY: as `round_of`'s.
+    let round = unsafe {
+        let rows = RoundRows::placed_in(leaked_place::<RoundRowPlaces<Kept>>(), counts);
+        Round::placed_at(at, rows)
+    };
     assert!(!round.owes(), "nothing owed");
     assert!(!round.lends_a_datagram(), "no datagram lent");
-    let start = base.as_ptr() as usize;
-    let at = core::ptr::from_ref::<Round<Kept>>(&round) as usize;
-    assert!(
-        (start..start + bytes).contains(&at),
-        "the round lies in the session's arena"
+    assert_eq!(
+        core::ptr::from_ref::<Round<Kept>>(&round),
+        at.as_ptr().cast_const(),
+        "the round lies at its place"
     );
 }
 
@@ -1631,8 +1612,8 @@ fn a_given_back_group_buffer_is_kept_while_a_record_reads_in_it() {
 }
 
 /// A round of `records` records owing `callbacks` callbacks at most, each no more than the
-/// build's bound, whose tables take their rows at its first record; the round itself is placed in
-/// an arena over memory the test process leaks.
+/// build's bound, whose tables take their rows at its first record; the round itself is placed at
+/// a place the test process leaks.
 fn counted_round<C: RoundCalls<TablePolicy = crate::bounded::OnUse>>(
     records: usize,
     callbacks: usize,
@@ -1642,14 +1623,8 @@ fn counted_round<C: RoundCalls<TablePolicy = crate::bounded::OnUse>>(
         callbacks: caps::DELIVERY_LANE_CALLBACKS.min(callbacks),
         longest_key: caps::MAX_KEYEXPR_BYTES,
     };
-    let bytes = Arena::table_bytes::<Round<C>>(1).expect("in the address space");
-    let blocks = bytes.div_ceil(ARENA_ALIGN).max(1);
-    let region: &'static mut [Block] = std::vec![Block([0; ARENA_ALIGN]); blocks].leak();
-    // SAFETY: the region is aligned to `ARENA_ALIGN`, as its blocks are, holds `blocks` whole
-    // blocks, and is leaked, so nothing else uses it and it outlives the round.
-    let mut arena =
-        unsafe { Arena::over(NonNull::from(region).cast::<u8>(), blocks * ARENA_ALIGN) };
-    Round::placed_over(&mut arena, RoundRows::counted(counts)).expect("the arena has the round")
+    // SAFETY: the place is leaked, holding no value, reached by the round alone, never given back.
+    unsafe { Round::placed_at(leaked_place::<Round<C>>(), RoundRows::counted(counts)) }
 }
 
 /// Whether the round's records and its callbacks have taken their rows.

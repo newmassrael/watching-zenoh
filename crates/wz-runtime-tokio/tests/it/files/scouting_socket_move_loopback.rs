@@ -79,7 +79,7 @@ use wz_codecs::wire_const;
 use wz_runtime_tokio::policy::MulticastLoopback;
 use wz_runtime_tokio::runtime_impl::TokioTime;
 use wz_runtime_tokio::scouting_glue::{
-    drive_scouting_until_resolved, new_scouting_engine, ScoutOutcome, ScoutingActions,
+    drive_scouting_until_resolved, HelloList, ScoutOutcome, ScoutWindow,
 };
 use wz_runtime_tokio::scouting_responder::{serve, ResponderStep, ScoutingResponder};
 use wz_runtime_tokio::{McastSocketConfig, UdpDriver};
@@ -208,7 +208,7 @@ async fn discover(scout: (Ipv4Addr, u16), resp: (Ipv4Addr, u16)) -> ScoutOutcome
     let mut scout_driver = UdpDriver::bind_multicast_tx(scout.0, scout.1, loopback_on())
         .await
         .expect("bind the scouting sender");
-    let actions = ScoutingActions::new(ScoutParams {
+    let mut window = ScoutWindow::new(ScoutParams {
         what: WHAT_ROUTER | WHAT_PEER,
         zid: Some(
             wz_session_core::session_zid::SessionZid::new(SCOUT_ZID)
@@ -217,12 +217,12 @@ async fn discover(scout: (Ipv4Addr, u16), resp: (Ipv4Addr, u16)) -> ScoutOutcome
         timeout_ms: 500,
         exit_on_first: true,
     });
-    let mut engine = new_scouting_engine(&actions);
+    let mut hellos = HelloList::new();
     let clock = TokioTime::new();
     let scouting = drive_scouting_until_resolved(
         &mut scout_driver,
-        &actions,
-        &mut engine,
+        &mut window,
+        &mut hellos,
         &clock,
         Some(SCOUT_ITER_CAP),
         50,

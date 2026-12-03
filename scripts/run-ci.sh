@@ -13471,7 +13471,7 @@ layer_c1cs_capability_cost() {
 # (crates/.cargo/capi-nostd.toml), the ship rule, the build helper (wz_cdylib_build::emit_pico_library)
 # and the presets, resolved into one cargo command by scripts/lib/capi_library_build.py. The fixture
 # examples/pinned-library is such a repository, its own workspace and lock. This lane builds it and
-# wz's own library from the release profile (configs/profiles/host-peer-ext.conf) for the host, each
+# wz's own library from the release profile (configs/profiles/host-peer-ext-admin.conf) for the host, each
 # by the command capi_library_build.py prints (`--locked`), and holds the two to the same exports,
 # imports and needed libraries and to texts equal up to their names' difference, and each, stripped as
 # the Linux package ships it, to shipped_names.py (`pinned_library_gate.py --run`). Then it builds the
@@ -13489,10 +13489,10 @@ layer_c1pl_pinned_library() {
     _runci_legs_open C1pl || return 1
     # The presets are resolved by the pinned Kconfig interpreter.
     _runci_leg kconfig -- bash scripts/provision-kconfiglib.sh
-    _runci_leg run --after kconfig -- python3 scripts/lib/pinned_library_gate.py --run "$host" configs/profiles/host-peer-ext.conf
+    _runci_leg run --after kconfig -- python3 scripts/lib/pinned_library_gate.py --run "$host" configs/profiles/host-peer-ext-admin.conf
     # After the path pin's run: both build wz's own library in one target directory, which the second
     # finds built.
-    _runci_leg run-git --after run -- env CARGO_NET_GIT_FETCH_WITH_CLI=true python3 scripts/lib/pinned_library_gate.py --run-git "$host" configs/profiles/host-peer-ext.conf
+    _runci_leg run-git --after run -- env CARGO_NET_GIT_FETCH_WITH_CLI=true python3 scripts/lib/pinned_library_gate.py --run-git "$host" configs/profiles/host-peer-ext-admin.conf
     _runci_legs_close
 }
 
@@ -13733,7 +13733,7 @@ layer_c1co_pico_client_dials_a_listener() {
 #   1. kconfig     the pinned Kconfig interpreter, which the next leg resolves the profile with
 #                  (idempotent, hash-pinned), as Layer C1st provisions it.
 #   2. pico-profile  `wz-capi-pico` built from the profile the Windows package is built from
-#                  (`configs/profiles/host-peer-ext.conf`, resolved by `wz_config.py` on the
+#                  (`configs/profiles/host-peer-ext-admin.conf`, resolved by `wz_config.py` on the
 #                  engine it chooses, the cooperative one), its unit tests and every integration
 #                  test target that build compiles: the doors, the layouts and the sessions over
 #                  the loopback of a 32-bit process.
@@ -13805,16 +13805,16 @@ _c1p32_pico_profile_tests() {
     local target="$1" resolved
     local -a args=()
     if ! resolved="$(python3 scripts/lib/wz_config.py --resolve-features pico \
-        configs/profiles/host-peer-ext.conf)"; then
-        echo "  C1p32 FAIL: profile host-peer-ext did not resolve" >&2
+        configs/profiles/host-peer-ext-admin.conf)"; then
+        echo "  C1p32 FAIL: profile host-peer-ext-admin did not resolve" >&2
         return 1
     fi
     read -r -a args <<<"$resolved"
-    _runci_guarded_test "C1p32 pico host-peer-ext (the profile's engine)" + \
+    _runci_guarded_test "C1p32 pico host-peer-ext-admin (the profile's engine)" + \
         cargo test -p wz-capi-pico --target "$target" "${args[@]}" --tests --no-fail-fast || return 1
     # `--tests` leaves out the merged executable `it`, which requires the pools' door
     # (`crates/wz-capi-pico/Cargo.toml`): the profile's build runs it with the door.
-    _runci_guarded_test "C1p32 pico host-peer-ext it (the profile's engine)" + \
+    _runci_guarded_test "C1p32 pico host-peer-ext-admin it (the profile's engine)" + \
         cargo test -p wz-capi-pico --target "$target" "${args[@]}" --features object-pool \
         --test it --no-fail-fast
 }
@@ -13837,7 +13837,7 @@ _c1p32_pico_profile_tests() {
 # allocations a Rust test cannot see.
 #
 # The build measured is the release library's: the cargo arguments and the limits of the profile
-# the Windows package is built from (configs/profiles/host-peer-ext.conf), resolved as the packager
+# the Windows package is built from (configs/profiles/host-peer-ext-admin.conf), resolved as the packager
 # resolves them (`wz_config.py --resolve-features`, `--resolve-env`), so the lane holds what is
 # shipped and no list here can drift from it. A family whose capability the build lacks prints
 # `not-built`, which the gate reads as NOT-MEASURED and the lane fails on: a family the release has
@@ -13846,7 +13846,7 @@ _c1p32_pico_profile_tests() {
 # leg ledger: the gate's own fixtures do not wait on the build, and the reading is judged only after
 # both passed.
 layer_c1nh_no_heap_after_open() {
-    local profile="configs/profiles/host-peer-ext.conf" resolved
+    local profile="configs/profiles/host-peer-ext-admin.conf" resolved
     local -a args=() limit_env=()
     # The profile is read by the one pinned Kconfig interpreter, provisioned as Layer C1p32 does.
     bash scripts/provision-kconfiglib.sh || return 1
@@ -13860,6 +13860,13 @@ layer_c1nh_no_heap_after_open() {
     mapfile -t build_lines <<<"$resolved"
     read -r -a args <<<"${build_lines[0]}"
     limit_env=("${build_lines[@]:1}")
+    # The table holds the release's form, whose tables take their memory at the open: a profile
+    # that resolved to the on-use form (it lost its `at-open` line over the zenoh-pico defconfig)
+    # fails here by name, before its build is read against the wrong form's table.
+    if ! python3 scripts/lib/no_heap_ratchet_gate.py --release-form="${build_lines[0]}"; then
+        echo "  C1nh FAIL: profile $profile resolved to the on-use form" >&2
+        return 1
+    fi
     local reading="$WZ_ARTIFACTS/target/no-heap/reading.txt"
     mkdir -p "${reading%/*}" || return 1
     rm -f "$reading"
@@ -20893,7 +20900,7 @@ _g6_libclang_record() {
 # scripts and proc macros, which it cannot cache, are compiled and linked
 # once per triple, at the same time as the other triples' builds.
 
-# Every step of Layer G (G.1 ... G.17) for one target triple, with the
+# Every step of Layer G (G.1 ... G.18) for one target triple, with the
 # triple's verdict as the return code. A step runs whatever an earlier step
 # found (`fail=1`), so one red step does not hide the rest of the triple.
 # The caller sets `CARGO_TARGET_DIR` to the triple's own directory.
@@ -21312,6 +21319,30 @@ _layer_g_target() {
         echo "  G.17 wz-runtime-zephyr $t OK"
     else
         echo "  G.17 wz-runtime-zephyr $t FAIL" >&2
+        fail=1
+    fi
+    # G.18 the session core as the pico C ABI image builds it, on every Phase W triple: the
+    # features cargo resolves for wz-session-core from the image's own manifest
+    # (deploy/zephyr-capi-pico) for this triple, read here so a change to the image's
+    # selection moves the build with it. The image's keepalive reads and clears a link's spoke
+    # bit in one swap, which a core without compare-and-swap (thumbv6m) has only through
+    # portable-atomic: G.12 and G.13 name no keepalive, so a read-modify-write on core's
+    # atomics there was red only in the image. A resolution that names no feature is a FAIL,
+    # as a build of the crate's defaults would not be the image's.
+    local _pico_core
+    _pico_core="$(cargo tree --manifest-path deploy/zephyr-capi-pico/rust/Cargo.toml \
+        --target "$t" -i wz-session-core --edges normal --depth 0 --format '{f}' \
+        --prefix none 2>/dev/null)" || _pico_core=""
+    _pico_core="${_pico_core%%$'\n'*}"
+    if [[ -z "$_pico_core" || ! "$_pico_core" =~ ^[a-z0-9_,-]+$ ]]; then
+        echo "  G.18 pico image session core $t FAIL: cargo resolved no feature of" \
+            "wz-session-core for deploy/zephyr-capi-pico (read '${_pico_core}')" >&2
+        fail=1
+    elif (cd crates && cargo build -p wz-session-core \
+        --target "$t" --no-default-features --features "$_pico_core" --quiet); then
+        echo "  G.18 pico image session core $t OK"
+    else
+        echo "  G.18 pico image session core $t FAIL" >&2
         fail=1
     fi
     return "$fail"

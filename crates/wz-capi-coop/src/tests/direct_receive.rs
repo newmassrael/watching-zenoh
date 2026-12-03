@@ -160,8 +160,11 @@ fn a_query_is_handed_to_its_queryables_by_the_read_with_the_session_free() {
                                 .upgrade()
                                 .is_some_and(|engine| engine.session_is_free());
                             seen.lock().unwrap().push((which, free));
-                            out.reply_keyed(query.keyexpr(), b"r")
-                                .expect("a reply on the query's own key");
+                            out.send(wz_session_core::query_sink::AnswerParts::keyed(
+                                query.keyexpr(),
+                                b"r",
+                            ))
+                            .expect("a reply on the query's own key");
                         }),
                     },
                 )
@@ -233,8 +236,11 @@ fn one_hand_off_hands_each_kind_of_record_to_its_own_plane() {
                     allowed_origin: Locality::Remote,
                     sink: QueryableSink::shared(move |query, out, _holder| {
                         asked.fetch_add(1, Ordering::Relaxed);
-                        out.reply_keyed(query.keyexpr(), b"q")
-                            .expect("a reply on the query's own key");
+                        out.send(wz_session_core::query_sink::AnswerParts::keyed(
+                            query.keyexpr(),
+                            b"q",
+                        ))
+                        .expect("a reply on the query's own key");
                     }),
                 },
             )
@@ -2076,12 +2082,11 @@ fn the_dial_roles_row_lies_where_the_faces_table_does() {
     });
 }
 
-/// A read takes the read slot of the face it turns once, and holds it across its wait, exactly
-/// where its table is the dial role's one row and no group is joined; elsewhere it tries the slot
-/// before the wait, lets it go so a read on another thread may turn a row this one does not, and
-/// takes it again to turn it. Turned red by a client read that lets its slot go before its wait
-/// (two tries a read), or by a read of a build that takes faces holding its slot across the wait
-/// (one), the choice `CoopEngine::pump` makes by the build (`crate::arena::TAKES_FACES`).
+/// A read takes the read slot of the face it turns once, in the reader's seat: across its wait
+/// where its table is the dial role's one row and no group is joined, and for the face's turn
+/// elsewhere, no read on another thread ever holding it. Turned red by a read that takes the slot
+/// before its wait and again for its turn (two takes a read), as a read did while another could
+/// read beside it.
 #[cfg(not(wz_round))]
 #[test]
 fn a_read_holds_its_slot_across_its_wait_exactly_where_one_row_is_read() {
@@ -2095,14 +2100,13 @@ fn a_read_holds_its_slot_across_its_wait_exactly_where_one_row_is_read() {
             1,
             "CONTROL: the dial role's face is the one face a read turns"
         );
-        let tries = if crate::arena::TAKES_FACES { 2 } else { 1 };
         for read in 1..=3 {
             let before = engine.takes.read_slot_takes.load(Ordering::SeqCst);
             let _ = SessionDrive::read(&*engine, false);
             assert_eq!(
                 engine.takes.read_slot_takes.load(Ordering::SeqCst) - before,
-                tries,
-                "read {read} tries the slot as the build's table asks"
+                1,
+                "read {read} takes the slot once"
             );
         }
     });

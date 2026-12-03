@@ -218,7 +218,14 @@ compiler reads a source file:
 3. every file of the SCE-generated directory a package includes, by the spelling of its includes,
    `<package directory>/../../out/<package>/<file>`: a remap compares leading path components as
    the compiler sees them, `..` included, so only that spelling matches (3.1.1);
-4. then the broad prefixes, in the order `mappings` proves, for what no file entry names (a build
+4. every file a module names by its `path` attribute, by that path joined to the directory of each
+   spelling of the file naming it, and below it the files of its own module tree: the compiler
+   joins the attribute without folding `..` (on Windows reading its `/` as `\`), so the split
+   form's additional library, which compiles the core's door files by
+   `#[path = "../../wz-capi-pico/src/<file>"]`, reads them as
+   `wz-capi-pico-ext/src/../../wz-capi-pico/src/<file>`, a spelling of neither package; each maps
+   to the name the core's own entry gives the file;
+5. then the broad prefixes, in the order `mappings` proves, for what no file entry names (a build
    script's `OUT_DIR`, a file added after the list was made): the checkout, the artifact root, the
    target directory, the cargo home and the toolchain's virtual root `/rustc/<commit>`.
 
@@ -280,7 +287,10 @@ UTF-16LE and refuses:
   longer list);
 - any source path left: a drive or home prefix, `registry/src`, `git/checkouts`, `crates/`,
   `scripts/`, `out/`, a file name ending `.rs`, `.py` or `.ld`, except the toolchain's library
-  sources under the neutral name (3.2);
+  sources under the neutral name (3.2) and the published crates its standard library is built from
+  under `/rust/deps/<crate>-<version>/`, the root the toolchain's own build maps them to: the
+  prebuilt standard library carries them into a library with `std` (the panic hook's backtrace
+  holds `rustc-demangle`'s on Windows) and no flag of this build reaches them;
 - any configured internal name: by default the package names of the library's graph in both
   spellings (`cargo metadata`), except the library's own name, plus the names of a file the caller
   passes (a product lists its own);
@@ -311,7 +321,7 @@ contract name of wz's own doors (owner, Q5), and the header's prose keeps naming
 | String | What it is | Class |
 |---|---|---|
 | `wz_capi_pico.dll`, `wz_capi_pico.pdb` | the library's file name in the export directory and the CodeView record | the library's own name; follows `--library` (section 4) |
-| limit names (`MAX_QUERIERS`, `PICO_LEASE_MS`, ...), policy names (`tx-expiry-keeps-session`, ...), `status-only`, `last-value` | the tables the configuration reader matches a document's keys and values against | public: the configuration document's contract (`deploy/wz-config.toml`, `deploy/wz-config.schema.json`, shipped in the package) |
+| limit names (`MAX_QUERIERS`, `PICO_LEASE_MS`, ...), policy names (`tx-expiry-keeps-session`, ...), `status-only`, `last-value` | the tables the configuration reader matches a document's keys and values against | public: the configuration document's contract (`deploy/wz-config.toml`, `deploy/wz-config.schema.json`, shipped in the package as `config/config.schema.json`) |
 | `wz-session-unicast`, `wz-session-multicast`, `wz-unicast-link`, `wz-multicast-peer`, `wz-peer-connection`, `wz-app-link`, `wz-reassembly-slot`, `wz-replay-round`, `wz-replay-serving`, `wz-stream-activation`, `wz-clock-quality`, `wz-scouting`, `wz-supervision` | the `_sessionid` the engine crates give each SCE machine (`sce_rust_runtime::session_id!`, e.g. `crates/wz-session-core/src/drive.rs` 3595), an SCXML Nmtoken the machine keeps and no door of the C ABI returns | internal: the names of the engine's machines |
 
 The internal ones are renamed in the engine crates to ids that say the machine's role without the

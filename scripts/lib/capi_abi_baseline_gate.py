@@ -7,9 +7,10 @@ registered the debt this gate answers.
 Design: docs/design/capi-abi-baseline.md. What a C program compiled against the shipped headers
 depends on -- the prototypes of the functions it calls, the layouts of the types it allocates or
 passes, the values it compiles in -- is read from DWARF of a probe object: the shipped headers
-(zenoh-pico.h through the config.h of the library's arm, and zext.h) compiled by each target's C
-compiler with -g. No fact is parsed out of header text, because a header's layout is not in its
-text: it is a compiler's reading of the text for one data model.
+(zenoh-pico.h through the config.h of the library's arm, and zext.h with the zext/ headers it
+includes) compiled by each target's C compiler with -g. No fact is parsed out of header text,
+because a header's layout is not in its text: it is a compiler's reading of the text for one data
+model.
 
     --check              compare every arm and target with its baseline, and read each arm's C++
                          linkage (also with no argument)
@@ -31,7 +32,10 @@ allocates the public type allocates it too. A pointer freezes only its pointee's
 ## What may change (design section 4)
 
 ADDITIONS: a new function, type or macro; an enumerator added to an enum the baseline lists as
-open; a member appended to a sized struct (its first member, at offset 0, is struct_size).
+open; a member appended to a sized struct (its first member, at offset 0, is struct_size); the
+interface minor (ZEXT_INTERFACE_MINOR) raised, which zext/version.h moves when a function or a
+field is added (its major moves when one changes meaning or goes, so a change of the major is a
+break).
 BREAKS: everything else that differs.
 
 --write refuses additions unless WZ_CAPI_PICO_ABI_REVISION has moved past the revision the baseline
@@ -57,13 +61,19 @@ notations, so without the pinned compiler that judgement is deferred.
 A frozen ABI holds what a program can link. A function the headers declared and the arm never
 exported was never linkable, so a frozen baseline may lose it when all three of these hold, which
 --write checks and --check checks again in a committed baseline:
-  1. every break is a function's removal: no type, prototype, member, enumerator or macro changed;
-  2. zext.h still declares each removed function, only under #if blocks that name capability macros
+  1. every break is a function's removal, or the removal of a type whose name is not public (no
+     z_, zp_ or zext_ prefix) and which left the population with those functions: no public type,
+     prototype, member, enumerator or macro changed, so nothing that is still declared held such
+     a type by value and only the removed functions can have brought it in. A public type that
+     goes, or any type whose definition changes, is still a break;
+  2. the extension headers (zext.h and the zext/ headers it includes) still declare each removed
+     function, only under #if blocks of the file that declares it that name capability macros
      (WZ_FEATURE_*, Z_FEATURE_*) and nothing else, and the arm's own config.h turns them off: the
-     declaration is not in zext.h preprocessed with that config.h for that target;
+     declaration is not in those headers preprocessed with that config.h for that target;
   3. --reason names why.
 The change is recorded in the baseline's changes as {"erratum": ERRATUM, "functions": [...]} with its
-reason. Any other break of a frozen baseline is refused as before.
+reason, and "types": [...] when types left with the functions. Any other break of a frozen baseline
+is refused as before.
 
 ## C++ linkage (design section 7)
 
@@ -91,6 +101,7 @@ import tempfile
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts" / "lib"))
 from artifact_root import artifact  # noqa: E402
+import drop_in_header_gate as dig  # noqa: E402  the one list of the extension headers
 
 PICO_INCLUDE = ROOT / "vendor" / "zenoh-pico" / "include"
 EXT_INCLUDE = ROOT / "crates" / "wz-capi-core" / "include"
@@ -162,6 +173,12 @@ NOTATION_1 = "notation_1"
 NOTATION_CHANGE = "format 2: notation"
 ERRATUM = "declared, never exported by this arm"
 REMOVED_RE = re.compile(r"function (\S+) removed")
+TYPE_REMOVED_RE = re.compile(r"type ([^:]+) removed")
+#: The interface version of zext.h's doors, which zext/version.h states above its two macros: "The
+#: major version moves when a function or a field changes meaning or goes, the minor when one is added".
+#: So a raised minor is an addition, and a lowered one, as any change of the major, is a break.
+INTERFACE_MINOR = "ZEXT_INTERFACE_MINOR"
+INT_MACRO_RE = re.compile(r"= (\d+)")
 ERRATUM_MARK = "wz_abi_erratum_"
 CAPABILITY_MACRO_RE = re.compile(r"(?:WZ|Z)_FEATURE_\w+")
 
@@ -178,8 +195,11 @@ class Unjudged(Exception):
 # Arms
 
 def arms() -> dict[str, dict]:
-    """Each pico-ABI arm the package script can build: its rendered config.h and the capabilities
-    it turns on."""
+    """Each pico-ABI arm the package script can build: its config.h rendered for the platform of
+    each target (`headers`, by target), and the capabilities it turns on. A header is the one a
+    program on that platform compiles against: a switch zenoh-pico's port there has not is 0 in it
+    (`wz_config.pico_config_header`), so one arm's headers can differ by target, as the Windows
+    one states 0 the serial and raw Ethernet links zenoh-pico's Windows port has not."""
     import pico_windows_package as pk
     import wz_config
 
@@ -193,7 +213,9 @@ def arms() -> dict[str, dict]:
     for option, name in names:
         try:
             build = pk.resolve_build(decl, option, name)
-            out[name] = {"header": pk.arm_header(decl, build["features"], build["env"]),
+            out[name] = {"headers": {target: pk.arm_header(decl, build["features"], build["env"],
+                                                           spec["catalogue"])
+                                     for target, spec in TARGETS.items()},
                          "on": set(build["features"]) & set(decl["caps"])}
         except pk.Refusal as err:
             raise Refusal(f"arm {name} does not resolve: {err}") from err
@@ -663,62 +685,89 @@ def capability_condition(condition: str) -> bool:
     return bool(names) and all(CAPABILITY_MACRO_RE.fullmatch(n) for n in names)
 
 
-def guard_proof(header: str, names: list[str], preprocess) -> dict[str, str | None]:
-    """For each function in 'names': None when 'header' declares it only under capability guards
-    that 'preprocess' (the header's text preprocessed as one arm and target read it) turns off;
-    otherwise why not. A marker line is put before each declaration, so the preprocessor itself
-    says whether the declaration is in the arm's reading."""
-    lines = header.splitlines()
-    code = code_of(lines)
+def guard_proof(headers: dict[str, str], names: list[str], preprocess) -> dict[str, str | None]:
+    """For each function in 'names': None when the file of 'headers' (each header's text by its
+    path under the include directory) that declares it declares it only under capability guards
+    that 'preprocess' (the headers, as marked, preprocessed as one arm and target read them) turns
+    off; otherwise why not. A marker line is put before each declaration, in the file that holds
+    it, so the preprocessor itself says whether the declaration is in the arm's reading."""
+    codes = {path: code_of(text.splitlines()) for path, text in headers.items()}
     proof: dict[str, str | None] = {}
-    marks: dict[int, str] = {}
+    marks: dict[str, dict[int, str]] = {}
     for name in names:
-        at = next((i for i, c in enumerate(code) if not c.lstrip().startswith("#")
-                   and re.search(rf"\b{re.escape(name)}\s*\(", c)), None)
-        if at is None:
+        found = next(((path, i) for path, code in codes.items() for i, c in enumerate(code)
+                      if not c.lstrip().startswith("#") and re.search(rf"\b{re.escape(name)}\s*\(", c)),
+                     None)
+        if found is None:
             proof[name] = "the headers declare no such function"
             continue
-        conditions = enclosing_conditions(code, at)
+        path, at = found
+        conditions = enclosing_conditions(codes[path], at)
         other = [c for c in conditions if not capability_condition(c)]
         if not conditions:
             proof[name] = "declared under no guard"
         elif other:
             proof[name] = f"declared under #if {other[0]}, which names more than capability macros"
         else:
-            marks[at] = name
+            marks.setdefault(path, {})[at] = name
     if marks:
-        marked = []
-        for i, line in enumerate(lines):
-            if i in marks:
-                marked.append(ERRATUM_MARK + marks[i])
-            marked.append(line)
-        seen = set(re.findall(ERRATUM_MARK + r"(\w+)", preprocess("\n".join(marked) + "\n")))
-        for at, name in marks.items():
-            proof[name] = (f"the arm's config.h turns its guard on: "
-                           f"{' && '.join(enclosing_conditions(code, at))}" if name in seen else None)
+        marked = {}
+        for path, text in headers.items():
+            at_names = marks.get(path)
+            if not at_names:
+                marked[path] = text
+                continue
+            lines = []
+            for i, line in enumerate(text.splitlines()):
+                if i in at_names:
+                    lines.append(ERRATUM_MARK + at_names[i])
+                lines.append(line)
+            marked[path] = "\n".join(lines) + "\n"
+        seen = set(re.findall(ERRATUM_MARK + r"(\w+)", preprocess(marked)))
+        for path, at_names in marks.items():
+            for at, name in at_names.items():
+                proof[name] = (f"the arm's config.h turns its guard on: "
+                               f"{' && '.join(enclosing_conditions(codes[path], at))}"
+                               if name in seen else None)
     return proof
+
+
+def ext_headers() -> dict[str, str]:
+    """The text of each extension header a program includes, by its path under EXT_INCLUDE: zext.h
+    and the zext/ headers it includes (drop_in_header_gate.ext_headers)."""
+    return {p.relative_to(EXT_INCLUDE).as_posix(): p.read_text(encoding="utf-8")
+            for p in dig.ext_headers(EXT_INCLUDE / "zext.h")}
 
 
 def preprocessed(work: pathlib.Path, target_flags: list[str], flags: list[str]) -> str:
     return run([ZIG, "cc", *target_flags, "-E", "-P", *flags, "probe_head.c"], work)
 
 
+def write_tree(root: pathlib.Path, files: dict[str, str]) -> None:
+    """Each of 'files' (text by relative path) written under 'root'."""
+    for rel, text in files.items():
+        dest = root / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(text, encoding="utf-8")
+
+
 def guard_prover(arm_header: str, target: str, why_not: str | None):
-    """The guard proof of the shipped zext.h for one arm and target: the arm's config.h and the
-    target's platform, as the probe reads them, with the marked copy of zext.h ahead of the shipped
-    one on the include path. Without the pinned compiler it raises Unjudged."""
+    """The guard proof of the shipped extension headers for one arm and target: the arm's config.h
+    and the target's platform, as the probe reads them, with the marked copies of zext.h and of the
+    zext/ headers ahead of the shipped ones on the include path, so each include among them
+    resolves to a marked copy. Without the pinned compiler it raises Unjudged."""
     def prove(names: list[str]) -> dict[str, str | None]:
         if why_not:
             raise Unjudged(why_not)
 
-        def preprocess(marked: str) -> str:
+        def preprocess(marked: dict[str, str]) -> str:
             with tempfile.TemporaryDirectory() as tmp:
                 work = pathlib.Path(tmp)
                 includes, _ = stage(work, arm_header, target)
-                (work / "overlay" / "zext.h").write_text(marked, encoding="utf-8")
+                write_tree(work / "overlay", marked)
                 return preprocessed(work, TARGETS[target]["flags"], ["-std=gnu11", *includes])
 
-        return guard_proof((EXT_INCLUDE / "zext.h").read_text(encoding="utf-8"), names, preprocess)
+        return guard_proof(ext_headers(), names, preprocess)
     return prove
 
 
@@ -829,6 +878,14 @@ def grown(old: str, new: str, name: str, open_enums: set[str]) -> bool:
     return sized and len(pn[2]) > len(po[2]) and pn[2][:len(po[2])] == po[2]
 
 
+def minor_raised(kind: str, name: str, old: str, new: str) -> bool:
+    """Whether 'new' is the interface minor raised past 'old' (INTERFACE_MINOR)."""
+    if kind != "macros" or name != INTERFACE_MINOR:
+        return False
+    o, n = INT_MACRO_RE.fullmatch(old), INT_MACRO_RE.fullmatch(new)
+    return bool(o and n) and int(n.group(1)) > int(o.group(1))
+
+
 def classify(old: dict, new: dict, open_enums: set[str]) -> tuple[list[str], list[str]]:
     """(additions, breaks) from old facts to new."""
     adds, breaks = [], []
@@ -841,7 +898,9 @@ def classify(old: dict, new: dict, open_enums: set[str]) -> tuple[list[str], lis
                 adds.append(f"{kind[:-1]} {name} added")
             elif o[name] != n[name]:
                 line = f"{kind[:-1]} {name}: {o[name]} -> {n[name]}"
-                (adds if grown(o[name], n[name], name, open_enums) else breaks).append(line)
+                added = (grown(o[name], n[name], name, open_enums)
+                         or minor_raised(kind, name, o[name], n[name]))
+                (adds if added else breaks).append(line)
     return adds, breaks
 
 
@@ -875,24 +934,43 @@ def in_notation(base: dict, facts: dict) -> dict:
     raise Refusal(f"a baseline of format {version}, which this gate does not read")
 
 
-def erratum_of(breaks: list[str], reason: str | None, prove) -> tuple[list[str], str]:
-    """The functions a frozen baseline drops as an erratum (section An erratum), or no function
-    and why the breaks are not one. 'prove' maps the removed functions to their guard proof."""
-    others = [b for b in breaks if not REMOVED_RE.fullmatch(b)]
+def public_type(key: str) -> bool:
+    """Whether a type's key names a public type: its name, without its struct, union or enum
+    keyword and the <> of a type keyed by its typedef, has a public prefix."""
+    name = re.sub(r"^(?:struct|union|enum) ", "", key)
+    return name.removeprefix("<").removesuffix(">").startswith(FN_PREFIXES)
+
+
+def erratum_of(breaks: list[str], reason: str | None,
+               prove) -> tuple[list[str], list[str], str]:
+    """The functions a frozen baseline drops as an erratum (section An erratum), the non-public
+    types that left the population with them, or neither and why the breaks are not one. 'prove'
+    maps the removed functions to their guard proof."""
+    names, held, others = [], [], []
+    for b in breaks:
+        function, held_type = REMOVED_RE.fullmatch(b), TYPE_REMOVED_RE.fullmatch(b)
+        if function:
+            names.append(function.group(1))
+        elif held_type and not public_type(held_type.group(1)):
+            held.append(held_type.group(1))
+        else:
+            others.append(b)
     if others:
-        return [], f"a change other than a function's removal: {others[0]}"
-    names = [REMOVED_RE.fullmatch(b).group(1) for b in breaks]
+        return [], [], ("a change other than a function's removal or a non-public type leaving "
+                        f"with it: {others[0]}")
+    if not names:
+        return [], [], f"a non-public type left with no function removed: {held[0]}"
     if not reason:
-        return [], "no --reason names why"
+        return [], [], "no --reason names why"
     if prove is None:
-        return [], "no guard of the headers was read"
+        return [], [], "no guard of the headers was read"
     proof = prove(names)
     unproven = [f"{n}: {proof.get(n, 'not read')}" for n in names
                 if n not in proof or proof[n] is not None]
     if unproven:
-        return [], (f"{len(unproven)} function(s) not declared under a guard the arm turns off; "
-                    f"first: {unproven[0]}")
-    return names, ""
+        return [], [], (f"{len(unproven)} function(s) not declared under a guard the arm turns "
+                        f"off; first: {unproven[0]}")
+    return names, held, ""
 
 
 def judge_write(old: dict | None, facts: dict, rev: int, reason: str | None,
@@ -903,12 +981,12 @@ def judge_write(old: dict | None, facts: dict, rev: int, reason: str | None,
         return {"format": FORMAT, "version": FORMAT_VERSION, "revision": rev, "frozen": False,
                 "open_enums": sorted(OPEN_ENUMS), "changes": [], **current(facts)}, []
     adds, breaks = classify(old, in_notation(old, facts), set(old.get("open_enums", [])))
-    refusals, erratum = [], []
+    refusals, erratum, held = [], [], []
     if adds and rev <= old["revision"]:
         refusals.append(f"{len(adds)} addition(s) but WZ_CAPI_PICO_ABI_REVISION is {rev}, as the "
                         f"baseline records: move it; first: {adds[0]}")
     if breaks and old.get("frozen"):
-        erratum, why_not = erratum_of(breaks, reason, prove)
+        erratum, held, why_not = erratum_of(breaks, reason, prove)
         if not erratum:
             refusals.append(f"{len(breaks)} break(s) of a frozen ABI, not an erratum ({why_not}); "
                             f"first: {breaks[0]}")
@@ -920,7 +998,10 @@ def judge_write(old: dict | None, facts: dict, rev: int, reason: str | None,
     if old.get("version") != FORMAT_VERSION:
         changes.append({"revision": rev, "reason": NOTATION_CHANGE})
     if erratum:
-        changes.append({"revision": rev, "reason": reason, "erratum": ERRATUM, "functions": erratum})
+        change = {"revision": rev, "reason": reason, "erratum": ERRATUM, "functions": erratum}
+        if held:
+            change["types"] = held
+        changes.append(change)
     elif breaks and reason:
         changes.append({"revision": rev, "reason": reason, "breaks": breaks})
     doc["changes"] = changes
@@ -1006,7 +1087,7 @@ def probe_all(jobs: list[tuple[str, dict, str]]) -> dict[tuple[str, str], dict]:
     would alone."""
     with concurrent.futures.ProcessPoolExecutor(max_workers=min(len(jobs), os.cpu_count() or 1)
                                                 or 1) as pool:
-        futures = {(arm, target): pool.submit(probe, spec["header"], target)
+        futures = {(arm, target): pool.submit(probe, spec["headers"][target], target)
                    for arm, spec, target in jobs}
         return {key: future.result() for key, future in futures.items()}
 
@@ -1061,7 +1142,8 @@ def cmd_check(against: str | None) -> int:
                 findings += [f"{path.name} since {since[:10]}: {r}"
                              for r in judge_history(committed(path, since), base,
                                                     facts.get((arm, target)),
-                                                    guard_prover(spec["header"], target, why_not))]
+                                                    guard_prover(spec["headers"][target], target,
+                                                                 why_not))]
             except Unjudged as err:
                 deferred.append(f"{arm} on {target}: its change since {since[:10]} is not "
                                 f"judged: {err}")
@@ -1099,7 +1181,7 @@ def cxx_findings(every: list, facts: dict, deferred: list[str]) -> list[str]:
     """The C++ linkage findings of every arm held on CXX_TARGET, over the functions its C probe
     accepted there; an arm not held there leaves its linkage unread, which is said in 'deferred'."""
     held = {arm: spec for arm, spec, target, _, _ in every if (arm, target) in facts}
-    jobs = [(arm, spec["header"], sorted(facts[(arm, CXX_TARGET)]["functions"]))
+    jobs = [(arm, spec["headers"][CXX_TARGET], sorted(facts[(arm, CXX_TARGET)]["functions"]))
             for arm, spec in held.items() if (arm, CXX_TARGET) in facts]
     deferred += [f"{arm}: C++ linkage unread, the arm is not held on {CXX_TARGET}"
                  for arm in sorted(held) if (arm, CXX_TARGET) not in facts]
@@ -1151,7 +1233,7 @@ def cmd_write(reason: str | None) -> int:
             continue
         path = baseline_path(arm, target)
         doc, why = judge_write(load(path), facts[(arm, target)], rev, reason,
-                               guard_prover(spec["header"], target, None))
+                               guard_prover(spec["headers"][target], target, None))
         if why:
             refusals += [f"{path.name}: {w}" for w in why]
             continue
@@ -1176,6 +1258,8 @@ typedef enum z_open_e { Z_OPEN_A = 0, Z_OPEN_B = 1 } z_open_e;
 typedef enum z_closed_e { Z_CLOSED_A = 0 } z_closed_e;
 #define Z_LIMIT 16
 #define Z_NAME "name"
+#define ZEXT_INTERFACE_MAJOR 1
+#define ZEXT_INTERFACE_MINOR 3
 int z_take(const z_sized_t *in, z_plain_t out);
 """
 SELFTEST_HEADER = SELFTEST_INCLUDES + SELFTEST_DECLS
@@ -1200,6 +1284,21 @@ int z_other(int32_t a);
 #endif
 """
 GATED_ON = "#define WZ_FEATURE_GATED 1\n"
+# A guarded door holding by value types that nothing else holds: in SELFTEST_HELD a struct of no
+# public name and a base type, which leave the population with it; in SELFTEST_HELD_PUBLIC a public
+# struct declared under the same guard, which leaves with it as a public type's removal.
+SELFTEST_HELD = SELFTEST_INCLUDES + """int z_kept(int32_t a);
+typedef struct _wz_held_t { int32_t a; } _wz_held_t;
+#if defined(WZ_FEATURE_GATED) && WZ_FEATURE_GATED == 1
+int z_gated(_wz_held_t a, double b);
+#endif
+"""
+SELFTEST_HELD_PUBLIC = SELFTEST_INCLUDES + """int z_kept(int32_t a);
+#if defined(WZ_FEATURE_GATED) && WZ_FEATURE_GATED == 1
+typedef struct z_held_t { int32_t a; } z_held_t;
+int z_gated(z_held_t a);
+#endif
+"""
 
 
 def selftest_dies(struct_name: str | None) -> dict[int, dict]:
@@ -1226,16 +1325,16 @@ def selftest_facts(header: str) -> dict:
         return probe_in(work, TARGETS["x86_64-linux-gnu"]["flags"], [], [str(work.resolve())])
 
 
-def selftest_prover(header: str):
+def selftest_prover(header: str, included: dict[str, str] | None = None):
     """The guard proof of a fixture header, preprocessed as it is: its own first lines are the
-    arm's config.h."""
+    arm's config.h. 'included' holds the headers it includes, by their path beside it."""
     def prove(names: list[str]) -> dict[str, str | None]:
-        def preprocess(marked: str) -> str:
+        def preprocess(marked: dict[str, str]) -> str:
             with tempfile.TemporaryDirectory() as tmp:
                 work = pathlib.Path(tmp)
-                (work / "probe_head.c").write_text(marked, encoding="utf-8")
+                write_tree(work, marked)
                 return preprocessed(work, TARGETS["x86_64-linux-gnu"]["flags"], [])
-        return guard_proof(header, names, preprocess)
+        return guard_proof({"probe_head.c": header, **(included or {})}, names, preprocess)
     return prove
 
 
@@ -1268,6 +1367,9 @@ def cmd_selftest() -> int:
                       "#endif"])
     expect("a declaration's guards are read without the include guard, an #else as its #if false",
            enclosing_conditions(nested, 6) == ["!(defined(A) && A == 1)"])
+    expect("a header in a directory under a shipped include directory is shipped, a sibling tree not",
+           in_shipped("/w/include/zext/errors.h", ["/w/include"])
+           and not in_shipped("/w/include2/zext.h", ["/w/include"]))
     expect("a guard of capability macros alone is a capability guard, any other name is not",
            capability_condition("defined(WZ_FEATURE_X) && WZ_FEATURE_X == 1 && Z_FEATURE_Q == 1")
            and not capability_condition("!(defined(A) && A == 1)")
@@ -1340,6 +1442,37 @@ def cmd_selftest() -> int:
     expect("a committed erratum is judged by the same guards",
            judge_history(gated, dropped, prove=selftest_prover(SELFTEST_GUARDED)) == []
            and judge_history(gated, dropped, prove=selftest_prover(GATED_ON + SELFTEST_GUARDED)) != [])
+    split = {"zext/doors.h": "#ifndef INCLUDE_ZEXT_DOORS_H\n#define INCLUDE_ZEXT_DOORS_H\n"
+                             + SELFTEST_GUARDED.removeprefix(SELFTEST_INCLUDES) + "#endif\n"}
+    umbrella = SELFTEST_INCLUDES + '#include "zext/doors.h"\n'
+    expect("a function a header of the umbrella's declares is proven by that header's guard",
+           selftest_prover(umbrella, split)(["z_gated", "z_kept", "z_other", "z_none"])
+           == {"z_gated": None, "z_kept": "declared under no guard",
+               "z_other": ("declared under #if defined(Z_OTHER_SWITCH), which names more than "
+                           "capability macros"),
+               "z_none": "the headers declare no such function"}
+           and selftest_prover(GATED_ON + umbrella, split)(["z_gated"])["z_gated"]
+           == "the arm's config.h turns its guard on: defined(WZ_FEATURE_GATED) && WZ_FEATURE_GATED == 1")
+    held_on, why = judge_write(None, selftest_facts(GATED_ON + SELFTEST_HELD), 1, None)
+    held_on["frozen"] = True
+    held_off, why = judge_write(held_on, selftest_facts(SELFTEST_HELD), 1, "fixture",
+                                selftest_prover(SELFTEST_HELD))
+    left = held_off["changes"][-1].get("types", []) if held_off["changes"] else []
+    expect("a frozen function's non-public types leave with it as part of its erratum",
+           not why and {"_wz_held_t", "double"} <= set(held_on["types"])
+           and not {"_wz_held_t", "double"} & set(held_off["types"])
+           and {"_wz_held_t", "double"} <= set(left)
+           and not any(public_type(t) for t in left)
+           and held_off["changes"][-1].get("functions") == ["z_gated"])
+    public_on, why = judge_write(None, selftest_facts(GATED_ON + SELFTEST_HELD_PUBLIC), 1, None)
+    public_on["frozen"] = True
+    expect("a public type that leaves with an erratum's function is refused",
+           "z_held_t" in public_on["types"]
+           and bool(judge_write(public_on, selftest_facts(SELFTEST_HELD_PUBLIC), 1, "fixture",
+                                selftest_prover(SELFTEST_HELD_PUBLIC))[1]))
+    expect("a type key is public by the name inside its keyword and brackets",
+           public_type("struct <z_held_t>") and public_type("zext_t") and public_type("enum zp_e")
+           and not public_type("struct <_z_held_t>") and not public_type("double"))
     proof = selftest_prover(SELFTEST_GUARDED)(["z_gated", "z_other", "z_kept", "z_absent"])
     expect("only a declaration under capability guards the arm turns off is proven",
            proof["z_gated"] is None and all(proof[n] for n in ("z_other", "z_kept", "z_absent")))
@@ -1383,6 +1516,13 @@ def cmd_selftest() -> int:
     expect("a renumbered enumerator is a break", refused(swap("Z_OPEN_B = 1 }", "Z_OPEN_B = 7 }")))
     expect("a changed macro value is a break", refused(swap("#define Z_LIMIT 16", "#define Z_LIMIT 32")))
     expect("a changed text macro is a break", refused(swap('"name"', '"other"')))
+    raised = swap("#define ZEXT_INTERFACE_MINOR 3", "#define ZEXT_INTERFACE_MINOR 4")
+    expect("the interface minor raised is an addition, held to a revision move",
+           not refused(raised) and not refused(raised, frozen=True) and refused(raised, 1))
+    expect("the interface minor lowered is a break",
+           refused(swap("#define ZEXT_INTERFACE_MINOR 3", "#define ZEXT_INTERFACE_MINOR 2")))
+    expect("the interface major moved is a break",
+           refused(swap("#define ZEXT_INTERFACE_MAJOR 1", "#define ZEXT_INTERFACE_MAJOR 2")))
     edited = dict(base, revision=2, **current(selftest_facts(gone)))
     expect("a hand-edited baseline that dropped a function is refused", judge_history(base, edited) != [])
     reasoned = dict(edited, changes=[{"revision": 2, "reason": "fixture", "breaks": []}])

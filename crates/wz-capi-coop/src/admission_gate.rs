@@ -144,6 +144,10 @@ where
         self.pump.holds_input()
     }
 
+    fn holds_whole_unit(&self) -> bool {
+        self.pump.holds_whole_unit()
+    }
+
     fn waits_for_buffer(&self) -> bool {
         self.pump.waits_for_buffer()
     }
@@ -234,14 +238,17 @@ mod tests {
         zid: u8,
     ) -> (
         SessionHandle<Frozen, MemoryEnd>,
-        OwnedLinkParts<MemoryEnd, Shared>,
+        OwnedLinkParts<Frozen, MemoryEnd, Shared>,
     ) {
-        owned_actions::<Frozen, MemoryEnd, Shared, _>(
+        let (_key, parts) = owned_actions::<Frozen, MemoryEnd, Shared, _>(
             opened.expect("open the end"),
             params(whatami, zid),
             CoopTime::new(runtime),
         )
-        .expect("the heap has room")
+        .expect("the heap has room");
+        // The session's own handle on its actions, as its pump, its gate and its event sink hold
+        // it, while the task that keeps them runs.
+        (parts.actions().clone(), parts)
     }
 
     fn config(role: SessionRole) -> SessionDriveConfig {
@@ -292,7 +299,6 @@ mod tests {
         let _acceptor_task = spawn_owned_session(
             &local,
             parts,
-            acceptor.clone(),
             SessionEntropy::try_new(PosixEntropy).expect("the heap has room"),
             CoopTime::new(&runtime),
             config(SessionRole::Acceptor),
@@ -309,7 +315,6 @@ mod tests {
         let _initiator_task = spawn_owned_session(
             &local,
             parts,
-            initiator.clone(),
             SessionEntropy::try_new(PosixEntropy).expect("the heap has room"),
             CoopTime::new(&runtime),
             config(SessionRole::Initiator),

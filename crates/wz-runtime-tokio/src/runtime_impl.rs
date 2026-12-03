@@ -55,7 +55,11 @@ use std::sync::atomic::AtomicU64;
 use std::sync::Arc;
 
 use wz_runtime_core::{Runtime, RuntimeError, TimeSource, TimeoutElapsed};
-use wz_session_core::link::{BoxedLinkDriver, HeapRefused, LocalHeld, SessionRuntime, ShareValues};
+#[cfg(wz_wrap_actions)]
+use wz_session_core::link::WrapsActions;
+use wz_session_core::link::{
+    BoxedLinkDriver, HeapRefused, LocalHeld, OwnLocked, SessionRuntime, ShareValues,
+};
 use wz_session_core::owned_row::OwnedRow;
 use wz_session_core::row_link::RowHold;
 // The session core declares the unicast items of `SessionRuntime` (and `SessionLinkActions`)
@@ -271,6 +275,27 @@ impl SessionRuntime for TokioRuntime {
         Ok(local.with(f))
     }
 
+    // A value of its own lock is the profile's lock, held across a sender's wait for room.
+    type OwnLock<T>
+        = Self::Mutex<T>
+    where
+        T: OwnLocked;
+
+    fn own_lock<T: OwnLocked>(value: T) -> Self::OwnLock<T> {
+        Self::new_mutex_held_across_waits(value)
+    }
+
+    fn with_own_lock<T: OwnLocked, U>(lock: &Self::OwnLock<T>, f: impl FnOnce(&mut T) -> U) -> U {
+        Self::with_mutex_mut(lock, f)
+    }
+
+    fn try_with_own_lock<T: OwnLocked, U>(
+        lock: &Self::OwnLock<T>,
+        f: impl FnOnce(&mut T) -> U,
+    ) -> Option<U> {
+        Self::try_with_mutex_mut(lock, f)
+    }
+
     // R311ja — the AP action handle is `Arc`: the multi-thread runtime
     // clones it into spawned query / reply tasks that may move across
     // worker threads, so the refcount must be atomic (`Send + Sync`). The
@@ -285,7 +310,25 @@ impl SessionRuntime for TokioRuntime {
     #[cfg(wz_unicast_runtime_items)]
     type EntropyDraw = OsEntropy;
 
-    #[cfg(wz_wrap_actions)]
+    // The transmit half owns its link's row by value: the senders of the worker threads share no
+    // lock of the session's, so each resolves the generation the row's placer moved under the
+    // row's counted hold, and a reconnect replaces the link by a retire, a reclaim once no send
+    // holds it and a placement (`OwnedRow::try_replace`).
+    type LinkPlace = LinkRow;
+
+    type LinkHold<'a> = LinkRowHold<'a>;
+
+    fn place_link(sink: Self::LinkSink) -> Self::LinkPlace {
+        OwnedRow::of(sink)
+    }
+
+    fn hold_link(place: &Self::LinkPlace) -> Option<Self::LinkHold<'_>> {
+        place.hold().map(LinkRowHold)
+    }
+}
+
+#[cfg(wz_wrap_actions)]
+impl WrapsActions for TokioRuntime {
     fn wrap_actions<T: TimeSource>(
         actions: SessionLinkActions<Self, T>,
     ) -> Result<Self::ActionsHandle<T>, HeapRefused> {
@@ -307,22 +350,6 @@ impl SessionRuntime for TokioRuntime {
             });
         }));
         Ok(actions)
-    }
-
-    // The transmit half owns its link's row by value: the senders of the worker threads share no
-    // lock of the session's, so each resolves the generation the row's placer moved under the
-    // row's counted hold, and a reconnect replaces the link by a retire, a reclaim once no send
-    // holds it and a placement (`OwnedRow::try_replace`).
-    type LinkPlace = LinkRow;
-
-    type LinkHold<'a> = LinkRowHold<'a>;
-
-    fn place_link(sink: Self::LinkSink) -> Self::LinkPlace {
-        OwnedRow::of(sink)
-    }
-
-    fn hold_link(place: &Self::LinkPlace) -> Option<Self::LinkHold<'_>> {
-        place.hold().map(LinkRowHold)
     }
 }
 
@@ -1277,13 +1304,13 @@ mod session_runtime_items {
     #[cfg(wz_wrap_actions)]
     type Actions = SessionLinkActions<TokioRuntime, TokioTime>;
 
-    /// `wrap_actions` is the trait's, and hands out the profile's `Arc`. Turned red (E0046, the
-    /// build of this test fails) by binding it on this crate's `transport-unicast` again instead
-    /// of `wz_wrap_actions`, in the same build.
+    /// `wrap_actions` is this runtime's, and hands out the profile's `Arc`. Turned red (the build
+    /// of this test fails) by binding `WrapsActions` on this crate's `transport-unicast` again
+    /// instead of `wz_wrap_actions`, in the same build.
     #[cfg(wz_wrap_actions)]
     #[test]
     fn wrap_actions_is_bound_where_the_core_declares_it() {
         let _wrap: fn(Actions) -> Result<Arc<Actions>, HeapRefused> =
-            <TokioRuntime as SessionRuntime>::wrap_actions::<TokioTime>;
+            <TokioRuntime as WrapsActions>::wrap_actions::<TokioTime>;
     }
 }

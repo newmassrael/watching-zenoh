@@ -30,6 +30,22 @@ mod generated;
 
 pub use generated::*;
 
+use crate::limit_binding::{id_str, id_text, id_text_len, LimitIds};
+
+/// The ids of [`SESSION_LIMITS`] in one text, joined when the build is compiled.
+const SESSION_ID_TEXT: [u8; id_text_len(&SESSION_LIMIT_IDS)] = id_text(&SESSION_LIMIT_IDS);
+
+/// The ids of [`RUNTIME_LIMITS`] in one text, joined when the build is compiled.
+const RUNTIME_ID_TEXT: [u8; id_text_len(&RUNTIME_LIMIT_IDS)] = id_text(&RUNTIME_LIMIT_IDS);
+
+impl LimitIds for SessionLimits {
+    const IDS: &'static str = id_str(&SESSION_ID_TEXT);
+}
+
+impl LimitIds for RuntimeLimits {
+    const IDS: &'static str = id_str(&RUNTIME_ID_TEXT);
+}
+
 /// Each bound a table enforces, read through the door its creator uses: with nothing stated the
 /// table admits what it admitted while it read the build's constant, and a stated quota refuses
 /// the next entry with the path's own refusal and changes nothing. Two tests per bound.
@@ -44,18 +60,16 @@ mod enforcement {
     use crate::caps;
     use crate::limit_binding::{LimitSpec, Quota};
     use crate::observer::ApplicationLayerObserver;
+    #[cfg(feature = "query-queryable")]
+    use crate::query_sink::AnswerParts;
     use crate::registry_error::RegisterError;
 
     /// `MAX_SUBSCRIPTIONS` with nothing stated: the heap grows the table past the declared count,
-    /// as it did, and a fixed table holds its capacity.
+    /// as it did, and a table the build holds to its capacity stops there.
     #[test]
     fn max_subscriptions_with_nothing_stated_admits_what_the_build_admitted() {
         let mut observer = ApplicationLayerObserver::with_limits(&SessionLimits::defaults());
-        let admitted = if crate::bounded::ENFORCES_CAPACITY {
-            caps::MAX_SUBSCRIPTIONS
-        } else {
-            caps::MAX_SUBSCRIPTIONS + 1
-        };
+        let admitted = admitted_with_nothing_stated::<MaxSubscriptions>(caps::MAX_SUBSCRIPTIONS);
         for index in 0..admitted {
             observer
                 .subscribe(&std::format!("bound/sub/{index}"), |_| {})
@@ -178,15 +192,28 @@ mod enforcement {
     type Select =
         fn(&mut SessionLimits, Quota) -> Result<(), crate::limit_binding::OutsideLimitDomain>;
 
-    /// With nothing stated the table takes one past the build's count on the heap and the
-    /// capacity on a fixed backing, as it did when it read the build's constant.
-    fn admits_what_the_build_admitted(build: usize, admit: Admit, held: Held) {
-        let mut observer = ApplicationLayerObserver::with_limits(&SessionLimits::defaults());
-        let admitted = if crate::bounded::ENFORCES_CAPACITY {
+    /// How many entries a table bounded by `L` takes with nothing stated: the build's count where
+    /// the build holds the table to it (`L::CAPACITY`: a fixed backing, or an engine that lends
+    /// the table's rows at the open), one past it where the heap grows the table.
+    fn admitted_with_nothing_stated<L: LimitSpec>(build: usize) -> usize {
+        if L::CAPACITY.is_some() {
             build
         } else {
             build + 1
-        };
+        }
+    }
+
+    /// Whether the build holds a table bounded by `L` to its count with nothing stated, so the
+    /// entry past the count is refused.
+    fn refuses_past_the_build<L: LimitSpec>() -> bool {
+        L::CAPACITY.is_some()
+    }
+
+    /// With nothing stated the table bounded by `L` takes one past the build's count on the heap
+    /// and the count where the build holds it there, as it did when it read the build's constant.
+    fn admits_what_the_build_admitted<L: LimitSpec>(build: usize, admit: Admit, held: Held) {
+        let mut observer = ApplicationLayerObserver::with_limits(&SessionLimits::defaults());
+        let admitted = admitted_with_nothing_stated::<L>(build);
         for index in 0..admitted {
             admit(&mut observer, index).expect("no quota is stated");
         }
@@ -449,7 +476,7 @@ mod enforcement {
     #[cfg(feature = "query-queryable")]
     #[test]
     fn max_queryables_with_nothing_stated_admits_what_the_build_admitted() {
-        admits_what_the_build_admitted(caps::MAX_QUERYABLES, queryable, |o| {
+        admits_what_the_build_admitted::<MaxQueryables>(caps::MAX_QUERYABLES, queryable, |o| {
             o.read_app(|app_half| app_half.queryables.len())
         });
     }
@@ -516,9 +543,11 @@ mod enforcement {
     /// `MAX_PENDING_QUERIES` with nothing stated.
     #[test]
     fn max_pending_queries_with_nothing_stated_admits_what_the_build_admitted() {
-        admits_what_the_build_admitted(caps::MAX_PENDING_QUERIES, pending_query, |o| {
-            o.face_ref().replies.len()
-        });
+        admits_what_the_build_admitted::<MaxPendingQueries>(
+            caps::MAX_PENDING_QUERIES,
+            pending_query,
+            |o| o.face_ref().replies.len(),
+        );
     }
 
     /// `MAX_PENDING_QUERIES` stated as two.
@@ -559,9 +588,11 @@ mod enforcement {
     #[cfg(feature = "declare-subscriber")]
     #[test]
     fn max_decl_observers_with_nothing_stated_admits_what_the_build_admitted() {
-        admits_what_the_build_admitted(caps::MAX_DECL_OBSERVERS, decl_observer, |o| {
-            o.read_app(|app_half| app_half.remote_subscribers.on_decl_len())
-        });
+        admits_what_the_build_admitted::<MaxDeclObservers>(
+            caps::MAX_DECL_OBSERVERS,
+            decl_observer,
+            |o| o.read_app(|app_half| app_half.remote_subscribers.on_decl_len()),
+        );
     }
 
     /// `MAX_DECL_OBSERVERS` stated as two. The observer ids count from zero, one per install.
@@ -607,7 +638,7 @@ mod enforcement {
     #[cfg(feature = "liveliness-subscriber")]
     #[test]
     fn max_liveliness_subscriptions_with_nothing_stated_admits_what_the_build_admitted() {
-        admits_what_the_build_admitted(
+        admits_what_the_build_admitted::<MaxLivelinessSubscriptions>(
             caps::MAX_LIVELINESS_SUBSCRIPTIONS,
             liveliness_subscriber,
             |o| o.read_app(|app_half| app_half.liveliness_subscribers.slot_count()),
@@ -654,9 +685,11 @@ mod enforcement {
     #[cfg(feature = "liveliness-token")]
     #[test]
     fn max_local_tokens_with_nothing_stated_admits_what_the_build_admitted() {
-        admits_what_the_build_admitted(caps::MAX_LOCAL_TOKENS, local_token, |o| {
-            o.read_app(|app_half| app_half.local_tokens.len())
-        });
+        admits_what_the_build_admitted::<MaxLocalTokens>(
+            caps::MAX_LOCAL_TOKENS,
+            local_token,
+            |o| o.read_app(|app_half| app_half.local_tokens.len()),
+        );
     }
 
     /// `MAX_LOCAL_TOKENS` stated as two.
@@ -695,9 +728,11 @@ mod enforcement {
     #[cfg(feature = "liveliness-get")]
     #[test]
     fn max_pending_liveliness_gets_with_nothing_stated_admits_what_the_build_admitted() {
-        admits_what_the_build_admitted(caps::MAX_PENDING_LIVELINESS_GETS, liveliness_get, |o| {
-            o.face_ref().liveliness_gets.len()
-        });
+        admits_what_the_build_admitted::<MaxPendingLivelinessGets>(
+            caps::MAX_PENDING_LIVELINESS_GETS,
+            liveliness_get,
+            |o| o.face_ref().liveliness_gets.len(),
+        );
     }
 
     /// `MAX_PENDING_LIVELINESS_GETS` stated as two.
@@ -828,9 +863,11 @@ mod enforcement {
     #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
     #[test]
     fn max_inbound_sub_interests_with_nothing_stated_admits_what_the_build_admitted() {
-        admits_what_the_build_admitted(caps::MAX_INBOUND_SUB_INTERESTS, future_interest, |o| {
-            o.face_ref().subscribers.interest_count()
-        });
+        admits_what_the_build_admitted::<MaxInboundSubInterests>(
+            caps::MAX_INBOUND_SUB_INTERESTS,
+            future_interest,
+            |o| o.face_ref().subscribers.interest_count(),
+        );
     }
 
     /// `MAX_INBOUND_SUB_INTERESTS` stated as two: the third FUTURE interest is not remembered,
@@ -919,7 +956,7 @@ mod enforcement {
             sn: 0,
             messages,
             has_ext: false,
-            extensions: std::vec::Vec::new(),
+            extensions: crate::driver_loop::FrameExtensions::new(),
             priority: crate::qos::Priority::DEFAULT,
         }
     }
@@ -946,8 +983,8 @@ mod enforcement {
     }
 
     /// `MAX_PENDING_REPLIES` with nothing stated: a queryable answers one query once past the
-    /// build's count, and the heap stages every answer, as it did, while a fixed stage holds its
-    /// capacity and refuses the last.
+    /// build's count, and the heap stages every answer, as it did, while a stage the build holds
+    /// to its count refuses the last.
     #[cfg(feature = "query-queryable")]
     #[test]
     fn max_pending_replies_with_nothing_stated_admits_what_the_build_admitted() {
@@ -957,21 +994,18 @@ mod enforcement {
                 .queryables
                 .register("bound/reply", |_, responder| {
                     for _ in 0..=caps::MAX_PENDING_REPLIES {
-                        responder.reply(b"r");
+                        let _ = responder.send(AnswerParts::put(b"r"));
                     }
                 })
                 .expect("no quota is stated on the queryables")
         });
         crate::driver_loop::deliver_frame(&queries(0..1), |event| observer.dispatch_event(event));
-        let refused = usize::from(crate::bounded::ENFORCES_CAPACITY);
+        let held = refuses_past_the_build::<MaxPendingReplies>();
         assert_eq!(
             observer.pending_reply_count(),
-            caps::MAX_PENDING_REPLIES + 1 - refused
+            caps::MAX_PENDING_REPLIES + 1 - usize::from(held)
         );
-        assert_eq!(
-            observer.reply_refusals().staging_full,
-            u32::from(crate::bounded::ENFORCES_CAPACITY)
-        );
+        assert_eq!(observer.reply_refusals().staging_full, u32::from(held));
     }
 
     /// `MAX_PENDING_REPLIES` stated as two: the third reply is refused to the handler as a full
@@ -997,7 +1031,7 @@ mod enforcement {
                         .register("bound/reply", move |_, responder| {
                             let mut seen = told.lock().expect("not poisoned");
                             for _ in 0..3 {
-                                seen.push(responder.try_reply(b"r"));
+                                seen.push(responder.send(AnswerParts::put(b"r")));
                             }
                         })
                         .expect("no quota is stated on the queryables")
@@ -1060,11 +1094,8 @@ mod enforcement {
     ))]
     #[test]
     fn max_pending_declares_with_nothing_stated_admits_what_the_build_admitted() {
-        let admitted = if crate::bounded::ENFORCES_CAPACITY {
-            caps::MAX_PENDING_DECLARES
-        } else {
-            caps::MAX_PENDING_DECLARES + 1
-        };
+        let admitted =
+            admitted_with_nothing_stated::<MaxPendingDeclares>(caps::MAX_PENDING_DECLARES);
         #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
         {
             let mut observer = ApplicationLayerObserver::with_limits(&SessionLimits::defaults());
@@ -1539,7 +1570,7 @@ mod enforcement {
     }
 
     /// `MAX_PENDING_FINALS` with nothing stated: one query past the build's count in one frame
-    /// owes every `Final` on the heap, as it did, while a fixed table holds its capacity and
+    /// owes every `Final` on the heap, as it did, while a table the build holds to its count
     /// refuses the last request.
     #[cfg(feature = "query-queryable")]
     #[test]
@@ -1555,15 +1586,12 @@ mod enforcement {
         crate::driver_loop::deliver_frame(&queries(0..past), |event| {
             observer.dispatch_event(event)
         });
-        let refused = usize::from(crate::bounded::ENFORCES_CAPACITY);
+        let held = refuses_past_the_build::<MaxPendingFinals>();
         assert_eq!(
             observer.pending_final_count(),
-            caps::MAX_PENDING_FINALS + 1 - refused
+            caps::MAX_PENDING_FINALS + 1 - usize::from(held)
         );
-        assert_eq!(
-            observer.request_refusals(),
-            u32::from(crate::bounded::ENFORCES_CAPACITY)
-        );
+        assert_eq!(observer.request_refusals(), u32::from(held));
     }
 
     /// `MAX_PENDING_FINALS` stated as two: the third request is refused before its queryable
@@ -1588,7 +1616,7 @@ mod enforcement {
                         .queryables
                         .register("bound/reply", move |_, responder| {
                             runs.fetch_add(1, Ordering::Relaxed);
-                            responder.reply(b"r");
+                            let _ = responder.send(AnswerParts::put(b"r"));
                         })
                         .expect("no quota is stated on the queryables")
                 });
@@ -1673,7 +1701,7 @@ mod enforcement {
                 .queryables
                 .register("bound/reply", move |_, responder| {
                     let past = std::vec![b'r'; caps::MAX_REPLY_PAYLOAD_BYTES + 1];
-                    let answer = responder.try_reply(&past[..]);
+                    let answer = responder.send(AnswerParts::put(&past[..]));
                     told.lock().expect("not poisoned").push(answer);
                 })
                 .expect("no quota is stated on the queryables")
@@ -1716,8 +1744,8 @@ mod enforcement {
                         .queryables
                         .register("bound/reply", move |_, responder| {
                             let mut seen = told.lock().expect("not poisoned");
-                            seen.push(responder.try_reply(b"abc"));
-                            seen.push(responder.try_reply(b"ab"));
+                            seen.push(responder.send(AnswerParts::put(b"abc")));
+                            seen.push(responder.send(AnswerParts::put(b"ab")));
                         })
                         .expect("no quota is stated on the queryables")
                 });
@@ -1808,7 +1836,7 @@ mod enforcement {
             sn: 0,
             messages,
             has_ext: false,
-            extensions: std::vec::Vec::new(),
+            extensions: crate::driver_loop::FrameExtensions::new(),
             priority: crate::qos::Priority::DEFAULT,
         }
     }
@@ -2707,7 +2735,7 @@ mod tests {
             .expect("a limit this test names")
     }
 
-    fn ids<S>(table: &[LimitEntry<S>]) -> std::vec::Vec<&'static str> {
+    fn ids<S: LimitIds>(table: &[LimitEntry<S>]) -> std::vec::Vec<&'static str> {
         table.iter().map(LimitEntry::id).collect()
     }
 
@@ -2728,6 +2756,17 @@ mod tests {
         }
         assert_eq!(binding("MAX_SUBSCRIPTIONS").storage, Storage::Both);
         assert!(all.contains(&"MAX_SUBSCRIPTIONS"));
+    }
+
+    /// Each table's rows read their ids from the one text of its snapshot's ids, in the order of
+    /// the table. Turned red by an id read from another's place, or one cut short.
+    #[test]
+    fn each_row_reads_its_id_from_the_text_of_its_snapshots_ids() {
+        assert_eq!(ids(&SESSION_LIMITS), SESSION_LIMIT_IDS);
+        assert_eq!(ids(&RUNTIME_LIMITS), RUNTIME_LIMIT_IDS);
+        for text in [SessionLimits::IDS, RuntimeLimits::IDS] {
+            assert!(text.starts_with('\0') && text.ends_with('\0'), "{text:?}");
+        }
     }
 
     /// A runtime-wide limit is the node's, every other the session's.
@@ -2854,7 +2893,7 @@ mod tests {
     /// id. Turned red by a word kept for a limit of one value, or a `Debug` that shows the words.
     #[test]
     fn a_snapshot_is_a_word_for_each_limit_left_open_and_shows_each_by_its_id() {
-        fn words<S>(table: &[LimitEntry<S>]) -> usize {
+        fn words<S: LimitIds>(table: &[LimitEntry<S>]) -> usize {
             let open = table.iter().filter(|entry| !entry.domain().is_singleton());
             open.count() * core::mem::size_of::<usize>()
         }
@@ -2881,7 +2920,7 @@ mod tests {
         }
     }
 
-    fn each_entry_moves_only_itself<S: Copy + PartialEq + core::fmt::Debug>(
+    fn each_entry_moves_only_itself<S: LimitIds + Copy + PartialEq + core::fmt::Debug>(
         table: &[LimitEntry<S>],
         defaults: S,
     ) {

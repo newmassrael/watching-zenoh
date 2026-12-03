@@ -810,7 +810,7 @@ fn judge_end(carrier: ExtCarrier) -> ExtAdmission {
         target_has_atomic = "ptr"
     )
 ))]
-pub(crate) struct ChainAdmission<'a> {
+pub(crate) struct ChainAdmission<'k, 'a> {
     /// The carrier of the message's own chain, and of every chain whose site names no other.
     carrier: ExtCarrier,
     /// The carrier of the chain the read shows now; `None` for a chain of a body this build does
@@ -935,7 +935,7 @@ pub(crate) struct ChainAdmission<'a> {
             all(feature = "rx-push", any(feature = "session-unicast", wz_group_frames))
         )
     ))]
-    push: Option<crate::network_message::PushExts<'a>>,
+    push: Option<&'k mut crate::network_message::PushExts<'a>>,
     /// The entries a Response's delivery reads, kept as the read decodes them; `None` for a read
     /// that keeps none.
     #[cfg(all(
@@ -945,7 +945,7 @@ pub(crate) struct ChainAdmission<'a> {
         feature = "storage-profile",
         any(test, feature = "session-unicast", wz_group_frames)
     ))]
-    response: Option<crate::network_message::ResponseExts<'a>>,
+    response: Option<&'k mut crate::network_message::ResponseExts<'a>>,
     /// The entries a Request's dispatch reads, kept as the read decodes them; `None` for a read
     /// that keeps none.
     #[cfg(all(
@@ -958,7 +958,7 @@ pub(crate) struct ChainAdmission<'a> {
             wz_group_frames
         )
     ))]
-    request: Option<crate::network_message::RequestExts<'a>>,
+    request: Option<&'k mut crate::network_message::RequestExts<'a>>,
     /// Whether the entries the read shows now are the message's own chain's. A Declare carries a
     /// second chain, its declaration's, read after its own closes at the entry whose `Z` bit is
     /// clear; that one is judged against the declaration's space once the read tells its kind.
@@ -986,8 +986,9 @@ pub(crate) struct ChainAdmission<'a> {
         )
     ))]
     body_screened: bool,
-    /// The frame the read's chain lies in, which a handshake's answers borrow.
-    _frame: core::marker::PhantomData<&'a ()>,
+    /// The frame the read's chain lies in, which a handshake's answers borrow, and the record
+    /// the read keeps entries in.
+    _frame: core::marker::PhantomData<(&'a (), &'k ())>,
 }
 
 /// The chains of a body, each by the site its generated read names it (the chain rule's constant,
@@ -1148,7 +1149,7 @@ mod body_chain {
         target_has_atomic = "ptr"
     )
 ))]
-impl<'a> ChainAdmission<'a> {
+impl<'k, 'a> ChainAdmission<'k, 'a> {
     /// The chain of the message `carrier` names, before the read shows an entry.
     pub(crate) fn new(carrier: ExtCarrier) -> Self {
         Self {
@@ -1358,8 +1359,8 @@ impl<'a> ChainAdmission<'a> {
         })
     }
 
-    /// The chains of a Push, its own and its body's, keeping the entries its delivery reads
-    /// ([`Self::take_push_exts`]).
+    /// The chains of a Push, its own and its body's, keeping the entries its delivery reads in
+    /// `exts`, where the record holds them: emptied first, and filled as the read shows each.
     #[cfg(all(
         feature = "codec-frame",
         feature = "codec-push",
@@ -1376,36 +1377,16 @@ impl<'a> ChainAdmission<'a> {
             all(feature = "rx-push", any(feature = "session-unicast", wz_group_frames))
         )
     ))]
-    pub(crate) fn push() -> Self {
+    pub(crate) fn push(exts: &'k mut crate::network_message::PushExts<'a>) -> Self {
+        *exts = crate::network_message::PushExts::default();
         Self {
-            push: Some(crate::network_message::PushExts::default()),
+            push: Some(exts),
             ..Self::new(ExtCarrier::Network(NetworkEnvelope::Push))
         }
     }
 
-    /// The entries a Push's delivery reads, as the read kept them; none for a read that keeps none.
-    #[cfg(all(
-        feature = "codec-frame",
-        feature = "codec-push",
-        feature = "storage-profile",
-        any(
-            feature = "alloc",
-            all(
-                feature = "rx-push",
-                any(test, feature = "session-unicast", feature = "session-multicast")
-            )
-        ),
-        any(
-            test,
-            all(feature = "rx-push", any(feature = "session-unicast", wz_group_frames))
-        )
-    ))]
-    pub(crate) fn take_push_exts(&mut self) -> crate::network_message::PushExts<'a> {
-        self.push.take().unwrap_or_default()
-    }
-
     /// The chains of a Response, its own and its Reply's body's, keeping the entries its delivery
-    /// reads ([`Self::take_response_exts`]).
+    /// reads in `exts`, as [`Self::push`] keeps a Push's.
     #[cfg(all(
         feature = "codec-frame",
         feature = "codec-response",
@@ -1413,28 +1394,16 @@ impl<'a> ChainAdmission<'a> {
         feature = "storage-profile",
         any(test, feature = "session-unicast", wz_group_frames)
     ))]
-    pub(crate) fn response() -> Self {
+    pub(crate) fn response(exts: &'k mut crate::network_message::ResponseExts<'a>) -> Self {
+        *exts = crate::network_message::ResponseExts::default();
         Self {
-            response: Some(crate::network_message::ResponseExts::default()),
+            response: Some(exts),
             ..Self::new(ExtCarrier::Network(NetworkEnvelope::Response))
         }
     }
 
-    /// The entries a Response's delivery reads, as the read kept them; none for a read that keeps
-    /// none.
-    #[cfg(all(
-        feature = "codec-frame",
-        feature = "codec-response",
-        feature = "rx-response",
-        feature = "storage-profile",
-        any(test, feature = "session-unicast", wz_group_frames)
-    ))]
-    pub(crate) fn take_response_exts(&mut self) -> crate::network_message::ResponseExts<'a> {
-        self.response.take().unwrap_or_default()
-    }
-
-    /// The chains of a Request, its own and its Query's, keeping the entries its dispatch reads
-    /// ([`Self::take_request_exts`]).
+    /// The chains of a Request, its own and its Query's, keeping the entries its dispatch reads in
+    /// `exts`, as [`Self::push`] keeps a Push's.
     #[cfg(all(
         feature = "codec-frame",
         feature = "codec-request",
@@ -1445,27 +1414,12 @@ impl<'a> ChainAdmission<'a> {
             wz_group_frames
         )
     ))]
-    pub(crate) fn request() -> Self {
+    pub(crate) fn request(exts: &'k mut crate::network_message::RequestExts<'a>) -> Self {
+        *exts = crate::network_message::RequestExts::default();
         Self {
-            request: Some(crate::network_message::RequestExts::default()),
+            request: Some(exts),
             ..Self::new(ExtCarrier::Network(NetworkEnvelope::Request))
         }
-    }
-
-    /// The entries a Request's dispatch reads, as the read kept them; none for a read that keeps
-    /// none.
-    #[cfg(all(
-        feature = "codec-frame",
-        feature = "codec-request",
-        feature = "storage-profile",
-        any(
-            all(test, feature = "alloc"),
-            feature = "session-unicast",
-            wz_group_frames
-        )
-    ))]
-    pub(crate) fn take_request_exts(&mut self) -> crate::network_message::RequestExts<'a> {
-        self.request.take().unwrap_or_default()
     }
 
     /// The rule's verdict on the chains the read showed: the first that is not admissible, each
@@ -2132,7 +2086,7 @@ impl<'a> ChainAdmission<'a> {
     )
 ))]
 impl<'a> sce_forge_runtime::codec::ChainHook<'a, wz_codecs::ext_entry::ExtEntryView<'a>>
-    for ChainAdmission<'a>
+    for ChainAdmission<'_, 'a>
 {
     #[inline(always)]
     fn entry(
@@ -2158,7 +2112,7 @@ impl<'a> sce_forge_runtime::codec::ChainHook<'a, wz_codecs::ext_entry::ExtEntryV
     )
 ))]
 impl<'a> sce_forge_runtime::codec::ChainHook<'a, wz_codecs::query_ext_entry::QueryExtEntryView<'a>>
-    for ChainAdmission<'a>
+    for ChainAdmission<'_, 'a>
 {
     #[inline(always)]
     fn entry(
@@ -2255,9 +2209,86 @@ impl<'a> sce_forge_runtime::codec::ChainHook<'a, wz_codecs::query_ext_entry::Que
         all(feature = "storage-profile", feature = "alloc")
     )
 ))]
-pub(crate) fn transport_read_hook<'a>(mid: u8) -> ChainAdmission<'a> {
+pub(crate) fn transport_read_hook<'a>(mid: u8) -> ChainAdmission<'a, 'a> {
     ChainAdmission::new(ExtCarrier::Transport(mid))
 }
+
+/// The hook [`transport_read_hook`] makes: what a read of a JOIN takes when its caller holds none
+/// (`crate::join_decode::join_at`).
+#[cfg(all(
+    any(
+        all(
+            feature = "alloc",
+            feature = "codec-frame",
+            feature = "session-unicast",
+            any(
+                feature = "codec-init-body",
+                feature = "codec-open-body",
+                feature = "codec-close",
+                feature = "codec-keep-alive"
+            )
+        ),
+        all(
+            feature = "codec-frame",
+            feature = "codec-response-final",
+            feature = "rx-response",
+            any(
+                all(test, feature = "alloc"),
+                feature = "session-unicast",
+                wz_group_frames
+            )
+        ),
+        all(
+            feature = "codec-frame",
+            feature = "rx-control",
+            any(
+                all(test, feature = "alloc"),
+                feature = "session-unicast",
+                wz_group_frames
+            )
+        ),
+        all(
+            feature = "codec-frame",
+            feature = "codec-push",
+            feature = "storage-profile",
+            any(
+                feature = "alloc",
+                all(
+                    feature = "rx-push",
+                    any(test, feature = "session-unicast", feature = "session-multicast")
+                )
+            )
+        ),
+        all(
+            feature = "codec-frame",
+            feature = "codec-response",
+            feature = "rx-response",
+            any(
+                all(test, feature = "alloc"),
+                feature = "session-unicast",
+                wz_group_frames
+            )
+        ),
+        all(
+            feature = "codec-frame",
+            feature = "codec-request",
+            any(
+                all(test, feature = "alloc"),
+                feature = "session-unicast",
+                wz_group_frames
+            )
+        ),
+        all(
+            feature = "scouting-active",
+            feature = "alloc",
+            feature = "codec-scout",
+            feature = "codec-hello",
+            target_has_atomic = "ptr"
+        )
+    ),
+    feature = "codec-join"
+))]
+pub(crate) type TransportReadHook<'a> = ChainAdmission<'a, 'a>;
 
 /// Whether the slot profile keeps the chain of the message `carrier` names, and so refuses an
 /// entry its keeping refuses: a handshake message's, whose read the step takes the chain of. A
@@ -2361,6 +2392,82 @@ const fn keeps_chain(carrier: ExtCarrier) -> bool {
     )
 ))]
 pub(crate) fn transport_read_hook(_mid: u8) {}
+
+/// `TransportReadHook` of a build that compiles no chain hook: none.
+#[cfg(all(
+    not(any(
+        all(
+            feature = "alloc",
+            feature = "codec-frame",
+            feature = "session-unicast",
+            any(
+                feature = "codec-init-body",
+                feature = "codec-open-body",
+                feature = "codec-close",
+                feature = "codec-keep-alive"
+            )
+        ),
+        all(
+            feature = "codec-frame",
+            feature = "codec-response-final",
+            feature = "rx-response",
+            any(
+                all(test, feature = "alloc"),
+                feature = "session-unicast",
+                wz_group_frames
+            )
+        ),
+        all(
+            feature = "codec-frame",
+            feature = "rx-control",
+            any(
+                all(test, feature = "alloc"),
+                feature = "session-unicast",
+                wz_group_frames
+            )
+        ),
+        all(
+            feature = "codec-frame",
+            feature = "codec-push",
+            feature = "storage-profile",
+            any(
+                feature = "alloc",
+                all(
+                    feature = "rx-push",
+                    any(test, feature = "session-unicast", feature = "session-multicast")
+                )
+            )
+        ),
+        all(
+            feature = "codec-frame",
+            feature = "codec-response",
+            feature = "rx-response",
+            any(
+                all(test, feature = "alloc"),
+                feature = "session-unicast",
+                wz_group_frames
+            )
+        ),
+        all(
+            feature = "codec-frame",
+            feature = "codec-request",
+            any(
+                all(test, feature = "alloc"),
+                feature = "session-unicast",
+                wz_group_frames
+            )
+        ),
+        all(
+            feature = "scouting-active",
+            feature = "alloc",
+            feature = "codec-scout",
+            feature = "codec-hello",
+            target_has_atomic = "ptr"
+        )
+    )),
+    feature = "codec-join"
+))]
+pub(crate) type TransportReadHook<'a> = ();
 
 /// What a build adds to the reading of a chain zenoh-pico's reader also does, which this module
 /// is: the rules of contract switch C33. Each is asked where the fact it judges is read, and the

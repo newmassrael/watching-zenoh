@@ -50,7 +50,7 @@ use crate::session_drive::{
 };
 #[cfg(feature = "listen")]
 use crate::session_drive::{LinkListener, Locator, PortOpen};
-use crate::sync::{FacePlace, HoldKind, Lend, LockKind, PlaceHold};
+use crate::sync::{FacePlace, Lend, LockKind, PlaceHold};
 use crate::transport::Refusal;
 use crate::CoopLocalJoinHandle;
 use core::sync::atomic::{fence, AtomicU32, Ordering};
@@ -72,6 +72,13 @@ pub trait FaceSession {
     /// The node the link reaches, as far as the link knows it; `None` before it is told. Read in
     /// place: a link is taken, and its node asked, after the session's open.
     fn node(&self) -> Option<SessionZid>;
+
+    /// Whether the link reaches the node `zid`: its node told, and the same zid as `zid`. Read in
+    /// place where the link keeps its node, so a scan of the faces for a node copies none of them.
+    fn reaches(&self, zid: &[u8]) -> bool {
+        self.node()
+            .is_some_and(|node| same_zid(node.as_slice(), zid))
+    }
 
     /// Whether this node dialled the link, as opposed to taking it off a port: what two links to
     /// one node are told apart by (`LinkSupervisor::read_node`). Read once the link names its
@@ -516,6 +523,10 @@ impl<S: FaceSession, E, N: CountKind> FaceSession for Wire<S, E, N> {
         self.session.node()
     }
 
+    fn reaches(&self, zid: &[u8]) -> bool {
+        self.session.reaches(zid)
+    }
+
     #[cfg(feature = "listen")]
     fn dialled(&self) -> bool {
         self.session.dialled()
@@ -844,7 +855,7 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
     }
 
     /// What is owed, the debt word left owing nothing: a read, and only for a word that owes a
-    /// swap, or where no other thread reaches the site's values ([`LockKind::WAITS`] false, the
+    /// swap, or where no other thread reaches the site's values ([`FacePlace::WAITS`] false, the
     /// kind's own contract) a write, so a lend that finds nothing owed writes nothing and takes
     /// no read-modify-write.
     // The read may miss a debt another thread owes as it is made: that debt came after this pay,
@@ -858,7 +869,7 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
         if owed == 0 {
             return 0;
         }
-        if K::WAITS {
+        if FacePlace::<K, FaceHeld<P>>::WAITS {
             return self.owed.swap(0, Ordering::SeqCst);
         }
         self.owed.store(0, Ordering::Relaxed);
@@ -873,7 +884,7 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
         // of the two sees the other's write, so a debt is never left with neither to pay it. A
         // kind whose values no other thread reaches has its one thread's order for both, and no
         // fence.
-        let owed = if K::WAITS {
+        let owed = if FacePlace::<K, FaceHeld<P>>::WAITS {
             fence(Ordering::SeqCst);
             self.owed.load(Ordering::SeqCst)
         } else {
@@ -894,7 +905,7 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
     }
 }
 
-impl<K: HoldKind, P: SendParts> FaceSite<K, P> {
+impl<K: LockKind, P: SendParts> FaceSite<K, P> {
     /// A send on the link as a value ([`SiteSend`]): a hold of the parts that waits for whatever
     /// holds the place now and pays what is owed as it drops, as a lend of them does. `None`
     /// while the place holds no parts.
@@ -943,7 +954,7 @@ impl<K: HoldKind, P: SendParts> FaceSite<K, P> {
 
 /// A send on a face's link held as a value ([`FaceSite::hold_send`]): the parts, held until the
 /// send drops and then paid what was owed meanwhile, as a lend of them is.
-pub struct SiteSend<'a, K: HoldKind, P: SendParts> {
+pub struct SiteSend<'a, K: LockKind, P: SendParts> {
     site: &'a FaceSite<K, P>,
     /// Let go of in the send's drop, once the debts owed are paid.
     held: ManuallyDrop<PlaceHold<'a, K, FaceHeld<P>>>,
@@ -951,7 +962,7 @@ pub struct SiteSend<'a, K: HoldKind, P: SendParts> {
     mark: WriteMark,
 }
 
-impl<K: HoldKind, P: SendParts> SiteSend<'_, K, P> {
+impl<K: LockKind, P: SendParts> SiteSend<'_, K, P> {
     /// The send part; `None` only for parts the place no longer holds, which a hold never finds.
     pub fn tx(&mut self) -> Option<&mut P::Tx> {
         let place: &mut Option<FaceHeld<P>> = &mut self.held;
@@ -963,7 +974,7 @@ impl<K: HoldKind, P: SendParts> SiteSend<'_, K, P> {
     }
 }
 
-impl<K: HoldKind, P: SendParts> Drop for SiteSend<'_, K, P> {
+impl<K: LockKind, P: SendParts> Drop for SiteSend<'_, K, P> {
     // Out of line: every send held as a value lets the place go through this one body.
     #[inline(never)]
     fn drop(&mut self) {
@@ -1212,6 +1223,34 @@ impl SiteFacts {
         SessionZid::new(bytes.get(..len)?).ok()
     }
 
+    /// Whether the link's node, as the read told it, is `zid`: its words compared where they lie,
+    /// read whole or not at all as [`Self::node`] reads them, and nothing copied. A node is stored
+    /// zero-padded, so the padded words of `zid` compare as `same_zid` reads two zids. `false`
+    /// before the node is told, while the place's link is changed, and for a `zid` longer than a
+    /// zid.
+    pub fn reaches(&self, zid: &[u8]) -> bool {
+        let mut want = [0u8; ZID_MAX];
+        let Some(into) = want.get_mut(..zid.len()) else {
+            return false;
+        };
+        into.copy_from_slice(zid);
+        let seq = self.node_seq.load(Ordering::Acquire);
+        if seq & 1 != 0 || self.node_len.load(Ordering::Relaxed) == 0 {
+            return false;
+        }
+        let same = self
+            .node_bytes
+            .iter()
+            .zip(want.chunks_exact(4))
+            .all(|(word, chunk)| {
+                <[u8; 4]>::try_from(chunk)
+                    .is_ok_and(|four| word.load(Ordering::Relaxed) == u32::from_ne_bytes(four))
+            });
+        // As in `Self::node`: the words read before the count is read again.
+        fence(Ordering::Acquire);
+        same && self.node_seq.load(Ordering::Relaxed) == seq
+    }
+
     /// Whether the read told the link's node yet: read by the read itself, which tells it once.
     #[inline]
     pub fn has_node(&self) -> bool {
@@ -1281,6 +1320,8 @@ impl SiteFacts {
 
     /// The facts of no link, as the place is given a link or emptied of one: by the holder of
     /// the face's read.
+    // Out of line: each place given a link or emptied of one inlined the node's write.
+    #[inline(never)]
     fn clear(&self) {
         let _one = self.one_teller();
         self.read.store(0, Ordering::Release);
@@ -1516,6 +1557,10 @@ impl<K: LockKind, P: WireParts, E: LinkEnd> FaceSession for FaceAt<K, P, E> {
 
     fn node(&self) -> Option<SessionZid> {
         self.site().facts().node()
+    }
+
+    fn reaches(&self, zid: &[u8]) -> bool {
+        self.site().facts().reaches(zid)
     }
 
     #[cfg(feature = "listen")]
@@ -2012,16 +2057,14 @@ pub type DialAnswer<P, N = OneTask> = Option<Result<OpenedLink<P, N>, LinkOpenEr
 /// dialled.
 pub type FaceDialAnswer<P, N = OneTask> = (Result<OpenedLink<P, N>, LinkOpenError>, DialEndpoint);
 
-/// The other link to a node a face's link reached (`LinkSupervisor::rival_link`): the place of
-/// its face, the node, and which way each of the two links went.
+/// Which links to a node [`LinkSupervisor`]'s scan of the faces answers.
 #[cfg(feature = "listen")]
-struct Rival {
-    at: usize,
-    node: SessionZid,
-    /// Whether this node dialled the other link.
-    dialled: bool,
-    /// Whether this node dialled the link being judged.
-    own_dialled: bool,
+#[derive(Clone, Copy)]
+enum NodeLinks {
+    /// Every link to the node, up or in its handshake, whichever way it went.
+    Any,
+    /// The link a new one to the node is judged against (`LinkSupervisor::read_node`).
+    Rival,
 }
 
 /// What a session reads of a face at a step ([`LinkSupervisor::read_face`]): its role, where its
@@ -2093,8 +2136,9 @@ pub enum Accepted<P: SharedPump<N>, N: CountKind = OneTask> {
     /// A connection, with the endpoint its port is stated for and the port's row in the list the
     /// session listens on.
     Link(OpenedLink<P, N>, Option<DialEndpoint>, usize),
-    /// No connection waits on the port now, no wait found it ready since it last had none, or the
-    /// stack had nothing left to take one with.
+    /// No connection waits on the port now, no wait found it ready since it last had none, the
+    /// stack had nothing left to take one with, or the ports are held
+    /// (`LinkSupervisor::hold_ports`).
     Idle,
     /// The port is broken for good, and let go of.
     Broken,
@@ -2139,10 +2183,6 @@ pub enum IdleWait {
     /// Nothing to wait on: the next dial, or the next look at a port that gives no wait, for at
     /// most this many milliseconds.
     Sleep(u32),
-    /// Another read waits on the links with the session's buffer: wait for it to hand the buffer
-    /// back ([`LinkSupervisor::waited`]), for at most this many milliseconds. A caller that hears
-    /// of no hand-back sleeps for as long.
-    Behind(u32),
 }
 
 impl IdleWait {
@@ -2164,8 +2204,8 @@ impl IdleWait {
 
     /// Wait on the links and ports with `waits`, the waits of their stack
     /// ([`SessionLinks::waits`]), sleeping with `sleep` (milliseconds) where there is nothing to
-    /// wait on. The wait keeps the session's buffer it was made in whole, for the session to take
-    /// back ([`LinkSupervisor::waited`]) or a read to wait on again: in a build with ports or
+    /// wait on. The wait keeps the buffer it was made in whole, for the reader to tell what it
+    /// found ([`LinkSupervisor::seen`]) and put back ([`WaitRoom::put_back`]) or wait on again: in a build with ports or
     /// groups, naming the entries the stack found ready ([`LinkWaits::wait_ready`],
     /// [`Self::found`]), which only such a build reads; in one without, every entry. Out of line:
     /// a session's open and each of its reads wait.
@@ -2184,7 +2224,7 @@ impl IdleWait {
                     *found = on.len();
                 }
             }
-            IdleWait::Sleep(ms) | IdleWait::Behind(ms) => sleep(*ms),
+            IdleWait::Sleep(ms) => sleep(*ms),
         }
     }
 }
@@ -2226,6 +2266,10 @@ pub trait FacePlaces<F: FaceRecord<N>, N: CountKind = OneTask> {
 
     /// How many places the table has, held or free.
     fn places(&self) -> usize;
+
+    /// The kind of face place `at` holds, `None` for a free place or one past the places: what
+    /// says a place is a group's, which holds no face record.
+    fn kind(&self, at: usize) -> Option<face_table::FaceKind>;
 
     /// The face at place `at`, while one holds it.
     fn face(&self, at: usize) -> Option<&F>;
@@ -2272,8 +2316,8 @@ pub trait FacePlaces<F: FaceRecord<N>, N: CountKind = OneTask> {
         Self::Dial: 'a;
 
     /// The place `at`, held by the session and free of a face, to put a face in or build one in
-    /// where it lies; `None` at the dial role's place, at a place a face holds, at a place the
-    /// session holds no row at, and past the table.
+    /// where it lies; `None` at the dial role's place, at a place a face holds, at a group's place,
+    /// at a place the session holds no row at, and past the table.
     fn vacant(&mut self, at: usize) -> Option<VacantPlace<'_, F>>;
 
     /// Drop the face at `at` where it lies, and its dial, the place's row staying the session's:
@@ -2515,6 +2559,10 @@ where
         FaceTable::places(self)
     }
 
+    fn kind(&self, at: usize) -> Option<face_table::FaceKind> {
+        FaceTable::kind(self, at)
+    }
+
     fn face(&self, at: usize) -> Option<&F> {
         FaceTable::get(self, at)?.record.get()
     }
@@ -2550,7 +2598,8 @@ where
     }
 
     fn vacant(&mut self, at: usize) -> Option<VacantPlace<'_, F>> {
-        if at == 0 {
+        // A group's place holds no face record, and no face is put where a group lies.
+        if at == 0 || FaceTable::kind(self, at) == Some(face_table::FaceKind::Group) {
             return None;
         }
         FaceTable::get_mut(self, at)?.record.vacant()
@@ -2585,11 +2634,14 @@ where
     }
 }
 
-/// The one buffer a read's waits are gathered in ([`LinkSupervisor`]'s), reserved apart from the
-/// supervisor: a session's open reserves it while what its arena lent is still whole, so a heap that
-/// refuses it refuses the open before the links are handed their tables.
+/// The one buffer a read's waits are gathered in, reserved apart from the supervisor and held by
+/// the session's one reader, which hands it to each wait it gathers ([`LinkSupervisor::idle_wait`])
+/// and takes it back once it has told what the wait found ([`Self::put_back`]). A session's open
+/// reserves it while what its arena lent is still whole, so a heap that refuses it refuses the open
+/// before the links are handed their tables.
 pub struct WaitRoom {
-    waits: Vec<LinkWait>,
+    /// The buffer, empty; `None` while a wait gathered in it is out.
+    waits: Option<Vec<LinkWait>>,
 }
 
 impl WaitRoom {
@@ -2598,7 +2650,25 @@ impl WaitRoom {
     pub fn reserved(waits: usize) -> Option<Self> {
         let mut waits_room = Vec::new();
         waits_room.try_reserve_exact(waits).ok()?;
-        Some(Self { waits: waits_room })
+        Some(Self {
+            waits: Some(waits_room),
+        })
+    }
+
+    /// Take back the buffer `wait` was gathered in, emptied, so the next wait gathers into it what
+    /// it waits on then and nothing this one waited on. A wait that took no buffer (none, a
+    /// sleep) leaves the room as it is.
+    #[inline]
+    pub fn put_back(&mut self, wait: IdleWait) {
+        if let IdleWait::Input { mut on, .. } = wait {
+            on.clear();
+            self.waits = Some(on);
+        }
+    }
+
+    /// Whether the buffer is in the room, no wait gathered in it out.
+    pub fn holds_buffer(&self) -> bool {
+        self.waits.is_some()
     }
 }
 
@@ -2607,14 +2677,14 @@ impl WaitRoom {
 /// which is never taken out.
 pub struct LinkSupervisor<L: SessionLinks<N>, F, N: CountKind = OneTask> {
     links: L,
+    /// The ports the session listens on, one row for each endpoint the configuration lists
+    /// ([`Self::count_ports`]), taken of the allocator at the first port and never grown.
     #[cfg(feature = "listen")]
-    listeners: Vec<Listening<L::Listener>>,
-    /// The one buffer a read's waits are gathered in, reserved at the open for every link, port
-    /// and wake a read waits on at once; `None` while a read waits with it, so that a read on
-    /// another thread then makes no buffer of its own after the open. Empty whenever it is here:
-    /// each way it comes back empties it ([`Self::idle_wait`], [`Self::waited`]), so a read
-    /// gathers into it what it waits on now and nothing a read before it waited on.
-    waits: Option<Vec<LinkWait>>,
+    listeners: BoundedVec<Listening<L::Listener>, ENDPOINT_TEXT_ROWS, OnUse>,
+    /// Whether the ports are held ([`Self::hold_ports`]): no connection is taken off them and no
+    /// wait names them, so a connection that arrives meanwhile waits on its port.
+    #[cfg(feature = "listen")]
+    ports_held: bool,
     next_face: FaceId,
     /// How often a face or a port was reached to be changed, or a port came to be asked: what a
     /// session that moved its links on compares, to move them again only once one may have
@@ -2653,33 +2723,17 @@ pub struct LinkSupervisor<L: SessionLinks<N>, F, N: CountKind = OneTask> {
 impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: CountKind>
     LinkSupervisor<L, F, N>
 {
-    /// The supervisor of a session's faces over `links`, `waits` waits a read makes at once
-    /// reserved now; `None` when the heap refuses that room, which an open answers as it answers
-    /// an arena that cannot be reserved. The faces are the session's table's, handed to each
-    /// method that reads them; the ports are the open's, taken as it listens (`listen`). Faces
+    /// The supervisor of a session's faces over `links`. The faces are the session's table's,
+    /// handed to each method that reads them; the ports are the open's, taken as it listens
+    /// (`listen`); the buffer a read gathers its waits in is the reader's ([`WaitRoom`]). Faces
     /// taken after the dial role's are numbered from 1.
-    pub fn new(links: L, waits: usize) -> Option<Self> {
-        Some(Self::with_room(links, WaitRoom::reserved(waits)?))
-    }
-
-    /// [`Self::with_room`] written at `place`, where it stays: nothing here refuses.
-    ///
-    /// # Safety
-    /// `place` is aligned and valid for writes of a supervisor, and reached by nothing else during
-    /// the call.
-    pub unsafe fn init_at(place: *mut Self, links: L, room: WaitRoom) {
-        // SAFETY: the caller's contract: the place is aligned and valid for writes of a whole
-        // supervisor, written once.
-        unsafe { place.write(Self::with_room(links, room)) }
-    }
-
-    /// [`Self::new`] over `room`, the wait room its maker reserved before: nothing here refuses.
-    pub fn with_room(links: L, room: WaitRoom) -> Self {
+    pub fn new(links: L) -> Self {
         Self {
             links,
             #[cfg(feature = "listen")]
-            listeners: Vec::new(),
-            waits: Some(room.waits),
+            listeners: BoundedVec::counted(ENDPOINT_TEXT_ROWS),
+            #[cfg(feature = "listen")]
+            ports_held: false,
             next_face: 1,
             moves: 0,
             generation: 0,
@@ -2693,6 +2747,17 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
             #[cfg(feature = "resource-snapshot")]
             receive_ledger: BuildReceiveLedger::new(),
         }
+    }
+
+    /// [`Self::new`] written at `place`, where it stays.
+    ///
+    /// # Safety
+    /// `place` is aligned and valid for writes of a supervisor, and reached by nothing else during
+    /// the call.
+    pub unsafe fn init_at(place: *mut Self, links: L) {
+        // SAFETY: the caller's contract: the place is aligned and valid for writes of a whole
+        // supervisor, written once.
+        unsafe { place.write(Self::new(links)) }
     }
 
     /// The network the links are opened on.
@@ -2819,17 +2884,20 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
     }
 
     /// Whether a port is to be asked at the next step: one that listens and is asked at every
-    /// step or that a wait found ready (`accept_at`), one whose open is under way, and one whose
-    /// refusal the session has not judged yet. A port to be listened on again is due at its time
-    /// instead ([`Self::ports_again_us`]), so a session that waits for it is not stepped before.
-    /// Never in a build without `listen`, which holds no port.
+    /// step or that a wait found ready (`accept_at`), unless the ports are held
+    /// ([`Self::hold_ports`]); one whose open is under way; and one whose refusal the session
+    /// has not judged yet. A port to be listened on again is due at its time instead
+    /// ([`Self::ports_again_us`]), so a session that waits for it is not stepped before. Never
+    /// in a build without `listen`, which holds no port.
     pub fn ports_to_ask(&self) -> bool {
         #[cfg(feature = "listen")]
         {
             self.listeners
                 .iter()
                 .any(|listening| match listening.state {
-                    PortState::Listening => listening.on.is_none() || listening.ready,
+                    PortState::Listening => {
+                        !self.ports_held && (listening.on.is_none() || listening.ready)
+                    }
                     PortState::UnderWay | PortState::Refused => true,
                     PortState::Again(_) => false,
                 })
@@ -2923,8 +2991,20 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
         self.links.begin_dial_on(endpoint, carrier)
     }
 
+    /// Hold a row for each of the `rows` ports the session's configuration lists, as the open
+    /// counts them before it listens on the first; until then the build's bound,
+    /// [`ENDPOINT_TEXT_ROWS`]. A supervisor that listens already keeps its rows.
+    #[cfg(feature = "listen")]
+    pub fn count_ports(&mut self, rows: usize) {
+        if self.listeners.is_empty() {
+            self.listeners = BoundedVec::counted(rows);
+        }
+    }
+
     /// Listen on `at`, the port in `row` of the list the session listens on, whose links are stated
     /// for the endpoint in row `endpoint` of the session's texts when the session states one.
+    /// [`LinkOpenError::Exhausted`], the stack not asked, when every row the ports were counted
+    /// ([`Self::count_ports`]) holds one, or the allocator has no room for the rows.
     #[cfg(feature = "listen")]
     pub fn listen(
         &mut self,
@@ -2932,9 +3012,11 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
         row: usize,
         endpoint: Option<usize>,
     ) -> Result<(), LinkOpenError> {
+        if !self.room_for_port(row) {
+            return Err(LinkOpenError::Exhausted);
+        }
         let listener = self.links.open_listener(at)?;
-        self.keep_listener(listener, row, endpoint);
-        Ok(())
+        self.keep_listener(listener, row, endpoint)
     }
 
     /// [`Self::listen`] over the stack a link stated to ride `carrier` rides
@@ -2947,16 +3029,30 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
         endpoint: Option<usize>,
         carrier: wz_session_core::link_settings::LinkCarrier,
     ) -> Result<(), LinkOpenError> {
+        if !self.room_for_port(row) {
+            return Err(LinkOpenError::Exhausted);
+        }
         let listener = self.links.open_listener_on(at, carrier)?;
-        self.keep_listener(listener, row, endpoint);
-        Ok(())
+        self.keep_listener(listener, row, endpoint)
+    }
+
+    /// Whether the port in `row` has a row to be kept in: the row it already holds where it is
+    /// listened on again, or a new one the ports were counted ([`Self::count_ports`]).
+    #[cfg(feature = "listen")]
+    fn room_for_port(&mut self, row: usize) -> bool {
+        self.listeners.iter().any(|listening| listening.row == row) || self.listeners.make_room()
     }
 
     /// Keep `listener`, the port in `row`, its links stated for the endpoint in row `endpoint`.
     #[cfg(feature = "listen")]
     /// A port listened on again takes the place of the one refused in its row, which keeps its
     /// pace until it listens, so the ports the open made room for are all the session holds.
-    fn keep_listener(&mut self, listener: L::Listener, row: usize, endpoint: Option<usize>) {
+    fn keep_listener(
+        &mut self,
+        listener: L::Listener,
+        row: usize,
+        endpoint: Option<usize>,
+    ) -> Result<(), LinkOpenError> {
         self.moved();
         let state = match listener.opening() {
             PortOpen::Listening => PortState::Listening,
@@ -2975,17 +3071,19 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
             if state == PortState::Listening {
                 again.pace = None;
             }
-            return;
+            return Ok(());
         }
-        self.listeners.push(Listening {
-            listener,
-            row,
-            endpoint,
-            on: None,
-            ready: false,
-            state,
-            pace: None,
-        });
+        self.listeners
+            .push(Listening {
+                listener,
+                row,
+                endpoint,
+                on: None,
+                ready: false,
+                state,
+                pace: None,
+            })
+            .map_err(|_| LinkOpenError::Exhausted)
     }
 
     /// Whether the port `listening` listens: one kept listening, or one under way its stack has
@@ -3094,9 +3192,33 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
             .map(|listening| listening.listener.local())
     }
 
-    /// Take a connection off the port at `at`: `None` past the last port. A port broken for good,
-    /// or whose open under way was refused, is let go of, so the port after it is then at `at`. A
-    /// port whose open is still under way is asked for no connection.
+    /// Hold the ports while `held`, or let them go: a held port has no connection taken off it
+    /// ([`Self::accept_at`]) and no wait names it ([`Self::idle_wait`]), so a connection that
+    /// arrives meanwhile waits on the port, in its stack's queue of connections not yet taken,
+    /// and none is taken only to be closed. What a session states while it runs as many
+    /// handshakes of taken links as it takes at once, as zenoh-pico's accept task takes no
+    /// connection while it runs the handshake of the one it took
+    /// (`vendor/zenoh-pico/src/transport/unicast/accept.c` @
+    /// `ret = _z_unicast_handshake_listen(&param, ztu->_common._link,`). A change is a move of
+    /// the ports ([`Self::moves`]). A session that listens on no port has none to hold: the
+    /// call changes nothing and counts no move, which a read that settles on the count would
+    /// otherwise be sent round again for.
+    #[cfg(feature = "listen")]
+    pub fn hold_ports(&mut self, held: bool) {
+        if self.listeners.is_empty() {
+            return;
+        }
+        if self.ports_held != held {
+            self.ports_held = held;
+            self.moved();
+        }
+    }
+
+    /// Take a connection off the port at `at`: `None` past the last port, and `Idle` for a port
+    /// that listens while the ports are held ([`Self::hold_ports`]). A port broken for good, or
+    /// whose open under way was refused, is let go of, so the port after it is then at `at`. A
+    /// port whose open is still under way is asked for no connection; its open is looked at
+    /// held or not, so a refusal is answered while the handshakes run.
     #[cfg(feature = "listen")]
     pub fn accept_at(&mut self, at: usize) -> Option<Accepted<L::Pump, N>> {
         let listening = self.listeners.get_mut(at)?;
@@ -3115,6 +3237,9 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
                 }
             },
             PortState::Refused | PortState::Again(_) => return Some(Accepted::Idle),
+        }
+        if self.ports_held {
+            return Some(Accepted::Idle);
         }
         // A port a wait names is asked only once a wait found it ready: under a stream of input
         // a step a batch would otherwise ask the stack for a connection that is not there.
@@ -3295,15 +3420,23 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
     /// up or in its handshake, and reaches that node, each face's number read off its row in
     /// `rows`.
     pub fn node_is_held<P: FacePlaces<F, N>>(&self, faces: &P, zid: &[u8], id: FaceId) -> bool {
-        faces.placed().any(|(_, place)| {
-            place.face.id(place.row) != Some(id)
-                && place
-                    .face
-                    .link()
-                    .wire()
-                    .and_then(|wire| wire.node())
-                    .is_some_and(|node| same_zid(node.as_slice(), zid))
-        })
+        // Where the session takes faces off a port, the scan the judging of two links asks too.
+        #[cfg(feature = "listen")]
+        {
+            self.link_to_node(faces, zid, id, false, NodeLinks::Any)
+                .is_some()
+        }
+        #[cfg(not(feature = "listen"))]
+        {
+            faces.placed().any(|(_, place)| {
+                place.face.id(place.row) != Some(id)
+                    && place
+                        .face
+                        .link()
+                        .wire()
+                        .is_some_and(|wire| wire.reaches(zid))
+            })
+        }
     }
 
     /// Whether a face's link holds input it has already taken from its stack.
@@ -3424,10 +3557,11 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
     /// `link_admission::judge_second_link_by` judges a second link, the same rule at both ends:
     /// two links that went opposite ways are two nodes that dialled each other at once, and each
     /// end keeps the one the lower zid dialled, in the order of the session's `link-tie-order`,
-    /// whichever came up first. Of two that went the same way, with the link admission, the one up
-    /// first is kept: a second link to a node the session holds, which the admission refuses in its
-    /// handshake already; without it each is a face of its own, as each link zenoh-pico's peer is
-    /// dialled over is a peer of its own. The face
+    /// whichever came up first. With the link admission the handshakes are the admission's, which
+    /// refuses a second link to a node the session holds and settles two that cross alike at both
+    /// ends, so only a link up is judged here, whichever way it went, and of two that went the
+    /// same way the one up first is kept; without it each link that went the same way is a face of
+    /// its own, as each link zenoh-pico's peer is dialled over is a peer of its own. The face
     /// whose link the rule refuses is held elsewhere as its handshake ends, and when the rule keeps
     /// the new link the other one is ended, its peer told. A dial role's handshake that ended
     /// without coming up at a node another face holds stands the face by, and a face that stands
@@ -3447,44 +3581,46 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
         if !P::TAKES {
             return input;
         }
+        let own = faces.face(at).and_then(|face| face.link().wire());
+        let node = own.and_then(|wire| wire.node());
         if over && role == LinkRole::Dial {
-            if let Some(node) = self.held_node(faces, at, id) {
+            if let Some(node) = node.filter(|node| self.node_is_held(faces, node.as_slice(), id)) {
                 self.stood_by = Some(node);
                 return LinkInput::HeldElsewhere;
             }
         }
         if input == LinkInput::Established {
-            if let Some(rival) = self.rival_link(faces, at, id) {
-                let tie = self.tie;
-                // A node the session has not been told orders below every zid in either order,
-                // so the order named for it decides nothing.
-                let (local, order) = match &tie {
-                    Some((zid, order)) => (zid.as_slice(), *order),
-                    None => (&[][..], LinkTieOrder::ZidNumber),
-                };
-                let node = rival.node;
-                match judge_second_link_by(
-                    order,
-                    rival.dialled,
-                    rival.own_dialled,
-                    local,
-                    node.as_slice(),
-                ) {
-                    SecondLink::Refuse => {
-                        if role == LinkRole::Dial {
-                            self.stood_by = Some(node);
+            if let (Some(own), Some(node)) = (own, node) {
+                let own_dialled = own.dialled();
+                if let Some((rival_at, dialled)) =
+                    self.link_to_node(faces, node.as_slice(), id, own_dialled, NodeLinks::Rival)
+                {
+                    let tie = self.tie;
+                    // A node the session has not been told orders below every zid in either order,
+                    // so the order named for it decides nothing.
+                    let (local, order) = match &tie {
+                        Some((zid, order)) => (zid.as_slice(), *order),
+                        None => (&[][..], LinkTieOrder::ZidNumber),
+                    };
+                    match judge_second_link_by(order, dialled, own_dialled, local, node.as_slice())
+                    {
+                        SecondLink::Refuse => {
+                            if role == LinkRole::Dial {
+                                self.stood_by = Some(node);
+                            }
+                            return LinkInput::HeldElsewhere;
                         }
-                        return LinkInput::HeldElsewhere;
-                    }
-                    // This link is the one kept: the other goes, and the dial role's face, if it
-                    // held the other, stands by for the node once its link has ended.
-                    SecondLink::Replace => {
-                        if rival.at == 0 {
-                            self.stood_by = Some(node);
-                        }
-                        if let Some(wire) = faces.face(rival.at).and_then(|face| face.link().wire())
-                        {
-                            wire.end();
+                        // This link is the one kept: the other goes, and the dial role's face, if
+                        // it held the other, stands by for the node once its link has ended.
+                        SecondLink::Replace => {
+                            if rival_at == 0 {
+                                self.stood_by = Some(node);
+                            }
+                            if let Some(wire) =
+                                faces.face(rival_at).and_then(|face| face.link().wire())
+                            {
+                                wire.end();
+                            }
                         }
                     }
                 }
@@ -3501,33 +3637,44 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
         input
     }
 
-    /// The other link to the node the link of the face at `at`, numbered `id`, reached, which
-    /// the rule judges this one against (`Self::read_node`): one that went the other way, up or
-    /// in its handshake, or, with the link admission, one that went the same way and is up.
-    /// `None` when no face holds such a link, or the face's own link names no node yet.
+    /// The place of a face other than `id` whose link reaches the node `zid`, up or in its
+    /// handshake, and whether this node dialled that link: the first such link of those `asked`
+    /// for, a way read against `own_dialled` (whether this node dialled the link being judged).
+    /// [`NodeLinks::Any`] asks whether the node is held at all; [`NodeLinks::Rival`] asks for the
+    /// link the rule judges that one against (`Self::read_node`): with the link admission, one
+    /// that is up, whichever way it went; without it, one that went the other way, up or in its
+    /// handshake. Out of line: one scan of the faces for every question about a node.
     #[cfg(feature = "listen")]
-    fn rival_link<P: FacePlaces<F, N>>(&self, faces: &P, at: usize, id: FaceId) -> Option<Rival> {
-        let own = faces.face(at)?.link().wire()?;
-        let node = own.node()?;
-        let own_dialled = own.dialled();
+    #[inline(never)]
+    fn link_to_node<P: FacePlaces<F, N>>(
+        &self,
+        faces: &P,
+        zid: &[u8],
+        id: FaceId,
+        own_dialled: bool,
+        asked: NodeLinks,
+    ) -> Option<(usize, bool)> {
         faces.placed().find_map(|(place_at, place)| {
             if place.face.id(place.row) == Some(id) {
                 return None;
             }
             let wire = place.face.link().wire()?;
-            let held = wire.node()?;
+            if !wire.reaches(zid) {
+                return None;
+            }
             let dialled = wire.dialled();
-            // Two links that went opposite ways are two nodes that dialled each other at once, which
-            // every build resolves; a second one that went the same way is the admission's to
-            // refuse where the session admits its links, and a face of its own where it does not.
-            let crossing = dialled != own_dialled;
-            let second = self.refuses_second_links() && wire.established();
-            (same_zid(held.as_slice(), node.as_slice()) && (crossing || second)).then_some(Rival {
-                at: place_at,
-                node,
-                dialled,
-                own_dialled,
-            })
+            // Two links that went opposite ways are two nodes that dialled each other at once. The
+            // admission settles every link still in its handshake, either way it went, by both
+            // ends' books, so a rival there is not one yet: ending this link for it would end
+            // the one each book keeps, leaving the pair none. Without the admission, a crossing
+            // link is this rule's to resolve in any phase, and one that went the same way is a
+            // face of its own.
+            let found = match asked {
+                NodeLinks::Any => true,
+                NodeLinks::Rival if self.refuses_second_links() => wire.established(),
+                NodeLinks::Rival => dialled != own_dialled,
+            };
+            found.then_some((place_at, dialled))
         })
     }
 
@@ -3642,29 +3789,30 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
     /// dial among them; it makes no wait where they make none. `now_us` reads the clock, which
     /// only a face with such a time asks, once. Bounded at nothing, the wait is a look of no time
     /// at the same entries, made all the same: what it finds ready is told to the links and ports
-    /// as any wait's is ([`Self::waited`]). A read that finds another read waiting with the
-    /// session's buffer waits for it to be handed back instead, for `most` at the longest
-    /// ([`IdleWait::Behind`]): the links are that read's, whose step reads what arrives on them,
-    /// and a second wait on them would need a buffer of the heap.
+    /// as any wait's is ([`Self::seen`]). The wait is gathered in `room`, the reader's buffer,
+    /// which a wait on entries keeps until the reader puts it back ([`WaitRoom::put_back`]); one
+    /// on none leaves it there.
     pub fn idle_wait<P: FacePlaces<F, N>>(
         &mut self,
+        room: &mut WaitRoom,
         faces: &P,
         most: u32,
         now_us: &mut dyn FnMut() -> u64,
         others: impl IntoIterator<Item = LinkWait>,
         beside: Option<LinkWait>,
     ) -> IdleWait {
-        let Some(mut waits) = self.waits.take() else {
+        // The room is the one reader's, which puts each wait gathered in it back before it
+        // gathers the next: a buffer out here is a wait a read never put back, and the read looks
+        // again after a tick rather than gather into a buffer of the heap.
+        let Some(mut waits) = room.waits.take() else {
+            debug_assert!(false, "a wait gathered in the room was not put back");
             return if most > 0 {
-                IdleWait::Behind(most)
+                IdleWait::Sleep(most.min(1))
             } else {
                 IdleWait::None
             };
         };
-        debug_assert!(
-            waits.is_empty(),
-            "the session's buffer of waits came back emptied"
-        );
+        debug_assert!(waits.is_empty(), "the room's buffer came back emptied");
         let mut holds = false;
         // A wait past the room the open reserved is not made: the read looks again at once rather
         // than grow the buffer after the open.
@@ -3709,16 +3857,22 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
         }
         if holds {
             waits.clear();
-            self.waits = Some(waits);
+            room.waits = Some(waits);
             return IdleWait::None;
         }
         // Asked at each wait: a listener whose own work is under way (a WebSocket handshake) or
-        // that takes no connection now gives no wait on its port until that changes.
+        // that takes no connection now gives no wait on its port until that changes. Held ports
+        // give none either, nor a look again: what waits on them is taken once they are let go.
         #[cfg(feature = "listen")]
-        for listening in &mut self.listeners {
+        for listening in self.listeners.iter_mut() {
             // A port refused gives nothing to wait on: its time to be listened on again is the
             // session's due.
             if matches!(listening.state, PortState::Refused | PortState::Again(_)) {
+                continue;
+            }
+            // A held port that listens gives no wait either; one whose open is under way is
+            // still waited on, as its open takes no connection.
+            if self.ports_held && matches!(listening.state, PortState::Listening) {
                 continue;
             }
             let on = listening.listener.input_wait();
@@ -3771,42 +3925,21 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
         }
         match ms {
             Some(ms) if !waits.is_empty() => IdleWait::on(waits, ms),
-            // A wait that takes no buffer leaves it here.
+            // A wait that takes no buffer leaves it in the room.
             ms => {
                 waits.clear();
-                self.waits = Some(waits);
+                room.waits = Some(waits);
                 ms.map_or(IdleWait::None, IdleWait::Sleep)
             }
         }
     }
 
-    /// Take back a read's wait ([`IdleWait::wait`]): what it found told (`Self::seen`), and the
-    /// session's buffer of its waits, which the wait took whole ([`Self::idle_wait`]), emptied
-    /// here whether the wait was made or not, so the next read waits on what it gathers alone. Out
-    /// of line: the open's steps and each read hand their wait back.
-    #[inline(never)]
-    pub fn waited<P: FacePlaces<F, N>>(&mut self, faces: &P, wait: IdleWait) {
-        self.seen(faces, &wait);
-        self.give_back(wait);
-    }
-
-    /// Take back a read's wait with nothing it found told: the buffer a read held across its
-    /// passes, given back where a wait is gathered anew under the same hold, which tells what that
-    /// one finds.
-    #[inline]
-    pub fn give_back(&mut self, wait: IdleWait) {
-        if let IdleWait::Input { mut on, .. } = wait {
-            on.clear();
-            self.waits = Some(on);
-        }
-    }
-
     /// Tell what `wait` found ([`IdleWait::found`]), the buffer left with it: mark each port it
     /// found ready, and tell each link its owner waits on whether it found input in its stack
-    /// (`FaceSession::input_seen`, with `listen` or `group`). What a read that keeps the session's
-    /// buffer across its passes tells as each pass's wait ends, the buffer handed back later
-    /// ([`Self::waited`]); telling it again then tells the same. Out of line: one body for the
-    /// hand-back and for the read that keeps the buffer.
+    /// (`FaceSession::input_seen`, with `listen` or `group`): what the reader tells under the
+    /// session's lock after each wait it gathered, before it puts the buffer back
+    /// ([`WaitRoom::put_back`]); telling it again tells the same. Out of line: the open's steps and
+    /// each read tell their wait.
     #[inline(never)]
     pub fn seen<P: FacePlaces<F, N>>(&mut self, faces: &P, wait: &IdleWait) {
         // A read that made no wait on its links (none to wait on, a sleep) found nothing of them
@@ -3832,7 +3965,7 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
         #[cfg(not(any(feature = "listen", feature = "group")))]
         let _ = faces;
         #[cfg(feature = "listen")]
-        for listening in &mut self.listeners {
+        for listening in self.listeners.iter_mut() {
             if listening
                 .on
                 .is_some_and(|port| found.iter().any(|ready| ready.on == port))
@@ -4055,6 +4188,8 @@ mod tests {
     /// supervisor that held its faces.
     struct Supervised<L: SessionLinks, F: FaceRecord = TestFace, const NP: usize = 8> {
         links: LinkSupervisor<L, F>,
+        /// The reader's buffer of waits, which each wait is gathered in.
+        room: WaitRoom,
         table: TestTable<F, L::Dial, NP>,
     }
 
@@ -4065,16 +4200,10 @@ mod tests {
     {
         fn new(links: L, dial: F, places: usize, waits: usize) -> Option<Self> {
             Some(Self {
-                links: LinkSupervisor::new(links, waits)?,
+                links: LinkSupervisor::new(links),
+                room: WaitRoom::reserved(waits)?,
                 table: table(dial, places),
             })
-        }
-
-        fn with_room(links: L, dial: F, places: usize, room: WaitRoom) -> Self {
-            Self {
-                links: LinkSupervisor::with_room(links, room),
-                table: table(dial, places),
-            }
         }
 
         fn places(&self) -> usize {
@@ -4267,11 +4396,13 @@ mod tests {
             beside: Option<LinkWait>,
         ) -> IdleWait {
             self.links
-                .idle_wait(&self.table, most, now_us, others, beside)
+                .idle_wait(&mut self.room, &self.table, most, now_us, others, beside)
         }
 
+        /// Tell what `wait` found and put its buffer back, as the reader does.
         fn waited(&mut self, wait: IdleWait) {
-            self.links.waited(&self.table, wait);
+            self.links.seen(&self.table, &wait);
+            self.room.put_back(wait);
         }
 
         #[cfg(any(feature = "listen", feature = "group"))]
@@ -5230,50 +5361,15 @@ mod tests {
         faces.end_faces(&mut (), |_| {});
     }
 
-    /// A supervisor made over a wait room reserved before it holds that room, empty, and reserves
-    /// none of its own; one made by `new` reserves a room for the waits it is told. Turned red by a
-    /// supervisor that gathers its waits anywhere but the room it was handed.
-    #[test]
-    fn a_supervisor_made_over_a_reserved_wait_room_holds_that_room() {
-        let dial = || TestFace {
-            id: 100,
-            link: Link::Idle,
-            life: idle_life(),
-        };
-        let room = WaitRoom::reserved(3).expect("the heap holds three waits");
-        let reserved = room.waits.as_ptr();
-        let faces: Supervised<Net> = Supervised::with_room(Net, dial(), 1, room);
-        let held = faces
-            .links
-            .waits
-            .as_ref()
-            .expect("no read waits with the room");
-        assert!(held.is_empty(), "the room holds no wait");
-        assert!(
-            held.capacity() >= 3,
-            "the room holds the waits it was reserved for"
-        );
-        assert!(
-            core::ptr::eq(held.as_ptr(), reserved),
-            "the room handed, not one of its own"
-        );
-        let made: Supervised<Net> =
-            Supervised::new(Net, dial(), 1, 2).expect("the heap holds two waits");
-        assert!(
-            made.links
-                .waits
-                .as_ref()
-                .is_some_and(|waits| waits.capacity() >= 2),
-            "CONTROL: `new` reserves the waits it is told"
-        );
-    }
-
     /// The owner of what a confined face's place holds in the tests below: one test's thread.
     struct TestOwner;
 
     // SAFETY: every value of a `Confined<TestOwner>` kind is made and reached by the one thread
     // of the test that made it.
-    unsafe impl crate::sync::ConfinedOwner for TestOwner {}
+    unsafe impl crate::sync::ConfinedOwner for TestOwner {
+        type PlaceLock = wz_host_sync::Flag;
+        type Holders = crate::sync::HeldByOneTask;
+    }
 
     /// The parts of a face's link in a face's place: its wire, while it holds one, and the sum of
     /// the debts it was paid.
@@ -5494,7 +5590,7 @@ mod tests {
     #[test]
     fn a_debt_owed_after_the_holder_paid_is_paid_as_it_lets_go() {
         a_late_debt_is_paid_once::<crate::sync::Confined<TestOwner>>();
-        #[cfg(feature = "host-lock")]
+        #[cfg(any(unix, windows))]
         a_late_debt_is_paid_once::<crate::sync::Shared>();
     }
 
@@ -5525,7 +5621,7 @@ mod tests {
     #[test]
     fn a_site_changed_by_a_try_finds_a_held_place_and_hands_the_parts_back() {
         a_site_is_changed_by_a_try::<crate::sync::Confined<TestOwner>>();
-        #[cfg(feature = "host-lock")]
+        #[cfg(any(unix, windows))]
         a_site_is_changed_by_a_try::<crate::sync::Shared>();
     }
 
@@ -6231,7 +6327,7 @@ mod tests {
     /// when the last drain began before the last write left owed. Turned red by a count of the
     /// writes moved by a load and a store (a lost write), or a drain that stores what it reads as
     /// it ends.
-    #[cfg(feature = "host-lock")]
+    #[cfg(any(unix, windows))]
     #[test]
     fn two_writers_of_a_link_end_with_its_last_owed_write_kept() {
         extern crate std;
@@ -6273,7 +6369,7 @@ mod tests {
     /// while another thread reads the link over and over never finds it held: a droppable send is
     /// dropped behind a send alone. Turned red by a fact read through a lend of the place, whose
     /// lends the tries then meet.
-    #[cfg(feature = "host-lock")]
+    #[cfg(any(unix, windows))]
     #[test]
     fn a_read_of_a_links_facts_never_holds_its_place_against_a_send() {
         extern crate std;
@@ -6306,7 +6402,7 @@ mod tests {
     /// A link whose place another thread holds reads the facts its read told at once, waiting for
     /// nothing, as it does once that thread lets go of the place. Turned red by a read that waits
     /// for the place (the test then never ends), or one that reads a held place as quiet.
-    #[cfg(feature = "host-lock")]
+    #[cfg(any(unix, windows))]
     #[test]
     fn a_link_another_thread_holds_reads_its_told_facts_and_waits_for_nothing() {
         extern crate std;
@@ -6364,6 +6460,31 @@ mod tests {
         facts.wrote(WriteMark(5), false);
     }
 
+    /// A link reaches the node its read told, compared where its words lie: the same zid, and the
+    /// same zid written with the zeros the wire trims, but no other zid, none before the node is
+    /// told and none once the place is cleared. Turned red by a compare that reads a node not told,
+    /// or that tells two zids apart by their trailing zeros, which `same_zid` does not.
+    #[test]
+    fn a_link_reaches_the_node_its_read_told_and_no_other() {
+        let facts = SiteFacts::new();
+        let node = SessionZid::new(&[7, 1]).expect("a zid");
+        assert!(!facts.reaches(node.as_slice()), "no node told yet");
+        facts.tell_node(&node, false);
+        assert!(facts.reaches(node.as_slice()), "the node told");
+        assert!(
+            facts.reaches(&[7, 1, 0, 0]),
+            "the same zid with the zeros the wire trims"
+        );
+        assert!(!facts.reaches(&[7, 2]), "another zid");
+        assert!(!facts.reaches(&[7]), "a zid that is a prefix of the node's");
+        assert!(!facts.reaches(&[1; ZID_MAX + 1]), "longer than a zid");
+        facts.clear();
+        assert!(
+            !facts.reaches(node.as_slice()),
+            "a cleared place names no node"
+        );
+    }
+
     /// A link's node told twice fails a debug build: it is told once for each link the place is
     /// given. Turned red by a `SiteFacts::tell_node` that writes over a node told.
     #[cfg(debug_assertions)]
@@ -6377,14 +6498,14 @@ mod tests {
     }
 
     /// A face whose link lies in a face's place, kept by the supervisor.
-    #[cfg(feature = "host-lock")]
+    #[cfg(any(unix, windows))]
     struct SiteFace {
         id: FaceId,
         link: Link<FaceAt<crate::sync::Shared, ApartParts, Rc<HeldEnd>>, Answer>,
         life: UnicastLink,
     }
 
-    #[cfg(feature = "host-lock")]
+    #[cfg(any(unix, windows))]
     impl FaceRecord for SiteFace {
         type Wire = FaceAt<crate::sync::Shared, ApartParts, Rc<HeldEnd>>;
         type Pump = OwnedHeapLink;
@@ -6417,7 +6538,7 @@ mod tests {
     /// its close owed, told exactly once as the read lets go of the place, and not again at a
     /// later lend. Turned red by a debt not paid (`FaceSite::pay`), paid twice, or a close told
     /// through a wait on the held place (the test then never ends).
-    #[cfg(feature = "host-lock")]
+    #[cfg(any(unix, windows))]
     #[test]
     fn a_close_owed_while_a_read_holds_the_face_is_told_once_as_it_lets_go() {
         extern crate std;
@@ -6485,7 +6606,7 @@ mod tests {
         assert!(faces.face_mut(0).is_some());
         let reached = faces.moves();
         assert_ne!(reached, put, "a reach to change a face is a change");
-        let Supervised { links, table } = &mut faces;
+        let Supervised { links, table, .. } = &mut faces;
         assert!(FacePlaces::face(links.places_mut(table), 0).is_some());
         assert_ne!(
             faces.moves(),
@@ -7098,8 +7219,9 @@ mod tests {
     /// kept, and the dial role's stands by in either order. The two ends of one pair read the two
     /// cases, and keep the same link. Turned red by a rule read only at the dial role's end (a
     /// taken face kept beside a dial role's link up first), or by one that keeps the link that came
-    /// up first at each end, which leaves the pair two links or none.
-    #[cfg(feature = "listen")]
+    /// up first at each end, which leaves the pair two links or none. A build with the link
+    /// admission leaves links in their handshakes to it (the test below).
+    #[cfg(all(feature = "listen", not(feature = "link-admission")))]
     #[test]
     fn crossing_links_keep_the_one_the_lower_zid_dialled_in_either_order() {
         let runtime = CoopRuntime::try_new(Still).expect("the heap has room");
@@ -7196,6 +7318,76 @@ mod tests {
             "then the dial role stands by"
         );
         assert_eq!(taken_ended.get(), 0);
+    }
+
+    /// With the link admission, a crossing link still in its handshake is the admission's to
+    /// settle, which both ends' books do alike: a link that comes up beside it is kept, whichever
+    /// zid is lower, and neither link's peer is told an end. The CONTROL is the same pair with the
+    /// crossing link up, which the rule judges by the zids: the taken face's link, the one the
+    /// lower zid dialled, is kept and the dial role's peer told its end. Turned red by a rule that
+    /// ends a link that came up for a crossing one still in its handshake
+    /// (`LinkSupervisor::rival_link`), which leaves two nodes that dialled each other at once with
+    /// no link where each book kept the same one.
+    #[cfg(feature = "link-admission")]
+    #[test]
+    fn with_the_admission_a_crossing_link_in_its_handshake_ends_no_link_that_came_up() {
+        let runtime = CoopRuntime::try_new(Still).expect("the heap has room");
+        let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
+        let node = [7u8, 1];
+        let order = SessionPolicy::defaults().link_tie_order();
+        let handshaking = LinkPhase::Handshaking {
+            row: 0,
+            deadline_us: 0,
+        };
+        // The dial role's link to `node`, up when `dial_up` and in its handshake otherwise, and a
+        // taken face's link to it, and the counts of the Close each link's peer was told.
+        let pair = |local_zid: SessionZid, dial_up: bool| {
+            let (dial, taken) = (
+                dialled(session(dial_up, Some(&node))),
+                session(false, Some(&node)),
+            );
+            let ended = (dial.ended.clone(), taken.ended.clone());
+            let mut faces = supervisor(Link::Wire(wire(&local, dial, false, true)), 2);
+            faces.links.tie_links_by(local_zid, order);
+            let taken = TestFace {
+                life: idle_life(),
+                id: 1,
+                link: Link::Wire(wire(&local, taken, false, true)),
+            };
+            assert!(faces.place_face(1, taken).is_ok());
+            (faces, ended)
+        };
+        let taken_up = |faces: &mut Supervised<Net>| {
+            faces.read_dial_node(&(), 1, 1, handshaking, LinkInput::Established, false)
+        };
+
+        for (local_zid, lower) in [
+            (below_the_node(), "this session's"),
+            (above_the_node(), "the node's"),
+        ] {
+            let (mut faces, (dial_ended, taken_ended)) = pair(local_zid, false);
+            assert_eq!(
+                taken_up(&mut faces),
+                LinkInput::Established,
+                "the lower zid {lower}: the taken face's link is kept"
+            );
+            assert_eq!(
+                (dial_ended.get(), taken_ended.get()),
+                (0, 0),
+                "the lower zid {lower}: no peer is told its link ends"
+            );
+        }
+        let (mut faces, (dial_ended, taken_ended)) = pair(above_the_node(), true);
+        assert_eq!(
+            taken_up(&mut faces),
+            LinkInput::Established,
+            "CONTROL: the link the lower zid dialled is kept"
+        );
+        assert_eq!(
+            (dial_ended.get(), taken_ended.get()),
+            (1, 0),
+            "CONTROL: the dial role's peer is told its link ends"
+        );
     }
 
     /// A second link this session dialled to a node it holds a link up to, the same way as that
@@ -8075,6 +8267,48 @@ mod tests {
         assert_eq!(asks_of_a_port(false), 7, "CONTROL: asked at every look");
     }
 
+    /// The ports are held in the rows the open counted for them: a port in a row past them is
+    /// refused for want of a row, and the ports listened on before it stay; a count asked once the
+    /// session listens leaves the rows it holds. Each port names a row of its own, since a port
+    /// listened on again in its row takes that row's place. CONTROL: each port the rows hold is
+    /// listened on. Turned red by a column that grows past its count (`LinkSupervisor::listen`
+    /// pushing with no row checked), or a count that is not kept or is taken anew under the ports
+    /// (`LinkSupervisor::count_ports`).
+    #[cfg(feature = "listen")]
+    #[test]
+    fn a_port_past_the_rows_the_open_counted_is_refused() {
+        let mut faces: Supervised<Ports> = Supervised::new(
+            Ports(Rc::new(Cell::new(0)), true),
+            TestFace {
+                life: idle_life(),
+                id: 100,
+                link: Link::Idle,
+            },
+            1,
+            2,
+        )
+        .expect("the heap holds two waits");
+        let at = || Locator::tcp(core::net::SocketAddr::from(([127, 0, 0, 1], 7447)));
+        faces.links.count_ports(2);
+        assert_eq!(
+            faces.links.listen(at(), 0, None),
+            Ok(()),
+            "CONTROL: the first port"
+        );
+        faces.links.count_ports(1);
+        assert_eq!(
+            faces.links.listen(at(), 1, None),
+            Ok(()),
+            "CONTROL: the second port"
+        );
+        assert_eq!(
+            faces.links.listen(at(), 2, None),
+            Err(LinkOpenError::Exhausted),
+            "a third port has no row"
+        );
+        assert_eq!(faces.links.listening().count(), 2, "the two ports stay");
+    }
+
     /// A port asked only when ready is asked for a connection once a read bounded at nothing found
     /// it ready, as after any wait: the read looks at it for no time. CONTROL: a wait that found
     /// nothing leaves it unasked. Turned red by a read bounded at nothing that makes no wait,
@@ -8301,6 +8535,85 @@ mod tests {
         assert_eq!(faces.links.port_pace(0), None, "let go of once it listens");
     }
 
+    /// Held ports have no connection taken off them, give the read no wait and ask it for no look
+    /// again, and are not a port to ask (`ports_to_ask`): a connection waits on its port, and a
+    /// read that waits on nothing else does not spin on it. Let go, the port is asked and waited
+    /// on as before. Each change of the hold is a move of the ports; holding them again is none.
+    /// CONTROL: before the hold, the port, asked at every look, is asked and waited on. Turned red
+    /// by a held port that is asked (`accept_at`), waited on or looked at again (`idle_wait`), or
+    /// counted to ask, or by a hold that is not let go.
+    #[cfg(feature = "listen")]
+    #[test]
+    fn held_ports_are_neither_asked_nor_waited_on_until_let_go() {
+        let asked = Rc::new(Cell::new(0));
+        let mut faces: Supervised<Ports> = Supervised::new(
+            Ports(asked.clone(), false),
+            TestFace {
+                life: idle_life(),
+                id: 100,
+                link: Link::Idle,
+            },
+            1,
+            2,
+        )
+        .expect("the heap holds two waits");
+        faces
+            .listen(
+                Locator::tcp(core::net::SocketAddr::from(([127, 0, 0, 1], 7447))),
+                None,
+            )
+            .expect("the port is bound");
+        let port = LinkWait::input(WaitOn::Socket(9));
+        // The wait a read makes now, handed back.
+        let wait_of = |faces: &mut Supervised<Ports>| {
+            let wait = faces.idle_wait(&(), 10, &mut || 0u64, [], None);
+            let on_port = matches!(wait, IdleWait::Input { ref on, .. } if *on == [port]);
+            let none = matches!(wait, IdleWait::None);
+            faces.waited(wait);
+            (on_port, none)
+        };
+
+        assert!(matches!(faces.accept_at(0), Some(Accepted::Idle)));
+        assert_eq!(asked.get(), 1, "CONTROL: the port is asked");
+        assert!(faces.ports_to_ask(), "CONTROL: a port asked at every look");
+        assert_eq!(wait_of(&mut faces), (true, false), "CONTROL: waited on");
+
+        let moves = faces.moves();
+        faces.links.hold_ports(true);
+        assert_ne!(faces.moves(), moves, "a hold is a move of the ports");
+        let moves = faces.moves();
+        faces.links.hold_ports(true);
+        assert_eq!(faces.moves(), moves, "held again, nothing moves");
+        for _ in 0..3 {
+            assert!(matches!(faces.accept_at(0), Some(Accepted::Idle)));
+        }
+        assert_eq!(asked.get(), 1, "a held port is asked for no connection");
+        assert!(!faces.ports_to_ask(), "nor counted to ask");
+        assert_eq!(
+            wait_of(&mut faces),
+            (false, true),
+            "no wait names it, and no look again is asked for it"
+        );
+
+        faces.links.hold_ports(false);
+        assert_ne!(faces.moves(), moves, "letting go is a move of the ports");
+        assert!(matches!(faces.accept_at(0), Some(Accepted::Idle)));
+        assert_eq!(asked.get(), 2, "let go, the port is asked");
+        assert_eq!(wait_of(&mut faces), (true, false), "and waited on");
+    }
+
+    /// A session that listens on no port has none to hold: a hold changes nothing and counts no
+    /// move of its links. Turned red by a hold of no port that moves the count, or that is kept.
+    #[cfg(feature = "listen")]
+    #[test]
+    fn a_hold_of_no_port_changes_nothing() {
+        let mut faces = supervisor(Link::Idle, 1);
+        assert!(!faces.listens(), "CONTROL: no port");
+        let moves = faces.moves();
+        faces.links.hold_ports(true);
+        assert_eq!(faces.moves(), moves, "a hold of no port moves nothing");
+        assert!(!faces.links.ports_held, "nor is it kept");
+    }
     /// A wake beside the links joins the wait they make, after them; a sleep to the next dial
     /// becomes a wait on the wake for the same time; and where they make no wait, it makes none.
     /// CONTROL: without it the same faces sleep. Turned red by a wake that is left out of a
@@ -8351,43 +8664,58 @@ mod tests {
         }
     }
 
-    /// A read on another thread while one waits with the session's buffer waits for it to be
-    /// handed back and allocates nothing, and the buffer handed back serves the next read whole.
-    /// CONTROL: the first read waits on the link. Turned red by a second read that gathers its
-    /// waits into a buffer of its own, which after the open is one of the heap.
+    /// A wait is gathered in the buffer of the room it is handed, not one of its own, and that
+    /// buffer, put back, serves the next wait emptied and with nothing allocated; a wait on no
+    /// entry leaves the buffer in the room. CONTROL: the first wait waits on the link. Turned red by
+    /// a wait gathered anywhere but the room's buffer, or a put-back that leaves in it what the
+    /// last wait waited on.
     #[test]
-    fn a_read_while_another_waits_with_the_buffer_waits_behind_and_allocates_nothing() {
+    fn a_wait_is_gathered_in_the_room_it_is_handed_and_put_back_serves_the_next() {
         let runtime = CoopRuntime::try_new(Still).expect("the heap has room");
         let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
         let link = LinkWait::input(WaitOn::Socket(3));
         let mut faces = supervisor(Link::Wire(waited_wire(&local, WaitOn::Socket(3), false)), 1);
+        let reserved = faces
+            .room
+            .waits
+            .as_ref()
+            .map(Vec::as_ptr)
+            .expect("the room holds its buffer");
         let first = faces.idle_wait(&(), 10, &mut || 0u64, [], None);
+        let IdleWait::Input { ref on, ms: 10, .. } = first else {
+            panic!("CONTROL: the first wait waits on the link");
+        };
+        assert_eq!(*on, [link], "CONTROL: the first wait waits on the link");
         assert!(
-            matches!(first, IdleWait::Input { ref on, ms: 10, .. } if *on == [link]),
-            "CONTROL: the first read waits on the link"
+            core::ptr::eq(on.as_ptr(), reserved),
+            "the wait is gathered in the room's buffer"
+        );
+        assert!(!faces.room.holds_buffer(), "the wait holds the buffer");
+        faces.waited(first);
+        assert!(
+            faces.room.waits.as_ref().is_some_and(Vec::is_empty),
+            "the buffer comes back emptied"
         );
         let (second, made) =
             crate::table_tests::allocations(|| faces.idle_wait(&(), 10, &mut || 0u64, [], None));
         assert!(
-            matches!(second, IdleWait::Behind(10)),
-            "the second waits for the buffer"
+            matches!(second, IdleWait::Input { ref on, ms: 10, .. } if *on == [link] && core::ptr::eq(on.as_ptr(), reserved)),
+            "the buffer put back serves the next wait"
         );
-        assert_eq!(made, 0, "the second read makes no buffer");
+        assert_eq!(made, 0, "the buffer put back is the one reserved");
+        faces.waited(second);
+        let mut idle = supervisor(Link::Idle, 1);
         assert!(
             matches!(
-                faces.idle_wait(&(), 0, &mut || 0u64, [], None),
+                idle.idle_wait(&(), 0, &mut || 0u64, [], None),
                 IdleWait::None
             ),
-            "a read with no time to wait does not sleep"
+            "CONTROL: nothing to look at makes no wait"
         );
-        faces.waited(first);
-        let (third, made) =
-            crate::table_tests::allocations(|| faces.idle_wait(&(), 10, &mut || 0u64, [], None));
         assert!(
-            matches!(third, IdleWait::Input { ref on, ms: 10, .. } if *on == [link]),
-            "the buffer handed back waits on the link again"
+            idle.room.holds_buffer(),
+            "a wait on no entry leaves the buffer in the room"
         );
-        assert_eq!(made, 0, "the buffer handed back is the one reserved");
     }
 
     /// A read bounded at nothing waits on its links all the same, for no time, so what the look
@@ -8519,6 +8847,49 @@ mod tests {
         assert_eq!(FacePlaces::face(&table, 0).map(|face| face.id), Some(100));
     }
 
+    /// A group's place is read as a group's by its kind, holds no face record and lends no place to
+    /// put a face in, while a free place of a taken face beside it does.
+    ///
+    /// # Control
+    ///
+    /// The taken face's free place beside it is lent. A `vacant` that read no kind reds the
+    /// group's `None`; a `kind` read off anything but the table's column reds the group's kind.
+    #[test]
+    fn a_groups_place_is_read_as_a_group_and_lent_to_no_face() {
+        let mut table: TestTable<TestFace, Answer> = table(face_numbered(10), 3);
+        assert!(table.let_go(2), "the taken place goes");
+        // SAFETY: the maker writes the place whole: its row, its told mark and a free record.
+        let made = unsafe {
+            table.take(2, face_table::FaceKind::Group, |place, _| {
+                let place = place.as_mut_ptr();
+                core::ptr::addr_of_mut!((*place).row).write(());
+                core::ptr::addr_of_mut!((*place).told).write(());
+                core::ptr::addr_of_mut!((*place).record).write(TablePlace::free());
+            })
+        };
+        assert!(made.is_some(), "the group takes the place");
+        assert_eq!(
+            FacePlaces::kind(&table, 2),
+            Some(face_table::FaceKind::Group)
+        );
+        assert!(
+            FacePlaces::face(&table, 2).is_none(),
+            "a group's place holds no face record"
+        );
+        assert!(
+            FacePlaces::vacant(&mut table, 2).is_none(),
+            "no face is put where a group lies"
+        );
+        assert_eq!(
+            FacePlaces::kind(&table, 1),
+            Some(face_table::FaceKind::Taken)
+        );
+        assert!(
+            FacePlaces::vacant(&mut table, 1).is_some(),
+            "CONTROL: a taken face's free place is lent"
+        );
+    }
+
     /// A face is changed while the faces beside it are read, in the order of their places; a free
     /// place and one past the table split nothing.
     ///
@@ -8608,9 +8979,8 @@ mod tests {
     #[test]
     fn a_supervisor_written_in_place_is_whole() {
         let mut place = MaybeUninit::<LinkSupervisor<Net, TestFace>>::uninit();
-        let room = WaitRoom::reserved(2).expect("the heap holds two waits");
         // SAFETY: the place is this frame's, aligned for a supervisor and reached by nothing else.
-        unsafe { LinkSupervisor::init_at(place.as_mut_ptr(), Net, room) };
+        unsafe { LinkSupervisor::init_at(place.as_mut_ptr(), Net) };
         // SAFETY: written whole above, and read in place.
         let links = unsafe { place.assume_init_mut() };
         assert_eq!(links.next_face_id(), 1);

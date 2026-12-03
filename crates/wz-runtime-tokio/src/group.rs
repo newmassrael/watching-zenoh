@@ -60,6 +60,7 @@
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use wz_session_core::query_sink::AnswerParts;
 
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use tokio::sync::Notify;
@@ -447,7 +448,7 @@ where
                     // a refusal cannot happen. Upstream unwraps on that same
                     // invariant (`zenoh-ext/src/group.rs`
                     // @ `query.reply(qres.clone(), buf.clone()).await.unwrap();`).
-                    out.reply_keyed(&reply_keyexpr, &reply_buf)
+                    out.send(AnswerParts::keyed(&reply_keyexpr, &reply_buf))
                         .expect("a member replies under its own queryable's key");
                 },
             )
@@ -728,6 +729,7 @@ fn sweep_expired(state: &Arc<GroupState>, now_ms: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use wz_session_core::query_sink::AnswerParts;
 
     use crate::observer::ApplicationLayerObserver;
     use crate::runtime_impl::TokioTime;
@@ -912,12 +914,12 @@ mod tests {
                 move |view: &dyn QueryView, out: &mut dyn ReplyOut| {
                     let ke = view.keyexpr().to_string();
                     for (mid, time) in [("m1", 100u64), ("m2", 200u64)] {
-                        out.reply_keyed_stamped(
+                        out.send(AnswerParts::keyed_stamped(
                             &ke,
                             &encode_member(&Member::new(mid)),
                             None,
-                            &TimestampHint::new(time, &[0x7Au8]).unwrap(),
-                        )
+                            (&TimestampHint::new(time, &[0x7Au8]).unwrap()).into(),
+                        ))
                         .unwrap();
                     }
                 },

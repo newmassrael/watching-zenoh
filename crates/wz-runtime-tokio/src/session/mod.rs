@@ -691,8 +691,7 @@ pub enum LocalDeliveryDrain {
 /// other declarations and the final (`vendor/zenoh-pico/src/session/interest.c` @
 /// `ret = _z_interest_send_decl_resource(zn, id, NULL, restr_key_opt);`); the session sends it
 /// from the hook that runs after the JOIN the interest asked for, ahead of the observer's. The
-/// rule is the session core's (`GroupKeyexprAnswers`), which the cooperative engine's group
-/// answers by too; this is its lock.
+/// rule is the session core's (`GroupKeyexprAnswers`); this is its lock.
 #[cfg(all(
     feature = "transport-multicast",
     feature = "codec-push",
@@ -8549,11 +8548,13 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
                     // caller hands a suffix for a literal, so neither the
                     // reserved-zero nor the missing-key arm is reachable. A
                     // declaration is reliable and blocking by its QoS, so no queue
-                    // profile drops it at a held conduit.
+                    // profile drops it at a held conduit, and no session of this
+                    // crate asks its sends to try for room.
                     SendDeclareError::RequiresUnicast
                     | SendDeclareError::ReservedMappingIdZero
                     | SendDeclareError::MissingKeyexpr
-                    | SendDeclareError::HeldConduit => {
+                    | SendDeclareError::HeldConduit
+                    | SendDeclareError::NoRoom => {
                         unreachable!("declare_queryable prepare/seam returned {e:?} unexpectedly")
                     }
                 }
@@ -9137,11 +9138,13 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
                     // returns RequiresUnicast; every caller hands a suffix for a
                     // literal, so neither the reserved-zero nor the missing-key
                     // arm is reachable. A declaration is reliable and blocking by
-                    // its QoS, so no queue profile drops it at a held conduit.
+                    // its QoS, so no queue profile drops it at a held conduit, and
+                    // no session of this crate asks its sends to try for room.
                     SendDeclareError::RequiresUnicast
                     | SendDeclareError::ReservedMappingIdZero
                     | SendDeclareError::MissingKeyexpr
-                    | SendDeclareError::HeldConduit => {
+                    | SendDeclareError::HeldConduit
+                    | SendDeclareError::NoRoom => {
                         unreachable!("declare_subscriber prepare/seam returned {e:?} unexpectedly")
                     }
                 }

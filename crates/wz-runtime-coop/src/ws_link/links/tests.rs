@@ -14,7 +14,6 @@ use wz_session_core::ws_link::{
 
 use super::*;
 use crate::ip_stack::OwnedHeapLink;
-use crate::link_storage::{RxStore, TxStore};
 use crate::session_drive::{Dialled, LinkProto, NoWaits, SessionDatagramLink};
 use crate::stream_link::StreamEnds;
 
@@ -32,11 +31,6 @@ struct Conn(Rc<Net>);
 
 impl StreamSocket for Conn {
     type Error = ();
-
-    type Link<B: RxStore + 'static, X: TxStore + 'static, W: crate::session_drive::InputWaiter>
-        = StreamDriver<Self, B, X, crate::stream_link::LengthPrefix, W>
-    where
-        Self: 'static;
 
     fn ends(&self) -> StreamEnds<'_> {
         StreamEnds::Ip {

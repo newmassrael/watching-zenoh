@@ -414,7 +414,7 @@ config WZ_POLICY_PUBLISHER_ADMISSION_RETRY
 	  payload too long to be offered without waiting is sent as a publish that states
 	  no retry sends it, and a publish from shared memory, which is never offered
 	  without waiting, is refused when it states a retry. The cooperative engine
-	  reads it in a build with its admission-retry, which the switch-doors
+	  reads it in a build with its admission-retry, which the publish-retry
 	  capability selects, that takes faces on its ports and sends each face's leg
 	  apart; there a chain of fragments longer than a link's queue is refused on that
 	  link, since only a send that waits for room can begin it. Every other
@@ -1248,7 +1248,9 @@ choice WZ_POLICY_HANDSHAKE_STRAY_MESSAGE
 	help
 	  What a unicast establishment does with an Init or an Open that is not the
 	  message its current step awaits: an InitAck repeated after the OpenSyn went out,
-	  an InitSyn repeated after the InitAck went out, or any other out of its step.
+	  an InitSyn repeated after the InitAck went out, or any other out of its step,
+	  and an OpenSyn whose cookie the acceptor refuses (`handshake-cookie`), which
+	  is the message its step awaits carrying what the step does not take.
 	  `fail` ends the attempt and closes the link with INVALID, as upstream does.
 	  `ignore` drops the message before anything is taken from it and the step goes
 	  on waiting, under the deadline it already had: nothing a peer sends extends an
@@ -1262,9 +1264,9 @@ choice WZ_POLICY_HANDSHAKE_STRAY_MESSAGE
 	  value holds one answer per establishment in flight, released when the
 	  establishment ends; an answer longer than the hold is not sent again.
 	  Upstream: Ends a unicast establishment, closing the link with INVALID, on any
-	  message but the one its current step reads next, and drops an Init or Open
-	  that reaches an established session while counting it as traffic for the
-	  lease.
+	  message but the one its current step reads next and on an OpenSyn whose cookie
+	  its acceptor refuses, and drops an Init or Open that reaches an established
+	  session while counting it as traffic for the lease.
 
 config WZ_POLICY_HANDSHAKE_STRAY_MESSAGE_FAIL
 	bool "fail"

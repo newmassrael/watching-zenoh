@@ -523,7 +523,7 @@ unsafe fn declare_querier_at(
     let (handle, ke) =
         crate::session::declaration_prologue(zs, keyexpr, crate::session::OnClosed::Declare)?;
     // A door that stated no set takes the one its session's config gives the key, if any.
-    #[cfg(feature = "switch-doors")]
+    #[cfg(feature = "entity-link-table")]
     let links = handle.ext.entity_links.entity_set(ke, links);
     let session = PicoSession::of(handle);
     // pico dereferences `options` only when non-null and otherwise takes the

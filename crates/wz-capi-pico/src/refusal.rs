@@ -148,6 +148,8 @@ pub(crate) fn refusal_code(refusal: Refusal, door: Door) -> ZResult {
         Door::Get => match refusal {
             Refusal::Closed => Z_ERR_SESSION_CLOSED,
             Refusal::ExceedsCapacity => Z_ERR_GENERIC,
+            // A get past the groups its row counts is one pico has no room to hold pending.
+            Refusal::GroupsPastBound => Z_ERR_SYSTEM_OUT_OF_MEMORY,
             Refusal::Unavailable => crate::result::Z_ERR_TRANSPORT_NOT_AVAILABLE,
             _ => Z_ERR_SYSTEM_OUT_OF_MEMORY,
         },
@@ -259,6 +261,24 @@ mod tests {
                 wz_capi_port::StatementNotHonoured::TargetPeer
             )),
             ZEXT_ERR_UNSUPPORTED
+        );
+    }
+
+    /// A get past the groups its row counts answers what pico answers for a get it has no room
+    /// to hold pending, at the get's door and nowhere else, as no other door is refused for it.
+    /// The CONTROL is a full table, which answers the same at that door. Turned red by a get door
+    /// that reads the bound of groups as a refusal of its own transport or session.
+    #[cfg(feature = "query")]
+    #[test]
+    fn a_get_past_the_groups_bound_answers_picos_out_of_memory() {
+        assert_eq!(
+            refusal_code(Refusal::GroupsPastBound, Door::Get),
+            Z_ERR_SYSTEM_OUT_OF_MEMORY
+        );
+        assert_eq!(
+            refusal_code(Refusal::TableFull, Door::Get),
+            Z_ERR_SYSTEM_OUT_OF_MEMORY,
+            "CONTROL: a full table at the same door"
         );
     }
 

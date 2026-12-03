@@ -487,8 +487,10 @@ mod tests {
     fn an_open_query_reaches_the_loop_as_a_dial_request() {
         use wz_session_core::lifecycle_query::{Answered, LifecycleQueries, OpenVerdict};
         use wz_session_core::lifecycle_query::{CloseOrder, SessionDirectory, SessionLinks};
-        use wz_session_core::query_sink::{BorrowedQuery, QueryView, ReplyError, ReplyOut};
-        use wz_session_core::sample::{EncodingHint, QosLevel};
+        use wz_session_core::query_sink::{
+            AnswerParts, BorrowedQuery, ErrParts, QueryView, ReplyError, ReplyOut,
+        };
+        use wz_session_core::sample::QosLevel;
 
         struct NoSessions;
         impl SessionDirectory for NoSessions {
@@ -507,19 +509,16 @@ mod tests {
         #[derive(Default)]
         struct Replies(Vec<String>);
         impl ReplyOut for Replies {
-            fn reply(&mut self, _payload: &[u8]) {}
-            fn reply_del(&mut self) {}
-            fn reply_keyed_encoded(
-                &mut self,
-                _keyexpr: &str,
-                payload: &[u8],
-                _encoding: Option<&EncodingHint>,
-            ) -> Result<(), ReplyError> {
-                self.0
-                    .push(String::from_utf8(payload.to_vec()).expect("text"));
+            fn send(&mut self, parts: AnswerParts<'_>) -> Result<(), ReplyError> {
+                if let (Some(_), Some(payload)) = (parts.key, parts.body.bytes()) {
+                    self.0
+                        .push(String::from_utf8(payload.to_vec()).expect("text"));
+                }
                 Ok(())
             }
-            fn reply_err(&mut self, _id: Option<u32>, _schema: Option<&[u8]>, _payload: &[u8]) {}
+            fn send_err(&mut self, _parts: ErrParts<'_>) -> Result<(), ReplyError> {
+                Ok(())
+            }
             fn with_responder(&mut self, _zid: &[u8], _eid: u32) {}
             fn clear_responder(&mut self) {}
             fn responder(&self) -> Option<(&[u8], u32)> {

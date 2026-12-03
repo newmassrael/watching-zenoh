@@ -289,8 +289,8 @@ impl ValuesFold {
 }
 
 impl crate::ordered_fold::OrderedFold for ValuesFold {
-    fn reads_flow_word(&self) -> bool {
-        self.plane.reads_flow_word()
+    fn moving_facts(&self) -> crate::filter::MovingFacts {
+        self.plane.moving_facts()
     }
 
     fn reads_tree(&self) -> bool {

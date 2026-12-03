@@ -10,7 +10,8 @@ own surface and to the lanes it cites.
 ## What it holds
 
 The owner's release criteria of 2026-11-23 for the Windows DLL (no_std, no heap after open,
-os-host, the one library of the package profile host-peer-ext) ask for a run of every zenoh-pico
+os-host, the one library of the package profile host-peer-ext-admin, and its single-threaded arm
+host-peer-ext-admin-st, the release's second library) ask for a run of every zenoh-pico
 feature on that DLL and production evidence for every door zenoh-pico does not have.
 `docs/release-proof-pico-windows.md` is the ledger of that evidence: for every public function,
 build switch, example and test of zenoh-pico at the pin, and every `zext_*` door, the lanes that
@@ -24,10 +25,18 @@ than the tree does:
   `Z_FEATURE_*` switches of zenoh-pico's CMake (`upstream_switch_map.pico_switches`), each with its
   default. The example and test rows are exactly the programs of those directories (the tests'
   with the C++ programs of `tests/cpp`). The door rows
-  claim every `zext_*` function `zext.h` declares, every `#if` arm kept.
+  claim every `zext_*` function `zext.h` declares through the `zext/` headers it includes, every
+  `#if` arm kept.
 * LANES. Every source file and workflow job a lane names exists, every program pattern matches a
-  file, and `release form` is `yes` exactly when the host is Windows, the form `nostd` and the
-  profile `host-peer-ext`.
+  file, and `release form` is `yes` exactly when the host is Windows, the form `nostd`, the
+  profile a release library's (`host-peer-ext-admin` or `host-peer-ext-admin-st`), the library
+  `single` and the build `whole` (`RELEASE`). The
+  library is what the lane's programs run against: `single`, the one library a release ships;
+  `split`, the core and the additional library built apart; `crate`, the Rust crate linked into a
+  Rust program (its tests, a fuzz target), which is no C library. The build is how the profile
+  reaches it: `whole`, its features with its limits and policies, as `wz_config.py
+  --resolve-build` resolves them; `features`, its features alone over the build's default limits
+  and policies. Each is a column of its own, so the profile cell names a profile and nothing else.
 * STATUSES. `proven`, `observed`, `unproven` and `none` are derived from the cited lanes (a gated
   lane of the release form, one that is not gated, lanes of other forms only, no lane) and a row
   stating another is refused. A lane cited on an API row names one of the row's names in its
@@ -53,6 +62,7 @@ import tempfile
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import drop_in_header_gate as dig  # noqa: E402  the one reader of zenoh-pico's header
 import upstream_switch_map as usm  # noqa: E402  the one reader of zenoh-pico's switches
+import wz_config  # noqa: E402  the declaration, whose rows say which switches Windows' port has not
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 LEDGER = ROOT / "docs" / "release-proof-pico-windows.md"
@@ -78,7 +88,8 @@ SEPARATOR = re.compile(r":?-{3,}:?")
 NOTHING = "—"
 
 TABLES = {
-    "lanes": ("lane", "what runs", "programs", "source", "host", "form", "profile", "gated", "release form"),
+    "lanes": ("lane", "what runs", "programs", "source", "host", "form", "profile", "library", "build", "gated",
+              "release form"),
     "api": ("row", "feature", "names", "lanes", "status", "gap"),
     "switches": ("switch", "pico default", "pico on Windows", "wz", "lanes", "status", "gap"),
     "examples": ("program", "lanes", "status", "gap"),
@@ -92,8 +103,15 @@ ROW_SHAPE = {"api": r"A\d{2}", "criteria": r"C\d{2}", "ext": r"E\d{2}", "work": 
 
 HOSTS = ("linux", "windows", "macos")
 FORMS = ("std", "nostd")
+LIBRARIES = ("single", "split", "crate")
+BUILDS = ("whole", "features")
 GATED = ("gate", "observed", "manual")
-RELEASE = ("windows", "nostd", "host-peer-ext")
+# The lane columns that make the release form, each with the one value it reads there.
+# A lane runs the release form when every column reads one of its values there: the profile is either
+# library a release ships, the release library of each of zenoh-pico's threading arms
+# (pico_windows_package.RELEASE_PROFILES, which the selftest holds this to).
+RELEASE = {"host": ("windows",), "form": ("nostd",), "profile": ("host-peer-ext-admin", "host-peer-ext-admin-st"),
+           "library": ("single",), "build": ("whole",)}
 DERIVED = ("proven", "observed", "unproven", "none")
 STATED = ("absent", "n/a")
 TEST_KINDS = ("api", "program", "internal", "script")
@@ -180,13 +198,15 @@ def read_lanes(rows: list[dict[str, str]], root: pathlib.Path, findings: list[st
     for row in rows:
         lid = row["lane"]
         where = f"lane {lid}"
-        for column, allowed in (("host", HOSTS), ("form", FORMS), ("gated", GATED), ("release form", ("yes", "no"))):
+        for column, allowed in (("host", HOSTS), ("form", FORMS), ("library", LIBRARIES), ("build", BUILDS),
+                                ("gated", GATED), ("release form", ("yes", "no"))):
             if row[column] not in allowed:
                 findings.append(f"{where}: {column} '{row[column]}' is not one of {', '.join(allowed)}")
-        release = (row["host"], row["form"], row["profile"]) == RELEASE
+        release = all(row[column] in values for column, values in RELEASE.items())
         if (row["release form"] == "yes") != release:
-            findings.append(f"{where}: release form '{row['release form']}', but host {row['host']}, form "
-                            f"{row['form']} and profile {row['profile']} make it {'yes' if release else 'no'}")
+            stated = ", ".join(f"{column} {row[column]}" for column in RELEASE)
+            findings.append(f"{where}: release form '{row['release form']}', but {stated} make it "
+                            f"{'yes' if release else 'no'}")
         sources = ticks(row["source"])
         if not sources:
             findings.append(f"{where}: names no source")
@@ -341,8 +361,19 @@ def check(text: str, pops: dict, root: pathlib.Path) -> list[str]:
             findings.append(f"{where}: pico default '{row['pico default']}' is not on or off")
         elif default is not None and (row["pico default"] == "on") != (default == "1"):
             findings.append(f"{where}: pico default {row['pico default']}, but zenoh-pico's CMake sets {default}")
+        # The column states the declaration's `upstream_absent_on` of the switch's row: the
+        # Windows platforms named there, all of them or none, as the column is one for both widths.
+        absent = pops["windows_absent"].get(switch)
         if row["pico on Windows"] not in ("yes", "no"):
             findings.append(f"{where}: pico on Windows '{row['pico on Windows']}' is not yes or no")
+        elif absent is not None and absent != pops["windows"]:
+            findings.append(f"{where}: the declaration's row names {sorted(absent)} of the Windows "
+                            f"platforms {sorted(pops['windows'])} in upstream_absent_on, and the "
+                            f"column is one for all of them")
+        elif (row["pico on Windows"] == "no") != (absent is not None):
+            findings.append(f"{where}: pico on Windows '{row['pico on Windows']}', and the declaration's "
+                            f"row {'names' if absent else 'does not name'} the Windows platforms in "
+                            f"upstream_absent_on (deploy/wz-config.toml), which the column states")
         elif row["pico on Windows"] == "no" and row["status"] != "n/a":
             findings.append(f"{where}: zenoh-pico has no such feature on Windows, so it reads n/a, not {row['status']}")
         cited = lane_list(row["lanes"], where, findings)
@@ -430,6 +461,13 @@ def populations(root: pathlib.Path, pico: pathlib.Path, ext: pathlib.Path) -> tu
         findings.append(str(exc))
         switches = set()
     defaults = usm.cmake_defaults(usm.pico_cmake_text(pico))
+    try:
+        decl = wz_config.load_decl(root / "deploy" / "wz-config.toml")
+    except ValueError as exc:
+        findings.append(f"the declaration does not validate, so which switches Windows' port has "
+                        f"not is unread: {exc}")
+        decl = {"platforms": [], "switches": []}
+    windows = {p["id"] for p in decl["platforms"] if p["os"] == "windows"}
     examples = {p.relative_to(root).as_posix() for d in EXAMPLE_DIRS for p in (pico / d).glob("*.c")}
     tests = {p.relative_to(root).as_posix() for p in (pico / "tests").iterdir()
              if p.is_file() and p.suffix in TEST_SUFFIXES}
@@ -438,9 +476,13 @@ def populations(root: pathlib.Path, pico: pathlib.Path, ext: pathlib.Path) -> tu
         "api": api,
         "switches": {s for s in switches if s.startswith("Z_FEATURE_")},
         "switch_defaults": {k: v for k, v in defaults.items() if k.startswith("Z_FEATURE_")},
+        "windows": windows,
+        "windows_absent": {row["switch"]: set(row["upstream_absent_on"]) & windows
+                           for row in decl["switches"] if row.get("original") == "zenoh-pico"
+                           and set(row.get("upstream_absent_on", [])) & windows},
         "examples": examples,
         "tests": tests,
-        "ext": ext_doors(ext.read_text(encoding="utf-8")),
+        "ext": ext_doors("\n".join(p.read_text(encoding="utf-8") for p in dig.ext_headers(ext))),
     }, findings
 
 
@@ -483,10 +525,12 @@ def cmd_check() -> int:
 def fixture_tables() -> dict[str, list[list[str]]]:
     return {
         "lanes": [
-            ["L01", "a lane of another form", "\x60t/a.c\x60", "\x60src/x.rs\x60", "linux", "std", "p", "gate", "no"],
+            ["L01", "a lane of another form", "\x60t/a.c\x60", "\x60src/x.rs\x60", "linux", "std", "p", "single",
+             "features", "gate", "no"],
             ["L02", "the release form", "\x60t/a.c\x60 \x60ex/*.c\x60", "\x60wf.yml#job1\x60", "windows", "nostd",
-             "host-peer-ext", "gate", "yes"],
-            ["L03", "a lane of other names", "\x60t/b.c\x60", "\x60src/x.rs\x60", "linux", "std", "p", "observed", "no"],
+             "host-peer-ext-admin", "single", "whole", "gate", "yes"],
+            ["L03", "a lane of other names", "\x60t/b.c\x60", "\x60src/x.rs\x60", "linux", "std", "p", "crate",
+             "features", "observed", "no"],
         ],
         "api": [
             ["A01", "put", "\x60z_put\x60 \x60z_put_*\x60", "L01, L02", "proven", NOTHING],
@@ -538,6 +582,8 @@ def fixture_pops() -> dict:
         "api": {"z_put", "z_put_options_default", "z_open", "z_open_options_default"},
         "switches": {"Z_FEATURE_X", "Z_FEATURE_Y"},
         "switch_defaults": {"Z_FEATURE_X": "1", "Z_FEATURE_Y": "0"},
+        "windows": {"win-a", "win-b"},
+        "windows_absent": {"Z_FEATURE_Y": {"win-a", "win-b"}},
         "examples": {"ex/z_put.c"},
         "tests": {"ts/z_api_t.c", "ts/z_priv.c"},
         "ext": {"zext_a1", "zext_a2", "zext_b"},
@@ -582,6 +628,10 @@ def cmd_selftest() -> int:
 
         clean = run()
         expect("the fixture holds", clean == [], clean)
+        import pico_windows_package
+        expect("the release form's profiles are the libraries a release ships",
+               RELEASE["profile"] == pico_windows_package.RELEASE_PROFILES,
+               (RELEASE["profile"], pico_windows_package.RELEASE_PROFILES))
 
         def set_cell(table: str, index: int, column: str, value: str):
             def change(tabs):
@@ -604,8 +654,30 @@ def cmd_selftest() -> int:
                has(run(set_cell("api", 1, "status", "observed")), "its lanes make it unproven"))
         expect("a release lane that is not gated makes a row observed, not proven",
                has(run(set_cell("lanes", 1, "gated", "observed")), "but its lanes make it observed"))
-        expect("a release form the host, form and profile do not make",
+        expect("a lane of the release's single-threaded library is of the release form too",
+               not has(run(set_cell("lanes", 1, "profile", "host-peer-ext-admin-st")), "release form"))
+        expect("a lane of a profile no release ships is not of the release form",
+               has(run(set_cell("lanes", 1, "profile", "host-peer-ext")),
+                   "L02: release form 'yes', but host windows, form nostd, profile host-peer-ext, "
+                   "library single, build whole make it no"))
+        expect("a release form the lane's columns do not make",
                has(run(set_cell("lanes", 0, "release form", "yes")), "make it no"))
+        expect("the split form is not the release form, whatever else it shares with it",
+               has(run(set_cell("lanes", 1, "library", "split")),
+                   "L02: release form 'yes', but host windows, form nostd, profile host-peer-ext-admin, "
+                   "library split, build whole make it no"))
+        expect("the crate linked into a Rust program is not the release form either",
+               has(run(set_cell("lanes", 1, "library", "crate")), "library crate, build whole make it no"))
+        expect("the profile's features over the build's default limits and policies are not the release form",
+               has(run(set_cell("lanes", 1, "build", "features")), "library single, build features make it no"))
+        expect("the release form's own columns make it yes, and a lane of them stating no is refused",
+               has(run(set_cell("lanes", 1, "release form", "no")),
+                   "L02: release form 'no', but host windows, form nostd, profile host-peer-ext-admin, "
+                   "library single, build whole make it yes"))
+        expect("a library outside the vocabulary",
+               has(run(set_cell("lanes", 1, "library", "dll")), "library 'dll' is not one of single, split, crate"))
+        expect("a build outside the vocabulary",
+               has(run(set_cell("lanes", 1, "build", "partial")), "build 'partial' is not one of whole, features"))
         expect("a lane whose programs name none of a row's names (comments do not count)",
                has(run(set_cell("api", 1, "lanes", "L01, L03")), "cites L03, whose programs name none"))
         expect("a source that does not exist",
@@ -624,6 +696,13 @@ def cmd_selftest() -> int:
                has(run(set_cell("switches", 0, "pico default", "off")), "but zenoh-pico's CMake sets 1"))
         expect("a switch zenoh-pico refuses on Windows reads n/a",
                has(run(set_cell("switches", 1, "status", "none")), "reads n/a, not none"))
+        expect("the column states the declaration's absence on Windows, both ways",
+               has(run(set_cell("switches", 1, "pico on Windows", "yes")), "row names the Windows")
+               and has(run(pops_change=lambda p: p["windows_absent"].pop("Z_FEATURE_Y")),
+                       "row does not name the Windows"))
+        expect("an absence on one Windows width alone is a finding, the column being one for both",
+               has(run(pops_change=lambda p: p["windows_absent"].update(Z_FEATURE_Y={"win-a"})),
+                   "column is one for all of them"))
         expect("an example whose cited lane does not run it",
                has(run(set_cell("examples", 0, "lanes", "L01, L02")), "cites L01, which does not run it"))
         expect("an example of zenoh-pico with no row",
@@ -647,7 +726,8 @@ def cmd_selftest() -> int:
         expect("a lane cited that does not exist",
                has(run(set_cell("criteria", 0, "lanes", "L09")), "cites L09, which is not a lane"))
         expect("a lane no row cites",
-               has(run(add_row("lanes", ["L04", "idle", NOTHING, "\x60src/x.rs\x60", "linux", "std", "p", "gate", "no"])),
+               has(run(add_row("lanes", ["L04", "idle", NOTHING, "\x60src/x.rs\x60", "linux", "std", "p", "crate",
+                                         "features", "gate", "no"])),
                    "lane L04 is cited by no row"))
         expect("a door no row claims",
                has(run(pops_change=lambda p: p["ext"].add("zext_c")), "zext_c is claimed by no row"))

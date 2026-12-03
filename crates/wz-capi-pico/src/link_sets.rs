@@ -29,7 +29,9 @@ use core::ffi::c_char;
 
 use wz_session_core::link_restriction::{LinkRestriction, LinkRestrictionError, LINK_SLOTS};
 
-use crate::abi::{z_loaned_keyexpr_t, z_moved_bytes_t, z_owned_keyexpr_t};
+#[cfg(feature = "keyexpr-on-links")]
+use crate::abi::z_owned_keyexpr_t;
+use crate::abi::{z_loaned_keyexpr_t, z_moved_bytes_t};
 use crate::door_links::DoorLinks;
 use crate::get::{z_get_options_t, z_moved_closure_reply_t, GetFrom};
 use crate::liveliness::{
@@ -122,6 +124,7 @@ unsafe fn admitted_on(zs: *const z_loaned_session_t, links: *const zext_link_set
 ///
 /// # Safety
 /// As `z_declare_keyexpr`; `links` must be null or a readable set.
+#[cfg(feature = "keyexpr-on-links")]
 #[no_mangle]
 pub unsafe extern "C" fn zext_declare_keyexpr_on_links(
     zs: *const z_loaned_session_t,

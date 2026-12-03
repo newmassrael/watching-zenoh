@@ -9,10 +9,11 @@
 //! which loopback a group gets, what the hop limit is, which address the sender binds. The rules
 //! are the tokio runtime's (its host crate, `wz-host-net`, makes the same two sockets over
 //! `socket2` for the AP engine), written here over the host's own sockets ([`MulticastSocket`]), so
-//! that a host library without `std` opens a group as the one with it does. [`bind_joined`] makes
-//! the socket that receives a group, [`bind_sender`] the one that only sends; each is bound,
-//! non-blocking, and handed over with the group address its datagrams are written to. A link's two
-//! are [`bind_link`]'s, made from one plan.
+//! that a host library without `std` opens a group as the one with it does. A link's two sockets,
+//! the joined one that receives the group and the one its member sends from, are [`bind_link`]'s,
+//! laid from one plan that reads the host's interfaces once; a scouting window's are
+//! [`bind_scout_asker`]'s and `bind_scout_group`'s. Each is bound, non-blocking, and handed over
+//! with the group address its datagrams are written to.
 //!
 //! [`HostGroupTransport`] is the two as the transport of a session's group face, which the shared
 //! group drive loop runs on: a datagram is taken when one is queued and never waited for, since
@@ -21,19 +22,20 @@
 use alloc::vec::Vec;
 use core::ffi::c_int;
 use core::fmt;
+use core::mem::ManuallyDrop;
 use core::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6};
 
 use wz_runtime_coop::group_transport::{
     GroupInterface, GroupRx, GroupSend, GroupTransport, ReadyRead,
 };
 use wz_runtime_coop::udp_link::{unspecified_like, UDP_RX_CAPACITY};
-use wz_session_core::address_text::{read_ip_addr, read_ipv4_addr, read_ipv6_addr};
+use wz_session_core::address_text::{read_ipv4_addr, read_ipv6_addr};
 use wz_session_core::byte_cells::ByteBuf;
 use wz_session_core::group_locator::sent_by_own;
 use wz_session_core::text_out::AddrText;
 
 use crate::group::MulticastSocket;
-use crate::interfaces::{self, IfaceResolveError, Kept};
+use crate::interfaces::{self, IfaceResolveError, Kept, LinkInterface};
 
 /// Whether a same-host member of a group observes what a socket sends, as the
 /// `multicast-loopback` policy states it. `OsDefault` sets nothing, which is what upstream does.
@@ -69,28 +71,6 @@ pub struct SocketConfig<'a> {
     /// The `multicast-link-requires-iface` policy: a multicast LINK whose locator resolved to no
     /// interface is refused. A scouting socket is not a link and does not read it.
     pub link_requires_iface: bool,
-}
-
-/// What a joined socket binds locally.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RxBind {
-    /// The family's wildcard: what a multicast LINK reads on.
-    Wildcard,
-    /// The group address itself, where the platform lets a socket bind one: what a SCOUTING
-    /// socket reads on.
-    Group,
-}
-
-impl RxBind {
-    /// Whether an IPv4 membership the kernel refuses is logged and passed over rather than ending
-    /// the open: a scouting socket's, as upstream's scouting socket goes on past a join it is
-    /// refused; a link's membership is the link, and its refusal ends it.
-    fn skips_a_refused_v4_join(self) -> bool {
-        match self {
-            Self::Wildcard => false,
-            Self::Group => true,
-        }
-    }
 }
 
 /// Why a locator's keys make no socket, found before any socket exists.
@@ -186,14 +166,6 @@ impl<E: fmt::Debug> fmt::Display for MulticastError<E> {
     }
 }
 
-/// Whether [`Plan::resolve`] reads `#join=`. A sender installs no membership, so it neither uses
-/// nor refuses the list.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum JoinsRead {
-    Yes,
-    No,
-}
-
 /// A group and its locator's keys, resolved for the group's family before any socket exists: an
 /// IPv4 interface is named by one of its addresses and an IPv6 one by its index, and a `#join=`
 /// group is of the locator group's family.
@@ -201,7 +173,8 @@ enum JoinsRead {
 /// Where the IPv6 arm differs from upstream, as the tokio runtime's does: a stated hop limit is
 /// applied (upstream warns that it cannot), and the membership is installed on the pinned
 /// interface (upstream joins an IPv6 group on interface 0 whatever `iface` names), so `#iface=`
-/// means the same thing for either family.
+/// means the same thing for either family. Read for a link only (`LinkPlan`), and as the plan of no
+/// key or of one address for a scouting window's sockets.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Plan {
     V4 {
@@ -211,9 +184,17 @@ enum Plan {
     },
     V6 {
         group: Ipv6Addr,
-        iface: Option<u32>,
+        iface: Option<PinnedV6>,
         joins: Vec<Ipv6Addr>,
     },
+}
+
+/// The interface an `#iface=` pins an IPv6 group to: the index its join and its egress take, and
+/// the address of it a link's sender binds where `#bind=` names none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PinnedV6 {
+    index: u32,
+    address: Ipv6Addr,
 }
 
 /// Every `#join=` group as an address of the locator group's family (`of_family`), or the refusal
@@ -283,10 +264,11 @@ fn iface_selector_v4(iface: &str) -> Result<Option<Ipv4Addr>, PlanError> {
     }
 }
 
-/// The `#iface=` of an IPv6 group, as the index its join and its egress take: an address literal
-/// is the index of the one interface that holds it; a name is that interface's own index, once
-/// the interface is shown to be there, up, running and holding an IPv6 address.
-fn iface_selector_v6(iface: &str) -> Result<Option<u32>, PlanError> {
+/// The `#iface=` of an IPv6 group, as the index its join and its egress take and the address of
+/// it a link sends from: an address literal is the one interface that holds it, with the address
+/// itself; a name is that interface's own index, once the interface is shown to be there, up,
+/// running and holding an IPv6 address, with the first such address.
+fn iface_selector_v6(iface: &str) -> Result<Option<PinnedV6>, PlanError> {
     if read_ipv4_addr(iface.as_bytes()).is_some() {
         return Err(PlanError::IfaceFamily);
     }
@@ -296,7 +278,7 @@ fn iface_selector_v6(iface: &str) -> Result<Option<u32>, PlanError> {
             Ok(Kept {
                 len: 1,
                 more: false,
-            }) => Ok(holders.first().copied()),
+            }) => Ok(holders.first().map(|&index| PinnedV6 { index, address })),
             Ok(kept) => Err(PlanError::IfaceHolders(kept.len)),
             Err(IfaceResolveError::Undetermined) => {
                 unresolved(iface);
@@ -307,15 +289,17 @@ fn iface_selector_v6(iface: &str) -> Result<Option<u32>, PlanError> {
     }
     let mut first = [IpAddr::V6(Ipv6Addr::UNSPECIFIED)];
     match interfaces::unicast_addresses_of_interface(iface, &IpAddr::is_ipv6, &mut first) {
-        Ok(kept) if kept.len > 0 => match interfaces::interface_index_of_name(iface) {
-            Ok(index) => Ok(Some(index)),
-            Err(IfaceResolveError::Undetermined) => {
-                unresolved(iface);
-                Ok(None)
-            }
-            Err(e) => Err(PlanError::Iface(e)),
+        Ok(kept) => match first_kept(&first, kept).and_then(v6_of) {
+            Some(address) => match interfaces::interface_index_of_name(iface) {
+                Ok(index) => Ok(Some(PinnedV6 { index, address })),
+                Err(IfaceResolveError::Undetermined) => {
+                    unresolved(iface);
+                    Ok(None)
+                }
+                Err(e) => Err(PlanError::Iface(e)),
+            },
+            None => Err(PlanError::IfaceHoldsNoAddress),
         },
-        Ok(_) => Err(PlanError::IfaceHoldsNoAddress),
         Err(IfaceResolveError::Undetermined) => {
             unresolved(iface);
             Ok(None)
@@ -332,9 +316,8 @@ fn hop_limit(cfg: &SocketConfig<'_>) -> Result<Option<u8>, PlanError> {
 }
 
 impl Plan {
-    /// Resolve `#iface=` and, for a receiver, `#join=` against the group's family, the interface
-    /// first.
-    fn resolve(group: IpAddr, cfg: &SocketConfig<'_>, joins: JoinsRead) -> Result<Self, PlanError> {
+    /// Resolve `#iface=` and `#join=` against the group's family, the interface first.
+    fn resolve(group: IpAddr, cfg: &SocketConfig<'_>) -> Result<Self, PlanError> {
         Ok(match group {
             IpAddr::V4(group) => Self::V4 {
                 group,
@@ -342,10 +325,7 @@ impl Plan {
                     Some(iface) => iface_selector_v4(iface)?,
                     None => None,
                 },
-                joins: match joins {
-                    JoinsRead::Yes => joins_of(cfg.extra_joins, v4_of)?,
-                    JoinsRead::No => Vec::new(),
-                },
+                joins: joins_of(cfg.extra_joins, v4_of)?,
             },
             IpAddr::V6(group) => Self::V6 {
                 group,
@@ -353,10 +333,7 @@ impl Plan {
                     Some(iface) => iface_selector_v6(iface)?,
                     None => None,
                 },
-                joins: match joins {
-                    JoinsRead::Yes => joins_of(cfg.extra_joins, v6_of)?,
-                    JoinsRead::No => Vec::new(),
-                },
+                joins: joins_of(cfg.extra_joins, v6_of)?,
             },
         })
     }
@@ -393,43 +370,6 @@ impl Plan {
         }
     }
 
-    /// The interface an UNPINNED IPv4 multicast link joins and sends on: the first non-loopback
-    /// IPv4 address of `candidates`, as upstream's link fills its local address from the
-    /// unicast addresses of the multicast interfaces and joins and sends on it. An interface the
-    /// locator pinned is kept, an IPv6 plan is unchanged (upstream joins it on index 0), and a host
-    /// with no such address stays on the system's choice.
-    fn with_link_default_iface(self, candidates: Option<&[IpAddr]>) -> Self {
-        match self {
-            Self::V4 {
-                group,
-                iface: None,
-                joins,
-            } => Self::V4 {
-                group,
-                iface: candidates.and_then(|addresses| {
-                    addresses.iter().find_map(|address| match address {
-                        IpAddr::V4(v4) if !v4.is_loopback() => Some(*v4),
-                        _ => None,
-                    })
-                }),
-                joins,
-            },
-            other => other,
-        }
-    }
-
-    /// The plan of a multicast LINK: the `multicast-link-requires-iface` rule read on the plan the
-    /// keys made, then the interface upstream's link joins and sends on where the keys chose none.
-    /// One reading of the host's interfaces a plan, which both of a link's sockets are made from.
-    fn for_link(self, cfg: &SocketConfig<'_>) -> Result<Self, PlanError> {
-        self.require_chosen_interface(cfg)?;
-        // The first routable IPv4 address is the one the plan takes, so the walk keeps that alone.
-        let routable_v4 = |address: &IpAddr| matches!(address, IpAddr::V4(v4) if !v4.is_loopback());
-        let mut first = [IpAddr::V4(Ipv4Addr::UNSPECIFIED)];
-        let kept = interfaces::unicast_addresses_of_multicast_interfaces(&routable_v4, &mut first);
-        Ok(self.with_link_default_iface(kept.and_then(|kept| first.get(..kept.len))))
-    }
-
     /// Whether the locator resolved to an interface: an `#iface=` this host could not resolve
     /// leaves the plan unpinned, as no key does, which is why this reads the plan and not the key.
     fn interface_is_chosen(&self) -> bool {
@@ -440,8 +380,8 @@ impl Plan {
     }
 
     /// The `multicast-link-requires-iface` rule for a link, read on the plan [`Self::resolve`]
-    /// made and before [`Self::with_link_default_iface`] fills one in, since the default is the
-    /// choice nobody made; before any socket, so a refusal leaves no membership behind.
+    /// made and before the link takes the host's interface, since the default is the choice
+    /// nobody made; before any socket, so a refusal leaves no membership behind.
     fn require_chosen_interface(&self, cfg: &SocketConfig<'_>) -> Result<(), PlanError> {
         if cfg.link_requires_iface && !self.interface_is_chosen() {
             return Err(PlanError::NoInterfaceChosen);
@@ -467,90 +407,16 @@ impl Plan {
         SocketAddr::new(self.group(), port)
     }
 
-    /// What a joined socket binds: the wildcard, or the group itself where the caller reads on it
-    /// and the platform lets a socket be bound to one. Windows binds the IPv4 wildcard whatever the
-    /// family, as upstream's scouting socket does there.
-    fn rx_bind_addr(&self, port: u16, rx_bind: RxBind) -> SocketAddr {
-        match rx_bind {
-            RxBind::Wildcard => self.wildcard(port),
-            RxBind::Group if cfg!(unix) => self.peer(port),
-            RxBind::Group => SocketAddr::from((Ipv4Addr::UNSPECIFIED, port)),
+    /// What a scouting window's group socket binds: the group itself where the platform lets a
+    /// socket be bound to one. Windows binds the IPv4 wildcard whatever the family, as upstream's
+    /// scouting socket does there.
+    #[cfg(feature = "scout-group-socket")]
+    fn scout_bind_addr(&self, port: u16) -> SocketAddr {
+        if cfg!(unix) {
+            self.peer(port)
+        } else {
+            SocketAddr::from((Ipv4Addr::UNSPECIFIED, port))
         }
-    }
-
-    /// The local address the SENDING socket binds: `#bind=` when given, refused when it is of the
-    /// other family than the group's; else the
-    /// family's wildcard on a port the system picks. Either is then filled when it is unspecified
-    /// ([`Self::fill_unspecified`]), as upstream fills the local address of its link.
-    fn egress_local_addr(
-        &self,
-        bind: Option<SocketAddr>,
-        iface: Option<&str>,
-    ) -> Result<SocketAddr, PlanError> {
-        let Some(local) = bind else {
-            return Ok(self.fill_unspecified(self.wildcard(0), iface));
-        };
-        if local.is_ipv4() != self.group().is_ipv4() {
-            return Err(PlanError::Bind);
-        }
-        Ok(self.fill_unspecified(local, iface))
-    }
-
-    /// Upstream's fill of an unspecified send address: the `#iface=` value's address of the
-    /// group's family when the plan honoured one, else the first non-loopback address of the
-    /// group's family on an interface that can carry multicast, else the wildcard unchanged. A
-    /// specified address is returned as it is. An IPv6 link-local address is bound with its
-    /// interface's scope, which the system needs to bind it at all; one whose interface cannot be
-    /// named leaves the wildcard.
-    fn fill_unspecified(&self, address: SocketAddr, iface: Option<&str>) -> SocketAddr {
-        if !address.ip().is_unspecified() {
-            return address;
-        }
-        let v6 = matches!(self, Self::V6 { .. });
-        let of_family = |ip: &IpAddr| ip.is_ipv6() == v6;
-        let routable = |ip: &IpAddr| !ip.is_loopback() && of_family(ip);
-        let mut first = [unspecified_like(address.ip())];
-        let chosen = match (self, iface) {
-            (
-                Self::V4 {
-                    iface: Some(ip), ..
-                },
-                _,
-            ) => Some(IpAddr::V4(*ip)),
-            (Self::V6 { iface: Some(_), .. }, Some(name)) => match read_ip_addr(name.as_bytes()) {
-                Some(ip) => Some(ip).filter(of_family),
-                None => interfaces::unicast_addresses_of_interface(name, &of_family, &mut first)
-                    .ok()
-                    .and_then(|kept| first_kept(&first, kept)),
-            },
-            _ => interfaces::unicast_addresses_of_multicast_interfaces(&routable, &mut first)
-                .and_then(|kept| first_kept(&first, kept)),
-        };
-        let Some(ip) = chosen else {
-            return address;
-        };
-        let mut filled = SocketAddr::new(ip, address.port());
-        if let (SocketAddr::V6(v6address), IpAddr::V6(ip6)) = (&mut filled, ip) {
-            // `fe80::/10`.
-            if ip6.segments()[0] & 0xffc0 == 0xfe80 {
-                let scope = match self {
-                    Self::V6 {
-                        iface: Some(index), ..
-                    } => Some(*index),
-                    _ => {
-                        let mut index = [0u32];
-                        interfaces::interface_indices_of_address(ip, &mut index)
-                            .ok()
-                            .and_then(|kept| first_kept(&index, kept))
-                    }
-                };
-                match scope {
-                    Some(scope) => v6address.set_scope_id(scope),
-                    None => return address,
-                }
-            }
-        }
-        filled
     }
 
     /// The egress interface, when the plan has one.
@@ -561,33 +427,10 @@ impl Plan {
                 ..
             } => socket.set_multicast_interface(GroupInterface::V4(*address)),
             Self::V6 {
-                iface: Some(index), ..
-            } => socket.set_multicast_interface(GroupInterface::Index(*index)),
+                iface: Some(pinned),
+                ..
+            } => socket.set_multicast_interface(GroupInterface::Index(pinned.index)),
             _ => Ok(()),
-        }
-    }
-
-    /// The egress interface of a multicast LINK's send socket: the interface of the address it
-    /// binds, `local`, as upstream's link sets it on its send socket. An IPv6 address no interface
-    /// holds refuses the link; where there is no address to read one from (a host whose table
-    /// cannot be read, the IPv6 wildcard) the plan's own egress is kept.
-    fn pin_link_egress<S: MulticastSocket>(
-        &self,
-        socket: &S,
-        local: SocketAddr,
-    ) -> Result<(), MulticastError<S::Error>> {
-        match local {
-            SocketAddr::V4(local) => socket
-                .set_multicast_interface(GroupInterface::V4(*local.ip()))
-                .map_err(MulticastError::Socket),
-            SocketAddr::V6(local) => {
-                match link_egress_index_v6(local, interfaces::interface_indices_of_address)? {
-                    Some(index) => socket
-                        .set_multicast_interface(GroupInterface::Index(index))
-                        .map_err(MulticastError::Socket),
-                    None => self.pin_egress(socket).map_err(MulticastError::Socket),
-                }
-            }
         }
     }
 
@@ -626,7 +469,7 @@ impl Plan {
                 iface,
                 joins,
             } => {
-                let on = GroupInterface::Index(iface.unwrap_or(0));
+                let on = GroupInterface::Index(iface.map_or(0, |pinned| pinned.index));
                 for g in core::iter::once(group).chain(joins) {
                     socket.join_group(IpAddr::V6(*g), on)?;
                 }
@@ -680,47 +523,144 @@ pub struct Bound<S> {
     pub peer: SocketAddr,
 }
 
-/// Make the socket that receives `group` on `port` (and can send to it): bound shared with the
-/// group's other members on this host, the egress interface pinned when the plan has one, the
-/// group and every `#join=` group joined, the loopback policy and the hop limit applied.
-///
-/// `rx_bind` says what it binds and with it how a refused membership is read. A
-/// [`RxBind::Wildcard`] socket is a multicast LINK: the `multicast-link-requires-iface` policy
-/// applies to it, and an unpinned one joins and sends on upstream's chosen interface. A
-/// [`RxBind::Group`] socket is a scouting socket, which does neither.
-pub fn bind_joined<S: MulticastSocket>(
-    group: IpAddr,
-    port: u16,
-    cfg: &SocketConfig<'_>,
-    rx_bind: RxBind,
-) -> Result<Bound<S>, MulticastError<S::Error>> {
-    // Everything a key can refuse is resolved before a socket exists, so a refusal leaves no
-    // membership behind.
-    let plan = Plan::resolve(group, cfg, JoinsRead::Yes)?;
-    let hops = hop_limit(cfg)?;
-    let plan = match rx_bind {
-        RxBind::Wildcard => plan.for_link(cfg)?,
-        RxBind::Group => plan,
-    };
-    joined_on(&plan, port, rx_bind, cfg.loopback, hops).map_err(MulticastError::Socket)
-}
-
-/// What a multicast LINK's two sockets are made by, resolved once before either exists: the plan
-/// of its keys with the link's interface, the hop limit, and the address its sender binds. Every
+/// What a multicast LINK's two sockets are made by, laid once before either exists: the plan of
+/// its keys with the interface the link joins on, the hop limit, the address its sender binds and
+/// the interface the sender leaves by. The host's interfaces are read for it once, and every
 /// refusal a key can give is found here, so a refused link leaves no membership behind.
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct LinkPlan {
     plan: Plan,
     hops: Option<u8>,
     local: SocketAddr,
+    egress: Option<GroupInterface>,
 }
 
 impl LinkPlan {
+    /// The plan of a link of `group` as `cfg` states it, laid on the host's interfaces now.
     fn resolve(group: IpAddr, cfg: &SocketConfig<'_>) -> Result<Self, PlanError> {
-        let plan = Plan::resolve(group, cfg, JoinsRead::Yes)?;
+        let plan = Plan::resolve(group, cfg)?;
         let hops = hop_limit(cfg)?;
-        let plan = plan.for_link(cfg)?;
-        let local = plan.egress_local_addr(cfg.bind, cfg.iface)?;
-        Ok(Self { plan, hops, local })
+        // Read on the plan the keys made, before the host's interface is taken: the default is
+        // the choice nobody made.
+        plan.require_chosen_interface(cfg)?;
+        Self::laid(
+            plan,
+            hops,
+            cfg.bind,
+            interfaces::link_interface,
+            interfaces::interface_indices_of_address,
+        )
+    }
+
+    /// `plan` laid as a link: an unpinned IPv4 plan joins and sends on the interface `host` names
+    /// for its family, as upstream's link joins and sends on the first unicast address of the
+    /// multicast interfaces; an IPv6 plan joins on its pinned interface or the system's (upstream
+    /// joins on index 0) and sends from the pinned interface's address, else from the one `host`
+    /// names. `#bind=` of a specified address is bound as it is and the sender leaves by its
+    /// interface (`holders` names an IPv6 one's); of the unspecified address it states the port
+    /// alone. Each of `host` and `holders` is asked at most once, and only where the keys leave
+    /// the answer open.
+    fn laid(
+        plan: Plan,
+        hops: Option<u8>,
+        bind: Option<SocketAddr>,
+        host: impl FnOnce(bool) -> Result<Option<LinkInterface>, IfaceResolveError>,
+        holders: impl FnOnce(IpAddr, &mut [u32]) -> Result<Kept, IfaceResolveError>,
+    ) -> Result<Self, PlanError> {
+        if bind.is_some_and(|bind| bind.is_ipv4() != plan.group().is_ipv4()) {
+            return Err(PlanError::Bind);
+        }
+        let port = bind.map_or(0, |bind| bind.port());
+        let bound = bind.filter(|bind| !bind.ip().is_unspecified());
+        Ok(match plan {
+            Plan::V4 {
+                group,
+                iface,
+                joins,
+            } => {
+                let iface = iface.or_else(|| match host(false) {
+                    Ok(Some(LinkInterface {
+                        address: IpAddr::V4(address),
+                        ..
+                    })) => Some(address),
+                    _ => None,
+                });
+                let local = bound.unwrap_or_else(|| {
+                    SocketAddr::from((iface.unwrap_or(Ipv4Addr::UNSPECIFIED), port))
+                });
+                let egress = match local.ip() {
+                    IpAddr::V4(address) if !address.is_unspecified() => {
+                        Some(GroupInterface::V4(address))
+                    }
+                    _ => None,
+                };
+                Self {
+                    plan: Plan::V4 {
+                        group,
+                        iface,
+                        joins,
+                    },
+                    hops,
+                    local,
+                    egress,
+                }
+            }
+            Plan::V6 {
+                group,
+                iface,
+                joins,
+            } => {
+                let (local, egress) = match bound {
+                    Some(SocketAddr::V6(local)) => (
+                        local,
+                        link_egress_index_v6(local, holders)?.or(iface.map(|pinned| pinned.index)),
+                    ),
+                    _ => v6_sender(
+                        match iface {
+                            Some(pinned) => Some(LinkInterface {
+                                index: pinned.index,
+                                address: IpAddr::V6(pinned.address),
+                            }),
+                            None => host(true).ok().flatten(),
+                        },
+                        port,
+                    ),
+                };
+                Self {
+                    plan: Plan::V6 {
+                        group,
+                        iface,
+                        joins,
+                    },
+                    hops,
+                    local: SocketAddr::V6(local),
+                    egress: egress.map(GroupInterface::Index),
+                }
+            }
+        })
+    }
+}
+
+/// The address an IPv6 link's sender binds on `port` and the index it leaves by, from the interface
+/// `from` its keys or the host named: that interface's address, scoped to the interface where it is
+/// link-local (`fe80::/10`), which the system needs to bind one at all. A link-local address of an
+/// interface the system gave no index, and no interface, leave the wildcard and the system's
+/// choice.
+fn v6_sender(from: Option<LinkInterface>, port: u16) -> (SocketAddrV6, Option<u32>) {
+    let wildcard = (SocketAddrV6::new(Ipv6Addr::UNSPECIFIED, port, 0, 0), None);
+    let Some(LinkInterface {
+        index,
+        address: IpAddr::V6(address),
+    }) = from
+    else {
+        return wildcard;
+    };
+    let index = (index != 0).then_some(index);
+    let link_local = address.segments()[0] & 0xffc0 == 0xfe80;
+    match (link_local, index) {
+        (true, None) => wildcard,
+        (true, Some(scope)) => (SocketAddrV6::new(address, port, 0, scope), Some(scope)),
+        (false, index) => (SocketAddrV6::new(address, port, 0, 0), index),
     }
 }
 
@@ -736,24 +676,32 @@ pub struct LinkSockets<S> {
     pub group: SocketAddr,
 }
 
-/// Make a multicast LINK's two sockets from one plan: the joined socket as [`bind_joined`] makes
-/// a link's ([`RxBind::Wildcard`]), then the sender as [`bind_sender`] makes a link's, aimed at
-/// the joined socket's port when `port` is 0. The keys, the link's interface and the sender's
-/// address are resolved once, before either socket exists, so both sockets stand on the same
-/// interface whatever the host's table says between the two.
+/// Make a multicast LINK's two sockets from one plan (`LinkPlan`): the socket joined to the
+/// group, bound on the family's wildcard, then the sender, aimed at the joined socket's port when
+/// `port` is 0. The keys, the link's interface and the sender's address are laid once, before
+/// either socket exists, so both sockets stand on the same interface whatever the host's table
+/// says between the two, and a refused key leaves no membership behind. A
+/// `multicast-link-requires-iface` policy refuses a link whose locator chose no interface.
 pub fn bind_link<S: MulticastSocket>(
     group: IpAddr,
     port: u16,
     cfg: &SocketConfig<'_>,
 ) -> Result<LinkSockets<S>, MulticastError<S::Error>> {
     let link = LinkPlan::resolve(group, cfg)?;
-    let read = joined_on::<S>(&link.plan, port, RxBind::Wildcard, cfg.loopback, link.hops)
-        .map_err(MulticastError::Socket)?;
+    // A link's membership is the link, so a refused one ends it.
+    let read = joined_on::<S>(
+        &link.plan,
+        link.plan.wildcard(port),
+        false,
+        cfg.loopback,
+        link.hops,
+    )
+    .map_err(MulticastError::Socket)?;
     let port = match port {
         0 => read.socket.local().port(),
         named => named,
     };
-    let write = sent_from::<S>(&link.plan, link.local, true, cfg.loopback, link.hops, port)?;
+    let write = sent_from::<S>(&link, cfg.loopback, port).map_err(MulticastError::Socket)?;
     Ok(LinkSockets {
         read: read.socket,
         write: write.socket,
@@ -761,21 +709,21 @@ pub fn bind_link<S: MulticastSocket>(
     })
 }
 
-/// The joined socket of `plan` on `port`: bound as `rx_bind` says, non-blocking, its egress
-/// pinned when the plan has one, every group of the plan joined, the loopback policy and the hop
-/// limit applied.
+/// The joined socket of `plan` bound shared at `at`: non-blocking, its egress pinned when the plan
+/// has one, every group of the plan joined (`skip_refused_v4` as [`Plan::join_groups`] reads it),
+/// the loopback policy and the hop limit applied, aimed at the group on `at`'s port.
 fn joined_on<S: MulticastSocket>(
     plan: &Plan,
-    port: u16,
-    rx_bind: RxBind,
+    at: SocketAddr,
+    skip_refused_v4: bool,
     loopback: Loopback,
     hops: Option<u8>,
 ) -> Result<Bound<S>, S::Error> {
-    let socket = S::bind_shared(plan.rx_bind_addr(port, rx_bind))?;
+    let socket = S::bind_shared(at)?;
     socket
         .make_nonblocking()
         .and_then(|()| plan.pin_egress(&socket))
-        .and_then(|()| plan.join_groups(&socket, rx_bind.skips_a_refused_v4_join()))
+        .and_then(|()| plan.join_groups(&socket, skip_refused_v4))
         .and_then(|()| Plan::loop_back(&socket, loopback))
         .and_then(|()| match hops {
             Some(hops) => socket.set_multicast_hops(hops),
@@ -783,24 +731,24 @@ fn joined_on<S: MulticastSocket>(
         })?;
     Ok(Bound {
         socket,
-        peer: plan.peer(port),
+        peer: plan.peer(at.port()),
     })
 }
 
 /// The socket a scouting window reads `group` on `port` by: bound on the group itself where the
 /// platform lets a socket bind one, joined on the system's choice of interface, a refused IPv4
-/// membership passed over, and every option the system's. A window states no locator key, so none
-/// is read: [`bind_joined`] with a config that names nothing and [`RxBind::Group`], without the
-/// resolution of keys it would never be given.
+/// membership passed over, as upstream's scouting socket goes on past a join it is refused, and
+/// every option the system's. A window states no locator key, so none is read.
 #[cfg(feature = "scout-group-socket")]
 pub fn bind_scout_group<S: MulticastSocket>(
     group: IpAddr,
     port: u16,
 ) -> Result<Bound<S>, S::Error> {
+    let plan = Plan::unpinned(group);
     joined_on(
-        &Plan::unpinned(group),
-        port,
-        RxBind::Group,
+        &plan,
+        plan.scout_bind_addr(port),
+        true,
         Loopback::OsDefault,
         None,
     )
@@ -808,9 +756,9 @@ pub fn bind_scout_group<S: MulticastSocket>(
 
 /// The socket a scouting window asks `group` on `port` from by the interface that holds
 /// `local`: bound to `local` on a port the system picks, leaving by that interface, non-blocking,
-/// and every other option the system's. It is [`bind_sender`] of a sender pinned by `#iface=`
-/// written as `local`, with the address handed over as the address it is, so no text of it is
-/// written or read. A group of the other family is refused before a socket exists.
+/// and every other option the system's. The address is handed over as the address it is, so no
+/// text of it is written or read, and pins the plan as an `#iface=` address literal would. A group
+/// of the other family is refused before a socket exists.
 pub fn bind_scout_asker<S: MulticastSocket>(
     group: IpAddr,
     port: u16,
@@ -828,53 +776,26 @@ pub fn bind_scout_asker<S: MulticastSocket>(
     })
 }
 
-/// Make a socket that only sends to `group` on `port`: bound to `#bind=` or the filled wildcard
-/// on a port the system picks, the egress interface pinned, the loopback policy and the hop limit
-/// applied. No membership: a sender needs none, so a `#join=` it would never use does not refuse it.
-///
-/// `link` says it is the send half of a multicast LINK, which leaves by the interface of the address
-/// it binds (as upstream's link's send socket does) and is subject to
-/// `multicast-link-requires-iface`; a scouting sender keeps `#iface=` or the system's choice.
-pub fn bind_sender<S: MulticastSocket>(
-    group: IpAddr,
-    port: u16,
-    cfg: &SocketConfig<'_>,
-    link: bool,
-) -> Result<Bound<S>, MulticastError<S::Error>> {
-    let plan = Plan::resolve(group, cfg, JoinsRead::No)?;
-    let hops = hop_limit(cfg)?;
-    let plan = if link { plan.for_link(cfg)? } else { plan };
-    let local = plan.egress_local_addr(cfg.bind, cfg.iface)?;
-    sent_from(&plan, local, link, cfg.loopback, hops, port)
-}
-
-/// The send socket of `plan` bound to `local`: non-blocking, leaving by the interface of `local`
-/// for a `link` and by the plan's own egress otherwise, the loopback policy and the hop limit
-/// applied, aimed at the group on `port`.
+/// The send socket of a link, made from its plan: bound to the address the plan laid,
+/// non-blocking, leaving by the plan's egress, the loopback policy and the hop limit applied,
+/// aimed at the group on `port`.
 fn sent_from<S: MulticastSocket>(
-    plan: &Plan,
-    local: SocketAddr,
-    link: bool,
+    link: &LinkPlan,
     loopback: Loopback,
-    hops: Option<u8>,
     port: u16,
-) -> Result<Bound<S>, MulticastError<S::Error>> {
-    let socket = S::bind(local).map_err(MulticastError::Socket)?;
-    socket.make_nonblocking().map_err(MulticastError::Socket)?;
-    if link {
-        plan.pin_link_egress(&socket, local)?;
-    } else {
-        plan.pin_egress(&socket).map_err(MulticastError::Socket)?;
+) -> Result<Bound<S>, S::Error> {
+    let socket = S::bind(link.local)?;
+    socket.make_nonblocking()?;
+    if let Some(egress) = link.egress {
+        socket.set_multicast_interface(egress)?;
     }
-    Plan::loop_back(&socket, loopback).map_err(MulticastError::Socket)?;
-    if let Some(hops) = hops {
-        socket
-            .set_multicast_hops(hops)
-            .map_err(MulticastError::Socket)?;
+    Plan::loop_back(&socket, loopback)?;
+    if let Some(hops) = link.hops {
+        socket.set_multicast_hops(hops)?;
     }
     Ok(Bound {
         socket,
-        peer: plan.peer(port),
+        peer: link.plan.peer(port),
     })
 }
 
@@ -912,14 +833,14 @@ pub struct HostGroupTransport<S: MulticastSocket> {
 /// datagram is read into, and the datagram it lent and was asked to keep.
 pub struct HostGroupReceive<S: MulticastSocket> {
     /// The joined socket the group is read on, `None` once the session has released the link.
-    read: Option<S>,
+    read: ManuallyDrop<Option<S>>,
     /// The address the group's own send socket sends from: what it sends comes back on the joined
     /// socket while the loopback is on, the system's default, and is dropped on receipt.
     own: Option<SocketAddr>,
     /// The group and its port, which a failed receive is reported against.
     group: SocketAddr,
     /// What each datagram is read into: a buffer the session lent, or the half's own.
-    rx: GroupRx<Vec<u8>>,
+    rx: ManuallyDrop<GroupRx<Vec<u8>>>,
     /// The length and source of the datagram the last receive lent, which lies in `rx` until the
     /// next receive reads into it.
     lent: Option<(usize, SocketAddr)>,
@@ -952,7 +873,7 @@ fn arms_again(armed: Option<c_int>, ms: c_int) -> bool {
 
 impl<S: MulticastSocket> HostGroupTransport<S> {
     /// The transport of the group `group` (its address and port), read on `read` and written
-    /// from `write`, each made by [`bind_joined`] and [`bind_sender`], receiving into `rx` when
+    /// from `write`, the two [`bind_link`] makes, receiving into `rx` when
     /// its session lent a buffer, which is then as long as the group's batch, and otherwise into
     /// one of its own that reads a datagram up to the largest UDP payload whole. A datagram longer
     /// than the buffer is cut by the stack, which the session reads as a bad frame.
@@ -983,6 +904,20 @@ impl<S: MulticastSocket> HostGroupTransport<S> {
     }
 }
 
+// One body for every holder's drop: a transport, a split reader and a group's side each drop a
+// receive half, and the socket's close and the buffer's release inlined into each was most of their
+// drop glue.
+impl<S: MulticastSocket> Drop for HostGroupReceive<S> {
+    #[inline(never)]
+    fn drop(&mut self) {
+        // SAFETY: each is dropped once, here, and nothing reads it after.
+        unsafe {
+            ManuallyDrop::drop(&mut self.read);
+            ManuallyDrop::drop(&mut self.rx);
+        }
+    }
+}
+
 impl<S: MulticastSocket> HostGroupReceive<S> {
     /// The half that reads `read`, joined to `group`, into `rx`, dropping what `own` sent.
     fn of(
@@ -992,10 +927,10 @@ impl<S: MulticastSocket> HostGroupReceive<S> {
         rx: GroupRx<Vec<u8>>,
     ) -> Self {
         Self {
-            read,
+            read: ManuallyDrop::new(read),
             own,
             group,
-            rx,
+            rx: ManuallyDrop::new(rx),
             lent: None,
             kept: None,
             failed: false,
@@ -1024,7 +959,7 @@ impl<S: MulticastSocket> HostGroupReceive<S> {
         if !self.waits {
             return false;
         }
-        let Some(socket) = &self.read else {
+        let Some(socket) = &*self.read else {
             return false;
         };
         let deadline_us = since_us.saturating_add(timeout_us);
@@ -1073,7 +1008,7 @@ impl<S: MulticastSocket> HostGroupReceive<S> {
         if self.kept.is_some() {
             return ReadyRead::Kept;
         }
-        let Some(socket) = &self.read else {
+        let Some(socket) = &*self.read else {
             return ReadyRead::Unread;
         };
         match socket.try_recv(self.rx.as_mut_slice()) {
@@ -1110,7 +1045,7 @@ impl<S: MulticastSocket> HostGroupReceive<S> {
             self.lent = Some((len, from));
             return true;
         }
-        let Some(socket) = &self.read else {
+        let Some(socket) = &*self.read else {
             return false;
         };
         // Dropped here, as zenoh-pico's link drops it too.
@@ -1145,7 +1080,7 @@ impl<S: MulticastSocket> HostGroupReceive<S> {
     /// Receive nothing more. Closing the joined socket is leaving the group: the host drops its
     /// memberships with it.
     fn stop(&mut self) {
-        self.read = None;
+        *self.read = None;
         self.lent = None;
         self.kept = None;
     }
@@ -1186,6 +1121,8 @@ impl<S: MulticastSocket + 'static> GroupTransport for HostGroupTransport<S> {
                 .is_none_or(|receive| receive.read.is_some())
     }
 
+    // Out of line: each holder of a group's transport inlined the stop of both halves.
+    #[inline(never)]
     fn close(&mut self) {
         self.write = None;
         if let Some(receive) = &mut self.receive {
@@ -1516,8 +1453,7 @@ mod tests {
     }
 
     /// An `#iface=` address literal is the selector of its own family and refused for the other,
-    /// before anything is looked up; a `#join=` of the other family is refused, and a sender does
-    /// not read the list at all.
+    /// before anything is looked up; a `#join=` of the other family is refused.
     #[test]
     fn the_keys_resolve_against_the_groups_family() {
         let joins = [IpAddr::V4(Ipv4Addr::new(239, 1, 2, 3))];
@@ -1527,7 +1463,7 @@ mod tests {
             ..SocketConfig::default()
         };
         assert_eq!(
-            Plan::resolve(IpAddr::V4(GROUP), &cfg, JoinsRead::Yes),
+            Plan::resolve(IpAddr::V4(GROUP), &cfg),
             Ok(Plan::V4 {
                 group: GROUP,
                 iface: Some(Ipv4Addr::LOCALHOST),
@@ -1535,7 +1471,7 @@ mod tests {
             })
         );
         assert_eq!(
-            Plan::resolve(IpAddr::V6(GROUP_V6), &cfg, JoinsRead::Yes),
+            Plan::resolve(IpAddr::V6(GROUP_V6), &cfg),
             Err(PlanError::IfaceFamily)
         );
         let v6_iface = SocketConfig {
@@ -1543,7 +1479,7 @@ mod tests {
             ..SocketConfig::default()
         };
         assert_eq!(
-            Plan::resolve(IpAddr::V4(GROUP), &v6_iface, JoinsRead::No),
+            Plan::resolve(IpAddr::V4(GROUP), &v6_iface),
             Err(PlanError::IfaceFamily)
         );
         let bad_joins = [IpAddr::V6(Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0, 1))];
@@ -1552,13 +1488,8 @@ mod tests {
             ..SocketConfig::default()
         };
         assert_eq!(
-            Plan::resolve(IpAddr::V4(GROUP), &other_family, JoinsRead::Yes),
+            Plan::resolve(IpAddr::V4(GROUP), &other_family),
             Err(PlanError::Join)
-        );
-        assert_eq!(
-            Plan::resolve(IpAddr::V4(GROUP), &other_family, JoinsRead::No),
-            Ok(v4_plan(None)),
-            "a sender neither uses nor refuses the list"
         );
     }
 
@@ -1574,33 +1505,129 @@ mod tests {
         assert_eq!(hop_limit(&ttl(None)), Ok(None));
     }
 
-    /// An unpinned IPv4 link takes the first non-loopback IPv4 address offered; a pinned one and an
-    /// IPv6 one are kept, and a host that offers nothing leaves the system's choice. Under the
-    /// `multicast-link-requires-iface` policy only a plan the locator pinned passes.
+    /// The host's answer to a link's plan: the interface `address` lies on, of index `index`, asked
+    /// for the family of `address` alone.
+    fn hosting(
+        address: &str,
+        index: u32,
+    ) -> impl FnOnce(bool) -> Result<Option<LinkInterface>, IfaceResolveError> {
+        let address: IpAddr = address.parse().expect("an address");
+        move |v6| {
+            assert_eq!(v6, address.is_ipv6(), "a link asks for its own family");
+            Ok(Some(LinkInterface { index, address }))
+        }
+    }
+
+    /// The host's answer a plan its keys pinned never asks for.
+    fn unasked(_: bool) -> Result<Option<LinkInterface>, IfaceResolveError> {
+        panic!("a plan its keys pinned asks the host nothing")
+    }
+
+    /// The holders of an address a plan never asks for: every address but a `#bind=` one is laid
+    /// with its interface.
+    fn no_holders(_: IpAddr, _: &mut [u32]) -> Result<Kept, IfaceResolveError> {
+        panic!("an address the plan laid needs no lookup")
+    }
+
+    /// The holders a lookup answers, folded into the buffer it is handed as the table's walk folds
+    /// them: as many as fit, and whether one was left out.
+    fn holding(
+        indices: &'static [u32],
+    ) -> impl FnOnce(IpAddr, &mut [u32]) -> Result<Kept, IfaceResolveError> {
+        move |_, out| {
+            let len = indices.len().min(out.len());
+            out[..len].copy_from_slice(&indices[..len]);
+            Ok(Kept {
+                len,
+                more: indices.len() > len,
+            })
+        }
+    }
+
+    /// An unpinned IPv4 link joins and sends on the interface the host names for its family: its
+    /// plan pins that address, its sender binds it and leaves by it, and `#bind=` of the
+    /// unspecified address states the port alone; a specified `#bind=` is bound and left by while
+    /// the join stays on the host's interface. A host that names none, or whose table cannot be
+    /// read, leaves the system's choice and the wildcard. Under the
+    /// `multicast-link-requires-iface` policy only a plan the locator pinned passes. Turned red by a
+    /// link whose join, source or egress is not the interface the host named.
     #[test]
-    fn an_unpinned_link_takes_the_first_routable_ipv4_and_the_policy_refuses_it() {
-        let offered = Some(alloc::vec![
-            IpAddr::V4(Ipv4Addr::LOCALHOST),
-            IpAddr::V6(Ipv6Addr::LOCALHOST),
-            IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5)),
-            IpAddr::V4(Ipv4Addr::new(10, 0, 0, 6)),
-        ]);
+    fn an_unpinned_link_joins_and_sends_on_the_interface_the_host_names() {
+        let host = Ipv4Addr::new(10, 0, 0, 5);
         assert_eq!(
-            v4_plan(None).with_link_default_iface(offered.as_deref()),
-            v4_plan(Some(Ipv4Addr::new(10, 0, 0, 5)))
+            LinkPlan::laid(
+                v4_plan(None),
+                None,
+                None,
+                hosting("10.0.0.5", 2),
+                no_holders
+            ),
+            Ok(LinkPlan {
+                plan: v4_plan(Some(host)),
+                hops: None,
+                local: SocketAddr::from((host, 0)),
+                egress: Some(GroupInterface::V4(host)),
+            })
         );
+        let port_only = Some(SocketAddr::from((Ipv4Addr::UNSPECIFIED, 7000)));
+        assert_eq!(
+            LinkPlan::laid(
+                v4_plan(None),
+                None,
+                port_only,
+                hosting("10.0.0.5", 2),
+                no_holders
+            )
+            .map(|link| link.local),
+            Ok(SocketAddr::from((host, 7000)))
+        );
+        let bound = SocketAddr::from((Ipv4Addr::LOCALHOST, 7000));
+        assert_eq!(
+            LinkPlan::laid(
+                v4_plan(None),
+                None,
+                Some(bound),
+                hosting("10.0.0.5", 2),
+                no_holders
+            ),
+            Ok(LinkPlan {
+                plan: v4_plan(Some(host)),
+                hops: None,
+                local: bound,
+                egress: Some(GroupInterface::V4(Ipv4Addr::LOCALHOST)),
+            })
+        );
+        let unhosted = LinkPlan {
+            plan: v4_plan(None),
+            hops: None,
+            local: SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)),
+            egress: None,
+        };
+        assert_eq!(
+            LinkPlan::laid(v4_plan(None), None, None, |_| Ok(None), no_holders),
+            Ok(unhosted.clone())
+        );
+        assert_eq!(
+            LinkPlan::laid(
+                v4_plan(None),
+                None,
+                None,
+                |_| Err(IfaceResolveError::Undetermined),
+                no_holders
+            ),
+            Ok(unhosted)
+        );
+
         let pinned = v4_plan(Some(Ipv4Addr::new(192, 0, 2, 1)));
         assert_eq!(
-            pinned.clone().with_link_default_iface(offered.as_deref()),
-            pinned
+            LinkPlan::laid(pinned.clone(), Some(3), None, unasked, no_holders),
+            Ok(LinkPlan {
+                plan: pinned.clone(),
+                hops: Some(3),
+                local: SocketAddr::from((Ipv4Addr::new(192, 0, 2, 1), 0)),
+                egress: Some(GroupInterface::V4(Ipv4Addr::new(192, 0, 2, 1))),
+            })
         );
-        assert_eq!(v4_plan(None).with_link_default_iface(None), v4_plan(None));
-        let v6 = Plan::V6 {
-            group: GROUP_V6,
-            iface: None,
-            joins: Vec::new(),
-        };
-        assert_eq!(v6.clone().with_link_default_iface(offered.as_deref()), v6);
 
         let requires = SocketConfig {
             link_requires_iface: true,
@@ -1617,23 +1644,238 @@ mod tests {
         );
     }
 
-    /// `#bind=` is an address of the group's family, and a specified one is bound as it is;
-    /// with none, a pinned IPv4 plan binds its interface's address on a port the system picks.
+    /// The plan of an endpoint with no interface, laid on a host's table, joins and sends on the
+    /// interface the table names first for the group's family: an IPv4 link pins and binds the
+    /// table's first routable IPv4 address, past a loopback's and a down interface's; an IPv6 link
+    /// joins on the system's interface, as upstream's does, and sends from the table's first
+    /// routable IPv6 address, scoped to its interface. Turned red by a plan whose interfaces differ
+    /// from the ones the table names.
+    #[test]
+    fn the_plan_of_an_endpoint_with_no_interface_joins_and_sends_on_the_hosts_interface() {
+        use crate::interfaces::{InterfaceRow, InterfaceTable};
+
+        let row = |name: &str, index, up, multicast, address: &str| InterfaceRow {
+            name: name.into(),
+            index,
+            up,
+            running: up,
+            multicast,
+            address: Some(address.parse().expect("an address")),
+        };
+        let table = InterfaceTable::from_rows(alloc::vec![
+            row("lo", 1, true, false, "127.0.0.1"),
+            row("lo", 1, true, false, "::1"),
+            row("down0", 4, false, true, "10.9.0.1"),
+            row("eth0", 2, true, true, "fe80::5"),
+            row("eth0", 2, true, true, "10.0.0.5"),
+            row("wlan0", 3, true, true, "192.168.1.9"),
+            row("wlan0", 3, true, true, "fd00::9"),
+        ]);
+        let lay = |group: IpAddr| {
+            let plan = Plan::resolve(group, &SocketConfig::default()).expect("no key refuses");
+            LinkPlan::laid(
+                plan,
+                None,
+                None,
+                |v6| Ok(table.link_interface(v6)),
+                |address, out| Ok(table.indices_of_address(address, out)),
+            )
+            .expect("a link of no key")
+        };
+
+        let named = table.link_interface(false).expect("the table names one");
+        let IpAddr::V4(address) = named.address else {
+            panic!("an IPv4 link is named an IPv4 address");
+        };
+        assert_eq!(
+            lay(IpAddr::V4(GROUP)),
+            LinkPlan {
+                plan: v4_plan(Some(address)),
+                hops: None,
+                local: SocketAddr::from((address, 0)),
+                egress: Some(GroupInterface::V4(address)),
+            }
+        );
+        assert_eq!(address, Ipv4Addr::new(10, 0, 0, 5));
+
+        let link = lay(IpAddr::V6(GROUP_V6));
+        assert_eq!(
+            link.plan,
+            Plan::V6 {
+                group: GROUP_V6,
+                iface: None,
+                joins: Vec::new(),
+            }
+        );
+        assert_eq!(
+            link.local,
+            SocketAddr::V6(SocketAddrV6::new(
+                "fe80::5".parse().expect("an address"),
+                0,
+                0,
+                2
+            ))
+        );
+        assert_eq!(link.egress, Some(GroupInterface::Index(2)));
+    }
+
+    /// The plan of an endpoint with no interface, laid on this host's own table, binds the address
+    /// the host names for the group's family, or the wildcard where it names none (a sandbox may
+    /// list a loopback alone). Turned red by a plan that reads the host otherwise than the table.
+    #[test]
+    fn a_links_plan_on_this_host_is_laid_on_the_interface_it_names() {
+        let named = interfaces::link_interface(false).ok().flatten();
+        let link = LinkPlan::resolve(IpAddr::V4(GROUP), &SocketConfig::default())
+            .expect("a link of no key");
+        let expected = named.map_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED), |named| named.address);
+        assert_eq!(link.local.ip(), expected);
+        assert_eq!(
+            link.plan,
+            v4_plan(match expected {
+                IpAddr::V4(address) if !address.is_unspecified() => Some(address),
+                _ => None,
+            })
+        );
+    }
+
+    /// `#bind=` is an address of the group's family, and a specified one is bound as it is; with
+    /// none, a pinned IPv4 plan binds its interface's address on a port the system picks.
     #[test]
     fn the_send_address_is_bind_or_the_pinned_interfaces() {
         let plan = v4_plan(Some(Ipv4Addr::LOCALHOST));
+        let local = |bind| {
+            LinkPlan::laid(plan.clone(), None, bind, unasked, no_holders).map(|link| link.local)
+        };
         assert_eq!(
-            plan.egress_local_addr(Some(SocketAddr::from((Ipv4Addr::LOCALHOST, 7000))), None),
+            local(Some(SocketAddr::from((Ipv4Addr::LOCALHOST, 7000)))),
             Ok(SocketAddr::from((Ipv4Addr::LOCALHOST, 7000)))
         );
         assert_eq!(
-            plan.egress_local_addr(Some(SocketAddr::from((Ipv6Addr::LOCALHOST, 7000))), None),
+            local(Some(SocketAddr::from((Ipv6Addr::LOCALHOST, 7000)))),
             Err(PlanError::Bind),
             "the other family is refused"
         );
+        assert_eq!(local(None), Ok(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))));
+    }
+
+    /// An IPv6 link sends from its pinned interface's address, else from the address the host
+    /// names, scoped to the interface where it is link-local, and leaves by that interface; a
+    /// link-local address of an interface with no index, and no address at all, leave the wildcard
+    /// and the system's choice. A specified `#bind=` leaves by the interface that holds it, the
+    /// pinned one where its holders cannot be read, and is refused where no interface holds it.
+    /// Turned red by a sender bound otherwise than to its interface's address, or left by another
+    /// interface.
+    #[test]
+    fn an_ipv6_link_sends_from_its_interfaces_address() {
+        let v6 = |text: &str| -> Ipv6Addr { text.parse().expect("an address") };
+        let plan = |iface| Plan::V6 {
+            group: GROUP_V6,
+            iface,
+            joins: Vec::new(),
+        };
+        let pinned = |index, address: &str| {
+            Some(PinnedV6 {
+                index,
+                address: v6(address),
+            })
+        };
+        let sends = |link: Result<LinkPlan, PlanError>| link.map(|link| (link.local, link.egress));
+        let at = |address: &str, port, scope| {
+            SocketAddr::V6(SocketAddrV6::new(v6(address), port, 0, scope))
+        };
+
         assert_eq!(
-            plan.egress_local_addr(None, Some("127.0.0.1")),
-            Ok(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+            sends(LinkPlan::laid(
+                plan(pinned(7, "fe80::1")),
+                None,
+                None,
+                unasked,
+                no_holders
+            )),
+            Ok((at("fe80::1", 0, 7), Some(GroupInterface::Index(7))))
+        );
+        assert_eq!(
+            sends(LinkPlan::laid(
+                plan(pinned(7, "fd00::1")),
+                None,
+                None,
+                unasked,
+                no_holders
+            )),
+            Ok((at("fd00::1", 0, 0), Some(GroupInterface::Index(7))))
+        );
+        assert_eq!(
+            sends(LinkPlan::laid(
+                plan(None),
+                None,
+                None,
+                hosting("fd00::6", 6),
+                no_holders
+            )),
+            Ok((at("fd00::6", 0, 0), Some(GroupInterface::Index(6))))
+        );
+        assert_eq!(
+            sends(LinkPlan::laid(
+                plan(None),
+                None,
+                None,
+                hosting("fe80::5", 0),
+                no_holders
+            )),
+            Ok((at("::", 0, 0), None))
+        );
+        assert_eq!(
+            sends(LinkPlan::laid(
+                plan(None),
+                None,
+                None,
+                |_| Ok(None),
+                no_holders
+            )),
+            Ok((at("::", 0, 0), None))
+        );
+        let port_only = Some(at("::", 7000, 0));
+        assert_eq!(
+            sends(LinkPlan::laid(
+                plan(None),
+                None,
+                port_only,
+                hosting("fd00::6", 6),
+                no_holders
+            )),
+            Ok((at("fd00::6", 7000, 0), Some(GroupInterface::Index(6))))
+        );
+
+        let bound = Some(at("fd00::5", 7000, 0));
+        assert_eq!(
+            sends(LinkPlan::laid(
+                plan(pinned(7, "fd00::1")),
+                None,
+                bound,
+                unasked,
+                holding(&[4, 9])
+            )),
+            Ok((at("fd00::5", 7000, 0), Some(GroupInterface::Index(4))))
+        );
+        assert_eq!(
+            sends(LinkPlan::laid(
+                plan(pinned(7, "fd00::1")),
+                None,
+                bound,
+                unasked,
+                |_, _| Err(IfaceResolveError::Undetermined)
+            )),
+            Ok((at("fd00::5", 7000, 0), Some(GroupInterface::Index(7))))
+        );
+        assert_eq!(
+            sends(LinkPlan::laid(
+                plan(None),
+                None,
+                bound,
+                unasked,
+                holding(&[])
+            )),
+            Err(PlanError::NoHolder(v6("fd00::5")))
         );
     }
 
@@ -1687,54 +1929,10 @@ mod tests {
         );
     }
 
-    /// A scouting sender pinned by an address binds that address, leaves by it, and writes to the
-    /// group; the loopback policy and the hop limit reach the socket, and the socket does not
-    /// block.
-    #[test]
-    fn a_sender_is_bound_pinned_and_set_as_its_keys_say() {
-        let cfg = SocketConfig {
-            iface: Some("127.0.0.1"),
-            ttl: Some(3),
-            loopback: Loopback::Off,
-            ..SocketConfig::default()
-        };
-        let sender = bind_sender::<PosixUdpSocket>(IpAddr::V4(GROUP), 7446, &cfg, false)
-            .expect("a sender on the loopback");
-        assert_eq!(sender.peer, SocketAddr::from((GROUP, 7446)));
-        assert_eq!(sender.socket.local().ip(), IpAddr::V4(Ipv4Addr::LOCALHOST));
-        assert_ne!(sender.socket.local().port(), 0);
-        let egress = option(
-            &sender.socket,
-            libc::IPPROTO_IP,
-            libc::IP_MULTICAST_IF,
-            libc::in_addr { s_addr: 0 },
-        );
-        assert_eq!(
-            Ipv4Addr::from(egress.s_addr.to_ne_bytes()),
-            Ipv4Addr::LOCALHOST
-        );
-        assert_eq!(
-            option(&sender.socket, libc::IPPROTO_IP, libc::IP_MULTICAST_TTL, -1),
-            3
-        );
-        assert_eq!(
-            option(
-                &sender.socket,
-                libc::IPPROTO_IP,
-                libc::IP_MULTICAST_LOOP,
-                -1
-            ),
-            0
-        );
-        // SAFETY: a plain system call on the socket's own descriptor.
-        let flags = unsafe { libc::fcntl(sender.socket.fd(), libc::F_GETFL) };
-        assert_ne!(flags & libc::O_NONBLOCK, 0, "a sender does not block");
-    }
-
     /// A scouting window's asker binds the address it is handed, leaves by it, writes to the
-    /// group, does not block and keeps the system's loopback and hop limit, as the sender pinned by
-    /// that address written as `#iface=` does; a group of the other family is refused before a
-    /// socket exists, as that literal is. Turned red by an asker bound to the wildcard, one that
+    /// group, does not block and keeps the system's loopback and hop limit, as a socket that sets
+    /// neither does; a group of the other family is refused before a socket exists, as an
+    /// `#iface=` literal of the other family is. Turned red by an asker bound to the wildcard, one that
     /// leaves by the system's interface, or one made for an IPv6 group.
     #[test]
     fn a_scouting_asker_is_bound_to_its_address_and_leaves_by_it() {
@@ -1754,23 +1952,16 @@ mod tests {
             Ipv4Addr::from(egress.s_addr.to_ne_bytes()),
             Ipv4Addr::LOCALHOST
         );
-        let pinned = bind_sender::<PosixUdpSocket>(
-            IpAddr::V4(GROUP),
-            7446,
-            &SocketConfig {
-                iface: Some("127.0.0.1"),
-                ..SocketConfig::default()
-            },
-            false,
-        )
-        .expect("the sender the asker stands for");
+        let plain =
+            <PosixUdpSocket as DatagramSocket>::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+                .expect("a socket that sets no option");
         for (level, name) in [
             (libc::IPPROTO_IP, libc::IP_MULTICAST_TTL),
             (libc::IPPROTO_IP, libc::IP_MULTICAST_LOOP),
         ] {
             assert_eq!(
                 option(&asker.socket, level, name, -1),
-                option(&pinned.socket, level, name, -1),
+                option(&plain, level, name, -1),
                 "option {name}"
             );
         }
@@ -1798,8 +1989,7 @@ mod tests {
         ] {
             assert_eq!(
                 Plan::unpinned(group),
-                Plan::resolve(group, &SocketConfig::default(), JoinsRead::Yes)
-                    .expect("no key refuses nothing"),
+                Plan::resolve(group, &SocketConfig::default()).expect("no key refuses nothing"),
                 "{group:?}"
             );
         }
@@ -1822,7 +2012,9 @@ mod tests {
             bind: Some(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))),
             ..SocketConfig::default()
         };
-        let sender = bind_sender::<PosixUdpSocket>(IpAddr::V4(GROUP), 7446, &cfg, true)
+        let link =
+            LinkPlan::resolve(IpAddr::V4(GROUP), &cfg).expect("a link bound on the loopback");
+        let sender = sent_from::<PosixUdpSocket>(&link, cfg.loopback, 7446)
             .expect("a link's sender on the loopback");
         assert_eq!(sender.socket.local().ip(), IpAddr::V4(Ipv4Addr::LOCALHOST));
         let egress = option(
@@ -1835,35 +2027,6 @@ mod tests {
             Ipv4Addr::from(egress.s_addr.to_ne_bytes()),
             Ipv4Addr::LOCALHOST
         );
-    }
-
-    /// The `multicast-link-requires-iface` policy refuses a link that pinned nothing, before a
-    /// socket opens, and does not reach a scouting sender; a key a link cannot honour is refused
-    /// the same way.
-    #[test]
-    fn a_refusal_of_the_keys_comes_before_any_socket() {
-        let requires = SocketConfig {
-            link_requires_iface: true,
-            ..SocketConfig::default()
-        };
-        assert!(matches!(
-            bind_sender::<PosixUdpSocket>(IpAddr::V4(GROUP), 7446, &requires, true),
-            Err(MulticastError::Plan(PlanError::NoInterfaceChosen))
-        ));
-        assert!(matches!(
-            bind_joined::<PosixUdpSocket>(IpAddr::V4(GROUP), 0, &requires, RxBind::Wildcard),
-            Err(MulticastError::Plan(PlanError::NoInterfaceChosen))
-        ));
-        assert!(bind_sender::<PosixUdpSocket>(IpAddr::V4(GROUP), 7446, &requires, false).is_ok());
-        let joins = [IpAddr::V6(Ipv6Addr::LOCALHOST)];
-        let bad = SocketConfig {
-            extra_joins: &joins,
-            ..SocketConfig::default()
-        };
-        assert!(matches!(
-            bind_joined::<PosixUdpSocket>(IpAddr::V4(GROUP), 0, &bad, RxBind::Group),
-            Err(MulticastError::Plan(PlanError::Join))
-        ));
     }
 
     /// A link's plan is resolved once for both of its sockets: the keys' interface, the hop limit
@@ -1880,6 +2043,7 @@ mod tests {
         assert_eq!(link.plan, v4_plan(Some(Ipv4Addr::LOCALHOST)));
         assert_eq!(link.hops, Some(3));
         assert_eq!(link.local, SocketAddr::from((Ipv4Addr::LOCALHOST, 0)));
+        assert_eq!(link.egress, Some(GroupInterface::V4(Ipv4Addr::LOCALHOST)));
     }
 
     /// Every refusal of a link's keys comes before either of its sockets exists, the sender's
@@ -1929,7 +2093,7 @@ mod tests {
 
     /// A link's sender is made from the link's plan: bound to the address the plan filled, leaving
     /// by it, the loopback policy and the hop limit applied, aimed at the group on the port it is
-    /// handed. Turned red by a sender that reads keys of its own.
+    /// handed, and not blocking. Turned red by a sender that reads keys of its own.
     #[test]
     fn a_links_sender_is_made_from_the_links_plan() {
         let cfg = SocketConfig {
@@ -1939,15 +2103,8 @@ mod tests {
             ..SocketConfig::default()
         };
         let link = LinkPlan::resolve(IpAddr::V4(GROUP), &cfg).expect("a plan on the loopback");
-        let sender = sent_from::<PosixUdpSocket>(
-            &link.plan,
-            link.local,
-            true,
-            cfg.loopback,
-            link.hops,
-            7446,
-        )
-        .expect("a link's sender on the loopback");
+        let sender = sent_from::<PosixUdpSocket>(&link, cfg.loopback, 7446)
+            .expect("a link's sender on the loopback");
         assert_eq!(sender.peer, SocketAddr::from((GROUP, 7446)));
         assert_eq!(sender.socket.local().ip(), IpAddr::V4(Ipv4Addr::LOCALHOST));
         assert_ne!(sender.socket.local().port(), 0);
@@ -1974,27 +2131,23 @@ mod tests {
             ),
             0
         );
+        // SAFETY: a plain system call on the socket's own descriptor.
+        let flags = unsafe { libc::fcntl(sender.socket.fd(), libc::F_GETFL) };
+        assert_ne!(
+            flags & libc::O_NONBLOCK,
+            0,
+            "a link's sender does not block"
+        );
     }
 
     /// A link whose group is not one is not joined: the kernel refuses the membership, and the
-    /// refusal is the socket's, whether the joined socket is made alone or as a link's.
+    /// refusal is the socket's.
     #[test]
     fn a_link_to_an_address_that_is_no_group_is_refused_by_the_kernel() {
         let cfg = SocketConfig {
             iface: Some("127.0.0.1"),
             ..SocketConfig::default()
         };
-        assert!(matches!(
-            bind_joined::<PosixUdpSocket>(
-                IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1)),
-                0,
-                &cfg,
-                RxBind::Wildcard
-            ),
-            Err(MulticastError::Socket(PosixNetError::Membership(
-                libc::EINVAL
-            )))
-        ));
         assert!(matches!(
             bind_link::<PosixUdpSocket>(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1)), 0, &cfg),
             Err(MulticastError::Socket(PosixNetError::Membership(

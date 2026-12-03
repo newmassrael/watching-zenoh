@@ -339,6 +339,53 @@
       "abstract": true
     },
     {
+      "module": "DeclarationReplicas",
+      "decision": "docs/design/d4-declarations-once.md, section 8.1",
+      "parts": {
+        "Exclusion": "TRUE",
+        "Synced": "TRUE",
+        "KeysFirst": "TRUE"
+      },
+      "runs": [
+        {
+          "config": "DeclarationReplicas.cfg",
+          "expect": "holds",
+          "states": 1482
+        },
+        {
+          "config": "DeclarationReplicas_without_exclusion.cfg",
+          "expect": "violates",
+          "invariant": "Exact",
+          "without": "Exclusion",
+          "promise": "kept",
+          "why": "the zenoh-pico preset's form: a refused delta is ignored, as zenoh-pico's peer ignores one peer's refusal, so a synced peer may lack a row; the service without Exclusion does not promise Exact, and the form refines it"
+        },
+        {
+          "config": "DeclarationReplicas_without_synced.cfg",
+          "expect": "violates",
+          "invariant": "AtMostOnce",
+          "without": "Synced",
+          "promise": "broken"
+        },
+        {
+          "config": "DeclarationReplicas_without_order.cfg",
+          "expect": "violates",
+          "invariant": "InOrder",
+          "without": "KeysFirst",
+          "promise": "broken"
+        }
+      ],
+      "promise": "Refines",
+      "refines": "DeclarationReplicaService",
+      "no_progress": "a change, a link's coming up or ending and a transfer are the session's steps and a read is the network's; the promise is what holds of a peer whatever of them happened"
+    },
+    {
+      "module": "DeclarationReplicaService",
+      "decision": "docs/design/d4-declarations-once.md, section 8.1",
+      "runs": [],
+      "abstract": true
+    },
+    {
       "module": "PicoApiService",
       "decision": "SCE ADR 0115, D1: the API of the zenoh-pico preset (docs/formal/README.md, 2026-11-28)",
       "parts": {

@@ -7,6 +7,10 @@
 //! `std` holds these, and so does a build with `std` on a host whose `std` lock is a pthread
 //! object, which `std` boxes the first time it is taken (the crate root's names).
 //!
+//! A target with no host (an image's) has [`Mutex`] and its guards alone, over a raw lock of its
+//! build's ([`crate::RawMutex`]); the condition variable and the reader-writer lock wait on the
+//! host's words.
+//!
 //! A holder that panics lets the lock go when its guard drops. In a build with `std` the lock then
 //! reads as poisoned ([`Mutex::is_poisoned`]) and is still handed out, as `std`'s is by a caller
 //! that recovers it; without `std` a panic aborts and never lets a lock go.
@@ -19,29 +23,47 @@ use core::ops::{Deref, DerefMut};
 use core::ptr::{addr_of_mut, NonNull};
 #[cfg(feature = "std")]
 use core::sync::atomic::AtomicBool;
-use core::sync::atomic::{AtomicU32, Ordering};
+#[cfg(any(unix, windows))]
+use core::sync::atomic::AtomicU32;
+#[cfg(any(unix, windows, feature = "std"))]
+use core::sync::atomic::Ordering;
+#[cfg(any(unix, windows))]
 use core::time::Duration;
 
-use crate::{monotonic_ns, sys, RawCondvar, RawLock};
+#[cfg(any(unix, windows))]
+use crate::{monotonic_ns, sys, RawCondvar};
+use crate::{ConstRawMutex, HostLock, RawMutex};
 
-/// A value behind a [`RawLock`], reached through a guard: the shape of `std::sync::Mutex`, whose
-/// poisoning it keeps as a flag beside a value it still hands out.
-pub struct Mutex<T> {
-    raw: RawLock,
+/// A value behind a raw lock (`R`, the build's [`HostLock`] unless named), reached through a
+/// guard: the shape of `std::sync::Mutex`, whose poisoning it keeps as a flag beside a value it
+/// still hands out.
+pub struct Mutex<T, R: RawMutex = HostLock> {
+    raw: R,
     #[cfg(feature = "std")]
     poisoned: AtomicBool,
     value: UnsafeCell<T>,
 }
 
-// SAFETY: the value is reached only through a guard, and the lock lets one thread hold a guard at
-// a time.
-unsafe impl<T: Send> Sync for Mutex<T> {}
+// SAFETY: the value is reached only through a guard, and the raw lock lets one thread hold a guard
+// at a time (`RawMutex`'s contract).
+unsafe impl<T: Send, R: RawMutex + Sync> Sync for Mutex<T, R> {}
 
 impl<T> Mutex<T> {
-    /// `value`, behind a lock no thread holds.
+    /// `value`, behind a lock of the build's ([`HostLock`]) no thread holds. Made only over that
+    /// lock, as `HashMap::new` is only over its default hasher, so a caller that names no raw lock
+    /// gets the build's.
     pub const fn new(value: T) -> Self {
+        Self::const_new(<HostLock as ConstRawMutex>::INIT, value)
+    }
+}
+
+impl<T, R: RawMutex> Mutex<T, R> {
+    /// `value`, behind `raw`, which no thread holds: the lock over a raw lock the caller names. A
+    /// raw lock that is not a [`ConstRawMutex`] is handed in only by the module that makes it, to
+    /// make it where the mutex then stays before the mutex is reached ([`Self::raw`]).
+    pub const fn const_new(raw: R, value: T) -> Self {
         Self {
-            raw: RawLock::new(),
+            raw,
             #[cfg(feature = "std")]
             poisoned: AtomicBool::new(false),
             value: UnsafeCell::new(value),
@@ -55,7 +77,9 @@ impl<T> Mutex<T> {
     ///
     /// # Safety
     /// `place` is valid for writes of a `Self` and aligned for it, and what it held is
-    /// overwritten without being dropped. A maker that panics leaves `place` as unwritten.
+    /// overwritten without being dropped. A maker that panics leaves `place` as unwritten. A mutex
+    /// over a raw lock that is not a [`ConstRawMutex`] is not moved from `place` until it is
+    /// dropped there ([`RawMutex::init_at`]).
     pub unsafe fn init_at(place: NonNull<Self>, make: impl FnOnce(&mut MaybeUninit<T>) -> &mut T) {
         // SAFETY: the caller's contract is `init_lock_at`'s, and the value's place it hands back is
         // written by `make` before anything reads it.
@@ -78,22 +102,21 @@ impl<T> Mutex<T> {
     /// the mutex is taken, dropped, or reached by another thread.
     pub unsafe fn init_lock_at(place: NonNull<Self>) -> NonNull<T> {
         let at = place.as_ptr();
-        // SAFETY: `at` is valid for writes of a `Self` (the caller's contract): the lock's fields
-        // are written once each, and the value's place lies inside it (`UnsafeCell<T>` has the
-        // layout of `T`), so it is not null.
+        // SAFETY: `at` is valid for writes of a `Self` (the caller's contract): the raw lock is made
+        // in its place, which stays where the mutex does, the other fields are written once each,
+        // and every place lies inside `at` (`UnsafeCell<T>` has the layout of `T`), so none is null.
         unsafe {
-            addr_of_mut!((*at).raw).write(RawLock::new());
+            R::init_at(NonNull::new_unchecked(addr_of_mut!((*at).raw)));
             #[cfg(feature = "std")]
             addr_of_mut!((*at).poisoned).write(AtomicBool::new(false));
             NonNull::new_unchecked(addr_of_mut!((*at).value).cast::<T>())
         }
     }
 
-    /// Wait until the lock is the calling thread's. A take that finds the lock free is the word's
-    /// one exchange, in line at the caller; one that has to wait goes to [`RawLock`]'s one
-    /// out-of-line body, so a typed lock carries no copy of the wait.
+    /// Wait until the lock is the calling thread's: the raw lock's take. `RawLock`'s is a call of
+    /// its one body, so a typed lock carries no copy of the take or the wait.
     #[inline]
-    pub fn lock(&self) -> MutexGuard<'_, T> {
+    pub fn lock(&self) -> MutexGuard<'_, T, R> {
         self.raw.lock();
         MutexGuard::taken(self)
     }
@@ -101,7 +124,7 @@ impl<T> Mutex<T> {
     /// The lock, when no thread holds it: `None` without waiting when one does (this one
     /// included: the lock is not reentrant).
     #[inline]
-    pub fn try_lock(&self) -> Option<MutexGuard<'_, T>> {
+    pub fn try_lock(&self) -> Option<MutexGuard<'_, T, R>> {
         if self.raw.try_lock() {
             Some(MutexGuard::taken(self))
         } else {
@@ -109,21 +132,15 @@ impl<T> Mutex<T> {
         }
     }
 
-    /// The lock, held until the guard drops, the take and the release each a call of
-    /// [`RawLock`]'s one body ([`RawLock::lock_called`], [`RawLock::unlock_called`]) and not the
-    /// word's exchange in line: for a caller off the receive's path whose sites are many, each of
-    /// which would otherwise carry the exchange, its branch and the wake's call at the take and at
-    /// every release. Poisoned as a [`MutexGuard`] poisons it.
-    pub fn lock_called(&self) -> CalledGuard<'_, T> {
-        self.raw.lock_called();
-        CalledGuard::taken(self)
+    /// [`Self::lock`], as the host's and a kernel's locks answer it: every take of `RawLock` is a
+    /// call of its one body already, so a caller with many sites has no other take to choose.
+    pub fn lock_called(&self) -> CalledGuard<'_, T, R> {
+        self.lock()
     }
 
-    /// `f` on the value with the lock held through [`Self::lock_called`]. What `f` returns is
-    /// let go of after the lock is.
-    pub fn with_called<R>(&self, f: impl FnOnce(&mut T) -> R) -> R {
-        let mut held = self.lock_called();
-        f(&mut held)
+    /// `f` on the value with the lock held. What `f` returns is let go of after the lock is.
+    pub fn with_called<V>(&self, f: impl FnOnce(&mut T) -> V) -> V {
+        f(&mut self.lock())
     }
 
     /// The lock as `take` takes it: a take of this lock made out of line, by a call that waits for
@@ -137,8 +154,8 @@ impl<T> Mutex<T> {
     #[inline]
     pub unsafe fn lock_by<'a>(
         &'a self,
-        take: impl FnOnce() -> MutexGuard<'a, T>,
-    ) -> MutexGuard<'a, T> {
+        take: impl FnOnce() -> MutexGuard<'a, T, R>,
+    ) -> MutexGuard<'a, T, R> {
         let held = ManuallyDrop::new(take());
         debug_assert!(
             core::ptr::eq(held.mutex, self),
@@ -170,19 +187,31 @@ impl<T> Mutex<T> {
         self.value.get_mut()
     }
 
-    /// The value, the lock gone.
+    /// The raw lock, which a condition variable of its kind waits on with the lock held
+    /// ([`MutexGuard::mutex`]), or which the module that handed it in unmade makes in place.
+    ///
+    /// # Safety
+    /// The raw lock is let go only by the guard that took it: a caller that lets it go itself, or
+    /// takes it outside a guard, keeps the hold it reaches it under as a guard does.
+    pub unsafe fn raw(&self) -> &R {
+        &self.raw
+    }
+}
+
+impl<T, R: ConstRawMutex> Mutex<T, R> {
+    /// The value, the lock gone: a raw lock that may move, as this one is moved here.
     pub fn into_inner(self) -> T {
         self.value.into_inner()
     }
 }
 
-impl<T: Default> Default for Mutex<T> {
+impl<T: Default, R: ConstRawMutex> Default for Mutex<T, R> {
     fn default() -> Self {
-        Self::new(T::default())
+        Self::const_new(R::INIT, T::default())
     }
 }
 
-impl<T> fmt::Debug for Mutex<T> {
+impl<T, R: RawMutex> fmt::Debug for Mutex<T, R> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Mutex").finish_non_exhaustive()
     }
@@ -190,8 +219,8 @@ impl<T> fmt::Debug for Mutex<T> {
 
 /// What [`Mutex::lock`] hands back; the lock is let go when it is dropped. Shared between threads
 /// only when the value is (`&mut T` is `Sync` exactly when `T` is), as `std`'s guard is.
-pub struct MutexGuard<'a, T> {
-    mutex: &'a Mutex<T>,
+pub struct MutexGuard<'a, T, R: RawMutex = HostLock> {
+    mutex: &'a Mutex<T, R>,
     /// Whether the thread was already panicking when it took the lock: a guard dropped by the
     /// unwind of a panic that began after poisons the lock, as `std`'s does.
     #[cfg(feature = "std")]
@@ -199,10 +228,10 @@ pub struct MutexGuard<'a, T> {
     _value: PhantomData<&'a mut T>,
 }
 
-impl<'a, T> MutexGuard<'a, T> {
+impl<'a, T, R: RawMutex> MutexGuard<'a, T, R> {
     /// The guard of `mutex`, which the calling thread has just taken.
     #[inline]
-    fn taken(mutex: &'a Mutex<T>) -> Self {
+    fn taken(mutex: &'a Mutex<T, R>) -> Self {
         Self {
             mutex,
             #[cfg(feature = "std")]
@@ -210,9 +239,15 @@ impl<'a, T> MutexGuard<'a, T> {
             _value: PhantomData,
         }
     }
+
+    /// The mutex this guard holds, as `lock_api`'s guard names it: an associated function, so a
+    /// method of the value's of the same name is not shadowed.
+    pub fn mutex(guard: &Self) -> &'a Mutex<T, R> {
+        guard.mutex
+    }
 }
 
-impl<T> Deref for MutexGuard<'_, T> {
+impl<T, R: RawMutex> Deref for MutexGuard<'_, T, R> {
     type Target = T;
     fn deref(&self) -> &T {
         // SAFETY: the guard holds the lock, so no other reference to the value is live.
@@ -220,16 +255,15 @@ impl<T> Deref for MutexGuard<'_, T> {
     }
 }
 
-impl<T> DerefMut for MutexGuard<'_, T> {
+impl<T, R: RawMutex> DerefMut for MutexGuard<'_, T, R> {
     fn deref_mut(&mut self) -> &mut T {
         // SAFETY: as for `deref`, and `&mut self` makes this the only one.
         unsafe { &mut *self.mutex.value.get() }
     }
 }
 
-impl<T> Drop for MutexGuard<'_, T> {
-    /// Let the lock go: the word's one exchange in line, and the wake of a thread that waits for
-    /// it out of line, in [`RawLock`]'s one body.
+impl<T, R: RawMutex> Drop for MutexGuard<'_, T, R> {
+    /// Let the lock go: the raw lock's release (`RawLock`'s is a call of its one body).
     #[inline]
     fn drop(&mut self) {
         #[cfg(feature = "std")]
@@ -243,62 +277,17 @@ impl<T> Drop for MutexGuard<'_, T> {
     }
 }
 
-/// What [`Mutex::lock_called`] hands back: it lets the lock go through [`RawLock::unlock_called`]
-/// when dropped, the unwind of a panic that began after the take included, and poisons the lock
-/// then as [`MutexGuard`] does. Shared between threads only when the value is, as
-/// [`MutexGuard`] is.
-pub struct CalledGuard<'a, T> {
-    mutex: &'a Mutex<T>,
-    #[cfg(feature = "std")]
-    panicking: bool,
-    _value: PhantomData<&'a mut T>,
-}
+/// What [`Mutex::lock_called`] hands back: the guard of every take, as the host's and a kernel's
+/// locks answer it.
+pub type CalledGuard<'a, T, R = HostLock> = MutexGuard<'a, T, R>;
 
-impl<'a, T> CalledGuard<'a, T> {
-    /// The guard of `mutex`, which the calling thread has just taken.
-    fn taken(mutex: &'a Mutex<T>) -> Self {
-        Self {
-            mutex,
-            #[cfg(feature = "std")]
-            panicking: std::thread::panicking(),
-            _value: PhantomData,
-        }
-    }
-}
-
-impl<T> Deref for CalledGuard<'_, T> {
-    type Target = T;
-    fn deref(&self) -> &T {
-        // SAFETY: the guard holds the lock, so no other reference to the value is live.
-        unsafe { &*self.mutex.value.get() }
-    }
-}
-
-impl<T> DerefMut for CalledGuard<'_, T> {
-    fn deref_mut(&mut self) -> &mut T {
-        // SAFETY: as for `deref`, and `&mut self` makes this the only one.
-        unsafe { &mut *self.mutex.value.get() }
-    }
-}
-
-impl<T> Drop for CalledGuard<'_, T> {
-    fn drop(&mut self) {
-        #[cfg(feature = "std")]
-        {
-            if !self.panicking && std::thread::panicking() {
-                self.mutex.poisoned.store(true, Ordering::Relaxed);
-            }
-        }
-        // SAFETY: this guard took the lock it lets go, by `RawLock::lock_called`.
-        unsafe { self.mutex.raw.unlock_called() }
-    }
-}
-
+#[cfg(any(unix, windows))]
 /// A condition variable waited on with a [`Mutex`]'s guard: the shape of `std::sync::Condvar`.
 pub struct Condvar {
     raw: RawCondvar,
 }
 
+#[cfg(any(unix, windows))]
 impl Condvar {
     /// A condition variable no thread waits on.
     pub const fn new() -> Self {
@@ -365,29 +354,37 @@ impl Condvar {
     }
 }
 
+#[cfg(any(unix, windows))]
 impl Default for Condvar {
     fn default() -> Self {
         Self::new()
     }
 }
 
+#[cfg(any(unix, windows))]
 impl fmt::Debug for Condvar {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Condvar").finish_non_exhaustive()
     }
 }
 
+#[cfg(any(unix, windows))]
 /// [`RwLock`]'s word: a writer holds it.
 const WRITER: u32 = 1 << 31;
+#[cfg(any(unix, windows))]
 /// [`RwLock`]'s word: a writer waits for it, so a reader that comes now waits behind the writer.
 const WRITER_WAITING: u32 = 1 << 30;
+#[cfg(any(unix, windows))]
 /// [`RwLock`]'s word: a reader waits for it, behind a writer that holds it or waits for it.
 const READERS_WAITING: u32 = 1 << 29;
+#[cfg(any(unix, windows))]
 /// [`RwLock`]'s word: how many readers hold it.
 const READERS: u32 = READERS_WAITING - 1;
+#[cfg(any(unix, windows))]
 /// [`RwLock`]'s word: a thread may sleep on it, so the release that ends the wait wakes them.
 const WAITING: u32 = WRITER_WAITING | READERS_WAITING;
 
+#[cfg(any(unix, windows))]
 /// A value many threads read at once or one writes, behind one word: the shape of
 /// `std::sync::RwLock`. A writer that waits holds off the readers that come after it, so a stream
 /// of readers does not keep it waiting for good.
@@ -404,8 +401,10 @@ pub struct RwLock<T> {
 // SAFETY: readers share `&T` across threads (`T: Sync`) and a writer has the value alone, which
 // may be another thread than the one that made it (`T: Send`); the word lets in readers or one
 // writer, never both.
+#[cfg(any(unix, windows))]
 unsafe impl<T: Send + Sync> Sync for RwLock<T> {}
 
+#[cfg(any(unix, windows))]
 impl<T> RwLock<T> {
     /// `value`, behind a lock no thread holds.
     pub const fn new(value: T) -> Self {
@@ -438,6 +437,7 @@ impl<T> RwLock<T> {
     }
 }
 
+#[cfg(any(unix, windows))]
 /// [`RwLock`]'s word and what is done to it, whatever value the lock holds: the typed lock keeps
 /// the casts to its value and nothing of the word, so a build of locks of many types links one
 /// body of each wait. A take that finds the word free is one compare and swap, in line; one that
@@ -446,6 +446,7 @@ struct RawRwLock {
     state: AtomicU32,
 }
 
+#[cfg(any(unix, windows))]
 impl RawRwLock {
     /// A word no thread holds or waits on.
     const fn new() -> Self {
@@ -571,23 +572,27 @@ impl RawRwLock {
     }
 }
 
+#[cfg(any(unix, windows))]
 impl<T: Default> Default for RwLock<T> {
     fn default() -> Self {
         Self::new(T::default())
     }
 }
 
+#[cfg(any(unix, windows))]
 impl<T> fmt::Debug for RwLock<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("RwLock").finish_non_exhaustive()
     }
 }
 
+#[cfg(any(unix, windows))]
 /// What [`RwLock::read`] hands back; the read ends when it is dropped.
 pub struct RwLockReadGuard<'a, T> {
     lock: &'a RwLock<T>,
 }
 
+#[cfg(any(unix, windows))]
 impl<T> Deref for RwLockReadGuard<'_, T> {
     type Target = T;
     fn deref(&self) -> &T {
@@ -596,17 +601,20 @@ impl<T> Deref for RwLockReadGuard<'_, T> {
     }
 }
 
+#[cfg(any(unix, windows))]
 impl<T> Drop for RwLockReadGuard<'_, T> {
     fn drop(&mut self) {
         self.lock.raw.read_unlock();
     }
 }
 
+#[cfg(any(unix, windows))]
 /// What [`RwLock::write`] hands back; the write ends when it is dropped.
 pub struct RwLockWriteGuard<'a, T> {
     lock: &'a RwLock<T>,
 }
 
+#[cfg(any(unix, windows))]
 impl<T> Deref for RwLockWriteGuard<'_, T> {
     type Target = T;
     fn deref(&self) -> &T {
@@ -615,6 +623,7 @@ impl<T> Deref for RwLockWriteGuard<'_, T> {
     }
 }
 
+#[cfg(any(unix, windows))]
 impl<T> DerefMut for RwLockWriteGuard<'_, T> {
     fn deref_mut(&mut self) -> &mut T {
         // SAFETY: as for `deref`, and `&mut self` makes this the only one.
@@ -622,13 +631,14 @@ impl<T> DerefMut for RwLockWriteGuard<'_, T> {
     }
 }
 
+#[cfg(any(unix, windows))]
 impl<T> Drop for RwLockWriteGuard<'_, T> {
     fn drop(&mut self) {
         self.lock.raw.write_unlock();
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(unix, windows)))]
 mod tests {
     use super::*;
 
@@ -705,10 +715,10 @@ mod tests {
             std::thread::spawn(move || *mutex.lock_called() += 1)
         };
         let started = Instant::now();
-        while mutex.raw.state.load(Ordering::SeqCst) != crate::CONTENDED {
+        while mutex.raw.state.load(Ordering::SeqCst) < crate::SLEEPER {
             assert!(
                 started.elapsed() < Duration::from_secs(5),
-                "the waiter never marked the lock"
+                "the waiter never counted itself on the lock"
             );
             std::thread::yield_now();
         }
@@ -954,13 +964,13 @@ mod tests {
         assert_eq!(large.read()[0], 9, "the write is read after it");
     }
 
-    /// A typed lock taken and let go with nobody waiting leaves its word unmarked; a thread that
-    /// waits for its guard marks the word contended, and the guard's drop that finds the mark
-    /// wakes it, and it takes the lock. Turned red by a guard's drop that does not wake on the mark
-    /// (the waiter never ends) or a take that leaves the word other than held (the control).
+    /// A typed lock taken and let go with nobody waiting leaves its word free; a thread that
+    /// waits for its guard counts itself on the word, and the guard's drop that finds it counted
+    /// hands it the lock and wakes it. Turned red by a guard's drop that does not wake a counted
+    /// sleeper (the waiter never ends) or a take that leaves the word other than held (the control).
     #[cfg(not(feature = "one-thread"))]
     #[test]
-    fn a_waiter_on_a_typed_lock_marks_it_and_the_guard_wakes_it() {
+    fn a_waiter_on_a_typed_lock_is_counted_and_the_guard_wakes_it() {
         let mutex = Arc::new(Mutex::new(0_u32));
         let guard = mutex.lock();
         assert_eq!(
@@ -977,10 +987,10 @@ mod tests {
             std::thread::spawn(move || *mutex.lock() += 1)
         };
         let started = Instant::now();
-        while mutex.raw.state.load(Ordering::SeqCst) != crate::CONTENDED {
+        while mutex.raw.state.load(Ordering::SeqCst) < crate::SLEEPER {
             assert!(
                 started.elapsed() < Duration::from_secs(5),
-                "the waiter never marked the lock"
+                "the waiter never counted itself on the lock"
             );
             std::thread::yield_now();
         }

@@ -503,7 +503,7 @@ pub fn judge_join(
         // The announcer's node role, for the member view and the on-group
         // Designated-Router election (§5.21 I3b): one of the protocol's, as a
         // Join of another is refused above.
-        whatami: Some(whatami),
+        whatami,
     })
 }
 
@@ -1096,7 +1096,8 @@ mod tests {
     #[test]
     fn every_reader_refuses_a_join_whose_chain_does_not_read() {
         use crate::ext_header::EXT_FLAG_Z;
-        use crate::join_decode::join_message_len;
+        let join_message_len =
+            |bytes: &[u8]| crate::join_decode::read_join(bytes).map(|(_, len)| len);
         let silent = join_without_chain(&join0(&protocol_default_params(&[0x01, 0x02])));
         // The body, then `entries` unit extensions of id 0xf, chained, the last
         // one clearing `Z` when `terminated`.
@@ -1511,7 +1512,7 @@ mod tests {
                         assert_eq!(cursor.remaining(), 0, "the view reads the Join whole");
                         assert_eq!(view.encode_to_vec(), dgram, "and writes it back");
                         assert_eq!(
-                            crate::join_decode::join_message_len(&dgram),
+                            crate::join_decode::read_join(&dgram).map(|(_, len)| len),
                             Some(dgram.len())
                         );
                         let join = crate::join_decode::decode_join(&dgram).expect("decodes");

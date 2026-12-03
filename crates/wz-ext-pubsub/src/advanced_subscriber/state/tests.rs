@@ -184,7 +184,7 @@ fn recovery_buffers_forward_gap_and_drains_when_filled() {
         src(&key.0, key.1),
         "GET targets the gapped source"
     );
-    assert_eq!(req.from_sn, 2, "GET starts at last_delivered+1 = 2");
+    assert_eq!(req.from_sn, Some(2), "GET starts at last_delivered+1 = 2");
     assert_eq!(
         *delivered.lock().unwrap(),
         vec![0xA0, 0xA1],
@@ -272,16 +272,19 @@ fn a_state_written_in_its_place_is_the_one_the_builder_makes() {
         State::write_in(
             &mut place,
             HoldBack::inline(NonNull::from(&mut *span)),
-            OnSample::boxed(owned_samples(Box::new(move |s: Sample| {
-                d.lock().unwrap().push(s.payload[0])
-            }))),
-            MissHandlers::default(),
             true,
             1,
             usize::MAX,
+            false,
+            crate::advanced_contract::AdvancedContract::Zenoh,
         )
     };
-    assert!(state.ingest(sequenced(0, 0xA0), true, NOW).is_none());
+    // A state written in its place hands nothing on itself until a callback is set.
+    state.on_sample = OnSample::boxed(owned_samples(Box::new(move |s: Sample| {
+        d.lock().unwrap().push(s.payload[0])
+    })));
+    // A reply of the history get, which asks nothing of its source.
+    assert!(state.ingest(sequenced(0, 0xA0), false, NOW).is_none());
     assert!(
         delivered.lock().unwrap().is_empty(),
         "held while the history get is out"
@@ -291,7 +294,7 @@ fn a_state_written_in_its_place_is_the_one_the_builder_makes() {
     let request = state
         .ingest(sequenced(2, 0xA2), true, NOW)
         .expect("a forward gap asks for its range");
-    assert_eq!(request.from_sn, 1);
+    assert_eq!(request.from_sn, Some(1));
     let _ = state.ingest(sequenced(1, 0xA1), false, NOW);
     state.finish_recovery(request.tag);
     assert_eq!(*delivered.lock().unwrap(), [0xA0, 0xA1, 0xA2]);
@@ -321,7 +324,7 @@ fn recovery_flush_reports_miss_for_unfilled_hole() {
     let req = state
         .ingest(sequenced(2, 0xB2), true, NOW)
         .expect("gap requests recovery");
-    assert_eq!(req.from_sn, 1);
+    assert_eq!(req.from_sn, Some(1));
     // The GET finalises with NOTHING for sn 1 (the cache never had it).
     state.finish_recovery(req.tag);
     assert_eq!(
@@ -336,6 +339,17 @@ fn recovery_flush_reports_miss_for_unfilled_hole() {
     );
 }
 
+/// The periodic requests `state` hands, in the order it hands them.
+#[cfg(feature = "advanced-recovery")]
+fn periodic(state: &mut State) -> Vec<RecoveryRequest> {
+    let mut requests = Vec::new();
+    state.periodic_requests(Job::Periodic, |request| {
+        requests.push(request);
+        true
+    });
+    requests
+}
+
 /// R311y83 periodic-trigger unit (no session): `periodic_requests` re-asks
 /// every retransmission source `_sn=last+1..` once, marking each with a GET
 /// in flight so a second tick is a no-op until the GET finalises.
@@ -346,30 +360,90 @@ fn periodic_requests_reask_each_source_once() {
     put(&mut state, src(&[0x01], 1), source_at(Some(4)));
     put(&mut state, src(&[0x02], 2), source_at(Some(0)));
 
-    let mut reqs = state.periodic_requests();
+    let mut reqs = periodic(&mut state);
     reqs.sort_by_key(|r| r.source.eid());
     assert_eq!(reqs.len(), 2);
     assert_eq!(
         (reqs[0].source, reqs[0].from_sn),
-        (src(&[0x01], 1), 5),
+        (src(&[0x01], 1), Some(5)),
         "source A re-asks from last_delivered(4)+1"
     );
     assert_eq!(
         (reqs[1].source, reqs[1].from_sn),
-        (src(&[0x02], 2), 1),
+        (src(&[0x02], 2), Some(1)),
         "source B re-asks from last_delivered(0)+1"
     );
     assert!(
-        state.periodic_requests().is_empty(),
+        periodic(&mut state).is_empty(),
         "a GET is now in flight per source -> no re-ask until it finalises"
     );
 
-    // Retransmission OFF -> the periodic trigger is inert.
+    // Retransmission OFF: a period given apart from the recovery asks all the same, as
+    // zenoh-pico's does.
     let mut plain = silent(false);
     put(&mut plain, src(&[0x01], 1), source_at(Some(0)));
+    assert_eq!(
+        periodic(&mut plain)
+            .iter()
+            .map(|r| (r.source, r.from_sn))
+            .collect::<Vec<_>>(),
+        vec![(src(&[0x01], 1), Some(1))],
+        "a subscriber that does not recover is asked each period too"
+    );
+}
+
+/// A get the host could not send leaves its source unmarked, so the next period asks it again, as
+/// zenoh-pico takes back the mark of a periodic get that failed. Turned red by a refused request
+/// whose mark stays: the source is then never asked again.
+#[cfg(feature = "advanced-recovery")]
+#[test]
+fn a_periodic_get_that_does_not_go_out_is_asked_again_the_next_period() {
+    let mut state = silent(true);
+    put(&mut state, src(&[0x01], 1), source_at(Some(4)));
+    let mut refused = 0;
+    state.periodic_requests(Job::Periodic, |_| {
+        refused += 1;
+        false
+    });
+    assert_eq!(refused, 1, "the source was asked");
+    let again = periodic(&mut state);
+    assert_eq!(
+        again
+            .iter()
+            .map(|r| (r.source, r.from_sn))
+            .collect::<Vec<_>>(),
+        vec![(src(&[0x01], 1), Some(5))],
+        "refused, it is asked again from the same number"
+    );
     assert!(
-        plain.periodic_requests().is_empty(),
-        "no retransmission -> periodic_requests is a no-op"
+        periodic(&mut state).is_empty(),
+        "taken, its get is in flight"
+    );
+}
+
+/// A period's list holds a request for every row of a full table of sources, in the order met.
+/// Turned red by a list shorter than the table: the request past it would be dropped, its source
+/// left unasked for a period.
+#[cfg(feature = "advanced-recovery")]
+#[test]
+fn a_periods_list_holds_every_source_of_a_full_table() {
+    let mut state = silent(true);
+    let rows = caps::MAX_ADVANCED_SOURCES;
+    for eid in 0..rows {
+        let eid = u32::try_from(eid).expect("a row's index is a u32");
+        let [.., high, low] = eid.to_be_bytes();
+        put(&mut state, src(&[0x01, high, low], eid), source_at(Some(0)));
+    }
+    let list = state.periodic_list(Job::Periodic);
+    assert_eq!(
+        list.iter().map(|r| r.source.eid()).collect::<Vec<_>>(),
+        (0..rows)
+            .map(|eid| u32::try_from(eid).expect("a row's index is a u32"))
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        state.periodic_list(Job::Periodic).is_empty(),
+        "every listed source has its get in flight"
     );
 }
 
@@ -386,8 +460,7 @@ fn periodic_requests_come_in_the_order_the_sources_were_met() {
         let key = src(&[0x01, eid], u32::from(eid));
         put(&mut state, key, source_at(Some(0)));
     }
-    let asked: Vec<u32> = state
-        .periodic_requests()
+    let asked: Vec<u32> = periodic(&mut state)
         .into_iter()
         .map(|r| r.source.eid())
         .collect();
@@ -412,7 +485,7 @@ fn handle_heartbeat_requests_bounded_get_when_ahead() {
     let req = state
         .handle_heartbeat(&key.0, key.1, 4, NOW)
         .expect("a beacon ahead of last_delivered requests recovery");
-    assert_eq!((req.from_sn, req.to_sn), (2, Some(4)));
+    assert_eq!((req.from_sn, req.to_sn), (Some(2), Some(4)));
     // A GET is now in flight -> a second beacon is a no-op.
     assert!(state.handle_heartbeat(&key.0, key.1, 5, NOW).is_none());
     // A caught-up beacon (<= last_delivered) on a fresh source is a no-op.
@@ -501,10 +574,7 @@ fn a_get_whose_source_was_swept_closes_no_other_source() {
     let now: u64 = 1_000_000;
     let gone = src(&[0xAA], 1);
     put(&mut state, gone, SourceState::new(now));
-    let old = state
-        .periodic_requests()
-        .pop()
-        .expect("the source is asked for");
+    let old = periodic(&mut state).pop().expect("the source is asked for");
     assert_eq!(old.source, gone);
     // Nobody heard from it since and no token calls it live: the sweep lets it go, get and all.
     assert_eq!(
@@ -514,8 +584,7 @@ fn a_get_whose_source_was_swept_closes_no_other_source() {
 
     let next = src(&[0xBB], 1);
     put(&mut state, next, SourceState::new(now));
-    let asked = state
-        .periodic_requests()
+    let asked = periodic(&mut state)
         .pop()
         .expect("the new source is asked for");
     assert_eq!(
@@ -586,14 +655,158 @@ fn a_beacon_from_a_new_source_is_skipped_only_while_a_global_pull_is_running() {
     let req = known
         .handle_heartbeat(&[0x0B], 7, 5, NOW)
         .expect("the guard is about NEW sources only; a known one still recovers");
-    assert_eq!((req.from_sn, req.to_sn), (2, Some(5)));
+    assert_eq!((req.from_sn, req.to_sn), (Some(2), Some(5)));
 
     // CONTROL B: never-seen source, NO global pull -> recovers.
     let mut idle = new_state(0);
     let req = idle
         .handle_heartbeat(&[0x0C], 7, 5, NOW)
         .expect("with no global pull in flight a new source must recover normally");
-    assert_eq!((req.from_sn, req.to_sn), (0, Some(5)));
+    // Nothing of it delivered yet: asked from no first number.
+    assert_eq!((req.from_sn, req.to_sn), (None, Some(5)));
+}
+
+/// The machine of [`machine`] under `contract`, recovering, with `global` history gets out.
+#[cfg(feature = "advanced-recovery")]
+fn beacon_machine(contract: crate::advanced_contract::AdvancedContract, global: usize) -> State {
+    machine(
+        Box::new(|_| {}),
+        MissHandlers::default(),
+        true,
+        global,
+        usize::MAX,
+    )
+    .with_contract(contract)
+}
+
+/// Under zenoh a beacon from a source not met while the history get is out asks nothing but
+/// makes the source's row, so the source's next beacon, the history get still out, is a met
+/// source's and asks.
+#[cfg(feature = "advanced-history")]
+#[test]
+fn a_beacon_under_the_history_keeps_the_row_of_a_source_not_met_under_zenoh() {
+    let mut state = beacon_machine(crate::advanced_contract::AdvancedContract::Zenoh, 1);
+    assert!(state.handle_heartbeat(&[0x0D], 3, 5, NOW).is_none());
+    assert!(
+        has(&state, &src(&[0x0D], 3)),
+        "the row is made before the skip"
+    );
+    let req = state
+        .handle_heartbeat(&[0x0D], 3, 6, NOW)
+        .expect("a met source's beacon asks, the history get out or not");
+    assert_eq!((req.from_sn, req.to_sn), (None, Some(6)));
+}
+
+/// Under zenoh-pico a beacon from a source not met while the history get is out makes no row,
+/// so every beacon until the history get ends is skipped alike; after its end the source is met
+/// by its beacon and asked.
+#[cfg(feature = "advanced-history")]
+#[test]
+fn a_beacon_under_the_history_makes_no_row_under_zenoh_pico() {
+    let mut state = beacon_machine(crate::advanced_contract::AdvancedContract::ZenohPico, 1);
+    assert!(state.handle_heartbeat(&[0x0E], 3, 5, NOW).is_none());
+    assert!(
+        !has(&state, &src(&[0x0E], 3)),
+        "no row while the history get is out"
+    );
+    assert!(state.handle_heartbeat(&[0x0E], 3, 6, NOW).is_none());
+    assert!(!has(&state, &src(&[0x0E], 3)));
+    state.finish_history();
+    let req = state
+        .handle_heartbeat(&[0x0E], 3, 7, NOW)
+        .expect("with the history in, the beacon meets the source and asks");
+    assert_eq!((req.from_sn, req.to_sn), (None, Some(7)));
+}
+
+/// Under zenoh a source nothing of which was delivered asks once per get: a beacon with its get
+/// out asks nothing. Something delivered, the rule is the same in both contracts.
+#[cfg(feature = "advanced-recovery")]
+#[test]
+fn a_beacon_of_a_source_with_nothing_delivered_waits_for_its_get_under_zenoh() {
+    let mut state = beacon_machine(crate::advanced_contract::AdvancedContract::Zenoh, 0);
+    let req = state
+        .handle_heartbeat(&[0x0F], 3, 5, NOW)
+        .expect("nothing out, the beacon asks from no number");
+    assert_eq!((req.from_sn, req.to_sn), (None, Some(5)));
+    assert!(state.handle_heartbeat(&[0x0F], 3, 6, NOW).is_none());
+    assert_eq!(seq_mut(&mut state, &src(&[0x0F], 3)).pending_queries, 1);
+}
+
+/// Under zenoh-pico a source nothing of which was delivered asks on every beacon, a get of it
+/// out or not, each ask one more get counted; once something of it is delivered, a beacon with
+/// a get out asks nothing, as under zenoh.
+#[cfg(feature = "advanced-recovery")]
+#[test]
+fn a_beacon_of_a_source_with_nothing_delivered_asks_with_its_get_out_under_zenoh_pico() {
+    let mut state = beacon_machine(crate::advanced_contract::AdvancedContract::ZenohPico, 0);
+    let first = state
+        .handle_heartbeat(&[0x10], 3, 5, NOW)
+        .expect("nothing out, the beacon asks from no number");
+    assert_eq!((first.from_sn, first.to_sn), (None, Some(5)));
+    let second = state
+        .handle_heartbeat(&[0x10], 3, 6, NOW)
+        .expect("nothing delivered, the beacon asks with the first get out");
+    assert_eq!((second.from_sn, second.to_sn), (None, Some(6)));
+    assert_eq!(seq_mut(&mut state, &src(&[0x10], 3)).pending_queries, 2);
+
+    seq_mut(&mut state, &src(&[0x10], 3)).last_delivered = Some(2);
+    assert!(
+        state.handle_heartbeat(&[0x10], 3, 7, NOW).is_none(),
+        "something delivered, a get out holds the beacon back"
+    );
+}
+
+/// A machine walked with no engine's column hands each job's start and stop to its host's
+/// callback, the one outlet a walk stages them through: under zenoh's contract a source a live
+/// sample first meets has its job asked for while the history get is out, and again at the
+/// history get's end; a period of a job whose row holds no source stops it; a start the host
+/// does not take leaves the source with no job. Turned red by a job signal that reaches the
+/// callback by a path of its own, or none outside a walk.
+#[cfg(feature = "advanced-history")]
+#[test]
+fn a_machine_without_an_engine_hands_its_job_starts_and_stops_to_its_callback() {
+    let jobs = Arc::new(Mutex::new(Vec::<JobOut>::new()));
+    let taking = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let (seen, takes) = (Arc::clone(&jobs), Arc::clone(&taking));
+    let mut state = machine(
+        Box::new(|_| {}),
+        MissHandlers::default(),
+        true,
+        1,
+        usize::MAX,
+    )
+    .with_source_jobs(Box::new(move |job| {
+        seen.lock().unwrap().push(job);
+        takes.load(std::sync::atomic::Ordering::SeqCst)
+    }));
+    assert!(state.ingest(sequenced(0, 0xA0), true, NOW).is_some());
+    let started = jobs.lock().unwrap().clone();
+    let [JobOut::Start(word)] = started[..] else {
+        panic!("one start for the source met, under the history: {started:?}");
+    };
+    assert!(seq_mut(&mut state, &src(&[0x02], 7)).job);
+
+    state.finish_history();
+    assert_eq!(
+        jobs.lock().unwrap()[1..],
+        [JobOut::Start(word)],
+        "again at its end"
+    );
+
+    let empty = SourceTag::of_word(word).slot() + 1;
+    let list = state.periodic_list(Job::Source(empty as u64));
+    assert!(list.is_empty());
+    assert_eq!(jobs.lock().unwrap()[2..], [JobOut::Stop(empty as u64)]);
+
+    taking.store(false, std::sync::atomic::Ordering::SeqCst);
+    let mut other = sequenced(0, 0xB0);
+    other.source_info = Some(SourceInfo::new(&[0x03], 7, 0));
+    let _ = state.ingest(other, true, NOW);
+    assert!(matches!(jobs.lock().unwrap()[3..], [JobOut::Start(_)]));
+    assert!(
+        !seq_mut(&mut state, &src(&[0x03], 7)).job,
+        "a start the host did not take is no job"
+    );
 }
 
 /// R311y86 history-gating unit (no session): while `history_pending`, a
@@ -840,47 +1053,38 @@ fn a_bounded_history_buffer_spills_the_oldest_and_delivers_it() {
     );
 }
 
-/// R2503 clause (4), the FORWARD-GAP arm — the site the residual clause
-/// did NOT name.
-///
-/// The clause spoke only of the history arm, and a build that trusted it
-/// would have left this one unbounded; upstream guards BOTH inserts. Same
-/// pair shape: identical samples, only the bound differs.
+/// A recovering source holds a gap past the history's depth until its get ends, as both
+/// upstreams hold it with no bound but memory (`zenoh-ext/src/advanced_subscriber.rs` @
+/// `if states.retransmission {`); the depth bounds the history arm alone. Turned red by the gap
+/// arm spilling at the depth (`hold_sequenced` given `max_history_depth`).
 #[cfg(feature = "advanced-history")]
 #[test]
-fn a_bounded_gap_buffer_spills_the_oldest_and_delivers_it() {
-    let feed = |depth: usize| {
-        let delivered = Arc::new(Mutex::new(Vec::<u8>::new()));
-        let d = Arc::clone(&delivered);
-        let mut state = machine(
-            Box::new(move |s: Sample| d.lock().unwrap().push(s.payload[0])),
-            MissHandlers::default(),
-            true,
-            // NOT the history arm: this exercises the `if retransmission`
-            // insert, which compiles with the history feature off.
-            0,
-            depth,
-        );
-        let _ = state.ingest(sequenced(0, 0xA0), false, NOW);
-        // Forward gaps: 2 and 3 buffer while 1 is missing.
-        let _ = state.ingest(sequenced(2, 0xA2), false, NOW);
-        let _ = state.ingest(sequenced(3, 0xA3), false, NOW);
-        let got = delivered.lock().unwrap().clone();
-        got
-    };
-
-    assert_eq!(
-        feed(2),
-        vec![0xA0, 0xA2, 0xA3],
-        "the gap buffer honours the SAME ceiling, delivering the oldest \
-         held sample rather than growing without bound"
+fn a_gap_is_held_past_the_history_depth_until_its_get_ends() {
+    let delivered = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let misses = Arc::new(Mutex::new(Vec::<Miss>::new()));
+    let d = Arc::clone(&delivered);
+    let mut state = machine(
+        Box::new(move |s: Sample| d.lock().unwrap().push(s.payload[0])),
+        recording_miss_handlers(Arc::clone(&misses)),
+        true,
+        0,
+        2,
     );
+    assert!(state.ingest(sequenced(0, 0xA0), true, NOW).is_none());
+    let request = state
+        .ingest(sequenced(2, 0xA2), true, NOW)
+        .expect("the gap asks for 1");
+    for (sn, v) in [(3, 0xA3), (4, 0xA4)] {
+        assert!(state.ingest(sequenced(sn, v), true, NOW).is_none());
+    }
     assert_eq!(
-        feed(usize::MAX),
-        vec![0xA0],
-        "unbounded, the gap holds 2 and 3 for the recovery GET to \
-         back-fill -- which is what makes the bounded arm above a finding"
+        *delivered.lock().unwrap(),
+        [0xA0],
+        "three held past a depth of two"
     );
+    state.finish_recovery(request.tag);
+    assert_eq!(*delivered.lock().unwrap(), [0xA0, 0xA2, 0xA3, 0xA4]);
+    assert_eq!(*misses.lock().unwrap(), [miss_of(&[0x02], 7, 1)]);
 }
 
 /// R311y87 (review C2) regression: a per-source recovery GET that completes
@@ -944,80 +1148,61 @@ fn recovery_completing_mid_history_defers_flush() {
     );
 }
 
-/// R311y100 — handle_late_publisher opens exactly one recovery slot per
-/// source and no-ops while a GET is in flight (avoids piling up concurrent
-/// per-publisher GETs); independent of `retransmission` (a history trigger).
+/// Every token of a late publisher asks its history, a get of it out or not, as both upstreams'
+/// liveliness callbacks count one more get for each; independent of `retransmission` (a history
+/// trigger). Turned red by a token that asks nothing while a get of its source is out.
 #[cfg(feature = "advanced-history")]
 #[test]
-fn handle_late_publisher_opens_one_slot_per_source() {
-    // late-pub detection is NOT a retransmission concern
+fn every_token_of_a_late_publisher_asks_its_history() {
     let mut state = silent(false);
     let zid = vec![0x09u8];
-    // First detection opens a slot.
-    assert!(state.handle_late_publisher(&zid, 4, NOW).is_some());
+    let first = state
+        .handle_late_publisher(&zid, 4, NOW)
+        .expect("a first token asks");
     assert_eq!(seq(&state, &src(&zid, 4)).pending_queries, 1);
-    // A second detection while the GET is in flight is a no-op.
-    assert!(state.handle_late_publisher(&zid, 4, NOW).is_none());
-    assert_eq!(seq(&state, &src(&zid, 4)).pending_queries, 1);
-    // A distinct publisher gets its own slot.
+    assert_eq!(state.handle_late_publisher(&zid, 4, NOW), Some(first));
+    assert_eq!(seq(&state, &src(&zid, 4)).pending_queries, 2);
+    // A distinct publisher has its own count.
     assert!(state.handle_late_publisher(&zid, 5, NOW).is_some());
     assert_eq!(seq(&state, &src(&zid, 5)).pending_queries, 1);
+    // One get's end closes one of the two.
+    state.finish_recovery(first);
+    assert_eq!(seq(&state, &src(&zid, 4)).pending_queries, 1);
 }
 
-/// R2553 — the TIMESTAMPED trigger's own slot arithmetic, and the property
-/// the sequenced test above cannot state: the two maps are INDEPENDENT.
-///
-/// A `uhlc` token and a numeric-entity token from the same zid are two
-/// different publishers, and their slots must not alias — otherwise a
-/// sequenced GET in flight would suppress the timestamped one for the same
-/// node, which is a delivery loss with no symptom. The third assertion is
-/// therefore the load-bearing one.
+/// R2553 — the TIMESTAMPED trigger's own count, and the property the sequenced test above cannot
+/// state: the two kinds are INDEPENDENT. A `uhlc` token and a numeric-entity token from the same
+/// zid are two different publishers, and their counts must not alias. Turned red by a token that
+/// asks nothing while its source's get is out, or by the two kinds sharing a count.
 #[cfg(feature = "advanced-history")]
 #[test]
-fn handle_late_timestamped_publisher_opens_one_slot_per_zid() {
+fn every_token_of_a_timestamped_publisher_asks_its_history() {
     let mut state = silent(false);
     let zid = vec![0x09u8];
     let other = vec![0x0Au8];
 
-    // First detection opens a slot; a second while it is in flight does not.
     let tag = state
         .handle_late_timestamped_publisher(&zid, NOW)
-        .expect("a first detection opens a slot");
-    assert_eq!(ts(&state, &ts_src(&zid)).pending_queries, 1);
-    assert!(state.handle_late_timestamped_publisher(&zid, NOW).is_none());
-    assert_eq!(ts(&state, &ts_src(&zid)).pending_queries, 1);
+        .expect("a first token asks");
+    assert_eq!(
+        state.handle_late_timestamped_publisher(&zid, NOW),
+        Some(tag)
+    );
+    assert_eq!(ts(&state, &ts_src(&zid)).pending_queries, 2);
 
-    // A SEQUENCED publisher on the SAME zid is a different source: its slot
-    // is opened independently and leaves the timestamped one untouched.
+    // A SEQUENCED publisher on the SAME zid is a different source.
     assert!(state.handle_late_publisher(&zid, 4, NOW).is_some());
     assert_eq!(seq(&state, &src(&zid, 4)).pending_queries, 1);
-    assert_eq!(ts(&state, &ts_src(&zid)).pending_queries, 1);
+    assert_eq!(ts(&state, &ts_src(&zid)).pending_queries, 2);
 
-    // A distinct zid gets its own slot.
+    // A distinct zid has its own count.
     assert!(state
         .handle_late_timestamped_publisher(&other, NOW)
         .is_some());
     assert_eq!(ts(&state, &ts_src(&other)).pending_queries, 1);
 
-    // The GET's terminal Final closes the slot, re-opening the gate.
+    // A get's terminal Final closes one.
     state.finish_timestamped_recovery(tag);
-    assert_eq!(ts(&state, &ts_src(&zid)).pending_queries, 0);
-    assert!(state.handle_late_timestamped_publisher(&zid, NOW).is_some());
-    assert_eq!(ts(&state, &ts_src(&zid)).pending_queries, 1);
-}
-
-/// The in-flight count of a source is 0 or 1 however often its publisher is met again, which
-/// is what lets a `u32` hold what upstream counts in a `u64`.
-#[cfg(feature = "advanced-history")]
-#[test]
-fn a_source_has_at_most_one_get_in_flight() {
-    let mut state = silent(false);
-    let zid = vec![0x0Bu8];
-    for _ in 0..1_000 {
-        state.handle_late_publisher(&zid, 4, NOW);
-        state.handle_late_timestamped_publisher(&zid, NOW);
-    }
-    assert_eq!(seq(&state, &src(&zid, 4)).pending_queries, 1);
     assert_eq!(ts(&state, &ts_src(&zid)).pending_queries, 1);
 }
 
@@ -1382,6 +1567,7 @@ fn the_one_drain_hands_on_what_goes_least_key_first_and_lets_the_rest_go() {
     let mut miss_handlers = MissHandlers::default();
     #[cfg(feature = "advanced-history")]
     let mut lost = 0;
+    let mut on_job: OnJob = None;
     // The outlet borrows the callback for this block alone, which then reads what it was handed.
     {
         // SAFETY: the test's span, over which no other ring stands while the outlet does.
@@ -1395,6 +1581,8 @@ fn the_one_drain_hands_on_what_goes_least_key_first_and_lets_the_rest_go() {
             stage: None,
             #[cfg(feature = "advanced-history")]
             lost: &mut lost,
+            source_jobs: false,
+            on_job: &mut on_job,
         };
         let (mut drained, mut other) = (Chain::default(), Chain::default());
         for (in_drained, sn) in [(true, 7u32), (true, 3), (false, 5), (true, 5)] {
@@ -1448,19 +1636,22 @@ unsafe fn over_lent<'p>(
     // SAFETY: the caller's.
     let hold_back = unsafe { HoldBack::lent(span, overflow) }.expect("an aligned span of room");
     // SAFETY: as above.
-    unsafe {
+    let state = unsafe {
         State::write_in(
             place,
             hold_back,
-            OnSample::boxed(owned_samples(Box::new(move |s: Sample| {
-                d.lock().unwrap().push(s.source_info.unwrap().sn)
-            }))),
-            recording_miss_handlers(Arc::clone(misses)),
             true,
             0,
             usize::MAX,
+            false,
+            crate::advanced_contract::AdvancedContract::Zenoh,
         )
-    }
+    };
+    state.on_sample = OnSample::boxed(owned_samples(Box::new(move |s: Sample| {
+        d.lock().unwrap().push(s.source_info.unwrap().sn)
+    })));
+    state.miss_handlers = recording_miss_handlers(Arc::clone(misses));
+    state
 }
 
 /// Whether `inner` lies wholly inside `outer`.
@@ -1591,7 +1782,7 @@ fn a_hold_back_span_is_its_ring_then_the_queues_that_ring_needs() {
         assert_eq!(carved.handing.1, records);
         assert_eq!(
             carved.kept.1,
-            2 * records + 2 * caps::MAX_ADVANCED_SOURCES + 4
+            2 * records + 4 * caps::MAX_ADVANCED_SOURCES + 4
         );
         let ring_end = carved.ring.cast::<u8>().as_ptr() as usize + carved.ring.len();
         let kept_at = carved.kept.0.as_ptr() as usize;
@@ -1692,4 +1883,167 @@ fn a_hole_joins_its_sources_last_hole_and_one_past_the_bound_is_counted() {
         (0, false),
         "the counts go with the pops"
     );
+}
+
+/// A source's count goes on past `u32::MAX`: a gap across it is a hole of its size, and a
+/// number half the ring or more ahead of the last delivered is behind it. Turned red by an arm
+/// that compares numbers with `>` (the hole across the wrap read as late and dropped) or counts
+/// the hole by plain subtraction.
+#[cfg(feature = "advanced-recovery")]
+#[test]
+fn a_gap_across_the_wrap_is_a_hole_of_its_size_and_half_the_ring_ahead_is_behind() {
+    let delivered = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let misses = Arc::new(Mutex::new(Vec::<Miss>::new()));
+    let d = Arc::clone(&delivered);
+    let mut state = machine(
+        Box::new(move |s: Sample| d.lock().unwrap().push(s.payload[0])),
+        recording_miss_handlers(Arc::clone(&misses)),
+        false,
+        0,
+        usize::MAX,
+    );
+    put(&mut state, src(&[0x02], 7), source_at(Some(u32::MAX - 1)));
+    assert!(state.ingest(sequenced(1, 0xC1), true, NOW).is_none());
+    assert_eq!(
+        *delivered.lock().unwrap(),
+        [0xC1],
+        "past the wrap, delivered"
+    );
+    assert_eq!(
+        *misses.lock().unwrap(),
+        [miss_of(&[0x02], 7, 2)],
+        "u32::MAX and 0 are the hole"
+    );
+    let _ = state.ingest(sequenced(1 + (1 << 31), 0xC2), true, NOW);
+    assert_eq!(
+        *delivered.lock().unwrap(),
+        [0xC1],
+        "half the ring ahead is behind"
+    );
+    // CONTROL: one short of half the ring is ahead.
+    let _ = state.ingest(sequenced(1 << 31, 0xC3), true, NOW);
+    assert_eq!(*delivered.lock().unwrap(), [0xC1, 0xC3]);
+    assert_eq!(
+        misses.lock().unwrap().last(),
+        Some(&miss_of(&[0x02], 7, (1 << 31) - 2))
+    );
+}
+
+/// A recovering source holds what came past a hole across `u32::MAX` and, its get over, hands it
+/// on in the order it was sent, the numbers before the wrap first. Turned red by a held chain
+/// ordered by the plain number (0 handed on before `u32::MAX`, which then reads as late) or a
+/// gap across the wrap read as late.
+#[cfg(feature = "advanced-recovery")]
+#[test]
+fn a_hold_across_the_wrap_is_handed_on_in_the_order_sent() {
+    let delivered = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let misses = Arc::new(Mutex::new(Vec::<Miss>::new()));
+    let d = Arc::clone(&delivered);
+    let mut state = machine(
+        Box::new(move |s: Sample| d.lock().unwrap().push(s.payload[0])),
+        recording_miss_handlers(Arc::clone(&misses)),
+        true,
+        0,
+        usize::MAX,
+    );
+    put(&mut state, src(&[0x02], 7), source_at(Some(u32::MAX - 2)));
+    let request = state
+        .ingest(sequenced(0, 0xD0), true, NOW)
+        .expect("a gap across the wrap asks for it");
+    assert_eq!(request.from_sn, Some(u32::MAX - 1));
+    assert!(state.ingest(sequenced(u32::MAX, 0xDF), true, NOW).is_none());
+    assert!(
+        delivered.lock().unwrap().is_empty(),
+        "both held for the get"
+    );
+    state.finish_recovery(request.tag);
+    assert_eq!(*delivered.lock().unwrap(), [0xDF, 0xD0]);
+    assert_eq!(
+        *misses.lock().unwrap(),
+        [miss_of(&[0x02], 7, 1)],
+        "u32::MAX - 1 alone is the hole"
+    );
+}
+
+/// A beacon past `u32::MAX` is ahead of a source that delivered `u32::MAX`, and asks from 0 to
+/// it; one at the last delivered asks nothing. Turned red by a beacon compared with `<=`.
+#[cfg(feature = "advanced-recovery")]
+#[test]
+fn a_beacon_past_the_wrap_asks_for_the_range_across_it() {
+    let mut state = silent(true);
+    put(&mut state, src(&[0x09], 4), source_at(Some(u32::MAX)));
+    assert!(
+        state.handle_heartbeat(&[0x09], 4, u32::MAX, NOW).is_none(),
+        "caught up"
+    );
+    let request = state
+        .handle_heartbeat(&[0x09], 4, 2, NOW)
+        .expect("a beacon past the wrap is ahead");
+    assert_eq!((request.from_sn, request.to_sn), (Some(0), Some(2)));
+}
+
+/// The plain subscriber's count goes on past `u32::MAX` too: a gap across it is reported by its
+/// size and delivered past, and a number half the ring ahead is behind. Turned red by the plain
+/// arm compared with `>`.
+#[cfg(not(feature = "advanced-recovery"))]
+#[test]
+fn a_plain_subscribers_gap_across_the_wrap_is_a_hole_of_its_size() {
+    let delivered = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+    let misses = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u32>::new()));
+    let (d, m) = (
+        std::sync::Arc::clone(&delivered),
+        std::sync::Arc::clone(&misses),
+    );
+    let mut handlers = MissHandlers::default();
+    handlers.register(Box::new(move |miss: Miss| {
+        m.lock().unwrap().push(miss.nb())
+    }));
+    let mut state = State::new(
+        owned_samples(move |s: Sample| d.lock().unwrap().push(s.payload[0])),
+        handlers,
+    );
+    let numbered = |sn: u32, v: u8| {
+        let mut s = Sample::new_put("demo/data", vec![v]);
+        s.source_info = Some(wz_session_core::sample::SourceInfo::new(&[0x02], 7, sn));
+        s
+    };
+    state.handle(&numbered(u32::MAX - 1, 0xE0), 0);
+    state.handle(&numbered(1, 0xE1), 0);
+    state.handle(&numbered(1 + (1 << 31), 0xE2), 0);
+    assert_eq!(*delivered.lock().unwrap(), [0xE0, 0xE1]);
+    assert_eq!(*misses.lock().unwrap(), [2]);
+}
+
+/// A first live sample held while the history get is out asks its source from no number, as
+/// both upstreams' subscriber callbacks ask after the sample whatever get is out; a recovered one
+/// asks nothing. The source's held samples then wait for its own get as well as the history's.
+/// Turned red by the history arm returning before the trigger (`State::admit`).
+#[cfg(feature = "advanced-history")]
+#[test]
+fn a_first_sample_held_for_the_history_asks_its_source_from_no_number() {
+    let delivered = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let d = Arc::clone(&delivered);
+    let mut state = machine(
+        Box::new(move |s: Sample| d.lock().unwrap().push(s.payload[0])),
+        MissHandlers::default(),
+        true,
+        1,
+        usize::MAX,
+    );
+    let request = state
+        .ingest(sequenced(5, 0xF5), true, NOW)
+        .expect("held for the history, the sample asks its source");
+    assert_eq!(request.source, src(&[0x02], 7));
+    assert_eq!((request.from_sn, request.to_sn), (None, None));
+    assert!(
+        state.ingest(sequenced(6, 0xF6), false, NOW).is_none(),
+        "a recovered sample asks nothing"
+    );
+    state.finish_history();
+    assert!(
+        delivered.lock().unwrap().is_empty(),
+        "the source's own get is still out"
+    );
+    state.finish_recovery(request.tag);
+    assert_eq!(*delivered.lock().unwrap(), [0xF5, 0xF6]);
 }

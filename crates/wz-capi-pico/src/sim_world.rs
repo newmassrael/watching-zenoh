@@ -102,6 +102,10 @@ struct State {
     listen_late: bool,
     /// The listener whose open the program answered as under way and has not reported yet.
     late: Option<End>,
+    /// Whether the program answers the next dial's open as under way.
+    dial_late: bool,
+    /// The dial whose open the program answered as under way and has not reported yet.
+    late_dial: Option<End>,
     /// The two ends of each stream the world carries.
     streams: Vec<[End; 2]>,
     /// The sessions a turn steps, by the address of their handle.
@@ -240,6 +244,42 @@ impl World {
     /// dial, so its link comes up in the turns that follow.
     pub(crate) fn driven(self: &Arc<Self>) -> Node {
         self.open(Z_CONFIG_CONNECT_KEY, true)
+    }
+
+    /// A client session driven by the application whose dial's open the program answers as under
+    /// way: the open returns with the dial unanswered, which [`Self::report_dial_refused`]
+    /// reports refused.
+    pub(crate) fn driven_dial_late(self: &Arc<Self>) -> Node {
+        self.state().dial_late = true;
+        let node = self.open(Z_CONFIG_CONNECT_KEY, true);
+        assert!(
+            self.state().late_dial.is_some(),
+            "the program answered the dial's open as under way"
+        );
+        node
+    }
+
+    /// The program reports the dial it answered as under way refused, as a program whose connect
+    /// the network refused does (`zext_transport_failed`).
+    pub(crate) fn report_dial_refused(&self) {
+        use crate::link_cause::{zext_link_cause_t, ZEXT_LINK_CAUSE_REFUSED};
+        let late = self.state().late_dial.take().expect("a dial under way");
+        let cause = zext_link_cause_t {
+            struct_size: core::mem::size_of::<zext_link_cause_t>(),
+            kind: ZEXT_LINK_CAUSE_REFUSED,
+            reserved: [0; 3],
+            native: 111,
+        };
+        // SAFETY: a loan of the world's transport, made with the world's lock let go, and a whole
+        // cause of this frame.
+        let told = unsafe {
+            crate::app_transport::zext_transport_failed(
+                self.loan(late.transport),
+                late.link,
+                &cause,
+            )
+        };
+        assert_eq!(told, Z_OK, "the transport takes the report");
     }
 
     /// A session opened from a config whose `key` names the world's locator, over a transport of
@@ -412,6 +452,9 @@ impl World {
             }
             if state.late == Some(end) {
                 state.late = None;
+            }
+            if state.late_dial == Some(end) {
+                state.late_dial = None;
             }
             let peer = state.peer_of(end);
             state.streams.retain(|stream| !stream.contains(&end));
@@ -632,6 +675,12 @@ unsafe extern "C" fn opened(
             ZEXT_LINK_OK
         }
     } else if kind == network.dial {
+        let mut state = side.world.state();
+        if core::mem::take(&mut state.dial_late) {
+            state.late_dial = Some(end);
+            return ZEXT_LINK_WOULD_BLOCK;
+        }
+        drop(state);
         side.world.dial(end)
     } else {
         ZEXT_LINK_CLOSED

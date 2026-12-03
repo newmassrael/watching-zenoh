@@ -118,11 +118,15 @@ use crate::declare::{LivelinessSample, LivelinessSampleKind};
 use crate::session::{LivelinessSubscriberAliasError, LivelinessSubscriberOptions};
 
 #[cfg(feature = "ext-pubsub-advanced-recovery")]
-use wz_ext_pubsub::advanced_subscriber::RecoveryRequest;
+use crate::session::WeakSession;
+#[cfg(feature = "ext-pubsub-advanced-recovery")]
+use wz_ext_pubsub::advanced_subscriber::state::{Job, JobOut};
 use wz_ext_pubsub::advanced_subscriber::{
     lock_state, owned_samples, MissHandlers, State, StateLock,
 };
 pub use wz_ext_pubsub::advanced_subscriber::{Miss, SampleMissListener};
+#[cfg(feature = "ext-pubsub-advanced-recovery")]
+use wz_ext_pubsub::advanced_subscriber::{RecoveryRequest, SourceTag};
 
 /// R311y90 (review C5) — why declaring an advanced subscriber failed.
 /// Distinct from the base [`SubscribeError`] (which stays the plain
@@ -209,9 +213,13 @@ impl From<crate::session::LivelinessAliasError> for AdvancedSubscribeError {
     }
 }
 
+#[cfg(feature = "ext-pubsub-advanced-recovery")]
+use wz_ext_pubsub::advanced_contract::AdvancedContract;
 #[cfg(feature = "ext-pubsub-advanced-history")]
 pub use wz_ext_pubsub::advanced_subscriber::options::HistoryConfig;
 use wz_ext_pubsub::advanced_subscriber::options::Kept;
+#[cfg(feature = "ext-pubsub-advanced-recovery")]
+pub use wz_ext_pubsub::advanced_subscriber::options::PeriodicJobs;
 #[cfg(feature = "ext-pubsub-advanced-recovery")]
 pub use wz_ext_pubsub::advanced_subscriber::options::RecoveryConfig;
 pub use wz_ext_pubsub::advanced_subscriber::options::{
@@ -387,9 +395,12 @@ fn issue_recovery_query<R, T>(
     // accepts any key. The `_sn` range is separator-independent on its own (it is
     // the only knob here), but it goes through the shared builder so the dialect
     // has ONE spelling rather than two that can drift apart again.
+    // A source nothing was delivered of yet is asked from no first number (`_sn=..`), as zenoh's
+    // `seq_num_range` writes an open start.
+    let from = req.from_sn.map_or_else(String::new, |sn| sn.to_string());
     let sn_part = match req.to_sn {
-        Some(to) => format!("_sn={}..{}", req.from_sn, to),
-        None => format!("_sn={}..", req.from_sn),
+        Some(to) => format!("_sn={from}..{to}"),
+        None => format!("_sn={from}.."),
     };
     let params = wz_session_core::selector_params::anyke_params(&[sn_part]).into_bytes();
     // R311y89 (review C3) — bound the GET with a timeout so the deadline sweep can
@@ -733,7 +744,7 @@ fn on_late_publisher_detected<R, T>(
         // retention sweep, is: see [`Retention`] for why that scope is the
         // configuration's and not an omission.
         #[cfg(feature = "ext-pubsub-advanced-recovery")]
-        if let Some(source) = parse_heartbeat_source(sample_keyexpr) {
+        if let Some(source) = parse_heartbeat_source(AdvancedContract::Zenoh, sample_keyexpr) {
             // `Unidentified` names no source, so there is no state to mark —
             // the same reason it is accounted globally on the Put side.
             if let Some((zid, eid)) = match source {
@@ -746,7 +757,7 @@ fn on_late_publisher_detected<R, T>(
         }
         return;
     }
-    match parse_heartbeat_source(sample_keyexpr) {
+    match parse_heartbeat_source(AdvancedContract::Zenoh, sample_keyexpr) {
         Some(AdvPublisherSource::Sequenced { zid, eid }) => {
             let asked = {
                 let mut states = lock_state(statesref);
@@ -825,28 +836,28 @@ fn on_late_publisher_detected<R, T>(
     }
 }
 
-/// R311y83 — run ONE periodic recovery tick: collect each source's
-/// `_sn=last+1..` request under the state lock, then issue the GETs OUTSIDE the
-/// lock (same re-entrancy discipline as the sample-driven path). The background
-/// [`AbortOnDropTask`] loop calls this every period; a test drives it directly so
-/// the recovery path is exercised deterministically (no timer wait).
+/// R311y83 — run ONE period of the periodic job `job`: its requests collected
+/// under the state lock ([`State::periodic_list`]), then each GET issued
+/// OUTSIDE the lock (same re-entrancy discipline as the sample-driven path).
+/// Every periodic task of the subscriber runs this one body, the declaration's
+/// (`Job::Periodic`) and each source's (`Job::Source`); a test drives it
+/// directly so the recovery path is exercised deterministically (no timer wait).
 #[cfg(feature = "ext-pubsub-advanced-recovery")]
-fn run_periodic_tick<R, T>(
+fn run_period<R, T>(
     session: &Session<R, T, Unicast>,
     statesref: &Arc<StateLock>,
     pending: &Arc<PendingGets>,
     base_keyexpr: &str,
     dest: Locality,
     timeout_ms: u32,
+    job: Job,
 ) where
     R: SessionRuntime,
     T: TimeSource + 'static,
     SessionLinkActions<R, T>: Send + Sync + 'static,
 {
-    let requests = {
-        let mut state = lock_state(statesref);
-        state.periodic_requests()
-    };
+    // Kept here until the lock is let go, so each query is issued without the state held.
+    let requests = lock_state(statesref).periodic_list(job);
     for req in requests {
         issue_recovery_query(
             session,
@@ -860,8 +871,203 @@ fn run_periodic_tick<R, T>(
     }
 }
 
-/// RAII handle for the subscriber's two timer tasks — the periodic recovery
-/// loop (thin glue over [`run_periodic_tick`] / [`State::periodic_requests`])
+/// What a periodic task of the subscriber runs over: the session and the state,
+/// both held WEAKLY (R2817, see [`AbortOnDropTask`]), the GET registry and the
+/// GETs' shape, and the period.
+#[cfg(feature = "ext-pubsub-advanced-recovery")]
+struct PeriodicRun<R: SessionRuntime, T: TimeSource> {
+    session: WeakSession<R, T, Unicast>,
+    state: std::sync::Weak<StateLock>,
+    pending: Arc<PendingGets>,
+    base_keyexpr: String,
+    clock: Arc<T>,
+    dest: Locality,
+    timeout_ms: u32,
+    period_ms: u64,
+}
+
+#[cfg(feature = "ext-pubsub-advanced-recovery")]
+impl<R, T> PeriodicRun<R, T>
+where
+    R: SessionRuntime + 'static,
+    T: TimeSource + Send + Sync + 'static,
+    SessionLinkActions<R, T>: Send + Sync + 'static,
+    Session<R, T, Unicast>: Send + 'static,
+{
+    fn new(
+        session: &Session<R, T, Unicast>,
+        state: std::sync::Weak<StateLock>,
+        pending: &Arc<PendingGets>,
+        base_keyexpr: &str,
+        dest: Locality,
+        timeout_ms: u32,
+        period: core::time::Duration,
+    ) -> Self {
+        Self {
+            session: session.downgrade(),
+            state,
+            pending: Arc::clone(pending),
+            base_keyexpr: base_keyexpr.to_owned(),
+            clock: Arc::clone(session.clock()),
+            dest,
+            timeout_ms,
+            // R311y87 (review C4) — clamp to >=1ms: a sub-ms Duration truncates
+            // to 0, turning the loop into a zero-delay GET storm / busy spin.
+            period_ms: (period.as_millis() as u64).max(1),
+        }
+    }
+
+    /// A task that runs one period of `job` ([`run_period`]) every period, until
+    /// it is aborted or the session or the state is gone.
+    fn spawn(&self, job: Job) -> AbortOnDropTask {
+        let session = self.session.clone();
+        let state = self.state.clone();
+        let pending = Arc::clone(&self.pending);
+        let base_keyexpr = self.base_keyexpr.clone();
+        let clock = Arc::clone(&self.clock);
+        let (dest, timeout_ms, period_ms) = (self.dest, self.timeout_ms, self.period_ms);
+        // The APPLICATION subsystem — upstream's own choice for the same
+        // task: `ZRuntime::Application.spawn` wraps `spawn_periodic_queries`
+        // (`zenoh-ext/src/advanced_subscriber.rs`
+        // @ `AbortOnDropHandle::new(ZRuntime::Application.spawn(`). It issues GETs
+        // on the consumer's behalf, so it is application work even though
+        // nothing awaits it.
+        AbortOnDropTask::new(
+            crate::runtime_pool::WzRuntime::Application.spawn(async move {
+                loop {
+                    clock.sleep(period_ms).await;
+                    let (Some(session), Some(state)) = (session.upgrade(), state.upgrade()) else {
+                        return;
+                    };
+                    run_period(
+                        &session,
+                        &state,
+                        &pending,
+                        &base_keyexpr,
+                        dest,
+                        timeout_ms,
+                        job,
+                    );
+                }
+            }),
+        )
+    }
+}
+
+/// The tasks of each source's periodic job, one row for each row of the machine's
+/// table of sources, which the machine's job signal fills and empties
+/// ([`State::with_source_jobs`]). A start for a row that holds a task replaces it,
+/// as zenoh replaces a source's `periodic_task` (the history get's end starts
+/// every source's again); once the subscriber is taken down no start is taken.
+#[cfg(feature = "ext-pubsub-advanced-recovery")]
+struct SourceTasks {
+    closing: std::sync::atomic::AtomicBool,
+    rows: std::sync::Mutex<
+        [Option<(u64, AbortOnDropTask)>; wz_session_core::caps::MAX_ADVANCED_SOURCES],
+    >,
+    /// How many starts were taken, for the tests that read a start again.
+    #[cfg(test)]
+    starts: std::sync::atomic::AtomicUsize,
+}
+
+#[cfg(feature = "ext-pubsub-advanced-recovery")]
+impl SourceTasks {
+    fn new() -> Self {
+        Self {
+            closing: std::sync::atomic::AtomicBool::new(false),
+            rows: std::sync::Mutex::new(core::array::from_fn(|_| None)),
+            #[cfg(test)]
+            starts: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+
+    /// Take the machine's `job` signal: a start runs the task `spawn` makes in the
+    /// source's row, a stop ends the row's task if it is still that source's.
+    /// Whether it was taken.
+    fn take(&self, job: JobOut, spawn: impl FnOnce(Job) -> AbortOnDropTask) -> bool {
+        let (JobOut::Start(word) | JobOut::Stop(word)) = job;
+        // The rows are only ever replaced or emptied whole, so a holder that
+        // panicked left none half written.
+        let mut rows = self
+            .rows
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Read under the rows' lock, which the teardown takes after setting it,
+        // so no start lands after the teardown emptied the rows.
+        if self.closing.load(std::sync::atomic::Ordering::SeqCst) {
+            return false;
+        }
+        let Some(row) = rows.get_mut(SourceTag::of_word(word).slot()) else {
+            return false;
+        };
+        match job {
+            JobOut::Start(_) => {
+                // The task the row held before, if any, is aborted as it drops.
+                *row = Some((word, spawn(Job::Source(word))));
+                #[cfg(test)]
+                self.starts
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+            JobOut::Stop(_) => {
+                if row.as_ref().is_some_and(|(held, _)| *held == word) {
+                    *row = None;
+                }
+            }
+        }
+        true
+    }
+
+    /// Stop every task and refuse every start from here: the subscriber is taken down.
+    fn close(&self) {
+        self.closing
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let mut rows = self
+            .rows
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for row in rows.iter_mut() {
+            *row = None;
+        }
+    }
+
+    /// The words of the sources whose tasks run, row by row.
+    #[cfg(test)]
+    fn running(&self) -> Vec<u64> {
+        let rows = self
+            .rows
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        rows.iter().flatten().map(|(word, _)| *word).collect()
+    }
+}
+
+/// The subscriber's handle on its sources' tasks: dropping it stops them
+/// ([`SourceTasks::close`]), and [`Self::detach`] leaves them to the machine for a
+/// backgrounded subscriber, whose machine goes on starting and stopping them.
+#[cfg(feature = "ext-pubsub-advanced-recovery")]
+struct SourceJobs {
+    tasks: Arc<SourceTasks>,
+    armed: bool,
+}
+
+#[cfg(feature = "ext-pubsub-advanced-recovery")]
+impl SourceJobs {
+    fn detach(mut self) {
+        self.armed = false;
+    }
+}
+
+#[cfg(feature = "ext-pubsub-advanced-recovery")]
+impl Drop for SourceJobs {
+    fn drop(&mut self) {
+        if self.armed {
+            self.tasks.close();
+        }
+    }
+}
+
+/// RAII handle for the subscriber's timer tasks — each periodic job's loop
+/// (thin glue over [`run_period`])
 /// and the R2621 retention sweep (thin glue over
 /// [`State::reclaim_expired_sources`]). Dropping it aborts the loop, so an
 /// undeclared subscriber stops re-asking and stops sweeping at once (the
@@ -985,10 +1191,15 @@ pub struct AdvancedSubscriber<
     /// never read it; [`Self::sample_miss_listener`] is the production reader
     /// that makes it a real field in every build.
     statesref: Arc<StateLock>,
-    /// R311y83 — the periodic recovery task (RAII abort-on-drop), `Some` only
-    /// when `RecoveryConfig::periodic_queries` was set.
+    /// R311y83 — the declaration's periodic task (RAII abort-on-drop), `Some` only
+    /// when a period was set and the jobs run from the declaration
+    /// (`PeriodicJobs::AtDeclare`).
     #[cfg(feature = "ext-pubsub-advanced-recovery")]
     _periodic: Option<AbortOnDropTask>,
+    /// The tasks of each source's periodic job (`PeriodicJobs::PerSource`), which the machine
+    /// starts and stops; dropping the handle stops them and every start after it.
+    #[cfg(feature = "ext-pubsub-advanced-recovery")]
+    _source_jobs: Option<SourceJobs>,
     /// R2621 — the retention sweep's RAII handle. Held so a dropped subscriber
     /// stops sweeping; see [`AbortOnDropTask`].
     #[cfg(feature = "ext-pubsub-advanced-recovery")]
@@ -1049,23 +1260,26 @@ impl<R: SessionRuntime, T: TimeSource> AdvancedSubscriber<R, T> {
     /// R311y592 — this subscriber's in-flight recovery / history GET registry.
     ///
     /// Test-only, and the companion of the `statesref` field: a
-    /// test that drives [`run_periodic_tick`] directly must hand it the SAME
+    /// test that drives [`run_period`] directly must hand it the SAME
     /// registry the subscriber's own callbacks use, or the tick's GETs land
     /// outside the teardown this type exists to guarantee.
     ///
     /// Panics on the plain [`Self::declare`] form, which issues no GET and so
     /// has no registry — a direct tick against it would be meaningless.
     ///
-    /// The gate is the UNION of its two callers' gates — `composed_periodic_
-    /// tick_recovers_lost_last_sample` (`all(recovery, cache, allow-loop)`) and
+    /// The gate is the UNION of its callers' gates — `composed_periodic_
+    /// tick_recovers_lost_last_sample` (`all(recovery, cache, allow-loop)`),
     /// `a_synchronously_answered_history_get_leaves_no_registration_behind`
-    /// (`all(history, cache)`) — reduced by the `ext-pubsub-advanced-recovery`
-    /// this `impl` block already carries and which `history` implies. Not a bare
-    /// `cfg(test)`: see the note on [`PendingGets::sizes`].
+    /// (`all(history, cache)`) and the periodic jobs' tests (`history`) —
+    /// reduced by the `ext-pubsub-advanced-recovery` this `impl` block already
+    /// carries and which `history` implies. Not a bare `cfg(test)`: see the note
+    /// on [`PendingGets::sizes`].
     #[cfg(all(
         test,
-        feature = "ext-pubsub-advanced-cache",
-        any(feature = "pubsub-allow-loop", feature = "ext-pubsub-advanced-history")
+        any(
+            feature = "ext-pubsub-advanced-history",
+            all(feature = "ext-pubsub-advanced-cache", feature = "pubsub-allow-loop")
+        )
     ))]
     fn pending_gets(&self) -> &Arc<PendingGets> {
         &self
@@ -1205,6 +1419,8 @@ impl<R: SessionRuntime, T: TimeSource> AdvancedSubscriber<R, T> {
             #[cfg(feature = "ext-pubsub-advanced-recovery")]
             _periodic,
             #[cfg(feature = "ext-pubsub-advanced-recovery")]
+            _source_jobs,
+            #[cfg(feature = "ext-pubsub-advanced-recovery")]
             _retention,
             #[cfg(feature = "ext-pubsub-advanced-recovery")]
             _recovery_cancel,
@@ -1237,6 +1453,9 @@ impl<R: SessionRuntime, T: TimeSource> AdvancedSubscriber<R, T> {
         {
             for task in [_periodic, _retention].into_iter().flatten() {
                 task.detach();
+            }
+            if let Some(jobs) = _source_jobs {
+                jobs.detach();
             }
             if let Some(cancel) = _recovery_cancel {
                 cancel.disarm();
@@ -1570,6 +1789,7 @@ impl<R: SessionRuntime, T: TimeSource> AdvancedSubscriber<R, T> {
             id,
             statesref: state,
             _periodic: None,
+            _source_jobs: None,
             #[cfg(feature = "ext-pubsub-advanced-recovery")]
             _retention: None,
             // The plain miss-form `declare()` issues no recovery / history GET
@@ -1703,7 +1923,7 @@ impl<R: SessionRuntime, T: TimeSource> AdvancedSubscriber<R, T> {
         // recovery/history GET locality; `sub_origin` = the live/heartbeat sub origin.
         let dest = options.get_locality;
         let sub_origin = options.allowed_origin;
-        let periodic = recovery.and_then(|c| c.periodic_queries());
+        let periodic = options.periodic_queries_period();
         // R2621 — retention is configured through `RecoveryConfig` because that
         // is where upstream puts it, so a subscriber with no recovery config
         // runs no sweep: the same scope its `gc_task` has.
@@ -1740,10 +1960,36 @@ impl<R: SessionRuntime, T: TimeSource> AdvancedSubscriber<R, T> {
                 .and_then(|h| h.sample_depth)
                 .unwrap_or(usize::MAX),
         );
-        let state = Arc::new(StateLock::new(state));
         // R311y592 — the in-flight GET registry every issuing site below shares,
         // and that the returned subscriber cancels through on drop.
         let pending = Arc::new(PendingGets::new());
+        // One periodic job for each sequenced source (`PeriodicJobs::PerSource`, both upstreams'
+        // shape): the machine hands each start and stop by the one outlet an engine's host stages
+        // them through, here a callback that runs a task for each, over the body the declaration's
+        // job runs too. The machine reaches its own lock weakly, so it is made in its place.
+        let source_tasks = (periodic.is_some() && options.periodic_jobs == PeriodicJobs::PerSource)
+            .then(|| Arc::new(SourceTasks::new()));
+        let state = Arc::new_cyclic(|weak: &std::sync::Weak<StateLock>| {
+            let state = match (periodic, source_tasks.as_ref()) {
+                (Some(period), Some(tasks)) => {
+                    let run = PeriodicRun::new(
+                        session,
+                        weak.clone(),
+                        &pending,
+                        &base_keyexpr,
+                        dest,
+                        timeout_ms,
+                        period,
+                    );
+                    let tasks = Arc::clone(tasks);
+                    state.with_source_jobs(Box::new(move |job| {
+                        tasks.take(job, |job| run.spawn(job))
+                    }))
+                }
+                _ => state,
+            };
+            StateLock::new(state)
+        });
         let cb_state = Arc::clone(&state);
         let cb_clock = Arc::clone(session.clock());
         let cb_pending = Arc::clone(&pending);
@@ -1795,13 +2041,11 @@ impl<R: SessionRuntime, T: TimeSource> AdvancedSubscriber<R, T> {
         // a subscriber it declares on every connection supplies it instead.
         let id = identity_of(session.zid(), &subscriber.entity, forms.as_ref());
 
-        // R311y83 — the periodic recovery trigger: a background loop that
-        // re-asks every known source `_sn=last+1..` every `period`. Spawned
-        // here (on the process's `Application` runtime), aborted on drop.
-        // The loop is thin glue over `run_periodic_tick` / `periodic_requests`
-        // (the deterministically tested core; the storage_replication
-        // DigestPublisher pattern).
-        // R2621 — the retention sweep. Same glue shape as the periodic task
+        // R311y83 — the periodic recovery trigger: a task for each periodic job,
+        // spawned on the process's `Application` runtime and aborted on drop,
+        // each one period of its job at a time ([`run_period`], the
+        // deterministically tested core).
+        // R2621 — the retention sweep. Same glue shape as the periodic tasks
         // below, and the same clamp: a sub-ms period would truncate to a
         // zero-delay spin.
         //
@@ -1825,37 +2069,24 @@ impl<R: SessionRuntime, T: TimeSource> AdvancedSubscriber<R, T> {
             )
         });
 
-        let periodic_task = periodic.map(|period| {
-            let p_session = session.downgrade();
-            let p_state = Arc::downgrade(&state);
-            let p_pending = Arc::clone(&pending);
-            let p_base = base_keyexpr.clone();
-            let clock = Arc::clone(session.clock());
-            // R311y87 (review C4) — clamp to >=1ms: a sub-ms Duration truncates
-            // to 0, turning the loop into a zero-delay GET storm / busy spin.
-            let period_ms = (period.as_millis() as u64).max(1);
-            // The APPLICATION subsystem — upstream's own choice for the same
-            // task: `ZRuntime::Application.spawn` wraps `spawn_periodic_queries`
-            // (`zenoh-ext/src/advanced_subscriber.rs`
-            // @ `AbortOnDropHandle::new(ZRuntime::Application.spawn(`). It issues GETs
-            // on the consumer's behalf, so it is application work even though
-            // nothing awaits it.
-            AbortOnDropTask::new(
-                crate::runtime_pool::WzRuntime::Application.spawn(async move {
-                    loop {
-                        clock.sleep(period_ms).await;
-                        let (Some(p_session), Some(p_state)) =
-                            (p_session.upgrade(), p_state.upgrade())
-                        else {
-                            return;
-                        };
-                        run_periodic_tick(
-                            &p_session, &p_state, &p_pending, &p_base, dest, timeout_ms,
-                        );
-                    }
-                }),
-            )
-        });
+        // The declaration's periodic job, one task over every source (wz's,
+        // `PeriodicJobs::AtDeclare`), on the same runner and body as each source's.
+        let periodic_task = match (periodic, options.periodic_jobs) {
+            (Some(period), PeriodicJobs::AtDeclare) => Some(
+                PeriodicRun::new(
+                    session,
+                    Arc::downgrade(&state),
+                    &pending,
+                    &base_keyexpr,
+                    dest,
+                    timeout_ms,
+                    period,
+                )
+                .spawn(Job::Periodic),
+            ),
+            _ => None,
+        };
+        let source_jobs = source_tasks.map(|tasks| SourceJobs { tasks, armed: true });
 
         // R311y84 — the heartbeat subscriber: on each `<ke>/@adv/pub/**` beacon,
         // decode the publisher's last sn (`z_deserialize::<u32>`) and issue a
@@ -1931,7 +2162,10 @@ impl<R: SessionRuntime, T: TimeSource> AdvancedSubscriber<R, T> {
                                 // publisher has none to send, so a `uhlc` token on this
                                 // path would be a beacon with nothing to beacon.
                                 let Some(AdvPublisherSource::Sequenced { zid, eid }) =
-                                    parse_heartbeat_source(hb_view.keyexpr())
+                                    parse_heartbeat_source(
+                                        AdvancedContract::Zenoh,
+                                        hb_view.keyexpr(),
+                                    )
                                 else {
                                     return;
                                 };
@@ -2080,6 +2314,7 @@ impl<R: SessionRuntime, T: TimeSource> AdvancedSubscriber<R, T> {
             id,
             statesref: state,
             _periodic: periodic_task,
+            _source_jobs: source_jobs,
             #[cfg(feature = "ext-pubsub-advanced-recovery")]
             _retention: retention_task,
             _recovery_cancel: recovery_cancel,
@@ -2830,7 +3065,7 @@ mod tests {
     /// subscriber, which is worse than losing the retraction. The chain proven
     /// here is every link of that fix at once: the ring retains the kind, the
     /// cache answers on the Del arm
-    /// ([`wz_session_core::query_sink::ReplyOut::reply_keyed_del_sourced`]), the
+    /// ([`wz_session_core::query_sink::AnswerParts::keyed_del_meta`]), the
     /// reply survives the loopback as a Del, `recovered_sample_from_reply`
     /// rebuilds a Del `Sample` instead of discarding it, and the reorder buffer
     /// drains it in sn order between the live Puts around it.
@@ -2963,7 +3198,7 @@ mod tests {
     /// R311y83 composed periodic recovery e2e: a lost LAST sample (no later live
     /// sample, so the sample-driven trigger never fires) is recovered by one
     /// periodic tick. The cache holds 0..=2; live 0,1 arrive but sn 2 is lost
-    /// and undetected; [`run_periodic_tick`] re-asks `_sn=2..` and the cache
+    /// and undetected; [`run_period`] of the declaration's job re-asks `_sn=2..` and the cache
     /// refills sn 2. Declared WITHOUT `periodic_queries` so no background task
     /// spawns (no tokio runtime needed); the test drives the deterministic tick
     /// directly — the spawn loop is thin glue over this same path.
@@ -3041,7 +3276,7 @@ mod tests {
         );
 
         // One periodic tick re-asks _sn=2.. -> the cache refills sn 2.
-        run_periodic_tick(
+        run_period(
             &session,
             &sub.statesref,
             // The subscriber's OWN registry, not a throwaway: driving the tick
@@ -3051,6 +3286,7 @@ mod tests {
             "demo/data",
             Locality::SessionLocal,
             recovery_query_timeout_ms(Duration::from_secs(10)),
+            Job::Periodic,
         );
 
         assert_eq!(
@@ -3398,7 +3634,7 @@ mod tests {
     ///
     /// What this does NOT show is the task asking: it sends nothing until a source is
     /// known, which takes a sample from one. That behaviour is the deterministic core's
-    /// (`run_periodic_tick`, tested on its own), and its end-to-end form on a C session is
+    /// (`run_period`, tested on its own), and its end-to-end form on a C session is
     /// the same-session differential, where the periodic subscriber hears the puts.
     #[cfg(feature = "ext-pubsub-advanced-recovery")]
     #[test]
@@ -4137,6 +4373,232 @@ mod tests {
             .replies
             .deliver_local_final(rid);
         session.drain_deferred_fires();
+    }
+
+    /// A history-enabled subscriber with a period that no timer reaches in a test, its jobs run
+    /// as `jobs` says, and the rid of its history get, which stays out: the gets go to a remote
+    /// answerer there is none of (see [`history_pending_fixture`]).
+    #[cfg(feature = "ext-pubsub-advanced-history")]
+    fn periodic_fixture(
+        jobs: PeriodicJobs,
+    ) -> (
+        TokioSession,
+        AdvancedSubscriber<crate::runtime_impl::TokioRuntime>,
+        wz_session_core::wire_id::RequestId,
+    ) {
+        let (actions, _driver) = crate::test_fixtures::recording_actions();
+        let observer = Arc::new(crate::sync::PlainMutex::new(ApplicationLayerObserver::new()));
+        let clock = Arc::new(TokioTime::new());
+        let session = TokioSession::new(actions, observer, clock);
+        let probe = session.actions().alloc_next_request_id();
+        let sub = AdvancedSubscriber::declare_with_options(
+            &session,
+            "demo/data",
+            AdvancedSubscriberOptions::new()
+                .with_history(HistoryConfig::new())
+                .with_get_locality(Locality::Remote)
+                .with_query_timeout(Duration::from_secs(3600))
+                .with_periodic_queries(Duration::from_secs(3600))
+                .with_periodic_jobs(jobs),
+            |_sample: Sample| {},
+        )
+        .expect("history-enabled advanced subscriber declares");
+        (session, sub, probe + 1)
+    }
+
+    /// One period of `job` run as the subscriber's own task runs it, over its own registry.
+    #[cfg(feature = "ext-pubsub-advanced-history")]
+    fn one_period(
+        session: &TokioSession,
+        sub: &AdvancedSubscriber<crate::runtime_impl::TokioRuntime>,
+        job: Job,
+    ) {
+        run_period(
+            session,
+            &sub.statesref,
+            sub.pending_gets(),
+            "demo/data",
+            Locality::Remote,
+            recovery_query_timeout_ms(Duration::from_secs(3600)),
+            job,
+        );
+    }
+
+    /// The source tasks of a subscriber whose jobs run one for each source.
+    #[cfg(feature = "ext-pubsub-advanced-history")]
+    fn source_tasks(sub: &AdvancedSubscriber<crate::runtime_impl::TokioRuntime>) -> &SourceTasks {
+        &sub._source_jobs
+            .as_ref()
+            .expect("a subscriber of per-source jobs with a period runs source jobs")
+            .tasks
+    }
+
+    /// Under zenoh's contract, which the Rust door keeps, a source met while the history get is
+    /// out has its job at once, and the history get's end starts every source's job again
+    /// (`zenoh-ext/src/advanced_subscriber.rs` @ `fn spawn_periodic_queries(`).
+    #[cfg(feature = "ext-pubsub-advanced-history")]
+    #[test]
+    fn a_zenoh_rust_subscriber_starts_a_job_for_each_source_under_the_history_and_again_at_its_end()
+    {
+        use std::sync::atomic::Ordering;
+
+        let (session, sub, rid) = periodic_fixture(PeriodicJobs::PerSource);
+        assert!(
+            sub._periodic.is_none(),
+            "a subscriber of per-source jobs runs no job of the declaration"
+        );
+        let tasks = source_tasks(&sub);
+        assert!(tasks.running().is_empty(), "no source met, no job");
+
+        put_sequenced(&session, 0);
+        let running = tasks.running();
+        assert_eq!(
+            running.len(),
+            1,
+            "the source met under the history has its job"
+        );
+        assert_eq!(tasks.starts.load(Ordering::SeqCst), 1);
+
+        put_sequenced(&session, 1);
+        assert_eq!(
+            tasks.starts.load(Ordering::SeqCst),
+            1,
+            "a source already met starts no second job"
+        );
+
+        deliver_history_final(&session, rid);
+        assert_eq!(
+            tasks.running(),
+            running,
+            "the job stays in its source's row"
+        );
+        assert_eq!(
+            tasks.starts.load(Ordering::SeqCst),
+            2,
+            "the history get's end starts the source's job again"
+        );
+    }
+
+    /// Under zenoh's contract every period of a source's job asks, the history get out or the
+    /// source's own get from the last period
+    /// (`zenoh-ext/src/advanced_subscriber.rs` @ `fn periodic_query(statesref: &Arc<Mutex<State>>, source_id: EntityGlobalId) {`).
+    #[cfg(feature = "ext-pubsub-advanced-history")]
+    #[test]
+    fn every_period_of_a_zenoh_rust_source_job_asks_whatever_is_out() {
+        let (session, sub, _rid) = periodic_fixture(PeriodicJobs::PerSource);
+        put_sequenced(&session, 0);
+        let word = source_tasks(&sub).running()[0];
+        assert_eq!(
+            sub.pending_gets().sizes().0,
+            1,
+            "only the history get is out"
+        );
+
+        one_period(&session, &sub, Job::Source(word));
+        assert_eq!(
+            sub.pending_gets().sizes().0,
+            2,
+            "the history get out holds no period back"
+        );
+        one_period(&session, &sub, Job::Source(word));
+        assert_eq!(
+            sub.pending_gets().sizes().0,
+            3,
+            "nor does the source's own get from the period before"
+        );
+    }
+
+    /// The wz default, one job of the declaration over every source, is what it was: no job for
+    /// each source, and a period asks each source with no get of it out, the history get out or not.
+    #[cfg(feature = "ext-pubsub-advanced-history")]
+    #[test]
+    fn a_rust_subscriber_of_one_declared_job_runs_no_job_per_source() {
+        let (session, sub, rid) = periodic_fixture(PeriodicJobs::default());
+        assert!(sub._periodic.is_some(), "the declaration's job runs");
+        assert!(sub._source_jobs.is_none(), "and no source's");
+
+        put_sequenced(&session, 0);
+        one_period(&session, &sub, Job::Periodic);
+        assert_eq!(
+            sub.pending_gets().sizes().0,
+            2,
+            "the source is asked with the history get out"
+        );
+        one_period(&session, &sub, Job::Periodic);
+        assert_eq!(
+            sub.pending_gets().sizes().0,
+            2,
+            "but not again while its own get is out"
+        );
+        deliver_history_final(&session, rid);
+        assert_eq!(sub.pending_gets().sizes().0, 1, "the history get ended");
+        one_period(&session, &sub, Job::Periodic);
+        assert_eq!(
+            sub.pending_gets().sizes().0,
+            1,
+            "the source's own get is still out"
+        );
+    }
+
+    /// A source's task lives in its source's row: a start replaces the row's task, a stop ends it
+    /// only while it is that source's, a row past the table takes nothing, and once the
+    /// subscriber is taken down every task ends and no start is taken.
+    #[cfg(feature = "ext-pubsub-advanced-recovery")]
+    #[tokio::test]
+    async fn source_tasks_run_one_task_in_each_sources_row_until_closed() {
+        use std::sync::atomic::Ordering;
+
+        let spawned = Mutex::new(Vec::new());
+        let spawn = |job: Job| {
+            spawned.lock().unwrap().push(job);
+            AbortOnDropTask::new(tokio::spawn(std::future::pending()))
+        };
+        let tasks = SourceTasks::new();
+        // The same row under another generation names another source.
+        let (a, b, other) = (0u64, 1u64, 1u64 << 30);
+
+        assert!(tasks.take(JobOut::Start(a), spawn));
+        assert!(tasks.take(JobOut::Start(a), spawn));
+        assert_eq!(
+            tasks.running(),
+            vec![a],
+            "the second start replaced the first"
+        );
+        assert_eq!(tasks.starts.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            *spawned.lock().unwrap(),
+            vec![Job::Source(a), Job::Source(a)],
+            "each start runs the source's job"
+        );
+
+        assert!(tasks.take(JobOut::Stop(other), spawn));
+        assert_eq!(
+            tasks.running(),
+            vec![a],
+            "a stop of another source leaves the row"
+        );
+        assert!(tasks.take(JobOut::Start(b), spawn));
+        assert!(tasks.take(JobOut::Stop(a), spawn));
+        assert_eq!(
+            tasks.running(),
+            vec![b],
+            "a stop of the row's source ends its task"
+        );
+
+        let past = wz_session_core::caps::MAX_ADVANCED_SOURCES as u64;
+        assert!(
+            !tasks.take(JobOut::Start(past), spawn),
+            "no row, nothing taken"
+        );
+
+        tasks.close();
+        assert!(tasks.running().is_empty(), "the teardown ends every task");
+        assert!(
+            !tasks.take(JobOut::Start(a), spawn),
+            "and takes no start after it"
+        );
+        assert!(tasks.running().is_empty());
+        assert_eq!(tasks.starts.load(Ordering::SeqCst), 3);
     }
 
     /// How many recorded outbound frames carry `needle` in their bytes. A

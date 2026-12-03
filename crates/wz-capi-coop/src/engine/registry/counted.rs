@@ -56,13 +56,6 @@ mod tests {
     #[cfg(any(feature = "listen", feature = "group"))]
     use wz_session_core::peer_tables::PeerRows;
     use wz_session_core::policy::SessionPolicy;
-    #[cfg(all(
-        feature = "std",
-        feature = "query",
-        feature = "liveliness",
-        feature = "listen"
-    ))]
-    use wz_session_core::slot_observer::RequesterRows;
 
     /// A registry of the on-use form, counted at the open, holds the application's tables at the
     /// rows the plan of the build's client counts and its dial face's one set, counted from the
@@ -324,15 +317,8 @@ mod tests {
         // key of them.
         let keys = unsafe { budget.keys() };
         let (app, departed, sets) = many(&limits, keys, 3, true);
-        // The legs of the session's gets, counted apart from the other parts, as the open counts
-        // them.
-        #[cfg(feature = "query")]
-        let gets = super::super::counted_legs(RequesterRows {
-            queries: 3,
-            liveliness_gets: 0,
-        });
-        #[cfg(not(feature = "query"))]
-        let gets = crate::engine::NoGets;
+        // The session's gets' part, by value as the open writes it: a get's legs are its row's.
+        let gets = Default::default();
         let mut state = super::super::test_faces::state_of(
             app,
             departed,

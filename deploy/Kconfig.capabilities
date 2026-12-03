@@ -141,6 +141,20 @@ config WZ_CAP_ADVANCED_MISS_SELF_RETRACT
 	  A sample-miss listener may be undeclared from inside a callback, its own included: each row's calls are counted and a retracted row's closure is let go of by its last call. Off, the listener rows are called with their lock held and count no call, as zenoh-pico calls its miss handlers, so an undeclare made inside a miss callback of the same session waits on that lock, as zenoh-pico's does.
 	  Exported by: pico.
 
+config WZ_CAP_ADVANCED_NUMBER_AFTER_TIME
+	bool "advanced-number-after-time"
+	default y
+	help
+	  An advanced publisher takes a sample's sequence number after its time, so a sample refused its time takes no number and no subscriber reads a miss for it. Off, the number is taken first, as zenoh-pico's publisher takes it, and a sample refused its time spends one, which a subscriber reads as a miss.
+	  Exported by: pico.
+
+config WZ_CAP_ADVANCED_PERIODIC_AT_DECLARE
+	bool "advanced-periodic-at-declare"
+	default y
+	help
+	  An advanced subscriber given a period runs one periodic job from its declaration, which asks every source it has met each period, a source met by a recovered sample or a beacon included, and is refused when the engine runs no periodic job. Off, it runs one job for each sequenced source, started when a live sample or its publisher's token first names it, under its upstream's rules: zenoh-pico's starts none while the history get is out and asks nothing while a get is out, zenoh's starts it at once, again at the history get's end, and asks every period; a job the engine refuses leaves that source unasked and the subscriber standing.
+	  Exported by: pico, c.
+
 config WZ_CAP_SCOUT_GROUP_SOCKET
 	bool "scout-group-socket"
 	default y
@@ -415,9 +429,19 @@ config WZ_CAP_PUBLISHER_SETTINGS
 	  A live publisher's QoS read back and changed, and its declared encoding read in place (zext_publisher_settings, zext_publisher_set_settings, zext_publisher_encoding, wz-own doors).
 	  Exported by: pico.
 
+config WZ_CAP_LINK_TLS
+	bool "link-tls"
+	default n
+	depends on WZ_CAP_TLS_MBEDTLS
+	help
+	  The tls/ link, dial and accept, as zenoh-pico's Z_FEATURE_LINK_TLS names it; a secure channel provides it (tls-mbedtls).
+	  zenoh-pico's switch for it: Z_FEATURE_LINK_TLS.
+	  Exported by: pico.
+
 config WZ_CAP_TLS_MBEDTLS
 	bool "tls-mbedtls"
 	default n
+	select WZ_CAP_LINK_TLS
 	help
 	  The tls/ link on the cooperative engine over Mbed TLS, and the memory its TLS library starts on placed by the program (zext_tls_memory_place, zext_tls_memory_release, wz-own doors).
 	  Exported by: pico.
@@ -575,6 +599,7 @@ config WZ_CAP_MESSAGE_PAYLOAD
 config WZ_CAP_PROTO_TEXT
 	bool "proto-text"
 	default n
+	depends on WZ_CAP_MESSAGE_PAYLOAD || WZ_CAP_INSTANCE_KEY
 	select WZ_CAP_UNSTABLE_API
 	help
 	  The message payload and instance key doors that read a schema from .proto text at run time (zext_payload_schema_new, zext_instance_keyer_new, wz-own doors); without it a schema is read only from the FileDescriptorSet protoc compiled.
@@ -652,6 +677,47 @@ config WZ_CAP_SWITCH_DOORS
 	help
 	  The statements of a call beyond the upstream options: the links an entity may use, a publish's retry and all-or-none form, a query's target node (the zenoh-c ABI's wz_capi_c_*_ext doors, and the pico ABI's zext_link_set_t and zext_*_on_links doors, wz-own, refused while the policy that admits the statement is off).
 	  Exported by: pico, c.
+
+config WZ_CAP_PUBLISH_RETRY
+	bool "publish-retry"
+	default n
+	select WZ_CAP_UNSTABLE_API
+	help
+	  A put or a delete, on a session or through a publisher, with a bounded retry for links that have no room (zext_put_with_retry, zext_delete_with_retry, zext_publisher_put_with_retry, zext_publisher_delete_with_retry, wz-own doors, refused while publisher-admission-retry is off).
+	  Exported by: pico.
+
+config WZ_CAP_KEYEXPR_ON_LINKS
+	bool "keyexpr-on-links"
+	default n
+	select WZ_CAP_SWITCH_DOORS
+	help
+	  A key expression declared to the nodes behind a set of links only, and the set a declared key was told to, read back (zext_declare_keyexpr_on_links, zext_keyexpr_link_set, wz-own doors).
+	  Exported by: pico.
+
+config WZ_CAP_MATCHING_LINKS
+	bool "matching-links"
+	default n
+	select WZ_CAP_QUERY
+	select WZ_CAP_UNSTABLE_API
+	help
+	  Where a publisher's or a querier's key is matched and routed, link by link (zext_publisher_get_matching_links, zext_querier_get_matching_links, wz-own doors).
+	  Exported by: pico.
+
+config WZ_CAP_LINK_SET_READS
+	bool "link-set-reads"
+	default n
+	select WZ_CAP_SWITCH_DOORS
+	help
+	  The set of links a publisher, a subscriber, a queryable, a querier or a liveliness token was declared on, read back (zext_publisher_link_set, zext_subscriber_link_set, zext_queryable_link_set, zext_querier_link_set, zext_liveliness_token_link_set, wz-own doors).
+	  Exported by: pico.
+
+config WZ_CAP_ENTITY_LINK_TABLE
+	bool "entity-link-table"
+	default n
+	select WZ_CAP_SWITCH_DOORS
+	help
+	  A config's table of rows that gives an entity declared with no set of links the set of the first row whose key includes its key, lent by the program or stated by the config's document as zext/entity-links (zext_config_entity_links, wz-own door).
+	  Exported by: pico.
 
 config WZ_CAP_TOKEN_STATE
 	bool "token-state"
@@ -815,6 +881,13 @@ config WZ_CAP_MULTICAST_SEND_HOLD
 	  A group's send socket with no room for a datagram holds it in its slot and the send returns; the next send offers it first, waits for the socket within its own wait and is a congestion drop when the wait ends (wz-own). Off, a send waits on the socket until it takes the datagram, as zenoh-pico's group send blocks on its socket.
 	  Exported by: pico.
 
+config WZ_CAP_MULTICAST_BESIDE_UNICAST
+	bool "multicast-beside-unicast"
+	default y
+	help
+	  A session's groups held beside its unicast links, and more than one group (wz-own). Off, a session's transport is its unicast links or one group, as zenoh-pico's session holds one transport: an open that names a group beside an endpoint to dial or listen on, or a second group, is refused by name before anything is built.
+	  Exported by: pico.
+
 config WZ_CAP_UDP_LISTEN
 	bool "udp-listen"
 	default y
@@ -873,6 +946,13 @@ config WZ_CAP_SCOUTING_EXT_READ_PAST
 	default y
 	help
 	  A Scout or a Hello whose extension chain carries a mandatory extension, which neither message declares, is read past, as zenoh's reader does (wz-own). Off, such a message is refused, as zenoh-pico's scouting decode refuses it: a scouting window does not take the Hello and a responder does not answer the Scout.
+	  Exported by: pico.
+
+config WZ_CAP_DECLARATION_REFUSAL_EXCLUDES
+	bool "declaration-refusal-excludes"
+	default y
+	help
+	  A peer whose link refuses a change of the session's declarations leaves the view (wz-own): its link is ended, no later change reaches it, and its return is a join whose transfer repairs what it missed. Off, the refusing peer misses the change and keeps a stale or missing row until its link ends, as zenoh-pico's peer reads no peer's refusal. In neither form is a change taken back from the peers that took it.
 	  Exported by: pico.
 
 endmenu

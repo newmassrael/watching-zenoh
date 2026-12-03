@@ -357,8 +357,7 @@ pub struct ReplyMeta<'a> {
     /// SAME session is handed as the chunk. Put-only: a Del reply has no payload.
     ///
     /// An implementation that stages the reply and keeps this is the one the descriptor is
-    /// emitted from; the default of [`ReplyOut::reply_keyed_meta`] drops it, like every field it
-    /// has no parameter for.
+    /// emitted from; [`AnswerParts::keyed_meta`] stages it as the answer's body.
     #[cfg(feature = "transport-shm")]
     pub shared: Option<&'a crate::extshm::ShmSendHandle>,
 }
@@ -416,11 +415,8 @@ impl<'a> ReplyMeta<'a> {
 /// result. A void seam could only count the refusal on the responder, where
 /// the handler that made the mistake never looked.
 ///
-/// The bound-keyexpr methods ([`ReplyOut::reply`], [`ReplyOut::reply_del`],
-/// `ReplyOut::reply_del_sourced`) and [`ReplyOut::reply_err`] stay `()`:
-/// they stage under the query's own keyexpr, or under none, so no refusal is
-/// representable there and a `Result` would claim a failure mode they do not
-/// have.
+/// An answer under the query's own key, or an Err answer, is never refused for its key, as
+/// it always intersects the query's; it is refused only for room.
 ///
 /// Carries no strings, so it is the same type on the no-`alloc` MCU profile.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -457,6 +453,291 @@ impl core::fmt::Display for ReplyError {
     }
 }
 
+/// The body of an answer, borrowed: what [`AnswerParts::body`] carries and what a staged reply
+/// holds ([`crate::reply_stage::PartsKind`]). `#[non_exhaustive]`: whether a buffer of shared
+/// memory is a body is a feature of the build, so a match outside this crate names a wildcard.
+#[derive(Clone, Copy)]
+#[non_exhaustive]
+pub enum PartsBody<'a> {
+    /// A Put with these payload bytes.
+    Put(&'a [u8]),
+    /// A Del: no payload.
+    Del,
+    /// A Put whose payload is a buffer of shared memory, staged as the handle and
+    /// not as a copy of its bytes.
+    #[cfg(feature = "transport-shm")]
+    Shared(&'a crate::extshm::ShmSendHandle),
+}
+
+impl<'a> PartsBody<'a> {
+    /// The payload's bytes: a Put's, or those of its buffer of shared memory; `None` for a Del.
+    pub fn bytes(&self) -> Option<&'a [u8]> {
+        match *self {
+            Self::Put(payload) => Some(payload),
+            Self::Del => None,
+            #[cfg(feature = "transport-shm")]
+            Self::Shared(shared) => Some(shared.bytes()),
+        }
+    }
+}
+
+/// One answer to a query, every field borrowed: what [`ReplyOut::send`] stages, as zenoh-pico's
+/// `_z_send_reply` takes one reply whole.
+///
+/// A field that is `None` omits its wire arm. Each kind of answer a queryable gives has a
+/// constructor, named by what it carries; the metadata fields are those of the session machinery
+/// (`storage-profile`), so a build without it carries the key, the body and the attachment.
+/// `#[non_exhaustive]`: a caller builds one through a constructor, so a field added later breaks
+/// no caller.
+#[derive(Clone, Copy)]
+#[non_exhaustive]
+pub struct AnswerParts<'a> {
+    /// The key the answer is stamped with. `None` is the query's own, which needs no admission;
+    /// a key of the answerer's must intersect the query's unless the query carried `_anyke`
+    /// (the `reply ⊆ query` contract both references enforce), or it is refused with
+    /// [`ReplyError::KeyExprNotMatch`] and nothing is staged.
+    pub key: Option<&'a str>,
+    /// The Put payload, the Del, or a buffer of shared memory.
+    pub body: PartsBody<'a>,
+    /// Whether the responder's clock stamps the answer when it carries no timestamp of its own
+    /// (the `reply-auto-timestamp` policy). True for the plain answers; an answer that names its
+    /// metadata (an introspection reply, a reply a recovering subscriber orders by its own
+    /// metadata) is sent as named.
+    pub auto_stamp: bool,
+    /// An opaque side-band, the inner body's attachment ext.
+    pub attachment: Option<&'a [u8]>,
+    /// The value's encoding, the inner `MsgPut` E-flag. Put-only on the wire: a Del body
+    /// declares no encoding.
+    #[cfg(feature = "storage-profile")]
+    pub encoding: Option<crate::reply_stage::EncodingParts<'a>>,
+    /// The value's timestamp, the inner T-flag, on either arm.
+    #[cfg(feature = "storage-profile")]
+    pub timestamp: Option<crate::reply_stage::TimestampParts<'a>>,
+    /// The sample's `(zid, eid, sn)`, the inner body's source info ext, on either arm.
+    #[cfg(feature = "storage-profile")]
+    pub source_info: Option<&'a crate::sample::SourceInfo>,
+    /// A QoS of this answer's own, which overrides the query's; `None` inherits it.
+    #[cfg(feature = "storage-profile")]
+    pub qos: Option<crate::sample::QosLevel>,
+}
+
+impl<'a> AnswerParts<'a> {
+    /// The answer with `body` under `key` and no metadata.
+    const fn bare(key: Option<&'a str>, body: PartsBody<'a>, auto_stamp: bool) -> Self {
+        Self {
+            key,
+            body,
+            auto_stamp,
+            attachment: None,
+            #[cfg(feature = "storage-profile")]
+            encoding: None,
+            #[cfg(feature = "storage-profile")]
+            timestamp: None,
+            #[cfg(feature = "storage-profile")]
+            source_info: None,
+            #[cfg(feature = "storage-profile")]
+            qos: None,
+        }
+    }
+
+    /// A Put of `payload` under the query's own key.
+    pub const fn put(payload: &'a [u8]) -> Self {
+        Self::bare(None, PartsBody::Put(payload), true)
+    }
+
+    /// A Del under the query's own key.
+    pub const fn del() -> Self {
+        Self::bare(None, PartsBody::Del, true)
+    }
+
+    /// A Put of `payload` under the concrete `key`: what a queryable answering a wildcard query
+    /// gives for each key it holds, as zenoh's storage does per matching key.
+    pub const fn keyed(key: &'a str, payload: &'a [u8]) -> Self {
+        Self::bare(Some(key), PartsBody::Put(payload), true)
+    }
+
+    /// A Del under the concrete `key`: the retraction of one key in answer to a wildcard query.
+    pub const fn keyed_del(key: &'a str) -> Self {
+        Self::bare(Some(key), PartsBody::Del, true)
+    }
+
+    /// A Put under `key` typed by the encoding `packed_id` and `schema`, given as the parts a
+    /// replier holds without an owned hint. A build without the session machinery carries no
+    /// encoding and sends the Put alone.
+    pub fn keyed_encoded_parts(
+        key: &'a str,
+        payload: &'a [u8],
+        packed_id: u32,
+        schema: Option<&'a str>,
+    ) -> Self {
+        #[cfg(feature = "storage-profile")]
+        {
+            Self::keyed_encoded(
+                key,
+                payload,
+                Some(crate::reply_stage::EncodingParts {
+                    packed_id,
+                    schema: schema.map(str::as_bytes),
+                }),
+            )
+        }
+        #[cfg(not(feature = "storage-profile"))]
+        {
+            let _ = (packed_id, schema);
+            Self::bare(Some(key), PartsBody::Put(payload), false)
+        }
+    }
+
+    /// A Put under `key` typed by `encoding` and carrying no timestamp: a content-typed
+    /// introspection reply, as zenoh's admin space answers `application/json` unversioned.
+    #[cfg(feature = "storage-profile")]
+    pub const fn keyed_encoded(
+        key: &'a str,
+        payload: &'a [u8],
+        encoding: Option<crate::reply_stage::EncodingParts<'a>>,
+    ) -> Self {
+        Self {
+            encoding,
+            ..Self::bare(Some(key), PartsBody::Put(payload), false)
+        }
+    }
+
+    /// A Put under `key` carrying the value's `encoding` and `timestamp`: a stored version
+    /// answered as it was stored, as zenoh's storage replies
+    /// `q.reply(key, payload).encoding(..).timestamp(..)`.
+    #[cfg(feature = "storage-profile")]
+    pub const fn keyed_stamped(
+        key: &'a str,
+        payload: &'a [u8],
+        encoding: Option<crate::reply_stage::EncodingParts<'a>>,
+        timestamp: crate::reply_stage::TimestampParts<'a>,
+    ) -> Self {
+        Self {
+            encoding,
+            timestamp: Some(timestamp),
+            ..Self::bare(Some(key), PartsBody::Put(payload), false)
+        }
+    }
+
+    /// A Put under `key` carrying `attachment` and the value's `encoding`: a storage aligner's
+    /// answer, whose own record rides the attachment. A metadata-only answer has an empty
+    /// `payload`.
+    #[cfg(feature = "storage-profile")]
+    pub const fn keyed_attached(
+        key: &'a str,
+        payload: &'a [u8],
+        encoding: Option<crate::reply_stage::EncodingParts<'a>>,
+        attachment: &'a [u8],
+    ) -> Self {
+        Self {
+            encoding,
+            attachment: Some(attachment),
+            ..Self::bare(Some(key), PartsBody::Put(payload), false)
+        }
+    }
+
+    /// A Put under `key` carrying the value's `encoding`, `timestamp` and the sample's
+    /// `source_info`: a recovery reply, which the subscriber re-keys and reorders by the source.
+    #[cfg(feature = "storage-profile")]
+    pub const fn keyed_sourced(
+        key: &'a str,
+        payload: &'a [u8],
+        encoding: Option<crate::reply_stage::EncodingParts<'a>>,
+        timestamp: crate::reply_stage::TimestampParts<'a>,
+        source_info: Option<&'a crate::sample::SourceInfo>,
+    ) -> Self {
+        Self {
+            encoding,
+            timestamp: Some(timestamp),
+            source_info,
+            ..Self::bare(Some(key), PartsBody::Put(payload), false)
+        }
+    }
+
+    /// A Del under the query's own key carrying the sample's `source_info` and no timestamp.
+    #[cfg(feature = "storage-profile")]
+    pub const fn del_sourced(source_info: Option<&'a crate::sample::SourceInfo>) -> Self {
+        Self {
+            source_info,
+            ..Self::bare(None, PartsBody::Del, false)
+        }
+    }
+
+    /// A Del under `key` carrying the sample's `timestamp` and `source_info`: a recovery reply
+    /// of a cached delete, which replayed as a Put would bring the key back.
+    #[cfg(feature = "storage-profile")]
+    pub const fn keyed_del_sourced(
+        key: &'a str,
+        timestamp: crate::reply_stage::TimestampParts<'a>,
+        source_info: Option<&'a crate::sample::SourceInfo>,
+    ) -> Self {
+        Self {
+            timestamp: Some(timestamp),
+            source_info,
+            ..Self::bare(Some(key), PartsBody::Del, false)
+        }
+    }
+
+    /// A Put under `key` carrying whatever `meta` holds: its encoding, timestamp, source info,
+    /// attachment and QoS, and the payload as the buffer of shared memory `meta` names, when it
+    /// names one.
+    #[cfg(feature = "alloc")]
+    pub fn keyed_meta(key: &'a str, payload: &'a [u8], meta: ReplyMeta<'a>) -> Self {
+        // A payload that is a buffer of shared memory is staged as the buffer: the copy of its
+        // bytes is what the descriptor exists to avoid.
+        #[cfg(feature = "transport-shm")]
+        let body = match meta.shared {
+            Some(shared) => PartsBody::Shared(shared),
+            None => PartsBody::Put(payload),
+        };
+        #[cfg(not(feature = "transport-shm"))]
+        let body = PartsBody::Put(payload);
+        Self {
+            encoding: meta.encoding,
+            timestamp: meta.timestamp.map(crate::reply_stage::TimestampParts::of),
+            source_info: meta.source_info,
+            attachment: meta.attachment,
+            qos: meta.qos,
+            ..Self::bare(Some(key), body, false)
+        }
+    }
+
+    /// A Del under `key` carrying what of `meta` a Del body holds: its timestamp, source info,
+    /// attachment and QoS. The encoding is not staged, as a Del body declares none (zenoh-pico's
+    /// `_z_push_body_encode` reads it only for a Put); zenoh's `Del` declares the attachment.
+    #[cfg(feature = "alloc")]
+    pub fn keyed_del_meta(key: &'a str, meta: ReplyMeta<'a>) -> Self {
+        Self {
+            timestamp: meta.timestamp.map(crate::reply_stage::TimestampParts::of),
+            source_info: meta.source_info,
+            attachment: meta.attachment,
+            qos: meta.qos,
+            ..Self::bare(Some(key), PartsBody::Del, false)
+        }
+    }
+}
+
+/// One Err answer to a query, borrowed: what [`ReplyOut::send_err`] stages, as zenoh-pico's
+/// `_z_send_reply_err` takes one. It is staged under the query's own key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ErrParts<'a> {
+    /// The error body's encoding id and schema, if it names one.
+    pub encoding: Option<(u32, Option<&'a [u8]>)>,
+    /// The error payload.
+    pub payload: &'a [u8],
+}
+
+impl<'a> ErrParts<'a> {
+    /// An error of `payload`, typed by `encoding_id` and `schema` when it names an id; a schema
+    /// without an id names nothing.
+    pub fn new(encoding_id: Option<u32>, schema: Option<&'a [u8]>, payload: &'a [u8]) -> Self {
+        Self {
+            encoding: encoding_id.map(|id| (id, schema)),
+            payload,
+        }
+    }
+}
+
 /// Outbound emit contract a [`QuerySink`] writes replies through. The
 /// output half of the §3-a queryable seam, injected as `&mut dyn
 /// ReplyOut` so the no-`alloc` MCU handler stays decoupled from the
@@ -464,381 +745,30 @@ impl core::fmt::Display for ReplyError {
 /// concrete `crate::query::QueryResponder` (the reply accumulator)
 /// `impl`s it on the wire-dispatch path.
 ///
-/// The emit surface mirrors `QueryResponder`'s reply-staging methods.
-/// `reply` / `reply_del` / `reply_err` accumulate per-call reply records;
-/// `with_responder` / `clear_responder` set the responder identity
-/// stamped onto every subsequent emit, and [`Self::responder`] reads it
-/// back. [`Self::reply_err`] stays in the contract unconditionally
-/// (signature stability); a build without the Err-reply feature lowers
-/// the concrete impl to a no-op rather than dropping the method.
+/// An answer is staged by [`Self::send`] and an Err answer by [`Self::send_err`], each taking
+/// the answer whole as zenoh-pico's `_z_send_reply` and `_z_send_reply_err` do;
+/// `with_responder` / `clear_responder` set the responder identity stamped onto every
+/// subsequent answer, and [`Self::responder`] reads it back. [`Self::send_err`] stays in the
+/// contract unconditionally; a build without the Err-reply feature stages nothing for it.
+///
+/// Each kind of answer is a constructor of [`AnswerParts`] (`AnswerParts::keyed`,
+/// `AnswerParts::keyed_stamped`, ...), so the contract grows by a field and not by a method when an
+/// answer carries something new.
 pub trait ReplyOut {
-    /// Emit a Put-form data reply with the given payload bytes.
-    ///
-    /// Infallible in signature, and on the growable backing with no quota stated in
-    /// fact. A reply the session cannot hold, on the fixed backing or past the quota
-    /// its creator stated, is refused and COUNTED (see [`ReplyError::PayloadTooLarge`]
-    /// and [`ReplyError::StagingFull`]); a handler that has to know calls
-    /// [`Self::try_reply`], which hands the refusal back.
-    fn reply(&mut self, payload: &[u8]);
-    /// [`Self::reply`] that says whether the reply was staged. The default stages
-    /// through [`Self::reply`] and answers `Ok`, which is the truth for a sink that
-    /// refuses nothing.
-    fn try_reply(&mut self, payload: &[u8]) -> Result<(), ReplyError> {
-        self.reply(payload);
-        Ok(())
-    }
-    /// [`Self::reply_del`] that says whether the reply was staged; see
-    /// [`Self::try_reply`].
-    fn try_reply_del(&mut self) -> Result<(), ReplyError> {
-        self.reply_del();
-        Ok(())
-    }
-    /// Emit a Put-form data reply stamped with an explicit, concrete reply
-    /// keyexpr instead of the query keyexpr the responder is bound to. The
-    /// faithful shape for a queryable that answers a WILDCARD query with
-    /// several concrete stored keys (a storage's wildcard get): each reply
-    /// must carry its OWN key, not the wildcard the querier asked under.
-    /// The reply keyexpr must intersect the query's unless the query opted
-    /// out with `_anyke` — the `reply ⊆ query` contract both references
-    /// enforce at the responder. An impl that enforces it returns
-    /// [`ReplyError::KeyExprNotMatch`] and stages nothing, and every keyed
-    /// method below carries the same `Result` for the same reason.
-    ///
-    /// Default impl falls back to [`Self::reply`] (the responder's bound
-    /// keyexpr), so impls that predate per-key replies stay valid and a
-    /// single-key (exact) reply is unaffected — the override matters only
-    /// when the reply keyexpr differs from the query keyexpr. It refuses
-    /// nothing, because it never stages under `keyexpr`.
-    fn reply_keyed(&mut self, keyexpr: &str, payload: &[u8]) -> Result<(), ReplyError> {
-        let _ = keyexpr;
-        self.reply(payload);
-        Ok(())
-    }
-    /// Emit a Put-form reply carrying the FULL stored-value metadata: an
-    /// explicit concrete `keyexpr`, the value `payload`, its `encoding` (the
-    /// inner `MsgPut` E-flag), and its `timestamp` (the T-flag). The
-    /// faithful per-version reply shape a storage needs — zenoh's
-    /// `q.reply(key, payload).encoding(entry.encoding).timestamp(entry.timestamp)`
-    /// (`storages_mgt/service.rs:575-577`): each version replies under its
-    /// own key carrying the encoding to render it AND the timestamp to order
-    /// it, so a querier gets back the value exactly as stored.
-    ///
-    /// Default impl falls back to [`Self::reply_keyed`] (dropping the
-    /// encoding + timestamp), so impls that predate per-version metadata
-    /// stay valid — a build without `pubsub-encoding` / `pubsub-timestamp`
-    /// (or a sink that does not carry them) simply omits those flags.
-    /// `alloc`-gated: the [`crate::sample::EncodingHint`] /
-    /// [`crate::sample::TimestampHint`] types live in the `alloc`-gated
-    /// `sample` module (mirrors `QueryView::source_info`).
-    #[cfg(feature = "alloc")]
-    fn reply_keyed_stamped(
-        &mut self,
-        keyexpr: &str,
-        payload: &[u8],
-        encoding: Option<&crate::sample::EncodingHint>,
-        timestamp: &crate::sample::TimestampHint,
-    ) -> Result<(), ReplyError> {
-        let _ = (encoding, timestamp);
-        self.reply_keyed(keyexpr, payload)
-    }
-    /// Emit a Put-form reply under an explicit concrete `keyexpr` carrying a
-    /// value `encoding` (the inner `MsgPut` E-flag) but NO timestamp and NO
-    /// attachment — the faithful shape a content-typed introspection reply
-    /// needs: the admin space replies `local_data` under `@/<zid>/<whatami>`
-    /// as `application/json` with no version stamp (zenoh
-    /// `q.reply(key, payload).encoding(APPLICATION_JSON)`,
-    /// `net/runtime/adminspace.rs:697-700`). The querier learns the content
-    /// type without a timestamp the value does not carry.
-    ///
-    /// Default impl falls back to [`Self::reply_keyed`] (dropping the
-    /// encoding), so impls that predate this seam stay valid. `alloc`-gated
-    /// (the [`crate::sample::EncodingHint`] lives in the `alloc`-gated
-    /// `sample` module), mirroring [`Self::reply_keyed_stamped`].
-    #[cfg(feature = "alloc")]
-    fn reply_keyed_encoded(
-        &mut self,
-        keyexpr: &str,
-        payload: &[u8],
-        encoding: Option<&crate::sample::EncodingHint>,
-    ) -> Result<(), ReplyError> {
-        let _ = encoding;
-        self.reply_keyed(keyexpr, payload)
-    }
-    /// [`Self::reply_keyed_encoded`] with the encoding given as borrowed PARTS, the
-    /// wire `packed_id` and the optional schema, instead of an owned
-    /// [`crate::sample::EncodingHint`] (whose schema is a `String`).
-    ///
-    /// The seam a replier uses when it has an encoding and no hint to lend, and
-    /// must not allocate to make one: the admin space replies in three media types,
-    /// one of which carries a schema, and builds none of them as an owned hint. The
-    /// default builds the hint (allocating only when there is a schema) and calls
-    /// [`Self::reply_keyed_encoded`], so every sink that implements that arm takes
-    /// this one with its meaning; a sink that can stage the parts without an owned
-    /// hint overrides it.
-    ///
-    /// Without `alloc` there is no owned hint to build, so the default falls back to
-    /// [`Self::reply_keyed`] and drops the encoding, as every arm of this family does
-    /// for a sink that does not carry the metadata; the one sink a build without a heap
-    /// has, the query responder over the stage, overrides it.
-    #[cfg(feature = "alloc")]
-    fn reply_keyed_encoded_parts(
-        &mut self,
-        keyexpr: &str,
-        payload: &[u8],
-        packed_id: u32,
-        schema: Option<&str>,
-    ) -> Result<(), ReplyError> {
-        let hint = crate::sample::EncodingHint {
-            packed_id,
-            schema: schema.map(|s| s.as_bytes().to_vec()),
-        };
-        self.reply_keyed_encoded(keyexpr, payload, Some(&hint))
-    }
-    #[cfg(not(feature = "alloc"))]
-    fn reply_keyed_encoded_parts(
-        &mut self,
-        keyexpr: &str,
-        payload: &[u8],
-        packed_id: u32,
-        schema: Option<&str>,
-    ) -> Result<(), ReplyError> {
-        let _ = (packed_id, schema);
-        self.reply_keyed(keyexpr, payload)
-    }
-    /// Emit a Put-form reply carrying an opaque `attachment` side-band (and
-    /// an optional value `encoding`) under an explicit concrete `keyexpr`.
-    /// The faithful shape a storage **aligner** answers a query with: the
-    /// serialized `AlignmentReply` rides the reply attachment (the inner
-    /// `MsgPut` body ext id 0x03 — the same Put-body attachment mechanism a
-    /// pubsub Put uses, since a Reply body IS a Put push-body) while the
-    /// stored value, if any, rides the `payload` (+ its `encoding`). A
-    /// metadata-only reply passes an empty `payload` (an empty-payload Put),
-    /// as the attachment is Put-only. zenoh
-    /// `q.reply(key, value).encoding(enc).attachment(bincode(reply))`
-    /// (`replication/core/aligner_query.rs:340-358`).
-    ///
-    /// Default impl falls back to [`Self::reply_keyed`] (dropping the
-    /// encoding + attachment), so impls that predate the attachment seam stay
-    /// valid — a build without `pubsub-attachment` (or a sink that does not
-    /// carry it) simply omits the body ext. `alloc`-gated (the
-    /// [`crate::sample::EncodingHint`] type lives in the `alloc`-gated
-    /// `sample` module), mirroring [`Self::reply_keyed_stamped`].
-    #[cfg(feature = "alloc")]
-    fn reply_keyed_attached(
-        &mut self,
-        keyexpr: &str,
-        payload: &[u8],
-        encoding: Option<&crate::sample::EncodingHint>,
-        attachment: &[u8],
-    ) -> Result<(), ReplyError> {
-        let _ = (encoding, attachment);
-        self.reply_keyed(keyexpr, payload)
-    }
-    /// Emit a Put-form reply carrying the full recovery metadata: an
-    /// explicit concrete `keyexpr`, the value `payload`, an optional value
-    /// `encoding` (the inner `MsgPut` E-flag), the value `timestamp` (the
-    /// T-flag), AND the sample's `source_info` (the inner-body source_info
-    /// ext id 0x01). The faithful shape an `ext-pubsub-advanced-cache`
-    /// recovery reply needs: each retransmitted sample replies under its
-    /// own key carrying the `(zid, eid, sn)` the subscriber re-keys /
-    /// reorders it by — zenoh replies the cached `Sample` whole, so its
-    /// `SourceInfo` rides back (zenoh-ext advanced_cache.rs:209-346).
-    ///
-    /// Default impl falls back to [`Self::reply_keyed_stamped`] (dropping
-    /// the source_info), so impls that predate the recovery seam stay valid
-    /// — a build without `reply-source-info` (or a sink that does not carry
-    /// it) simply omits the body source_info ext. `alloc`-gated (the
-    /// [`crate::sample::SourceInfo`] type lives in the `alloc`-gated
-    /// `sample` module), mirroring [`Self::reply_keyed_stamped`].
-    #[cfg(feature = "alloc")]
-    fn reply_keyed_sourced(
-        &mut self,
-        keyexpr: &str,
-        payload: &[u8],
-        encoding: Option<&crate::sample::EncodingHint>,
-        timestamp: &crate::sample::TimestampHint,
-        source_info: Option<&crate::sample::SourceInfo>,
-    ) -> Result<(), ReplyError> {
-        let _ = source_info;
-        self.reply_keyed_stamped(keyexpr, payload, encoding, timestamp)
-    }
-    /// Emit a Del-form reply carrying the sample's `source_info` (the
-    /// inner-body source_info ext id 0x01) — the Del-arm mirror of
-    /// [`Self::reply_keyed_sourced`]. A Del body shares the push-body
-    /// `_commons` with a Put, so source_info rides a Del reply exactly as it
-    /// rides a Put reply (the codec emits the same `ENC_ZBUF | 0x01` ext on
-    /// whichever inner arm survives). Replies under the responder's bound
-    /// keyexpr (like [`Self::reply_del`]) — the faithful shape an
-    /// `ext-pubsub-advanced-cache` recovery reply needs when the retransmitted
-    /// sample is a Delete: the Del reply carries the `(zid, eid, sn)` the
-    /// subscriber re-keys / reorders it by.
-    ///
-    /// Default impl falls back to [`Self::reply_del`] (dropping the
-    /// source_info), so impls that predate this seam stay valid — a build
-    /// without `reply-source-info` (or a sink that does not carry it) simply
-    /// omits the body source_info ext. `alloc`-gated (the
-    /// [`crate::sample::SourceInfo`] type lives in the `alloc`-gated `sample`
-    /// module), mirroring [`Self::reply_keyed_sourced`].
-    #[cfg(feature = "alloc")]
-    fn reply_del_sourced(&mut self, source_info: Option<&crate::sample::SourceInfo>) {
-        let _ = source_info;
-        self.reply_del();
-    }
-    /// Emit a Del-form reply under an explicit concrete `keyexpr` carrying the
-    /// sample's `timestamp` (the inner `MsgDel` T-flag) AND its `source_info`
-    /// (the inner-body source_info ext id 0x01) — the Del-arm mirror of
-    /// [`Self::reply_keyed_sourced`], and the full-metadata form
-    /// [`Self::reply_del_sourced`] could not express because it can only ever
-    /// reply under the responder's BOUND keyexpr and stamps no timestamp.
-    ///
-    /// This is what an `ext-pubsub-advanced-cache` recovery reply needs when the
-    /// retransmitted sample is a DELETE: zenoh replies the cached `Sample`
-    /// whole, so a cached Del comes back as a Del under its own concrete key,
-    /// carrying the `(zid, eid, sn)` the subscriber re-keys / reorders it by and
-    /// the timestamp it versions it by. Without this seam the cache can only
-    /// replay a Del as a Put, which RESURRECTS a deleted key on the recovering
-    /// subscriber — which is why deletes were left out of the ring entirely
-    /// before it existed.
-    ///
-    /// Default impl falls back to [`Self::reply_keyed_del`] (dropping the
-    /// timestamp + source_info), so impls that predate this seam stay valid — a
-    /// build without `reply-source-info` / `pubsub-timestamp` (or a sink that
-    /// does not carry them) simply omits those wire arms. `alloc`-gated (the
-    /// [`crate::sample::TimestampHint`] / [`crate::sample::SourceInfo`] types
-    /// live in the `alloc`-gated `sample` module), mirroring
-    /// [`Self::reply_keyed_sourced`].
-    #[cfg(feature = "alloc")]
-    fn reply_keyed_del_sourced(
-        &mut self,
-        keyexpr: &str,
-        timestamp: &crate::sample::TimestampHint,
-        source_info: Option<&crate::sample::SourceInfo>,
-    ) -> Result<(), ReplyError> {
-        let _ = (timestamp, source_info);
-        self.reply_keyed_del(keyexpr)
-    }
-    /// R311y562 — emit a Put-form reply under an explicit concrete `keyexpr`
-    /// carrying WHATEVER metadata [`ReplyMeta`] holds: encoding, timestamp,
-    /// source_info and attachment, in any combination. The arm the
-    /// per-combination family above could not express, and the one a caller
-    /// that receives its metadata as an options STRUCT needs — the pico ABI's
-    /// `z_query_reply` and the advanced cache's recovery replay both hold all
-    /// four at once.
-    ///
-    /// The default impl chains to the richest per-combination arm that can
-    /// carry what `meta` actually holds, so impls predating this seam stay
-    /// valid. Each fallback drops only what the older arm has no slot for:
-    /// with a timestamp present the chain routes through
-    /// [`Self::reply_keyed_sourced`] (dropping the attachment, which no arm
-    /// below carries alongside a timestamp), without one through
-    /// [`Self::reply_keyed_attached`] / [`Self::reply_keyed_encoded`] (dropping
-    /// the source_info, which no timestamp-less arm carries). An impl that
-    /// wants all four — `crate::query::QueryResponder` does — overrides this.
-    ///
-    /// R2596 — the same is now true of [`ReplyMeta::qos`], and for the same
-    /// structural reason: every arm this default can chain to stages the
-    /// QUERY's QoS, so an override reaching this fallback is DROPPED rather
-    /// than applied. `QueryResponder` overrides this method and honours it;
-    /// an impl that does not must not advertise the override to its callers.
-    #[cfg(feature = "alloc")]
-    fn reply_keyed_meta(
-        &mut self,
-        keyexpr: &str,
-        payload: &[u8],
-        meta: ReplyMeta<'_>,
-    ) -> Result<(), ReplyError> {
-        // The older arms take an owned hint; a sink that stages the encoding where it lies
-        // overrides this, as `QueryResponder` does.
-        let hint = meta.encoding.map(crate::sample::EncodingRef::to_hint);
-        let encoding = hint.as_ref();
-        match (meta.timestamp, meta.attachment) {
-            (Some(ts), _) => {
-                self.reply_keyed_sourced(keyexpr, payload, encoding, ts, meta.source_info)
-            }
-            (None, Some(att)) => self.reply_keyed_attached(keyexpr, payload, encoding, att),
-            (None, None) => self.reply_keyed_encoded(keyexpr, payload, encoding),
-        }
-    }
-    /// R311y562 — the Del-arm mirror of [`Self::reply_keyed_meta`]: emit a
-    /// Del-form reply under an explicit concrete `keyexpr` carrying the
-    /// metadata a DEL body can actually hold.
-    ///
-    /// [`ReplyMeta::encoding`] is ignored here, and that is wire-faithful
-    /// rather than a gap: `_z_push_body_encode` reads the encoding only inside
-    /// the `_is_put` branch
-    /// (`vendor/zenoh-pico/src/protocol/codec/message.c:269-276`) and zenoh's
-    /// `Del` declares no encoding field, so a Del body emits none even when the
-    /// caller's `z_query_reply_del_options_t` supplied one. The timestamp and
-    /// source_info DO ride a Del (`_Z_FLAG_Z_D_T`; `has_source_info` precedes
-    /// the `_is_put` split).
-    ///
-    /// R311y769 — [`ReplyMeta::attachment`] is NO LONGER ignored by the
-    /// implementation this seam exists for. The prose here used to justify
-    /// dropping it with pico's `has_attachment = _is_put && ..`
-    /// (`message.c:263`), which is pico's EMIT rule and not the protocol:
-    /// zenoh's `Del` declares `ext_attachment` at its own ext id
-    /// (`zenoh-protocol/src/zenoh/del.rs:47,60`), and
-    /// `QueryResponder::send_reply_keyed_del_meta` — the impl every
-    /// production path routes through — now stages it.
-    ///
-    /// R311y771 — that name is a CODE SPAN and not a link on purpose:
-    /// `QueryResponder` lives behind `query-queryable`, which this trait does
-    /// not require, so an intra-doc link to it is unresolved in every subset
-    /// without that feature (Layer C1bz measured it as the one broken link
-    /// R311y769 added). A link that resolves in some feature subsets and not
-    /// others is a gate that fires on a build nobody ran.
-    ///
-    /// THE DEFAULT BELOW STILL DROPS IT, and cannot do otherwise: it chains to
-    /// [`Self::reply_keyed_del_sourced`] / [`Self::reply_keyed_del`], neither of
-    /// which has a parameter to carry an attachment. An impl that wants the
-    /// attachment must override this method rather than inherit the fallback —
-    /// which is what `QueryResponder` does.
-    ///
-    /// R2596 — [`ReplyMeta::qos`] is dropped by this fallback too, and for the
-    /// same reason: neither arm it chains to carries a QoS, so they stage the
-    /// QUERY's. `QueryResponder` overrides this method and honours the
-    /// override; the Del arm of an advanced cache's reply depends on it.
-    #[cfg(feature = "alloc")]
-    fn reply_keyed_del_meta(
-        &mut self,
-        keyexpr: &str,
-        meta: ReplyMeta<'_>,
-    ) -> Result<(), ReplyError> {
-        match meta.timestamp {
-            Some(ts) => self.reply_keyed_del_sourced(keyexpr, ts, meta.source_info),
-            None => self.reply_keyed_del(keyexpr),
-        }
-    }
-    /// Emit a Del-form reply (the queryable signals deletion at the
-    /// keyexpr).
-    fn reply_del(&mut self);
-    /// R311y294 — emit a Del-form reply under an explicit, concrete reply
-    /// keyexpr instead of the responder's bound one. The Del-arm mirror of
-    /// [`Self::reply_keyed`], and needed for the same reason: a queryable
-    /// answering a WILDCARD query must retract each CONCRETE key, not the
-    /// pattern it was asked under.
-    ///
-    /// Default impl falls back to [`Self::reply_del`] (the bound keyexpr), so
-    /// impls that predate this seam stay valid and a single-key (exact) Del is
-    /// unaffected — the override matters only when the reply keyexpr differs
-    /// from the query keyexpr. Ungated, mirroring [`Self::reply_keyed`]: it adds
-    /// no wire arm the Del path did not already have.
-    fn reply_keyed_del(&mut self, keyexpr: &str) -> Result<(), ReplyError> {
-        let _ = keyexpr;
-        self.reply_del();
-        Ok(())
-    }
-    /// Emit an Err-form reply carrying an optional encoding id + schema, the schema as
-    /// the bytes the wire carries.
-    fn reply_err(&mut self, encoding_id: Option<u32>, schema: Option<&[u8]>, payload: &[u8]);
+    /// Stage the answer `parts` describe. Refused, with nothing staged, when its key is outside
+    /// the query's ([`ReplyError::KeyExprNotMatch`]), when the session cannot hold it
+    /// ([`ReplyError::PayloadTooLarge`], [`ReplyError::StagingFull`], counted where the
+    /// session counts them).
+    fn send(&mut self, parts: AnswerParts<'_>) -> Result<(), ReplyError>;
+    /// Stage the Err answer `parts` describe, under the query's own key. Refused as
+    /// [`Self::send`] is for room.
+    fn send_err(&mut self, parts: ErrParts<'_>) -> Result<(), ReplyError>;
     /// Attach a responder identity (`zid` + entity id) to every
-    /// subsequent [`Self::reply`] / [`Self::reply_del`] /
-    /// [`Self::reply_err`] call.
+    /// subsequent answer.
     fn with_responder(&mut self, zid: &[u8], eid: u32);
-    /// Give every subsequent [`Self::reply`] / [`Self::reply_del`] / [`Self::reply_err`] the
-    /// timestamp stack `stack` (extension `0x7` of its Response): the stack of the query this
-    /// answers and the interception of the node that replies. A sink that carries none ignores
-    /// it, which is the default.
+    /// Give every subsequent answer the timestamp stack `stack` (extension `0x7` of its
+    /// Response): the stack of the query this answers and the interception of the node that
+    /// replies. A sink that carries none ignores it, which is the default.
     #[cfg(feature = "pubsub-ts-stack")]
     fn with_ts_stack(&mut self, _stack: &crate::ts_stack::TsStack) {}
     /// Clear the responder identity set via [`Self::with_responder`].
@@ -1086,6 +1016,7 @@ mod tests {
         dels: u32,
         errs: u32,
         last_len: usize,
+        last_key_len: Option<usize>,
         zid_buf: [u8; 16],
         zid_len: usize,
         eid: u32,
@@ -1093,16 +1024,21 @@ mod tests {
     }
 
     impl ReplyOut for CountingReplyOut {
-        fn reply(&mut self, payload: &[u8]) {
-            self.replies += 1;
-            self.last_len = payload.len();
+        fn send(&mut self, parts: AnswerParts<'_>) -> Result<(), ReplyError> {
+            match parts.body.bytes() {
+                Some(payload) => {
+                    self.replies += 1;
+                    self.last_len = payload.len();
+                }
+                None => self.dels += 1,
+            }
+            self.last_key_len = parts.key.map(str::len);
+            Ok(())
         }
-        fn reply_del(&mut self) {
-            self.dels += 1;
-        }
-        fn reply_err(&mut self, _encoding_id: Option<u32>, _schema: Option<&[u8]>, payload: &[u8]) {
+        fn send_err(&mut self, parts: ErrParts<'_>) -> Result<(), ReplyError> {
             self.errs += 1;
-            self.last_len = payload.len();
+            self.last_len = parts.payload.len();
+            Ok(())
         }
         fn with_responder(&mut self, zid: &[u8], eid: u32) {
             let n = zid.len().min(self.zid_buf.len());
@@ -1142,7 +1078,7 @@ mod tests {
             self.last_key_len = query.keyexpr().len();
             self.last_rid = query.rid();
             self.last_param_len = query.parameters().map(|p| p.len());
-            out.reply(b"ok");
+            let _ = out.send(AnswerParts::put(b"ok"));
         }
     }
 
@@ -1260,7 +1196,7 @@ mod tests {
                 // The fields themselves, which only a sink handed the concrete view can read.
                 self.key_len = query.keyexpr.len();
                 self.rid = query.rid;
-                out.reply(b"typed");
+                let _ = out.send(AnswerParts::put(b"typed"));
             }
         }
         let view = BorrowedQuery {
@@ -1291,17 +1227,186 @@ mod tests {
         assert_eq!((out.replies, out.last_len), (2, 2), "`ok` went out");
     }
 
+    /// A former shape reaches an implementation that writes only `send` as the answer it named,
+    /// key included.
     #[test]
-    fn default_reply_keyed_falls_back_to_reply() {
-        // CountingReplyOut does NOT override reply_keyed, so the trait
-        // default must route it to reply() (the responder's bound keyexpr).
-        // An impl that predates per-key replies keeps working unchanged.
-        // The fallback stages under the bound keyexpr, so it has nothing to
-        // refuse: it answers Ok.
+    fn a_keyed_answer_reaches_a_sink_that_writes_only_send_with_its_key() {
         let mut out = CountingReplyOut::default();
-        assert_eq!(out.reply_keyed("demo/a", b"value"), Ok(()));
-        assert_eq!(out.replies, 1, "default reply_keyed routes to reply()");
-        assert_eq!(out.last_len, 5);
+        assert_eq!(out.send(AnswerParts::keyed("demo/a", b"value")), Ok(()));
+        assert_eq!(
+            (out.replies, out.last_len, out.last_key_len),
+            (1, 5, Some(6))
+        );
+        let _ = out.send(AnswerParts::put(b"ab"));
+        assert_eq!(
+            (out.replies, out.last_len, out.last_key_len),
+            (2, 2, None),
+            "a plain answer is under the query's own key"
+        );
+        assert_eq!(out.send(AnswerParts::keyed_del("demo/b")), Ok(()));
+        assert_eq!((out.dels, out.last_key_len), (1, Some(6)));
+    }
+
+    /// Each plain answer is its constructor's key and body, and asks the responder's clock for a
+    /// stamp; an answer that names its encoding does not.
+    #[test]
+    fn each_plain_answer_is_its_key_and_body_and_asks_for_a_stamp() {
+        fn seen<'a>(parts: AnswerParts<'a>) -> (Option<&'a str>, Option<&'a [u8]>, bool) {
+            (parts.key, parts.body.bytes(), parts.auto_stamp)
+        }
+        assert_eq!(seen(AnswerParts::put(b"v")), (None, Some(&b"v"[..]), true));
+        assert_eq!(seen(AnswerParts::del()), (None, None, true));
+        assert_eq!(
+            seen(AnswerParts::keyed("k/a", b"v")),
+            (Some("k/a"), Some(&b"v"[..]), true)
+        );
+        assert_eq!(
+            seen(AnswerParts::keyed_del("k/a")),
+            (Some("k/a"), None, true)
+        );
+        assert_eq!(
+            seen(AnswerParts::keyed_encoded_parts("k/a", b"v", 7, None)),
+            (Some("k/a"), Some(&b"v"[..]), false)
+        );
+    }
+
+    /// Each answer that names metadata carries what its constructor names and nothing else, and
+    /// none asks for a stamp or overrides the query's QoS.
+    #[cfg(feature = "storage-profile")]
+    #[test]
+    fn an_answer_carries_the_metadata_its_constructor_names_and_no_other() {
+        use crate::reply_stage::{EncodingParts, TimestampParts};
+        type Meta<'a> = (
+            Option<EncodingParts<'a>>,
+            Option<TimestampParts<'a>>,
+            Option<(u32, u32)>,
+            Option<&'a [u8]>,
+        );
+        fn meta<'a>(parts: &AnswerParts<'a>) -> Meta<'a> {
+            assert!(
+                !parts.auto_stamp,
+                "an answer that names metadata is sent as named"
+            );
+            assert_eq!(parts.qos, None, "only a meta answer overrides the QoS");
+            (
+                parts.encoding,
+                parts.timestamp,
+                parts.source_info.map(|si| (si.eid, si.sn)),
+                parts.attachment,
+            )
+        }
+        let enc = EncodingParts {
+            packed_id: 9,
+            schema: Some(b"s"),
+        };
+        let ts = TimestampParts {
+            time: 5,
+            zid: &[1, 2],
+        };
+        let si = crate::sample::SourceInfo::of_padded([3; 16], 4, 6);
+        assert_eq!(
+            meta(&AnswerParts::keyed_encoded_parts("k", b"v", 9, Some("s"))),
+            (Some(enc), None, None, None)
+        );
+        assert_eq!(
+            meta(&AnswerParts::keyed_encoded("k", b"v", Some(enc))),
+            (Some(enc), None, None, None)
+        );
+        assert_eq!(
+            meta(&AnswerParts::keyed_stamped("k", b"v", Some(enc), ts)),
+            (Some(enc), Some(ts), None, None)
+        );
+        assert_eq!(
+            meta(&AnswerParts::keyed_attached("k", b"v", None, b"a")),
+            (None, None, None, Some(&b"a"[..]))
+        );
+        assert_eq!(
+            meta(&AnswerParts::keyed_sourced("k", b"v", None, ts, Some(&si))),
+            (None, Some(ts), Some((4, 6)), None)
+        );
+        assert_eq!(
+            meta(&AnswerParts::del_sourced(Some(&si))),
+            (None, None, Some((4, 6)), None)
+        );
+        assert_eq!(
+            meta(&AnswerParts::keyed_del_sourced("k", ts, Some(&si))),
+            (None, Some(ts), Some((4, 6)), None)
+        );
+        assert!(matches!(
+            AnswerParts::keyed_del_sourced("k", ts, None).body,
+            PartsBody::Del
+        ));
+    }
+
+    /// A meta answer carries every field its metadata holds, its QoS included; the Del of the same
+    /// metadata drops only the encoding, which a Del body declares none of.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn a_meta_answer_carries_its_metadata_and_its_del_drops_only_the_encoding() {
+        use crate::reply_stage::TimestampParts;
+        let enc = crate::sample::EncodingRef {
+            packed_id: 9,
+            schema: None,
+        };
+        let ts = crate::sample::TimestampHint::new(5, &[1, 2]).expect("a short id");
+        let qos = crate::sample::QosLevel::DEFAULT.with_express(true);
+        let meta = ReplyMeta::new()
+            .with_encoding(Some(enc))
+            .with_timestamp(Some(&ts))
+            .with_attachment(Some(b"a"))
+            .with_qos(Some(qos));
+        let stamp = TimestampParts {
+            time: 5,
+            zid: &[1, 2],
+        };
+        let put = AnswerParts::keyed_meta("k", b"v", meta);
+        assert!(matches!(put.body, PartsBody::Put(b"v")));
+        assert_eq!(
+            (
+                put.key,
+                put.encoding,
+                put.timestamp,
+                put.attachment,
+                put.qos
+            ),
+            (
+                Some("k"),
+                Some(enc),
+                Some(stamp),
+                Some(&b"a"[..]),
+                Some(qos)
+            )
+        );
+        let del = AnswerParts::keyed_del_meta("k", meta);
+        assert!(matches!(del.body, PartsBody::Del));
+        assert_eq!(
+            (
+                del.key,
+                del.encoding,
+                del.timestamp,
+                del.attachment,
+                del.qos
+            ),
+            (Some("k"), None, Some(stamp), Some(&b"a"[..]), Some(qos))
+        );
+        assert!(!put.auto_stamp && !del.auto_stamp);
+        // An owned hint reads as the same parts an answer carries.
+        let hint = enc.to_hint();
+        assert_eq!(crate::sample::EncodingRef::from(&hint), enc);
+        assert_eq!(TimestampParts::from(&ts), stamp);
+    }
+
+    /// An Err names an encoding only with its id, and reaches a sink that writes `send_err`.
+    #[test]
+    fn an_err_names_an_encoding_only_with_its_id() {
+        assert_eq!(
+            ErrParts::new(Some(3), Some(b"s"), b"e").encoding,
+            Some((3, Some(&b"s"[..])))
+        );
+        assert_eq!(ErrParts::new(None, Some(b"s"), b"e").encoding, None);
+        let mut out = CountingReplyOut::default();
+        assert_eq!(out.send_err(ErrParts::new(None, None, b"boom")), Ok(()));
+        assert_eq!((out.errs, out.last_len), (1, 4));
     }
 
     #[test]
@@ -1312,8 +1417,8 @@ mod tests {
         out.with_responder(b"node-7", 3);
         assert_eq!(out.responder(), Some((&b"node-7"[..], 3)));
 
-        out.reply_del();
-        out.reply_err(Some(1), Some(&b"text/plain"[..]), b"boom");
+        let _ = out.send(AnswerParts::del());
+        let _ = out.send_err(ErrParts::new(Some(1), Some(&b"text/plain"[..]), b"boom"));
         assert_eq!(out.dels, 1);
         assert_eq!(out.errs, 1);
         assert_eq!(out.last_len, 4);
@@ -1333,7 +1438,7 @@ mod tests {
         let seen_cb = Arc::clone(&seen);
         let mut sink = BoxedQuerySink::new(move |q: &dyn QueryView, out: &mut dyn ReplyOut| {
             seen_cb.lock().unwrap().push(q.keyexpr().to_string());
-            out.reply(b"r");
+            let _ = out.send(AnswerParts::put(b"r"));
         });
 
         let mut out = CountingReplyOut::default();

@@ -53,7 +53,7 @@
 //!
 //! An inbound `T_MID_FRAME` from a live peer is decoded
 //! (`parse_inbound`), admitted against that peer's per-channel SN gate
-//! ([`ingest_frame_by_src`](MulticastDispatcher::ingest_frame_by_src) — the
+//! ([`admit_member_head`](MulticastDispatcher::admit_member_head) — the
 //! §2.3 half-window rule, zenoh-pico `_z_multicast_handle_frame`), and its
 //! NetworkMessage batch (`parse_frame_payload`) is fanned to the caller's
 //! `on_event` observer callback as an
@@ -596,17 +596,16 @@ impl MulticastStatsRecorder for MulticastTransportStats {
         });
     }
 
-    /// A peer whose JOIN named a role this node does not recognize opens no
-    /// partition: upstream's decoder refuses that JOIN outright, so there is no
-    /// upstream partition to mirror, and its messages go uncounted as any
-    /// unadmitted sender's do.
+    /// A member that arrived opens its partition, under the role its JOIN stated.
     fn peer_arrived(
         &self,
         arrived: &wz_session_core::multicast_peer_arrived::MulticastPeerArrived,
     ) {
-        if let Some(whatami) = arrived.whatami {
-            self.with(|inner| inner.metrics.peer_joined(arrived.peer.as_slice(), whatami));
-        }
+        self.with(|inner| {
+            inner
+                .metrics
+                .peer_joined(arrived.peer.as_slice(), arrived.whatami)
+        });
     }
 
     fn peer_lost(&self, lost: &wz_session_core::multicast_peer_lost::MulticastPeerLost) {
@@ -2474,7 +2473,7 @@ impl McastGroupMembership {
                 .iter()
                 .map(|m| wz_admin::adminspace::AdminMulticastPeer {
                     peer_zid_hex: wz_session_core::zid_hex::zid_to_zenoh_hex(m.peer.as_slice()),
-                    whatami: m.whatami.map(|w| String::from(w.to_str())),
+                    whatami: String::from(m.whatami.to_str()),
                     group: Some(view.group.clone()),
                     links: vec![wz_admin::adminspace::AdminLink {
                         src: view.src.clone(),
@@ -3884,7 +3883,7 @@ mod tests {
             membership.admin_peers(),
             vec![AdminMulticastPeer {
                 peer_zid_hex: wz_session_core::zid_hex::zid_to_zenoh_hex(&peer),
-                whatami: Some("peer".to_string()),
+                whatami: "peer".to_string(),
                 group: Some(group.to_string()),
                 links: vec![AdminLink {
                     src: "udp/127.0.0.1:41000".to_string(),
@@ -3927,7 +3926,7 @@ mod tests {
         // A view with a member in it, then the join ends.
         membership.set_members(&[wz_session_core::multicast_dispatch::MulticastMember {
             peer: wz_session_core::multicast_peer_lost::MulticastPeerId::from_wire(&peer),
-            whatami: None,
+            whatami: wz_session_core::WhatAmI::Peer,
             locator: src(2),
         }]);
         assert_eq!(membership.members().len(), 1);
@@ -4273,7 +4272,7 @@ mod tests {
             next_sn_reliable: 0,
             next_sn_best_effort: 0,
             lease_ms: 5_000,
-            whatami: None,
+            whatami: wz_session_core::WhatAmI::Peer,
         };
         let member = |n: usize| {
             let n = u16::try_from(n).expect("a few members");
@@ -5668,7 +5667,9 @@ mod tests {
             app_half
                 .queryables
                 .register("demo/mc", |_query, responder| {
-                    responder.reply(b"reply-over-multicast");
+                    let _ = responder.send(wz_session_core::query_sink::AnswerParts::put(
+                        b"reply-over-multicast",
+                    ));
                 })
                 .expect("no quota is stated on this table")
         });
@@ -5780,7 +5781,9 @@ mod tests {
             app_half
                 .queryables
                 .register("demo/mc", |_query, responder| {
-                    responder.reply(b"reply-over-multicast");
+                    let _ = responder.send(wz_session_core::query_sink::AnswerParts::put(
+                        b"reply-over-multicast",
+                    ));
                 })
                 .expect("no quota is stated on this table")
         });

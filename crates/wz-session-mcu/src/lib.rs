@@ -71,7 +71,7 @@
 extern crate alloc;
 
 // Host tests: the shell's critical sections are the runtime's (`wz_runtime_coop::cs`),
-// which a test build without `host-lock` enters through `critical-section`, whose
+// which a test build without `single-context` enters through `critical-section`, whose
 // std implementation the dev-dependency supplies. A production `#![no_std]` build
 // never pulls std.
 #[cfg(test)]
@@ -249,6 +249,7 @@ pub mod admin_fixed;
 #[cfg(all(
     feature = "adminspace-core",
     feature = "adminspace-write",
+    feature = "held-sessions",
     not(feature = "session-slot")
 ))]
 pub mod admin_node;

@@ -278,7 +278,6 @@ fn a_datagram_of_two_frames_is_read_where_it_lies_without_a_heap() {
                 .remote_subscribers
                 .on_subscriber_declared_sink(CountDeclared)
         })
-        .ok()
         .expect("the observer is installed once");
     assert!(registered.is_ok(), "the declaration listener is registered");
 

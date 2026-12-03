@@ -4,10 +4,11 @@
 //! A host's lock, condition variable and threads over its own system calls, for a build without
 //! `std`.
 //!
-//! [`RawLock`] and [`RawCondvar`] are one 32-bit word each, made in a `const` context and movable
-//! while no thread holds or waits on them: what a `static` and a value that moves both need, and
-//! what a pthread object, which must not move once it has been used, is not. A thread that has to
-//! wait sleeps on the word itself, through the host's wait on an address (the futex of Linux and
+//! [`RawCondvar`] is one 32-bit word and [`RawLock`] two (its state, and the count a thread that
+//! finds it handed over waits on), made in a `const` context and movable while no thread holds or
+//! waits on them: what a `static` and a value that moves both need, and what a pthread object,
+//! which must not move once it has been used, is not. A thread that has to wait sleeps on a word
+//! of the lock's own, through the host's wait on an address (the futex of Linux and
 //! Android, the address wait of Apple's systems and of Windows), so a release wakes a thread that
 //! waits on that word and no other. Each word also says whether a thread waits on it, so a lock
 //! nobody waits for costs one atomic operation to take and one to give back, and no call of the
@@ -38,14 +39,18 @@
 //!
 //! A build of one thread (the `one-thread` feature) is a library every call of which comes from
 //! one thread at a time and which starts no thread of its own, as zenoh-pico's single-threaded
-//! build is. There [`RawLock`] is a flag read and written with loads and stores, a take of it
-//! while it is held waits on its own thread for good, as a host lock's take on its holder does,
-//! and a debug build fails there at once; [`RawCondvar`] has no other thread to notify it, so a
-//! notification does nothing and a timed wait sleeps out its deadline; and [`spawn_fn`] refuses
-//! every thread. The word and its layout are the same in both forms.
+//! build is. There the host's lock ([`HostLock`], which the typed forms take) is the [`Flag`]: read
+//! and written with loads and stores, a take of it while it is held waits on its own thread for
+//! good, as a host lock's take on its holder does, and a debug build fails there at once;
+//! [`RawCondvar`] has no other thread to notify it, so a notification does nothing and a timed wait
+//! sleeps out its deadline; and [`spawn_fn`] refuses every thread.
+//!
+//! A build for a target with no host (an image's, neither POSIX nor Windows) holds the raw lock's
+//! trait ([`RawMutex`]), the flag and the typed lock over a raw lock ([`in_place::Mutex`]) alone,
+//! made of `core`: the lock a build of one thread there takes is the same flag a host's build of
+//! one thread takes.
 
 #![no_std]
-#![cfg(any(unix, windows))]
 
 // Nothing here allocates: a lock and a condition variable are a word of their owner's, and a
 // thread's body lies in a record of a static pool.
@@ -53,10 +58,40 @@
 #[cfg(any(test, feature = "std"))]
 extern crate std;
 
+// The raw lock's trait and the body of a build of one thread need no host: they are what a build
+// with no host compiles, beside the typed lock over them (`in_place::Mutex`).
+mod raw;
+pub use raw::{ConstRawMutex, Flag, RawMutex};
+
+/// The lock the typed forms take by default ([`in_place::Mutex`]), the process's section and a
+/// condition variable's waits: on a POSIX or Windows host the word the host's waiters sleep on
+/// (`RawLock`); in a build of one thread, or a build with no host, which starts no thread and so
+/// has no other thread to keep out, the flag ([`Flag`]).
+pub type HostLock = host_lock::Body;
+
+// The build picks the host lock's body here, so that its public name is one item in every build and
+// `one-thread` swaps what it is rather than whether a caller can name it.
+mod host_lock {
+    #[cfg(all(any(unix, windows), not(feature = "one-thread")))]
+    pub(super) type Body = super::RawLock;
+    // With no host (an image) the flag, not the kernel's mutex (`wz_platform`'s `KernelLock`):
+    // the default lock is made by value (a face's place, `Mutex::new`), which a kernel's mutex is
+    // not, and an image reaches a face's place under one holder at a time, the runtime's one task
+    // or, in the threads form, the session's lock (`Confined<UnderCoreLock>`), so the flag marks
+    // the borrow and keeps no thread out.
+    #[cfg(any(feature = "one-thread", not(any(unix, windows))))]
+    pub(super) type Body = super::Flag;
+}
+
+#[cfg(any(unix, windows))]
 use core::cell::UnsafeCell;
+#[cfg(any(unix, windows))]
 use core::ffi::c_void;
+#[cfg(any(unix, windows))]
 use core::mem::MaybeUninit;
+#[cfg(any(unix, windows))]
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
+#[cfg(any(unix, windows))]
 use core::time::Duration;
 
 // Each host's wait and wake on a word are out of line (`#[inline(never)]` in its module): each is a
@@ -66,7 +101,7 @@ use core::time::Duration;
 mod unix;
 #[cfg(unix)]
 use unix as sys;
-#[cfg(any(windows, test))]
+#[cfg(any(windows, all(test, unix)))]
 mod counter;
 #[cfg(windows)]
 mod windows;
@@ -76,31 +111,38 @@ use windows as sys;
 /// The host's wall clock: the seconds and nanoseconds since the Unix epoch, `None` for a clock set
 /// before it. `CLOCK_REALTIME` on a POSIX host, the precise system time on Windows. Set by the
 /// host's administrator, so it may step; a deadline is on [`monotonic_ns`] instead.
+#[cfg(any(unix, windows))]
 pub fn wall_clock() -> Option<(u64, u32)> {
     sys::wall_clock()
 }
 
 /// The host's monotonic clock in nanoseconds: `CLOCK_MONOTONIC` on a POSIX host, the performance
 /// counter on Windows. It never steps back, and a date set on the host moves it not at all.
+#[cfg(any(unix, windows))]
 pub fn monotonic_ns() -> u64 {
     sys::monotonic_ns()
 }
 
 /// [`Parker`]'s word: no wake is kept and no thread waits.
+#[cfg(any(unix, windows))]
 const EMPTY: u32 = 0;
 /// [`Parker`]'s word: a wake came and no wait has taken it yet.
+#[cfg(any(unix, windows))]
 const NOTIFIED: u32 = 1;
 /// [`Parker`]'s word: its thread waits, so a wake must wake it.
+#[cfg(any(unix, windows))]
 const PARKED: u32 = u32::MAX;
 
 /// What a thread waits on until another wakes it: one word, made in a `const` context. A wake
 /// that comes before the wait is kept, so the wait that follows returns at once, as
 /// `std::thread::park` keeps an `unpark`. One thread waits on a parker, the one it is for, as on
 /// `std`'s; any thread wakes it.
+#[cfg(any(unix, windows))]
 pub struct Parker {
     state: AtomicU32,
 }
 
+#[cfg(any(unix, windows))]
 impl Parker {
     /// A parker no wake has reached.
     pub const fn new() -> Self {
@@ -143,44 +185,74 @@ impl Parker {
     }
 }
 
+#[cfg(any(unix, windows))]
 impl Default for Parker {
     fn default() -> Self {
         Self::new()
     }
 }
 
-/// [`RawLock`]'s word: no thread holds it.
+/// [`RawLock`]'s word: no thread holds it and none sleeps on it.
+#[cfg(any(unix, windows))]
 const UNLOCKED: u32 = 0;
-/// [`RawLock`]'s word: a thread holds it and none has waited for it since it was taken.
+/// [`RawLock`]'s word, its low bit: a thread holds the lock.
+#[cfg(any(unix, windows))]
 const LOCKED: u32 = 1;
-/// [`RawLock`]'s word: a thread holds it and another may be waiting, so the release wakes one.
-const CONTENDED: u32 = 2;
+/// [`RawLock`]'s word, its second bit: a release gave the lock to one of the threads asleep on
+/// it, and the first of them to wake holds it from then on.
+#[cfg(any(unix, windows))]
+const HANDED: u32 = 2;
+/// [`RawLock`]'s word, its third bit, set only beside [`HANDED`]: a thread that came while the
+/// lock was handed sleeps on the lock's `taken` count, so the sleeper's take wakes it there.
+#[cfg(any(unix, windows))]
+const AWAITED: u32 = 4;
+/// [`RawLock`]'s word: one thread asleep on it, counted in the bits above [`AWAITED`]. A word
+/// that counts one is held or handed, never free.
+#[cfg(any(unix, windows))]
+const SLEEPER: u32 = 8;
 /// How many times a lock held with nobody waiting is read again before the thread sleeps: a step
 /// under a lock ends sooner than a sleep and a wake, which are two calls of the system and a
 /// switch of threads.
+#[cfg(any(unix, windows))]
 const SPINS: u32 = 100;
 
 /// A lock of one word, not reentrant: a thread that holds it and takes it again waits for itself.
 ///
-/// The three-state lock of Drepper's "Futexes Are Tricky": a thread that finds it held spins a
-/// bounded while, as `std`'s futex lock does, then marks it contended and sleeps on the word, and only a release that finds the mark wakes a thread, one.
-/// A thread woken takes the lock marked contended again, since it cannot know whether another
-/// still waits: a wake too many is the price, never one too few.
+/// A thread that finds it held spins a bounded while, as `std`'s futex lock does, then counts
+/// itself in the word and sleeps on it. A release that finds no thread counted frees the word; one
+/// that finds one hands the lock over instead (`parking_lot`'s fair release): the word stays taken
+/// and only a thread that wakes from its sleep may take it. So the releaser, or a thread that comes
+/// after the sleepers, cannot take the lock again ahead of them, and no layer over the lock has to
+/// keep turns. A take or a release that finds nobody else is one exchange, as in Drepper's
+/// "Futexes Are Tricky".
+///
+/// A thread that finds the lock handed neither takes it nor counts itself in: it marks the word
+/// awaited and sleeps on `taken`, which the sleeper's take of a marked word moves and wakes. A
+/// thread counted in a handed word would sleep on a value that comes back once the hand-over is
+/// taken and the lock handed again, after a release whose one wake found it not yet asleep, and
+/// then no release is left to wake it; one asleep on `state` uncounted could take the wake a
+/// release meant for a counted sleeper.
+#[cfg(any(unix, windows))]
 pub struct RawLock {
     state: AtomicU32,
+    /// How many handed words a sleeper took while a thread awaited the take, wrapping: the value
+    /// a thread that finds the lock handed sleeps on, so the take it waits for always changes it.
+    taken: AtomicU32,
 }
 
+#[cfg(any(unix, windows))]
 impl RawLock {
     /// A lock no thread holds.
     pub const fn new() -> Self {
         Self {
             state: AtomicU32::new(UNLOCKED),
+            taken: AtomicU32::new(0),
         }
     }
 
-    /// Wait until the lock is the calling thread's. In line, as every take of a free lock is one
-    /// exchange; the wait of a held one is out of line.
-    #[inline]
+    /// Wait until the lock is the calling thread's: one body, a call at each take, as a take of the
+    /// host's mutex is a call; the wait of a held one is out of line beyond it.
+    #[inline(never)]
     pub fn lock(&self) {
         if !self.try_lock() {
             self.lock_contended();
@@ -188,48 +260,102 @@ impl RawLock {
     }
 
     /// The lock was held when it was tried: spin a little while its holder has it and nobody
-    /// waits, then mark it contended in the same step that takes it if it is free, and otherwise
-    /// sleep until the word moves from the mark. Out of line, so a take inlines its exchange alone.
-    ///
-    /// In a build of one thread the holder is the calling thread itself, so the take waits for
-    /// good, as the host's lock taken again by its holder does, and a debug build fails here.
+    /// sleeps on it, then take it if it came free, or count this thread in the word and sleep until
+    /// a release hands it the lock; while it is handed to a sleeper, wait for that sleeper's take
+    /// first. Out of line, so a take inlines its exchange alone.
     #[cold]
     #[inline(never)]
     fn lock_contended(&self) {
-        if cfg!(feature = "one-thread") {
-            debug_assert!(
-                self.state.load(Ordering::Relaxed) == UNLOCKED,
-                "a lock of a build of one thread is taken while it is held"
-            );
-            while !self.try_lock() {
-                core::hint::spin_loop();
-            }
-            return;
-        }
         let mut state = self.spin();
-        if state == UNLOCKED {
-            match self.state.compare_exchange(
-                UNLOCKED,
-                LOCKED,
-                Ordering::Acquire,
-                Ordering::Relaxed,
-            ) {
-                Ok(_) => return,
+        // Take a free word, or count this thread in one that is held. A thread is counted only in
+        // a held word, so a count above zero always finds the lock taken by someone, whom its
+        // release makes hand it over, and every value a counted thread sleeps on is a held one.
+        loop {
+            if state & HANDED != 0 {
+                state = self.await_take(state);
+                continue;
+            }
+            let next = if state == UNLOCKED {
+                LOCKED
+            } else {
+                state + SLEEPER
+            };
+            match self
+                .state
+                .compare_exchange(state, next, Ordering::Acquire, Ordering::Relaxed)
+            {
+                Ok(_) if state == UNLOCKED => return,
+                Ok(_) => {
+                    state = next;
+                    break;
+                }
                 Err(now) => state = now,
             }
         }
+        // Asleep until a release hands the lock over. Only a thread that comes back from its
+        // sleep takes a handed word, and it counts itself out as it takes it.
         loop {
-            if state != CONTENDED && self.state.swap(CONTENDED, Ordering::Acquire) == UNLOCKED {
-                return;
+            sys::wait(&self.state, state, None);
+            match self.take_handed(self.state.load(Ordering::Relaxed)) {
+                Ok(()) => return,
+                Err(now) => state = now,
             }
-            sys::wait(&self.state, CONTENDED, None);
-            state = self.spin();
         }
     }
 
-    /// Read the word while a holder that nobody waits for has it, at most [`SPINS`] times: the
-    /// word as last read. A lock marked contended is not spun on, as a thread already sleeps
-    /// for it and the holder's release goes to that thread.
+    /// The word, as `state` read it, is handed to a sleeper: mark it awaited and sleep on
+    /// `taken` until that sleeper's take moves it, then answer the word as read again. A word
+    /// no longer handed is answered as it is.
+    fn await_take(&self, mut state: u32) -> u32 {
+        let taken = self.taken.load(Ordering::Relaxed);
+        while state & HANDED != 0 {
+            // Written even on a word another thread has marked: this exchange, read by the take's
+            // acquire, is what puts the read of `taken` above before the take moves it, so the
+            // wait below either sees the move or is woken by it.
+            match self.state.compare_exchange(
+                state,
+                state | AWAITED,
+                Ordering::Release,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => {
+                    sys::wait(&self.taken, taken, None);
+                    return self.state.load(Ordering::Relaxed);
+                }
+                Err(now) => state = now,
+            }
+        }
+        state
+    }
+
+    /// Take a handed word as a sleeper counted in it: clear the hand-over and its mark, count
+    /// this thread out and hold the lock, and wake the threads that await the take if the word
+    /// was marked. `Err` is the word as last read once it is not handed, which the sleeper
+    /// sleeps on again.
+    fn take_handed(&self, mut state: u32) -> Result<(), u32> {
+        while state & HANDED != 0 {
+            match self.state.compare_exchange(
+                state,
+                (state & !AWAITED) - HANDED - SLEEPER + LOCKED,
+                Ordering::Acquire,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => {
+                    if state & AWAITED != 0 {
+                        self.taken.fetch_add(1, Ordering::Relaxed);
+                        sys::wake_all(&self.taken);
+                    }
+                    return Ok(());
+                }
+                Err(now) => state = now,
+            }
+        }
+        Err(state)
+    }
+
+    /// Read the word while a holder that nobody sleeps on has it, at most [`SPINS`] times: the
+    /// word as last read. A word with a sleeper counted is not spun on: its release goes to that
+    /// sleeper.
     fn spin(&self) -> u32 {
         let mut left = SPINS;
         loop {
@@ -242,85 +368,103 @@ impl RawLock {
         }
     }
 
-    /// Take the lock if no thread holds it, without waiting: whether it was taken. In a build of
-    /// one thread a load and a store; a debug build takes it with an exchange instead, and fails a
-    /// take that raced one on another thread against the build's contract.
+    /// Take the lock if no thread holds it, without waiting: whether it was taken.
     #[inline]
     pub fn try_lock(&self) -> bool {
-        if cfg!(feature = "one-thread") {
-            if self.state.load(Ordering::Acquire) != UNLOCKED {
-                return false;
-            }
-            if cfg!(debug_assertions) {
-                let raced = self.state.swap(LOCKED, Ordering::Acquire);
-                debug_assert!(
-                    raced == UNLOCKED,
-                    "a lock of a build of one thread is taken on two threads at once"
-                );
-            } else {
-                self.state.store(LOCKED, Ordering::Relaxed);
-            }
-            return true;
-        }
         self.state
             .compare_exchange(UNLOCKED, LOCKED, Ordering::Acquire, Ordering::Relaxed)
             .is_ok()
     }
 
-    /// Let the lock go, and wake a thread that waits for it, if one may: in a build of one
-    /// thread none can, and the release is one store.
+    /// Let the lock go, and hand it to a thread asleep on it if one is counted. Out of line: the
+    /// exchange, its test and the hand-over's call were a copy at each of the image's releases,
+    /// where a site keeps a call, as a release of the host's mutex is a call.
     ///
     /// # Safety
     /// The calling thread holds the lock.
-    #[inline]
+    #[inline(never)]
     pub unsafe fn unlock(&self) {
-        if cfg!(feature = "one-thread") {
-            self.state.store(UNLOCKED, Ordering::Release);
-            return;
-        }
-        if self.state.swap(UNLOCKED, Ordering::Release) == CONTENDED {
-            self.wake_waiter();
+        if self
+            .state
+            .compare_exchange(LOCKED, UNLOCKED, Ordering::Release, Ordering::Relaxed)
+            .is_err()
+        {
+            self.hand_over();
         }
     }
 
-    /// Wake a thread that waits for the lock. Out of line, so a release inlines its exchange
-    /// alone, as a take does.
+    /// A release that found a sleeper counted: give the lock to the sleepers, not to whoever
+    /// takes it next, and wake one. The word stays taken, so neither the releaser nor a thread
+    /// that comes later takes it before a sleeper does. Out of line, so a release inlines its
+    /// exchange alone, as a take does.
     #[cold]
     #[inline(never)]
-    fn wake_waiter(&self) {
+    fn hand_over(&self) {
+        let mut state = self.state.load(Ordering::Relaxed);
+        loop {
+            debug_assert!(
+                state & LOCKED != 0 && state & (HANDED | AWAITED) == 0 && state >= SLEEPER,
+                "a lock is handed over only by its holder, with a sleeper counted"
+            );
+            match self.state.compare_exchange(
+                state,
+                state - LOCKED + HANDED,
+                Ordering::Release,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => break,
+                Err(now) => state = now,
+            }
+        }
         sys::wake_one(&self.state);
-    }
-
-    /// [`Self::lock`] as a call of one body. A caller with many sites off the receive's path
-    /// (a door's shared set, taken at a declaration and never at a sample) pays a call at each
-    /// site in place of the exchange and its branch, which the receive's own takes keep in line.
-    #[inline(never)]
-    pub fn lock_called(&self) {
-        self.lock();
-    }
-
-    /// [`Self::unlock`] as a call of one body, the release of a take made by
-    /// [`Self::lock_called`].
-    ///
-    /// # Safety
-    /// The calling thread holds the lock.
-    #[inline(never)]
-    pub unsafe fn unlock_called(&self) {
-        // SAFETY: the caller holds the lock (this function's contract).
-        unsafe { self.unlock() }
     }
 }
 
+#[cfg(any(unix, windows))]
 impl Default for RawLock {
     fn default() -> Self {
         Self::new()
     }
 }
 
-/// A [`RawLock`] its holder may take again: the lock, the thread that holds it and how deep that
+// SAFETY: a take moves the word from free to held, or takes a word handed to it, and only the
+// holder's release frees or hands it on, with a release ordering a take's acquire reads.
+#[cfg(any(unix, windows))]
+unsafe impl RawMutex for RawLock {
+    #[inline]
+    unsafe fn init_at(place: core::ptr::NonNull<Self>) {
+        // SAFETY: `place` is valid for writes of a `Self` (the trait's contract).
+        unsafe { place.as_ptr().write(Self::new()) }
+    }
+
+    #[inline]
+    fn lock(&self) {
+        RawLock::lock(self);
+    }
+
+    #[inline]
+    fn try_lock(&self) -> bool {
+        RawLock::try_lock(self)
+    }
+
+    #[inline]
+    unsafe fn unlock(&self) {
+        // SAFETY: the caller holds the lock (the trait's contract).
+        unsafe { RawLock::unlock(self) }
+    }
+}
+
+// SAFETY: `new` is a free lock, and a lock no thread holds or waits on is free wherever it lies.
+#[cfg(any(unix, windows))]
+unsafe impl ConstRawMutex for RawLock {
+    const INIT: Self = Self::new();
+}
+
+/// A [`HostLock`] its holder may take again: the lock, the thread that holds it and how deep that
 /// thread is in it. What a process's one critical section is made of ([`process_section`]).
+#[cfg(any(unix, windows))]
 pub struct ReentrantRawLock {
-    lock: RawLock,
+    lock: HostLock,
     /// The thread that holds `lock`, 0 when none does (no thread's number is 0). A thread writes
     /// its own number here only while it holds `lock` and clears it before letting go, so a thread
     /// that reads its own number back is the holder, in a nested take.
@@ -330,11 +474,12 @@ pub struct ReentrantRawLock {
     depth: core::sync::atomic::AtomicUsize,
 }
 
+#[cfg(any(unix, windows))]
 impl ReentrantRawLock {
     /// A lock no thread holds.
     pub const fn new() -> Self {
         Self {
-            lock: RawLock::new(),
+            lock: HostLock::new(),
             owner: core::sync::atomic::AtomicUsize::new(0),
             depth: core::sync::atomic::AtomicUsize::new(0),
         }
@@ -372,6 +517,7 @@ impl ReentrantRawLock {
     }
 }
 
+#[cfg(any(unix, windows))]
 impl Default for ReentrantRawLock {
     fn default() -> Self {
         Self::new()
@@ -379,9 +525,10 @@ impl Default for ReentrantRawLock {
 }
 
 /// [`RawCondvar`]'s word: the low bit says a thread waits; the rest counts notifications.
+#[cfg(any(unix, windows))]
 const WAITERS: u32 = 1;
 
-/// A condition variable of one word, waited on with a [`RawLock`] held.
+/// A condition variable of one word, waited on with a [`HostLock`] held.
 ///
 /// The word counts the notifications that found a thread waiting, and its low bit says whether
 /// one waits. A waiter sets the bit with the lock held and sleeps while the word reads what it
@@ -389,10 +536,12 @@ const WAITERS: u32 = 1;
 /// count, clears the bit and wakes every waiter, each of which sets the bit again if it waits
 /// again. A notifier changes the condition with the lock held before it notifies, so it reads a
 /// bit a waiter set before that waiter let the lock go.
+#[cfg(any(unix, windows))]
 pub struct RawCondvar {
     epoch: AtomicU32,
 }
 
+#[cfg(any(unix, windows))]
 impl RawCondvar {
     /// A condition variable no thread waits on.
     pub const fn new() -> Self {
@@ -419,7 +568,7 @@ impl RawCondvar {
     /// # Safety
     /// The calling thread holds `lock`.
     #[inline(never)]
-    pub unsafe fn wait(&self, lock: &RawLock) {
+    pub unsafe fn wait(&self, lock: &HostLock) {
         if cfg!(feature = "one-thread") {
             self.wait_until(lock, u64::MAX);
             return;
@@ -440,7 +589,7 @@ impl RawCondvar {
     /// # Safety
     /// The calling thread holds `lock`.
     #[inline(never)]
-    pub unsafe fn wait_until(&self, lock: &RawLock, deadline_ns: u64) -> bool {
+    pub unsafe fn wait_until(&self, lock: &HostLock, deadline_ns: u64) -> bool {
         if cfg!(feature = "one-thread") {
             lock.unlock();
             loop {
@@ -511,6 +660,7 @@ impl RawCondvar {
     }
 }
 
+#[cfg(any(unix, windows))]
 impl Default for RawCondvar {
     fn default() -> Self {
         Self::new()
@@ -545,6 +695,7 @@ mod std_lock;
         windows
     )
 )))]
+#[cfg(any(unix, windows))]
 use in_place as chosen;
 #[cfg(all(
     feature = "std",
@@ -560,18 +711,24 @@ use in_place as chosen;
 use std_lock as chosen;
 
 pub mod in_place;
+#[cfg(any(unix, windows))]
 mod once;
+#[cfg(any(unix, windows))]
 pub mod pages;
 
+#[cfg(any(unix, windows))]
 pub use chosen::{
     CalledGuard, Condvar, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard,
 };
+#[cfg(any(unix, windows))]
 pub use once::OnceLock;
 
 /// A reading of the monotonic clock ([`monotonic_ns`]): the shape of `std::time::Instant`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[cfg(any(unix, windows))]
 pub struct Instant(u64);
 
+#[cfg(any(unix, windows))]
 impl Instant {
     /// The clock now.
     pub fn now() -> Self {
@@ -600,25 +757,31 @@ impl Instant {
 /// system's, reserved by the thread's own creation as zenoh-pico's tasks' are
 /// (`vendor/zenoh-pico/src/system/windows/system.c` @
 /// `*task = CreateThread(NULL, 0, (LPTHREAD_START_ROUTINE)fun, arg, 0, NULL);`).
+#[cfg(any(unix, windows))]
 pub const THREADS: usize = 64;
 
 /// The bytes a thread's body may take: a body is moved into its record whole, so one that does
 /// not fit is refused when it is compiled ([`spawn_fn`]). A multiple of eight.
+#[cfg(any(unix, windows))]
 pub const BODY_BYTES: usize = 64;
 
 /// [`ThreadRecord::holders`]: the [`Thread`] that names the thread has not been joined or dropped.
+#[cfg(any(unix, windows))]
 const HELD_BY_HANDLE: u8 = 1;
 /// [`ThreadRecord::holders`]: the thread's body has not returned.
+#[cfg(any(unix, windows))]
 const HELD_BY_THREAD: u8 = 2;
 
 /// The room of a thread's body: [`BODY_BYTES`] aligned as a `u64` is, which is at least a
 /// pointer's alignment on every host.
+#[cfg(any(unix, windows))]
 type BodyRoom = MaybeUninit<[u64; BODY_BYTES / 8]>;
 
 /// One thread's place in the pool: its body until the thread moves it out and runs it, and the
 /// word that says the body has returned. The thread reaches it through the one pointer its
 /// system's call hands it, so a thread takes no memory but its record and the stack the system
 /// gives it.
+#[cfg(any(unix, windows))]
 struct ThreadRecord {
     /// Which ends still hold the record ([`HELD_BY_HANDLE`], [`HELD_BY_THREAD`]). Each end lets go
     /// once, in either order, and the last gives the record back to its pool, so a thread dropped
@@ -640,8 +803,10 @@ struct ThreadRecord {
 // (its bit of the pool's word from 0) before the thread it starts reads them, the system's start of
 // a thread ordering the two, and before the handle that names the thread exists; the rest are
 // atomics.
+#[cfg(any(unix, windows))]
 unsafe impl Sync for ThreadRecord {}
 
+#[cfg(any(unix, windows))]
 impl ThreadRecord {
     /// A record no end holds.
     const fn new() -> Self {
@@ -675,6 +840,7 @@ impl ThreadRecord {
 /// a walk of the records, an exchange on each, is unrolled over a pool of constant length into a
 /// copy for each record at the one place a spawn is compiled.
 #[repr(C)]
+#[cfg(any(unix, windows))]
 struct ThreadPool<R: ?Sized = [ThreadRecord]> {
     taken: AtomicU64,
     records: R,
@@ -682,6 +848,7 @@ struct ThreadPool<R: ?Sized = [ThreadRecord]> {
 
 /// Bytes from the start of [`ProcessWords`] that lie on one page whatever page size the host has:
 /// its alignment, a divisor of every page size.
+#[cfg(any(unix, windows))]
 const PROCESS_HEAD_BYTES: usize = 128;
 
 /// The words of the process every thread of a session writes: its critical section, and its pool of
@@ -690,11 +857,13 @@ const PROCESS_HEAD_BYTES: usize = 128;
 /// thread and enters the section writes one page of the library's zeroed data and not two; laid
 /// apart, the linker places them where it chooses.
 #[repr(C, align(128))]
+#[cfg(any(unix, windows))]
 struct ProcessWords {
     section: ReentrantRawLock,
     pool: ThreadPool<[ThreadRecord; THREADS]>,
 }
 
+#[cfg(any(unix, windows))]
 const _: () = {
     assert!(core::mem::align_of::<ProcessWords>() == PROCESS_HEAD_BYTES);
     assert!(
@@ -711,6 +880,7 @@ const _: () = {
 };
 
 /// The process's critical section and its pool of thread records.
+#[cfg(any(unix, windows))]
 static PROCESS: ProcessWords = ProcessWords {
     section: ReentrantRawLock::new(),
     pool: ThreadPool {
@@ -720,12 +890,14 @@ static PROCESS: ProcessWords = ProcessWords {
 };
 
 /// The process's one critical section, beside the record of the first thread a spawn starts.
+#[cfg(any(unix, windows))]
 pub fn process_section() -> &'static ReentrantRawLock {
     &PROCESS.section
 }
 
 /// The lowest record of `pool` no end holds, now held by both, its thread not yet finished;
 /// `None` when every record is held.
+#[cfg(any(unix, windows))]
 fn take_record(pool: &'static ThreadPool) -> Option<&'static ThreadRecord> {
     let count = pool.records.len();
     let all = match u32::try_from(count).ok().and_then(|n| 1u64.checked_shl(n)) {
@@ -768,6 +940,7 @@ fn take_record(pool: &'static ThreadPool) -> Option<&'static ThreadRecord> {
 ///
 /// # Safety
 /// `arg` is the record [`start`] started this thread with.
+#[cfg(any(unix, windows))]
 unsafe fn enter(arg: *mut c_void) {
     let record = &*arg.cast_const().cast::<ThreadRecord>();
     if let Some(run) = *record.run.get() {
@@ -781,6 +954,7 @@ unsafe fn enter(arg: *mut c_void) {
 ///
 /// # Safety
 /// `room` holds an `F` that nothing else reads or drops.
+#[cfg(any(unix, windows))]
 unsafe fn run_body<F: FnOnce()>(room: *mut u8) {
     let body = room.cast::<F>().read();
     body();
@@ -791,6 +965,7 @@ unsafe fn run_body<F: FnOnce()>(room: *mut u8) {
 ///
 /// # Safety
 /// `record` was taken by [`take_record`] and its body and `run` written.
+#[cfg(any(unix, windows))]
 unsafe fn start(record: &'static ThreadRecord) -> Option<Thread> {
     let arg = core::ptr::from_ref(record).cast_mut().cast::<c_void>();
     sys::spawn(arg).map(|(handle, id)| Thread { handle, id, record })
@@ -798,6 +973,7 @@ unsafe fn start(record: &'static ThreadRecord) -> Option<Thread> {
 
 /// A thread [`spawn_fn`] started, until it is joined. Dropped unjoined it is detached: it runs on,
 /// and the system lets it go when it ends, and its record comes back to the pool then.
+#[cfg(any(unix, windows))]
 pub struct Thread {
     handle: sys::Thread,
     id: usize,
@@ -806,10 +982,13 @@ pub struct Thread {
 
 // SAFETY: a thread of the system may be joined or detached from any other thread, and its record
 // is reached through atomics alone.
+#[cfg(any(unix, windows))]
 unsafe impl Send for Thread {}
 // SAFETY: as for `Send`; a shared reference reads the id and the record's word.
+#[cfg(any(unix, windows))]
 unsafe impl Sync for Thread {}
 
+#[cfg(any(unix, windows))]
 impl Thread {
     /// The thread's number, which [`current_thread`] answers on it.
     pub fn id(&self) -> usize {
@@ -830,6 +1009,7 @@ impl Thread {
     }
 }
 
+#[cfg(any(unix, windows))]
 impl Drop for Thread {
     fn drop(&mut self) {
         // SAFETY: the handle is a started thread's that nothing has joined (`join` consumes it).
@@ -845,6 +1025,7 @@ impl Drop for Thread {
 ///
 /// A build of one thread refuses every thread, `body` dropped here: its locks are flags that keep
 /// no other thread out.
+#[cfg(any(unix, windows))]
 pub fn spawn_fn<F: FnOnce() + Send + 'static>(body: F) -> Option<Thread> {
     if cfg!(feature = "one-thread") {
         drop(body);
@@ -856,6 +1037,7 @@ pub fn spawn_fn<F: FnOnce() + Send + 'static>(body: F) -> Option<Thread> {
 /// [`spawn_fn`] on the records of `pool`. The part that depends on the body's type is the move
 /// into the room and the pointer to its run; taking a record and starting the thread are one
 /// function for every body.
+#[cfg(any(unix, windows))]
 fn spawn_in<F: FnOnce() + Send + 'static>(pool: &'static ThreadPool, body: F) -> Option<Thread> {
     const {
         assert!(
@@ -881,6 +1063,7 @@ fn spawn_in<F: FnOnce() + Send + 'static>(pool: &'static ThreadPool, body: F) ->
 }
 
 /// The calling thread's number, by which [`Thread::id`] names a thread a spawn started; never 0.
+#[cfg(any(unix, windows))]
 pub fn current_thread() -> usize {
     sys::current_thread()
 }
@@ -890,11 +1073,13 @@ pub fn current_thread() -> usize {
 /// the system's copy of the environment block on Windows, whose names are matched without regard
 /// to ASCII case as the system matches them. A program that changes its environment while another
 /// thread reads it races here as it does in C, since no lock of the C library's is reachable.
+#[cfg(any(unix, windows))]
 pub fn env_var<R>(name: &core::ffi::CStr, read: impl FnOnce(Option<&[u8]>) -> R) -> R {
     sys::env_var(name, read)
 }
 
 /// Sleep the calling thread for at least `ms` milliseconds.
+#[cfg(any(unix, windows))]
 pub fn sleep_ms(ms: u64) {
     sys::sleep_ms(ms);
 }
@@ -902,11 +1087,12 @@ pub fn sleep_ms(ms: u64) {
 /// Sleep the calling thread for at least `us` microseconds, the finest a C program's sleep asks
 /// for, so a library's sleeps of every unit are this one body. Windows sleeps whole milliseconds,
 /// a part of one rounded up.
+#[cfg(any(unix, windows))]
 pub fn sleep_us(us: u64) {
     sys::sleep_us(us);
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(unix, windows)))]
 mod tests {
     use super::*;
 
@@ -1041,14 +1227,28 @@ mod tests {
         setter.join().expect("the setter ran");
     }
 
-    /// A lock taken and let go with no other thread about leaves its word unmarked, so its release
-    /// wakes nobody; a thread that waits for a held lock marks it contended, and the release that
-    /// finds the mark wakes it, and it takes the lock. Turned red by a waiter that sleeps without
-    /// the mark (the word never reads contended) or a release that does not wake on it (the waiter
-    /// never ends).
+    /// Wait until `lock` counts a sleeper: a thread spawned to take it has found it held and
+    /// sleeps on its word.
+    #[cfg(not(feature = "one-thread"))]
+    fn until_a_sleeper_is_counted(lock: &RawLock) {
+        let started = Instant::now();
+        while lock.state.load(Ordering::SeqCst) < SLEEPER {
+            assert!(
+                started.elapsed() < Duration::from_secs(5),
+                "the waiter never counted itself on the lock"
+            );
+            std::thread::yield_now();
+        }
+    }
+
+    /// A lock taken and let go with no other thread about leaves its word free; a thread that
+    /// waits for a held lock counts itself on the word, and the release that finds it counted
+    /// wakes it, and it takes the lock and lets it go, leaving the word free. Turned red by a
+    /// waiter that sleeps uncounted (the word never counts it) or a release that does not wake it
+    /// (the waiter never ends).
     #[cfg(not(feature = "one-thread"))]
     #[test]
-    fn a_waiter_marks_the_lock_contended_and_its_release_wakes_it() {
+    fn a_sleeper_counts_itself_on_the_lock_and_its_release_wakes_it() {
         let lock = Arc::new(RawLock::new());
         lock.lock();
         assert_eq!(
@@ -1069,14 +1269,8 @@ mod tests {
                 unsafe { lock.unlock() };
             })
         };
-        let started = Instant::now();
-        while lock.state.load(Ordering::SeqCst) != CONTENDED {
-            assert!(
-                started.elapsed() < Duration::from_secs(5),
-                "the waiter never marked the lock"
-            );
-            std::thread::yield_now();
-        }
+        until_a_sleeper_is_counted(&lock);
+        assert_eq!(lock.state.load(Ordering::SeqCst), LOCKED + SLEEPER);
         // SAFETY: this thread holds it.
         unsafe { lock.unlock() };
         let started = Instant::now();
@@ -1091,12 +1285,176 @@ mod tests {
         assert_eq!(
             lock.state.load(Ordering::SeqCst),
             UNLOCKED,
-            "nothing holds it"
+            "nothing holds it and nobody sleeps on it"
         );
     }
 
-    /// A spin ends at once on a lock that is free or marked contended, and on one held with
-    /// nobody waiting after its bound, answering the word as it read it. Turned red by a spin
+    /// A release with no sleeper counted frees the word, and a try takes it at once. Turned red by
+    /// a release that hands a lock over with nobody to take it (the try is refused for good).
+    #[test]
+    fn an_uncontended_release_frees_the_word() {
+        let lock = RawLock::new();
+        lock.lock();
+        // SAFETY: this thread holds it.
+        unsafe { lock.unlock() };
+        assert_eq!(lock.state.load(Ordering::SeqCst), UNLOCKED);
+        assert!(lock.try_lock(), "a free lock is taken by a try");
+        // SAFETY: this thread holds it.
+        unsafe { lock.unlock() };
+    }
+
+    /// A release that finds a sleeper counted hands the lock to it: the word stays taken, so the
+    /// releaser's try just after its release is refused, the sleeper holds the lock, and the
+    /// word is free once the sleeper lets it go. Turned red by a release that frees a word with
+    /// a sleeper counted (the releaser's try takes the lock ahead of the sleeper).
+    #[cfg(not(feature = "one-thread"))]
+    #[test]
+    fn a_contended_release_hands_the_lock_to_its_sleeper() {
+        let lock = Arc::new(RawLock::new());
+        let taken = Arc::new(AtomicBool::new(false));
+        let go = Arc::new(AtomicBool::new(false));
+        lock.lock();
+        let sleeper = {
+            let (lock, taken, go) = (lock.clone(), taken.clone(), go.clone());
+            std::thread::spawn(move || {
+                lock.lock();
+                taken.store(true, Ordering::SeqCst);
+                while !go.load(Ordering::SeqCst) {
+                    std::thread::yield_now();
+                }
+                // SAFETY: this thread holds it.
+                unsafe { lock.unlock() };
+            })
+        };
+        until_a_sleeper_is_counted(&lock);
+        // SAFETY: this thread holds it.
+        unsafe { lock.unlock() };
+        assert!(
+            !lock.try_lock(),
+            "the released lock went to its sleeper, not back to its releaser"
+        );
+        let started = Instant::now();
+        while !taken.load(Ordering::SeqCst) {
+            assert!(
+                started.elapsed() < Duration::from_secs(5),
+                "the sleeper never took the lock handed to it"
+            );
+            std::thread::yield_now();
+        }
+        assert!(!lock.try_lock(), "the sleeper holds it");
+        go.store(true, Ordering::SeqCst);
+        sleeper.join().expect("the sleeper ran");
+        assert_eq!(lock.state.load(Ordering::SeqCst), UNLOCKED);
+    }
+
+    /// A holder that lets the lock go and takes it again at once, with a thread asleep on it,
+    /// takes it only after that thread has held it: the order the session's calls are served in
+    /// beside a read task that takes the session's lock in a loop. Turned red by a release that
+    /// frees a word with a sleeper counted (the holder takes it again first).
+    #[cfg(not(feature = "one-thread"))]
+    #[test]
+    fn a_holder_that_takes_again_at_once_waits_behind_its_sleeper() {
+        use std::sync::Mutex as Log;
+        let lock = Arc::new(RawLock::new());
+        let order = Arc::new(Log::new(Vec::new()));
+        lock.lock();
+        let sleeper = {
+            let (lock, order) = (lock.clone(), order.clone());
+            std::thread::spawn(move || {
+                lock.lock();
+                order.lock().expect("the log").push("sleeper");
+                // SAFETY: this thread holds it.
+                unsafe { lock.unlock() };
+            })
+        };
+        until_a_sleeper_is_counted(&lock);
+        // SAFETY: this thread holds it.
+        unsafe { lock.unlock() };
+        lock.lock();
+        order.lock().expect("the log").push("holder");
+        // SAFETY: this thread holds it.
+        unsafe { lock.unlock() };
+        sleeper.join().expect("the sleeper ran");
+        assert_eq!(*order.lock().expect("the log"), ["sleeper", "holder"]);
+        assert_eq!(lock.state.load(Ordering::SeqCst), UNLOCKED);
+    }
+
+    /// A thread that finds the lock handed to a sleeper neither takes it nor counts itself in the
+    /// handed word: it marks the word awaited and sleeps apart, the sleeper's take wakes it, and
+    /// it counts itself on the held word and takes the lock at its release. Turned red by a
+    /// thread that counts itself into a handed word (the word never reads awaited), which let
+    /// every thread sleep on a handed value that had come back after a wake no thread received.
+    #[cfg(not(feature = "one-thread"))]
+    #[test]
+    fn a_thread_that_finds_the_lock_handed_awaits_its_take_uncounted() {
+        let lock = Arc::new(RawLock::new());
+        // A release has handed the lock to a sleeper counted on it; this thread is that sleeper.
+        lock.state.store(HANDED + SLEEPER, Ordering::SeqCst);
+        let comer = {
+            let lock = lock.clone();
+            std::thread::spawn(move || {
+                lock.lock();
+                // SAFETY: this thread holds it.
+                unsafe { lock.unlock() };
+            })
+        };
+        let started = Instant::now();
+        while lock.state.load(Ordering::SeqCst) & AWAITED == 0 {
+            assert!(
+                started.elapsed() < Duration::from_secs(5),
+                "the thread that came never marked the handed word awaited"
+            );
+            std::thread::yield_now();
+        }
+        assert_eq!(
+            lock.state.load(Ordering::SeqCst),
+            HANDED + AWAITED + SLEEPER,
+            "it did not count itself into the handed word"
+        );
+        assert_eq!(
+            lock.take_handed(HANDED + AWAITED + SLEEPER),
+            Ok(()),
+            "the counted sleeper takes the handed word"
+        );
+        assert_eq!(lock.taken.load(Ordering::SeqCst), 1, "the take was counted");
+        until_a_sleeper_is_counted(&lock);
+        assert_eq!(
+            lock.state.load(Ordering::SeqCst),
+            LOCKED + SLEEPER,
+            "woken by the take, it counted itself on the held word"
+        );
+        // SAFETY: this thread took the handed word.
+        unsafe { lock.unlock() };
+        comer.join().expect("the thread that came ran");
+        assert_eq!(lock.state.load(Ordering::SeqCst), UNLOCKED);
+    }
+
+    /// A take of a handed word nobody awaits holds the lock and leaves the count of takes as it
+    /// was, and a word not handed is not taken. Turned red by a take that moves the count, and so
+    /// calls the system, with no thread waiting on it, or one that takes a held word.
+    #[test]
+    fn a_take_of_a_handed_word_nobody_awaits_wakes_nobody() {
+        let lock = RawLock::new();
+        lock.state.store(HANDED + SLEEPER, Ordering::SeqCst);
+        assert_eq!(lock.take_handed(HANDED + SLEEPER), Ok(()));
+        assert_eq!(lock.state.load(Ordering::SeqCst), LOCKED);
+        assert_eq!(
+            lock.taken.load(Ordering::SeqCst),
+            0,
+            "nobody awaited the take"
+        );
+        assert_eq!(
+            lock.take_handed(LOCKED),
+            Err(LOCKED),
+            "a held word is not taken"
+        );
+        // SAFETY: this thread holds it.
+        unsafe { lock.unlock() };
+        assert_eq!(lock.state.load(Ordering::SeqCst), UNLOCKED);
+    }
+
+    /// A spin ends at once on a lock that is free or has a sleeper counted, and on one held with
+    /// nobody asleep after its bound, answering the word as it read it. Turned red by a spin
     /// with no bound (the held read never ends).
     #[test]
     fn a_spin_reads_a_plain_hold_a_bounded_while_and_nothing_else() {
@@ -1108,8 +1466,9 @@ mod tests {
             LOCKED,
             "a hold nobody lets go ends at the bound"
         );
-        lock.state.store(CONTENDED, Ordering::SeqCst);
-        assert_eq!(lock.spin(), CONTENDED);
+        lock.state.store(LOCKED + SLEEPER, Ordering::SeqCst);
+        assert_eq!(lock.spin(), LOCKED + SLEEPER);
+        lock.state.store(LOCKED, Ordering::SeqCst);
         // SAFETY: this thread holds it.
         unsafe { lock.unlock() };
         assert_eq!(lock.state.load(Ordering::SeqCst), UNLOCKED);
@@ -1697,48 +2056,16 @@ mod tests {
     mod one_thread {
         use super::*;
 
-        /// In a build of one thread a lock is a flag: a take holds it, a try while it is held is
-        /// refused, a release lets it go, and the word reads as the multi-threaded form's does. Turned
-        /// red by a one-thread take that does not set the word or a release that does not clear it.
+        /// In a build of one thread the host's lock, which the typed forms and the process's section
+        /// take, is the flag. Turned red, at build, by a build of one thread whose host's lock is the
+        /// word its waiters sleep on.
         #[test]
-        fn a_one_thread_lock_is_a_flag_taken_and_let_go() {
-            let lock = RawLock::new();
+        fn the_hosts_lock_of_a_build_of_one_thread_is_the_flag() {
+            let lock: Flag = HostLock::new();
             lock.lock();
-            assert_eq!(
-                lock.state.load(Ordering::SeqCst),
-                LOCKED,
-                "a take sets the word"
-            );
             assert!(!lock.try_lock(), "a held lock refuses a try");
             // SAFETY: this thread holds it.
             unsafe { lock.unlock() };
-            assert_eq!(
-                lock.state.load(Ordering::SeqCst),
-                UNLOCKED,
-                "a release clears it"
-            );
-            assert!(lock.try_lock(), "a free lock is taken by a try");
-            // SAFETY: this thread holds it.
-            unsafe { lock.unlock_called() };
-            lock.lock_called();
-            assert!(
-                !lock.try_lock(),
-                "a called take holds it as an inline one does"
-            );
-            // SAFETY: this thread holds it.
-            unsafe { lock.unlock() };
-        }
-
-        /// In a build of one thread a second take on the thread that holds the lock goes to the
-        /// contended path, which a debug build fails at once. Turned red by a contended path that
-        /// does not look at the word first.
-        #[cfg(debug_assertions)]
-        #[test]
-        #[should_panic(expected = "taken while it is held")]
-        fn a_one_thread_lock_taken_again_by_its_holder_fails_a_debug_build() {
-            let lock = RawLock::new();
-            lock.lock();
-            lock.lock();
         }
 
         /// In a build of one thread no notification can reach a waiter: a notification leaves the
@@ -1747,7 +2074,7 @@ mod tests {
         /// its deadline, answers notified, or returns with the lock let go.
         #[test]
         fn a_one_thread_condvar_wait_sleeps_out_its_deadline_unnotified() {
-            let lock = RawLock::new();
+            let lock = HostLock::new();
             let condvar = RawCondvar::new();
             condvar.notify_all();
             condvar.notify_one();

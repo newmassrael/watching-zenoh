@@ -630,15 +630,15 @@ fn the_sessions_message_reading_counts_what_its_link_received() {
 /// is made inside that hold, so the one interleaving the test is about is the script's. A wait on
 /// the place there would never end on the one thread, so the hold bars a wait on a face
 /// (`NoFaceWait`, as the session's lock does): a regression is a panic of the wait, not a hang.
-/// The test runs where the bar is kept, a debug build on `std`'s locks (not `host-sys`); a
+/// The test runs where the bar is kept, a debug build on `std`'s thread-locals; a
 /// build whose face's lend never waits cannot hang either. CONTROL: with the place free the same
 /// publish is sent, and inside the hold a wait on a face is refused where a face's lend waits.
 /// Turned red by a droppable leg that waits for the place as a blocking one does
 /// (`CoopEngine::on_faces`). Run in the simulated world under each seed of its list.
 #[cfg(all(
     feature = "threads",
+    feature = "std",
     debug_assertions,
-    not(feature = "host-sys"),
     not(wz_round),
     not(any(feature = "listen", feature = "group"))
 ))]
@@ -647,7 +647,7 @@ fn a_droppable_publish_behind_the_one_faces_held_send_place_is_dropped_at_once()
     use std::panic::{catch_unwind, AssertUnwindSafe};
 
     use wz_capi_port::{FanoutError, SessionEngine, WireKey};
-    use wz_runtime_coop::sync::{FacePlace, LockKind};
+    use wz_runtime_coop::sync::FacePlace;
     use wz_session_core::locality::Locality;
     use wz_session_core::publish_options::PublishOptions;
     use wz_session_core::qos::CongestionControl;
@@ -692,7 +692,7 @@ fn a_droppable_publish_behind_the_one_faces_held_send_place_is_dropped_at_once()
         let (barred, dropped) = held.expect("the dial role's place holds the link");
         assert_eq!(
             barred,
-            <SessionLock as LockKind>::WAITS,
+            FacePlace::<SessionLock, u32>::WAITS,
             "CONTROL: a wait on a face inside the hold is refused where a face's lend waits"
         );
         assert_eq!(
@@ -1873,15 +1873,20 @@ mod stalled_link {
                 Err(FanoutError::HeldConduit),
                 "a put by options is told"
             );
-            // Where each face keeps its own send place the put takes the session, which is free,
-            // and that take answers a bare put the session's own subscriber wants not plain; its
-            // caller's put by options is then the one dropped at the face's place. Where the
-            // session is the conduit the bare put is dropped before any take and answered once.
+            // Where the blocking put waits for its face's room with the session let go (each face
+            // keeping its own send place, or the round probing each face, `waits_unheld`), the
+            // put takes the session, which is free, and that take answers a bare put the session's
+            // own subscriber wants not plain; its caller's put by options is then the one dropped
+            // at the face the waiting put holds. Where the blocking put waits under the session,
+            // the conduit, the bare put is dropped before any take and answered once.
             assert_eq!(
                 declared,
                 (
                     FilteredPut::Sent(Err(FanoutError::HeldConduit)),
-                    cfg!(wz_face_places)
+                    cfg!(any(
+                        wz_face_places,
+                        all(wz_round, feature = "listen", feature = "tx-probe")
+                    ))
                 ),
                 "a declared publisher's bare put is told"
             );
@@ -1976,6 +1981,72 @@ mod stalled_link {
                 seen.heard_beside, 1,
                 "the face whose link has room is sent the droppable publish, once"
             );
+        });
+    }
+
+    /// Under either profile a blocking publish waits for room on one face's full link with nothing
+    /// of the session held, so a droppable publish made inside that wait reaches the other face,
+    /// whose link has room, within the wait: that face's peer has heard it before the blocking
+    /// publish returns, as each of zenoh-pico's peers is written under its own transmit lock.
+    /// CONTROL: the droppable publish ran inside the blocking one's wait, which was its whole
+    /// `wait_before_close`. Turned red by a blocking publish that waits for room under the
+    /// session's lock, behind which the droppable publish is kept and sent only after the wait.
+    #[cfg(feature = "listen")]
+    #[test]
+    fn a_droppable_publish_reaches_the_other_face_while_a_blocking_one_waits() {
+        each_owing_seed(|seed| {
+            for (profile, tx_queue) in [("zenoh", zenohs()), ("pico", picos())] {
+                let sim = Sim::new(seed);
+                let _stalled = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+                let reading = Rc::new(sim.tcp_stand_in(SECOND_AT, 0xc8, CatchAll::Held));
+                let publisher = stalling_publisher(&sim, 0xba, tx_queue);
+                publisher
+                    .attach_face(&format!("tcp/{SECOND_AT}"))
+                    .expect("the second stand-in is dialled");
+                sim.steps_until(&publisher, 0, "both faces to be up", || {
+                    publisher.faces_up() == 2
+                });
+                sim.rest(&publisher);
+                sim.withhold_room(STAND_IN_AT);
+                let heard = Rc::clone(&reading);
+                let beside = beside_the_wait_by(&sim, &publisher, move |publisher| {
+                    let _ = publisher.publish_on_wire_all(
+                        "demo/beside",
+                        &WireKey::literal(),
+                        b"beside",
+                        &publish(CongestionControl::Drop),
+                    );
+                    // What the publish wrote the other face is read by its peer now, inside the
+                    // blocking publish's wait.
+                    super::super::sim::turn_beside();
+                    heard.seen(|seen| {
+                        seen.samples
+                            .iter()
+                            .filter(|(_, payload)| payload.as_slice() == b"beside")
+                            .count()
+                    })
+                });
+                let waited_us = hold_with_a_blocking_put(&sim, &publisher, &beside, |publisher| {
+                    let _ = publisher.publish_on_wire_all(
+                        "demo/stall",
+                        &WireKey::literal(),
+                        b"blocking",
+                        &publish(CongestionControl::Block),
+                    );
+                });
+                let dropped = beside.borrow_mut().take().unwrap_or_else(|| {
+                    panic!("CONTROL ({profile}): the droppable publish ran inside the wait")
+                });
+                assert!(
+                    waited_us >= CLOSE_WAIT_US,
+                    "CONTROL ({profile}): the blocking publish returned after {waited_us} us"
+                );
+                assert_eq!(
+                    dropped.answer, 1,
+                    "({profile}) the face whose link has room heard the droppable publish \
+                     inside the blocking one's wait"
+                );
+            }
         });
     }
 

@@ -11,16 +11,19 @@
 //!
 //! The columns are found by engine and row in one table of the process's, as the gets' undos are
 //! ([`crate::fan_undo`]), which names each weakly. A column is held by each of the engine's own
-//! reaches of its place: its row's callback and each side row's tied to it, let go of with them
-//! after their last call, each get and each job the column owns, let go of with them, and each walk
-//! under way. The last of them lets the engine's hold of the place go ([`ColumnLife`]), which runs
-//! its let-go at once: this engine keeps no list.
+//! reaches of its place: its row's callback, let go of with it after its last call, each get and
+//! each job the column owns, let go of with them, and each walk under way. The last of them lets
+//! the engine's hold of the place go ([`ColumnLife`]), which runs its let-go at once: this engine
+//! keeps no list. A side subscription's deliveries are walked by its route's row ([`Router`]),
+//! which holds nothing of the place.
 
 use core::ptr::NonNull;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
-use wz_capi_port::column::{Ask, Column, ColumnHold, ColumnLife, Entry, Finisher, Handed, Staged};
+use wz_capi_port::column::{
+    Ask, Column, ColumnHold, ColumnLife, Entry, Finisher, Handed, JobOut, Staged,
+};
 use wz_capi_port::EntityRow;
 use wz_platform::os;
 use wz_session_core::sample::EntityGlobalId;
@@ -78,6 +81,10 @@ impl Staged for Kept {
     }
 
     fn ask(&mut self, _ask: Ask) -> bool {
+        false
+    }
+
+    fn job(&mut self, _job: JobOut) -> bool {
         false
     }
 }
@@ -191,20 +198,73 @@ pub unsafe fn attach(
     true
 }
 
-/// The column of `column_row` of the engine at `engine`, held by what `keep` keeps it with: the
-/// release of a side row's callback ([`wz_capi_port::SessionEngine::tie_to_column`]). `false` for
-/// a row with no column, or one `keep` refuses.
-pub fn tie(
+/// How an engine of this crate walks a side subscription's deliveries through the column its route
+/// names ([`wz_capi_port::SubscriberSink::Column`]): by the row's word, under the column's lock, at
+/// the engine's time, where the engine hands the call. A side row holds nothing of the column, and a
+/// route whose row went walks nothing.
+#[derive(Clone, Copy)]
+pub(crate) struct Router {
     engine: *const (),
-    column_row: EntityRow,
-    keep: impl FnOnce(Arc<dyn Send + Sync>) -> bool,
-) -> bool {
-    let key = (engine as usize, column_row.bits());
-    let found = columns()
-        .iter()
-        .find(|named| named.is(key))
-        .and_then(|named| named.column.upgrade());
-    found.is_some_and(|held| keep(held as Arc<dyn Send + Sync>))
+    now_ms: unsafe fn(engine: *const ()) -> u64,
+}
+
+// SAFETY: the engine's address is read only by `now_ms`, which the engine admits from any thread
+// for as long as it dispatches to the rows a router was made for (`Router::new`).
+unsafe impl Send for Router {}
+// SAFETY: as `Send`.
+unsafe impl Sync for Router {}
+
+impl Router {
+    /// The router of the engine at `engine`, its time read by `now_ms(engine)`.
+    ///
+    /// # Safety
+    /// `now_ms(engine)` may be called from any thread while the engine dispatches to the rows whose
+    /// callbacks this router walks for, which it outlives.
+    pub(crate) unsafe fn new(
+        engine: *const (),
+        now_ms: unsafe fn(engine: *const ()) -> u64,
+    ) -> Self {
+        Self { engine, now_ms }
+    }
+
+    /// Walk the column of `row` with `entry`.
+    pub(crate) fn walk(&self, row: EntityRow, entry: Entry<'_>) {
+        // SAFETY: `Self::new`'s.
+        walk(self.engine, row, entry, || unsafe {
+            (self.now_ms)(self.engine)
+        });
+    }
+
+    /// `sink` as this engine calls it: a side subscription's route made a callback that walks
+    /// its column, any other as it is.
+    pub(crate) fn subscriber_sink(
+        self,
+        sink: wz_capi_port::SubscriberSink,
+    ) -> wz_capi_port::SubscriberSink {
+        match sink.column_route() {
+            Some(route) => wz_capi_port::SubscriberSink::shared(move |sample| {
+                self.walk(
+                    route.row,
+                    Entry::Side(route.side, &wz_session_core::sink::SampleRef::of(sample)),
+                );
+            }),
+            None => sink,
+        }
+    }
+
+    /// As [`Self::subscriber_sink`], a liveliness subscription's.
+    #[cfg(feature = "liveliness")]
+    pub(crate) fn liveliness_sink(
+        self,
+        sink: wz_capi_port::LivelinessSink,
+    ) -> wz_capi_port::LivelinessSink {
+        match sink.column_route() {
+            Some(row) => wz_capi_port::LivelinessSink::shared(move |sample| {
+                self.walk(row, Entry::Token(&sample))
+            }),
+            None => sink,
+        }
+    }
 }
 
 /// The column whose place is `owner`, held for a get or a job it owns
@@ -318,6 +378,19 @@ mod tests {
                 "entry"
             }
             Entry::GetEnd { .. } => "end",
+            Entry::Side(side, sample) => {
+                assert_eq!(side, wz_capi_port::column::Side::Heartbeat);
+                assert_eq!(sample.payload.to_vec(), b"h", "the side's own sample, lent");
+                "heartbeat"
+            }
+            #[cfg(feature = "liveliness")]
+            Entry::Token(token) => {
+                assert_eq!(
+                    token.keyexpr, "demo/side/l",
+                    "the change the side row was told"
+                );
+                "token"
+            }
             _ => return,
         };
         machine.kept.lock().unwrap().push(kept);
@@ -508,6 +581,11 @@ mod tests {
 
     /// A leaked machine of `engine`'s row `row` and its column.
     fn leaked_column(engine: usize, row: EntityRow) -> Column {
+        leaked_machine(engine, row).1
+    }
+
+    /// As [`leaked_column`], with the machine to read.
+    fn leaked_machine(engine: usize, row: EntityRow) -> (&'static Machine, Column) {
         let machine: &'static Machine = Box::leak(Box::new(Machine {
             kept: Mutex::default(),
             walked_ms: AtomicU64::new(0),
@@ -516,13 +594,94 @@ mod tests {
             row,
         }));
         // SAFETY: the machine is leaked and read through shared borrows.
-        unsafe {
+        let column = unsafe {
             Column::new(
                 NonNull::from(machine).cast::<c_void>(),
                 walk_machine,
                 hand_machine,
             )
+        };
+        (machine, column)
+    }
+
+    /// The time of a test's engine: fixed.
+    unsafe fn now_seventy(_engine: *const ()) -> u64 {
+        70
+    }
+
+    /// A side subscription's sink, as the engine calls it, walks the column of the row its route
+    /// names at the engine's time, with its side and its own sample, and a side liveliness
+    /// subscription's its change; a sink with no route is the program's own, as given. A side row
+    /// holds nothing of the place: it goes with the subscriber's row and callback while the side
+    /// sinks stand, which walk nothing after. Turned red by a side delivery handed to the sink
+    /// itself, which calls nothing (`Router::subscriber_sink` returning a route's sink as it is),
+    /// or a side sink that holds the place past the row's last hold.
+    #[test]
+    fn a_side_rows_sink_walks_its_routes_column_and_holds_none_of_it() {
+        use wz_capi_port::column::Side;
+        use wz_capi_port::SubscriberSink;
+
+        let engine = 0x70usize;
+        let row = EntityRow::by_id(11);
+        let (machine, column) = leaked_machine(engine, row);
+        let (life, runs) = counted_life();
+        let release = Release::default();
+        // SAFETY: the machine and the life are leaked.
+        assert!(unsafe { attach(engine as *const (), row, column, life, keep_in(&release)) });
+        // SAFETY: `now_seventy` reads nothing, from any thread.
+        let router = unsafe { Router::new(engine as *const (), now_seventy) };
+        let side = router.subscriber_sink(SubscriberSink::column(row, Side::Heartbeat));
+        let own = Arc::new(AtomicUsize::new(0));
+        let called = Arc::clone(&own);
+        let plain = router.subscriber_sink(SubscriberSink::shared(move |_| {
+            called.fetch_add(1, Ordering::SeqCst);
+        }));
+        let sample = Sample::new_put("demo/side/h", b"h".to_vec());
+        side.call(&sample);
+        assert_eq!(*machine.handed.lock().unwrap(), ["heartbeat"]);
+        assert_eq!(
+            machine.walked_ms.load(Ordering::Relaxed),
+            70,
+            "walked at the engine's time"
+        );
+        plain.call(&sample);
+        assert_eq!(
+            own.load(Ordering::SeqCst),
+            1,
+            "CONTROL: a sink with no route is the program's"
+        );
+        assert_eq!(
+            machine.handed.lock().unwrap().len(),
+            1,
+            "and walks no column"
+        );
+        #[cfg(feature = "liveliness")]
+        {
+            let token = router.liveliness_sink(wz_capi_port::LivelinessSink::column(row));
+            token.call(
+                wz_session_core::declare::liveliness_sample::LivelinessSample {
+                    kind: wz_session_core::declare::liveliness_sample::LivelinessSampleKind::Put,
+                    keyexpr: "demo/side/l",
+                    token_id: 3,
+                },
+            );
+            assert_eq!(*machine.handed.lock().unwrap(), ["heartbeat", "token"]);
         }
+        let handed = machine.handed.lock().unwrap().len();
+
+        detach(engine as *const (), row);
+        drop(release.lock().unwrap().take());
+        assert_eq!(
+            runs.load(Ordering::SeqCst),
+            1,
+            "the place went with its row's last hold, the side sinks standing"
+        );
+        side.call(&sample);
+        assert_eq!(
+            machine.handed.lock().unwrap().len(),
+            handed,
+            "a route whose row went walks nothing"
+        );
     }
 
     /// The place's let-go runs once, by whichever of the engine's holds goes last, however many

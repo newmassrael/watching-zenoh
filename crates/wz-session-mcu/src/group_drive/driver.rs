@@ -32,7 +32,7 @@
 //! the group's holder placed beside the transmit state (`GroupSender`, the heap profile's, whose
 //! senders write from any task), or the transport its holder lends it for the length of a call
 //! ([`LentPort`], every profile's, whose one holder steps the group and sends from inside its
-//! step). Its slots are a store of the heap (`HeapTx`) or of fixed size ([`FixedTx`]).
+//! step). Its slots are a store of the heap (`TxRegion`) or of fixed size ([`FixedTx`]).
 
 use core::cell::{Cell, UnsafeCell};
 use core::ptr::NonNull;
@@ -43,7 +43,7 @@ use wz_runtime_coop::group_transport::{GroupSend, GroupTransport};
     not(feature = "session-slot"),
     feature = "codec-push"
 ))]
-use wz_runtime_coop::link_storage::HeapTx;
+use wz_runtime_coop::link_storage::TxRegion;
 use wz_runtime_coop::link_storage::{copied_send, TxLender, TxStore};
 #[cfg(not(feature = "session-slot"))]
 use wz_runtime_coop::owned_session::TypedHold;
@@ -308,7 +308,7 @@ pub struct GroupLinkDriver<L, P, S: TxStore> {
     not(feature = "session-slot"),
     feature = "codec-push"
 ))]
-pub type GroupDriver<T, P> = GroupLinkDriver<GroupSender<T>, P, HeapTx>;
+pub type GroupDriver<T, P> = GroupLinkDriver<GroupSender<T>, P, TxRegion>;
 
 #[cfg(all(
     feature = "alloc",
@@ -319,7 +319,7 @@ impl<T: GroupTransport, P: GroupTxPace> GroupDriver<T, P> {
     /// The driver that sends through `link`, whose frames are at most `batch` bytes, waiting on
     /// the socket's room with `pace`.
     pub fn new(link: GroupSender<T>, pace: P, batch: usize) -> Self {
-        Self::over(link, pace, HeapTx::new(HEAP_SLOTS, batch))
+        Self::over(link, pace, TxRegion::heap(HEAP_SLOTS, batch))
     }
 }
 

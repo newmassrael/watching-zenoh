@@ -64,10 +64,12 @@ use wz_session_core::policy::SessionPolicy;
 use wz_session_core::policy::POLICIES;
 #[cfg(feature = "config-document")]
 use wz_session_core::policy::PROFILES;
-#[cfg(any(test, feature = "config-document"))]
+#[cfg(all(feature = "config-policy", any(test, feature = "config-document")))]
+use wz_session_core::policy_document::Overrides;
+#[cfg(test)]
 use wz_session_core::policy_document::Resolved;
 #[cfg(feature = "config-policy")]
-use wz_session_core::policy_document::{self, Overrides, PolicySet, Profile, Stated, Statement};
+use wz_session_core::policy_document::{self, PolicySet, Profile, Stated, Statement};
 #[cfg(feature = "config-document")]
 use wz_session_core::policy_document::{DocumentLayers, LimitSet, LimitStatement, StatedLimits};
 #[cfg(feature = "config-document")]
@@ -170,35 +172,30 @@ impl PolicyStatements {
     }
 
     /// The layers written over `policy` and the limits the document states over `limits`, the
-    /// snapshot of a session's ([`policy_document::resolve_under_into`]), or
-    /// `Z_ERR_CONFIG_INVALID_VALUE` when `Self::compose` refuses them: what an open hands its
-    /// engine, without the record of where each value came from, which this ABI reports nowhere.
-    /// On a refusal what was written is no resolution, and the caller drops it.
+    /// snapshot of a session's, or `Z_ERR_CONFIG_INVALID_VALUE` when `Self::compose` refuses them:
+    /// what an open hands its engine, without the record of where each value came from, which this
+    /// ABI reports nowhere. On a refusal what was written is no resolution, and the caller drops it.
+    // Each door and the open compose through this one body; inlined, it is copied into each.
+    #[inline(never)]
     pub(crate) fn compose_into(
         &self,
         policy: &mut SessionPolicy,
         limits: &mut SessionLimits,
     ) -> Result<(), ZResult> {
-        let overrides = Overrides {
-            profile: self.profile,
-            statements: Stated::Set(&self.api),
-            ..Overrides::default()
-        };
-        // The layers of a document resolve into a record of where each value came from; the two
-        // snapshots are taken from it.
         #[cfg(feature = "config-document")]
         if !self.document.states_nothing() {
-            let base = policy_document::Base {
-                policy: *policy,
-                session_limits: *limits,
-                runtime_limits: None,
+            let overrides = Overrides {
+                profile: self.profile,
+                statements: Stated::Set(&self.api),
+                ..Overrides::default()
             };
-            let resolved = self.document.resolve_under(base, overrides)?;
-            *policy = resolved.policy;
-            *limits = resolved.limits.session;
-            return Ok(());
+            return self.document.resolve_into(overrides, policy, limits);
         }
-        policy_document::resolve_under_into(overrides, policy, limits)
+        // Only a document states a limit, so without one the policies alone are written, and a
+        // build with no document door links none of the limits' resolution.
+        #[cfg(not(feature = "config-document"))]
+        let _ = limits;
+        policy_document::resolve_policy_into(self.profile, Stated::Set(&self.api), policy)
             .map_err(|_| Z_ERR_CONFIG_INVALID_VALUE)
     }
 
@@ -206,9 +203,32 @@ impl PolicyStatements {
     /// opens under (`crate::session::opening_limits`), or `Z_ERR_CONFIG_INVALID_VALUE`
     /// when any statement of any layer is refused, a document whose shape is refused, a profile
     /// the build does not have and a limit of a runtime among them. Where each value came from is
-    /// read by the tests alone: the open and the doors resolve through [`Self::compose_into`].
+    /// read by the tests alone: the open and the doors resolve through [`Self::compose_into`],
+    /// which is held here to write the same snapshots and answer the same refusal, so every test
+    /// that reads the record reads what the open writes too.
     #[cfg(test)]
     pub(crate) fn compose(&self, base: SessionPolicy) -> Result<Resolved, ZResult> {
+        let recorded = self.compose_recorded(base);
+        let mut policy = base;
+        let mut limits = crate::session::opening_limits();
+        let written = self.compose_into(&mut policy, &mut limits);
+        match &recorded {
+            Ok(resolved) => {
+                assert_eq!(written, Ok(()), "the open accepts what the record resolves");
+                assert_eq!(
+                    policy, resolved.policy,
+                    "the open writes the record's policies"
+                );
+                assert_eq!(limits, resolved.limits.session, "and the record's limits");
+            }
+            Err(refused) => assert_eq!(written, Err(*refused), "the open refuses it too"),
+        }
+        recorded
+    }
+
+    /// [`Self::compose`] as the record resolves it alone.
+    #[cfg(test)]
+    fn compose_recorded(&self, base: SessionPolicy) -> Result<Resolved, ZResult> {
         let base = policy_document::Base {
             policy: base,
             session_limits: crate::session::opening_limits(),
@@ -244,7 +264,7 @@ impl PolicyStatements {
 
     /// The rows the `zext/entity-links` of the document `zext_config_document` was handed
     /// states, which its door read; none when the config was handed no document.
-    #[cfg(all(feature = "config-document", feature = "switch-doors"))]
+    #[cfg(all(feature = "config-document", feature = "entity-link-table"))]
     pub(crate) fn document_entity_links(&self) -> &[crate::link_table::ReadRow] {
         &self.document.entity_links
     }
@@ -374,7 +394,7 @@ struct DocumentRows {
     key_ids: wz_session_core::shared_key_ids::KeyIdsAtOpen,
     owned_address: Option<[u8; 4]>,
     /// The rows `zext/entity-links` states, in its order: what `zext_config_entity_links` lends.
-    #[cfg(feature = "switch-doors")]
+    #[cfg(feature = "entity-link-table")]
     entity_links: alloc::vec::Vec<crate::link_table::ReadRow>,
 }
 
@@ -423,20 +443,27 @@ impl RuntimeRows {
     }
 
     /// The runtime's limits the rows state over the build's, as a node resolves a document that
-    /// states them and nothing else ([`policy_document::resolve_layers_under`]), or
+    /// states them and nothing else ([`policy_document::resolve_layers_into`]), or
     /// `Z_ERR_CONFIG_INVALID_VALUE`.
     fn resolve(&self) -> Result<RuntimeLimits, ZResult> {
         let layers = DocumentLayers {
             limits: StatedLimits::Read(self.stated()),
             ..DocumentLayers::default()
         };
-        policy_document::resolve_layers_under(
-            policy_document::Base::node(SessionPolicy::defaults()),
+        // A node's snapshots: the session's two are written and dropped, as the rows state only
+        // the runtime's.
+        let mut policy = SessionPolicy::defaults();
+        let mut session = SessionLimits::defaults();
+        let mut runtime = RuntimeLimits::defaults();
+        policy_document::resolve_layers_into(
             layers,
             Overrides::default(),
+            &mut policy,
+            &mut session,
+            Some(&mut runtime),
         )
-        .map(|resolved| resolved.limits.runtime)
-        .map_err(|_| Z_ERR_CONFIG_INVALID_VALUE)
+        .map_err(|_| Z_ERR_CONFIG_INVALID_VALUE)?;
+        Ok(runtime)
     }
 }
 
@@ -465,16 +492,47 @@ struct Seen {
 #[cfg(feature = "config-document")]
 const IPV4_TEXT_MAX: usize = 15;
 
-/// The text of a string member decoded into the room an IPv4 address takes, or `Refused` for one
-/// longer than any address is written in, which names none.
+/// The room a text of the document is decoded into to be matched against what the reader knows:
+/// longer than every name, id and value it matches ([`KnownText`]).
 #[cfg(feature = "config-document")]
-struct AddressText {
-    bytes: [u8; IPV4_TEXT_MAX],
+const KNOWN_TEXT_MAX: usize = 64;
+
+/// A member's name or a string of the document decoded once into room of its own, then matched
+/// against each name, id or value the reader knows without being decoded again.
+#[cfg(feature = "config-document")]
+struct KnownText {
+    bytes: [u8; KNOWN_TEXT_MAX],
     len: usize,
 }
 
 #[cfg(feature = "config-document")]
-impl core::fmt::Write for AddressText {
+impl KnownText {
+    /// `text` decoded, or `None` for one longer than [`KNOWN_TEXT_MAX`], which is nothing the
+    /// reader knows.
+    // One body for every text the reader matches, rather than the room's setting-up in each.
+    #[inline(never)]
+    fn of(text: &Json5Str<'_>) -> Option<Self> {
+        let mut known = Self {
+            bytes: [0; KNOWN_TEXT_MAX],
+            len: 0,
+        };
+        text.decode_into(&mut known).ok()?;
+        Some(known)
+    }
+
+    /// The decoded text's bytes.
+    fn as_bytes(&self) -> &[u8] {
+        self.bytes.get(..self.len).unwrap_or_default()
+    }
+
+    /// Whether the text is `known`.
+    fn is(&self, known: &str) -> bool {
+        self.as_bytes() == known.as_bytes()
+    }
+}
+
+#[cfg(feature = "config-document")]
+impl core::fmt::Write for KnownText {
     fn write_str(&mut self, text: &str) -> core::fmt::Result {
         let end = self.len.checked_add(text.len()).ok_or(core::fmt::Error)?;
         let room = self.bytes.get_mut(self.len..end).ok_or(core::fmt::Error)?;
@@ -535,7 +593,7 @@ fn next_member<'t>(lex: &mut Lexer<'t>) -> Result<Option<Json5Str<'t>>, Refused>
 }
 
 /// Into a list whose `[` is next, when `depth` admits one more level, or `Refused`.
-#[cfg(all(feature = "config-document", feature = "switch-doors"))]
+#[cfg(all(feature = "config-document", feature = "entity-link-table"))]
 fn open_list(lex: &mut Lexer<'_>, depth: usize) -> Result<(), Refused> {
     if depth == 0 || lex.peek() != Some(b'[') {
         return Err(Refused);
@@ -545,7 +603,7 @@ fn open_list(lex: &mut Lexer<'_>, depth: usize) -> Result<(), Refused> {
 }
 
 /// Whether an open list has another element, `false` past its `]`.
-#[cfg(all(feature = "config-document", feature = "switch-doors"))]
+#[cfg(all(feature = "config-document", feature = "entity-link-table"))]
 fn next_element(lex: &mut Lexer<'_>) -> Result<bool, Refused> {
     lex.skip_trivia()?;
     match lex.peek() {
@@ -559,7 +617,7 @@ fn next_element(lex: &mut Lexer<'_>) -> Result<bool, Refused> {
 }
 
 /// Past an element's value: its `,`, or the list's `]`, which the next [`next_element`] reads.
-#[cfg(all(feature = "config-document", feature = "switch-doors"))]
+#[cfg(all(feature = "config-document", feature = "entity-link-table"))]
 fn after_element(lex: &mut Lexer<'_>) -> Result<(), Refused> {
     lex.skip_trivia()?;
     match lex.peek() {
@@ -574,7 +632,7 @@ fn after_element(lex: &mut Lexer<'_>) -> Result<(), Refused> {
 
 /// The slots of a row's set, a list of whole numbers below `LINK_SLOTS`, each once, as the one
 /// bit a slot the door is lent; `depth` is how deep the list may nest.
-#[cfg(all(feature = "config-document", feature = "switch-doors"))]
+#[cfg(all(feature = "config-document", feature = "entity-link-table"))]
 fn read_slots(lex: &mut Lexer<'_>, depth: usize) -> Result<u64, Refused> {
     use wz_session_core::link_restriction::LINK_SLOTS;
     open_list(lex, depth)?;
@@ -618,7 +676,7 @@ impl DocumentRows {
     const MEMBER_DEPTH: usize = caps::CONFIG_DOCUMENT_DEPTH - 1;
 
     /// How deep a member of the `zext` member may nest, two levels below the document's object.
-    #[cfg(any(feature = "shared-key-ids", feature = "switch-doors"))]
+    #[cfg(any(feature = "shared-key-ids", feature = "entity-link-table"))]
     const EXT_MEMBER_DEPTH: usize = caps::CONFIG_DOCUMENT_DEPTH - 2;
 
     /// Whether the document states nothing, so a config resolves as one handed none.
@@ -631,25 +689,48 @@ impl DocumentRows {
         #[cfg(feature = "shared-key-ids")]
         let stated =
             stated || self.key_ids != wz_session_core::shared_key_ids::KeyIdsAtOpen::default();
-        #[cfg(feature = "switch-doors")]
+        #[cfg(feature = "entity-link-table")]
         let stated = stated || !self.entity_links.is_empty();
         !stated
     }
 
-    /// `base` with the document's layers and `overrides` over them
-    /// ([`policy_document::resolve_layers_under`]), and the key ids it states counted against the
-    /// limits that resolves, or `Z_ERR_CONFIG_INVALID_VALUE`.
+    /// The layers the rows state, as a resolution reads a document's.
+    fn layers(&self) -> DocumentLayers<'_, 'static> {
+        DocumentLayers {
+            profile: self.profile,
+            statements: Stated::Set(&self.statements),
+            limits: StatedLimits::Set(&self.limits),
+        }
+    }
+
+    /// The document's layers and `overrides` over them written over `policy` and `limits`, the
+    /// snapshots of a session's ([`policy_document::resolve_layers_into`]), and the key ids it
+    /// states counted against the limits that writes, or `Z_ERR_CONFIG_INVALID_VALUE`; on a
+    /// refusal what was written is no resolution, and the caller drops it.
+    fn resolve_into(
+        &self,
+        overrides: Overrides<'_, 'static>,
+        policy: &mut SessionPolicy,
+        limits: &mut SessionLimits,
+    ) -> Result<(), ZResult> {
+        policy_document::resolve_layers_into(self.layers(), overrides, policy, limits, None)
+            .map_err(|_| Z_ERR_CONFIG_INVALID_VALUE)?;
+        #[cfg(feature = "shared-key-ids")]
+        self.key_ids
+            .check_limits(limits)
+            .map_err(|_| Z_ERR_CONFIG_INVALID_VALUE)?;
+        Ok(())
+    }
+
+    /// [`Self::resolve_into`] over `base` with where each value came from
+    /// ([`policy_document::resolve_layers_under`]), which the tests read.
+    #[cfg(test)]
     fn resolve_under(
         &self,
         base: policy_document::Base,
         overrides: Overrides<'_, 'static>,
     ) -> Result<Resolved, ZResult> {
-        let layers = DocumentLayers {
-            profile: self.profile,
-            statements: Stated::Set(&self.statements),
-            limits: StatedLimits::Set(&self.limits),
-        };
-        let resolved = policy_document::resolve_layers_under(base, layers, overrides)
+        let resolved = policy_document::resolve_layers_under(base, self.layers(), overrides)
             .map_err(|_| Z_ERR_CONFIG_INVALID_VALUE)?;
         #[cfg(feature = "shared-key-ids")]
         self.key_ids
@@ -672,7 +753,7 @@ impl DocumentRows {
             self.key_ids = Default::default();
         }
         self.owned_address = None;
-        #[cfg(feature = "switch-doors")]
+        #[cfg(feature = "entity-link-table")]
         {
             self.entity_links = alloc::vec::Vec::new();
         }
@@ -690,9 +771,12 @@ impl DocumentRows {
         open_object(lex)?;
         let mut seen_member = false;
         while let Some(name) = next_member(lex)? {
-            if name.eq_str(EXT_MEMBER) {
+            // A name longer than any the reader knows is a member of zenoh's, stepped over.
+            let name = KnownText::of(&name);
+            let is = |member: &str| name.as_ref().is_some_and(|name| name.is(member));
+            if is(EXT_MEMBER) {
                 self.read_ext_member(lex, &mut seen_member, runtime.as_deref_mut())?;
-            } else if name.eq_str(RETIRED_MEMBER) {
+            } else if is(RETIRED_MEMBER) {
                 // Refused rather than stepped over as a member of zenoh's, which would drop what
                 // it states unread; the other ABIs' reader refuses it by the same name.
                 return Err(Refused);
@@ -728,49 +812,58 @@ impl DocumentRows {
         open_object(lex)?;
         let mut seen = Seen::default();
         while let Some(name) = next_member(lex)? {
-            if name.eq_str("version") {
-                first(&mut seen.version)?;
-                read_version(lex)?;
-            } else if name.eq_str("transport") {
-                first(&mut seen.transport)?;
-                self.read_transport(lex)?;
-            } else if name.eq_str("profile") {
-                first(&mut seen.profile)?;
-                self.read_profile(lex)?;
-            } else if name.eq_str("policies") {
-                first(&mut seen.policies)?;
-                self.read_policies(lex)?;
-            } else if name.eq_str("limits") {
-                first(&mut seen.limits)?;
-                self.read_limits(lex, runtime.as_deref_mut())?;
-            } else if name.eq_str("key-ids") {
-                first(&mut seen.key_ids)?;
-                // Read where it lies, into the rows of its entries, by the rules of the reader
-                // the other ABIs read it with: the member nests below `zext`, two levels down.
-                #[cfg(feature = "shared-key-ids")]
-                {
-                    self.key_ids = wz_session_core::shared_key_ids::read_member_in(
-                        lex,
-                        Self::EXT_MEMBER_DEPTH,
-                        wz_session_core::shared_key_ids::form_in_domain,
-                    )
-                    .map_err(|_| Refused)?;
+            let name = KnownText::of(&name).ok_or(Refused)?;
+            match name.as_bytes() {
+                b"version" => {
+                    first(&mut seen.version)?;
+                    read_version(lex)?;
                 }
-                // A build without the capability refuses the member by name.
-                #[cfg(not(feature = "shared-key-ids"))]
-                return Err(Refused);
-            } else if name.eq_str("owned-address") {
-                first(&mut seen.owned_address)?;
-                self.read_owned_address(lex)?;
-            } else if name.eq_str("entity-links") {
-                first(&mut seen.entity_links)?;
-                #[cfg(feature = "switch-doors")]
-                self.read_entity_links(lex)?;
-                // A build without the doors that give an entity its set refuses it by name.
-                #[cfg(not(feature = "switch-doors"))]
-                return Err(Refused);
-            } else {
-                return Err(Refused);
+                b"transport" => {
+                    first(&mut seen.transport)?;
+                    self.read_transport(lex)?;
+                }
+                b"profile" => {
+                    first(&mut seen.profile)?;
+                    self.read_profile(lex)?;
+                }
+                b"policies" => {
+                    first(&mut seen.policies)?;
+                    self.read_policies(lex)?;
+                }
+                b"limits" => {
+                    first(&mut seen.limits)?;
+                    self.read_limits(lex, runtime.as_deref_mut())?;
+                }
+                b"key-ids" => {
+                    first(&mut seen.key_ids)?;
+                    // Read where it lies, into the rows of its entries, by the rules of the reader
+                    // the other ABIs read it with: the member nests below `zext`, two levels down.
+                    #[cfg(feature = "shared-key-ids")]
+                    {
+                        self.key_ids = wz_session_core::shared_key_ids::read_member_in(
+                            lex,
+                            Self::EXT_MEMBER_DEPTH,
+                            wz_session_core::shared_key_ids::form_in_domain,
+                        )
+                        .map_err(|_| Refused)?;
+                    }
+                    // A build without the capability refuses the member by name.
+                    #[cfg(not(feature = "shared-key-ids"))]
+                    return Err(Refused);
+                }
+                b"owned-address" => {
+                    first(&mut seen.owned_address)?;
+                    self.read_owned_address(lex)?;
+                }
+                b"entity-links" => {
+                    first(&mut seen.entity_links)?;
+                    #[cfg(feature = "entity-link-table")]
+                    self.read_entity_links(lex)?;
+                    // A build without the doors that give an entity its set refuses it by name.
+                    #[cfg(not(feature = "entity-link-table"))]
+                    return Err(Refused);
+                }
+                _ => return Err(Refused),
             }
             after_member(lex)?;
         }
@@ -783,7 +876,7 @@ impl DocumentRows {
     /// (`crate::link_table::ReadRow::judged`); a slot past the last a set names, a slot named
     /// twice, a member a row does not have or states twice, a row without either member, and a
     /// list nested deeper than the document's depth are refused too. A list of no row states none.
-    #[cfg(feature = "switch-doors")]
+    #[cfg(feature = "entity-link-table")]
     fn read_entity_links(&mut self, lex: &mut Lexer<'_>) -> Result<(), Refused> {
         // The list, each row and each row's slots: three levels from the member down.
         open_list(lex, Self::EXT_MEMBER_DEPTH)?;
@@ -826,16 +919,11 @@ impl DocumentRows {
         if !lex.at_string() {
             return Err(Refused);
         }
-        let mut text = AddressText {
-            bytes: [0; IPV4_TEXT_MAX],
-            len: 0,
-        };
-        lex.string()?.decode_into(&mut text)?;
-        let text = text
-            .bytes
-            .get(..text.len)
-            .and_then(|bytes| core::str::from_utf8(bytes).ok())
+        // Text longer than any address is written in names none.
+        let text = KnownText::of(&lex.string()?)
+            .filter(|text| text.len <= IPV4_TEXT_MAX)
             .ok_or(Refused)?;
+        let text = core::str::from_utf8(text.as_bytes()).map_err(|_| Refused)?;
         let address =
             wz_session_core::zid_derivation::parse_owned_address(text).map_err(|_| Refused)?;
         self.owned_address = Some(address);
@@ -849,11 +937,11 @@ impl DocumentRows {
         if !lex.at_string() {
             return Err(Refused);
         }
-        let id = lex.string()?;
+        let id = KnownText::of(&lex.string()?).ok_or(Refused)?;
         let transport = DocumentTransport::IDS
             .iter()
             .copied()
-            .find(|known| id.eq_str(known))
+            .find(|known| id.is(known))
             .and_then(DocumentTransport::from_id)
             .ok_or(Refused)?;
         #[cfg(not(feature = "app-transport"))]
@@ -869,10 +957,10 @@ impl DocumentRows {
         if !lex.at_string() {
             return Err(Refused);
         }
-        let id = lex.string()?;
+        let id = KnownText::of(&lex.string()?).ok_or(Refused)?;
         let profile = PROFILES
             .iter()
-            .find(|profile| id.eq_str(profile.id))
+            .find(|profile| id.is(profile.id))
             .ok_or(Refused)?;
         self.profile = Some(profile.id);
         Ok(())
@@ -886,16 +974,17 @@ impl DocumentRows {
             if !lex.at_string() {
                 return Err(Refused);
             }
-            let value = lex.string()?;
+            let policy = KnownText::of(&policy).ok_or(Refused)?;
+            let value = KnownText::of(&lex.string()?).ok_or(Refused)?;
             let entry = POLICIES
                 .iter()
-                .find(|entry| policy.eq_str(entry.id()))
+                .find(|entry| policy.is(entry.id()))
                 .ok_or(Refused)?;
             let value = entry
                 .values()
                 .iter()
                 .copied()
-                .find(|known| value.eq_str(known))
+                .find(|known| value.is(known))
                 .ok_or(Refused)?;
             if self.statements.holds(entry.id()) {
                 return Err(Refused);
@@ -918,17 +1007,20 @@ impl DocumentRows {
     ) -> Result<(), Refused> {
         open_object(lex)?;
         while let Some(limit) = next_member(lex)? {
+            let limit = KnownText::of(&limit).ok_or(Refused)?;
             let value = if lex.at_number() {
                 number_as_u64(lex.number()?)
                     .and_then(|number| usize::try_from(number).ok())
                     .map(LimitValue::Integer)
                     .ok_or(Refused)?
-            } else if lex.at_string() && lex.string()?.eq_str(UNBOUNDED) {
+            } else if lex.at_string()
+                && KnownText::of(&lex.string()?).is_some_and(|text| text.is(UNBOUNDED))
+            {
                 LimitValue::Unbounded
             } else {
                 return Err(Refused);
             };
-            if let Some(entry) = SESSION_LIMITS.iter().find(|entry| limit.eq_str(entry.id())) {
+            if let Some(entry) = SESSION_LIMITS.iter().find(|entry| limit.is(entry.id())) {
                 self.limits
                     .state(LimitStatement::new(entry.id(), value))
                     .map_err(|_| Refused)?;
@@ -936,7 +1028,7 @@ impl DocumentRows {
                 let rows = runtime.as_deref_mut().ok_or(Refused)?;
                 let entry = RUNTIME_LIMITS
                     .iter()
-                    .find(|entry| limit.eq_str(entry.id()))
+                    .find(|entry| limit.is(entry.id()))
                     .ok_or(Refused)?;
                 rows.state(entry.id(), value)?;
             }
@@ -1037,7 +1129,7 @@ pub unsafe extern "C" fn zext_config_profile(
 /// its `zext/policies`, its `zext/limits`, the limits of a session it states, and, in a build with
 /// the `shared-key-ids` capability, its `zext/key-ids`, the key ids every node shares, under what
 /// `zext_config_key_ids` and `zext_config_key_wire_form_for` state, and, in a build with the
-/// `switch-doors` capability, its `zext/entity-links`, the rows `zext_config_entity_links` is
+/// `entity-link-table` capability, its `zext/entity-links`, the rows `zext_config_entity_links` is
 /// lent, which rows the program lends replace. The rest of the document is not read, so the document a zenoh-c program opens with configures these sessions alike. A
 /// second call replaces the first. Text that is no JSON5 object, a `zext` member whose shape is
 /// refused (one that is not an object, a value that is not a string, a limit's value that is
@@ -1924,7 +2016,7 @@ mod tests {
     /// that drops the member (`read_entity_links`), takes a row the lent door refuses
     /// (`ReadRow::judged`), takes a slot twice or past the last (`read_slots`), or keeps what a
     /// refused document stated.
-    #[cfg(all(feature = "config-document", feature = "switch-doors"))]
+    #[cfg(all(feature = "config-document", feature = "entity-link-table"))]
     #[test]
     fn the_document_door_reads_entity_links_as_the_lent_rows_are_judged() {
         use crate::link_table::{LinkTable, ReadRow};
@@ -1992,7 +2084,7 @@ mod tests {
 
     /// A build without the doors that give an entity its set refuses a document that states
     /// `zext/entity-links`, by name, and keeps the config as it was.
-    #[cfg(all(feature = "config-document", not(feature = "switch-doors")))]
+    #[cfg(all(feature = "config-document", not(feature = "entity-link-table")))]
     #[test]
     fn the_document_door_refuses_entity_links_without_the_doors() {
         let mut config = Config::new();
@@ -2053,6 +2145,66 @@ mod tests {
         assert_eq!(
             kept.limits.value_of("MAX_SUBSCRIPTIONS"),
             Some(LimitValue::Integer(1))
+        );
+    }
+
+    /// Every name, id and value the document's reader matches a text against fits the room the
+    /// text is decoded into, so none is refused for its length. Turned red by a name, an id or a
+    /// value of the build longer than `KNOWN_TEXT_MAX`.
+    #[cfg(feature = "config-document")]
+    #[test]
+    fn every_text_the_reader_matches_fits_the_room_it_is_decoded_into() {
+        let members = [
+            "version",
+            "transport",
+            "profile",
+            "policies",
+            "limits",
+            "key-ids",
+            "owned-address",
+            EXT_MEMBER,
+            RETIRED_MEMBER,
+            UNBOUNDED,
+        ];
+        let policies = POLICIES
+            .iter()
+            .flat_map(|entry| core::iter::once(entry.id()).chain(entry.values().iter().copied()));
+        let known = members
+            .into_iter()
+            .chain(DocumentTransport::IDS)
+            .chain(PROFILES.iter().map(|profile| profile.id))
+            .chain(policies)
+            .chain(SESSION_LIMITS.iter().map(|entry| entry.id()))
+            .chain(RUNTIME_LIMITS.iter().map(|entry| entry.id()));
+        for text in known {
+            assert!(text.len() <= KNOWN_TEXT_MAX, "{text}");
+        }
+    }
+
+    /// A name or a value written with escapes is the one it decodes to: each is decoded once and
+    /// matched as decoded, a member of `zext`, a policy and a limit alike, and an escaped name that
+    /// decodes to no member is refused. Turned red by a match against the source's bytes, escapes
+    /// unresolved.
+    #[cfg(feature = "config-document")]
+    #[test]
+    fn a_name_written_with_escapes_is_the_one_it_decodes_to() {
+        let (entry, value) = one_allowed();
+        let mut config = Config::new();
+        let text = format!(
+            "{{ \"z\\u0065xt\": {{ \"p\\u006flicies\": {{ \"{}\": \"{value}\" }}, \
+             limits: {{ \"MAX_SUBSCRIPTION\\u0053\": 1 }} }} }}",
+            entry.id()
+        );
+        assert_eq!(config.document(&text), Z_OK, "{text}");
+        let document = &config.state().policies.document;
+        assert!(document.statements.value_of(entry.id()).is_some());
+        assert_eq!(
+            document.limits.value_of("MAX_SUBSCRIPTIONS"),
+            Some(LimitValue::Integer(1))
+        );
+        assert_eq!(
+            config.document("{ zext: { \"limit\\u0073x\": { MAX_SUBSCRIPTIONS: 1 } } }"),
+            Z_ERR_CONFIG_INVALID_VALUE
         );
     }
 

@@ -80,7 +80,9 @@ the peer comes leaves its link unbatched (turned red by a recorded window that i
 ## 2. What a program reads of each link
 
 **Upstream.** zenoh-pico's `z_info_transports` and `z_info_links` hand a transport's peer zid and
-role and a link's locators, MTU and flags (`vendor/zenoh-pico/include/zenoh-pico/api/types.h`); they
+role and a link's locators, MTU and flags
+(`vendor/zenoh-pico/include/zenoh-pico/api/types.h` @ `typedef struct _z_info_transport_t {` and
+`vendor/zenoh-pico/include/zenoh-pico/api/types.h` @ `typedef struct _z_info_link_t {`); they
 say neither which end opened the link, nor whether the two ends have told each other what they hold,
 nor what the link failed to write. zenoh 1.10.2 is the same.
 

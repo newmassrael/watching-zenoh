@@ -144,7 +144,7 @@ and its feature is measured by a sibling program; it is never retried until it p
   closure's function, context and drop held as they are, a Rust closure an `Arc<dyn Fn + Send +
   Sync>` as upstream zenoh's. So it is called with no lock held, from any thread and from inside
   itself, as zenoh-pico calls it (a put a callback makes on its own subscriber's key reaches it
-  again at once; `zext.h`, "callbacks"), and it is let go of once, after its last call.
+  again at once; `zext/handles.h`, "callbacks"), and it is let go of once, after its last call.
 - **L0 driver.** The wait set, the timer wheel and the read task. It owns no protocol state. One
   task table, reserved at open.
 - **L4 façade.** As P7. The port trait (`wz-capi-port`) disappears from the release build: the
@@ -515,7 +515,8 @@ Each holds for every form that builds it (`threads`, `listen`, `group`, and thei
 Each lands on its own, builds and passes its tests:
 
 1. **Locks.** The runtime's lock per value in every `threads` build, the kernel's mutex where there
-   is no host lock; a hold of a place as a value (`HoldKind`) for the read slot and the send place.
+   is no host lock; a hold of a place as a value (`PlaceHold`, over the place's own lock) for the read slot and the
+   send place.
 2. **Accepted faces read directly.** The read slot and send place per face row; the port's accept
    and the face's read task; the site changes of 8.6.
 3. **Groups read directly.**
@@ -531,7 +532,10 @@ its heap after open (none) and its text.
 - **A read path chosen at run time by configuration** (direct for one face, the round for more):
   two paths of delivery, each with its own ordering and reentrancy rules, both shipped.
 - **A fast path for a session of one face**: the shipped preset is a listening peer in a group, and
-  the one-face path would not be the one measured.
+  the one-face path would not be the one measured. The session's one transport of the zenoh-pico
+  preset (`docs/design/d2-multicast-one-transport.md`) is not this path: its kind, the links or one
+  group, is fixed by the config at the open, as zenoh-pico's is, and every record is delivered by
+  the one path of either kind; a group beside the links is `multicast-beside-unicast`.
 - **Keeping the executor and polling the link tasks less often**: the pass per message is what is
   measured; its count, not its rate, is the cost.
 

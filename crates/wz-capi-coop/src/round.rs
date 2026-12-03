@@ -33,9 +33,6 @@ use crate::calls::CoopCalls;
 /// The engine's round of deliveries.
 pub(crate) type Round = wz_session_core::round::Round<CoopCalls>;
 
-/// The bytes of one record of the engine's round.
-pub(crate) const RECORD_BYTES: usize = RoundRows::<CoopCalls>::RECORD_BYTES;
-
 /// The bytes of one callback a record of the engine's round owes.
 pub(crate) const CALLBACK_BYTES: usize = RoundRows::<CoopCalls>::CALLBACK_BYTES;
 
@@ -159,23 +156,24 @@ impl wz_session_core::round::RoundTally for Handed {
     }
 }
 
-/// A round holding `events` records at once, placed with its tables in an arena the test leaks, or
-/// with its tables counted where they take their memory on use, its owner leaked too: never
-/// dropped, so every handle of it stays good, and the caller may change the round through it
-/// before it shares any.
-// Built where a test reads a round: the host's tests (`std`), the registry's of a lent arena
-// (`wz_lent`) and the declaration watches'; an image's tests of the round build none of them.
+/// A round holding `events` records at once, its tables over rows as a region keeps them, or
+/// counted where they take their memory on use, the rows and the round's place leaked and its
+/// owner leaked too: never dropped, so every handle of it stays good, and the caller may change
+/// the round through it before it shares any.
+// Built where a test reads a round: the host's tests (`std`) and the declaration watches'; an
+// image's tests of the round build none of them.
 #[cfg(all(
     test,
     any(
         feature = "std",
-        wz_lent,
         feature = "remote-declaration-watch",
         feature = "declarations-synced-event"
     )
 ))]
 pub(crate) fn leaked_placed(events: usize) -> &'static mut wz_session_core::placed::Placed<Round> {
-    use wz_session_core::bounded::ARENA_ALIGN;
+    use alloc::boxed::Box;
+    use core::mem::MaybeUninit;
+    use core::ptr::NonNull;
     use wz_session_core::caps;
 
     let counts = RoundRowCounts {
@@ -183,19 +181,19 @@ pub(crate) fn leaked_placed(events: usize) -> &'static mut wz_session_core::plac
         callbacks: caps::DELIVERY_LANE_CALLBACKS,
         longest_key: caps::MAX_KEYEXPR_BYTES,
     };
-    // Each table and the round on a span of its own, rounded up to the next start of one.
-    let bytes = events * RECORD_BYTES
-        + counts.callbacks * CALLBACK_BYTES
-        + counts.key_bytes::<crate::form::CoopForm>()
-        + core::mem::size_of::<Round>()
-        + 4 * ARENA_ALIGN;
-    let arena = crate::arena::leaked_arena(bytes);
     #[cfg(not(wz_on_use))]
-    let rows = RoundRows::lent(arena, counts).expect("the arena has the rows");
+    let places = Box::leak(Box::new(MaybeUninit::<
+        wz_session_core::round::RoundRowPlaces<CoopCalls>,
+    >::uninit()));
+    // SAFETY: the rows are leaked, hold no value, and are reached by the tables alone.
+    #[cfg(not(wz_on_use))]
+    let rows = unsafe { RoundRows::placed_in(NonNull::from(places).cast(), counts) };
     #[cfg(wz_on_use)]
     let rows = RoundRows::counted(counts);
-    let placed = Round::placed_over(arena, rows).expect("the arena has the round");
-    alloc::boxed::Box::leak(alloc::boxed::Box::new(placed))
+    let at = NonNull::from(Box::leak(Box::new(MaybeUninit::<Round>::uninit()))).cast::<Round>();
+    // SAFETY: the place is leaked, holds no value, and is reached through the owner alone.
+    let placed = unsafe { Round::placed_at(at, rows) };
+    Box::leak(Box::new(placed))
 }
 
 /// A handle of a round holding `events` records at once, placed by [`leaked_placed`].
@@ -203,7 +201,6 @@ pub(crate) fn leaked_placed(events: usize) -> &'static mut wz_session_core::plac
     test,
     any(
         feature = "std",
-        wz_lent,
         feature = "remote-declaration-watch",
         feature = "declarations-synced-event"
     )
@@ -443,6 +440,10 @@ impl<P: SessionDatagramLink> SessionDatagramLink for RoundGate<P> {
 
     fn holds_input(&self) -> bool {
         self.pump.holds_input()
+    }
+
+    fn holds_whole_unit(&self) -> bool {
+        self.pump.holds_whole_unit()
     }
 
     #[cfg(feature = "listen")]

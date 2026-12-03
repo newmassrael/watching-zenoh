@@ -39,6 +39,8 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("advanced-node-clock", &["core", "pico"]),
     ("advanced-time-grammar", &["core", "pico"]),
     ("advanced-miss-self-retract", &["core", "pico"]),
+    ("advanced-number-after-time", &["core", "pico"]),
+    ("advanced-periodic-at-declare", &["core", "pico", "c"]),
     ("scout-group-socket", &["core", "pico"]),
     ("scout-rx-verdicts", &["core", "pico"]),
     ("clock-source", &["core", "pico", "c"]),
@@ -73,6 +75,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("encoding-parts", &["core", "pico"]),
     ("publication-options", &["core", "pico"]),
     ("publisher-settings", &["core", "pico"]),
+    ("link-tls", &["core", "pico"]),
     ("tls-mbedtls", &["core", "pico"]),
     ("transport_tls", &["core", "c"]),
     ("transport_quic", &["core", "c"]),
@@ -103,6 +106,11 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("link-settings", &["core", "pico"]),
     ("rx-callback-offload", &["core", "c"]),
     ("switch-doors", &["core", "pico", "c"]),
+    ("publish-retry", &["core", "pico"]),
+    ("keyexpr-on-links", &["core", "pico"]),
+    ("matching-links", &["core", "pico"]),
+    ("link-set-reads", &["core", "pico"]),
+    ("entity-link-table", &["core", "pico"]),
     ("token-state", &["core", "pico"]),
     ("key-set-closed", &["core", "pico"]),
     ("config-policy", &["core", "pico"]),
@@ -125,6 +133,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("multicast-locator-keys", &["core", "pico"]),
     ("query-replies-with-final", &["core", "pico"]),
     ("multicast-send-hold", &["core", "pico"]),
+    ("multicast-beside-unicast", &["core", "pico"]),
     ("udp-listen", &["core", "pico"]),
     ("link-admission", &["core", "pico"]),
     ("accept-cookie", &["core", "pico"]),
@@ -133,6 +142,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("ext-body-rules", &["core", "pico"]),
     ("outbound-key-canon", &["core", "pico"]),
     ("scouting-ext-read-past", &["core", "pico"]),
+    ("declaration-refusal-excludes", &["core", "pico"]),
 ];
 
 /// Each layout switch that is not a capability (`wz_config.arm_switches`) and the ABIs whose
@@ -184,6 +194,7 @@ pub const LIMITS: &[(&str, &str, u64)] = &[
         16,
     ),
     ("MAX_DECL_WATCHES", "WZ_LIMIT_MAX_DECL_WATCHES", 4),
+    ("PLAN_SLOTS", "WZ_LIMIT_PLAN_SLOTS", 4),
     (
         "MAX_TRANSPORT_EVENTS_LISTENERS",
         "WZ_LIMIT_MAX_TRANSPORT_EVENTS_LISTENERS",

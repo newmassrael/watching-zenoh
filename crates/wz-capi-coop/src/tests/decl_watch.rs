@@ -470,6 +470,34 @@ mod watched {
         assert_eq!(Arc::strong_count(&log.sink), 1, "no refused sink is kept");
     }
 
+    /// A watch undeclared once its link's end ended the session, which dials none again, is let go
+    /// of at once, as on a session that goes on: the ended session keeps what it holds until the
+    /// program's close, but not a watch the program undeclared, whose owner waits for its sink to be
+    /// let go of. The CONTROL is the sink the ended session still holds before the undeclare.
+    /// Turned red by an undeclare that reaches only a live session (`CoopEngine::live` in place of
+    /// `CoopEngine::unreleased`), which leaves the sink to the close.
+    #[test]
+    fn a_watch_undeclared_after_a_step_ended_the_session_is_let_go_of_at_once() {
+        let router = Router::start(CatchAll::None);
+        let engine = open(&router);
+        let log = Log::new();
+        let id = watch(&engine, DeclPlane::Subscribers, &log);
+        router.send(Command::Close);
+        drop(router);
+        until(&engine, "the link's end to end the session", || {
+            SessionDrive::is_closed(&*engine)
+        });
+        assert_eq!(
+            Arc::strong_count(&log.sink),
+            2,
+            "CONTROL: the ended session still holds the sink"
+        );
+        assert!(engine.undeclare_decl_watch(id));
+        assert_eq!(Arc::strong_count(&log.sink), 1, "the engine let go of it");
+        assert!(!engine.undeclare_decl_watch(id), "undeclared once only");
+        SessionDrive::close(&*engine);
+    }
+
     /// An undeclared watch is told nothing more and the engine lets go of its sink; a second
     /// undeclare finds none. The CONTROL is a watch kept beside it, which is told the declaration
     /// the undeclared one is not.

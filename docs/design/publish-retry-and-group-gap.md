@@ -14,7 +14,7 @@ group path does not read the policy). Both are measured in `docs/link-policy-eff
   other than `off`, ends that member's session with this node, and the member is admitted again
   at its next JOIN, as a unicast link that ends this way is opened again.
 
-## 2. The door: `zext_admission_retry_t` (pico ABI, `switch-doors`)
+## 2. The door: `zext_admission_retry_t` (pico ABI, `publish-retry`)
 
 The ABI is frozen at revision 7; this is an addition: one struct and four doors, no change to an
 existing door, member, value or macro, and no new revision.
@@ -82,8 +82,10 @@ z_result_t zext_publisher_delete_with_retry(
   engine answers `FanoutError::RetriedChain`, which the doors answer as `ZEXT_ERR_UNSUPPORTED`;
   a link offered the put before it in the same pass keeps what it took, as a link whose send
   failed does without a retry. A chain the queue holds whole is offered as a frame is.
-- **Capability.** `switch-doors`, the capability of the other publish statements (a set of
-  links); its feature list selects the cooperative engine's `admission-retry` (section 3).
+- **Capability.** `publish-retry`, a capability of its own (2026-12-03; first laid under
+  `switch-doors`, the capability of the other publish statements), so a program that retries a
+  publish states no set of links to have it; its feature list selects the cooperative engine's
+  `admission-retry` (section 3).
 
 ## 3. The cooperative engine carries a retry out
 

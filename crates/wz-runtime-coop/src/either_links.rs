@@ -277,6 +277,15 @@ impl<V: LinkWaits, W: LinkWaits> LinkWaits for BothWaits<V, W> {
         }
     }
 
+    // Each link with the waits of the stack it is a link of, as its room is waited on.
+    fn attach(&self, on: WaitOn) {
+        if matches!(on, WaitOn::AppLink(_)) {
+            self.program.attach(on);
+        } else {
+            self.system.attach(on);
+        }
+    }
+
     fn wait_room(&self, on: WaitOn, timeout_us: u64) -> bool {
         if matches!(on, WaitOn::AppLink(_)) {
             self.program.wait_room(on, timeout_us)
@@ -375,6 +384,10 @@ impl<P: SessionDatagramLink, Q: SessionDatagramLink> SessionDatagramLink for Eit
 
     fn holds_input(&self) -> bool {
         on_side!(EitherPump, self, link => link.holds_input())
+    }
+
+    fn holds_whole_unit(&self) -> bool {
+        on_side!(EitherPump, self, link => link.holds_whole_unit())
     }
 
     #[cfg(feature = "session-unicast-accept")]
@@ -476,6 +489,12 @@ impl<V: LinkWaits, W: LinkWaits> LinkWaits for EitherWaits<V, W> {
 
     fn wait_ready(&self, on: &mut [LinkWait], timeout_ms: u32) -> usize {
         on_waits!(self, waits => waits.wait_ready(on, timeout_ms))
+    }
+
+    // The chosen stack's, or for both the stack the link is of: a side that registers nothing
+    // leaves its links to the pass's gathered wait, as its own waits always do.
+    fn attach(&self, on: WaitOn) {
+        on_waits!(self, waits => waits.attach(on))
     }
 
     fn wait_room(&self, on: WaitOn, timeout_us: u64) -> bool {
@@ -903,6 +922,73 @@ mod tests {
             panic!("a link made just now has one handle");
         };
         opened
+    }
+
+    /// Waits that count the handles of the links registered with them.
+    #[derive(Default)]
+    struct Registers(core::sync::atomic::AtomicUsize);
+    impl LinkWaits for Registers {
+        fn wait(&self, _on: &[LinkWait], _timeout_ms: u32) {}
+        fn wait_room(&self, _on: WaitOn, _timeout_us: u64) -> bool {
+            true
+        }
+        fn attach(&self, on: WaitOn) {
+            let handle = match on {
+                WaitOn::Socket(handle) => handle,
+                WaitOn::AppLink(handle) => usize::try_from(handle).unwrap_or(usize::MAX),
+                WaitOn::Wake(_) | WaitOn::Event(_) => 0,
+            };
+            self.0
+                .fetch_add(handle, core::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    /// Either stack's waits register a link's wait with the chosen stack's waits, on either side.
+    /// Turned red by an either that leaves `attach` to the provided form, which registers nothing.
+    #[test]
+    fn either_stacks_waits_register_a_link_with_the_chosen_side() {
+        use core::sync::atomic::Ordering;
+
+        let left: EitherWaits<Registers, Room<true>> = EitherWaits::Left(Registers::default());
+        left.attach(WaitOn::Socket(3));
+        let EitherWaits::Left(side) = &left else {
+            panic!("made on the left");
+        };
+        assert_eq!(side.0.load(Ordering::Relaxed), 3, "the left side's");
+        let right: EitherWaits<Room<true>, Registers> = EitherWaits::Right(Registers::default());
+        right.attach(WaitOn::Socket(5));
+        let EitherWaits::Right(side) = &right else {
+            panic!("made on the right");
+        };
+        assert_eq!(side.0.load(Ordering::Relaxed), 5, "the right side's");
+    }
+
+    /// Both stacks' waits register each link's wait with the waits of the stack it is a link of:
+    /// a program link's with the program's, a socket with the system's. Turned red by a
+    /// `BothWaits::attach` that registers with one stack alone, or by an either that leaves
+    /// `attach` of both to the provided form.
+    #[cfg(feature = "link-settings")]
+    #[test]
+    fn both_stacks_waits_register_each_link_with_its_own_stack() {
+        use core::sync::atomic::Ordering;
+
+        let both: EitherWaits<Registers, Registers> =
+            EitherWaits::Both(BothWaits::new(Registers::default(), Registers::default()));
+        both.attach(WaitOn::Socket(3));
+        both.attach(WaitOn::AppLink(5));
+        let EitherWaits::Both(waits) = &both else {
+            panic!("made of both");
+        };
+        assert_eq!(
+            waits.system.0.load(Ordering::Relaxed),
+            3,
+            "the socket the system's"
+        );
+        assert_eq!(
+            waits.program.0.load(Ordering::Relaxed),
+            5,
+            "the program's link the program's"
+        );
     }
 
     /// Waits that find room exactly when `ROOM`.

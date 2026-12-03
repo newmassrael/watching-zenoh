@@ -152,11 +152,13 @@ does not break the freeze. The gate does not leave that judgement to a person. A
 loses functions only when all three of these hold, and both `--write` and `--check` (on a
 committed baseline's change) prove them:
 1. every break is a function's removal: no type, prototype, member, enumerator or macro changed;
-2. `zext.h` still declares each removed function, only under `#if` blocks that name capability
+2. the extension headers (`zext.h` and the `zext/` headers it includes) still declare each
+   removed function, only under `#if` blocks of the file that declares it that name capability
    macros (`WZ_FEATURE_*`, `Z_FEATURE_*`) and nothing else, and the arm's own `config.h` turns
    them off. The gate proves the second half with the preprocessor: it puts a marker line before
-   each declaration in a copy of `zext.h` and preprocesses it as the probe reads that arm and
-   target, and the marker must be gone;
+   each declaration in a copy of the file that declares it, places the copies of every extension
+   header ahead of the shipped ones, preprocesses them as the probe reads that arm and target, and
+   the marker must be gone;
 3. `--reason` names why.
 
 The change is recorded in the baseline's `changes` as

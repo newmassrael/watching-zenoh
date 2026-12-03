@@ -1439,7 +1439,7 @@ mod tests {
                 sn: 0,
                 messages,
                 has_ext: false,
-                extensions: Vec::new(),
+                extensions: crate::driver_loop::FrameExtensions::new(),
             }
         }
     }
@@ -2142,6 +2142,7 @@ mod tests {
         use super::super::ApplicationLayerObserver;
         use super::fixtures::make_outcome;
         use crate::network_message::NetworkMessage;
+        use crate::query_sink::AnswerParts;
         use alloc::{boxed::Box, vec};
         use wz_codecs::lent::{Wireexpr, WireexprNonlocal, WireexprVariant};
 
@@ -2161,7 +2162,7 @@ mod tests {
                 .tables
                 .queryables
                 .register("home/temp", |_query, responder| {
-                    responder.reply(b"21.0");
+                    let _ = responder.send(AnswerParts::put(b"21.0"));
                 })
                 .expect("no quota is stated on this table");
 
@@ -2594,7 +2595,7 @@ mod sub_interest_reply_tests {
             sn: 0,
             messages: alloc::vec![message],
             has_ext: false,
-            extensions: Vec::new(),
+            extensions: crate::driver_loop::FrameExtensions::new(),
         };
         crate::driver_loop::deliver_frame(
             &frame(crate::network_message::NetworkMessage::Declare(
@@ -3079,7 +3080,7 @@ mod unanswered_interest_tests {
             sn: 0,
             messages: alloc::vec![crate::network_message::NetworkMessage::Interest(interest)],
             has_ext: false,
-            extensions: alloc::vec::Vec::new(),
+            extensions: crate::driver_loop::FrameExtensions::new(),
         };
         crate::driver_loop::deliver_frame(&frame, |event| observer.dispatch_event(event));
         let mut owed = OwedReplies::new();
@@ -3299,7 +3300,7 @@ mod queryable_interest_reply_tests {
             sn: 0,
             messages,
             has_ext: false,
-            extensions: Vec::new(),
+            extensions: crate::driver_loop::FrameExtensions::new(),
         }
     }
 
@@ -3683,7 +3684,7 @@ mod shared_half_tests {
                 fx::declare_envelope_decl_token(fx::decl_token(id, 0, Some("t/a"))),
             ))],
             has_ext: false,
-            extensions: Vec::new(),
+            extensions: crate::driver_loop::FrameExtensions::new(),
         }
     }
 
@@ -3764,6 +3765,7 @@ mod shared_half_window_tests {
     use super::*;
     use crate::driver_loop::DriverLoopOutcome;
     use crate::network_message::NetworkMessage;
+    use crate::query_sink::AnswerParts;
     use alloc::boxed::Box;
     use alloc::sync::Arc;
     use alloc::vec;
@@ -3812,7 +3814,7 @@ mod shared_half_window_tests {
             sn: 0,
             messages: vec![NetworkMessage::Request(Box::new(request))],
             has_ext: false,
-            extensions: Vec::new(),
+            extensions: crate::driver_loop::FrameExtensions::new(),
         }
     }
 
@@ -3858,7 +3860,7 @@ mod shared_half_window_tests {
         observer
             .with_app(|app| {
                 app.queryables.register("home/temp", |_query, responder| {
-                    responder.reply(b"21.0");
+                    let _ = responder.send(AnswerParts::put(b"21.0"));
                 })
             })
             .expect("a table of the build's bound has room");
@@ -3944,7 +3946,7 @@ mod shared_half_reconcile_tests {
             sn: 0,
             messages: Vec::new(),
             has_ext: false,
-            extensions: Vec::new(),
+            extensions: crate::driver_loop::FrameExtensions::new(),
         };
         carrier.dispatch_event(IterationEvent::Poll(&idle));
         let told = carrier.with_parts(|_app, face| {

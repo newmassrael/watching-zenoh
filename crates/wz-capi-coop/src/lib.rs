@@ -47,8 +47,8 @@
 //! `no_std` with `alloc`, so the pico C ABI on an MCU runs on this engine and not on a copy of it
 //! (`docs/upstream-parity.md` section 5a). What the engine asks of an operating system (its mutex,
 //! its read task's thread, its sleep) is `wz-platform`'s `os`; the `std` feature, on by default,
-//! gives it the host's, and the runtime's critical sections the process's lock (`host-lock`).
-//! Without it the image supplies both: the kernel's answers to `os` and a `critical-section`
+//! gives it the host's, and the runtime's critical sections no lock (`single-context`): the
+//! engine reaches each runtime only under the session's lock. Without it the image supplies both: the kernel's answers to `os` and a `critical-section`
 //! implementation. Scouting with a socket for each interface (`scout`) and a group joined on the
 //! host's sockets (`group-host`) ask a host's multicast sockets and its interface table, which
 //! `wz-runtime-posix` gives without `std`; scouting over one datagram socket of the stack, as
@@ -125,31 +125,33 @@ mod calls;
 mod engine;
 // The state of a session whose shape the build fixes, one struct the allocator hands zeroed: a
 // session whose tables take their memory on use holds a state of its own instead.
-#[cfg(not(any(wz_lent, wz_on_use)))]
+#[cfg(not(wz_on_use))]
 pub mod region;
 // Three facts of a build choose the session's tables: where they lie (fields of the region the
-// build lays out, or lent from the session's arena, which a plan laid out at the open and a session
-// that takes faces beside its dial role's both need), when they take their memory (at the open, or
-// at each table's first row, `tables-on-use`), and when their counts are laid out (when the build
-// is compiled, or at the open from the config, `runtime-plan`). The policy that answers the first
-// two is stated once, by the build script (`build.rs`, `TablePolicy`), as the cfg of its name:
-// `wz_lent` where the open lends the tables from its arena, `wz_on_use` where they take their
-// memory on use, and neither where the region the build lays out places them. Every item that
-// differs by the policy reads its name, and every item that differs by when the counts are laid out
-// reads `runtime-plan`, so the facts are read apart.
+// build lays out, with the faces' sets lent from the session's arena where faces come and go), when
+// they take their memory (at the open, or at each table's first row, `tables-on-use`), and when
+// their counts are laid out (when the build is compiled, or at the open from the config,
+// `runtime-plan`). The policy that answers the first two is stated once, by the build script
+// (`build.rs`, `TablePolicy`), as the cfg of its name: `wz_on_use` where the tables take their
+// memory on use, and none where the region the build lays out places them. Every item that differs
+// by the policy reads its name, and every item that differs by when the counts are laid out reads
+// `runtime-plan`, so the facts are read apart.
 /// The storage policy of the session's registry, named once so every table of it and the rows each
-/// is given agree on it: lent from the arena the open reserves by its plan (`wz_lent`), placed in
-/// the region the build lays out where the build fixes the session's shape (`region`), and taken
-/// from the allocator at each table's first row where the tables take their memory on use
-/// (`wz_on_use`).
-#[cfg(wz_lent)]
-pub(crate) type RowPolicy = wz_session_core::bounded::Lent;
-/// See the form of a build whose open lends its tables.
-#[cfg(not(any(wz_lent, wz_on_use)))]
+/// is given agree on it: placed in the region the build lays out (`region`), or taken from the
+/// allocator at each table's first row where the tables take their memory on use (`wz_on_use`).
+#[cfg(not(wz_on_use))]
 pub(crate) type RowPolicy = wz_session_core::bounded::Region;
-/// See the form of a build whose open lends its tables.
+/// See the form of a build whose region places its tables.
 #[cfg(wz_on_use)]
 pub(crate) type RowPolicy = wz_session_core::bounded::OnUse;
+/// The storage policy of the faces' sets: the lent policy wherever their rows lie in spans of the
+/// session's arena and what their peers write in its pools (`wz_face_spans`: a region whose faces
+/// come and go), the registry's otherwise.
+#[cfg(wz_face_spans)]
+pub(crate) type FacePolicy = wz_session_core::bounded::Lent;
+/// See the form of a build whose faces' rows lie in spans.
+#[cfg(not(wz_face_spans))]
+pub(crate) type FacePolicy = RowPolicy;
 // The session takes the memory of its tables when it opens and none after (docs/upstream-parity.md,
 // D12): the moment this engine lays its tables out at, which every form above but the on-use one
 // answers. A policy that takes its memory at another moment is a form of its own, chosen with the
@@ -170,8 +172,9 @@ const _: () = assert!(
     ),
     "the session's tables take their memory at their first row"
 );
-// A session that takes faces beside its dial role's lends its tables from its arena whenever its
-// plan is laid out, held by name: where the tables lie is the policy's, not `runtime-plan`'s.
+// A session that takes faces beside its dial role's lends its faces' sets their rows from its
+// arena and what their peers write from its pools, its tables in the region whether its plan is
+// laid out when the build is compiled or at the open, held by name.
 #[cfg(all(
     test,
     any(feature = "listen", feature = "group"),
@@ -180,14 +183,19 @@ const _: () = assert!(
 mod faces_lend_tests {
     use core::any::TypeId;
 
-    /// A build that takes faces beside its dial role's lends its tables from the arena, its faces'
-    /// sets coming from pools the arena lends, whether or not it lays its plans out at the open.
-    /// Turned red by a build script that reads where the tables lie from `runtime-plan` alone.
+    /// A build that takes faces beside its dial role's lends its faces' sets (`FacePolicy` is the
+    /// lent policy) and places its tables in the region, whether or not it lays its plan out at
+    /// the open. Turned red by a build script that lets `listen`, `group` or `runtime-plan`
+    /// choose the lent tables, or by one that keeps a region's faces' rows in its head.
     #[test]
-    fn a_build_that_takes_faces_lends_its_tables() {
+    fn a_build_that_takes_faces_lends_its_faces_sets() {
+        assert_eq!(
+            TypeId::of::<crate::FacePolicy>(),
+            TypeId::of::<wz_session_core::bounded::Lent>()
+        );
         assert_eq!(
             TypeId::of::<crate::RowPolicy>(),
-            TypeId::of::<wz_session_core::bounded::Lent>()
+            TypeId::of::<wz_session_core::bounded::Region>()
         );
     }
 }
@@ -235,23 +243,24 @@ mod form;
 /// the engine opens its links over is counted by (`counted_by`) before it is handed to the open.
 /// One task's count where one thread steps the session, or where the build gives no value a lock
 /// of its own; one face's where several threads drive the session's faces, each face's link
-/// handles moved between threads with the face whole. The terms are the form's
-/// (`wz_value_locks`, the build script's), whose lock kind counts a link's parts so. Each part
+/// handles moved between threads with the face whole. The terms are the form's (`threads`
+/// without the round, which the build script keeps where the target has no host's lock), whose
+/// lock kind counts a link's parts so. Each part
 /// made of the tables the open lent and of nothing else: the open lends them before any link
 /// opens, so no stack of the engine names the heap for a link's cell or buffers.
-#[cfg(all(feature = "threads", wz_value_locks, not(wz_on_use)))]
+#[cfg(all(feature = "threads", not(wz_round), not(wz_on_use)))]
 pub type LinkCount = wz_runtime_coop::link_cells::OnLent<wz_runtime_coop::link_cells::OneFace>;
 /// How the handles on the parts of one link of the engine's sessions are counted: one task's,
 /// each part made of the tables the open lent.
-#[cfg(all(not(all(feature = "threads", wz_value_locks)), not(wz_on_use)))]
+#[cfg(all(not(all(feature = "threads", not(wz_round))), not(wz_on_use)))]
 pub type LinkCount = wz_runtime_coop::link_cells::OnLent<wz_runtime_coop::link_cells::OneTask>;
 /// How the handles on the parts of one link of the engine's sessions are counted where the tables
 /// take their memory on use: one face's, each part made on the heap as its link opens, so no stack
 /// and no transport of the session names a table of cells.
-#[cfg(all(feature = "threads", wz_value_locks, wz_on_use))]
+#[cfg(all(feature = "threads", not(wz_round), wz_on_use))]
 pub type LinkCount = wz_runtime_coop::link_cells::OnHeap<wz_runtime_coop::link_cells::OneFace>;
 /// One task's, each part made on the heap as its link opens.
-#[cfg(all(not(all(feature = "threads", wz_value_locks)), wz_on_use))]
+#[cfg(all(not(all(feature = "threads", not(wz_round))), wz_on_use))]
 pub type LinkCount = wz_runtime_coop::link_cells::OnHeap<wz_runtime_coop::link_cells::OneTask>;
 #[cfg(feature = "group-host")]
 pub mod host_group;

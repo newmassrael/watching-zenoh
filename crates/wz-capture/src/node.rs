@@ -267,6 +267,10 @@ pub struct ListContext<'a> {
     /// context came out of held it: what a selector's `zenoh` term reads. `None`
     /// where the census named none (the same absence [`Self::zids`] has).
     zenoh: Option<crate::session_table::ZenohVerdict>,
+    /// The capture interfaces each direction of the flow was read off, `A`
+    /// then `B`, as the census this context came out of held them: what a
+    /// selector's `iface` term reads. `None` where the census named none.
+    interfaces: Option<[crate::filter::DirectionInterfaces; 2]>,
     /// The bytes the capture holds for the transport message of the frame
     /// being walked, where the walk read them: what a selector's path terms
     /// read the `Frame` around a record from
@@ -326,6 +330,16 @@ impl<'a> ListContext<'a> {
         self.zenoh
     }
 
+    /// The capture interfaces the flow's `direction` was read off, for a plane
+    /// that keeps the row's place past the frame beside it.
+    pub fn interfaces(
+        self,
+        direction: wz_session_core::passive::Direction,
+    ) -> Option<crate::filter::DirectionInterfaces> {
+        self.interfaces
+            .map(|both| both[crate::agg::dir_index(direction)])
+    }
+
     /// The facts a selector's row terms read about a record of this list that
     /// travelled in `direction` inside the messages `messages`, or `None` for a
     /// context that was not [`Self::placed`].
@@ -335,15 +349,18 @@ impl<'a> ListContext<'a> {
         direction: wz_session_core::passive::Direction,
     ) -> Option<crate::filter::RowFacts<'m>> {
         let (flow, packet) = self.place?;
-        Some(crate::filter::RowFacts::of(
-            messages,
-            packet,
-            self.produced,
-            self.list,
-            &flow,
-            direction,
-            self.zenoh,
-        ))
+        Some(
+            crate::filter::RowFacts::of(
+                messages,
+                packet,
+                self.produced,
+                self.list,
+                &flow,
+                direction,
+                self.zenoh,
+            )
+            .with_interfaces(self.interfaces(direction)),
+        )
     }
 
     /// The zid the given direction announced, or `None` where this capture
@@ -364,6 +381,7 @@ impl<'a> ListContext<'a> {
             zids: None,
             place: None,
             zenoh: None,
+            interfaces: None,
             message: None,
             produced: None,
         }
@@ -467,11 +485,20 @@ pub struct NodeCensus {
     /// [`SessionGrouping`]. Empty on a census assembled with no dissection
     /// behind it, and then every list's word is unknown.
     ///
-    /// Set by [`Self::word_the_lists`] when a census is handed out, and never
-    /// kept by a [`NodeMemory`] across calls: a flow's word moves as its Inits
-    /// arrive, and the lists a memory resumes from are what the earlier call
-    /// saw.
+    /// Set by [`Self::take_the_lists_facts`] when a census is handed out, and
+    /// never kept by a [`NodeMemory`] across calls: a flow's word moves as its
+    /// Inits arrive, and the lists a memory resumes from are what the earlier
+    /// call saw.
     words: Vec<Option<crate::session_table::ZenohVerdict>>,
+    /// Per message list, in the same order as [`Self::words`], the capture
+    /// interfaces each direction of its flow was read off: what a selector's
+    /// `iface` term reads through [`SessionGrouping`]. Set and dropped as the
+    /// words are, for the same reason: a direction gains an interface as its
+    /// packets arrive.
+    interfaces: Vec<Option<[crate::filter::DirectionInterfaces; 2]>>,
+    /// The names the capture's interface descriptions give the ids
+    /// [`Self::interfaces`] hold, set with them.
+    interface_names: crate::filter::InterfaceNames,
 }
 
 impl NodeCensus {
@@ -480,16 +507,32 @@ impl NodeCensus {
         Self::default()
     }
 
-    /// The word of each message list's flow, or none for a census that was not
-    /// built over a dissection. See the field.
+    /// The word of each message list's flow, or none for a census assembled
+    /// with no dissection behind it. See the field.
     pub fn words(&self) -> &[Option<crate::session_table::ZenohVerdict>] {
         &self.words
     }
 
-    /// Name the word of each of `dissection`'s lists, as its flows hold the
-    /// evidence now.
-    fn word_the_lists(&mut self, dissection: &crate::Dissection) {
+    /// The capture interfaces of each message list's flow, direction `A` then
+    /// `B`, in the order of [`Self::words`]; empty for a census assembled with
+    /// no dissection behind it.
+    pub fn interfaces(&self) -> &[Option<[crate::filter::DirectionInterfaces; 2]>] {
+        &self.interfaces
+    }
+
+    /// The names the capture gives its interfaces; empty for a census
+    /// assembled with no dissection behind it.
+    pub fn interface_names(&self) -> &crate::filter::InterfaceNames {
+        &self.interface_names
+    }
+
+    /// Take from `dissection` what its flows say NOW of each of its lists: the
+    /// word for whether the bytes are zenoh, and the interfaces each direction
+    /// was read off, with the names the capture gives them.
+    fn take_the_lists_facts(&mut self, dissection: &crate::Dissection) {
         self.words = dissection.list_zenoh_words();
+        self.interfaces = dissection.list_interfaces();
+        self.interface_names = crate::filter::InterfaceNames::of(dissection.interface_names());
     }
 
     /// Every node this capture named, in first-appearance order.
@@ -1209,7 +1252,7 @@ pub fn nodes(dissection: &crate::Dissection) -> NodeCensus {
         // cannot be a `PassiveFrame` and `message_lists` cannot carry it.
         census.observe_scouting(&flow.flow, flow.scouting());
     }
-    census.word_the_lists(dissection);
+    census.take_the_lists_facts(dissection);
     census
 }
 
@@ -1412,8 +1455,8 @@ impl NodeMemory {
             fold.apply_to(&mut census);
         }
         // On the COPY, like the scouting above: the saved census holds what the
-        // lists said, and the words are what the flows say now.
-        census.word_the_lists(dissection);
+        // lists said, and the words and interfaces are what the flows say now.
+        census.take_the_lists_facts(dissection);
         census
     }
 
@@ -1645,6 +1688,13 @@ pub struct SessionGrouping {
     /// the attributed lists alone: a flow whose handshake nobody saw has a word
     /// and no session.
     words: alloc::vec::Vec<Option<crate::session_table::ZenohVerdict>>,
+    /// Per list index, the capture interfaces each direction of its flow was
+    /// read off, as the census held them ([`NodeCensus::interfaces`]), indexed
+    /// as [`Self::words`] is.
+    interfaces: alloc::vec::Vec<Option<[crate::filter::DirectionInterfaces; 2]>>,
+    /// The names the capture gives its interfaces: what a selector's `iface`
+    /// terms are read against ([`Self::resolve`]).
+    interface_names: crate::filter::InterfaceNames,
     /// How many distinct sessions the links named.
     sessions: usize,
 }
@@ -1700,7 +1750,29 @@ impl SessionGrouping {
             zids_by_list,
             named: census.nodes().iter().map(|n| n.zid.clone()).collect(),
             words: census.words().to_vec(),
+            interfaces: census.interfaces().to_vec(),
+            interface_names: census.interface_names().clone(),
         }
+    }
+
+    /// `filter` read against what THIS capture names: its `iface` terms
+    /// against the capture's interface names, then its `zid` terms against the
+    /// capture's zids ([`crate::filter::Filter::resolved_against`]). The one
+    /// reading every whole-capture plane judges its records with.
+    pub fn resolve(&self, filter: &crate::filter::Filter) -> crate::filter::ResolvedFilter {
+        filter
+            .interfaces_named_by(&self.interface_names)
+            .resolved_against(&self.named)
+    }
+
+    /// Whether the facts a fold that reads `moving` judged by are the same, or
+    /// only grew, under `later`: each list's word and interfaces as `self`
+    /// held them begin `later`'s, and the interface names did not move.
+    fn moving_facts_hold(&self, later: &Self, moving: crate::filter::MovingFacts) -> bool {
+        (!moving.word || later.words.starts_with(&self.words))
+            && (!moving.interfaces
+                || (later.interfaces.starts_with(&self.interfaces)
+                    && later.interface_names == self.interface_names))
     }
 
     /// Whether a fold made under `self` may be CONTINUED under `later`: the
@@ -1710,29 +1782,34 @@ impl SessionGrouping {
     /// Everything the grouping derives from the census (the owners, the zids,
     /// the named nodes, the session count) must be exactly as it was. The words
     /// are different in kind, and count only for a fold whose selector reads
-    /// them (`words_matter`): a capture that only appended a list has a longer
+    /// them (`moving.word`): a capture that only appended a list has a longer
     /// list of them, and the lists the fold had taken have the words they had.
     /// So `later`'s words must begin with `self`'s, and a flow whose word MOVED
     /// (its first Init arrived) is a change, because a selector that reads
     /// `zenoh` judged the earlier messages of that flow by the old word.
     /// Ordinary equality would restart every fold each time a flow appeared, and
-    /// again when its first Init did, for a selector that never asked.
+    /// again when its first Init did, for a selector that never asked. The
+    /// interfaces are of the same kind (`moving.interfaces`): a direction read
+    /// off one more interface, or an id another section names again, moves the
+    /// answer an `iface` term gave the rows already judged.
     ///
     /// Destructured, so a field this type gains is a compile error here until
     /// someone decides which of the two kinds it is.
-    pub(crate) fn continues_as(&self, later: &Self, words_matter: bool) -> bool {
+    pub(crate) fn continues_as(&self, later: &Self, moving: crate::filter::MovingFacts) -> bool {
         let Self {
             by_list,
             zids_by_list,
             named,
-            words,
+            words: _,
+            interfaces: _,
+            interface_names: _,
             sessions,
         } = self;
         by_list == &later.by_list
             && zids_by_list == &later.zids_by_list
             && named == &later.named
             && sessions == &later.sessions
-            && (!words_matter || later.words.starts_with(words))
+            && self.moving_facts_hold(later, moving)
     }
 
     /// Whether a fold made under `self` may go on under `later` though the two
@@ -1747,20 +1824,23 @@ impl SessionGrouping {
     /// The named zids are not compared: only a selector's `zid` terms read
     /// them, and a fold whose selector has one does not ask
     /// (`OrderedFold::regroups`). Nor is the session count, which no
-    /// fold reads. The words count as for [`Self::continues_as`]. A list whose
+    /// fold reads. The words and the interfaces count as for
+    /// [`Self::continues_as`]. A list whose
     /// owners moved (a link named before the links of earlier lists renumbers
     /// theirs) is a change, and the fold begins again.
     pub(crate) fn regroups_as(
         &self,
         later: &Self,
-        words_matter: bool,
+        moving: crate::filter::MovingFacts,
         quiet: impl Fn(usize) -> bool,
     ) -> bool {
         let Self {
             by_list,
             zids_by_list,
             named: _,
-            words,
+            words: _,
+            interfaces: _,
+            interface_names: _,
             sessions: _,
         } = self;
         by_list
@@ -1774,7 +1854,7 @@ impl SessionGrouping {
                 .keys()
                 .filter(|list| !by_list.contains_key(list))
                 .all(|list| quiet(*list))
-            && (!words_matter || later.words.starts_with(words))
+            && self.moving_facts_hold(later, moving)
     }
 
     /// Every zid the capture names, in the order its node census first met
@@ -1835,6 +1915,7 @@ impl SessionGrouping {
             zids: self.zids(list),
             place: None,
             zenoh: self.words.get(list).copied().flatten(),
+            interfaces: self.interfaces.get(list).copied().flatten(),
             message: None,
             produced: None,
         }

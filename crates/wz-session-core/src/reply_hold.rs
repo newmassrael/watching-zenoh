@@ -19,15 +19,13 @@
 //! [`flush_latest`]: crate::reply_hold::flush_latest
 //! [`HeldReplies`]: crate::reply_hold::HeldReplies
 
-use core::mem::MaybeUninit;
-use core::ptr::NonNull;
-
-use crate::bounded::{Arena, BoundedVec, LendRefused, Lent, Profile, Storage};
+use crate::bounded::{BoundedVec, Profile, Storage};
 use crate::caps;
 use crate::query_mode::ConsolidationMode;
 use crate::reply_sink::{ReplyKind, ReplyView};
 use crate::reply_stage::TimestampParts;
 use crate::sample::{QosLevel, SourceInfo};
+use crate::value_records::ReplyRef;
 
 /// The bytes one held reply keeps in its row: its key and its payload, and with them its encoding
 /// schema and its attachment, which share the room.
@@ -223,15 +221,12 @@ impl<O, P: Storage> HeldReply<O, P> {
     /// into, so neither caller keeps a copy of it.
     #[inline(never)]
     fn fill(&mut self, reply: &dyn ReplyView, whole: bool) -> Result<(), HoldRefused> {
-        let key = reply.keyexpr().as_bytes();
-        let encoding = match reply.kind() {
-            ReplyKind::Put => reply.put_encoding(),
-            ReplyKind::Err => reply.err_encoding(),
-            ReplyKind::Del => None,
-        };
+        let reply = ReplyRef::of(reply);
+        let key = reply.keyexpr.as_bytes();
+        let encoding = reply.encoding;
         let schema = encoding.and_then(|(_, schema)| schema);
-        let payload = if whole { reply.payload() } else { &[] };
-        let attachment = if whole { reply.attachment() } else { None };
+        let payload = if whole { reply.payload } else { &[] };
+        let attachment = if whole { reply.attachment } else { None };
         self.bytes.clear();
         // The row holds no key until the key is copied whole, so a refused fill leaves none.
         self.key_len = 0;
@@ -245,19 +240,19 @@ impl<O, P: Storage> HeldReply<O, P> {
                 .extend_from_slice(part)
                 .map_err(|_| HoldRefused::TooLarge)?;
         }
-        self.stamp = match reply.timestamp_parts() {
+        self.stamp = match reply.timestamp {
             Some(stamp) => Some((stamp.time, zid(stamp.zid)?)),
             None => None,
         };
-        self.responder = match reply.responder() {
+        self.responder = match reply.responder {
             Some((id, eid)) => Some((zid(id)?, eid)),
             None => None,
         };
-        self.rid = reply.rid();
-        self.kind = reply.kind();
+        self.rid = reply.rid;
+        self.kind = reply.kind;
         self.whole = whole;
-        self.qos = reply.qos();
-        self.source_info = reply.source_info().cloned();
+        self.qos = reply.qos;
+        self.source_info = reply.source_info.cloned();
         self.encoding = encoding.map(|(id, _)| id);
         self.key_len = key.len();
         self.payload_len = payload.len();
@@ -265,12 +260,12 @@ impl<O, P: Storage> HeldReply<O, P> {
         self.attachment_len = attachment.map(<[u8]>::len);
         #[cfg(feature = "pubsub-ts-stack")]
         {
-            self.ts_stack = reply.ts_stack().cloned();
-            self.routed = reply.routed();
+            self.ts_stack = reply.ts_stack.cloned();
+            self.routed = reply.routed;
         }
         #[cfg(feature = "link-peer")]
         {
-            self.link_peer = reply.link_peer();
+            self.link_peer = reply.link_peer;
         }
         Ok(())
     }
@@ -389,42 +384,10 @@ pub struct HeldReplies<O, P: Storage = Profile> {
     refused: u32,
 }
 
-/// The rows a region keeps a hold's replies in ([`HeldReplies::placed_over`]): the build's bound
-/// of them.
-pub type HeldReplyPlaces<O> = [MaybeUninit<HeldReply<O, Lent>>; caps::MAX_PENDING_REPLIES];
-
 impl<O, P: Storage> Default for HeldReplies<O, P> {
     fn default() -> Self {
         Self {
             rows: BoundedVec::default(),
-            refused: 0,
-        }
-    }
-}
-
-impl<O> HeldReplies<O, Lent> {
-    /// A hold of `rows` rows lent from `arena`.
-    pub fn lent(arena: &mut Arena, rows: usize) -> Result<Self, LendRefused> {
-        Ok(Self {
-            rows: arena.lend(rows)?,
-            refused: 0,
-        })
-    }
-
-    /// The bytes of an arena [`Self::lent`] takes for `rows`. `None` past the address space.
-    pub const fn arena_bytes(rows: usize) -> Option<usize> {
-        Arena::table_bytes::<HeldReply<O, Lent>>(rows)
-    }
-
-    /// A hold of `rows` rows over `places`, the rows a region the build lays out keeps in place of
-    /// the ones [`Self::lent`] takes from an arena: at most the build's bound of them.
-    ///
-    /// # Safety
-    /// As [`BoundedVec::placed_over`]'s, for `places`.
-    pub unsafe fn placed_over(places: NonNull<HeldReplyPlaces<O>>, rows: usize) -> Self {
-        Self {
-            // SAFETY: the caller's contract.
-            rows: unsafe { BoundedVec::placed_over(places, rows) },
             refused: 0,
         }
     }
@@ -585,34 +548,6 @@ mod tests {
     use super::*;
     use crate::bounded::Static;
     use std::vec::Vec;
-
-    /// A hold placed over a region's rows takes the rows asked, at most the build's bound of them,
-    /// and lies in those rows. Turned red by a hold that takes more rows than the region keeps, or
-    /// that keeps them anywhere else.
-    #[test]
-    fn a_hold_placed_over_a_regions_rows_takes_them_at_most() {
-        let mut places = std::boxed::Box::new(MaybeUninit::<HeldReplyPlaces<u64>>::uninit());
-        let at = NonNull::from(&mut *places).cast::<HeldReplyPlaces<u64>>();
-        // SAFETY: the rows are this frame's box, hold no value and are reached by this hold alone,
-        // which is dropped before the next one is placed over them and before the box.
-        let past =
-            unsafe { HeldReplies::<u64, Lent>::placed_over(at, caps::MAX_PENDING_REPLIES + 1) };
-        assert_eq!(past.rows.free_slots(), caps::MAX_PENDING_REPLIES);
-        assert_eq!(
-            past.rows.as_ptr(),
-            at.cast::<HeldReply<u64, Lent>>().as_ptr().cast_const()
-        );
-        drop(past);
-        let asked = 1.min(caps::MAX_PENDING_REPLIES);
-        // SAFETY: as above; the hold before is gone.
-        let hold = unsafe { HeldReplies::<u64, Lent>::placed_over(at, asked) };
-        assert_eq!(
-            hold.rows.free_slots(),
-            asked,
-            "CONTROL: the rows asked, under the bound"
-        );
-        assert!(hold.is_empty());
-    }
 
     /// A reply as a test states it: a key, a kind, a payload and a stamp, with an encoding and an
     /// attachment on a Put.

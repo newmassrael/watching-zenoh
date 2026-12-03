@@ -51,11 +51,11 @@ fn answer_with(session: &TokioSession, chunk: &Arc<IssuedBuffer>) -> Queryable {
             "home/**",
             QueryableOptions::default(),
             move |_query: &dyn QueryView, out: &mut dyn ReplyOut| {
-                out.reply_keyed_meta(
+                out.send(wz_session_core::query_sink::AnswerParts::keyed_meta(
                     KEY,
                     shared.bytes(),
                     ReplyMeta::new().with_shared(Some(&shared)),
-                )
+                ))
                 .expect("the reply is admitted");
             },
         )

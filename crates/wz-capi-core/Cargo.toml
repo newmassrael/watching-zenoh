@@ -107,6 +107,9 @@ default = [
     "scouting-ext-read-past",
     # The outbound key gate zenoh-pico does not have (`outbound-key-canon`).
     "outbound-key-canon",
+    # A refusing destination's exclusion (`declaration-refusal-excludes`), a name this engine
+    # carries without the behaviour.
+    "declaration-refusal-excludes",
     # The numbered key that states a session's limits (`config-limits`), read by the pico ABI.
     "config-limits",
     "multicast-locator-keys",
@@ -114,6 +117,9 @@ default = [
     # A group's send socket that holds the datagram it had no room for (deploy/wz-config.toml,
     # `multicast-send-hold`).
     "multicast-send-hold",
+    # A session's groups held beside its unicast links (deploy/wz-config.toml,
+    # `multicast-beside-unicast`).
+    "multicast-beside-unicast",
     # The advanced subscriber's sweep of the sources that went away (deploy/wz-config.toml,
     # `advanced-source-retention`).
     "advanced-source-retention",
@@ -123,6 +129,11 @@ default = [
     "advanced-time-grammar",
     # A miss listener undeclared from inside a callback (`advanced-miss-self-retract`).
     "advanced-miss-self-retract",
+    # A sample's number taken after its time (`advanced-number-after-time`).
+    "advanced-number-after-time",
+    # A subscriber's periodic gets run as one job from its declaration
+    # (`advanced-periodic-at-declare`).
+    "advanced-periodic-at-declare",
     # A scouting window's socket joined to the group (deploy/wz-config.toml, `scout-group-socket`).
     "scout-group-socket",
     # A scouting window's verdicts on what it does not take (`scout-rx-verdicts`).
@@ -358,6 +369,17 @@ rx-callback-offload = []
 # unconditionally (`SharedSession`'s `*_on_links`, the options of a publish and a query), so this
 # feature only carries the capability's name, as `lifecycle-doors` does.
 switch-doors = []
+# The pico ABI's doors of a publish's retry (`wz-capi-pico/publish-retry`), a key declared on a set
+# of links (`keyexpr-on-links`), a write filter answered link by link (`matching-links`), an
+# entity's set read back (`link-set-reads`) and a config's table of sets (`entity-link-table`).
+# The model has each unconditionally (`SharedSession`'s `*_on_links`, `write_filter_links`,
+# `entity_link_set`, the options of a publish), so these features only carry the capabilities'
+# names.
+publish-retry = []
+keyexpr-on-links = []
+matching-links = []
+link-set-reads = []
+entity-link-table = []
 # Where a liveliness token stands with the peers of its links, the pico ABI's
 # `zext_liveliness_token_state`. The model keeps the record under `liveliness`
 # (`SharedSession::token_state`), so this feature only carries the capability's name.
@@ -411,6 +433,13 @@ scouting-ext-read-past = []
 # session core with its defaults, which hold the gate, so the feature only carries the
 # capability's name.
 outbound-key-canon = []
+# A refusing destination leaves the view (`wz-capi-pico/declaration-refusal-excludes`): the feature
+# only carries the capability's name, and this engine does not keep that contract. A link that
+# refuses a declaration's announcement goes untold, its row stays, and the link is not ended
+# (`src/faces.rs` @ `if let Some(sub) = announce_subscriber_on(&face.session, row, &keyexpr, &wire) {`;
+# `wz-runtime-tokio/src/session/mod.rs` @ `/// announces a subscriber it registers. A refusal sends nothing and leaves the row as it was.`),
+# which is the form with the capability off.
+declaration-refusal-excludes = []
 # The numbered key a pico config states its session's limits by (`wz-capi-pico/config-limits`):
 # the pico ABI's own crate reads it on either engine, so the feature only carries the name.
 config-limits = []
@@ -426,6 +455,10 @@ query-replies-with-final = []
 # (`wz-capi-pico/multicast-send-hold`): this engine's group writes from a task of its own whatever
 # is named, so the feature only carries the capability's name.
 multicast-send-hold = []
+# A session's groups held beside its unicast links (`wz-capi-pico/multicast-beside-unicast`):
+# this engine holds its groups beside its links whatever is named, so the feature only carries the
+# capability's name.
+multicast-beside-unicast = []
 # The advanced subscriber's sweep of the sources that went away
 # (`wz-capi-pico/advanced-source-retention`): this engine's runtime compiles it with `advanced`
 # whatever is named, and a pico session asks for it by its policy, so the feature only carries
@@ -444,6 +477,14 @@ advanced-time-grammar = []
 # (`wz-capi-port/ext-listeners-reentrant`), so the feature only carries the capability's name; a
 # session's rows are reentrant only under its policy of that name.
 advanced-miss-self-retract = []
+# A sample's number taken after its time (`wz-capi-pico/advanced-number-after-time`): the pico
+# ABI's door hands the order to the put on either engine, so the feature only carries the
+# capability's name.
+advanced-number-after-time = []
+# A subscriber's periodic gets run as one job from its declaration
+# (`wz-capi-pico/advanced-periodic-at-declare`, `wz-capi-c/advanced-periodic-at-declare`): each
+# ABI's door hands the choice to the subscriber, so the feature only carries the capability's name.
+advanced-periodic-at-declare = []
 # A scouting window's socket joined to the scouting group (`wz-capi-pico/scout-group-socket`):
 # this engine's runtime scouts on the group whatever is named, so the feature only carries the
 # capability's name.
@@ -606,6 +647,7 @@ queryable = [
 # heap by nothing but what the program asks for.
 advanced = [
     "wz-capi-port/ext-listeners",
+    "wz-capi-port/column-sides",
     "timestamping",
     "wz-runtime-tokio/ext-pubsub-advanced-publisher",
     "wz-runtime-tokio/ext-pubsub-advanced-history",
@@ -653,8 +695,11 @@ publication-options = ["unstable-api"]
 publisher-settings = ["unstable-api", "encoding-parts"]
 # The tls/ link of the cooperative engine and the doors that place its TLS library's memory
 # (`deploy/wz-config.toml`, off by default). Only the cooperative engine has it, so the pico crate
-# forwards it weakly and this feature turns nothing on.
-tls-mbedtls = []
+# forwards it weakly and this feature turns nothing on but the link it provides.
+tls-mbedtls = ["link-tls"]
+# The tls/ link, which a secure channel provides (`deploy/wz-config.toml`): every capability is one
+# of the core's, and this one turns nothing on here.
+link-tls = []
 # A hold of every link's transmit admission for a test, and a session opened with its
 # declarations: doors the cooperative engine of the pico ABI keeps and the model answers
 # unsupported, features here because every capability is one of the core's.

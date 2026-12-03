@@ -50,7 +50,7 @@ feature-sets = [
 ]
 
 [features]
-default = ["alloc"]
+default = ["alloc", "held-sessions"]
 
 # S9e — the heap: every dependency feature that links the `alloc` crate (the
 # runtime's, the session core's), so a build without it, which is the per-session
@@ -62,6 +62,11 @@ alloc = [
     # The admin space's heap forms follow the core's, when the node has an admin space.
     "wz-admin?/alloc",
 ]
+# The sessions this shell spawns over a link one owner holds and reads through a key into the
+# runtime's table of gates: the heap dialer, the client node and the admin node. A build that
+# takes the shell for its group session or its application layer alone (the C library's engine)
+# holds no such session and so carries no table.
+held-sessions = ["alloc", "wz-runtime-coop/held-sessions"]
 
 # Exposes the in-memory network the shell's own tests run on, for a sibling
 # crate that wants a stack-neutral peer. Never in a production build.
@@ -210,7 +215,7 @@ client-core = [
 client-subscriber = ["wz-session-core/declare-subscriber"]
 # The client on the heap profile: an observer to register queryables and subscribers on, and their
 # declarations sent on every session as it establishes (`client_node`).
-client-node = ["alloc", "client-core", "client-subscriber"]
+client-node = ["held-sessions", "client-core", "client-subscriber"]
 # The outbound key gate of the session core (`outbound-key-canon`, a default there that this crate
 # takes without): a key a node declares is refused when it is not in canon form or when a
 # zenoh-pico peer's canonizer aborts on it. Named by every node of this crate that sends
@@ -322,7 +327,7 @@ wz-workload = { path = "../wz-workload", default-features = false }
 
 [dev-dependencies]
 # critical-section's std impl backs CoopRuntime's critical_section::Mutex, this
-# crate's own sections (`cs::with` without `host-lock`) and the portable-atomic
+# crate's own sections (`cs::with` without `single-context`) and the portable-atomic
 # polyfill on the host test path.
 critical-section = { version = "1", features = ["std"] }
 # Builds the Push / Request records the shell's tests feed the observer.

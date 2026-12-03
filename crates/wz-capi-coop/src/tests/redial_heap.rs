@@ -41,6 +41,9 @@ thread_local! {
     static ALLOCATIONS: Cell<u64> = const { Cell::new(0) };
     /// The bytes the thread's allocations took while it counted, less those it gave back.
     static HELD_BYTES: Cell<i64> = const { Cell::new(0) };
+    /// The layout of an allocation the heap refuses on the thread, once, and how many allocations
+    /// of that layout it lets through first (`refuse_after`).
+    static REFUSED: Cell<Option<(Layout, usize)>> = const { Cell::new(None) };
 }
 
 /// The system's allocator, which counts the allocations of a thread that asks it to
@@ -71,12 +74,33 @@ impl Counting {
     fn bytes(size: usize) -> i64 {
         i64::try_from(size).unwrap_or(i64::MAX)
     }
+
+    /// Whether the heap refuses an allocation of `layout` on this thread now: the one
+    /// `refuse_after` named, refused once.
+    fn refuses(layout: Layout) -> bool {
+        REFUSED
+            .try_with(|refused| match refused.get() {
+                Some((named, 0)) if named == layout => {
+                    refused.set(None);
+                    true
+                }
+                Some((named, first)) if named == layout => {
+                    refused.set(Some((named, first.saturating_sub(1))));
+                    false
+                }
+                _ => false,
+            })
+            .unwrap_or(false)
+    }
 }
 
 // SAFETY: every call is the system allocator's, with the caller's arguments; counting touches a
 // thread's own cells and allocates nothing.
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        if Self::refuses(layout) {
+            return core::ptr::null_mut();
+        }
         Self::note();
         // SAFETY: the caller's contract of `GlobalAlloc::alloc`, handed on.
         let place = unsafe { System.alloc(layout) };
@@ -87,6 +111,9 @@ unsafe impl GlobalAlloc for Counting {
     }
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        if Self::refuses(layout) {
+            return core::ptr::null_mut();
+        }
         Self::note();
         // SAFETY: the caller's contract of `GlobalAlloc::alloc_zeroed`, handed on.
         let place = unsafe { System.alloc_zeroed(layout) };
@@ -138,6 +165,21 @@ pub(crate) fn held_after(f: impl FnOnce()) -> i64 {
     HELD_BYTES.with(Cell::get)
 }
 
+/// Have the heap refuse an allocation of `layout` this thread makes, once, as a heap with no room
+/// for it would, the `first` of that layout let through before it: how a test reaches a refusal
+/// the session answers by name. An infallible allocation refused so aborts the test, so `first`
+/// counts what the test's subject allocates of the layout before the fallible one it means.
+#[cfg(all(feature = "group", feature = "app-transport", feature = "threads"))]
+pub(crate) fn refuse_after(layout: Layout, first: usize) {
+    REFUSED.with(|refused| refused.set(Some((layout, first))));
+}
+
+/// Whether a refusal [`refuse_after`] named is still owed on this thread, none owed from now.
+#[cfg(all(feature = "group", feature = "app-transport", feature = "threads"))]
+pub(crate) fn refusal_owed() -> bool {
+    REFUSED.with(|refused| refused.take().is_some())
+}
+
 /// What `f` returns, with what it allocates on this thread left out of the count of a
 /// [`counted`] around it: the work of the simulated world (`tests::sim`), which stands in for a
 /// network and a peer, is not the work of the session a test counts.
@@ -153,6 +195,8 @@ pub(crate) fn uncounted<T>(f: impl FnOnce() -> T) -> T {
 struct Refusals {
     inner: PosixLinks,
     dials: Arc<AtomicUsize>,
+    /// The times the session asked the links for their waits.
+    waits_taken: Arc<AtomicUsize>,
 }
 
 impl SessionLinks<LinkCount> for Refusals {
@@ -167,6 +211,7 @@ impl SessionLinks<LinkCount> for Refusals {
     type Waits = <PosixLinks as SessionLinks<LinkCount>>::Waits;
 
     fn waits(&self) -> Self::Waits {
+        self.waits_taken.fetch_add(1, Ordering::SeqCst);
         self.inner.waits()
     }
 
@@ -507,6 +552,7 @@ fn refusing() -> Refusals {
     Refusals {
         inner: host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
         dials: Arc::new(AtomicUsize::new(0)),
+        waits_taken: Arc::new(AtomicUsize::new(0)),
     }
 }
 
@@ -629,6 +675,40 @@ fn an_open_refused_at_its_dials_leaves_nothing_of_the_heap_held() {
     drop(kept);
 }
 
+/// An open asks its links for their waits once, and its wake and its rooms share that one value:
+/// a stack whose waits are made anew at each ask (a completion port of the session's own) would
+/// otherwise wake a value the reader never waits on. The open's dial is refused, after the session
+/// is built. Turned red by an open that asks the links again for its wake or for its rooms.
+#[cfg(all(feature = "threads", feature = "query"))]
+#[test]
+fn an_open_takes_its_links_waits_once_for_its_wake_and_its_rooms() {
+    let links = refusing();
+    let (dials, waits_taken) = (links.dials.clone(), links.waits_taken.clone());
+    let refused = CoopEngine::open(
+        links,
+        PosixClock,
+        PosixEntropy,
+        CoopConfig {
+            endpoints: vec![ONE[0].into()],
+            ..client_config()
+        },
+    )
+    .err();
+    assert!(
+        matches!(refused, Some(OpenError::Unreachable(_))),
+        "CONTROL: the open was refused at its dial: {refused:?}"
+    );
+    assert!(
+        dials.load(Ordering::SeqCst) >= 1,
+        "CONTROL: the open built the session and dialled"
+    );
+    assert_eq!(
+        waits_taken.load(Ordering::SeqCst),
+        1,
+        "the links' waits are taken once"
+    );
+}
+
 /// Links without a resolver refuse a host name before any dial, by the locator's reason, so the
 /// open reports what the build lacks and not a link the other end refused; the links are never
 /// asked. Turned red by a name over links without a resolver dialled, or refused as a link.
@@ -646,6 +726,7 @@ fn links_without_a_resolver_refuse_a_host_name_before_any_dial() {
     let links = Refusals {
         inner: host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
         dials: dials.clone(),
+        waits_taken: Arc::new(AtomicUsize::new(0)),
     };
     assert!(!resolves::<Refusals>(), "these links have no resolver");
     let endpoint = "tcp/router.example:7447";
@@ -730,6 +811,7 @@ fn an_origin_past_the_sessions_ring_is_refused_before_anything_is_dialled() {
             Refusals {
                 inner: host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
                 dials: dials.clone(),
+                waits_taken: Arc::new(AtomicUsize::new(0)),
             },
             PosixClock,
             PosixEntropy,

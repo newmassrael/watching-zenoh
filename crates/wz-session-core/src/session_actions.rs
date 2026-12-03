@@ -53,6 +53,17 @@ fn take_u32_id(counter: &AtomicU64) -> Option<u32> {
     ))
 }
 
+/// Take the next Interest id from `counter`, below the snapshots' ids
+/// ([`crate::wire_id::SNAPSHOT_INTERESTS`]): `None` once those below are spent, the counter left
+/// where it stands.
+fn take_interest_id(counter: &AtomicU64) -> Option<crate::wire_id::InterestId> {
+    crate::wire_id::u32_id_taken(counter.fetch_update(
+        Ordering::Relaxed,
+        Ordering::Relaxed,
+        crate::wire_id::next_interest_id,
+    ))
+}
+
 /// The ids a node numbers its entities and its interests by, from one counter every link of the
 /// node takes them from ([`SessionLinkActions::share_node_ids`]): no two links of the node hand
 /// out one id, and a row of the application half the node's faces share is named alike on every
@@ -78,6 +89,13 @@ impl NodeIds {
     /// The next id, now handed out; `None` once every one has been.
     pub fn take(&self) -> Option<crate::wire_id::EntityId> {
         take_u32_id(&self.next)
+    }
+
+    /// The next id as an Interest's, now handed out: `None` once the node's ids have reached the
+    /// snapshots' ([`crate::wire_id::SNAPSHOT_INTERESTS`]), which no Interest but a snapshot's takes;
+    /// the node's entities go on numbering past it.
+    pub fn take_interest(&self) -> Option<crate::wire_id::InterestId> {
+        take_interest_id(&self.next)
     }
 
     /// The id the next [`Self::take`] hands out, `None` once every one has been handed out.
@@ -131,6 +149,24 @@ mod node_ids_tests {
         ids.hand_out_from(Some(0));
         assert_eq!(ids.take(), Some(1), "ids from 0 are ids from 1");
     }
+
+    /// A node hands out no Interest an id of the snapshots' range, while its entities go on
+    /// numbering into it. Red on a `take_interest` that takes as `take` does.
+    #[test]
+    fn a_node_hands_out_no_interest_a_snapshots_id() {
+        let ids = NodeIds::new();
+        let first = crate::wire_id::SNAPSHOT_INTERESTS;
+        ids.hand_out_from(Some(first - 1));
+        assert_eq!(ids.take_interest(), Some(first - 1));
+        assert_eq!(
+            ids.take_interest(),
+            None,
+            "the snapshots' first id is refused"
+        );
+        assert_eq!(ids.next(), Some(first), "and the counter did not move");
+        assert_eq!(ids.take(), Some(first), "an entity takes it");
+        assert_eq!(ids.take_interest(), None);
+    }
 }
 
 #[cfg(test)]
@@ -152,6 +188,41 @@ mod take_u32_id_tests {
         let counter = AtomicU64::new(1);
         assert_eq!(take_u32_id(&counter), Some(1));
         assert_eq!(take_u32_id(&counter), Some(2));
+    }
+
+    /// On one link, every Interest id the link's counter hands out lies below the snapshots' ids
+    /// and every snapshot's lies in them, so a subscriber's Interest and a snapshot never share one;
+    /// the counter hands out the last id below and then refuses, staying spent, and refuses a
+    /// counter already in the snapshots' range. Red on an `alloc_next_interest_id` that takes
+    /// through `take_u32_id`, which hands out `SNAPSHOT_INTERESTS` next.
+    #[test]
+    fn a_links_interests_and_its_snapshots_never_share_an_id() {
+        use crate::wire_id::{request_id_at, snapshot_interest_id, SNAPSHOT_INTERESTS};
+        let counter = AtomicU64::new(0);
+        let first = take_interest_id(&counter).expect("the first id");
+        counter.store(u64::from(SNAPSHOT_INTERESTS) - 1, Ordering::Relaxed);
+        let last = take_interest_id(&counter).expect("the last id below the snapshots'");
+        assert_eq!((first, last), (0, SNAPSHOT_INTERESTS - 1));
+        assert_eq!(
+            take_interest_id(&counter),
+            None,
+            "the snapshots' range is refused"
+        );
+        assert_eq!(take_interest_id(&counter), None, "and stays refused");
+        assert_eq!(
+            counter.load(Ordering::Relaxed),
+            u64::from(SNAPSHOT_INTERESTS)
+        );
+        for rid in [0, request_id_at(1, 0), last, u32::MAX] {
+            let snapshot = snapshot_interest_id(rid);
+            assert!(snapshot != first && snapshot != last, "rid {rid:#x}");
+        }
+        counter.store(u64::from(u32::MAX), Ordering::Relaxed);
+        assert_eq!(
+            take_interest_id(&counter),
+            None,
+            "no id of the range is handed"
+        );
     }
 }
 
@@ -229,7 +300,7 @@ use crate::ext_chain::ExtChainBuf;
 use crate::ext_chain_role::ExtChainRole;
 use crate::link::{BoxedLinkDriver, SessionRuntime};
 #[cfg(not(feature = "session-slot"))]
-use crate::link::{HeapRefused, ShareValues};
+use crate::link::{HeapRefused, ShareValues, WrapsActions};
 use crate::peer_init_caps::PeerInitCaps;
 // A4 — the CachedDeclaration / ReplayDeclarationsError types stay ungated
 // (the reconnect module rides this module's own alloc+session-unicast gate)
@@ -990,8 +1061,11 @@ pub struct SessionCore<R: SessionRuntime, T: TimeSource> {
     /// row's own instant and lease are left unread here.
     peer: crate::peer_rx::PeerRx<R::Word>,
     /// Every fact the session keeps under a lock, under ONE lock: [`SessionFacts`]. Reached
-    /// through a door (`Self::fact_*`, [`Self::with_facts`]), never named by a caller.
-    facts: R::Mutex<SessionFacts>,
+    /// through a door (`Self::fact_*`, [`Self::with_facts`]), never named by a caller. A lock of
+    /// its own ([`crate::link::OwnLocked`]): the read's step judges a handshake and a frame by
+    /// them, a publish's leg names its key by them, and the session's calls write them, each
+    /// under the locks of its own path alone.
+    facts: R::OwnLock<SessionFacts>,
     /// The largest message this profile can REASSEMBLE, in bytes — the TX
     /// twin of the RX reassembly slot `CAP`. A fragment chain longer than
     /// this is refused at
@@ -1012,6 +1086,19 @@ pub struct SessionCore<R: SessionRuntime, T: TimeSource> {
     /// `usize::MAX` is stored as `u64::MAX`.
     #[cfg(feature = "transport-fragmentation")]
     pub max_reassembly_bytes: AtomicU64,
+    /// Whether a send of the caller's own asks its link for room once, with no wait
+    /// ([`RoomAsk::Tries`] or [`RoomAsk::Spent`]): written by the session's owner
+    /// ([`SessionLinkActions::set_room_ask`]) under the lock it makes every send of the session
+    /// under, and read by each such send, which a session that waits answers from this flag
+    /// alone. A flag of the runtime's, as the close ordered for congestion that every send also
+    /// reads is: a cell where one task, or one owner's lock, holds the session, so a form whose
+    /// target has no atomics keeps none.
+    #[cfg(feature = "tx-probe")]
+    room_once: R::Flag,
+    /// Of a send that asks once, whether its wait was spent ([`RoomAsk::Spent`]), written and
+    /// read as `room_once` is.
+    #[cfg(feature = "tx-probe")]
+    room_spent: R::Flag,
     /// The last answer this session sent in its establishment (the acceptor's InitAck, the
     /// initiator's OpenSyn), as the bytes that went out, for `handshake-stray-message =
     /// ignore-and-replay` to send again when the peer repeats the step it answers. The bytes and
@@ -1683,7 +1770,7 @@ macro_rules! fact_doors {
                 #[doc = concat!("The session's `", stringify!($($path).+), "`, lent to `f` under its lock.")]
                 #[inline]
                 pub fn $door<U>(&self, f: impl FnOnce(&mut $ty) -> U) -> U {
-                    R::with_mutex_mut(&self.facts, |facts| f(&mut facts.$($path).+))
+                    R::with_own_lock(&self.facts, |facts| f(&mut facts.$($path).+))
                 }
             )*
 
@@ -1691,7 +1778,7 @@ macro_rules! fact_doors {
             /// of several facts at once, which then takes the lock once.
             #[inline]
             pub fn with_facts<U>(&self, f: impl FnOnce(&mut SessionFacts) -> U) -> U {
-                R::with_mutex_mut(&self.facts, f)
+                R::with_own_lock(&self.facts, f)
             }
         }
     };
@@ -2631,6 +2718,12 @@ enum DispatchStage {
     /// held is a lane with no room, and is answered `NoRoom` the same way.
     #[cfg(feature = "tx-probe")]
     Probe,
+    /// The caller's own send after it waited for room with nothing of the session held and spent
+    /// the wait: observed as `Self::Fresh` is, every ask is made with a wait of zero, and a
+    /// message that finds none is its congestion past its wait (a drop, or a blocking message's
+    /// expiry), as an ordinary send's is.
+    #[cfg(feature = "tx-probe")]
+    Spent,
     /// A send made under room its sender already holds ([`crate::link::RoomPermit`]): the
     /// reservation IS the room, so the ask for room is skipped and the frame is never counted as
     /// a congestion drop for want of it.
@@ -2794,6 +2887,29 @@ impl Probed {
     }
 }
 
+/// How a send of the caller's own on a session asks its link for room
+/// ([`SessionLinkActions::set_room_ask`]): every send that names no way of its own, the typed
+/// senders of every kind of message among them.
+#[cfg(feature = "tx-probe")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RoomAsk {
+    /// Wait for room up to the message's wait (`wait_before_drop`, or `wait_before_close` for a
+    /// message that may not be dropped), and settle its congestion once the wait is spent.
+    Waits,
+    /// Ask once, with no wait, as [`SessionLinkActions::try_send_network_message_qos`] asks: a
+    /// message that finds no room is refused as [`SendWireError::NoRoom`], with nothing sent,
+    /// minted, counted as a drop or closed, and is its caller's to send again. For an owner that
+    /// sends under a lock no wait for room may be made under, and waits for room with it let go.
+    ///
+    /// A chain of fragments the link cannot take whole is sent as under [`Self::Waits`]: a send
+    /// that may not wait cannot send one however much room the link has (`Unsent::Chain`).
+    Tries,
+    /// Ask once, with no wait, for a send whose caller waited for room with nothing of the session
+    /// held and spent the message's wait: a message that finds none is its congestion past its
+    /// wait, a drop or a blocking message's expiry, as under [`Self::Waits`].
+    Spent,
+}
+
 /// What a Push is written from ([`SessionLinkActions::send_push_qos`]): its kind, its payload,
 /// the metadata its publisher gave it, and the Put's head its publisher's plain way wrote at its
 /// declare ([`crate::lent_push::PutHead`]), if it has one. Which form the link writes the Push
@@ -2936,6 +3052,59 @@ pub enum DeclaredKind {
     /// A liveliness token.
     #[cfg(feature = "declare-token")]
     Token,
+}
+
+#[cfg(any(
+    feature = "declare-subscriber",
+    feature = "declare-queryable",
+    feature = "declare-token"
+))]
+impl DeclaredKind {
+    /// What a multicast group is told an entity of this kind as, a queryable with whether it
+    /// answers a query `complete`ly: the one kind a group's announcement and its retraction are
+    /// built for, read off the kind a link is told.
+    pub const fn on_group(self, complete: bool) -> crate::declare_form::GroupDeclaration {
+        use crate::declare_form::GroupDeclaration;
+        #[cfg(not(feature = "declare-queryable"))]
+        let _ = complete;
+        match self {
+            #[cfg(feature = "declare-subscriber")]
+            Self::Subscriber => GroupDeclaration::Subscriber,
+            #[cfg(feature = "declare-queryable")]
+            Self::Queryable => GroupDeclaration::Queryable { complete },
+            #[cfg(feature = "declare-token")]
+            Self::Token => GroupDeclaration::Token,
+        }
+    }
+}
+
+#[cfg(all(
+    test,
+    feature = "declare-subscriber",
+    feature = "declare-queryable",
+    feature = "declare-token"
+))]
+mod declared_kind_tests {
+    use super::DeclaredKind;
+    use crate::declare_form::GroupDeclaration;
+
+    /// Each kind is told a group as its own kind, a queryable with the completeness it is
+    /// handed and the other two with none. Turned red by an arm that names another kind, or a
+    /// queryable that drops or inverts its completeness.
+    #[test]
+    fn each_kind_is_told_a_group_as_its_own() {
+        assert_eq!(
+            DeclaredKind::Subscriber.on_group(true),
+            GroupDeclaration::Subscriber
+        );
+        for complete in [false, true] {
+            assert_eq!(
+                DeclaredKind::Queryable.on_group(complete),
+                GroupDeclaration::Queryable { complete }
+            );
+        }
+        assert_eq!(DeclaredKind::Token.on_group(true), GroupDeclaration::Token);
+    }
 }
 
 /// R2952 — the runtime's hand-off: run a [`BlockFirstJob`] off the sending
@@ -3736,7 +3905,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         clock: T,
     ) -> Result<R::ActionsHandle<T>, HeapRefused>
     where
-        R: ShareValues,
+        R: ShareValues + WrapsActions,
     {
         R::wrap_actions(Self::build(driver, params, clock)?)
     }
@@ -3994,8 +4163,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 peer_open_lease_ms: <R::Word as crate::runtime_cell::WordCell>::new(NO_STAMP),
                 // No Open admitted, no rule: the gates' seed writes it.
                 peer: crate::peer_rx::PeerRx::new(own_sn_mask),
-                // Every fact under the session's one lock (`SessionFacts`).
-                facts: R::new_mutex(SessionFacts {
+                // Every fact under one lock of its own (`SessionFacts`).
+                facts: R::own_lock(SessionFacts {
                     handshake: HandshakeFacts {
                         remote_peer_zid: None::<SessionZid>,
                         peer_whatami: None::<u8>,
@@ -4071,6 +4240,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 // configures its reassembly bound keeps the prior behavior.
                 #[cfg(feature = "transport-fragmentation")]
                 max_reassembly_bytes: AtomicU64::new(u64::MAX),
+                #[cfg(feature = "tx-probe")]
+                room_once: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
+                #[cfg(feature = "tx-probe")]
+                room_spent: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
                 #[cfg(wz_held_answer)]
                 held_answer: core::array::from_fn(|_| R::new_mutex(HeldAnswer::default())),
                 clock: clock,
@@ -4211,7 +4384,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// R2952 — a second binding onto an existing session: `core` shared, `link`
-    /// its own. Built through [`SessionRuntime::wrap_actions`] like the first,
+    /// its own. Built through [`WrapsActions::wrap_actions`] like the first,
     /// so the runtime installs its block-first hand-off on EVERY binding (the
     /// multilink join used to build this struct literally, which would have
     /// left a joined link sending block-first as blocking).
@@ -4224,7 +4397,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     pub fn joined(
         core: R::Shared<SessionCore<R, T>>,
         link: R::Shared<LinkState<R>>,
-    ) -> Result<R::ActionsHandle<T>, HeapRefused> {
+    ) -> Result<R::ActionsHandle<T>, HeapRefused>
+    where
+        R: WrapsActions,
+    {
         R::wrap_actions(Self {
             core,
             link,
@@ -4286,6 +4462,35 @@ impl Receipt for TurnTime {
 }
 
 impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
+    /// Whether `stage` is a send whose wait was spent with nothing held
+    /// (`DispatchStage::Spent`); none is in a build without the probe stage.
+    #[cfg(all(
+        feature = "transport-stats",
+        any(
+            feature = "codec-push",
+            feature = "codec-request",
+            feature = "codec-response",
+            feature = "codec-response-final",
+            feature = "declare-keyexpr",
+            feature = "declare-subscriber",
+            feature = "declare-queryable",
+            feature = "declare-token",
+            feature = "declare-interest",
+            feature = "liveliness-token",
+        )
+    ))]
+    const fn spent_stage(stage: DispatchStage) -> bool {
+        #[cfg(feature = "tx-probe")]
+        {
+            matches!(stage, DispatchStage::Spent)
+        }
+        #[cfg(not(feature = "tx-probe"))]
+        {
+            let _ = stage;
+            false
+        }
+    }
+
     /// Whether this session's link would lend a slot now as far as its pool goes
     /// ([`BoxedLinkDriver::tx_slot_claimable`](crate::link::BoxedLinkDriver::tx_slot_claimable)).
     #[cfg(all(feature = "codec-push", feature = "alloc"))]
@@ -6251,6 +6456,43 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[cfg(feature = "transport-fragmentation")]
     pub fn max_reassembly_bytes(&self) -> usize {
         usize::try_from(self.max_reassembly_bytes.load(Ordering::Acquire)).unwrap_or(usize::MAX)
+    }
+
+    /// Name how each send of the caller's own on this session asks its link for room from now on,
+    /// and answer the way named before. A session asks as [`RoomAsk::Waits`] until its owner names
+    /// another. A send that names its own way ([`Self::try_send_network_message_qos`],
+    /// [`Self::probe_push_qos`], [`Self::spent_push_qos`]) asks as it names.
+    ///
+    /// The way is the session's and not the calling thread's: an owner that names another than
+    /// [`RoomAsk::Waits`] makes each send of the session under one lock of its own, and names the
+    /// way under it.
+    #[cfg(feature = "tx-probe")]
+    pub fn set_room_ask(&self, ask: RoomAsk) -> RoomAsk {
+        let before = self.room_ask();
+        crate::runtime_cell::FlagCell::store(
+            &self.room_spent,
+            ask == RoomAsk::Spent,
+            Ordering::Relaxed,
+        );
+        crate::runtime_cell::FlagCell::store(
+            &self.room_once,
+            ask != RoomAsk::Waits,
+            Ordering::Relaxed,
+        );
+        before
+    }
+
+    /// How a send of the caller's own on this session asks its link for room
+    /// ([`Self::set_room_ask`]).
+    #[cfg(feature = "tx-probe")]
+    pub fn room_ask(&self) -> RoomAsk {
+        if !crate::runtime_cell::FlagCell::load(&self.room_once, Ordering::Relaxed) {
+            RoomAsk::Waits
+        } else if crate::runtime_cell::FlagCell::load(&self.room_spent, Ordering::Relaxed) {
+            RoomAsk::Spent
+        } else {
+            RoomAsk::Tries
+        }
     }
 
     /// R2238 (open-debt item 580) — declare how many more `T_MID_FRAGMENT`
@@ -10105,7 +10347,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// pico's dbuf-clear (rx.c:112-113).
     pub fn admit_rx_frame_sn(&self, priority: Priority, reliable: bool, sn: u64) -> bool {
         !matches!(
-            self.admit_rx_frame_sn_judged(priority, reliable, sn),
+            self.admit_rx_head(crate::peer_rx::RxHead {
+                priority,
+                reliable,
+                sn
+            }),
             crate::sn::RxAdmit::Stale
         )
     }
@@ -10113,19 +10359,23 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// [`Self::admit_rx_frame_sn`] with the gate's whole verdict: the same
     /// conduit and the same baseline move, and a forward jump of the sequence
     /// number reported as [`crate::sn::RxAdmit::Gap`] instead of folded into a
-    /// pass.
-    pub fn admit_rx_frame_sn_judged(
-        &self,
-        priority: Priority,
-        reliable: bool,
-        sn: u64,
-    ) -> crate::sn::RxAdmit {
+    /// pass. The head is judged by the session's one peer row, as a group's
+    /// member's is by its own ([`crate::peer_rx::PeerRx::admit_head`]).
+    pub fn admit_rx_head(&self, head: crate::peer_rx::RxHead) -> crate::sn::RxAdmit {
         // R311y215 — the SN gate is per-(priority, reliable) conduit; a non-QoS
         // session passes `Priority::DEFAULT` and gates on the single conduit. The conduit's
         // baseline and the ring the peer's capabilities give are words of the gates', so a frame
         // is judged under no lock.
+        self.peer.admit_head(head)
+    }
+
+    /// Whether [`Self::admit_rx_frame_sn`] would admit `sn` on its conduit now: the gate's verdict
+    /// read and not taken, its baseline left where it is. What a reader asks of a frame it may
+    /// leave unread, so that one the gate would drop is not kept for later.
+    pub fn rx_frame_sn_admits(&self, priority: Priority, reliable: bool, sn: u64) -> bool {
         self.peer
-            .admit_frame(priority, reliable, crate::sn::from_wire(sn))
+            .gates()
+            .admits(priority, reliable, crate::sn::from_wire(sn))
     }
 
     /// Record that the peer's `DeclareFinal` of the initial interest arrived,
@@ -10258,6 +10508,20 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             count,
             body: encode_body,
         } = message;
+        #[cfg(feature = "tx-probe")]
+        if stage == DispatchStage::Fresh {
+            let ask = self.room_ask();
+            if ask != RoomAsk::Waits {
+                return self.dispatch_asked(
+                    ask,
+                    conduit,
+                    qos,
+                    worst_case_payload,
+                    count,
+                    encode_body,
+                );
+            }
+        }
         if stage == DispatchStage::Fresh {
             self.dispatch_network_message_in::<false>(
                 stage,
@@ -10276,6 +10540,61 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 count,
                 encode_body,
             )
+        }
+    }
+
+    /// [`Self::dispatch_network_message_at`] for a send of the caller's own on a session whose
+    /// owner named another way to ask for room than [`RoomAsk::Waits`]. A typed sender answers
+    /// `Ok` for a message that left and maps every pass that did not fail to it, so the probe's
+    /// `Dispatched::NoRoom` is answered as the refusal [`SendWireError::NoRoom`] here, where the
+    /// message is still unsent.
+    #[cfg(feature = "tx-probe")]
+    #[cfg(any(
+        feature = "codec-push",
+        feature = "codec-request",
+        feature = "codec-response",
+        feature = "codec-response-final",
+        feature = "declare-keyexpr",
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "declare-token",
+        feature = "declare-interest",
+        feature = "liveliness-token",
+    ))]
+    #[inline(never)]
+    fn dispatch_asked(
+        &self,
+        ask: RoomAsk,
+        conduit: Conduit,
+        qos: crate::sample::QosLevel,
+        worst_case_payload: SizeHint,
+        count: crate::transport_tx::TxCount,
+        encode_body: &dyn crate::tx_buf::WireWrite,
+    ) -> Result<Dispatched, SendWireError> {
+        let stage = if ask == RoomAsk::Tries {
+            DispatchStage::Probe
+        } else {
+            DispatchStage::Spent
+        };
+        match self.dispatch_network_message_in::<true>(
+            stage,
+            conduit,
+            qos,
+            worst_case_payload,
+            count,
+            encode_body,
+        ) {
+            Ok(Dispatched::NoRoom) => Err(SendWireError::NoRoom),
+            #[cfg(feature = "transport-fragmentation")]
+            Ok(Dispatched::Chain) => self.dispatch_network_message_in::<false>(
+                DispatchStage::Fresh,
+                conduit,
+                qos,
+                worst_case_payload,
+                count,
+                encode_body,
+            ),
+            sent => sent,
         }
     }
 
@@ -10428,8 +10747,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // the conduit its frame rides, as a group labels its own: the statistics describe the
         // transport. R2952 — observed once, on the caller's pass: a scheduled push is the same
         // message.
+        // A send whose wait was spent is the caller's own; a probe is observed once it is pushed
+        // (`count_pushed`), since one that finds no room is the caller's to send again.
         #[cfg(feature = "transport-stats")]
-        if stage == DispatchStage::Fresh || reserved {
+        if stage == DispatchStage::Fresh || reserved || Self::spent_stage(stage) {
             self.observe_payload(
                 crate::stats_registry::StatsDirection::Tx,
                 priority,
@@ -10494,6 +10815,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // a message its link had no room for is a congestion drop instead,
         // never both.
         let count_pushed = || {
+            #[cfg(all(feature = "transport-stats", feature = "tx-probe"))]
+            if stage == DispatchStage::Probe {
+                self.observe_payload(
+                    crate::stats_registry::StatsDirection::Tx,
+                    priority,
+                    _count.class(),
+                );
+            }
             // A message with room ends a run of expiries (`TX_EXPIRY_CLOSE_AFTER`); with no
             // bound there is no run to end.
             #[cfg(feature = "tx-expiry-run")]
@@ -10677,6 +11006,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(feature = "tx-probe")]
         let deadline = if probing {
             PushDeadline::probe(droppable, &self.params.tx_queue)
+        } else if stage == DispatchStage::Spent {
+            PushDeadline::spent(droppable, &self.params.tx_queue)
         } else {
             deadline
         };
@@ -12683,12 +13014,18 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// @ `pub fn next_id(&self) -> u32 {`): `None` once every one has been
     /// handed out, where a wrapped id could name an Interest still standing
     /// on the peer.
+    ///
+    /// The ids from [`crate::wire_id::SNAPSHOT_INTERESTS`] up are the session's liveliness
+    /// snapshots', each named by its get's request id ([`crate::wire_id::snapshot_interest_id`]),
+    /// so this hands out none of them: `None` once the ids below are spent. A peer's Interest ids
+    /// are not held to that split: Interest ids are the declarer's, the peer's Interests answered
+    /// under its ids and the session's under its own, so the two spaces never meet on a link.
     pub fn alloc_next_interest_id(&self) -> Option<crate::wire_id::InterestId> {
         #[cfg(feature = "shared-application-half")]
         if let Some(ids) = self.shared_node_ids() {
-            return ids.take();
+            return ids.take_interest();
         }
-        take_u32_id(&self.next_outbound_interest_id)
+        take_interest_id(&self.next_outbound_interest_id)
     }
 
     /// Take this link's token, interest and entity ids from `ids`, its node's, from now on: a
@@ -12934,7 +13271,60 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             ),
             other => other,
         };
-        probed.map(|sent| sent.map(Probed::of))
+        // A session whose owner asks its sends to try answers the second send's want of room as
+        // a refusal, which is this call's `Probed::NoRoom`.
+        probed.map(|sent| match sent {
+            Err(SendWireError::NoRoom) => Ok(Probed::NoRoom),
+            sent => sent.map(Probed::of),
+        })
+    }
+
+    /// [`Self::send_push_qos`] that waits for nothing: a link with no room for it now, whether its
+    /// pool has no slot or its stack takes no more, leaves it unsent and the caller's
+    /// ([`Probed::NoRoom`]), with nothing counted as dropped and nothing closed. For a caller that
+    /// waits for the link's room itself with nothing of the session held, and sends it again then
+    /// ([`Self::spent_push_qos`] once that wait is spent).
+    #[cfg(all(feature = "codec-push", feature = "tx-probe"))]
+    pub fn probe_push_qos(
+        &self,
+        key: crate::named_key::NamedKey<'_>,
+        parts: PushParts<'_>,
+        send: SendAs,
+    ) -> Option<Result<Probed, SendWireError>> {
+        let form = parts.form(key)?;
+        self.send_push_at(
+            DispatchStage::Probe,
+            key,
+            parts.value,
+            parts.meta.qos,
+            form,
+            send,
+        )
+        .map(|sent| sent.map(Probed::of))
+    }
+
+    /// [`Self::send_push_qos`] by a caller that spent the message's wait for room before it, with
+    /// nothing of the session held ([`Self::probe_push_qos`]): the link is asked for room without a
+    /// wait, and one with none is the message's congestion past its wait, a drop, or a blocking
+    /// message's expiry ([`Self::settle_blocking_expiry`]), as a send that waited its whole wait
+    /// here would end.
+    #[cfg(all(feature = "codec-push", feature = "tx-probe"))]
+    pub fn spent_push_qos(
+        &self,
+        key: crate::named_key::NamedKey<'_>,
+        parts: PushParts<'_>,
+        send: SendAs,
+    ) -> Option<Result<(), SendWireError>> {
+        let form = parts.form(key)?;
+        self.send_push_at(
+            DispatchStage::Spent,
+            key,
+            parts.value,
+            parts.meta.qos,
+            form,
+            send,
+        )
+        .map(|sent| sent.map(|_| ()))
     }
 
     /// [`Self::send_push_qos`] offered to the link without waiting for room of any kind: a link
@@ -14317,7 +14707,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// without the key ids ([`KeyWire::Declared`](crate::shared_key_ids::KeyWire::Declared)), as
     /// the literal, or by an id of the dictionary. A peer that announced itself a router is told
     /// the declared form under `shared`.
+    ///
+    /// Out of line: every send that names a key on a link asks it, so a build with the key ids
+    /// holds the choice once rather than at each send path.
     #[cfg(feature = "shared-key-ids")]
+    #[inline(never)]
     pub fn key_wire_on_link<'k>(&self, keyexpr: &'k str) -> crate::shared_key_ids::KeyWire<'k> {
         let to_router = self.peer_whatami_wire() == Some(0);
         self.with_facts(|facts| {
@@ -14329,7 +14723,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// Keep the key form of each query of `event` that arrived by an id of the dictionary, so a
     /// reply on its key mirrors it (`try_send_response`): a Request the receive lends
     /// (`IterationEvent::InPlace`), read where its frame lies.
+    ///
+    /// Out of line, as `mirror_reply_key` is: each read that hands a Request on calls it.
     #[cfg(all(feature = "shared-key-ids", feature = "codec-request"))]
+    #[inline(never)]
     pub fn note_requests(&self, event: &crate::driver_loop::IterationEvent<'_, '_>) {
         let from_router = self.peer_whatami_wire() == Some(0);
         if let crate::driver_loop::IterationEvent::InPlace(record) = event {
@@ -14347,7 +14744,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// `response` with its key as the link's key ids say a reply names it: the request's id and
     /// rest with the mapping bit turned, when it answers a query kept by `note_requests`
     /// on the key that query named; unchanged otherwise.
+    ///
+    /// Out of line: each reply's send path calls it, so the mirror is held once.
     #[cfg(all(feature = "shared-key-ids", feature = "codec-response"))]
+    #[inline(never)]
     fn mirror_reply_key(&self, mut response: ResponseOwned) -> ResponseOwned {
         let (id, suffix) = crate::wireexpr_resolve::id_and_suffix(&response.keyexpr.body);
         let (0, Some(reply)) = (id, suffix) else {
@@ -17754,9 +18154,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// Initiator echoes the InitAck's cookie verbatim on OpenSyn, captured
     /// into `inbound_opensyn_cookie`; this admits it only if this node
     /// minted it (the MAC) in THIS handshake (the nonce). Mismatch ->
-    /// `false` -> the dispatcher drops the `OpenSynReceived` event so the FSM
-    /// stays at SentInitAck instead of sending its OpenAck and advancing to
-    /// Established.
+    /// `false` -> the dispatcher does not hand the engine `OpenSynReceived`, so
+    /// no OpenAck goes out and the session does not reach Established; what
+    /// the attempt does instead is `handshake-stray-message`'s (`drive.rs`).
     ///
     /// R2782 — the peer's zid is no longer an input. R86 bound the cookie to
     /// the zid held from the InitSyn; since R2769 the zid rides INSIDE the
@@ -17858,7 +18258,7 @@ mod lent_declaration_tests {
             token_id: 3,
             keyexpr: "lv/a",
         };
-        let declaration = crate::lent_control::token_reply_declaration(3, "lv/a", 7)
+        let declaration = crate::declare::local_token::build_token_reply(3, "lv/a", 7)
             .expect("a short key is a declaration");
         let mut want_bytes = [0u8; 64];
         let mut want = SliceTxBuf::new(&mut want_bytes);

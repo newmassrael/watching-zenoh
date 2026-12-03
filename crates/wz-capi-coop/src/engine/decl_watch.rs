@@ -835,9 +835,19 @@ impl DeclWatches {
         Ok(Self::holding(watches, round))
     }
 
-    /// No watch, and room for `watches` of them, at most the build's, their events held in `round`.
-    #[cfg(wz_round)]
-    fn holding(watches: usize, round: &PlacedRef<Round>) -> Self {
+    /// No watch, and room for as many watches as the session's `MAX_DECL_WATCHES` admits under the
+    /// build's.
+    #[cfg(not(wz_round))]
+    pub(super) fn under(limits: &SessionLimits) -> Result<Self, LendRefused> {
+        let watches = rows_under::<{ caps::MAX_DECL_WATCHES }>(limits.max_decl_watches())?;
+        Ok(Self::holding(watches))
+    }
+
+    /// No watch, and room for `watches` of them, at most the build's, their events held in `round`
+    /// where the links are read by a task or a listener. The table's lock is made where it stays
+    /// (`os::mutex_in`): a kernel's lock may point at itself, so it is never made in a frame and
+    /// moved.
+    fn holding(watches: usize, #[cfg(wz_round)] round: &PlacedRef<Round>) -> Self {
         let shared = Arc::<Shared>::new_uninit();
         let at = Arc::as_ptr(&shared).cast_mut().cast::<Shared>();
         // SAFETY: the count was just made and is the only one, so nothing else reaches the place,
@@ -847,28 +857,11 @@ impl DeclWatches {
             os::mutex_in(NonNull::new_unchecked(addr_of_mut!((*at).table)), |table| {
                 table.write(Table::holding(watches))
             });
+            #[cfg(wz_round)]
             addr_of_mut!((*at).round).write(*round);
             shared.assume_init()
         };
         Self { shared }
-    }
-
-    /// No watch, and room for as many watches as the session's `MAX_DECL_WATCHES` admits under the
-    /// build's.
-    #[cfg(not(wz_round))]
-    pub(super) fn under(limits: &SessionLimits) -> Result<Self, LendRefused> {
-        let watches = rows_under::<{ caps::MAX_DECL_WATCHES }>(limits.max_decl_watches())?;
-        Ok(Self::holding(watches))
-    }
-
-    /// No watch, and room for `watches` of them, at most the build's.
-    #[cfg(not(wz_round))]
-    fn holding(watches: usize) -> Self {
-        Self {
-            shared: Arc::new(Shared {
-                table: Mutex::new(Table::holding(watches)),
-            }),
-        }
     }
 
     /// A watch of `plane` on a key `key` admits told through `sink` from now on, owed first what
@@ -1419,9 +1412,6 @@ fn uninstall<
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(all(wz_lent, any(feature = "query", feature = "queryable")))]
-    use crate::arena::{AllocatorMemory, SessionArena};
-
     /// A store of keys for the watches' keys, of the form the build's tables take: a key arena of
     /// its own where they take their memory at the open, and a budget's handle with room for a
     /// watch's key where they take it on use.
@@ -1449,9 +1439,6 @@ mod tests {
     use wz_session_core::decl_sink::BorrowedDecl;
 
     use super::super::registry::CoopSinks;
-
-    #[cfg(all(wz_lent, any(feature = "query", feature = "queryable")))]
-    use super::super::registry::App;
 
     /// The application's tables as this engine binds them, in the heap profile's storage: its
     /// observers are the watches' own ([`WatchObserver`]), as the registry's are.
@@ -1950,36 +1937,6 @@ mod tests {
         assert_eq!(app.remote_subscribers.on_decl_len(), 0);
         assert_eq!(app.remote_subscribers.on_undecl_len(), 0);
         assert!(watches.undeclare(&mut app, id).is_none());
-    }
-
-    /// The observers go into and out of the application tables a session's arena lent, which the
-    /// session's registry holds, as they do into the heap profile's. Only where the open lends the
-    /// tables from its arena (`wz_lent`); a build that places them reads its region's.
-    #[cfg(all(wz_lent, any(feature = "query", feature = "queryable")))]
-    #[test]
-    fn the_observers_come_and_go_in_the_application_tables_an_arena_lent() {
-        let mut arena =
-            SessionArena::of_bytes(1 << 16, &AllocatorMemory).expect("the host has the memory");
-        let keys = arena
-            .arena_mut()
-            .lend_keys(1024, SessionLimits::defaults().max_keyexpr_bytes_held())
-            .expect("the arena holds the key arena");
-        let mut app = App::lent(
-            arena.arena_mut(),
-            keys,
-            Default::default(),
-            &SessionLimits::defaults(),
-        )
-        .expect("the arena has the rows");
-        let watches = watches_of(caps::MAX_DECL_WATCHES);
-        let (sink, _log) = recording();
-        let id = added(&watches, &mut app, DeclPlane::Queryables, sink);
-        assert_eq!(app.remote_queryables.on_decl_len(), 1);
-        assert_eq!(app.remote_queryables.on_undecl_len(), 1);
-
-        assert!(watches.undeclare(&mut app, id).is_some());
-        assert_eq!(app.remote_queryables.on_decl_len(), 0);
-        assert_eq!(app.remote_queryables.on_undecl_len(), 0);
     }
 
     /// A close hands back every sink, and the round hands nothing it still held to them.

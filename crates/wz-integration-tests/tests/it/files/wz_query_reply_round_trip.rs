@@ -226,7 +226,7 @@ fn wz_initiator_consumes_reply_chain_from_wz_queryable() {
     assert!(
         reply_text_captured.contains("body=Put"),
         "REPLY RECEIVED line lacks 'body=Put' — the Reply inner-body arm should \
-         be MsgPut for a non-Del / non-Err responder.send_reply() call.\n\
+         be MsgPut for a non-Del / non-Err responder.send() call.\n\
          --- initiator stderr ---\n{reply_text_captured}"
     );
 

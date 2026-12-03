@@ -111,6 +111,163 @@ the sessions and driver lines in these bodies are 4,829 and 3,070. What the step
 Order: U4-1, U4-2, U4-3 as written on the lane; U4-4; U4-5, U4-6; U4-7; U4-8, U4-9; U4-10; U4-11 after
 U6-1; U4-12 with U1; U4-13 last.
 
+### 1.4 Read on main at `027519cb22` (2026-12-03): what is code, the contract, what is left
+
+The advanced pub/sub of the zenoh-pico C ABI (`wz-capi-pico`, the pico preset) is held to zenoh-pico
+1.10.2's advanced publisher and subscriber, read in `vendor/zenoh-pico/src/api/advanced_publisher.c` @
+`z_result_t ze_declare_advanced_publisher(` and `vendor/zenoh-pico/src/api/advanced_subscriber.c` @
+`z_result_t ze_declare_advanced_subscriber(` (cited below as `pub.c` and `sub.c`, by line at the pin). A guarantee stronger
+than zenoh-pico's is a switch, off in the pico preset. The Rust and zenoh-c hosts keep zenoh's contract;
+where the two contracts differ the difference is data the door hands to the one body (as
+`ReplyKeyDialect` in `wz-session-core/src/reply_acceptance.rs` is), not a second body.
+
+**Landed.** The steps of 1.3 that are the code at `027519cb22`, each by the anchor that says so and the
+test that holds it:
+
+| step | anchor | test |
+|---|---|---|
+| U4-1 | `advanced_cache/ring.rs` @ `// Out of line: the cache's put and the subscriber's hold-back keep through this one body.` | `a_bounded_keep_lets_its_own_oldest_go_then_the_rings_oldest_of_any_owner`, `a_spare_keep_lets_no_live_record_go` |
+| U4-2 | `advanced_cache.rs` reads the three parameters by `each_param`; `param_value` is gone, `selector_u32` stays as the `_sn` bound's reader | `a_cache_read_with_zenoh_picos_reader_answers_its_ranges` |
+| U4-3 | `advanced_subscriber/host.rs` `Declarer::entity`, `EntityRole` | `the_detection_token_is_last_and_the_entities_retract_in_order` |
+| U4-4 | closed by S5b: the machine is the subscription row's column (`column.rs` @ `so the machine keeps no lock of its own`) | `a_subscriber_lodged_in_a_lent_core_gives_it_back_once_after_its_last_holder` |
+| U4-5 | `advanced_publisher.rs` @ `keep.keep(body, opts.source_info.as_ref(), timestamp)` | `a_puts_kept_record_carries_the_stamps_the_wire_carried` |
+| U4-6 | `wz-capi-pico/src/advanced.rs` @ `// Out of line: one sequence over the options, apart from the door's checks of its arguments.`; the beacon holds `keep_entity::<AdvPubState, AdvPubKept>` | `a_beacon_that_runs_after_its_publisher_went_sends_nothing_and_ends` |
+| U4-7 | the subscriber's declaration over the plain declares | `a_declaration_refused_at_its_third_entity_retracts_the_two_before_it` |
+| U4-8 | `state.rs` @ `self.ring.as_ref()?.chain_find(chain, order, key)` | `recovery_buffers_forward_gap_and_drains_when_filled` |
+| U4-9 | `ring.rs` `Chain` | `two_sources_interleaved_in_the_ring_are_handed_each_in_its_order`, `a_source_let_go_of_frees_its_chains_records_once` |
+| U4-10 | the late-publisher and heartbeat arms both read the key by `plans.rs` `parse_heartbeat_source` | `parse_heartbeat_source_round_trips_and_rejects_malformed`; the per-arm test is U4-17's |
+| U4-11 | `host.rs` `issue_get` is `engine.get(..)` with a `Finish` tag on `ReplyCallback::of_owner`; the host's get rows are gone | `an_in_flight_recovery_get_at_the_undeclare_ends_once_and_hands_nothing_after` |
+
+**The contract.** Each row is zenoh-pico's behaviour, what the pico door does at `027519cb22`, and the
+verdict:
+
+| row | zenoh-pico 1.10.2 | pico door now | verdict |
+|---|---|---|---|
+| publisher options' defaults | `pub.c` 101-125 | `advanced.rs` 300-381 | same |
+| a heartbeat mode with period 0 | refused, `pub.c` 234-240 | `ze_declare_advanced_publisher` gives `Z_ERR_INVALID` | same |
+| the publisher's key | `<ke>/@adv/pub/<zid>/<eid or uhlc>/<meta or _>`, `pub.c` 135-167 | `write_entity_adv_ke` | same but the zid's text (U4-17) |
+| the zid's text in every `@adv` key | 32 lowercase hex digits, the bytes reversed, leading zeros written (`z_id_to_string`; `src/utils/uuid.c` 38-40), in the publisher's key (`pub.c` 142-150), the subscriber's per-source query key (`sub.c` 102-120) and its token (`sub.c` 1657-1659) | `write_zenoh_hex` (`wz-session-core/src/zid_hex.rs` 93), which drops leading zeros as zenoh does | **differs**: U4-17 |
+| the sporadic beacon's publisher | declared with `Z_CONGESTION_CONTROL_BLOCK`, `pub.c` 318-320 | declared with `PublisherQos::pico_default()` (drop) in both modes, `advanced_block.rs` `declare_rest` | **differs**: U4-14 |
+| what a periodic beat sends | every tick, `_z_seqnumber_prev(next)`, so `0xFFFFFFFF` before the first put, `pub.c` 169-213 and 202 | `heartbeat_due` sends nothing before the first put (zenoh's rule) | **differs**: U4-15 |
+| what a sporadic beat sends | only when `next > last`, `pub.c` 169-213 | `heartbeat_due` | same |
+| the beacon's job refused | the declaration gives `_Z_ERR_FAILED_TO_SPAWN_TASK` (-121) with every entity retracted, `pub.c` 344-353 | `self.ticker = ...start_ticker(..).ok()`: declared with no beacon | **differs**: U4-16 |
+| a put's number and time | the number is taken before the time, so a refused time spends a number, `pub.c` 363-388 | a refused time takes no number | stronger: D-c |
+| undeclare order | publisher, token, state, cache, `pub.c` 74-95 | `Block::retract`: publisher, token, job, cache | same |
+| subscriber options' defaults | `sub.c` 1956-1987 | `advanced.rs` 805-904 | same |
+| a zero query timeout | `Z_GET_TIMEOUT_DEFAULT` (10,000 ms), `sub.c` 174-211 | kept at 10 s | same |
+| periodic queries on | whenever the period is not 0, whatever the recovery and miss-detection flags (`_has_period`, `sub.c` 185; `_retransmission` is apart, 184) | only with recovery and miss detection on, and the machine stages none without retransmission (`state.rs` `stage_periodic`) | **differs**: D-a, U4-18 |
+| the periodic job | one per sequenced source, spawned when the source is first seen (a live sample, `sub.c` 1162-1165; a token, 1475; the history get's end, 813), not while the history get is open; a refused spawn is ignored, `sub.c` 1076-1132. zenoh's is per source too (`zenoh-ext/src/advanced_subscriber.rs` @ `fn spawn_periodic_queries(`) | one job at the declaration over every source; a refused ticker refuses the declaration | **differs**: D-b, U4-18 |
+| one periodic run of a source | nothing while the history get is open or a get of the source is open; else `_anyke;_sn=<last+1>..`, or `_anyke;_sn=..` before any delivery, `sub.c` 1000-1068 and 307-406 | `each_periodic`: nothing while a get of the source is open; `_sn=0..` before any delivery; the history get not looked at | **differs**: U4-18 |
+| the late publisher's and the heartbeat's key reader | five chunks from the BACK: the last is the meta (one chunk), then the eid (decimal, under 11 digits, 0 refused) or `uhlc`, then the zid (`_z_id_from_string`: exactly 32 lowercase hex, `uuid.c` 43-70; not all zero, `_z_id_check`), then one chunk unchecked, then `@adv`; anything else is dropped, `sub.c` 1239-1331 | `parse_heartbeat_source`: forward from the first `@adv`, `pub` checked, a zid in zenoh's text, an unidentified arm for a zid it cannot read, eid 0 accepted | **differs**: U4-17 |
+| the heartbeat subscriber | declared iff recovery, miss detection and period 0, `sub.c` 1681-1841 | `advanced_subscriber_options` | same |
+
+**Steps left**, with what accepts each. A test named "red if" turns red when the named line goes back.
+
+| step | change | accepted when | tests |
+|---|---|---|---|
+| **U4-14** | the sporadic beacon's publisher is declared with congestion control block, the periodic one with the default | the beacon's declared QoS for a sporadic publisher is block, for a periodic one drop | a sporadic beacon is declared blocking and a periodic one dropping (red if `declare_rest` declares both with the default) |
+| **U4-15** | the pico door's periodic beat sends `prev(next)` on every tick, wrapping; the Rust and zenoh-c hosts keep `heartbeat_due`; the rule is data the door hands the beat | a periodic beat before any put sends `[0xFF; 4]`; a sporadic one before any put sends nothing | per rule: periodic before a put, after puts 0..n, sporadic unchanged (red if the pico door's beat calls zenoh's rule) |
+| **U4-16** | a refused beacon job refuses the declaration with `Z_ERR_FAILED_TO_SPAWN_TASK` (-121, a new constant in `result.rs`), every entity declared before it retracted and the place given back | an engine that runs no jobs: a heartbeat publisher is refused with -121 and its publisher, token and queryable are gone; one with no heartbeat is declared | both cases (red if `.ok()` comes back) |
+| **U4-17** | one `@adv` key dialect as data, zenoh's (the Rust and zenoh-c hosts) and zenoh-pico's (the pico door): it writes the zid (zenoh's trimmed text, or 32 wide) in each key the subscriber and publisher write, and reads the late publisher's and the heartbeat's keys (forward, as now, or zenoh-pico's five chunks from the back) | the pico door writes and reads only zenoh-pico's form; the others are unchanged | per dialect and per arm (late-publisher token, heartbeat): a zid with leading zeros, uppercase, 31 or 33 digits, all zero; eid 0, eid of 11 digits, `uhlc`; a meta of two chunks; a key with no `@adv` (red if an arm accepts what its dialect's reader refuses, or a key is written in the other dialect's zid text) |
+| **U4-13** | as 1.3 | as 1.3; after D3-4 lands the queryable port, since it rewrites the heap cache's answer | as 1.3 |
+| **U4-12** | as 1.3 | as 1.3 | as 1.3 |
+
+**Decisions** (main, 2026-12-03, each option (1) under the owner's rule that a preset is its upstream
+exactly and a stronger guarantee is a switch the preset turns off):
+
+- D-a: the pico door turns periodic queries on whenever the period is not 0, as `sub.c` 185 does, and
+  the machine stages them whether or not it retransmits.
+- D-b: one periodic job per sequenced source, started when the source is first seen, a refused start
+  ignored (that source has no periodic queries, the subscriber stands); wz's one job at the declaration,
+  whose refusal refuses the declaration, is the switch `advanced-periodic-at-declare`.
+- D-c: the zenoh-pico preset's publisher takes the number before the time, so a refused time spends a
+  number; wz's order, the time first and no number for a refused one, is the switch
+  `advanced-number-after-time`.
+
+**The two switches**, each a capability of `deploy/wz-config.toml` as the advanced plane's others are
+(`advanced-time-grammar`, `advanced-miss-self-retract`): `abis = ["core", "pico"]`,
+`upstream_off = ["zenoh-pico"]`, `implies = []` (a behaviour, not a door), on in a build that names
+nothing (which has had the behaviour with `advanced`), `=n` in `configs/zenoh-pico_defconfig`, `=y`
+in `configs/profiles/host-peer-ext.conf`. The behaviour reaches the one body as data the door hands
+it, not as a feature of `wz-ext-pubsub`: the Rust and zenoh-c hosts hand zenoh's rule.
+
+| capability | on (wz) | off (zenoh-pico preset) | the zenoh hosts |
+|---|---|---|---|
+| `advanced-periodic-at-declare` | one periodic job per subscriber, started at its declaration; a refused job refuses the declaration | a job per sequenced source, started when it is first seen; a refused start ignored | per source, as zenoh |
+| `advanced-number-after-time` | the time is taken first; a refused time takes no number | the number first; a refused time spends one, which a subscriber sees as a miss | the time first (zenoh's time is never refused) |
+
+The generated files (`deploy/Kconfig.capabilities`, `crates/wz-conformance-build/src/items_generated.rs`,
+`statement_vectors.json`) and the rows of `scripts/lib` (the census, the non-default tests, the Windows
+package's behaviours) are main's, from the commit that adds each capability.
+
+**Steps left** (continued), with what accepts each:
+
+| step | change | accepted when | tests |
+|---|---|---|---|
+| **U4-18** | the periodic arm at zenoh-pico's shape: on by the period alone in the pico door (D-a); a job per sequenced source, started when the source is first seen and not while the history get is open, stopped when the source is let go of, a refused start ignored (D-b, switch off); a run asks nothing while the history get or a get of its source is open, and asks `_sn=..` before any delivery | with the switch off: no job before a source is seen; a source seen while the history get is open gets its job at the history's end; an engine that refuses jobs leaves a declared subscriber with no periodic get; with it on: one job at the declaration, refused with the declaration | each case (red if a job starts at the declaration with the switch off, if a run asks while the history get is open, or if the first ask carries `_sn=0..`) |
+| **U4-19** | the number and the time in the order the switch names (D-c) | off: a refused time returns the refusal and the next put's number is one more than it would have been; on: as now | both orders (red if the off order takes no number for a refused time) |
+| **U4-21** (`d7-one-body-helpers.md` section 9, the row of `periodic_requests`) | the periodic gets leave from fixed storage alone, as each of zenoh-pico's jobs asks its one source's get and holds no list (`sub.c` 1000-1068). Read at `027519cb22`: the machine already holds no list (`State::periodic_requests` hands each request to a closure, `state.rs` 2314; the vector the section-9 row names is gone), and the engine-host door stages each ask into the walk's fixed staging (`Staging::kept`, `KEPT_OUTS` rows, `state.rs` 937). Left: (a) an ask the staging refuses, full, leaves its source marked pending for good, so no get of that source is asked again; it is to be unmarked, as `sub.c` 1052-1065 takes `_pending_queries` back for a get that failed, and the source asked again the next period; (b) the Rust host gathers the period's requests in a `Vec` to issue them past its lock (`run_periodic_tick`): a list of `caps::MAX_ADVANCED_SOURCES` rows, one per row of the fixed source table, which a period cannot overfill | no growing vector on the periodic path of any host; a full staging refuses the ask and the source is asked again the next period | a staging that refuses every ask: after the period the source is not pending, and the next period asks it again (red if the pending mark stays); the Rust host: every source of a full table asked in one period (red if the list drops one) |
+| **U4-20** | the rest of the subscriber's machine read against `sub.c` `_ze_advanced_subscriber_handle_sample` (509-725), the reply handlers, the liveliness callback (1333-1499) and the heartbeat callback (1509-1641), with retransmission on and off, each difference a row of this table | every row read is `same` or a step | the rows' own |
+
+Order: U4-14, U4-15, U4-16 (the pico door alone); U4-19; U4-17; U4-21 (a) and (b), then U4-18 on
+the same seam; U4-20; U4-13 after D3-4; U4-12 with U1 P2.
+
+**The reading of U4-20.** The subscriber's machine at `0a393d829e` read against both upstreams at
+the pinned 1.10.2: `P` is zenoh-pico's `vendor/zenoh-pico/src/api/advanced_subscriber.c` @
+`z_result_t ze_declare_advanced_subscriber(`, `Z` is
+zenoh's `zenoh-ext-1.10.2/src/advanced_subscriber.rs` (the cargo registry's copy, the last arm of
+the one resolver's chain), retransmission on and off:
+
+| row | zenoh-pico 1.10.2 | zenoh 1.10.2 | wz at `0a393d829e` | verdict |
+|---|---|---|---|---|
+| a first sample while the history get is out, `max_samples` 1 | delivered at once, `P` 555-560 | the same, `Z` 634-638 | held and spilled at once: the same delivery | same |
+| a first sample while the history get is out | held, past `max_samples` the oldest delivered with its run, `P` 561-596 | the same, `Z` 639-647 | `hold_sequenced` | same |
+| the next number | delivered and the held run after it drained, `P` 604-606, 423-442 | the same, `Z` 610-625, 674 | `deliver_and_flush` | same |
+| which number is ahead | `_z_seqnumber_diff`, a signed 32-bit difference (`P` 607, 634, 468, 1604) | `WrappingSn`: ahead by at most half the ring (`zenoh-ext/src/utils.rs` @ `sub if sub <= SourceSn::MAX / 2 => cmp::Ordering::Greater,`; `Z` 650-652, 1338) | `sn > last`: a number past the wrap read as old | **wrong in both**: U4-22 |
+| the order of a source's held samples | a map ordered by the plain `u32` (`include/zenoh-pico/api/advanced_subscriber.h` 34-41), flushed in that order (`P` 447: `TODO: Handle sn wraparound`), so the samples before the wrap are dropped behind those after it | a `BTreeMap` of `WrappingSn`, the order sent | a chain ordered by the plain number | **wrong in both**: U4-22; zenoh-pico's order is its own defect, not its contract |
+| a gap, recovering | held with no bound, `P` 608-628 | held with no bound, `Z` 653-657 (the depth's bound is on the history arm and the timestamped arm alone, 643, 690) | held, and past the history's `max_samples` the oldest delivered | **wrong in both**: U4-23 |
+| a gap, not recovering | a miss of the gap's size, then delivered, `P` 629-640 | the same, `Z` 658-671 | the same | same |
+| a timestamped sample | strictly newer, held while any get is out unless the depth is 1, `P` 649-713 | the same, `Z` 678-697 | `deliver_unsequenced`, `hold_timestamped` | same |
+| a sample with neither | delivered, `P` 714-718 | the same, `Z` 698-701 | the same | same |
+| the live sample's ask | after the sample, a source with samples held and no get of it out asks `_sn=<last+1>..`, the history get out or not, `P` 1166-1185 | the same, `Z` 908-915 | asks, but not for a first sample held while the history get is out | **wrong in both**: U4-24 |
+| an ask that does not go out | the mark taken back, nothing flushed, for a get that fails before `z_get` takes its closure (`P` 918-921); one `z_get` refuses runs the get's drop handler, which takes the mark back and flushes (`src/net/primitives.c` 561-589, `P` 829-841), and then the caller takes it back again from 0 in a `uint64_t` (`P` 1063, 1197, 1413, 1493, 1634), so the source is never asked again | a refused `get` drops its handler, whose `Drop` takes the mark back and flushes (`Z` 1613-1633) | one the walk's staging cannot keep is dropped with its mark set, so the source is never asked again; one the engine refuses ends as a get's end does | **wrong in both** for the staging: U4-25; the engine's refusal is zenoh's, and zenoh-pico's second take-back is its own defect, not its contract |
+| a reply | handled as a sample when its key meets the subscriber's, `P` 749-783 | the same, `Z` 939-944 | `Entry::Reply` | same |
+| the history get's end | each sequenced source flushed when no get of it is out and its job started where it has none, then each timestamped source flushed, `P` 796-827 | each flushed alike, and each sequenced source's job started again whether it had one or not, `Z` 1578-1603 | zenoh-pico's (U4-18) | same as zenoh-pico; zenoh's restart: U4-28 |
+| a source's get's end | the mark taken back, the source flushed when no history get is out, `P` 829-855 | the same, `Z` 1613-1663 | `finish_recovery`, `finish_timestamped_recovery` | same |
+| a Delete token or beacon | ignored, `P` 1334, 1510 | a Delete token marks the source gone, `Z` 1053-1062, 1126-1135 | marks it gone with `advanced-source-retention` alone (off in the zenoh-pico preset) | same |
+| a late publisher's token | its source's mark set and its history asked on every Put, `P` 1400, 1478 | the same, `Z` 1068-1073, 1143-1158, 1203-1212 | asked only when no get of the source is out | **wrong in both**: U4-26 |
+| a beacon's payload | exactly a `u32`, `P` 1537-1552 | `z_deserialize::<WrappingSn>`, `Z` 1311 | `heartbeat_number` | same |
+| a beacon from a source not met, the history get out | skipped with no row made, `P` 1561-1565 | the row made, then skipped, `Z` 1320-1334 | zenoh's | **differs**: U4-27 |
+| a beacon of a source nothing of which was delivered | asks `_sn=..<hb>` even with a get of the source out, `P` 1603-1604 | asks only with no get of it out, `Z` 1337-1340 | zenoh's | **differs**: U4-27 |
+| a get's parameters | `_anyke` first, then `_max`, `_time`, `_sn`, `P` 307-406 | `_max`, `_time`, `_sn` (`Z` 984-993, 1080-1091, 704-711), `_anyke` after them from `accept_replies` | zenoh's | **differs**: U4-29 |
+| a get's `_time` | `ms * 0.001` in a `double` printed `%.17f`, trailing zeros trimmed (`P` 352, `src/utils/time_range.c` 246-283): `now(-0.10000000000000001s)` | the `f64`'s own text, `now(-0.1s)` (`zenoh-util-1.10.2/src/time_range.rs` 337) | zenoh's | **differs**: U4-29 |
+| a get's options | consolidation none, target all, the timeout, `P` 912-919 | consolidation none, the target and the timeout configured, `accept_replies` any, `Z` 1022-1027 | `get_options` | same |
+| the periodic gets | one job for each sequenced source, started when the source is met unless the history get is out, and at the history get's end for each source that has none; a period asks nothing while the history get or the source's get is out (`P` 1009-1050, 1076-1088) | one job for each sequenced source, started when the source is met, the history get out or not (`Z` 713-731, 905-908, 1148-1153, 1327-1330), started again at the history get's end (`Z` 1596); every period asks, whatever is out (`Z` 733-790) | one job from the declaration (`advanced-periodic-at-declare`, D-a), or zenoh-pico's per source | **differs**: U4-28 |
+| the sources' room | one heap entry for each source, `Z`'s an unbounded `LruCache` (438, 873); one the heap refuses loses its sample | the same | a row of the fixed table, the idle row met longest ago given to a new source | a limit of the build, not a rule |
+
+**What each preset is accepted by.** The coordinator ruled (2026-12-03): what neither upstream does
+is a defect, fixed in every door; where the two differ, the door hands the machine its preset's
+rule as data (`AdvancedContract`), no switch; a behaviour beyond both stays a wz switch, on in the
+wz default build and `upstream_off` in both presets. The zenoh preset is the Rust door given zenoh's
+options and the zenoh-c door built without the wz switches; the zenoh-pico preset is the pico door
+built without them; the wz default build is each door with its switches on, every contract row still
+its door's upstream's.
+
+| step | change | zenoh preset | zenoh-pico preset | wz default | pinned by |
+|---|---|---|---|---|---|
+| **U4-22** | which number is ahead, a hole's size and a held chain's order, on the ring | serial | serial | serial | `a_gap_across_the_wrap_is_a_hole_of_its_size_and_half_the_ring_ahead_is_behind`, `a_hold_across_the_wrap_is_handed_on_in_the_order_sent`, `a_beacon_past_the_wrap_asks_for_the_range_across_it`, `a_plain_subscribers_gap_across_the_wrap_is_a_hole_of_its_size` |
+| **U4-23** | a recovering gap is held with no bound but the ring's | unbounded | unbounded | unbounded | `a_gap_is_held_past_the_history_depth_until_its_get_ends` |
+| **U4-24** | a first sample held while the history get is out asks its source `_sn=..` | asks | asks | asks | `a_first_sample_held_for_the_history_asks_its_source_from_no_number` |
+| **U4-25** | an ask the walk's staging cannot keep takes its mark back, nothing flushed, its key let go; a job start it cannot keep is started at the next history end | the same | the same | the same | `a_recovery_ask_the_staging_cannot_keep_is_asked_again_by_the_next_sample`, `a_late_publishers_ask_the_staging_cannot_keep_is_asked_again_by_its_next_token`, `a_timestamped_ask_the_staging_cannot_keep_lets_its_key_go_and_is_asked_again`, `an_unidentified_publishers_ask_the_staging_cannot_keep_leaves_the_history_in`, `a_source_job_the_staging_cannot_keep_is_started_at_the_next_history_end` |
+| **U4-26** | a late publisher's every Put asks its history, the mark a count | every Put | every Put | every Put | `every_token_of_a_late_publisher_asks_its_history` |
+| **U4-27** | the beacon's two rules, as contract data | a row made for a source not met under the history get; nothing asked of a source with a get out | no row; a source nothing of which was delivered asked with its get out | its door's | `a_beacon_under_the_history_keeps_the_row_of_a_source_not_met_under_zenoh`, `a_beacon_under_the_history_makes_no_row_under_zenoh_pico`, `a_beacon_of_a_source_with_nothing_delivered_waits_for_its_get_under_zenoh`, `a_beacon_of_a_source_with_nothing_delivered_asks_with_its_get_out_under_zenoh_pico` |
+| **U4-28** | the periodic gets as each preset runs them | a job per source from its meeting, the history get out or not, started again at its end; every period asks | zenoh-pico's (U4-18) | one job from the declaration | `a_zenoh_source_job_starts_under_the_history_and_asks_every_period`, `the_history_end_starts_every_zenoh_source_job_again`; `a_source_met_while_the_history_is_out_has_its_job_once_it_is_in`, `a_subscriber_of_jobs_per_source_starts_one_for_each_source_a_live_sample_meets`; `the_periodic_jobs_run_on_the_engine_and_stop_with_the_subscriber`, `the_c_doors_periodic_jobs_follow_its_build`, `the_doors_periodic_gets_follow_its_build_and_its_period` |
+| **U4-28b** | the Rust door's periodic gets on the machine's job signal: the machine hands each job start and stop to its host by one outlet, the engine's column or the callback a host without an engine gives it; the Rust door runs a task for each job, the declaration's one (`Job::Periodic`) and each source's (`Job::Source`), every task over one body (`State::periodic_list` of its job), and `run_periodic_tick` goes | a task per source from its meeting, the history get out or not, started again at its end; every period asks (the Rust door given `PeriodicJobs::PerSource` and zenoh's contract) | the pico door's (U4-28) | one task from the declaration, asking every source with no get of it out, as before | `a_machine_without_an_engine_hands_its_job_starts_and_stops_to_its_callback`; `a_zenoh_rust_subscriber_starts_a_job_for_each_source_under_the_history_and_again_at_its_end`, `every_period_of_a_zenoh_rust_source_job_asks_whatever_is_out`; `a_rust_subscriber_of_one_declared_job_runs_no_job_per_source`, `composed_periodic_tick_recovers_lost_last_sample` |
+| **U4-29** | a get's parameters in its preset's text | `_max;_time;_sn;_anyke`, `now(-0.1s)` | `_anyke;_max;_time;_sn`, `now(-0.10000000000000001s)` | its door's | `a_gap_asks_the_cache_and_the_get_ends_with_the_last_leg`, `a_zenoh_pico_get_writes_anyke_first_and_the_age_as_printf_does`, `zenoh_picos_parameters_open_with_the_flag_and_write_the_age_as_printf_does`, `an_age_is_written_as_zenoh_picos_printf_writes_it` |
+
+`advanced-periodic-at-declare` turns `upstream_off` for zenoh and zenoh-c as well as zenoh-pico (U4-28).
+Order: U4-25, U4-22 (landed), then U4-24, U4-23, U4-26, U4-27, U4-28, U4-28b, U4-29.
+
 ## 2. U5: the multicast group at its end state
 
 The group as a face of the one session is plan row A, stepped by `group-face.md` (G0 to G6) and
@@ -160,7 +317,7 @@ that plus D3's kept scope.
 | **U5-3** | what the session told a group is the face row's told column, a link's and a group's alike | `GroupDeclarations::retraction_key` 222, `::key` 149, the `wz_capi_port::group` lines (307) | -300 to -600 | group-face G1, G3 | new: a retraction reaches a group under the key its declaration was told on (red if the group keeps a key of its own); `a_join_asked_between_two_beacons_is_sent_at_once` |
 | **U5-4** | the group's link opened from one plan: the locator parsed once at the config, the interfaces and the two sockets (bound to the group, bound to the interface) laid by the plan, as U3 TL3 opens a link | `TransportState::open_group` 11,091 (driver 6,850, sessions 3,491 of locator parsing), `Plan::fill_unspecified` 847, `unicast_addresses_of_multicast_interfaces` 509, `set_multicast_interface` 184, `ipv6_groups` 454, `parse_multicast_locator` 166 (13,251) | -3,000 to -5,500 (driver -2,500 to -4,500) | U3 G1, G2, TL3; group-face G5 | `a_group_the_stack_does_not_join_fails_the_open_by_name`, `a_group_endpoint_read_as_no_group_is_refused_by_its_reason`, `a_group_endpoint_past_its_row_is_refused_before_the_stack_is_asked`, `the_hosts_group_is_held_as_its_own_type`; new: the plan of an endpoint with no interface joins on each interface the host names and sends on one (red if the plan's interface list differs from the host's) |
 | **U5-5** | the JOIN read by one reader and written by one writer, the four `write_join` bodies one | `GroupTxCore as GroupTxAnswers::write_join` 1,407, `JoinIn::read_into` 531, `TransportJoinView::decode` 381, `decode_join_patch` 282 (2,601) | -300 to -700 (codec) | codec-forge F1 | the JOIN's codec round trips; `a_join_asked_between_two_beacons_is_sent_at_once`; new: a JOIN with a patch is read to the same member by every arm (red if the patch reader and the decoder disagree) |
-| **U5-6** | a member's datagram walked by the face row's one walk: its frame and fragment arms are the link's, the member resolved by address as the row's peer lookup, the JOIN arm the only group arm | what A and U1 S2 leave of `GroupStep::{closure#3}` 11,836, `GroupPlace::step` 4,376, `MulticastDispatcher::session_duties` 1,437, `perform_link_duties` 336 (17,985 today) | -2,000 to -4,000 | group-face G4, G6; U1 S1, S2 | `a_quiet_read_reads_a_face_and_a_group_in_one_run` (`tests/host_group.rs`), the member-scope tests of `multicast_member_scope`; the receive Ir of a member's Frame not above G6's |
+| **U5-6** | a member's datagram walked by the face row's one walk: its frame and fragment arms are the link's, the member resolved by address as the row's peer lookup, the JOIN arm the only group arm | what A and U1 S2 leave of `GroupStep::{closure#3}` 11,836, `GroupPlace::step` 4,376, `MulticastDispatcher::session_duties` 1,437, `perform_link_duties` 336 (17,985 today); the step's adapters in `engine/group.rs` that carry `group_step.rs`'s three trait parameters (`StepLink`, `SendsHost`, `RowSends`, `GroupSide`, `RoundReceive`, `DriverPace`, `RowDue`, `GroupNotes`, `GroupLent`, `GroupReads`, `GroupSink`; `group-face.md` 5.2) | -5,500 to -8,500 (the adapters' share set by their count, not read per symbol) | group-face G4, G6; U1 S1, S2 | `a_quiet_read_reads_a_face_and_a_group_in_one_run` (`tests/host_group.rs`), the member-scope tests of `multicast_member_scope`; the receive Ir of a member's Frame not above G6's |
 | **U5-7** (U5c) | the member's and the group's machines rows of the one transport chart: the table-engine instances compiled out | `Engine::process_event` of `MulticastPeerPolicy` 175 and `SessionFsmMulticastPolicy` 175, their owners' lines 146 (496) | -200 to -400 | SCE ADR 0168 stage 1; transport-l2 TR6 | `a_member_whose_group_link_is_lost_joins_the_group_again`; the lease and Close tests of `tests::group` |
 
 Sum U5-1 to U5-7: **-10,300 to -18,700**, sessions about -7,000 to -12,000, driver -2,500 to -4,500,
@@ -251,7 +408,7 @@ all in sessions.
 | U5-3 | -300 to -600 | group-face G1, G3 |
 | U5-4 | -3,000 to -5,500 | U3 G1, G2, TL3; group-face G5 |
 | U5-5 | -300 to -700 | codec-forge F1 |
-| U5-6 | -2,000 to -4,000 | group-face G4, G6; U1 S1, S2 |
+| U5-6 | -5,500 to -8,500 | group-face G4, G6; U1 S1, S2 |
 | U5-7 | -200 to -400 | SCE ADR 0168 stage 1, transport-l2 TR6 |
 | U6-1 | -3,000 to -5,000 | U1 K2, P1 |
 | U6-2 | -2,000 to -3,500 | U6-1, U1 K2, one-receive-walk S2 |
@@ -261,9 +418,9 @@ all in sessions.
 | U6-4 | -1,200 to -2,000 | U1 K3 |
 | U6-5 | -500 to -1,000 | U6-1 |
 
-Totals: U4 -6,800 to -13,400 (plan -10,000; bar from this tree 16,316 by body), U5 -10,300 to -18,700
+Totals: U4 -6,800 to -13,400 (plan -10,000; bar from this tree 16,316 by body), U5 -13,800 to -23,200
 (plan -10,000), U6 -9,200 to -16,000 (plan -6,000 in sessions; this note's sessions share -6,000 to
--10,500). Together -26,300 to -48,100 against the plan's -26,000.
+-10,500). Together -29,800 to -52,600 against the plan's -26,000.
 
 ## 5. Interlocks
 

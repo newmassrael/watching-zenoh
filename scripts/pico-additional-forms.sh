@@ -120,7 +120,7 @@ cp "$build/debug/libwz_capi_pico_ext.so" "$out/split/" || fail "the doors' libra
 cp -R "$inc"/. "$out/include"/ || fail "the pico headers could not be copied"
 "$py" scripts/lib/wz_config.py --pico-config-h "$features" > "$out/include/zenoh-pico/config.h" \
     || fail "the header of the arm did not render"
-cp crates/wz-capi-core/include/zext.h "$out/include/" || fail "zext.h could not be copied"
+cp -R crates/wz-capi-core/include/. "$out/include/" || fail "zext.h and its zext/ headers could not be copied"
 echo "$features" > "$out/features"
 
 # Read each form's exports back: a door is in the one library and in the doors' library, never in

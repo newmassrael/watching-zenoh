@@ -993,11 +993,13 @@ fn send_sealed(
         let Some(len) = host.seal_reply(to, body.as_bytes(), &mut sealed[..]) else {
             return Ok(());
         };
-        out.reply_keyed_encoded_parts(
-            key,
-            sealed.get(..len).unwrap_or_default(),
-            packed_no_schema(ID_APPLICATION_CBOR),
-            None,
+        out.send(
+            wz_session_core::query_sink::AnswerParts::keyed_encoded_parts(
+                key,
+                sealed.get(..len).unwrap_or_default(),
+                packed_no_schema(ID_APPLICATION_CBOR),
+                None,
+            ),
         )
     })
 }
@@ -1484,8 +1486,10 @@ mod sealed_tests {
     use wz_session_core::lifecycle_wire::{
         CloseOrder, MachineReport, OpenMode, OpenOutcome, SessionLinks,
     };
-    use wz_session_core::query_sink::{BorrowedQuery, ProvenQuery, ReplyError};
-    use wz_session_core::sample::{EncodingHint, QosLevel};
+    use wz_session_core::query_sink::{
+        AnswerParts, BorrowedQuery, ErrParts, ProvenQuery, ReplyError,
+    };
+    use wz_session_core::sample::QosLevel;
     use wz_session_core::sealed_command::seal::{self, Echo};
     use wz_session_core::sealed_command::witness::{DigestEs256, DigestSigner};
 
@@ -1563,21 +1567,19 @@ mod sealed_tests {
     struct Bodies(Vec<Staged>);
 
     impl ReplyOut for Bodies {
-        fn reply(&mut self, _payload: &[u8]) {}
-        fn reply_del(&mut self) {}
-        fn reply_keyed_encoded(
-            &mut self,
-            _keyexpr: &str,
-            payload: &[u8],
-            encoding: Option<&EncodingHint>,
-        ) -> Result<(), ReplyError> {
-            self.0.push(Staged {
-                payload: payload.to_vec(),
-                encoding: encoding.map(|hint| hint.packed_id),
-            });
+        fn send(&mut self, parts: AnswerParts<'_>) -> Result<(), ReplyError> {
+            // The admin answers are Puts under the key they are about.
+            if let (Some(_), Some(payload)) = (parts.key, parts.body.bytes()) {
+                self.0.push(Staged {
+                    payload: payload.to_vec(),
+                    encoding: parts.encoding.map(|encoding| encoding.packed_id),
+                });
+            }
             Ok(())
         }
-        fn reply_err(&mut self, _id: Option<u32>, _schema: Option<&[u8]>, _payload: &[u8]) {}
+        fn send_err(&mut self, _parts: ErrParts<'_>) -> Result<(), ReplyError> {
+            Ok(())
+        }
         fn with_responder(&mut self, _zid: &[u8], _eid: u32) {}
         fn clear_responder(&mut self) {}
         fn responder(&self) -> Option<(&[u8], u32)> {
@@ -1938,8 +1940,10 @@ mod one_entry_tests {
     use wz_session_core::lifecycle_wire::{
         CloseOrder, MachineReport, OpenMode, OpenOutcome, SessionLinks,
     };
-    use wz_session_core::query_sink::{BorrowedQuery, ProvenQuery, ReplyError};
-    use wz_session_core::sample::{EncodingHint, QosLevel};
+    use wz_session_core::query_sink::{
+        AnswerParts, BorrowedQuery, ErrParts, ProvenQuery, ReplyError,
+    };
+    use wz_session_core::sample::QosLevel;
 
     const ME: &str = "a1b2";
     /// The zid the link proved, which the grant names.
@@ -1992,19 +1996,16 @@ mod one_entry_tests {
     struct Bodies(Vec<String>);
 
     impl ReplyOut for Bodies {
-        fn reply(&mut self, _payload: &[u8]) {}
-        fn reply_del(&mut self) {}
-        fn reply_keyed_encoded(
-            &mut self,
-            _keyexpr: &str,
-            payload: &[u8],
-            _encoding: Option<&EncodingHint>,
-        ) -> Result<(), ReplyError> {
-            self.0
-                .push(String::from_utf8(payload.to_vec()).expect("a document is text"));
+        fn send(&mut self, parts: AnswerParts<'_>) -> Result<(), ReplyError> {
+            if let (Some(_), Some(payload)) = (parts.key, parts.body.bytes()) {
+                self.0
+                    .push(String::from_utf8(payload.to_vec()).expect("a document is text"));
+            }
             Ok(())
         }
-        fn reply_err(&mut self, _id: Option<u32>, _schema: Option<&[u8]>, _payload: &[u8]) {}
+        fn send_err(&mut self, _parts: ErrParts<'_>) -> Result<(), ReplyError> {
+            Ok(())
+        }
         fn with_responder(&mut self, _zid: &[u8], _eid: u32) {}
         fn clear_responder(&mut self) {}
         fn responder(&self) -> Option<(&[u8], u32)> {

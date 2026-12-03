@@ -56,6 +56,7 @@ mod sync;
 
 #[cfg(any(feature = "std", feature = "host-sync"))]
 pub mod advanced_cache;
+pub mod advanced_contract;
 pub mod advanced_ke;
 #[cfg(feature = "advanced-publisher")]
 pub mod advanced_publisher;

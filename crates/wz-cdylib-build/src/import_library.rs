@@ -15,13 +15,45 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
-/// A function a system DLL exports, called with the system's convention (`extern "system"`).
+/// The calling convention of an imported function, which decides x86's symbol of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Convention {
+    /// The system's (`extern "system"`, `stdcall` on x86), with the bytes of its arguments on an
+    /// x86 stack, which x86's symbol carries (`_name@8`).
+    System {
+        /// The bytes of the arguments.
+        stack_bytes: u32,
+    },
+    /// C's (`cdecl` on x86), whose symbol is the name with x86's leading underscore (`_name`): a
+    /// function of the system's C runtime that C code calls.
+    C,
+}
+
+/// A function a system DLL exports.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Import {
     /// The name the DLL exports it by.
     pub name: &'static str,
-    /// The bytes of its arguments on an x86 stack, which x86's symbol of it carries (`_name@8`).
-    pub stack_bytes: u32,
+    /// How it is called.
+    pub convention: Convention,
+}
+
+impl Import {
+    /// A function called with the system's convention, of `stack_bytes` of arguments on x86.
+    pub const fn system(name: &'static str, stack_bytes: u32) -> Self {
+        Self {
+            name,
+            convention: Convention::System { stack_bytes },
+        }
+    }
+
+    /// A function called with C's convention.
+    pub const fn c(name: &'static str) -> Self {
+        Self {
+            name,
+            convention: Convention::C,
+        }
+    }
 }
 
 /// A system library a crate of the graph names, the DLL it stands for and what the graph calls
@@ -69,17 +101,22 @@ impl Machine {
     }
 
     /// The symbol a caller of `import` names: x86 decorates a `stdcall` name with an underscore and
-    /// its argument bytes, the others take it as exported.
+    /// its argument bytes and a `cdecl` one with the underscore alone, the others take it as
+    /// exported.
     pub fn symbol(self, import: &Import) -> String {
-        match self {
-            Self::X86 => format!("_{}@{}", import.name, import.stack_bytes),
-            Self::X64 | Self::Arm64 => import.name.to_owned(),
+        match (self, import.convention) {
+            (Self::X86, Convention::System { stack_bytes }) => {
+                format!("_{}@{stack_bytes}", import.name)
+            }
+            (Self::X86, Convention::C) => format!("_{}", import.name),
+            (Self::X64 | Self::Arm64, _) => import.name.to_owned(),
         }
     }
 
     /// How the loader's name is read from the symbol (`IMPORT_OBJECT_NAME_TYPE`): as it is
     /// (`IMPORT_OBJECT_NAME`, 1), or on x86 without the decoration (`IMPORT_OBJECT_NAME_UNDECORATE`,
-    /// 3), since the DLL exports the bare name.
+    /// 3: the leading underscore and anything from an `@` dropped), since the DLL exports the bare
+    /// name.
     fn name_type(self) -> u16 {
         match self {
             Self::X86 => 3,
@@ -124,17 +161,16 @@ fn member_header(out: &mut Vec<u8>, name: &str, size: usize) {
 
 /// The import library of `functions` of `dll` for `machine`: an archive whose symbol table names,
 /// for each function, its `__imp_` pointer and its call thunk, both in the function's member.
+/// Each member is named by the DLL, as an import library of the SDK names its members; a DLL name
+/// past the 15 bytes a member header holds (an API set's, `api-ms-win-crt-string-l1-1-0.dll`) is
+/// written once in the archive's name table (`//`) and named by its offset there.
 ///
 /// # Panics
-/// If the DLL's name does not fit an archive member's name (15 bytes), or no function is given.
+/// If no function is given.
 pub fn import_library(machine: Machine, dll: &str, functions: &[Import]) -> Vec<u8> {
     assert!(
         !functions.is_empty(),
         "an import library of {dll} with no function"
-    );
-    assert!(
-        dll.len() < 16,
-        "{dll}: a DLL name past 15 bytes needs the archive's name table"
     );
     let members: Vec<(String, Vec<u8>)> = functions
         .iter()
@@ -150,7 +186,16 @@ pub fn import_library(machine: Machine, dll: &str, functions: &[Import]) -> Vec<
         .flat_map(|(i, (symbol, _))| [(format!("__imp_{symbol}"), i), (symbol.clone(), i)])
         .collect();
     let table_size = 4 + 4 * names.len() + names.iter().map(|(n, _)| n.len() + 1).sum::<usize>();
-    let mut offset = 8 + 60 + table_size + (table_size & 1);
+    // The member name, in the header if it fits (`dll.dll/`), else in the name table at offset 0.
+    let (member_name, long_names) = if dll.len() < 16 {
+        (format!("{dll}/"), None)
+    } else {
+        ("/0".to_owned(), Some(format!("{dll}/\n")))
+    };
+    let long_size = long_names
+        .as_ref()
+        .map_or(0, |names| 60 + names.len() + (names.len() & 1));
+    let mut offset = 8 + 60 + table_size + (table_size & 1) + long_size;
     let mut member_offsets = Vec::with_capacity(members.len());
     for (_, data) in &members {
         member_offsets.push(offset);
@@ -173,7 +218,13 @@ pub fn import_library(machine: Machine, dll: &str, functions: &[Import]) -> Vec<
     if table_size & 1 == 1 {
         out.push(b'\n');
     }
-    let member_name = format!("{dll}/");
+    if let Some(names) = &long_names {
+        member_header(&mut out, "//", names.len());
+        out.extend_from_slice(names.as_bytes());
+        if names.len() & 1 == 1 {
+            out.push(b'\n');
+        }
+    }
     for (_, data) in &members {
         member_header(&mut out, &member_name, data.len());
         out.extend_from_slice(data);
@@ -246,14 +297,10 @@ pub fn emit_link_without_sdk(libraries: &[SystemLibrary]) {
 mod tests {
     use super::*;
 
-    const RANDOM: Import = Import {
-        name: "SystemFunction036",
-        stack_bytes: 8,
-    };
-    const GEN: Import = Import {
-        name: "BCryptGenRandom",
-        stack_bytes: 16,
-    };
+    const RANDOM: Import = Import::system("SystemFunction036", 8);
+    const GEN: Import = Import::system("BCryptGenRandom", 16);
+    const STRNCPY: Import = Import::c("strncpy");
+    const IOB: Import = Import::c("__acrt_iob_func");
 
     /// One archive member: where its header starts, its header name and its data.
     type Member = (usize, String, Vec<u8>);
@@ -370,13 +417,62 @@ mod tests {
     }
 
     #[test]
-    fn a_dll_name_past_a_member_name_and_an_empty_library_are_refused() {
-        let long = std::panic::catch_unwind(|| {
-            import_library(Machine::X64, "a-very-long-name.dll", &[GEN])
-        });
-        assert!(long.is_err());
+    fn an_empty_library_is_refused() {
         let empty = std::panic::catch_unwind(|| import_library(Machine::X64, "bcrypt.dll", &[]));
         assert!(empty.is_err());
+    }
+
+    /// x86 names a C function by its name with the underscore C code calls it by (`_strncpy`,
+    /// `__imp__strncpy`), and has the loader read it undecorated, so the DLL's `strncpy` is found
+    /// and a name that starts with underscores of its own keeps them but the one x86 added.
+    #[test]
+    fn the_x86_library_names_a_c_function_as_c_code_calls_it() {
+        let dll = "api-ms-win-crt-stdio-l1-1-0.dll";
+        let lib = import_library(Machine::X86, dll, &[STRNCPY, IOB]);
+        let (members, table) = read(&lib);
+        let names: Vec<&str> = table.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "__imp__strncpy",
+                "_strncpy",
+                "__imp____acrt_iob_func",
+                "___acrt_iob_func"
+            ]
+        );
+        for (name, offset) in &table {
+            let member = members.iter().find(|m| m.0 == *offset).expect("a member");
+            let (machine, name_type, symbol, imported_from) = entry(&member.2);
+            assert_eq!((machine, name_type), (0x014C, 3));
+            assert_eq!(imported_from, dll);
+            assert_eq!(name.trim_start_matches("__imp_"), symbol);
+        }
+        assert_eq!(Machine::X64.symbol(&STRNCPY), "strncpy");
+    }
+
+    /// A DLL name past a member header's 15 bytes is written once in the name table, which follows
+    /// the symbol table, and each member is named by its offset there.
+    #[test]
+    fn a_long_dll_name_goes_in_the_name_table() {
+        let dll = "api-ms-win-crt-string-l1-1-0.dll";
+        let lib = import_library(Machine::X64, dll, &[STRNCPY]);
+        let (members, table) = read(&lib);
+        assert_eq!(
+            members[1].1, "//",
+            "the name table follows the symbol table"
+        );
+        assert_eq!(members[1].2, format!("{dll}/\n").into_bytes());
+        assert_eq!(members.len(), 3);
+        assert_eq!(
+            members[2].1, "/0",
+            "the member is named by its offset in the table"
+        );
+        assert!(table.iter().all(|(_, offset)| *offset == members[2].0));
+        assert_eq!(entry(&members[2].2).3, dll);
+        // A name that fits stays in the header, with no name table.
+        let short = read(&import_library(Machine::X64, "bcrypt.dll", &[GEN])).0;
+        assert_eq!(short.len(), 2);
+        assert_eq!(short[1].1, "bcrypt.dll/");
     }
 
     /// The toolchain's linker by any path, and not the MSVC linker or another.

@@ -9,12 +9,12 @@
 //! A face's value is many kilobytes and is written where it lies, never moved: a place is handed
 //! to its maker uninitialised ([`FaceTable::take`]) and the value is dropped where it lies when
 //! the face goes ([`FaceTable::let_go`]). Where the places lie is the store's
-//! ([`PlaceStore`]): a span of the session's arena for each place, one after another, laid out
-//! at the open and written by nothing until a face first takes the place, so a place no face takes
-//! leaves its pages untouched ([`Strided::lent`]); an array of a region the build lays out
-//! ([`Strided::over`]); or an allocation of its own made at the place's first use, where the
-//! session's tables take their memory on use (`Allocated`). The kinds are a column apart from
-//! the places, so a walk of the held faces reads no free place's bytes.
+//! ([`PlaceStore`]): places a stride apart, in spans of the session's arena or in an array of a
+//! region the build lays out, written by nothing until a face first takes the place, so a place no
+//! face takes leaves its pages untouched ([`Strided::over`]); or an allocation of its own made at
+//! the place's first use, where the session's tables take their memory on use (`Allocated`).
+//! The kinds are a column apart from the places, so a walk of the held faces reads no free place's
+//! bytes.
 
 use core::marker::PhantomData;
 use core::mem::MaybeUninit;
@@ -23,9 +23,7 @@ use core::ptr::{addr_of_mut, NonNull};
 
 #[cfg(feature = "alloc")]
 use crate::bounded::OnUse;
-use crate::bounded::{
-    Arena, BoundedVec, LendRefused, Lent, PlacedRows, Profile, Storage, TableLender, ARENA_ALIGN,
-};
+use crate::bounded::{BoundedVec, Lent, PlacedRows, Profile, Storage, TableLender};
 #[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
 use crate::face_plane::{Announced, FaceReports, Untold, UntoldChange};
 use crate::session_zid::SessionZid;
@@ -93,28 +91,6 @@ unsafe impl<Pl: Send> Send for Strided<Pl> {}
 unsafe impl<Pl: Sync> Sync for Strided<Pl> {}
 
 impl<Pl> Strided<Pl> {
-    /// `places` places, each a span of `arena` of a value and `extra` bytes after it, rounded up to
-    /// the arena's alignment, lent now whole and written by nothing here. Refused, taking nothing,
-    /// when the arena has not the spans; `places` of none take nothing.
-    pub fn lent(arena: &mut Arena, places: usize, extra: usize) -> Result<Self, LendRefused> {
-        const {
-            assert!(
-                core::mem::align_of::<Pl>() <= ARENA_ALIGN,
-                "a place starts on the arena's alignment"
-            )
-        };
-        let stride = core::mem::size_of::<Pl>()
-            .checked_add(extra)
-            .and_then(Arena::span);
-        let base = arena.lend_span(stride.and_then(|stride| stride.checked_mul(places)))?;
-        Ok(Self {
-            base,
-            stride: stride.unwrap_or(0),
-            places,
-            _places: PhantomData,
-        })
-    }
-
     /// The `places` places that lie at `base`, `stride` bytes apart.
     ///
     /// # Safety
@@ -372,9 +348,21 @@ impl<Pl, S: PlaceStore<Pl>, const N: usize, M, R: FacePeerRows> FaceTable<Pl, S,
     }
 
     /// The face of place `at` goes: its value is dropped where it lies and the place is free.
-    /// Whether the place held one.
-    #[inline(never)]
+    /// Whether a face went: `false` for a free place, one past the places, and the dial role's,
+    /// which stays for as long as the table does (only its drop lets that place go), as a session
+    /// keeps its one transport while it lasts and redials into it.
     pub fn let_go(&mut self, at: usize) -> bool {
+        if self.kind(at) == Some(FaceKind::Dial) {
+            return false;
+        }
+        self.release(at)
+    }
+
+    /// The face of place `at` goes, whatever its kind: what `Self::let_go` does for every place
+    /// but the dial role's, and what the table's end does for each. Out of line, the one body both
+    /// step through.
+    #[inline(never)]
+    fn release(&mut self, at: usize) -> bool {
         let Some(slot) = self.kinds.get_mut(at) else {
             return false;
         };
@@ -479,6 +467,9 @@ pub struct Held<'a, Pl, S> {
 impl<'a, Pl: 'a, S: PlaceStore<Pl>> Iterator for Held<'a, Pl, S> {
     type Item = (usize, &'a Pl);
 
+    // Out of line, as the step it takes is: a walk of the faces is a loop in each of the session's
+    // passes, and each that inlined the step's call and its checks carried a copy of them.
+    #[inline(never)]
     fn next(&mut self) -> Option<(usize, &'a Pl)> {
         let (at, place) = next_held(self.kinds, self.store, &mut self.next, None)?;
         // SAFETY: a held place holds a whole value (`FaceTable::take`), borrowed as the table is,
@@ -499,6 +490,8 @@ pub struct HeldMut<'a, Pl, S> {
 impl<'a, Pl: 'a, S: PlaceStore<Pl>> Iterator for HeldMut<'a, Pl, S> {
     type Item = (usize, &'a mut Pl);
 
+    // Out of line, as `Held::next` is.
+    #[inline(never)]
     fn next(&mut self) -> Option<(usize, &'a mut Pl)> {
         let (at, place) = next_held(self.kinds, self.store, &mut self.next, None)?;
         // SAFETY: a held place holds a whole value (`FaceTable::take`); no two places overlap (the
@@ -543,9 +536,10 @@ impl<'a, Pl: 'a, S: PlaceStore<Pl>> Iterator for Beside<'a, Pl, S> {
 
 impl<Pl, S: PlaceStore<Pl>, const N: usize, M, R: FacePeerRows> Drop for FaceTable<Pl, S, N, M, R> {
     fn drop(&mut self) {
-        // To the count the kinds keep, not to `N`: one walk whatever the capacity.
+        // To the count the kinds keep, not to `N`: one walk whatever the capacity. The dial
+        // role's place goes here and nowhere else.
         for at in 0..self.kinds.len() {
-            self.let_go(at);
+            self.release(at);
         }
     }
 }
@@ -629,22 +623,29 @@ impl PeerRow {
     }
 }
 
-/// The first and the last row of one face's peers, in the order they came.
+/// The place of a face that holds peers, and the first and the last row of its peers, in the
+/// order they came.
 #[derive(Clone, Copy)]
 struct PeerChain {
+    face: usize,
     first: u32,
     last: u32,
 }
 
 impl PeerChain {
-    const EMPTY: Self = Self {
-        first: NO_PEER,
-        last: NO_PEER,
-    };
+    /// The chain face `face` takes with its first peer, holding none yet.
+    const fn of(face: usize) -> Self {
+        Self {
+            face,
+            first: NO_PEER,
+            last: NO_PEER,
+        }
+    }
 }
 
-/// The rows of every face's peers, at most `PN`, each chained from its face's place among `FN`
-/// places in the order the peers came: a peer past the rows the table was given is refused.
+/// The rows of every face's peers, at most `PN`, each face's chained in the order its peers came
+/// from one of `FN` chains, which the face holds from its first peer to its last: a peer past the
+/// rows the table was given, or of a face that holds no chain while all `FN` are held, is refused.
 ///
 /// The rows lie apart from the table, in the sequence of the storage policy `P`: a span the
 /// session's open lends (`Self::lent`) or an allocation taken at the first peer
@@ -654,13 +655,17 @@ impl PeerChain {
 /// only as a peer first takes it, so the rows past the most peers held at once are never written
 /// and an arena's pages under them stay as the arena was handed. The chains are walked through
 /// the count they keep ([`PlacedRows`]), so their code is the same whatever `FN` is.
+///
+/// A chain is found by its face's place rather than lying at it: `FN` counts the faces that may
+/// hold peers at once (a session's groups), not the places of the face table, so a table of a
+/// build that admits a thousand faces and joins one group holds one chain, not a thousand.
 // `repr(C)`, the chains last: the rows' handle and the count lie at the same offsets for every
 // `FN`, which only the chains' storage is sized by (R4800).
 #[repr(C)]
 pub struct PeerRows<const PN: usize, const FN: usize, P: Storage = Profile> {
     rows: BoundedVec<Option<PeerRow>, PN, P>,
     arrivals: u64,
-    chains: PlacedRows<PeerChain, FN>,
+    chains: PlacedRows<Option<PeerChain>, FN>,
 }
 
 impl<const PN: usize, const FN: usize, P: Storage> Default for PeerRows<PN, FN, P> {
@@ -677,11 +682,10 @@ impl<const PN: usize, const FN: usize, P: Storage> PeerRows<PN, FN, P> {
     /// lends (`Self::lent`).
     pub const ROW_BYTES: usize = core::mem::size_of::<Option<PeerRow>>();
 
-    /// The table over `rows`, no peer held: a chain of no peer made for each of the `FN`
-    /// places.
+    /// The table over `rows`, no peer held: its `FN` chains made, none held by a face.
     fn over(rows: BoundedVec<Option<PeerRow>, PN, P>) -> Self {
         let mut chains = PlacedRows::new();
-        chains.make_with(usize::MAX, |_| PeerChain::EMPTY);
+        chains.make_with(usize::MAX, |_| None);
         Self {
             rows,
             chains,
@@ -726,11 +730,10 @@ impl<const PN: usize, const FN: usize> PeerRows<PN, FN, OnUse> {
 
 impl<const PN: usize, const FN: usize, P: Storage> FacePeerRows for PeerRows<PN, FN, P> {
     fn let_go_of(&mut self, at: usize) {
-        let Some(chain) = self.chains.get_mut(at) else {
+        let Some(chain) = self.chain_at(at).and_then(|held| self.chains.get_mut(held)) else {
             return;
         };
-        let mut walk = chain.first;
-        *chain = PeerChain::EMPTY;
+        let mut walk = chain.take().map_or(NO_PEER, |chain| chain.first);
         while let Some(row) = self.rows.get_mut(walk as usize) {
             walk = row.as_ref().map_or(NO_PEER, |peer| peer.next);
             *row = None;
@@ -739,6 +742,13 @@ impl<const PN: usize, const FN: usize, P: Storage> FacePeerRows for PeerRows<PN,
 }
 
 impl<const PN: usize, const FN: usize, P: Storage> PeerRows<PN, FN, P> {
+    /// Where among the chains the one face `face` holds lies, while the face holds a peer.
+    fn chain_at(&self, face: usize) -> Option<usize> {
+        self.chains
+            .iter()
+            .position(|chain| matches!(chain, Some(held) if held.face == face))
+    }
+
     /// The row `id` names while it is held, the peer standing or kept for its departure untold.
     fn held(&self, id: PeerId) -> Option<&PeerRow> {
         self.rows
@@ -752,13 +762,16 @@ impl<const PN: usize, const FN: usize, P: Storage> PeerRows<PN, FN, P> {
         self.held(id).filter(|row| !row.gone())
     }
 
-    /// A row of face `face`'s peer `facts`, last of the face's chain: `None` where every row is
-    /// held or past the places.
+    /// A row of face `face`'s peer `facts`, last of the face's chain, which a face that holds
+    /// none takes now from the free ones: `None` where every row is held, or where the face holds
+    /// no chain and every chain is held.
     fn add(&mut self, face: usize, facts: PeerFacts) -> Option<PeerId> {
-        self.chains.get(face)?;
+        let slot = self
+            .chain_at(face)
+            .or_else(|| self.chains.iter().position(Option::is_none))?;
         let at = self.free_row()?;
         let row = u32::try_from(at).ok().filter(|row| *row != NO_PEER)?;
-        let chain = self.chains.get_mut(face)?;
+        let chain = self.chains.get_mut(slot)?;
         let free = self.rows.get_mut(at)?;
         self.arrivals = self.arrivals.wrapping_add(1);
         let arrival = self.arrivals;
@@ -773,6 +786,7 @@ impl<const PN: usize, const FN: usize, P: Storage> PeerRows<PN, FN, P> {
                 gone: false,
             },
         });
+        let chain = chain.get_or_insert(PeerChain::of(face));
         match self.rows.get_mut(chain.last as usize) {
             Some(Some(last)) => last.next = row,
             _ => chain.first = row,
@@ -781,12 +795,16 @@ impl<const PN: usize, const FN: usize, P: Storage> PeerRows<PN, FN, P> {
         Some(PeerId { row, arrival })
     }
 
-    /// Take row `id` of face `face` out of the face's chain and free it: whether it was held.
+    /// Take row `id` of face `face` out of the face's chain and free it, the chain freed with its
+    /// last row so another face may take it: whether the row was held.
     fn free(&mut self, face: usize, id: PeerId) -> bool {
         if self.held(id).is_none_or(|row| row.face != face) {
             return false;
         }
-        let Some(chain) = self.chains.get(face).copied() else {
+        let Some(slot) = self.chain_at(face) else {
+            return false;
+        };
+        let Some(Some(chain)) = self.chains.get(slot).copied() else {
             return false;
         };
         let mut before = NO_PEER;
@@ -798,19 +816,25 @@ impl<const PN: usize, const FN: usize, P: Storage> PeerRows<PN, FN, P> {
             .map(|row| row.next)
         {
             if walk == id.row {
+                let Some(held_at) = self.chains.get_mut(slot) else {
+                    return false;
+                };
+                let Some(held) = held_at.as_mut() else {
+                    return false;
+                };
                 match self.rows.get_mut(before as usize) {
                     Some(Some(prior)) => prior.next = next,
-                    _ => {
-                        if let Some(held) = self.chains.get_mut(face) {
-                            held.first = next;
-                        }
-                    }
+                    _ => held.first = next,
                 }
-                if let Some(held) = self.chains.get_mut(face).filter(|_| chain.last == walk) {
+                if held.last == walk {
                     held.last = before;
                 }
+                let spent = held.first == NO_PEER;
                 if let Some(freed) = self.rows.get_mut(walk as usize) {
                     *freed = None;
+                }
+                if spent {
+                    *held_at = None;
                 }
                 return true;
             }
@@ -822,7 +846,12 @@ impl<const PN: usize, const FN: usize, P: Storage> PeerRows<PN, FN, P> {
 
     /// Face `face`'s held rows, standing or kept for a departure untold, in the order they came.
     fn held_chain(&self, face: usize) -> impl Iterator<Item = (PeerId, &PeerRow)> + '_ {
-        let mut walk = self.chains.get(face).map_or(NO_PEER, |chain| chain.first);
+        let mut walk = self
+            .chains
+            .iter()
+            .flatten()
+            .find(|chain| chain.face == face)
+            .map_or(NO_PEER, |chain| chain.first);
         core::iter::from_fn(move || self.step(&mut walk))
     }
 
@@ -846,11 +875,12 @@ impl<const PN: usize, const FN: usize, P: Storage> PeerRows<PN, FN, P> {
     }
 }
 
-impl<Pl, S: PlaceStore<Pl>, const N: usize, M, const PN: usize, P: Storage>
-    FaceTable<Pl, S, N, M, PeerRows<PN, N, P>>
+impl<Pl, S: PlaceStore<Pl>, const N: usize, M, const PN: usize, const FN: usize, P: Storage>
+    FaceTable<Pl, S, N, M, PeerRows<PN, FN, P>>
 {
     /// A row for peer `facts` of the face place `at` holds, last in the order its peers came: its
-    /// key, `None` for a place no face holds or where every row of the peers is held.
+    /// key, `None` for a place no face holds, where every row of the peers is held, or where the
+    /// face holds no peer yet and every chain of the peers is another face's.
     pub fn add_peer(&mut self, at: usize, facts: PeerFacts) -> Option<PeerId> {
         self.kind(at)?;
         self.peers.add(at, facts)
@@ -903,8 +933,8 @@ impl<Pl, S: PlaceStore<Pl>, const N: usize, M, const PN: usize, P: Storage>
 /// What the watchers of the faces are told of the faces' peers, on the one order of the faces'
 /// changes their reports stamp ([`FaceReports`]).
 #[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
-impl<Pl, S: PlaceStore<Pl>, const N: usize, M, const PN: usize, P: Storage>
-    FaceTable<Pl, S, N, M, PeerRows<PN, N, P>>
+impl<Pl, S: PlaceStore<Pl>, const N: usize, M, const PN: usize, const FN: usize, P: Storage>
+    FaceTable<Pl, S, N, M, PeerRows<PN, FN, P>>
 {
     /// Hold untold in the row of the standing peer `id` that it came, stamped by `reports`:
     /// whether it stands.

@@ -16,11 +16,11 @@
 #[cfg(unix)]
 use crate::net::PosixUdpSocket;
 #[cfg(unix)]
-use crate::stream::{PosixTcpDial, PosixTcpSocket};
+use crate::stream::PosixTcpDial;
 #[cfg(windows)]
 use crate::windows::net::WindowsUdpSocket;
 #[cfg(windows)]
-use crate::windows::stream::{WindowsTcpDial, WindowsTcpSocket};
+use crate::windows::stream::WindowsTcpDial;
 
 /// The host's sockets as a stack of the slot profile's session host, made with
 /// `PosixStack::new(local, rx, tx, PosixTcpDial)`. The image states how long its datagram links
@@ -32,7 +32,7 @@ pub type PosixStack = wz_runtime_coop::ip_stack::IpStack<PosixUdpSocket, PosixTc
 /// The driver a [`PosixStack`] opens: the session's link in its slot, a datagram or a stream
 /// link as the dial named, with both buffers claimed from the image's tables.
 #[cfg(unix)]
-pub type PosixDriver = wz_runtime_coop::ip_stack::IpDriver<PosixUdpSocket, PosixTcpSocket>;
+pub type PosixDriver = wz_runtime_coop::ip_stack::IpDriver;
 
 /// Winsock's sockets as a stack of the slot profile's session host, made with
 /// `WindowsStack::new(local, rx, tx, WindowsTcpDial)`.
@@ -42,7 +42,7 @@ pub type WindowsStack = wz_runtime_coop::ip_stack::IpStack<WindowsUdpSocket, Win
 /// The driver a [`WindowsStack`] opens: the session's link in its slot, a datagram or a stream
 /// link as the dial named, with both buffers claimed from the program's tables.
 #[cfg(windows)]
-pub type WindowsDriver = wz_runtime_coop::ip_stack::IpDriver<WindowsUdpSocket, WindowsTcpSocket>;
+pub type WindowsDriver = wz_runtime_coop::ip_stack::IpDriver;
 
 #[cfg(all(test, windows))]
 mod tests {

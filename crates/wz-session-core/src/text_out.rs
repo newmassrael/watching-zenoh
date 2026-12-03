@@ -84,13 +84,36 @@ pub trait TextOut: fmt::Write {
     /// IPv4, `[ip]:port` for IPv6 and `[ip%scope]:port` when it names a scope. One write of the
     /// whole text (`address_text`).
     fn push_socket_addr(&mut self, at: SocketAddr) {
-        let scope = match at {
-            SocketAddr::V4(_) => 0,
-            SocketAddr::V6(v6) => v6.scope_id(),
-        };
         let mut text = [0u8; SOCKET_ADDR_TEXT_LEN];
-        self.push_str(address_text(at.ip(), Some((at.port(), scope)), &mut text));
+        self.push_str(socket_addr_text(at, &mut text));
     }
+}
+
+/// A sink of text a piece at a time, with no `core::fmt` in it: a `&mut dyn PieceOut` has one
+/// entry, [`Self::put`], where a `&mut dyn TextOut` carries `fmt::Write`'s `write_fmt` and with
+/// it `core::fmt::write` into every image that makes one. What a writer that is one body for
+/// every sink takes ([`crate::endpoint::EndpointText::write`]). Every [`TextOut`] is one; a sink
+/// of its own (a fixed row that keeps no piece past one that did not fit) implements it alone.
+pub trait PieceOut {
+    /// Append `piece` after the pieces before it. A sink that cannot take it records the refusal
+    /// itself, as [`TextOut::push_str`] does; the call never panics.
+    fn put(&mut self, piece: &str);
+}
+
+impl<T: TextOut + ?Sized> PieceOut for T {
+    fn put(&mut self, piece: &str) {
+        self.push_str(piece);
+    }
+}
+
+/// `at` as `{at}` prints it ([`TextOut::push_socket_addr`]), written at the front of `text`: the
+/// text, for a writer that puts it into a sink as one piece.
+pub fn socket_addr_text(at: SocketAddr, text: &mut [u8; SOCKET_ADDR_TEXT_LEN]) -> &str {
+    let scope = match at {
+        SocketAddr::V4(_) => 0,
+        SocketAddr::V6(v6) => v6.scope_id(),
+    };
+    address_text(at.ip(), Some((at.port(), scope)), text)
 }
 
 /// An address written as `core::net`'s `Display` writes it, for a `write!` or a log line: through
@@ -101,7 +124,7 @@ pub struct AddrText<A>(pub A);
 
 /// The longest text [`TextOut::push_socket_addr`] writes: an IPv6 end of the longest text an
 /// address takes ([`IP_TEXT_LEN`]), the widest scope and the widest port.
-const SOCKET_ADDR_TEXT_LEN: usize =
+pub const SOCKET_ADDR_TEXT_LEN: usize =
     "[ffff:ffff:ffff:ffff:ffff:ffff:255.255.255.255%4294967295]:65535".len();
 
 impl fmt::Display for AddrText<SocketAddr> {
@@ -262,11 +285,15 @@ fn put_ipv6_groups(text: &mut [u8], groups: [u16; 8]) -> usize {
 /// Copy `bytes` into `text` at `len`: the length after them. Bytes past the end of `text` are
 /// not written, which the bounds of the address writers keep from happening.
 fn put_ascii(text: &mut [u8], len: usize, bytes: &[u8]) -> usize {
-    let end = len.saturating_add(bytes.len());
-    match text.get_mut(len..end) {
+    // The room is cut to the bytes' own length, so the copy's two lengths are one by
+    // construction and the copy holds no panic of a mismatch.
+    match text
+        .get_mut(len..)
+        .and_then(|rest| rest.get_mut(..bytes.len()))
+    {
         Some(room) => {
             room.copy_from_slice(bytes);
-            end
+            len.saturating_add(bytes.len())
         }
         None => len,
     }
@@ -292,9 +319,11 @@ fn decimal(mut n: u64, digits: &mut [u8; 20]) -> &str {
 }
 
 /// `n` in lowercase hexadecimal with no leading zeros, as `{n:x}` prints it, written at the end
-/// of `nibbles`: the text of the digits. Out of line, as [`decimal`] is.
+/// of `nibbles`: the text of the digits. The bytes before the digits are left as they were, so
+/// `nibbles` filled with `0` holds `n` in all 32 digits, the text zenoh-pico writes a zid in:
+/// the one writer of a number's hexadecimal digits. Out of line, as [`decimal`] is.
 #[inline(never)]
-fn hexadecimal(mut n: u128, nibbles: &mut [u8; 32]) -> &str {
+pub fn hexadecimal(mut n: u128, nibbles: &mut [u8; 32]) -> &str {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";
     let mut start = nibbles.len();
     for slot in nibbles.iter_mut().rev() {
@@ -521,21 +550,15 @@ impl<const N: usize> Default for FixedText<N> {
 }
 
 impl<const N: usize> fmt::Write for FixedText<N> {
-    // Out of line: every piece a writer pushes is a call of this, and a body inlined at each
-    // would be a copy of it per separator and per number of a document.
+    // Out of line, and a shell: every piece a writer pushes is a call of this, so a call site
+    // keeps the two arguments it hands, and the count and the append are one body for every `N`
+    // (`PlacedText::push_counted`), past a refusal appending nothing, so the text stays a prefix
+    // and `needed` the size the whole document needs.
     #[inline(never)]
     fn write_str(&mut self, s: &str) -> fmt::Result {
-        let wanted = self.demanded.saturating_add(s.len());
-        if wanted > crate::bounded::room::<N>() {
-            // Counted, and from here on nothing is written, so the text stays a
-            // prefix and `needed` stays the size the whole document needs.
-            self.demanded = wanted;
-            return Err(fmt::Error);
-        }
-        // `wanted <= N` and nothing was refused before, so this always fits.
-        let _ = self.text.push_str(s);
-        self.demanded = wanted;
-        Ok(())
+        self.text
+            .push_counted(&mut self.demanded, s)
+            .map_err(|_| fmt::Error)
     }
 }
 
@@ -576,11 +599,15 @@ impl fmt::Write for SliceText<'_> {
     #[inline(never)]
     fn write_str(&mut self, s: &str) -> fmt::Result {
         let at = self.demanded;
-        let wanted = at.saturating_add(s.len());
-        self.demanded = wanted;
+        self.demanded = at.saturating_add(s.len());
         // Past a refusal `at` is past the bytes, so nothing more is written and the text held
-        // stays a prefix.
-        let Some(into) = self.bytes.get_mut(at..wanted) else {
+        // stays a prefix. The room is cut to the text's own length, so the copy holds no panic
+        // of a mismatch.
+        let Some(into) = self
+            .bytes
+            .get_mut(at..)
+            .and_then(|rest| rest.get_mut(..s.len()))
+        else {
             return Err(fmt::Error);
         };
         into.copy_from_slice(s.as_bytes());

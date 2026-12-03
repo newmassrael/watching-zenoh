@@ -50,10 +50,10 @@ use core::cell::RefCell;
 use wz_admin::admin_config_space::write_config_space_pattern;
 use wz_admin::adminspace::admin_queryable_key;
 use wz_runtime_coop::owned_session::{
-    owned_actions, spawn_owned_session, OwnedSetLinks, OwnedSinkOf,
+    owned_actions, spawn_owned_session, HeldKey, OwnedSetLinks, OwnedSinkOf,
 };
 use wz_runtime_coop::session_drive::{SessionDriveConfig, SessionRole};
-use wz_runtime_coop::session_runtime::{CoopActions, SessionEntropy, SessionHandle};
+use wz_runtime_coop::session_runtime::{SessionEntropy, SessionHandle};
 use wz_runtime_coop::sync::Shared;
 use wz_runtime_coop::{ClockSource, CoopLocalJoinHandle, CoopLocalSet, CoopTime};
 use wz_session_core::driver_loop::DriverOutcome;
@@ -77,7 +77,7 @@ use crate::dial::{admin_session_of, EventSink, McuActions, UdpDialer};
 type DialSink<C, D> = Box<dyn FnMut(&SessionHandle<C, D>) -> EventSink>;
 
 /// A session of the node over the links `L`, which owns its link.
-type NodeSession<C, L> = SessionHandle<C, OwnedSinkOf<L>>;
+type NodeSession<C, L> = HeldKey<C, OwnedSinkOf<L>, Shared>;
 
 /// The dialer of a node over the links `L`, each session it dials reporting to the sink made for
 /// it ([`DialSink`]).
@@ -222,9 +222,10 @@ where
         &self.observer
     }
 
-    /// The session a host reached this node on, while there is one.
-    pub fn acceptor(&self) -> Option<&NodeSession<C, L>> {
-        self.acceptor.as_ref().map(|(_, actions)| actions)
+    /// The key of the session a host reached this node on, while there is one: read through the
+    /// node's runtime while the session's task keeps its actions.
+    pub fn acceptor(&self) -> Option<NodeSession<C, L>> {
+        self.acceptor.as_ref().map(|(_, key)| *key)
     }
 
     /// Advance the node to `now_ms`: listen again if the accepted session
@@ -240,22 +241,22 @@ where
             // the port again, its listing among the declared sessions too,
             // which holds it. A bind that fails is retried next tick.
             if let Some((_, ended)) = self.acceptor.take() {
-                self.declared
-                    .retain(|done| CoopActions::as_ptr(done) != CoopActions::as_ptr(&ended));
+                self.declared.retain(|done| *done != ended);
             }
             self.acceptor = self.listen();
         }
         self.manager.tick(now_ms);
         self.declare_on_new_sessions();
+        let runtime = self.local.runtime();
         let mut sessions: Vec<_> = self
             .acceptor
             .iter()
-            .filter_map(|(_, actions)| admin_session_of(actions))
+            .filter_map(|(_, key)| runtime.held(*key).with(admin_session_of).flatten())
             .collect();
         sessions.extend(
             self.manager
                 .sessions()
-                .filter_map(|(_, session)| session.admin_session()),
+                .filter_map(|(_, session)| session.admin_session(runtime)),
         );
         self.status.set_sessions(sessions);
         self.status.set_endpoints(self.endpoint_statuses(now_ms));
@@ -273,9 +274,13 @@ where
                 endpoint: String::from(endpoint),
                 status: match state {
                     SlotState::Live => DialStatus::Live {
-                        established: live
-                            .next()
-                            .is_some_and(|(_, session)| session.actions().is_established()),
+                        established: live.next().is_some_and(|(_, session)| {
+                            self.local
+                                .runtime()
+                                .held(session.key())
+                                .with(|actions| actions.is_established())
+                                == Some(true)
+                        }),
                     },
                     SlotState::Waiting { at_ms } => DialStatus::Waiting {
                         retry_in_ms: at_ms.saturating_sub(now_ms),
@@ -291,25 +296,24 @@ where
     /// Send the admin declarations on every established session that has
     /// not had them, and forget the sessions that are gone.
     fn declare_on_new_sessions(&mut self) {
-        let live: Vec<&NodeSession<C, L>> = self
+        let runtime = self.local.runtime();
+        let live: Vec<NodeSession<C, L>> = self
             .acceptor
             .iter()
-            .map(|(_, actions)| actions)
-            .chain(self.manager.sessions().map(|(_, s)| s.actions()))
+            .map(|(_, key)| *key)
+            .chain(self.manager.sessions().map(|(_, s)| s.key()))
             .collect();
-        self.declared.retain(|done| {
-            live.iter()
-                .any(|a| CoopActions::as_ptr(a) == CoopActions::as_ptr(done))
-        });
-        for actions in live {
-            if actions.is_established()
-                && !self
-                    .declared
-                    .iter()
-                    .any(|done| CoopActions::as_ptr(done) == CoopActions::as_ptr(actions))
-                && declare_admin(actions, &self.admin_key, &self.config_key)
-            {
-                self.declared.push(actions.clone());
+        self.declared.retain(|done| live.contains(done));
+        for key in live {
+            if self.declared.contains(&key) {
+                continue;
+            }
+            let (admin_key, config_key) = (&self.admin_key, &self.config_key);
+            let declared = runtime.held(key).with(|actions| {
+                actions.is_established() && declare_admin(actions, admin_key, config_key)
+            });
+            if declared == Some(true) {
+                self.declared.push(key);
             }
         }
     }
@@ -318,17 +322,17 @@ where
         // The peer is whoever speaks first; the link learns it on receive.
         let opened = self.links.open_acceptor(self.listen_port).ok()?;
         let (params, entropy) = (self.accept)()?;
-        let (actions, link) = owned_actions::<C, OwnedSinkOf<L>, Shared, _>(
+        let (key, link) = owned_actions::<C, OwnedSinkOf<L>, Shared, _>(
             opened,
             params,
             CoopTime::new(self.local.runtime()),
         )
         .ok()?;
-        let on_event = dispatch_to(self.observer.clone(), actions.clone());
+        // The sink is the session's own, run inside its task, which keeps the actions.
+        let on_event = dispatch_to(self.observer.clone(), link.actions().clone());
         let handle = spawn_owned_session(
             self.local,
             link,
-            actions.clone(),
             entropy,
             CoopTime::new(self.local.runtime()),
             SessionDriveConfig {
@@ -338,7 +342,7 @@ where
             },
             on_event,
         );
-        Some((handle, actions))
+        Some((handle, key))
     }
 }
 
@@ -484,6 +488,15 @@ mod tests {
         ))]
     }
 
+    /// Whether the session `key` names is established, read through `runtime` while its task
+    /// keeps its actions; `false` once they went.
+    fn established(
+        runtime: &CoopRuntime<FrozenClock>,
+        key: HeldKey<FrozenClock, MemoryEnd, Shared>,
+    ) -> bool {
+        runtime.held(key).with(|actions| actions.is_established()) == Some(true)
+    }
+
     /// The node composed end to end over a network of in-memory ends: a
     /// `connect/endpoints` write arriving on the node's observer makes it dial
     /// the endpoint, the peer there completes the handshake, and the node then
@@ -506,7 +519,7 @@ mod tests {
         let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
 
         // The peer the write will name: a plain acceptor on 7522.
-        let (far_actions, far_link) = owned_actions::<FrozenClock, MemoryEnd, Shared, _>(
+        let (far, far_link) = owned_actions::<FrozenClock, MemoryEnd, Shared, _>(
             far_links.open_acceptor(7522).expect("bind far peer"),
             params(0xc3),
             CoopTime::new(&runtime),
@@ -518,7 +531,6 @@ mod tests {
         let _far = spawn_owned_session(
             &local,
             far_link,
-            far_actions.clone(),
             SessionEntropy::try_new(Counting(9)).expect("the heap has room"),
             CoopTime::new(&runtime),
             SessionDriveConfig {
@@ -567,7 +579,7 @@ mod tests {
         }
         std::assert!(node.acceptor().is_some(), "the node listens");
         std::assert!(STATUS.sessions().is_empty(), "CONTROL: no session yet");
-        std::assert!(!far_actions.is_established(), "CONTROL: nothing dialled");
+        std::assert!(!established(&runtime, far), "CONTROL: nothing dialled");
 
         crate::lend_frame(
             &put(
@@ -585,7 +597,7 @@ mod tests {
         std::assert!(
             node.manager
                 .sessions()
-                .all(|(_, session)| !session.actions().is_established()),
+                .all(|(_, session)| !established(&runtime, session.key())),
             "the dialled session has not run yet"
         );
         std::assert!(
@@ -606,7 +618,7 @@ mod tests {
         let reported = STATUS.sessions();
         std::assert_eq!(reported.len(), 1, "the dialled session is reported");
         std::assert_eq!(reported[0].peer_zid_hex, zid_to_zenoh_hex(&[0xc3; 4]));
-        std::assert!(far_actions.is_established(), "the peer holds it too");
+        std::assert!(established(&runtime, far), "the peer holds it too");
         // R2846 — and `status/connect` says the same thing about the endpoint.
         std::assert_eq!(
             STATUS.endpoints(),
@@ -802,7 +814,7 @@ mod tests {
         node.tick(0);
 
         // A host reaches the node and the handshake completes.
-        let (host_actions, host_link) = owned_actions::<FrozenClock, MemoryEnd, Shared, _>(
+        let (host, host_link) = owned_actions::<FrozenClock, MemoryEnd, Shared, _>(
             host_links
                 .open_initiator(wz_runtime_coop::session_drive::Locator::udp(
                     core::net::SocketAddr::from(([10, 0, 0, 2], 7541)),
@@ -815,7 +827,6 @@ mod tests {
         let _host = spawn_owned_session(
             &local,
             host_link,
-            host_actions.clone(),
             SessionEntropy::try_new(Counting(3)).expect("the heap has room"),
             CoopTime::new(&runtime),
             SessionDriveConfig {
@@ -832,7 +843,7 @@ mod tests {
                 break;
             }
         }
-        std::assert!(host_actions.is_established(), "the host holds the session");
+        std::assert!(established(&runtime, host), "the host holds the session");
         std::assert_eq!(
             node.declared.len(),
             1,
@@ -853,7 +864,10 @@ mod tests {
             (2, 1),
             "a new session, and the ended one is gone: neither the node nor the executor holds it"
         );
-        std::assert!(!second.is_established(), "and nobody has reached it yet");
+        std::assert!(
+            !established(&runtime, second),
+            "and nobody has reached it yet"
+        );
         std::assert!(
             node.declared.is_empty(),
             "what was declared on the ended session is forgotten with it"

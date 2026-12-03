@@ -39,14 +39,14 @@ use wz_session_core::unicast_rx::RouterLend;
 
 use super::{EndpointAt, EndpointRefusal, LinkCalls, Refusal, TransportRefusal, TransportSession};
 #[cfg(feature = "group")]
-use super::{GroupHalves, GroupRecord, GroupRows};
+use super::{GroupHalves, GroupRecord};
 use crate::dial::Begun;
 use crate::executor::SpawnRefusal;
 #[cfg(feature = "listen")]
 use crate::faces::Accepted;
 use crate::faces::{
     DialAnswer, DialEndpoint, EndpointTexts, FaceId, FacePlaces, FaceRead, FaceRecord, FaceWire,
-    HeldTaskEnd, IdleWait, LinkEnd, LinkSupervisor, OwedSlot, Wire,
+    HeldTaskEnd, IdleWait, LinkEnd, LinkSupervisor, OwedSlot, WaitRoom, Wire,
 };
 #[cfg(feature = "group")]
 use crate::group_transport::SplitGroup;
@@ -142,12 +142,17 @@ pub struct ActionsCell<R: SessionRuntime, T: TimeSource> {
     _pinned: core::marker::PhantomPinned,
 }
 
+/// The owner of the cell of the actions of a link over the transport of `T` that runs as a task:
+/// the one handle that drops them, which the link's hold keeps until its retire has found the gate
+/// in the session's gate table. Every other handle on the actions counts nothing.
+type ActionsOwnerOf<T> = CellOwner<ActionsCellOf<T>, CountOf<T>>;
+
 /// The owner of a link over the network of `T`, as its stack hands it to the session's sink.
 type OwnerOf<T> = CellOwner<SinkOf<T>, CountOf<T>>;
 
 /// What keeps a link over the transport of `T` that runs as a task while its session runs: its
-/// owner with the gate's place on it, and the handle on the gate's cell.
-pub type TaskHoldOf<T> = GatedHold<SinkOf<T>, CountOf<T>, DueWordOf<T>>;
+/// owner with the gate's place on it, and the owner of the actions' cell, where the gate lies.
+pub type TaskHoldOf<T> = GatedHold<SinkOf<T>, CountOf<T>, DueWordOf<T>, ActionsOwnerOf<T>>;
 
 /// How the handles on the parts of a link over the transport of `T` are counted: as the lock kind
 /// of the values its session is lent counts them (`LockKind::LinkCount`).
@@ -177,7 +182,8 @@ pub type HandleOn<T, X> = CellRef<X, CountOf<T>>;
 
 /// What a session's transport is made of: the session's clock, the network its links are opened
 /// on, and the engine's records of the session's half of a link, of a face and of a group it
-/// joined (`group`), each group held at the place of its row in the face table.
+/// joined (`group`), each group at a place of the face table whose kind is a group's, holding no
+/// face record.
 pub trait TransportFaces {
     /// The clock the session's links run on.
     type Clock: ClockSource + 'static;
@@ -213,9 +219,10 @@ pub trait TransportFaces {
         <Self::Lock as LockKind>::LinkCount,
         Dial = <Self::Links as SessionLinks<<Self::Lock as LockKind>::LinkCount>>::Dial,
     >;
-    /// The session's table of the groups it joins, each held in a row the open made for it.
+    /// The engine's record of one group the session joined (`group`): the transport keeps none,
+    /// and is handed the groups to read by its caller, which keeps them in a table of its own.
     #[cfg(feature = "group")]
-    type Groups: GroupRows;
+    type Group: GroupRecord + 'static;
     /// Whose chains a reassembly Router of the session holds: the peers of the several links that
     /// share one Router, each chain keyed by its peer, or the one peer of the one link a Router
     /// serves, each chain keyed by its channel alone. The engine composes the links with their
@@ -266,7 +273,7 @@ impl TransportRouter for () {
 
 /// The engine's record of a group the session over the transport of `T` joined (`group`).
 #[cfg(feature = "group")]
-pub type GroupOf<T> = <<T as TransportFaces>::Groups as GroupRows>::Group;
+pub type GroupOf<T> = <T as TransportFaces>::Group;
 
 /// A dial under way over the network of `T`.
 type DialOf<T> = <<T as TransportFaces>::Links as SessionLinks<CountOf<T>>>::Dial;
@@ -306,13 +313,6 @@ pub struct TransportState<T: TransportFaces> {
     /// into rows of the transport's storage (`TransportFaces::Policy`): a dial and a port name
     /// their endpoint by its row, and the config's copies went with the open.
     pub endpoints: EndpointTexts<T::Policy>,
-    /// The multicast groups the session joins, each held in the row of the table the open made for
-    /// it, by the place of its row in the face table (`group`). The face table's row at that place
-    /// holds no link of the faces'; the group is a value apart from the face records, so no face
-    /// record carries a group's place, and a session's walks of its faces read no group
-    /// (`Self::group_at`).
-    #[cfg(feature = "group")]
-    pub groups: T::Groups,
     /// The zid in its wire form, which every handshake of the session announces.
     pub wire_zid: SessionZid,
     /// The session's say on a link to a node it holds a link to, asked while the link's handshake
@@ -418,7 +418,7 @@ pub struct PumpPlace<'p, T: TransportFaces, E> {
     pub gate: &'p RowGate<DueWordOf<T>>,
     /// The place in the owner's row the link's actions are written in, with the two halves they
     /// hold ([`ActionsCell`]), holding nothing: every handle on the actions is a reference into
-    /// it that counts nothing ([`CoopActions::Row`]), and the owner drops the value there once it
+    /// it that counts nothing ([`CoopActions`]), and the owner drops the value there once it
     /// let go of every holder of one, keeping the place unmoved until then.
     pub actions: NonNull<ActionsCellOf<T>>,
 }
@@ -439,11 +439,13 @@ enum RowLend<'g, T: TransportFaces> {
     Task,
 }
 
-/// The actions a link's making placed ([`TransportState::place_actions`]): the handle on them, and
-/// the link's owner with the gate's place on it.
+/// The actions a link's making placed ([`TransportState::place_actions`]): the handle on them,
+/// the link's owner with the gate's place on it, and, for a link that runs as a task, the owner of
+/// the actions' cell (`None` where the owner's row holds them).
 struct PlacedActions<T: TransportFaces> {
     actions: LinkHandle<T>,
     held: HeldOf<T>,
+    owner: Option<ActionsOwnerOf<T>>,
 }
 
 /// Write at `at` the actions of a link over the transport of `T` that send through `place`,
@@ -548,6 +550,7 @@ struct WireBuilt<T: TransportFaces, K: LinkCalls<T::Clock, T::Lock, StackLinkOf<
     input_wait: Option<WaitOn>,
     room_wait: Option<WaitOn>,
     held: HeldOf<T>,
+    actions_owner: Option<ActionsOwnerOf<T>>,
     gate_owner: K::GateOwner,
 }
 
@@ -612,11 +615,16 @@ impl<T: TransportFaces> TransportState<T> {
     /// (`GroupDeclarations::asks_queries`), when `remote`: how a get walks its groups as it walks
     /// its faces ([`Self::next_up_face`]).
     #[cfg(all(feature = "query", feature = "group"))]
-    pub fn next_group_to_ask(&self, remote: bool, after: Option<FaceId>) -> Option<FaceId> {
+    pub fn next_group_to_ask<'g>(
+        groups: impl IntoIterator<Item = &'g GroupOf<T>>,
+        remote: bool,
+        after: Option<FaceId>,
+    ) -> Option<FaceId> {
         if !remote {
             return None;
         }
-        self.groups()
+        groups
+            .into_iter()
             .filter(|group| group.asks_queries())
             .map(GroupRecord::id)
             .filter(|id| match after {
@@ -630,8 +638,12 @@ impl<T: TransportFaces> TransportState<T> {
     /// while the group's session runs. A query that came in on a link is answered over that link,
     /// which the session finds by its own record of the face.
     #[cfg(all(feature = "queryable", feature = "group"))]
-    pub fn group_answer_sink(&self, generation: u64) -> Option<&dyn ResponseSink> {
-        self.groups()
+    pub fn group_answer_sink<'g>(
+        groups: impl IntoIterator<Item = &'g GroupOf<T>>,
+        generation: u64,
+    ) -> Option<&'g dyn ResponseSink> {
+        groups
+            .into_iter()
             .find_map(|group| group.answer_sink(generation))
     }
 
@@ -714,13 +726,14 @@ impl<T: TransportFaces> TransportState<T> {
                 // once every handle on the actions is let go of.
                 let handle = unsafe {
                     write_actions::<T>(at, place, params, clock, due);
-                    CoopActions::Row(PlacedRef::of_place(NonNull::new_unchecked(
-                        core::ptr::addr_of_mut!((*at).actions),
+                    CoopActions::of_place(NonNull::new_unchecked(core::ptr::addr_of_mut!(
+                        (*at).actions
                     )))
                 };
                 PlacedActions {
                     actions: handle,
                     held: RowCell::new(place, sink),
+                    owner: None,
                 }
             }
             RowLend::Task => {
@@ -748,16 +761,22 @@ impl<T: TransportFaces> TransportState<T> {
                     Ok(made) => made,
                     Err(never) => match never {},
                 };
-                // SAFETY: the actions are a field of the cell's value, which lives as long as the
-                // value does.
+                // SAFETY: the cell was made just now, so its handle is the one on it.
+                let owner = unsafe { CellOwner::of_only_unchecked(whole) };
+                let at = NonNull::from(&*owner).as_ptr();
+                // SAFETY: the actions are a field of the owner's value, which the link's hold keeps
+                // and drops only after every handle on the actions went: the task's, ended before
+                // its end's owners go; the wire's session, dropped before its end; the gates',
+                // whose keeper goes before the hold (`TaskOwnersOf`).
                 let actions = unsafe {
-                    whole.part(|value| {
-                        NonNull::new_unchecked(core::ptr::addr_of_mut!((*value.as_ptr()).actions))
-                    })
+                    CoopActions::of_place(NonNull::new_unchecked(core::ptr::addr_of_mut!(
+                        (*at).actions
+                    )))
                 };
                 PlacedActions {
-                    actions: CoopActions::Cell(actions),
+                    actions,
                     held: RowCell::new(place, sink),
+                    owner: Some(owner),
                 }
             }
         };
@@ -875,49 +894,6 @@ impl<T: TransportFaces> TransportState<T> {
         Ok(GroupHalves { transport, receive })
     }
 
-    /// The groups the session joined, in the order of their rows (`group`).
-    #[cfg(feature = "group")]
-    pub fn groups(&self) -> impl Iterator<Item = &GroupOf<T>> {
-        self.groups.placed().map(|(_, group)| group)
-    }
-
-    /// The groups the session joined, each with the place of its row (`group`).
-    #[cfg(feature = "group")]
-    pub fn placed_groups(&self) -> impl Iterator<Item = (usize, &GroupOf<T>)> {
-        self.groups.placed()
-    }
-
-    /// Whether the session joined a group (`group`).
-    #[cfg(feature = "group")]
-    pub fn joins_groups(&self) -> bool {
-        self.groups.placed().next().is_some()
-    }
-
-    /// The group whose row lies at place `at` of the face table (`group`).
-    #[cfg(feature = "group")]
-    pub fn group_at(&self, at: usize) -> Option<&GroupOf<T>> {
-        self.placed_groups()
-            .find_map(|(place, group)| (place == at).then_some(group))
-    }
-
-    /// The group whose row lies at place `at`, to change it (`group`): a group holds nothing
-    /// the supervisor's counts follow, so its change counts no move of the links.
-    #[cfg(feature = "group")]
-    pub fn group_at_mut(&mut self, at: usize) -> Option<&mut GroupOf<T>> {
-        self.groups.placed_mut(at)
-    }
-
-    /// Let go of every group the session joined, then of its row of the face table, its place
-    /// free from then (`group`): what the close does once each group's session left its group.
-    /// The rows of the table of groups stay, holding none.
-    #[cfg(feature = "group")]
-    pub fn drop_groups(&mut self, rows: &mut FaceRowsOf<T>) {
-        let links = &mut self.links;
-        self.groups.let_go(&mut |at| {
-            links.drop_face(rows, at);
-        });
-    }
-
     /// End the chains the peer `peer` of a link that is lost has under way in the session's Router:
     /// the Router the session's links share would otherwise splice the fragments of the peer's
     /// next link onto them. A session that keeps its Router apart ends them where it keeps it.
@@ -931,9 +907,13 @@ impl<T: TransportFaces> TransportState<T> {
     /// joined (a group whose join is still under way is not joined yet,
     /// [`GroupRecord::joined`]). A client whose router went away holds none until a dial of it
     /// succeeds again.
-    pub fn holds_transport(&self, rows: &FaceRowsOf<T>) -> bool {
+    pub fn holds_transport<#[cfg(feature = "group")] 'g>(
+        &self,
+        rows: &FaceRowsOf<T>,
+        #[cfg(feature = "group")] groups: impl IntoIterator<Item = &'g GroupOf<T>>,
+    ) -> bool {
         #[cfg(feature = "group")]
-        if self.groups().any(GroupRecord::joined) {
+        if groups.into_iter().any(GroupRecord::joined) {
             return true;
         }
         #[cfg(feature = "listen")]
@@ -955,6 +935,8 @@ impl<T: TransportFaces> TransportState<T> {
     /// does not parse, that the network opens no listener for, or whose port is taken; a build
     /// without `listen` answers every endpoint so.
     pub fn listen_on_config(&mut self) -> Result<(), TransportRefusal> {
+        #[cfg(feature = "listen")]
+        self.links.count_ports(self.endpoints.listens());
         #[cfg(feature = "listen")]
         for row in 0..self.endpoints.listens() {
             self.listen_row(row)?;
@@ -995,13 +977,10 @@ impl<T: TransportFaces> TransportState<T> {
         listened.map_err(|why| refused(Refusal::Link(why)))
     }
 
-    /// Whether a link of the session holds input it has already taken from its stack, or a group
-    /// took a datagram its next step reads: what makes a read's wait none ([`Self::idle_wait`]).
+    /// Whether a link of the session holds input it has already taken from its stack: with a
+    /// group that took a datagram its next step reads (`Self::group_took_input`), what makes a
+    /// read's wait none ([`Self::idle_wait`]).
     pub fn holds_input(&self, faces: &FaceRowsOf<T>) -> bool {
-        #[cfg(feature = "group")]
-        if self.group_took_input() {
-            return true;
-        }
         self.links.holds_input(faces)
     }
 
@@ -1033,15 +1012,6 @@ impl<T: TransportFaces> TransportState<T> {
         answer: &mut AnswerOf<T>,
         dialled: &mut Option<DialEndpoint>,
     ) -> FaceStep {
-        // A group's row holds no link of the faces': its life is never given an input, and its
-        // session is moved by the group's own step.
-        #[cfg(feature = "group")]
-        if self.group_at(at).is_some() {
-            return FaceStep {
-                role: LinkRole::Taken,
-                effects: Effects::default(),
-            };
-        }
         let FaceRead { role, input } = self.links.read_face(rows, at, id, now_us, answer, dialled);
         // The face is read out of line, so its role is a value here; a table of the dial role's
         // face alone holds no other role, which this step then knows when compiled.
@@ -1104,11 +1074,20 @@ impl<T: TransportFaces> TransportState<T> {
             RowLend::Task,
             &mut RowWritten(None),
         )?;
-        // SAFETY: no handle on a gate's cell is kept: the gate the place of `built.held` names lies
-        // in the session's gate table, which outlives the hold.
-        let hold = unsafe { GatedHold::new(built.held, None) };
-        // Refused, the task's parts go first and then the owners, which nothing reads after.
-        let task = self.spawn_link(local, built.fields, built.dispatch)?;
+        // SAFETY: the gate the place of `built.held` names lies in the session's gate table, which
+        // outlives the hold; `built.actions_owner` owns the cell of the actions beside it.
+        let hold = unsafe { GatedHold::new(built.held, built.actions_owner) };
+        // Refused, the task's parts go first (in `spawn_link`), then the session's half and the
+        // gates, which hold handles on the actions, and the hold, which owns them, last.
+        let task = match self.spawn_link(local, built.fields, built.dispatch) {
+            Ok(task) => task,
+            Err(refused) => {
+                drop(built.session);
+                drop(built.gate_owner);
+                drop(hold);
+                return Err(refused);
+            }
+        };
         // SAFETY: the slot outlives the wire (this function's contract).
         let end = unsafe { HeldTaskEnd::new(task, (built.gate_owner, hold), owed) };
         Ok(Wire::over::<K::Link>(
@@ -1222,8 +1201,13 @@ impl<T: TransportFaces> TransportState<T> {
                 .unwrap_or(params.seq_num_res),
             ..params
         };
-        let PlacedActions { actions, held } =
-            self.place_actions(sink, params, clock.clone(), role, endpoint, row)?;
+        // Bound owner first, so a refusal below drops the actions' handle and the link's hold, whose
+        // retire reads the gate, before the owner lets the actions and the gate go.
+        let PlacedActions {
+            owner: actions_owner,
+            held,
+            actions,
+        } = self.place_actions(sink, params, clock.clone(), role, endpoint, row)?;
         #[cfg(feature = "link-settings")]
         if let Some(origin) = stated.and_then(|stated| stated.initial_sn) {
             actions.state_initial_sn(origin);
@@ -1276,6 +1260,7 @@ impl<T: TransportFaces> TransportState<T> {
             input_wait,
             room_wait,
             held,
+            actions_owner,
             gate_owner,
         })
     }
@@ -1345,23 +1330,24 @@ impl<T: TransportFaces> TransportState<T> {
     /// Whether a group took a datagram its next step reads (`group`): it is stepped again at
     /// once, its task taking one a step.
     #[cfg(feature = "group")]
-    pub fn group_took_input(&self) -> bool {
-        self.groups().any(GroupRecord::took_input)
+    pub fn group_took_input<'g>(groups: impl IntoIterator<Item = &'g GroupOf<T>>) -> bool {
+        groups.into_iter().any(GroupRecord::took_input)
     }
 
     /// Whether a group took a datagram this step reads, leaving the mark for the read that asks
     /// [`Self::group_took_input`] (`group`).
     #[cfg(feature = "group")]
-    pub fn group_holds_input(&self) -> bool {
-        self.groups().any(GroupRecord::holds_input)
+    pub fn group_holds_input<'g>(groups: impl IntoIterator<Item = &'g GroupOf<T>>) -> bool {
+        groups.into_iter().any(GroupRecord::holds_input)
     }
 
     /// When a group's session is next due with nothing arriving, in whole milliseconds of the
     /// session's clock rounded up (`group`): its beacon, its sweep, what the session pushed onto
     /// it, its join again.
     #[cfg(feature = "group")]
-    pub fn groups_due_ms(&self) -> Option<u64> {
-        self.groups()
+    pub fn groups_due_ms<'g>(groups: impl IntoIterator<Item = &'g GroupOf<T>>) -> Option<u64> {
+        groups
+            .into_iter()
             .filter_map(GroupRecord::due_us)
             .min()
             .map(|due_us| due_us.div_ceil(1_000))
@@ -1370,38 +1356,47 @@ impl<T: TransportFaces> TransportState<T> {
     /// Whether a group's stack gives no wait for its input, so the group is looked at on its tick
     /// (`group`).
     #[cfg(feature = "group")]
-    pub fn group_unwaited(&self) -> bool {
-        self.groups().any(GroupRecord::unwaited)
+    pub fn group_unwaited<'g>(groups: impl IntoIterator<Item = &'g GroupOf<T>>) -> bool {
+        groups.into_iter().any(GroupRecord::unwaited)
     }
 
     /// What a read waits on for at most `most` milliseconds: the input of every link and port, and
-    /// each group's after them, since a wait over several is made by the first and a link's names a
-    /// group's socket to the platform beside its own; `beside` ends it as well. `now_us` reads the
-    /// session's clock, once, and only for a face with a time to be looked at again.
+    /// each of `others` after them, the groups' (`Self::group_inputs`), since a wait over several
+    /// is made by the first and a link's names a group's socket to the platform beside its own;
+    /// `beside` ends it as well. `now_us` reads the session's clock, once, and only for a face with
+    /// a time to be looked at again. Gathered in `room`, the reader's buffer
+    /// ([`LinkSupervisor::idle_wait`]).
     pub fn idle_wait(
         &mut self,
+        room: &mut WaitRoom,
         rows: &FaceRowsOf<T>,
+        others: impl Iterator<Item = LinkWait>,
         most: u32,
         now_us: &mut dyn FnMut() -> u64,
         beside: Option<LinkWait>,
     ) -> IdleWait {
-        #[cfg(feature = "group")]
-        let others = self
-            .groups
-            .placed()
-            .filter_map(|(_, group)| GroupRecord::input(group));
-        #[cfg(not(feature = "group"))]
-        let others = core::iter::empty();
-        self.links.idle_wait(rows, most, now_us, others, beside)
+        self.links
+            .idle_wait(room, rows, most, now_us, others, beside)
+    }
+
+    /// What a read waits on for the input of each of `groups` whose session runs and whose stack
+    /// gives a wait (`group`).
+    #[cfg(feature = "group")]
+    pub fn group_inputs<'g>(
+        groups: impl IntoIterator<Item = &'g GroupOf<T>>,
+    ) -> impl Iterator<Item = LinkWait> {
+        groups.into_iter().filter_map(GroupRecord::input)
     }
 
     /// Ask each group's session to stop, so that its next step tells the group it leaves and lets
     /// the group's link go; whether the session joined any (`group`).
     #[cfg(feature = "group")]
-    pub fn stop_groups(&self) -> bool {
-        for group in self.groups() {
+    pub fn stop_groups<'g>(groups: impl IntoIterator<Item = &'g GroupOf<T>>) -> bool {
+        let mut joined = false;
+        for group in groups {
             group.stop();
+            joined = true;
         }
-        self.joins_groups()
+        joined
     }
 }

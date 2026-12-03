@@ -206,6 +206,17 @@ config WZ_LIMIT_MAX_DECL_WATCHES
 	  and retract, told to the program), over every kind of entity watched.
 	  Declaring one more is refused while the table is full.
 
+config WZ_LIMIT_PLAN_SLOTS
+	int "PLAN_SLOTS"
+	default 4
+	help
+	  The operations of a session of the C ABI's cooperative engine that write to
+	  its faces at once: each decides what it sends under the session's lock into
+	  one of these slots, reserved when the session opens, and writes it to each
+	  face after the lock. The program's threads that call the session at once are
+	  what fills them, not its faces. One that finds every slot taken waits for one
+	  when it blocks, and is refused and counted when it may be dropped.
+
 config WZ_LIMIT_MAX_TRANSPORT_EVENTS_LISTENERS
 	int "MAX_TRANSPORT_EVENTS_LISTENERS"
 	default 4
@@ -799,10 +810,12 @@ config WZ_LIMIT_MAX_ACCEPT_PENDING
 	default 100
 	help
 	  The inbound links a session that listens holds in their handshake at once. A
-	  link that arrives past it is closed unread. Each is one of MAX_FACES; the
-	  cooperative engine lends each the buffers of one more link from the session's
-	  memory when it opens, so that a link past either bound can be taken off its
-	  port and closed, and a session may lower this and never raise it.
+	  link that arrives past it is not taken off its port: it waits in the stack's
+	  queue of connections until a handshake ends, as zenoh-pico's accept task takes
+	  one link at a time. Each is one of MAX_FACES; the cooperative engine lends each
+	  the buffers of one more link from the session's memory when it opens, so that a
+	  link past MAX_FACES can be taken off its port and closed, and a session may
+	  lower this and never raise it.
 
 config WZ_LIMIT_RX_POOL_BUFFERS
 	int "RX_POOL_BUFFERS"

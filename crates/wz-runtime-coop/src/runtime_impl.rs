@@ -165,6 +165,10 @@ pub(crate) struct RuntimeInner<C: ClockSource> {
     pub(crate) executor: ExecutorState,
     pub(crate) timers: TimerQueue,
     pub(crate) clock: C,
+    /// The gates of the sessions held over links one owner holds, which a program reads them
+    /// through (`crate::held_gates`).
+    #[cfg(all(feature = "held-sessions", not(feature = "session-slot")))]
+    pub(crate) gates: crate::held_gates::HeldGates,
 }
 
 /// The link driver a [`CoopRuntime`] is made over when it is not told one: the trait object, where
@@ -224,7 +228,12 @@ impl<C: ClockSource> CoopRuntime<C> {
     /// allocates the runtime's state.
     #[cfg(not(feature = "session-slot"))]
     pub fn try_new(clock: C) -> Option<Self> {
-        Self::try_over(clock, ExecutorState::try_growing()?, TimerQueue::growing())
+        Self::try_over(
+            clock,
+            ExecutorState::try_growing()?,
+            TimerQueue::growing(),
+            usize::MAX,
+        )
     }
 
     /// A runtime whose task table and timer table are reserved now, as `rows` says, and never
@@ -246,6 +255,7 @@ impl<C: ClockSource> CoopRuntime<C> {
             clock,
             ExecutorState::try_reserved(rows.tasks, rows.task_bytes)?,
             TimerQueue::of_rows(rows.timers),
+            rows.tasks,
         )
     }
 
@@ -263,6 +273,7 @@ impl<C: ClockSource> CoopRuntime<C> {
             clock,
             ExecutorState::try_reserved_one(rows.tasks, rows.task_bytes)?,
             TimerQueue::of_rows(rows.timers),
+            rows.tasks,
         )
     }
 
@@ -276,6 +287,7 @@ impl<C: ClockSource> CoopRuntime<C> {
             clock,
             ExecutorState::try_taskless(rows.task_bytes)?,
             TimerQueue::of_rows(rows.timers),
+            rows.tasks,
         )
     }
 
@@ -318,17 +330,30 @@ impl<C: ClockSource> CoopRuntime<C> {
             clock,
             ExecutorState::try_opening(rows.tasks, rows.task_bytes, added)?,
             TimerQueue::of_rows(rows.timers),
+            rows.tasks.saturating_add(added),
         )
     }
 
-    /// The runtime over `executor` and `timers`, its state on the heap; `None`, the tables let
-    /// go of, when the heap has no room for the state.
+    /// The runtime over `executor` and `timers`, its state on the heap, holding `sessions` held
+    /// sessions' gates at most; `None`, the tables let go of, when the heap has no room for the
+    /// state.
     #[cfg(not(feature = "session-slot"))]
-    fn try_over(clock: C, executor: ExecutorState, timers: TimerQueue) -> Option<Self> {
+    fn try_over(
+        clock: C,
+        executor: ExecutorState,
+        timers: TimerQueue,
+        sessions: usize,
+    ) -> Option<Self> {
+        #[cfg(all(feature = "held-sessions", not(feature = "session-slot")))]
+        let gates = crate::held_gates::HeldGates::new(sessions);
+        #[cfg(not(all(feature = "held-sessions", not(feature = "session-slot"))))]
+        let _ = sessions;
         let inner = kept::Shared::try_boxed(RuntimeInner {
             executor,
             timers,
             clock,
+            #[cfg(all(feature = "held-sessions", not(feature = "session-slot")))]
+            gates,
         })
         .ok()?;
         Some(Self {
@@ -535,12 +560,21 @@ impl<C: ClockSource> CoopRuntime<C> {
                 executor: _,
                 timers: _,
                 clock: _,
+                #[cfg(all(feature = "held-sessions", not(feature = "session-slot")))]
+                    gates: _,
             } = inner;
         };
         let inner = unsafe {
             ptr::addr_of_mut!((*state).executor).write(executor);
             ptr::addr_of_mut!((*state).timers).write(timers);
             ptr::addr_of_mut!((*state).clock).write(clock);
+            #[cfg(all(feature = "held-sessions", not(feature = "session-slot")))]
+            ptr::addr_of_mut!((*state).gates).write(crate::held_gates::HeldGates::new(
+                match form {
+                    RuntimeForm::Opening { added } => rows.tasks.saturating_add(added),
+                    _ => rows.tasks,
+                },
+            ));
             claim.written()
         };
         let runtime = Self {
@@ -593,6 +627,19 @@ impl RuntimeRows {
     }
 }
 
+#[cfg(all(feature = "held-sessions", not(feature = "session-slot")))]
+impl<C: ClockSource, D: ?Sized, K: LockKind> CoopRuntime<C, D, K> {
+    /// The held session `key` names, read through this runtime's table of gates: the borrow of the
+    /// runtime outlives every read, so a key kept past its session reads nothing
+    /// (`crate::held_gates`).
+    pub fn held<T>(
+        &self,
+        key: crate::held_gates::SessionKey<T>,
+    ) -> crate::held_gates::SessionRead<'_, T> {
+        crate::held_gates::SessionRead::new(&self.inner.gates, key)
+    }
+}
+
 impl<C: ClockSource, D: ?Sized, K: LockKind> CoopRuntime<C, D, K> {
     /// The same runtime read as one whose sessions send through `D2`. The driver is only a type
     /// the session tier reads back; the runtime holds none, so a handle to the runtime serves for
@@ -606,25 +653,6 @@ impl<C: ClockSource, D: ?Sized, K: LockKind> CoopRuntime<C, D, K> {
     /// answers for.
     pub fn confined<O: ConfinedOwner>(&self) -> CoopRuntime<C, D, Confined<O>> {
         self.retyped()
-    }
-
-    /// Keep the runtime's task table to the lock of `O`'s engine: on a host its passes take no
-    /// section of the process, a lock every session of the program shares, since that engine's
-    /// lock already keeps the table to one thread. Nothing where the section is not a lock of the
-    /// host's.
-    ///
-    /// # Safety
-    ///
-    /// From this call until the runtime's last handle is gone, its task table is reached by one
-    /// thread at a time: every spawn on it or on its local set, every pass over it, and every poll,
-    /// abort and drop of a handle of one of its tasks happens under the one lock of `O`'s engine,
-    /// or in the one frame that owns the runtime before it is put behind that lock or after the
-    /// engine has let go of it; no handle of the runtime or of its local set is handed out of the
-    /// lock to be used without it. A waker of one of its tasks, which only raises a flag, may be
-    /// woken from anywhere.
-    pub unsafe fn confine_tasks<O: ConfinedOwner>(&self) {
-        #[cfg(feature = "host-lock")]
-        self.inner.executor.confine();
     }
 
     /// The same runtime state under another driver and lock type: both are types the session
@@ -968,7 +996,7 @@ impl<C: ClockSource, D: ?Sized + 'static, K: LockKind> Runtime for CoopRuntime<C
         K::with(mutex, f)
     }
 
-    // The non-waiting twin. On a host (`host-lock`) a held value answers `None`, as the tokio
+    // The non-waiting twin. On a host (a POSIX or Windows target) a held value answers `None`, as the tokio
     // runtime's lock does, so a sender that may not wait behind another (a droppable message
     // behind a blocking one waiting for its link's room) is told so; under a critical section or
     // an owner's lock (`Confined`) there is never another holder, and `f` runs.
@@ -1196,7 +1224,7 @@ mod tests {
     /// wait for it, as the tokio runtime's does: what lets a droppable message give up on a
     /// conduit a blocking sender holds while it waits for its link's room. Once the holder lets
     /// go, the try runs.
-    #[cfg(feature = "host-lock")]
+    #[cfg(any(unix, windows))]
     #[test]
     fn a_value_another_thread_holds_is_tried_without_waiting() {
         extern crate std;

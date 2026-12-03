@@ -16,7 +16,7 @@
 //!
 //! # Keys
 //!
-//! A row keeps its key as the policy keeps one (the session's key arena on the lent policy). An
+//! A row keeps its key as the policy keeps one (the session's key arena on the region policy). An
 //! entity that names a key expression declaration of the session's holds that declaration's row
 //! ([`KeyForm::prefix`]) instead of a copy of its id and suffix: its wire form is read off both
 //! ([`SessionTables::wire_of`]), and the declaration is retracted when its last holder goes. Each
@@ -66,13 +66,11 @@ use core::sync::atomic::AtomicU32;
 use portable_atomic::AtomicU32;
 
 use crate::bounded::{
-    seq_bytes, Arena, ByteBacking, CapacityFull, KeyBacking, KeyLength, KeyMaker, KeyUnkept,
-    LaidOut, LendRefused, Lent, Profile, Region, RegionLines, RowCount, RowCounts, SeqPlace,
-    Storage, TableLender, ZeroEmpty,
+    ByteBacking, CapacityFull, KeyBacking, KeyLength, KeyMaker, KeyUnkept, LaidOut, Profile,
+    Region, RegionLines, RowCount, RowCounts, SeqPlace, Storage, ZeroEmpty,
 };
 use crate::caps;
 use crate::declare_form::RetractionKey;
-use crate::key_arena::{KeySpace, LentKeys};
 use crate::key_gate::{ClassId, KeyGate};
 use crate::keyexpr_match::{keyexpr_intersects, KeyFacts};
 use crate::link_restriction::{FaceLink, RowLinks};
@@ -98,7 +96,7 @@ use crate::sink::RowAccess;
 use crate::slot_map::{
     Handle, RawHandle, RawRemoval, RawSlots, Removal, SlotMap, SlotRows, Slots, Vacant,
 };
-use crate::wire_id::{EntityId, ExprId, RequestId};
+use crate::wire_id::{EntityId, ExprId, InterestId, RequestId, SNAPSHOT_INTERESTS};
 use crate::wire_key::MappedId;
 
 /// The markers that keep one table's handles from being taken by another.
@@ -401,6 +399,10 @@ pub trait RowCallbacks {
     type FilterPresence: Presence;
     /// Whether the tables keep pending gets at all.
     type GetPresence: Presence;
+    /// The column of a pending get's row naming the faces its legs are owed a Final by
+    /// ([`crate::get_legs::OwedLegs`], a bit for each place of the engine's face table): of no
+    /// word for tables that hold no get's legs.
+    type GetLegs: crate::get_legs::LegColumn;
 }
 
 /// Whether a kind of row has a table in a session's tables. A build that keeps none of a kind
@@ -1737,13 +1739,16 @@ impl<Cb> MatchingRow<Cb> {
 /// over every leg, how many legs still owe their Final, when it ends unanswered, and whether it
 /// ended. The request id its legs carry is its handle's ([`request_of`]), so the row keeps none.
 #[derive(Debug)]
-pub struct PendingGetRow<Key, Cb> {
+pub struct PendingGetRow<Key, Cb, L> {
     /// `None` for a get that takes a reply on any key (pico's `_anyke`).
     gate: Option<Key>,
     /// One mode for the get, whatever leg a reply comes by, as zenoh keeps the reception mode in
     /// the query's state.
     mode: crate::query_mode::ConsolidationMode,
+    /// The legs that owe a Final, a group's member each, and the asker's own while it issues them.
     legs: u16,
+    /// The faces those legs are owed by.
+    owed: L,
     /// `u64::MAX` for a get that waits with no deadline.
     deadline: u64,
     end: GetEnd,
@@ -1769,7 +1774,7 @@ pub enum GetEnd {
     TimedOut,
 }
 
-impl<Key: KeyBacking, Cb> PendingGetRow<Key, Cb> {
+impl<Key: KeyBacking, Cb, L: crate::get_legs::LegColumn> PendingGetRow<Key, Cb, L> {
     /// Whether it is a query's, answered by Responses; a liveliness snapshot's is answered by
     /// tokens.
     pub fn is_query(&self) -> bool {
@@ -1808,6 +1813,11 @@ impl<Key: KeyBacking, Cb> PendingGetRow<Key, Cb> {
     /// How many legs still owe their Final.
     pub fn legs(&self) -> u16 {
         self.legs
+    }
+
+    /// The faces its legs are owed a Final by.
+    pub fn owed(&self) -> &L {
+        &self.owed
     }
 
     /// When it ends unanswered, in the driver's clock; `u64::MAX` for never.
@@ -2004,7 +2014,8 @@ pub type Matching<F> = MatchingRow<<F as RowCallbacks>::Matching>;
 pub type MatchingListeners<F, P> =
     SlotMap<kind::MatchingListener, Matching<F>, { caps::MAX_MATCHING_LISTENERS }, P>;
 /// A pending get's row of a build's tables.
-pub type PendingGet<F, P> = PendingGetRow<<P as Storage>::Key, <F as RowCallbacks>::Reply>;
+pub type PendingGet<F, P> =
+    PendingGetRow<<P as Storage>::Key, <F as RowCallbacks>::Reply, <F as RowCallbacks>::GetLegs>;
 /// The pending gets' table.
 pub type PendingGets<F, P> = SlotMap<kind::PendingGet, PendingGet<F, P>, PENDING_GET_ROWS, P>;
 
@@ -2428,8 +2439,8 @@ impl<C> fmt::Debug for Refused<C> {
     }
 }
 
-/// An entity undeclared. `R` is what its retraction names beside its id, for a kind whose
-/// undeclaration reads it off the row it removes ([`Retracting`]); nothing for the others.
+/// An entity undeclared. `R` is the facts its retraction is told by, for a kind whose
+/// undeclaration reads them off the row it removes ([`Retracting`]); nothing for the others.
 pub struct Undeclared<T, R = ()> {
     /// The id its retraction names.
     pub id: EntityId,
@@ -2443,13 +2454,14 @@ pub struct Undeclared<T, R = ()> {
     /// The declaration of its own key ([`KeyForm::own`]), when that was another and the entity
     /// held it last: retracted as [`Self::keyexpr`] is, after it.
     pub named: Option<ExprId>,
-    /// What its retraction names beside the id, read off its row while the declarations the row
-    /// held still stood.
+    /// The facts its retraction is told by, read off its row while the declarations the row held
+    /// still stood.
     pub retraction: R,
 }
 
 /// An entity undeclared whose retraction is read off the row it removes ([`Retracting`]), with
-/// the key `K` the retraction holds past the row.
+/// the key `K` the retraction holds past the row: handed for every kind, whether its retraction
+/// names its key or its id alone; `None` only where the place its slot names held no row.
 pub type RetractedUndeclared<T, K> = Undeclared<T, Option<Retracting<K>>>;
 
 impl<T, R> Undeclared<T, R> {
@@ -2484,6 +2496,9 @@ pub enum TakenRow<F: RowCallbacks> {
 
 impl<F: RowCallbacks> TakenRow<F> {
     /// What the caller drops of a row of the subscribers' one table, of the kind its callback is.
+    /// Out of line: every undeclaration and every end of the session hands a callback through it,
+    /// and each carried the move of every kind's callback.
+    #[inline(never)]
     fn of_listener(callback: SubscriberCallback<F>) -> Self {
         match callback {
             Listener::Samples(callback) => Self::Subscriber(callback),
@@ -2561,23 +2576,62 @@ pub struct EntityDeclaration<'a, Key> {
     pub what: crate::declare_form::GroupDeclaration,
 }
 
-/// What an entity's retraction names beside its id, read off its row as the row went: the
-/// declaration and the rest of the key past it ([`RetractionKey`]), with the key that rest is read
-/// against, so the retraction is told once the row and the declarations it held went. The key is
-/// the row's own, moved out of the row the undeclaration took; a row a call of which runs stays in
-/// its slot until that call ends, and this holds its key once more. It is one of the session's
-/// keys, let go of where the tables are held.
+/// The facts of an entity its retraction is told by, read off its row as the row went and handed
+/// by value, so the retraction is told once the row and the declarations it held went: its kind,
+/// the origin of what it took, its key, the form that key was named by on the wire, and
+/// what its retraction names beside its id ([`RetractionKey`]), none for an entity retracted by its
+/// id alone. The key is the row's own, moved out of the row the undeclaration took; a row a call
+/// of which runs stays in its slot until that call ends, and this holds its key once more. It is
+/// one of the session's keys, let go of where the tables are held.
 #[derive(Debug)]
 pub struct Retracting<Key> {
-    names: RetractionKey,
+    kind: ListenerKind,
+    origin: Locality,
+    wire: RetractionKey,
+    names: Option<RetractionKey>,
     key: Key,
 }
 
 impl<Key: KeyBacking> Retracting<Key> {
+    /// The entity's kind.
+    pub fn kind(&self) -> ListenerKind {
+        self.kind
+    }
+
+    /// The origin of the traffic it took, or answered.
+    pub fn origin(&self) -> Locality {
+        self.origin
+    }
+
+    /// Its key, whole, whatever its retraction names.
+    pub fn key(&self) -> &str {
+        text(&self.key)
+    }
+
+    /// The declaration its key was named by on the wire as its row went, `0` for a key sent
+    /// whole.
+    pub fn alias(&self) -> ExprId {
+        self.wire.mapping_id
+    }
+
+    /// The form its key was named by on the wire as its row went: the declaration's id and the
+    /// rest of the key past it, or `0` and the whole key. A group dialect that names every
+    /// retraction by its key reads it, an entity retracted by its id alone included.
+    pub fn wire_form(&self) -> WireForm<'_> {
+        let (mapping, suffix) = self.wire.names(text(&self.key));
+        WireForm { mapping, suffix }
+    }
+
+    /// What its retraction names beside its id, `None` for an entity retracted by its id alone (a
+    /// liveliness subscriber's retraction is its Interest's Final).
+    pub fn retraction_key(&self) -> Option<RetractionKey> {
+        self.names
+    }
+
     /// The declaration's id and the rest of the key past it, or `0` and the whole key
-    /// ([`RetractionKey::names`]).
-    pub fn names(&self) -> (ExprId, &str) {
-        self.names.names(text(&self.key))
+    /// ([`RetractionKey::names`]); `None` for an entity retracted by its id alone.
+    pub fn names(&self) -> Option<(ExprId, &str)> {
+        Some(self.names?.names(text(&self.key)))
     }
 }
 
@@ -2680,6 +2734,51 @@ pub fn get_of_request(request: RequestId) -> Option<PendingGetHandle> {
     PendingGetHandle::from_bits(core::num::NonZeroU32::new(request)?)
 }
 
+/// The low bits of a liveliness snapshot's Interest id that carry its get's slot, counted from one
+/// as a handle counts it: as many as the gets' table's bound needs ([`PENDING_GET_ROWS`]).
+pub const SNAPSHOT_SLOT_BITS: u32 = usize::BITS - PENDING_GET_ROWS.leading_zeros();
+
+/// The bits above [`SNAPSHOT_SLOT_BITS`] that carry the low bits of the get's generation: the
+/// whole of a handle's sixteen where they fit below the snapshots' bit, as many as do where not.
+pub const SNAPSHOT_GENERATION_BITS: u32 = {
+    let room = InterestId::BITS - 1 - SNAPSHOT_SLOT_BITS;
+    if room < u16::BITS {
+        room
+    } else {
+        u16::BITS
+    }
+};
+
+const SNAPSHOT_SLOT_MASK: InterestId = (1 << SNAPSHOT_SLOT_BITS) - 1;
+const SNAPSHOT_GENERATION_MASK: InterestId = (1 << SNAPSHOT_GENERATION_BITS) - 1;
+
+// A slot the table holds, and at least one generation bit, fit below the snapshots' bit.
+const _: () = assert!(SNAPSHOT_SLOT_BITS <= u16::BITS && SNAPSHOT_GENERATION_BITS > 0);
+
+/// The generation bits of `handle` a snapshot's id carries.
+fn snapshot_generation_bits(handle: PendingGetHandle) -> InterestId {
+    (handle.to_bits().get() >> u16::BITS) & SNAPSHOT_GENERATION_MASK
+}
+
+/// The Interest id the liveliness snapshot of the get `handle` names is asked under: the
+/// snapshots' bit, the generation's low bits, the slot. One id for each slot and generation, so
+/// no two pending gets share one; [`SessionTables::snapshot_get`] reads it back.
+pub fn snapshot_interest_of(handle: PendingGetHandle) -> InterestId {
+    let slot = handle.to_bits().get() & InterestId::from(u16::MAX);
+    crate::wire_id::snapshot_interest_id(
+        (snapshot_generation_bits(handle) << SNAPSHOT_SLOT_BITS) | (slot & SNAPSHOT_SLOT_MASK),
+    )
+}
+
+/// Why an Interest id names no pending snapshot ([`SessionTables::snapshot_get`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotPending {
+    /// An id of the snapshots' range whose get is no longer pending: a late answer, dropped.
+    Stale,
+    /// An id below that range, which names no snapshot.
+    NotOurs,
+}
+
 /// What a get is begun with ([`SessionTables::begin_get`]): each field a column of the row it
 /// begins, read off the get by its caller. The callback is handed apart, since a refused get hands
 /// it back.
@@ -2754,6 +2853,8 @@ pub struct SessionTables<F: RowCallbacks, P: Storage = Profile> {
     /// How many gets their answer or their deadline ended and that are not retired yet: what a
     /// delivery that hands out their ends reads with no walk ([`Self::owes_ended_get`]).
     ended_gets: u16,
+    /// How many snapshot answers named a get no longer pending ([`Self::snapshot_get`]).
+    stale_answers: u16,
     /// What the consolidating gets hold back (`admit_reply`).
     #[cfg(feature = "storage-profile")]
     held: crate::reply_hold::HeldReplies<PendingGetHandle, P>,
@@ -2883,6 +2984,10 @@ trait RetractedEntity: Entity {
     type Callback;
     /// The key as the row keeps it.
     fn entity_key(&self) -> &EntityKey<Self::Key>;
+    /// Its kind.
+    fn entity_kind(&self) -> ListenerKind;
+    /// The origin of the traffic it took, or answered.
+    fn entity_origin(&self) -> Locality;
     /// Its callback and its key, the row let go of: the key for the retraction to name once the
     /// row went from the tables.
     fn into_parts(self) -> (Self::Callback, Self::Key);
@@ -2900,6 +3005,12 @@ where
     fn entity_key(&self) -> &EntityKey<Key> {
         &self.key
     }
+    fn entity_kind(&self) -> ListenerKind {
+        self.callback.kind()
+    }
+    fn entity_origin(&self) -> Locality {
+        self.origin
+    }
     fn into_parts(self) -> (Listener<S, L, T, Q>, Key) {
         (self.callback, self.key.key)
     }
@@ -2914,6 +3025,8 @@ pub type HeldKeyexprs = (Option<KeyexprHandle>, Option<KeyexprHandle>);
 
 /// Take one hold of the declaration `handle` names off it: its id when that was the last, and the
 /// declaration is gone.
+// Out of line: each undeclaration inlined the release of its prefix's hold.
+#[inline(never)]
 fn release_keyexpr<P: Storage>(
     keyexprs: &mut Keyexprs<P>,
     handle: KeyexprHandle,
@@ -2942,14 +3055,19 @@ fn keyexpr_row_by_id<P: Storage>(keyexprs: &Keyexprs<P>, id: ExprId) -> FoundKey
 }
 
 /// What the undeclaration of an entity reads off its row before the row goes, apart from the
-/// row's type: its id, the declarations it holds, whether it leaves its slot now, and what its
-/// retraction names, with the row's key held once more for a row a call keeps in its slot.
+/// row's type: its id, the declarations it holds, whether it leaves its slot now, and the facts
+/// its retraction is told by ([`Retracting`]), with the row's key held once more for a row a call
+/// keeps in its slot.
 struct RowRead<Key> {
     id: EntityId,
     holds: HeldKeyexprs,
     /// No call of the row runs, retired now: it leaves its slot at once.
     idle: bool,
-    retraction: Option<(RetractionKey, Option<Key>)>,
+    kind: ListenerKind,
+    origin: Locality,
+    wire: RetractionKey,
+    names: Option<RetractionKey>,
+    kept: Option<Key>,
 }
 
 /// Read off `row` what its undeclaration needs once the row went ([`RowRead`]), retiring what it
@@ -2961,16 +3079,16 @@ fn read_row<P: Storage, R: RetractedEntity<Key = P::Key>>(
 ) -> RowRead<P::Key> {
     let idle = row.retire();
     let key = row.entity_key();
-    let names = if row.retracted_by_key() {
-        retraction_names(keyexprs, key)
-    } else {
-        None
-    };
+    let (wire, names) = retraction_names(keyexprs, key);
     RowRead {
         id: row.entity_id(),
         holds: key.holds(),
         idle,
-        retraction: names.map(|names| (names, (!idle).then(|| key.key.clone()))),
+        kind: row.entity_kind(),
+        origin: row.entity_origin(),
+        wire,
+        names: names.filter(|_| row.retracted_by_key()),
+        kept: (!idle).then(|| key.key.clone()),
     }
 }
 
@@ -3035,11 +3153,12 @@ where
         unsafe { place.cast::<Option<R>>().as_ptr().replace(None) }
     });
     let (taken, key) = row.map(R::into_parts).unzip();
-    let retraction = read.retraction.and_then(|(names, kept)| {
-        Some(Retracting {
-            names,
-            key: kept.or(key)?,
-        })
+    let retraction = read.kept.or(key).map(|key| Retracting {
+        kind: read.kind,
+        origin: read.origin,
+        wire: read.wire,
+        names: read.names,
+        key,
     });
     Some(Undeclared {
         id: read.id,
@@ -3051,6 +3170,9 @@ where
 }
 
 /// `key` as the wire carries it, by the declarations of `keyexprs` ([`SessionTables::wire_of`]).
+// Out of line: each writer of a declaration and of its retraction inlined the lookup of its
+// prefix and the cut of its suffix.
+#[inline(never)]
 fn wire_form<'k, P: Storage>(keyexprs: &Keyexprs<P>, key: &'k EntityKey<P::Key>) -> WireForm<'k> {
     wire_form_under(keyexprs, text(&key.key), key.prefix)
 }
@@ -3078,18 +3200,17 @@ fn wire_form_under<'k, P: Storage>(
     }
 }
 
-/// What the retraction of the entity whose key is `key` names beside its id, by the declarations
-/// of `keyexprs` ([`SessionTables::retraction_of`]).
+/// The form the key of the entity whose key is `key` is named by on the wire (a declaration
+/// and the rest past it, or the whole key), and what its retraction names beside its id, by the declarations of `keyexprs`
+/// ([`SessionTables::retraction_of`]).
 fn retraction_names<P: Storage>(
     keyexprs: &Keyexprs<P>,
     key: &EntityKey<P::Key>,
-) -> Option<RetractionKey> {
-    match key.retraction {
+) -> (RetractionKey, Option<RetractionKey>) {
+    let form = wire_form(keyexprs, key);
+    let names = match key.retraction {
         Retraction::ById => None,
-        Retraction::AsAnnounced => {
-            let form = wire_form(keyexprs, key);
-            Some(RetractionKey::declared(form.mapping, form.suffix))
-        }
+        Retraction::AsAnnounced => Some(RetractionKey::declared(form.mapping, form.suffix)),
         // The declaration as the row holds it: its id while it stands, the whole key once it was
         // retracted whatever held it.
         Retraction::Named(named) => {
@@ -3099,7 +3220,8 @@ fn retraction_names<P: Storage>(
                 _ => RetractionKey::literal(),
             })
         }
-    }
+    };
+    (RetractionKey::declared(form.mapping, form.suffix), names)
 }
 
 /// Take out of `table` the next row at or after `cursor` that was removed while a call of it ran
@@ -3461,9 +3583,9 @@ impl<F: RowCallbacks, P: Storage> SubscriberPlace<'_, F, P> {
 }
 
 impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
-    /// Tables of no rows, each holding at most the build's bound. On the lent policy tables made
-    /// so were lent no rows and refuse every declaration; [`SessionTables::lent`] makes the ones a
-    /// session holds.
+    /// Tables of no rows, each holding at most the build's bound. On the region policy tables made
+    /// so are placed no rows and refuse every declaration; a region's description
+    /// ([`SessionTables::places`]) places the ones a session holds.
     pub fn new() -> Self {
         Self::of(
             Default::default(),
@@ -3497,6 +3619,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             get_bounds: GetBounds::UNBOUND,
             get_due: 0,
             ended_gets: 0,
+            stale_answers: 0,
             #[cfg(feature = "storage-profile")]
             held: crate::reply_hold::HeldReplies::default(),
         }
@@ -4005,7 +4128,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// that key ([`RetractionKey::names`]): `None` for the id alone, and for a key retracted as
     /// it is announced, the declaration its row holds while that stands, the whole key otherwise.
     pub fn retraction_of(&self, key: &EntityKey<P::Key>) -> Option<RetractionKey> {
-        retraction_names(&self.keyexprs, key)
+        retraction_names(&self.keyexprs, key).1
     }
 
     /// The key `key` names as the session sends it: its whole text, named on the wire by the
@@ -4470,6 +4593,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// The row of the one table of entities `row` names, of the kind its table's name says, read
     /// by one lookup whichever kind it is: `None` for a row that stands no more, a row of another
     /// kind, and a table that holds no entity (the key expressions, the write filters).
+    // Out of line: each reader of an entity by its row inlined the kind check and the lookup.
+    #[inline(never)]
     fn entity_row(&self, row: DeclaredRow) -> Option<&Subscriber<F, P>> {
         let kind = row.table.listener()?;
         // A kind the tables keep no row of names none, read before the table is.
@@ -4485,7 +4610,10 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// undeclaration does ([`Self::undeclare_subscriber`] and its kin): one answer for every kind,
     /// what the caller drops a [`TakenRow`]. A liveliness subscriber's retraction is its
     /// Interest's Final, which names no key, so its answer names none. `None` where that kind's
-    /// undeclaration answers none, and for a row of a table that holds no entity.
+    /// undeclaration answers none, and for a row of a table that holds no entity. Out of line: an
+    /// entity's undeclaration and the session's end each take a row through it, and each carried
+    /// the answer's making again, field by field.
+    #[inline(never)]
     pub fn undeclare_row(
         &mut self,
         row: DeclaredRow,
@@ -5260,6 +5388,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             gate,
             mode,
             legs,
+            owed: Default::default(),
             deadline,
             end: GetEnd::Standing,
             told,
@@ -5449,12 +5578,19 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
 
     /// One leg of the standing get `handle` names has its Final, or will have none (its face is
     /// gone): what is left of the get. The last leg ends it answered; an ended get has no leg.
+    // Out of line: each end of a get's leg, by its answer, its timeout or its face, inlined it.
+    #[inline(never)]
     pub fn end_leg(&mut self, handle: PendingGetHandle) -> Option<LegEnded> {
+        self.end_legs(handle, 1)
+    }
+
+    /// [`Self::end_leg`] of `legs` legs at once: a group's members' Finals that its loss ends.
+    fn end_legs(&mut self, handle: PendingGetHandle, legs: u16) -> Option<LegEnded> {
         let row = self.kept_pending_gets_mut()?.get_mut(handle)?;
         if row.end != GetEnd::Standing {
             return None;
         }
-        row.legs = row.legs.saturating_sub(1);
+        row.legs = row.legs.saturating_sub(legs);
         if row.legs > 0 {
             return Some(LegEnded::Owed(row.legs));
         }
@@ -5463,6 +5599,141 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         self.ended_gets = self.ended_gets.saturating_add(1);
         self.raise_get_due(deadline);
         Some(LegEnded::Over)
+    }
+
+    /// A leg of the standing get `handle` names is asked of the face at place `at` of the
+    /// engine's face table, owing what `leg` says: its bit set in the get's row and its Finals
+    /// counted, less the asker's own leg where `takes_asker` (the get's last leg takes the
+    /// asker's count, so the asker ends nothing once it is held). Whether it was held: an ended or
+    /// retired get, a face asked already, a place past the row's column, or a count past
+    /// `u16::MAX` holds none and changes nothing.
+    pub fn owe_leg(
+        &mut self,
+        handle: PendingGetHandle,
+        at: usize,
+        leg: crate::get_legs::LegOwes,
+        takes_asker: bool,
+    ) -> bool {
+        use crate::get_legs::LegColumn;
+        let Some(row) = self
+            .kept_pending_gets_mut()
+            .and_then(|gets| gets.get_mut(handle))
+        else {
+            return false;
+        };
+        if row.end != GetEnd::Standing {
+            return false;
+        }
+        let mut owed = row.owed;
+        let Some(finals) = owed.owe(at, leg) else {
+            return false;
+        };
+        let Some(legs) = row
+            .legs
+            .checked_add(finals.saturating_sub(u16::from(takes_asker)))
+        else {
+            return false;
+        };
+        row.legs = legs;
+        row.owed = owed;
+        true
+    }
+
+    /// The leg [`Self::owe_leg`] held on the face at place `at` for the get `handle` names
+    /// went out to nobody: what it owed is taken back, which may end the get answered, as a leg
+    /// whose Final came would. What is left of the get, `None` for one that no longer stands or
+    /// holds no leg on that face.
+    pub fn unsent_leg(&mut self, handle: PendingGetHandle, at: usize) -> Option<LegEnded> {
+        use crate::get_legs::LegColumn;
+        let row = self.kept_pending_gets_mut()?.get_mut(handle)?;
+        if row.end != GetEnd::Standing {
+            return None;
+        }
+        match row.owed.take(at) {
+            0 => None,
+            owed => self.end_legs(handle, owed),
+        }
+    }
+
+    /// A Final of the get `handle` names came from the face at place `at`: one of its legs ends
+    /// when that face owes it one ([`crate::get_legs::LegColumn::answer`]), a group's member taking
+    /// one from its group's count. What is left of the get, `None` for a stray Final: of a face the
+    /// get was not asked of, or that owes it nothing more, or of a get no longer standing.
+    pub fn answer_leg(&mut self, handle: PendingGetHandle, at: usize) -> Option<LegEnded> {
+        use crate::get_legs::LegColumn;
+        let row = self.kept_pending_gets_mut()?.get_mut(handle)?;
+        if row.end != GetEnd::Standing || !row.owed.answer(at) {
+            return None;
+        }
+        self.end_legs(handle, 1)
+    }
+
+    /// The face at place `at` lost its link and sends no Final now: each standing get it owes
+    /// ends what it owed ([`crate::get_legs::LegColumn::take`]: a link's one leg, a group's own
+    /// count), the last ending a get answered, and no get keeps its bit, standing or ended.
+    pub fn lose_face_legs(&mut self, at: usize) {
+        use crate::get_legs::LegColumn;
+        let mut cursor = 0;
+        while let Some((handle, _)) = self
+            .kept_pending_gets()
+            .and_then(|gets| gets.next_from(&mut cursor))
+        {
+            let Some(row) = self
+                .kept_pending_gets_mut()
+                .and_then(|gets| gets.get_mut(handle))
+            else {
+                continue;
+            };
+            let owed = row.owed.take(at);
+            if owed > 0 && row.end == GetEnd::Standing {
+                let _ = self.end_legs(handle, owed);
+            }
+        }
+    }
+
+    /// The face at place `at` left the session, its loss having ended its legs: no get keeps its
+    /// bit, so the face that takes the place next is owed nothing of them.
+    pub fn forget_face_legs(&mut self, at: usize) {
+        use crate::get_legs::LegColumn;
+        if let Some(gets) = self.kept_pending_gets_mut() {
+            for (_, row) in gets.iter_mut() {
+                let _ = row.owed.take(at);
+            }
+        }
+    }
+
+    /// The pending liveliness snapshot the Interest id `id` names ([`snapshot_interest_of`]):
+    /// its slot read from the low bits, and the generation bits above them compared with the
+    /// generation of the get that slot holds. [`NotPending::Stale`] for an id of the snapshots'
+    /// range that names no snapshot pending now (its get retired, or its slot held by a later get
+    /// or a query), [`NotPending::NotOurs`] for an id below that range, which no snapshot of the
+    /// session is asked under.
+    pub fn snapshot_get(&self, id: InterestId) -> Result<PendingGetHandle, NotPending> {
+        if id & SNAPSHOT_INTERESTS == 0 {
+            return Err(NotPending::NotOurs);
+        }
+        let slot = (id & SNAPSHOT_SLOT_MASK) as usize;
+        let generation = (id >> SNAPSHOT_SLOT_BITS) & SNAPSHOT_GENERATION_MASK;
+        let place = slot.checked_sub(1).ok_or(NotPending::Stale)?;
+        let mut cursor = place;
+        let (handle, row) = self
+            .kept_pending_gets()
+            .and_then(|gets| gets.next_from(&mut cursor))
+            .ok_or(NotPending::Stale)?;
+        let named = handle.place() == place
+            && snapshot_generation_bits(handle) == generation
+            && row.is_of(GetKind::Snapshot);
+        named.then_some(handle).ok_or(NotPending::Stale)
+    }
+
+    /// An answer named a snapshot no longer pending ([`NotPending::Stale`]) and was dropped.
+    pub fn count_stale_answer(&mut self) {
+        self.stale_answers = self.stale_answers.saturating_add(1);
+    }
+
+    /// How many answers named a snapshot no longer pending, and were dropped.
+    pub fn stale_answers(&self) -> u16 {
+        self.stale_answers
     }
 
     /// The standing get `handle` names timed out, whatever its legs still owe: it takes no reply
@@ -6090,53 +6361,6 @@ impl<F: RowCallbacks, P: Storage> fmt::Debug for SessionTables<F, P> {
     }
 }
 
-impl<F: RowCallbacks> SessionTables<F, Lent> {
-    /// The description of tables of the lent policy, the region's of the same tables: the lines
-    /// [`Self::lent`] lends and [`Self::arena_bytes`] counts, from the tables' start.
-    const LINES: RegionLines<SESSION_TABLE_LINES> = Self::places(0, 0);
-
-    /// Tables of no rows and no key arena, each refusing what is asked of it until a walk of a
-    /// description that holds their lines ([`Self::lent`]'s, or one of what holds the tables) lends
-    /// them their rows where they lie. A table whose rows are lent at the open remembers no key:
-    /// each slot of the cache would be rows of its own, which only the arena could give it.
-    pub fn rowless() -> Self {
-        Self::of(LentKeys::default(), MatchMemo::new(0))
-    }
-
-    /// The tables of a session, `rows` of each lent from `arena` in the order of their description
-    /// ([`SessionTables::places`]), their keys kept in `keys`, the session's key arena, and each
-    /// held to its rows. Refused past the build's bound of a table or past what the arena has left.
-    pub fn lent(arena: &mut Arena, keys: KeySpace, rows: &TableRows) -> Result<Self, LendRefused> {
-        let mut tables = Self::rowless();
-        // Lent whole and given up whole: a refused table leaves the ones after it rowless, and
-        // the set goes at once, not one table at a time behind each refusal.
-        let mut lend = TableLender::new(arena);
-        // SAFETY: the description is this type's: each line names a sequence of `tables`, which
-        // holds no value, and states the bytes of its rows (`SeqPlace::of`), and its key line the
-        // tables' handle, which holds no key; `tables` is reached by nothing else during the call,
-        // and `keys` is the session's, which outlives them.
-        unsafe {
-            crate::key_arena::lend_region(
-                core::ptr::NonNull::from(&mut tables).cast::<u8>(),
-                keys,
-                &Self::LINES,
-                &Self::row_counts(rows),
-                &mut lend,
-            );
-        }
-        lend.finish()?;
-        tables.limit_to(rows);
-        Ok(tables)
-    }
-
-    /// The bytes [`Self::lent`] takes of an arena for `rows`: its description's lines summed. `None`
-    /// past the address space. A const fn, so a build whose limits are fixed lays its session's
-    /// arena out when it compiles.
-    pub const fn arena_bytes(rows: &TableRows) -> Option<usize> {
-        seq_bytes(Self::LINES.seq_lines(), &Self::row_counts(rows))
-    }
-}
-
 #[cfg(feature = "alloc")]
 impl<F: RowCallbacks> SessionTables<F, crate::bounded::OnUse> {
     /// The tables of a session, each of at most the rows `rows` gives it, under the build's bound,
@@ -6174,6 +6398,7 @@ impl<F: RowCallbacks> SessionTables<F, crate::bounded::OnUse> {
             get_bounds: GetBounds::of(rows),
             get_due: 0,
             ended_gets: 0,
+            stale_answers: 0,
             held: crate::reply_hold::HeldReplies::counted(rows.held_replies),
         }
     }
@@ -6244,8 +6469,7 @@ impl<F: RowCallbacks, P: LaidOut> SessionTables<F, P> {
     /// `rows`: a line for each column of each table the build keeps and one for the held replies,
     /// each lent the count of [`TableRows`] that holds it, and the tables' handle to the region's
     /// key arena. What [`place_region`](crate::key_arena::place_region) reads to make a region's
-    /// zeroed tables a session's, and what the lent policy's open lends and counts
-    /// ([`SessionTables::lent`]).
+    /// zeroed tables a session's.
     pub const fn places(at: usize, rows: usize) -> RegionLines<SESSION_TABLE_LINES> {
         // The one table of entities is lent the rows of every kind the tables keep, and a
         // subscriber's alone where they keep no other kind.
@@ -6948,4 +7172,4 @@ impl<F: RowCallbacks, P: Storage> crate::declare::liveliness_subscriber::LocalLi
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

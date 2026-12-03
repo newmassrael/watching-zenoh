@@ -46,7 +46,7 @@ use super::{SerialDevice, SerialOpen};
 use crate::ip_link::{PlacesLink, SerialKind};
 use crate::link_cells::{CellRc, CellSource, CountKind, OneTask};
 use crate::link_storage::{
-    BufferSource, RxBuffer, RxOf, RxStore, TxBuffer, TxLender, TxOf, TxStore,
+    BufferSource, RxOf, RxRegion, RxStore, TxLender, TxOf, TxRegion, TxStore,
 };
 use crate::session_drive::{
     LinkListener, LinkOpenError, ListenerBeside, Locator, OpenedLink, PendingDial, SerialLine,
@@ -89,8 +89,8 @@ const fn payload_bound(capacity: usize) -> usize {
 /// written by the next step, and the wire buffer takes no other frame until it is.
 pub struct SerialDriver<
     D: SerialDevice,
-    B: RxStore = RxBuffer,
-    T: TxStore = TxBuffer,
+    B: RxStore = RxRegion,
+    T: TxStore = TxRegion,
     M: CountKind = OneTask,
 > {
     line: LineLease<D, M>,
@@ -281,7 +281,7 @@ impl<D: SerialDevice, B: RxStore, T: TxStore, M: CountKind> SerialDriver<D, B, T
         self.filled.set(filled);
         // Nothing of the link's own is left in a pooled buffer: it goes back for any link to read
         // into.
-        if B::POOLED && filled == 0 {
+        if rx.pooled() && filled == 0 {
             rx.idle();
         }
         handed
@@ -1251,6 +1251,44 @@ mod tests {
             self.inbox.borrow_mut().clear();
             Ok(())
         }
+    }
+
+    /// A line that names its input's handle and nothing more.
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    struct NamedLine;
+
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    impl SerialDevice for NamedLine {
+        type Error = ();
+
+        fn write(&self, bytes: &[u8]) -> Result<usize, ()> {
+            Ok(bytes.len())
+        }
+
+        fn wait_readable(&self, _timeout_ms: c_int) {}
+
+        fn try_read(&self, _buf: &mut [u8]) -> Result<Option<usize>, ()> {
+            Ok(None)
+        }
+
+        fn discard_queued(&self) -> Result<(), ()> {
+            Ok(())
+        }
+
+        fn input_wait(&self) -> Option<crate::session_drive::WaitOn> {
+            Some(crate::session_drive::WaitOn::Socket(5))
+        }
+    }
+
+    /// A line that names only its input's handle names its room by the same handle. Turned red
+    /// by a provided `SerialDevice::room_wait` that names nothing.
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    #[test]
+    fn a_line_that_names_its_input_names_its_room_by_the_same_handle() {
+        assert_eq!(
+            NamedLine.room_wait(),
+            Some(crate::session_drive::WaitOn::Socket(5))
+        );
     }
 
     /// The opener of the test: every line it opens is the one line, whose far end the test is.

@@ -475,8 +475,14 @@ impl<Q: Storage> SubscriberPeer<Q> {
             link_peer: None,
             #[cfg(feature = "alloc")]
             hints: Some(Default::default()),
+            // The payload and the attachment are the link's, lent for the call: none is a shared
+            // value a keeper could take a reference to.
             #[cfg(feature = "alloc")]
-            source: None,
+            payload_shared: None,
+            #[cfg(feature = "alloc")]
+            attachment_shared: None,
+            #[cfg(feature = "pubsub-ts-stack")]
+            ts_stack: None,
         };
         // R231 -- the self-echo rule of `dispatch_push`, on the same fields: a
         // wire-arrived sample whose source names this session is not fired.
@@ -1393,6 +1399,7 @@ mod tests {
         type LivelinessPresence = crate::session_tables::Present;
         type FilterPresence = crate::session_tables::Present;
         type GetPresence = crate::session_tables::Present;
+        type GetLegs = crate::get_legs::OwedLegs<1, 2>;
     }
 
     #[cfg(not(feature = "key-set-closed"))]

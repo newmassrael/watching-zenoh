@@ -70,6 +70,11 @@ advanced-publisher = [
 # What keeps an entity's name declared is a count the port defines (`wz-capi-port`'s `Kept`), so
 # a host that lodges its names in places of its own takes no memory for them.
 advanced-subscriber = ["dep:wz-capi-port"]
+# The machine hands its samples and holes to callbacks it holds itself (`State::new`), for a
+# host that walks it with no engine's column: the tokio runtime's subscriber, which forwards here.
+# A build of the engine's host alone (`engine-host`) stages through the column and links neither;
+# a build without `engine-host` has no other outlet and keeps this one whatever it names.
+callback-outlet = ["advanced-subscriber"]
 advanced-recovery = ["advanced-subscriber", "dep:hashbrown", "dep:foldhash"]
 advanced-history = ["advanced-recovery"]
 # The sweep of the sources a recovering subscriber met (upstream's `gc_task`): every retention
@@ -94,6 +99,8 @@ engine-host = [
     "wz-capi-port/liveliness",
     # The sample-miss listeners, rows of the engine's listener rows owned by the subscription.
     "wz-capi-port/ext-listeners",
+    # The side subscriptions, routed through the subscription's column.
+    "wz-capi-port/column-sides",
     "wz-capi-port/key-anchors",
     "wz-capi-port/owned-key-rests",
     "wz-session-core/query-get",

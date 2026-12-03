@@ -150,6 +150,9 @@ wz = { path = "../wz", default-features = false, features = [
 wz-session-core = { path = "../wz-session-core", default-features = false, features = [
     "no_std",
     "session-multicast",
+    # The loop answers a member's Interest through the observer's staging, which the transport
+    # alone does not bring: the facade's lwip funnel names it as well.
+    "interest-answer",
     "codec-join",
     "codec-frame",
     "codec-close",

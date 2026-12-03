@@ -81,6 +81,10 @@ compile_error!(
 
 pub mod cs;
 pub mod sync;
+// The lockset check of a debug build on `std`'s thread-locals over the values a runtime lends with
+// no lock of their own. Documented in its own `//!`.
+#[cfg(all(debug_assertions, feature = "std"))]
+mod lockset;
 
 // R311bb — Arc + AtomicBool/U64 polyfill via portable-atomic{,-util}
 // for thumbv6m (Cortex-M0+). Crate-private: call sites import via
@@ -217,6 +221,16 @@ pub mod udp_link;
 #[cfg(feature = "session-unicast")]
 pub mod link_storage;
 
+// The one form of a link's receive and outbound memory and the book of its slots, which the stores
+// above lend.
+#[cfg(feature = "session-unicast")]
+pub mod link_region;
+
+// A platform's socket held by value beside the table of its type's calls: the one form of a socket
+// a link is written over.
+#[cfg(feature = "session-unicast")]
+pub mod erased_socket;
+
 // The cells a session's links' drivers live in, each named by counted handles as an `Rc` would
 // name it, lent from the session's arena: a link taken after the open takes no memory of the heap.
 #[cfg(all(feature = "session-unicast", not(feature = "session-slot")))]
@@ -320,6 +334,10 @@ pub mod gates;
     not(feature = "session-slot")
 ))]
 pub mod owned_session;
+// The gates a program reads its held sessions through, in a table the runtime owns. Documented
+// in its own `//!`.
+#[cfg(all(feature = "held-sessions", not(feature = "session-slot")))]
+pub mod held_gates;
 
 // The multicast group session's seam to the network stack, the twin of
 // `session_drive::SessionDatagramLink`. The trait carries no dependency and no

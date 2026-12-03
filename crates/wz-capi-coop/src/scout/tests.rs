@@ -18,12 +18,13 @@ use wz_runtime_posix::net::PosixUdpSocket;
 use wz_runtime_posix::scouting::ScoutMember;
 use wz_runtime_posix::PosixClock;
 use wz_session_core::caps;
+use wz_session_core::ext_admit::ScoutingExtRule;
 #[cfg(feature = "scout-rx-verdicts")]
 use wz_session_core::scout_initiator::ScoutRxIgnored;
-use wz_session_core::scouting_host::{
-    decode_scouted_hello, HelloRow, HelloTable, LentTable, LentWindowState, ScoutWindow,
-    ScoutWindowPlace, SharedWindowState, WindowHolding,
-};
+use wz_session_core::scouting_host::decode_scouted_hello;
+use wz_session_core::scouting_host::hello_list::HelloList;
+use wz_session_core::scouting_host::hello_table::{hello_wire_bytes, HelloSummary, HelloTable};
+use wz_session_core::scouting_host::window::{HelloRecord, ScoutWindow};
 
 use super::*;
 
@@ -54,6 +55,31 @@ impl ClockSource for FrozenClock {
 /// own on a stack.
 fn table() -> Box<HelloTable> {
     Box::new(HelloTable::new())
+}
+
+/// One window over `members` on `clock`, recording in a list, as the host's loop runs it.
+fn run_window<S: ReadableAmong, C: ClockSource>(
+    clock: &C,
+    members: ScoutMembers<S>,
+    params: ScoutParams,
+) -> (ScoutWindow, HelloList) {
+    let mut window = ScoutWindow::new(params);
+    let mut list = HelloList::new();
+    // The most a single datagram can carry over UDP.
+    let mut buffer = vec![0u8; 65_507];
+    window.run(&mut HostIo { members, clock }, &mut list, &mut buffer);
+    (window, list)
+}
+
+/// What a recorded Hello says, and the locators it lends, read as a delivery reads them.
+fn read(hello: TableHello<'_>) -> (HelloSummary<'_>, Vec<String>) {
+    let mut views = [""; caps::SCOUT_HELLO_LOCATORS];
+    let summary = hello.read(&mut views).expect("a recorded Hello reads");
+    let locators = views[..summary.kept]
+        .iter()
+        .map(|view| view.to_string())
+        .collect();
+    (summary, locators)
 }
 
 /// A window to `at` asking for `WHAT`, naming `zid`, open for `budget_ms`.
@@ -189,10 +215,10 @@ fn a_survey_collects_every_answer_for_its_whole_budget() {
     ]);
     let members = ScoutMembers::asking([asking(responder.at)]);
     let before = PosixClock.now_us();
-    let actions = run_window(&PosixClock, members, params(300, false));
+    let (_, list) = run_window(&PosixClock, members, params(300, false));
     let after = PosixClock.now_us();
 
-    let hellos = actions.scouted_hellos();
+    let hellos = list.hellos();
     assert_eq!(
         hellos.iter().map(|h| h.zid[0]).collect::<Vec<_>>(),
         [0x11, 0x22],
@@ -219,19 +245,12 @@ fn a_lookup_ends_at_the_first_answer() {
         hello_datagram(0, &[0x22; 4], &["tcp/10.0.0.2:7447"]),
     ]);
     let members = ScoutMembers::asking([asking(responder.at)]);
-    let actions = run_window(&PosixClock, members, params(5_000, true));
+    let (_, list) = run_window(&PosixClock, members, params(5_000, true));
 
-    assert_eq!(
-        actions.discovered_locator().as_deref(),
-        Some("tcp/10.0.0.1:7447")
-    );
+    assert_eq!(list.discovered_locator(), Some("tcp/10.0.0.1:7447"));
     // The second Hello came in the same answer as the first: a window that went on to its
     // deadline would have recorded it.
-    assert_eq!(
-        actions.scouted_hellos().len(),
-        1,
-        "the window stopped at the first"
-    );
+    assert_eq!(list.hellos().len(), 1, "the window stopped at the first");
 }
 
 /// The window over one datagram socket of a stack (`scout_datagram`, zenoh-pico's on a platform with
@@ -251,8 +270,9 @@ fn the_window_over_one_datagram_socket_finds_who_answers() {
         &mut [0u8; 2048],
     )
     .expect("the responder answered");
+    let (first, locators) = read(first);
     assert_eq!(first.zid[0], 0x11);
-    assert_eq!(first.locators().collect::<Vec<_>>(), ["udp/10.0.0.1:7447"]);
+    assert_eq!(locators, ["udp/10.0.0.1:7447"]);
 
     let mut seen = Vec::new();
     let delivered = crate::scout_datagram::run_scout::<PosixUdpSocket, _>(
@@ -260,7 +280,7 @@ fn the_window_over_one_datagram_socket_finds_who_answers() {
         ask(responder.at, Some([0xAA, 0xBB].into()), 300),
         &mut table(),
         &mut [0u8; 2048],
-        |hello| seen.push(hello.zid[0]),
+        |hello| seen.push(read(hello).0.zid[0]),
     );
     assert_eq!(delivered, 2);
     assert_eq!(seen, [0x22, 0x11], "after the window, last responder first");
@@ -292,7 +312,7 @@ fn a_window_reads_past_a_hellos_mandatory_extension_only_where_its_host_asks() {
             },
             &mut table(),
             &mut [0u8; 2048],
-            |hello| seen.push(hello.zid[0]),
+            |hello| seen.push(read(hello).0.zid[0]),
         );
         let taken: &[u8] = if chains == ScoutingExtRule::ReadPast {
             &[0x22, 0x11]
@@ -321,8 +341,9 @@ fn the_window_over_one_datagram_socket_asks_an_ipv6_responder() {
         &mut [0u8; 2048],
     )
     .expect("the IPv6 responder answered");
+    let (first, locators) = read(first);
     assert_eq!(first.zid[0], 0x66);
-    assert_eq!(first.locators().collect::<Vec<_>>(), ["tcp/[::1]:7447"]);
+    assert_eq!(locators, ["tcp/[::1]:7447"]);
     assert_eq!(responder.scouts(), 1);
 }
 
@@ -346,11 +367,11 @@ fn a_window_nobody_answers_ends_empty_at_its_deadline() {
     let responder = Responder::start(Vec::new());
     let members = ScoutMembers::asking([asking(responder.at)]);
     let before = PosixClock.now_us();
-    let actions = run_window(&PosixClock, members, params(200, false));
+    let (_, list) = run_window(&PosixClock, members, params(200, false));
     let after = PosixClock.now_us();
 
-    assert!(actions.scouted_hellos().is_empty());
-    assert_eq!(actions.discovered_locator(), None);
+    assert!(list.hellos().is_empty());
+    assert_eq!(list.discovered_locator(), None);
     assert_eq!(responder.scouts(), 1);
     assert!(
         ran_to_its_deadline(before, after, 200),
@@ -365,31 +386,30 @@ fn a_window_nobody_answers_ends_empty_at_its_deadline() {
 #[test]
 fn a_datagram_that_is_not_an_answer_is_named_and_the_window_goes_on() {
     // The Scout the window itself sends, as a host that loops its multicast back hears it.
-    let own_scout =
-        ScoutWindow::<SharedWindowState<CoopRuntime<PosixClock>>>::new(params(3_000, true))
-            .open()
-            .expect("a window opens with a Scout")
-            .to_vec();
+    let own_scout = ScoutWindow::new(params(3_000, true))
+        .open()
+        .expect("a window opens with a Scout")
+        .to_vec();
     let truncated = vec![0x22, 0x09];
     let locatorless = hello_datagram(0, &[0x33; 4], &[]);
     let answer = hello_datagram(0, &[0x44; 4], &["tcp/10.0.0.4:7447"]);
     let responder = Responder::start(vec![own_scout, truncated, locatorless, answer]);
     let members = ScoutMembers::asking([asking(responder.at)]);
-    let actions = run_window(&PosixClock, members, params(3_000, true));
+    let (window, list) = run_window(&PosixClock, members, params(3_000, true));
 
     assert_eq!(
-        actions.discovered_locator().as_deref(),
+        list.discovered_locator(),
         Some("tcp/10.0.0.4:7447"),
         "the window went past all three and took the real answer"
     );
     assert_eq!(
-        actions.ignored_counts().total(),
+        window.ignored_counts().total(),
         3,
         "each datagram not taken is counted once, with or without its verdict"
     );
     #[cfg(feature = "scout-rx-verdicts")]
     {
-        let ignored = actions.ignored_datagrams();
+        let ignored = list.ignored();
         assert!(
             ignored.contains(&ScoutRxIgnored::SelfEcho),
             "our own Scout: {ignored:?}"
@@ -403,11 +423,7 @@ fn a_datagram_that_is_not_an_answer_is_named_and_the_window_goes_on() {
             "the Hello with no address: {ignored:?}"
         );
     }
-    assert_eq!(
-        actions.scouted_hellos().len(),
-        1,
-        "only the answer was recorded"
-    );
+    assert_eq!(list.hellos().len(), 1, "only the answer was recorded");
 }
 
 /// The Scout counts as sent when ONE ask member sent it, and a member that cannot send does not
@@ -418,12 +434,9 @@ fn a_dead_ask_member_does_not_end_the_window() {
     // A member whose peer is an address nothing can be sent to from an IPv4 socket.
     let dead = asking(SocketAddr::from(([0, 0, 0, 0], 0)));
     let members = ScoutMembers::asking([dead, asking(responder.at)]);
-    let actions = run_window(&PosixClock, members, params(3_000, true));
+    let (_, list) = run_window(&PosixClock, members, params(3_000, true));
 
-    assert_eq!(
-        actions.discovered_locator().as_deref(),
-        Some("tcp/10.0.0.5:7447")
-    );
+    assert_eq!(list.discovered_locator(), Some("tcp/10.0.0.5:7447"));
 }
 
 /// With no ask member the group socket asks, the floor a host whose interface enumeration fails
@@ -439,11 +452,8 @@ fn the_group_socket_asks_when_nothing_else_can() {
         1,
         "the group socket asks because there is no ask socket"
     );
-    let actions = run_window(&PosixClock, members, params(3_000, true));
-    assert_eq!(
-        actions.discovered_locator().as_deref(),
-        Some("tcp/10.0.0.6:7447")
-    );
+    let (_, list) = run_window(&PosixClock, members, params(3_000, true));
+    assert_eq!(list.discovered_locator(), Some("tcp/10.0.0.6:7447"));
 }
 
 /// With no member at all there is no window, and it ends at once with nothing: on a clock that
@@ -458,7 +468,8 @@ fn no_member_is_no_window() {
             ScoutMembers::<PosixUdpSocket>::asking(Vec::new()),
             params(5_000, false),
         )
-        .scouted_hellos()
+        .1
+        .hellos()
         .is_empty()
     });
     let deadline = Instant::now() + STALL;
@@ -514,12 +525,11 @@ fn the_public_window_finds_nothing_on_a_group_nobody_answers() {
     .is_none());
 }
 
-/// The Rust preset's window keeps zenoh's collection: it records every Hello, past the rows a lent
-/// table has, each with its locators. A window over a lent table records `MAX_SCOUT_HELLOS` and
-/// counts the rest. Turned red by a bound on the collection, or a lent table that grows past its
-/// rows.
+/// The Rust preset's window keeps zenoh's collection: it records every Hello, past what a table
+/// holds, each with its locators. A window recording in a table records `MAX_SCOUT_HELLOS` and
+/// counts the rest. Turned red by a bound on the collection, or a table that grows past its count.
 #[test]
-fn the_collection_has_no_bound_and_a_lent_table_counts_past_its_rows() {
+fn the_collection_has_no_bound_and_a_table_counts_past_its_count() {
     let past = caps::MAX_SCOUT_HELLOS + 2;
     let hellos: Vec<Vec<u8>> = (1..=past)
         .map(|zid| hello_datagram(1, &[zid as u8], &["tcp/10.0.0.1:7447"]))
@@ -530,96 +540,58 @@ fn the_collection_has_no_bound_and_a_lent_table_counts_past_its_rows() {
         timeout_ms: 1_000,
         exit_on_first: false,
     };
-    fn pump<H: WindowHolding>(window: &mut ScoutWindow<H>, hellos: &[Vec<u8>]) {
+    let pump = |record: &mut dyn HelloRecord| {
+        let mut window = ScoutWindow::new(params.clone());
         assert!(window.open().is_some());
         window.sent(0, true);
-        for datagram in hellos {
-            window.datagram(datagram);
+        for datagram in &hellos {
+            window.datagram(record, datagram);
         }
-    }
+    };
 
-    let mut collected =
-        ScoutWindow::<SharedWindowState<CoopRuntime<PosixClock>>>::new(params.clone());
-    pump(&mut collected, &hellos);
-    let all = collected.actions().scouted_hellos();
+    let mut collected = HelloList::new();
+    pump(&mut collected);
+    let all = collected.hellos();
     assert_eq!(all.len(), past, "the collection records every Hello");
     assert_eq!(all[past - 1].locators, ["tcp/10.0.0.1:7447"]);
 
-    let mut lent = table();
-    {
-        let mut place = ScoutWindowPlace::<LentWindowState<CoopRuntime<PosixClock>>>::empty();
-        // SAFETY: `lent` outlives the place, dropped at the end of this block, and nothing else
-        // reaches it meanwhile.
-        let window = unsafe { place.build_over(params, &mut lent, false, ScoutingExtRule::Refuse) };
-        pump(window, &hellos);
-        assert_eq!(window.actions().hellos_refused(), 2);
-    }
-    assert_eq!(lent.len(), caps::MAX_SCOUT_HELLOS);
-    assert_eq!(lent.refused(), 2);
-    assert_eq!(lent.first().map(|row| row.zid[0]), Some(1));
+    let mut kept = table();
+    pump(&mut *kept);
+    assert_eq!(kept.len(), caps::MAX_SCOUT_HELLOS);
+    assert_eq!(kept.refused(), 2);
+    assert_eq!(kept.first().map(|hello| read(hello).0.zid[0]), Some(1));
 }
 
-/// A window's state holds no table, so neither its actions nor the place the window is built in
-/// carries the table's rows on a stack: the table is its holder's, lent by pointer. Turned red by a
-/// table, or one of its rows, moved into the window's state.
+/// A window holds no table and no buffer: what it records and reads into are its host's, lent
+/// to each call, so the window a host keeps on a stack is smaller than one Hello's record. Turned
+/// red by a table, or a row of one, moved into the window.
 #[test]
-fn a_windows_state_holds_no_table() {
-    let actions = core::mem::size_of::<LentWindowState<CoopRuntime<PosixClock>>>();
-    let row = core::mem::size_of::<HelloRow>();
+fn a_window_holds_no_table() {
+    let window = core::mem::size_of::<ScoutWindow>();
+    let record = hello_wire_bytes(caps::SCOUT_HELLO_LOCATORS, caps::MAX_LOCATOR_LEN);
     assert!(
-        actions < row,
-        "the actions ({actions} bytes) are smaller than one row ({row} bytes)"
-    );
-    assert!(
-        core::mem::size_of::<HelloTable>() > caps::MAX_SCOUT_HELLOS * row,
-        "CONTROL: the table holds its rows inline"
+        window < record,
+        "the window ({window} B) is smaller than one Hello's record ({record} B)"
     );
 }
 
-/// A window built over a lent table in its place holds its state there: its record is the
-/// table's pointer and owns nothing it would drop, it opens to the Scout a window by value opens,
-/// counts each verdict of the datagrams it drops, records its answer in the table and reads what it
-/// discovered from the table's rows. Turned red by a lent record that grows a collection, a
-/// counter of its own or a shared state, or by a window over a lent table that records elsewhere.
+/// A window over a table counts each verdict of the datagrams it drops, records its answer in the
+/// table, and the table's first Hello is what it discovered. Turned red by a window over a table
+/// that records elsewhere, or counts a datagram twice.
 #[test]
-fn a_window_over_a_lent_table_holds_its_state_in_its_place() {
-    assert!(
-        !core::mem::needs_drop::<LentTable>(),
-        "the lent record owns nothing it would drop: no list, no string, no `Arc`"
-    );
-    assert_eq!(
-        core::mem::size_of::<LentTable>(),
-        core::mem::size_of::<usize>(),
-        "the lent record is the table's pointer"
-    );
-    let mut by_value =
-        ScoutWindow::<SharedWindowState<CoopRuntime<PosixClock>>>::new(params(1_000, false));
-    assert_eq!(
-        Arc::strong_count(by_value.shared_actions()),
-        2,
-        "CONTROL: a window by value shares its state with its machine"
-    );
-    let mut lent = table();
-    let mut place = ScoutWindowPlace::<LentWindowState<CoopRuntime<PosixClock>>>::empty();
-    // SAFETY: `lent` outlives the place, nothing else reaches it meanwhile, and the window is
-    // pumped where the place holds it.
-    let window = unsafe {
-        place.build_over(
-            params(1_000, false),
-            &mut lent,
-            cfg!(feature = "scout-rx-verdicts"),
-            ScoutingExtRule::Refuse,
-        )
-    };
+fn a_window_over_a_table_records_in_it() {
+    let mut kept = table();
+    let mut window = ScoutWindow::new(params(1_000, false));
     let scout = window.open().expect("a window opens with a Scout");
-    assert_eq!(Some(scout), by_value.open(), "the same Scout either way");
     window.sent(0, true);
     // Its own Scout looped back, a Hello cut short, and an answer.
-    window.datagram(&scout);
-    window.datagram(&[0x22, 0x09]);
-    window.datagram(&hello_datagram(1, &[0x44; 4], &["tcp/10.0.0.4:7447"]));
-    let actions = window.actions();
-    let counts = actions.ignored_counts();
+    window.datagram(&mut *kept, &scout);
+    window.datagram(&mut *kept, &[0x22, 0x09]);
+    window.datagram(
+        &mut *kept,
+        &hello_datagram(1, &[0x44; 4], &["tcp/10.0.0.4:7447"]),
+    );
+    let counts = window.ignored_counts();
     #[cfg(feature = "scout-rx-verdicts")]
     assert_eq!((counts.self_echo, counts.undecodable), (1, 1));
     assert_eq!(
@@ -627,46 +599,28 @@ fn a_window_over_a_lent_table_holds_its_state_in_its_place() {
         2,
         "every datagram not taken is counted once"
     );
-    assert_eq!(
-        actions.discovered_locator().as_deref(),
-        Some("tcp/10.0.0.4:7447"),
-        "what it discovered is the table's first row with a locator"
-    );
-    assert_eq!(actions.hellos_refused(), 0);
-    drop(place);
-    assert_eq!(
-        lent.len(),
-        1,
-        "the answer is recorded in the table it was lent"
-    );
-    assert_eq!(lent.first().map(|row| row.zid[0]), Some(0x44));
+    assert_eq!((kept.len(), kept.refused()), (1, 0));
+    let (first, locators) = read(kept.first().expect("the answer is recorded"));
+    assert_eq!(first.zid[0], 0x44);
+    assert_eq!(locators, ["tcp/10.0.0.4:7447"]);
 }
 
-/// A window over a lent table reads a datagram it does not take for its verdict only when its host
+/// A window over a table reads a datagram it does not take for its verdict only when its host
 /// asks (the session's `scout-rx-verdicts` policy): off, as zenoh-pico's one error, its own Scout
 /// looped back and a Hello cut short are counted in one count and under no verdict; on, each under
-/// its own. Turned red by a window that reads verdicts whatever `build_over` was told, or never.
+/// its own. Turned red by a window that reads verdicts whatever `read_verdicts` was told, or never.
 #[cfg(feature = "scout-rx-verdicts")]
 #[test]
 fn a_window_reads_verdicts_only_where_its_host_asks() {
     for verdicts in [false, true] {
-        let mut lent = table();
-        let mut place = ScoutWindowPlace::<LentWindowState<CoopRuntime<PosixClock>>>::empty();
-        // SAFETY: `lent` outlives the place, nothing else reaches it meanwhile, and the window is
-        // pumped where the place holds it.
-        let window = unsafe {
-            place.build_over(
-                params(1_000, false),
-                &mut lent,
-                verdicts,
-                ScoutingExtRule::Refuse,
-            )
-        };
+        let mut kept = table();
+        let mut window = ScoutWindow::new(params(1_000, false));
+        window.read_verdicts(verdicts);
         let scout = window.open().expect("a window opens with a Scout");
         window.sent(0, true);
-        window.datagram(&scout);
-        window.datagram(&[0x22, 0x09]);
-        let counts = window.actions().ignored_counts();
+        window.datagram(&mut *kept, &scout);
+        window.datagram(&mut *kept, &[0x22, 0x09]);
+        let counts = window.ignored_counts();
         assert_eq!(
             counts.total(),
             2,
@@ -703,5 +657,5 @@ fn the_window_reads_into_the_buffer_its_caller_lends() {
         &mut [0u8; 2048],
     )
     .expect("CONTROL: a buffer of the batch reads the whole Hello");
-    assert_eq!(whole.zid[0], 0x55);
+    assert_eq!(read(whole).0.zid[0], 0x55);
 }

@@ -18,9 +18,12 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4.10"
 wz-fuzz-ingress-common = { path = "../ingress-common" }
+# The runtime's critical sections in a program of one thread, as a host test binary takes them:
+# critical-section's std implementation.
+critical-section = { version = "1", features = ["std"] }
 wz-runtime-coop = { path = "../../wz-runtime-coop", default-features = false, features = [
     "alloc",
-    "host-lock",
+    "held-sessions",
     "session-unicast",
     "session-unicast-open",
     "codec-frame",

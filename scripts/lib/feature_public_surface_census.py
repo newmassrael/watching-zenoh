@@ -457,7 +457,7 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "the plan of a session's arena read row by row, `PlanFrom::Config` and `CoopEngine::open` "
         "with the opens beside it, the plan laid out from the config at the open, which the "
         "crate's own tests run whatever it says (`tests::arena` and every engine test) and the "
-        "pico ABI's `peer` and `config-policy` builds open through; `raweth` gates the "
+        "pico ABI's `config-limits` and `config-document` builds open through; `raweth` gates the "
         "`raweth_group` re-export of the runtime's joiner of `reth/` groups, which the pico "
         "ABI's `raweth-transport` wraps the host's groups in and the runtime's own "
         "`raweth_group` unit tests run; `advanced-cache` gates `SessionRows::cache_bytes`, the "
@@ -474,15 +474,27 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "sessions when they are compiled (`session::preset_shapes`), and which the crate's own "
         "`tests::arena` holds to the shape of the config each stands for "
         "(`a_listeners_shape_is_the_shape_of_its_config`, "
-        "`a_group_members_shape_is_the_shape_of_its_config`)",
+        "`a_group_members_shape_is_the_shape_of_its_config`); `queryable` gates "
+        "`CoopEngine::history_queryables`, `share_history_queryables` and the refusal "
+        "`HistoryShareRefused`, the share of the rows an open kept for the history caches' "
+        "queryables, which the pico ABI's history-queryables door states and the crate's own "
+        "`a_history_cache_takes_a_kept_row_and_then_the_common_one` runs; `key-set-closed` "
+        "gates `CoopEngine::hold_key_set`, the closed key set an assembled engine holds before "
+        "its open, which the pico ABI's `zext_config_key_set` hands it and `tests::key_set` "
+        "runs; `link-peer` gates `LINK_PEER_CARRIED`, whether the engine's messages name the "
+        "node at the far end of their link, which the pico ABI's link-peer doors read and "
+        "`tests::link_peer` asserts",
         frozenset(
             {
                 "advanced-cache",
                 "app-transport",
                 "group",
                 "group-host",
+                "key-set-closed",
+                "link-peer",
                 "listen",
                 "query",
+                "queryable",
                 "raweth",
                 "resource-snapshot",
                 "runtime-plan",
@@ -521,7 +533,9 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "`shared-key-ids` gates `wire_on_link` and `interest_on_link`, a key and an Interest's "
         "key as one link's key-wire form names them, which both engines call for each link, this "
         "crate's `link_form_tests` run and the cooperative engine's `shared_key_ids` tests run; "
-        "`shared-sinks` gates `SubscriberSink::shared`, `MatchingSink::shared` and "
+        "`shared-sinks` gates `SubscriberSink::shared`, `MatchingSink::shared`, "
+        "`LivelinessSink::shared`, `LivelinessSink::per_leg`, `LivelinessSink::mint_leg`, "
+        "`SharedLiveliness`, `SharedLivelinessFn` and "
         "`SharedSampleFn`, a Rust program's own closure as a callback, which the engines with a "
         "Rust API name and this crate's `shared_sink_tests` and the cooperative engine's tests run. "
         "`key-anchors` gates `WireKey::keeping` and `WireKey::aliased_in`, a key that keeps an "
@@ -542,6 +556,11 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "gives `retract` and `retract_owner` the caller's word whether it may wait; the pico "
         "ABI's `advanced-miss-self-retract` names it and this crate's `ext_listeners::tests` "
         "run each form. "
+        "`column-sides` gates `SubscriberSink::Column`, `LivelinessSink::Column` and "
+        "`ColumnRoute`, a side subscription whose deliveries are walked through a subscriber's "
+        "column by the route its engine's form has, which an engine whose ABI hosts the advanced "
+        "plane names, the advanced subscriber's host declares and the cooperative engine's and the "
+        "core's `column` tests run; without it each sink keeps its callback forms alone. "
         "`os-sys` asks the platform (`wz-platform`) for the lock, condition variable and threads "
         "`std` makes, of the host's own calls, for a host library built without `std`, and "
         "gates the port's own `face_record` with `std`, a host's record of a face; every site "
@@ -550,6 +569,7 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         frozenset(
             {
                 "clock-source",
+                "column-sides",
                 "event-ring",
                 "ext-listeners",
                 "ext-listeners-reentrant",
@@ -734,11 +754,40 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         # `zext_link_set_from_slots` and the eight `zext_*_on_links` doors, and the
         # `zext_link_set_t` they take, declared in `zext.h`; off by default, as upstream has no
         # such doors.
+        # `publish-retry` gates `pub mod publish_retry`, whose public items are wz's own doors
+        # `zext_put_with_retry`, `zext_delete_with_retry` and their publisher twins, and the
+        # `zext_admission_retry_t` they take; `matching-links`, `link-set-reads` and
+        # `keyexpr-on-links` each gate `pub mod link_reads`, whose public items are the doors that
+        # read a write filter link by link, an entity's set and a key's set, and the structs they
+        # write; `entity-link-table` gates `pub mod link_table`, whose public items are
+        # `zext_config_entity_links` and the row it takes. All declared in `zext.h`; off by default,
+        # as upstream has no such doors.
         # `placed-channels` gates `pub mod placed_channel`, whose public items are wz's own doors
         # `zext_channel_options_default`, `zext_channel_storage_held` and, for each of the sample,
         # query and reply kinds, `zext_channel_*_bytes`, `_place`, `_try_recv`, `_recv`, `_counts`,
         # `_loan`, `_move`, `_drop` and the two `zext_internal_channel_*` doors, and the types and
         # constants they take, declared in `zext.h`; off by default, as upstream has no such doors.
+        # Each of the following gates wz's own doors, declared in `zext.h` and off by default, as
+        # upstream has no such doors, and the types and constants they take: `encoding-parts`
+        # `pub mod encoding_parts` (`zext_encoding_parts`); `key-set-closed` `pub mod key_set`
+        # (`zext_config_key_set`); `link-facts` `pub mod link_facts` (`zext_link_facts`,
+        # `zext_session_links`); `link-peer` `pub mod link_peer` (`zext_sample_link_peer`,
+        # `zext_query_link_peer`, `zext_reply_link_peer`); `link-settings` `pub mod link_settings`
+        # (`zext_link_settings_default`, `zext_config_link_settings`); `open-declared`
+        # `pub mod open_declared` (`zext_open_declared`, `zext_close_declared`);
+        # `publisher-settings` `pub mod publisher_settings` (`zext_publisher_settings`,
+        # `zext_publisher_set_settings`, `zext_publisher_encoding`) and, beside
+        # `publication-options`, the `ZEXT_QOS_*` mask of `pub mod publication`;
+        # `publication-options` the doors of `pub mod publication` (`zext_put`, `zext_delete`,
+        # `zext_publisher_put`, `zext_publisher_delete`, `zext_declare_publisher` and their two
+        # `*_options_default` doors) with the `ZEXT_SEND_*` outcomes; `get-options` the doors of
+        # `pub mod get_end` (`zext_get`, `zext_get_options_default` and, beside `liveliness-get`,
+        # `zext_liveliness_get`) with the `ZEXT_GET_*` ends; `locality-check` the two doors
+        # `zext_locality_allows_local` and `_remote` of `pub mod locality`; `tls-mbedtls`
+        # `pub mod tls_memory` (`zext_tls_memory_place`, `zext_tls_memory_release`), the memory
+        # of the TLS library's arena; `token-state` `pub mod token_state`
+        # (`zext_liveliness_token_state`); and `transmit-hold` `pub mod transmit_hold`
+        # (`zext_session_hold_transmit`).
         frozenset(
             {
                 "admin-space",
@@ -750,15 +799,30 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 "e2e-sender",
                 "e2e-sender-demux",
                 "e2e-supervision",
+                "encoding-parts",
+                "entity-link-table",
                 "event-ring",
+                "get-options",
                 "instance-key",
+                "key-set-closed",
+                "keyexpr-on-links",
                 "link-event-cause",
+                "link-facts",
+                "link-peer",
+                "link-set-reads",
+                "link-settings",
+                "locality-check",
+                "matching-links",
                 "message-catalog",
                 "message-payload",
                 "object-pool",
                 "object-pool-region",
+                "open-declared",
                 "placed-channels",
                 "proto-text",
+                "publication-options",
+                "publish-retry",
+                "publisher-settings",
                 "remote-declaration-watch",
                 "replay-cache",
                 "resource-snapshot",
@@ -769,6 +833,9 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 "supervision",
                 "switch-doors",
                 "time-base",
+                "tls-mbedtls",
+                "token-state",
+                "transmit-hold",
             }
         ),
     ),
@@ -868,9 +935,12 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "and `advanced-history` (the startup and late-publisher history), which the tokio "
         "runtime's `ext-pubsub-advanced-subscriber`, `-recovery` and `-history` turn on, "
         "`advanced-retention` (the sweep of the sources that went away, which the tokio "
-        "runtime's `-recovery` turns on and the pico ABI's `advanced-source-retention`), and "
+        "runtime's `-recovery` turns on and the pico ABI's `advanced-source-retention`), "
         "`engine-host` (the subscriber hosted on an engine's port, which the cooperative "
-        "engine's C ABI turns on). `host-sync` is the one this crate's tests do not turn on: its "
+        "engine's C ABI turns on), and `callback-outlet` (the subscriber's machine handing its "
+        "samples and holes to callbacks it holds itself, which the tokio runtime's subscriber "
+        "turns on and every test build of this crate keeps). `host-sync` is the one this "
+        "crate's tests do not turn on: its "
         "one public item is `advanced_cache`, the module `std` gates, behind a cfg of either, and "
         "what it changes is the lock beneath it, the host's own calls in place of `std`'s, for the "
         "C library's `os-host` form, which selects it where `advanced` builds the plane; the "
@@ -886,6 +956,7 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 "advanced-history",
                 "advanced-retention",
                 "engine-host",
+                "callback-outlet",
                 "ext-pubsub-sample-miss-detection",
             }
         ),
@@ -947,14 +1018,10 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         # and the session-drive modules) is present without the heap, so it sits
         # behind its own name and `alloc` adds the heap forms; the sites are `pub
         # mod`s and re-exports, the shape the sites above have.
-        # Step L4 of `docs/capi-pico-on-coop-engine.md` -- `host-lock` joins: the
-        # host's critical section and the lock of each value the runtime lends the
-        # session. It gates `cs::HostMutex`, a `pub use` inside `pub mod cs` and so
-        # not at the crate root, the shape `reassembly-slots`'s sites have.
         # `app-link` joins: the cooperative engine's links over a transport the program supplies
         # (`pub mod app_link`: the stream, datagram and group sockets and `AppLinks`), selected
         # by the pico ABI's `app-transport` through `wz-capi-coop`, which is where a consumer
-        # reaches it; the shape `host-lock`'s site has.
+        # reaches it; a site inside a `pub mod`, the shape `reassembly-slots`'s sites have.
         # `udp-listen` joins: the heap profile's `udp/` listener (`udp_link::UdpPort`,
         # `PortPeer`, `PortPeerError`, `PORT_PEER_BACKLOG` in `pub mod udp_link`), selected by
         # `wz-capi-coop`'s `listen`, which is where a consumer reaches it; sites inside a `pub mod`,
@@ -988,13 +1055,25 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         # the faces a get or a reply is routed over (`next_up_face`, `next_group_to_ask`,
         # `write_answers`, `group_answer_sink`), and `shared-key-ids` the key-wire form of a
         # face (`TransportState::key_form_of`): methods of an `impl`, some behind an `any(..)`,
-        # which the second clause reads off the sites.
+        # which the second clause reads off the sites. `held-sessions` gates `pub mod held_gates`
+        # (the runtime's table of gates, `SessionKey`, `SessionRead`), `CoopRuntime::held` and the
+        # held sessions of `pub mod owned_session` (`held_actions`, `owned_actions`, `OwnedPump`,
+        # `HeldKey`): a crate-root module and items of a module, the shapes the sites above have.
+        # Two join, each selected by `wz-capi-coop`'s feature of the same name. `link-settings`
+        # gates the session over both stacks at once (`either_links::BothStacks`, `BothWaits`,
+        # module-level sites of `pub mod either_links`) and the dial, the listener and the
+        # settings of one link by its endpoint (`LinkSupervisor::begin_dial_on`, `listen_on`,
+        # `TransportState::link_settings_of`), methods of an `impl`. `link-loss-count` gates,
+        # beside `resource-snapshot` in an `any(..)`, `faces::MessageCount` and
+        # `FaceAt::counted_by`, the count of the frames a link did not write.
         frozenset(
             {
                 "alloc",
                 "app-link",
                 "group",
-                "host-lock",
+                "held-sessions",
+                "link-loss-count",
+                "link-settings",
                 "listen",
                 "query",
                 "queryable",
@@ -1674,12 +1753,18 @@ AXIS_REACHABLE: dict[str, frozenset[str]] = {
     # module whose method returns it, so its path is gated by `group` alone. `query`, `queryable`
     # and `shared-key-ids` join as `group`'s methods do: every site is a method of
     # `TransportState` or `LinkSupervisor`, some behind an `any(..)`, which the second clause reads.
+    # `link-settings` joins with its OFF_AXIS row: its module-level sites (`BothStacks`,
+    # `BothWaits`) are in `pub mod either_links`, which the derivation probes, as `listen`'s in
+    # `pub mod faces`; the rest are methods. `link-loss-count` joins the same way: both of its
+    # sites are behind an `any(..)` with `resource-snapshot`, which the second clause reads.
     "wz-runtime-coop": frozenset(
         {
             "alloc",
             "app-link",
             "group",
-            "host-lock",
+            "held-sessions",
+            "link-loss-count",
+            "link-settings",
             "listen",
             "query",
             "queryable",

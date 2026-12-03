@@ -218,9 +218,10 @@ this mode no call of the library waits for a program event, on any thread:
   Once the retry is over the port is let go of and judged as the open judges a listener that
   failed (`Core::judge_ports`): a required one (`listen_required`, zenoh-pico's
   `Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY`, on by default), or one whose loss leaves no port, no dial
-  that still stands (the rest the port gave the dial ends with it, `end_when_unreached`) and no
-  group, ends the session as a lost dial does, and that step and every later one answer
-  `Z_ERR_SESSION_CLOSED`; any other is passed over. A session the library drives still waits for
+  that still stands and no group, ends the session as a lost dial does, and that step and every
+  later one answer
+  `Z_ERR_SESSION_CLOSED`; any other is passed over, and the dial is judged again on what is left
+  (`Core::rest_dial`). A session the library drives still waits for
   the report inside the open.
 - **The open does not wait for a group's join.** A join (`ZEXT_LINK_GROUP`) the program answers
   `ZEXT_LINK_WOULD_BLOCK` is kept under way the same way (`AppGroupTransport::join_bounded`); its
@@ -238,13 +239,24 @@ this mode no call of the library waits for a program event, on any thread:
   counted from its first refusal; once that time is over, or at once where it tries nothing again,
   the open fails, or the step that hears it ends the session, where the open requires its listen
   locators (`Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY`, on by default) or nothing else is left to
-  listen on, dial or join; otherwise it is passed over and never opened again. A group reported
-  `CLOSED` while the open is under way fails the open as a group whose link did not open. At the
+  listen on, dial or join; otherwise it is passed over and never opened again. A dial that never
+  came up and that the program refuses, at the open or after it, is judged by the same rule read
+  for the connect locators: it is dialled again at the pace of the open's connect persistence
+  (`Z_CONFIG_CONNECT_TIMEOUT_KEY`), counted from the open; once that time is over, or at once where
+  it tries nothing again, the open fails, or the step that hears it ends the session, where the
+  open requires its connect locators (`Z_CONFIG_CONNECT_EXIT_ON_FAILURE_KEY`, on by default for a
+  client) or nothing else is left to listen on or join; otherwise it is passed over and never
+  dialled again. A group reported `CLOSED` while the open is under way fails the open as a group
+  whose link did not open. At the
   open a refusal the program answers at once is tried again inside the open, which waits the pace
   as zenoh-pico's does (`Core::listen_retrying`), in a session the library drives as in one the
   application drives; after it, the step whose time it is opens it again (`Core::port_refused_at`,
   `Core::group_refused`). One pace (`Core::listen_again_pace`) and one judgment
-  (`Core::goes_on_without`) serve both locators and both drives. A join is joined once its
+  (`Core::goes_on_without`) serve both listen locators and both drives; the same judgment, read
+  for the connect locators (`OpenPersistence::connect_required`), says whether the dial role's
+  face rests or ends the session once its walk is over (`Core::rest_dial`, asked before the first
+  dial and whenever a listen locator is let go of), and its walk keeps the connect retry's pace
+  (`RetryPace` of `OpenPersistence::connect`). A join is joined once its
   session went past its first step (`GroupFace::went_on`): a join of a group none of whose joins
   was joined, whose link did not open at its first step, is judged the same way, the open's join
   and each join again alike (`Core::group_link_judged`). A group lost after it joined is joined
@@ -292,8 +304,9 @@ Between `z_open` returning (the dial begun, no link up) and the handshake comple
   or a key expression declared then answers `Z_OK` and exists in the session's tables; when the
   link comes up it is declared to the peer by the path a link that comes up again already takes
   (the replay of the session's declarations), once. Nothing new is written for it.
-- **A write is refused at once and counted.** A put, a delete or a get made while no link of the
-  session is up is not sent and not held: it answers `Z_ERR_TRANSPORT_NOT_AVAILABLE`, the code
+- **A write is refused at once and counted.** A put, a delete or a get made while the session
+  holds no transport (no link up, no port that listens, no group joined: the judgment the batch
+  doors make too, `SessionEngine::has_transport`) is not sent and not held: it answers `Z_ERR_TRANSPORT_NOT_AVAILABLE`, the code
   zenoh-pico answers a write with no transport
   (`vendor/zenoh-pico/include/zenoh-pico/utils/result.h` @ `_Z_ERR_TRANSPORT_NOT_AVAILABLE = -103,`),
   and it is counted: the engine keeps the
@@ -329,8 +342,8 @@ typedef struct zext_session_step_report_t {
     size_t struct_size;       /* set by the program; the bytes written */
     uint32_t next_due_ms;     /* how long the session can go unstepped */
     uint32_t sends_not_made;  /* datagrams not sent off the drive thread (5.7) */
-    uint32_t writes_not_sent; /* writes refused with no link up (5.8) */
-    uint16_t faces_up;        /* links up: the open is done once > 0 */
+    uint32_t writes_not_sent; /* writes refused with no transport (5.8) */
+    uint16_t faces_up;        /* links up, groups joined among them */
     uint16_t reserved;        /* zero */
 } zext_session_step_report_t;
 z_result_t zext_session_step_report(const z_loaned_session_t *session,
@@ -433,6 +446,7 @@ they did is read, no sleep decides an outcome.
 | `a_group_reported_failed_while_the_open_is_under_way_fails_it_as_one_that_did_not_open` (coop, `group`) | `CLOSED` reported from another thread before the open's first turn of the group fails the open with `GroupLinkDidNotOpen` for its row; not required beside another group, the open goes on and the other group is joined (CONTROL) | the session's end answered as `NoEndpoint`; a report the open does not judge |
 | `a_group_the_stack_does_not_join_is_passed_over_where_the_open_goes_on_without_it` (coop, `group`, library drive) | a group the stack refuses fails the open by its row when required; not required beside a group the stack joins, the open goes on and the other group beacons (CONTROL) | a refusal that fails the open whatever the persistence |
 | `a_group_join_refused_after_the_open_with_nothing_to_retry_is_judged_at_once` (coop, `group`) | with `Once`, `CLOSED` on a required group ends the session, and so on one not required with nothing else; one not required beside a listening port is passed over and not joined again at `redial_ms` | a refused join read as a lost group whatever the persistence; a requirement read without what else the session holds; a group passed over joined again |
+| `a_session_that_only_joins_a_group_takes_a_write_once_the_group_is_joined` (coop, `group`) | a write while the join is under way is refused and counted; after `CONNECTED` and the step that sends the first JOIN a write is taken and its put sent on the group; the report counts the refused write once and the group as a link up | a write judged by the unicast faces alone (`write_unlinked` reading `faces_up`); a report that counts no group |
 | `a_group_join_of_a_bound_transport_is_kept_under_way_until_the_program_reports_it` (runtime-coop app link) | a join of a bound transport answers `UnderWay` and is not open until reported; `Joined` and open after `CONNECTED`, `Refused` after `CLOSED`; CONTROL: an unbound join is `Joined` | a join waited for as `open_link` waits; an `opening` that answers joined whatever the program said |
 | session core unit tests | `perform` off the drive thread performs wakes only and keeps closes in order; `settle` on it performs them; `begin_open` off it calls nothing; a second bind from another thread is refused, a release of the last binder unbinds; `in_program_call` is true inside each program call and false after it | the gate's branches |
 | cooperative app link unit tests | `send_once` off the drive thread takes no ticket and leaves the link writable; the bytes are held and `ready` answers the link ready; on a bound transport `wait_room`, `wait_writable` and `wait_readable` return at once | a blocked mark that strands the bytes; a wait on a bound transport |

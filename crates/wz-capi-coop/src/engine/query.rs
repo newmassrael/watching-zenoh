@@ -47,8 +47,6 @@
 use crate::prelude::*;
 
 use wz_capi_port::{HeldQueryId, QueryHolder, QueryableSink, Refusal};
-use wz_platform::os::{self, ThreadId};
-use wz_platform::sync::Lock;
 
 use super::CoopLinks;
 use wz_runtime_coop::ClockSource;
@@ -66,6 +64,8 @@ use wz_session_core::sample::{EncodingHint, SourceInfo};
 use crate::calls::CoopCalls;
 
 use super::CoopEngine;
+
+pub(super) mod answering;
 
 /// One of the session's own queryables, as a row of the session's tables holds it: the row keeps
 /// the key the queryable answers for, whether it answers for the whole of it, the declaration its
@@ -239,8 +239,7 @@ pub(crate) use wz_session_core::query_plane::{FinalHold, KeptRow};
 pub(super) use wz_session_core::query_plane::{FinalHolds, HeldFinals, Kept, KeptRows};
 
 /// The queries the plane answers and the answers of those programs keep, of the session's policy:
-/// named where a value of it is made apart from the open's own lending (`state_places`, tests).
-#[cfg(any(test, not(wz_lent)))]
+/// named where a value of it is made (`state_places`, tests).
 pub(super) type PlaneHolds = FinalHolds<crate::StatePolicy, Kept<crate::StatePolicy>>;
 
 #[cfg(feature = "local-queryable")]
@@ -350,14 +349,14 @@ impl QueryView for OwnGet<'_> {
 
 /// A plane that holds the Finals of at most `rows` queries at once, in rows lent from an arena
 /// the test leaks, or counted where the tables take their memory on use. Only the registry's tests
-/// ask one, which a build that plans at the open runs, or one whose tables take their memory on
-/// use where its faces can depart, and only with the queryables a plane holds Finals for
-/// (`test_faces::state_of`).
+/// ask one, which a build whose faces' sets are lent their rows runs, or one whose tables take
+/// their memory on use where its faces can depart, and only with the queryables a plane holds
+/// Finals for (`test_faces::state_of`).
 #[cfg(all(
     test,
     feature = "queryable",
     any(
-        wz_lent,
+        wz_face_spans,
         all(wz_on_use, feature = "std", feature = "liveliness", feature = "listen")
     )
 ))]
@@ -375,7 +374,7 @@ pub(super) fn leaked_plane(rows: usize) -> Box<QueryPlane> {
 }
 
 /// The Finals of at most `rows` queries, in rows lent from an arena the test leaks.
-#[cfg(all(test, wz_lent, feature = "queryable"))]
+#[cfg(all(test, wz_face_spans, feature = "queryable"))]
 fn leaked_holds(rows: usize) -> PlaneHolds {
     use wz_session_core::bounded::Arena;
     let held = Arena::table_bytes::<FinalHold>(rows)
@@ -408,128 +407,6 @@ fn leaked_holds(rows: usize) -> PlaneHolds {
     )
 }
 
-/// The queries the threads' callbacks are answering now, the one linked last at the head: one
-/// chain for the process, as the thread-local slot it replaces was one per thread across every
-/// engine. A callback that steps another session and answers that session's query from inside its
-/// own answers the inner one until it returns, and a hold is taken only on the innermost. Kept
-/// here rather than in a thread-local because an MCU kernel gives a Rust image none, and each
-/// answer lies in the frame of the call that answers it ([`Answering::during`]) rather than on the
-/// heap, so answering a query takes no memory and none is left once the last answer returns.
-static ANSWERING: Lock<AnswerChain> = Lock::new(AnswerChain(None));
-
-/// One query a thread's callback answers: the thread, its engine (by address), the generation of
-/// its link and its request id, linked into [`ANSWERING`] where it lies.
-struct Answer {
-    thread: ThreadId,
-    engine: usize,
-    generation: u64,
-    rid: wz_session_core::wire_id::RequestId,
-    /// The answer linked before this one.
-    below: Option<core::ptr::NonNull<Answer>>,
-}
-
-/// The head of the answers linked into [`ANSWERING`].
-struct AnswerChain(Option<core::ptr::NonNull<Answer>>);
-
-// SAFETY: every answer the chain reaches lies in the frame of an `Answering::during` call that
-// unlinks it under the lock before the frame ends, and is read and written only under the lock,
-// from whichever thread holds it.
-unsafe impl Send for AnswerChain {}
-
-impl AnswerChain {
-    /// The innermost answer of `thread`: its engine, generation and request id.
-    fn innermost(
-        &self,
-        thread: ThreadId,
-    ) -> Option<(usize, u64, wz_session_core::wire_id::RequestId)> {
-        let mut next = self.0;
-        while let Some(at) = next {
-            // SAFETY: a linked answer lies where it was linked until it is unlinked, under the
-            // lock this is called under (the chain's contract).
-            let answer = unsafe { at.as_ref() };
-            if answer.thread == thread {
-                return Some((answer.engine, answer.generation, answer.rid));
-            }
-            next = answer.below;
-        }
-        None
-    }
-
-    /// Link `answer` at the head.
-    ///
-    /// # Safety
-    /// `answer` lies where it stays until [`Self::unlink`] takes it out, is linked once, and is
-    /// reached by nothing but the chain meanwhile.
-    unsafe fn link(&mut self, answer: core::ptr::NonNull<Answer>) {
-        // SAFETY: the caller's: the answer is valid for writes and reached by nothing else.
-        unsafe { (*answer.as_ptr()).below = self.0 };
-        self.0 = Some(answer);
-    }
-
-    /// Take `answer` out, wherever it lies in the chain: the threads' answers return in any order.
-    fn unlink(&mut self, answer: core::ptr::NonNull<Answer>) {
-        let mut at: *mut Option<core::ptr::NonNull<Answer>> = &mut self.0;
-        // SAFETY: `at` is the head or the `below` of a linked answer, which lies where it was
-        // linked under the lock this is called under (the chain's contract).
-        unsafe {
-            while let Some(linked) = *at {
-                if linked == answer {
-                    *at = (*linked.as_ptr()).below;
-                    return;
-                }
-                at = core::ptr::addr_of_mut!((*linked.as_ptr()).below);
-            }
-        }
-    }
-}
-
-/// This thread answers a query, for as long as [`Self::during`]'s body runs.
-pub(super) struct Answering {
-    answer: core::ptr::NonNull<Answer>,
-}
-
-impl Answering {
-    /// Run `body` as this thread's answer to the query `rid` of `engine`, which arrived on the
-    /// link of `generation`: the answer is linked into [`ANSWERING`] from the frame of this call
-    /// and taken out as it returns, or as `body` unwinds.
-    pub(super) fn during<R>(
-        engine: usize,
-        generation: u64,
-        rid: wz_session_core::wire_id::RequestId,
-        body: impl FnOnce() -> R,
-    ) -> R {
-        let answer = core::cell::UnsafeCell::new(Answer {
-            thread: os::current(),
-            engine,
-            generation,
-            rid,
-            below: None,
-        });
-        let at = core::ptr::NonNull::from(&answer).cast::<Answer>();
-        // SAFETY: the answer lies in this frame, which it does not leave before `linked`, dropped
-        // first, unlinks it; this frame reaches it through the cell only by `at`, which the chain
-        // holds, and the chain reads it under its lock alone.
-        ANSWERING.with(|chain| unsafe { chain.link(at) });
-        let linked = Self { answer: at };
-        let answered = body();
-        drop(linked);
-        answered
-    }
-
-    /// The query this thread answers innermost: its engine, generation and request id.
-    fn innermost() -> Option<(usize, u64, wz_session_core::wire_id::RequestId)> {
-        let thread = os::current();
-        ANSWERING.with(|chain| chain.innermost(thread))
-    }
-}
-
-impl Drop for Answering {
-    fn drop(&mut self) {
-        let answer = self.answer;
-        ANSWERING.with(|chain| chain.unlink(answer));
-    }
-}
-
 /// The session as a queryable's callbacks hold queries through ([`QueryHolder`]).
 pub(super) struct CoopHolder<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> {
     pub(super) engine: super::EngineHandle<CoopEngine<L, C>>,
@@ -538,7 +415,12 @@ pub(super) struct CoopHolder<L: CoopLinks + 'static, C: ClockSource + Clone + 's
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> QueryHolder for CoopHolder<L, C> {
     fn keep_query(&self, view: &dyn QueryView) -> Result<Option<HeldQueryId>, Refusal> {
         let engine = self.engine.upgrade().ok_or(Refusal::Closed)?;
-        let Some((at, generation, rid)) = Answering::innermost() else {
+        let Some(answering::Answer {
+            engine: at,
+            generation,
+            rid,
+        }) = answering::HEADS.innermost()
+        else {
             return Ok(None);
         };
         // Only the query this thread is answering, of this engine, can be kept: a hold taken
@@ -762,67 +644,5 @@ mod round_tests {
         unsafe { round.seal() };
         assert!(round.deliver());
         assert!(row.retire(), "the round ended the call");
-    }
-}
-
-#[cfg(all(test, feature = "std"))]
-mod answering_tests {
-    //! The chain of the queries the threads' callbacks answer, linked from the answering frames.
-    use super::*;
-    use std::sync::mpsc;
-
-    /// A thread finds its innermost answer and never another thread's, and an answer is unlinked
-    /// wherever it lies: another thread's, linked between this thread's two, leaves from the middle
-    /// and keeps both. Turned red by a lookup that reads the head whatever its thread, or an unlink
-    /// that takes the head or loses what lay below the answer it took.
-    #[test]
-    fn a_threads_innermost_answer_is_found_and_each_unlinks_in_any_order() {
-        assert_eq!(Answering::innermost(), None, "no answer before the first");
-        Answering::during(1, 7, 10, || {
-            assert_eq!(Answering::innermost(), Some((1, 7, 10)));
-            let (linked_tx, linked_rx) = mpsc::channel();
-            let (leave_tx, leave_rx) = mpsc::channel::<()>();
-            std::thread::scope(|scope| {
-                let other = scope.spawn(move || {
-                    Answering::during(2, 8, 20, || {
-                        linked_tx
-                            .send(Answering::innermost())
-                            .expect("the test waits for it");
-                        leave_rx.recv().expect("the test lets it leave");
-                    });
-                    Answering::innermost()
-                });
-                assert_eq!(
-                    linked_rx.recv().expect("the other thread answers"),
-                    Some((2, 8, 20)),
-                    "the other thread finds its own answer"
-                );
-                assert_eq!(
-                    Answering::innermost(),
-                    Some((1, 7, 10)),
-                    "another thread's answer, linked last, is not this thread's"
-                );
-                Answering::during(3, 9, 30, || {
-                    assert_eq!(Answering::innermost(), Some((3, 9, 30)), "the inner answer");
-                    leave_tx.send(()).expect("the other thread waits");
-                    assert_eq!(
-                        other.join().expect("the other thread does not panic"),
-                        None,
-                        "the other thread's answer is unlinked from the middle"
-                    );
-                    assert_eq!(
-                        Answering::innermost(),
-                        Some((3, 9, 30)),
-                        "the answer above the one unlinked stays"
-                    );
-                });
-                assert_eq!(
-                    Answering::innermost(),
-                    Some((1, 7, 10)),
-                    "the answer below the ones unlinked stays"
-                );
-            });
-        });
-        assert_eq!(Answering::innermost(), None, "every answer is unlinked");
     }
 }

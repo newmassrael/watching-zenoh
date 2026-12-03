@@ -1,0 +1,338 @@
+/*
+ * SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+ * SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+ *
+ * zext/replay.h -- the replay cache: what each publisher of a message last
+ * sent, for a subscriber that arrives later.
+ *
+ * Part of zext.h, whose opening comment states the rules every declaration
+ * here follows; a program includes zext.h after zenoh-pico.h.
+ */
+
+#ifndef INCLUDE_ZEXT_REPLAY_H
+#define INCLUDE_ZEXT_REPLAY_H
+
+#include "errors.h"
+#include "e2e.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* ---- The replay cache (replay-cache) ----------------------------------- */
+
+/* What each publisher of a message last sent, for a subscriber that arrives
+ * later. Part of the unstable surface, and present only in a build with the
+ * replay-cache capability.
+ *
+ * THE PUBLISHER keeps a ring of depth frames per instance of the message, in
+ * the program's storage, each frame exactly as it was sent (a protection
+ * header included), recorded before it is put and whether or not the put
+ * succeeds. Serving declares a queryable on the message's key followed by the
+ * program's suffix, which answers a query with every frame of every ring in
+ * ascending (time, instance, sequence) order, from a snapshot taken when the
+ * answer begins, then the final; an empty cache answers the final only. Under
+ * the session's replay-reply-shape policy segmented, each frame is answered as
+ * the pieces of a segment profile, every frame under the next transfer number.
+ * Under replay-serve-holds-sends on, a put while an answer is served is held:
+ * a periodic one as its instance's latest, an event in a queue of
+ * max(1, depth/2) that gives up its oldest; they go out once the last answer
+ * is over, oldest first, before any later put.
+ *
+ * THE SUBSCRIBER subscribes to the key, watches the session's peers for a
+ * queryable declared on the suffixed key, and asks each such publisher once,
+ * as it appears (addressed to it under the targeted-query policy, otherwise of
+ * every node answering the key), at most max_in_flight at once. The replies
+ * enter the receive path of the live samples: one receiving judge, which the
+ * subscriber takes, judges both, and a reply that repeats the judge's baseline
+ * frame, or is behind it by less than depth, is dropped. A round ends when
+ * every query ended, or is abandoned when the progress deadline (from the last
+ * reply) or the round deadline passes. Under replay-live-before-answer
+ * hold-back, the live samples that arrive before the first round is over are
+ * held in the program's store and handed on after its replies; under deliver,
+ * as they arrive. A publisher whose queryable a link held before the
+ * subscriber was made is asked all the same: the declaration watch tells
+ * what each peer holds first.
+ *
+ * TIME is milliseconds: the program's own for a publisher's frames (it orders
+ * an answer), and for a subscriber its clock in 32 bits that wrap, given in
+ * the options, or the library's monotonic clock when it gives none; the
+ * deadlines are judged by zext_replay_subscriber_poll.
+ *
+ * THREADS. Each door runs under the object's lock. A subscriber's callback
+ * runs inside that lock, one sample at a time in the order the judge saw them,
+ * on the thread the session hands the sample to or the one that polls, so it
+ * must not call a door of its own subscriber. Keep the session (and a
+ * publisher's publisher) until the object is dropped. */
+
+#define ZEXT_REPLAY_SEND_PERIODIC 0
+#define ZEXT_REPLAY_SEND_EVENT 1
+
+/* What a put did. */
+#define ZEXT_REPLAY_SENT 0
+#define ZEXT_REPLAY_HELD 1
+#define ZEXT_REPLAY_HELD_REPLACED 2      /* the instance's earlier held frame
+                                              will not go out */
+#define ZEXT_REPLAY_DEFERRED 3
+#define ZEXT_REPLAY_DEFERRED_OVERWROTE 4 /* the queue gave up its oldest */
+
+/* Where a publisher's cache stands. */
+#define ZEXT_REPLAY_SERVING_IDLE 0
+#define ZEXT_REPLAY_SERVING_ANSWERING 1
+#define ZEXT_REPLAY_SERVING_RELEASING 2
+#define ZEXT_REPLAY_NO_CACHE 255
+
+/* Where a subscriber's round stands. */
+#define ZEXT_REPLAY_ROUND_IDLE 0
+#define ZEXT_REPLAY_ROUND_ASKING 1
+#define ZEXT_REPLAY_ROUND_ANSWERING 2
+#define ZEXT_REPLAY_ROUND_ABANDONED 3
+#define ZEXT_REPLAY_ROUND_LIVE 4
+#define ZEXT_REPLAY_NO_SUBSCRIBER 255
+
+typedef struct zext_replay_shape_t {
+  size_t struct_size; /* sizeof this struct, set by the program */
+  size_t frame_max;   /* the longest frame kept, at least 1 */
+  uint32_t depth;     /* frames per instance, 1 to REPLAY_DEPTH_MAX */
+  uint32_t instances; /* at least 1 */
+} zext_replay_shape_t;
+
+typedef struct zext_replay_publisher_counts_t {
+  size_t struct_size; /* sizeof this struct, set by the program */
+  uint64_t recorded;
+  uint64_t deferred_overwritten;
+  uint64_t periodic_replaced;
+  uint64_t answers;
+} zext_replay_publisher_counts_t;
+
+/* Under segmented: the segment profile and the program's values of its
+ * fields (JSON, BORROWED for the call), the first transfer number and the
+ * size of a piece's chunk. Not read under frame-per-sample. Every frame
+ * answered after the first, in the same answer or a later one, carries the
+ * next number: answers are numbered on, back to first_transfer only past the
+ * largest number the field holds. */
+typedef struct zext_replay_serve_options_t {
+  size_t struct_size; /* sizeof this struct, set by the program */
+  const char *segment_profile;
+  const char *segment_values;
+  uint64_t first_transfer;
+  size_t chunk_bytes;
+} zext_replay_serve_options_t;
+
+typedef struct zext_owned_replay_publisher_t {
+  void *_handle;
+} zext_owned_replay_publisher_t;
+typedef struct zext_loaned_replay_publisher_t {
+  void *_handle;
+} zext_loaned_replay_publisher_t;
+typedef struct zext_moved_replay_publisher_t {
+  zext_owned_replay_publisher_t _this;
+} zext_moved_replay_publisher_t;
+
+/* The storage a cache of shape takes; 0 for a NULL shape, one with no depth,
+ * instance or frame room, or one whose size overflows. */
+#if defined(WZ_FEATURE_REPLAY_CACHE) && WZ_FEATURE_REPLAY_CACHE == 1
+size_t zext_replay_publisher_storage_size(const zext_replay_shape_t *shape);
+
+/* A cache of shape over storage, on session (whose policies and
+ * REPLAY_DEPTH_MAX it reads once), putting the message on publisher. this_
+ * holds the null state on every error; refusal may be NULL. Z_OK; ZEXT_ERR_NULL
+ * for a NULL argument; ZEXT_ERR_SESSION_CLOSED; ZEXT_ERR_CONFIG_INVALID_VALUE (-89)
+ * for a shape out of range (a depth past the session's REPLAY_DEPTH_MAX among
+ * them) or storage too short, refusal saying why. */
+z_result_t zext_replay_publisher_new(zext_owned_replay_publisher_t *this_,
+                                       const z_loaned_session_t *session,
+                                       const z_loaned_publisher_t *publisher,
+                                       uint8_t *storage, size_t storage_len,
+                                       const zext_replay_shape_t *shape,
+                                       z_owned_string_t *refusal);
+
+/* Record a frame sent at time_ms on instance, without putting it. Z_OK;
+ * Z_EINVAL (-75) for no such instance or a frame past frame_max (nothing
+ * recorded); ZEXT_ERR_NULL. */
+z_result_t zext_replay_publisher_record(
+    const zext_loaned_replay_publisher_t *this_, size_t instance,
+    uint64_t time_ms, const uint8_t *frame, size_t len);
+
+/* Record a frame and put it, or hold it while an answer is served under
+ * replay-serve-holds-sends; dispatch (may be NULL) says which. Under
+ * segmented the frame goes out as the pieces of the serve door's profile, so
+ * such a cache puts nothing before it serves. Z_OK when put or held; the
+ * put's code when it failed (the frame is recorded); Z_EINVAL for no such
+ * instance, a frame past frame_max, an unknown kind, or a segmented cache that
+ * does not serve yet (nothing recorded); ZEXT_ERR_NULL. */
+z_result_t zext_replay_publisher_put(
+    const zext_loaned_replay_publisher_t *this_, size_t instance,
+    uint64_t time_ms, const uint8_t *frame, size_t len, uint8_t kind,
+    uint8_t *dispatch);
+
+/* No segment profile, chunks of 0 bytes. */
+void zext_replay_serve_options_default(zext_replay_serve_options_t *this_);
+
+/* Declare the cache's queryable on keyexpr followed by suffix. options may be
+ * NULL under frame-per-sample. Z_OK; ZEXT_ERR_NULL; Z_EINVAL for text that is not
+ * UTF-8, a cache that serves already, or a chunk of 0 under segmented;
+ * ZEXT_ERR_INVALID for a suffixed key that is no key expression;
+ * ZEXT_ERR_CONFIG_INVALID_VALUE for a segment profile or values refused;
+ * otherwise what z_declare_queryable answers. */
+z_result_t zext_replay_publisher_serve(
+    const zext_loaned_replay_publisher_t *this_,
+    const z_loaned_keyexpr_t *keyexpr, const char *suffix,
+    const zext_replay_serve_options_t *options, z_owned_string_t *refusal);
+
+/* ZEXT_REPLAY_SERVING_*, or ZEXT_REPLAY_NO_CACHE. */
+uint8_t zext_replay_publisher_phase(
+    const zext_loaned_replay_publisher_t *this_);
+z_result_t zext_replay_publisher_counts(
+    const zext_loaned_replay_publisher_t *this_,
+    zext_replay_publisher_counts_t *out);
+
+const zext_loaned_replay_publisher_t *zext_replay_publisher_loan(
+    const zext_owned_replay_publisher_t *this_);
+zext_moved_replay_publisher_t *zext_replay_publisher_move(
+    zext_owned_replay_publisher_t *this_);
+/* Undeclares the queryable; the storage is the program's again on return. */
+void zext_replay_publisher_drop(zext_moved_replay_publisher_t *this_);
+void zext_internal_replay_publisher_null(
+    zext_owned_replay_publisher_t *this_);
+bool zext_internal_replay_publisher_check(
+    const zext_owned_replay_publisher_t *this_);
+#endif /* WZ_FEATURE_REPLAY_CACHE */
+
+/* One row of a subscriber's table of publishers. Its size is fixed with this
+ * header, as zext_stream_slot_t's is. */
+typedef struct zext_replay_publisher_slot_t {
+  uint64_t _opaque[4];
+} zext_replay_publisher_slot_t;
+
+/* The program's clock: writes the milliseconds of a monotonic source and
+ * returns 0, or returns anything else when it cannot say what time it is. */
+typedef int8_t zext_replay_clock_fn(void *context, uint32_t *now_ms);
+
+/* One sample handed to the program: 136 bytes on a 64-bit target. It and the
+ * frame it points to are valid only for the call; struct_size states the
+ * bytes the library filled (THE STRUCTS A CALLBACK IS HANDED, at
+ * zext_decl_event_t in routing.h). */
+typedef struct zext_replay_sample_t {
+  size_t struct_size;
+  const uint8_t *frame;
+  size_t len;
+  zext_e2e_verdict_t verdict; /* zero but its struct_size when judged is 0 */
+  uint8_t from_replay;          /* 1 for a reply, 0 for a live sample */
+  uint8_t judged;               /* 0 when stream is none the receiver has */
+  uint8_t zid_len;              /* the replying publisher; 0 when live */
+  uint8_t reserved;
+  uint8_t zid[16];
+} zext_replay_sample_t;
+
+typedef void zext_replay_deliver_fn(void *context,
+                                      const zext_replay_sample_t *sample);
+typedef void zext_replay_drop_fn(void *context);
+
+typedef struct zext_replay_subscriber_options_t {
+  size_t struct_size; /* sizeof this struct, set by the program */
+  zext_replay_publisher_slot_t *slots; /* at least one row */
+  size_t slot_count;
+  uint8_t *held;    /* under hold-back: cells of 4 + held_cell bytes */
+  size_t held_len;
+  size_t held_cell; /* the longest live sample held */
+  size_t depth;     /* the publishers' ring depth, at least 1 */
+  size_t max_in_flight; /* 0: no bound of its own; never above
+                           QUERIER_MAX_PENDING_QUERIES (0: none) */
+  size_t stream;    /* the receiver's stream (0 under sender keying) */
+  uint32_t progress_ms; /* 1 to 2147483647, no default */
+  uint32_t round_ms;    /* 1 to 2147483647, no default */
+  zext_replay_clock_fn *clock; /* NULL: the library's clock */
+  void *clock_context;
+  const char *segment_profile; /* under segmented: the pieces' profile (JSON,
+                                  BORROWED); not read otherwise */
+} zext_replay_subscriber_options_t;
+
+typedef struct zext_replay_subscriber_counts_t {
+  size_t struct_size; /* sizeof this struct, set by the program */
+  uint64_t late_replies;
+  uint64_t unknown_replies;
+  uint64_t duplicates;
+  uint64_t stale;
+  uint64_t held;
+  uint64_t table_full;
+  uint64_t abandoned;
+  uint64_t frames_given_up; /* segmented: a piece never came */
+  uint64_t unjoined_pieces; /* segmented: not a piece, bad CRC, no place */
+  uint64_t declarations_lost; /* added in minor version 3: declarations of the
+                                 publishers' queryables the watch lost
+                                 (ZEXT_DECL_LOST); not zero, the rounds may
+                                 miss a publisher or wait on one that went */
+} zext_replay_subscriber_counts_t;
+
+typedef struct zext_owned_replay_subscriber_t {
+  void *_handle;
+} zext_owned_replay_subscriber_t;
+typedef struct zext_loaned_replay_subscriber_t {
+  void *_handle;
+} zext_loaned_replay_subscriber_t;
+typedef struct zext_moved_replay_subscriber_t {
+  zext_owned_replay_subscriber_t _this;
+} zext_moved_replay_subscriber_t;
+
+/* No storage, a depth of 1, the querier's bound, stream 0, the library's
+ * clock, and no deadlines. */
+#if defined(WZ_FEATURE_REPLAY_CACHE) && WZ_FEATURE_REPLAY_CACHE == 1
+void zext_replay_subscriber_options_default(
+    zext_replay_subscriber_options_t *this_);
+
+/* A replay subscriber of keyexpr on session, watching for keyexpr followed by
+ * suffix, judging by receiver (taken), handing each sample to deliver. The
+ * receiver and context are taken on every path: on a refusal the receiver is
+ * dropped and drop(context) runs before this returns. Z_OK; ZEXT_ERR_NULL;
+ * ZEXT_ERR_SESSION_CLOSED; Z_EINVAL (-75) for an option out of range;
+ * ZEXT_ERR_INVALID for a suffixed key that is no key expression; under
+ * replay-reply-shape segmented, ZEXT_ERR_NULL for no segment_profile and
+ * ZEXT_ERR_CONFIG_INVALID_VALUE for one refused; otherwise what declaring the
+ * subscription or the watch answers. Under segmented every payload, live or
+ * replied, is joined from its pieces before it is judged; a frame with a
+ * piece missing is given up and counted. The replies to each query are
+ * joined apart from every other query's, so a publisher may number the
+ * transfers of each answer from the same first number or on from its last
+ * answer: both are joined alike, and a frame two answers carry is told by
+ * its counter, never by its transfer number. */
+z_result_t zext_replay_subscriber_new(
+    zext_owned_replay_subscriber_t *this_, const z_loaned_session_t *session,
+    const z_loaned_keyexpr_t *keyexpr, const char *suffix,
+    zext_moved_e2e_receiver_t *receiver,
+    const zext_replay_subscriber_options_t *options,
+    zext_replay_deliver_fn *deliver, zext_replay_drop_fn *drop,
+    void *context);
+
+/* Judge the deadlines now and hand on what an ended round released. */
+z_result_t zext_replay_subscriber_poll(
+    const zext_loaned_replay_subscriber_t *this_);
+/* ZEXT_REPLAY_ROUND_*, or ZEXT_REPLAY_NO_SUBSCRIBER. */
+uint8_t zext_replay_subscriber_phase(
+    const zext_loaned_replay_subscriber_t *this_);
+z_result_t zext_replay_subscriber_counts(
+    const zext_loaned_replay_subscriber_t *this_,
+    zext_replay_subscriber_counts_t *out);
+
+const zext_loaned_replay_subscriber_t *zext_replay_subscriber_loan(
+    const zext_owned_replay_subscriber_t *this_);
+zext_moved_replay_subscriber_t *zext_replay_subscriber_move(
+    zext_owned_replay_subscriber_t *this_);
+/* Nothing is handed on after this returns; drop(context) has run. */
+void zext_replay_subscriber_drop(zext_moved_replay_subscriber_t *this_);
+void zext_internal_replay_subscriber_null(
+    zext_owned_replay_subscriber_t *this_);
+bool zext_internal_replay_subscriber_check(
+    const zext_owned_replay_subscriber_t *this_);
+#endif /* WZ_FEATURE_REPLAY_CACHE */
+
+#define ZEXT_REPLAY_SHAPE_FRAME_PER_SAMPLE 0 /* one reply per frame */
+#define ZEXT_REPLAY_SHAPE_SEGMENTED 1        /* a frame as its pieces */
+#define ZEXT_REPLAY_LIVE_DELIVER 0           /* live samples as they come */
+#define ZEXT_REPLAY_LIVE_HOLD_BACK 1         /* after the first round */
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* INCLUDE_ZEXT_REPLAY_H */

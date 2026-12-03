@@ -1308,9 +1308,6 @@ impl DatagramSocket for PosixUdpSocket {
 
     const CAN_SET_RECEIVE_TIMEOUT: bool = true;
 
-    // Every socket of this type is a descriptor it opened, which `input_wait` names.
-    const NAMES_INPUT_WAIT: bool = true;
-
     fn set_receive_timeout(&self, ms: c_int) -> bool {
         set_receive_timeout_ms(self.fd, ms).is_ok()
     }
@@ -1361,6 +1358,14 @@ impl Drop for PosixUdpSocket {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A POSIX datagram socket receives what is queued in the call that asks: its links post no
+    /// receive into their buffers and keep them as they did. Turned red (no build) by the constant
+    /// set on this platform's socket.
+    #[test]
+    fn a_posix_datagram_socket_names_no_completion() {
+        const { assert!(!<PosixUdpSocket as DatagramSocket>::COMPLETES_INTO_BUFFER) };
+    }
 
     /// The host's resolver answers `localhost` with its loopback addresses, each at the port the
     /// name is dialled at, and the answer is cut at the room it is given; an answer given no room

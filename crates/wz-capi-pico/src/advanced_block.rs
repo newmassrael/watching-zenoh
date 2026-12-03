@@ -31,9 +31,10 @@ use wz_ext_pubsub::advanced_cache::CacheRows;
 #[cfg(feature = "engine-tokio")]
 use wz_ext_pubsub::advanced_cache::CacheStore;
 use wz_ext_pubsub::advanced_cache::{CacheConfig, LentCache, Retained, SampleBody};
+use wz_ext_pubsub::advanced_contract::AdvancedContract;
 use wz_ext_pubsub::advanced_publisher::{
-    heartbeat_due, publish_sample, AdvancedPutOptions, OnePut, SampleKeep, SamplePayload,
-    SampleStamps, Sequencing,
+    heartbeat_due, publish_sample, AdvancedPutOptions, NumberOrder, OnePut, SampleKeep,
+    SamplePayload, SampleStamps, Sequencing,
 };
 use wz_node_time::node_clock::NodeHlc;
 use wz_session_core::link_restriction::LinkRestriction;
@@ -48,13 +49,16 @@ use crate::last_timestamp::SessionTime;
 // The engine's operations, which the cooperative engine's own type reaches through the trait.
 #[cfg(not(feature = "engine-tokio"))]
 use crate::prelude::*;
-use crate::pubsub::{PlainPublisher, PublisherQos};
+use crate::pubsub::{
+    z_publisher_options_default, z_publisher_options_t, PlainPublisher, PublisherQos,
+};
 use crate::query::PlainQueryable;
 // A cache's room in the session's ring is the cooperative engine's alone.
 #[cfg(not(feature = "engine-tokio"))]
 use crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
 use crate::result::{
-    ZResult, Z_EINVAL, Z_ERR_GENERIC, Z_ERR_INVALID, Z_ERR_TRANSPORT_TX_FAILED, Z_OK,
+    ZResult, Z_EINVAL, Z_ERR_FAILED_TO_SPAWN_TASK, Z_ERR_GENERIC, Z_ERR_INVALID,
+    Z_ERR_TRANSPORT_TX_FAILED, Z_OK,
 };
 use crate::session::EngineHold;
 use crate::write_filter::PicoSession;
@@ -67,7 +71,8 @@ use crate::write_filter::PicoSession;
 /// `place` is the object of a live advanced publisher's place whose block is `block`.
 #[cfg(all(
     test,
-    feature = "switch-doors",
+    feature = "entity-link-table",
+    feature = "link-set-reads",
     not(feature = "engine-tokio"),
     feature = "peer",
     feature = "config-policy",
@@ -211,9 +216,12 @@ impl AdvPubKept {
             return false;
         };
         let next = self.next.load(Ordering::Relaxed);
-        let Some(payload) =
-            heartbeat_due(beacon.sporadic, next, beacon.sent.load(Ordering::Relaxed))
-        else {
+        let Some(payload) = heartbeat_due(
+            AdvancedContract::ZenohPico,
+            beacon.sporadic,
+            next,
+            beacon.sent.load(Ordering::Relaxed),
+        ) else {
             return false;
         };
         let mut options = beacon_options();
@@ -273,6 +281,33 @@ fn pico_publish(options: &mut PublishOptions<'_>) {
     options.reliability = Reliability::Reliable;
     options.allowed_destination = crate::locality::default_locality!("local-subscriber");
 }
+
+/// What the heartbeat's publisher is declared with: zenoh-pico's defaults, not the program's
+/// options, and a sporadic one blocking (`vendor/zenoh-pico/src/api/advanced_publisher.c` @
+/// `heatbeat_opts.congestion_control = Z_CONGESTION_CONTROL_BLOCK;`): a sporadic beacon is sent
+/// only when the counter moved, so a dropped one is not sent again, where a periodic one is.
+fn beacon_qos(sporadic: bool) -> PublisherQos {
+    let mut options = core::mem::MaybeUninit::<z_publisher_options_t>::uninit();
+    // SAFETY: the default writes every field of the options.
+    let mut options = unsafe {
+        z_publisher_options_default(options.as_mut_ptr());
+        options.assume_init()
+    };
+    if sporadic {
+        options.congestion_control = crate::qos::Z_CONGESTION_CONTROL_BLOCK;
+    }
+    // SAFETY: the options were written above and hold no moved encoding.
+    unsafe { PublisherQos::declared_by(&options) }
+}
+
+/// When a numbered sample takes its number: before its time in the zenoh-pico preset, as
+/// zenoh-pico's publisher does, and after it, so a sample refused its time takes none, with
+/// `advanced-number-after-time`.
+const NUMBER_ORDER: NumberOrder = if cfg!(feature = "advanced-number-after-time") {
+    NumberOrder::AfterTime
+} else {
+    NumberOrder::BeforeTime
+};
 
 /// What a heartbeat beacon is sent with: a plain put of this ABI.
 fn beacon_options() -> PublishOptions<'static> {
@@ -804,6 +839,7 @@ impl Block {
             key.clear();
             wz_ext_pubsub::advanced_ke::write_entity_adv_ke(
                 key,
+                AdvancedContract::ZenohPico,
                 keyexpr,
                 wz_ext_pubsub::advanced_ke::KE_ADV_PUB,
                 zid.as_slice(),
@@ -846,7 +882,8 @@ impl Block {
 
     /// What the block declares after the publisher, in zenoh-pico's order (the cache's queryable,
     /// the token, the heartbeat's publisher and its job), each part written into the block as it
-    /// stands, so a refusal (`Z_ERR_GENERIC`) leaves the block holding exactly what its owner
+    /// stands, so a refusal (`Z_ERR_GENERIC`, or `Z_ERR_FAILED_TO_SPAWN_TASK` for the heartbeat's
+    /// job) leaves the block holding exactly what its owner
     /// retracts ([`Self::retract`]). `place` is the publisher's place, which the block lies in.
     ///
     /// # Safety
@@ -907,16 +944,9 @@ impl Block {
         let Some((period_ms, sporadic)) = options.heartbeat else {
             return Ok(());
         };
-        // The heartbeat's publisher is declared with pico's defaults, not the program's options
-        // (`vendor/zenoh-pico/src/api/advanced_publisher.c` @
-        // `z_publisher_options_default(&heatbeat_opts);`).
-        let beacon = PlainPublisher::declare(
-            session,
-            adv_keyexpr,
-            PublisherQos::pico_default(),
-            options.links,
-        )
-        .map_err(|_| Z_ERR_GENERIC)?;
+        let beacon =
+            PlainPublisher::declare(session, adv_keyexpr, beacon_qos(sporadic), options.links)
+                .map_err(|_| Z_ERR_GENERIC)?;
         // SAFETY: the caller's: the beacon is written once, before the job that reads it stands;
         // the job's keep, parted into its context, holds the place until `beacon_let_go` takes it
         // back, once, after the last run, and the beacon's atomics and publisher may be used from
@@ -936,9 +966,15 @@ impl Block {
                 Some(beacon_let_go::<AdvPubState>),
             )
         };
-        // An engine that runs no periodic job lets the tick go, and with it the beacon, and the
-        // publisher sends no heartbeat.
-        self.ticker = session.engine.start_ticker(period_ms, tick).ok();
+        // An engine that runs no periodic job lets the tick go, and with it the beacon; the
+        // declaration is refused and its owner retracts what stood, as zenoh-pico's is
+        // (`vendor/zenoh-pico/src/api/advanced_publisher.c` @ `return _Z_ERR_FAILED_TO_SPAWN_TASK;`).
+        self.ticker = Some(
+            session
+                .engine
+                .start_ticker(period_ms, tick)
+                .map_err(|_| Z_ERR_FAILED_TO_SPAWN_TASK)?,
+        );
         Ok(())
     }
 
@@ -983,6 +1019,7 @@ impl Block {
                 zid: zid.as_slice(),
                 eid: publisher.entity_id(engine),
                 counter: self.next.as_ref().map(KeptCounter::get),
+                order: NUMBER_ORDER,
             },
             keep.as_ref(),
             || self.time.history_stamp(&self.hlc),
@@ -1317,6 +1354,151 @@ mod tests {
         unsafe { z_session_drop(z_session_move(&mut session)) };
     }
 
+    /// A heartbeat publisher on a session whose table of periodic jobs is full is refused with
+    /// zenoh-pico's code, its publisher, token and place given back; one with no heartbeat is
+    /// declared. Turned red by `declare_rest` declaring without the beacon's job, or keeping its
+    /// place after the refusal.
+    #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
+    #[test]
+    fn a_heartbeat_whose_job_is_refused_refuses_the_declaration() {
+        use crate::object_slot::{Kind, Slot};
+        use crate::session::{
+            listening_on_loopback, session_handle, z_session_drop, z_session_loan, z_session_move,
+        };
+
+        /// A job that runs on and reads nothing.
+        unsafe fn goes_on(_: *mut c_void) -> bool {
+            true
+        }
+
+        let mut session = listening_on_loopback();
+        // SAFETY: the session is live and owned by this frame.
+        let handle = unsafe { session_handle(z_session_loan(&session)) }
+            .expect("an open session has its handle");
+        let pico = PicoSession::of(handle);
+        let free = || {
+            let claimed: alloc::vec::Vec<Slot<u64>> = core::iter::from_fn(|| {
+                Slot::<u64>::take_entity(pico.engine, Kind::AdvancedPublisher)
+            })
+            .collect();
+            claimed.len()
+        };
+        let places = free();
+        // Every row of the session's table of jobs taken.
+        let mut fillers = alloc::vec::Vec::new();
+        // SAFETY: the job reads no context and lets nothing go.
+        while let Ok(id) = pico.engine.start_ticker(60_000, unsafe {
+            Tick::raw(goes_on, core::ptr::null_mut(), None)
+        }) {
+            fillers.push(id);
+        }
+        let declare = |heartbeat| {
+            let slot = Slot::take_entity(pico.engine, Kind::AdvancedPublisher)
+                .expect("an advanced publisher's place");
+            let options = BlockOptions {
+                sequencing: Sequencing::SequenceNumber,
+                cache: None,
+                detection: true,
+                heartbeat,
+                metadata: None,
+                links: LinkRestriction::Any,
+                time_grammar: false,
+            };
+            // SAFETY: the slot is a place of the session's, which this frame holds.
+            unsafe {
+                crate::advanced::declare_advanced_in(
+                    slot,
+                    pico,
+                    "demo/beat/refused",
+                    PublisherQos::pico_default(),
+                    &options,
+                    crate::advanced_block::SessionClocks {
+                        hlc: handle.ext.hlc.clone(),
+                        time: handle.ext.time.clone(),
+                    },
+                    None,
+                )
+            }
+        };
+        assert_eq!(
+            declare(Some((10, false))).err(),
+            Some(Z_ERR_FAILED_TO_SPAWN_TASK)
+        );
+        assert_eq!(
+            free(),
+            places,
+            "the refused declaration gave its place back"
+        );
+        let state = declare(None).expect("no heartbeat, no job");
+        // SAFETY: the state is live, and let go of once, here.
+        unsafe { crate::advanced::free_advanced_publisher(state) };
+        assert_eq!(free(), places);
+
+        for id in fillers {
+            pico.engine.stop_ticker(id);
+        }
+        // SAFETY: the session is live and owned here, and given up by this call.
+        unsafe { z_session_drop(z_session_move(&mut session)) };
+    }
+
+    /// The door's periodic beacon beats before its publisher's first sample, as zenoh-pico's does,
+    /// and its sporadic one does not. Turned red by `AdvPubKept::beat` handing zenoh's rule, whose
+    /// periodic beacon waits for the first sample.
+    #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
+    #[test]
+    fn the_doors_periodic_beacon_beats_before_the_first_sample() {
+        use crate::session::{
+            listening_on_loopback, session_handle, z_session_drop, z_session_loan, z_session_move,
+        };
+
+        let mut session = listening_on_loopback();
+        // SAFETY: the session is live and owned by this frame.
+        let handle = unsafe { session_handle(z_session_loan(&session)) }
+            .expect("an open session has its handle");
+        let pico = PicoSession::of(handle);
+        for (sporadic, beats) in [(false, true), (true, false)] {
+            let publisher = PlainPublisher::declare(
+                pico,
+                "demo/beacon/@adv/pub/1/2/_",
+                beacon_qos(sporadic),
+                LinkRestriction::Any,
+            )
+            .expect("the beacon's publisher");
+            let kept = AdvPubKept {
+                beacon: Some(Beacon {
+                    engine: EngineHold::clone(pico.engine),
+                    publisher,
+                    sporadic,
+                    sent: AtomicU32::new(0),
+                }),
+                ..AdvPubKept::default()
+            };
+            assert_eq!(kept.beat(), beats, "sporadic: {sporadic}");
+        }
+
+        // SAFETY: the session is live and owned here, and given up by this call.
+        unsafe { z_session_drop(z_session_move(&mut session)) };
+    }
+
+    /// A sporadic heartbeat's publisher is declared blocking and a periodic one with zenoh-pico's
+    /// defaults, which drop; the rest of each is the defaults. Turned red by `beacon_qos` declaring
+    /// both with the defaults, or the sporadic one blocking past its congestion control.
+    #[test]
+    fn a_sporadic_beacon_is_declared_blocking_and_a_periodic_one_dropping() {
+        use wz_session_core::qos::CongestionControl;
+        let defaults = PublisherQos::pico_default().levels();
+        let periodic = beacon_qos(false).levels();
+        assert_eq!(periodic, defaults);
+        assert_eq!(periodic.congestion_control(), CongestionControl::Drop);
+        let sporadic = beacon_qos(true).levels();
+        assert_eq!(sporadic.congestion_control(), CongestionControl::Block);
+        assert_eq!(
+            sporadic.with_congestion_control(CongestionControl::Drop),
+            defaults,
+            "only the congestion control differs"
+        );
+    }
+
     /// The one put body numbers the block's samples from its counter, 0, 1, 2 in order, and a block
     /// with no beacon sends none. Turned red by a counter the put does not read, or a beacon from a
     /// block that declared none.
@@ -1336,6 +1518,7 @@ mod tests {
                     zid: &[0x01],
                     eid: 7,
                     counter: Some(&kept.next),
+                    order: NUMBER_ORDER,
                 },
                 None::<&KeepIn<'_>>,
                 || Ok(1),
@@ -1349,6 +1532,35 @@ mod tests {
         }
         assert_eq!(numbers, [Some(0), Some(1), Some(2)]);
         assert!(!kept.beat());
+    }
+
+    /// A put refused for want of a time spends a number in the zenoh-pico preset, as zenoh-pico's
+    /// publisher takes its number first, and none with `advanced-number-after-time`. Turned red by
+    /// the door handing the one order whatever its build names.
+    #[test]
+    fn a_put_refused_its_time_spends_a_number_as_the_build_says() {
+        let next = AtomicU32::new(0);
+        let refused = publish_sample(
+            &OnePut {
+                keyexpr: "demo/numbered",
+                payload: SamplePayload::Bytes(b"x"),
+                options: AdvancedPutOptions::default(),
+                kind: SampleKind::Put,
+            },
+            SampleStamps {
+                zid: &[0x01],
+                eid: 7,
+                counter: Some(&next),
+                order: NUMBER_ORDER,
+            },
+            None::<&KeepIn<'_>>,
+            || Err(PublishError::TimestampExhausted),
+            PublishOptions::put(),
+            |_| Ok(1),
+        );
+        assert_eq!(refused, Err(PublishError::TimestampExhausted));
+        let spent = u32::from(!cfg!(feature = "advanced-number-after-time"));
+        assert_eq!(next.load(Ordering::Relaxed), spent);
     }
 }
 

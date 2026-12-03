@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The value that names links of a session, which two door families share: the doors that state
-//! a set (`switch-doors`, `crate::link_sets`) and the door that reads where a token stands
-//! (`token-state`, `crate::token_state`). Each re-exports it, so a build of either has it.
+//! The value that names links of a session, which three door families share: the doors that state
+//! a set (`switch-doors`, `crate::link_sets`), the door that reads where a token stands
+//! (`token-state`, `crate::token_state`) and the doors that answer a write filter link by link
+//! (`matching-links`, `crate::link_reads`). A build of any of them has it.
 
 /// A set of the session's links, one bit per slot: bit `n` names slot `n`. The dialled link is
 /// slot 0, the port in row `n` of the listen list slot `n + 1`, the group in row `k` of the list
