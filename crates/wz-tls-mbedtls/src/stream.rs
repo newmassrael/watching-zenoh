@@ -518,7 +518,7 @@ pub struct ChainTrust {
     pub mutual: bool,
     /// Whether a dialer checks the server's name. The name a stream dial has is the address it
     /// connects to, so the certificate must cover that address as an IP address (a SAN), as zenoh
-    /// does for a locator that is an address; pico leaves the check off by default.
+    /// does for a locator that is an address; pico checks it unless its key turns it off.
     pub verify_name: bool,
 }
 
