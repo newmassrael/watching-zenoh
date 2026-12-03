@@ -134,7 +134,7 @@ pub use runtime_impl::CoopRuntime;
 #[cfg(feature = "session-slot")]
 pub use runtime_impl::RuntimeCell;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-pub use runtime_impl::{RuntimeForm, RuntimePlace, RuntimeRows};
+pub use runtime_impl::{RuntimePlace, RuntimeRows};
 #[cfg(feature = "runtime")]
 pub use time::{ClockSource, CoopTime};
 #[cfg(feature = "runtime")]

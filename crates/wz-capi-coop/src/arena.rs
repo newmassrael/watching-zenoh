@@ -5138,13 +5138,13 @@ mod tests {
     #[cfg(not(wz_on_use))]
     #[test]
     fn an_arena_a_runtime_is_placed_in_goes_back_after_its_last_holder() {
-        use wz_runtime_coop::{CoopRuntime, RuntimeForm, RuntimeRows};
+        use wz_runtime_coop::{CoopRuntime, RuntimeRows};
         let rows = RuntimeRows {
             tasks: 2,
             task_bytes: 64,
             timers: 0,
         };
-        let bytes = CoopRuntime::<Still>::placed_layout(rows, RuntimeForm::Reserved)
+        let bytes = CoopRuntime::<Still>::placed_layout(rows)
             .expect("a span of these rows")
             .size();
         let mut plan = ArenaPlan::vacant();
@@ -5153,8 +5153,7 @@ mod tests {
         assert_eq!(plan.rows().count(), 2, "the count and the span, once");
         let mut arena = SessionArena::reserve(&plan, &CountedReleases).expect("the host has it");
         let place = arena.runtime_place(bytes).expect("the plan holds the span");
-        let (runtime, local) =
-            CoopRuntime::placed(Still, rows, RuntimeForm::Reserved, place).expect("the span fits");
+        let (runtime, local) = CoopRuntime::placed(Still, rows, place).expect("the span fits");
         let before = RELEASES.load(core::sync::atomic::Ordering::SeqCst);
         drop(arena);
         assert_eq!(

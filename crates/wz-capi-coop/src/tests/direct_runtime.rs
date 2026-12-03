@@ -4,9 +4,8 @@
 //! The runtime of a session whose read steps every face and every group itself (`direct`): no
 //! link and no group runs as a task, whether the session dials, listens, joins groups or reads on
 //! a thread beside the program's calls, so the runtime is made of no cell
-//! (`RuntimeForm::Taskless`), and the build links no walk that polls, settles or drops a task.
+//! (`CoopRuntime::placed`), and the build links no walk that polls, settles or drops a task.
 
-use wz_runtime_coop::RuntimeForm;
 use wz_runtime_posix::PosixClock;
 
 #[cfg(not(wz_on_use))]
@@ -54,10 +53,8 @@ fn assert_no_cell(tables: RuntimeTables) {
 
 /// The runtime a session opens holds no cell, whether it dials, listens or joins groups: each
 /// face's and each group's session lies in the engine and is stepped by the read. Turned red by a
-/// form made for one task or for many (`RuntimeTables::FORM`), whose walks poll and drop them, or
-/// by a runtime that took the spawn.
+/// runtime made with a cell, whose walks poll and drop a task, or one that took the spawn.
 #[test]
 fn a_sessions_runtime_is_of_no_cell() {
-    assert_eq!(RuntimeTables::FORM, RuntimeForm::Taskless);
     assert_no_cell(RuntimeTables);
 }

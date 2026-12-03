@@ -152,7 +152,7 @@ use wz_runtime_coop::transport::{
 };
 #[cfg(not(wz_on_use))]
 use wz_runtime_coop::RuntimePlace;
-use wz_runtime_coop::{ClockSource, CoopLocalSet, CoopRuntime, CoopTime, RuntimeForm, RuntimeRows};
+use wz_runtime_coop::{ClockSource, CoopLocalSet, CoopRuntime, CoopTime, RuntimeRows};
 #[cfg(any(
     all(test, feature = "std"),
     all(feature = "advanced-cache", not(wz_on_use))
@@ -6908,15 +6908,12 @@ const TASKS_SLEEP: bool = cfg!(any());
 /// What a session's runtime reserves when the session opens (`Self::runtime`). Its read steps
 /// every face and every group itself (`direct`), whether it dials, listens, joins groups or reads
 /// on a thread beside the program's calls, so no link and no group runs as a task: the runtime
-/// holds no cell (`RuntimeForm::Taskless`), which links no pass over a cell at all, and only its
+/// holds no cell (`CoopRuntime::placed`), which links no pass over a cell at all, and only its
 /// `RUNTIME_TIMERS` deadlines.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct RuntimeTables;
 
 impl RuntimeTables {
-    /// The form of the runtime: no cell, as no task is ever spawned on it.
-    pub(crate) const FORM: RuntimeForm = RuntimeForm::Taskless;
-
     /// The rows the runtime is made with: no task, and the timers stated as the constant they
     /// are, so the making of the timer table is that of the build's count alone.
     const ROWS: RuntimeRows = RuntimeRows {
@@ -6934,7 +6931,7 @@ impl RuntimeTables {
         clock: C,
         place: RuntimePlace,
     ) -> Option<(CoopRuntime<C>, CoopLocalSet<C>)> {
-        CoopRuntime::placed(clock, Self::ROWS, Self::FORM, place)
+        CoopRuntime::placed(clock, Self::ROWS, place)
     }
 
     /// The runtime of a session whose tables take their memory on use, and its local set, of the
@@ -6945,14 +6942,14 @@ impl RuntimeTables {
         self,
         clock: C,
     ) -> Option<(CoopRuntime<C>, CoopLocalSet<C>)> {
-        CoopRuntime::try_formed(clock, Self::ROWS, Self::FORM)
+        CoopRuntime::try_unplaced(clock, Self::ROWS)
     }
 
     /// The bytes of the span of the session's arena [`Self::runtime`] places the runtime in;
     /// `None` past the address space.
     #[cfg(not(wz_on_use))]
     pub(crate) const fn placed_bytes<C: ClockSource>(self) -> Option<usize> {
-        match CoopRuntime::<C>::placed_layout(Self::ROWS, Self::FORM) {
+        match CoopRuntime::<C>::placed_layout(Self::ROWS) {
             Some(span) => Some(span.size()),
             None => None,
         }
