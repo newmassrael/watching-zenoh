@@ -3149,9 +3149,9 @@ def selftest() -> int:
            named_text('`wz_capi_pico.dll` and `wz_capi_pico_ext.dll`, include/zext.h, #include "zext.h"', renamed)
            == '`pinned_pico.dll` and `wz_capi_pico_ext.dll`, include/pinned_ext.h, #include "pinned_ext.h"'
            and named_text("`wz_capi_pico.dll`, zext.h", Naming()) == "`wz_capi_pico.dll`, zext.h")
-    notes = "a\n<!-- arm: multi-threaded -->\nm\n<!-- arm: end -->\nb\n<!-- arm: single-threaded -->\ns\n<!-- arm: end -->\n"
+    arm_notes = "a\n<!-- arm: multi-threaded -->\nm\n<!-- arm: end -->\nb\n<!-- arm: single-threaded -->\ns\n<!-- arm: end -->\n"
     expect("the notes of a package keep its arm's passages, without their markers, and drop the other's",
-           arm_text(notes, True) == "a\nm\nb\n" and arm_text(notes, False) == "a\nb\ns\n"
+           arm_text(arm_notes, True) == "a\nm\nb\n" and arm_text(arm_notes, False) == "a\nb\ns\n"
            and arm_text("plain\n", True) == "plain\n")
     for broken, why in (("<!-- arm: threaded -->\nx\n<!-- arm: end -->\n", "no threading arm"),
                         ("<!-- arm: multi-threaded -->\nx\n", "without its other marker"),

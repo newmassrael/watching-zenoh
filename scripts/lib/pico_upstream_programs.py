@@ -3446,9 +3446,9 @@ def selftest() -> int:
            {PROGRAMS[sc.subject.program].set for sc in selected("windows", None, None) if isinstance(sc, Scenario)}
            == set(SETS) - {SCRIPTS}
            and any(isinstance(sc, ScriptCase) for sc in selected("windows", None, None)))
-    expect("the scripts set is the script cases of the host, and only they",
+    expect("the scripts set is the script cases of the host and the arm, and only they",
            [sc.id for sc in selected("linux", [SCRIPTS], None)]
-           == [case.id for case in SCRIPT_CASES if "linux" in case.hosts]
+           == [case.id for case in SCRIPT_CASES if "linux" in case.hosts and True in case.arms]
            and not any(case.tool for case in selected("windows", [SCRIPTS], None))
            and any(case.tool for case in selected("linux", [SCRIPTS], None)))
     expect("a scenario is held to the programs of the hosts that compile its subject's set, and no other",
