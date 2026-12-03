@@ -6650,7 +6650,7 @@ kind = "choice"
 kconfig = "WZ_POLICY_HANDSHAKE_STRAY_MESSAGE"
 choices = ["fail", "ignore", "ignore-and-replay"]
 default = "fail"
-upstream = "Ends a unicast establishment, closing the link with INVALID, on any message but the one its current step reads next, and drops an Init or Open that reaches an established session while counting it as traffic for the lease."
+upstream = "Ends a unicast establishment, closing the link with INVALID, on any message but the one its current step reads next and on an OpenSyn whose cookie its acceptor refuses, and drops an Init or Open that reaches an established session while counting it as traffic for the lease."
 scope = "session"
 binding = "open"
 mutability = "fixed"
@@ -6660,7 +6660,9 @@ since = 2
 help = '''
 What a unicast establishment does with an Init or an Open that is not the
 message its current step awaits: an InitAck repeated after the OpenSyn went out,
-an InitSyn repeated after the InitAck went out, or any other out of its step.
+an InitSyn repeated after the InitAck went out, or any other out of its step,
+and an OpenSyn whose cookie the acceptor refuses (`handshake-cookie`), which
+is the message its step awaits carrying what the step does not take.
 `fail` ends the attempt and closes the link with INVALID, as upstream does.
 `ignore` drops the message before anything is taken from it and the step goes
 on waiting, under the deadline it already had: nothing a peer sends extends an
