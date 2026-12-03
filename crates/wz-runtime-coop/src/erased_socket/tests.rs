@@ -341,3 +341,22 @@ fn a_socket_held_with_atomic_flags_crosses_threads_and_moves_with_its_place() {
     assert_eq!(moved.write(b"abc"), Ok(3));
     assert_eq!(writes.load(std::sync::atomic::Ordering::Relaxed), 1);
 }
+
+/// The place a link holds its socket in is the fewest words that hold both a platform's socket and
+/// a stream layered over one, on this target's width of a word. Turned red by a place of a fixed
+/// number of bytes, which the layered stream outgrows on a target of 64-bit words, or by one a
+/// word larger than both need.
+#[test]
+fn the_socket_place_holds_a_platform_socket_and_a_stream_layered_over_one() {
+    let word = core::mem::size_of::<usize>();
+    let needed = PLATFORM_SOCKET_BYTES.max(core::mem::size_of::<LayeredStream>());
+    assert!(SOCKET_WORDS * word >= needed, "the place holds both");
+    assert!(
+        (SOCKET_WORDS - 1) * word < needed,
+        "no word more than both need"
+    );
+    assert!(ErasedSocket::<SOCKET_WORDS>::fits::<LayeredStream>());
+    assert!(ErasedSocket::<SOCKET_WORDS>::fits::<
+        [u8; PLATFORM_SOCKET_BYTES],
+    >());
+}

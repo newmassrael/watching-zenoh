@@ -6778,7 +6778,8 @@ const ONE_SESSION: RegionLines<SESSION_TABLE_LINES> = SessionTables::<Calls, Reg
 /// Tables of the region policy of all zero bytes are empty and refuse nothing they are asked to
 /// read; placed by their description, each holds its build's bound of rows and keeps its keys in
 /// the region's key arena. Turned red by a table left out of `SessionTables::places`, by the key
-/// handle's line left out, or by a zero field that is not an empty one.
+/// handle's line left out, by a zero field that is not an empty one, or, under AddressSanitizer,
+/// by a key the tables handed out still held when the block goes back.
 #[test]
 fn region_tables_of_zero_bytes_placed_by_their_description_declare_and_undeclare() {
     let layout = std::alloc::Layout::new::<OneSession>();
@@ -6829,10 +6830,18 @@ fn region_tables_of_zero_bytes_placed_by_their_description_declare_and_undeclare
     assert_eq!(refused.why, RegisterError::TableFull);
     let undeclared = tables.undeclare_subscriber(first.handle).unwrap();
     assert_eq!(undeclared.taken.unwrap(), 1);
+    // The retraction holds the subscriber's key past its row, in the block's key arena: it is let
+    // go of while that arena is still there, not after the block went back below.
+    let retraction = undeclared
+        .retraction
+        .expect("the handle named a subscriber's row");
+    assert_eq!(retraction.key(), "a/b");
+    drop(retraction);
     let declared = tables.declare_keyexpr("k/one").unwrap();
     assert_eq!(declared.id, 1, "a zero expression id mints 1 first");
-    // SAFETY: the tables are dropped once, in place, while the key arena their keys lie in is still
-    // in the block; then the block goes back with its layout.
+    // SAFETY: no key the tables handed out is held any more; the tables are dropped once, in place,
+    // while the key arena their keys lie in is still in the block; then the block goes back with
+    // its layout.
     unsafe {
         core::ptr::drop_in_place(core::ptr::addr_of_mut!((*session).tables));
         std::alloc::dealloc(block, layout);

@@ -584,6 +584,14 @@ type SecuredLinks = <crate::coop_host::Links as wz_capi_coop::ComposedLinks>::Wi
 #[cfg(all(not(feature = "engine-tokio"), not(feature = "tls-mbedtls")))]
 type SecuredLinks = crate::coop_host::Links;
 
+// The stream of the host's `tls/` link is held where every link holds its socket; one that
+// outgrows that place fails the build here, when it is checked for the host's target.
+#[cfg(all(not(feature = "engine-tokio"), feature = "tls-mbedtls"))]
+const _: () = assert!(
+    wz_capi_coop::tls::stream_fits_a_link::<crate::coop_host::TcpDial>(),
+    "TlsStream over the host's TCP socket outgrows the place a link holds its socket in"
+);
+
 /// The joiner of the groups a cooperative session joins on the host: its UDP groups, and its
 /// `reth/` groups beside them where the build has the raweth transport (`raweth-transport`).
 #[cfg(all(
