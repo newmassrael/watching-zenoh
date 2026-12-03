@@ -880,6 +880,10 @@ pub enum PublishError {
     /// ([`SendWireError::FeatureDisabled`]). No wire bytes were emitted. An engine's own publish
     /// runs its loopback leg alone in such a build and does not answer it.
     FeatureDisabled,
+    /// The session's owner asks its sends to try for room and the Push's link had none now
+    /// ([`SendWireError::NoRoom`]). No wire bytes were emitted and nothing was counted as a drop;
+    /// the publication is its caller's to send again once the link has room.
+    NoRoom,
 }
 
 impl core::fmt::Display for PublishError {
@@ -935,6 +939,11 @@ impl core::fmt::Display for PublishError {
                 "PublishError: this build has no Push codec (codec-push is off); \
                  the Push was not emitted"
             ),
+            PublishError::NoRoom => write!(
+                f,
+                "PublishError: the session tries for room and the link had none \
+                 now; the Push was not emitted"
+            ),
         }
     }
 }
@@ -970,6 +979,7 @@ impl From<SendWireError> for PublishError {
                 crate::link::LinkDropCause::Oversize => PublishError::ExceedsCapacity,
             },
             SendWireError::HeldConduit => PublishError::HeldConduit,
+            SendWireError::NoRoom => PublishError::NoRoom,
         }
     }
 }
@@ -1217,6 +1227,21 @@ mod plain_put_tests {
         );
         let text = alloc::format!("{}", PublishError::FeatureDisabled);
         assert!(text.contains("codec-push"), "{text}");
+    }
+
+    /// A send a session that tries for room found none for is a publish and a declaration that
+    /// found none, each still its caller's, not a refusal of another kind. Turned red by an arm of
+    /// either projection that maps it elsewhere.
+    #[test]
+    fn a_send_that_found_no_room_is_a_publish_and_a_declaration_that_found_none() {
+        assert_eq!(
+            PublishError::from(SendWireError::NoRoom),
+            PublishError::NoRoom
+        );
+        assert_eq!(
+            crate::send_declare_error::SendDeclareError::from(SendWireError::NoRoom),
+            crate::send_declare_error::SendDeclareError::NoRoom
+        );
     }
 
     /// The QoS knobs set in place merge into the one packed byte as the builder's do: each keeps

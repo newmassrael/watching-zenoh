@@ -2,7 +2,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 use super::*;
-use crate::bounded::{BoundedVec, Static, ARENA_ALIGN};
+use crate::bounded::{BoundedVec, Static};
+use crate::key_arena::KeySpace;
 use crate::limits::SessionLimits;
 use crate::query_mode::ConsolidationMode;
 use crate::reply_acceptance::ReplyAcceptance;
@@ -58,16 +59,16 @@ impl RowCallbacks for Latched {
     type LivelinessPresence = Present;
     type FilterPresence = Present;
     type GetPresence = Present;
+    type GetLegs = crate::get_legs::OwedLegs<1, 2>;
 }
 
-/// The tables of the lent policy, whose rows lie in the arena, with latched callbacks.
-type LatchedTables = SessionTables<Latched, Lent>;
+/// The tables of the region policy, whose rows lie beside them in the region, with latched
+/// callbacks.
+type LatchedTables = SessionTables<Latched, Region>;
 
-/// Latched tables lent every table at the build's bound.
+/// Latched tables placed every table at the build's bound.
 fn latched_tables() -> LatchedTables {
-    let rows = rows();
-    let mut arena = arena(LatchedTables::arena_bytes(&rows).unwrap());
-    LatchedTables::lent(&mut arena, keys(4096), &rows).unwrap()
+    placed(&rows(), PLACED_KEY_BYTES).0
 }
 
 /// End `call`, begun on a row of `R`'s that has not moved since.
@@ -89,6 +90,7 @@ impl RowCallbacks for Calls {
     type LivelinessPresence = Present;
     type FilterPresence = Present;
     type GetPresence = Present;
+    type GetLegs = crate::get_legs::OwedLegs<1, 2>;
 }
 
 type Tables = SessionTables<Calls>;
@@ -2530,25 +2532,54 @@ fn a_get_whose_gate_is_too_long_is_refused_and_keeps_no_row() {
     );
 }
 
-/// One block of an arena's memory, aligned as an arena's spans start.
-#[derive(Clone, Copy)]
-#[repr(C, align(16))]
-struct Block([u8; ARENA_ALIGN]);
+/// The most bytes of keys a test's placed tables keep.
+pub(crate) const PLACED_KEY_BYTES: usize = 4096;
 
-/// An arena over `bytes` bytes the test process leaks, so it outlives every table lent from it.
-fn arena(bytes: usize) -> Arena {
-    let blocks = bytes.div_ceil(ARENA_ALIGN).max(1);
-    let region: &'static mut [Block] = std::vec![Block([0; ARENA_ALIGN]); blocks].leak();
-    // SAFETY: the region is aligned to `ARENA_ALIGN`, as its blocks are, holds at least `bytes`
-    // bytes, and is leaked, so nothing else uses it and it outlives every lent table.
-    unsafe { Arena::over(NonNull::from(region).cast::<u8>(), bytes) }
+/// A session's tables of the region policy, their rows and their key arena, in a block of their
+/// own.
+struct Placed<F: RowCallbacks> {
+    tables: SessionTables<F, Region>,
+    rows: SessionRows<F>,
+    keys: crate::key_arena::KeyArena<PLACED_KEY_BYTES>,
 }
 
-/// A key arena of `bytes` bytes of blocks, lent from an arena of its own.
-fn keys(bytes: usize) -> KeySpace {
-    arena(KeySpace::span_bytes(bytes).unwrap())
-        .lend_keys(bytes, SessionLimits::defaults().max_keyexpr_bytes_held())
-        .unwrap()
+// SAFETY: every field is `ZeroEmpty`.
+unsafe impl<F: RowCallbacks> ZeroEmpty for Placed<F> {}
+
+/// Tables of the region policy placed by their description in a zeroed block the test process
+/// leaks, held to `rows` and keeping at most `key_bytes` of keys, with their key arena's space:
+/// what a region of the build's shape opens, the tables moved out of the block.
+pub(crate) fn placed<F: RowCallbacks>(
+    rows: &TableRows,
+    key_bytes: usize,
+) -> (SessionTables<F, Region>, KeySpace) {
+    let layout = std::alloc::Layout::new::<Placed<F>>();
+    // SAFETY: the layout is of a type of some bytes.
+    let block = unsafe { std::alloc::alloc_zeroed(layout) };
+    let region = NonNull::new(block).expect("the test allocator answers");
+    let session = block.cast::<Placed<F>>();
+    // SAFETY: the zeroed block is a `Placed`, every field of which is `ZeroEmpty`; the block is
+    // leaked, so the key arena neither moves nor is given back, and it is reached by this one
+    // reference, made before any key exists and not used after `space`.
+    let space = unsafe {
+        (*core::ptr::addr_of_mut!((*session).keys)).space_of(
+            key_bytes,
+            SessionLimits::defaults().max_keyexpr_bytes_held(),
+        )
+    };
+    let lines = SessionTables::<F, Region>::places(
+        core::mem::offset_of!(Placed<F>, tables),
+        core::mem::offset_of!(Placed<F>, rows),
+    );
+    // SAFETY: the description is the block's own, its lines naming the tables' columns and handle
+    // in it and the rows beside them, which nothing else reaches; the key arena stays in the
+    // leaked block.
+    unsafe { crate::key_arena::place_region(region, space, &lines) };
+    // SAFETY: the tables' rows and keys lie beside them in the block, not in them, so the tables
+    // moved out reach them where they were placed; the block's copy is never read or dropped again.
+    let mut tables = unsafe { core::ptr::read(core::ptr::addr_of!((*session).tables)) };
+    tables.limit_to(rows);
+    (tables, space)
 }
 
 fn small_rows() -> TableRows {
@@ -2568,13 +2599,12 @@ fn small_rows() -> TableRows {
     }
 }
 
+/// Placed tables held to fewer rows than their build's bound hold those rows and refuse the next.
+/// Turned red by `limit_to` leaving a table at its bound.
 #[test]
-fn lent_tables_take_the_arena_their_plan_counts_and_hold_the_rows_they_were_lent() {
+fn placed_tables_hold_the_rows_they_are_limited_to() {
     let rows = small_rows();
-    let bytes = SessionTables::<Calls, Lent>::arena_bytes(&rows).unwrap();
-    let mut arena = arena(bytes);
-    let mut tables = SessionTables::<Calls, Lent>::lent(&mut arena, keys(256), &rows).unwrap();
-    assert_eq!(arena.high_water(), bytes);
+    let (mut tables, _) = placed::<Calls>(&rows, 256);
     let sub = tables
         .declare_subscriber("a/b", Locality::Any, KeyForm::default(), 1)
         .unwrap();
@@ -2594,7 +2624,7 @@ fn lent_tables_take_the_arena_their_plan_counts_and_hold_the_rows_they_were_lent
 }
 
 /// The subscribers and the liveliness subscribers are rows of one table, each kind held to its own
-/// bound there: lent two subscribers' rows and one liveliness subscriber's, the table refuses a
+/// bound there: held to two subscribers' rows and one liveliness subscriber's, the table refuses a
 /// third subscriber while a row stands free, and a second liveliness subscriber while a
 /// subscriber's row stands free. A sample reaches no liveliness subscriber's row. The CONTROL is
 /// each kind declared up to its bound. Turned red by `subscriber_kind_has_room` counting the other
@@ -2605,12 +2635,11 @@ fn lent_tables_take_the_arena_their_plan_counts_and_hold_the_rows_they_were_lent
 fn both_kinds_of_subscriber_share_one_table_each_held_to_its_own_bound() {
     use crate::pubsub::LocalSubscribers;
     let rows = small_rows();
-    let mut arena = arena(SessionTables::<Calls, Lent>::arena_bytes(&rows).unwrap());
-    let mut tables = SessionTables::<Calls, Lent>::lent(&mut arena, keys(256), &rows).unwrap();
+    let (mut tables, _) = placed::<Calls>(&rows, 256);
     assert_eq!(
         tables.subscribers().capacity(),
         rows.entity_rows(),
-        "one table is lent every kind's rows"
+        "one table holds every kind's rows"
     );
     for (n, key) in [(1, "a/b"), (2, "a/c")] {
         tables
@@ -2667,8 +2696,7 @@ fn both_kinds_of_subscriber_share_one_table_each_held_to_its_own_bound() {
 #[test]
 fn the_sessions_tokens_are_rows_of_the_one_table_of_entities() {
     let rows = small_rows();
-    let mut arena = arena(SessionTables::<Calls, Lent>::arena_bytes(&rows).unwrap());
-    let mut tables = SessionTables::<Calls, Lent>::lent(&mut arena, keys(256), &rows).unwrap();
+    let (mut tables, _) = placed::<Calls>(&rows, 256);
     let sub = tables
         .declare_subscriber("t/a", Locality::Any, KeyForm::default(), 1)
         .expect("under the subscribers' bound")
@@ -2703,7 +2731,7 @@ fn the_sessions_tokens_are_rows_of_the_one_table_of_entities() {
     );
     {
         use crate::declare::liveliness_subscriber::LocalLivelinessSubscribers;
-        let told = LivelinessSubscribers::<Calls, Lent>::of_mut(&mut tables.subscribers)
+        let told = LivelinessSubscribers::<Calls, Region>::of_mut(&mut tables.subscribers)
             .fire_matching("t/a", false, |_| true, |_, _| {});
         assert_eq!(told, 0, "a peer's token reaches no token of the session's");
     }
@@ -2739,8 +2767,7 @@ fn the_sessions_tokens_are_rows_of_the_one_table_of_entities() {
 #[test]
 fn an_entitys_row_keeps_the_words_its_abi_writes_while_it_stands() {
     let rows = small_rows();
-    let mut arena = arena(SessionTables::<Calls, Lent>::arena_bytes(&rows).unwrap());
-    let mut tables = SessionTables::<Calls, Lent>::lent(&mut arena, keys(256), &rows).unwrap();
+    let (mut tables, _) = placed::<Calls>(&rows, 256);
     let first = tables
         .declare_subscriber("k/a", Locality::Any, KeyForm::default(), 1)
         .expect("under the subscribers' bound")
@@ -2838,8 +2865,7 @@ fn an_entitys_row_keeps_the_words_its_abi_writes_while_it_stands() {
 #[test]
 fn the_sessions_queryables_are_rows_of_the_one_table_of_entities() {
     let rows = small_rows();
-    let mut arena = arena(SessionTables::<Calls, Lent>::arena_bytes(&rows).unwrap());
-    let mut tables = SessionTables::<Calls, Lent>::lent(&mut arena, keys(256), &rows).unwrap();
+    let (mut tables, _) = placed::<Calls>(&rows, 256);
     let sub = tables
         .declare_subscriber("q/a", Locality::Any, KeyForm::default(), 1)
         .expect("under the subscribers' bound")
@@ -2875,14 +2901,14 @@ fn the_sessions_queryables_are_rows_of_the_one_table_of_entities() {
     );
     {
         use crate::declare::liveliness_subscriber::LocalLivelinessSubscribers;
-        let told = LivelinessSubscribers::<Calls, Lent>::of_mut(&mut tables.subscribers)
+        let told = LivelinessSubscribers::<Calls, Region>::of_mut(&mut tables.subscribers)
             .fire_matching("q/a", false, |_| true, |_, _| {});
         assert_eq!(told, 0, "a peer's token reaches no queryable");
     }
     {
         use crate::query::LocalQueryables;
         let mut asked = Vec::new();
-        let fired = OwnQueryables::<Calls, Lent>::of_mut(&mut tables.subscribers)
+        let fired = OwnQueryables::<Calls, Region>::of_mut(&mut tables.subscribers)
             .fire_matching_queryables(
                 "q/a",
                 KeyFacts::of("q/a"),
@@ -2978,8 +3004,7 @@ fn one_write_keeps_each_kinds_facts_and_moves_the_sample_epoch_for_subscribers_a
 #[test]
 fn a_key_the_key_arena_has_no_room_for_is_refused_as_a_full_table() {
     let rows = small_rows();
-    let mut arena = arena(SessionTables::<Calls, Lent>::arena_bytes(&rows).unwrap());
-    let mut tables = SessionTables::<Calls, Lent>::lent(&mut arena, keys(16), &rows).unwrap();
+    let (mut tables, _) = placed::<Calls>(&rows, 16);
     let long = "k".repeat(64);
     let refused = tables
         .declare_subscriber(&long, Locality::Any, KeyForm::default(), 1)
@@ -3002,9 +3027,7 @@ fn a_key_the_key_arena_has_no_room_for_is_refused_as_a_full_table() {
 #[test]
 fn rows_of_one_text_share_its_block() {
     let rows = small_rows();
-    let mut arena = arena(SessionTables::<Calls, Lent>::arena_bytes(&rows).unwrap());
-    let space = keys(256);
-    let mut tables = SessionTables::<Calls, Lent>::lent(&mut arena, space, &rows).unwrap();
+    let (mut tables, space) = placed::<Calls>(&rows, 256);
     tables.declare_keyexpr("a/shared").unwrap();
     let one = space.counts().used;
     tables
@@ -3031,9 +3054,7 @@ fn rows_of_one_text_share_its_block() {
 #[test]
 fn an_undeclared_write_filter_gives_its_key_back_where_its_rows_lay() {
     let rows = small_rows();
-    let mut arena = arena(SessionTables::<Calls, Lent>::arena_bytes(&rows).unwrap());
-    let space = keys(256);
-    let mut tables = SessionTables::<Calls, Lent>::lent(&mut arena, space, &rows).unwrap();
+    let (mut tables, space) = placed::<Calls>(&rows, 256);
     let before = space.counts().used;
     let filter = tables
         .declare_write_filter(Plane::Subscribers, "w/k", false)
@@ -3067,25 +3088,9 @@ fn an_undeclared_write_filter_gives_its_key_back_where_its_rows_lay() {
     assert_ne!(again.handle, filter.handle);
 }
 
-#[test]
-fn lent_tables_past_a_build_bound_are_refused() {
-    // The one table of entities is bound by the rows of every kind it holds together; each kind's
-    // own bound is held as a row of it is declared (`subscriber_kind_has_room`).
-    let rows = TableRows {
-        subscribers: SUBSCRIBER_ROWS + 1,
-        ..small_rows()
-    };
-    let mut arena = arena(1 << 16);
-    assert!(matches!(
-        SessionTables::<Calls, Lent>::lent(&mut arena, keys(64), &rows),
-        Err(LendRefused::OverCeiling { .. })
-    ));
-}
-
 /// The gets' table holds a row for each query and, where the build asks for liveliness snapshots,
-/// each snapshot pending at once (`PENDING_GET_ROWS`), and refuses a row past them. Turned red by
-/// a table bound to the queries alone, which refuses the snapshots' rows of a build that asks for
-/// them.
+/// each snapshot pending at once (`PENDING_GET_ROWS`), and no row past them. Turned red by a table
+/// bound to the queries alone, which refuses the snapshots' rows of a build that asks for them.
 #[test]
 fn the_gets_table_holds_a_row_for_each_query_and_snapshot_pending() {
     #[cfg(feature = "liveliness-get")]
@@ -3101,18 +3106,22 @@ fn the_gets_table_holds_a_row_for_each_query_and_snapshot_pending() {
         ..small_rows()
     };
     assert_eq!(within.pending_gets(), PENDING_GET_ROWS);
-    let bytes = SessionTables::<Calls, Lent>::arena_bytes(&within).unwrap();
-    let mut whole = arena(bytes);
-    assert!(SessionTables::<Calls, Lent>::lent(&mut whole, keys(64), &within).is_ok());
+    let gets = |rows: &TableRows| {
+        placed::<Calls>(rows, 64)
+            .0
+            .kept_pending_gets()
+            .map(|gets| gets.capacity())
+    };
+    assert_eq!(gets(&within), Some(PENDING_GET_ROWS));
     let past = TableRows {
         pending_snapshots: within.pending_snapshots + 1,
         ..within
     };
-    let mut refused = arena(1 << 16);
-    assert!(matches!(
-        SessionTables::<Calls, Lent>::lent(&mut refused, keys(64), &past),
-        Err(LendRefused::OverCeiling { .. })
-    ));
+    assert_eq!(
+        gets(&past),
+        Some(PENDING_GET_ROWS),
+        "no row past the build's bound"
+    );
 }
 
 /// Each kind of get is held to its own bound in the one table of them, whatever room the other
@@ -3164,8 +3173,8 @@ fn each_kind_of_get_is_held_to_its_own_bound_in_the_one_table() {
 }
 
 /// A snapshot asked of one face ends answered at that face's DeclFinal, its legs counted as the
-/// engine counts them: begun with the asker's own leg, one leg more for the face, held there under
-/// the id its Interest carries; the asker's end leaves the face's leg owed, and the one Final the
+/// engine counts them: begun with the asker's own leg, one leg more for the face, its bit set in
+/// the row's column and the row named by its Interest's id; the asker's end leaves the face's leg owed, and the one Final the
 /// face owes ends that leg and, with it, the snapshot, which the tables then owe as ended. The
 /// CONTROL is the snapshot after the asker's end: standing, with no end owed. Turned red by a
 /// snapshot's row that counts a leg no face holds, or a face's leg held owing more than its Final.
@@ -3188,18 +3197,10 @@ fn a_snapshot_of_one_face_ends_with_its_askers_leg_and_the_faces_final() {
         )
         .expect("a snapshot's row")
         .handle;
-    let interest_id: u64 = 9;
-    let mut legs: crate::get_legs::GetLegs<u8, PendingGetHandle> = Default::default();
-    let mut chain = crate::get_legs::LegChain::default();
-    assert!(tables.add_legs(snapshot, 1), "the face's leg is counted");
+    let face = 1;
     assert!(
-        legs.hold(
-            &mut chain,
-            1,
-            crate::wire_id::interest_id_as_read(interest_id),
-            snapshot
-        ),
-        "and held under its Interest's id"
+        tables.owe_leg(snapshot, face, crate::get_legs::LegOwes::Final, false),
+        "the face's leg is counted in the snapshot's row"
     );
     assert_eq!(
         tables.end_leg(snapshot),
@@ -3210,12 +3211,12 @@ fn a_snapshot_of_one_face_ends_with_its_askers_leg_and_the_faces_final() {
         !tables.owes_ended_get(),
         "CONTROL: the snapshot stands for its face's Final"
     );
-    let ended = legs
-        .end_leg(&mut chain, crate::wire_id::interest_id_as_read(interest_id))
-        .expect("the face's one Final ends its leg");
-    assert_eq!(ended, snapshot);
-    assert!(legs.is_empty());
-    assert_eq!(tables.end_leg(ended), Some(LegEnded::Over));
+    assert_eq!(
+        tables.snapshot_get(snapshot_interest_of(snapshot)),
+        Ok(snapshot),
+        "its Interest's id names it"
+    );
+    assert_eq!(tables.answer_leg(snapshot, face), Some(LegEnded::Over));
     assert!(tables.owes_ended_get());
     assert_eq!(
         tables.next_ended_get(&mut 0),
@@ -3248,26 +3249,6 @@ fn a_build_without_snapshots_holds_no_snapshot() {
     assert_eq!(refused.why, RegisterError::TableFull);
 }
 
-/// A table refused past its build bound leaves the tables after it rowless: the arena keeps the
-/// key expressions' table lent before the refusal, and lends nothing after it. The CONTROL is the
-/// same rows within the bound, which take every table's span.
-#[test]
-fn a_refused_table_leaves_the_tables_after_it_unlent() {
-    let within = small_rows();
-    let past = TableRows {
-        subscribers: SUBSCRIBER_ROWS + 1,
-        ..small_rows()
-    };
-    let before = <Keyexprs<Lent>>::arena_bytes(past.keyexprs).unwrap();
-    let mut refused = arena(1 << 16);
-    assert!(SessionTables::<Calls, Lent>::lent(&mut refused, keys(64), &past).is_err());
-    assert_eq!(refused.high_water(), before);
-    let bytes = SessionTables::<Calls, Lent>::arena_bytes(&within).unwrap();
-    let mut whole = arena(bytes);
-    SessionTables::<Calls, Lent>::lent(&mut whole, keys(64), &within).unwrap();
-    assert_eq!(whole.high_water(), bytes, "CONTROL: every table is lent");
-}
-
 /// The rows of a session that keeps no queryable.
 struct NoQueryables;
 
@@ -3281,25 +3262,21 @@ impl RowCallbacks for NoQueryables {
     type LivelinessPresence = Present;
     type FilterPresence = Present;
     type GetPresence = Present;
+    type GetLegs = crate::get_legs::OwedLegs<1, 2>;
 }
 
-/// Tables that keep no queryable lend the one table of entities no queryable's rows, find none
+/// Tables that keep no queryable hold the one table of entities to no queryable's rows, find none
 /// and refuse one, handing its callback back. The CONTROL is the same rows on tables that keep
-/// queryables, whose one table is lent their rows too and takes the declaration. Turned red by a
-/// table lent a queryable's rows its tables keep none of, or a declaration admitted there.
+/// queryables, whose one table holds their rows too and takes the declaration. Turned red by a
+/// table holding a queryable's rows its tables keep none of, or a declaration admitted there.
 #[test]
-fn tables_that_keep_no_queryable_lend_none_and_refuse_one() {
+fn tables_that_keep_no_queryable_hold_none_and_refuse_one() {
     let rows = small_rows();
-    let kept = SessionTables::<Calls, Lent>::arena_bytes(&rows).unwrap();
-    let absent = SessionTables::<NoQueryables, Lent>::arena_bytes(&rows).unwrap();
-    let mut lent = arena(absent);
-    let mut tables =
-        SessionTables::<NoQueryables, Lent>::lent(&mut lent, keys(256), &rows).unwrap();
-    assert_eq!(lent.high_water(), absent);
+    let (mut tables, _) = placed::<NoQueryables>(&rows, 256);
     assert_eq!(
         tables.subscribers().capacity(),
         rows.entity_rows() - rows.queryables,
-        "the one table of entities is lent no queryable's rows"
+        "the one table of entities holds no queryable's rows"
     );
     assert!(tables.queryables().iter().next().is_none());
     let refused = tables
@@ -3315,8 +3292,7 @@ fn tables_that_keep_no_queryable_lend_none_and_refuse_one() {
         },
         "q"
     ));
-    let mut whole = arena(kept);
-    let mut control = SessionTables::<Calls, Lent>::lent(&mut whole, keys(256), &rows).unwrap();
+    let (mut control, _) = placed::<Calls>(&rows, 256);
     assert_eq!(control.subscribers().capacity(), rows.entity_rows());
     assert!(
         control
@@ -3324,64 +3300,6 @@ fn tables_that_keep_no_queryable_lend_none_and_refuse_one() {
             .is_ok(),
         "CONTROL: tables that keep queryables take one"
     );
-}
-
-/// The bytes the table of held replies takes of an arena for `rows`.
-#[cfg(feature = "storage-profile")]
-fn held_arena_bytes(rows: usize) -> usize {
-    crate::reply_hold::HeldReplies::<PendingGetHandle, Lent>::arena_bytes(rows).unwrap()
-}
-
-/// None: a build without `storage-profile` holds no reply back.
-#[cfg(not(feature = "storage-profile"))]
-fn held_arena_bytes(_rows: usize) -> usize {
-    0
-}
-
-/// Lent tables are lent through their description, the one a region places the same tables by:
-/// each table's rows lie at the offset the plan's count of the lines before it says and hold the
-/// count of its line, no two tables' rows meet, every sequence lies inside the tables and no two
-/// share a place, and the arena took what `arena_bytes` counted. The region's description of the
-/// same tables states the same lines but for where they lie. Turned red by a line of
-/// `SessionTables::places` at another table's offset or outside the tables, by a count slot other
-/// than its table's limit, or by `arena_bytes` counting what the lend does not take.
-#[test]
-fn lent_tables_lie_where_their_description_counts_them() {
-    let rows = small_rows();
-    let bytes = SessionTables::<Calls, Lent>::arena_bytes(&rows).unwrap();
-    let mut lent = arena(bytes);
-    let tables = SessionTables::<Calls, Lent>::lent(&mut lent, keys(256), &rows).unwrap();
-    assert_eq!(
-        lent.high_water(),
-        bytes,
-        "the lend took what the plan counted"
-    );
-    let lines = SessionTables::<Calls, Lent>::places(0, 0);
-    let region = SessionTables::<Calls, Region>::places(0, 0);
-    let counts = SessionTables::<Calls, Lent>::row_counts(&rows);
-    assert_eq!(lines.seq_lines().len(), region.seq_lines().len());
-    for (line, placed) in lines.seq_lines().iter().zip(region.seq_lines()) {
-        assert_eq!(
-            (line.stride, line.room, line.count),
-            (placed.stride, placed.room, placed.count),
-            "one description for both forms"
-        );
-        assert_ne!(
-            line.count,
-            RowCount::Bound,
-            "every table is held to its limit"
-        );
-    }
-    // SAFETY: the lines are the lent tables' own description, read and not written.
-    let laid = unsafe {
-        crate::bounded::assert_lent_as_described(
-            NonNull::from(&tables).cast::<u8>(),
-            core::mem::size_of::<SessionTables<Calls, Lent>>(),
-            lines.seq_lines(),
-            &counts,
-        )
-    };
-    assert_eq!(laid, bytes, "the lines are every byte the plan counts");
 }
 
 /// The rows of a session that keeps none of the kinds a build may leave out.
@@ -3397,23 +3315,34 @@ impl RowCallbacks for NoneKept {
     type LivelinessPresence = Absent;
     type FilterPresence = Absent;
     type GetPresence = Absent;
+    type GetLegs = crate::get_legs::OwedLegs<0, 0>;
 }
 
-/// Tables that keep none of the kinds a build may leave out lend the key expressions, the
-/// subscribers and the reply hold alone, and refuse a token, a liveliness subscriber, a write
-/// filter and a get, finding none of them. The CONTROL is the same rows on tables that keep every
-/// kind, which take each declaration.
+/// Tables that keep none of the kinds a build may leave out are described by the key
+/// expressions', the subscribers' and the reply hold's lines alone, and refuse a token, a
+/// liveliness subscriber, a write filter and a get, finding none of them. The CONTROL is the same
+/// rows on tables that keep every kind, which take each declaration. Turned red by a line of a
+/// kind the tables keep none of, or a declaration of one admitted.
 #[test]
-fn tables_that_keep_no_optional_kind_lend_none_and_refuse_each() {
+fn tables_that_keep_no_optional_kind_place_none_and_refuse_each() {
     let rows = small_rows();
-    let none = SessionTables::<NoneKept, Lent>::arena_bytes(&rows).unwrap();
-    let kept_alone = <Keyexprs<Lent>>::arena_bytes(rows.keyexprs).unwrap()
-        + <Subscribers<Calls, Lent>>::arena_bytes(rows.subscribers).unwrap()
-        + held_arena_bytes(rows.held_replies);
-    assert_eq!(none, kept_alone, "the optional kinds take no byte");
-    let mut lent = arena(none);
-    let mut tables = SessionTables::<NoneKept, Lent>::lent(&mut lent, keys(256), &rows).unwrap();
-    assert_eq!(lent.high_water(), none);
+    // Two lines of each table's columns, and one of the held replies where the build holds any.
+    let held = usize::from(cfg!(feature = "storage-profile"));
+    assert_eq!(
+        SessionTables::<NoneKept, Region>::places(0, 0)
+            .seq_lines()
+            .len(),
+        2 + 2 + held,
+        "the optional kinds take no line"
+    );
+    assert_eq!(
+        SessionTables::<Calls, Region>::places(0, 0)
+            .seq_lines()
+            .len(),
+        5 * 2 + held,
+        "CONTROL: every kind kept takes its lines"
+    );
+    let (mut tables, _) = placed::<NoneKept>(&rows, 256);
     assert_eq!(
         tables
             .declare_token("t", KeyForm::default())
@@ -3452,8 +3381,7 @@ fn tables_that_keep_no_optional_kind_lend_none_and_refuse_each() {
     );
     assert_eq!(tables.tokens_for("t").count(), 0);
     assert_eq!(tables.next_get_deadline(), None);
-    let mut whole = arena(SessionTables::<Calls, Lent>::arena_bytes(&rows).unwrap());
-    let mut control = SessionTables::<Calls, Lent>::lent(&mut whole, keys(256), &rows).unwrap();
+    let (mut control, _) = placed::<Calls>(&rows, 256);
     assert!(
         control.declare_token("t", KeyForm::default()).is_ok(),
         "CONTROL: tables that keep tokens take one"
@@ -4415,6 +4343,7 @@ impl RowCallbacks for Sinks {
     type LivelinessPresence = Present;
     type FilterPresence = Present;
     type GetPresence = Present;
+    type GetLegs = crate::get_legs::OwedLegs<1, 2>;
 }
 
 #[test]
@@ -4932,10 +4861,9 @@ fn a_key_delivered_again_is_answered_from_the_match_cache_until_the_subscribers_
 fn a_retired_subscriber_is_neither_delivered_to_nor_counted_as_matching() {
     use crate::pubsub::LocalSubscribers;
     let count = |_, row: RowAccess<'_, Counted>| row.row().hear();
-    // A row read in place lies in the arena.
+    // A row read in place lies apart from the tables, in the region.
     let rows = small_rows();
-    let mut arena = arena(SessionTables::<Sinks, Lent>::arena_bytes(&rows).unwrap());
-    let mut tables = SessionTables::<Sinks, Lent>::lent(&mut arena, keys(256), &rows).unwrap();
+    let (mut tables, _) = placed::<Sinks>(&rows, 256);
     let sub = tables
         .declare_subscriber("a/x", Locality::Any, KeyForm::default(), Counted::default())
         .unwrap();
@@ -5056,6 +4984,7 @@ impl RowCallbacks for FrameSinks {
     type LivelinessPresence = Present;
     type FilterPresence = Present;
     type GetPresence = Present;
+    type GetLegs = crate::get_legs::OwedLegs<1, 2>;
 }
 
 /// The end of a plain frame is told to every subscriber, whatever it hears.
@@ -6035,42 +5964,6 @@ fn a_planes_write_filters_are_held_to_its_own_bound() {
             .is_ok(),
         "CONTROL: tables given no bound hold a plane to the table's alone"
     );
-}
-
-/// The bytes the tables take are what a build whose limits are fixed lays out when it compiles:
-/// the same evaluated in a const as at run time, less where a kind is left out, and none past the
-/// address space. Turned red by `arena_bytes` no longer a const fn, by a kind left out still
-/// counted, or by a table past the address space answered as a size.
-#[test]
-fn the_tables_bytes_are_the_same_in_a_const_as_at_run_time() {
-    const ROWS: TableRows = TableRows {
-        keyexprs: 2,
-        subscribers: 3,
-        queryables: 1,
-        tokens: 1,
-        liveliness_subscribers: 1,
-        publishers: 2,
-        queriers: 1,
-        matching_listeners: 1,
-        key_listeners: 1,
-        pending_queries: 2,
-        pending_snapshots: 0,
-        held_replies: 2,
-    };
-    const AT_BUILD: Option<usize> = SessionTables::<Calls, Lent>::arena_bytes(&ROWS);
-    const NONE_KEPT: Option<usize> = SessionTables::<NoneKept, Lent>::arena_bytes(&ROWS);
-    let rows = ROWS;
-    assert_eq!(
-        AT_BUILD,
-        SessionTables::<Calls, Lent>::arena_bytes(core::hint::black_box(&rows))
-    );
-    assert!(AT_BUILD.is_some_and(|bytes| bytes > 0));
-    assert!(NONE_KEPT.is_some() && NONE_KEPT < AT_BUILD);
-    let past = TableRows {
-        subscribers: usize::MAX,
-        ..ROWS
-    };
-    assert_eq!(SessionTables::<Calls, Lent>::arena_bytes(&past), None);
 }
 
 /// A plain way kept on a write filter carries the Put's head for the declaration that names its
@@ -8232,8 +8125,7 @@ fn each_entity_table_names_its_kind_and_is_named_back() {
 #[test]
 fn tables_that_keep_no_token_refuse_one_through_the_one_declaration() {
     let rows = small_rows();
-    let mut lent = arena(SessionTables::<NoneKept, Lent>::arena_bytes(&rows).unwrap());
-    let mut tables = SessionTables::<NoneKept, Lent>::lent(&mut lent, keys(256), &rows).unwrap();
+    let (mut tables, _) = placed::<NoneKept>(&rows, 256);
     let refused = tables
         .declare_entity("t", KeyForm::default(), EntityAsk::Token)
         .unwrap_err();
@@ -8562,4 +8454,297 @@ fn a_write_filters_row_keeps_the_links_its_entity_is_limited_to() {
         !tables.limit_write_filter_links(filter, one),
         "a filter that went keeps nothing"
     );
+}
+
+/// A get of `kind` begun with its asker's own leg and no deadline.
+fn begun_get(tables: &mut Tables, kind: GetKind, callback: u32) -> GetBegun {
+    tables
+        .begin_get(
+            PendingGetAsk {
+                kind,
+                accept: ReplyAcceptance::Any,
+                mode: ConsolidationMode::None,
+                legs: 1,
+                deadline: u64::MAX,
+                told: DeadlineTold::Reply,
+            },
+            callback,
+        )
+        .unwrap()
+}
+
+/// A get asked of a link and of two groups, as the engine asks it (each group owed a Final of
+/// each of its members, counted when the get is asked, the last group's leg taking the asker's),
+/// counts each group's Finals by that group's place: a member's Final of one group leaves the
+/// other's count, the link's Final ends its own leg alone, and the get ends answered once, at the
+/// very last Final, with every later Final stray. Turned red by a member's Final taken from
+/// another group's count, by a group's bit cleared before its last member answers, or by a get
+/// that ends twice or before its last leg.
+#[test]
+fn a_get_of_a_link_and_two_groups_counts_each_groups_finals_by_place_and_ends_once() {
+    use crate::get_legs::LegOwes;
+    let (link, first, second) = (1, 4, 9);
+    let mut tables = Tables::new();
+    let get = begun_get(&mut tables, GetKind::Query, 1);
+    assert!(tables.owe_leg(get.handle, link, LegOwes::Final, false));
+    assert!(tables.owe_leg(get.handle, first, LegOwes::Members(2), false));
+    assert!(
+        tables.owe_leg(get.handle, second, LegOwes::Members(3), true),
+        "the last group takes the asker's leg"
+    );
+    assert_eq!(
+        tables.pending_get(get.request).map(|(_, row)| row.legs()),
+        Some(6),
+        "the link's one Final and each member's"
+    );
+    assert_eq!(
+        tables.answer_leg(get.handle, second),
+        Some(LegEnded::Owed(5))
+    );
+    assert_eq!(
+        tables.answer_leg(get.handle, first),
+        Some(LegEnded::Owed(4))
+    );
+    assert_eq!(tables.answer_leg(get.handle, link), Some(LegEnded::Owed(3)));
+    assert_eq!(
+        tables.answer_leg(get.handle, link),
+        None,
+        "the link answered"
+    );
+    assert_eq!(
+        tables.answer_leg(get.handle, first),
+        Some(LegEnded::Owed(2))
+    );
+    assert_eq!(
+        tables.answer_leg(get.handle, first),
+        None,
+        "the first group's members all answered"
+    );
+    assert!(
+        !tables.owes_ended_get(),
+        "CONTROL: the second group still owes"
+    );
+    assert_eq!(
+        tables.answer_leg(get.handle, second),
+        Some(LegEnded::Owed(1))
+    );
+    assert_eq!(tables.answer_leg(get.handle, second), Some(LegEnded::Over));
+    assert_eq!(
+        tables.answer_leg(get.handle, second),
+        None,
+        "a Final past the last ends nothing"
+    );
+    let mut cursor = 0;
+    assert_eq!(
+        tables.next_ended_get(&mut cursor),
+        Some((get.handle, GetEnd::Answered)),
+        "ended answered"
+    );
+    assert_eq!(tables.next_ended_get(&mut cursor), None, "and once");
+}
+
+/// A get's legs are bits of its row: each face asked owes one Final, the last leg takes the
+/// asker's count, and the get ends answered at the last Final. A Final of a face the get was not
+/// asked of, or a second one of a face that answered, ends nothing; a face asked twice, or past
+/// the row's column, is refused. Turned red by `answer_leg` ending a leg without the face's bit,
+/// or by `owe_leg` counting the asker's leg again for the last.
+#[test]
+fn a_gets_legs_are_the_faces_of_its_row_and_its_last_final_ends_it() {
+    use crate::get_legs::LegOwes;
+    let mut tables = Tables::new();
+    let get = begun_get(&mut tables, GetKind::Query, 1);
+    assert!(tables.owe_leg(get.handle, 2, LegOwes::Final, false));
+    assert!(
+        !tables.owe_leg(get.handle, 2, LegOwes::Final, false),
+        "asked once"
+    );
+    assert!(
+        !tables.owe_leg(get.handle, 64, LegOwes::Final, false),
+        "past the column"
+    );
+    assert!(
+        tables.owe_leg(get.handle, 5, LegOwes::Final, true),
+        "the last takes the asker's"
+    );
+    assert_eq!(
+        tables.pending_get(get.request).map(|(_, row)| row.legs()),
+        Some(2)
+    );
+    assert_eq!(tables.answer_leg(get.handle, 3), None, "a face never asked");
+    assert_eq!(tables.answer_leg(get.handle, 2), Some(LegEnded::Owed(1)));
+    assert_eq!(
+        tables.answer_leg(get.handle, 2),
+        None,
+        "a face that answered"
+    );
+    assert_eq!(tables.answer_leg(get.handle, 5), Some(LegEnded::Over));
+    assert_eq!(
+        tables.pending_get(get.request).map(|(_, row)| row.end()),
+        Some(GetEnd::Answered)
+    );
+    assert!(
+        !tables.owe_leg(get.handle, 7, LegOwes::Final, false),
+        "an ended get takes none"
+    );
+}
+
+/// A group's leg owes a Final of each of its members counted at the ask, kept by the group's
+/// place: each member's Final ends one, one past its count or of a group the get was not asked of
+/// is stray, and two groups count apart. A leg that went out to nobody is taken back whole and may
+/// end the get. Turned red by a member's Final taken from another group's count, or by
+/// `unsent_leg` ending one leg of a group's.
+#[test]
+fn a_groups_leg_owes_a_final_of_each_member_and_an_unsent_leg_is_taken_back() {
+    use crate::get_legs::{LegColumn, LegOwes};
+    let mut tables = Tables::new();
+    let get = begun_get(&mut tables, GetKind::Query, 1);
+    assert!(
+        !tables.owe_leg(get.handle, 9, LegOwes::Members(0), false),
+        "no member"
+    );
+    assert!(tables.owe_leg(get.handle, 9, LegOwes::Members(2), false));
+    assert!(tables.owe_leg(get.handle, 11, LegOwes::Members(3), false));
+    assert!(
+        !tables.owe_leg(get.handle, 12, LegOwes::Members(1), false),
+        "past the column's groups"
+    );
+    assert!(tables.owe_leg(get.handle, 4, LegOwes::Final, false));
+    let legs = |tables: &Tables| tables.pending_get(get.request).map(|(_, row)| row.legs());
+    assert_eq!(legs(&tables), Some(7));
+    assert_eq!(
+        tables.answer_leg(get.handle, 10),
+        None,
+        "a group never asked"
+    );
+    assert_eq!(tables.answer_leg(get.handle, 9), Some(LegEnded::Owed(6)));
+    assert_eq!(tables.answer_leg(get.handle, 9), Some(LegEnded::Owed(5)));
+    assert_eq!(tables.answer_leg(get.handle, 9), None, "past its members");
+    assert!(
+        tables
+            .pending_get(get.request)
+            .is_some_and(|(_, row)| row.owed().group_finals(11) == 3 && !row.owed().owes(9)),
+        "the other group's count is its own"
+    );
+    assert_eq!(
+        tables.unsent_leg(get.handle, 11),
+        Some(LegEnded::Owed(2)),
+        "a group's leg is taken back whole"
+    );
+    assert_eq!(
+        tables.unsent_leg(get.handle, 4),
+        Some(LegEnded::Owed(1)),
+        "the asker's own is left"
+    );
+    assert_eq!(tables.unsent_leg(get.handle, 4), None, "taken back once");
+    assert_eq!(tables.end_leg(get.handle), Some(LegEnded::Over));
+}
+
+/// A face's loss ends its leg of every standing get, the last ending a get answered, and a
+/// group's loss ends exactly its own count, another group's left standing; a face that left
+/// keeps no bit, so the next face at its place is owed nothing. Turned red by `lose_face_legs`
+/// passing over a get past the first, by a group's loss taking another group's count, or by
+/// `forget_face_legs` keeping the bit.
+#[test]
+fn a_faces_loss_ends_its_legs_and_its_leaving_forgets_them() {
+    use crate::get_legs::{LegColumn, LegOwes};
+    let mut tables = Tables::new();
+    let one = begun_get(&mut tables, GetKind::Query, 1);
+    let two = begun_get(&mut tables, GetKind::Query, 2);
+    assert!(tables.owe_leg(one.handle, 3, LegOwes::Final, true));
+    assert!(tables.owe_leg(two.handle, 3, LegOwes::Final, false));
+    assert!(tables.owe_leg(two.handle, 6, LegOwes::Members(3), false));
+    assert!(tables.owe_leg(two.handle, 7, LegOwes::Members(2), true));
+    tables.lose_face_legs(3);
+    let end =
+        |tables: &Tables, get: &GetBegun| tables.pending_get(get.request).map(|(_, row)| row.end());
+    let legs = |tables: &Tables, get: &GetBegun| {
+        tables.pending_get(get.request).map(|(_, row)| row.legs())
+    };
+    assert_eq!(
+        end(&tables, &one),
+        Some(GetEnd::Answered),
+        "its one leg was that face's"
+    );
+    assert_eq!(legs(&tables, &two), Some(5), "the groups still owe 3 and 2");
+    tables.lose_face_legs(6);
+    assert_eq!(legs(&tables, &two), Some(2), "the lost group's 3 alone");
+    assert_eq!(tables.answer_leg(two.handle, 7), Some(LegEnded::Owed(1)));
+    tables.lose_face_legs(7);
+    assert_eq!(
+        end(&tables, &two),
+        Some(GetEnd::Answered),
+        "the last group's loss ends it"
+    );
+    let three = begun_get(&mut tables, GetKind::Query, 3);
+    assert!(tables.owe_leg(three.handle, 8, LegOwes::Final, false));
+    tables.forget_face_legs(8);
+    assert!(
+        tables
+            .pending_get(three.request)
+            .is_some_and(|(_, row)| !row.owed().owes(8)),
+        "the bit is forgotten"
+    );
+    assert_eq!(tables.answer_leg(three.handle, 8), None);
+}
+
+/// A snapshot's Interest id is a bijection of its get's slot and generation: a live get's id
+/// maps back to it, two live gets' ids differ, an id whose get was retired, or whose slot a later
+/// get holds, is stale, and an id below the snapshots' range is no snapshot's. Turned red by an
+/// id that drops the generation (the slot's later get answers the old id), or by
+/// `snapshot_get` reading a query's row as a snapshot.
+#[cfg(feature = "liveliness-get")]
+#[test]
+fn a_snapshots_interest_id_names_its_get_and_a_stale_one_is_dropped() {
+    let mut tables = Tables::new();
+    let first = begun_get(&mut tables, GetKind::Snapshot, 1);
+    let second = begun_get(&mut tables, GetKind::Snapshot, 2);
+    let (one, two) = (
+        snapshot_interest_of(first.handle),
+        snapshot_interest_of(second.handle),
+    );
+    assert_ne!(one, two, "two live gets, two ids");
+    assert_ne!(one & SNAPSHOT_INTERESTS, 0);
+    assert_eq!(tables.snapshot_get(one), Ok(first.handle));
+    assert_eq!(tables.snapshot_get(two), Ok(second.handle));
+    assert_eq!(
+        tables.snapshot_get(one & !SNAPSHOT_INTERESTS),
+        Err(NotPending::NotOurs)
+    );
+    assert!(matches!(
+        tables.retire_get(first.handle),
+        Some(Removal::Taken(_))
+    ));
+    assert_eq!(
+        tables.snapshot_get(one),
+        Err(NotPending::Stale),
+        "a retired get"
+    );
+    let later = begun_get(&mut tables, GetKind::Snapshot, 3);
+    assert_ne!(
+        snapshot_interest_of(later.handle),
+        one,
+        "the slot's next get, another id"
+    );
+    assert_eq!(
+        tables.snapshot_get(one),
+        Err(NotPending::Stale),
+        "the old id stays stale"
+    );
+    assert_eq!(
+        tables.snapshot_get(snapshot_interest_of(later.handle)),
+        Ok(later.handle)
+    );
+    assert!(matches!(
+        tables.retire_get(later.handle),
+        Some(Removal::Taken(_))
+    ));
+    let query = begun_get(&mut tables, GetKind::Query, 4);
+    assert_eq!(
+        tables.snapshot_get(snapshot_interest_of(query.handle)),
+        Err(NotPending::Stale),
+        "a query's row answers no snapshot"
+    );
+    assert_eq!(tables.stale_answers(), 0);
+    tables.count_stale_answer();
+    assert_eq!(tables.stale_answers(), 1, "a dropped answer is counted");
 }

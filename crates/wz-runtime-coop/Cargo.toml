@@ -129,6 +129,13 @@ alloc = [
     "wz-session-core?/alloc",
 ]
 
+
+# The sessions a drive loop spawns over a link one owner holds, which the program reads through
+# a key into the runtime's table of gates (`held_gates`, `owned_session::held_actions`): the
+# table in the runtime's state, the hold that owns each session's actions, and the key. A build
+# that holds no such session (an engine whose faces' rows hold their links) carries none of it,
+# so its runtime's state and its drop have no table.
+held-sessions = ["alloc", "session-unicast"]
 # R311ih — static scouting mode on the MCU profile. The MCU session
 # runtime reaches the runtime-agnostic core (wz-session-core) the same way
 # the AP runtime (wz-runtime-tokio) does: facade -> runtime -> core. This

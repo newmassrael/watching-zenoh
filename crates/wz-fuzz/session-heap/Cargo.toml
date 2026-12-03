@@ -20,6 +20,7 @@ libfuzzer-sys = "0.4.10"
 wz-fuzz-ingress-common = { path = "../ingress-common" }
 wz-runtime-coop = { path = "../../wz-runtime-coop", default-features = false, features = [
     "alloc",
+    "held-sessions",
     "host-lock",
     "session-unicast",
     "session-unicast-open",

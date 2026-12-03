@@ -742,7 +742,7 @@ where
     let Some(opened) = topology.acceptor_link() else {
         return Run::new(data_mode).report(false, 0, 0);
     };
-    let Ok((actions, link)) = owned_actions::<C, T::Link, Shared, _>(opened, params, clock.clone())
+    let Ok((key, link)) = owned_actions::<C, T::Link, Shared, _>(opened, params, clock.clone())
     else {
         return Run::new(data_mode).report(false, 0, 0);
     };
@@ -766,7 +766,6 @@ where
     let Some(mut pump) = OwnedPump::try_new(
         runtime.with_driver(),
         link,
-        actions.clone(),
         entropy,
         clock,
         SessionDriveConfig {
@@ -800,9 +799,16 @@ where
     // The link stands until the pump goes: the topology reads it now, the last time anything can.
     topology.session_ended(pump.link());
 
-    let trace = actions.trace_snapshot();
+    // Read through the session's key while the pump keeps its actions.
+    let read = pump
+        .runtime()
+        .held(key)
+        .with(|actions| (actions.trace_snapshot(), actions.is_established()));
+    let Some((trace, established)) = read else {
+        return run.report(false, 0, 0);
+    };
     run.report(
-        actions.is_established(),
+        established,
         trace.send_init_ack_with_cookie,
         trace.send_open_ack,
     )

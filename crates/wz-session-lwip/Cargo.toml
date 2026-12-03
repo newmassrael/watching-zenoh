@@ -81,6 +81,9 @@ alloc = [
     "wz-runtime-core/alloc",
     "wz-session-core/alloc",
     "wz-session-mcu/alloc",
+    # Every heap session of this shell is held over a link one owner holds and read by key.
+    "wz-runtime-coop/held-sessions",
+    "wz-session-mcu/held-sessions",
 ]
 # ARCHITECTURE section 9.1 — the session encodes straight into the datagram
 # this crate's UDP driver lends. Forwards wz-session-core's
