@@ -350,6 +350,7 @@ fn a_socket_held_with_atomic_flags_crosses_threads_and_moves_with_its_place() {
 fn the_socket_place_holds_a_platform_socket_and_a_stream_layered_over_one() {
     let word = core::mem::size_of::<usize>();
     let needed = PLATFORM_SOCKET_BYTES.max(core::mem::size_of::<LayeredStream>());
+    std::eprintln!("socket place: {} bytes", SOCKET_WORDS * word);
     assert!(SOCKET_WORDS * word >= needed, "the place holds both");
     assert!(
         (SOCKET_WORDS - 1) * word < needed,
