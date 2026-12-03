@@ -76,7 +76,7 @@ use crate::sample::{EncodingHint, QosLevel, SampleKind, SourceInfo};
 use crate::session_tables::Presence;
 use crate::session_zid::ZID_MAX;
 use crate::sink::{SampleRef, SampleView};
-use crate::value_records::ReplyRef;
+use crate::value_records::{QueryRef, ReplyRef};
 
 /// A call a record of the round owes, begun on a row of the session's tables under its lock and
 /// ended once, with no lock held, after the record was handed to it or refused.
@@ -2486,7 +2486,7 @@ impl<C: RoundCalls> Round<C> {
         }
         // Rows the allocator refused are a place not found.
         let placed = if Self::take_rows(table) {
-            Self::place_query(table, view, generation, lending)
+            Self::place_query(table, &QueryRef::of(view), generation, lending)
         } else {
             None
         };
@@ -2527,34 +2527,34 @@ impl<C: RoundCalls> Round<C> {
     /// `view` placed in `table`; `None` when a part finds no place.
     fn place_query(
         table: &mut Table<C>,
-        view: &dyn QueryView,
+        view: &QueryRef<'_>,
         generation: u64,
         lending: Option<Lending>,
     ) -> Option<HeldQuery> {
-        let key = table.place_key(view.keyexpr().as_bytes(), lending)?;
+        let key = table.place_key(view.keyexpr.as_bytes(), lending)?;
         let mut part = |bytes: Option<&[u8]>| match bytes {
             Some(bytes) => table.place(bytes, lending).map(Some),
             None => Some(None),
         };
-        let parameters = part(view.parameters())?;
-        let payload = part(view.payload())?;
-        let attachment = part(view.attachment())?;
+        let parameters = part(view.parameters)?;
+        let payload = part(view.payload)?;
+        let attachment = part(view.attachment)?;
         // Its encoding where the dispatcher read it, so a schema that lies in the datagram is read
         // there and not out of the hint the dispatcher made.
-        let encoding = match view.encoding_parts() {
+        let encoding = match view.encoding {
             Some((packed_id, schema)) => Some((packed_id, part(schema)?)),
             None => None,
         };
         Some(HeldQuery {
-            rid: view.rid(),
-            qos: view.qos(),
+            rid: view.rid,
+            qos: view.qos,
             generation: Word::of(generation),
             key,
             parameters,
             payload,
             attachment,
             encoding,
-            source_info: view.source_info().cloned(),
+            source_info: view.source_info.cloned(),
         })
     }
 
