@@ -31,7 +31,9 @@ allocates the public type allocates it too. A pointer freezes only its pointee's
 ## What may change (design section 4)
 
 ADDITIONS: a new function, type or macro; an enumerator added to an enum the baseline lists as
-open; a member appended to a sized struct (its first member, at offset 0, is struct_size).
+open; a member appended to a sized struct (its first member, at offset 0, is struct_size); the
+interface minor (ZEXT_INTERFACE_MINOR) raised, which zext.h moves when a function or a field is
+added (its major moves when one changes meaning or goes, so a change of the major is a break).
 BREAKS: everything else that differs.
 
 --write refuses additions unless WZ_CAPI_PICO_ABI_REVISION has moved past the revision the baseline
@@ -57,13 +59,18 @@ notations, so without the pinned compiler that judgement is deferred.
 A frozen ABI holds what a program can link. A function the headers declared and the arm never
 exported was never linkable, so a frozen baseline may lose it when all three of these hold, which
 --write checks and --check checks again in a committed baseline:
-  1. every break is a function's removal: no type, prototype, member, enumerator or macro changed;
+  1. every break is a function's removal, or the removal of a type whose name is not public (no
+     z_, zp_ or zext_ prefix) and which left the population with those functions: no public type,
+     prototype, member, enumerator or macro changed, so nothing that is still declared held such
+     a type by value and only the removed functions can have brought it in. A public type that
+     goes, or any type whose definition changes, is still a break;
   2. zext.h still declares each removed function, only under #if blocks that name capability macros
      (WZ_FEATURE_*, Z_FEATURE_*) and nothing else, and the arm's own config.h turns them off: the
      declaration is not in zext.h preprocessed with that config.h for that target;
   3. --reason names why.
 The change is recorded in the baseline's changes as {"erratum": ERRATUM, "functions": [...]} with its
-reason. Any other break of a frozen baseline is refused as before.
+reason, and "types": [...] when types left with the functions. Any other break of a frozen baseline
+is refused as before.
 
 ## C++ linkage (design section 7)
 
@@ -162,6 +169,12 @@ NOTATION_1 = "notation_1"
 NOTATION_CHANGE = "format 2: notation"
 ERRATUM = "declared, never exported by this arm"
 REMOVED_RE = re.compile(r"function (\S+) removed")
+TYPE_REMOVED_RE = re.compile(r"type ([^:]+) removed")
+#: The interface version of zext.h's doors, which zext.h states above its two macros: "The major
+#: version moves when a function or a field changes meaning or goes, the minor when one is added".
+#: So a raised minor is an addition, and a lowered one, as any change of the major, is a break.
+INTERFACE_MINOR = "ZEXT_INTERFACE_MINOR"
+INT_MACRO_RE = re.compile(r"= (\d+)")
 ERRATUM_MARK = "wz_abi_erratum_"
 CAPABILITY_MACRO_RE = re.compile(r"(?:WZ|Z)_FEATURE_\w+")
 
@@ -834,6 +847,14 @@ def grown(old: str, new: str, name: str, open_enums: set[str]) -> bool:
     return sized and len(pn[2]) > len(po[2]) and pn[2][:len(po[2])] == po[2]
 
 
+def minor_raised(kind: str, name: str, old: str, new: str) -> bool:
+    """Whether 'new' is the interface minor raised past 'old' (INTERFACE_MINOR)."""
+    if kind != "macros" or name != INTERFACE_MINOR:
+        return False
+    o, n = INT_MACRO_RE.fullmatch(old), INT_MACRO_RE.fullmatch(new)
+    return bool(o and n) and int(n.group(1)) > int(o.group(1))
+
+
 def classify(old: dict, new: dict, open_enums: set[str]) -> tuple[list[str], list[str]]:
     """(additions, breaks) from old facts to new."""
     adds, breaks = [], []
@@ -846,7 +867,9 @@ def classify(old: dict, new: dict, open_enums: set[str]) -> tuple[list[str], lis
                 adds.append(f"{kind[:-1]} {name} added")
             elif o[name] != n[name]:
                 line = f"{kind[:-1]} {name}: {o[name]} -> {n[name]}"
-                (adds if grown(o[name], n[name], name, open_enums) else breaks).append(line)
+                added = (grown(o[name], n[name], name, open_enums)
+                         or minor_raised(kind, name, o[name], n[name]))
+                (adds if added else breaks).append(line)
     return adds, breaks
 
 
@@ -880,24 +903,43 @@ def in_notation(base: dict, facts: dict) -> dict:
     raise Refusal(f"a baseline of format {version}, which this gate does not read")
 
 
-def erratum_of(breaks: list[str], reason: str | None, prove) -> tuple[list[str], str]:
-    """The functions a frozen baseline drops as an erratum (section An erratum), or no function
-    and why the breaks are not one. 'prove' maps the removed functions to their guard proof."""
-    others = [b for b in breaks if not REMOVED_RE.fullmatch(b)]
+def public_type(key: str) -> bool:
+    """Whether a type's key names a public type: its name, without its struct, union or enum
+    keyword and the <> of a type keyed by its typedef, has a public prefix."""
+    name = re.sub(r"^(?:struct|union|enum) ", "", key)
+    return name.removeprefix("<").removesuffix(">").startswith(FN_PREFIXES)
+
+
+def erratum_of(breaks: list[str], reason: str | None,
+               prove) -> tuple[list[str], list[str], str]:
+    """The functions a frozen baseline drops as an erratum (section An erratum), the non-public
+    types that left the population with them, or neither and why the breaks are not one. 'prove'
+    maps the removed functions to their guard proof."""
+    names, held, others = [], [], []
+    for b in breaks:
+        function, held_type = REMOVED_RE.fullmatch(b), TYPE_REMOVED_RE.fullmatch(b)
+        if function:
+            names.append(function.group(1))
+        elif held_type and not public_type(held_type.group(1)):
+            held.append(held_type.group(1))
+        else:
+            others.append(b)
     if others:
-        return [], f"a change other than a function's removal: {others[0]}"
-    names = [REMOVED_RE.fullmatch(b).group(1) for b in breaks]
+        return [], [], ("a change other than a function's removal or a non-public type leaving "
+                        f"with it: {others[0]}")
+    if not names:
+        return [], [], f"a non-public type left with no function removed: {held[0]}"
     if not reason:
-        return [], "no --reason names why"
+        return [], [], "no --reason names why"
     if prove is None:
-        return [], "no guard of the headers was read"
+        return [], [], "no guard of the headers was read"
     proof = prove(names)
     unproven = [f"{n}: {proof.get(n, 'not read')}" for n in names
                 if n not in proof or proof[n] is not None]
     if unproven:
-        return [], (f"{len(unproven)} function(s) not declared under a guard the arm turns off; "
-                    f"first: {unproven[0]}")
-    return names, ""
+        return [], [], (f"{len(unproven)} function(s) not declared under a guard the arm turns "
+                        f"off; first: {unproven[0]}")
+    return names, held, ""
 
 
 def judge_write(old: dict | None, facts: dict, rev: int, reason: str | None,
@@ -908,12 +950,12 @@ def judge_write(old: dict | None, facts: dict, rev: int, reason: str | None,
         return {"format": FORMAT, "version": FORMAT_VERSION, "revision": rev, "frozen": False,
                 "open_enums": sorted(OPEN_ENUMS), "changes": [], **current(facts)}, []
     adds, breaks = classify(old, in_notation(old, facts), set(old.get("open_enums", [])))
-    refusals, erratum = [], []
+    refusals, erratum, held = [], [], []
     if adds and rev <= old["revision"]:
         refusals.append(f"{len(adds)} addition(s) but WZ_CAPI_PICO_ABI_REVISION is {rev}, as the "
                         f"baseline records: move it; first: {adds[0]}")
     if breaks and old.get("frozen"):
-        erratum, why_not = erratum_of(breaks, reason, prove)
+        erratum, held, why_not = erratum_of(breaks, reason, prove)
         if not erratum:
             refusals.append(f"{len(breaks)} break(s) of a frozen ABI, not an erratum ({why_not}); "
                             f"first: {breaks[0]}")
@@ -925,7 +967,10 @@ def judge_write(old: dict | None, facts: dict, rev: int, reason: str | None,
     if old.get("version") != FORMAT_VERSION:
         changes.append({"revision": rev, "reason": NOTATION_CHANGE})
     if erratum:
-        changes.append({"revision": rev, "reason": reason, "erratum": ERRATUM, "functions": erratum})
+        change = {"revision": rev, "reason": reason, "erratum": ERRATUM, "functions": erratum}
+        if held:
+            change["types"] = held
+        changes.append(change)
     elif breaks and reason:
         changes.append({"revision": rev, "reason": reason, "breaks": breaks})
     doc["changes"] = changes
@@ -1182,6 +1227,8 @@ typedef enum z_open_e { Z_OPEN_A = 0, Z_OPEN_B = 1 } z_open_e;
 typedef enum z_closed_e { Z_CLOSED_A = 0 } z_closed_e;
 #define Z_LIMIT 16
 #define Z_NAME "name"
+#define ZEXT_INTERFACE_MAJOR 1
+#define ZEXT_INTERFACE_MINOR 3
 int z_take(const z_sized_t *in, z_plain_t out);
 """
 SELFTEST_HEADER = SELFTEST_INCLUDES + SELFTEST_DECLS
@@ -1206,6 +1253,21 @@ int z_other(int32_t a);
 #endif
 """
 GATED_ON = "#define WZ_FEATURE_GATED 1\n"
+# A guarded door holding by value types that nothing else holds: in SELFTEST_HELD a struct of no
+# public name and a base type, which leave the population with it; in SELFTEST_HELD_PUBLIC a public
+# struct declared under the same guard, which leaves with it as a public type's removal.
+SELFTEST_HELD = SELFTEST_INCLUDES + """int z_kept(int32_t a);
+typedef struct _wz_held_t { int32_t a; } _wz_held_t;
+#if defined(WZ_FEATURE_GATED) && WZ_FEATURE_GATED == 1
+int z_gated(_wz_held_t a, double b);
+#endif
+"""
+SELFTEST_HELD_PUBLIC = SELFTEST_INCLUDES + """int z_kept(int32_t a);
+#if defined(WZ_FEATURE_GATED) && WZ_FEATURE_GATED == 1
+typedef struct z_held_t { int32_t a; } z_held_t;
+int z_gated(z_held_t a);
+#endif
+"""
 
 
 def selftest_dies(struct_name: str | None) -> dict[int, dict]:
@@ -1346,6 +1408,26 @@ def cmd_selftest() -> int:
     expect("a committed erratum is judged by the same guards",
            judge_history(gated, dropped, prove=selftest_prover(SELFTEST_GUARDED)) == []
            and judge_history(gated, dropped, prove=selftest_prover(GATED_ON + SELFTEST_GUARDED)) != [])
+    held_on, why = judge_write(None, selftest_facts(GATED_ON + SELFTEST_HELD), 1, None)
+    held_on["frozen"] = True
+    held_off, why = judge_write(held_on, selftest_facts(SELFTEST_HELD), 1, "fixture",
+                                selftest_prover(SELFTEST_HELD))
+    left = held_off["changes"][-1].get("types", []) if held_off["changes"] else []
+    expect("a frozen function's non-public types leave with it as part of its erratum",
+           not why and {"_wz_held_t", "double"} <= set(held_on["types"])
+           and not {"_wz_held_t", "double"} & set(held_off["types"])
+           and {"_wz_held_t", "double"} <= set(left)
+           and not any(public_type(t) for t in left)
+           and held_off["changes"][-1].get("functions") == ["z_gated"])
+    public_on, why = judge_write(None, selftest_facts(GATED_ON + SELFTEST_HELD_PUBLIC), 1, None)
+    public_on["frozen"] = True
+    expect("a public type that leaves with an erratum's function is refused",
+           "z_held_t" in public_on["types"]
+           and bool(judge_write(public_on, selftest_facts(SELFTEST_HELD_PUBLIC), 1, "fixture",
+                                selftest_prover(SELFTEST_HELD_PUBLIC))[1]))
+    expect("a type key is public by the name inside its keyword and brackets",
+           public_type("struct <z_held_t>") and public_type("zext_t") and public_type("enum zp_e")
+           and not public_type("struct <_z_held_t>") and not public_type("double"))
     proof = selftest_prover(SELFTEST_GUARDED)(["z_gated", "z_other", "z_kept", "z_absent"])
     expect("only a declaration under capability guards the arm turns off is proven",
            proof["z_gated"] is None and all(proof[n] for n in ("z_other", "z_kept", "z_absent")))
@@ -1389,6 +1471,13 @@ def cmd_selftest() -> int:
     expect("a renumbered enumerator is a break", refused(swap("Z_OPEN_B = 1 }", "Z_OPEN_B = 7 }")))
     expect("a changed macro value is a break", refused(swap("#define Z_LIMIT 16", "#define Z_LIMIT 32")))
     expect("a changed text macro is a break", refused(swap('"name"', '"other"')))
+    raised = swap("#define ZEXT_INTERFACE_MINOR 3", "#define ZEXT_INTERFACE_MINOR 4")
+    expect("the interface minor raised is an addition, held to a revision move",
+           not refused(raised) and not refused(raised, frozen=True) and refused(raised, 1))
+    expect("the interface minor lowered is a break",
+           refused(swap("#define ZEXT_INTERFACE_MINOR 3", "#define ZEXT_INTERFACE_MINOR 2")))
+    expect("the interface major moved is a break",
+           refused(swap("#define ZEXT_INTERFACE_MAJOR 1", "#define ZEXT_INTERFACE_MAJOR 2")))
     edited = dict(base, revision=2, **current(selftest_facts(gone)))
     expect("a hand-edited baseline that dropped a function is refused", judge_history(base, edited) != [])
     reasoned = dict(edited, changes=[{"revision": 2, "reason": "fixture", "breaks": []}])
