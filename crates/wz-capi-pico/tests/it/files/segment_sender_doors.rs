@@ -381,7 +381,7 @@ fn the_number_is_refused_past_its_largest_value_unless_the_sender_restarts() {
         assert_eq!(next_of(&refusing), None);
         // `set` gives the stream a number again.
         assert_eq!(
-            zext_segment_sender_set(zext_segment_sender_loan(&refusing), 3),
+            zext_segment_sender_set(zext_segment_sender_loan_mut(&mut refusing), 3),
             Z_OK
         );
         assert_eq!(split(&refusing, &msg, 8).result.transfer, 3);
@@ -390,7 +390,7 @@ fn the_number_is_refused_past_its_largest_value_unless_the_sender_restarts() {
         // Restarting goes back to the number the sender was made with, not to 0.
         let mut restarting = demo(1, ZEXT_SEGMENT_ROLLOVER_RESTART);
         assert_eq!(
-            zext_segment_sender_set(zext_segment_sender_loan(&restarting), 255),
+            zext_segment_sender_set(zext_segment_sender_loan_mut(&mut restarting), 255),
             Z_OK
         );
         let outcome = split(&restarting, &msg, 8);
@@ -507,9 +507,12 @@ fn a_dropped_sender_is_the_null_state_and_a_second_drop_does_nothing() {
 
         assert_eq!(next_of(&sender), None);
         assert_eq!(
-            zext_segment_sender_set(zext_segment_sender_loan(&sender), 4),
+            zext_segment_sender_set(zext_segment_sender_loan_mut(&mut sender), 4),
             Z_ERR_NULL
         );
+        // The mutable loan of no sender is none, and a set of none is refused.
+        assert!(zext_segment_sender_loan_mut(std::ptr::null_mut()).is_null());
+        assert_eq!(zext_segment_sender_set(std::ptr::null_mut(), 4), Z_ERR_NULL);
         let msg = message(4);
         let outcome = split(&sender, &msg, 8);
         assert_eq!(outcome.rc, Z_ERR_NULL);

@@ -418,8 +418,9 @@ typedef struct zext_moved_time_base_t {
  * (`vendor/zenoh-pico/include/zenoh-pico/api/macros.h` @
  * `inline const z_loaned_keyexpr_t* z_loan(const z_owned_keyexpr_t& x)`).
  * zext_loan_mut(x) lends the mutable form of an owned handle x, which the
- * doors that change a handle take (rule L1): the e2e sender, the stream
- * supervisor, the instance keyer and the message payload lend one; a program
+ * doors that change a handle take (rule L1): the segment sender, the e2e
+ * sender, the stream supervisor, the instance keyer and the message payload
+ * lend one; a program
  * that passes it any other handle does not compile. A C99 program has no
  * _Generic and calls the handle's own doors.
  *
@@ -511,6 +512,8 @@ zext_transport_drop(struct zext_moved_transport_t *this_);
 #if defined(WZ_FEATURE_SEGMENT_SENDER) && WZ_FEATURE_SEGMENT_SENDER == 1
 ZEXT_API const struct zext_loaned_segment_sender_t *ZEXT_CALL
 zext_segment_sender_loan(const struct zext_owned_segment_sender_t *this_);
+ZEXT_API struct zext_loaned_segment_sender_t *ZEXT_CALL
+zext_segment_sender_loan_mut(struct zext_owned_segment_sender_t *this_);
 ZEXT_API struct zext_moved_segment_sender_t *ZEXT_CALL
 zext_segment_sender_move(struct zext_owned_segment_sender_t *this_);
 ZEXT_API void ZEXT_CALL
@@ -711,6 +714,14 @@ zext_internal_generic_segment_sender_loan(const struct zext_owned_segment_sender
   return zext_segment_sender_loan(this_);
 #else
   return (const struct zext_loaned_segment_sender_t *)(const void *)this_;
+#endif
+}
+static inline struct zext_loaned_segment_sender_t *
+zext_internal_generic_segment_sender_loan_mut(struct zext_owned_segment_sender_t *this_) {
+#if defined(WZ_FEATURE_SEGMENT_SENDER) && WZ_FEATURE_SEGMENT_SENDER == 1
+  return zext_segment_sender_loan_mut(this_);
+#else
+  return (struct zext_loaned_segment_sender_t *)(void *)this_;
 #endif
 }
 static inline struct zext_moved_segment_sender_t *
@@ -1331,6 +1342,10 @@ inline const struct zext_loaned_segment_sender_t *zext_loan(
     const struct zext_owned_segment_sender_t &x) {
   return zext_internal_generic_segment_sender_loan(&x);
 }
+inline struct zext_loaned_segment_sender_t *zext_loan_mut(
+    struct zext_owned_segment_sender_t &x) {
+  return zext_internal_generic_segment_sender_loan_mut(&x);
+}
 inline struct zext_moved_segment_sender_t *zext_move(
     struct zext_owned_segment_sender_t &x) {
   return zext_internal_generic_segment_sender_move(&x);
@@ -1626,6 +1641,7 @@ inline void zext_drop(struct zext_moved_message_payload_t *x) {
   (&(x))
 #define zext_loan_mut(x) \
   _Generic(&(x), \
+      struct zext_owned_segment_sender_t *: zext_internal_generic_segment_sender_loan_mut, \
       struct zext_owned_e2e_sender_t *: zext_internal_generic_e2e_sender_loan_mut, \
       struct zext_owned_stream_supervisor_t *: zext_internal_generic_stream_supervisor_loan_mut, \
       struct zext_owned_instance_keyer_t *: zext_internal_generic_instance_keyer_loan_mut, \

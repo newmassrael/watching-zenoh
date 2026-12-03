@@ -44,8 +44,10 @@ extern "C" {
  *
  * OWNERSHIP. A sender is owned by the program from zext_segment_sender_new
  * until zext_segment_sender_drop, which leaves the null state; a second drop
- * does nothing. The doors that use it take the loan. A refusal string, when
- * one is written, is the program's to drop with z_string_drop.
+ * does nothing. The doors that use it take the loan; zext_segment_sender_set,
+ * which changes the number the next message carries, takes the mutable loan
+ * (zext_segment_sender_loan_mut). A refusal string, when one is written, is
+ * the program's to drop with z_string_drop.
  *
  * THREADS. One sender may be called from several threads: a message's pieces
  * are written and handed on under one lock, so two messages on one sender never
@@ -147,11 +149,12 @@ zext_segment_sender_next(const zext_loaned_segment_sender_t *this_,
  * field's width is refused by the next message, as a first number is. Z_OK;
  * ZEXT_ERR_NULL for a NULL or dropped sender. */
 ZEXT_API z_result_t ZEXT_CALL
-zext_segment_sender_set(const zext_loaned_segment_sender_t *this_,
-                        uint64_t value);
+zext_segment_sender_set(zext_loaned_segment_sender_t *this_, uint64_t value);
 
 ZEXT_API const zext_loaned_segment_sender_t *ZEXT_CALL
 zext_segment_sender_loan(const zext_owned_segment_sender_t *this_);
+ZEXT_API zext_loaned_segment_sender_t *ZEXT_CALL
+zext_segment_sender_loan_mut(zext_owned_segment_sender_t *this_);
 ZEXT_API zext_moved_segment_sender_t *ZEXT_CALL
 zext_segment_sender_move(zext_owned_segment_sender_t *this_);
 ZEXT_API void ZEXT_CALL

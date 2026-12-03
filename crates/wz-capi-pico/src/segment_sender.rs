@@ -17,7 +17,9 @@
 //! # Ownership
 //!
 //! `zext_segment_sender_new` makes a `zext_owned_segment_sender_t`, and every door that uses it
-//! takes the loan (`zext_segment_sender_loan`). `zext_segment_sender_drop` releases it through
+//! takes the loan (`zext_segment_sender_loan`), but for `zext_segment_sender_set`, which changes
+//! the number the next message carries and so takes the mutable loan
+//! (`zext_segment_sender_loan_mut`). `zext_segment_sender_drop` releases it through
 //! the moved form (`zext_segment_sender_move`) and leaves the gravestone, so a second drop does
 //! nothing; `zext_internal_segment_sender_null` writes the gravestone and
 //! `zext_internal_segment_sender_check` tells it from a sender, as pico's own owned types do.
@@ -564,10 +566,10 @@ pub unsafe extern "C" fn zext_segment_sender_next(
 /// Returns `Z_ERR_NULL` for a null sender or the gravestone and `Z_OK` otherwise.
 ///
 /// # Safety
-/// `this_` is null or a loaned sender.
+/// `this_` is null or a mutably loaned sender.
 #[no_mangle]
 pub unsafe extern "C" fn zext_segment_sender_set(
-    this_: *const zext_loaned_segment_sender_t,
+    this_: *mut zext_loaned_segment_sender_t,
     value: u64,
 ) -> ZResult {
     guarded(|| {
@@ -587,6 +589,18 @@ pub unsafe extern "C" fn zext_segment_sender_set(
 pub unsafe extern "C" fn zext_segment_sender_loan(
     this_: *const zext_owned_segment_sender_t,
 ) -> *const zext_loaned_segment_sender_t {
+    this_.cast::<zext_loaned_segment_sender_t>()
+}
+
+/// Borrow a sender mutably, for the door that changes the number the next message carries. A
+/// pointer cast, as the loan is.
+///
+/// # Safety
+/// `this_` is null or an owned sender.
+#[no_mangle]
+pub unsafe extern "C" fn zext_segment_sender_loan_mut(
+    this_: *mut zext_owned_segment_sender_t,
+) -> *mut zext_loaned_segment_sender_t {
     this_.cast::<zext_loaned_segment_sender_t>()
 }
 
