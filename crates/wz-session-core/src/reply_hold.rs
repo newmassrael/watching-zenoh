@@ -178,6 +178,8 @@ pub struct HeldReply<O, P: Storage> {
     ts_stack: Option<crate::ts_stack::TsStack>,
     #[cfg(feature = "pubsub-ts-stack")]
     routed: bool,
+    #[cfg(feature = "link-peer")]
+    link_peer: Option<crate::session_zid::SessionZid>,
     bytes: BoundedVec<u8, HOLD_ROW_BYTES, P::Scratch>,
 }
 
@@ -208,6 +210,8 @@ impl<O, P: Storage> HeldReply<O, P> {
             ts_stack: None,
             #[cfg(feature = "pubsub-ts-stack")]
             routed: false,
+            #[cfg(feature = "link-peer")]
+            link_peer: None,
             bytes: BoundedVec::default(),
         }
     }
@@ -258,6 +262,10 @@ impl<O, P: Storage> HeldReply<O, P> {
         {
             self.ts_stack = reply.ts_stack.cloned();
             self.routed = reply.routed;
+        }
+        #[cfg(feature = "link-peer")]
+        {
+            self.link_peer = reply.link_peer;
         }
         Ok(())
     }
@@ -360,6 +368,10 @@ impl<O, P: Storage> ReplyView for HeldReply<O, P> {
     #[cfg(feature = "pubsub-ts-stack")]
     fn routed(&self) -> bool {
         self.routed
+    }
+    #[cfg(feature = "link-peer")]
+    fn link_peer(&self) -> Option<crate::session_zid::SessionZid> {
+        self.link_peer
     }
 }
 

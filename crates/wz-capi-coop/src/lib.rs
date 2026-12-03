@@ -288,12 +288,28 @@ pub use wz_runtime_coop::raweth_group;
 #[cfg(all(test, feature = "std"))]
 mod tests;
 
+/// Whether this build carries out a publish's admission retry (policy
+/// `publisher-admission-retry`): with `admission-retry`, on the arm whose faces' legs are sent
+/// apart, of a build that takes faces on its ports. Any other build refuses a stated retry by
+/// name, whatever the session's policy.
+pub const CARRIES_ADMISSION_RETRY: bool = cfg!(all(
+    feature = "admission-retry",
+    wz_face_places,
+    feature = "listen"
+));
+
 #[cfg(feature = "time-base")]
 pub use engine::ClockMoves;
+/// Why the share of the rows kept for history caches a session states was refused.
+#[cfg(feature = "queryable")]
+pub use engine::HistoryShareRefused;
+/// Why a door of the read task run on the program's thread refused.
+#[cfg(feature = "threads")]
+pub use engine::ProgramTaskRefused;
 pub use engine::{
-    ClockMovesWord, ComposedLinks, CoopConfig, CoopDrive, CoopEngine, CoopLinks, EndpointAt,
-    EndpointRefusal, EngineHold, KeyWireFormRefused, OpenError, OpenKeyIds, OpenUntil, Refusal,
-    StepReport,
+    ClockMovesWord, ComposedLinks, CoopConfig, CoopDrive, CoopEngine, CoopLinks, DialSet,
+    EndpointAt, EndpointRefusal, EngineHold, KeyWireFormRefused, OpenError, OpenKeyIds,
+    OpenPersistence, OpenRetry, OpenUntil, Refusal, StepReport,
 };
 /// The process's table of engines and the reach of an engine through it, in a build with a reader
 /// of it (`engine-rows`, which the requesting end, the answering end and the connectivity plane
@@ -302,6 +318,13 @@ pub use engine::{
 pub use engine::{EngineHandle, RowClaim, RowsRefused};
 /// Why the session's runtime had no task for a link or a group ([`OpenError::NoTask`]).
 pub use wz_runtime_coop::executor::SpawnRefusal;
+
+/// Whether the messages this engine hands out name the node at the far end of the link each came
+/// over (`wz_session_core::link_peer`): the read hands each record out as it reads it and knows
+/// its face in every form, so an ABI answers each message's peer where an engine of another path
+/// answers the doors unsupported.
+#[cfg(feature = "link-peer")]
+pub const LINK_PEER_CARRIED: bool = true;
 /// The grammar this engine reads an endpoint's text with when it dials or listens on it, and the
 /// protocols a locator it reads names: what an ABI reads an endpoint with when it answers for an
 /// open of this engine without opening it.

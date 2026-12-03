@@ -46,6 +46,10 @@ pub struct ReplyRef<'a> {
     pub qos: Option<crate::sample::QosLevel>,
     /// The node that answered, its zid's bytes and its entity id, when the Response named it.
     pub responder: Option<(&'a [u8], u32)>,
+    /// The node at the far end of the link the Response came over, as the link's handshake named
+    /// it ([`ReplyView::link_peer`]).
+    #[cfg(feature = "link-peer")]
+    pub link_peer: Option<crate::session_zid::SessionZid>,
     /// The storage `payload` lies in, when a keeper may take a share of it instead of a copy.
     #[cfg(feature = "alloc")]
     pub payload_shared: Option<&'a crate::link::RxBytes>,
@@ -88,6 +92,8 @@ impl<'a> ReplyRef<'a> {
             timestamp: view.timestamp_parts(),
             qos: view.qos(),
             responder: view.responder(),
+            #[cfg(feature = "link-peer")]
+            link_peer: view.link_peer(),
             #[cfg(feature = "alloc")]
             payload_shared: view.payload_shared(),
             #[cfg(feature = "alloc")]
@@ -124,6 +130,10 @@ pub struct QueryRef<'a> {
     pub is_local: bool,
     /// The zid the key of the link the query arrived on proved, when it proved one.
     pub requester: Option<[u8; 16]>,
+    /// The node at the far end of the link the query came over, as the link's handshake named it
+    /// ([`QueryView::link_peer`]).
+    #[cfg(feature = "link-peer")]
+    pub link_peer: Option<crate::session_zid::SessionZid>,
     /// The storage `payload` lies in, when a keeper may take a share of it instead of a copy.
     #[cfg(feature = "alloc")]
     pub payload_shared: Option<&'a crate::link::RxBytes>,
@@ -149,6 +159,8 @@ impl<'a> QueryRef<'a> {
             qos: view.qos(),
             is_local: view.is_local(),
             requester: view.requester(),
+            #[cfg(feature = "link-peer")]
+            link_peer: view.link_peer(),
             #[cfg(feature = "alloc")]
             payload_shared: view.payload_shared(),
             #[cfg(feature = "alloc")]

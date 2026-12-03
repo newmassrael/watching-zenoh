@@ -11209,6 +11209,16 @@ pico_nostd_args() {
     echo "--profile capi-nostd --config .cargo/capi-nostd.toml --target $host"
 }
 
+# The cargo words of the same library's debug build, as the Windows package makes its debug build
+# (`pico_windows_package.py`, `NOSTD_BUILDS`): the dev profile with the same configuration, so it
+# lands in `<target dir>/<host>/debug/`. The dev profile unwinds, so the build is run with
+# `CARGO_PROFILE_DEV_PANIC=abort`, as the package's is. Run from `crates/`.
+pico_nostd_debug_args() {
+    local host
+    host="$(rust_host_triple)" || return 1
+    echo "--config .cargo/capi-nostd.toml --target $host"
+}
+
 # The host's own target triple, as rustc names it: the directory under a target directory that a
 # build naming the host as its target (`--target`) puts its products in.
 rust_host_triple() {
@@ -12960,6 +12970,19 @@ layer_c1own_own_space_witnesses() {
 #   21. 19 at every target                         (the test fixtures' build)
 #   22. a small slot node: tokens, a publish, a get and its replies
 #
+# The ESTABLISHMENT-BODY-WITH-THE-OTHER-ROLE subsets 23-24: a session that reads
+# an Open's body but writes only as an acceptor, and one that reads an Init's
+# body but writes only as an initiator, on the heap's send and with no region
+# extensions. The held establishment answer is written by the acceptor's InitAck
+# and the initiator's OpenSyn alone, and an Open's chain answers its readers
+# only with a bound to read, so in these builds the hold and the chain's answers
+# have no user: dead code, which a gate wider than its callers compiled. CLIPPY
+# arms, dead code being a warning.
+#   23. codec-open-body + session-unicast-accept  (the measured combination)
+#   24. codec-init-body + session-unicast-open    (its mirror)
+#   25. 24 on the slot profile, lend-only: the one writer of every control
+#       message, whose Init arm then holds nothing and stages no chain
+#
 # R2275 (item 615): a LIST, for the same two reasons Layer C3 was rewritten into
 # one. Every subset here is `--quiet`, so the lane exited 0 having printed
 # nothing — SILENT at every observation the archived logs hold and in both jobs
@@ -12993,6 +13016,9 @@ layer_c1h_arbitrary_subset_matrix() {
         "clippy -p wz-session-core --no-default-features --features session-slot,session-unicast,liveliness-token --lib"
         "clippy -p wz-session-core --no-default-features --features session-slot,liveliness-token --all-targets"
         "clippy -p wz-session-core --no-default-features --features session-slot,session-unicast,liveliness-token,codec-push,rx-push,codec-response,codec-response-final,rx-response,codec-request --lib"
+        "clippy -p wz-session-core --no-default-features --features alloc,codec-frame,session-unicast,session-unicast-accept,codec-open-body --lib"
+        "clippy -p wz-session-core --no-default-features --features alloc,codec-frame,session-unicast,session-unicast-open,codec-init-body --lib"
+        "clippy -p wz-session-core --no-default-features --features session-slot,codec-frame,session-unicast,session-unicast-open,codec-init-body --lib"
     )
     local subset ran=0 rc
     for subset in "${subsets[@]}"; do
@@ -13445,7 +13471,7 @@ layer_c1cs_capability_cost() {
 # (crates/.cargo/capi-nostd.toml), the ship rule, the build helper (wz_cdylib_build::emit_pico_library)
 # and the presets, resolved into one cargo command by scripts/lib/capi_library_build.py. The fixture
 # examples/pinned-library is such a repository, its own workspace and lock. This lane builds it and
-# wz's own library from the release profile (configs/profiles/host-peer-ext.conf) for the host, each
+# wz's own library from the release profile (configs/profiles/host-peer-ext-admin.conf) for the host, each
 # by the command capi_library_build.py prints (`--locked`), and holds the two to the same exports,
 # imports and needed libraries and to texts equal up to their names' difference, and each, stripped as
 # the Linux package ships it, to shipped_names.py (`pinned_library_gate.py --run`). Then it builds the
@@ -13463,10 +13489,10 @@ layer_c1pl_pinned_library() {
     _runci_legs_open C1pl || return 1
     # The presets are resolved by the pinned Kconfig interpreter.
     _runci_leg kconfig -- bash scripts/provision-kconfiglib.sh
-    _runci_leg run --after kconfig -- python3 scripts/lib/pinned_library_gate.py --run "$host" configs/profiles/host-peer-ext.conf
+    _runci_leg run --after kconfig -- python3 scripts/lib/pinned_library_gate.py --run "$host" configs/profiles/host-peer-ext-admin.conf
     # After the path pin's run: both build wz's own library in one target directory, which the second
     # finds built.
-    _runci_leg run-git --after run -- env CARGO_NET_GIT_FETCH_WITH_CLI=true python3 scripts/lib/pinned_library_gate.py --run-git "$host" configs/profiles/host-peer-ext.conf
+    _runci_leg run-git --after run -- env CARGO_NET_GIT_FETCH_WITH_CLI=true python3 scripts/lib/pinned_library_gate.py --run-git "$host" configs/profiles/host-peer-ext-admin.conf
     _runci_legs_close
 }
 
@@ -13702,7 +13728,7 @@ layer_c1co_pico_client_dials_a_listener() {
 #   1. kconfig     the pinned Kconfig interpreter, which the next leg resolves the profile with
 #                  (idempotent, hash-pinned), as Layer C1st provisions it.
 #   2. pico-profile  `wz-capi-pico` built from the profile the Windows package is built from
-#                  (`configs/profiles/host-peer-ext.conf`, resolved by `wz_config.py` on the
+#                  (`configs/profiles/host-peer-ext-admin.conf`, resolved by `wz_config.py` on the
 #                  engine it chooses, the cooperative one), its unit tests and every integration
 #                  test target that build compiles: the doors, the layouts and the sessions over
 #                  the loopback of a 32-bit process.
@@ -13774,16 +13800,16 @@ _c1p32_pico_profile_tests() {
     local target="$1" resolved
     local -a args=()
     if ! resolved="$(python3 scripts/lib/wz_config.py --resolve-features pico \
-        configs/profiles/host-peer-ext.conf)"; then
-        echo "  C1p32 FAIL: profile host-peer-ext did not resolve" >&2
+        configs/profiles/host-peer-ext-admin.conf)"; then
+        echo "  C1p32 FAIL: profile host-peer-ext-admin did not resolve" >&2
         return 1
     fi
     read -r -a args <<<"$resolved"
-    _runci_guarded_test "C1p32 pico host-peer-ext (the profile's engine)" + \
+    _runci_guarded_test "C1p32 pico host-peer-ext-admin (the profile's engine)" + \
         cargo test -p wz-capi-pico --target "$target" "${args[@]}" --tests --no-fail-fast || return 1
     # `--tests` leaves out the merged executable `it`, which requires the pools' door
     # (`crates/wz-capi-pico/Cargo.toml`): the profile's build runs it with the door.
-    _runci_guarded_test "C1p32 pico host-peer-ext it (the profile's engine)" + \
+    _runci_guarded_test "C1p32 pico host-peer-ext-admin it (the profile's engine)" + \
         cargo test -p wz-capi-pico --target "$target" "${args[@]}" --features object-pool \
         --test it --no-fail-fast
 }
@@ -13806,7 +13832,7 @@ _c1p32_pico_profile_tests() {
 # allocations a Rust test cannot see.
 #
 # The build measured is the release library's: the cargo arguments and the limits of the profile
-# the Windows package is built from (configs/profiles/host-peer-ext.conf), resolved as the packager
+# the Windows package is built from (configs/profiles/host-peer-ext-admin.conf), resolved as the packager
 # resolves them (`wz_config.py --resolve-features`, `--resolve-env`), so the lane holds what is
 # shipped and no list here can drift from it. A family whose capability the build lacks prints
 # `not-built`, which the gate reads as NOT-MEASURED and the lane fails on: a family the release has
@@ -13815,7 +13841,7 @@ _c1p32_pico_profile_tests() {
 # leg ledger: the gate's own fixtures do not wait on the build, and the reading is judged only after
 # both passed.
 layer_c1nh_no_heap_after_open() {
-    local profile="configs/profiles/host-peer-ext.conf" resolved
+    local profile="configs/profiles/host-peer-ext-admin.conf" resolved
     local -a args=() limit_env=()
     # The profile is read by the one pinned Kconfig interpreter, provisioned as Layer C1p32 does.
     bash scripts/provision-kconfiglib.sh || return 1
@@ -17892,6 +17918,10 @@ layer_c1so_cdylib_soname() {
 #
 # Each crate is built ALONE (one `-p` per call): cargo unifies features across the packages of a
 # single invocation, and the pin is a claim about the DEFAULT build of each family.
+#
+# The pico C library is built once more in the dev profile (`pico_nostd_debug_args`), as the
+# Windows package builds its debug library, and that image is held to carry no compiler message for
+# a value of a type that has none (`shipped_names.py --uninhabited`; owner, 2026-12-02).
 layer_c1st_abi_stamp() {
     local tool
     for tool in python3 strip; do
@@ -17925,6 +17955,18 @@ layer_c1st_abi_stamp() {
         "capi-c=$t/debug/libwz_capi_c.so" "capi-c=$t/release/libwz_capi_c.so" \
         "ap-demo-surface=$t/debug/wz-ap-demo" "ap-demo-surface=$t/release/wz-ap-demo" \
         "declared-node=$n/debug/declared-node" "declared-node=$n/release/declared-node" || return 1
+    # A debug image keeps, wherever its code declares a value of a type that has none made, the
+    # compiler's message naming that type by its crate's path, and no type that has no value (a
+    # datagram socket, stream or link a build has none of) may reach such code in any image. The
+    # library's debug build, as the Windows package makes its own, is held to that rule alone
+    # (`shipped_names.py --uninhabited`); a release image is held to it by the package's check.
+    local debug_args
+    debug_args="$(pico_nostd_debug_args)" || return 1
+    python3 scripts/lib/shipped_names.py --selftest >/dev/null || return 1
+    # shellcheck disable=SC2086 # the cargo arguments are words on purpose
+    (cd crates && CARGO_PROFILE_DEV_PANIC=abort cargo build -p wz-capi-pico-lib $debug_args --quiet) \
+        || return 1
+    python3 scripts/lib/shipped_names.py --uninhabited "$t/$host/debug/libwz_capi_pico.so" || return 1
     # The entry of the same note (T1, T7, T10): package the host platform twice and require the two
     # manifests to be the SAME BYTES (a manifest that differs between runs of one input is not a
     # description), then re-measure every file the first one names. Both selftests first: each
@@ -20841,7 +20883,7 @@ _g6_libclang_record() {
 # scripts and proc macros, which it cannot cache, are compiled and linked
 # once per triple, at the same time as the other triples' builds.
 
-# Every step of Layer G (G.1 ... G.17) for one target triple, with the
+# Every step of Layer G (G.1 ... G.18) for one target triple, with the
 # triple's verdict as the return code. A step runs whatever an earlier step
 # found (`fail=1`), so one red step does not hide the rest of the triple.
 # The caller sets `CARGO_TARGET_DIR` to the triple's own directory.
@@ -21260,6 +21302,30 @@ _layer_g_target() {
         echo "  G.17 wz-runtime-zephyr $t OK"
     else
         echo "  G.17 wz-runtime-zephyr $t FAIL" >&2
+        fail=1
+    fi
+    # G.18 the session core as the pico C ABI image builds it, on every Phase W triple: the
+    # features cargo resolves for wz-session-core from the image's own manifest
+    # (deploy/zephyr-capi-pico) for this triple, read here so a change to the image's
+    # selection moves the build with it. The image's keepalive reads and clears a link's spoke
+    # bit in one swap, which a core without compare-and-swap (thumbv6m) has only through
+    # portable-atomic: G.12 and G.13 name no keepalive, so a read-modify-write on core's
+    # atomics there was red only in the image. A resolution that names no feature is a FAIL,
+    # as a build of the crate's defaults would not be the image's.
+    local _pico_core
+    _pico_core="$(cargo tree --manifest-path deploy/zephyr-capi-pico/rust/Cargo.toml \
+        --target "$t" -i wz-session-core --edges normal --depth 0 --format '{f}' \
+        --prefix none 2>/dev/null)" || _pico_core=""
+    _pico_core="${_pico_core%%$'\n'*}"
+    if [[ -z "$_pico_core" || ! "$_pico_core" =~ ^[a-z0-9_,-]+$ ]]; then
+        echo "  G.18 pico image session core $t FAIL: cargo resolved no feature of" \
+            "wz-session-core for deploy/zephyr-capi-pico (read '${_pico_core}')" >&2
+        fail=1
+    elif (cd crates && cargo build -p wz-session-core \
+        --target "$t" --no-default-features --features "$_pico_core" --quiet); then
+        echo "  G.18 pico image session core $t OK"
+    else
+        echo "  G.18 pico image session core $t FAIL" >&2
         fail=1
     fi
     return "$fail"

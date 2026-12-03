@@ -35,7 +35,9 @@ use crate::session_table::{
     session_table, AnnouncedVersion, Cell, DecryptionOutcome, DirectedAnomalies, Encryption,
     SessionRow, Unstated, Why, ZenohVerdict,
 };
-use crate::session_table_json::{refusal_json, session_table_json, Refusal};
+use crate::session_table_json::{
+    refusal_json, session_table_json, session_table_since_json, Refusal, SessionTableMemory,
+};
 use crate::tcp::StreamAnomalies;
 use crate::tls::{KeySource, NotDecrypted};
 use crate::{Dissection, DissectionLimits};
@@ -2641,7 +2643,26 @@ pub(crate) fn documents_for_the_carries_gate() -> Vec<String> {
         let line = serial_line_dissection(interfaces, handshake);
         docs.push(session_table_json(&line));
     }
+    docs.extend(since_documents());
     docs
+}
+
+/// The since door's documents: the whole table at a cursor of 0, then a
+/// window with a row that moved and one that went.
+pub(crate) fn since_documents() -> Vec<String> {
+    let mut p = Packets::default();
+    let mut a = Tcp::new(true, 43210);
+    a.send(&mut p, T0, true, &init(&ZID_A, false));
+    let mut d = Dissection::new();
+    let at = feed(&mut d, &p, 0);
+    let mut memory = SessionTableMemory::new();
+    let whole = session_table_since_json(&d, &mut memory, 0);
+    let cursor = memory.through();
+    a.send(&mut p, T0 + 1_000, false, &init_ack_with_cookie(&ZID_B));
+    let _ = feed(&mut d, &p, at);
+    let moved = session_table_since_json(&d, &mut memory, cursor);
+    assert!(moved.contains("\"gone\":[{\"row_id\":"), "{moved}");
+    alloc::vec![whole, moved]
 }
 
 // ── the oracle: the census and the field document ──────────────────────────
@@ -2982,7 +3003,7 @@ fn the_headers_example_is_the_document_of_a_real_session() {
                 \"confirmed\":10,\"violated\":0,\"millibits\":365,\"no_millibits\":40516,\
                 \"q_basis\":\"measured\",\"eps_basis\":\"measured\"}]}";
     let want = alloc::format!(
-        "{{\"document\":{{\"name\":\"session_table\",\"revision\":17}},\"ok\":true,\
+        "{{\"document\":{{\"name\":\"session_table\",\"revision\":18}},\"ok\":true,\
          \"sessions\":[{{\"initiator\":\"a1a1a1a1\",\"acceptor\":\"b2b2b2b2\",\
          \"link\":\"tcp\",\"phase\":\"established\",\"encrypted\":\"clear\",\
          \"first_seen_ts_ns\":\"1700000000000000000\",\
@@ -4888,4 +4909,275 @@ fn the_document_carries_the_readings_on_a_row_and_on_each_flow() {
                     \"residual\":{\"units\":0,\"bytes\":0},\
                     \"undecoded\":{\"units\":0,\"bytes\":0}}";
     assert_eq!(doc.matches(readings).count(), 2, "{doc}");
+}
+
+// ── the since door ─────────────────────────────────────────────────────────
+
+/// A consumer of [`session_table_since_json`]: the rows it holds, by
+/// `row_id`, each as the full door writes it, and its cursor.
+#[derive(Default)]
+struct HeldTable {
+    rows: BTreeMap<String, Json5Value>,
+    cursor: u64,
+}
+
+/// A row of the since door: its `row_id`, its `change_seq`, and the row
+/// without the two, which is the full door's row.
+fn split_since_row(row: &Json5Value) -> (String, u64, Json5Value) {
+    let Json5Value::Object(members) = row else {
+        panic!("a row is an object: {row:?}");
+    };
+    assert_eq!(members[0].0, "row_id", "a row begins with its id");
+    assert_eq!(members[1].0, "change_seq", "then its change sequence");
+    let id = match &members[0].1 {
+        Json5Value::Number(n) => n.clone(),
+        other => panic!("a row id is a number: {other:?}"),
+    };
+    let seq = match &members[1].1 {
+        Json5Value::Number(n) => n.parse().expect("a change sequence"),
+        other => panic!("a change sequence is a number: {other:?}"),
+    };
+    (id, seq, Json5Value::Object(members[2..].to_vec()))
+}
+
+fn number_at(value: &Json5Value, path: &str) -> u64 {
+    match value.get(path) {
+        Some(Json5Value::Number(n)) => n.parse().expect("a count"),
+        other => panic!("{path} is not a number: {other:?}"),
+    }
+}
+
+impl HeldTable {
+    /// Read the since door from the cursor held, apply it, and return it.
+    fn read(&mut self, d: &Dissection, memory: &mut SessionTableMemory) -> Json5Value {
+        let doc = parse(&session_table_since_json(d, memory, self.cursor));
+        assert_eq!(number_at(&doc, "window/after_seq"), self.cursor);
+        let whole = matches!(doc.get("window/whole"), Some(Json5Value::Bool(true)));
+        if whole {
+            self.rows.clear();
+        }
+        for row in array(&doc, "sessions") {
+            let (id, seq, body) = split_since_row(row);
+            assert!(
+                whole || seq > self.cursor,
+                "a row the cursor passed: {row:?}"
+            );
+            self.rows.insert(id, body);
+        }
+        for went in array(&doc, "gone") {
+            let id = match went.get("row_id") {
+                Some(Json5Value::Number(n)) => n.clone(),
+                other => panic!("a gone row names its id: {other:?}"),
+            };
+            assert!(
+                self.rows.remove(&id).is_some(),
+                "a gone row the consumer never held: {id}"
+            );
+        }
+        self.cursor = number_at(&doc, "window/through_seq");
+        doc
+    }
+
+    /// The rows held are the full door's rows, as a set: the consumer reads the
+    /// table the full door writes.
+    fn agrees(&self, d: &Dissection) {
+        let full = parse(&session_table_json(d));
+        let mut want: Vec<String> = array(&full, "sessions")
+            .iter()
+            .map(|row| alloc::format!("{row:?}"))
+            .collect();
+        want.sort();
+        let mut have: Vec<String> = self
+            .rows
+            .values()
+            .map(|row| alloc::format!("{row:?}"))
+            .collect();
+        have.sort();
+        assert_eq!(have, want, "the consumer holds another table");
+    }
+}
+
+/// Feed `d` the packets of `p` from `from` on, as a live capture arrives;
+/// returns where the next feed begins.
+fn feed(d: &mut Dissection, p: &Packets, from: usize) -> usize {
+    for (i, (_, _, packet)) in p.rows.iter().enumerate().skip(from) {
+        d.push_packet(LINKTYPE_ETHERNET, i, packet);
+    }
+    p.rows.len()
+}
+
+/// AT A CURSOR OF 0 THE SINCE DOOR WRITES THE FULL DOOR'S ROWS: over every
+/// capture of the corpus, each row is the full door's row behind its `row_id`
+/// and `change_seq`, in the full door's order; the window says `whole`, no
+/// row is gone, and what follows the rows is the full door's.
+#[test]
+fn at_cursor_zero_the_since_door_writes_the_full_doors_rows() {
+    let mut captures = 0usize;
+    for (name, d, _) in corpus() {
+        let full = parse(&session_table_json(&d));
+        let mut memory = SessionTableMemory::new();
+        let since = parse(&session_table_since_json(&d, &mut memory, 0));
+        let rows: Vec<Json5Value> = array(&since, "sessions")
+            .iter()
+            .map(|row| split_since_row(row).2)
+            .collect();
+        assert_eq!(rows.as_slice(), array(&full, "sessions"), "{name}");
+        assert_eq!(
+            since.get("window/whole"),
+            Some(&Json5Value::Bool(true)),
+            "{name}"
+        );
+        assert!(array(&since, "gone").is_empty(), "{name}");
+        assert_eq!(number_at(&since, "window/through_seq"), memory.through());
+        for key in ["excluded", "dropped_by_limits", "evicted_stream_anomalies"] {
+            assert_eq!(since.get(key), full.get(key), "{name}: {key}");
+        }
+        // Every row was a change: ids and sequences 1..=n.
+        for (i, row) in array(&since, "sessions").iter().enumerate() {
+            let (id, seq, _) = split_since_row(row);
+            assert_eq!(
+                (id, seq),
+                (alloc::format!("{}", i + 1), i as u64 + 1),
+                "{name}"
+            );
+        }
+        captures += 1;
+    }
+    assert!(captures >= 5, "the corpus reached {captures} captures");
+}
+
+/// ONLY THE ROWS THAT MOVED: a packet on one session moves its row and no
+/// other, the row keeps its id and takes a sequence past the cursor, and a
+/// call with nothing new writes no row and hands the same cursor back.
+#[test]
+fn the_since_door_writes_only_the_rows_that_moved() {
+    let mut p = Packets::default();
+    let mut first = Tcp::new(true, 43210);
+    first.handshake(&mut p, T0, &ZID_A, &ZID_B);
+    let mut second = Udp::new(true, 43212);
+    second.handshake(&mut p, T0 + 10_000, &ZID_C, &ZID_D);
+    let mut d = Dissection::new();
+    let mut at = feed(&mut d, &p, 0);
+    let mut memory = SessionTableMemory::new();
+    let mut held = HeldTable::default();
+    let doc = held.read(&d, &mut memory);
+    assert_eq!(array(&doc, "sessions").len(), 2);
+    held.agrees(&d);
+    let ids: Vec<String> = array(&doc, "sessions")
+        .iter()
+        .map(|row| split_since_row(row).0)
+        .collect();
+    let cursor = held.cursor;
+
+    first.send(&mut p, T0 + 20_000, true, &keepalive());
+    at = feed(&mut d, &p, at);
+    let doc = held.read(&d, &mut memory);
+    assert_eq!(doc.get("window/whole"), Some(&Json5Value::Bool(false)));
+    let rows = array(&doc, "sessions");
+    assert_eq!(rows.len(), 1, "one row moved: {doc:?}");
+    let (id, seq, _) = split_since_row(&rows[0]);
+    assert_eq!(id, ids[0], "the row keeps its id");
+    assert_eq!(seq, cursor + 1);
+    assert_eq!(held.cursor, cursor + 1);
+    held.agrees(&d);
+
+    let cursor = held.cursor;
+    let doc = held.read(&d, &mut memory);
+    assert!(array(&doc, "sessions").is_empty(), "{doc:?}");
+    assert!(array(&doc, "gone").is_empty(), "{doc:?}");
+    assert_eq!(held.cursor, cursor, "nothing moved, the cursor stays");
+
+    second.send(&mut p, T0 + 30_000, false, &keepalive());
+    let _ = feed(&mut d, &p, at);
+    let doc = held.read(&d, &mut memory);
+    let rows = array(&doc, "sessions");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(split_since_row(&rows[0]).0, ids[1]);
+    held.agrees(&d);
+}
+
+/// A ROW THAT GOES IS STATED. A flow whose handshake had not named both ends
+/// is a row of its own; once its InitAck arrives it stands in its session's
+/// row, and its own row is listed under `gone`. A ceiling that drops a
+/// flow from its table drops the row of the session it alone stood in the
+/// same way. The consumer, applying each
+/// document, holds the full door's table at every step.
+#[test]
+fn a_row_that_goes_is_listed_as_gone() {
+    let limits = DissectionLimits {
+        max_flows_per_table: Some(2),
+        ..DissectionLimits::default()
+    };
+    let mut p = Packets::default();
+    let mut d = Dissection::with_limits(limits);
+    let mut memory = SessionTableMemory::new();
+    let mut held = HeldTable::default();
+    let mut a = Tcp::new(true, 43210);
+    a.send(&mut p, T0, true, &init(&ZID_A, false));
+    let mut at = feed(&mut d, &p, 0);
+    let doc = held.read(&d, &mut memory);
+    assert_eq!(array(&doc, "sessions").len(), 1);
+    held.agrees(&d);
+
+    // The rest of the handshake names both ends: the lone row goes, the
+    // session's row arrives.
+    a.send(&mut p, T0 + 1_000, false, &init_ack_with_cookie(&ZID_B));
+    a.send(&mut p, T0 + 2_000, true, &open_syn_with_cookie());
+    a.send(&mut p, T0 + 3_000, false, &open(true));
+    at = feed(&mut d, &p, at);
+    let doc = held.read(&d, &mut memory);
+    assert_eq!(array(&doc, "gone").len(), 1, "{doc:?}");
+    assert_eq!(array(&doc, "sessions").len(), 1, "{doc:?}");
+    held.agrees(&d);
+
+    // Three datagram sessions under a ceiling of two flows to a table: the
+    // third drops the first, and the row of its session goes.
+    let mut b = Udp::new(true, 43212);
+    b.handshake(&mut p, T0 + 10_000, &ZID_C, &ZID_D);
+    at = feed(&mut d, &p, at);
+    let mut c = Udp::new(true, 43213);
+    c.handshake(&mut p, T0 + 20_000, &ZID_A, &ZID_D);
+    at = feed(&mut d, &p, at);
+    let doc = held.read(&d, &mut memory);
+    assert!(array(&doc, "gone").is_empty(), "{doc:?}");
+    assert_eq!(array(&doc, "sessions").len(), 2, "two sessions arrived");
+    held.agrees(&d);
+    let mut e = Udp::new(true, 43214);
+    e.handshake(&mut p, T0 + 30_000, &ZID_B, &ZID_C);
+    let _ = feed(&mut d, &p, at);
+    assert_eq!(d.datagram_flows().len(), 2, "the ceiling holds");
+    let doc = held.read(&d, &mut memory);
+    held.agrees(&d);
+    let gone = array(&doc, "gone");
+    assert_eq!(gone.len(), 1, "the dropped flow's row is stated: {doc:?}");
+    assert!(number_at(&gone[0], "change_seq") > number_at(&doc, "window/after_seq"));
+    assert_eq!(array(&doc, "sessions").len(), 1, "the session that arrived");
+}
+
+/// A cursor the memory cannot answer from is given the whole table: one past
+/// the last it handed back, and one below a gone row it no longer keeps.
+#[test]
+fn a_cursor_the_memory_cannot_answer_from_is_given_the_whole_table() {
+    let mut p = Packets::default();
+    let mut a = Tcp::new(true, 43210);
+    a.send(&mut p, T0, true, &init(&ZID_A, false));
+    let mut d = Dissection::new();
+    let mut at = feed(&mut d, &p, 0);
+    let mut memory = SessionTableMemory::new();
+    let _ = session_table_since_json(&d, &mut memory, 0);
+    let first = memory.through();
+    let whole = |doc: &str| parse(doc).get("window/whole") == Some(&Json5Value::Bool(true));
+    assert!(whole(&session_table_since_json(&d, &mut memory, first + 5)));
+    assert!(!whole(&session_table_since_json(&d, &mut memory, first)));
+
+    // The lone row goes, and a consumer at the newest cursor is told and the
+    // gone row let go; a consumer still at `first` was not told and cannot be.
+    a.send(&mut p, T0 + 1_000, false, &init_ack_with_cookie(&ZID_B));
+    at = feed(&mut d, &p, at);
+    let told = parse(&session_table_since_json(&d, &mut memory, first));
+    assert_eq!(array(&told, "gone").len(), 1);
+    let newest = memory.through();
+    let _ = session_table_since_json(&d, &mut memory, newest);
+    assert!(whole(&session_table_since_json(&d, &mut memory, first)));
+    let _ = at;
 }

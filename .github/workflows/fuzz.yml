@@ -47,7 +47,9 @@ jobs:
         # this list, so a target added there is added here in the same commit.
         target: [pcap, live, transport, text, proto, e2e, replay, config, sender, selector_term,
                  ingress_frames, codec_roundtrip, session_unicast, slot_session, coop_read,
-                 pico_transport, pico_config, pico_e2e, pico_instance_key, pico_catalog, pico_payload]
+                 pico_transport, pico_config, pico_e2e, pico_instance_key, pico_catalog, pico_payload,
+                 pico_stream_supervisor, pico_node, pico_statements, pico_session, pico_replies, pico_tls,
+                 pico_links]
     env:
       WZ_FUZZ_SECONDS: ${{ github.event.inputs.seconds || '1200' }}
     steps:

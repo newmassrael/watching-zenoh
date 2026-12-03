@@ -850,6 +850,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "wz-cdylib-build"
+version = "0.1.0"
+
+[[package]]
 name = "wz-codecs"
 version = "0.1.0"
 dependencies = [
@@ -1048,6 +1052,7 @@ dependencies = [
  "cc",
  "cmake",
  "dunce",
+ "wz-cdylib-build",
  "wz-command-seal",
  "wz-runtime-coop",
  "wz-session-core",

@@ -149,6 +149,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let generation = records.generation();
         let mut calls = PinnedQueryables::new();
         let whole = self.pin_queryables(&held, query, generation, &mut calls);
+        #[cfg(feature = "link-peer")]
+        let link_peer = link_peer_of(&held.0.session.faces, records.face());
         // The callbacks' replies wait in the face's open frame for the Final, and the two leave
         // in one send once it is owed (`query-replies-with-final`). No window is open meanwhile:
         // what else is sent, on this thread or another, goes at once. In the one-lock form the
@@ -159,7 +161,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         drop(held);
         #[cfg(not(wz_one_lock))]
         let replies = records.hold_answers();
-        self.call_queryables(&mut calls, whole, query, generation);
+        self.call_queryables(
+            &mut calls,
+            whole,
+            query,
+            generation,
+            #[cfg(feature = "link-peer")]
+            link_peer,
+        );
         // A session closed by a callback sends nothing more.
         let live = self.live();
         if live.is_some() {
@@ -182,20 +191,31 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// session's close among them, is handed nothing, its hold on the Final let go of all the same
     /// (`run_queryable`). Nothing here reads the face the query came from, whose replies wait where
     /// `hand_query` held them: one walk for the engine, which a link's face and a group's share,
-    /// rather than one compiled for each kind of face `hand_query` is instantiated for.
+    /// rather than one compiled for each kind of face `hand_query` is instantiated for. Each
+    /// queryable is shown `link_peer`, the node at the far end of that face's link, read with it.
     fn call_queryables(
         &self,
         calls: &mut PinnedQueryables,
         mut whole: bool,
         query: &mut PinnedQuery<'_>,
         generation: u64,
+        #[cfg(feature = "link-peer")] link_peer: Option<SessionZid>,
     ) {
         // A read a callback makes reads nothing, so no record is handed out inside another's call.
         self.deliveries.within(|_| loop {
             // Pinned in the table's order, and taken in it.
             let mut drained = false;
             while let Some(call) = calls.take() {
-                query.hand(|view| self.run_queryable(&call, view, generation));
+                query.hand(|view| {
+                    #[cfg(feature = "link-peer")]
+                    let linked = wz_session_core::link_peer::LinkedQuery {
+                        inner: view,
+                        link_peer,
+                    };
+                    #[cfg(feature = "link-peer")]
+                    let view: &dyn QueryView = &linked;
+                    self.run_queryable(&call, view, generation)
+                });
                 #[cfg(test)]
                 self.takes.pinned_queries.fetch_add(1, Ordering::Relaxed);
                 drained |= call.end();

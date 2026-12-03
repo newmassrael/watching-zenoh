@@ -1195,6 +1195,7 @@ pub enum ArenaLimit {
     PicoUnicastBatchBytes,
     MaxSubscriptions,
     MaxQueryables,
+    MaxHistoryQueryables,
     MaxLocalTokens,
     MaxLivelinessSubscriptions,
     MaxDeclaredKeyexprs,
@@ -1251,6 +1252,7 @@ impl ArenaLimit {
             Self::PicoUnicastBatchBytes => "PICO_UNICAST_BATCH_BYTES",
             Self::MaxSubscriptions => "MAX_SUBSCRIPTIONS",
             Self::MaxQueryables => "MAX_QUERYABLES",
+            Self::MaxHistoryQueryables => "MAX_HISTORY_QUERYABLES",
             Self::MaxLocalTokens => "MAX_LOCAL_TOKENS",
             Self::MaxLivelinessSubscriptions => "MAX_LIVELINESS_SUBSCRIPTIONS",
             Self::MaxDeclaredKeyexprs => "MAX_DECLARED_KEYEXPRS",
@@ -1326,6 +1328,10 @@ pub struct EntityRows {
     kinds: [usize; ENTITY_KINDS],
     /// The key expressions declared (`MAX_DECLARED_KEYEXPRS`).
     pub keyexprs: usize,
+    /// The queryables' rows kept for history caches beside the queryables'
+    /// (`MAX_HISTORY_QUERYABLES`): rows of the engine's table alone, as a cache's queryable takes
+    /// no ABI place of its own.
+    pub history_queryables: usize,
 }
 
 /// The pending gets a session holds, and the holders of their legs: how many gets of each kind it
@@ -1385,6 +1391,7 @@ impl EntityRows {
     const NONE: Self = Self {
         kinds: [0; ENTITY_KINDS],
         keyexprs: 0,
+        history_queryables: 0,
     };
 
     /// The rows the engine keeps of `kind`, each of which an ABI's place of the kind is for.
@@ -2549,6 +2556,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             keyexprs: rows.keyexprs,
             subscribers: rows.of_kind(EntityKind::Subscriber),
             queryables: rows.of_kind(EntityKind::Queryable),
+            history_queryables: rows.history_queryables,
             tokens: rows.of_kind(EntityKind::Token),
             liveliness_subscribers: rows.of_kind(EntityKind::LivelinessSubscriber),
             publishers: rows.of_kind(EntityKind::Publisher),
@@ -3123,6 +3131,14 @@ const fn entity_rows(limits: &SessionLimits) -> Result<EntityRows, ArenaRefused>
     } else {
         0
     };
+    let history_queryables = if build_keeps(EntityKind::Queryable) {
+        tried!(lent::<{ caps::MAX_HISTORY_QUERYABLES }>(
+            ArenaLimit::MaxHistoryQueryables,
+            limits.max_history_queryables()
+        ))
+    } else {
+        0
+    };
     let tokens = if build_keeps(EntityKind::Token) {
         tried!(lent::<{ caps::MAX_LOCAL_TOKENS }>(
             ArenaLimit::MaxLocalTokens,
@@ -3231,6 +3247,7 @@ const fn entity_rows(limits: &SessionLimits) -> Result<EntityRows, ArenaRefused>
             link_events_listeners,
         ],
         keyexprs,
+        history_queryables,
     })
 }
 
@@ -3660,6 +3677,18 @@ impl PlanShape {
         }
     }
 
+    /// A session that dials `dials` endpoints, each a peer of its own (`DialSet::Every`), admitting
+    /// `max_faces` faces besides its dial role's for those it dials besides the first, advertising
+    /// `batch`, listening on nothing and joining no group: what a peer of an ABI
+    /// that dials several endpoints and listens on none holds.
+    #[cfg(feature = "listen")]
+    pub const fn dialling(dials: usize, max_faces: usize, batch: u16) -> Self {
+        Self {
+            max_faces,
+            ..Self::dial_only(dials, batch)
+        }
+    }
+
     /// A session that listens on one stream endpoint, admitting `max_faces` faces besides its dial
     /// role's and `accept_pending` handshakes at once, and dials `dials` endpoints, advertising
     /// `batch`, joining no group: what a peer of an ABI that listens holds.
@@ -3801,6 +3830,27 @@ impl ArenaMemory for AllocatorMemory {
         // SAFETY: the caller's contract: the allocator gave `base` for `layout`, given back once.
         unsafe { alloc::alloc::dealloc(base.as_ptr(), layout) }
     }
+}
+
+/// An arena of `bytes` over memory of the allocator the test leaks, so it outlives every table and
+/// value lent from it: the key arena a test of the declaration watch keeps a watch's key in.
+#[cfg(all(
+    test,
+    not(wz_on_use),
+    any(
+        feature = "remote-declaration-watch",
+        feature = "declarations-synced-event"
+    )
+))]
+pub(crate) fn leaked_arena(bytes: usize) -> &'static mut Arena {
+    let layout =
+        Layout::from_size_align(bytes.max(ARENA_ALIGN), ARENA_ALIGN).expect("a test's arena");
+    let base = AllocatorMemory
+        .reserve(layout)
+        .expect("the host has the memory");
+    // SAFETY: the allocator gave `layout` to this call alone, aligned as an arena's spans start
+    // and at least `bytes` long; it is never given back, so it outlives everything lent from it.
+    alloc::boxed::Box::leak(alloc::boxed::Box::new(unsafe { Arena::over(base, bytes) }))
 }
 
 /// The place a session's arena lends the ABI's handle of the session in
@@ -4920,6 +4970,7 @@ mod tests {
             PicoUnicastBatchBytes,
             MaxSubscriptions,
             MaxQueryables,
+            MaxHistoryQueryables,
             MaxLocalTokens,
             MaxLivelinessSubscriptions,
             MaxDeclaredKeyexprs,

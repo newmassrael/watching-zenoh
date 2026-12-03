@@ -305,7 +305,7 @@ fn operate(p: &Payload, op: u8, rest: &[u8]) {
             "message_payload_reset: left a refusal"
         );
     }
-    if op % 8 == 0 {
+    if op.is_multiple_of(8) {
         decode(p, r.rest());
         return;
     }

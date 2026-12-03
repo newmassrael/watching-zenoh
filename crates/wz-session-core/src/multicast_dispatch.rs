@@ -394,6 +394,18 @@ impl HeadIngest {
             Self::UnknownPeer | Self::SessionNotRunning => None,
         }
     }
+
+    /// The frames missing before a head that jumped forward on its member's reliable channel
+    /// (`reliable`, the channel the head was judged on), which a `reliable-gap-reconnect` that
+    /// reacts to a gap lets the member go for (`MulticastPeerLostReason::ReliableGap`). `None`
+    /// for any other head: a jump on the best-effort channel owes nothing, and a stale head or one
+    /// no member's gates judged was not admitted.
+    pub fn reliable_gap(self, reliable: bool) -> Option<u32> {
+        match self.verdict() {
+            Some(sn::RxAdmit::Gap { missing }) if reliable => Some(missing),
+            _ => None,
+        }
+    }
 }
 
 /// Outcome of one [`MulticastDispatcher::ingest_join`] call.
@@ -2722,6 +2734,10 @@ pub struct GroupFragment<'a> {
 /// it were handed over, as the frame walk drops a payload (a multicast peer has no
 /// session to tell: the datagram stays unanswered). A build with `transport-stats` counts each
 /// record lent against the member that sent it, by the class read off the record.
+///
+/// With `lets_go` (a `reliable-gap-reconnect` that reacts to a gap) a fragment whose reliable
+/// channel jumped is not staged, and the answer is `true`: the caller lets the member go. Every
+/// other fragment answers `false`.
 #[cfg(all(
     feature = "reassembly",
     feature = "storage-profile",
@@ -2743,12 +2759,14 @@ pub(crate) fn ingest_multicast_fragment_in_place<
     reasm: &mut ReassemblyDispatcher<SLOTS, CAP, S, P>,
     fragment: GroupFragment<'_>,
     now_ms: u64,
+    lets_go: bool,
     on_event: &mut F,
     #[cfg(all(feature = "transport-stats", feature = "alloc"))] counted: &mut dyn FnMut(
         &[u8],
         &crate::network_message::RecordClass<'_>,
     ),
-) where
+) -> bool
+where
     S: crate::chain_staging::ChainStaging<SLOTS, CAP>,
     P: crate::reassembly_dispatch::ChainPeers<Peer = crate::reassembly_dispatch::PeerKey>,
     F: crate::driver_loop::EventSink + ?Sized,
@@ -2767,19 +2785,23 @@ pub(crate) fn ingest_multicast_fragment_in_place<
         reliable,
         sn,
     };
-    let (peer_idx, sn_mask) = match dispatcher.get().admit_member_head(src, head, now_ms) {
+    let judged = dispatcher.get().admit_member_head(src, head, now_ms);
+    if lets_go && judged.reliable_gap(reliable).is_some() {
+        return true;
+    }
+    let (peer_idx, sn_mask) = match judged {
         HeadIngest::Judged {
             peer_idx,
             verdict: crate::sn::RxAdmit::Stale,
             ..
         } => {
             reasm.abort_channel(&multicast_chain_key(peer_idx), priority, reliable);
-            return;
+            return false;
         }
         HeadIngest::Judged {
             peer_idx, sn_mask, ..
         } => (peer_idx, sn_mask),
-        HeadIngest::UnknownPeer | HeadIngest::SessionNotRunning => return,
+        HeadIngest::UnknownPeer | HeadIngest::SessionNotRunning => return false,
     };
     let key = multicast_chain_key(peer_idx);
     reasm.set_fragmentation_markers(dispatcher.get().peer_honours_fragment_markers(peer_idx));
@@ -2857,6 +2879,7 @@ pub(crate) fn ingest_multicast_fragment_in_place<
     };
     let plan = reasm.plan(&fragment);
     crate::driver_loop::rejoin_fragment(reasm, fragment, plan, sn_mask, now_ms, face, on_event);
+    false
 }
 
 /// Abort both of a peer slot's reassembly chains (reliable + best-effort)
@@ -4338,7 +4361,8 @@ mod tests {
                 .verdict(),
             Some(RxAdmit::Stale)
         );
-        // Distance 63 = half: admitted (gap-tolerant within the window), 62 numbers missing.
+        // Distance 63 = half: admitted (gap-tolerant within the window), 62 numbers missing, a
+        // jump of the reliable channel.
         assert_eq!(
             d.admit_member_head(SRC_A, frame_head(true, 63), 3)
                 .verdict(),
@@ -4365,6 +4389,80 @@ mod tests {
             d.admit_member_head(SRC_A, frame_head(true, 1), 6).verdict(),
             Some(RxAdmit::Accept),
             "a refresh JOIN re-seeds the SN baseline (pico re-copies _sn_rx_sns)"
+        );
+    }
+
+    /// A forward jump on the reliable channel is named as such, for a frame
+    /// and a fragment alike (one gate judges both heads), and moves the
+    /// baseline as an admitted head does; a jump on the best-effort channel
+    /// is admitted and named no reliable gap, since nothing on that channel
+    /// was owed. Turned red by a gate that folds a reliable jump into
+    /// `Accept`, by `HeadIngest::reliable_gap` naming a best-effort jump,
+    /// or by a baseline left behind the jumping head.
+    #[test]
+    fn a_reliable_jump_is_named_and_a_best_effort_one_is_admitted() {
+        let mut d = running_dispatcher::<4>(5_000);
+        let baseline = JoinBaseline {
+            sn_res: 0x02,
+            next_sn_reliable: 10,
+            next_sn_best_effort: 100,
+            lease_ms: 5_000,
+            whatami: WhatAmI::Peer,
+        };
+        assert_eq!(
+            d.ingest_join(ZID_A, SRC_A, baseline, 0),
+            JoinOutcome::Admitted
+        );
+        let accepted = d.admit_member_head(SRC_A, frame_head(true, 10), 1);
+        assert_eq!(accepted.verdict(), Some(RxAdmit::Accept));
+        assert_eq!(accepted.reliable_gap(true), None, "CONTROL: no jump");
+        let jumped = d.admit_member_head(SRC_A, frame_head(true, 14), 2);
+        assert_eq!(jumped.verdict(), Some(RxAdmit::Gap { missing: 3 }));
+        assert_eq!(jumped.reliable_gap(true), Some(3));
+        assert_eq!(
+            d.admit_member_head(SRC_A, frame_head(true, 15), 3)
+                .verdict(),
+            Some(RxAdmit::Accept),
+            "the jumping frame is the new baseline"
+        );
+        let best_effort = d.admit_member_head(SRC_A, frame_head(false, 105), 4);
+        assert_eq!(
+            best_effort.verdict(),
+            Some(RxAdmit::Gap { missing: 5 }),
+            "a best-effort jump is admitted"
+        );
+        assert_eq!(
+            best_effort.reliable_gap(false),
+            None,
+            "a best-effort jump owes nothing"
+        );
+        let peer_idx = d.peer_index_by_src(SRC_A).expect("admitted");
+        let fragment = d.admit_member_head(SRC_A, frame_head(true, 18), 5);
+        assert_eq!(
+            fragment,
+            HeadIngest::Judged {
+                peer_idx,
+                sn_mask: sn::mask_from_res(0x02),
+                verdict: RxAdmit::Gap { missing: 2 },
+            }
+        );
+        assert_eq!(fragment.reliable_gap(true), Some(2));
+        assert_eq!(
+            d.admit_member_head(SRC_A, frame_head(false, 106), 6)
+                .reliable_gap(false),
+            None
+        );
+        assert_eq!(
+            d.admit_member_head(SRC_A, frame_head(true, 19), 7)
+                .verdict(),
+            Some(RxAdmit::Accept),
+            "the jumping fragment is the new baseline"
+        );
+        assert_eq!(
+            d.admit_member_head(SRC_A, frame_head(true, 19), 8)
+                .reliable_gap(true),
+            None,
+            "a stale head is no gap"
         );
     }
 
@@ -4794,14 +4892,19 @@ mod tests {
             P: crate::reassembly_dispatch::ChainPeers<Peer = crate::reassembly_dispatch::PeerKey>,
             F: EventSink + ?Sized,
         {
-            ingest_multicast_fragment_in_place(
+            let lets_member_go = ingest_multicast_fragment_in_place(
                 &mut TableRef::of(dispatcher),
                 reasm,
                 fragment,
                 now_ms,
+                false,
                 on_event,
                 #[cfg(all(feature = "transport-stats", feature = "alloc"))]
                 &mut |_: &[u8], _: &crate::network_message::RecordClass<'_>| {},
+            );
+            assert!(
+                !lets_member_go,
+                "an ingest that reacts to no gap lets no member go"
             );
         }
 

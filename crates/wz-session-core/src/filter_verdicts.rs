@@ -1,0 +1,251 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! The write filters' verdicts, where a put that finds its session held reads them with nothing of
+//! the session taken, as zenoh-pico's put reads its filter's state before it tries its transmit
+//! lock (`vendor/zenoh-pico/include/zenoh-pico/net/filtering.h` @
+//! `return ctx->state == WRITE_FILTER_ACTIVE;`).
+//!
+//! A word a row ([`FilterVerdicts`]), written only under the session's lock by the one walk over
+//! the filters' table ([`FilterVerdicts::publish`]), which the session runs before it lets the
+//! lock go whenever what a verdict is read off moved: the peers' declarations, the session's own
+//! entities, the filters themselves. A put that holds the session reads the verdict the walk
+//! wrote, too, so the answer a held put reads and the one a taken put reads are one answer.
+//! Each word names the generation of the row it was written for, so a word read through a handle
+//! of a row since let go of answers nothing.
+//!
+//! Beside them, where a dropped put is handed to the next holder of the session, the plain way
+//! each row keeps ([`FilterWays`]): what a put that brings nothing of its own is sent by.
+
+#[cfg(target_has_atomic = "32")]
+use core::sync::atomic::AtomicU32;
+use core::sync::atomic::Ordering;
+#[cfg(not(target_has_atomic = "32"))]
+use portable_atomic::AtomicU32;
+
+use crate::bounded::Storage;
+use crate::session_tables::{WriteFilterHandle, WriteFilterRow, WriteFilters, FILTER_ROWS};
+
+/// The high half of a word: the generation of the row it was written for, as a handle's word
+/// keeps it ([`crate::slot_map::Handle::to_bits`]).
+const GENERATION: u32 = 0xFFFF_0000;
+/// A verdict was written for the row.
+const PUBLISHED: u32 = 1;
+/// The row's filter holds what it filters back.
+const HOLDS_BACK: u32 = 1 << 1;
+
+/// The generation half of `filter`'s word.
+fn generation_of(filter: WriteFilterHandle) -> u32 {
+    filter.to_bits().get() & GENERATION
+}
+
+/// The word of a row `rows` holds at each place, `write` making it of the row's handle and
+/// the row, and `0` at each place that holds none: one walk in slot order, each word stored with
+/// release, so a reader that reads a word with acquire reads what was written before it.
+fn publish_rows<P: Storage>(
+    words: &[AtomicU32; FILTER_ROWS],
+    rows: Option<&WriteFilters<P>>,
+    mut write: impl FnMut(WriteFilterHandle, &WriteFilterRow<P::Key>) -> u32,
+) {
+    let mut next = 0usize;
+    for (filter, row) in rows.into_iter().flat_map(|rows| rows.iter()) {
+        let place = filter.place();
+        for word in words.get(next..place).into_iter().flatten() {
+            word.store(0, Ordering::Release);
+        }
+        if let Some(word) = words.get(place) {
+            word.store(write(filter, row), Ordering::Release);
+        }
+        next = place.saturating_add(1);
+    }
+    for word in words.get(next..).into_iter().flatten() {
+        word.store(0, Ordering::Release);
+    }
+}
+
+/// The word `words` keeps for `filter`, when it was written for that row.
+fn word_of(words: &[AtomicU32; FILTER_ROWS], filter: WriteFilterHandle, kept: u32) -> Option<u32> {
+    let word = words.get(filter.place())?.load(Ordering::Acquire);
+    (word & kept != 0 && word & GENERATION == generation_of(filter)).then_some(word)
+}
+
+/// Whether each write filter of a session holds what it filters back, a word a row. See the
+/// module.
+pub struct FilterVerdicts {
+    words: [AtomicU32; FILTER_ROWS],
+}
+
+impl Default for FilterVerdicts {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl FilterVerdicts {
+    /// No verdict written.
+    pub const fn new() -> Self {
+        Self {
+            words: [const { AtomicU32::new(0) }; FILTER_ROWS],
+        }
+    }
+
+    /// Write the verdict of every row `rows` holds, `holds_back` reading it off the row, and no
+    /// verdict where a row was let go of. Under the session's lock, before it is let go of, so a
+    /// reader that finds the session held by a later holder reads at least what this wrote.
+    pub fn publish<P: Storage>(
+        &self,
+        rows: Option<&WriteFilters<P>>,
+        mut holds_back: impl FnMut(&WriteFilterRow<P::Key>) -> bool,
+    ) {
+        publish_rows(&self.words, rows, |filter, row| {
+            let held = if holds_back(row) { HOLDS_BACK } else { 0 };
+            generation_of(filter) | PUBLISHED | held
+        });
+    }
+
+    /// Whether the write filter `filter` holds what it filters back, as last written: `None`
+    /// where nothing was written for that row.
+    pub fn holds_back(&self, filter: WriteFilterHandle) -> Option<bool> {
+        word_of(&self.words, filter, PUBLISHED).map(|word| word & HOLDS_BACK != 0)
+    }
+}
+
+#[cfg(feature = "alloc")]
+pub use ways::FilterWays;
+
+#[cfg(feature = "alloc")]
+mod ways {
+    use super::*;
+    use crate::locality::Locality;
+    use crate::publish_options::PlainPutParams;
+    use crate::qos::Priority;
+    use crate::sample::QosLevel;
+
+    /// The row keeps a plain way, which the low bits hold.
+    const KEPT: u32 = 1 << 15;
+    /// The bits of the QoS byte a plain way may carry: priority, congestion and express, and the
+    /// block-first bit (`QosLevel`); a byte with a bit past them is kept as no way.
+    const QOS: u32 = 0x3F;
+    const QOS_SET: u32 = 1 << 6;
+    const RELIABLE: u32 = 1 << 7;
+    const EXPRESS: u32 = 1 << 8;
+    const PRIORITY_AT: u32 = 9;
+    const DESTINATION_AT: u32 = 12;
+
+    /// The low half of a word that keeps `params`; `None` for a QoS byte it cannot hold.
+    fn way_word(params: &PlainPutParams) -> Option<u32> {
+        let qos = match params.qos {
+            Some(qos) if u32::from(qos.raw) & !QOS != 0 => return None,
+            Some(qos) => u32::from(qos.raw) | QOS_SET,
+            None => 0,
+        };
+        let destination = match params.destination {
+            Locality::Any => 0u32,
+            Locality::SessionLocal => 1,
+            Locality::Remote => 2,
+        };
+        Some(
+            KEPT | qos
+                | if params.reliable { RELIABLE } else { 0 }
+                | if params.express { EXPRESS } else { 0 }
+                | u32::from(params.priority.wire_byte()).wrapping_shl(PRIORITY_AT)
+                | destination.wrapping_shl(DESTINATION_AT),
+        )
+    }
+
+    /// The plain way a word of [`way_word`] keeps.
+    fn way_of(word: u32) -> Option<PlainPutParams> {
+        let destination = match word.wrapping_shr(DESTINATION_AT) & 0b11 {
+            0 => Locality::Any,
+            1 => Locality::SessionLocal,
+            2 => Locality::Remote,
+            _ => return None,
+        };
+        Some(PlainPutParams {
+            destination,
+            qos: (word & QOS_SET != 0).then(|| QosLevel::from_raw((word & QOS) as u8)),
+            reliable: word & RELIABLE != 0,
+            express: word & EXPRESS != 0,
+            priority: Priority::from_wire((word.wrapping_shr(PRIORITY_AT) & 0b111) as u8),
+        })
+    }
+
+    /// The plain way each write filter of a session keeps ([`WriteFilterRow::plain`]), a word a
+    /// row, written as [`FilterVerdicts`] is: what a put that brings nothing of its own and found
+    /// the session held is handed to the session's next holder by.
+    pub struct FilterWays {
+        words: [AtomicU32; FILTER_ROWS],
+    }
+
+    impl Default for FilterWays {
+        fn default() -> Self {
+            Self::new()
+        }
+    }
+
+    impl FilterWays {
+        /// No way written.
+        pub const fn new() -> Self {
+            Self {
+                words: [const { AtomicU32::new(0) }; FILTER_ROWS],
+            }
+        }
+
+        /// Write the plain way of every row `rows` holds, and none where a row keeps none or was
+        /// let go of, as [`FilterVerdicts::publish`] writes.
+        pub fn publish<P: Storage>(&self, rows: Option<&WriteFilters<P>>) {
+            publish_rows(&self.words, rows, |filter, row| {
+                row.plain()
+                    .and_then(|way| way_word(&way.params))
+                    .map_or(0, |word| generation_of(filter) | word)
+            });
+        }
+
+        /// The plain way the write filter `filter` keeps, as last written: `None` where it keeps
+        /// none, or nothing was written for that row.
+        pub fn plain_way(&self, filter: WriteFilterHandle) -> Option<PlainPutParams> {
+            way_of(word_of(&self.words, filter, KEPT)?)
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        /// Every fact of a plain way is read back as it was written, and a QoS byte with a bit
+        /// past the ones a plain way carries is kept as no way. Turned red by a field packed over
+        /// another, or a byte cut down to the bits the word holds.
+        #[test]
+        fn a_plain_ways_facts_are_read_back_as_written() {
+            for destination in [Locality::Any, Locality::SessionLocal, Locality::Remote] {
+                for qos in [
+                    None,
+                    Some(QosLevel::from_raw(0x3D)),
+                    Some(QosLevel::DEFAULT),
+                ] {
+                    for (reliable, express) in [(true, false), (false, true)] {
+                        for priority in [Priority::Control, Priority::Data, Priority::Background] {
+                            let params = PlainPutParams {
+                                destination,
+                                qos,
+                                reliable,
+                                express,
+                                priority,
+                            };
+                            let word = way_word(&params).expect("a way the word holds");
+                            assert_eq!(way_of(word), Some(params));
+                        }
+                    }
+                }
+            }
+            let reserved = PlainPutParams {
+                destination: Locality::Any,
+                qos: Some(QosLevel::from_raw(0x45)),
+                reliable: true,
+                express: false,
+                priority: Priority::Data,
+            };
+            assert_eq!(way_word(&reserved), None);
+        }
+    }
+}

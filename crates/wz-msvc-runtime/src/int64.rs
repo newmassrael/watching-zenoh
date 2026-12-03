@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The 64-bit division helpers of the 32-bit MSVC target: `_aulldiv`, `_aullrem`, `_alldiv` and
-//! `_allrem`, which the compiler calls for every `u64` and `i64` division and remainder.
+//! The 64-bit integer helpers of the 32-bit MSVC target: `_aulldiv`, `_aullrem`, `_alldiv` and
+//! `_allrem`, which the MSVC compiler calls for every 64-bit division and remainder, and
+//! `_allmul`, which it calls for a 64-bit product it does not expand (the C side's, Mbed TLS and
+//! the channel's `csrc/wz_tls.c`; LLVM expands Rust's in line).
 //!
-//! Their convention is `stdcall`'s: the dividend and the divisor on the stack, the helper pops
-//! both (`ret 16`), the result in `edx:eax`. So each is a `stdcall` function here, and its C name
-//! is a label that jumps to it with the caller's stack untouched (`crate::symbols`).
+//! Their convention is `stdcall`'s: the two operands on the stack, the helper pops both
+//! (`ret 16`), the result in `edx:eax`. So each is a `stdcall` function here, and its C name is a
+//! label that jumps to it with the caller's stack untouched (`crate::symbols`).
 //!
 //! Nothing below divides a 64-bit value with the operator, which would call the helper being
 //! defined: a divisor below 2^32 takes two hardware divisions, a larger one, whose quotient fits in
@@ -54,6 +56,18 @@ pub fn udivmod(n: u64, d: u64) -> (u64, u64) {
         }
         (q, r)
     }
+}
+
+/// `_allmul`: the low 64 bits of the product, which a signed and an unsigned product share. From
+/// the 32-bit halves: the low halves' full product, and the two cross products' low 32 bits in the
+/// high word (the high halves' product is past 64 bits).
+pub extern "stdcall" fn allmul(a: u64, b: u64) -> u64 {
+    let (a_lo, a_hi) = (a as u32, (a >> 32) as u32);
+    let (b_lo, b_hi) = (b as u32, (b >> 32) as u32);
+    let cross = a_lo
+        .wrapping_mul(b_hi)
+        .wrapping_add(a_hi.wrapping_mul(b_lo));
+    (u64::from(a_lo) * u64::from(b_lo)).wrapping_add(u64::from(cross) << 32)
 }
 
 /// `_aulldiv`: the unsigned quotient.

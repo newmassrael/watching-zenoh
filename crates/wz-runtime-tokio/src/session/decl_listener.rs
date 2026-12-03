@@ -52,13 +52,20 @@ pub enum DeclEvent {
         keyexpr: String,
         /// The peer that declared it (`remote-declaration-watch`), as [`DeclEvent::peer`] says.
         peer: Option<Vec<u8>>,
+        /// The peer held it when the listener was declared, and it is told from the peer's table
+        /// ahead of every live event (a listener declared from what is held); `false` for one
+        /// told as it arrived.
+        initial: bool,
     },
     /// Peer undeclared the entity it previously declared under `id`.
-    /// The wire `UndeclX` body carries no keyexpr.
     #[non_exhaustive]
     Undeclared {
         /// Peer-assigned declaration id of the prior declaration.
         id: u64,
+        /// The keyexpr the prior declaration was made on, as the peer's table of what it declared
+        /// held it: the wire `UndeclX` body carries none. Empty for a token, of which the session
+        /// keeps no such table.
+        keyexpr: String,
         /// The peer that undeclared it (`remote-declaration-watch`), as [`DeclEvent::peer`] says.
         peer: Option<Vec<u8>>,
     },
@@ -342,6 +349,7 @@ where
                 id: view.id(),
                 keyexpr: view.keyexpr().to_string(),
                 peer: peer(),
+                initial: false,
             };
             let cell = cell_for_decl.clone();
             cell.stage(&queue, move |cb| cb(event));
@@ -349,9 +357,13 @@ where
         let queue = self.fires.clone();
         let cell_for_undecl = cell.clone();
         let peer = self.peer_reading();
-        let undecl_sink = wz_session_core::decl_sink::BoxedUndeclSink::new(move |id| {
+        let undecl_sink = wz_session_core::decl_sink::BoxedUndeclSink::of_view(move |view| {
             let cell = cell_for_undecl.clone();
-            let event = DeclEvent::Undeclared { id, peer: peer() };
+            let event = DeclEvent::Undeclared {
+                id: view.id(),
+                keyexpr: view.keyexpr().to_string(),
+                peer: peer(),
+            };
             cell.stage(&queue, move |cb| cb(event));
         });
         (cell, decl_sink, undecl_sink)
@@ -407,6 +419,7 @@ where
                 id,
                 keyexpr: keyexpr.to_string(),
                 peer: peer(),
+                initial: true,
             };
             cell.stage(&self.fires, move |cb| cb(event));
         }

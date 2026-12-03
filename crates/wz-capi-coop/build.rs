@@ -25,6 +25,9 @@
 //! place for every face, the session's lock, as the cfg `wz_one_send_place` reads it: the one
 //! thread of a form without `threads`, and the one-lock form, whose places are flags no thread
 //! takes but under the session's lock. A build whose only face is the dial role's has neither.
+//! A hold of every face's send place kept across the program's calls (`transmit-hold`) is built,
+//! as the cfg `wz_transmit_hold` reads it, where those places are locks a read task beside the
+//! program's calls waits on: a `threads` build with the face's locks.
 //! Where a read task beside the program's calls steps the faces under the face's locks, an
 //! operation writes its sends to the faces after the session's lock, from a plan decided under it,
 //! as the cfg `wz_plans` reads it (`src/engine/plan.rs`).
@@ -68,6 +71,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_one_lock)");
     println!("cargo:rustc-check-cfg=cfg(wz_face_places)");
     println!("cargo:rustc-check-cfg=cfg(wz_one_send_place)");
+    println!("cargo:rustc-check-cfg=cfg(wz_transmit_hold)");
     println!("cargo:rustc-check-cfg=cfg(wz_plans)");
     println!("cargo:rustc-check-cfg=cfg(wz_on_use)");
     println!("cargo:rustc-check-cfg=cfg(wz_face_spans)");
@@ -91,6 +95,11 @@ fn main() {
     let one_lock = threads && !face_locks;
     if one_lock {
         println!("cargo:rustc-cfg=wz_one_lock");
+    }
+    // Each link's send place is a lock another thread waits on only where the read task reads
+    // beside the program's calls under the face's locks.
+    if threads && !one_lock && set("CARGO_FEATURE_TRANSMIT_HOLD") {
+        println!("cargo:rustc-cfg=wz_transmit_hold");
     }
     // A face's place is a lock of its own only where the face's locks are made: in the one-lock
     // form it is a flag the session's lock keeps, so every face shares that one place.

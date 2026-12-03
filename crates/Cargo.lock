@@ -4750,6 +4750,7 @@ dependencies = [
  "rustls",
  "wz-capi-coop",
  "wz-capi-port",
+ "wz-cdylib-build",
  "wz-command-seal",
  "wz-host-sync",
  "wz-runtime-coop",

@@ -8,7 +8,7 @@ the two engines and in each of zenoh-pico's two threading arms. The example that
 `crates/wz-capi-pico/examples/c/periodic.c`, beside the read task; a session opened without it
 and stepped by the program, on a time base the program moves one period per cycle, is
 `crates/wz-capi-pico/examples/c/periodic_step.c`. The same order is written as a comment section
-of `crates/wz-capi-core/include/zext.h` ("the periodic run API").
+of `crates/wz-capi-core/include/zext/session.h` ("the periodic run API").
 
 ## The two arms are two builds
 
@@ -98,8 +98,23 @@ one library serves one arm. The wz library follows: the `multi-thread` feature o
 - **A session the application drives** (`zext_config_drive` with `ZEXT_DRIVE_APPLICATION`) goes
   further: no thread of the library runs for it, every call into the program's transport is made
   on the thread that opened it, inside a call of the program's, and no call waits for a transport
-  event. Its open only begins the dial, a write made before the link is up is refused
-  (`Z_ERR_TRANSPORT_NOT_AVAILABLE`) and counted in the step report, and a step or a close made on
+  event. Its open only begins the dial, the listeners and the group joins whose open the program
+  reports later. A listener or a group, both listen locators to zenoh-pico, that the program
+  refuses at the open or after it is opened again at the pace of the open's listen persistence
+  (`Z_CONFIG_LISTEN_TIMEOUT_KEY`), counted from its first refusal; once that time is over, or at
+  once where it tries nothing again, the open fails, or the step that hears it ends the session,
+  where the open requires its listen locators (`Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY`, on by
+  default) or nothing else is left to listen on, dial or join; otherwise it is passed over and
+  never opened again. A dial that never came up and that the program refuses, at the open or
+  after it, is judged by the same rule read for the connect locators: it is dialled again at the
+  pace of the open's connect persistence (`Z_CONFIG_CONNECT_TIMEOUT_KEY`), counted from the open;
+  once that time is over, or at once where it tries nothing again, the open fails, or the step
+  that hears it ends the session, where the open requires its connect locators
+  (`Z_CONFIG_CONNECT_EXIT_ON_FAILURE_KEY`, on by default for a client) or nothing else is left to
+  listen on or join; otherwise it is passed over and never dialled again. A group reported
+  `CLOSED` while the open is under way fails the open as a group whose link did not open. A write
+  made before the session holds a transport (a link up, a listener that listens or a group joined)
+  is refused (`Z_ERR_TRANSPORT_NOT_AVAILABLE`) and counted in the step report, and a step or a close made on
   another thread is refused. `docs/design/app-driven-session.md` states the whole contract.
 - **The period is the program's.** Nothing in the library paces the cycle. In the
   multi-threaded arm, and on the tokio engine in either arm, the library keeps the session's

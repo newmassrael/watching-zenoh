@@ -248,7 +248,10 @@ link keep alike are one view (`link_storage::LinkStores`), which `IpLink` takes 
 (`UdpDriver::stores`, `StreamLink::stores`) and answers `tx_slot_storage`, `tx_slot_spare`,
 `tx_slot_claimable` and `waits_for_buffer` through once; the link the set adds answers for its own.
 Test: `a_closed_link_answers_its_stores_as_its_variant` (`ip_stack`). Measured: twin 578,799 B
-(-674), client 177,433 to 177,414 B (-19). U3 so far: -2,451 B on the twin.
+(-674), client 177,433 to 177,414 B (-19). U3 so far: -2,451 B on the twin. The view is gone
+since: a stream link's slot answers read a slot of a pool that the link's service gives back on
+another thread under the send half's hold, so each variant answers them under that hold
+(`TxHalf`) and `IpLink` forwards all four to its variant.
 
 **The rest of C1, read against the twin's bodies.** After C1a the closed link's tag tests that
 remain are the read (`recv_with` 1,076 B for a stream, 552 B for a datagram, `service`, `lost`) and

@@ -11,7 +11,8 @@
 //! are held to is the caller's. A host program that opens sessions over its life has none of
 //! those fixed, so this module is where they are settled:
 //!
-//! - The library is started on an arena of its own on the first use ([`HOST_ARENA`]).
+//! - The library is started on the first use, on memory the program placed for it
+//!   ([`place_arena`]) or else on a block of the heap ([`HOST_ARENA`]).
 //! - An identity or a set of roots is made once for each distinct PEM and lent for the program
 //!   (the channel borrows `'static`), so a program that opens the same session a thousand times
 //!   makes one of each.
@@ -25,17 +26,18 @@
 #[cfg(feature = "event-ring")]
 use core::cell::Cell;
 use core::net::SocketAddr;
+use core::num::NonZeroUsize;
+use core::ptr::NonNull;
 
 use alloc::boxed::Box;
 use alloc::ffi::CString;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use wz_host_sync::OnceLock;
-
 use wz_platform::os::Mutex;
-use wz_platform::tls_material::CapiTlsConfig;
-use wz_runtime_coop::session_drive::LinkOpenError;
+use wz_platform::tls_material::{CapiTlsConfig, SessionTls, TlsRole};
+use wz_runtime_coop::locator_text::{parse_listen_locator, parse_locator};
+use wz_runtime_coop::session_drive::{LinkOpenError, Locator};
 use wz_runtime_coop::stream_link::{StreamDial, StreamListen, StreamSocket};
 use wz_runtime_coop::ClockSource;
 use wz_tls_mbedtls::channel::{self, Identity, TlsError, Trust};
@@ -92,18 +94,136 @@ struct Kept<T>(T);
 unsafe impl<T> Send for Kept<T> {}
 unsafe impl<T> Sync for Kept<T> {}
 
-/// Start the library on an arena of this program's, once. A library already started by the
-/// program (it is `State`) is the program's to have started, and is used as it is.
-fn ensure_started() -> Result<(), HostTlsError> {
-    static STARTED: OnceLock<Result<(), TlsError>> = OnceLock::new();
-    let started = STARTED.get_or_init(|| {
-        let arena: &'static mut [u8] = vec![0u8; HOST_ARENA].leak();
-        match channel::start(arena) {
-            Err(TlsError::State) => Ok(()),
-            other => other,
+/// Why memory for the library's arena was not taken or not given back
+/// ([`place_arena`], [`release_arena`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArenaRefused {
+    /// The library has started: on memory it keeps for the process (Mbed TLS's allocator is
+    /// process-wide and the identities and roots made from it are lent for the program), or for
+    /// a place, on memory a place can no longer change.
+    Started,
+}
+
+/// The program's memory placed for the arena: the bytes at `base`, `len` of them.
+struct Placed {
+    base: NonNull<u8>,
+    len: usize,
+}
+
+// SAFETY: the memory is the program's to hand over (`place_arena`'s contract) and is reached
+// only under the arena's lock, by the one start that hands it to the library.
+unsafe impl Send for Placed {}
+
+/// Where the library starts, and whether it has.
+enum ArenaState {
+    /// Nothing placed: the first start takes [`HOST_ARENA`] bytes of the heap.
+    Heap,
+    /// The program's memory, the program's again until the library starts on it.
+    Placed(Placed),
+    /// Started (or refused to start), once for the process: `keeps_placed` when the library took
+    /// the program's placed memory, which it then holds for the process.
+    Started {
+        result: Result<(), TlsError>,
+        keeps_placed: bool,
+    },
+}
+
+/// The arena the library starts on, settled once for the process: memory the program placed
+/// before the first start, or the heap's block.
+struct Arena {
+    state: Mutex<ArenaState>,
+}
+
+impl Arena {
+    const fn new() -> Self {
+        Self {
+            state: Mutex::new(ArenaState::Heap),
         }
-    });
-    started.map_err(HostTlsError::Tls)
+    }
+
+    fn place(&self, placed: Placed) -> Result<(), ArenaRefused> {
+        let mut state = self.state.lock();
+        if matches!(*state, ArenaState::Started { .. }) {
+            return Err(ArenaRefused::Started);
+        }
+        *state = ArenaState::Placed(placed);
+        Ok(())
+    }
+
+    fn release(&self) -> Result<(), ArenaRefused> {
+        let mut state = self.state.lock();
+        match *state {
+            ArenaState::Started {
+                keeps_placed: true, ..
+            } => Err(ArenaRefused::Started),
+            ArenaState::Started { .. } => Ok(()),
+            _ => {
+                *state = ArenaState::Heap;
+                Ok(())
+            }
+        }
+    }
+
+    /// Start the library through `start` on the placed memory, or on the heap's block with none
+    /// placed, once; later calls answer the first start's result. A library the program started
+    /// itself (`State`) is used as it is, and leaves placed memory the program's.
+    fn started(
+        &self,
+        start: impl FnOnce(&'static mut [u8]) -> Result<(), TlsError>,
+    ) -> Result<(), TlsError> {
+        let mut state = self.state.lock();
+        if let ArenaState::Started { result, .. } = *state {
+            return result;
+        }
+        let placed = matches!(*state, ArenaState::Placed(_));
+        let arena: &'static mut [u8] = match &*state {
+            // SAFETY: `place_arena`'s caller handed the `len` writable bytes at `base` over until
+            // a release, which can no longer come once the state below is `Started` on them.
+            ArenaState::Placed(at) => unsafe {
+                core::slice::from_raw_parts_mut(at.base.as_ptr(), at.len)
+            },
+            _ => vec![0u8; HOST_ARENA].leak(),
+        };
+        let (result, keeps_placed) = match start(arena) {
+            Err(TlsError::State) => (Ok(()), false),
+            other => (other, placed),
+        };
+        *state = ArenaState::Started {
+            result,
+            keeps_placed,
+        };
+        result
+    }
+}
+
+static ARENA: Arena = Arena::new();
+
+/// Hand the library the `len` bytes at `base` for its arena: the first start of the process
+/// takes them in place of [`HOST_ARENA`] bytes of the heap, and holds them for the process. A
+/// second place before then replaces the first, whose memory is the program's again.
+/// [`ArenaRefused::Started`] once the library has started; nothing is taken then.
+///
+/// # Safety
+/// The `len` bytes at `base` are writable, and the program neither reads nor writes them, nor
+/// frees them, until [`release_arena`] or another place gives them back; once the library has
+/// started on them, never again.
+pub unsafe fn place_arena(base: NonNull<u8>, len: NonZeroUsize) -> Result<(), ArenaRefused> {
+    ARENA.place(Placed {
+        base,
+        len: len.get(),
+    })
+}
+
+/// Give placed memory back while the library has not started on it, so that the first start
+/// takes the heap's block: `Ok` also with nothing placed, or when the library started without
+/// it. [`ArenaRefused::Started`] when the library started on the placed memory, which it keeps.
+pub fn release_arena() -> Result<(), ArenaRefused> {
+    ARENA.release()
+}
+
+/// Start the library on its arena ([`place_arena`], or the heap's block), once.
+fn ensure_started() -> Result<(), HostTlsError> {
+    ARENA.started(channel::start).map_err(HostTlsError::Tls)
 }
 
 fn c_string(pem: &[u8]) -> Result<CString, HostTlsError> {
@@ -163,12 +283,36 @@ fn state_the_time(roots: Option<&'static Trust>) {
 ///
 /// An inbound handshake is timed on `C`, the clock the sessions it serves run on, so a session
 /// on a time base the program moves gives its peers the time that base says has passed.
-#[derive(Clone, Copy)]
+///
+/// An endpoint whose locator stated material of its own is dialled or listened on with that
+/// material ([`Self::from_session`]), found by the address it names: a `tls/` endpoint of this
+/// engine names its peer by address, so the address is what the stack hands the dial and the
+/// listen.
+#[derive(Clone)]
 pub struct HostTls<D, C> {
     dialer: Option<TlsDial<D>>,
     dial_roots: Option<&'static Trust>,
     listener: Option<TlsDial<D, ClockedAccept<C>>>,
     listen_roots: Option<&'static Trust>,
+    /// The dial of each endpoint that stated material of its own, by the address it names:
+    /// `None` when that material has no roots, so the dial is refused as the session's is.
+    own_dials: Vec<(SocketAddr, Option<OwnDial<D>>)>,
+    /// The listener of each endpoint that stated material of its own, by the address it names:
+    /// `None` when that material has no certificate chain and key.
+    own_listens: Vec<(SocketAddr, Option<OwnListen<D, C>>)>,
+}
+
+/// A dialer's half of the channel and the roots it verifies the server against.
+type OwnDial<D> = (TlsDial<D>, &'static Trust);
+
+/// A listener's half of the channel and the roots it verifies a client against.
+type OwnListen<D, C> = (TlsDial<D, ClockedAccept<C>>, Option<&'static Trust>);
+
+/// Whether `config` states any material the library has to be started for.
+fn has_material(config: &CapiTlsConfig) -> bool {
+    config.root_ca_pem.is_some()
+        || config.listen_cert_pem.is_some()
+        || config.listen_key_pem.is_some()
 }
 
 impl<D: StreamDial + Copy, C: ClockSource + Clone> HostTls<D, C>
@@ -185,12 +329,68 @@ where
         accept_timeout_ms: u64,
         clock: &C,
     ) -> Result<Self, HostTlsError> {
-        let has_material = config.root_ca_pem.is_some()
-            || config.listen_cert_pem.is_some()
-            || config.listen_key_pem.is_some();
-        if has_material {
+        if has_material(config) {
             ensure_started()?;
         }
+        let (dialer, dial_roots) = Self::dial_of(inner, config)?;
+        let (listener, listen_roots) = Self::listen_of(inner, config, accept_timeout_ms, clock)?
+            .map_or((None, None), |(l, r)| (Some(l), r));
+        Ok(Self {
+            dialer,
+            dial_roots,
+            listener,
+            listen_roots,
+            own_dials: Vec::new(),
+            own_listens: Vec::new(),
+        })
+    }
+
+    /// The dial and the listen of a session's material: [`Self::from_config`] of the session's
+    /// own, and, for each endpoint whose locator stated material of its own, the half of the
+    /// channel its role uses, made of that material. An endpoint's material that cannot make its
+    /// half refuses the value, as the session's does; one whose text names no address this engine
+    /// dials or listens on is never asked for, and makes nothing.
+    pub fn from_session(
+        inner: D,
+        tls: &SessionTls,
+        accept_timeout_ms: u64,
+        clock: &C,
+    ) -> Result<Self, HostTlsError> {
+        let mut made = Self::from_config(inner, &tls.session, accept_timeout_ms, clock)?;
+        for own in &tls.endpoints {
+            if has_material(&own.tls) {
+                ensure_started()?;
+            }
+            match own.role {
+                TlsRole::Dial => {
+                    let Ok(Locator::Ip(at)) = parse_locator(&own.endpoint) else {
+                        continue;
+                    };
+                    // An endpoint with no roots has no dial, as a session without them has none:
+                    // its dial is refused, never made with another endpoint's roots.
+                    let dial = match Self::dial_of(inner, &own.tls)? {
+                        (Some(dial), Some(roots)) => Some((dial, roots)),
+                        _ => None,
+                    };
+                    made.own_dials.push((at.at, dial));
+                }
+                TlsRole::Listen => {
+                    let Ok(Locator::Ip(at)) = parse_listen_locator(&own.endpoint) else {
+                        continue;
+                    };
+                    let listen = Self::listen_of(inner, &own.tls, accept_timeout_ms, clock)?;
+                    made.own_listens.push((at.at, listen));
+                }
+            }
+        }
+        Ok(made)
+    }
+
+    /// The dial `config` states and the roots it verifies against; none without roots.
+    fn dial_of(
+        inner: D,
+        config: &CapiTlsConfig,
+    ) -> Result<(Option<TlsDial<D>>, Option<&'static Trust>), HostTlsError> {
         let mutual = config.require_client_auth;
 
         // The dial verifies the server against the roots; under mutual TLS it presents the
@@ -216,11 +416,23 @@ where
                 (Some(dial), Some(roots))
             }
         };
+        Ok((dialer, dial_roots))
+    }
+
+    /// The listener `config` states and the roots it verifies a client against; `None` without
+    /// a certificate chain and key.
+    fn listen_of(
+        inner: D,
+        config: &CapiTlsConfig,
+        accept_timeout_ms: u64,
+        clock: &C,
+    ) -> Result<Option<OwnListen<D, C>>, HostTlsError> {
+        let mutual = config.require_client_auth;
 
         // The listen presents the `listen_*` pair; under mutual TLS it also requires a client
         // chain the roots vouch for.
-        let (listener, listen_roots) = match (&config.listen_cert_pem, &config.listen_key_pem) {
-            (None, None) => (None, None),
+        match (&config.listen_cert_pem, &config.listen_key_pem) {
+            (None, None) => Ok(None),
             (Some(chain), Some(key)) => {
                 let roots = match (mutual, config.root_ca_pem.as_deref()) {
                     (true, Some(bundle)) => Some(trust(bundle)?),
@@ -244,26 +456,34 @@ where
                     clock: clock.clone(),
                     timeout_ms: accept_timeout_ms,
                 });
-                (Some(dial), roots)
+                Ok(Some((dial, roots)))
             }
-            _ => {
-                return Err(HostTlsError::Config(
-                    "a listener needs both its certificate chain and its key",
-                ))
-            }
-        };
+            _ => Err(HostTlsError::Config(
+                "a listener needs both its certificate chain and its key",
+            )),
+        }
+    }
 
-        Ok(Self {
-            dialer,
-            dial_roots,
-            listener,
-            listen_roots,
-        })
+    /// The dial of a link to `to` and the roots it verifies against: the endpoint's own when its
+    /// locator stated material, the session's otherwise.
+    fn dial_for(
+        &self,
+        to: SocketAddr,
+    ) -> Result<(&TlsDial<D>, Option<&'static Trust>), LinkOpenError> {
+        if let Some((_, own)) = self.own_dials.iter().find(|(at, _)| *at == to) {
+            let (dial, roots) = own.as_ref().ok_or(LinkOpenError::Unsupported)?;
+            return Ok((dial, Some(*roots)));
+        }
+        let dialer = self.dialer.as_ref().ok_or(LinkOpenError::Unsupported)?;
+        Ok((dialer, self.dial_roots))
     }
 
     /// Whether the config gave this value any `tls/` link to carry.
     pub fn carries_any(&self) -> bool {
-        self.dialer.is_some() || self.listener.is_some()
+        self.dialer.is_some()
+            || self.listener.is_some()
+            || self.own_dials.iter().any(|(_, own)| own.is_some())
+            || self.own_listens.iter().any(|(_, own)| own.is_some())
     }
 
     /// The roots a dial verifies the server against, which the time of each dial is stated to;
@@ -286,16 +506,16 @@ where
     type Stream = TlsStream<D::Stream>;
 
     fn dial(&self, to: SocketAddr) -> Result<Self::Stream, LinkOpenError> {
-        let dialer = self.dialer.as_ref().ok_or(LinkOpenError::Unsupported)?;
-        state_the_time(self.dial_roots);
+        let (dialer, roots) = self.dial_for(to)?;
+        state_the_time(roots);
         dialer.dial(to)
     }
 
     // The roots are told the time when the dial begins, as for a waiting dial: the chain is
     // verified in a handshake step of the same dial, moments later.
     fn dial_started(&self, to: SocketAddr) -> Result<Self::Stream, LinkOpenError> {
-        let dialer = self.dialer.as_ref().ok_or(LinkOpenError::Unsupported)?;
-        state_the_time(self.dial_roots);
+        let (dialer, roots) = self.dial_for(to)?;
+        state_the_time(roots);
         dialer.dial_started(to)
     }
 
@@ -303,12 +523,21 @@ where
         &self,
         at: SocketAddr,
     ) -> Result<Box<dyn StreamListen<Stream = Self::Stream>>, LinkOpenError> {
-        let listener = self.listener.as_ref().ok_or(LinkOpenError::Unsupported)?;
-        state_the_time(self.listen_roots);
+        let (listener, roots) = match self.own_listens.iter().find(|(own, _)| *own == at) {
+            Some((_, own)) => {
+                let (listener, roots) = own.as_ref().ok_or(LinkOpenError::Unsupported)?;
+                (listener, *roots)
+            }
+            None => (
+                self.listener.as_ref().ok_or(LinkOpenError::Unsupported)?,
+                self.listen_roots,
+            ),
+        };
+        state_the_time(roots);
         let inner = listener.listen_counted(at)?;
         Ok(Box::new(Timed {
             inner,
-            roots: self.listen_roots,
+            roots,
             #[cfg(feature = "event-ring")]
             told: Cell::new(0),
         }))
@@ -371,4 +600,109 @@ impl<S: StreamSocket + 'static, C> Timed<S, C> {
 
     #[cfg(not(feature = "event-ring"))]
     fn tell_the_log(&self) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use core::cell::Cell;
+
+    use super::*;
+
+    /// Memory a test places, leaked so that a start on it may keep it.
+    fn placed(len: usize) -> Placed {
+        let bytes: &'static mut [u8] = vec![0u8; len].leak();
+        Placed {
+            base: NonNull::from(bytes).cast::<u8>(),
+            len,
+        }
+    }
+
+    /// A start that records the arena it was handed and answers `answer`.
+    fn recording(
+        seen: &Cell<Option<(usize, usize)>>,
+        answer: Result<(), TlsError>,
+    ) -> impl FnOnce(&'static mut [u8]) -> Result<(), TlsError> + '_ {
+        move |arena| {
+            seen.set(Some((arena.as_ptr() as usize, arena.len())));
+            answer
+        }
+    }
+
+    /// The library starts on the memory placed last, which it keeps: a place and a release after
+    /// the start are refused. Turned red by a start that takes the heap's block over placed memory.
+    #[test]
+    fn the_library_starts_on_the_memory_placed_last_and_keeps_it() {
+        let arena = Arena::new();
+        let first = placed(64);
+        let second = placed(128);
+        let second_at = second.base.as_ptr() as usize;
+        assert_eq!(arena.place(first), Ok(()));
+        assert_eq!(
+            arena.place(second),
+            Ok(()),
+            "a second place replaces the first"
+        );
+        let seen = Cell::new(None);
+        assert_eq!(arena.started(recording(&seen, Ok(()))), Ok(()));
+        assert_eq!(seen.get(), Some((second_at, 128)));
+        assert_eq!(arena.place(placed(32)), Err(ArenaRefused::Started));
+        assert_eq!(arena.release(), Err(ArenaRefused::Started));
+        let again = Cell::new(None);
+        assert_eq!(arena.started(recording(&again, Ok(()))), Ok(()));
+        assert_eq!(again.get(), None, "the library starts once");
+    }
+
+    /// Memory given back before the start is not what the library starts on: the heap's block
+    /// is. A release with nothing placed is answered as given back. Turned red by a release that
+    /// leaves the placed memory in place.
+    #[test]
+    fn memory_released_before_the_start_is_the_programs_again() {
+        let arena = Arena::new();
+        assert_eq!(arena.release(), Ok(()), "nothing placed");
+        let memory = placed(64);
+        let memory_at = memory.base.as_ptr() as usize;
+        assert_eq!(arena.place(memory), Ok(()));
+        assert_eq!(arena.release(), Ok(()));
+        let seen = Cell::new(None);
+        assert_eq!(arena.started(recording(&seen, Ok(()))), Ok(()));
+        let (at, len) = seen.get().expect("started");
+        assert_ne!(at, memory_at);
+        assert_eq!(len, HOST_ARENA);
+        assert_eq!(
+            arena.release(),
+            Ok(()),
+            "the library keeps no memory of the program's"
+        );
+        assert_eq!(arena.place(placed(32)), Err(ArenaRefused::Started));
+    }
+
+    /// A library the program started itself leaves placed memory the program's, and a start
+    /// that failed on placed memory keeps it, as the allocator was handed it. Turned red by a
+    /// refusal that is not remembered.
+    #[test]
+    fn a_start_refused_is_answered_again_and_keeps_what_it_took() {
+        let by_program = Arena::new();
+        assert_eq!(by_program.place(placed(64)), Ok(()));
+        let seen = Cell::new(None);
+        assert_eq!(
+            by_program.started(recording(&seen, Err(TlsError::State))),
+            Ok(())
+        );
+        assert_eq!(by_program.release(), Ok(()));
+
+        let failed = Arena::new();
+        assert_eq!(failed.place(placed(64)), Ok(()));
+        let seen = Cell::new(None);
+        assert_eq!(
+            failed.started(recording(&seen, Err(TlsError::OutOfMemory))),
+            Err(TlsError::OutOfMemory)
+        );
+        assert_eq!(failed.release(), Err(ArenaRefused::Started));
+        let again = Cell::new(None);
+        assert_eq!(
+            failed.started(recording(&again, Ok(()))),
+            Err(TlsError::OutOfMemory)
+        );
+        assert_eq!(again.get(), None);
+    }
 }

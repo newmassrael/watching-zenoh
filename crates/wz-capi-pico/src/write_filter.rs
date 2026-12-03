@@ -106,7 +106,9 @@ impl<'a> PicoSession<'a> {
 /// refuses the entity, its filter undeclared, with `Z_ERR_GENERIC`; a refusal of the engine is
 /// answered by its cause ([`Door::WriteFilter`]). One body for the publisher and the querier;
 /// every write of the entity is limited to `links`, which its door admitted (`Any` for none),
-/// and an engine that cannot honour a set refuses the entity with `ZEXT_ERR_UNSUPPORTED`.
+/// and addressed to `node` alone, which its door admitted too (`None` for every node); an engine
+/// that cannot honour a set or a node refuses the entity with `ZEXT_ERR_UNSUPPORTED`.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn declare_filtered(
     session: PicoSession<'_>,
     plane: FilterPlane,
@@ -115,17 +117,27 @@ pub(crate) fn declare_filtered(
     count_local: bool,
     schema: Option<&[u8]>,
     links: wz_session_core::link_restriction::LinkRestriction,
+    node: Option<wz_session_core::session_zid::SessionZid>,
 ) -> Result<(WriteFilter, wz_capi_port::DeclaredFiltered), ZResult> {
     let engine = session.engine;
+    // The filter's Interest names the key by the caller's declaration, which must then be told to
+    // every link the Interest is asked of: the entity's set where the engine asks only the set's
+    // links, every link where it asks every link whatever set the writes go by.
+    let asked_on = if links.is_restricted() && engine.asks_write_filters_on_link_set() {
+        wz_session_core::link_restriction::RowLinks::keeping(links)
+    } else {
+        wz_session_core::link_restriction::RowLinks::ANY
+    };
     let declared = engine
         .declare_filtered(FilteredRequest {
             keyexpr,
-            held: existing.and_then(|existing| existing.held_on(engine)),
+            held: existing.and_then(|existing| existing.held_on(engine, asked_on)),
             plane,
             interest: interest_rule(session.mode),
             count_local,
             schema,
             links,
+            node,
         })
         .map_err(|refused| declare_refusal_code(refused, Door::WriteFilter))?;
     let filter = WriteFilter {
@@ -233,16 +245,16 @@ impl WriteFilter {
 
     /// A put or a delete of the entity this filter is for, unless the filter holds it back: the
     /// engine's one entry for it (`publish_filtered`), on the key the engine's record of the filter
-    /// keeps and names. A write with no options of its own goes the plain way the row keeps
-    /// ([`Self::keep_plain`]), or comes back `NotPlain`, for the caller to send it again with the
-    /// options it is sent with.
+    /// keeps and names. A write with no options of its own (`FilteredWrite::Bare`, how the entity
+    /// rides) goes the plain way the row keeps ([`Self::keep_plain`]), or comes back `NotPlain`,
+    /// for the caller to send it again with the options it is sent with.
     pub(crate) fn publish(
         &self,
         engine: &EngineHold,
         payload: &[u8],
-        opts: Option<&wz_session_core::publish_options::PublishOptions>,
+        write: wz_capi_port::FilteredWrite<'_>,
     ) -> FilteredPut {
-        engine.publish_filtered(self.id, payload, opts)
+        engine.publish_filtered(self.id, payload, write)
     }
 
     /// The words the ABI keeps the loan of the entity's key in, where the filter's record on
@@ -297,6 +309,21 @@ impl FilterOn<'_> {
     pub(crate) fn matches(self) -> bool {
         !self.filter.active(self.engine)
     }
+
+    /// What the filter answers link by link (`SessionEngine::write_filter_links`): `None` from an
+    /// engine with no such answer in this build, and once the filter's session is closed.
+    #[cfg(feature = "matching-links")]
+    pub(crate) fn links(self) -> Option<wz_capi_port::FilterLinks> {
+        self.engine.write_filter_links(self.filter.id)
+    }
+
+    /// The set of links every write of the filter's entity is limited to
+    /// (`SessionEngine::write_filter_link_set`): `None` from an engine that keeps no set in this
+    /// build, and once the filter's session is closed.
+    #[cfg(feature = "link-set-reads")]
+    pub(crate) fn link_set(self) -> Option<wz_session_core::link_restriction::LinkRestriction> {
+        self.engine.write_filter_link_set(self.filter.id)
+    }
 }
 
 /// A publisher's or a querier's write filter, its key as the session's record of the filter keeps
@@ -331,7 +358,9 @@ impl FilteredKey {
     /// Refused with nothing held or declared: a refused key at the key's door; a session that has
     /// handed out every id with `Z_ERR_GENERIC`, the code a refused declaration gets here; a
     /// refused filter with the code pico's filter answers for the cause ([`Door::WriteFilter`]).
-    /// One body for the publisher and the querier.
+    /// One body for the publisher and the querier. `links` is the set the entity's writes are
+    /// limited to, which the filter's record keeps from its declaration and its key and Interest
+    /// are told on ([`declare_filtered`]); `Any` for none.
     #[cfg(any(
         feature = "query",
         all(test, not(feature = "engine-tokio"), feature = "peer")
@@ -342,6 +371,7 @@ impl FilteredKey {
         keyexpr: &str,
         existing: Option<&DeclaredKeyexpr>,
         count_local: bool,
+        links: wz_session_core::link_restriction::LinkRestriction,
     ) -> Result<Self, ZResult> {
         let mut filtered = core::mem::MaybeUninit::<Self>::uninit();
         // SAFETY: room for one, which a refusal leaves holding none.
@@ -353,6 +383,7 @@ impl FilteredKey {
                 keyexpr,
                 existing,
                 count_local,
+                links,
             )?;
             Ok(filtered.assume_init())
         }
@@ -371,6 +402,7 @@ impl FilteredKey {
         keyexpr: &str,
         existing: Option<&DeclaredKeyexpr>,
         count_local: bool,
+        links: wz_session_core::link_restriction::LinkRestriction,
     ) -> Result<(), ZResult> {
         let (filter, declared) = declare_filtered(
             session,
@@ -379,7 +411,8 @@ impl FilteredKey {
             existing,
             count_local,
             None,
-            wz_session_core::link_restriction::LinkRestriction::Any,
+            links,
+            None,
         )?;
         // SAFETY: the caller's: `at` is room for one, written field by field, once each.
         unsafe {
@@ -505,9 +538,15 @@ mod tests {
         let handle = unsafe { session_handle(z_session_loan(&session)) }
             .expect("an open session has its handle");
         let pico = PicoSession::of(handle);
-        let filtered =
-            FilteredKey::declare(pico, FilterPlane::Subscribers, "demo/filtered", None, false)
-                .unwrap_or_else(|code| panic!("a session with room declares the key, not {code}"));
+        let filtered = FilteredKey::declare(
+            pico,
+            FilterPlane::Subscribers,
+            "demo/filtered",
+            None,
+            false,
+            wz_session_core::link_restriction::LinkRestriction::Any,
+        )
+        .unwrap_or_else(|code| panic!("a session with room declares the key, not {code}"));
         assert_eq!(filtered.keyexpr(), "demo/filtered");
         let (id, rest) = filtered.wire.names_in(filtered.keyexpr());
         assert_ne!(id, 0, "the wire names the key's own declaration");

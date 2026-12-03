@@ -569,9 +569,11 @@ fn judge_put(published: Result<(), PublishError>, waited: Duration) -> Result<()
 /// past once the link is back are retryable, the ones about the message itself are not.
 fn put_error(error: PublishError) -> PutError {
     match error {
-        PublishError::TransportUnavailable | PublishError::FragmentChainAbandoned => {
-            PutError::retryable(error)
-        }
+        // A blocking put whose link took nothing within its deadline on a session that was kept
+        // is the same bytes, sendable once the link has room again.
+        PublishError::TransportUnavailable
+        | PublishError::FragmentChainAbandoned
+        | PublishError::Expired => PutError::retryable(error),
         other => PutError::terminal(other),
     }
 }
@@ -604,6 +606,7 @@ mod tests {
     fn a_refused_publish_is_retryable_only_where_the_same_bytes_may_get_through() {
         assert!(put_error(PublishError::TransportUnavailable).retryable);
         assert!(put_error(PublishError::FragmentChainAbandoned).retryable);
+        assert!(put_error(PublishError::Expired).retryable);
         assert!(!put_error(PublishError::ExceedsCapacity).retryable);
         assert!(!put_error(PublishError::RequiresUnicast).retryable);
     }

@@ -4,8 +4,8 @@
 //! A get addressed to one node through the C door (`zext_get_to_peer`): a session that listens,
 //! and two peers that dial it and each answer on the same key.
 //!
-//! What is held, in the build the test runs in: a plain `z_get` reaches both answering peers (the
-//! control, without which a silent queryable would pass every arm below); with the
+//! What is held, on whichever engine the build runs: a plain `z_get` reaches both answering peers
+//! (the control, without which a silent queryable would pass every arm below); with the
 //! `targeted-query` policy on, a get addressed to one of them asks that one and not the other, and
 //! one addressed to a node with no link asks nobody and completes; with the policy off, the door
 //! answers `ZEXT_ERR_POLICY_OFF`, sends nothing, and has completed the get (the callback's drop
@@ -13,7 +13,6 @@
 
 #![cfg(all(
     feature = "get-to-peer",
-    feature = "engine-tokio",
     feature = "peer",
     feature = "query",
     feature = "queryable"
@@ -89,6 +88,36 @@ unsafe fn open(entries: &[(u8, &CStr)]) -> z_owned_session_t {
             Z_OK
         );
     }
+    let mut session: z_owned_session_t = std::mem::zeroed();
+    assert_eq!(
+        z_open(&mut session, z_config_move(&mut cfg), std::ptr::null()),
+        Z_OK
+    );
+    session
+}
+
+/// A session that listens on `endpoint` with its `targeted-query` policy stated on for it.
+#[cfg(feature = "config-policy")]
+unsafe fn open_targeted(endpoint: &CStr) -> z_owned_session_t {
+    let mut cfg: z_owned_config_t = std::mem::zeroed();
+    assert_eq!(z_config_default(&mut cfg), Z_OK);
+    assert_eq!(
+        zp_config_insert(
+            z_config_loan_mut(&mut cfg),
+            Z_CONFIG_LISTEN_KEY,
+            endpoint.as_ptr()
+        ),
+        Z_OK
+    );
+    assert_eq!(
+        wz_capi_pico::config_policy::zext_config_policy(
+            z_config_loan_mut(&mut cfg),
+            c"targeted-query".as_ptr(),
+            c"on".as_ptr(),
+        ),
+        Z_OK,
+        "the test build's domain of targeted-query holds on"
+    );
     let mut session: z_owned_session_t = std::mem::zeroed();
     assert_eq!(
         z_open(&mut session, z_config_move(&mut cfg), std::ptr::null()),
@@ -267,6 +296,94 @@ fn a_get_addressed_to_one_peer_asks_that_peer_alone_or_is_refused_while_the_poli
                 "nothing was sent to either peer"
             );
         }
+
+        z_undeclare_queryable(z_queryable_move(&mut qbl_a));
+        z_undeclare_queryable(z_queryable_move(&mut qbl_b));
+        close(&mut a);
+        close(&mut b);
+        close(&mut asker);
+    }
+}
+
+/// With the `targeted-query` policy on for the asking session, whichever engine runs it: a get
+/// addressed to one of two answering peers asks that peer alone, each in turn, and one addressed
+/// to a node no link reaches asks nobody and completes with no reply. The CONTROL is a plain get,
+/// which reaches both peers first. Turned red by an engine that refuses the addressed get (the
+/// cooperative engine's `ZEXT_ERR_UNSUPPORTED`), that asks it on every link, or that widens a get
+/// to a node with no link to the others.
+#[cfg(feature = "config-policy")]
+#[test]
+fn with_the_policy_on_a_get_to_one_peer_asks_that_peer_alone() {
+    let _program = crate::programs::admit();
+    let port = free_port();
+    let endpoint = CString::new(format!("tcp/127.0.0.1:{port}")).unwrap();
+    // SAFETY: fresh configs, sessions and handles, each closed before the test ends; every
+    // context is freed once by its drop.
+    unsafe {
+        let mut asker = open_targeted(endpoint.as_c_str());
+        let (asked_a, asked_b) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let (mut a, mut qbl_a) = answering_peer(&endpoint, &asked_a);
+        let (mut b, mut qbl_b) = answering_peer(&endpoint, &asked_b);
+        let (zid_a, zid_b) = (
+            z_info_zid(z_session_loan(&a)),
+            z_info_zid(z_session_loan(&b)),
+        );
+
+        let deadline = Instant::now() + BARRIER;
+        loop {
+            let (rc, get) = ask(&asker, None);
+            assert_eq!(rc, Z_OK);
+            finished(&get);
+            if asked_a.load(Ordering::SeqCst) > 0 && asked_b.load(Ordering::SeqCst) > 0 {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "CONTROL: a plain get never reached both peers"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+
+        for (named, asked_named, asked_other) in
+            [(&zid_a, &asked_a, &asked_b), (&zid_b, &asked_b, &asked_a)]
+        {
+            let (before_named, before_other) = (
+                asked_named.load(Ordering::SeqCst),
+                asked_other.load(Ordering::SeqCst),
+            );
+            let (rc, get) = ask(&asker, Some(named));
+            assert_eq!(rc, Z_OK, "the engine addresses the get");
+            finished(&get);
+            assert_eq!(
+                asked_named.load(Ordering::SeqCst),
+                before_named + 1,
+                "the named peer was asked once"
+            );
+            assert_eq!(get.replies.load(Ordering::SeqCst), 1, "and answered");
+            assert_eq!(
+                asked_other.load(Ordering::SeqCst),
+                before_other,
+                "the other peer was not asked"
+            );
+        }
+
+        let nobody = z_id_t { id: [0xee; 16] };
+        let (before_a, before_b) = (
+            asked_a.load(Ordering::SeqCst),
+            asked_b.load(Ordering::SeqCst),
+        );
+        let (rc, get) = ask(&asker, Some(&nobody));
+        assert_eq!(rc, Z_OK);
+        finished(&get);
+        assert_eq!(get.replies.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            (
+                asked_a.load(Ordering::SeqCst),
+                asked_b.load(Ordering::SeqCst)
+            ),
+            (before_a, before_b),
+            "a node with no link is asked by nobody"
+        );
 
         z_undeclare_queryable(z_queryable_move(&mut qbl_a));
         z_undeclare_queryable(z_queryable_move(&mut qbl_b));

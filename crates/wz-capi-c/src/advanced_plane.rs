@@ -133,7 +133,9 @@ impl CPlane {
                 keyexpr,
                 WireKey::literal(),
                 None,
+                // The cache's queryable: a row kept for history caches where the engine keeps any.
                 wz_capi_port::EntityOrder::Queryable {
+                    history: true,
                     complete: false,
                     allowed_origin: Locality::Any,
                     sink,

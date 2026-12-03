@@ -52,7 +52,10 @@ use wz_capi_pico::liveliness::{
     z_liveliness_declare_token, z_liveliness_token_move, z_liveliness_undeclare_token,
     z_owned_liveliness_token_t,
 };
-use wz_capi_pico::result::ZEXT_ERR_LINK_FULL;
+use wz_capi_pico::result::{
+    ZEXT_ERR_LINK_FULL, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_ERR_TRANSPORT_NOT_AVAILABLE,
+    Z_ERR_TRANSPORT_TX_FAILED,
+};
 use wz_capi_pico::{
     z_bytes_copy_from_buf, z_bytes_copy_from_str, z_bytes_move, z_bytes_to_slice, z_close,
     z_closure_query, z_closure_query_move, z_closure_reply, z_closure_reply_move, z_closure_sample,
@@ -67,6 +70,7 @@ use wz_capi_pico::{
     z_undeclare_subscriber, z_view_keyexpr_from_str, z_view_keyexpr_loan, z_view_keyexpr_t,
     zp_config_insert, ZResult, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_OK,
 };
+use wz_session_core::caps;
 
 // ---------------------------------------------------------------------------------------------
 // The allocations this process holds.
@@ -423,10 +427,30 @@ impl Watch {
     }
 }
 
-fn spawn_watchdog(watch: Arc<Watch>) -> JoinHandle<()> {
-    std::thread::Builder::new()
+/// A run's watchdog, stopped and joined when it is dropped: at the run's end, or as a failed
+/// assertion unwinds, so no watchdog of a run that failed is left to abort the next test's.
+struct Watchdog {
+    watch: Arc<Watch>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Drop for Watchdog {
+    fn drop(&mut self) {
+        self.watch.stop.store(true, Ordering::SeqCst);
+        if let Some(thread) = self.thread.take() {
+            if thread.join().is_err() && !std::thread::panicking() {
+                panic!("the watchdog thread panicked");
+            }
+        }
+    }
+}
+
+fn spawn_watchdog(watch: Arc<Watch>) -> Watchdog {
+    let watched = Arc::clone(&watch);
+    let thread = std::thread::Builder::new()
         .name("stability-watchdog".to_owned())
         .spawn(move || {
+            let watch = watched;
             let stall_ms = u64::try_from(watch.stall.as_millis()).unwrap_or(u64::MAX);
             while !watch.stop.load(Ordering::SeqCst) {
                 std::thread::sleep(Duration::from_millis(200));
@@ -443,7 +467,11 @@ fn spawn_watchdog(watch: Arc<Watch>) -> JoinHandle<()> {
                 }
             }
         })
-        .expect("the watchdog thread starts")
+        .expect("the watchdog thread starts");
+    Watchdog {
+        watch,
+        thread: Some(thread),
+    }
 }
 
 /// Sleep for `wait` in short steps, marking `beat` at each: a thread that waits on purpose is not
@@ -587,6 +615,9 @@ struct Pipe {
     drains: AtomicUsize,
     closes: AtomicUsize,
     orphans: AtomicUsize,
+    /// How many links of each side ended (cut, or closed by either end) while paired, counted
+    /// before either end is told.
+    ends: [AtomicUsize; 2],
     drops: AtomicUsize,
 }
 
@@ -615,6 +646,7 @@ impl Pipe {
             drains: AtomicUsize::new(0),
             closes: AtomicUsize::new(0),
             orphans: AtomicUsize::new(0),
+            ends: [AtomicUsize::new(0), AtomicUsize::new(0)],
             drops: AtomicUsize::new(0),
         });
         let teller = Arc::clone(&pipe);
@@ -739,6 +771,9 @@ impl Pipe {
             let peer = peers.remove(&(side, link));
             if let Some(peer) = peer {
                 peers.remove(&(side.other(), peer));
+                for end in [side, side.other()] {
+                    self.ends[end as usize].fetch_add(1, Ordering::SeqCst);
+                }
             }
             peer
         };
@@ -767,8 +802,11 @@ impl Pipe {
     fn cut_all(&self) -> usize {
         let ends: Vec<(Side, u64)> = {
             let mut peers = self.peers.lock().unwrap();
-            let ends = peers.keys().copied().collect();
+            let ends: Vec<(Side, u64)> = peers.keys().copied().collect();
             peers.clear();
+            for (side, _) in &ends {
+                self.ends[*side as usize].fetch_add(1, Ordering::SeqCst);
+            }
             ends
         };
         self.sources.lock().unwrap().clear();
@@ -779,6 +817,19 @@ impl Pipe {
             let _ = unsafe { zext_transport_event(self.loan(side), link, ZEXT_LINK_EVENT_CLOSED) };
         }
         cut
+    }
+
+    /// What a call on `side`'s session reads of its links before and after it: how many of the
+    /// side's links have ended so far, and whether one is paired now.
+    fn link_view(&self, side: Side) -> (usize, bool) {
+        let ended = self.ends[side as usize].load(Ordering::SeqCst);
+        let paired = self
+            .peers
+            .lock()
+            .unwrap()
+            .keys()
+            .any(|(end, _)| *end == side);
+        (ended, paired)
     }
 
     fn summary(&self) -> String {
@@ -961,8 +1012,12 @@ unsafe extern "C" fn on_send(
             *written = len;
             ZEXT_LINK_OK
         }
-        // The other end is closing or gone.
-        _ => ZEXT_LINK_CLOSED,
+        // The other end is closing or gone: the connection is, as a stack whose peer reset it
+        // tells both ends.
+        _ => {
+            pipe.unpair(side, link);
+            ZEXT_LINK_CLOSED
+        }
     }
 }
 
@@ -1037,6 +1092,8 @@ struct Tally {
     made: AtomicUsize,
     calls: AtomicUsize,
     dropped: AtomicUsize,
+    /// The gets' tally only: the most a get's closure was dropped past its timeout, in ms.
+    late_ms: AtomicU64,
 }
 
 #[derive(Default)]
@@ -1063,10 +1120,12 @@ impl Tallies {
             )
         };
         format!(
-            "sample closures {}; query closures {}; reply closures {}",
+            "sample closures {}; query closures {}; reply closures {}, the latest {} ms past its \
+             timeout",
             one(&self.samples),
             one(&self.queries),
-            one(&self.replies)
+            one(&self.replies),
+            self.replies.late_ms.load(Ordering::SeqCst)
         )
     }
 }
@@ -1088,10 +1147,40 @@ unsafe extern "C" fn tally_sample(_sample: *const z_loaned_sample_t, context: *m
         .fetch_add(1, Ordering::Relaxed);
 }
 
-unsafe extern "C" fn tally_reply(_reply: *mut z_loaned_reply_t, context: *mut c_void) {
-    (*(context as *const Tally))
-        .calls
-        .fetch_add(1, Ordering::Relaxed);
+/// A get's closure context: the replies' tally, and the count of its session's gets standing,
+/// which holds the get from before the call until the library drops its closure.
+struct GetContext {
+    tally: Arc<Tally>,
+    standing: Arc<AtomicUsize>,
+    asked: Instant,
+    timeout: Duration,
+}
+
+/// A get's closure context, counted as made and as standing on its session.
+fn get_context(tally: &Arc<Tally>, standing: &Arc<AtomicUsize>, timeout: Duration) -> *mut c_void {
+    tally.made.fetch_add(1, Ordering::SeqCst);
+    standing.fetch_add(1, Ordering::SeqCst);
+    Box::into_raw(Box::new(GetContext {
+        tally: Arc::clone(tally),
+        standing: Arc::clone(standing),
+        asked: Instant::now(),
+        timeout,
+    }))
+    .cast()
+}
+
+unsafe extern "C" fn get_reply(_reply: *mut z_loaned_reply_t, context: *mut c_void) {
+    let context = &*context.cast::<GetContext>();
+    context.tally.calls.fetch_add(1, Ordering::Relaxed);
+}
+
+unsafe extern "C" fn get_drop(context: *mut c_void) {
+    let context = Box::from_raw(context.cast::<GetContext>());
+    context.standing.fetch_sub(1, Ordering::SeqCst);
+    let late = context.asked.elapsed().saturating_sub(context.timeout);
+    let late_ms = u64::try_from(late.as_millis()).unwrap_or(u64::MAX);
+    context.tally.late_ms.fetch_max(late_ms, Ordering::SeqCst);
+    context.tally.dropped.fetch_add(1, Ordering::SeqCst);
 }
 
 /// Every queryable of the run answers with this.
@@ -1215,6 +1304,8 @@ struct Probe {
 struct Held {
     session: z_owned_session_t,
     probe: Option<Probe>,
+    /// The session's gets of the workers that stand: asked, or being asked, and not yet ended.
+    gets: Arc<AtomicUsize>,
 }
 
 // SAFETY: the session and the entities are handles of the pico ABI's multi-threaded arm, whose
@@ -1228,25 +1319,51 @@ unsafe impl Sync for Held {}
 /// thread closes the session under the read lock too (a close races the calls, as a program's
 /// close of a session its other threads still use does) and frees it under the write lock.
 #[derive(Default)]
-struct Slot(RwLock<Option<Box<Held>>>);
+struct Slot {
+    held: RwLock<Option<Box<Held>>>,
+    /// Set by the chaos thread before it closes the slot's session, cleared when the next session
+    /// is put in: read by a worker under the read lock after its call, so a refusal is told apart
+    /// as one of a session closed under it.
+    closing: AtomicBool,
+}
 
 impl Slot {
     fn with<R>(&self, f: impl FnOnce(&z_owned_session_t) -> R) -> Option<R> {
-        let guard = self.0.read().unwrap();
+        let guard = self.held.read().unwrap();
         guard.as_ref().map(|held| f(&held.session))
     }
 
+    /// `f` on the slot's session, and whether the session was being closed by the time `f`
+    /// returned: the flag is cleared only under the write lock, which this read lock holds off.
+    fn with_closing<R>(&self, f: impl FnOnce(&Held) -> R) -> Option<(R, bool)> {
+        let guard = self.held.read().unwrap();
+        guard
+            .as_ref()
+            .map(|held| (f(held), self.closing.load(Ordering::SeqCst)))
+    }
+
+    /// Close the slot's session where it lies, marked closing first.
+    fn close(&self) {
+        let guard = self.held.read().unwrap();
+        if let Some(held) = guard.as_ref() {
+            self.closing.store(true, Ordering::SeqCst);
+            unsafe { z_close(z_session_loan(&held.session).cast_mut(), std::ptr::null()) };
+        }
+    }
+
     fn take(&self) -> Option<Box<Held>> {
-        self.0.write().unwrap().take()
+        self.held.write().unwrap().take()
     }
 
     fn put(&self, held: Box<Held>) {
-        let previous = self.0.write().unwrap().replace(held);
+        let mut guard = self.held.write().unwrap();
+        let previous = guard.replace(held);
+        self.closing.store(false, Ordering::SeqCst);
         assert!(previous.is_none(), "a slot holds one session at a time");
     }
 
     fn probe_heard(&self) -> Option<Arc<Heard>> {
-        let guard = self.0.read().unwrap();
+        let guard = self.held.read().unwrap();
         guard
             .as_ref()
             .and_then(|held| held.probe.as_ref())
@@ -1282,7 +1399,11 @@ unsafe fn open_side(pipe: &Arc<Pipe>, side: Side, tallies: &Tallies) -> Option<B
         return None;
     }
     let probe = (side == Side::Listening).then(|| declare_probe(&session, tallies));
-    Some(Box::new(Held { session, probe }))
+    Some(Box::new(Held {
+        session,
+        probe,
+        gets: Arc::default(),
+    }))
 }
 
 unsafe fn declare_probe(session: &z_owned_session_t, tallies: &Tallies) -> Probe {
@@ -1342,7 +1463,9 @@ unsafe fn declare_probe(session: &z_owned_session_t, tallies: &Tallies) -> Probe
 
 /// Close a session (again, if it was), undeclare its probe and free it.
 unsafe fn release(held: Held) {
-    let Held { mut session, probe } = held;
+    let Held {
+        mut session, probe, ..
+    } = held;
     if let Some(mut probe) = probe {
         z_undeclare_subscriber(z_subscriber_move(&mut probe.subscriber));
         z_undeclare_queryable(z_queryable_move(&mut probe.queryable));
@@ -1391,19 +1514,14 @@ unsafe fn put(session: &z_owned_session_t, key: &CStr, payload: &[u8]) -> ZResul
 
 /// A get whose replies are counted and not waited for: its closure's drop is the library's word
 /// that it is over, which the tally checks once the sessions are gone.
-unsafe fn get(
-    session: &z_owned_session_t,
-    key: &CStr,
-    tallies: &Tallies,
-    timeout: Duration,
-) -> ZResult {
+unsafe fn get(held: &Held, key: &CStr, tallies: &Tallies, timeout: Duration) -> ZResult {
     let mut closure = std::mem::zeroed();
     assert_eq!(
         z_closure_reply(
             &mut closure,
-            Some(tally_reply),
-            Some(tally_drop),
-            tally_context(&tallies.replies),
+            Some(get_reply),
+            Some(get_drop),
+            get_context(&tallies.replies, &held.gets, timeout),
         ),
         Z_OK
     );
@@ -1412,7 +1530,7 @@ unsafe fn get(
     z_get_options_default(&mut opts);
     opts.timeout_ms = u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX);
     z_get(
-        z_session_loan(session),
+        z_session_loan(&held.session),
         z_view_keyexpr_loan(&ke),
         std::ptr::null(),
         z_closure_reply_move(&mut closure),
@@ -1661,10 +1779,81 @@ fn quiet_pair(shape: Shape, run: &Run, watch: &Watch, beat: &Beat) {
 // ---------------------------------------------------------------------------------------------
 // The storm.
 
+/// The calls of `OP_NAMES` whose refusals the run reads by code.
+const PUT: usize = 0;
+const GET: usize = 1;
+
+/// Why a call was refused, as the run reads it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+enum Cause {
+    /// The chaos thread closed the session the call was on, or was closing it: any code.
+    Closing,
+    /// A put of the default congestion control dropped behind another sender's hold of a link's
+    /// send place (`_Z_ERR_TRANSPORT_TX_FAILED`), as zenoh-pico's put is dropped when its try of
+    /// the transmit lock finds it held.
+    Dropped,
+    /// The dialling session's one link ended under the call (cut, or closed by its peer), which
+    /// it answers as zenoh-pico's client answers a send on a link that failed: a declaration
+    /// `_Z_ERR_TRANSPORT_TX_FAILED`, a get `_Z_ERR_TRANSPORT_NOT_AVAILABLE`.
+    LinkEnded,
+    /// A get refused as zenoh-pico refuses a pending query its memory cannot hold
+    /// (`_Z_ERR_SYSTEM_OUT_OF_MEMORY`), with the session's standing gets at the build's bound of
+    /// them (`MAX_PENDING_QUERIES`), as [`get_or_full`] finds them.
+    Full,
+    /// None of these: a refusal the run cannot explain, which fails it, with whether a link of the
+    /// side ended under the call, which a red's reader needs first.
+    Unexplained { link_ended: bool },
+}
+
+/// What the run saw around one call, which a refusal of it is read by.
+#[derive(Clone, Copy, Debug, Default)]
+struct Seen {
+    /// The chaos thread was closing the call's session by the time the call returned.
+    closing: bool,
+    /// A link of the side ended, or none was paired, at the call's start or end.
+    link_ended: bool,
+    /// The call was a get refused with its session's standing gets at their bound.
+    gets_full: bool,
+}
+
+/// The cause of a refusal of `op` with `rc` on `side`'s session, by what the run `seen` around
+/// it. The listening session, a peer, passes over a link that ended under a call, so only the
+/// dialling one is refused for it.
+fn cause_of(op: usize, side: Side, rc: ZResult, seen: Seen) -> Cause {
+    let unexplained = Cause::Unexplained {
+        link_ended: seen.link_ended,
+    };
+    if seen.closing {
+        return Cause::Closing;
+    }
+    if op == PUT {
+        return if rc == Z_ERR_TRANSPORT_TX_FAILED {
+            Cause::Dropped
+        } else {
+            unexplained
+        };
+    }
+    if op == GET && rc == Z_ERR_SYSTEM_OUT_OF_MEMORY && seen.gets_full {
+        return Cause::Full;
+    }
+    let ended_code = if op == GET {
+        Z_ERR_TRANSPORT_NOT_AVAILABLE
+    } else {
+        Z_ERR_TRANSPORT_TX_FAILED
+    };
+    if side == Side::Dialling && seen.link_ended && rc == ended_code {
+        Cause::LinkEnded
+    } else {
+        unexplained
+    }
+}
+
 #[derive(Default)]
 struct OpCounts {
     calls: [AtomicUsize; 5],
     refused: [AtomicUsize; 5],
+    /// Refusals by call, side, code and cause.
+    codes: Mutex<HashMap<(usize, Side, ZResult, Cause), usize>>,
     /// Sessions opened by the chaos thread, per side (listening, dialling), and opens that failed.
     opened: [AtomicUsize; 2],
     open_failures: AtomicUsize,
@@ -1673,11 +1862,45 @@ struct OpCounts {
 const OP_NAMES: [&str; 5] = ["put", "get", "subscriber", "queryable", "token"];
 
 impl OpCounts {
-    fn count(&self, op: usize, rc: ZResult) {
+    /// Count a call of `op` on `side`'s session that answered `rc`, read by `cause_of` with
+    /// what the run `seen` around it when it was refused.
+    fn count(&self, op: usize, side: Side, rc: ZResult, seen: Seen) {
         self.calls[op].fetch_add(1, Ordering::Relaxed);
         if rc != Z_OK {
             self.refused[op].fetch_add(1, Ordering::Relaxed);
+            let cause = cause_of(op, side, rc, seen);
+            *self
+                .codes
+                .lock()
+                .unwrap()
+                .entry((op, side, rc, cause))
+                .or_default() += 1;
         }
+    }
+
+    fn codes(&self) -> String {
+        let mut rows: Vec<_> = self.codes.lock().unwrap().clone().into_iter().collect();
+        rows.sort_by_key(|row| (row.0 .0, row.0 .1 as usize, row.0 .2, row.0 .3));
+        let mut text = String::new();
+        for ((op, side, rc, cause), n) in rows {
+            let _ = write!(
+                text,
+                "\n    {} {side:?} rc {rc} {cause:?}: {n}",
+                OP_NAMES[op]
+            );
+        }
+        text
+    }
+
+    /// How many refusals the run could not explain.
+    fn unexplained(&self) -> usize {
+        self.codes
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(row, _)| matches!(row.3, Cause::Unexplained { .. }))
+            .map(|(_, n)| n)
+            .sum()
     }
 
     fn calls(&self, op: usize) -> usize {
@@ -1705,6 +1928,24 @@ impl OpCounts {
     }
 }
 
+/// The most a worker's put carries: its message within the largest one a session of the build
+/// rejoins (pico's `FRAG_MAX_SIZE`, `PICO_FRAG_MAX_BYTES`), which the receiver would drop past
+/// it as pico does, and so within the largest block of a build that keeps payloads in its pools
+/// (sized for that message, its key and its head), where a copy past every block is refused as
+/// out of memory. The headroom is the message's key and headers beside its payload.
+const LARGEST_PUT: usize = caps::PICO_FRAG_MAX_BYTES - 256;
+
+/// The least a large put carries: past one batch, so it leaves as fragments.
+const LEAST_LARGE_PUT: usize = caps::PICO_UNICAST_BATCH_BYTES + 1;
+
+/// The most a small put carries: within one batch with its headers, so it leaves whole.
+const LARGEST_SMALL_PUT: usize = 1_500;
+
+const _: () = assert!(
+    LARGEST_SMALL_PUT < caps::PICO_UNICAST_BATCH_BYTES && LEAST_LARGE_PUT <= LARGEST_PUT,
+    "the build's batch and largest message leave room for a put that fragments and is rejoined"
+);
+
 struct Storm {
     pipe: Arc<Pipe>,
     slots: Slots,
@@ -1714,13 +1955,43 @@ struct Storm {
     scale: u32,
 }
 
+/// How long a worker's get stands at most, before the run's time scale.
+const GET_TIMEOUT: Duration = Duration::from_millis(500);
+
+/// How many times, a millisecond apart, a get refused for want of memory is asked again before the
+/// refusal is read as no bound's.
+const FULL_PROBES: usize = 20;
+
+/// A worker's get on `held`'s session, and whether a refusal of it for want of memory found the
+/// session's standing gets at the build's bound (`caps::MAX_PENDING_QUERIES`, which a session
+/// sizes its gets' places by): the count of them the run keeps is at the bound, or a get asked
+/// again within `FULL_PROBES` ms is not refused so. The second covers a get whose closure the
+/// library has dropped, so the count let it go, and whose place it gives back just after; a place
+/// never given back stays missing, and the refusal is left unexplained.
+unsafe fn get_or_full(held: &Held, tallies: &Tallies, timeout: Duration) -> (ZResult, bool) {
+    let rc = get(held, EVERY_ASK, tallies, timeout);
+    if rc != Z_ERR_SYSTEM_OUT_OF_MEMORY {
+        return (rc, false);
+    }
+    for _ in 0..FULL_PROBES {
+        if held.gets.load(Ordering::SeqCst) >= caps::MAX_PENDING_QUERIES {
+            return (rc, true);
+        }
+        std::thread::sleep(Duration::from_millis(1));
+        if get(held, EVERY_ASK, tallies, timeout) != Z_ERR_SYSTEM_OUT_OF_MEMORY {
+            return (rc, true);
+        }
+    }
+    (rc, false)
+}
+
 /// One worker: calls on either session, chosen by its own seeded draw, until the storm stops.
 fn worker(storm: &Storm, index: usize, seed: u64, beat: &Beat) {
     let mut rng = Rng::new(seed ^ (index as u64).wrapping_mul(0x9E37));
     let data_key = CString::new(format!("stress/data/w{index}")).unwrap();
     let ask_key = CString::new(format!("stress/ask/w{index}")).unwrap();
     let alive_key = CString::new(format!("stress/alive/w{index}")).unwrap();
-    let mut payload = vec![0u8; 140_000];
+    let mut payload = vec![0u8; LARGEST_PUT];
     for (n, byte) in payload.iter_mut().enumerate() {
         *byte = (n % 251) as u8;
     }
@@ -1734,35 +2005,44 @@ fn worker(storm: &Storm, index: usize, seed: u64, beat: &Beat) {
         let roll = rng.below(100);
         let hold = Duration::from_millis(rng.below(3));
         let (op, mark) = match roll {
-            0..=59 => (0, Op::Put),
-            60..=69 => (1, Op::Get),
+            0..=59 => (PUT, Op::Put),
+            60..=69 => (GET, Op::Get),
             70..=79 => (2, Op::Subscriber),
             80..=89 => (3, Op::Queryable),
             _ => (4, Op::Token),
         };
         // One put in a hundred is past a batch, so it is cut into fragments on the way.
         let size = if rng.below(100) == 0 {
-            70_000 + rng.below(70_000) as usize
+            LEAST_LARGE_PUT + rng.below((LARGEST_PUT - LEAST_LARGE_PUT + 1) as u64) as usize
         } else {
-            1 + rng.below(1_500) as usize
+            1 + rng.below(LARGEST_SMALL_PUT as u64) as usize
         };
         beat.mark(mark);
-        let rc = storm.slots.of(side).with(|session| unsafe {
+        let before = storm.pipe.link_view(side);
+        let rc = storm.slots.of(side).with_closing(|held| unsafe {
+            let session = &held.session;
             match op {
-                0 => put(session, &data_key, &payload[..size]),
-                1 => get(
-                    session,
-                    EVERY_ASK,
-                    &storm.tallies,
-                    Duration::from_millis(500) * scale,
+                PUT => (put(session, &data_key, &payload[..size]), false),
+                GET => get_or_full(held, &storm.tallies, GET_TIMEOUT * scale),
+                2 => (
+                    subscriber_for(session, EVERY_KEY, &storm.tallies, hold),
+                    false,
                 ),
-                2 => subscriber_for(session, EVERY_KEY, &storm.tallies, hold),
-                3 => queryable_for(session, &ask_key, &storm.tallies, hold),
-                _ => token_for(session, &alive_key, hold),
+                3 => (
+                    queryable_for(session, &ask_key, &storm.tallies, hold),
+                    false,
+                ),
+                _ => (token_for(session, &alive_key, hold), false),
             }
         });
-        if let Some(rc) = rc {
-            storm.counts.count(op, rc);
+        let after = storm.pipe.link_view(side);
+        if let Some(((rc, gets_full), closing)) = rc {
+            let seen = Seen {
+                closing,
+                link_ended: before.0 != after.0 || !before.1 || !after.1,
+                gets_full,
+            };
+            storm.counts.count(op, side, rc, seen);
         }
         beat.mark(Op::Idle);
         if rng.below(50) == 0 {
@@ -1792,9 +2072,7 @@ fn chaos(storm: &Storm, seed: u64, beat: &Beat) {
         };
         let slot = storm.slots.of(side);
         beat.mark(Op::Close);
-        slot.with(|session| unsafe {
-            z_close(z_session_loan(session).cast_mut(), std::ptr::null())
-        });
+        slot.close();
         beat.mark(Op::Release);
         if let Some(held) = slot.take() {
             unsafe { release(*held) };
@@ -2004,10 +2282,29 @@ fn storm(shape: Shape, run: &Run, watch: &Watch, main: &Beat, beats: &[Arc<Beat>
     if let Some(missing) = mix_missing(&storm) {
         panic!("{missing}");
     }
+    // A get stands until its answers end, its session closes or its timeout passes, so its
+    // session's bound of standing gets is reached only by gets asked faster than they end. One
+    // that stood on past its timeout would hold its place longer than that.
+    let late_ms = storm.tallies.replies.late_ms.load(Ordering::SeqCst);
+    assert!(
+        Duration::from_millis(late_ms) < run.scaled(GET_TIMEOUT),
+        "a get's closure was dropped {late_ms} ms past its timeout"
+    );
+    // Every refusal has a cause the run names: a session being closed, a put dropped behind a held
+    // link, the dialling session's link ending under the call, or a get past the bound of standing
+    // ones. Any other is a defect.
+    let unexplained = storm.counts.unexplained();
+    assert_eq!(
+        unexplained,
+        0,
+        "{unexplained} refusal(s) with no cause the run explains, by call, side, code and cause:{}",
+        storm.counts.codes()
+    );
     format!(
-        "{}\n  calls: {}\n  closures: {}",
+        "{}\n  calls: {}\n  refusals:{}\n  closures: {}",
         pipe.summary(),
         storm.counts.summary(),
+        storm.counts.codes(),
         storm.tallies.summary()
     )
 }
@@ -2042,8 +2339,7 @@ fn storm_run(shape: Shape) {
     let after = settled_allocations(Duration::from_secs(3), run.scaled(Duration::from_secs(12)));
     main.mark(Op::Teardown);
 
-    watch.stop.store(true, Ordering::SeqCst);
-    watchdog.join().expect("the watchdog ends");
+    drop(watchdog);
     let (panics, panic_text) = panics_so_far();
     eprintln!(
         "stability {shape:?}: {counted}\n  allocations held: {before} before, {after} after \
@@ -2061,6 +2357,135 @@ fn storm_run(shape: Shape) {
         after - before,
         run.seed
     );
+}
+
+/// The run's reading of a refusal: a session being closed explains any code; a put is explained
+/// only as one dropped behind a held link; a get refused for want of memory only with its
+/// session's standing gets at their bound; a declaration or a get otherwise only on the dialling
+/// session, once a link of the side ended, and only with the code its link's end answers. Turned
+/// red by an arm of `cause_of` that explains a code, a call or a side it should not.
+#[test]
+#[ignore = "read with the storms it judges; Layer S runs via --ignored"]
+fn a_refusal_is_explained_by_its_cause_alone() {
+    const DECLARE: usize = 2;
+    const OUT_OF_MEMORY: ZResult = Z_ERR_SYSTEM_OUT_OF_MEMORY;
+    let none = Seen::default();
+    let closing = Seen {
+        closing: true,
+        ..none
+    };
+    let ended = Seen {
+        link_ended: true,
+        ..none
+    };
+    let full = Seen {
+        gets_full: true,
+        ..none
+    };
+    let cases = [
+        (GET, Side::Listening, OUT_OF_MEMORY, closing, Cause::Closing),
+        (
+            PUT,
+            Side::Dialling,
+            Z_ERR_TRANSPORT_TX_FAILED,
+            none,
+            Cause::Dropped,
+        ),
+        (
+            PUT,
+            Side::Dialling,
+            Z_ERR_TRANSPORT_NOT_AVAILABLE,
+            ended,
+            Cause::Unexplained { link_ended: true },
+        ),
+        (
+            GET,
+            Side::Dialling,
+            Z_ERR_TRANSPORT_NOT_AVAILABLE,
+            ended,
+            Cause::LinkEnded,
+        ),
+        (
+            DECLARE,
+            Side::Dialling,
+            Z_ERR_TRANSPORT_TX_FAILED,
+            ended,
+            Cause::LinkEnded,
+        ),
+        (
+            GET,
+            Side::Dialling,
+            Z_ERR_TRANSPORT_NOT_AVAILABLE,
+            none,
+            Cause::Unexplained { link_ended: false },
+        ),
+        (
+            DECLARE,
+            Side::Listening,
+            Z_ERR_TRANSPORT_TX_FAILED,
+            ended,
+            Cause::Unexplained { link_ended: true },
+        ),
+        (
+            GET,
+            Side::Dialling,
+            Z_ERR_TRANSPORT_TX_FAILED,
+            ended,
+            Cause::Unexplained { link_ended: true },
+        ),
+        (
+            DECLARE,
+            Side::Dialling,
+            OUT_OF_MEMORY,
+            ended,
+            Cause::Unexplained { link_ended: true },
+        ),
+        (GET, Side::Listening, OUT_OF_MEMORY, full, Cause::Full),
+        (GET, Side::Dialling, OUT_OF_MEMORY, full, Cause::Full),
+        (
+            GET,
+            Side::Listening,
+            OUT_OF_MEMORY,
+            ended,
+            Cause::Unexplained { link_ended: true },
+        ),
+        (
+            GET,
+            Side::Dialling,
+            OUT_OF_MEMORY,
+            none,
+            Cause::Unexplained { link_ended: false },
+        ),
+        (
+            GET,
+            Side::Dialling,
+            Z_ERR_TRANSPORT_NOT_AVAILABLE,
+            full,
+            Cause::Unexplained { link_ended: false },
+        ),
+        (
+            PUT,
+            Side::Listening,
+            OUT_OF_MEMORY,
+            full,
+            Cause::Unexplained { link_ended: false },
+        ),
+        (
+            DECLARE,
+            Side::Dialling,
+            OUT_OF_MEMORY,
+            full,
+            Cause::Unexplained { link_ended: false },
+        ),
+    ];
+    for (op, side, rc, seen, cause) in cases {
+        assert_eq!(
+            cause_of(op, side, rc, seen),
+            cause,
+            "{} on {side:?}, rc {rc}, {seen:?}",
+            OP_NAMES[op]
+        );
+    }
 }
 
 #[test]
@@ -2102,8 +2527,7 @@ fn sessions_opened_and_closed_in_sequence_leave_no_allocation_behind() {
         ));
     }
     main.mark(Op::Teardown);
-    watch.stop.store(true, Ordering::SeqCst);
-    watchdog.join().expect("the watchdog ends");
+    drop(watchdog);
 
     let half = run.cycles / 2;
     let growth = after_each[run.cycles - 1] - after_each[half - 1];

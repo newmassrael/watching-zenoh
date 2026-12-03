@@ -32,7 +32,6 @@ use wz_session_core::reliability::Reliability;
 
 use crate::ip_stack::heap_link;
 use crate::link_cells::{CellOwner, CellRc, CellRef, CountKind, HeapCells};
-use crate::link_storage::{LinkStores, RxOf, TxOf, TxStore};
 use crate::session_drive::{
     DynLink, HeldLink, HoldsLink, LinkOpenError, OpenedLink, SessionDatagramLink, SessionLinks,
     SharedPump, WaitOn,
@@ -88,16 +87,6 @@ where
     /// ([`LinkSet::Added`]): made and placed by the set's composer ([`HoldsLink::hold`]), never
     /// one where the set adds [`NoLink`].
     Added(X) = ADDED,
-}
-
-/// The stores of a link of a closed set: a variant of the stack's own, whose receive buffer and
-/// book of slots a datagram link and a stream link keep alike, or the link the set adds, which
-/// answers for its own.
-enum Stores<'a, B, T: TxStore, X> {
-    /// A link the stack opened.
-    Own(LinkStores<'a, B, T>),
-    /// The link the set adds.
-    Added(&'a X),
 }
 
 /// Every method of the link, answered by the variant it is.
@@ -250,23 +239,6 @@ unsafe fn field_of<E, V>(whole: NonNull<E>) -> NonNull<V> {
     }
 }
 
-impl<N, X> IpLink<N, X>
-where
-    N: CountKind,
-{
-    /// The link's stores, as its variant keeps them: what the questions both kinds of link answer
-    /// alike read, after the tag picks the variant, in one body.
-    #[inline]
-    fn stores(&self) -> Stores<'_, RxOf<N>, TxOf<N>, X> {
-        match self {
-            IpLink::Udp(link) => Stores::Own(link.stores()),
-            IpLink::Tcp(link) => Stores::Own(link.stores()),
-            IpLink::Tls(link) => Stores::Own(link.stores()),
-            IpLink::Added(link) => Stores::Added(link),
-        }
-    }
-}
-
 // Inline, every entry: the session's walk of a link's input (its turn, the read, the take of what
 // was read) reaches these at each message received, where a call would be paid per message; the
 // copy the table a face reads the link behind holds is not on that walk.
@@ -307,12 +279,13 @@ where
         on_variant!(self, link => link.holds_input())
     }
 
+    fn holds_whole_unit(&self) -> bool {
+        on_variant!(self, link => link.holds_whole_unit())
+    }
+
     #[cfg(feature = "session-unicast-accept")]
     fn waits_for_buffer(&self) -> bool {
-        match self.stores() {
-            Stores::Own(stores) => stores.waits_for_buffer(),
-            Stores::Added(link) => link.waits_for_buffer(),
-        }
+        on_variant!(self, link => link.waits_for_buffer())
     }
 
     fn owes_write(&self) -> bool {
@@ -392,10 +365,7 @@ where
 
     #[inline(never)]
     fn tx_slot_storage(&self, slot: TxSlot) -> (*mut u8, usize) {
-        match self.stores() {
-            Stores::Own(stores) => stores.storage(slot),
-            Stores::Added(link) => link.tx_slot_storage(slot),
-        }
+        on_variant!(self, link => link.tx_slot_storage(slot))
     }
 
     #[inline(never)]
@@ -418,19 +388,13 @@ where
     #[cfg(feature = "session-unicast-accept")]
     #[inline(never)]
     fn tx_slot_spare(&self) -> bool {
-        match self.stores() {
-            Stores::Own(stores) => stores.spare(),
-            Stores::Added(link) => link.tx_slot_spare(),
-        }
+        on_variant!(self, link => link.tx_slot_spare())
     }
 
     #[cfg(feature = "session-unicast-accept")]
     #[inline(never)]
     fn tx_slot_claimable(&self) -> bool {
-        match self.stores() {
-            Stores::Own(stores) => stores.claimable(),
-            Stores::Added(link) => link.tx_slot_claimable(),
-        }
+        on_variant!(self, link => link.tx_slot_claimable())
     }
 
     fn open_blocking(&self) {
@@ -483,25 +447,27 @@ where
     K: AddedKinds,
 {
     unsafe fn hold(link: X) -> Option<HeldLink<Self, X, N>> {
-        let whole = CellRc::<Self, N>::claim_of(&HeapCells)?
-            // SAFETY: `ADDED` is the discriminant of the variant whose field is an `AddedLink`,
-            // `HELD` that of its variant whose field is an `X`, and the maker leaves a whole `X`
-            // at the place it is handed.
-            .made(|place| unsafe {
-                Self::write_variant::<AddedLink<X, K>>(place, ADDED, |added| {
-                    write_tagged(added, HELD, |field| field.write(link))
-                })
-            })?;
-        // SAFETY: the cell was made just now, and `whole` is its one handle.
-        let owner = unsafe { CellOwner::of_only_unchecked(whole) };
-        // SAFETY: the cell holds the variant `ADDED`, whose field is an `AddedLink` holding the
-        // variant `HELD`, whose field is an `X`; the caller reads the reference only while the
-        // owner lives (this function's contract).
-        let held = unsafe {
-            Self::variant_ref::<AddedLink<X, K>>(owner.reference())
-                .part(|added| field_of::<AddedLink<X, K>, X>(added))
-        };
-        Some((owner, held))
+        X::kept_by(link, |link| {
+            let whole = CellRc::<Self, N>::claim_of(&HeapCells)?
+                // SAFETY: `ADDED` is the discriminant of the variant whose field is an
+                // `AddedLink`, `HELD` that of its variant whose field is an `X`, and the maker
+                // leaves a whole `X` at the place it is handed.
+                .made(|place| unsafe {
+                    Self::write_variant::<AddedLink<X, K>>(place, ADDED, |added| {
+                        write_tagged(added, HELD, |field| field.write(link))
+                    })
+                })?;
+            // SAFETY: the cell was made just now, and `whole` is its one handle.
+            let owner = unsafe { CellOwner::of_only_unchecked(whole) };
+            // SAFETY: the cell holds the variant `ADDED`, whose field is an `AddedLink` holding
+            // the variant `HELD`, whose field is an `X`; the caller reads the reference only
+            // while the owner lives (this function's contract).
+            let held = unsafe {
+                Self::variant_ref::<AddedLink<X, K>>(owner.reference())
+                    .part(|added| field_of::<AddedLink<X, K>, X>(added))
+            };
+            Some((owner, held))
+        })
     }
 }
 
@@ -516,18 +482,20 @@ where
     X: SessionDatagramLink + BoxedLinkDriver + 'static,
 {
     unsafe fn hold(link: X) -> Option<HeldLink<Self, X, N>> {
-        let whole = CellRc::<Self, N>::claim_of(&HeapCells)?
-            // SAFETY: `ADDED` is the discriminant of the variant whose field is an `X`, and the
-            // maker leaves a whole `X` at the place it is handed.
-            .made(|place| unsafe {
-                Self::write_variant::<X>(place, ADDED, |field| field.write(link))
-            })?;
-        // SAFETY: the cell was made just now, and `whole` is its one handle.
-        let owner = unsafe { CellOwner::of_only_unchecked(whole) };
-        // SAFETY: the cell holds the variant `ADDED`, whose field is an `X`; the caller reads the
-        // reference only while the owner lives (this function's contract).
-        let added = unsafe { Self::variant_ref::<X>(owner.reference()) };
-        Some((owner, added))
+        X::kept_by(link, |link| {
+            let whole = CellRc::<Self, N>::claim_of(&HeapCells)?
+                // SAFETY: `ADDED` is the discriminant of the variant whose field is an `X`, and
+                // the maker leaves a whole `X` at the place it is handed.
+                .made(|place| unsafe {
+                    Self::write_variant::<X>(place, ADDED, |field| field.write(link))
+                })?;
+            // SAFETY: the cell was made just now, and `whole` is its one handle.
+            let owner = unsafe { CellOwner::of_only_unchecked(whole) };
+            // SAFETY: the cell holds the variant `ADDED`, whose field is an `X`; the caller reads
+            // the reference only while the owner lives (this function's contract).
+            let added = unsafe { Self::variant_ref::<X>(owner.reference()) };
+            Some((owner, added))
+        })
     }
 }
 
@@ -538,6 +506,10 @@ where
 pub enum NoLink {}
 
 impl SessionDatagramLink for NoLink {
+    fn kept_by<R>(self, _keep: impl FnOnce(Self) -> R) -> R {
+        match self {}
+    }
+
     fn service(&self) {
         match *self {}
     }
@@ -688,6 +660,10 @@ where
 
     fn holds_input(&self) -> bool {
         on_added!(self, link => link.holds_input())
+    }
+
+    fn holds_whole_unit(&self) -> bool {
+        on_added!(self, link => link.holds_whole_unit())
     }
 
     #[cfg(feature = "session-unicast-accept")]
@@ -1262,6 +1238,10 @@ impl<E: ?Sized + SessionDatagramLink + 'static, N: CountKind> SessionDatagramLin
 
     fn holds_input(&self) -> bool {
         self.0.holds_input()
+    }
+
+    fn holds_whole_unit(&self) -> bool {
+        self.0.holds_whole_unit()
     }
 
     #[cfg(feature = "session-unicast-accept")]

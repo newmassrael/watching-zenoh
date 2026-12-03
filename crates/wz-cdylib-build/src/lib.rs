@@ -62,7 +62,8 @@ mod import_library;
 mod pico;
 
 pub use import_library::{
-    emit_link_without_sdk, import_library, links_without_sdk, Import, Machine, SystemLibrary,
+    emit_link_without_sdk, import_library, links_without_sdk, Convention, Import, Machine,
+    SystemLibrary,
 };
 pub use pico::{emit_pico_library, PICO_LINK_SCRIPTS, PICO_NAMED_SYSTEM_LIBRARIES};
 

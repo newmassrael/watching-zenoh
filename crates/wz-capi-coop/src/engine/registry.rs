@@ -651,10 +651,15 @@ pub(super) type FaceTable<Rec> = wz_session_core::face_table::FaceTable<
 /// from the session's arena after its head at the open where faces come and go, taken at the first
 /// member where the tables take their memory on use. Inline, at the build's bound of every group's
 /// members, they made the table a value of tens of kilobytes that each frame of the open held
-/// while writing it.
+/// while writing it. Their chains are one for each group the plan counts (`GROUP_FACES`), held
+/// by a group's face while it has members, not one for each of the table's places: at a chain for
+/// each place, a build that admits a thousand faces carried eight kilobytes of them.
 #[cfg(feature = "group")]
-pub(super) type FacePeerRows =
-    wz_session_core::face_table::PeerRows<GROUP_PEERS, FACE_PLACES, crate::FacePolicy>;
+pub(super) type FacePeerRows = wz_session_core::face_table::PeerRows<
+    GROUP_PEERS,
+    { crate::arena::GROUP_FACES },
+    crate::FacePolicy,
+>;
 
 /// The bytes of one row of [`FacePeerRows`], which the plan counts for each it lends
 /// (`crate::arena::ArenaPart::FacePeers`).
@@ -1099,6 +1104,16 @@ impl<'a, Rec: 'static> Dispatch<'a, Rec> {
     }
 }
 
+/// The node each face's peer is, as the face's link said when it came up: what the faces of a
+/// write filter addressed to one node are read by ([`Peers::declares_at`]).
+#[cfg(feature = "publish-target")]
+pub(super) trait FaceNodes {
+    /// Whether the peer of the face `face` is the node `node` names, as
+    /// [`wz_session_core::peer_target::names_node`] compares them: `false` for a face the table
+    /// does not hold, and for one whose peer said nothing of itself.
+    fn names(&self, face: FaceId, node: &[u8]) -> bool;
+}
+
 /// What a write filter's verdict and a matching listener's are read off: every face's peer's
 /// declarations, as the face table holds them, each search of them counted for the tests
 /// (`DispatchCounts::peer_looks`).
@@ -1106,6 +1121,10 @@ pub(super) struct Peers<'a> {
     /// The count of the faces' writes the verdicts read off them hold at.
     matching: &'a MatchingRead,
     faces: &'a dyn FaceSets,
+    /// Which node each face's peer is, where the engine reads it ([`Self::naming`]); `None`
+    /// answers no face as any node's.
+    #[cfg(feature = "publish-target")]
+    nodes: Option<&'a dyn FaceNodes>,
     /// Where the tests count each search.
     #[cfg(test)]
     looks: &'a core::cell::Cell<usize>,
@@ -1118,8 +1137,20 @@ impl<'a> Peers<'a> {
         Self {
             matching: &state.matching,
             faces: &state.faces,
+            #[cfg(feature = "publish-target")]
+            nodes: None,
             #[cfg(test)]
             looks: &state.delivery.counts.peer_looks,
+        }
+    }
+
+    /// These peers, each face's node read off `nodes`, so a write filter addressed to one node
+    /// counts that node's face alone.
+    #[cfg(feature = "publish-target")]
+    pub(super) fn naming(self, nodes: &'a dyn FaceNodes) -> Self {
+        Self {
+            nodes: Some(nodes),
+            ..self
         }
     }
 }
@@ -1129,6 +1160,22 @@ impl PeerDeclarations for Peers<'_> {
         #[cfg(test)]
         self.looks.set(self.looks.get() + 1);
         faces_declare(self.faces, plane, key)
+    }
+
+    fn declares_at(&self, plane: Plane, key: &str, node: &[u8]) -> bool {
+        #[cfg(test)]
+        self.looks.set(self.looks.get() + 1);
+        #[cfg(feature = "publish-target")]
+        if let Some(nodes) = self.nodes {
+            let mut declared = false;
+            self.faces.each(&mut |id, face| {
+                declared = declared || (nodes.names(id, node) && face_declares(face, plane, key));
+            });
+            return declared;
+        }
+        // No face is any node's where the engine reads no node.
+        let _ = (plane, key, node);
+        false
     }
 
     fn written(&self) -> u64 {
@@ -1142,20 +1189,25 @@ impl PeerDeclarations for Peers<'_> {
 fn faces_declare(faces: &dyn FaceSets, plane: Plane, keyexpr: &str) -> bool {
     let mut declared = false;
     faces.each(&mut |_, face| {
-        declared = declared
-            || match plane {
-                Plane::Subscribers => face.peer.remote_subscribers.has_matching(keyexpr),
-                #[cfg(any(feature = "query", feature = "queryable"))]
-                Plane::Queryables { complete_required } => face
-                    .peer
-                    .remote_queryables
-                    .answers_query(keyexpr, complete_required),
-                // A build without a querier or a queryable holds no queryable a peer declared.
-                #[cfg(not(any(feature = "query", feature = "queryable")))]
-                Plane::Queryables { .. } => false,
-            };
+        declared = declared || face_declares(face, plane, keyexpr);
     });
     declared
+}
+
+/// Whether the peer of the face whose row is `face` declared what `plane` counts on `keyexpr`,
+/// as [`faces_declare`] asks each face.
+fn face_declares(face: &FaceRow, plane: Plane, keyexpr: &str) -> bool {
+    match plane {
+        Plane::Subscribers => face.peer.remote_subscribers.has_matching(keyexpr),
+        #[cfg(any(feature = "query", feature = "queryable"))]
+        Plane::Queryables { complete_required } => face
+            .peer
+            .remote_queryables
+            .answers_query(keyexpr, complete_required),
+        // A build without a querier or a queryable holds no queryable a peer declared.
+        #[cfg(not(any(feature = "query", feature = "queryable")))]
+        Plane::Queryables { .. } => false,
+    }
 }
 
 /// What the read takes of a face's records itself, ahead of the face's dispatch: every query of
@@ -2334,6 +2386,7 @@ pub(super) mod test_faces {
         redial_ms: None,
         dial_look_ms: 10,
         accept_timeout_ms: 1_000,
+        open_retry: wz_session_core::link_life::OpenRetry::Once,
     };
 
     /// The declaration watches a test's session holds beside its registry.
@@ -3007,7 +3060,7 @@ mod tests {
             Sets,
             wz_session_core::face_table::PeerRows<
                 { GROUP_PEERS * 2 },
-                FACE_PLACES,
+                { crate::arena::GROUP_FACES },
                 crate::FacePolicy,
             >,
         >;
@@ -3532,6 +3585,8 @@ mod tests {
             .add(
                 &mut *held.state.app,
                 wz_capi_port::DeclPlane::Subscribers,
+                wz_capi_port::DeclWatchKey::default(),
+                &held.state.keys,
                 sink,
             )
             .map_err(|(refused, _)| refused)

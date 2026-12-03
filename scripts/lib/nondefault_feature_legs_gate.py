@@ -133,6 +133,16 @@ EXEMPT: dict[tuple[str, str], Exemption] = {
             ),
         ),
     ),
+    ("wz-capi-pico", "pinning-lock"): Exemption(
+        "lane",
+        "never built: every feature of the crate, which a pinning repository's lock feature names so "
+        "that its lockfile holds every package a build can bring; it reaches both engines, which no "
+        "build holds at once, and Layer C1pl resolves the fixture's lock through it",
+        (
+            ("examples/pinned-library/Cargo.toml", 'wz-lock = ["abi/pinning-lock"]'),
+            ("scripts/run-ci.sh", "run_layer C1pl layer_c1pl_pinned_library"),
+        ),
+    ),
     # The session's transport state, which the cooperative engine holds in this runtime
     # (`transport::TransportState`), has no test of its own: each feature below is the engine's
     # feature of the same name, forwarded here, and the engine's legs run the tests that read it.

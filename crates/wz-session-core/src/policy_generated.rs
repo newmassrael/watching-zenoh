@@ -851,21 +851,24 @@ impl Default for ZidDerivation {
 
 /// `handshake-stray-message`: What a unicast establishment does with an Init or an Open
 /// that is not the message its current step awaits: an InitAck repeated after the OpenSyn
-/// went out, an InitSyn repeated after the InitAck went out, or any other out of its step.
-/// `fail` ends the attempt and closes the link with INVALID, as upstream does. `ignore`
-/// drops the message before anything is taken from it and the step goes on waiting, under
-/// the deadline it already had: nothing a peer sends extends an establishment. Under
-/// `ignore` an Init or Open that reaches an established session is dropped as well, and is
-/// not counted as a sign of the peer's life for the lease, nor does it change anything the
-/// session negotiated. `ignore-and-replay` is `ignore`, and in addition a peer that repeats
-/// the step this node last answered (an InitSyn after the InitAck went out, an InitAck
-/// after the OpenSyn went out) is sent that answer again, the very bytes first sent, so its
-/// cookie is the one already issued. A build whose domain allows this value holds one
-/// answer per establishment in flight, released when the establishment ends; an answer
-/// longer than the hold is not sent again.
+/// went out, an InitSyn repeated after the InitAck went out, or any other out of its step,
+/// and an OpenSyn whose cookie the acceptor refuses (`handshake-cookie`), which is the
+/// message its step awaits carrying what the step does not take. `fail` ends the attempt
+/// and closes the link with INVALID, as upstream does. `ignore` drops the message before
+/// anything is taken from it and the step goes on waiting, under the deadline it already
+/// had: nothing a peer sends extends an establishment. Under `ignore` an Init or Open that
+/// reaches an established session is dropped as well, and is not counted as a sign of the
+/// peer's life for the lease, nor does it change anything the session negotiated.
+/// `ignore-and-replay` is `ignore`, and in addition a peer that repeats the step this node
+/// last answered (an InitSyn after the InitAck went out, an InitAck after the OpenSyn went
+/// out) is sent that answer again, the very bytes first sent, so its cookie is the one
+/// already issued. A build whose domain allows this value holds one answer per
+/// establishment in flight, released when the establishment ends; an answer longer than the
+/// hold is not sent again.
 /// Upstream: Ends a unicast establishment, closing the link with INVALID, on any message
-/// but the one its current step reads next, and drops an Init or Open that reaches an
-/// established session while counting it as traffic for the lease.
+/// but the one its current step reads next and on an OpenSyn whose cookie its acceptor
+/// refuses, and drops an Init or Open that reaches an established session while counting it
+/// as traffic for the lease.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HandshakeStrayMessage {
     /// `fail`.
@@ -1147,6 +1150,10 @@ pub struct SessionPolicy {
     /// `targeted-query`. Upstream: Sends a query to every link whose peers declared a
     /// queryable it matches, and a caller cannot name the peer a query is for.
     targeted_query: TargetedQueryBound,
+    /// `targeted-publication`. Upstream: Sends a put or a delete to every link whose peers
+    /// declared a subscriber it matches, and a caller cannot name the node a write or a
+    /// publisher is for.
+    targeted_publication: TargetedPublicationBound,
     /// `publisher-admission-retry`. Upstream: Sends a put to every link at once and waits
     /// on each link for room in its queue; a put that finds none on a link is dropped there
     /// (or closes the session) and still reports success, and a caller cannot ask for it to
@@ -1229,9 +1236,9 @@ pub struct SessionPolicy {
     /// state from its random source.
     zid_derivation: ZidDerivationBound,
     /// `handshake-stray-message`. Upstream: Ends a unicast establishment, closing the link
-    /// with INVALID, on any message but the one its current step reads next, and drops an
-    /// Init or Open that reaches an established session while counting it as traffic for
-    /// the lease.
+    /// with INVALID, on any message but the one its current step reads next and on an
+    /// OpenSyn whose cookie its acceptor refuses, and drops an Init or Open that reaches an
+    /// established session while counting it as traffic for the lease.
     handshake_stray_message: HandshakeStrayMessageBound,
     /// `handshake-cookie`. Upstream: Puts what an acceptor negotiated into its InitAck
     /// cookie, sealed and bound to the handshake, keeps nothing of the accept until the
@@ -1270,6 +1277,7 @@ impl SessionPolicy {
             reliable_gap_reconnect: Bound::build_default(),
             entity_link_restriction: Bound::build_default(),
             targeted_query: Bound::build_default(),
+            targeted_publication: Bound::build_default(),
             publisher_admission_retry: Bound::build_default(),
             multi_route_atomic_tx: Bound::build_default(),
             entity_timestamp_opt_in: Bound::build_default(),
@@ -1427,6 +1435,20 @@ impl SessionPolicy {
         value: TargetedQuery,
     ) -> Result<(), OutsideDomain<TargetedQuery>> {
         self.targeted_query = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `targeted-publication` as this snapshot holds it: `true` for `on`.
+    pub const fn targeted_publication(&self) -> bool {
+        self.targeted_publication.get().is_on()
+    }
+
+    /// Selects `targeted-publication`, when the build's domain holds `value`.
+    pub fn select_targeted_publication(
+        &mut self,
+        value: TargetedPublication,
+    ) -> Result<(), OutsideDomain<TargetedPublication>> {
+        self.targeted_publication = Bound::select(value)?;
         Ok(())
     }
 
@@ -2639,6 +2661,112 @@ impl PolicyField for TargetedQuery {
 
     fn held_in(policy: &SessionPolicy) -> Self {
         policy.targeted_query.get()
+    }
+}
+
+/// `targeted-publication` as a value; [`SessionPolicy`] reads it as a `bool`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TargetedPublication {
+    /// `off`, upstream's behaviour.
+    Off,
+    /// `on`.
+    On,
+}
+
+impl TargetedPublication {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::On => "on",
+        }
+    }
+
+    /// The value as the `bool` the accessor of [`SessionPolicy`] reads.
+    pub const fn is_on(self) -> bool {
+        matches!(self, Self::On)
+    }
+
+    const fn from_bool(on: bool) -> Self {
+        if on {
+            Self::On
+        } else {
+            Self::Off
+        }
+    }
+
+    const fn stated() -> Option<bool> {
+        let stated = option_env!("WZ_POLICY_TARGETED_PUBLICATION");
+        policy_bool(stated)
+    }
+}
+
+impl From<bool> for TargetedPublication {
+    fn from(on: bool) -> Self {
+        Self::from_bool(on)
+    }
+}
+
+impl From<TargetedPublication> for bool {
+    fn from(value: TargetedPublication) -> Self {
+        value.is_on()
+    }
+}
+
+impl Default for TargetedPublication {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// How `targeted-publication` is held: in no byte when its domain is one value.
+type TargetedPublicationBound = Bound<TargetedPublication, { TargetedPublication::HELD }>;
+
+impl PolicyValue for TargetedPublication {
+    const POLICY: &'static str = "targeted-publication";
+    const ALL: &'static [Self] = &[Self::Off, Self::On];
+    const IDS: &'static [&'static str] = &["off", "on"];
+    const DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_TARGETED_PUBLICATION_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_TARGETED_PUBLICATION_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(on) => Self::from_bool(on),
+        None => Self::Off,
+    };
+    const SCOPE: Scope = Scope::Message;
+    const BINDING: Binding = Binding::Live;
+    const MUTABILITY: Mutability = Mutability::Hot;
+    const WIRE: Wire = Wire::Visible;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+const _: () = assert!(
+    TargetedPublication::stated().is_some(),
+    "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
+);
+
+const _: () = assert!(
+    default_is_allowed::<TargetedPublication>(TargetedPublication::DEFAULT as usize),
+    "the default of targeted-publication is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+impl PolicyField for TargetedPublication {
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_targeted_publication(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.targeted_publication.get()
     }
 }
 
@@ -4182,7 +4310,7 @@ impl PolicyField for WriteFilterScope {
 
 /// How many policies the declaration states: the length of [`POLICIES`] and of every table kept
 /// per policy.
-pub const POLICY_COUNT: usize = 34;
+pub const POLICY_COUNT: usize = 35;
 
 /// Every policy as a reader that names it by its id sees it, in the order of the fields of
 /// [`SessionPolicy`].
@@ -4196,6 +4324,7 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     PolicyEntry::of::<ReliableGapReconnect>(),
     PolicyEntry::of::<EntityLinkRestriction>(),
     PolicyEntry::of::<TargetedQuery>(),
+    PolicyEntry::of::<TargetedPublication>(),
     PolicyEntry::of::<PublisherAdmissionRetry>(),
     PolicyEntry::of::<MultiRouteAtomicTx>(),
     PolicyEntry::of::<EntityTimestampOptIn>(),
@@ -4239,6 +4368,7 @@ const PROFILE_STANDARD: Profile = Profile {
         Statement::new("reliable-gap-reconnect", "off"),
         Statement::new("entity-link-restriction", "off"),
         Statement::new("targeted-query", "off"),
+        Statement::new("targeted-publication", "off"),
         Statement::new("publisher-admission-retry", "off"),
         Statement::new("multi-route-atomic-tx", "off"),
         Statement::new("entity-timestamp-opt-in", "off"),
@@ -4286,6 +4416,7 @@ const PROFILE_FIXED_KEYS: Profile = Profile {
         Statement::new("reliable-gap-reconnect", "off"),
         Statement::new("entity-link-restriction", "off"),
         Statement::new("targeted-query", "off"),
+        Statement::new("targeted-publication", "off"),
         Statement::new("publisher-admission-retry", "off"),
         Statement::new("multi-route-atomic-tx", "off"),
         Statement::new("entity-timestamp-opt-in", "off"),

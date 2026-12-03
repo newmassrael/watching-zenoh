@@ -40,7 +40,9 @@ use crate::prelude::*;
 
 use core::ptr::{addr_of_mut, NonNull};
 use wz_capi_port::Refusal as Declined;
-use wz_capi_port::{DeclPlane, DeclWatchEvent, DeclWatchId, DeclWatchSink};
+use wz_capi_port::{
+    DeclPhase, DeclPlane, DeclWatchEvent, DeclWatchId, DeclWatchKey, DeclWatchSink,
+};
 use wz_platform::os::{self, Mutex};
 use wz_session_core::bounded::{LendRefused, Storage};
 use wz_session_core::caps;
@@ -55,6 +57,7 @@ use wz_session_core::slot_observer::{ObserverSinks, SlotObserverOf};
 
 use super::lock;
 use super::registry::FaceRow;
+use super::KeyStore;
 
 /// The watch events the dispatch of one message makes at most: the one declaration or retraction
 /// a `Declare` applies, which its table tells its observers once, and the end of the peer's
@@ -84,13 +87,24 @@ pub(super) const fn hears(plane: DeclPlane) -> bool {
     }
 }
 
-/// Whether a watch of `watched` is told `kind` of `plane`: a declaration or a retraction of its
-/// own kind, and the end of a peer's initial declarations whatever its kind.
-fn reaches(kind: DeclEventKind, plane: DeclPlane, watched: DeclPlane) -> bool {
+/// Whether `watch` is told `kind` of `plane` on `keyexpr`: a declaration or a retraction of its
+/// own kind on a key its own admits, and the end of a peer's initial declarations whatever its
+/// kind. A retraction is judged by the key its declaration was made on, which the peer's table
+/// names, so a keyed watch is told the retraction of each declaration it was told.
+fn reaches(kind: DeclEventKind, plane: DeclPlane, keyexpr: &str, watch: &Watch) -> bool {
     match kind {
-        DeclEventKind::Declared | DeclEventKind::Undeclared => plane == watched,
+        DeclEventKind::Declared | DeclEventKind::Initial | DeclEventKind::Undeclared => {
+            plane == watch.plane && watched(&watch.key).admits(keyexpr)
+        }
         DeclEventKind::Synced => true,
         DeclEventKind::Lost => false,
+    }
+}
+
+/// The key `key` a watch holds, in the port's words.
+fn watched(key: &Option<RowKey>) -> DeclWatchKey<'_> {
+    DeclWatchKey {
+        keyexpr: key.as_ref().map(|held| &*held.0),
     }
 }
 
@@ -101,9 +115,17 @@ fn port_event(event: DeclEvent<'_>) -> DeclWatchEvent<'_> {
             id: event.id,
             keyexpr: event.keyexpr,
             peer: event.peer,
+            phase: DeclPhase::Live,
+        },
+        DeclEventKind::Initial => DeclWatchEvent::Declared {
+            id: event.id,
+            keyexpr: event.keyexpr,
+            peer: event.peer,
+            phase: DeclPhase::Initial,
         },
         DeclEventKind::Undeclared => DeclWatchEvent::Undeclared {
             id: event.id,
+            keyexpr: event.keyexpr,
             peer: event.peer,
         },
         DeclEventKind::Synced => DeclWatchEvent::Synced { peer: event.peer },
@@ -221,11 +243,50 @@ impl WatchCall {
     }
 }
 
-/// One watch: the kind of entity it is of, what it lost, and whether it is still owed what the
-/// peers held when it was declared.
+/// The key a watch is narrowed to, as the session's store of keys keeps it: a block of the
+/// session's key arena, or of its key budget where the tables take their memory on use. The row
+/// holds a count of it, not its bytes, so a watch costs the session's keys what any key does and
+/// its row stays a few words. Let go of under the session's lock, as every key of the store is:
+/// a watch leaves its row at its undeclare and at the close, both under it.
+#[cfg(not(wz_on_use))]
+type WatchKeyText = KeyRef;
+/// See the form whose tables take their memory at the open.
+#[cfg(wz_on_use)]
+type WatchKeyText = wz_session_core::on_use::HeapKey;
+
+/// A watch's key as its row holds it.
+struct RowKey(WatchKeyText);
+
+// SAFETY: the key's block and its count lie in the session's store of keys, which only a holder of
+// the session's lock touches. A row's key is made, read and let go of only by a holder of that lock
+// (`DeclWatches::add`, the observers a frame's dispatch tells, the catch-up and the deliveries after
+// it, `DeclWatches::undeclare` and `DeclWatches::close`) and is never cloned, so the table moved to,
+// or shared with, another thread never has two threads touch the key at once.
+unsafe impl Send for RowKey {}
+// SAFETY: as `Send`.
+unsafe impl Sync for RowKey {}
+
+/// `text` kept in the session's store of keys, `None` when the store has no room for it.
+fn kept_key(keys: &KeyStore, text: &str) -> Option<RowKey> {
+    #[cfg(not(wz_on_use))]
+    {
+        keys.key(text).ok().map(RowKey)
+    }
+    #[cfg(wz_on_use)]
+    {
+        wz_session_core::bounded::KeyMaker::key(keys, text)
+            .ok()
+            .map(RowKey)
+    }
+}
+
+/// One watch: the kind of entity it is of, the key it is narrowed to, what it lost, and whether it
+/// is still owed what the peers held when it was declared.
 struct Watch {
     id: DeclWatchId,
     plane: DeclPlane,
+    /// The key a declaration must intersect to be told, `None` for every key.
+    key: Option<RowKey>,
     /// The events the round had no room for since the watch was last told, told ahead of its next.
     lost: u64,
     /// Owed what the peers hold, told before any live event, which it is not told meanwhile.
@@ -352,20 +413,29 @@ fn rows_under<const CEILING: usize>(value: Quota) -> Result<usize, LendRefused> 
         })
 }
 
-/// What the peer of `tables` holds of `plane` now, each declaration handed to `each` with its id,
-/// its key and the block of the session's key arena its row keeps the key in. Tokens hold none, as
-/// the port says.
-fn held_of(plane: DeclPlane, tables: &FaceRow, mut each: impl FnMut(u64, &str, Option<&KeyRef>)) {
+/// What the peer of `tables` holds of `plane` now on a key `key` admits, each declaration handed
+/// to `each` with its id, its key and the block of the session's key arena its row keeps the key
+/// in. Tokens hold none, as the port says.
+fn held_of(
+    plane: DeclPlane,
+    key: DeclWatchKey<'_>,
+    tables: &FaceRow,
+    mut each: impl FnMut(u64, &str, Option<&KeyRef>),
+) {
     match plane {
         DeclPlane::Subscribers => {
             for (declared, keyexpr, held) in tables.peer.remote_subscribers.iter_declared_held() {
-                each(declared, keyexpr, held);
+                if key.admits(keyexpr) {
+                    each(declared, keyexpr, held);
+                }
             }
         }
         #[cfg(any(feature = "query", feature = "queryable"))]
         DeclPlane::Queryables => {
             for (declared, keyexpr, held) in tables.peer.remote_queryables.iter_declared_held() {
-                each(declared, keyexpr, held);
+                if key.admits(keyexpr) {
+                    each(declared, keyexpr, held);
+                }
             }
         }
         // Refused before it is told anything ([`hears`]).
@@ -518,6 +588,7 @@ impl Room {
 /// peers of `faces` hand theirs: whether its key fits, `None` past the last one.
 fn nth_held<'f, I>(
     plane: DeclPlane,
+    key: DeclWatchKey<'_>,
     faces: &impl Fn() -> I,
     at: usize,
     told: &mut Told,
@@ -528,9 +599,9 @@ where
     let mut seen: usize = 0;
     let mut found = None;
     for (tables, peer) in faces() {
-        held_of(plane, tables, |id, keyexpr, _| {
+        held_of(plane, key, tables, |id, keyexpr, _| {
             if found.is_none() && seen == at {
-                found = Some(told.set(DeclEventKind::Declared, id, keyexpr, peer));
+                found = Some(told.set(DeclEventKind::Initial, id, keyexpr, peer));
             }
             seen = seen.saturating_add(1);
         });
@@ -550,7 +621,7 @@ fn heard(shared: &Shared, kind: DeclEventKind, plane: DeclPlane, id: u64, keyexp
     let Some(Hearing { peer }) = table.hearing else {
         return;
     };
-    let reached = |watch: &Watch| !watch.catching_up && reaches(kind, plane, watch.plane);
+    let reached = |watch: &Watch| !watch.catching_up && reaches(kind, plane, keyexpr, watch);
     let Table { rows, room, .. } = &mut *table;
     if !rows
         .iter()
@@ -596,14 +667,18 @@ impl DeclWatches {
         Self { shared }
     }
 
-    /// A watch of `plane` told through `sink` from now on, owed first what the peers hold now
-    /// ([`Self::owes`]): its id. The observers of `plane` are installed in `app` with the
-    /// first watch of that kind. Refused, with `sink` handed back for the caller to let go of with
+    /// A watch of `plane` on a key `key` admits told through `sink` from now on, owed first what
+    /// the peers hold now ([`Self::owes`]): its id. The observers of `plane` are installed in
+    /// `app` with the first watch of that kind. Refused, with `sink` handed back for the caller to let go of with
     /// no lock held, by [`Declined::TableFull`] when the session holds as many watches as its limit
     /// admits (a row a call of an undeclared watch is still owed on counts as held) or the
     /// application layer's list of observers is at its bound, by [`Declined::NotBuilt`] for a kind
-    /// the build does not hear, and by [`Declined::NoEntityId`] once every id was handed out;
-    /// nothing is installed then.
+    /// the build does not hear or for a keyed watch of tokens, whose retractions name no key (the
+    /// liveliness plane keeps no table of a peer's tokens), by [`Declined::KeyTooLong`] for a key
+    /// past the bytes of any the session holds, by [`Declined::TableFull`] too when `keys`, the
+    /// session's store of keys the watch's key is kept in, has no room for it, and by
+    /// [`Declined::NoEntityId`] once every id was handed out; nothing is installed then. The
+    /// caller holds the session's lock, which guards `keys`.
     ///
     /// Whatever storage `P` the application's tables have: the session's registry holds them in
     /// rows its arena lent, while the lists of observers are the build's profile's in every
@@ -617,8 +692,19 @@ impl DeclWatches {
         &self,
         app: &mut SlotObserverOf<K, P, M>,
         plane: DeclPlane,
+        key: DeclWatchKey<'_>,
+        keys: &KeyStore,
         sink: DeclWatchSink,
     ) -> Result<DeclWatchId, (Declined, DeclWatchSink)> {
+        if key.keyexpr.is_some() && plane == DeclPlane::Tokens {
+            return Err((Declined::NotBuilt, sink));
+        }
+        if key
+            .keyexpr
+            .is_some_and(|keyexpr| keyexpr.len() > caps::MAX_KEYEXPR_BYTES)
+        {
+            return Err((Declined::KeyTooLong, sink));
+        }
         let mut table = lock(&self.shared.table);
         let Table {
             rows,
@@ -632,6 +718,14 @@ impl DeclWatches {
         };
         let Some(id) = next_id.checked_add(1) else {
             return Err((Declined::NoEntityId, sink));
+        };
+        // Taken before the observers are installed, so a store with no room installs nothing.
+        let key = match key.keyexpr {
+            None => None,
+            Some(text) => match kept_key(keys, text) {
+                Some(kept) => Some(kept),
+                None => return Err((Declined::TableFull, sink)),
+            },
         };
         let observers = observers.of(plane);
         if observers.is_none() {
@@ -648,6 +742,7 @@ impl DeclWatches {
         free.watch = Some(Watch {
             id,
             plane,
+            key,
             lost: 0,
             catching_up: true,
             told: 0,
@@ -694,14 +789,14 @@ impl DeclWatches {
         let mut table = lock(&self.shared.table);
         let Table { rows, room, .. } = &mut *table;
         while let Some(heard) = room.first() {
-            let (kind, plane) = (heard.told.kind, heard.plane);
+            let (kind, plane, keyexpr) = (heard.told.kind, heard.plane, heard.told.event().keyexpr);
             let reached = rows
                 .iter()
                 .enumerate()
                 .skip(room.row)
                 .find(|(_, row)| {
                     row.watch.as_ref().is_some_and(|watch| {
-                        !watch.catching_up && reaches(kind, plane, watch.plane)
+                        !watch.catching_up && reaches(kind, plane, keyexpr, watch)
                     })
                 })
                 .map(|(at, row)| (at, &row.cell));
@@ -724,7 +819,9 @@ impl DeclWatches {
             let Some(watch) = watch.as_mut().filter(|watch| watch.catching_up) else {
                 continue;
             };
-            while let Some(fits) = nth_held(watch.plane, &faces, watch.told, told) {
+            while let Some(fits) =
+                nth_held(watch.plane, watched(&watch.key), &faces, watch.told, told)
+            {
                 watch.told = watch.told.saturating_add(1);
                 if fits {
                     return Some(WatchCall::begun(cell));
@@ -847,6 +944,19 @@ impl DeclSink for WatchObserver {
 }
 
 impl UndeclSink for WatchObserver {
+    // A retraction of a subscriber or a queryable names the key its declaration was made on, which
+    // a keyed watch is judged by and the event carries.
+    fn on_undeclared_of(&mut self, undecl: &dyn DeclView) {
+        heard(
+            &self.shared,
+            DeclEventKind::Undeclared,
+            self.plane,
+            undecl.id(),
+            undecl.keyexpr(),
+        );
+    }
+
+    // A token's retraction, of which the liveliness plane keeps no table: no key.
     fn on_undeclared(&mut self, id: u64) {
         heard(&self.shared, DeclEventKind::Undeclared, self.plane, id, "");
     }
@@ -966,6 +1076,29 @@ fn uninstall<
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// A store of keys for the watches' keys, of the form the build's tables take: a key arena of
+    /// its own where they take their memory at the open, and a budget's handle with room for a
+    /// watch's key where they take it on use.
+    #[cfg(not(wz_on_use))]
+    fn keys() -> KeyStore {
+        let bytes = wz_session_core::key_arena::KeySpace::span_bytes(256).expect("a small arena");
+        crate::arena::leaked_arena(bytes)
+            .lend_keys(256, SessionLimits::defaults().max_keyexpr_bytes_held())
+            .expect("the arena holds the key arena")
+    }
+
+    /// See the form whose tables take their memory at the open.
+    #[cfg(wz_on_use)]
+    fn keys() -> KeyStore {
+        let budget = alloc::boxed::Box::leak(alloc::boxed::Box::new(
+            wz_session_core::on_use::KeyBudget::new(
+                256,
+                SessionLimits::defaults().max_keyexpr_bytes_held(),
+            ),
+        ));
+        // SAFETY: the budget is leaked: it neither moves nor is let go of while any key lives.
+        unsafe { budget.keys() }
+    }
     use wz_session_core::decl_sink::BorrowedDecl;
 
     use super::super::registry::CoopSinks;
@@ -1030,7 +1163,22 @@ mod tests {
         plane: DeclPlane,
         sink: DeclWatchSink,
     ) -> DeclWatchId {
-        let id = match watches.add(app, plane, sink) {
+        added_on(watches, app, plane, DeclWatchKey::default(), sink)
+    }
+
+    /// Watch `plane` on `key` through `sink` in a table with room for it, caught up on no face.
+    fn added_on<
+        K: ObserverSinks<Declared = WatchObserver, Undeclared = WatchObserver>,
+        P: Storage,
+        M: MatchingReport,
+    >(
+        watches: &DeclWatches,
+        app: &mut SlotObserverOf<K, P, M>,
+        plane: DeclPlane,
+        key: DeclWatchKey<'_>,
+        sink: DeclWatchSink,
+    ) -> DeclWatchId {
+        let id = match watches.add(app, plane, key, &keys(), sink) {
             Ok(id) => id,
             Err((refused, _)) => panic!("a table with room refused the watch: {refused:?}"),
         };
@@ -1050,6 +1198,103 @@ mod tests {
     /// The undeclaration of `id` of a subscriber, told as an observer is told it.
     fn undeclared(watches: &DeclWatches, id: u64) {
         observer(DeclPlane::Subscribers, &watches.shared).on_undeclared(id);
+    }
+
+    /// The undeclaration of the subscriber `id` declared on `keyexpr`, told as the peer's table
+    /// of subscribers tells it.
+    fn retracted(watches: &DeclWatches, id: u64, keyexpr: &str) {
+        observer(DeclPlane::Subscribers, &watches.shared).on_undeclared_of(&BorrowedDecl {
+            id,
+            keyexpr,
+            held: None,
+        });
+    }
+
+    /// The events a keyed watch and a watch of every key beside it are told of a declaration and
+    /// its retraction on `keyexpr`, printed.
+    fn told_of(id: u64, keyexpr: &str) -> [String; 2] {
+        [
+            printed(DeclWatchEvent::Declared {
+                id,
+                keyexpr,
+                peer: None,
+                phase: DeclPhase::Live,
+            }),
+            printed(DeclWatchEvent::Undeclared {
+                id,
+                keyexpr,
+                peer: None,
+            }),
+        ]
+    }
+
+    /// A watch narrowed to a key is told a declaration and its retraction on a key that intersects
+    /// its own, the retraction judged by the key the peer's table names, and none of another key;
+    /// a watch of every key beside it is told both. Turned red by a key not judged, or a
+    /// retraction told with no key.
+    #[test]
+    fn a_keyed_watch_is_told_only_what_intersects_its_key_for_the_read() {
+        let watches = watches_of(caps::MAX_DECL_WATCHES);
+        let mut app = SlotObserver::new();
+        let (keyed, keyed_log) = recording();
+        let (every, every_log) = recording();
+        let narrowed = DeclWatchKey {
+            keyexpr: Some("demo/k/*"),
+        };
+        added_on(&watches, &mut app, DeclPlane::Subscribers, narrowed, keyed);
+        added(&watches, &mut app, DeclPlane::Subscribers, every);
+        for (id, keyexpr) in [(1, "demo/k/a"), (2, "other/a")] {
+            watches.hear_link(|| None);
+            declared(&watches, DeclPlane::Subscribers, id, keyexpr);
+            retracted(&watches, id, keyexpr);
+            watches.heard_all();
+            hand_all(&watches);
+        }
+        assert_eq!(*lock(&keyed_log), told_of(1, "demo/k/a"));
+        let every_told: Vec<String> = told_of(1, "demo/k/a")
+            .into_iter()
+            .chain(told_of(2, "other/a"))
+            .collect();
+        assert_eq!(*lock(&every_log), every_told);
+    }
+
+    /// A keyed watch of tokens is refused by name and a key past the session's bytes as too
+    /// long, each sink handed back and nothing installed; a watch of tokens with no key is taken.
+    /// Turned red by a keyed token watch taken, which no retraction could reach.
+    #[cfg(feature = "liveliness")]
+    #[test]
+    fn a_keyed_watch_is_refused_where_no_retraction_is_keyed() {
+        let watches = watches_of(caps::MAX_DECL_WATCHES);
+        let mut app = SlotObserver::new();
+        let (sink, _) = recording();
+        let keyed = DeclWatchKey {
+            keyexpr: Some("demo/**"),
+        };
+        let Err((refused, sink)) = watches.add(&mut app, DeclPlane::Tokens, keyed, &keys(), sink)
+        else {
+            panic!("a keyed watch of tokens was taken");
+        };
+        assert_eq!(refused, Declined::NotBuilt);
+        let too_long = "a".repeat(caps::MAX_KEYEXPR_BYTES + 1);
+        let long = DeclWatchKey {
+            keyexpr: Some(&too_long),
+        };
+        let Err((refused, sink)) =
+            watches.add(&mut app, DeclPlane::Subscribers, long, &keys(), sink)
+        else {
+            panic!("a key past the session's bytes was taken");
+        };
+        assert_eq!(refused, Declined::KeyTooLong);
+        assert!(!watches.owes(), "nothing installed");
+        assert!(watches
+            .add(
+                &mut app,
+                DeclPlane::Tokens,
+                DeclWatchKey::default(),
+                &keys(),
+                sink
+            )
+            .is_ok());
     }
 
     /// A sink is out of its cell for its call: a watch undeclared then hands the undeclare no
@@ -1117,11 +1362,15 @@ mod tests {
         );
     }
 
-    /// The watches keep no key of their own: a row is a few words, and the key of an event lies
-    /// in the round.
+    /// The watches keep no key's bytes of their own: a row is a few words and the count of the
+    /// block its key lies in, which the session's store of keys holds, and the key of an event
+    /// lies in the round. Turned red by a row that copies a key into itself.
     #[test]
     fn a_watch_row_holds_no_key() {
-        assert!(core::mem::size_of::<Row>() <= 6 * core::mem::size_of::<u64>());
+        assert!(
+            core::mem::size_of::<Row>()
+                <= 6 * core::mem::size_of::<u64>() + core::mem::size_of::<Option<RowKey>>()
+        );
     }
 
     /// Tokens are heard with the liveliness plane only, and queryables with a querier or a
@@ -1145,7 +1394,13 @@ mod tests {
         let mut app = SlotObserver::new();
         let (sink, log) = recording();
         assert!(matches!(
-            watches.add(&mut app, DeclPlane::Queryables, sink),
+            watches.add(
+                &mut app,
+                DeclPlane::Queryables,
+                DeclWatchKey::default(),
+                &keys(),
+                sink
+            ),
             Err((Declined::NotBuilt, _))
         ));
         assert_eq!(Arc::strong_count(&log), 1, "the refused sink is let go of");
@@ -1168,8 +1423,13 @@ mod tests {
         let (first, _first_log) = recording();
         let id = added(&watches, &mut app, DeclPlane::Subscribers, first);
         let (second, log) = recording();
-        let Err((refused, handed_back)) = watches.add(&mut app, DeclPlane::Subscribers, second)
-        else {
+        let Err((refused, handed_back)) = watches.add(
+            &mut app,
+            DeclPlane::Subscribers,
+            DeclWatchKey::default(),
+            &keys(),
+            second,
+        ) else {
             panic!("the session's one row is taken");
         };
         assert_eq!(refused, Declined::TableFull);
@@ -1202,8 +1462,13 @@ mod tests {
         let mut app = SlotObserver::new();
         lock(&watches.shared.table).next_id = DeclWatchId::MAX;
         let (sink, log) = recording();
-        let Err((refused, handed_back)) = watches.add(&mut app, DeclPlane::Subscribers, sink)
-        else {
+        let Err((refused, handed_back)) = watches.add(
+            &mut app,
+            DeclPlane::Subscribers,
+            DeclWatchKey::default(),
+            &keys(),
+            sink,
+        ) else {
             panic!("every id was handed out");
         };
         assert_eq!(refused, Declined::NoEntityId);
@@ -1278,6 +1543,7 @@ mod tests {
             id: 4,
             keyexpr: "demo/s",
             peer: expected_peer,
+            phase: DeclPhase::Live,
         })];
         assert_eq!(*lock(&first_log), told);
         assert_eq!(*lock(&second_log), told);
@@ -1313,7 +1579,13 @@ mod tests {
         let mut app = SlotObserver::new();
         let (sink, log) = recording();
         added(&watches, &mut app, DeclPlane::Subscribers, sink);
-        let undeclared_as = |id| printed(DeclWatchEvent::Undeclared { id, peer: None });
+        let undeclared_as = |id| {
+            printed(DeclWatchEvent::Undeclared {
+                id,
+                keyexpr: "",
+                peer: None,
+            })
+        };
         let past = u64::try_from(HEARD_EVENTS.saturating_add(1)).expect("a small count");
         watches.hear_link(|| None);
         for id in 1..=past {
@@ -1367,7 +1639,15 @@ mod tests {
         call.hand(told.event());
         let (late, late_log) = recording();
         assert!(
-            watches.add(&mut app, DeclPlane::Subscribers, late).is_ok(),
+            watches
+                .add(
+                    &mut app,
+                    DeclPlane::Subscribers,
+                    DeclWatchKey::default(),
+                    &keys(),
+                    late
+                )
+                .is_ok(),
             "a room handed out refuses no watch"
         );
         call.end();
@@ -1382,7 +1662,13 @@ mod tests {
         undeclared(&watches, 3);
         watches.heard_all();
         assert_eq!(hand_all(&watches), 2);
-        let undeclared_as = |id| printed(DeclWatchEvent::Undeclared { id, peer: None });
+        let undeclared_as = |id| {
+            printed(DeclWatchEvent::Undeclared {
+                id,
+                keyexpr: "",
+                peer: None,
+            })
+        };
         assert_eq!(
             *lock(&first_log),
             [undeclared_as(1), undeclared_as(2), undeclared_as(3)]

@@ -278,7 +278,9 @@ jobs:
           draft: true
           prerelease: ${{ contains(github.event.inputs.tag || github.ref_name, '-mvp') || contains(github.event.inputs.tag || github.ref_name, '-rc') || contains(github.event.inputs.tag || github.ref_name, '-beta') || contains(github.event.inputs.tag || github.ref_name, '-alpha') }}
 
-  # The Windows packages of the pico C ABI library, one matrix row per width, made and tested by the
+  # The Windows packages of the pico C ABI library, one matrix row per width and threading arm (the
+  # release library of zenoh-pico's multi-threaded arm and of its single-threaded one, each a package
+  # of its own: pico_windows_package.py RELEASE_PROFILES), made and tested by the
   # composite action the Platform workflow's `package-windows` job runs, so a release ships the
   # package that job tests. The DLL is the C library without `std` (`os-host`, whose allocations
   # after open the units of docs/c-abi-no-heap-pools.md take away), in the one library, which is the
@@ -289,7 +291,7 @@ jobs:
   # waits on the longer of the two and not on their sum. No Rust cache, for the reasons the release
   # job and the Platform job each give.
   windows-packages:
-    name: pico library package ${{ matrix.arch }} ${{ matrix.form }} (windows-latest)
+    name: pico library package ${{ matrix.arch }} ${{ matrix.form }} ${{ matrix.arm }} (windows-latest)
     runs-on: windows-latest
     timeout-minutes: 120
     permissions:
@@ -299,6 +301,7 @@ jobs:
       matrix:
         arch: [x64, x86]
         form: [single]
+        arm: [multi-thread, single-thread]
     steps:
       # Git for Windows keeps the 260-character path limit unless told otherwise, and the SCE
       # submodule holds file names past it (docs/adr/0170-... is 214 characters), so the
@@ -321,11 +324,12 @@ jobs:
         with:
           arch: ${{ matrix.arch }}
           form: ${{ matrix.form }}
+          arm: ${{ matrix.arm }}
 
       - name: Upload the package
         uses: actions/upload-artifact@v4
         with:
-          name: pico-windows-package-${{ matrix.arch }}-${{ matrix.form }}
+          name: pico-windows-package-${{ matrix.arch }}-${{ matrix.form }}-${{ matrix.arm }}
           path: |
             ${{ steps.package.outputs.directory }}/*.zip
             ${{ steps.package.outputs.directory }}/*.zip.sha256
@@ -337,7 +341,7 @@ jobs:
       - name: Upload the symbols kept apart
         uses: actions/upload-artifact@v4
         with:
-          name: pico-windows-symbols-${{ matrix.arch }}-${{ matrix.form }}
+          name: pico-windows-symbols-${{ matrix.arch }}-${{ matrix.form }}-${{ matrix.arm }}
           path: |
             ${{ steps.package.outputs.symbols }}/*.zip
             ${{ steps.package.outputs.symbols }}/*.zip.sha256
@@ -346,9 +350,10 @@ jobs:
 
   # The packages attached to the release the release job made (a draft), after the checks a
   # recipient can repeat: `pico_windows_package.py --release` holds the downloaded set to this tag
-  # and its commit (one package of every width in the form a release carries, each matching its
-  # `.zip.sha256` and its manifest, built from the tag's commit with no uncommitted change, all of the
-  # version the tag names) and writes SHA256SUMS; a finding fails the job before anything is
+  # and its commit (one package of every threading arm and width in the form a release carries,
+  # each matching its `.zip.sha256` and its manifest, built from the tag's commit with no
+  # uncommitted change, all of the version the tag names) and writes SHA256SUMS; a finding fails
+  # the job before anything is
   # attached. `--clobber` lets a re-run replace the assets of the same names.
   windows-packages-attach:
     name: attach the pico library packages to the release

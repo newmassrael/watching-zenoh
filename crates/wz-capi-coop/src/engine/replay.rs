@@ -56,9 +56,9 @@ use super::link_sets;
 use super::CoopLinks;
 use super::LinkActions;
 use super::{DynSink, SinkOf};
-use wz_runtime_coop::faces::FacePlaces;
 #[cfg(feature = "declaration-refusal-excludes")]
 use wz_runtime_coop::faces::FaceWire;
+use wz_runtime_coop::faces::{FacePlaces, FaceRecord};
 use wz_runtime_coop::ClockSource;
 #[cfg(feature = "group")]
 use wz_session_core::declare_form::GroupDeclaration;
@@ -224,6 +224,10 @@ pub(super) struct Replay {
     /// gone with the link. A replay begun again over the same link (a redeclaration) keeps it.
     #[cfg(wz_initial_final)]
     initial_final: bool,
+    /// Whether the last turn's send was refused and the replay waits to try it again: what holds
+    /// back the declarations still owed over this link (`Self::held_back`).
+    #[cfg(all(feature = "link-sets", feature = "liveliness"))]
+    held_back: bool,
     /// Whether the destination refused a change and left the view: no later change reaches it, and
     /// its link is ended, so its return is a join whose transfer repairs what it missed. Set only
     /// where a refusal excludes (`declaration-refusal-excludes`); gone with the link.
@@ -243,6 +247,8 @@ impl Replay {
             lap_owed: false,
             #[cfg(wz_initial_final)]
             initial_final: false,
+            #[cfg(all(feature = "link-sets", feature = "liveliness"))]
+            held_back: false,
             #[cfg(feature = "declaration-refusal-excludes")]
             excluded: false,
         }
@@ -365,6 +371,10 @@ impl Replay {
         self.cursor = ReplayCursor::begin(owed);
         self.next_turn_ms = now_ms;
         self.last_progress_ms = now_ms;
+        #[cfg(all(feature = "link-sets", feature = "liveliness"))]
+        {
+            self.held_back = false;
+        }
         #[cfg(wz_plans)]
         {
             self.planned_ms = None;
@@ -387,6 +397,10 @@ impl Replay {
         pacing: Option<ReplayPacing>,
     ) -> TurnEnd {
         self.cursor = cursor;
+        #[cfg(all(feature = "link-sets", feature = "liveliness"))]
+        {
+            self.held_back = refused && !cursor.finished();
+        }
         if told {
             self.last_progress_ms = now_ms;
         }
@@ -467,6 +481,10 @@ impl Replay {
     pub(super) fn discard(&mut self) {
         self.cursor = ReplayCursor::idle();
         self.lap_owed = false;
+        #[cfg(all(feature = "link-sets", feature = "liveliness"))]
+        {
+            self.held_back = false;
+        }
         #[cfg(wz_plans)]
         {
             self.planned_ms = None;
@@ -485,6 +503,22 @@ impl Replay {
     /// reaches no pace, whose replay is one lap made when the link comes up.
     pub(super) fn finished(&self) -> bool {
         !ReplayPacing::REACHABLE || self.cursor.finished()
+    }
+
+    /// Whether the peer of the link this replay tells, while it is up, was told the declaration at
+    /// `place` of the replay's order (`Core::place_of`): once the one lap of a build that reaches no
+    /// pace is made, and once the cursor is past the place; a live declaration made behind the
+    /// cursor is told at once, and one ahead of it in its turn (`ReplayCursor::inserted`).
+    #[cfg(all(feature = "link-sets", feature = "liveliness"))]
+    pub(super) fn has_told(&self, place: usize) -> bool {
+        !self.lap_owed && (self.cursor.finished() || place < self.cursor.next())
+    }
+
+    /// Whether what is still owed over this link waits on a turn the link refused, which the
+    /// pace tries again: no longer once a turn is taken or the link is gone.
+    #[cfg(all(feature = "link-sets", feature = "liveliness"))]
+    pub(super) fn held_back(&self) -> bool {
+        self.held_back
     }
 
     /// When the next turn is due, while a replay is owed: never, in a build that reaches no pace.
@@ -685,11 +719,53 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         failed
     }
 
+    /// Tell the peer of each face that is up, that the links of the declaration `declared` names
+    /// admit and whose replay is past it, the declaration again, through `legs`: how many links
+    /// took it. A face whose replay has not reached it is told it by the replay, and not counted;
+    /// no replay moves, the declaration standing where it stood. Refused for a row that no longer
+    /// stands.
+    pub(super) fn reannounce(
+        &mut self,
+        declared: DeclaredRow,
+        legs: &mut Legs<'_, C, L>,
+    ) -> Result<usize, wz_capi_port::RedeclareRefusal> {
+        if super::tables(&self.session.app)
+            .entity_of(declared)
+            .is_none()
+        {
+            return Err(wz_capi_port::RedeclareRefusal::Undeclared);
+        }
+        let place = self.place_of(declared);
+        let tables = super::tables(&self.session.app);
+        let links = tables.links_of(declared);
+        let Some(value) =
+            declared_value(tables, declared, None).filter(|value| !matches!(value, Delta::Unnamed))
+        else {
+            return Ok(0);
+        };
+        let faces = self
+            .engine
+            .transport
+            .links
+            .places_mut(&mut self.session.faces);
+        let mut entry = None;
+        Ok(faces
+            .placed()
+            .filter(|(at, held)| {
+                held.face.up(held.row).is_some_and(|wire| {
+                    emits_now(held.face, held.row, place, links)
+                        && legs.tell(*at, wire, Some(declared), &value, &mut entry) == Some(true)
+                })
+            })
+            .count())
+    }
+
     /// The write filter whose place among the Interests was `rank`, read while it stood, went,
     /// with `interest`, the Interest it held last, and `asked_groups`, the id it asked the groups
-    /// by: tell each face whose peer was asked it, and each group asked it, its Final through
-    /// `legs`, and move every face's replay past the place ([`Self::retract`]), which a filter
-    /// that asked nothing held too. Nothing when `rank` is `None`.
+    /// by, told through the faces `links` (its set, read while it stood) admits: tell each face
+    /// whose peer was asked it, and each group asked it, its Final through `legs`, and move every
+    /// face's replay past the place ([`Self::retract`]), which a filter that asked nothing held
+    /// too. Nothing when `rank` is `None`.
     // Out of line: the filter's and the listener's undeclarations end their Interest alike.
     #[inline(never)]
     pub(super) fn end_interest(
@@ -697,6 +773,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         interest: Option<EntityId>,
         asked_groups: Option<EntityId>,
         rank: Option<usize>,
+        links: RowLinks,
         legs: &mut Legs<'_, C, L>,
     ) {
         let Some(at) = rank else {
@@ -716,7 +793,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             let _ = asked_groups;
             interest.map(|id| Delta::InterestEnds { id: u64::from(id) })
         };
-        self.retract(place, ends, RowLinks::ANY, legs);
+        self.retract(place, ends, links, legs);
     }
 
     /// The declaration that lay at `place` in the replay's order was removed: tell `gone`, its
@@ -1958,6 +2035,27 @@ impl Told {
     }
 }
 
+/// Whether the replay of `face` is past the declaration at `place`, so its link is told it now:
+/// in a build that reaches no pace, once the lap its link came up with ran. A face the
+/// declaration's links (`links`) do not admit is told nothing of it, now or in its replay. The
+/// cursor is read as a declaration inserted at `place` would move it, which for one standing
+/// there is whether the replay already passed it.
+fn emits_now<C: ClockSource + 'static, L: CoopLinks + 'static>(
+    face: &Face<C, L>,
+    row: &super::registry::RowHold,
+    place: usize,
+    links: RowLinks,
+) -> bool {
+    if !links.admits(link_sets::face_link(row)) {
+        return false;
+    }
+    if !ReplayPacing::REACHABLE {
+        return !face.replay.lap_owed;
+    }
+    let mut cursor = face.replay.cursor;
+    cursor.inserted(place) == Insertion::EmitNow
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2495,6 +2593,39 @@ mod tests {
             replay.settle(cursor, false, true, u64::MAX, patient),
             TurnEnd::Kept
         );
+    }
+
+    /// A peer is told the places its replay's cursor is past, and all of them once it is finished;
+    /// a refused turn holds back what is owed until a turn is taken. Turned red by a place counted
+    /// told before its turn (`Replay::has_told`), or a refusal still held after a turn the link
+    /// took (`Replay::settle`).
+    #[cfg(all(feature = "link-sets", feature = "liveliness"))]
+    #[test]
+    fn a_place_is_told_once_the_cursor_is_past_it_and_a_refusal_holds_the_rest_back() {
+        // A build that reaches no pace tells the whole sequence in one lap.
+        if !ReplayPacing::REACHABLE {
+            return;
+        }
+        let pace = pace_answering(3, 0);
+        let mut replay = Replay::idle();
+        assert!(replay.has_told(0), "an idle replay owes nothing");
+        replay.begin(4, 0);
+        assert!(!replay.has_told(0), "nothing is told before the first turn");
+        let mut cursor = replay.cursor;
+        let _ = cursor.turn(2);
+        assert_eq!(replay.settle(cursor, true, false, 0, pace), TurnEnd::Kept);
+        assert!(replay.has_told(1) && !replay.has_told(2));
+        assert!(!replay.held_back());
+        let cursor = refused_at_once(&replay, 2);
+        assert_eq!(replay.settle(cursor, false, true, 10, pace), TurnEnd::Kept);
+        assert!(replay.held_back(), "the refused turn holds the rest back");
+        assert!(!replay.has_told(2), "the refused place is still owed");
+        let mut cursor = replay.cursor;
+        let _ = cursor.turn(usize::MAX);
+        assert_eq!(replay.settle(cursor, true, false, 20, pace), TurnEnd::Kept);
+        assert!(replay.has_told(3) && !replay.held_back());
+        replay.discard();
+        assert!(!replay.held_back());
     }
 
     /// A turn the link took whole waits the interval when more is owed and nothing when all is

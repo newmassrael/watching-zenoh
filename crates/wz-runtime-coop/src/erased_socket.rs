@@ -52,12 +52,16 @@ pub enum Flow {
 pub struct SocketFault {
     /// The cause of the link's loss, when the failure ends it.
     pub lost: Option<LostCause>,
+    /// A datagram socket's send that lost that datagram alone, for want of room the socket has
+    /// again later (`DatagramSocket::lost_datagram`); a stream's failure never is.
+    pub no_room: bool,
 }
 
 impl SocketFault {
     /// A call of the other flow's, which no socket of this one answers: the link ends.
     pub const WRONG_FLOW: Self = Self {
         lost: Some(LostCause::OsError(0)),
+        no_room: false,
     };
 
     /// What a link that ends for this failure lost its link for: the cause the socket named, or
@@ -503,6 +507,7 @@ unsafe fn drop_socket<S>(place: &mut SocketPlace) {
 fn stream_fault<S: StreamSocket>(error: S::Error) -> SocketFault {
     SocketFault {
         lost: Some(S::lost_cause_of(&error)),
+        no_room: false,
     }
 }
 
@@ -511,6 +516,7 @@ fn stream_fault<S: StreamSocket>(error: S::Error) -> SocketFault {
 fn datagram_fault<S: DatagramSocket>(error: S::Error) -> SocketFault {
     SocketFault {
         lost: S::lost_cause_of(&error),
+        no_room: S::lost_datagram(&error),
     }
 }
 
