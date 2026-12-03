@@ -3222,14 +3222,33 @@ def selftest() -> int:
     # The budgets the owner approved on 2026-11-28 (docs/c-abi-migration/arch-win-ext.md section 7,
     # docs/upstream-parity.md D9 rule 10), in bytes a door adds over the library without it, x64 and
     # x86, and switch-doors' of 2026-12-01 (its reading on the owner's Windows host and the gate's
-    # tolerance beside it); the other doors have none approved yet. A budget moves only by the
-    # owner's ruling.
+    # tolerance beside it); every other door's is the owner's rule of 2026-12-03 (W04 of
+    # docs/release-proof-pico-windows.md): its reading on pc3-win at e184d6f6de, the bytes it adds
+    # over the like-for-like library of that width, times 1.025 and rounded up. A budget moves only
+    # by the owner's ruling.
     approved = {
         "app-transport": (24_000, 23_000), "config-policy": (12_000, 11_000),
         "config-document": (22_000, 20_000), "device-requires": (4_000, 4_000),
         "shared-key-ids": (11_000, 10_000), "time-base": (5_000, 5_000),
         "remote-declaration-watch": (7_000, 7_000), "e2e-supervision": (8_000, 8_000),
         "switch-doors": (9_086, 11_357),
+        "callbacks-refused": (58, 54), "clock-source": (7_922, 8_057), "config-drive": (66, 78),
+        "conformance-digest": (132, 128), "declarations-synced-event": (15_851, 14_437),
+        "e2e-receiver": (77_445, 67_814), "e2e-sender": (81_135, 70_516),
+        "e2e-sender-demux": (80_078, 70_926), "encoding-parts": (230, 197),
+        "event-ring": (2_046, 1_968), "get-options": (1_612, 1_202), "get-to-peer": (2_481, 2_506),
+        "instance-key": (106_650, 95_067), "key-set-closed": (4_232, 4_592),
+        "link-event-cause": (1_476, 1_251), "link-facts": (4_605, 4_551),
+        "link-peer": (2_776, 2_862), "link-settings": (5_732, 5_294), "locality-check": (115, 111),
+        "message-catalog": (129_593, 111_615), "message-payload": (249_141, 220_310),
+        "object-pool": (5_720, 5_068), "object-pool-region": (7_352, 6_565),
+        "open-declared": (1_985, 1_866), "placed-channels": (6_692, 5_335), "proto-text": (0, 0),
+        "publication-options": (10_054, 9_107), "publisher-settings": (1_837, 1_419),
+        "redeclare": (1_612, 1_276), "replay-cache": (170_856, 156_666),
+        "resource-snapshot": (22_464, 35_174), "segment-sender": (56_371, 46_367),
+        "session-memory": (5_962, 5_544), "session-step": (3_736, 3_600),
+        "supervision": (4_109, 4_416), "tls-mbedtls": (250_424, 193_771),
+        "token-state": (9_529, 10_505),
     }
     expect("each door's committed row states the budget the owner approved for its width, or none",
            set(approved) <= set(RELEASE_DOORS)
