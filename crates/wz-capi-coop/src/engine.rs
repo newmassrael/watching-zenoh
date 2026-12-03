@@ -6267,13 +6267,28 @@ fn get_key_on_link<C: ClockSource + 'static, D: ?Sized + DynSink, U>(
     abi: (ExprId, Option<&str>),
     f: impl FnOnce(ExprId, Option<&str>) -> U,
 ) -> U {
-    match wz_capi_port::wire_on_link(actions.key_wire_on_link(keyexpr)) {
-        Some(made) if made.is_literal() => f(0, Some(keyexpr)),
-        Some(made) => {
-            let (mapping_id, suffix) = made.names_in(keyexpr);
-            f(mapping_id, suffix)
-        }
-        None => f(abi.0, abi.1),
+    let (mapping_id, suffix) = get_names_on_link(actions, keyexpr, abi);
+    f(mapping_id, suffix)
+}
+
+/// The id and the rest a get's key `keyexpr` goes by on the link of `actions`, `abi` for a link
+/// of the declared form. Out of line, as each key-wire choice is: the gets that name a key on a
+/// link call this one body, not each a copy of the choice.
+#[cfg(all(feature = "shared-key-ids", feature = "query"))]
+#[inline(never)]
+fn get_names_on_link<'k, C: ClockSource + 'static, D: ?Sized + DynSink>(
+    actions: &LinkActions<C, D>,
+    keyexpr: &'k str,
+    abi: (ExprId, Option<&'k str>),
+) -> (ExprId, Option<&'k str>) {
+    use wz_session_core::shared_key_ids::KeyWire;
+    // Read from the choice itself, not from the wire key `wz_capi_port::wire_on_link` makes of
+    // it, whose names borrow that key: the rest the choice gives is the tail of `keyexpr` the
+    // wire key would cut, and a rest of none is the entry naming the whole key.
+    match actions.key_wire_on_link(keyexpr) {
+        KeyWire::Declared => abi,
+        KeyWire::Literal | KeyWire::Shared { id: 0, .. } => (0, Some(keyexpr)),
+        KeyWire::Shared { id, suffix } => (id, suffix.filter(|rest| !rest.is_empty())),
     }
 }
 
@@ -6371,6 +6386,7 @@ fn lend_actions<C: ClockSource + 'static, D: ?Sized + DynSink, U: Send>(
 /// subscriber's Interest names its key by the ABI's form still, beside a get
 /// (`get_key_on_link`).
 #[cfg(all(feature = "shared-key-ids", feature = "liveliness"))]
+#[inline(never)]
 fn on_link<'w, C: ClockSource + 'static, D: ?Sized + DynSink>(
     actions: &LinkActions<C, D>,
     keyexpr: &str,
@@ -6385,6 +6401,7 @@ fn on_link<'w, C: ClockSource + 'static, D: ?Sized + DynSink>(
 /// `key` as the link of `actions` names it: the link's key-wire form decides, and the declared
 /// form keeps `key` as the session names it (`shared-key-ids`).
 #[cfg(feature = "shared-key-ids")]
+#[inline(never)]
 fn key_on_link<'k, C: ClockSource + 'static, D: ?Sized + DynSink>(
     actions: &LinkActions<C, D>,
     key: NamedKey<'k>,
@@ -6418,6 +6435,7 @@ fn on_link<'w, C: ClockSource + 'static, D: ?Sized + DynSink>(
 /// declaration; `None` for a link of the declared form, which names it as the Interest's row does
 /// (`shared-key-ids`).
 #[cfg(feature = "shared-key-ids")]
+#[inline(never)]
 fn interest_on_link<C: ClockSource + 'static, D: ?Sized + DynSink>(
     actions: &LinkActions<C, D>,
     keyexpr: &str,
