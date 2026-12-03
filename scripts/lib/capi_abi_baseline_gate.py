@@ -76,6 +76,22 @@ The change is recorded in the baseline's changes as {"erratum": ERRATUM, "functi
 reason, and "types": [...] when types left with the functions. Any other break of a frozen baseline
 is refused as before.
 
+## Header rules (design section 9)
+
+--check also holds the shipped headers to four rules, on every arm and target, and fails on each
+finding, which names the arms and targets it holds on:
+  1. a struct with a struct_size member has it first, at offset 0, as a size_t;
+  2. a zext_ struct or union has no implicit padding, between members, between bit-fields, inside
+     an anonymous member or at its end: every bit is a member;
+  3. a WZ_FEATURE_* guard in zext's headers encloses functions only: a type or an object-like
+     macro under one is a finding, except a macro that states a capability (WZ_FEATURE_*,
+     ZEXT_HAS_*);
+  4. every error name a comment of zext's headers names (Z_EINVAL, Z_ERR_*, _Z_ERR_*, ZEXT_ERR_*)
+     is an integer constant a shipped header defines, as the compiler reads them for that arm.
+The layouts are read from the probe's DWARF, the guards from the AST's declarations and the
+headers' #if lines, the defined names by the compiler. A guarded declaration is seen on the arms
+that turn its guard on.
+
 ## C++ linkage (design section 7)
 
 A C++ program built against the same headers links the library's C names only where the headers
@@ -184,6 +200,16 @@ INTERFACE_MINOR = "ZEXT_INTERFACE_MINOR"
 INT_MACRO_RE = re.compile(r"= (\d+)")
 ERRATUM_MARK = "wz_abi_erratum_"
 CAPABILITY_MACRO_RE = re.compile(r"(?:WZ|Z)_FEATURE_\w+")
+# The header rules (section Header rules): the key of a probe's findings, the capability guard a
+# type or a constant may not stand under, the macros such a guard may define since they state the
+# capability itself, and the names of error codes, zenoh-pico's (Z_EINVAL, Z_ERR_*, _Z_ERR_*) and
+# zext's (ZEXT_ERR_*).
+RULES = "rules"
+FEATURE_GUARD_RE = re.compile(r"\bWZ_FEATURE_\w+")
+CAPABILITY_STATEMENTS = ("WZ_FEATURE_", "ZEXT_HAS_")
+ERROR_NAME_RE = re.compile(
+    r"\b(?:_?Z_ERR(?:_[A-Z0-9]+)+|ZEXT_ERR(?:_[A-Z0-9]+)+|Z_E[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*)\b")
+DEFINE_RE = re.compile(r"\s*#\s*define\s+([A-Za-z_]\w*)(\()?")
 
 
 class Refusal(Exception):
@@ -282,7 +308,8 @@ def cc1_ast_dump(target_flags: list[str], flags: list[str], work: pathlib.Path) 
 
 # The kinds of declaration the dump is read for, and the text by which an object of the dump that
 # holds a public name is found before it is parsed: every public prefix begins with the filter's 'z'.
-AST_KINDS = frozenset({"FunctionDecl", "TypedefDecl", "RecordDecl", "EnumDecl", "VarDecl"})
+AST_KINDS = {"FunctionDecl": "function", "TypedefDecl": "typedef", "RecordDecl": "struct",
+             "EnumDecl": "enum", "VarDecl": "variable"}
 NAME_MARKS = tuple(f'"name": "{p}' for p in FN_PREFIXES)
 
 
@@ -322,7 +349,8 @@ def declared_at(obj: dict) -> tuple[str, int]:
 def ast_declarations(cmd: list[str], work: pathlib.Path,
                      dirs: list[str]) -> list[tuple[str, str, str, int]]:
     """(kind, name, file, line) of each public declaration the JSON AST dump 'cmd' (cc1_ast_dump)
-    writes in the shipped include trees, read as the compiler streams it."""
+    writes in the shipped include trees, read as the compiler streams it; the kind as C names it
+    (function, typedef, struct, union, enum, variable)."""
     found = []
     err_path = work / "ast_dump.err"
     with open(err_path, "w", encoding="utf-8") as err, \
@@ -335,7 +363,8 @@ def ast_declarations(cmd: list[str], work: pathlib.Path,
             file, line = declared_at(obj)
             path = os.path.realpath(os.path.join(work, file)) if file else ""
             if path and in_shipped(path, dirs):
-                found.append((kind, name, path, line))
+                found.append((obj.get("tagUsed", "struct") if kind == "RecordDecl"
+                              else AST_KINDS[kind], name, path, line))
     if proc.returncode != 0:
         stderr = err_path.read_text(encoding="utf-8")
         errors = [l for l in stderr.splitlines() if "error:" in l] or [stderr.strip()]
@@ -347,14 +376,18 @@ def declarations(target_flags: list[str], flags: list[str], work: pathlib.Path, 
     """Public declarations and object-like macros the shipped headers make. The declarations are
     the compiler's own reading (its AST: every declaration of the translation unit, with where it
     is written), so a typedef of a function type or a macro of a call is never taken for a
-    function; the macros come from 'cc -E -dD', each attributed to the file its line marker names."""
+    function; the macros come from 'cc -E -dD', each attributed to the file its line marker names,
+    and so do the shipped headers the translation unit includes."""
     decls = ast_declarations(cc1_ast_dump(target_flags, flags, work), work, dirs)
-    macros = {}
+    macros, included = {}, set()
     text = run([ZIG, "cc", *target_flags, "-E", "-dD", *flags, "probe_head.c"], work)
     shipped = False
     for line in text.splitlines():
         if line.startswith("# ") and '"' in line:
-            shipped = in_shipped(os.path.join(work, line.split('"')[1]), dirs)
+            path = os.path.realpath(os.path.join(work, line.split('"')[1]))
+            shipped = in_shipped(path, dirs)
+            if shipped:
+                included.add(path)
             continue
         if not shipped:
             continue
@@ -362,7 +395,7 @@ def declarations(target_flags: list[str], flags: list[str], work: pathlib.Path, 
             m = re.match(r"#define\s+([A-Za-z_]\w*)(\(?)\s*(.*)", line)
             if m and not m.group(2) and m.group(1).startswith(MACRO_PREFIXES):
                 macros[m.group(1)] = " ".join(m.group(3).split())
-    return decls, macros
+    return decls, macros, included
 
 
 def probe_source(functions: set[str], ints: dict[str, str]) -> str:
@@ -415,6 +448,7 @@ TAG_KW = {"DW_TAG_structure_type": "struct", "DW_TAG_union_type": "union",
           "DW_TAG_enumeration_type": "enum"}
 QUALIFIERS = {"DW_TAG_const_type": "const ", "DW_TAG_volatile_type": "volatile ",
               "DW_TAG_atomic_type": "_Atomic "}
+AGGREGATE_TAGS = ("DW_TAG_structure_type", "DW_TAG_union_type")
 
 
 FORM_RE = re.compile(r"^\(\w+\)\s*")
@@ -429,15 +463,26 @@ def attr_value(raw: str) -> str:
     return raw.strip()
 
 
+POINTER_SIZE_RE = re.compile(r"^\s*Pointer Size:\s*(\d+)")
+POINTER_TAGS = ("DW_TAG_pointer_type", "DW_TAG_reference_type", "DW_TAG_ptr_to_member_type")
+
+
 def read_dies(obj: pathlib.Path) -> dict[int, dict]:
-    # readelf reads the DWARF of an ELF object of any architecture.
+    # readelf reads the DWARF of an ELF object of any architecture. clang writes a pointer type
+    # without a size; its unit's header states one, kept with each pointer as 'pointer_size'.
     text = run(["readelf", "--debug-dump=info", "--wide", str(obj)], obj.parent)
-    dies, stack, current = {}, [], None
+    dies, stack, current, pointer = {}, [], None, None
     for line in text.splitlines():
+        p = POINTER_SIZE_RE.match(line)
+        if p:
+            pointer = int(p.group(1))
+            continue
         m = DIE_RE.match(line)
         if m:
             depth, off, tag = int(m.group(1)), int(m.group(2), 16), m.group(3)
             current = {"tag": tag, "attrs": {}, "children": [], "off": off}
+            if tag in POINTER_TAGS:
+                current["pointer_size"] = pointer
             dies[off] = current
             del stack[depth:]
             if stack:
@@ -457,7 +502,10 @@ def ref(value: str | None) -> int | None:
 
 def number(value: str) -> int:
     """An attribute's constant as readelf prints it, decimal or 0x hexadecimal."""
-    return int(value.split()[0], 0)
+    try:
+        return int(value.strip(), 0)
+    except ValueError:
+        raise Refusal(f"a DWARF constant this gate does not read: {value!r}") from None
 
 
 def dims(die: dict) -> list[int | None]:
@@ -485,6 +533,8 @@ class Model:
         # Format 1's notation (section Formats): every qualifier in front, a type keyed by its tag.
         self.legacy = legacy
         self.types: dict[str, str] = {}
+        # The struct, union or enum each key of 'types' that is one was read from.
+        self.offsets: dict[str, int] = {}
         # An anonymous struct, union or enum is named by the typedef that names it, so two
         # anonymous types of one size never share a key. Every name a typedef gives a type is
         # kept too: a compiler for a Windows target writes an anonymous struct's typedef name as
@@ -586,7 +636,65 @@ class Model:
         if tag == "DW_TAG_typedef":
             self.types[key] = f"typedef {key} = {self.spell(self.of(d))}"
             return
+        self.offsets[key] = off
         self.types[key] = self.body(off)
+
+    def size_of(self, off: int | None) -> int:
+        """The size in bytes of the type at 'off'; 0 for an array that states no length."""
+        if off is None:
+            raise Refusal("a member of no type in the probe's DWARF")
+        d = self.dies[off]
+        if "DW_AT_byte_size" in d["attrs"]:
+            return number(d["attrs"]["DW_AT_byte_size"])
+        if d.get("pointer_size") is not None:
+            return d["pointer_size"]
+        if d["tag"] == "DW_TAG_array_type":
+            count = 1
+            for length in dims(d):
+                if length is None:
+                    return 0
+                count *= length
+            return count * self.size_of(self.of(d))
+        if d["tag"] in ("DW_TAG_typedef", "DW_TAG_restrict_type", *QUALIFIERS):
+            return self.size_of(self.of(d))
+        raise Refusal(f"the probe's DWARF states no size of a {d['tag']}")
+
+    def spans(self, off: int, base: int = 0) -> list[tuple[int, int, str]]:
+        """(first bit, bit past the last, member) of each member of the struct or union at 'off',
+        from bit 'base'. A member of a struct or union no name reaches is spelled in its holder's
+        body, so its own members are read in its place: their padding is the holder's."""
+        out = []
+        for c in self.dies[off]["children"]:
+            if c["tag"] != "DW_TAG_member":
+                continue
+            ca = c["attrs"]
+            name = ca.get("DW_AT_name", "<anonymous>")
+            if "DW_AT_bit_size" in ca:
+                if "DW_AT_data_bit_offset" not in ca:
+                    raise Refusal(f"bit-field {name} states no DW_AT_data_bit_offset")
+                first = base + number(ca["DW_AT_data_bit_offset"])
+                out.append((first, first + number(ca["DW_AT_bit_size"]), name))
+                continue
+            first = base + 8 * number(ca.get("DW_AT_data_member_location", "0"))
+            inner = self.of(c)
+            if (inner is not None and self.dies[inner]["tag"] in AGGREGATE_TAGS
+                    and self.label(inner) is None):
+                out += self.spans(inner, first)
+            else:
+                out.append((first, first + 8 * self.size_of(inner), name))
+        return out
+
+    def holes(self, off: int) -> list[tuple[int, int, str | None]]:
+        """The bits of the struct or union at 'off' that no member occupies, its implicit
+        padding: (first bit, bit past the last, the member after it or None at its end)."""
+        end, at, found = 8 * self.size_of(off), 0, []
+        for first, past, name in sorted(self.spans(off)):
+            if first > at:
+                found.append((at, first, name))
+            at = max(at, past)
+        if at < end:
+            found.append((at, end, None))
+        return found
 
     def body(self, off: int) -> str:
         """A struct's, union's or enum's layout: its key or keyword, its size, its members."""
@@ -611,11 +719,11 @@ class Model:
         return f"{head} size={size} {{{'; '.join(members)}}}"
 
 
-def facts_of(dies: dict[int, dict], functions: set[str], ints: dict[str, str],
-             texts: dict[str, str]) -> dict:
-    """The facts in this format's notation, and the same facts in format 1's under NOTATION_1."""
-    return {**spelled_facts(Model(dies), functions, ints, texts),
-            NOTATION_1: spelled_facts(Model(dies, legacy=True), functions, ints, texts)}
+def facts_of(model: Model, functions: set[str], ints: dict[str, str], texts: dict[str, str]) -> dict:
+    """The facts in this format's notation (read with 'model'), and the same facts in format 1's
+    under NOTATION_1."""
+    return {**spelled_facts(model, functions, ints, texts),
+            NOTATION_1: spelled_facts(Model(model.dies, legacy=True), functions, ints, texts)}
 
 
 def spelled_facts(model: Model, functions: set[str], ints: dict[str, str],
@@ -649,11 +757,19 @@ def spelled_facts(model: Model, functions: set[str], ints: dict[str, str],
             "macros": dict(sorted(macros.items()))}
 
 
-def probe_in(work: pathlib.Path, target_flags: list[str], flags: list[str], dirs: list[str]) -> dict:
-    decls, macros = declarations(target_flags, flags, work, dirs)
-    functions = {name for kind, name, _, _ in decls if kind == "FunctionDecl"}
+def probe_in(work: pathlib.Path, target_flags: list[str], flags: list[str], dirs: list[str],
+             ext_dirs: list[str] | None = None) -> dict:
+    """The facts of probe_head.c in 'work', with the findings of the header rules under RULES:
+    those hold the headers of 'ext_dirs' (every shipped tree when None)."""
+    decls, macros, included = declarations(target_flags, flags, work, dirs)
+    functions = {name for kind, name, _, _ in decls if kind == "function"}
     obj, functions, ints, texts = compile_probe(target_flags, flags, work, functions, macros)
-    return facts_of(read_dies(obj), functions, ints, texts)
+    model = Model(read_dies(obj))
+    facts = facts_of(model, functions, ints, texts)
+    held = [p for p in sorted(included) if in_shipped(p, ext_dirs if ext_dirs is not None else dirs)]
+    facts[RULES] = rule_findings(model, decls, held,
+                                 lambda names: undefined_constants(names, target_flags, flags, work))
+    return facts
 
 
 def stage(work: pathlib.Path, arm_header: str, target: str) -> tuple[list[str], list[str]]:
@@ -674,49 +790,61 @@ def probe(arm_header: str, target: str) -> dict:
     with tempfile.TemporaryDirectory() as tmp:
         work = pathlib.Path(tmp)
         includes, dirs = stage(work, arm_header, target)
-        return probe_in(work, TARGETS[target]["flags"], ["-std=gnu11", *includes], dirs)
+        return probe_in(work, TARGETS[target]["flags"], ["-std=gnu11", *includes], dirs,
+                        [str(EXT_INCLUDE.resolve())])
 
 
 # ---------------------------------------------------------------------------------------------
 # The guard of a declaration (section An erratum)
 
-def code_of(lines: list[str]) -> list[str]:
-    """Each line without its comments, so a function a comment names is not taken for its
-    declaration."""
-    out, in_block = [], False
+def split_comments(lines: list[str]) -> tuple[list[str], list[str]]:
+    """Each line as its code, without its comments, and as its comments' text."""
+    code, notes, in_block = [], [], False
     for line in lines:
-        kept, i = "", 0
+        kept, said, i = "", "", 0
         while i < len(line):
             if in_block:
                 end = line.find("*/", i)
                 if end < 0:
-                    i = len(line)
+                    said, i = said + line[i:], len(line)
                 else:
-                    in_block, i = False, end + 2
+                    said, in_block, i = said + line[i:end] + " ", False, end + 2
             elif line.startswith("/*", i):
                 in_block, i = True, i + 2
             elif line.startswith("//", i):
-                i = len(line)
+                said, i = said + line[i + 2:], len(line)
             else:
                 kept += line[i]
                 i += 1
-        out.append(kept)
-    return out
+        code.append(kept)
+        notes.append(said)
+    return code, notes
 
 
-def enclosing_conditions(code: list[str], at: int) -> list[str]:
-    """The #if blocks line 'at' is inside, outermost first, each as the condition its branch
-    stands on (an #elif or #else branch on its block's earlier conditions being false), without
-    the header's include guard."""
+def code_of(lines: list[str]) -> list[str]:
+    """Each line without its comments, so a function a comment names is not taken for its
+    declaration."""
+    return split_comments(lines)[0]
+
+
+def line_conditions(code: list[str]) -> list[list[str]]:
+    """For each line of 'code', the #if blocks it is inside, outermost first, each as the
+    condition its branch stands on (an #elif or #else branch on its block's earlier conditions
+    being false), without the header's include guard."""
     # Each block: the conditions of its earlier branches, and the condition of the branch in force.
     frames: list[list] = []
     guard = None
+    out: list[list[str]] = []
     i = 0
-    while i < at:
+    while i < len(code):
+        state = [" && ".join([f"!({c})" for c in earlier] + ([current] if current else []))
+                 for earlier, current in (f for f in frames if f is not guard)]
+        out.append(state)
         text = code[i]
-        while text.rstrip().endswith("\\") and i + 1 < at:
+        while text.rstrip().endswith("\\") and i + 1 < len(code):
             i += 1
             text = text.rstrip()[:-1] + " " + code[i]
+            out.append(state)
         m = re.match(r"\s*#\s*(if|ifdef|ifndef|elif|else|endif|define)\b(.*)", text)
         i += 1
         if not m:
@@ -736,8 +864,12 @@ def enclosing_conditions(code: list[str], at: int) -> list[str]:
             frames[-1][1] = rest if kw == "elif" else ""
         elif kw == "endif" and frames:
             frames.pop()
-    return [" && ".join([f"!({c})" for c in earlier] + ([current] if current else []))
-            for earlier, current in (f for f in frames if f is not guard)]
+    return out
+
+
+def enclosing_conditions(code: list[str], at: int) -> list[str]:
+    """The #if blocks line 'at' is inside (line_conditions)."""
+    return line_conditions(code)[at]
 
 
 def capability_condition(condition: str) -> bool:
@@ -830,6 +962,153 @@ def guard_prover(arm_header: str, target: str, why_not: str | None):
 
         return guard_proof(ext_headers(), names, preprocess)
     return prove
+
+
+# ---------------------------------------------------------------------------------------------
+# Header rules (section Header rules)
+
+def shown(path: str) -> str:
+    """A header as a finding names it: from the checkout's root, or by its file name when it lies
+    outside the checkout (a fixture)."""
+    p = pathlib.Path(path)
+    return p.relative_to(ROOT).as_posix() if p.is_relative_to(ROOT) else p.name
+
+
+def sized_findings(model: Model) -> list[str]:
+    """Each struct of the population whose struct_size is not its first member at offset 0 or not
+    a size_t: a struct grows by its size only when that is so (section 4)."""
+    found = []
+    for key, off in sorted(model.offsets.items()):
+        d = model.dies[off]
+        if d["tag"] != "DW_TAG_structure_type":
+            continue
+        members = [c for c in d["children"] if c["tag"] == "DW_TAG_member"]
+        for n, c in enumerate(members, 1):
+            if c["attrs"].get("DW_AT_name") != STRUCT_SIZE:
+                continue
+            at = number(c["attrs"].get("DW_AT_data_member_location", "0"))
+            if n != 1 or at != 0:
+                found.append(f"sized struct: {key}: struct_size is member {n} at offset {at}, not "
+                             "the first at offset 0")
+            spelled = model.spell(model.of(c), by_value=False)
+            if spelled != "size_t":
+                found.append(f"sized struct: {key}: struct_size is {spelled}, not size_t")
+    return found
+
+
+def extent(first: int, past: int) -> str:
+    if first % 8 == 0 and past % 8 == 0:
+        return f"{(past - first) // 8} byte(s) at offset {first // 8}"
+    return f"{past - first} bit(s) at bit {first}"
+
+
+def padding_findings(model: Model) -> list[str]:
+    """The implicit padding of each zext_ struct or union of the population: bits no member names,
+    which a program cannot set, a compiler need not clear and a later revision cannot give a
+    meaning, so every bit of a zext_ layout is a member (reserved_* where it means nothing yet)."""
+    found = []
+    for key, off in sorted(model.offsets.items()):
+        if model.dies[off]["tag"] not in AGGREGATE_TAGS or not type_name(key).startswith("zext_"):
+            continue
+        for first, past, after in model.holes(off):
+            where = f"before {after}" if after else "at its end"
+            found.append(f"padding: {key}: {extent(first, past)} {where}")
+    return found
+
+
+def feature_guard(conditions: list[str]) -> str | None:
+    return next((c for c in conditions if FEATURE_GUARD_RE.search(c)), None)
+
+
+def guard_findings(decls: list[tuple[str, str, str, int]], code: dict[str, list[str]]) -> list[str]:
+    """Each declaration but a function's, and each object-like macro but one that states a
+    capability, that a header of 'code' (path: its lines without comments) writes under a
+    WZ_FEATURE_* guard. A type or a constant costs the library nothing, and one that comes and goes
+    with a capability makes two arms' programs compile by different layouts and values; a door,
+    which the library carries, is what an arm leaves out."""
+    conditions = {path: line_conditions(lines) for path, lines in code.items()}
+    found = []
+    for kind, name, path, line in decls:
+        if kind == "function" or path not in conditions or not 0 < line <= len(conditions[path]):
+            continue
+        guard = feature_guard(conditions[path][line - 1])
+        if guard:
+            found.append(f"feature guard: {shown(path)}:{line}: {kind} {name} stands under "
+                         f"#if {guard}; only a function may")
+    for path, lines in sorted(code.items()):
+        for n, text in enumerate(lines):
+            m = DEFINE_RE.match(text)
+            if not m or m.group(2) or m.group(1).startswith(CAPABILITY_STATEMENTS):
+                continue
+            guard = feature_guard(conditions[path][n])
+            if guard:
+                found.append(f"feature guard: {shown(path)}:{n + 1}: macro {m.group(1)} stands "
+                             f"under #if {guard}; only a function may")
+    return found
+
+
+def error_findings(notes: dict[str, list[str]], undefined) -> list[str]:
+    """Each error name a comment of the headers of 'notes' (path: its lines' comment text) names
+    that 'undefined' (undefined_constants) finds no shipped header defines: a door's documented
+    code is one a program can compare with, by that name."""
+    places: dict[str, list[tuple[str, int]]] = {}
+    for path, lines in sorted(notes.items()):
+        for n, said in enumerate(lines, 1):
+            for name in ERROR_NAME_RE.findall(said):
+                places.setdefault(name, []).append((path, n))
+    found = []
+    for name in sorted(undefined(set(places))):
+        path, n = places[name][0]
+        found.append(f"error name: {shown(path)}:{n}: a comment names {name}, which no shipped "
+                     f"header defines as an integer constant ({len(places[name])} mention(s))")
+    return found
+
+
+def undefined_constants(names: set[str], target_flags: list[str], flags: list[str],
+                        work: pathlib.Path) -> set[str]:
+    """The names of 'names' that probe_head.c, compiled as the probe is, does not define as an
+    integer constant: each is evaluated as an enumerator, as the probe evaluates a macro, and the
+    compiler refuses those it cannot."""
+    if not names:
+        return set()
+    ordered = sorted(names)
+    lines = ['#include "probe_head.c"'] + [f"enum {{ wz_abi_e_{n} = ({n}) }};" for n in ordered]
+    (work / "probe_errors.c").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    done = subprocess.run([ZIG, "cc", *target_flags, "-c", "-O0", "-w", "-ferror-limit=0", *flags,
+                           "probe_errors.c", "-o", "probe_errors.o"], cwd=work,
+                          capture_output=True, text=True)
+    if done.returncode == 0:
+        return set()
+    refused = {int(x) for x in re.findall(r"probe_errors\.c:(\d+):", done.stderr)}
+    found = {ordered[n - 2] for n in refused if 2 <= n <= len(ordered) + 1}
+    if not found:
+        raise Refusal(f"the error-name probe does not compile: {done.stderr.strip()[:400]}")
+    return found
+
+
+def rule_findings(model: Model, decls: list[tuple[str, str, str, int]], headers: list[str],
+                  undefined) -> list[str]:
+    """The findings of every header rule on one probe: the population's sized structs and zext_
+    layouts ('model'), and the guards and comments of 'headers' (the included headers the rules
+    hold), each finding once."""
+    code, notes = {}, {}
+    for path in headers:
+        code[path], notes[path] = split_comments(
+            pathlib.Path(path).read_text(encoding="utf-8").splitlines())
+    held = [d for d in decls if d[2] in code]
+    return sorted(set(sized_findings(model) + padding_findings(model)
+                      + guard_findings(held, code) + error_findings(notes, undefined)))
+
+
+def rule_lines(facts: dict[tuple[str, str], dict]) -> list[str]:
+    """The header rules' findings of every probe, each once, with the arms and targets it holds on;
+    sorted, so each rule's findings stand together."""
+    where: dict[str, set[tuple[str, str]]] = {}
+    for (arm, target), f in facts.items():
+        for line in f.get(RULES, []):
+            where.setdefault(line, set()).add((arm, target))
+    return [f"header rule {line} ({len({a for a, _ in held})} arm(s) on "
+            f"{', '.join(sorted({t for _, t in held}))})" for line, held in sorted(where.items())]
 
 
 # ---------------------------------------------------------------------------------------------
@@ -995,11 +1274,15 @@ def in_notation(base: dict, facts: dict) -> dict:
     raise Refusal(f"a baseline of format {version}, which this gate does not read")
 
 
+def type_name(key: str) -> str:
+    """A type's key without its struct, union or enum keyword and the <> of a type keyed by its
+    typedef."""
+    return re.sub(r"^(?:struct|union|enum) ", "", key).removeprefix("<").removesuffix(">")
+
+
 def public_type(key: str) -> bool:
-    """Whether a type's key names a public type: its name, without its struct, union or enum
-    keyword and the <> of a type keyed by its typedef, has a public prefix."""
-    name = re.sub(r"^(?:struct|union|enum) ", "", key)
-    return name.removeprefix("<").removesuffix(">").startswith(FN_PREFIXES)
+    """Whether a type's key names a public type: its name (type_name) has a public prefix."""
+    return type_name(key).startswith(FN_PREFIXES)
 
 
 def erratum_of(breaks: list[str], reason: str | None,
@@ -1221,6 +1504,7 @@ def cmd_check(against: str | None) -> int:
                             f"(first: {adds[0]}); move the revision and --write")
     if facts:
         findings += cxx_findings(every, facts, deferred)
+        findings += rule_lines(facts)
     if frozen and any("not judged" in line for line in deferred):
         findings.append("a baseline is frozen while a target is not judged: a frozen ABI holds every "
                         "platform it ships on")
@@ -1391,6 +1675,37 @@ SELFTEST_HELD_PUBLIC = SELFTEST_INCLUDES + """int z_kept(int32_t a);
 #if defined(WZ_FEATURE_GATED) && WZ_FEATURE_GATED == 1
 typedef struct z_held_t { int32_t a; } z_held_t;
 int z_gated(z_held_t a);
+#endif
+"""
+
+
+# The header rules on one shipped header, its capability on: a struct_size narrower than size_t or
+# not first; implicit padding between members, at the end, between bit-fields and inside an
+# anonymous member of zext_ structs, beside zext_ layouts with none and a padded struct of another
+# prefix; a type and a constant under the capability's guard, beside a function, a capability
+# statement and a function-like macro there; and error names a comment names, defined by a macro
+# or an enumerator, or by nothing.
+SELFTEST_RULES = SELFTEST_INCLUDES + """#define WZ_FEATURE_RULED 1
+typedef struct zext_sized_t { size_t struct_size; uint32_t a; uint32_t b; } zext_sized_t;
+typedef struct zext_narrow_t { uint32_t struct_size; uint32_t a; } zext_narrow_t;
+typedef struct zext_late_t { uint64_t a; size_t struct_size; } zext_late_t;
+typedef struct zext_hole_t { uint8_t a; uint32_t b; } zext_hole_t;
+typedef struct zext_tail_t { uint32_t b; uint8_t a; } zext_tail_t;
+typedef struct zext_filled_t { uint32_t b; uint8_t a; uint8_t reserved[3]; } zext_filled_t;
+typedef struct zext_bits_t { uint32_t a : 3; uint32_t b : 5; uint8_t c; uint16_t d; } zext_bits_t;
+typedef struct zext_bit_hole_t { uint32_t a : 3; uint32_t b : 4; uint8_t c; uint16_t d; } zext_bit_hole_t;
+typedef struct zext_nested_t { uint32_t a; struct { uint8_t b; uint16_t c; } in; } zext_nested_t;
+typedef struct zext_choice_t { uint8_t tag; union { uint8_t small; uint32_t large; } as; } zext_choice_t;
+typedef struct z_hole_t { uint8_t a; uint32_t b; } z_hole_t;
+typedef enum { Z_ERULED = -3 } z_ruled_result_t;
+#define ZEXT_ERR_RULED (-90)
+/* zext_ruled returns Z_ERULED, ZEXT_ERR_RULED or ZEXT_ERR_RULED_ABSENT, never Z_ERR_*. */
+#if defined(WZ_FEATURE_RULED) && WZ_FEATURE_RULED == 1
+typedef struct zext_guarded_t { uint32_t a; } zext_guarded_t;
+#define ZEXT_GUARDED_LIMIT 4
+#define ZEXT_HAS_RULED 1
+#define zext_ruled_call(x) zext_ruled(x)
+int zext_ruled(int32_t a);
 #endif
 """
 
@@ -1581,6 +1896,46 @@ def cmd_selftest() -> int:
            "z_held_t" in public_before["types"]
            and bool(judge_write(public_before, selftest_facts(GATED_OFF + SELFTEST_HELD_PUBLIC), 1,
                                 "fixture", selftest_prover(GATED_OFF + SELFTEST_HELD_PUBLIC))[1]))
+    rules = selftest_facts(SELFTEST_RULES)[RULES]
+    line_of = {key: n for n, text in enumerate(SELFTEST_RULES.splitlines(), 1)
+               for key in ("zext_guarded_t {", "ZEXT_GUARDED_LIMIT", "/* zext_ruled") if key in text}
+    guard = "#if defined(WZ_FEATURE_RULED) && WZ_FEATURE_RULED == 1; only a function may"
+    expected = {
+        "a struct_size narrower than size_t":
+            "sized struct: struct <zext_narrow_t>: struct_size is uint32_t, not size_t",
+        "a struct_size that is not the first member":
+            "sized struct: struct <zext_late_t>: struct_size is member 2 at offset 8, not the first "
+            "at offset 0",
+        "padding between two members of a zext_ struct":
+            "padding: struct <zext_hole_t>: 3 byte(s) at offset 1 before b",
+        "padding at the end of a zext_ struct":
+            "padding: struct <zext_tail_t>: 3 byte(s) at offset 5 at its end",
+        "a bit no bit-field of a zext_ struct holds":
+            "padding: struct <zext_bit_hole_t>: 1 bit(s) at bit 7 before c",
+        "padding inside an anonymous member of a zext_ struct":
+            "padding: struct <zext_nested_t>: 1 byte(s) at offset 5 before c",
+        "padding before a union member, none between its arms":
+            "padding: struct <zext_choice_t>: 3 byte(s) at offset 1 before small",
+        "a typedef under a capability guard":
+            f"feature guard: probe_head.c:{line_of['zext_guarded_t {']}: typedef zext_guarded_t "
+            f"stands under {guard}",
+        "a struct under a capability guard":
+            f"feature guard: probe_head.c:{line_of['zext_guarded_t {']}: struct zext_guarded_t "
+            f"stands under {guard}",
+        "a constant under a capability guard":
+            f"feature guard: probe_head.c:{line_of['ZEXT_GUARDED_LIMIT']}: macro "
+            f"ZEXT_GUARDED_LIMIT stands under {guard}",
+        "an error name a comment names and no header defines":
+            f"error name: probe_head.c:{line_of['/* zext_ruled']}: a comment names "
+            "ZEXT_ERR_RULED_ABSENT, which no shipped header defines as an integer constant "
+            "(1 mention(s))",
+    }
+    for what, line in expected.items():
+        expect(f"header rule: {what} is a finding", line in rules)
+    expect("header rule: nothing else is a finding (sized, filled, bit-packed and other-prefix "
+           "layouts; a function, a capability statement and a function-like macro under a guard; "
+           "error names a macro or an enumerator defines, a family written with *)",
+           set(rules) <= set(expected.values()))
     expect("a type key is public by the name inside its keyword and brackets",
            public_type("struct <z_held_t>") and public_type("zext_t") and public_type("enum zp_e")
            and not public_type("struct <_z_held_t>") and not public_type("double"))

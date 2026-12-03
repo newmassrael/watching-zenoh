@@ -202,6 +202,11 @@ the host's compiler:
   the same removal is refused when the arm's `config.h` turns the guard on, when a prototype
   changed beside it, and without a reason.
 
+- the header rules (section 9) on one fixture header: each kind of finding by its exact line, and
+  nothing else (a sized struct, a filled one, bit-fields that fill their unit, a struct of another
+  prefix, a function, a capability statement and a function-like macro under a guard, error names
+  a macro or an enumerator defines).
+
 The gate joins the pre-push list beside `drop_in_header_gate.py` and `run-ci.sh`.
 
 ## 7. C++ linkage
@@ -258,3 +263,31 @@ each subrange's `DW_AT_count`, which clang writes, or its `DW_AT_upper_bound`; `
 an array that states none, a flexible array member. Both notations spell arrays so. Baselines
 written while the gate read the upper bound alone spell every array `[]`, so their next rewrite
 records each array's length as a break.
+
+## 9. Header rules
+
+The baseline holds what may change; four rules hold what the headers must be, and `--check` fails
+on each finding, on every arm and target, naming the arms and targets it holds on. A finding is the
+headers' to fix, not the rule's to relax.
+
+1. **A sized struct's size is a `size_t` at offset 0.** Section 4 lets a struct grow only when its
+   first member is `size_t struct_size`; a `struct_size` that is narrower or elsewhere makes a
+   struct that looks sized and is not. Read from DWARF: the member's offset and its type's name.
+2. **A `zext_` struct or union has no implicit padding.** A byte no member names cannot be set by a
+   program, need not be cleared by a compiler and cannot be given a meaning by a later revision,
+   since a program built before it left it as it was. Every bit is a member, `reserved_*` where it
+   means nothing yet. Read from DWARF: each member's bits (a bit-field's own offset and width, the
+   members of an anonymous struct or union in its place, a union's arms over one another), and
+   every bit of the size no member holds is a finding, with the member it precedes or "at its end".
+3. **A `WZ_FEATURE_*` guard in zext's headers encloses functions only.** A type or a constant
+   costs the library nothing, and one that comes and goes with a capability makes two arms'
+   programs compile by different layouts and values; a door, which the library carries, is what an
+   arm leaves out. Read from the AST (each declaration's kind and the line its name is expanded
+   at, section 2) and from the headers' `#if` lines, as the erratum reads guards (section 5). An
+   object-like macro under such a guard is a finding too, except one that states the capability
+   itself (`WZ_FEATURE_*`, `ZEXT_HAS_*`); a function-like macro is not. A declaration is seen
+   on the arms that turn its guard on, so a guard no arm turns on is not read.
+4. **A documented error code has a name a program can compare with.** Every error name a comment
+   of zext's headers names (`Z_EINVAL` and zenoh-pico's other `Z_E*`, `Z_ERR_*`, `_Z_ERR_*`,
+   `ZEXT_ERR_*`) must be an integer constant a shipped header defines for that arm: the probe
+   evaluates each as an enumerator, as it evaluates macros, and the compiler names those it cannot.
