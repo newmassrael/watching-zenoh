@@ -487,7 +487,7 @@ pub trait LinkWaits: Send + Sync {
         false
     }
 
-    /// Whether an entry of `on` that names a link of this stack's has what it waits for now,
+    /// Whether an entry of `on` that names a link of this stack's already has what it waits for,
     /// without waiting; each asked that has not keeps this stack's wake, so what comes for it later
     /// wakes it (and whatever [`Self::wake_beside`] named). An entry of another stack's is not
     /// asked. The provided form answers `true`: a stack that cannot tell is looked at again.
