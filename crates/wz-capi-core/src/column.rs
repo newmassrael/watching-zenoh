@@ -14,7 +14,7 @@
 //! reaches of its place: its row's callback, let go of with it after its last call, each get and
 //! each job the column owns, let go of with them, and each walk under way. The last of them lets
 //! the engine's hold of the place go ([`ColumnLife`]), which runs its let-go at once: this engine
-//! keeps no list. A side subscription's deliveries are walked by its route's row ([`Router`]),
+//! keeps no list. A side subscription's deliveries are walked by its route's row (`Router`),
 //! which holds nothing of the place.
 
 use core::ptr::NonNull;

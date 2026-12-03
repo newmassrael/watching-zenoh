@@ -581,7 +581,7 @@ pub struct OpenPersistence {
     pub connect: OpenRetry,
     /// Whether the open fails when an endpoint to dial is not reached by then: the session
     /// that listens fails with [`OpenError::PartialConnectivity`], as does one whose endpoints
-    /// dialled besides the dial role's ([`DialSet::Every`]) are not all reached (pico's
+    /// dialled besides the dial role's (`DialSet::Every`) are not all reached (pico's
     /// `Z_CONFIG_CONNECT_EXIT_ON_FAILURE_KEY`). A session that only dials fails with
     /// [`OpenError::Unreachable`] whatever this says.
     pub connect_required: bool,

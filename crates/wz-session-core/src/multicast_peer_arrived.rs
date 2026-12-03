@@ -64,7 +64,7 @@ pub struct MulticastPeerArrived {
     /// The arriving peer's zid, as its JOIN announced it.
     pub peer: MulticastPeerId,
     /// The role the JOIN announced: one the protocol defines, as a Join of any other admits no
-    /// member ([`crate::multicast_join::judge_join`]). Carried because it is what upstream's
+    /// member (`crate::multicast_join::judge_join`). Carried because it is what upstream's
     /// face-builder classifies the new face by.
     pub whatami: WhatAmI,
     /// The address the member's datagrams come from, which the group keys it by and which

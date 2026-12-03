@@ -729,7 +729,7 @@ pub enum LivelinessSink {
     #[cfg(feature = "shared-sinks")]
     Shared(ManuallyDrop<Arc<dyn SharedLiveliness>>),
     /// A side subscription of a subscriber whose callbacks share a machine: each change is walked
-    /// through the column of the row as a token ([`column::Entry::Token`]), by the route its
+    /// through the column of the row as a token (`column::Entry::Token`), by the route its
     /// engine's form has, and no callback is called.
     #[cfg(feature = "column-sides")]
     Column(EntityRow),
