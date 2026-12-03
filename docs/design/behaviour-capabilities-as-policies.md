@@ -76,7 +76,7 @@ same rule.
 | multi-thread | deploy/wz-config.toml:1406 | the header arm: task doors and struct sizes differ between the arms | zenoh-pico's default, on |
 | unstable-api | deploy/wz-config.toml:1311 | option fields (`reliability`, `source_info`, `cancellation_token`) in structs the program allocates | on, as today (Q2) |
 | link-peer | deploy/wz-config.toml:1485 | the views of a message keep room for the peer, so object sizes differ | upstream's sizes, off (Q2) |
-| local-subscriber, local-queryable (their option fields) | deploy/wz-config.toml:1379, deploy/wz-config.toml:1389 | `allowed_origin` / `allowed_destination` in the option structs (`vendor/zenoh-pico/include/zenoh-pico/api/types.h` 168 to 169, 245 to 246, 272 to 273, 308 to 309, 393 to 394, 418 to 419, 486 to 487) | Q2; the delivery itself is a behaviour (section 3) |
+| local-subscriber, local-queryable (their option fields) | deploy/wz-config.toml:1379, deploy/wz-config.toml:1389 | `allowed_origin` / `allowed_destination` in the option structs, each behind its build switch (`vendor/zenoh-pico/include/zenoh-pico/api/types.h` @ `#if Z_FEATURE_LOCAL_SUBSCRIBER == 1`) | Q2; the delivery itself is a behaviour (section 3) |
 | face-send-places | deploy/wz-config.toml:2370 | the single-threaded library's send locks: one per face or the session's alone (`crates/wz-capi-coop/build.rs` cfg `wz_face_places`); the multi-threaded library keeps a place per face either way | none in the multi-threaded release arm; the single-threaded arm follows upstream (off) |
 | gossip (pico ABI) | deploy/wz-config.toml:1275 | the cooperative engine has no gossip plane; the pico ABI runs it on the tokio engine alone (`default_off_abis = ["pico"]`) | absent, as upstream |
 
@@ -91,7 +91,7 @@ zenoh-c ABI) keeps upstream zenoh's behaviour whatever is named and reads none o
 
 | Capability | Declared | zenoh-pico default (cite) | Policy today | Switchable: scope, binding, wire |
 |---|---|---|---|---|
-| multicast-declarations | deploy/wz-config.toml:975 | off: `Z_FEATURE_MULTICAST_DECLARATIONS 0` (`vendor/zenoh-pico/cmake/feature_config.cmake` 49) | none (write-filter-scope deploy/wz-config.toml:7010 shapes the filter, not whether a group asks) | yes: session, open, visible |
+| multicast-declarations | deploy/wz-config.toml:975 | off: `Z_FEATURE_MULTICAST_DECLARATIONS 0` (`vendor/zenoh-pico/cmake/feature_config.cmake` @ `set(Z_FEATURE_MULTICAST_DECLARATIONS 0`) | none (write-filter-scope deploy/wz-config.toml:7010 shapes the filter, not whether a group asks) | yes: session, open, visible |
 | local-subscriber (delivery) | deploy/wz-config.toml:1379 | off: `Z_FEATURE_LOCAL_SUBSCRIBER 0` (feature_config.cmake 40) | none | yes: session, open, none |
 | local-queryable (delivery) | deploy/wz-config.toml:1389 | off: `Z_FEATURE_LOCAL_QUERYABLE 0` (feature_config.cmake 50) | none | yes: session, open, none |
 | advanced-source-retention | deploy/wz-config.toml:1048 | off: the subscriber keeps each source until it goes (comment above the row) | none | yes: session, open, none |
@@ -100,7 +100,7 @@ zenoh-c ABI) keeps upstream zenoh's behaviour whatever is named and reads none o
 | advanced-miss-self-retract | deploy/wz-config.toml:1095 | off: `vendor/zenoh-pico/src/api/advanced_subscriber.c` @ `_ze_closure_miss_intmap_remove(` | none | yes: session, open, none (Q3) |
 | scout-group-socket | deploy/wz-config.toml:1112 | off: `vendor/zenoh-pico/src/session/scout.c` @ `return _z_scout_links_size(&scout->_links) > 0` | none | yes: session (the config a window is opened from), open, visible |
 | scout-rx-verdicts | deploy/wz-config.toml:1126 | off: `vendor/zenoh-pico/src/session/scout.c` @ `ret = _Z_ERR_MESSAGE_UNEXPECTED;` | none | yes: session, open, none |
-| scouting-ext-read-past | deploy/wz-config.toml:2440 | off: `vendor/zenoh-pico/src/protocol/codec/message.c` @ `ret \|= _z_msg_ext_skip_non_mandatories(zbf, 0x06);` | none | yes: session, open, visible |
+| scouting-ext-read-past | deploy/wz-config.toml:2440 | off: `vendor/zenoh-pico/src/protocol/codec/message.c` @ `_z_msg_ext_skip_non_mandatories(zbf, 0x06);` | none | yes: session, open, visible |
 | tx-probe | deploy/wz-config.toml:2110 | off: the peer writes each socket in turn under one transmit lock | none | yes: session, open, timing |
 | tx-expiry-run | deploy/wz-config.toml:2124 | off: a send that cannot write fails and the lease decides | tx-expiry-keeps-session deploy/wz-config.toml:6185, default off | already gated: the run closes only a session that policy keeps |
 | tx-fragment-credit | deploy/wz-config.toml:2137 | off: a chain draws on no budget and has no stop fragment | none | yes: session, open, visible (the stop fragment) |
