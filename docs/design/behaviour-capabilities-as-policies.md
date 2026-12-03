@@ -30,13 +30,14 @@ observes when the capability is compiled in and the program does nothing new.
 | build-time | the layout of a type the program allocates, the header arm, or the engine | cannot; chosen by the build |
 | config-driven | nothing beyond upstream's own configuration key, which already defaults to upstream's value | no |
 
-### 2.1 Doors (55)
+### 2.1 Doors (56)
 
 raweth-transport (an endpoint scheme), advanced, clock-source, event-ring, supervision,
 resource-snapshot, pool-monitor, session-memory, declarations-synced-event,
 remote-declaration-watch, connectivity, link-event-cause, link-facts, admin-space
 (`zp_start_admin_space`, and `auto_start_admin_space` defaults off), session-step, config-drive,
-redeclare, transmit-hold (test-only: not shipped, owner 2026-12-03), open-declared, get-to-peer,
+redeclare, testing-doors and transmit-hold (wz's test hooks, `zext_testing.h`: in no release,
+owner 2026-12-03), open-declared, get-to-peer,
 get-options, callbacks-refused, locality-check, encoding-parts, publication-options,
 publisher-settings, tls-mbedtls (an endpoint scheme), e2e-sender, e2e-receiver, e2e-sender-demux,
 instance-key, segment-sender, e2e-supervision, replay-cache, message-catalog, message-payload,
@@ -203,7 +204,7 @@ names `standard` on a pico build moves the acceptor to zenoh's.
 
 `host-peer-ext` keeps every capability it names and adds the behaviour capabilities it lacks
 (multicast-declarations, local-subscriber, local-queryable, scout-group-socket,
-scout-rx-verdicts), less `transmit-hold`; it states no
+scout-rx-verdicts), less `testing-doors` and `transmit-hold`; it states no
 behaviour policy, so a session opens as zenoh-pico's. Because the release library has
 `config-policy` and `config-document`, rule 3 does not turn them on.
 

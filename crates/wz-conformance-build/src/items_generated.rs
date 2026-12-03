@@ -65,6 +65,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("session-step", &["core", "pico"]),
     ("config-drive", &["core", "pico"]),
     ("redeclare", &["core", "pico"]),
+    ("testing-doors", &["core", "pico"]),
     ("transmit-hold", &["core", "pico"]),
     ("open-declared", &["core", "pico"]),
     ("link-peer", &["core", "pico"]),

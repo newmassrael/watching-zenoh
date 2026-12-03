@@ -70,7 +70,7 @@ use wz_capi_pico::advanced::{
 };
 use wz_capi_pico::closures::{
     zext_closure_link_event_with_cause, zext_closure_link_event_with_cause_move,
-    zext_owned_closure_link_event_with_cause_t,
+    zext_loaned_link_event_with_cause_t, zext_owned_closure_link_event_with_cause_t,
 };
 use wz_capi_pico::connectivity::{
     z_link_event_kind, z_link_events_listener_drop, z_link_events_listener_move,
@@ -1237,11 +1237,10 @@ fn table(a: &mut Reader) {
     let rows: Vec<zext_entity_links_row_t> = keys
         .iter()
         .zip(&slots)
-        .map(|(key, &slots)| {
-            zext_entity_links_row_t::new(
-                key.as_ref().map_or(core::ptr::null(), |key| key.as_ptr()),
-                zext_link_set_t { slots },
-            )
+        .map(|(key, &slots)| zext_entity_links_row_t {
+            keyexpr: key.as_ref().map_or(core::ptr::null(), |key| key.as_ptr()),
+            reserved_keyexpr: Default::default(),
+            links: zext_link_set_t { slots },
         })
         .collect();
     let mut config: z_owned_config_t = unsafe { core::mem::zeroed() };

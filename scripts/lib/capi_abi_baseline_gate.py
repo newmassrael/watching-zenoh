@@ -39,7 +39,8 @@ ADDITIONS: a new function, type or macro; an enumerator added to an enum the bas
 open; a member appended to a sized struct (its first member, at offset 0, is struct_size); the
 interface minor (ZEXT_INTERFACE_MINOR) raised, which zext_spi.h moves when a function or a
 field is added (its major moves when one changes meaning or goes, so a change of the major is a
-break).
+break); the revision (ZEXT_ABI_REVISION) raised, which zext/version.h moves with every addition and
+never moves back (lowered, it is a break; a change of ZEXT_ABI_MAJOR is one).
 BREAKS: everything else that differs.
 
 --write refuses additions unless WZ_CAPI_PICO_ABI_REVISION has moved past the revision the baseline
@@ -131,14 +132,13 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import tomllib
-import tempfile
 from collections.abc import Iterable, Iterator
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts" / "lib"))
 from artifact_root import artifact  # noqa: E402
 import drop_in_header_gate as dig  # noqa: E402  the one list of the extension headers
+from wz_config import read_decl_toml  # noqa: E402  the floor interpreter's one TOML reader
 
 PICO_INCLUDE = ROOT / "vendor" / "zenoh-pico" / "include"
 EXT_INCLUDE = ROOT / "crates" / "wz-capi-core" / "include"
@@ -224,6 +224,11 @@ TYPE_REMOVED_RE = re.compile(r"type ([^:]+) removed")
 #: "The major moves when a function or a field changes meaning or goes, the minor when one is added".
 #: So a raised minor is an addition, and a lowered one, as any change of the major, is a break.
 INTERFACE_MINOR = "ZEXT_INTERFACE_MINOR"
+#: The revision zext/version.h states, which "moves with every addition to the zext surface and
+#: every change of it, and never moves back": raised, it is an addition as the interface minor is.
+ABI_REVISION_MACRO = "ZEXT_ABI_REVISION"
+#: The macros a header raises with an addition and never lowers.
+RAISED_ONLY = {INTERFACE_MINOR, ABI_REVISION_MACRO}
 INT_MACRO_RE = re.compile(r"= (\d+)")
 ERRATUM_MARK = "wz_abi_erratum_"
 CAPABILITY_MACRO_RE = re.compile(r"(?:WZ|Z)_FEATURE_\w+")
@@ -1259,8 +1264,8 @@ def grown(old: str, new: str, name: str, open_enums: set[str]) -> bool:
 
 
 def minor_raised(kind: str, name: str, old: str, new: str) -> bool:
-    """Whether 'new' is the interface minor raised past 'old' (INTERFACE_MINOR)."""
-    if kind != "macros" or name != INTERFACE_MINOR:
+    """Whether 'new' is a raise-only macro (RAISED_ONLY) raised past 'old'."""
+    if kind != "macros" or name not in RAISED_ONLY:
         return False
     o, n = INT_MACRO_RE.fullmatch(old), INT_MACRO_RE.fullmatch(new)
     return bool(o and n) and int(n.group(1)) > int(o.group(1))
@@ -1362,9 +1367,9 @@ def parse_ledger(text: str) -> list[dict]:
     nothing else, so a misspelt table is a refusal rather than no release."""
     where = RELEASES.relative_to(ROOT).as_posix()
     try:
-        data = tomllib.loads(text)
-    except tomllib.TOMLDecodeError as err:
-        raise Refusal(f"{where} is not TOML: {err}") from err
+        data = read_decl_toml(text)
+    except ValueError as err:
+        raise Refusal(f"{where} is not TOML this reader knows: {err}") from err
     other = sorted(set(data) - {"release"})
     if other:
         raise Refusal(f"{where} holds {other[0]}, and only [[release]] tables belong in it")
@@ -1694,6 +1699,7 @@ typedef enum z_closed_e { Z_CLOSED_A = 0 } z_closed_e;
 #define Z_NAME "name"
 #define ZEXT_INTERFACE_MAJOR 1
 #define ZEXT_INTERFACE_MINOR 3
+#define ZEXT_ABI_REVISION 2
 int z_take(const z_sized_t *in, z_plain_t out);
 """
 SELFTEST_HEADER = SELFTEST_INCLUDES + SELFTEST_DECLS
@@ -2155,6 +2161,11 @@ def cmd_selftest() -> int:
            not refused(raised) and not refused(raised, frozen=True) and refused(raised, 1))
     expect("the interface minor lowered is a break",
            refused(swap("#define ZEXT_INTERFACE_MINOR 3", "#define ZEXT_INTERFACE_MINOR 2")))
+    bumped = swap("#define ZEXT_ABI_REVISION 2", "#define ZEXT_ABI_REVISION 3")
+    expect("the revision macro raised is an addition, held to a revision move",
+           not refused(bumped) and not refused(bumped, frozen=True) and refused(bumped, 1))
+    expect("the revision macro lowered is a break",
+           refused(swap("#define ZEXT_ABI_REVISION 2", "#define ZEXT_ABI_REVISION 1"), frozen=True))
     expect("the interface major moved is a break",
            refused(swap("#define ZEXT_INTERFACE_MAJOR 1", "#define ZEXT_INTERFACE_MAJOR 2")))
     edited = dict(base, revision=2, **current(selftest_facts(gone)))

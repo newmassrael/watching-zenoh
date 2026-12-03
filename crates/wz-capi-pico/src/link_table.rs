@@ -42,17 +42,6 @@ pub struct zext_entity_links_row_t {
     pub links: zext_link_set_t,
 }
 
-impl zext_entity_links_row_t {
-    /// The row of `keyexpr` and `links`, its reserved bytes zero.
-    pub const fn new(keyexpr: *const c_char, links: zext_link_set_t) -> Self {
-        Self {
-            keyexpr,
-            reserved_keyexpr: [0; 8 - core::mem::size_of::<*const c_char>()],
-            links,
-        }
-    }
-}
-
 // The layout `zext.h` declares, the same on every target.
 const _: () = {
     assert!(core::mem::offset_of!(zext_entity_links_row_t, links) == 8);
@@ -262,7 +251,11 @@ mod tests {
     }
 
     fn row(key: &'static CStr, slots: u64) -> zext_entity_links_row_t {
-        zext_entity_links_row_t::new(key.as_ptr(), zext_link_set_t { slots })
+        zext_entity_links_row_t {
+            keyexpr: key.as_ptr(),
+            reserved_keyexpr: Default::default(),
+            links: zext_link_set_t { slots },
+        }
     }
 
     /// The door keeps the rows it is handed, a count of 0 takes them back, and each refusal keeps
@@ -288,7 +281,11 @@ mod tests {
         let kept = state.entity_links.clone();
         let null_key = [
             row(c"lab/**", 1),
-            zext_entity_links_row_t::new(core::ptr::null(), zext_link_set_t { slots: 1 }),
+            zext_entity_links_row_t {
+                keyexpr: core::ptr::null(),
+                reserved_keyexpr: Default::default(),
+                links: zext_link_set_t { slots: 1 },
+            },
         ];
         let not_canon = [row(c"lab/**/**", 1)];
         let no_slot = [row(c"lab/**", 0)];
