@@ -25,6 +25,7 @@ use core::net::SocketAddr;
 use wz_capi_port::ScoutAsk;
 use wz_runtime_coop::udp_link::{unspecified_like, DatagramSocket};
 use wz_runtime_coop::{ClockSource, CoopRuntime};
+use wz_session_core::ext_admit::ScoutingExtRule;
 use wz_session_core::scouting_host::{
     deliver_rows_in_upstream_order, HelloRow, HelloTable, LentWindowState, ScoutParams,
     ScoutWindowPlace,
@@ -61,7 +62,15 @@ where
         exit_on_first: false,
     };
     let group = SocketAddr::new(ask.group, ask.port);
-    window::<U, C>(clock, group, params, ask.rx_verdicts, table, buffer);
+    window::<U, C>(
+        clock,
+        group,
+        params,
+        ask.rx_verdicts,
+        ask.chains,
+        table,
+        buffer,
+    );
     deliver_rows_in_upstream_order(table, on_hello)
 }
 
@@ -86,7 +95,15 @@ where
         exit_on_first: true,
     };
     let group = SocketAddr::new(ask.group, ask.port);
-    window::<U, C>(clock, group, params, ask.rx_verdicts, table, buffer);
+    window::<U, C>(
+        clock,
+        group,
+        params,
+        ask.rx_verdicts,
+        ask.chains,
+        table,
+        buffer,
+    );
     table.first()
 }
 
@@ -99,13 +116,14 @@ fn scout_bind(group: SocketAddr) -> SocketAddr {
 
 /// One window: the Scout sent once, every datagram that arrives read into `buffer` until the
 /// machine resolves, and the Hellos recorded in `table`, a datagram not taken read for its verdict
-/// when `verdicts`. A read that fails ends the window with what it has, as a lost member does in
+/// when `verdicts` and each Hello's chain by `chains`. A read that fails ends the window with what it has, as a lost member does in
 /// the host's window. Its own state lies in this frame's place: the window makes no allocation.
 fn window<U, C>(
     clock: &C,
     group: SocketAddr,
     params: ScoutParams,
     verdicts: bool,
+    chains: ScoutingExtRule,
     table: &mut HelloTable,
     buffer: &mut [u8],
 ) where
@@ -117,7 +135,7 @@ fn window<U, C>(
     let mut place = ScoutWindowPlace::<LentWindowState<CoopRuntime<C>>>::empty();
     // SAFETY: `table` outlives the place, which this frame drops before it returns, nothing else
     // reaches it while the window is pumped, and the window is pumped where the place holds it.
-    let window = unsafe { place.build_over(params, table, verdicts) };
+    let window = unsafe { place.build_over(params, table, verdicts, chains) };
     let Ok(socket) = U::bind(scout_bind(group)) else {
         return;
     };

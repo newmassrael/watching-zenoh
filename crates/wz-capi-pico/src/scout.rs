@@ -62,6 +62,7 @@ use wz_capi_port::ScoutAsk;
 use crate::prelude::*;
 
 use wz_session_core::caps;
+use wz_session_core::ext_admit::ScoutingExtRule;
 use wz_session_core::scouting_host::{
     parse_multicast_locator, HelloFacts, MULTICAST_LOCATOR_DEFAULT, SCOUTING_TIMEOUT_DEFAULT_MS,
     SCOUTING_WHAT_DEFAULT,
@@ -298,9 +299,9 @@ mod window {
         _limits: &SessionLimits,
         on_hello: impl FnMut(&ScoutedHello),
     ) -> Result<usize, ZResult> {
-        // This engine's runtime reads the group's socket and each datagram's verdict whatever the
-        // policies say: the tokio
-        // engine is the reference the cooperative one is measured against until it leaves.
+        // This engine's runtime reads the group's socket, each datagram's verdict and each Hello's
+        // chain whatever the policies say: the tokio engine is the reference the cooperative one is
+        // measured against until it leaves.
         let ScoutAsk {
             group,
             port,
@@ -309,6 +310,7 @@ mod window {
             budget_ms,
             on_group: _,
             rx_verdicts: _,
+            chains: _,
         } = ask;
         Ok(wz_capi_core::scouting::run_scout(
             *clock, group, port, what, zid, budget_ms, policy, on_hello,
@@ -323,9 +325,9 @@ mod window {
         policy: &SessionPolicy,
         _limits: &SessionLimits,
     ) -> Result<Option<ScoutedHello>, ZResult> {
-        // This engine's runtime reads the group's socket and each datagram's verdict whatever the
-        // policies say: the tokio
-        // engine is the reference the cooperative one is measured against until it leaves.
+        // This engine's runtime reads the group's socket, each datagram's verdict and each Hello's
+        // chain whatever the policies say: the tokio engine is the reference the cooperative one is
+        // measured against until it leaves.
         let ScoutAsk {
             group,
             port,
@@ -334,6 +336,7 @@ mod window {
             budget_ms,
             on_group: _,
             rx_verdicts: _,
+            chains: _,
         } = ask;
         Ok(wz_capi_core::scouting::scout_first(
             *clock, group, port, what, zid, budget_ms, policy,
@@ -1088,8 +1091,9 @@ pub(crate) fn locators_by_scout(
 
 /// The window a scout of `what` naming `zid` asks of `at` for `budget_ms`, under `policy`: a
 /// window that reads the scouting group's own socket beside its ask sockets only under the
-/// session's `scout-group-socket` policy, and a datagram it does not take for its verdict only
-/// under its `scout-rx-verdicts` policy, both of which zenoh-pico's scout leaves off.
+/// session's `scout-group-socket` policy, a datagram it does not take for its verdict only under
+/// its `scout-rx-verdicts` policy, and a Hello past an unknown mandatory extension only under its
+/// `scouting-ext-read-past` policy, each of which zenoh-pico's scout leaves off.
 fn scout_ask(
     (group, port): (core::net::IpAddr, u16),
     what: u8,
@@ -1105,6 +1109,7 @@ fn scout_ask(
         budget_ms,
         on_group: policy.scout_group_socket(),
         rx_verdicts: policy.scout_rx_verdicts(),
+        chains: ScoutingExtRule::under(policy),
     }
 }
 
@@ -1471,6 +1476,42 @@ mod tests {
         assert!(
             policy
                 .select_scout_rx_verdicts(ScoutRxVerdicts::On)
+                .is_err(),
+            "a build without the capability refuses it on"
+        );
+    }
+
+    /// A scout reads a Hello past an unknown mandatory extension of its chain only under the
+    /// session's `scouting-ext-read-past` policy: off, as zenoh-pico's scouting decode, its ask
+    /// refuses such a Hello; a build carrying the capability turns it on, and one without it
+    /// refuses on. Turned red by an ask that reads the build rather than the policy (`scout_ask`).
+    #[test]
+    fn a_scout_reads_past_a_chain_only_under_its_policy() {
+        use wz_session_core::policy::ScoutingExtReadPast;
+        let at = (core::net::IpAddr::from([224, 0, 0, 224]), 7446);
+        let mut policy = SessionPolicy::defaults();
+        policy
+            .select_scouting_ext_read_past(ScoutingExtReadPast::Off)
+            .expect("every build admits scouting-ext-read-past off");
+        assert_eq!(
+            scout_ask(at, 3, None, 100, &policy).chains,
+            ScoutingExtRule::Refuse,
+            "off, as zenoh-pico"
+        );
+        #[cfg(feature = "scouting-ext-read-past")]
+        {
+            policy
+                .select_scouting_ext_read_past(ScoutingExtReadPast::On)
+                .expect("a build carrying scouting-ext-read-past admits it on");
+            assert_eq!(
+                scout_ask(at, 3, None, 100, &policy).chains,
+                ScoutingExtRule::ReadPast
+            );
+        }
+        #[cfg(not(feature = "scouting-ext-read-past"))]
+        assert!(
+            policy
+                .select_scouting_ext_read_past(ScoutingExtReadPast::On)
                 .is_err(),
             "a build without the capability refuses it on"
         );

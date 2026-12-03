@@ -131,21 +131,53 @@ fn a_hellos_unknown_mandatory_extension_is_the_presets_to_refuse() {
     );
 }
 
-/// Both forms a window keeps a Hello in take it or refuse it as the build's preset says: a Hello
-/// carrying an unknown mandatory extension is a scouted Hello and a row exactly when the build's
-/// rule reads past it, and one carrying an extension that is not mandatory is both in every build.
-/// Turned red by a decoder that reads the chain under a rule other than `ScoutingExtRule::BUILD`.
+/// The heap list's read of a Hello follows the build's preset, and a row's the rule it is handed:
+/// a Hello carrying an unknown mandatory extension is a scouted Hello exactly when the build's rule
+/// reads past it and a row exactly when the row's rule does, and one carrying an extension that is
+/// not mandatory is both under every rule. Turned red by a heap read under a rule other than
+/// `ScoutingExtRule::BUILD`, or a row read under a rule other than its own.
 #[test]
-fn a_windows_reads_of_a_hello_follow_the_builds_rule() {
+fn a_windows_reads_of_a_hello_follow_their_rule() {
     let locator_len = RuntimeLimits::BUILD.max_locator_len_held();
     let taken = ScoutingExtRule::BUILD == ScoutingExtRule::ReadPast;
     let mandatory = hello_with_ext(0x15);
     assert_eq!(decode_scouted_hello(&mandatory).is_some(), taken);
-    let mut row = HelloRow::EMPTY;
-    assert_eq!(row.decode_into(&mandatory, locator_len), taken);
     let plain = hello_with_ext(0x05);
     assert!(decode_scouted_hello(&plain).is_some());
-    assert!(row.decode_into(&plain, locator_len));
+    for rule in [ScoutingExtRule::ReadPast, ScoutingExtRule::Refuse] {
+        let mut row = HelloRow::EMPTY;
+        assert_eq!(
+            row.decode_into(&mandatory, locator_len, rule),
+            rule == ScoutingExtRule::ReadPast,
+            "{rule:?}"
+        );
+        assert!(row.decode_into(&plain, locator_len, rule), "{rule:?}");
+    }
+}
+
+/// A table reads each Hello's chain by the rule its window was asked for, and by zenoh-pico's until
+/// one is: a Hello carrying an unknown mandatory extension is staged under `ReadPast` and not
+/// under `Refuse`, and a cleared table keeps the rule. Turned red by a table that stages by the
+/// build's rule (`HelloTable::stage`).
+#[test]
+fn a_table_reads_a_hellos_chain_by_its_windows_rule() {
+    let mandatory = hello_with_ext(0x15);
+    let mut table = alloc::boxed::Box::new(HelloTable::new());
+    assert_eq!(
+        table.chains,
+        ScoutingExtRule::Refuse,
+        "zenoh-pico's until asked"
+    );
+    assert!(!table.stage(&mandatory, false));
+    for rule in [ScoutingExtRule::ReadPast, ScoutingExtRule::Refuse] {
+        table.chains = rule;
+        table.clear();
+        assert_eq!(
+            table.stage(&mandatory, false),
+            rule == ScoutingExtRule::ReadPast,
+            "{rule:?}"
+        );
+    }
 }
 
 /// A row keeps a Hello's locators up to its bounds and counts the rest: one of exactly
@@ -280,10 +312,11 @@ fn a_row_decoded_with_no_heap_is_the_scouted_hellos_row() {
     };
     let locator_len = RuntimeLimits::BUILD.max_locator_len_held();
     let mut row = HelloRow::EMPTY;
-    assert!(!row.decode_into(&hello_of(&[0, 0]), locator_len));
+    let chains = ScoutingExtRule::BUILD;
+    assert!(!row.decode_into(&hello_of(&[0, 0]), locator_len, chains));
     let wire = hello_of(&[0, 0x01]);
     let scouted = decode_scouted_hello(&wire).expect("a Hello naming a zid");
-    assert!(row.decode_into(&wire, locator_len));
+    assert!(row.decode_into(&wire, locator_len, chains));
     assert_eq!(row, HelloRow::of(&scouted));
     let mut table = alloc::boxed::Box::new(HelloTable::new());
     assert!(table.push(&row));

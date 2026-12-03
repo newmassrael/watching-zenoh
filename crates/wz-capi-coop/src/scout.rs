@@ -22,6 +22,7 @@ use wz_capi_port::ScoutAsk;
 use wz_runtime_coop::{ClockSource, CoopRuntime};
 use wz_runtime_posix::group::MulticastSocket;
 use wz_runtime_posix::scouting::{ReadableAmong, ScoutMembers};
+use wz_session_core::ext_admit::ScoutingExtRule;
 use wz_session_core::scouting_host::{
     deliver_rows_in_upstream_order, HelloRow, HelloTable, LentWindowState, ScoutWindow,
     ScoutWindowPlace, WindowHolding,
@@ -69,20 +70,21 @@ fn run_window<S: MulticastSocket + ReadableAmong, C: ClockSource + Clone + 'stat
 
 /// [`run_window`] recording its Hellos in `table` and reading each datagram into `buffer`, both
 /// the host's where it keeps the scout's state, which the window clears and holds only until it
-/// returns, and reading a datagram it does not take for its verdict when `verdicts`. Its own
-/// state lies in this frame's place: the window makes no allocation.
+/// returns, reading a datagram it does not take for its verdict when `verdicts` and each Hello's
+/// chain by `chains`. Its own state lies in this frame's place: the window makes no allocation.
 fn run_window_over<S: MulticastSocket + ReadableAmong, C: ClockSource + Clone + 'static>(
     clock: &C,
     members: ScoutMembers<S>,
     params: ScoutParams,
     verdicts: bool,
+    chains: ScoutingExtRule,
     table: &mut HelloTable,
     buffer: &mut [u8],
 ) {
     let mut place = ScoutWindowPlace::<LentWindowState<CoopRuntime<C>>>::empty();
     // SAFETY: `table` outlives the place, which this frame drops before it returns, nothing else
     // reaches it while the window is pumped, and the window is pumped where the place holds it.
-    let window = unsafe { place.build_over(params, table, verdicts) };
+    let window = unsafe { place.build_over(params, table, verdicts, chains) };
     pump(clock, members, window, buffer);
 }
 
@@ -180,7 +182,15 @@ fn window_hellos<S: MulticastSocket + ReadableAmong, C: ClockSource + Clone + 's
         timeout_ms: ask.budget_ms,
         exit_on_first,
     };
-    run_window_over(clock, members, params, ask.rx_verdicts, table, buffer);
+    run_window_over(
+        clock,
+        members,
+        params,
+        ask.rx_verdicts,
+        ask.chains,
+        table,
+        buffer,
+    );
 }
 
 // The tests run responders on threads of `std`.

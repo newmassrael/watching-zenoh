@@ -850,8 +850,9 @@ ext-body-rules = [
 # that names nothing and off in the zenoh-pico preset, whose scouting decode refuses such a message
 # (`vendor/zenoh-pico/src/protocol/codec/message.c` @ `ret |= _z_msg_ext_skip_non_mandatories(zbf, 0x06);`):
 # off, a scouting window does not take the Hello. The session core's feature of the same name,
-# through the cooperative engine's; the tokio engine's runtime takes the session core with its
-# defaults, so it reads past whatever is named.
+# through the cooperative engine's, whose window reads past only under the session's policy of
+# that name, off by default as zenoh-pico's scout; the tokio engine's runtime takes the session
+# core with its defaults, so it reads past whatever is named or stated.
 scouting-ext-read-past = [
     "wz-capi-core?/scouting-ext-read-past",
     "wz-capi-coop?/scouting-ext-read-past",

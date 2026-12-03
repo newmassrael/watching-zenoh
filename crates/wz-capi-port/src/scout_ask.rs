@@ -5,12 +5,13 @@
 
 use core::net::IpAddr;
 
+use wz_session_core::ext_admit::ScoutingExtRule;
 use wz_session_core::session_zid::SessionZid;
 
 /// One scout as the ABI asks it: the multicast group and port the Scout is sent to, the kinds of
 /// node it asks for, the zid it names as the asker (`None` for none), how long the window stays
-/// open, whether it reads the scouting group's own socket, and whether it reads a datagram it
-/// does not take for its verdict.
+/// open, whether it reads the scouting group's own socket, whether it reads a datagram it does
+/// not take for its verdict, and how it reads a Hello's extension chain.
 #[derive(Clone, Copy)]
 pub struct ScoutAsk {
     /// The multicast group the Scout is sent to.
@@ -33,4 +34,8 @@ pub struct ScoutAsk {
     /// session's `scout-rx-verdicts` policy. Off, as zenoh-pico's scout, it is counted in one
     /// count.
     pub rx_verdicts: bool,
+    /// How a Hello's extension chain is read: past an unknown mandatory entry under the session's
+    /// `scouting-ext-read-past` policy (`ScoutingExtRule::under`); off, as zenoh-pico's scout,
+    /// such a Hello is refused.
+    pub chains: ScoutingExtRule,
 }

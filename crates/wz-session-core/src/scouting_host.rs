@@ -395,7 +395,9 @@ pub struct ScoutedHello {
 /// (`sources/codecs/scouting_hello.scxml`): the header byte, whose locators-present flag the
 /// document binds to the body's list, the body, and the extension chain the header's Z flag
 /// announces. The caller has already matched the MID. A Hello whose chain carries a mandatory
-/// extension is taken or refused as this build's preset says ([`ScoutingExtRule::BUILD`]).
+/// extension is taken or refused as this build's preset says ([`ScoutingExtRule::BUILD`]): the
+/// heap list's read, whose host reads past wherever the build does; a window over a lent table
+/// reads by the rule its host hands it ([`ScoutWindowPlace::build_over`]).
 pub fn decode_scouted_hello(bytes: &[u8]) -> Option<ScoutedHello> {
     let hello = read_hello(bytes, ScoutingExtRule::BUILD)?.body;
     // A Hello naming a zid no node has is no Hello, as for zenoh's decoder
@@ -520,11 +522,17 @@ impl HelloRow {
     }
 
     /// Decode one inbound scouting datagram into this row, in place, as [`decode_scouted_hello`]
-    /// decodes it, writing the locators into the row's text and nothing onto the heap, each held
-    /// to `locator_len`, the `MAX_LOCATOR_LEN` of the window's runtime limits: `false` when it is
-    /// no well-formed Hello naming a zid, the row then holding no Hello to read.
-    pub fn decode_into(&mut self, bytes: &[u8], locator_len: MaxLocatorLenHeld) -> bool {
-        let Some(view) = read_hello(bytes, ScoutingExtRule::BUILD) else {
+    /// decodes it but for its chain, read by `chains`, writing the locators into the row's text
+    /// and nothing onto the heap, each held to `locator_len`, the `MAX_LOCATOR_LEN` of the
+    /// window's runtime limits: `false` when it is no well-formed Hello naming a zid, or one whose
+    /// chain `chains` refuses, the row then holding no Hello to read.
+    pub fn decode_into(
+        &mut self,
+        bytes: &[u8],
+        locator_len: MaxLocatorLenHeld,
+        chains: ScoutingExtRule,
+    ) -> bool {
+        let Some(view) = read_hello(bytes, chains) else {
             return false;
         };
         let hello = view.body;
@@ -683,6 +691,10 @@ pub struct HelloTable {
     /// The longest locator a row keeps, `MAX_LOCATOR_LEN` as the creator's runtime limits state it
     /// ([`Self::limit_to`]).
     locator_len: MaxLocatorLenHeld,
+    /// How a Hello's chain is read, as the window over the table was asked
+    /// ([`ScoutWindowPlace::build_over`]): refused at an unknown mandatory entry until then, as
+    /// zenoh-pico's scout reads it.
+    chains: ScoutingExtRule,
 }
 
 impl Default for HelloTable {
@@ -701,6 +713,7 @@ impl HelloTable {
             held: 0,
             refused: 0,
             locator_len: RuntimeLimits::BUILD.max_locator_len_held(),
+            chains: ScoutingExtRule::Refuse,
         }
     }
 
@@ -708,18 +721,21 @@ impl HelloTable {
     /// and copied in. A host that keeps the table in a static of no initial value makes it there
     /// for each window, so the library's file holds none of it and only a scout writes its memory.
     /// The bytes are zeroed, and then the fields whose zero is no value of theirs are written: the
-    /// count of rows, each row's role and zid, and the locator quota.
+    /// count of rows, each row's role and zid, and the locator quota, and the chain rule, whose zero
+    /// is a rule but not the one [`Self::new`] holds.
     pub fn init_in(place: &mut MaybeUninit<Self>) -> &mut Self {
         let at = place.as_mut_ptr();
         // SAFETY: `at` is valid for writes of a table, borrowed through `place`. Zero is a value of
         // every field but the count of rows, a row's role and zid and the quota, which are written
-        // before the table is lent: it then holds what `Self::new` makes.
+        // before the table is lent with the chain rule `Self::new` holds: it then holds what
+        // `Self::new` makes.
         unsafe {
             at.write_bytes(0, 1);
             core::ptr::addr_of_mut!((*at).room).write(HELLO_ROWS);
             Self::empty_rows(at);
             core::ptr::addr_of_mut!((*at).locator_len)
                 .write(RuntimeLimits::BUILD.max_locator_len_held());
+            core::ptr::addr_of_mut!((*at).chains).write(ScoutingExtRule::Refuse);
             place.assume_init_mut()
         }
     }
@@ -766,9 +782,9 @@ impl HelloTable {
 
     /// `bytes` decoded into the staged row: whether it is a Hello the window advances on.
     fn stage(&mut self, bytes: &[u8], exit_on_first: bool) -> bool {
-        let locator_len = self.locator_len;
+        let (locator_len, chains) = (self.locator_len, self.chains);
         self.staged().is_some_and(|row| {
-            row.decode_into(bytes, locator_len)
+            row.decode_into(bytes, locator_len, chains)
                 && hello_advances_window(exit_on_first, row.advertised_locators())
         })
     }
@@ -909,14 +925,20 @@ impl<R: Runtime> ScoutingActions<R> {
 impl<R: Runtime> ScoutingActions<R, LentTable> {
     /// The state bundle for one window that records its Hellos in `table`, which it clears: the
     /// form of a host with no heap, whose table lies where it keeps the scout's state. The bundle
-    /// holds a pointer to the table and none of it, and reads a datagram it does not take for its
-    /// verdict when `verdicts`.
+    /// holds a pointer to the table and none of it, reads a datagram it does not take for its
+    /// verdict when `verdicts`, and has the table read each Hello's chain by `chains`.
     ///
     /// # Safety
     /// `table` outlives every use of the bundle, and nothing else reads or writes it until the
     /// window is over: its holder reads it once the window has resolved.
-    unsafe fn over_table(params: ScoutParams, table: &mut HelloTable, verdicts: bool) -> Self {
+    unsafe fn over_table(
+        params: ScoutParams,
+        table: &mut HelloTable,
+        verdicts: bool,
+        chains: ScoutingExtRule,
+    ) -> Self {
         table.clear();
+        table.chains = chains;
         #[cfg(not(feature = "scout-rx-verdicts"))]
         debug_assert!(
             !verdicts,
@@ -1576,7 +1598,8 @@ impl<R: Runtime> ScoutWindowPlace<LentWindowState<R>> {
     /// place as [`ScoutWindowPlace::build`] builds one, its state held in the place beside its
     /// machine: the window makes no allocation. It reads each datagram it does not take for its
     /// verdict when `verdicts` (the `scout-rx-verdicts` policy, which only a build with the
-    /// switch can turn on), and counts it in one count otherwise.
+    /// switch can turn on), and counts it in one count otherwise. It reads each Hello's chain by
+    /// `chains` (`ScoutingExtRule::under` the session's `scouting-ext-read-past` policy).
     ///
     /// # Safety
     /// `table` outlives this place, and nothing else reads or writes it until the window has
@@ -1587,9 +1610,10 @@ impl<R: Runtime> ScoutWindowPlace<LentWindowState<R>> {
         params: ScoutParams,
         table: &mut HelloTable,
         verdicts: bool,
+        chains: ScoutingExtRule,
     ) -> &mut ScoutWindow<LentWindowState<R>> {
         // SAFETY: the caller's.
-        unsafe { self.build_with(ScoutingActions::over_table(params, table, verdicts)) }
+        unsafe { self.build_with(ScoutingActions::over_table(params, table, verdicts, chains)) }
     }
 }
 

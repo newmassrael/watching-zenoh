@@ -200,7 +200,8 @@ ext-body-rules = []
 
 # `scouting-ext-read-past`: a Scout or a Hello whose extension chain carries a mandatory extension,
 # which neither message declares, is read past, as zenoh's reader does (`ext_admit::ScoutingExtRule`,
-# `ReadPast`). Without it such a message is refused, as zenoh-pico's scouting decode refuses it
+# `ReadPast`): by the heap list and the responder wherever it is on, and by a window over a lent
+# table only under the session's policy of that name (`ScoutingExtRule::under`). Without it such a message is refused, as zenoh-pico's scouting decode refuses it
 # (`Refuse`): a scouting window does not take the Hello and the responder does not answer the
 # Scout. On by default; the pico ABI turns it on through its capability of the same name
 # (deploy/wz-config.toml), which the zenoh-pico preset leaves off.

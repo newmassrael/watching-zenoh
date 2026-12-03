@@ -70,6 +70,7 @@ fn ask(
         budget_ms,
         on_group: false,
         rx_verdicts: false,
+        chains: ScoutingExtRule::Refuse,
     }
 }
 
@@ -264,6 +265,42 @@ fn the_window_over_one_datagram_socket_finds_who_answers() {
     assert_eq!(delivered, 2);
     assert_eq!(seen, [0x22, 0x11], "after the window, last responder first");
     assert_eq!(responder.scouts(), 2, "one Scout for each window");
+}
+
+/// A window reads past a Hello's unknown mandatory extension only where its host asks (the
+/// session's `scouting-ext-read-past` policy): under `Refuse`, as zenoh-pico's scout reads the
+/// chain, such a Hello is not taken and the plain one beside it is; under `ReadPast` both are.
+/// Turned red by a window that reads chains by the build's rule rather than its ask's
+/// (`scout_datagram::window`, `HelloTable::stage`).
+#[test]
+fn a_window_reads_past_a_hellos_mandatory_extension_only_where_its_host_asks() {
+    let mut mandatory = hello_datagram(0, &[0x11; 4], &["udp/10.0.0.1:7447"]);
+    // Z: a chain follows the body, of one entry: id 5, unit, mandatory, the last.
+    mandatory[0] |= 0x80;
+    mandatory.push(0x15);
+    let responder = Responder::start(vec![
+        mandatory,
+        hello_datagram(1, &[0x22; 4], &["tcp/10.0.0.2:7447"]),
+    ]);
+    for chains in [ScoutingExtRule::Refuse, ScoutingExtRule::ReadPast] {
+        let mut seen = Vec::new();
+        crate::scout_datagram::run_scout::<PosixUdpSocket, _>(
+            &PosixClock,
+            ScoutAsk {
+                chains,
+                ..ask(responder.at, None, 300)
+            },
+            &mut table(),
+            &mut [0u8; 2048],
+            |hello| seen.push(hello.zid[0]),
+        );
+        let taken: &[u8] = if chains == ScoutingExtRule::ReadPast {
+            &[0x22, 0x11]
+        } else {
+            &[0x22]
+        };
+        assert_eq!(seen, taken, "{chains:?}");
+    }
 }
 
 /// The same window asked of an IPv6 address: its socket is of the address's family, so the Scout
@@ -513,7 +550,7 @@ fn the_collection_has_no_bound_and_a_lent_table_counts_past_its_rows() {
         let mut place = ScoutWindowPlace::<LentWindowState<CoopRuntime<PosixClock>>>::empty();
         // SAFETY: `lent` outlives the place, dropped at the end of this block, and nothing else
         // reaches it meanwhile.
-        let window = unsafe { place.build_over(params, &mut lent, false) };
+        let window = unsafe { place.build_over(params, &mut lent, false, ScoutingExtRule::Refuse) };
         pump(window, &hellos);
         assert_eq!(window.actions().hellos_refused(), 2);
     }
@@ -571,6 +608,7 @@ fn a_window_over_a_lent_table_holds_its_state_in_its_place() {
             params(1_000, false),
             &mut lent,
             cfg!(feature = "scout-rx-verdicts"),
+            ScoutingExtRule::Refuse,
         )
     };
     let scout = window.open().expect("a window opens with a Scout");
@@ -616,7 +654,14 @@ fn a_window_reads_verdicts_only_where_its_host_asks() {
         let mut place = ScoutWindowPlace::<LentWindowState<CoopRuntime<PosixClock>>>::empty();
         // SAFETY: `lent` outlives the place, nothing else reaches it meanwhile, and the window is
         // pumped where the place holds it.
-        let window = unsafe { place.build_over(params(1_000, false), &mut lent, verdicts) };
+        let window = unsafe {
+            place.build_over(
+                params(1_000, false),
+                &mut lent,
+                verdicts,
+                ScoutingExtRule::Refuse,
+            )
+        };
         let scout = window.open().expect("a window opens with a Scout");
         window.sent(0, true);
         window.datagram(&scout);
