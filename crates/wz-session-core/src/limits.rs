@@ -44,6 +44,7 @@ mod enforcement {
     use crate::caps;
     use crate::limit_binding::{LimitSpec, Quota};
     use crate::observer::ApplicationLayerObserver;
+    #[cfg(feature = "query-queryable")]
     use crate::query_sink::AnswerParts;
     use crate::registry_error::RegisterError;
 
