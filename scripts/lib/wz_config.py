@@ -1461,15 +1461,19 @@ def pico_value_env(decl: dict, text: str, macros: dict[str, str]) -> tuple[list[
     """The `WZ_LIMIT_<ID>=<n>` lines a zenoh-pico `config.h` states for the limits its value
     switches map to, each where the header's number differs from the limit's default, and the
     problems (`pico_limit_values`); then the `WZ_POLICY_<NAME>=<value>` of each policy whose
-    value in zenoh-pico's own build is not its default (`pico_default`), which a header states
-    nothing of and the drop-in runs as zenoh-pico does, as the zenoh-pico defconfig chooses it."""
+    value in the header's build is not its default (`header_policy_value`): zenoh-pico's own
+    (`pico_default`), which a header states nothing of and the drop-in runs as zenoh-pico does,
+    as the zenoh-pico defconfig chooses it, and `on` for a carried policy whose capability the
+    header turns on."""
     defaults = {lim["id"]: lim["default"] for lim in decl["limits"]}
     values, problems = pico_limit_values(decl, text, macros)
     lines = [f"WZ_LIMIT_{lid}={values[lid]}" for _, lid in limit_rows(decl)
              if values[lid] != defaults[lid]]
-    lines += [f"{pol['kconfig']}={original_policy_default(pol, 'zenoh-pico')}"
-              for pol in decl.get("policies", [])
-              if original_policy_default(pol, "zenoh-pico") != pol["default"]]
+    policies = decl.get("policies", [])
+    features = (features_for(decl, "pico", read_config(decl, text))
+                if any("capability" in pol for pol in policies) else [])
+    lines += [f"{pol['kconfig']}={header_policy_value(pol, features)}"
+              for pol in policies if header_policy_value(pol, features) != pol["default"]]
     return lines, problems
 
 
@@ -2155,6 +2159,19 @@ def original_policy_default(pol: dict, original: str) -> str:
     behaviour, unless the policy states that original's own (`ORIGINAL_POLICY_DEFAULT_KEYS`)."""
     key = ORIGINAL_POLICY_DEFAULT_KEYS.get(original)
     return pol.get(key, pol["default"]) if key is not None else pol["default"]
+
+
+def header_policy_value(pol: dict, features: list[str]) -> str:
+    """The value the pico drop-in built from a zenoh-pico header runs `pol` at, the build's
+    `features` read from the header: a carried policy is on where the header turns its
+    capability on and nothing in the build selects the policies after it
+    (`POLICY_SELECTION_CAPS`), as zenoh-pico built with that switch behaves and as the Kconfig
+    resolves the same choices (`policy_kconfig`); every other policy is zenoh-pico's own
+    (`original_policy_default`)."""
+    cap = pol.get("capability")
+    if cap is not None and cap in features and not set(POLICY_SELECTION_CAPS) & set(features):
+        return "on"
+    return original_policy_default(pol, "zenoh-pico")
 
 
 def policy_defaults_only(env: dict[str, str], no_os: bool, selects: bool = True) -> bool:
@@ -5591,8 +5608,9 @@ def pico_header_statement(decl: dict, text: str, macros: dict[str, str], name: s
     """The conformance statement of the pico drop-in a zenoh-pico `config.h` gives (the build the
     `--features pico` and `--env pico` modes describe together), and the problems.
 
-    The header states no policy, so every policy is zenoh-pico's own (`original_policy_default`),
-    which `--env pico` states where it is not the policy's default, and so the build runs.
+    The header states no policy, so every policy is the one zenoh-pico built from it runs
+    (`header_policy_value`), which `--env pico` states where it is not the policy's default, and
+    so the build runs.
     `engine_features`, the pico crate's feature table, leaves out what selects the tokio engine, as
     the cooperative engine's build does; the base already names that engine.
     A Kconfig result is refused: this reads the header's own switches, and a `.config` states
@@ -5606,13 +5624,12 @@ def pico_header_statement(decl: dict, text: str, macros: dict[str, str], name: s
     problems += value_problems
     if problems:
         return None, problems
-    features = features_for(decl, "pico", read_config(decl, text))
-    if engine_features is not None:
-        features = coop_features(features, engine_features)
+    chosen = features_for(decl, "pico", read_config(decl, text))
+    features = chosen if engine_features is None else coop_features(chosen, engine_features)
     derived = {"kind": "pico-header", "inputs": [name],
                "engine": statement_engine("pico", set(features))}
     return conformance_statement(decl, "pico", features, limits,
-                                 {pol["id"]: original_policy_default(pol, "zenoh-pico")
+                                 {pol["id"]: header_policy_value(pol, chosen)
                                   for pol in decl["policies"]},
                                  derived), []
 
@@ -6711,6 +6728,31 @@ def cmd_selftest() -> int:
                and all(p["value"] == p["upstream"] for p in from_header["policies"])
                and from_header["derived_from"] == {"kind": "pico-header", "inputs": ["config.h"],
                                                    "engine": "coop"})
+        switched = next((pol for pol in decl["policies"] if "capability" in pol
+                         and pico_switches(decl, pol["capability"])[0]), None)
+        expect("a carried policy has a capability zenoh-pico switches", switched is not None)
+        if switched is not None:
+            turned_on = "".join(f"#define {flag} 1\n"
+                                for flag in pico_switches(decl, switched["capability"])[0])
+            on_header, on_problems = pico_header_statement(decl, turned_on, identity_macros,
+                                                           "config.h")
+            on_env, env_problems = pico_value_env(decl, turned_on, identity_macros)
+            off_env, _ = pico_value_env(decl, "#define Z_FEATURE_QUERY 1\n", identity_macros)
+            expect("a pico header that turns a carried capability on runs its policy on, as "
+                   "zenoh-pico built with the switch behaves, in its statement and its build's "
+                   "environment; one that leaves it off states nothing of it",
+                   on_problems == [] and env_problems == [] and on_header is not None
+                   and {p["id"]: p["value"] for p in on_header["policies"]}[switched["id"]] == "on"
+                   and f"{switched['kconfig']}=on" in on_env
+                   and not any(line.startswith(f"{switched['kconfig']}=") for line in off_env))
+    carried_bool = {"capability": "a", "kind": "bool", "default": "off"}
+    expect("a header's carried policy is on with its capability, and upstream's where the build "
+           "selects the policies after it or lacks the capability",
+           header_policy_value(carried_bool, ["a"]) == "on"
+           and header_policy_value(carried_bool, ["a", *POLICY_SELECTION_CAPS]) == "off"
+           and header_policy_value(carried_bool, []) == "off"
+           and header_policy_value({"kind": "choice", "choices": ["x", "y"], "default": "x",
+                                    "pico_default": "y"}, ["a"]) == "y")
     expect("a Kconfig result is not read as a pico header",
            pico_header_statement(decl, "CONFIG_WZ_CAP_QUERY=y\n", identity_macros, ".config")[0]
            is None)
