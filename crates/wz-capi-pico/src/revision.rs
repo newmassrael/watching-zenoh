@@ -97,7 +97,14 @@
 /// `zext.h` had documented only by their zenoh-pico spelling: each an alias of the same value,
 /// an addition, so a program built against 9 keeps working and one built against 10 may spell a
 /// door's refusals by the extension's own names.
-pub const WZ_CAPI_PICO_ABI_REVISION: u32 = 10;
+///
+/// It moved to 11 when a pico session's outbound key gate became its policy's
+/// (`outbound-key-canon`, off by default as zenoh-pico): `zext_session_facts_t` appends
+/// `outbound_key_canon` after its members, so the extension's replay doors judge a key by the
+/// session's gate, and `ZEXT_INTERFACE_MINOR` moves to 5. The core writes the session facts as far
+/// as the caller's `struct_size` holds them, so a program built against 10 keeps working and reads
+/// no gate, which is off.
+pub const WZ_CAPI_PICO_ABI_REVISION: u32 = 11;
 
 wz_abi_stamp::stamp!(
     family = "capi-pico",

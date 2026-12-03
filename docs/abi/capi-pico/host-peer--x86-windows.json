@@ -1,7 +1,7 @@
 {
  "format": "wz-capi-abi-baseline",
  "version": 2,
- "revision": 10,
+ "revision": 11,
  "frozen": true,
  "open_enums": [
   "_z_reply_tag_t",
@@ -1277,7 +1277,7 @@
   "struct <zext_segment_put_options_t>": "struct <zext_segment_put_options_t> size=8 {struct_size@0:size_t; timestamp@4:const void *}",
   "struct <zext_segment_result_t>": "struct <zext_segment_result_t> size=24 {struct_size@0:size_t; transfer@8:uint64_t; pieces@16:size_t; sent@20:size_t}",
   "struct <zext_send_report_t>": "struct <zext_send_report_t> size=12 {struct_size@0:size_t; outcome@4:zext_send_outcome_t; reserved@5:uint8_t[]}",
-  "struct <zext_session_facts_t>": "struct <zext_session_facts_t> size=24 {struct_size@0:uint32_t; closed@4:uint8_t; replay_reply_shape@5:uint8_t; replay_serve_holds_sends@6:uint8_t; replay_live_before_answer@7:uint8_t; targeted_query@8:uint8_t; reserved@9:uint8_t[]; querier_max_pending_queries@16:size_t; replay_depth_max@20:size_t}",
+  "struct <zext_session_facts_t>": "struct <zext_session_facts_t> size=32 {struct_size@0:uint32_t; closed@4:uint8_t; replay_reply_shape@5:uint8_t; replay_serve_holds_sends@6:uint8_t; replay_live_before_answer@7:uint8_t; targeted_query@8:uint8_t; reserved@9:uint8_t[]; querier_max_pending_queries@16:size_t; replay_depth_max@20:size_t; outbound_key_canon@24:_Bool; reserved_tail@25:uint8_t[]}",
   "struct <zext_session_memory_row_t>": "struct <zext_session_memory_row_t> size=32 {struct_size@0:size_t; part@4:const char *; basis@8:const char *; count@12:size_t; entry_bytes@16:size_t; total_bytes@20:size_t; bounded@24:uint8_t; enforced@25:uint8_t; reserved@26:uint8_t[]}",
   "struct <zext_session_memory_t>": "struct <zext_session_memory_t> size=20 {struct_size@0:size_t; total_bytes@4:size_t; rows@8:size_t; bounded@12:uint8_t; enforced@13:uint8_t; reserved@14:uint8_t[]}",
   "struct <zext_session_region_state_t>": "struct <zext_session_region_state_t> size=12 {struct_size@0:size_t; asked_bytes@4:size_t; held_bytes@8:size_t}",
@@ -1716,7 +1716,7 @@
   "ZEXT_INSTANCE_KEY_NOT_LISTED": "= 3",
   "ZEXT_INSTANCE_KEY_UNDECODABLE": "= 1",
   "ZEXT_INTERFACE_MAJOR": "= 1",
-  "ZEXT_INTERFACE_MINOR": "= 4",
+  "ZEXT_INTERFACE_MINOR": "= 5",
   "ZEXT_LINK_ADDRESS_IPV4": "= 4",
   "ZEXT_LINK_ADDRESS_IPV6": "= 6",
   "ZEXT_LINK_ADDRESS_NONE": "= 0",

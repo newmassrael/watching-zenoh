@@ -1,7 +1,7 @@
 {
  "format": "wz-capi-abi-baseline",
  "version": 2,
- "revision": 10,
+ "revision": 11,
  "frozen": false,
  "open_enums": [
   "_z_reply_tag_t",
@@ -1364,7 +1364,7 @@
   "struct <zext_segment_put_options_t>": "struct <zext_segment_put_options_t> size=16 {struct_size@0:size_t; timestamp@8:const void *}",
   "struct <zext_segment_result_t>": "struct <zext_segment_result_t> size=32 {struct_size@0:size_t; transfer@8:uint64_t; pieces@16:size_t; sent@24:size_t}",
   "struct <zext_send_report_t>": "struct <zext_send_report_t> size=16 {struct_size@0:size_t; outcome@8:zext_send_outcome_t; reserved@9:uint8_t[]}",
-  "struct <zext_session_facts_t>": "struct <zext_session_facts_t> size=32 {struct_size@0:uint32_t; closed@4:uint8_t; replay_reply_shape@5:uint8_t; replay_serve_holds_sends@6:uint8_t; replay_live_before_answer@7:uint8_t; targeted_query@8:uint8_t; reserved@9:uint8_t[]; querier_max_pending_queries@16:size_t; replay_depth_max@24:size_t}",
+  "struct <zext_session_facts_t>": "struct <zext_session_facts_t> size=40 {struct_size@0:uint32_t; closed@4:uint8_t; replay_reply_shape@5:uint8_t; replay_serve_holds_sends@6:uint8_t; replay_live_before_answer@7:uint8_t; targeted_query@8:uint8_t; reserved@9:uint8_t[]; querier_max_pending_queries@16:size_t; replay_depth_max@24:size_t; outbound_key_canon@32:_Bool; reserved_tail@33:uint8_t[]}",
   "struct <zext_session_links_t>": "struct <zext_session_links_t> size=48 {struct_size@0:size_t; dialled@8:size_t; accepted@16:size_t; dialled_synced@24:size_t; accepted_synced@32:size_t; lost_frames@40:uint64_t}",
   "struct <zext_session_memory_row_t>": "struct <zext_session_memory_row_t> size=56 {struct_size@0:size_t; part@8:const char *; basis@16:const char *; count@24:size_t; entry_bytes@32:size_t; total_bytes@40:size_t; bounded@48:uint8_t; enforced@49:uint8_t; reserved@50:uint8_t[]}",
   "struct <zext_session_memory_t>": "struct <zext_session_memory_t> size=32 {struct_size@0:size_t; total_bytes@8:size_t; rows@16:size_t; bounded@24:uint8_t; enforced@25:uint8_t; reserved@26:uint8_t[]}",
@@ -1839,7 +1839,7 @@
   "ZEXT_INSTANCE_KEY_NOT_LISTED": "= 3",
   "ZEXT_INSTANCE_KEY_UNDECODABLE": "= 1",
   "ZEXT_INTERFACE_MAJOR": "= 1",
-  "ZEXT_INTERFACE_MINOR": "= 4",
+  "ZEXT_INTERFACE_MINOR": "= 5",
   "ZEXT_KEY_SET_LIVELINESS_TOKEN": "= 4",
   "ZEXT_KEY_SET_PUBLISHER": "= 0",
   "ZEXT_KEY_SET_QUERIER": "= 3",
