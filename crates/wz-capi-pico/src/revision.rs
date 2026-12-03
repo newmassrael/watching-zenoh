@@ -120,7 +120,19 @@ pub const WZ_CAPI_PICO_ABI_MAJOR: u32 = 1;
 /// session's gate, and `ZEXT_INTERFACE_MINOR` moves to 5. The core writes the session facts as far
 /// as the caller's `struct_size` holds them, so a program built against 10 keeps working and reads
 /// no gate, which is off.
-pub const WZ_CAPI_PICO_ABI_REVISION: u32 = 11;
+///
+/// It moved to 12 with the extension's final form, the one re-baseline before the first release
+/// (the owner's ruling R0, 2026-12-03; `docs/design/zext-conventions.md`). Every door, handle and
+/// struct of the `zext/` headers follows the conventions: functions alone under a capability's
+/// guard, a sized struct opened by `size_t struct_size` with no hidden padding, flags as `bool`,
+/// typed constants per family, `get_`/`set_` names, a closure for every callback with its
+/// context last, one options struct per write and get in place of the `_with_retry` and
+/// `_on_links` doors, a pointer type for every door and the four generic macros for every
+/// handle. These are breaks, not additions: no release was recorded before them, so the frozen
+/// baselines were rewritten once (`--rebase-before-first-release`), and a program built against
+/// 11 is rebuilt against 12. The extension interface's minor is 6 (the time base at 5, the
+/// session facts' outbound key gate at 6).
+pub const WZ_CAPI_PICO_ABI_REVISION: u32 = 12;
 
 /// The layout switches of the stamp, by its key for each and whether this build has it: the
 /// switches that change the size of a struct a pico program allocates. The bit of the switch at
