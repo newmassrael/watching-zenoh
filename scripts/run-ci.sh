@@ -20621,14 +20621,19 @@ layer_e_ap_demo_round_trip() {
     # Each is the C library's crate without `std` (`pico_nostd_args`), the one form the
     # cooperative engine's library has.
     _e_build_coop_reference() {
-        local coop_features nostd_args
+        local reference_header coop_features reference_env nostd_args
         local -a coop_lib_args
         nostd_args="$(pico_nostd_args)" || return 1
+        # The reference arm is zenoh-pico's own header, so its build runs the policies zenoh-pico
+        # built from it runs (`--env pico`), as the header arms below do; Layer Z builds the same
+        # path with the same environment.
+        reference_header="$WZ_ARTIFACTS/target/zenoh-pico-build/zenohpico/include/zenoh-pico/config.h"
         coop_features="$(python3 scripts/lib/wz_config.py --features pico --engine coop \
-            "$WZ_ARTIFACTS/target/zenoh-pico-build/zenohpico/include/zenoh-pico/config.h")" || return 1
+            "$reference_header")" || return 1
+        reference_env="$(python3 scripts/lib/wz_config.py --env pico "$reference_header")" || return 1
         read -ra coop_lib_args <<< "$(pico_lib_args "$coop_features,tls-mbedtls")"
-        # shellcheck disable=SC2086 # the cargo arguments are words on purpose
-        (cd crates && cargo build -p wz-capi-pico-lib "${coop_lib_args[@]}" \
+        # shellcheck disable=SC2086 # the cargo arguments, policies and limits are words on purpose
+        (cd crates && env $reference_env cargo build -p wz-capi-pico-lib "${coop_lib_args[@]}" \
             $nostd_args --target-dir "$WZ_ARTIFACTS/crates/target/wz-capi-pico-coop" --quiet) || return 1
     }
     _e_defconfig_is_the_default_arm() {
@@ -23890,14 +23895,17 @@ layer_z_zenohd_interop() {
     # (`docs/capi-pico-on-coop-engine.md`, step L4). It carries `tls-mbedtls`, the cooperative
     # engine's secure channel, exactly as Layer E's line does and for the reason stated above for
     # `transport-link-tls`: the two lanes build ONE artifact path, and a build at another feature
-    # set would replace the one the TLS legs of Layer E link.
-    local coop_features
+    # set would replace the one the TLS legs of Layer E link. For the same reason it runs the
+    # policies of its header (`--env pico`) in the environment Layer E's line gives it.
+    local reference_header coop_features reference_env
     local -a coop_lib_args
+    reference_header="$WZ_ARTIFACTS/target/zenoh-pico-build/zenohpico/include/zenoh-pico/config.h"
     coop_features="$(python3 scripts/lib/wz_config.py --features pico --engine coop \
-        "$WZ_ARTIFACTS/target/zenoh-pico-build/zenohpico/include/zenoh-pico/config.h")" || return 1
+        "$reference_header")" || return 1
+    reference_env="$(python3 scripts/lib/wz_config.py --env pico "$reference_header")" || return 1
     read -ra coop_lib_args <<< "$(pico_lib_args "$coop_features,tls-mbedtls")"
-    # shellcheck disable=SC2086 # the cargo arguments are words on purpose
-    (cd crates && cargo build -p wz-capi-pico-lib "${coop_lib_args[@]}" \
+    # shellcheck disable=SC2086 # the cargo arguments, policies and limits are words on purpose
+    (cd crates && env $reference_env cargo build -p wz-capi-pico-lib "${coop_lib_args[@]}" \
         $nostd_args --target-dir "$WZ_ARTIFACTS/crates/target/wz-capi-pico-coop" --quiet) || return 1
     # §5.21 token cross-impl leg — the router-hat token lifecycle leg spawns the
     # pico z_sub_liveliness (the liveliness SUBSCRIBER that prints "New alive
