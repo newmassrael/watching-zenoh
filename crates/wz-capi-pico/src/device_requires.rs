@@ -110,6 +110,9 @@ fn refused(why: OpenRefused) -> Refused {
         OpenRefused::Endpoint(_) => {
             "the open refuses this config: pico's reading of an endpoint refuses it"
         }
+        OpenRefused::UnpinnedGroup => {
+            "the open refuses this config: a group to listen on names no interface (#iface=)"
+        }
     };
     (why.code(), reason)
 }

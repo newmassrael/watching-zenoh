@@ -70,16 +70,6 @@ pub(crate) fn join_at<'a>(
     cursor.read_frame(|reader| TransportJoinView::read_with(reader, hook))
 }
 
-/// How many bytes the JOIN at the front of `bytes` occupies: its header, its base
-/// body and its extension chain, which the header's Z flag says is there.
-///
-/// What a walk over a batched datagram needs to reach the message behind a JOIN,
-/// read by [`read_join`], so no second statement of where a JOIN ends exists.
-/// `None` where [`read_join`] reads none.
-pub fn join_message_len(bytes: &[u8]) -> Option<usize> {
-    read_join(bytes).map(|(_, len)| len)
-}
-
 /// If `bytes` is a multicast JOIN datagram, its body (a borrowed view into
 /// `bytes`), read by [`read_join`], so a JOIN whose extension chain does not
 /// decode is no JOIN here either. The returned `lease`

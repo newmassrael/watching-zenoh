@@ -146,6 +146,11 @@ pub enum Refusal {
     GroupsNotBuilt,
     /// The group was joined and its link did not open.
     GroupLinkDidNotOpen,
+    /// The session would hold a group and a unicast link at once, and this build holds either its
+    /// links or one group, as zenoh-pico's session holds one transport.
+    GroupBesideLinks,
+    /// The session would join a second group, and this build joins one at most.
+    SecondGroup,
     /// The session is closed.
     SessionClosed,
     /// The session holds as many faces as `max_faces` admits.
@@ -221,6 +226,8 @@ impl core::fmt::Display for Refusal {
             Refusal::ListeningNotBuilt => f.write_str("listening is not built"),
             Refusal::GroupsNotBuilt => f.write_str("joining a group is not built"),
             Refusal::GroupLinkDidNotOpen => f.write_str("the group's link did not open"),
+            Refusal::GroupBesideLinks => f.write_str("a group beside unicast links is not built"),
+            Refusal::SecondGroup => f.write_str("a second group is not built"),
             Refusal::SessionClosed => f.write_str("the session is closed"),
             Refusal::FacesFull => {
                 f.write_str("the session holds as many faces as max_faces admits")
@@ -480,6 +487,14 @@ mod tests {
         assert_eq!(
             EndpointRefusal::new(EndpointAt::Group(0), Refusal::GroupsNotBuilt).to_string(),
             "group 0: joining a group is not built"
+        );
+        assert_eq!(
+            EndpointRefusal::new(EndpointAt::Group(0), Refusal::GroupBesideLinks).to_string(),
+            "group 0: a group beside unicast links is not built"
+        );
+        assert_eq!(
+            EndpointRefusal::new(EndpointAt::Group(1), Refusal::SecondGroup).to_string(),
+            "group 1: a second group is not built"
         );
     }
 

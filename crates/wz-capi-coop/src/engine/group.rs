@@ -212,8 +212,14 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
 /// (`Face::group`): how the face table, which holds what every face has, names what a group alone
 /// has. The row's join is reached through the table by its key ([`GroupTable::group`]), so a join
 /// is borrowed as the table is, apart from the face table.
+#[cfg(feature = "multicast-beside-unicast")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct GroupKey(usize);
+/// Where the session's transport is its one group (no `multicast-beside-unicast`), the table holds
+/// that group's row alone, and a face's key names nothing past its being the group's.
+#[cfg(not(feature = "multicast-beside-unicast"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct GroupKey;
 
 /// A handle on the send place of a group's row in the face table (`GroupSlot::row_place`).
 #[cfg(not(wz_round))]
@@ -629,10 +635,11 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
         Ok(table)
     }
 
-    /// `rows` rows made in `table`, as many as it takes, each over its share of `replies`.
+    /// `rows` rows made in `table`, as many as it takes and the build's groups count
+    /// (`GROUP_FACES`), each over its share of `replies`.
     #[cfg(not(wz_round))]
     fn filled(mut table: GroupSlots<K, C, G>, rows: usize, mut replies: ReplyTable) -> Self {
-        for row in 0..rows {
+        for row in 0..rows.min(crate::arena::GROUP_FACES) {
             let share = replies.share(row);
             // SAFETY: `init_in` leaves a whole row in the place it is handed, and does not unwind.
             if unsafe { table.push_in_place(|slot| GroupSlot::init_in(slot, share)) }.is_none() {
@@ -645,10 +652,11 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
         }
     }
 
-    /// `rows` rows made in `table`, as many as it takes.
+    /// `rows` rows made in `table`, as many as it takes and the build's groups count
+    /// (`GROUP_FACES`).
     #[cfg(wz_round)]
     fn filled(mut table: GroupSlots<K, C, G>, rows: usize) -> Self {
-        for _ in 0..rows {
+        for _ in 0..rows.min(crate::arena::GROUP_FACES) {
             // SAFETY: `init_in` leaves a whole row in the place it is handed, and does not unwind.
             if unsafe { table.push_in_place(GroupSlot::init_in) }.is_none() {
                 break;
@@ -657,60 +665,101 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
         Self { rows: table }
     }
 
+    /// The row of the config's group `row`; `None` past the table.
+    #[cfg(feature = "multicast-beside-unicast")]
+    fn row(&self, row: usize) -> Option<&GroupSlot<K, C, G>> {
+        self.rows.get(row)
+    }
+
+    /// The row of the config's group `row`: the session's one group's, the first; `None` past
+    /// it, or where the config names no group.
+    #[cfg(not(feature = "multicast-beside-unicast"))]
+    fn row(&self, row: usize) -> Option<&GroupSlot<K, C, G>> {
+        self.rows.first().filter(|_| row == 0)
+    }
+
+    /// The row `key` names.
+    #[cfg(feature = "multicast-beside-unicast")]
+    fn keyed(&self, key: GroupKey) -> Option<&GroupSlot<K, C, G>> {
+        self.rows.get(key.0)
+    }
+
+    /// The row `key` names: the session's one group's.
+    #[cfg(not(feature = "multicast-beside-unicast"))]
+    fn keyed(&self, GroupKey: GroupKey) -> Option<&GroupSlot<K, C, G>> {
+        self.rows.first()
+    }
+
     /// The handle on the row of the config's group `row`; `None` past the table.
     pub(super) fn slot(&self, row: usize) -> Option<SlotRef<K, C, G>> {
-        self.rows
-            .get(row)
+        self.row(row)
             .map(|slot| SlotRef(core::ptr::NonNull::from(slot)))
     }
 
     /// The key of the row of the config's group `row`, which the record of the group's face holds;
     /// `None` past the table.
     pub(super) fn key(&self, row: usize) -> Option<GroupKey> {
-        (row < self.rows.len()).then_some(GroupKey(row))
+        #[cfg(feature = "multicast-beside-unicast")]
+        let key = GroupKey(row);
+        #[cfg(not(feature = "multicast-beside-unicast"))]
+        let key = GroupKey;
+        self.row(row).map(|_| key)
     }
 
     /// The group the row `key` names holds, while it holds a join of it.
     pub(super) fn group(&self, key: GroupKey) -> Option<&GroupFace<K, C, G>> {
         // SAFETY: a join is changed only with the table borrowed unique (`Self::group_mut`,
-        // `Self::hold`, `Self::let_go`), and the row's other handles (`SlotRef`) never reach it,
+        // `Self::hold`, `Self::let_go_next`), and the row's other handles (`SlotRef`) never reach it,
         // so no unique borrow of it is live beside this shared one.
-        self.rows
-            .get(key.0)
+        self.keyed(key)
             .and_then(|slot| unsafe { &*slot.held.get() }.as_ref())
     }
 
     /// The group the row `key` names holds, to change it.
     pub(super) fn group_mut(&mut self, key: GroupKey) -> Option<&mut GroupFace<K, C, G>> {
         // SAFETY: the table is borrowed unique, so this is the one borrow of the row's join.
-        self.rows
-            .get(key.0)
+        self.keyed(key)
             .and_then(|slot| unsafe { &mut *slot.held.get() }.as_mut())
     }
 
     /// Hold `group` in the row `key` names, the join it replaces let go of.
     pub(super) fn hold(&mut self, key: GroupKey, group: GroupFace<K, C, G>) {
-        if let Some(slot) = self.rows.get(key.0) {
+        if let Some(slot) = self.keyed(key) {
             // SAFETY: as in `Self::group_mut`.
             unsafe { *slot.held.get() = Some(group) };
         }
     }
 
-    /// Let go of the join the row `key` names holds; the row stays, holding none.
-    pub(super) fn let_go(&mut self, key: GroupKey) {
-        if let Some(slot) = self.rows.get(key.0) {
-            // SAFETY: as in `Self::group_mut`.
-            drop(unsafe { (*slot.held.get()).take() });
-        }
+    /// Let go of the first join the rows hold, answering the place of its face; `None` once no row
+    /// holds one. The rows stay.
+    pub(super) fn let_go_next(&mut self) -> Option<usize> {
+        // SAFETY: as in `Self::group_mut`.
+        let group = self
+            .rows
+            .iter()
+            .find_map(|slot| unsafe { (*slot.held.get()).take() })?;
+        Some(group.at())
     }
 
     /// The groups the rows hold, in the order of the rows: the session's walk of every group it
     /// joined, which needs no face.
+    #[cfg(feature = "multicast-beside-unicast")]
     pub(super) fn joins(&self) -> impl Iterator<Item = &GroupFace<K, C, G>> {
         // SAFETY: as in `Self::group`.
         self.rows
             .iter()
             .filter_map(|slot| unsafe { &*slot.held.get() }.as_ref())
+    }
+
+    /// The group the session's transport is, while a join of it is held: no walk, as the table
+    /// holds its one row.
+    #[cfg(not(feature = "multicast-beside-unicast"))]
+    pub(super) fn joins(&self) -> impl Iterator<Item = &GroupFace<K, C, G>> {
+        // SAFETY: as in `Self::group`.
+        self.rows
+            .first()
+            .and_then(|slot| unsafe { &*slot.held.get() }.as_ref())
+            .into_iter()
     }
 
     /// [`Self::joins`], each with the place of its face in the face table.
@@ -899,10 +948,13 @@ where
     }
 
     /// Place a join of the group: its `transport` first, in the place of the join before's, then
-    /// the transmit state `make` makes over it and the join's `cells`, each in the place of the
-    /// join before's, which goes then; and hand back the handles the join holds them by. `None`
-    /// when `make` made no transmit state: the transport is closed, which lets go of what it holds
-    /// of the stack's, and the transmit state and the cells of the join before stay.
+    /// the transmit state over it and the join's `cells`, each in the place of the join before's,
+    /// which goes then; and hand back the handles the join holds them by. The state is made in two
+    /// halves: `hold` holds its driver over the transport, the one step that can refuse the join,
+    /// and `make` makes the state of what `hold` held, written where the row keeps it once the
+    /// state before is let go of, so it is built in its place and not copied there. `None` when
+    /// `hold` held no driver: the transport is closed, which lets go of what it holds of the
+    /// stack's, and the transmit state and the cells of the join before stay.
     ///
     /// The transport of the join before goes first, while its transmit state stays: that join's
     /// session ended and its transport was closed (`GroupFace::take_outcome`), and a transmit state
@@ -913,11 +965,12 @@ where
     ///
     /// The row does not move for as long as any handle it hands back, or handed back to a join
     /// before, is used, and no reference made through such a handle is live across this call.
-    unsafe fn place(
+    unsafe fn place<H>(
         &self,
         transport: G,
         cells: JoinCells<X>,
-        make: impl FnOnce(FaceLink<G>) -> Option<GroupCore<K, C, G>>,
+        hold: impl FnOnce(FaceLink<G>) -> Option<H>,
+        make: impl FnOnce(H) -> GroupCore<K, C, G>,
     ) -> Option<JoinHandles<K, C, G, X>> {
         let link_at = self.link.get().cast::<FaceLinkCell<G>>();
         let core_at = self.core.get().cast::<GroupCore<K, C, G>>();
@@ -931,7 +984,7 @@ where
             }
             link_at.write(GroupLinkCell::new(transport));
             let mut link = GroupLink::at(core::ptr::NonNull::new_unchecked(link_at));
-            let Some(core) = make(link) else {
+            let Some(held) = hold(link) else {
                 link.close();
                 return None;
             };
@@ -939,7 +992,7 @@ where
                 core::ptr::drop_in_place(core_at);
                 core::ptr::drop_in_place(cells_at);
             }
-            core_at.write(core);
+            core_at.write(make(held));
             cells_at.write(cells);
             Some((
                 link,
@@ -1636,19 +1689,23 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
         // joined over `place_group`'s pair, whose typed hold keeps the place's gate, and it lets
         // the place go before the hold (`GroupTxCore::placed`).
         let (link, tx, shared) = unsafe {
-            slot.row().place(transport, cells, |link| {
-                GroupCore::<K, C, G>::joined(
-                    link,
-                    &params,
-                    &limits,
-                    |sender| DriverPace {
-                        pace,
-                        room,
-                        link: sender,
-                    },
-                    |driver| place_group::<K, C, G>(hold(driver)?, &gates),
-                )
-            })
+            slot.row().place(
+                transport,
+                cells,
+                |link| {
+                    GroupCore::<K, C, G>::hold_driver(
+                        link,
+                        &params,
+                        |sender| DriverPace {
+                            pace,
+                            room,
+                            link: sender,
+                        },
+                        |driver| place_group::<K, C, G>(hold(driver)?, &gates),
+                    )
+                },
+                |held| held.placed(&params, &limits),
+            )
         }?;
         #[cfg(wz_round)]
         let receive = RoundReceive {
@@ -5395,8 +5452,19 @@ mod place_tests {
     /// A transmit state of a test's group row.
     type RowCore = GroupCore<dyn wz_session_core::link::BoxedLinkDriver, Frozen, Noted>;
 
+    /// A row's driver held, the first half of its join (`GroupTxCore::hold_driver`).
+    type RowHeld = wz_session_mcu::group_drive::HeldDriver<
+        super::super::LinkRuntime<Frozen, dyn wz_session_core::link::BoxedLinkDriver>,
+        GroupDriverHold<dyn wz_session_core::link::BoxedLinkDriver, Noted>,
+    >;
+
+    /// The transmit state of a held driver, the second half of its join (`HeldDriver::placed`).
+    fn made(held: RowHeld) -> RowCore {
+        held.placed(&params(), &SessionLimits::BUILD)
+    }
+
     /// What makes a transmit state over a row's transport, its driver waiting with `pace`.
-    fn joined_over(pace: Noted) -> impl FnOnce(FaceLink<Noted>) -> Option<RowCore> {
+    fn joined_over(pace: Noted) -> impl FnOnce(FaceLink<Noted>) -> Option<RowHeld> {
         move |link| {
             let gates = wz_runtime_coop::gates::new_gates().expect("the heap has room");
             let hold: HoldGroup<dyn wz_session_core::link::BoxedLinkDriver, Noted> =
@@ -5408,10 +5476,9 @@ mod place_tests {
             // keeps the place's gate and which lets the place go before the hold
             // (`GroupTxCore::placed`).
             unsafe {
-                RowCore::joined(
+                RowCore::hold_driver(
                     link,
                     &params(),
-                    &SessionLimits::BUILD,
                     move |sender| DriverPace {
                         pace: PlacedRef::of_static(alloc::boxed::Box::leak(
                             alloc::boxed::Box::new(pace),
@@ -5435,9 +5502,12 @@ mod place_tests {
     /// open, holding no join until one is held in it: a handle on a row reaches the row's member
     /// table, which no session built yet, and the row's one place of its session, which holds
     /// none; a row past the table is none; the key a face's record holds of a row reads no group
-    /// before a join is held in it. Turned red by a table that makes no row (`GroupTable::filled`),
-    /// hands a handle or a key past its rows (`GroupTable::slot`, `GroupTable::key`), or reads a
-    /// row holding no join as a group.
+    /// before a join is held in it, and none is let go of. Where the session's transport is its one
+    /// group (no `multicast-beside-unicast`), the table makes that group's row alone, whatever the
+    /// config names. Turned red by a table that makes no row, or a row past its one group where
+    /// that group is the transport (`GroupTable::filled`), hands a handle or a key past its rows
+    /// (`GroupTable::row`, `GroupTable::key`), or reads a row holding no join as a group
+    /// (`GroupTable::joins`, `GroupTable::let_go_next`).
     #[test]
     fn a_table_of_groups_has_a_row_for_each_group_and_none_past_them() {
         type Table = GroupTable<
@@ -5480,7 +5550,19 @@ mod place_tests {
         #[cfg(wz_on_use)]
         let mut table = Table::counted(2, replies).expect("the allocator holds both rows");
         let first = table.slot(0).expect("the first group's row");
+        #[cfg(feature = "multicast-beside-unicast")]
         assert!(table.slot(1).is_some(), "the second group's row");
+        #[cfg(not(feature = "multicast-beside-unicast"))]
+        {
+            assert!(
+                table.slot(1).is_none(),
+                "the transport's one group's row alone"
+            );
+            assert!(
+                table.key(1).is_none(),
+                "no key past the transport's one group"
+            );
+        }
         assert!(table.slot(2).is_none(), "no row past the config's groups");
         // SAFETY: read on this thread, with no step of the table under way.
         assert!(
@@ -5501,6 +5583,7 @@ mod place_tests {
         assert!(table.group(first_key).is_none(), "no row holds a join yet");
         assert!(table.group_mut(first_key).is_none());
         assert_eq!(table.joins().count(), 0);
+        assert_eq!(table.let_go_next(), None, "no join to let go of");
         assert!(table.key(2).is_none(), "no key past the config's groups");
     }
 
@@ -5547,6 +5630,7 @@ mod place_tests {
                 noted("first transport", "first closed"),
                 cells(1, "first cells"),
                 joined_over(noted("first pace", "")),
+                made,
             )
         }
         .expect("the heap takes the driver");
@@ -5559,6 +5643,7 @@ mod place_tests {
                 noted("second transport", "second closed"),
                 cells(2, "second cells"),
                 |_link| None,
+                made,
             )
         };
         assert!(refused.is_none());
@@ -5574,6 +5659,7 @@ mod place_tests {
                 noted("third transport", ""),
                 cells(3, "third cells"),
                 joined_over(noted("third pace", "")),
+                made,
             )
         }
         .expect("the heap takes the driver");
@@ -5595,6 +5681,58 @@ mod place_tests {
         log.borrow_mut().clear();
         drop(row);
         assert_eq!(*log.borrow(), ["third transport", "third cells"]);
+    }
+
+    /// A join refused at its driver's hold makes no transmit state and leaves the state and the
+    /// cells of the join before in place, read through that join's handles: the refusal comes
+    /// before anything of the join before is let go of. The CONTROL is the join before's state and
+    /// cells, read before the refusal. Turned red by a row that lets the state or the cells before
+    /// go ahead of the hold, or makes a state for a join whose hold refused it (`GroupRow::place`).
+    #[test]
+    fn a_refused_join_leaves_the_join_befores_state_in_place() {
+        let log: Rc<RefCell<alloc::vec::Vec<&'static str>>> = Rc::default();
+        let noted = |gone, closed| Noted {
+            log: Rc::clone(&log),
+            gone,
+            closed,
+        };
+        let row =
+            GroupRow::<dyn wz_session_core::link::BoxedLinkDriver, Frozen, Noted, u32>::vacant();
+        // SAFETY: the row lies on this frame past every handle the test makes of it, and no
+        // reference made through one is live across a placement.
+        let (_, state, cells) = unsafe {
+            row.place(
+                noted("first transport", ""),
+                JoinCells::new(1),
+                joined_over(noted("first pace", "")),
+                made,
+            )
+        }
+        .expect("the heap takes the driver");
+        assert!(!state.announced(), "CONTROL: the state before is read");
+        assert_eq!(*cells.host(), 1, "CONTROL: the cells before are read");
+        let mut made_any = false;
+        // SAFETY: as above.
+        let refused = unsafe {
+            row.place(
+                noted("second transport", "second closed"),
+                JoinCells::new(2),
+                |_link| None,
+                |held: RowHeld| {
+                    made_any = true;
+                    made(held)
+                },
+            )
+        };
+        assert!(refused.is_none(), "the hold refused the join");
+        assert!(!made_any, "a refused join makes no transmit state");
+        assert!(!state.announced(), "the state before is read where it lies");
+        assert_eq!(*cells.host(), 1, "the cells before stay");
+        assert_eq!(
+            *log.borrow(),
+            ["first transport", "second closed"],
+            "only the transport went: the refused join's own closed"
+        );
     }
 
     /// A group's driver waits for its socket's room with the stack's waits, which the session's

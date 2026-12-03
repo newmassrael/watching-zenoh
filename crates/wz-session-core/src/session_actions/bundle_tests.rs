@@ -5045,8 +5045,18 @@ mod rx_sn_gate {
 
     use super::{bundle, holds_in};
     use crate::peer_init_caps::PeerInitCaps;
+    use crate::peer_rx::RxHead;
     use crate::qos::Priority;
     use crate::sn::RxAdmit;
+
+    /// The head of a frame of the DEFAULT conduit numbered `sn` on `reliable`'s channel.
+    fn head(reliable: bool, sn: u64) -> RxHead {
+        RxHead {
+            priority: Priority::DEFAULT,
+            reliable,
+            sn,
+        }
+    }
 
     /// The peer's capabilities with the sequence-number resolution `seq_num_res`.
     fn caps(seq_num_res: u8) -> Option<PeerInitCaps> {
@@ -5068,9 +5078,9 @@ mod rx_sn_gate {
         let mut verdicts = Vec::new();
         let holds = holds_in(|| {
             for sn in [5, 6, 6, 9] {
-                verdicts.push(actions.admit_rx_frame_sn_judged(Priority::DEFAULT, true, sn));
+                verdicts.push(actions.admit_rx_head(head(true, sn)));
             }
-            verdicts.push(actions.admit_rx_frame_sn_judged(Priority::DEFAULT, false, 5));
+            verdicts.push(actions.admit_rx_head(head(false, 5)));
         });
         assert_eq!(
             verdicts,
@@ -5096,18 +5106,15 @@ mod rx_sn_gate {
     fn the_gate_judges_on_the_ring_the_peers_capabilities_give() {
         let (actions, _link) = bundle();
         actions.set_peer_init_caps(caps(0x00));
+        assert_eq!(actions.admit_rx_head(head(true, 0)), RxAdmit::Accept);
         assert_eq!(
-            actions.admit_rx_frame_sn_judged(Priority::DEFAULT, true, 0),
-            RxAdmit::Accept
-        );
-        assert_eq!(
-            actions.admit_rx_frame_sn_judged(Priority::DEFAULT, true, 64),
+            actions.admit_rx_head(head(true, 64)),
             RxAdmit::Stale,
             "past half the seven-bit ring"
         );
         actions.set_peer_init_caps(None);
         assert_eq!(
-            actions.admit_rx_frame_sn_judged(Priority::DEFAULT, true, 64),
+            actions.admit_rx_head(head(true, 64)),
             RxAdmit::Gap { missing: 63 },
             "within half the session's own 28-bit ring"
         );
@@ -5135,10 +5142,83 @@ mod rx_sn_gate {
             "one before 0 on the seven-bit ring is 127"
         );
         assert_eq!(
-            actions.admit_rx_frame_sn_judged(Priority::DEFAULT, false, 0),
+            actions.admit_rx_head(head(false, 0)),
             RxAdmit::Accept,
             "the first frame at the initial SN passes"
         );
+    }
+
+    /// A link and a group's member judge one table of heads alike: the link seeded by its admitted
+    /// Open and the member by its JOIN, on the seven-bit ring with the same next number on both
+    /// channels, give every head the same verdict through their two doors, the session's and the
+    /// dispatcher's, each of which judges it by its peer row's one gate. The table is the next
+    /// head, a duplicate, a step back, gaps up to the ring's seam and across it, a step past half
+    /// the ring and one at its edge, and the other channel from its own baseline. Turned red by
+    /// either door judging a stale head, a gap or a wrap otherwise.
+    #[cfg(all(feature = "codec-open-body", feature = "session-multicast"))]
+    #[test]
+    fn a_link_and_a_member_judge_one_sn_sequence_alike() {
+        use crate::multicast_dispatch::{
+            JoinBaseline, JoinOutcome, MulticastConfig, MulticastDispatcher,
+        };
+        use crate::session_actions::OpenAckAdmission;
+        use crate::session_fsm_multicast::SessionFsmMulticastState;
+        use crate::session_zid::SessionZid;
+        use core::net::{IpAddr, Ipv4Addr, SocketAddr};
+        use wz_codecs::whatami::WhatAmI;
+
+        const NEXT: u64 = 120;
+        const MEMBER: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)), 1);
+
+        let (actions, _link) = bundle();
+        actions.set_peer_init_caps(caps(0x00));
+        actions.fact_awaiting_open_ack(|slot| *slot = true);
+        assert_eq!(
+            actions.admit_open_ack(5, NEXT, Ok(None)),
+            OpenAckAdmission::Taken
+        );
+        let mut group = MulticastDispatcher::<1>::new(MulticastConfig::new(5_000));
+        assert!(group.create().open(), "the group asks for its link");
+        let ready = group.notify_link_ready();
+        assert!(!ready.open() && !ready.release());
+        assert_eq!(group.session_state(), SessionFsmMulticastState::Running);
+        let baseline = JoinBaseline {
+            sn_res: 0x00,
+            next_sn_reliable: NEXT,
+            next_sn_best_effort: NEXT,
+            lease_ms: 5_000,
+            whatami: WhatAmI::Peer,
+        };
+        assert_eq!(
+            group.ingest_join(SessionZid::from_array([0xAA; 16]), MEMBER, baseline, 0),
+            JoinOutcome::Admitted
+        );
+        let table = [
+            (true, NEXT, RxAdmit::Accept),
+            (true, NEXT, RxAdmit::Stale),
+            (true, NEXT - 1, RxAdmit::Stale),
+            (true, 123, RxAdmit::Gap { missing: 2 }),
+            (true, 127, RxAdmit::Gap { missing: 3 }),
+            (true, 1, RxAdmit::Gap { missing: 1 }),
+            (true, 65, RxAdmit::Stale),
+            (true, 64, RxAdmit::Gap { missing: 62 }),
+            (false, NEXT, RxAdmit::Accept),
+            (false, NEXT - 1, RxAdmit::Stale),
+        ];
+        for (step, (reliable, sn, verdict)) in table.into_iter().enumerate() {
+            assert_eq!(
+                actions.admit_rx_head(head(reliable, sn)),
+                verdict,
+                "the link, step {step}"
+            );
+            assert_eq!(
+                group
+                    .admit_member_head(MEMBER, head(reliable, sn), 1)
+                    .verdict(),
+                Some(verdict),
+                "the member, step {step}"
+            );
+        }
     }
 
     /// A reopen clears every channel and puts the gate back on the session's own ring, with the
@@ -5150,18 +5230,12 @@ mod rx_sn_gate {
 
         let (actions, _link) = bundle();
         actions.set_peer_init_caps(caps(0x00));
-        assert_eq!(
-            actions.admit_rx_frame_sn_judged(Priority::DEFAULT, true, 0),
-            RxAdmit::Accept
-        );
+        assert_eq!(actions.admit_rx_head(head(true, 0)), RxAdmit::Accept);
         actions.reset_for_reopen();
         assert_eq!(actions.rx_sn(), RxConduits::default(), "no baseline left");
+        assert_eq!(actions.admit_rx_head(head(true, 0)), RxAdmit::Accept);
         assert_eq!(
-            actions.admit_rx_frame_sn_judged(Priority::DEFAULT, true, 0),
-            RxAdmit::Accept
-        );
-        assert_eq!(
-            actions.admit_rx_frame_sn_judged(Priority::DEFAULT, true, 64),
+            actions.admit_rx_head(head(true, 64)),
             RxAdmit::Gap { missing: 63 },
             "judged on the session's own ring again"
         );

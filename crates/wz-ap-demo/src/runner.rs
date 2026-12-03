@@ -982,9 +982,9 @@ const SCOUT_TICK_MS: u64 = 50;
 /// (default `DEFAULT_SCOUT_BUDGET_MS`) where a constant cycle just spends the
 /// budget evenly.
 ///
-/// The engine is built ONCE and re-driven: `drive_scouting_until_resolved`
-/// calls `Engine::initialize` on entry, so each pass re-enters the FSM at
-/// `Idle` and the trace counters accumulate across cycles (the log below
+/// The window is built ONCE and re-driven: `drive_scouting_until_resolved`
+/// opens it on entry, so each pass re-enters the FSM at `Idle` and the trace
+/// counters accumulate across cycles (the log below
 /// reports them, so a multi-cycle discovery is visible as such).
 #[cfg(feature = "scouting-active")]
 pub(crate) async fn scout_for_peer_locator(
@@ -994,8 +994,7 @@ pub(crate) async fn scout_for_peer_locator(
     policy: &wz::runtime_tokio::policy::SessionPolicy,
 ) -> io::Result<String> {
     use wz::runtime_tokio::scouting_glue::{
-        drive_scouting_until_resolved, new_scouting_engine, ScoutOutcome, ScoutParams,
-        ScoutingActions,
+        drive_scouting_until_resolved, HelloList, ScoutOutcome, ScoutParams, ScoutWindow,
     };
     use wz::runtime_tokio::UdpDriver;
 
@@ -1023,7 +1022,7 @@ pub(crate) async fn scout_for_peer_locator(
     // The Scout announces the identity this node will open its session with, so
     // a responder logging the scouter sees the same zid the InitSyn then
     // carries. `--zid` therefore reaches here, not only the session params.
-    let actions = ScoutingActions::new(ScoutParams {
+    let mut window = ScoutWindow::new(ScoutParams {
         what: SCOUT_WHAT,
         // The node's zid names the asker; bytes that are no zid ask as nobody.
         zid: wz::runtime_tokio::session_glue::SessionZid::new(&zid).ok(),
@@ -1033,7 +1032,7 @@ pub(crate) async fn scout_for_peer_locator(
         // (`src/net/session.c:69`). The survey arm belongs to `z_scout`.
         exit_on_first: true,
     });
-    let mut engine = new_scouting_engine(&actions);
+    let mut hellos = HelloList::new();
     let clock = TokioTime::new();
     let started_ms = clock.now_monotonic_ms();
 
@@ -1051,14 +1050,14 @@ pub(crate) async fn scout_for_peer_locator(
         // select cannot hang.
         let outcome = drive_scouting_until_resolved(
             &mut driver,
-            &actions,
-            &mut engine,
+            &mut window,
+            &mut hellos,
             &clock,
             None,
             SCOUT_TICK_MS,
         )
         .await;
-        let trace = actions.trace_snapshot();
+        let trace = window.trace();
         match outcome {
             ScoutOutcome::Discovered(locator) => {
                 // THE WITNESS. This locator was decoded out of a peer's Hello by
@@ -1072,7 +1071,7 @@ pub(crate) async fn scout_for_peer_locator(
                 // matching. Before this round these three fields were decoded
                 // and thrown away, so no consumer could tell a router from a
                 // client it had just discovered.
-                let peers = actions.scouted_hellos();
+                let peers = hellos.hellos();
                 let meta = peers
                     .iter()
                     .map(|h| {
@@ -1324,7 +1323,7 @@ async fn spawn_scouting_autoconnect(
     use wz::runtime_tokio::scouting_autoconnect::{
         serve_autoconnect, AutoconnectPlan, AutoconnectStep,
     };
-    use wz::runtime_tokio::scouting_glue::{new_scouting_engine, ScoutParams, ScoutingActions};
+    use wz::runtime_tokio::scouting_glue::{HelloList, ScoutParams, ScoutWindow};
     use wz::runtime_tokio::UdpDriver;
 
     let group = args.socket.socket();
@@ -1344,7 +1343,7 @@ async fn spawn_scouting_autoconnect(
     })?;
 
     let policy = AutoConnect::with_strategies(Zid::from_slice(zid), args.matcher, args.strategy);
-    let actions = ScoutingActions::new(ScoutParams {
+    let mut window = ScoutWindow::new(ScoutParams {
         // The Scout asks for exactly the roles the policy would dial —
         // `autoconnect.matcher()` is what upstream passes as `Runtime::scout`'s
         // `what` here. Asking for roles this node would refuse anyway is traffic
@@ -1358,7 +1357,7 @@ async fn spawn_scouting_autoconnect(
         // upstream's callback runs in (it returns `Loop::Continue` always).
         exit_on_first: false,
     });
-    let mut engine = new_scouting_engine(&actions);
+    let mut hellos = HelloList::new();
 
     // The policy this node ACTUALLY installed, not the default — the R311y845
     // discipline. An operator reads this line to find out what their
@@ -1380,8 +1379,8 @@ async fn spawn_scouting_autoconnect(
     PartitionedRuntime::NET.spawn(async move {
         serve_autoconnect(
             &mut driver,
-            &actions,
-            &mut engine,
+            &mut window,
+            &mut hellos,
             &TokioTime::new(),
             AutoconnectPlan {
                 policy: &policy,
