@@ -1372,10 +1372,13 @@ fn a_link_a_step_ends_is_looked_at_in_that_turn() {
 /// Where reads lead and follow each other, a program's read that leads while the read task steps
 /// the one face, its row lent, waits on the session's wake and not on that face, and is woken when
 /// the task gives the row back, long before its bound of 60 s: the face's input is the task's to
-/// read. The put's callback holds the task's step until the program's read leads. CONTROL: the put
-/// heard, its callback run by the task while the program's read led. Turned red by a give-back
-/// that rings no wake (`CoopEngine::give_back`), which leaves the program's read asleep for its
-/// bound, or by a wait on the lent face, whose input ends it at once and again.
+/// read. The put's callback holds the task's step, and the program's read is made only then, with
+/// the row lent and the seat left free: a read made before the put waits for the seat as a
+/// follower and leads at the task's next stand-up, which any end of the task's pass makes, so it
+/// may be the one that reads the put. CONTROL: the program's read leads, the one reader inside a
+/// pass, while the callback holds the task. Turned red by a give-back that rings no wake
+/// (`CoopEngine::give_back`), which leaves the program's read asleep for its bound, or by a wait
+/// on the lent face, whose input ends it at once and again.
 #[cfg(feature = "concurrent-reads")]
 #[test]
 fn a_read_that_leads_while_a_face_is_lent_wakes_when_it_is_given_back() {
@@ -1385,8 +1388,7 @@ fn a_read_that_leads_while_a_face_is_lent_wakes_when_it_is_given_back() {
     });
     let entered = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let release = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let stepped_on = Arc::new(std::sync::Mutex::new(None));
-    let (into, held, on) = (entered.clone(), release.clone(), stepped_on.clone());
+    let (into, held) = (entered.clone(), release.clone());
     listener
         .declare_entity_on_wire(
             QUIET,
@@ -1396,7 +1398,6 @@ fn a_read_that_leads_while_a_face_is_lent_wakes_when_it_is_given_back() {
                 allowed_origin: Locality::Any,
                 sink: {
                     SubscriberSink::shared(move |_sample: &dyn SampleView| {
-                        *on.lock().unwrap() = Some(std::thread::current().id());
                         into.store(true, Ordering::SeqCst);
                         let stalled = Instant::now() + STALL;
                         while !held.load(Ordering::SeqCst) && Instant::now() < stalled {
@@ -1413,20 +1414,25 @@ fn a_read_that_leads_while_a_face_is_lent_wakes_when_it_is_given_back() {
         listener.quiet_faces() == 1
     });
     until("the read task waiting", || in_quiet_wait(&listener));
+    put(&peer);
+    until("the put's callback entered", || {
+        entered.load(Ordering::SeqCst)
+    });
     std::thread::scope(|scope| {
         let read = scope.spawn(|| {
             let read = SessionDrive::read(&*listener, false);
             (read, Instant::now())
         });
-        let reader = read.thread().id();
-        put(&peer);
-        until("the put's callback entered", || {
-            entered.load(Ordering::SeqCst)
-        });
         until_reporting(
-            "the program's read leading while the task steps the face",
+            "CONTROL: the program's read leading while the task steps the face",
             &[("listener", &*listener)],
-            || listener.takes.readers_inside.load(Ordering::SeqCst) == 1,
+            || {
+                assert!(
+                    !read.is_finished(),
+                    "the program's read returned before the task gave the face back"
+                );
+                listener.takes.readers_inside.load(Ordering::SeqCst) == 1
+            },
         );
         // The leader is in its wait once it has gathered it; the margin lets it begin.
         std::thread::sleep(Duration::from_millis(100));
@@ -1435,11 +1441,6 @@ fn a_read_that_leads_while_a_face_is_lent_wakes_when_it_is_given_back() {
         until("the program's read woken", || read.is_finished());
         let (read, returned) = read.join().expect("the program's read");
         assert!(read.is_ok(), "the program's read answers the session open");
-        assert_ne!(
-            *stepped_on.lock().unwrap(),
-            Some(reader),
-            "CONTROL: the read task stepped the face"
-        );
         let took = returned.duration_since(released);
         assert!(
             took < Duration::from_secs(10),
