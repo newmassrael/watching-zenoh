@@ -12428,6 +12428,31 @@
       "carry_forward_bullets": [
         "None from this item."
       ]
+    },
+    "Round 4886": {
+      "decision_summary": "- ext-body-rules: every chain judge reads the ChainRules its session states.\n- Transport, handshake and scouting chains follow the policy, not the build.",
+      "changes_bullets": [
+        "InboundFrame::ext_admission and the transport parsers take ChainRules.",
+        "Handshake slots keep the first refused header by the session's rules.",
+        "ScoutingFrame, read_hello and HelloTable judge by the asked rules.",
+        "A pico scout asks with ChainRules::under(policy); coop windows use it.",
+        "Five tests whose red is a reader that reads the build value."
+      ],
+      "verification_bullets": [
+        "Every pre-push gate: PASS after merging origin/main.",
+        "session-core lib 2147 and capi-pico lib 743 pass, scout test included.",
+        "capi-coop scout 16 pass; capi-pico clippy all targets clean.",
+        "Before the merge: session-core reduced and all-features legs, clippy per crate."
+      ],
+      "impact_refs": [
+        "watching-zenoh/what-it-does",
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "tokio engine: scout and the four visible policies to the policy (option B).",
+        "The timing policies and dial-address-reader stated as engine-fixed values.",
+        "Responder, heap Hello list, observer and capture still read the build."
+      ]
     }
   },
   "inventory_entries": {
