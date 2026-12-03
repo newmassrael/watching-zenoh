@@ -2333,11 +2333,12 @@ fn a_reply_its_final_and_a_declaration_each_take_the_session_once() {
     });
 }
 
-/// An Interest a link answers none of is dropped by its kind's entry with the session not taken,
-/// as a record no plane of the session reads is. The CONTROL is the count of the Interests handed.
+/// An Interest a link answers none of (a build without `interest-answer`, or the session's policy
+/// of that name off, the default) is dropped by its kind's entry with the session not taken, as a
+/// record no plane of the session reads is. The CONTROL is the count of the Interests handed.
 /// Turned red by an entry that takes the session before it reads whether the face drops the
-/// record (`DirectSink::hand_interest`).
-#[cfg(all(wz_interest_answer, not(feature = "interest-answer"), not(wz_round)))]
+/// record (`DirectSink::hand_interest`), or by a link that answers under the policy off.
+#[cfg(all(wz_interest_answer, not(wz_round)))]
 #[test]
 fn an_interest_a_link_drops_is_handed_with_the_session_not_taken() {
     use wz_session_core::driver_loop::RecordKind;

@@ -2060,6 +2060,11 @@ pub struct CoopEngine<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> 
     /// opened under says: read with no take of its lock, as `local_subscribers` is.
     #[cfg(feature = "local-queryable")]
     local_queryables: bool,
+    /// Whether a link of the session answers its peer's Interest, as the `interest-answer` policy
+    /// it opened under says: read with no take of its lock, so a link of a session whose policy is
+    /// off drops an Interest with the session not taken, as a build without the answer does.
+    #[cfg(all(feature = "interest-answer", not(wz_round)))]
+    answers_link_interests: bool,
     /// How the session reads which reply keys a query accepts ([`CoopConfig::reply_keys`]).
     #[cfg(any(feature = "query", feature = "queryable"))]
     reply_keys: ReplyKeyDialect,
@@ -7216,10 +7221,10 @@ impl Drop for Gated<'_> {
 const UNLENT: &str = "a task of the session dispatched outside a pass that lends its registry";
 
 /// Whether `event` is a peer's Interest lent where its frame lies, which a link drops unread where
-/// the session core answers Interests (a group's, `wz_interest_answer`) and the build does not
-/// answer its links' (`interest-answer` off), as zenoh-pico's unicast session answers none
-/// (`vendor/zenoh-pico/src/session/interest.c` @ `// Nothing to do on unicast`).
-#[cfg(all(wz_round, wz_interest_answer, not(feature = "interest-answer")))]
+/// the session core answers Interests (a group's, `wz_interest_answer`) and the link does not
+/// answer its peer's (`FaceDispatch::drops_interests`), as zenoh-pico's unicast session answers
+/// none (`vendor/zenoh-pico/src/session/interest.c` @ `// Nothing to do on unicast`).
+#[cfg(all(wz_round, wz_interest_answer))]
 fn lent_interest(event: &wz_session_core::driver_loop::IterationEvent<'_, '_>) -> bool {
     matches!(
         event,
@@ -7294,10 +7299,29 @@ pub(crate) struct FaceDispatch<C: ClockSource + 'static, D: ?Sized + DynSink, Re
     admission: PlacedRef<crate::admission_gate::Admission>,
     /// Whether Pushes were dispatched whose drains are still owed ([`EventSink::end_records`]).
     after_pushes: bool,
+    /// Whether the link answers its peer's Interest, as the session's `interest-answer` policy
+    /// says.
+    #[cfg(feature = "interest-answer")]
+    answers_interests: bool,
 }
 
 #[cfg(wz_round)]
 impl<C: ClockSource + 'static, D: ?Sized + DynSink, Rec: 'static> FaceDispatch<C, D, Rec> {
+    /// Whether the link drops its peer's Interest unread (`lent_interest`), as zenoh-pico's unicast
+    /// session answers none: in a build without this crate's `interest-answer`, or with the
+    /// session's policy of that name off.
+    #[cfg(wz_interest_answer)]
+    fn drops_interests(&self) -> bool {
+        #[cfg(feature = "interest-answer")]
+        {
+            !self.answers_interests
+        }
+        #[cfg(not(feature = "interest-answer"))]
+        {
+            true
+        }
+    }
+
     /// Whether the link's input reaches the session: it is admitted, or its handshake is still
     /// under way.
     #[cfg(feature = "listen")]
@@ -7328,9 +7352,9 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink, Rec: 'static> EventSink
         ) {
             self.lane.count_chain_refused();
         }
-        // A link of a build that answers no link's Interest drops one unread (`lent_interest`).
-        #[cfg(all(wz_interest_answer, not(feature = "interest-answer")))]
-        if lent_interest(&event) {
+        // A link that answers no Interest drops one unread (`lent_interest`).
+        #[cfg(wz_interest_answer)]
+        if self.drops_interests() && lent_interest(&event) {
             return;
         }
         let face = self.face;
@@ -7423,9 +7447,9 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink, Rec: 'static> EventSink
         ) {
             self.lane.count_chain_refused();
         }
-        // A link of a build that answers no link's Interest drops one unread (`lent_interest`).
-        #[cfg(all(wz_interest_answer, not(feature = "interest-answer")))]
-        if lent_interest(&event) {
+        // A link that answers no Interest drops one unread (`lent_interest`).
+        #[cfg(wz_interest_answer)]
+        if self.drops_interests() && lent_interest(&event) {
             return;
         }
         let face = self.face;
@@ -8115,6 +8139,10 @@ struct LinkMaking<'a, Rec: 'static> {
     /// is read gates nothing, so only its shared key ids read them.
     #[cfg(any(wz_round, feature = "shared-key-ids"))]
     limits: &'a SessionLimits,
+    /// Whether the link answers its peer's Interest, as the session's `interest-answer` policy
+    /// says: told the link's dispatch (`FaceDispatch::drops_interests`).
+    #[cfg(all(wz_round, feature = "interest-answer"))]
+    answers_interests: bool,
 }
 
 impl<Rec: 'static> LinkMaking<'_, Rec> {
@@ -8186,6 +8214,8 @@ impl<Rec: 'static> LinkMaking<'_, Rec> {
             #[cfg(feature = "listen")]
             admission: unsafe { PlacedRef::of_place(NonNull::from(gate.pump().admission())) },
             after_pushes: false,
+            #[cfg(feature = "interest-answer")]
+            answers_interests: self.answers_interests,
         };
         // The wire keeps a handle on the gates to admit the link through them, and to tell them
         // what each wait found in the link's stack.
@@ -8765,6 +8795,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             reads_key_ids: false,
             registry_lend: &self.registry_lend,
             limits: resolve_limits(&self.config),
+            #[cfg(feature = "interest-answer")]
+            answers_interests: self.policy.interest_answer(),
         };
         // SAFETY: the slot lies in the face's record, which stays in its row of the face table
         // longer than the face's link, and is paid after each pass (`run_tasks_at`); no borrow of
@@ -8831,11 +8863,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
 
     /// Tell the session's tables whether they keep a row of each subscriber Interest a peer asks,
     /// as the session's `interest-future` policy says; off, as zenoh-pico's multicast answer, an
-    /// Interest is answered by subscription and nothing of it is kept. Before the first link is
-    /// opened, so no peer asks one first.
+    /// Interest is answered by subscription and nothing of it is kept. A session whose links
+    /// answer (`interest-answer` on) keeps them whatever `interest-future` says, as a link's answer
+    /// keeps what it is asked: an AGGREGATE Interest (a client's write filter) is answered under
+    /// its own key, and a later subscription is told a FUTURE one as its answer. Before the first
+    /// link is opened, so no peer asks one first.
     #[cfg(wz_interest_future)]
     fn keep_peer_interests(&mut self) {
-        let keeps = self.policy.interest_future();
+        let keeps = self.policy.interest_future() || self.policy.interest_answer();
         tables_mut(&mut self.session.app).keep_interests(keeps);
     }
 
@@ -9556,7 +9591,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     #[cfg(wz_interest_answer)]
     fn settle_faces(&mut self, tx: LinkTxOf<'_, C, L>) {
         // A build that does not answer its links' Interests dropped each unread
-        // (`lent_interest`), so no link holds one to settle.
+        // (`lent_interest`), so no link holds one to settle; nor does a link of a build that
+        // answers under the session's policy off.
         #[cfg(feature = "interest-answer")]
         self.settle_links(tx);
         #[cfg(not(feature = "interest-answer"))]
@@ -12546,6 +12582,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let local_subscribers = core.policy.local_subscriber();
         #[cfg(feature = "local-queryable")]
         let local_queryables = core.policy.local_queryable();
+        #[cfg(all(feature = "interest-answer", not(wz_round)))]
+        let answers_link_interests = core.policy.interest_answer();
         // A miss listener may be retracted from inside a call where the session's policy says so;
         // off, the rows are called with their lock held, as zenoh-pico calls its miss handlers.
         #[cfg(feature = "advanced")]
@@ -12621,6 +12659,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             addr_of_mut!((*at).local_subscribers).write(local_subscribers);
             #[cfg(feature = "local-queryable")]
             addr_of_mut!((*at).local_queryables).write(local_queryables);
+            #[cfg(all(feature = "interest-answer", not(wz_round)))]
+            addr_of_mut!((*at).answers_link_interests).write(answers_link_interests);
             #[cfg(any(feature = "query", feature = "queryable"))]
             addr_of_mut!((*at).reply_keys).write(reply_keys);
             addr_of_mut!((*at).sending_on).write(AtomicU64::new(Holder::Step.mark()));
@@ -12734,6 +12774,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     local_subscribers: _,
                 #[cfg(feature = "local-queryable")]
                     local_queryables: _,
+                #[cfg(all(feature = "interest-answer", not(wz_round)))]
+                    answers_link_interests: _,
                 #[cfg(any(feature = "query", feature = "queryable"))]
                     reply_keys: _,
                 sending_on: _,
@@ -13630,6 +13672,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     fn settle_owed_since(&self, settled: u32) -> Option<u32> {
         let owed = self.settle_owed.load(Ordering::Acquire);
         (owed != settled).then_some(owed)
+    }
+
+    /// Whether a link of the session answers its peer's Interest: in a build with this crate's
+    /// `interest-answer`, as the session's policy of the same name says.
+    #[cfg(not(wz_round))]
+    #[inline]
+    fn answers_link_interests(&self) -> bool {
+        #[cfg(feature = "interest-answer")]
+        {
+            self.answers_link_interests
+        }
+        #[cfg(not(feature = "interest-answer"))]
+        {
+            false
+        }
     }
 
     /// Whether the session's own put reaches its own subscribers: in a build carrying them, as the

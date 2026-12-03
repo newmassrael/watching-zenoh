@@ -1698,14 +1698,15 @@ fn a_stepped_client_session_declares_receives_and_publishes() {
     });
 }
 
-/// A session open to `router` that keeps its peers' subscriber Interests (the `interest-future`
-/// policy on, which upstream leaves off), or `None` where the build's domain holds only off.
+/// A session open to `router` whose links answer their peers' Interests (the `interest-answer`
+/// policy on, which upstream leaves off, and nothing else selected), or `None` where the build's
+/// domain holds only off.
 #[cfg(feature = "interest-answer")]
-fn open_keeping_interests(router: &Router) -> Option<EngineHold<Engine>> {
+fn open_answering(router: &Router) -> Option<EngineHold<Engine>> {
     let config = config(router);
     let mut policy = crate::engine::resolve_policy(&config);
     policy
-        .select_interest_future(wz_session_core::policy::InterestFuture::On)
+        .select_interest_answer(wz_session_core::policy::InterestAnswer::On)
         .ok()?;
     Some(
         Engine::open_with_policy(
@@ -1721,18 +1722,18 @@ fn open_keeping_interests(router: &Router) -> Option<EngineHold<Engine>> {
 
 /// A subscriber the program declares after a peer asked for the session's subscribers, current and
 /// future, is told to that peer in answer to its Interest by the declaration itself, under the
-/// `interest-future` policy on: the session is not stepped after it, so no record, keep-alive or
-/// lease check of the link's can stage the answer. The CONTROL is the declaration itself, which
-/// reaches the peer unstepped too, so what the session sends outside a step is seen. Turned red by
-/// an answer staged only by the next event of the link's session. A build answers a link's
-/// Interest only with this crate's `interest-answer`, whatever the session core answers for the
-/// groups.
+/// `interest-answer` policy on, which keeps what a link is asked with `interest-future` left
+/// off: the session is not stepped after it, so no record, keep-alive or lease check of the
+/// link's can stage the answer. The CONTROL is the declaration itself, which reaches the peer
+/// unstepped too, so what the session sends outside a step is seen. Turned red by an answer staged
+/// only by the next event of the link's session, by a link that drops the Interest under the
+/// policy on, or by a session whose links answer and keep nothing of what they are asked.
 #[cfg(feature = "interest-answer")]
 #[test]
 fn a_subscriber_declared_after_a_peers_interest_is_answered_by_the_declaration() {
     const INTEREST: u64 = 41;
     let router = Router::start(CatchAll::None);
-    let Some(engine) = open_keeping_interests(&router) else {
+    let Some(engine) = open_answering(&router) else {
         return;
     };
     router.send(Command::AskSubscribers(INTEREST, "demo/**"));
@@ -1774,52 +1775,14 @@ fn a_subscriber_declared_after_a_peers_interest_is_answered_by_the_declaration()
     });
 }
 
-/// Under the `interest-future` policy off, the default, a session keeps nothing of a peer's
-/// subscriber Interest, as zenoh-pico's answer does: the Interest is answered by what is declared
-/// at once and its Final, and a subscriber declared after it reaches the peer as every declaration
-/// does, not as an answer to the Interest. The CONTROL is the declaration, which reaches the peer.
-/// Turned red by a session that keeps the Interest whatever its policy.
-#[cfg(feature = "interest-answer")]
-#[test]
-fn a_subscriber_declared_after_a_peers_interest_answers_nothing_under_the_policy_off() {
-    const INTEREST: u64 = 42;
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    router.send(Command::AskSubscribers(INTEREST, "demo/**"));
-    until(&engine, "the session to answer the Interest", || {
-        router.seen(|s| s.interest_finals.contains(&INTEREST))
-    });
-    let declared_before = router.seen(|s| s.subscribers.len());
-    engine
-        .declare_entity_on_wire(
-            "demo/a",
-            WireKey::literal(),
-            None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(|_: &dyn SampleView| {}),
-            },
-        )
-        .expect("the session declares the subscriber");
-    until(&engine, "CONTROL: the declaration", || {
-        router.seen(|s| s.subscribers.len() > declared_before)
-    });
-    for _ in 0..20 {
-        let _ = SessionDrive::read(&*engine, false);
-    }
-    assert!(
-        !router.seen(|s| s.subscriber_answers.contains(&INTEREST)),
-        "a later subscriber is no answer to the Interest"
-    );
-}
-
 /// The engine's halves of the answer to a peer's Interest are compiled where the session core's
 /// are (`wz_interest_answer` and `wz_interest_future`, which `build.rs` reads from the core's own
 /// statements), whichever crate of the graph turned the core's on: a group answers its members
 /// wherever the core answers, which a group's `session-multicast` turns on, and keeps their
 /// FUTURE Interests wherever the core keeps their rows. A link answers only with this crate's
-/// `interest-answer`, which turns the core's on; where the core answers without it the link drops
-/// the Interest unread, which the two tests of a link's answer beside this one hold. Turned red by
+/// `interest-answer`, which turns the core's on, and the session's policy of that name on; where
+/// the core answers without either the link drops the Interest unread, which the two tests of a
+/// link's answer beside this one hold. Turned red by
 /// `build.rs` relaying this crate's own features instead of the core's metadata: a group's build,
 /// or Layer C1's workspace graph (where `wz-tls-mbedtls` lists this crate with `listen` and other
 /// members take the core with its defaults), would answer in the core and not in the engine.
@@ -1839,20 +1802,19 @@ fn the_engines_answer_is_compiled_where_the_session_core_answers() {
     );
 }
 
-/// A session built without this crate's `interest-answer` (as the zenoh-pico preset builds a peer)
-/// answers no Interest a peer asks on a link, as zenoh-pico's unicast session answers none: no
-/// `DeclareFinal` names it, and a subscriber declared after it reaches the peer as a declaration
-/// and not as an answer. The CONTROL is that declaration. It runs where the session listens or its
-/// core answers, which another crate of the graph or a group's `session-multicast` turns on: there
-/// the link drops the Interest unread (`lent_interest`). Turned red by the core's answer reaching a
-/// link of a build without the feature (`RecordActions::drops_interests` false for a link, or the
-/// drop taken out of the link's dispatch).
-#[cfg(all(
-    any(wz_interest_answer, feature = "listen"),
-    not(feature = "interest-answer")
-))]
+/// A session whose links answer no Interest answers none a peer asks on a link, as zenoh-pico's
+/// unicast session answers none: one built without this crate's `interest-answer` (as the
+/// zenoh-pico preset builds a peer), or with it under the session's policy of that name off, the
+/// default. No `DeclareFinal` names the Interest, and a subscriber declared after it reaches the
+/// peer as a declaration and not as an answer. The CONTROL is that declaration. It runs where the
+/// session listens or its core answers, which another crate of the graph or a group's
+/// `session-multicast` turns on: there the link drops the Interest unread (`lent_interest`).
+/// Turned red by the core's answer reaching a link that answers none
+/// (`RecordActions::drops_interests` false for a link, the policy not read, or the drop taken
+/// out of the link's dispatch).
+#[cfg(any(wz_interest_answer, feature = "listen"))]
 #[test]
-fn a_build_without_the_answer_answers_no_interest_on_a_link() {
+fn a_link_that_answers_no_interest_leaves_a_peers_unanswered() {
     const INTEREST: u64 = 41;
     let router = Router::start(CatchAll::None);
     let engine = open(&router);

@@ -142,9 +142,6 @@ pub(super) const SEEDS: [u64; 8] = [
     u64::MAX,
 ];
 
-/// Run `test` under each of [`SEEDS`] in order. The first seed it fails under fails the test,
-/// that seed named in the message: a run of one seed is a function of it, so the seed is all a
-/// failure needs to be had again.
 /// `policy` with the session's stream links keeping what their streams did not take (the
 /// `tx-stream-owed` policy on), what a test of a stream that fills stands on: a link that writes
 /// each frame whole waits inside its write for room the world withholds. `None` where the build's
@@ -168,6 +165,9 @@ pub(super) fn each_owing_seed(test: impl Fn(u64)) {
     }
 }
 
+/// Run `test` under each of [`SEEDS`] in order. The first seed it fails under fails the test,
+/// that seed named in the message: a run of one seed is a function of it, so the seed is all a
+/// failure needs to be had again.
 pub(super) fn each_seed(test: impl Fn(u64)) {
     for seed in SEEDS {
         if let Err(failure) = std::panic::catch_unwind(AssertUnwindSafe(|| test(seed))) {
@@ -2109,6 +2109,21 @@ impl Sim {
     /// open ([`Self::hand`]): its open's waits turn the sessions handed over before it.
     pub(super) fn open_handed(&self, host: IpAddr, config: CoopConfig) -> HandedSession {
         self.hand(self.open_ip_on(host, config))
+    }
+
+    /// [`Self::open_handed`] under `policy`, the snapshot of the session's policies a test
+    /// selected.
+    #[cfg(feature = "listen")]
+    pub(super) fn open_handed_under(
+        &self,
+        host: IpAddr,
+        config: CoopConfig,
+        policy: wz_session_core::policy::SessionPolicy,
+    ) -> HandedSession {
+        self.hand(
+            self.open_ip_keyed(host, config, policy, crate::OpenKeyIds::none())
+                .expect("the session opens"),
+        )
     }
 
     /// A router stand-in accepting at [`STAND_IN_AT`], with the router's catch-all subscriber or

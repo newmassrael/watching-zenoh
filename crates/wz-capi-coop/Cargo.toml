@@ -355,7 +355,9 @@ link-peer = ["wz-session-core/link-peer"]
 # build.rs), since another crate of the graph can turn the core's on while this one is off. A link's
 # answer keeps what it is asked (`interest-future`): a client's write filter asks an AGGREGATE
 # Interest, whose answer resolves through the kept row, and a link carries no declaration to a
-# peer that did not ask for it.
+# peer that did not ask for it. A link answers only while the session's policy of the same name is
+# on, which keeps what it is asked whatever `interest-future`'s policy says; off, the default, it
+# drops its peer's Interest unread, as a build without the feature does.
 interest-answer = ["interest-future", "wz-session-core/interest-answer"]
 # What the answer keeps of a peer's subscriber Interest (`wz-session-core`'s `interest-future`): a
 # row of it, through which a subscription declared after a FUTURE Interest is announced to that
@@ -364,10 +366,10 @@ interest-answer = ["interest-future", "wz-session-core/interest-answer"]
 # zenoh-pico preset leaves off, as zenoh-pico's multicast answer keeps nothing of an Interest
 # (`vendor/zenoh-pico/src/session/interest.c` @ `z_result_t _z_interest_process_interest(`) and a
 # later declaration reaches the group as every declaration does. The session keeps them only while
-# its policy of the same name is on. Off, or with the policy off, a peer is answered what is
-# declared now, one declaration for each subscription and the `DeclareFinal`, and nothing of its
-# Interest is kept; without it the engine compiles no reconcile of kept Interests
-# (`wz_interest_future`, build.rs, read as `wz_interest_answer` is).
+# its policy of the same name or its `interest-answer` policy is on. Off, or with the policies
+# off, a peer is answered what is declared now, one declaration for each subscription and the
+# `DeclareFinal`, and nothing of its Interest is kept; without it the engine compiles no reconcile
+# of kept Interests (`wz_interest_future`, build.rs, read as `wz_interest_answer` is).
 interest-future = ["wz-session-core/interest-future"]
 # The send's behaviours that zenoh-pico's transport does not have, each the session core's feature
 # of the same name: on in this crate's own build, and named by the pico ABI's capabilities of the
