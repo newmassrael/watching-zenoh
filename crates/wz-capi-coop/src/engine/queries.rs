@@ -149,16 +149,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let generation = records.generation();
         let mut calls = PinnedQueryables::new();
         let whole = self.pin_queryables(&held, query, generation, &mut calls);
-        drop(held);
         // The callbacks' replies wait in the face's open frame for the Final, and the two leave
         // in one send once it is owed (`query-replies-with-final`). No window is open meanwhile:
-        // what else is sent, on this thread or another, goes at once.
+        // what else is sent, on this thread or another, goes at once. In the one-lock form the
+        // face's link is kept by the session's lock alone, so its frame is held and let go of
+        // under that lock, as every send on it is; elsewhere under the read slot the read holds.
+        #[cfg(wz_one_lock)]
+        let replies = records.hold_answers();
+        drop(held);
+        #[cfg(not(wz_one_lock))]
         let replies = records.hold_answers();
         self.call_queryables(&mut calls, whole, query, generation);
         // A session closed by a callback sends nothing more.
-        if let Some(_held) = self.live() {
+        let live = self.live();
+        if live.is_some() {
             records.owe_query_final(query.rid(), query.qos());
         }
+        #[cfg(wz_one_lock)]
+        let _closed = live.is_none().then(|| self.core.lock());
+        #[cfg(not(wz_one_lock))]
+        drop(live);
         records.release_answers(replies);
         #[cfg(test)]
         if replies {

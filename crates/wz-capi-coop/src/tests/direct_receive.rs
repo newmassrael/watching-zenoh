@@ -309,8 +309,9 @@ fn one_hand_off_hands_each_kind_of_record_to_its_own_plane() {
 
 /// Every kind of record lent to the rows after the lock is read under one take of the session by
 /// its kind's entry (`DirectSink::entry_of`) and handed: a Push to its subscriber and a peer's
-/// reply to its get, each taking the session once, a peer's query to its queryable, and a peer's
-/// token to the liveliness subscriber, whose Declare takes the session a second time, after its
+/// reply to its get, each taking the session once (a Push none of its own in the one-lock form,
+/// whose step hands it the take the step is made under), a peer's query to its queryable, and a
+/// peer's token to the liveliness subscriber, whose Declare takes the session a second time, after its
 /// read, to pin the liveliness subscribers the token reaches (`CoopEngine::hand_peer_token`). The
 /// CONTROL is the count of the records of each kind handed. Turned red by an entry that takes the
 /// session again for a kind (a lookup and a read each under a take of its own), or that reads a
@@ -425,9 +426,17 @@ fn every_lent_kind_is_read_under_one_take_of_the_session() {
         {
             assert!(hands(kind) > before[at], "CONTROL: no {kind:?} was handed");
         }
-        for kind in [RecordKind::Push, RecordKind::Response] {
-            assert_eq!(holds(kind), 1, "a {kind:?} took the session more than once");
-        }
+        let push_holds = if cfg!(wz_one_lock) { 0 } else { 1 };
+        assert_eq!(
+            holds(RecordKind::Push),
+            push_holds,
+            "a Push took the session other than once, or than under its step's take"
+        );
+        assert_eq!(
+            holds(RecordKind::Response),
+            1,
+            "a Response took the session more than once"
+        );
         assert_eq!(
             holds(RecordKind::Declare),
             2,

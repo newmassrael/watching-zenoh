@@ -5008,13 +5008,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         }
         // The session's own due as its last hold left it bounds the wait as the faces' dues do,
         // and one owed now, a count a step moved among them, is served by a pass gathered whole
-        // before any wait; a cell word, the confined form's, is read under the lock alone, after it
-        // (`Self::quiet_dues`).
-        if <LinkWord as RowWordRead>::UNLOCKED {
-            match self.core.1.due_us(self.epoch_us) {
-                Some(due_us) if due_us > kept.now_us => until_us = until_us.min(due_us),
-                _ => return KeptPass::Owed,
-            }
+        // before any wait. An atomic word is read with nothing held; a cell word, the one-lock
+        // form's, under a take of the lock that ends before the wait, as every read of it is.
+        let session_due_us = if <LinkWord as RowWordRead>::UNLOCKED {
+            self.core.1.due_us(self.epoch_us)
+        } else {
+            let Some(_held) = self.live() else {
+                return KeptPass::Owed;
+            };
+            self.core.1.due_us(self.epoch_us)
+        };
+        match session_due_us {
+            Some(due_us) if due_us > kept.now_us => until_us = until_us.min(due_us),
+            _ => return KeptPass::Owed,
         }
         ready.clear();
         let every = holds_input;
@@ -5600,12 +5606,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     }
 
     /// Whether a read waiting in a group's receive owes the session a turn at `now_us`
-    /// (`Self::read_owed`): what the group's tests ask, so built where they are (`tests::group`).
+    /// (`Self::read_owed`): what the group's tests ask, so built where they are (`tests::group`),
+    /// where the word is read with nothing held (not the one-lock form).
     #[cfg(all(
         test,
         feature = "group",
         feature = "app-transport",
-        feature = "threads"
+        feature = "threads",
+        not(wz_one_lock)
     ))]
     pub(crate) fn group_read_owed(&self, now_us: u64) -> bool {
         self.read_owed(now_us)

@@ -676,12 +676,16 @@ fn a_droppable_publish_behind_the_one_faces_held_send_place_is_dropped_at_once()
 // The link is a stream to a stand-in listening on TCP, as a link that fills is: a datagram socket
 // takes each datagram whole. A stream link built without `tx-stream-owed` waits for its stream
 // inside the write, as zenoh-pico's does, and answers no question of its room with none, so a
-// session held waiting for room within `wait_before_close` is that build's alone.
+// session held waiting for room within `wait_before_close` is that build's alone. The one-lock
+// form waits for room under the session's lock, which a publish made inside that wait on the same
+// thread would take again, and which a publish on another thread finds held: none of these
+// interleavings is that form's.
 #[cfg(all(
     feature = "listen",
     feature = "threads",
     feature = "tx-held-wait",
-    feature = "tx-stream-owed"
+    feature = "tx-stream-owed",
+    not(wz_one_lock)
 ))]
 mod stalled_link {
     use std::cell::RefCell;

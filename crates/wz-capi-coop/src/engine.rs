@@ -10980,9 +10980,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             }
             PutGoes::Sent(sent) => sent,
         };
-        // Named in the session's tables, a plain put is counted for the tests.
+        // Named in the session's tables by a face's leg alone (`publish_through`), a plain put that
+        // reaches a face up is counted for the tests, as the face places' leg counts one.
         #[cfg(test)]
-        let plain_named = sent.plain.is_some() && matches!(sent.key, LegKey::Named(_));
+        let plain_named = sent.plain.is_some()
+            && matches!(sent.key, LegKey::Named(_))
+            && core.0.up_wires_at().next().is_some();
         let plain_meta;
         let (kind, meta, send) = match sent.plain {
             // A plain put carries its QoS and nothing else of a publication's, and rides as its

@@ -848,8 +848,9 @@ fn a_lost_groups_link_goes_and_the_group_is_joined_again_under_its_rows_send_pla
 /// place alone, the one reach of the group's transmit state, so the stack, asked as it sends each
 /// datagram of the put whether the session's lock could be taken, finds it free every time. The
 /// CONTROL is that the put reached the stack at all. Turned red by a group's leg that sends under
-/// the session's lock (`CoopEngine::group_leg_held`).
-#[cfg(all(feature = "threads", feature = "std"))]
+/// the session's lock (`CoopEngine::group_leg_held`). The one-lock form's twin is
+/// `a_put_on_a_group_is_written_under_the_sessions_lock_in_the_one_lock_form`.
+#[cfg(all(feature = "threads", feature = "std", not(wz_one_lock)))]
 #[test]
 fn a_put_on_a_group_is_written_with_the_session_free() {
     let network = Arc::new(Network::default());
@@ -864,6 +865,30 @@ fn a_put_on_a_group_is_written_with_the_session_free() {
     assert!(
         seen.iter().all(|free| *free),
         "every datagram of the put left with the session free: {seen:?}"
+    );
+    SessionDrive::close(&*member);
+}
+
+/// In the one-lock form a put on a group is written under the session's lock, which keeps the
+/// group row's send place as it keeps every face's: the stack, asked as it sends each datagram of
+/// the put whether the session's lock could be taken, finds it held every time. The CONTROL is
+/// that the put reached the stack at all. Turned red by a group's leg of that form that lets the
+/// session go before it writes, where the row's place is a flag no other lock keeps.
+#[cfg(all(feature = "std", wz_one_lock))]
+#[test]
+fn a_put_on_a_group_is_written_under_the_sessions_lock_in_the_one_lock_form() {
+    let network = Arc::new(Network::default());
+    let member = open_member(&network, 1, member_config(1, GROUP)).expect("the member joins");
+    let asks = member.clone();
+    *network.probe.lock().unwrap() = Some((1, Box::new(move || asks.session_is_free())));
+    put(&member, "demo/group/a", b"under-the-session");
+    let seen = network.probed.lock().unwrap().clone();
+    // The probe holds a count of the engine: it goes before the close.
+    *network.probe.lock().unwrap() = None;
+    assert!(!seen.is_empty(), "CONTROL: the put reached the stack");
+    assert!(
+        seen.iter().all(|free| !*free),
+        "every datagram of the put left with the session held: {seen:?}"
     );
     SessionDrive::close(&*member);
 }
@@ -3180,7 +3205,9 @@ mod woken {
     /// reading of the clock; a closed session owes the read its end, asked with no take either.
     /// Turned red by an ask that takes the session's lock where the word is read with nothing held
     /// (`CoopEngine::read_owed` through `CoopEngine::live`), one take a datagram, which a put of
-    /// another thread then waits behind.
+    /// another thread then waits behind. Not the one-lock form's, whose word is a cell read under
+    /// the session's lock alone.
+    #[cfg(not(wz_one_lock))]
     #[test]
     fn a_waiting_reads_ask_for_a_turn_takes_no_lock() {
         use std::sync::atomic::Ordering::SeqCst;
@@ -3412,9 +3439,11 @@ mod woken {
     /// A batch window around a put on a session whose one transport is a group, as a pico program
     /// opens and closes one around each put: the doors' ask of a transport and the window's start
     /// and stop take the session's lock not once, and the put takes it once, its datagram written
-    /// at the stop. CONTROL: the datagram. Turned red by an ask that takes the session for a
-    /// transport its groups hold for its life (`CoopEngine::has_transport` through `live`), or a
-    /// step that takes it to read faces none of which is up (`CoopEngine::batch_all`).
+    /// at the stop; in the one-lock form, whose group row's place the session's lock keeps, the
+    /// start and the stop each take it once more. CONTROL: the datagram. Turned red by an ask that
+    /// takes the session for a transport its groups hold for its life
+    /// (`CoopEngine::has_transport` through `live`), or a step that takes it to read faces none
+    /// of which is up (`CoopEngine::batch_all`).
     #[test]
     fn a_batch_window_around_a_put_on_the_group_takes_the_session_for_the_put_alone() {
         use std::sync::atomic::Ordering::SeqCst;
@@ -3442,10 +3471,11 @@ mod woken {
                 .is_some_and(|datagram| datagram.ends_with(b"one")),
             "CONTROL: written at the stop"
         );
+        let doors = if cfg!(wz_one_lock) { 2 } else { 0 };
         assert_eq!(
             member.takes.core.load(SeqCst) - takes,
-            1,
-            "the put's one take, none for the doors"
+            1 + doors,
+            "the put's one take, and the doors' only where the session's lock keeps the row"
         );
         SessionDrive::close(&*member);
         assert!(
