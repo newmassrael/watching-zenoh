@@ -161,7 +161,7 @@ The policy has the capability's id where the two are one switch, so a deployer m
    (`Domain::from_stated_carried`), an empty feature the ABI's capability forwards. It is a
    feature of its own because the capability's code is the ABI's: a session-core feature of the
    same name, where one exists, gates other code. `wz_config.py --check` holds both crates to it
-   (rule 11 of its header). A document or `zext_config_policy` that states another value there is
+   (rule 11 of its header). A document or `zext_config_set_policy` that states another value there is
    refused by name (`OutsideDomain`), as a statement of a limit read by an absent capability is.
 3. **A build that decides alone.** The Kconfig choice of such a policy defaults to its
    capability's behaviour when the capability is selected and no stage after the build can select
