@@ -248,9 +248,8 @@ pub(super) fn plan_over<L: CoopLinks + 'static, C: ClockSource + Clone + 'static
         &mut plan,
         &crate::engine::OpenHolds {
             #[cfg(not(wz_on_use))]
-            cells: crate::engine::cells_of(
+            cells:
                 <L as wz_runtime_coop::session_drive::SessionLinks<crate::LinkCount>>::LINK_CELL_BYTES,
-            ),
             #[cfg(not(wz_on_use))]
             rooms: crate::engine::link_rooms_bytes::<L>(),
             held,
@@ -1923,10 +1922,9 @@ fn the_receive_rows_are_the_buffers_and_their_heads_and_take_what_the_cells_take
 
 /// Where the read steps each face's link itself, a link's actions and their two halves lie in the
 /// face's row, written there at its placing and dropped with the parts that held its wire: the
-/// plan lays out no table of actions, the dial role's link comes up holding none, and the link
-/// dialled again after the first is lost comes up in the same row, the lost link's actions gone
-/// first. Turned red by a placing that takes a cell of a table for the actions, or one that finds
-/// the row's room still holding the lost link's (a debug build asserts it).
+/// link dialled again after the first is lost comes up in the same row, the lost link's actions
+/// gone first. Turned red by a placing that finds the row's room still holding the lost link's (a
+/// debug build asserts it), or a redial that never comes up.
 #[cfg(not(wz_on_use))]
 #[test]
 fn a_links_actions_lie_in_its_faces_row_across_a_redial() {
@@ -1940,11 +1938,6 @@ fn a_links_actions_lie_in_its_faces_row_across_a_redial() {
             ..sim.config()
         });
         sim.reads_until(&engine, "the first link", || engine.faces_up() == 1);
-        assert_eq!(
-            engine.link_actions_in_use(),
-            None,
-            "no table of actions is laid out: the row holds them"
-        );
         router.send(Command::Close);
         drop(router);
         sim.reads_until(&engine, "the link to be lost", || engine.faces_up() == 0);
@@ -1955,27 +1948,6 @@ fn a_links_actions_lie_in_its_faces_row_across_a_redial() {
         sim.steps_with_time(&engine, 10, "the link dialled again up", || {
             engine.faces_up() == 1
         });
-        assert_eq!(engine.link_actions_in_use(), None);
-    });
-}
-
-/// A link nothing holds back (a read that hands each record out as it is read) is its own gate:
-/// every call on it goes through its driver's table, and it takes no cell of the gates' table.
-/// Turned red by a direct read whose gate is placed in a cell
-/// (`LinkMaking::gate` through `CellRc::in_cells_of`), which puts a second table in front of
-/// every call on the link.
-#[test]
-fn a_link_nothing_holds_back_takes_no_cell_of_the_gates() {
-    each_seed(|seed| {
-        let sim = Sim::new(seed);
-        let _router = sim.stand_in(CatchAll::None);
-        let engine = sim.open(CoopConfig {
-            max_faces: 0,
-            ..sim.config()
-        });
-        sim.reads_until(&engine, "the dial role's link", || engine.faces_up() == 1);
-        let gates = engine.link_gates_in_use();
-        assert_eq!(gates.unwrap_or(0), 0, "the link is its own gate");
     });
 }
 
@@ -2805,12 +2777,8 @@ fn a_plan_with_every_row_holds_exactly_arena_rows() {
         &SessionLimits::defaults(),
     )
     .expect("the build's limits lay an arena out");
-    plan.holding_cells(crate::arena::LinkCells {
-        driver: 64,
-        gate: 64,
-        actions: 64,
-    })
-    .expect("the build's limits lay the cells out");
+    plan.holding_cells(64)
+        .expect("the build's limits lay the cells out");
     plan.holding_rooms(64)
         .expect("the build's limits lay the rooms out");
     plan.holding(&held)

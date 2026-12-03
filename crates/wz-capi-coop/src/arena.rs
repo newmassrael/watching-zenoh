@@ -274,10 +274,6 @@ pub enum ArenaPart {
     CacheRing,
     LinkCellFlags,
     LinkCells,
-    LinkGateFlags,
-    LinkGates,
-    LinkActionsFlags,
-    LinkActions,
     SessionHandleFlag,
     SessionHandle,
     QuerierPlaceFlags,
@@ -353,10 +349,6 @@ impl ArenaPart {
             Self::CacheRing => ("cache ring", "ADVANCED_CACHE_BYTES"),
             Self::LinkCellFlags => ("link cell flags", LINK_BASIS),
             Self::LinkCells => ("link cells", LINK_BASIS),
-            Self::LinkGateFlags => ("link gate flags", LINK_BASIS),
-            Self::LinkGates => ("link gates", LINK_BASIS),
-            Self::LinkActionsFlags => ("link actions flags", LINK_BASIS),
-            Self::LinkActions => ("link actions", LINK_BASIS),
             Self::SessionHandleFlag => ("session handle flag", ""),
             Self::SessionHandle => ("session handle", ""),
             Self::QuerierPlaceFlags => ("querier place flags", "MAX_QUERIERS"),
@@ -462,9 +454,8 @@ const FACE_TABLE_ROWS: usize = cfg!(wz_face_spans) as usize;
 /// (`group`), lent apart from the table where faces come and go (`wz_face_spans`); a session
 /// whose tables take their memory on use takes them at its first member.
 const FACE_PEER_ROWS: usize = cfg!(all(feature = "group", wz_face_spans)) as usize;
-/// The links' cells, their gates' and their sessions' actions', with the halves those hold beside
-/// them, each a table of flags and cells ([`ArenaPlan::holding_cells`]).
-const CELL_ROWS: usize = 6;
+/// The links' drivers' cells, a table of flags and cells ([`ArenaPlan::holding_cells`]).
+const CELL_ROWS: usize = 2;
 /// The ABI's handle's flag and place ([`ArenaPlan::holding`]): none where the tables take their
 /// memory on use, whose handle's place is an allocation of its own (`OwnHandle`).
 const HANDLE_ROWS: usize = 2 * !cfg!(wz_on_use) as usize;
@@ -880,9 +871,9 @@ impl ShapeRegion {
         self.places
     }
 
-    /// The bytes of each link's cells the region laid out, `0` for a table it holds none of.
+    /// The bytes of each link's driver's cell the region laid out, `0` where it holds none.
     #[cfg(not(wz_on_use))]
-    pub(crate) const fn cell_bytes(&self) -> LinkCells<usize> {
+    pub(crate) const fn cell_bytes(&self) -> usize {
         self.plan.transport.cell_bytes
     }
 }
@@ -1426,51 +1417,11 @@ impl EntityRows {
     }
 }
 
-/// One of each table of a cell for each link: the link's driver's, its gates' and its session's
-/// actions', with the two halves those actions hold beside them. A plan holds each table's cell
-/// bytes ([`ArenaPlan::holding_cells`]); an open, the tables the session's arena lends it
-/// (`TransportRows::lent_from`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct LinkCells<T> {
-    /// The cells of the stack's drivers of the links.
-    pub driver: T,
-    /// The cells of the gates each link's pump runs behind.
-    pub gate: T,
-    /// The cells of the bundle of each link's session actions, and beside them in each the two
-    /// halves they hold: the link's own state and the session's kernel.
-    pub actions: T,
-}
-
-impl<T> LinkCells<T> {
-    /// The three in the order their tables are laid out and lent: the driver's, the gate's, the
-    /// actions'.
-    pub fn into_array(self) -> [T; 3] {
-        [self.driver, self.gate, self.actions]
-    }
-
-    /// The three from [`Self::into_array`]'s order.
-    pub fn from_array([driver, gate, actions]: [T; 3]) -> Self {
-        Self {
-            driver,
-            gate,
-            actions,
-        }
-    }
-}
-
-/// The parts of the two rows of each table of [`LinkCells`], in [`LinkCells::into_array`]'s
-/// order: its flags, then its cells.
-const CELL_PARTS: [[ArenaPart; 2]; 3] = [
-    [ArenaPart::LinkCellFlags, ArenaPart::LinkCells],
-    [ArenaPart::LinkGateFlags, ArenaPart::LinkGates],
-    [ArenaPart::LinkActionsFlags, ArenaPart::LinkActions],
-];
-
 /// The limits a table of a row for each link is sized by.
 const LINK_BASIS: &str = "MAX_FACES + MAX_ACCEPT_PENDING";
 
 /// The rows of a session's transport ([`ArenaPlan::transport`]): its links' buffers and the
-/// cells of their drivers, gates and actions, the reassembly buffers its links share, and the
+/// cells of their drivers, the reassembly buffers its links share, and the
 /// texts of its endpoints. The transport lends its tables from them (`TransportRows::lent_from`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TransportRows {
@@ -1495,12 +1446,9 @@ pub struct TransportRows {
     face_chains: usize,
     /// The rows of the texts of the endpoints the session dials, and of those it listens on.
     endpoint_rows: (usize, usize),
-    /// The bytes of the cell each link's driver, its gates and its actions are placed in, none
-    /// for a table the plan does not hold ([`ArenaPlan::holding_cells`]).
-    cell_bytes: LinkCells<usize>,
-    /// The tables of `cell_bytes` the plan holds, by their place in `LinkCells::into_array`:
-    /// what the lend walks.
-    cells_held: HeldBits,
+    /// The bytes of the cell each link's driver is placed in, `0` where the plan holds no table
+    /// of them ([`ArenaPlan::holding_cells`]).
+    cell_bytes: usize,
     /// The receive buffers of the groups the session may join: how many, and the bytes of each.
     #[cfg(feature = "group")]
     group_rx: (usize, usize),
@@ -1544,12 +1492,12 @@ pub(crate) struct TransportTables {
     /// memory on use, each group's own of the plan's group batch, taken as it is joined.
     #[cfg(feature = "group")]
     pub(crate) groups: <crate::LinkCount as CountKind>::Groups,
-    /// The cells of the links' drivers, their gates and their actions, each `None` for a plan
-    /// with no such table: each cell's flag the one the session's lock kind counts a link's
-    /// handles by, so a handle let go of on any thread that may hold it gives its cell back. None
-    /// where the tables take their memory on use, whose links' parts are made on the heap.
+    /// The cells of the links' drivers, `None` for a plan with no such table: each cell's flag the
+    /// one the session's lock kind counts a link's handles by, so a handle let go of on any thread
+    /// that may hold it gives its cell back. None where the tables take their memory on use, whose
+    /// links' parts are made on the heap.
     #[cfg(not(wz_on_use))]
-    pub(crate) cells: LinkCells<Option<LentByteCells<LinkCellFlag>>>,
+    pub(crate) cells: Option<LentByteCells<LinkCellFlag>>,
     /// What each of the session's reassembly Routers stages its chains as, with the most chains
     /// one holds open at once: the table of buffers the links share, lent; where the tables take
     /// their memory on use, the length of a chain's own buffer, taken at its first fragment.
@@ -1572,8 +1520,7 @@ impl TransportRows {
         reassembly_chains: 0,
         face_chains: 0,
         endpoint_rows: (0, 0),
-        cell_bytes: NO_CELLS,
-        cells_held: HeldBits(0),
+        cell_bytes: 0,
         #[cfg(feature = "group")]
         group_rx: (0, 0),
         #[cfg(feature = "group")]
@@ -1656,22 +1603,12 @@ impl TransportRows {
         links.bounded(count, self.links)
     }
 
-    /// The cells of the links' drivers, their gates and their actions, lent by `lend` after the
-    /// links' buffers, the groups' and the ports' slots: `None` for a table the plan holds no
-    /// cells for.
+    /// The cells of the links' drivers, lent by `lend` after the links' buffers, the groups' and
+    /// the ports' slots: `None` for a plan that holds no table of them.
     #[cfg(not(wz_on_use))]
-    fn cells_from(
-        &self,
-        lend: &mut TableLender<'_>,
-    ) -> LinkCells<Option<LentByteCells<LinkCellFlag>>> {
-        let sizes = self.cell_bytes.into_array();
-        let mut cells = [None, None, None];
-        for at in self.cells_held.places() {
-            if let (Some(lent), Some(&bytes)) = (cells.get_mut(at), sizes.get(at)) {
-                *lent = Some(lend.byte_cells_of::<LinkCellFlag>(bytes, self.links));
-            }
-        }
-        LinkCells::from_array(cells)
+    fn cells_from(&self, lend: &mut TableLender<'_>) -> Option<LentByteCells<LinkCellFlag>> {
+        (self.cell_bytes != 0)
+            .then(|| lend.byte_cells_of::<LinkCellFlag>(self.cell_bytes, self.links))
     }
 
     /// The tables of the links' buffers, lent by `lend`: the pool of receive buffers the links
@@ -2158,8 +2095,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             reassembly_chains: 0,
             face_chains: 0,
             endpoint_rows: (shape.dials, shape.listens),
-            cell_bytes: NO_CELLS,
-            cells_held: HeldBits(0),
+            cell_bytes: 0,
             #[cfg(feature = "group")]
             group_rx: (0, 0),
             #[cfg(feature = "group")]
@@ -2786,46 +2722,28 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         Ok(())
     }
 
-    /// Lay out a table of a cell for each link of each kind `bytes` sizes: the links'
-    /// drivers, which the stack places them in (`wz_runtime_coop::link_cells`, its
-    /// `SessionLinks::link_cell_bytes`), and their gates and their actions, which the session
-    /// places them in when it makes the link: a link the session opens then takes cells and no
-    /// memory of the heap. Laid out before the ABI's handle ([`Self::holding`]). A size of `0`
-    /// adds no table, as a stack that places its links on the heap asks. The plan is laid out
-    /// where it lies; a refused one is no plan to open by.
-    pub fn holding_cells(&mut self, bytes: LinkCells<usize>) -> Result<(), ArenaRefused> {
+    /// Lay out a table of a cell of `bytes` for each link's driver, which the stack places it in
+    /// (`wz_runtime_coop::link_cells`, its `SessionLinks::link_cell_bytes`): a link the session
+    /// opens then takes a cell and no memory of the heap. Laid out before the ABI's handle
+    /// ([`Self::holding`]), once: a plan that holds the table already keeps it. A size of `0` adds
+    /// no table, as a stack that places its links on the heap asks. The plan is laid out where it
+    /// lies; a refused one is no plan to open by.
+    pub fn holding_cells(&mut self, bytes: usize) -> Result<(), ArenaRefused> {
         self.lay_cells(bytes);
         self.settled()
     }
 
-    /// The tables of `Self::holding_cells`, the plan not settled, in [`LinkCells::into_array`]'s
-    /// order.
-    pub(crate) const fn lay_cells(&mut self, bytes: LinkCells<usize>) {
-        let laid = self.transport.cell_bytes;
-        let [driver, gate, actions] = CELL_PARTS;
-        self.transport.cell_bytes = LinkCells {
-            driver: self.lay_cell_table(0, driver, laid.driver, bytes.driver),
-            gate: self.lay_cell_table(1, gate, laid.gate, bytes.gate),
-            actions: self.lay_cell_table(2, actions, laid.actions, bytes.actions),
-        };
-    }
-
-    /// The bytes of the table of cells at `at` of [`LinkCells::into_array`]'s order, of the parts
-    /// `parts`: `laid` where the plan holds the table already, and otherwise `asked`, laid out as a
-    /// cell of that many bytes for each link; a size of `0` adds no table.
-    const fn lay_cell_table(
-        &mut self,
-        at: usize,
-        parts: [ArenaPart; 2],
-        laid: usize,
-        asked: usize,
-    ) -> usize {
-        if laid != 0 || asked == 0 {
-            return laid;
+    /// The table of `Self::holding_cells`, the plan not settled.
+    pub(crate) const fn lay_cells(&mut self, bytes: usize) {
+        if self.transport.cell_bytes != 0 || bytes == 0 {
+            return;
         }
-        self.transport.cells_held = self.transport.cells_held.with(at);
-        self.put_table(parts, self.transport.links, asked);
-        asked
+        self.put_table(
+            [ArenaPart::LinkCellFlags, ArenaPart::LinkCells],
+            self.transport.links,
+            bytes,
+        );
+        self.transport.cell_bytes = bytes;
     }
 
     /// Lay out the place of the faces' rooms, `bytes` large: what each face that is up names for a
@@ -3763,13 +3681,6 @@ const UNLAID_ROW: ArenaRow = ArenaRow {
     name: ArenaPart::EndpointTexts,
     count: 0,
     entry_bytes: 0,
-};
-
-/// The cells of no link: a plan holds none until it is told the links' ([`ArenaPlan::holding_cells`]).
-const NO_CELLS: LinkCells<usize> = LinkCells {
-    driver: 0,
-    gate: 0,
-    actions: 0,
 };
 
 /// What a face's peer is owed, no row of it: a plan's before it is laid out, or after a refusal.
@@ -4776,58 +4687,49 @@ mod tests {
         assert_eq!(plan.handle_bytes(), place.size());
     }
 
-    /// A plan lays out each table of cells once, its flags before its cells, in the order of
-    /// `LinkCells::into_array`, and none for a size of `0`. Turned red by a table laid out twice,
-    /// or the gate's table laid out before the driver's.
+    /// A plan lays out the table of the links' drivers' cells once, its flags before its cells,
+    /// a cell of the asked size for each link, and none for a size of `0`. Turned red by a table
+    /// laid out twice, one laid out for a size of `0`, or a later size that replaces the first.
     #[test]
-    fn a_plan_lays_out_each_table_of_cells_once_in_order() {
+    fn a_plan_lays_out_the_table_of_cells_once() {
+        let mut none = empty_plan();
+        none.transport.links = 3;
+        none.holding_cells(0).expect("nothing to fit");
+        assert_eq!(none.rows().count(), 0, "a size of 0 adds no table");
+
         let mut plan = empty_plan();
         plan.transport.links = 3;
-        let asked = LinkCells {
-            driver: 40,
-            gate: 0,
-            actions: 56,
-        };
-        plan.holding_cells(asked).expect("the cells fit");
-        plan.holding_cells(asked).expect("held already");
+        plan.holding_cells(40).expect("the cells fit");
+        plan.holding_cells(56).expect("held already");
         let parts: alloc::vec::Vec<_> = plan.rows().map(ArenaRow::part).collect();
-        assert_eq!(
-            parts,
-            [
-                "link cell flags",
-                "link cells",
-                "link actions flags",
-                "link actions",
-            ]
-        );
+        assert_eq!(parts, ["link cell flags", "link cells"]);
         assert_eq!(plan.rows().nth(1).map(|row| row.entry_bytes), Some(40));
         assert_eq!(plan.rows().nth(1).map(|row| row.count), Some(3));
-        assert_eq!(plan.rows().nth(3).map(|row| row.entry_bytes), Some(56));
-        assert_eq!(plan.rows().nth(3).map(|row| row.count), Some(3));
     }
 
-    /// The tables of cells are lent for each kind of cell the plan holds and for no other, past a
-    /// kind with none and up to the last, a cell of its size for each link. Turned red by a walk
-    /// of the kinds that stops at the first with none, or never reaches the actions'.
+    /// The table of the links' drivers' cells is lent where the plan holds it, a cell of its size
+    /// for each link, and not where it holds none. Turned red by a lend that skips the table, or
+    /// lends one the plan does not hold.
     #[cfg(not(wz_on_use))]
     #[test]
-    fn the_cells_of_each_kind_held_are_lent_past_the_kinds_with_none() {
+    fn the_cells_held_are_lent_and_none_where_none_are_held() {
         let mut plan = empty_plan();
         plan.transport.links = 3;
-        let asked = LinkCells {
-            driver: 48,
-            gate: 0,
-            actions: 64,
-        };
-        plan.holding_cells(asked).expect("the cells fit");
+        plan.holding_cells(48).expect("the cells fit");
         let mut arena = SessionArena::reserve(&plan, &AllocatorMemory).expect("an arena");
         let mut lend = arena.lender();
-        let lent = plan.transport().cells_from(&mut lend).into_array();
-        let held: alloc::vec::Vec<_> = lent
-            .iter()
-            .map(|cells| cells.as_ref().map(|cells| (cells.size(), cells.capacity())))
-            .collect();
-        assert_eq!(held, [Some((48, 3)), None, Some((64, 3))]);
+        let lent = plan.transport().cells_from(&mut lend);
+        assert_eq!(
+            lent.as_ref().map(|cells| (cells.size(), cells.capacity())),
+            Some((48, 3))
+        );
+
+        let mut none = empty_plan();
+        none.transport.links = 3;
+        none.put(ArenaPart::LinkReceiveBuffers, 2, 16);
+        let mut arena = SessionArena::reserve(&none, &AllocatorMemory).expect("an arena");
+        let mut lend = arena.lender();
+        assert!(none.transport().cells_from(&mut lend).is_none());
     }
 
     /// Where the tables take their memory on use the plan holds the ABI's places, the handle's bytes

@@ -1853,10 +1853,8 @@ pub(super) type LinkWord = <SessionLock as wz_runtime_coop::sync::LockKind>::Wor
 /// A face row's gate on its link (`DirectFace::gate`): every send of the link's session resolves
 /// the link through it, and the read retires it before the link goes (`DirectFace::drop_pump`), so
 /// a send that holds the face's place across the link's loss finds no link and answers that its
-/// writer went. It lies in the face's row and not in the session's gate table
-/// (`TransportState::row_gates`): the row is built once for the session (`DirectFace::init_at`)
-/// and goes with it, so no place on the gate outlives it, and the table's generation would buy
-/// nothing for the code it costs.
+/// writer went. It lies in the face's row, which is built once for the session
+/// (`DirectFace::init_at`) and goes with it, so no place on the gate outlives it.
 pub(super) struct FaceGate(RowGate<LinkWord>);
 
 // SAFETY: an atomic word is written and read from any thread. A cell word is the confined form's

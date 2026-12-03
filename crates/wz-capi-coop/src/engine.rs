@@ -53,8 +53,8 @@ use crate::arena::OpenPlan;
 use crate::arena::EnginePlace;
 use crate::arena::{
     ArenaMemory, ArenaPlan, ArenaRefused, ArenaRegion, DroppedOn, EntityKind, EntityPlace,
-    EntityPlaces, HandlePlace, HeldPlaces, LinkCells, OpenPlaces, OpenRegion, OpenRegions,
-    OpenStorage, PlanFrom, PlanShape, RegionSet, ShapeRegion, TransportTables,
+    EntityPlaces, HandlePlace, HeldPlaces, OpenPlaces, OpenRegion, OpenRegions, OpenStorage,
+    PlanFrom, PlanShape, RegionSet, ShapeRegion, TransportTables,
 };
 // The arena an open reserves and the tables its lender lends the state: none where the tables
 // take their memory on use.
@@ -153,10 +153,7 @@ use wz_runtime_coop::transport::{
 #[cfg(not(wz_on_use))]
 use wz_runtime_coop::RuntimePlace;
 use wz_runtime_coop::{ClockSource, CoopLocalSet, CoopRuntime, CoopTime, RuntimeRows};
-#[cfg(any(
-    all(test, feature = "std"),
-    all(feature = "advanced-cache", not(wz_on_use))
-))]
+#[cfg(all(feature = "advanced-cache", not(wz_on_use)))]
 use wz_session_core::byte_cells::LentByteCells;
 use wz_session_core::close_reason::CloseReason;
 use wz_session_core::declare_form::{InterestAsk, InterestForm, RetractionKey};
@@ -6686,35 +6683,21 @@ fn leg_outcome(result: Result<(), SendWireError>) -> Result<usize, FanoutError> 
     }
 }
 
-/// Where a link's gates are placed where they hold the link back (`TransportState::gate_cells`).
-type GateCells = <LinkCount as wz_runtime_coop::link_cells::CountKind>::Cells;
-
-/// See the task form's: the cells are the drivers' alone, whatever the clock.
+/// The bytes of each link's driver's cell a session lays out: the one part of a link a cell
+/// holds, whatever the clock and the sink. The link is its own gate (`LinkCalls::gate`), placed in
+/// no cell, and its actions lie in the face's row (`direct::ActionsRoom`).
 #[cfg(not(wz_on_use))]
-pub(crate) fn link_cells<L: CoopLinks>(links: &L) -> LinkCells<usize> {
-    cells_of(links.link_cell_bytes())
-}
-
-/// The bytes of each link's cells a session lays out where the read steps each face's link itself:
-/// a cell of `driver` bytes for each link's driver, and no table besides, whatever the clock and
-/// the sink. The link is its own gate (`LinkCalls::gate`), placed in no cell, and its actions lie
-/// in the face's row (`direct::ActionsRoom`).
-#[cfg(not(wz_on_use))]
-pub(crate) const fn cells_of(driver: usize) -> LinkCells<usize> {
-    LinkCells {
-        driver,
-        gate: 0,
-        actions: 0,
-    }
+pub(crate) fn link_cells<L: CoopLinks>(links: &L) -> usize {
+    links.link_cell_bytes()
 }
 
 /// What an open lays out after the rows its limits size ([`lay_out_open`]), which the session's
 /// config does not count: what its links and its runtime are made of, and the places the ABI holds.
 pub(crate) struct OpenHolds<'h> {
-    /// The bytes of each link's cells, where the arena holds them: a session whose tables take
-    /// their memory on use makes each link's parts on the heap, and its plan lays out no cell.
+    /// The bytes of each link's driver's cell, where the arena holds them: a session whose tables
+    /// take their memory on use makes each link's parts on the heap, and its plan lays out no cell.
     #[cfg(not(wz_on_use))]
-    pub(crate) cells: LinkCells<usize>,
+    pub(crate) cells: usize,
     /// The bytes of the faces' rooms, where the arena holds them: a session whose tables take their
     /// memory on use holds them in an allocation of their own, and its plan lays out no place.
     #[cfg(not(wz_on_use))]
@@ -6837,47 +6820,6 @@ pub(crate) const fn lay_out_open<const ROWS: usize>(
     // Each hold keeps its refusal in the plan, the first one kept, so the plan is asked once,
     // after them all, and answers what the first refused hold would have.
     plan.settled()
-}
-
-#[cfg(all(test, not(wz_on_use)))]
-mod link_cells_tests {
-    use super::*;
-
-    /// The bytes a link's gate path places for the link, read off what owns its gates
-    /// (`LinkCalls::GateOwner`): the cell an owner keeps, or none where nothing is owned.
-    trait PlacedBytes {
-        const BYTES: usize;
-    }
-
-    impl PlacedBytes for () {
-        const BYTES: usize = 0;
-    }
-
-    impl<T, N: wz_runtime_coop::link_cells::CountKind> PlacedBytes
-        for wz_runtime_coop::link_cells::CellOwner<T, N>
-    {
-        const BYTES: usize = wz_runtime_coop::link_cells::CellRc::<T, N>::cell_bytes_of();
-    }
-
-    /// The table of gates a session lays out holds, for each link, a cell of the size its gate
-    /// path places, and is no table where that path places nothing: read off the type that owns
-    /// the gates (`LinkCalls::GateOwner`), the cell the round's gates are placed in, or nothing
-    /// where the link is its own gate. Turned red by a table sized from a type the gate path does
-    /// not place (a handle on the link where the link is its own gate), or a cell sized with
-    /// other flags than those the gate is placed with.
-    #[test]
-    fn the_table_of_gates_holds_what_the_gate_path_places() {
-        type Clock = wz_runtime_posix::PosixClock;
-        type Sink = dyn wz_session_core::link::BoxedLinkDriver;
-        type Owner = <LinkMaking<'static, ()> as LinkCalls<
-            Clock,
-            SessionLock,
-            dyn SessionDatagramLink,
-            Sink,
-        >>::GateOwner;
-        let laid = cells_of(64);
-        assert_eq!(laid.gate, <Owner as PlacedBytes>::BYTES);
-    }
 }
 
 /// The waits a read of a session `config` opens makes at once, reserved at its open so that none
@@ -7043,8 +6985,6 @@ impl<C: ClockSource + 'static, L: ?Sized + DynLink, D: ?Sized + DynSink, Rec: 's
     LinkCalls<C, SessionLock, L, D> for LinkMaking<'_, Rec>
 {
     type Gate = CellRef<L, LinkCount>;
-    // The link is its own gate: nothing else to own.
-    type GateOwner = ();
     type Link = L;
     type Dispatch = direct::LinkRecords<C, D>;
     type Session = LinkSession<C, D>;
@@ -7062,9 +7002,8 @@ impl<C: ClockSource + 'static, L: ?Sized + DynLink, D: ?Sized + DynSink, Rec: 's
         &self,
         pump: CellRef<L, LinkCount>,
         _actions: &LinkHandle<C, D>,
-        _cells: &GateCells,
-    ) -> Option<((), CellRef<L, LinkCount>)> {
-        Some(((), pump))
+    ) -> CellRef<L, LinkCount> {
+        pump
     }
 
     fn gated_link(gate: &CellRef<L, LinkCount>) -> CellRef<L, LinkCount> {
@@ -9351,7 +9290,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     ) -> OpenHolds<'_> {
         OpenHolds {
             #[cfg(not(wz_on_use))]
-            cells: cells_of(driver),
+            cells: driver,
             #[cfg(not(wz_on_use))]
             rooms: link_rooms_bytes::<L>(),
             held,
@@ -9773,22 +9712,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // every part of a link is made on the heap as the link opens: the plan laid out no table of
         // cells, and the links' kind names none.
         #[cfg(not(wz_on_use))]
-        let cells: LinkCells<GateCells> = {
-            // SAFETY: as above, for the links' cells.
-            let laid = unsafe { core::ptr::read(&lent.transport.cells) };
-            LinkCells {
-                driver: laid.driver.into(),
-                gate: laid.gate.into(),
-                actions: laid.actions.into(),
-            }
-        };
+        // SAFETY: as above, for the links' cells.
+        let cells: <LinkCount as wz_runtime_coop::link_cells::CountKind>::Cells =
+            unsafe { core::ptr::read(&lent.transport.cells) }.into();
         #[cfg(wz_on_use)]
-        let cells = LinkCells {
-            driver: wz_runtime_coop::link_cells::HeapCells,
-            gate: wz_runtime_coop::link_cells::HeapCells,
-            actions: wz_runtime_coop::link_cells::HeapCells,
-        };
-        links.lend_cells(cells.driver);
+        let cells = wz_runtime_coop::link_cells::HeapCells;
+        links.lend_cells(cells);
         // SAFETY: as above, for the places of the faces' rooms.
         let room_places = unsafe { core::ptr::read(&lent.room_places) };
         // SAFETY: the place reserved above, the arena's or the allocation of its own, was lent for
@@ -9882,9 +9811,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             #[cfg(feature = "link-admission")]
             addr_of_mut!((*transport).admission).write(link_admission);
             addr_of_mut!((*transport).wire_zid).write(wire);
-            addr_of_mut!((*transport).gate_cells).write(cells.gate);
-            addr_of_mut!((*transport).actions_cells).write(cells.actions);
-            addr_of_mut!((*transport).row_gates).write(wz_session_core::row_link::GateTable::EMPTY);
             #[cfg(feature = "shared-key-ids")]
             addr_of_mut!((*transport).key_forms).write(key_forms);
             #[cfg(feature = "link-settings")]
@@ -10007,9 +9933,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                                 #[cfg(feature = "link-admission")]
                                     admission: _,
                                 wire_zid: _,
-                                gate_cells: _,
-                                actions_cells: _,
-                                row_gates: _,
                                 #[cfg(feature = "shared-key-ids")]
                                     key_forms: _,
                                 #[cfg(feature = "link-settings")]
@@ -10499,28 +10422,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             core::ptr::from_ref::<FacePlane>(&self.faces).cast::<u8>(),
         ]
         .to_vec()
-    }
-
-    /// How many cells of the session's table of links' gates hold a link's gates now: `None` for
-    /// a session whose plan laid out no such table.
-    #[cfg(all(test, feature = "std"))]
-    pub(crate) fn link_gates_in_use(&self) -> Option<usize> {
-        use wz_runtime_coop::link_cells::{CellSource, CountKind};
-        <GateCells as CellSource<<LinkCount as CountKind>::Flag>>::table(
-            &self.core.lock().0.engine.transport.gate_cells,
-        )
-        .map(LentByteCells::in_use)
-    }
-
-    /// How many cells of the session's table of links' actions hold a link's actions, and the
-    /// halves beside them, now: `None` for a session whose plan laid out no such table.
-    #[cfg(all(test, feature = "std"))]
-    pub(crate) fn link_actions_in_use(&self) -> Option<usize> {
-        use wz_runtime_coop::link_cells::{CellSource, CountKind};
-        <GateCells as CellSource<<LinkCount as CountKind>::Flag>>::table(
-            &self.core.lock().0.engine.transport.actions_cells,
-        )
-        .map(LentByteCells::in_use)
     }
 
     /// The plane the session's faces are told through, for a test that tells it rows itself.
