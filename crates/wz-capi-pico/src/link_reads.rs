@@ -888,7 +888,7 @@ mod tests {
         /// subscriber on slot 0, a queryable on slots 0 and 1, a token on slot 1, a publisher on
         /// slot 1 and a querier on slot 0. Turned red by a door that reads another record than its
         /// entity's (`SetHolder`), a querier's set kept in its place and not in its write filter
-        /// (`declare_querier_on`), or `restricted` read off anything but the record.
+        /// (`declare_querier_into`), or `restricted` read off anything but the record.
         #[test]
         fn each_entity_reads_back_the_set_it_was_declared_on() {
             // SAFETY: every pointer is to a live value of this frame; each owned block starts

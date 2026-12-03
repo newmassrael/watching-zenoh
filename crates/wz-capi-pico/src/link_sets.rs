@@ -154,7 +154,15 @@ pub unsafe extern "C" fn zext_declare_publisher_on_links(
 ) -> ZResult {
     // SAFETY: the caller's.
     unsafe {
-        crate::pubsub::declare_publisher_on(zs, publisher, keyexpr, options, admitted_on(zs, links))
+        crate::door::declare_on(
+            &crate::pubsub::PUBLISHER,
+            zs,
+            publisher.cast(),
+            keyexpr,
+            core::ptr::null_mut(),
+            options.cast(),
+            admitted_on(zs, links),
+        )
     }
 }
 
@@ -290,7 +298,15 @@ pub unsafe extern "C" fn zext_declare_querier_on_links(
 ) -> ZResult {
     // SAFETY: the caller's.
     unsafe {
-        crate::querier::declare_querier_on(zs, querier, keyexpr, options, admitted_on(zs, links))
+        crate::door::declare_on(
+            &crate::querier::QUERIER,
+            zs,
+            querier.cast(),
+            keyexpr,
+            core::ptr::null_mut(),
+            options.cast_const().cast(),
+            admitted_on(zs, links),
+        )
     }
 }
 

@@ -4229,8 +4229,8 @@ pub unsafe extern "C" fn z_declare_publisher(
     )
 }
 
-/// The publisher door's row.
-static PUBLISHER: crate::door::DeclareRow = crate::door::DeclareRow {
+/// The publisher door's row, its upstream door's and its `*_on_links` door's.
+pub(crate) static PUBLISHER: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: false,
     out_bytes: crate::door::out_bytes::<z_owned_publisher_t>(),
     declare: crate::door::Declare::Written(declare_publisher_into),
@@ -4238,8 +4238,9 @@ static PUBLISHER: crate::door::DeclareRow = crate::door::DeclareRow {
 };
 
 /// The publisher's kind of the declaration body: the options' moved encoding taken first, then the
-/// publisher declared ([`PlainPublisher::declare_on`]), whose filter's row is all there is of it,
-/// and its handle written whole into `out`; refused, nothing is declared or written.
+/// publisher declared ([`PlainPublisher::declare_on`]) on the set of links its door admitted,
+/// which its write filter keeps, the filter's row all there is of it, and its handle written whole
+/// into `out`; refused, by that admission or the declaration, nothing is declared or written.
 ///
 /// # Safety
 /// As [`crate::door::declare`]'s, for publisher options; `out` is a writable publisher block.
@@ -4248,52 +4249,10 @@ unsafe fn declare_publisher_into(
     keyexpr: *const z_loaned_keyexpr_t,
     options: *const c_void,
     out: *mut c_void,
+    links: DoorLinks,
 ) -> Result<(), ZResult> {
     // SAFETY: the caller's.
-    unsafe { declare_publisher_with(zs, keyexpr, options, out, DoorLinks::NONE, DoorNode::NONE) }
-}
-
-/// [`z_declare_publisher`], every put and delete of the publisher limited to the set of links a
-/// `zext_declare_publisher_on_links` door admitted, which the publisher's write filter keeps, or
-/// refused with the code that admission answered once the options' moved encoding is taken:
-/// `publisher` left null and nothing declared.
-///
-/// # Safety
-/// As [`z_declare_publisher`]'s.
-#[cfg(feature = "switch-doors")]
-pub(crate) unsafe fn declare_publisher_on(
-    zs: *const z_loaned_session_t,
-    publisher: *mut z_owned_publisher_t,
-    keyexpr: *const z_loaned_keyexpr_t,
-    options: *const z_publisher_options_t,
-    links: DoorLinks,
-) -> ZResult {
-    if publisher.is_null() {
-        return Z_ERR_NULL;
-    }
-    // SAFETY: the caller's: `publisher` is a writable owned block, nulled as every declaring door
-    // nulls its block before it declares.
-    unsafe {
-        core::ptr::write_bytes(
-            publisher.cast::<u8>(),
-            0,
-            core::mem::size_of::<z_owned_publisher_t>(),
-        );
-    }
-    // SAFETY: the caller's.
-    match unsafe {
-        declare_publisher_with(
-            zs,
-            keyexpr,
-            options.cast(),
-            publisher.cast(),
-            links,
-            DoorNode::NONE,
-        )
-    } {
-        Ok(()) => Z_OK,
-        Err(code) => code,
-    }
+    unsafe { declare_publisher_with(zs, keyexpr, options, out, links, DoorNode::NONE) }
 }
 
 /// [`z_declare_publisher`], every put and delete of the publisher addressed to the one node a

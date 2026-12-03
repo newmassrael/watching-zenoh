@@ -413,8 +413,8 @@ mod tests {
         /// includes its key, an entity on a key no row includes keeps none, a `*_on_links` door
         /// handed NULL takes the table's set and one handed a set keeps its own. Turned red by a
         /// declaration path that does not read the table (`declare_entity`,
-        /// `declare_publisher_with`, `declare_querier_row`), or a querier door whose NULL set
-        /// writes over the table's (`declare_querier_on`).
+        /// `declare_publisher_with`, `declare_querier_at`), or a querier door whose NULL set
+        /// writes over the table's (`declare_querier_into`).
         #[test]
         fn an_entity_declared_with_no_set_takes_the_first_row_that_includes_its_key() {
             let rows = [row(c"demo/table/a/**", 1 << 1), row(c"demo/table/**", 1)];
