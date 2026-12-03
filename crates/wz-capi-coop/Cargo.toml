@@ -299,8 +299,10 @@ udp-listen = ["listen", "wz-runtime-coop/udp-listen"]
 # `z_result_t _z_transport_peer_unicast_add(`). The pico ABI's capability of the same name
 # (deploy/wz-config.toml) turns it on, which the zenoh-pico preset leaves off: without it no link
 # is asked about in its handshake, every link that ends its handshake is a face, and the build
-# holds no admission, no book of its links' nodes and no row of the arena for them. Nothing the
-# receive does for a message changes, only which links become faces.
+# holds no admission, no book of its links' nodes and no row of the arena for them. A session asks
+# its admission only while its policy of the same name is on: off, upstream's, every link that ends
+# its handshake is a face, as in a build without it. Nothing the receive does for a message
+# changes, only which links become faces.
 link-admission = ["listen", "wz-runtime-coop/link-admission"]
 # `link-sets`: an entity limited to a set of links (policy `entity-link-restriction`), as the tokio
 # engine honours one: each face keeps the slot it is numbered by from its making (the dial role's 0,

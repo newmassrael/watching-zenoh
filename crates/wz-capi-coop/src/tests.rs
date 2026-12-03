@@ -1441,13 +1441,34 @@ fn open(router: &Router) -> EngineHold<Engine> {
 }
 
 fn open_with(config: CoopConfig) -> EngineHold<Engine> {
-    Engine::open(
+    let policy = crate::engine::resolve_policy(&config);
+    open_with_policy(config, policy)
+}
+
+/// [`open_with`] under `policy`, the snapshot of the session's policies a test selected.
+fn open_with_policy(
+    config: CoopConfig,
+    policy: wz_session_core::policy::SessionPolicy,
+) -> EngineHold<Engine> {
+    Engine::open_with_policy(
         host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
         PosixClock,
         PosixEntropy,
         config,
+        policy,
     )
     .expect("the session opens")
+}
+
+/// The policies of a session that admits its links (`link-admission` on), which upstream leaves
+/// off, or `None` where the build's domain has no such value.
+#[cfg(feature = "link-admission")]
+fn admitting() -> Option<wz_session_core::policy::SessionPolicy> {
+    let mut policy = wz_session_core::policy::SessionPolicy::defaults();
+    policy
+        .select_link_admission(wz_session_core::policy::LinkAdmission::On)
+        .ok()?;
+    Some(policy)
 }
 
 /// The policy a session opened on `config` runs under, with its own put reaching its own

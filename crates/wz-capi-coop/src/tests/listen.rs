@@ -50,7 +50,7 @@ fn world_listener_on(
 }
 
 /// [`world_listener_on`] under the policies `policy` makes of its config.
-fn world_listener_under(
+pub(super) fn world_listener_under(
     sim: &Sim,
     at: IpAddr,
     tune: impl FnOnce(&mut CoopConfig),

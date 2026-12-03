@@ -12144,6 +12144,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             // in the order of the session's `link-tie-order`.
             #[cfg(feature = "listen")]
             (*addr_of_mut!((*transport).links)).tie_links_by(wire, policy.link_tie_order());
+            // A second link to a node is refused only where the session admits its links, as
+            // each link's handshake asks the admission only then.
+            #[cfg(feature = "listen")]
+            (*addr_of_mut!((*transport).links)).admit_links(policy.link_admission());
             addr_of_mut!((*transport).endpoints).write(core::ptr::read(&lent.transport.endpoints));
             #[cfg(feature = "group")]
             addr_of_mut!((*transport).groups).write(group_rows);

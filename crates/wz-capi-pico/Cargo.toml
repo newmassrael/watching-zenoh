@@ -1043,8 +1043,9 @@ interest-future = [
 # (`wz-capi-coop`'s `link-admission`). Off, each link that ends its handshake is a face of its
 # own, as each link zenoh-pico's peer accepts or dials is a peer of its own, so two nodes that dial
 # each other hold two faces and are each told a sample over both; the library links no admission
-# and its arena lays out none. The tokio engine's runtime admits its links whatever is named, so
-# it selects neither engine.
+# and its arena lays out none. A session admits its links only while its policy of the same name
+# is on. The tokio engine's runtime admits its links whatever is named, so it selects neither
+# engine.
 link-admission = [
     "peer",
     "wz-capi-core?/link-admission",
