@@ -144,7 +144,12 @@ fn window<U: DatagramSocket, C: ClockSource>(
         lost: false,
         clock,
     };
-    ScoutWindow::new(params).run(&mut io, table, buffer);
+    // The table reads each Hello's chain, and the window each datagram it does not take, as the
+    // session's policies ask.
+    table.read_chains_by(ask.chains);
+    let mut window = ScoutWindow::new(params);
+    window.read_verdicts(ask.rx_verdicts);
+    window.run(&mut io, table, buffer);
 }
 
 #[cfg(test)]

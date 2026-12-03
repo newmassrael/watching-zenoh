@@ -508,6 +508,14 @@ struct LinkShape<N: CountKind> {
     /// heap's.
     lent: N::Buffers,
     place: LinkPlace<N>,
+    /// Whether a stream dial is left under way or made in the call that begins it
+    /// ([`SessionLinks::dial_in_flight`]).
+    #[cfg(feature = "dial-in-flight")]
+    dials_in_flight: bool,
+    /// Whether a dial reads the address its endpoint writes with wz's reader
+    /// ([`SessionLinks::read_dial_addresses`]).
+    #[cfg(feature = "dial-address-reader")]
+    reads_dial_addresses: bool,
 }
 
 // Not derived: a derive would ask `N: Clone`, and `N` names a kind of count, not a value.
@@ -530,6 +538,10 @@ impl<N: CountKind> Default for LinkShape<N> {
             datagram_rx: UDP_RX_CAPACITY,
             lent: Default::default(),
             place: LinkPlace::default(),
+            #[cfg(feature = "dial-in-flight")]
+            dials_in_flight: true,
+            #[cfg(feature = "dial-address-reader")]
+            reads_dial_addresses: true,
         }
     }
 }
@@ -551,8 +563,14 @@ impl<N: CountKind> LinkShape<N> {
             lent: Default::default(),
             place: LinkPlace {
                 owner_waits: self.place.owner_waits,
+                #[cfg(feature = "tx-stream-owed")]
+                owes_streams: self.place.owes_streams,
                 cells: Default::default(),
             },
+            #[cfg(feature = "dial-in-flight")]
+            dials_in_flight: self.dials_in_flight,
+            #[cfg(feature = "dial-address-reader")]
+            reads_dial_addresses: self.reads_dial_addresses,
         }
     }
 }
@@ -563,6 +581,9 @@ impl<N: CountKind> LinkShape<N> {
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 struct LinkPlace<N: CountKind> {
     owner_waits: bool,
+    /// Whether a stream link keeps what its stream did not take ([`SessionLinks::owe_streams`]).
+    #[cfg(feature = "tx-stream-owed")]
+    owes_streams: bool,
     /// Where every link is placed ([`SessionLinks::lend_cells`]): in a cell of the session's
     /// table when it lent the stack one, and none on the heap; on the heap otherwise.
     cells: N::Cells,
@@ -584,6 +605,8 @@ impl<N: CountKind> Default for LinkPlace<N> {
     fn default() -> Self {
         Self {
             owner_waits: false,
+            #[cfg(feature = "tx-stream-owed")]
+            owes_streams: true,
             cells: Default::default(),
         }
     }
@@ -610,6 +633,8 @@ impl<N: CountKind> LinkPlace<N> {
             if self.owner_waits {
                 link.wait_by_owner();
             }
+            #[cfg(feature = "tx-stream-owed")]
+            link.owe_stream(self.owes_streams);
             link
         })
     }
@@ -628,6 +653,8 @@ impl<N: CountKind> LinkPlace<N> {
             if self.owner_waits {
                 link.wait_by_owner();
             }
+            #[cfg(feature = "tx-stream-owed")]
+            link.owe_stream(self.owes_streams);
             link
         })
     }
@@ -980,6 +1007,32 @@ where
         self.shape.place.cells = cells;
     }
 
+    /// Every stream link these links open from now on, dialled or taken off a port that is
+    /// listened on after this, keeps what its stream did not take as `owes` says.
+    #[cfg(feature = "tx-stream-owed")]
+    fn owe_streams(&mut self, owes: bool) {
+        self.shape.place.owes_streams = owes;
+    }
+
+    /// Every stream dial these links begin from now on is left under way, or made in the call
+    /// that begins it, as `in_flight` says.
+    #[cfg(feature = "dial-in-flight")]
+    fn dial_in_flight(&mut self, in_flight: bool) {
+        self.shape.dials_in_flight = in_flight;
+    }
+
+    /// Every dial over these links from now on reads the address its endpoint writes with wz's
+    /// reader, or hands the resolver every host, as `reads` says.
+    #[cfg(feature = "dial-address-reader")]
+    fn read_dial_addresses(&mut self, reads: bool) {
+        self.shape.reads_dial_addresses = reads;
+    }
+
+    #[cfg(feature = "dial-address-reader")]
+    fn reads_dial_addresses(&self) -> bool {
+        self.shape.reads_dial_addresses
+    }
+
     /// Every udp port these links listen on from now on keeps its peers and their datagrams in
     /// what `ports` gives, which the ports share through one book on the heap: the bytes of its
     /// cell when the heap refuses it, and the links open no port. A source that gives nothing (a
@@ -997,7 +1050,10 @@ where
 
     /// A `tcp/` dial begins its connection and a `tls/` one its channel's (the connection under
     /// it, then its handshake), and each is asked for its stream later (`PendingStream`); a
-    /// datagram link has no connection to wait for. A protocol the links do not carry is refused
+    /// datagram link has no connection to wait for. Links told to make their dials in the call
+    /// ([`SessionLinks::dial_in_flight`]) make each as a build without `dial-in-flight` does,
+    /// waiting for its connection here, so a refused one is refused here and the walk over a
+    /// host's addresses passes on at once. A protocol the links do not carry is refused
     /// before any buffer is claimed, and every protocol's buffers are claimed in this one place,
     /// before its socket is opened, and held by a stream's dial until its link is made: a refused
     /// or abandoned dial gives them back. Out of line: every address a dial begins at, the one an
@@ -1005,6 +1061,9 @@ where
     #[cfg(feature = "dial-in-flight")]
     #[inline(never)]
     fn begin_initiator(&self, to: Locator) -> Result<Self::Dial, LinkOpenError> {
+        if !self.shape.dials_in_flight {
+            return self.dial(to).map(IpDial::from);
+        }
         let Some(ip) = to.as_ip() else {
             return Err(LinkOpenError::Unsupported);
         };
@@ -3997,19 +4056,17 @@ mod tests {
         );
     }
 
-    /// Without `dial-in-flight` a stream dial is made in the call that begins it: a `tcp/` dial
-    /// takes its link's cell as it begins, a dial past the cells is refused as it begins, and the
-    /// made dial answers its link at once, once; a `tls/` dial connects by the channel's waiting
-    /// dial and never by the one begun without waiting, and a connection the other end refuses is
-    /// refused as the dial begins. Turned red by a `begin_initiator` that begins the stream without
+    /// Without `dial-in-flight`, or on links told to make their dials in the call (the policy off,
+    /// `SessionLinks::dial_in_flight`), a stream dial is made in the call that begins it: a `tcp/`
+    /// dial takes its link's cell as it begins, a dial past the cells is refused as it begins, and
+    /// the made dial answers its link at once, once; a `tls/` dial connects by the channel's
+    /// waiting dial and never by the one begun without waiting, and a connection the other end
+    /// refuses is refused as the dial begins. Turned red by a `begin_initiator` that begins the stream without
     /// waiting for it (`StreamDial::dial_started`), which places the link at its first ask.
-    #[cfg(all(
-        feature = "alloc",
-        not(feature = "session-slot"),
-        not(feature = "dial-in-flight")
-    ))]
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     #[test]
     fn a_stream_dial_without_dials_in_flight_is_made_where_it_is_begun() {
+        #[cfg(not(feature = "dial-in-flight"))]
         use crate::session_drive::PendingDial;
         use alloc::rc::Rc;
         use core::cell::Cell;
@@ -4048,6 +4105,8 @@ mod tests {
             unsafe { Arena::over(core::ptr::NonNull::from(region).cast::<u8>(), bytes) };
         let cells = arena.lend_byte_cells(size, 1).expect("one cell");
         links.lend_cells(Some(cells));
+        #[cfg(feature = "dial-in-flight")]
+        links.dial_in_flight(false);
 
         let mut made = links
             .begin_initiator(Locator::tcp(ROUTER))
@@ -4077,6 +4136,12 @@ mod tests {
             waited: waited.clone(),
             started: started.clone(),
         });
+        #[cfg(feature = "dial-in-flight")]
+        let secure = {
+            let mut secure = secure;
+            secure.dial_in_flight(false);
+            secure
+        };
         let mut channel = secure
             .begin_initiator(Locator::tls(ROUTER))
             .expect("the channel is made");
@@ -4095,6 +4160,79 @@ mod tests {
             (waited.get(), started.get()),
             (2, 0),
             "every channel was waited for"
+        );
+    }
+
+    /// Links told nothing, or told to leave their dials under way (the `dial-in-flight` policy
+    /// on), begin a `tls/` channel without waiting for it and make its link at its first ask; told
+    /// to make them in the call (the policy off, zenoh-pico's open) they wait for the channel as
+    /// the dial begins. Turned red by a `begin_initiator` that reads not what its links were told,
+    /// either way.
+    #[cfg(all(
+        feature = "alloc",
+        not(feature = "session-slot"),
+        feature = "dial-in-flight"
+    ))]
+    #[test]
+    fn a_stream_dial_is_left_under_way_only_as_its_links_are_told() {
+        use alloc::rc::Rc;
+        use core::cell::Cell;
+
+        /// The dial of [`Channel`]s, counting each dial that waited and each begun without.
+        struct Counted {
+            waited: Rc<Cell<usize>>,
+            started: Rc<Cell<usize>>,
+        }
+
+        impl StreamDial for Counted {
+            type Stream = Channel;
+            fn dial(&self, to: SocketAddr) -> Result<Channel, LinkOpenError> {
+                self.waited.set(self.waited.get() + 1);
+                ChannelDial.dial(to)
+            }
+            fn dial_started(&self, to: SocketAddr) -> Result<Channel, LinkOpenError> {
+                self.started.set(self.started.get() + 1);
+                ChannelDial.dial(to)
+            }
+        }
+
+        let (waited, started) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
+        let mut secure = IpLinks::<Datagrams, Dial>::new(NODE, Dial).with_tls(Counted {
+            waited: waited.clone(),
+            started: started.clone(),
+        });
+        let mut told_nothing = secure
+            .begin_initiator(Locator::tls(ROUTER))
+            .expect("the dial begins");
+        assert_eq!(
+            (waited.get(), started.get()),
+            (0, 1),
+            "links told nothing leave the channel under way"
+        );
+        assert!(
+            matches!(told_nothing.poll(), Some(Ok(_))),
+            "the channel's link is made at its first ask"
+        );
+
+        secure.dial_in_flight(false);
+        let mut made = secure
+            .begin_initiator(Locator::tls(ROUTER))
+            .expect("the channel is made");
+        assert_eq!(
+            (waited.get(), started.get()),
+            (1, 1),
+            "the policy off waits for the channel as the dial begins"
+        );
+        assert!(matches!(made.poll(), Some(Ok(_))), "made in the call");
+
+        secure.dial_in_flight(true);
+        let _under_way = secure
+            .begin_initiator(Locator::tls(ROUTER))
+            .expect("the dial begins");
+        assert_eq!(
+            (waited.get(), started.get()),
+            (1, 2),
+            "the policy on leaves the channel under way again"
         );
     }
 

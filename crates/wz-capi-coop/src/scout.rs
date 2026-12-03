@@ -8,10 +8,10 @@
 //! are the session's (`wz_session_core::scouting_host::window`: what a Scout says, which datagrams
 //! are answers and which are named and dropped, when it is over) and the sockets are the host's
 //! (`wz_runtime_posix::scouting`: an ask socket pinned to each interface that can carry multicast,
-//! and with `scout-group-socket` the group socket, over either host's sockets). What this module
-//! adds is the host the loop reads: the sockets it opens and the clock, on the calling thread,
-//! which is what a C program that calls `z_scout` expects, and what zenoh-pico's own scout does.
-//! It needs no `std`: a host library built without it scouts as the one with it does.
+//! and under the `scout-group-socket` policy the group socket, over either host's sockets). What
+//! this module adds is the host the loop reads: the sockets it opens and the clock, on the calling
+//! thread, which is what a C program that calls `z_scout` expects, and what zenoh-pico's own scout
+//! does. It needs no `std`: a host library built without it scouts as the one with it does.
 
 use core::ffi::c_int;
 
@@ -107,9 +107,11 @@ fn window_hellos<S: MulticastSocket + ReadableAmong, C: ClockSource>(
     // multicast, walked where the host holds its list; a list that cannot be read is a window
     // asked by no interface.
     let members = wz_runtime_posix::interfaces::walk_multicast_interface_addresses(|locals| {
-        ScoutMembers::<S>::open(ask.group, ask.port, locals)
+        ScoutMembers::<S>::open(ask.group, ask.port, locals, ask.on_group)
     })
-    .unwrap_or_else(|| ScoutMembers::<S>::open(ask.group, ask.port, core::iter::empty()));
+    .unwrap_or_else(|| {
+        ScoutMembers::<S>::open(ask.group, ask.port, core::iter::empty(), ask.on_group)
+    });
     let params = ScoutParams {
         what: ask.what,
         zid: ask.zid,
@@ -118,7 +120,12 @@ fn window_hellos<S: MulticastSocket + ReadableAmong, C: ClockSource>(
         timeout_ms: ask.budget_ms,
         exit_on_first,
     };
-    ScoutWindow::new(params).run(&mut HostIo { members, clock }, table, buffer);
+    // The table reads each Hello's chain, and the window each datagram it does not take, as the
+    // session's policies ask.
+    table.read_chains_by(ask.chains);
+    let mut window = ScoutWindow::new(params);
+    window.read_verdicts(ask.rx_verdicts);
+    window.run(&mut HostIo { members, clock }, table, buffer);
 }
 
 // The tests run responders on threads of `std`.

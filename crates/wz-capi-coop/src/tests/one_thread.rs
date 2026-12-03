@@ -175,6 +175,8 @@ mod listen {
     use std::net::TcpStream;
     use std::time::Duration;
 
+    #[cfg(feature = "link-admission")]
+    use super::super::{admitting, open_with_policy};
     use super::super::{client_config, config_zid, open_with, Engine};
     use super::{eventually, hearing, payload, put, OwnThread};
     use crate::CoopConfig;
@@ -198,6 +200,47 @@ mod listen {
         });
         let endpoint = session.call(|engine| engine.listening().pop().expect("one port is bound"));
         (session, endpoint)
+    }
+
+    /// [`listening`] under `policy`, which tunes nothing else.
+    #[cfg(feature = "link-admission")]
+    fn listening_under(
+        zid: u8,
+        policy: wz_session_core::policy::SessionPolicy,
+    ) -> (OwnThread<Engine>, String) {
+        let session = OwnThread::open(move || {
+            open_with_policy(
+                CoopConfig {
+                    whatami: WhatAmI::Peer,
+                    zid: config_zid(zid),
+                    listen: vec!["tcp/127.0.0.1:0".to_owned()],
+                    ..client_config()
+                },
+                policy,
+            )
+        });
+        let endpoint = session.call(|engine| engine.listening().pop().expect("one port is bound"));
+        (session, endpoint)
+    }
+
+    /// [`client`] under `policy`.
+    #[cfg(feature = "link-admission")]
+    fn client_under(
+        endpoint: &str,
+        zid: u8,
+        policy: wz_session_core::policy::SessionPolicy,
+    ) -> OwnThread<Engine> {
+        let endpoint = endpoint.to_owned();
+        OwnThread::open(move || {
+            open_with_policy(
+                CoopConfig {
+                    endpoints: vec![endpoint],
+                    zid: config_zid(zid),
+                    ..client_config()
+                },
+                policy,
+            )
+        })
     }
 
     /// A client session of one thread that dials `endpoint`.
@@ -317,13 +360,16 @@ mod listen {
     /// A node of one thread dialled twice by one peer of one thread holds the first link and
     /// refuses the second: each end holds one face, and keeps it, and the link carries a put. Twin
     /// of `one_face::a_second_dial_to_a_node_the_session_holds_is_refused`. The refusal is the
-    /// link admission's (`link-admission`), which a build without it does not make
-    /// (`a_second_dial_to_a_node_of_one_thread_is_a_face_of_its_own_without_the_admission`).
+    /// link admission's (`link-admission`), which only a session whose policy of that name is on
+    /// makes (`a_second_dial_to_a_node_of_one_thread_is_a_face_of_its_own_without_the_admission`).
     #[cfg(feature = "link-admission")]
     #[test]
     fn a_second_dial_to_a_node_of_one_thread_is_refused() {
-        let (listener, endpoint) = listening(0xa1, |_| {});
-        let dialler = client(&endpoint, 0xc1);
+        let Some(policy) = admitting() else {
+            return;
+        };
+        let (listener, endpoint) = listening_under(0xa1, policy);
+        let dialler = client_under(&endpoint, 0xc1, policy);
         eventually("the first link", || {
             faces_up(&listener) == 1 && faces_up(&dialler) == 1
         });
@@ -352,15 +398,14 @@ mod listen {
         });
     }
 
-    /// A node of one thread dialled twice by one peer of one thread, in a build without the link
-    /// admission (`link-admission`, off in the zenoh-pico preset), takes the second link as a face
-    /// of its own, as each link is a peer of zenoh-pico's own
+    /// A node of one thread dialled twice by one peer of one thread, under the `link-admission`
+    /// policy off, upstream's, in every build, takes the second link as a face of its own, as
+    /// each link is a peer of zenoh-pico's own
     /// (`vendor/zenoh-pico/src/transport/peer.c` @ `z_result_t _z_transport_peer_unicast_add(`):
     /// each end holds two faces and keeps them, and a put of the dialler reaches the listener. The
-    /// CONTROL is the first link alone, one face at each end. Twin, in the other build, of
+    /// CONTROL is the first link alone, one face at each end. Twin, under the policy on, of
     /// `a_second_dial_to_a_node_of_one_thread_is_refused`. Turned red by a link asked about in
-    /// its handshake by a build without the admission, which would refuse the second link.
-    #[cfg(not(feature = "link-admission"))]
+    /// its handshake, or judged by the faces, though the session admits nothing.
     #[test]
     fn a_second_dial_to_a_node_of_one_thread_is_a_face_of_its_own_without_the_admission() {
         let (listener, endpoint) = listening(0xa1, |_| {});

@@ -2590,6 +2590,11 @@ pub struct LinkSupervisor<L: SessionLinks<N>, F, N: CountKind = OneTask> {
     /// node is none, which orders below every zid in either order, so no order is read.
     #[cfg(feature = "listen")]
     tie: Option<(SessionZid, LinkTieOrder)>,
+    /// Whether a second link to a node, gone the way of one that is up, is the session's link
+    /// admission's to refuse (`Self::admit_links`): its `link-admission` policy. Until the
+    /// session tells it, the build's.
+    #[cfg(all(feature = "listen", feature = "link-admission"))]
+    admits_links: bool,
     /// How often a face's link was put in, brought up or ended, or a face placed or taken out:
     /// equal at two reads, the faces whose links are up and how each names what it sends are as
     /// they were ([`Self::generation`]). A reach of a face to change what the session keeps of
@@ -2627,6 +2632,8 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
             stood_by: None,
             #[cfg(feature = "listen")]
             tie: None,
+            #[cfg(all(feature = "listen", feature = "link-admission"))]
+            admits_links: true,
             records: core::marker::PhantomData,
             #[cfg(feature = "resource-snapshot")]
             receive_ledger: BuildReceiveLedger::new(),
@@ -2698,6 +2705,35 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
     #[cfg(feature = "listen")]
     pub fn tie_links_by(&mut self, local: SessionZid, order: LinkTieOrder) {
         self.tie = Some((local, order));
+    }
+
+    /// Judge a second link to a node, gone the way of one that is up, as the session's links are
+    /// admitted: refused where `admits` (its `link-admission` policy), whose admission refuses
+    /// it in its handshake, and a face of its own where not, as each link zenoh-pico's peer
+    /// accepts or dials is a peer of its own. Told by the session at its open, as
+    /// [`Self::tie_links_by`] is. A build without the admission keeps every such link.
+    #[cfg(feature = "listen")]
+    pub fn admit_links(&mut self, admits: bool) {
+        #[cfg(feature = "link-admission")]
+        {
+            self.admits_links = admits;
+        }
+        #[cfg(not(feature = "link-admission"))]
+        let _ = admits;
+    }
+
+    /// Whether a second link to a node, gone the way of one that is up, is refused
+    /// ([`Self::admit_links`]).
+    #[cfg(feature = "listen")]
+    fn refuses_second_links(&self) -> bool {
+        #[cfg(feature = "link-admission")]
+        {
+            self.admits_links
+        }
+        #[cfg(not(feature = "link-admission"))]
+        {
+            false
+        }
     }
 
     /// `resource-snapshot` — what the receive paths of the faces' links have counted, those held
@@ -3526,7 +3562,7 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
             // face of its own.
             let found = match asked {
                 NodeLinks::Any => true,
-                NodeLinks::Rival if cfg!(feature = "link-admission") => wire.established(),
+                NodeLinks::Rival if self.refuses_second_links() => wire.established(),
                 NodeLinks::Rival => dialled != own_dialled,
             };
             found.then_some((place_at, dialled))
@@ -7246,10 +7282,12 @@ mod tests {
     }
 
     /// A second link this session dialled to a node it holds a link up to, the same way as that
-    /// one: a face of its own in a build without the link admission, as zenoh-pico's peer keeps each
-    /// link it dials; with the admission the second is refused, the link up first kept. The CONTROL
-    /// is a crossing link, which the rule ends in both builds. Turned red by a rule that judges a
-    /// second link that went the same way in a build without the admission, or not in one with it.
+    /// one: a face of its own in a build without the link admission, or in one told the session
+    /// admits nothing (its `link-admission` policy off), as zenoh-pico's peer keeps each link it
+    /// dials; with the admission, as told nothing, the second is refused, the link up first kept.
+    /// The CONTROL is a crossing link, which the rule ends in both builds and under both values.
+    /// Turned red by a rule that judges a second link that went the same way without the
+    /// admission or under the policy off, or not with the admission told nothing.
     #[cfg(feature = "listen")]
     #[test]
     fn a_second_link_the_same_way_is_judged_only_with_the_admission() {
@@ -7262,13 +7300,16 @@ mod tests {
         };
         // A link this session dialled to `node`, up, at the dial role's place, and a second one at
         // a taken place, dialled the way `second` says, in its handshake.
-        let pair = |second: Session| {
+        let pair = |second: Session, admits: Option<bool>| {
             let first = dialled(session(true, Some(&node)));
             let ended = first.ended.clone();
             let mut faces = supervisor(Link::Wire(wire(&local, first, false, true)), 2);
             faces
                 .links
                 .tie_links_by(below_the_node(), SessionPolicy::defaults().link_tie_order());
+            if let Some(admits) = admits {
+                faces.links.admit_links(admits);
+            }
             let face = TestFace {
                 life: idle_life(),
                 id: 1,
@@ -7281,7 +7322,7 @@ mod tests {
             faces.read_dial_node(&(), 1, 1, handshaking, LinkInput::Established, false)
         };
 
-        let (mut faces, first_ended) = pair(dialled(session(false, Some(&node))));
+        let (mut faces, first_ended) = pair(dialled(session(false, Some(&node))), None);
         #[cfg(not(feature = "link-admission"))]
         assert_eq!(
             (up(&mut faces), first_ended.get()),
@@ -7294,15 +7335,33 @@ mod tests {
             (LinkInput::HeldElsewhere, 0),
             "with the admission the link up first is kept"
         );
+        let (mut faces, first_ended) = pair(dialled(session(false, Some(&node))), Some(true));
+        assert_eq!(
+            (up(&mut faces), first_ended.get()),
+            if cfg!(feature = "link-admission") {
+                (LinkInput::HeldElsewhere, 0)
+            } else {
+                (LinkInput::Established, 0)
+            },
+            "told the session admits its links, the build's admission decides"
+        );
+        let (mut faces, first_ended) = pair(dialled(session(false, Some(&node))), Some(false));
+        assert_eq!(
+            (up(&mut faces), first_ended.get()),
+            (LinkInput::Established, 0),
+            "under the policy off the second link is a face of its own"
+        );
 
         // CONTROL: the second link went the other way, so the two crossed; the session's zid is
         // the lower, so the link it dialled, the first, is kept and the second refused.
-        let (mut faces, first_ended) = pair(session(false, Some(&node)));
-        assert_eq!(
-            (up(&mut faces), first_ended.get()),
-            (LinkInput::HeldElsewhere, 0),
-            "a crossing link is judged in every build"
-        );
+        for admits in [None, Some(true), Some(false)] {
+            let (mut faces, first_ended) = pair(session(false, Some(&node)), admits);
+            assert_eq!(
+                (up(&mut faces), first_ended.get()),
+                (LinkInput::HeldElsewhere, 0),
+                "a crossing link is judged in every build, admitting {admits:?}"
+            );
+        }
     }
 
     /// The dial role's handshake that ends at a node another face holds is read as held

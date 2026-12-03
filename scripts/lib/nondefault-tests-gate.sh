@@ -1115,6 +1115,19 @@ tests::group::watched::each_members_departure_is_told_once"
 tests::group::watched::every_reader_reads_the_members_in_the_order_they_came"
     "wz-capi-coop|hook|app-transport,group|tests::arena::a_session_that_joins_groups_is_lent_a_receive_buffer_for_each"
     "wz-session-core|hook|alloc|round::tests::a_given_back_group_buffer_is_kept_while_a_record_reads_in_it"
+    # Every capability's policy admits `on` exactly where the build carries its code: the build
+    # that carries them all, beside the default build, whose capability policies admit `off` alone.
+    "wz-session-core|hook|\
+        policy-selection,carries-multicast-declarations,carries-local-subscriber,\
+        carries-local-queryable,carries-advanced-source-retention,carries-advanced-node-clock,\
+        carries-advanced-time-grammar,carries-advanced-miss-self-retract,\
+        carries-scout-group-socket,carries-scout-rx-verdicts,carries-scouting-ext-read-past,\
+        carries-tx-probe,carries-tx-fragment-credit,carries-tx-held-wait,carries-tx-stream-owed,\
+        carries-dial-in-flight,carries-dial-address-reader,carries-interest-future,\
+        carries-interest-answer,carries-query-replies-with-final,carries-multicast-send-hold,\
+        carries-link-admission,carries-handshake-regions,carries-ext-body-rules,\
+        carries-outbound-key-canon|\
+policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it"
     # The process's one snapshot of its runtime limits (`process-runtime`): stated before its first
     # machine, refused after, and agreed with by an open (`process_limits::snapshot::`).
     "wz-session-core|hook|process-runtime|process_limits::snapshot::"
@@ -2515,7 +2528,7 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
     # engine names only with its capability of the same name), every other default spelled out,
     # over the accepting lend-only row's build: a peer's `MaxLinks` Close before the
     # establishment is a Close like any other, where the build with it reports the link refused
-    # (`session_actions::bundle_tests::unicast_transport::`). The test hands its Close to the
+    # on a link with a lease (`session_actions::bundle_tests::unicast_transport::`). The test hands its Close to the
     # receive in place (`rx-in-place`), the one a link's datagram is read through. NOT YET MEASURED.
     "wz-session-core|hook|\
         -default,\
@@ -2535,6 +2548,44 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
         tx-held-wait,\
         multicast-locator-keys,\
         link-wire-reports,\
+        query-replies-with-final,\
+        declaration-sync-watch,\
+        codec-close,\
+        codec-frame,\
+        codec-init-body,\
+        codec-keep-alive,\
+        codec-open-body,\
+        codec-push,\
+        pubsub-put,\
+        rx-in-place,\
+        session-unicast,\
+        session-unicast-accept,\
+        session-unicast-open,\
+        transport-keepalive,\
+        tx-lend-only\
+        |session_actions::bundle_tests::unicast_transport::a_peers_max_links_close_is_a_refused_link_only_where_links_are_admitted"
+    # The same build with the link admission: a peer's `MaxLinks` Close before the establishment
+    # reports the link refused on a link that carries a lease of its node's admission, and is any
+    # Close on one that carries none. NOT YET MEASURED.
+    "wz-session-core|hook|\
+        -default,\
+        alloc,\
+        keyexpr-wildcard-single,\
+        keyexpr-wildcard-double,\
+        keyexpr-dollar-star,\
+        keyexpr-includes,\
+        request-put-del,\
+        log,\
+        south-subregions,\
+        interest-answer,\
+        policy-selection,\
+        tx-probe,\
+        tx-expiry-run,\
+        tx-fragment-credit,\
+        tx-held-wait,\
+        multicast-locator-keys,\
+        link-wire-reports,\
+        link-admission,\
         query-replies-with-final,\
         declaration-sync-watch,\
         codec-close,\

@@ -613,11 +613,11 @@ impl<T: TransportFaces> TransportState<T> {
     /// through the row's gate. They reach the halves by references that count nothing, neither
     /// half is a value of a frame on the way to its place, and nothing on the link is counted: its
     /// owner is the hold, whose drop retires the gate before the link goes.
-    /// With `link-admission` the link has its place in the session's admission before its
-    /// handshake runs, which asks it once the remote's zid is known: a second link to a node the
-    /// session holds is refused there, with nothing declared over it by either end, and not closed
-    /// after it came up. Without it no link is asked about, and each that ends its handshake is a
-    /// face of its own.
+    /// With `link-admission`, under the session's policy of that name, the link has its place in
+    /// the session's admission before its handshake runs, which asks it once the remote's zid is
+    /// known: a second link to a node the session holds is refused there, with nothing declared
+    /// over it by either end, and not closed after it came up. Without it, or with the policy off,
+    /// no link is asked about, and each that ends its handshake is a face of its own.
     // Always inlined: its one caller held these values in its own frame.
     #[inline(always)]
     fn place_actions(
@@ -628,6 +628,10 @@ impl<T: TransportFaces> TransportState<T> {
         role: SessionRole,
         row: RowLend<'_, T>,
     ) -> PlacedActions<T> {
+        // A link is asked about only where the session admits its links: off, upstream's, each
+        // link that ends its handshake is a face of its own.
+        #[cfg(feature = "link-admission")]
+        let admits = params.policy.link_admission();
         let RowLend { due, actions, gate } = row;
         // SAFETY: the gate lies in the owner's row, which stays where it lies longer than
         // any link it holds; the link lies in the cell the hold keeps, whose drop retires
@@ -650,9 +654,12 @@ impl<T: TransportFaces> TransportState<T> {
             held: RowCell::new(place, sink),
         };
         #[cfg(feature = "link-admission")]
-        placed
-            .actions
-            .install_placed_link_admission(self.admission, matches!(role, SessionRole::Initiator));
+        if admits {
+            placed.actions.install_placed_link_admission(
+                self.admission,
+                matches!(role, SessionRole::Initiator),
+            );
+        }
         #[cfg(not(feature = "link-admission"))]
         let _ = role;
         placed

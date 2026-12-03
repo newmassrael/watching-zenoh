@@ -309,6 +309,15 @@ pub struct LinkRxConf {
     /// What an opening session does with an InitAck that names a larger batch
     /// than its InitSyn advertised.
     pub wider_init_ack_batch: WiderInitAckBatch,
+    /// Whether the session reads the peer's region name off its Init and its
+    /// remote bound off its Open, and decides a bound of its own to announce,
+    /// in a build with `handshake-regions`. `true` is zenoh's, whose handshake
+    /// carries both (`io/zenoh-transport/src/unicast/establishment/ext/region_name.rs` @
+    /// `pub(crate) fn other_region_name`);
+    /// `false` is zenoh-pico's, whose transport has neither: the two entries are
+    /// passed over as unread, so a malformed one refuses nothing, and no bound is
+    /// announced. The pico ABI states the session's policy of the same name.
+    pub handshake_regions: bool,
 }
 
 /// Upstream's default `transport/link/rx/buffer_size`, one batch of the
@@ -322,6 +331,7 @@ impl Default for LinkRxConf {
             max_message_size: RX_MAX_MESSAGE_SIZE,
             tcp_mtu: TcpLinkMtu::HalfMssMultiple,
             wider_init_ack_batch: WiderInitAckBatch::Adopt,
+            handshake_regions: true,
         }
     }
 }
@@ -555,6 +565,20 @@ pub struct TxQueueConf {
     /// session) it would be staged on: a blocking sender holds it across its own wait for room,
     /// up to `wait_before_close`. The profile's, not a key of a zenoh configuration.
     pub held_drop: HeldDrop,
+    /// The `tx-fragment-credit` policy, in a build with that capability: whether a chain of
+    /// fragments draws on the session's fragment budget (`set_fragment_tx_budget`) and, cut
+    /// short once some of it left, ends with the stop fragment that tells the peer to let go of
+    /// it. `true` is zenoh's chain, whose budget is unbounded until a host declares one and
+    /// whose cut ends with a stop fragment; `false` is zenoh-pico's, which draws on nothing and
+    /// ends at the fragment whose write failed. A build without the capability has neither.
+    pub fragment_credit: bool,
+    /// The `query-replies-with-final` policy, in a build with that capability: whether the
+    /// replies a face's queryables make wait in their conduits' open frames for the query's
+    /// `Final` and leave with it in one send (`SessionLinkActions::hold_replies`). `true` is
+    /// zenoh's queue, whose pipeline gathers what is staged while its writer is busy; `false` is
+    /// zenoh-pico's, which sends each reply as its callback makes it and the `Final` after them.
+    /// A build without the capability holds none.
+    pub replies_with_final: bool,
 }
 
 /// What a droppable message does when the conduit it would be staged on is held by another
@@ -666,6 +690,8 @@ impl TxQueueConf {
             batching_time_limit_us: crate::link::BATCHING_TIME_LIMIT_US,
             allocation: crate::link::QueueAllocation::Lazy,
             held_drop: HeldDrop::WaitForRoom,
+            fragment_credit: true,
+            replies_with_final: true,
         }
     }
 
@@ -684,16 +710,21 @@ impl TxQueueConf {
     /// `wait_before_close`.
     ///
     /// The lock half of that send is kept as it is: a DROP message whose conduit another sender
-    /// holds is dropped at once, with nothing asked of the link ([`HeldDrop::DropAtOnce`]). The
-    /// long drop deadline is the socket's half, the wait of a sender that holds the conduit.
+    /// holds is dropped at once, with nothing asked of the link ([`HeldDrop::DropAtOnce`]), unless
+    /// the `tx-held-wait` policy has it wait for room as zenoh's queue does
+    /// ([`HeldDrop::WaitForRoom`]). The long drop deadline is the socket's half, the wait of a
+    /// sender that holds the conduit.
     ///
     /// The queue holds `PICO_TX_QUEUE_SIZE` batches per priority and not upstream's two: a put of
     /// pico writes on its own thread, where here a second thread writes, and a lane of four
     /// frames of 1 KiB made the two wait for each other after every four.
     ///
-    /// The two policies the queue carries are taken from `policy`, and the queue size and the
-    /// window of `tx-no-progress-deadline` from `limits`, the two snapshots of the session the
-    /// queue is built for.
+    /// The two policies the queue carries, `tx-fragment-credit`, which decides whether its chains
+    /// end as zenoh's do, `tx-held-wait`, which decides what a held conduit costs, and
+    /// `query-replies-with-final`, which decides whether replies wait for their `Final`, are
+    /// taken from `policy`, and the queue size and the window of
+    /// `tx-no-progress-deadline` from `limits`, the two snapshots of the session the queue is
+    /// built for.
     pub const fn pico_of_snapshot(policy: &SessionPolicy, limits: &SessionLimits) -> Self {
         Self {
             sizes: [pico_queue_size(limits); crate::qos::Priority::NUM],
@@ -705,7 +736,13 @@ impl TxQueueConf {
             batching: true,
             batching_time_limit_us: crate::link::BATCHING_TIME_LIMIT_US,
             allocation: crate::link::QueueAllocation::Lazy,
-            held_drop: HeldDrop::DropAtOnce,
+            held_drop: if policy.tx_held_wait() {
+                HeldDrop::WaitForRoom
+            } else {
+                HeldDrop::DropAtOnce
+            },
+            fragment_credit: policy.tx_fragment_credit(),
+            replies_with_final: policy.query_replies_with_final(),
         }
     }
 
@@ -1141,7 +1178,112 @@ mod no_progress_tests {
         use super::HeldDrop;
         assert_eq!(TxQueueConf::upstream().held_drop, HeldDrop::WaitForRoom);
         assert_eq!(zenoh_queue().held_drop, HeldDrop::WaitForRoom);
-        assert_eq!(pico_queue().held_drop, HeldDrop::DropAtOnce);
+        assert_eq!(
+            pico_queue().held_drop,
+            if SessionPolicy::defaults().tx_held_wait() {
+                HeldDrop::WaitForRoom
+            } else {
+                HeldDrop::DropAtOnce
+            }
+        );
+    }
+
+    /// pico's queue waits for room behind a held conduit only under the `tx-held-wait` policy, and
+    /// drops at once with it off, as zenoh-pico's try-lock does; zenoh's queue waits whatever the
+    /// snapshot says. Turned red by `pico_of_snapshot` reading anything but the policy, or
+    /// `of_snapshot` reading it.
+    #[test]
+    fn a_pico_queue_waits_behind_a_held_conduit_only_under_its_policy() {
+        use super::HeldDrop;
+        use crate::policy::TxHeldWait;
+        let limits = crate::limits::SessionLimits::BUILD;
+        for (value, held_drop) in [
+            (TxHeldWait::On, HeldDrop::WaitForRoom),
+            (TxHeldWait::Off, HeldDrop::DropAtOnce),
+        ] {
+            let mut policy = SessionPolicy::defaults();
+            // A value outside the build's domain has nothing to select.
+            if policy.select_tx_held_wait(value).is_err() {
+                continue;
+            }
+            assert_eq!(
+                TxQueueConf::pico_of_snapshot(&policy, &limits).held_drop,
+                held_drop,
+                "pico's queue under {value:?}"
+            );
+            assert_eq!(
+                TxQueueConf::of_snapshot(&policy, &limits).held_drop,
+                HeldDrop::WaitForRoom,
+                "zenoh's queue under {value:?}"
+            );
+        }
+    }
+
+    /// zenoh's queue credits its fragments whatever the snapshot says, as zenoh's chain ends with
+    /// a stop fragment; pico's does only under the `tx-fragment-credit` policy, and with the
+    /// policy off ends a chain where it was cut, as zenoh-pico's does. Turned red by
+    /// `pico_of_snapshot` reading anything but the policy, or `of_snapshot` reading it.
+    #[test]
+    fn a_pico_queue_credits_its_fragments_only_under_its_policy() {
+        use crate::policy::TxFragmentCredit;
+        assert!(TxQueueConf::upstream().fragment_credit);
+        assert!(zenoh_queue().fragment_credit);
+        assert_eq!(
+            pico_queue().fragment_credit,
+            SessionPolicy::defaults().tx_fragment_credit()
+        );
+        let limits = crate::limits::SessionLimits::BUILD;
+        for (value, credits) in [(TxFragmentCredit::On, true), (TxFragmentCredit::Off, false)] {
+            let mut policy = SessionPolicy::defaults();
+            // A value outside the build's domain has nothing to select.
+            if policy.select_tx_fragment_credit(value).is_err() {
+                continue;
+            }
+            assert_eq!(
+                TxQueueConf::pico_of_snapshot(&policy, &limits).fragment_credit,
+                credits,
+                "pico's queue under {value:?}"
+            );
+            assert!(
+                TxQueueConf::of_snapshot(&policy, &limits).fragment_credit,
+                "zenoh's queue under {value:?}"
+            );
+        }
+    }
+
+    /// zenoh's queue holds a query's replies for its `Final` whatever the snapshot says; pico's
+    /// does only under the `query-replies-with-final` policy, and with the policy off sends each
+    /// reply as it is made, as zenoh-pico's does. Turned red by `pico_of_snapshot` reading
+    /// anything but the policy, or `of_snapshot` reading it.
+    #[test]
+    fn a_pico_queue_holds_replies_for_their_final_only_under_its_policy() {
+        use crate::policy::QueryRepliesWithFinal;
+        assert!(TxQueueConf::upstream().replies_with_final);
+        assert!(zenoh_queue().replies_with_final);
+        assert_eq!(
+            pico_queue().replies_with_final,
+            SessionPolicy::defaults().query_replies_with_final()
+        );
+        let limits = crate::limits::SessionLimits::BUILD;
+        for (value, holds) in [
+            (QueryRepliesWithFinal::On, true),
+            (QueryRepliesWithFinal::Off, false),
+        ] {
+            let mut policy = SessionPolicy::defaults();
+            // A value outside the build's domain has nothing to select.
+            if policy.select_query_replies_with_final(value).is_err() {
+                continue;
+            }
+            assert_eq!(
+                TxQueueConf::pico_of_snapshot(&policy, &limits).replies_with_final,
+                holds,
+                "pico's queue under {value:?}"
+            );
+            assert!(
+                TxQueueConf::of_snapshot(&policy, &limits).replies_with_final,
+                "zenoh's queue under {value:?}"
+            );
+        }
     }
 
     /// Upstream's queue is the queue of a snapshot whose two queue policies are upstream's

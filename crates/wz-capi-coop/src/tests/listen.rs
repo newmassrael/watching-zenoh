@@ -45,6 +45,16 @@ fn world_listener_on(
     at: IpAddr,
     tune: impl FnOnce(&mut CoopConfig),
 ) -> (EngineHold<IpEngine>, String) {
+    world_listener_under(sim, at, tune, crate::engine::resolve_policy)
+}
+
+/// [`world_listener_on`] under the policies `policy` makes of its config.
+pub(super) fn world_listener_under(
+    sim: &Sim,
+    at: IpAddr,
+    tune: impl FnOnce(&mut CoopConfig),
+    policy: impl FnOnce(&CoopConfig) -> wz_session_core::policy::SessionPolicy,
+) -> (EngineHold<IpEngine>, String) {
     let mut config = CoopConfig {
         whatami: WhatAmI::Peer,
         zid: config_zid(0xa1),
@@ -52,9 +62,24 @@ fn world_listener_on(
         ..client_config()
     };
     tune(&mut config);
-    let engine = sim.open_ip_on(at, config);
+    let policy = policy(&config);
+    let engine = sim
+        .open_ip_keyed(at, config, policy, crate::OpenKeyIds::none())
+        .expect("the session opens");
     let endpoint = engine.listening().pop().expect("one port is bound");
     (engine, endpoint)
+}
+
+/// [`world_listening`] under the policies that deliver the session's own get to its own
+/// queryables (`super::delivering_locally`).
+#[cfg(feature = "local-queryable")]
+pub(super) fn world_listening_delivering(
+    sim: &Sim,
+    tune: impl FnOnce(&mut CoopConfig),
+) -> (HandedSession, String) {
+    let (engine, endpoint) =
+        world_listener_under(sim, SESSION_HOST, tune, super::delivering_locally);
+    (sim.hand(engine), endpoint)
 }
 
 /// A session of the world that listens on a `tcp/` port the world's stack picks on the session's

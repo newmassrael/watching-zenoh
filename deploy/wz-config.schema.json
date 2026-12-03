@@ -16,7 +16,8 @@
           "description": "The profile the document starts from: a named set of policy values the build declares, which the document's own policies override.",
           "enum": [
             "standard",
-            "fixed-keys"
+            "fixed-keys",
+            "extended"
           ]
         },
         "policies": {
@@ -449,6 +450,294 @@
                 "off"
               ],
               "default": "session",
+              "x-wz-scope": "session",
+              "x-wz-binding": "open",
+              "x-wz-mutability": "fixed",
+              "x-wz-wire": "visible"
+            },
+            "multicast-declarations": {
+              "description": "Whether a session declares on a multicast group as zenoh-pico's multicast declarations switch does.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "off",
+              "x-wz-scope": "session",
+              "x-wz-binding": "open",
+              "x-wz-mutability": "fixed",
+              "x-wz-wire": "visible"
+            },
+            "local-subscriber": {
+              "description": "Whether a session's own put and delete reach its own subscribers.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "off",
+              "x-wz-scope": "session",
+              "x-wz-binding": "open",
+              "x-wz-mutability": "fixed",
+              "x-wz-wire": "visible"
+            },
+            "local-queryable": {
+              "description": "Whether a session's own get reaches its own queryables.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "off",
+              "x-wz-scope": "session",
+              "x-wz-binding": "open",
+              "x-wz-mutability": "fixed",
+              "x-wz-wire": "visible"
+            },
+            "advanced-source-retention": {
+              "description": "Whether an advanced subscriber sweeps the sources that went away, as upstream zenoh's does.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "off",
+              "x-wz-scope": "session",
+              "x-wz-binding": "open",
+              "x-wz-mutability": "fixed",
+              "x-wz-wire": "none"
+            },
+            "advanced-node-clock": {
+              "description": "What an advanced publisher stamps its samples from.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "off",
+              "x-wz-scope": "session",
+              "x-wz-binding": "open",
+              "x-wz-mutability": "fixed",
+              "x-wz-wire": "visible"
+            },
+            "advanced-time-grammar": {
+              "description": "How an advanced publisher's cache reads the `_time` range of a query it answers.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "off",
+              "x-wz-scope": "session",
+              "x-wz-binding": "open",
+              "x-wz-mutability": "fixed",
+              "x-wz-wire": "visible"
+            },
+            "advanced-miss-self-retract": {
+              "description": "Whether a sample-miss listener may be undeclared from inside a callback of the same session, its own included.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "off",
+              "x-wz-scope": "session",
+              "x-wz-binding": "open",
+              "x-wz-mutability": "fixed",
+              "x-wz-wire": "none"
+            },
+            "scout-group-socket": {
+              "description": "Whether a scouting window also reads on a socket joined to the scouting group, and asks on it when no interface can be asked on.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "off",
+              "x-wz-scope": "session",
+              "x-wz-binding": "open",
+              "x-wz-mutability": "fixed",
+              "x-wz-wire": "visible"
+            },
+            "scout-rx-verdicts": {
+              "description": "How a scouting window accounts for a datagram it does not take as a Hello.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "off",
+              "x-wz-scope": "session",
+              "x-wz-binding": "open",
+              "x-wz-mutability": "fixed",
+              "x-wz-wire": "none"
+            },
+            "scouting-ext-read-past": {
+              "description": "Whether a Scout or a Hello whose extension chain carries a mandatory extension, which neither message declares, is read past, as zenoh's reader does.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "off",
+              "x-wz-scope": "session",
+              "x-wz-binding": "open",
+              "x-wz-mutability": "fixed",
+              "x-wz-wire": "visible"
+            },
+            "tx-probe": {
+              "description": "Whether a listening session whose links share fewer outbound slots than it has links sends each face without waiting.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "off",
+              "x-wz-scope": "session",
+              "x-wz-binding": "open",
+              "x-wz-mutability": "fixed",
+              "x-wz-wire": "timing"
+            },
+            "tx-fragment-credit": {
+              "description": "Whether a session holds a budget of fragments and tells a peer that a chain was cut.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "off",
+              "x-wz-scope": "session",
+              "x-wz-binding": "open",
+              "x-wz-mutability": "fixed",
+              "x-wz-wire": "visible"
+            },
+            "tx-held-wait": {
+              "description": "What a droppable message does when its conduit or its session is held by another send.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "off",
+              "x-wz-scope": "session",
+              "x-wz-binding": "open",
+              "x-wz-mutability": "fixed",
+              "x-wz-wire": "timing"
+            },
+            "tx-stream-owed": {
+              "description": "Whether a stream link's send may leave part of a frame owed.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "off",
+              "x-wz-scope": "link",
+              "x-wz-binding": "open",
+              "x-wz-mutability": "fixed",
+              "x-wz-wire": "timing"
+            },
+            "dial-in-flight": {
+              "description": "Whether a stream link's dial holds the session while it connects.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "off",
+              "x-wz-scope": "link",
+              "x-wz-binding": "open",
+              "x-wz-mutability": "fixed",
+              "x-wz-wire": "timing"
+            },
+            "dial-address-reader": {
+              "description": "How a dial reads the host its endpoint names.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "off",
+              "x-wz-scope": "link",
+              "x-wz-binding": "open",
+              "x-wz-mutability": "fixed",
+              "x-wz-wire": "visible"
+            },
+            "interest-future": {
+              "description": "Whether the answer to a peer's subscriber Interest keeps a row of it.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "off",
+              "x-wz-scope": "session",
+              "x-wz-binding": "open",
+              "x-wz-mutability": "fixed",
+              "x-wz-wire": "visible"
+            },
+            "interest-answer": {
+              "description": "Whether a session answers a peer's Interest on a unicast face.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "off",
+              "x-wz-scope": "session",
+              "x-wz-binding": "open",
+              "x-wz-mutability": "fixed",
+              "x-wz-wire": "visible"
+            },
+            "query-replies-with-final": {
+              "description": "Whether the replies a queryable's callbacks make leave with the query's Final.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "off",
+              "x-wz-scope": "session",
+              "x-wz-binding": "open",
+              "x-wz-mutability": "fixed",
+              "x-wz-wire": "timing"
+            },
+            "multicast-send-hold": {
+              "description": "What a group's send does when its socket has no room for a datagram.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "off",
+              "x-wz-scope": "session",
+              "x-wz-binding": "open",
+              "x-wz-mutability": "fixed",
+              "x-wz-wire": "timing"
+            },
+            "link-admission": {
+              "description": "How many links a session keeps to one remote node.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "off",
+              "x-wz-scope": "session",
+              "x-wz-binding": "open",
+              "x-wz-mutability": "fixed",
+              "x-wz-wire": "visible"
+            },
+            "handshake-regions": {
+              "description": "Whether the unicast establishment reads and states the region extensions.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "off",
+              "x-wz-scope": "session",
+              "x-wz-binding": "open",
+              "x-wz-mutability": "fixed",
+              "x-wz-wire": "visible"
+            },
+            "ext-body-rules": {
+              "description": "Whether a session holds a peer's extension chains to the rules zenoh's readers apply.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "off",
+              "x-wz-scope": "session",
+              "x-wz-binding": "open",
+              "x-wz-mutability": "fixed",
+              "x-wz-wire": "visible"
+            },
+            "outbound-key-canon": {
+              "description": "Whether a key a session declares, asks or sends is held to canon form before it leaves.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "off",
               "x-wz-scope": "session",
               "x-wz-binding": "open",
               "x-wz-mutability": "fixed",

@@ -1,14 +1,25 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 //
-//! A pico session always has a clock of its own (its advanced publisher and `z_timestamp_new`
-//! stamp with it), and the open refuses a session whose clock was refused: `UHLC_MAX_DELTA_MS`
+//! A pico session that holds a node clock (its advanced publisher and `z_timestamp_new` stamp with
+//! it: a registrable clock's build, or a session whose `advanced-node-clock` policy is on, as the
+//! open here states) is refused at its open when its clock was refused: `UHLC_MAX_DELTA_MS`
 //! stating a bound the clock does not honour fails `z_open` with
 //! `_Z_ERR_CONFIG_INVALID_VALUE`, and opens nothing. Under the build's own bound the same open
 //! succeeds, which is the control. Each open runs in a child process of this test binary,
 //! because the variable is the process's: set in this one, it would refuse the clock of every
 //! test running beside it.
-#![cfg(all(feature = "peer", any(feature = "advanced", feature = "clock-source")))]
+#![cfg(all(
+    feature = "peer",
+    any(
+        all(
+            feature = "advanced",
+            feature = "advanced-node-clock",
+            feature = "config-policy"
+        ),
+        feature = "clock-source"
+    )
+))]
 
 use std::ffi::CString;
 
@@ -33,6 +44,19 @@ fn open_alone() -> (i8, bool) {
     unsafe {
         let mut cfg: z_owned_config_t = std::mem::zeroed();
         assert_eq!(z_config_default(&mut cfg), Z_OK);
+        #[cfg(all(
+            feature = "advanced",
+            feature = "advanced-node-clock",
+            feature = "config-policy"
+        ))]
+        assert_eq!(
+            wz_capi_pico::config_policy::zext_config_policy(
+                z_config_loan_mut(&mut cfg),
+                c"advanced-node-clock".as_ptr(),
+                c"on".as_ptr()
+            ),
+            Z_OK
+        );
         assert_eq!(
             zp_config_insert(
                 z_config_loan_mut(&mut cfg),
