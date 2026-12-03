@@ -202,11 +202,8 @@ fn an_on_use_session_makes_no_room_place_its_faces_do_not_hold() {
 #[test]
 fn an_on_use_plan_lays_out_no_place_for_the_engine_the_rooms_or_the_runtime() {
     use crate::arena::{ArenaPart, ArenaPlan, HeldPlaces, PlanShape};
-    let mut plan = ArenaPlan::planned(
-        PlanShape::dial_only(1, 1024, &wz_session_core::policy::SessionPolicy::defaults()),
-        &SessionLimits::BUILD,
-    )
-    .expect("the build's client");
+    let mut plan = ArenaPlan::planned(PlanShape::dial_only(1, 1024), &SessionLimits::BUILD)
+        .expect("the build's client");
     crate::engine::lay_out_open(
         &mut plan,
         &crate::engine::OpenHolds {

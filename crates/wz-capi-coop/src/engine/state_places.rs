@@ -494,11 +494,8 @@ mod tests {
     #[cfg(not(wz_on_use))]
     #[test]
     fn the_rooms_places_take_the_regions_sets_at_most() {
-        let plan = ArenaPlan::planned(
-            PlanShape::dial_only(1, 1024, &wz_session_core::policy::SessionPolicy::defaults()),
-            &SessionLimits::BUILD,
-        )
-        .expect("the build's client");
+        let plan = ArenaPlan::planned(PlanShape::dial_only(1, 1024), &SessionLimits::BUILD)
+            .expect("the build's client");
         let sets = plan.peers().sets();
         assert!(
             sets <= FACE_SETS,
@@ -561,8 +558,7 @@ mod tests {
     #[cfg(all(feature = "queryable", not(wz_on_use)))]
     #[test]
     fn the_plain_tables_take_the_plans_rows_in_the_places() {
-        let shape =
-            PlanShape::dial_only(1, 1024, &wz_session_core::policy::SessionPolicy::defaults());
+        let shape = PlanShape::dial_only(1, 1024);
         let plan = ArenaPlan::planned(shape, &SessionLimits::BUILD).expect("the build's client");
         let rows = plan.session();
         let mut places = std::boxed::Box::new(MaybeUninit::<StatePlaces<()>>::uninit());
@@ -590,8 +586,7 @@ mod tests {
     #[cfg(all(feature = "queryable", wz_on_use))]
     #[test]
     fn the_plain_tables_on_use_hold_the_plans_counts_and_no_row() {
-        let shape =
-            PlanShape::dial_only(1, 1024, &wz_session_core::policy::SessionPolicy::defaults());
+        let shape = PlanShape::dial_only(1, 1024);
         let plan = ArenaPlan::planned(shape, &SessionLimits::BUILD).expect("the build's client");
         let rows = plan.session();
         let tables = PlacedTables::counted(rows);

@@ -3125,7 +3125,7 @@ fn a_plan_laid_out_when_the_build_is_compiled_is_the_one_an_open_lays_out() {
             0
         },
         accept_pending: caps::MAX_ACCEPT_PENDING,
-        ..PlanShape::dial_only(0, 1024, &SessionPolicy::defaults())
+        ..PlanShape::dial_only(0, 1024)
     };
     const CLIENT_PLAN: Result<ArenaPlan, ArenaRefused> =
         ArenaPlan::planned(CLIENT, &SessionLimits::BUILD);
@@ -3137,8 +3137,7 @@ fn a_plan_laid_out_when_the_build_is_compiled_is_the_one_an_open_lays_out() {
     );
     assert_eq!(CLIENT_PLAN, at_open);
 
-    const DIALER: PlanShape =
-        PlanShape::dial_only(caps::MAX_STATIC_CONNECT, 1024, &SessionPolicy::defaults());
+    const DIALER: PlanShape = PlanShape::dial_only(caps::MAX_STATIC_CONNECT, 1024);
     const DIALER_PLAN: Result<ArenaPlan, ArenaRefused> =
         ArenaPlan::planned(DIALER, &SessionLimits::BUILD);
     let dialer = CoopConfig {
@@ -3167,11 +3166,7 @@ fn a_plan_laid_out_when_the_build_is_compiled_is_the_one_an_open_lays_out() {
 /// lays them out when it is compiled.
 const fn dialer_rows() -> crate::arena::ArenaRegion {
     match crate::arena::ArenaRegion::of(
-        crate::arena::PlanShape::dial_only(
-            caps::MAX_STATIC_CONNECT,
-            1024,
-            &SessionPolicy::defaults(),
-        ),
+        crate::arena::PlanShape::dial_only(caps::MAX_STATIC_CONNECT, 1024),
         SessionLimits::BUILD,
     ) {
         Ok(region) => region,
@@ -3351,11 +3346,7 @@ fn a_region_with_the_engines_places_holds_every_row_an_open_lays_out() {
         plan_over::<SimLinks, SetClock>(&config, &held).expect("the build lays a client out");
     region.admit(&config).expect("the region admits its own");
     let tables = ArenaPlan::planned(
-        crate::arena::PlanShape::dial_only(
-            caps::MAX_STATIC_CONNECT,
-            1024,
-            &SessionPolicy::defaults(),
-        ),
+        crate::arena::PlanShape::dial_only(caps::MAX_STATIC_CONNECT, 1024),
         &SessionLimits::BUILD,
     )
     .expect("the build lays a client out");
@@ -3454,13 +3445,7 @@ fn an_open_by_a_region_reserves_the_plan_its_config_lays_out_and_no_other() {
 fn a_set_of_regions_admits_a_config_by_the_first_region_of_its_shape() {
     use crate::arena::{HeldPlaces, OpenRegions, PlanShape, RegionSet};
 
-    let client = |batch| {
-        Ok(PlanShape::dial_only(
-            caps::MAX_STATIC_CONNECT,
-            batch,
-            &SessionPolicy::defaults(),
-        ))
-    };
+    let client = |batch| Ok(PlanShape::dial_only(caps::MAX_STATIC_CONNECT, batch));
     assert_eq!(
         dialer_client(1).batch_size,
         1024,
@@ -3543,7 +3528,7 @@ fn a_set_of_regions_admits_a_config_by_the_first_region_of_its_shape() {
 fn a_set_of_regions_holds_what_each_region_alone_holds() {
     use crate::arena::{HeldPlaces, OpenRegions, PlanShape};
 
-    let shape = PlanShape::dial_only(caps::MAX_STATIC_CONNECT, 1024, &SessionPolicy::defaults());
+    let shape = PlanShape::dial_only(caps::MAX_STATIC_CONNECT, 1024);
     let alone = SimEngine::open_region(dialer_rows(), HeldPlaces::NONE)
         .expect("the engine's places lay out");
     let set: &OpenRegions =
@@ -3566,7 +3551,7 @@ fn a_set_of_regions_holds_what_each_region_alone_holds() {
 fn every_form_of_a_set_of_regions_admits_by_one_rule() {
     use crate::arena::{HeldPlaces, OpenRegions, PlanShape, RegionSet, ShapeRegion};
 
-    let shape = PlanShape::dial_only(caps::MAX_STATIC_CONNECT, 1024, &SessionPolicy::defaults());
+    let shape = PlanShape::dial_only(caps::MAX_STATIC_CONNECT, 1024);
     let alone = SimEngine::open_region(dialer_rows(), HeldPlaces::NONE)
         .expect("the engine's places lay out");
     let sized = SimEngine::open_regions(SessionLimits::BUILD, [Ok(shape)], HeldPlaces::NONE);
@@ -3694,7 +3679,7 @@ fn a_listeners_shape_is_the_shape_of_its_config() {
     for dials in [0, 1] {
         let config = listener(dials, "tcp/127.0.0.1:7447");
         assert_eq!(
-            PlanShape::listening(dials, 3, 2, config.batch_size, &SessionPolicy::defaults()),
+            PlanShape::listening(dials, 3, 2, config.batch_size),
             PlanShape::of(&config),
             "{dials} dials"
         );
@@ -3702,8 +3687,7 @@ fn a_listeners_shape_is_the_shape_of_its_config() {
         {
             let config = listener(dials, "udp/127.0.0.1:7447");
             assert_eq!(
-                PlanShape::listening(dials, 3, 2, config.batch_size, &SessionPolicy::defaults())
-                    .over_udp(),
+                PlanShape::listening(dials, 3, 2, config.batch_size).over_udp(),
                 PlanShape::of(&config),
                 "{dials} dials on udp"
             );
@@ -3726,7 +3710,7 @@ fn a_group_members_shape_is_the_shape_of_its_config() {
         ..client_config()
     };
     assert_eq!(
-        PlanShape::joining(config.batch_size, 2_048, &SessionPolicy::defaults()),
+        PlanShape::joining(config.batch_size, 2_048),
         PlanShape {
             accept_pending: 0,
             ..PlanShape::of(&config)
