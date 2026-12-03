@@ -163,13 +163,65 @@ The uncontended take and release are the same instructions as today's. The one t
   still makes `HostLock` the flag for `wz-capi-pico`'s `single-thread`). `wz-capi-coop` depends on
   `wz-host-sync` in every build.
 
-#### 4.1.1 The next step, not in D6.6
+#### 4.1.1 The kernel's mutex as the third body (D6.5, after D6.5a)
 
 The multi-threaded Zephyr image's lock is the kernel's mutex, reached through `wz_platform::os`'s
-own typed form (`use kernel as system;`), not through `RawMutex`. Moving it to a third body of the
-trait, so that `in_place::Mutex<T, KernelLock>` is the image's typed lock too and `wz_platform`
-keeps no lock form of its own, is the next step after D6.6. It needs the kernel mutex to be made in
-a `const` context or in place (`k_mutex_init` at the place), which this note has not read.
+own typed form (`use kernel as system;`), not through `RawMutex`. This step makes it a third body
+of the trait, `KernelLock`, so that `in_place::Mutex<T, KernelLock>` is the image's typed lock and
+`wz_platform` keeps no lock form of its own.
+
+Read (Zephyr at the CI's `ZEPHYR_REF`, `daad7c59b8e`, the commit of the tree read; zenoh-pico
+1.10.2, `vendor/zenoh-pico`):
+
+- A `k_mutex` cannot be made in a `const` context: its wait queue points at itself
+  (`include/zephyr/kernel_structs.h` @ `#define Z_WAIT_Q_INIT(wait_q) { SYS_DLIST_STATIC_INIT(&(wait_q)->waitq) }`,
+  `include/zephyr/kernel.h` @ `.wait_q = Z_WAIT_Q_INIT(&(obj).wait_q), \`). It is made only where
+  it stays (`kernel/mutex.c` @ `z_waitq_init(&mutex->wait_q);`), and moved after it is broken.
+- A `k_mutex` raises its holder to the priority of its highest waiter (`kernel/mutex.c` @
+  `static bool adjust_owner_prio(struct k_mutex *mutex, int32_t new_prio)`, @
+  `new_prio = new_prio_for_inheritance(`): the one standard bound on a priority inversion.
+- The preset's lock on Zephyr is the same kernel mutex: zenoh-pico takes a POSIX mutex
+  (`include/zenoh-pico/system/platform/zephyr.h` @ `typedef pthread_mutex_t _z_mutex_t;`,
+  `src/system/zephyr/system.c` @ `z_result_t _z_mutex_lock(_z_mutex_t *m) { _Z_CHECK_SYS_ERR(pthread_mutex_lock(m)); }`),
+  which Zephyr makes of a `k_mutex` of a static pool
+  (`subsys/portability/posix/options/mutex.c` @ `static struct k_mutex posix_mutex_pool[CONFIG_MAX_PTHREAD_MUTEX_COUNT];`,
+  @ `ret = k_mutex_lock(m, timeout);`).
+- The image's functions are a `k_mutex` each (`deploy/zephyr-common/wz_os_zephyr.c` @
+  `(void)k_mutex_init(place);`, @ `(void)k_mutex_lock(mutex, K_FOREVER);`).
+
+The structure:
+
+- `RawMutex` gives up `const INIT` to a sub-trait, `ConstRawMutex`: a lock made in a `const`
+  context, which may move while no thread holds it. `RawMutex` gains `init_at`, which makes a lock
+  no thread holds where it stays. `Flag` and `RawLock` are both. `in_place::Mutex`'s makes by
+  value (`new`, `into_inner`, `Default`) take a `ConstRawMutex`; its makes in place (`init_at`,
+  `init_lock_at`) take any raw lock and make it through `RawMutex::init_at`.
+- `KernelLock` (`wz_platform::os`, the arm of an image) is the place of the image's mutex
+  (`wz_os_mutex_*`, a `k_mutex` on Zephyr). It has no make by value outside that module: a
+  mutex over it is made in place (`mutex_in`, `mutex_place_in`) or in a `static` at its first
+  reach (`StaticMutex`), and is not moved after, the contract `mutex_in` already states. The arm's
+  `Mutex<T>` and its guards are `in_place`'s over `KernelLock`; the arm's own `Mutex` goes. The
+  condition variable stays the kernel's and waits on the raw lock of the guard it is handed.
+- `HostLock` stays the flag on an image. The typed forms' default lock is made by value (a face's
+  place, `Mutex::new`), which a kernel's mutex cannot be; and on an image a face's place is reached
+  by one holder at a time: the runtime's one task in the `Shared` kind, and the session's lock in
+  the threads form, whose kind there is `Confined<UnderCoreLock>`. The flag marks the borrow.
+- After D6.5b the threads form of an image is the one-lock form (`Confined<UnderCoreLock>`, no
+  round, no face locks): an MCU is mostly one core, so a face's lock of its own buys little there,
+  and a `k_mutex` a face is RAM. If face locks are measured to win on an SMP Zephyr, a face's lock
+  is a `KernelLock` made in its place (`init_at`), not a word over a shared pool (10).
+- `wz-host-sync` builds on a target with no atomic exchange (`thumbv6m`): the flag's debug check
+  of a second thread takes the target's exchange where it has one.
+
+Accepted when (read before the code):
+
+| axis | holds when |
+|---|---|
+| inheritance | the image's session lock is `KernelLock`, whose take is `wz_os_mutex_lock`, a `k_mutex_lock` |
+| no move | no `KernelLock` is made by value outside the image's arm of `wz_platform::os`; `in_place::Mutex`'s makes by value need `ConstRawMutex`, which `KernelLock` is not; a mutex made is not moved (`mutex_in`'s contract) |
+| image | `cargo check` of `wz-platform` without `std` on `thumbv7em-none-eabi` and `thumbv6m-none-eabi`, and of `wz-capi-pico` with the Zephyr image's features (`deploy/zephyr-capi-pico/rust/Cargo.toml`, `multi-thread` on) on `thumbv7em-none-eabi` |
+| size | the release build of that `wz-capi-pico`: the text of the lock's paths at or under its parent's |
+| host | the host's types are unchanged (`HostLock` is `RawLock`, or the flag with `one-thread`); every test of `wz-host-sync`, `wz-platform` (both arms, the image's over `image_stand_in`), `wz-runtime-coop` and `wz-capi-coop` in their forms |
 
 ### 4.2 The session monitor
 
@@ -468,6 +520,10 @@ Unit("lane-arena", "wz-capi-coop", "args", ("--features", "threads"), lanes=MIRI
   on the contended path for a gain the session's lock does not need; the hand-off is taken on every
   contended release.
 - **One lock for the whole session including the sends**: the owner's ruling of 2026-12-01.
+- **`RawLock`'s word over the kernel** (a static pool of `k_mutex` and `k_condvar` pairs chosen by
+  the word's address, as `wz-host-sync`'s POSIX hosts without a futex sleep): `const` and movable,
+  but no priority inheritance, and locks with nothing in common wait on each other's kernel object.
+  No measured gain is set against the real-time bound it gives up (coordinator, 2026-12-03).
 
 ## 11. The coordinator's rulings (2026-12-03)
 
@@ -478,6 +534,9 @@ Unit("lane-arena", "wz-capi-coop", "args", ("--features", "threads"), lanes=MIRI
 - D6.6: option (b), one `RawMutex` trait with `in_place::Mutex<T, R>` its only typed shell; `Flag`
   behaves as `OneThreadLock`; `wz-host-sync` with no host is `core` only; feature names and defaults
   unchanged; the Zephyr kernel mutex as a third body is the next step (4.1.1), not this one.
+- The kernel's mutex (4.1.1): the third body of `RawMutex` made in place (`KernelLock`), with
+  priority inheritance; `HostLock` stays the flag on an image; after D6.5b an image's threads form
+  is the one-lock form, and face locks on an SMP image are a `KernelLock` each, made in place.
 - D6.3 before D6.2: the seat's mark is a field of the session's state under its lock now
   (`EngineHalf::seat`), a read answers at once, and the two readers that must read (the open, the
   read task) wait on a condition paired with today's session lock (`InTurns::changed`); the stop
@@ -491,4 +550,5 @@ Unit("lane-arena", "wz-capi-coop", "args", ("--features", "threads"), lanes=MIRI
 No byte or instruction figure marked [estimate] has been measured. Whether every test of
 `wz-host-sync` runs under Miri (its thread start, its clock) is not checked here; the Miri unit's
 filter is fixed in D6.1's commit to the tests Miri runs. The Windows and kernel forms of
-`RawLock` take the hand-off the same way; Zephyr's kernel lock is not changed by D6.
+`RawLock` take the hand-off the same way. Zephyr's kernel lock keeps its own hand-off (a
+`k_mutex`'s release gives it to its highest waiter); D6 changes how it is reached, not its body.
