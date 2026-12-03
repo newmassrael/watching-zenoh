@@ -21,7 +21,7 @@ use core::net::SocketAddr;
 #[cfg(target_has_atomic = "8")]
 use core::sync::atomic::AtomicBool;
 
-use wz_session_core::byte_cells::CellFlag;
+use wz_session_core::byte_cells::{ByteBuf, CellFlag};
 use wz_session_core::credential_identity::CREDENTIAL_ZID_BYTES;
 use wz_session_core::link::LostCause;
 
@@ -232,9 +232,39 @@ impl<S> HoldsSocket<S> for Cell<bool> {}
 #[cfg(target_has_atomic = "8")]
 impl<S: Send + Sync> HoldsSocket<S> for AtomicBool {}
 
-/// The words a link holds its socket in: 128 bytes, which hold every socket of the platforms (a
-/// TCP socket and its two ends, a secure channel over one), whatever the width of a word.
-pub const SOCKET_WORDS: usize = 128 / core::mem::size_of::<usize>();
+/// The room a platform's own socket is held to, whatever the width of a word: a TCP socket and the
+/// two ends of its connection, a UDP socket and its own end, with what their waits keep.
+const PLATFORM_SOCKET_BYTES: usize = 128;
+
+/// The largest socket a link holds, by its parts: a platform's stream socket (its handle, the two
+/// ends of its connection, two words of what its waits keep) under the secure channel of a `tls/`
+/// link (the lock of its session, the session, the claim of the cell its records pass through, the
+/// zid of the key its peer proved, and three flags of where it stands). Most of its parts are words, so it outgrows [`PLATFORM_SOCKET_BYTES`] on a target of
+/// 64-bit words and not on one of 32.
+type LayeredStream = (
+    (usize, [SocketAddr; 2], [usize; 2]),
+    (
+        usize,
+        *const (),
+        ByteBuf,
+        Option<[u8; CREDENTIAL_ZID_BYTES]>,
+        [bool; 3],
+    ),
+);
+
+/// The words a link holds its socket in: the larger of a platform's socket and a stream layered
+/// over one, on the target's width of a word. A socket larger than this does not compile where a
+/// link is made of it (`ErasedSocket::fits`).
+pub const SOCKET_WORDS: usize = {
+    let platform = PLATFORM_SOCKET_BYTES;
+    let layered = core::mem::size_of::<LayeredStream>();
+    let bytes = if layered > platform {
+        layered
+    } else {
+        platform
+    };
+    bytes.div_ceil(core::mem::size_of::<usize>())
+};
 
 /// The words a socket is held in, aligned for any socket the platform has.
 #[repr(C, align(8))]
