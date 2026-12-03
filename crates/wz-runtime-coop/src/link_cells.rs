@@ -21,7 +21,6 @@
 //! drops it through that, whatever view of it the handle is (the value's own type, a trait object
 //! of it or a part of it), so a kind of link adds no body of its own here.
 
-use alloc::alloc::{alloc, dealloc};
 use core::alloc::Layout;
 use core::cell::Cell;
 use core::marker::PhantomData;
@@ -686,8 +685,8 @@ fn heap_head<F: CellFlag>(
     whole: DropWhole,
     place: usize,
 ) -> Option<NonNull<CellHead<F>>> {
-    // SAFETY: a slot's layout is never of no bytes: it holds a head.
-    let base = NonNull::new(unsafe { alloc(layout) })?;
+    // A slot's layout is never of no bytes: it holds a head.
+    let base = wz_heap::take_block(layout, false)?;
     // SAFETY: the block is the heap's, of the slot's layout, and this call's alone.
     Some(unsafe { write_head(base, Owner::Heap(layout), whole, place) })
 }
@@ -729,7 +728,7 @@ unsafe fn give_back<F: CellFlag>(head: NonNull<CellHead<F>>) {
         Owner::Table(claim) => drop(claim),
         // SAFETY: the block is the heap's, taken with this layout by `heap_head`, and nothing
         // reaches it after this call.
-        Owner::Heap(layout) => unsafe { dealloc(head.as_ptr().cast::<u8>(), layout) },
+        Owner::Heap(layout) => unsafe { wz_heap::give_block(head.cast::<u8>(), layout) },
     }
 }
 

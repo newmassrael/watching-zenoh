@@ -27,12 +27,12 @@ pub fn try_box<T>(value: T) -> Result<Box<T>, T> {
     if layout.size() == 0 {
         return Ok(Box::new(value));
     }
-    // SAFETY: the layout's size is not zero.
-    let Some(at) = NonNull::new(unsafe { alloc::alloc::alloc(layout) }.cast::<T>()) else {
+    let Some(at) = wz_heap::take_block(layout, false) else {
         return Err(value);
     };
-    // SAFETY: `at` was allocated for a `T` by the global allocator, as a `Box<T>`'s memory is,
-    // and is written once here before the box owns it.
+    let at = at.cast::<T>();
+    // SAFETY: `at` was taken for a `T` from the global allocator, as a `Box<T>`'s memory is, and
+    // is written once here before the box owns it.
     unsafe {
         at.as_ptr().write(value);
         Ok(Box::from_raw(at.as_ptr()))
@@ -152,9 +152,8 @@ fn box_head(layout: Layout, last: unsafe fn(NonNull<Kept>)) -> Option<NonNull<He
     if layout.size() == 0 {
         return None;
     }
-    // SAFETY: the layout's size is not zero.
-    let at = NonNull::new(unsafe { alloc::alloc::alloc(layout) })?.cast::<Head>();
-    // SAFETY: the memory was allocated for the layout, which starts with a head and is at least
+    let at = wz_heap::take_block(layout, false)?.cast::<Head>();
+    // SAFETY: the memory was taken for the layout, which starts with a head and is at least
     // as aligned.
     unsafe {
         at.as_ptr().write(Head {
@@ -212,8 +211,8 @@ unsafe fn end_boxed(kept: NonNull<Kept>, value_at: usize, drop_value: DropValue,
 /// `at` is what [`box_head`] answered for `layout`, given back once.
 #[inline(never)]
 unsafe fn free_boxed(at: NonNull<Head>, layout: Layout) {
-    // SAFETY: the caller's.
-    unsafe { alloc::alloc::dealloc(at.as_ptr().cast(), layout) };
+    // SAFETY: the caller's: `box_head` took the block for this layout.
+    unsafe { wz_heap::give_block(at.cast(), layout) };
 }
 
 /// A value shared by a count of its holders: one of them. Cloning takes a count, dropping gives it

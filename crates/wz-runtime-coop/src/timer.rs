@@ -467,12 +467,10 @@ fn empty_slots(count: usize) -> Box<[TimerSlot]> {
         Ok(layout) if layout.size() > 0 => layout,
         _ => return Box::default(),
     };
-    // SAFETY: the layout's size is not zero.
-    let block = unsafe { alloc::alloc::alloc(layout) };
-    if block.is_null() {
+    let Some(block) = wz_heap::take_block(layout, false) else {
         return Box::default();
-    }
-    let first = block.cast::<TimerSlot>();
+    };
+    let first = block.cast::<TimerSlot>().as_ptr();
     for at in 0..count {
         // SAFETY: `at` is below `count`, so the place is one of the allocation's entries, aligned
         // for one, written once here.

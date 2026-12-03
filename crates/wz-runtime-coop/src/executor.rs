@@ -488,17 +488,12 @@ impl TaskStore {
         let block = if layout.size() == 0 {
             ptr::null_mut()
         } else {
-            // SAFETY: the layout's size is not zero.
-            let block = unsafe { alloc::alloc::alloc(layout) };
-            if block.is_null() {
-                return None;
-            }
-            block
+            wz_heap::take_block(layout, false)?.as_ptr()
         };
         let Some(claim) = SharedClaim::try_new() else {
-            if !block.is_null() {
-                // SAFETY: the block was allocated with this layout above, and no store holds it.
-                unsafe { alloc::alloc::dealloc(block, layout) };
+            if let Some(block) = NonNull::new(block) {
+                // SAFETY: the block was taken with this layout above, and no store holds it.
+                unsafe { wz_heap::give_block(block, layout) };
             }
             return None;
         };
@@ -593,9 +588,9 @@ impl Drop for TaskStore {
         }
         // SAFETY: `new` wrote every cell, and they are dropped once, here, before their block goes.
         unsafe { ptr::drop_in_place(self.cells.cast_mut()) };
-        if !self.block.is_null() {
-            // SAFETY: the block was allocated with this layout by `new`.
-            unsafe { alloc::alloc::dealloc(self.block, self.layout) }
+        if let Some(block) = NonNull::new(self.block) {
+            // SAFETY: the block was taken with this layout by `try_new`.
+            unsafe { wz_heap::give_block(block, self.layout) }
         }
     }
 }
@@ -606,13 +601,13 @@ fn give_back_fitted(cells: &[TaskCell]) {
     for cell in cells {
         // SAFETY: the store is going, so nothing else reaches its cells.
         let meta = unsafe { &*cell.meta.get() };
-        if !meta.buf.is_null() {
-            // SAFETY: a bare cell's bytes were allocated by `fit_cell` with this size and
-            // alignment, and no task is in them: the executor that dropped its tasks is gone, and a
-            // done task's output went with its handle.
+        if let Some(buf) = NonNull::new(meta.buf) {
+            // SAFETY: a bare cell's bytes were taken by `fit_cell` with this size and alignment,
+            // and no task is in them: the executor that dropped its tasks is gone, and a done
+            // task's output went with its handle.
             unsafe {
-                alloc::alloc::dealloc(
-                    meta.buf,
+                wz_heap::give_block(
+                    buf,
                     Layout::from_size_align_unchecked(meta.cap, meta.buf_align),
                 )
             }
@@ -1098,15 +1093,14 @@ fn fit_cell(cell: &TaskCell, need: usize, align: usize) -> Result<*mut u8, Spawn
     }
     let size = need.max(1);
     let layout = Layout::from_size_align(size, align).map_err(|_| SpawnRefusal::TooLarge)?;
-    // SAFETY: the layout's size is not zero.
-    let fresh = unsafe { alloc::alloc::alloc(layout) };
-    if fresh.is_null() {
-        return Err(SpawnRefusal::HeapRefused);
-    }
-    if !held.is_null() {
-        // SAFETY: the bytes were allocated with the cell's recorded size and alignment, and the
-        // cell is taken by this spawn alone with no task in it.
-        unsafe { alloc::alloc::dealloc(held, Layout::from_size_align_unchecked(cap, held_align)) }
+    // The layout's size is not zero, so no block is a refusal of the heap.
+    let fresh = wz_heap::take_block(layout, false)
+        .ok_or(SpawnRefusal::HeapRefused)?
+        .as_ptr();
+    if let Some(held) = NonNull::new(held) {
+        // SAFETY: the bytes were taken with the cell's recorded size and alignment, and the cell
+        // is taken by this spawn alone with no task in it.
+        unsafe { wz_heap::give_block(held, Layout::from_size_align_unchecked(cap, held_align)) }
     }
     cell.with_meta(|meta| {
         meta.buf = fresh;
