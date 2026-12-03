@@ -12366,6 +12366,46 @@
         "fuzz pico_statements with tls-mbedtls was not checked: the build stalled.",
         "Release proof on the landed SHA on pc3-win: 4 packages, 1800 s stability, 152 mock cells, value switch sizes."
       ]
+    },
+    "Round 4883": {
+      "decision_summary": "The session parameters gained the outbound key gate (the key gate lane: the parameter, the pico session's gate, the session fact), and the C ABI, runtime and test initializers were updated with it, but eight firmware initializers under deploy/ were not: mcu-admin-node (heap, fixed-memory and fixed-memory tcp images) and zephyr-admin-node / zephyr-admin-loopback. None of them is built by a lane that runs before a push, so main stopped building them, and the consumer's offline build entry for mcu-admin-node failed on the missing field.\n\nEach initializer now states the gate its own session policy reads, `OutboundKeyGate::of_policy`, rather than a fixed value: the firmware already hands its session a policy snapshot, and the gate is a reading of that snapshot, so the two cannot disagree.",
+      "changes_bullets": [
+        "deploy/mcu-admin-node (main.rs, fixed.rs, fixed_tcp.rs), deploy/zephyr-admin-node/rust (lib.rs, fixed_admin.rs, fixed_node.rs, fixed_tcp.rs), deploy/zephyr-admin-loopback/rust (lib.rs): `key_gate` from the session policy."
+      ],
+      "verification_bullets": [
+        "The offline build entry's three mcu-admin-node images (default, fixed-memory, fixed-memory-tcp) build for thumbv7m-none-eabi with --locked --offline and the entry's WZ_LWIP_PORT.",
+        "zephyr-admin-node checked for thumbv7m-none-eabi in its heap/sockets, fixed-admin, fixed-memory/lwIP and fixed-tcp profiles, and zephyr-admin-loopback, with the build values the board's west build passes supplied by hand."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "No lane before a push builds the deploy firmwares, so a field added to the session parameters can break them unseen again; the Qa/Qz lanes that build them run only where their toolchains are."
+      ]
+    },
+    "Round 4884": {
+      "decision_summary": "- The three static gate reds R0 left on main are repaid at their cause.\n- The surface census reads a C door macro's body and flags a leak in it.",
+      "changes_bullets": [
+        "feature_public_surface_census: macro-invocation arm with five selftests.",
+        "capability-query and time-base classified; a Rust-only row ctor removed.",
+        "link_cause re-export made private; its users import from closures.",
+        "S7.md rows 196 and 197; files.md places the four new pico C ABI files.",
+        "time_base reads gated by the interface that calls them."
+      ],
+      "verification_bullets": [
+        "surface census --check and --selftest, logic coverage, completeness: PASS.",
+        "Every pre-push gate: PASS; ABI revision 12, 30 baselines.",
+        "capi-pico clippy default and with the five new features: clean.",
+        "capi-pico link_table, link_cause and link set tests: 5 pass."
+      ],
+      "impact_refs": [
+        "watching-zenoh/what-it-does",
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "The pico-ext fuzz package was not checked here; hosted fuzz builds it.",
+        "Its feature set holds tls-mbedtls with multi-thread, the open DLL break."
+      ]
     }
   },
   "inventory_entries": {

@@ -256,6 +256,14 @@ pub unsafe extern "C" fn zext_internal_time_base_check(
 ///
 /// # Safety
 /// `time_base` is null or a loan of a live time base; `out` is null or writable.
+#[cfg(any(
+    feature = "e2e-sender",
+    feature = "e2e-receiver",
+    feature = "e2e-supervision",
+    feature = "instance-key",
+    feature = "message-catalog",
+    feature = "replay-cache"
+))]
 pub(crate) unsafe fn hold_into(
     time_base: *const zext_loaned_time_base_t,
     out: *mut zext_owned_time_base_t,
@@ -279,6 +287,14 @@ pub(crate) unsafe fn hold_into(
 ///
 /// # Safety
 /// `time_base` is null or a loan of a live time base; `out` is null or writable.
+#[cfg(any(
+    feature = "e2e-sender",
+    feature = "e2e-receiver",
+    feature = "e2e-supervision",
+    feature = "instance-key",
+    feature = "message-catalog",
+    feature = "replay-cache"
+))]
 pub(crate) unsafe fn now_ms32_into(
     time_base: *const zext_loaned_time_base_t,
     out: *mut u32,

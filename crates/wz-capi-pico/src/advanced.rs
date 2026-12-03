@@ -3548,10 +3548,11 @@ mod tests {
         };
         use wz_session_core::link_restriction::LinkRestriction;
 
-        let rows = [zext_entity_links_row_t::new(
-            c"demo/adv/table/**".as_ptr(),
-            zext_link_set_t { slots: 1 << 1 },
-        )];
+        let rows = [zext_entity_links_row_t {
+            keyexpr: c"demo/adv/table/**".as_ptr(),
+            reserved_keyexpr: Default::default(),
+            links: zext_link_set_t { slots: 1 << 1 },
+        }];
         let one = LinkRestriction::only([1]).expect("one slot");
         // SAFETY: every pointer is to a live value of this frame, the rows outliving the session;
         // each owned block starts null and is let go of once below.
