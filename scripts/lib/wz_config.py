@@ -3653,10 +3653,11 @@ def emit_config_schema(decl: dict) -> str:
     }
     doc = {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "$comment": ("GENERATED from deploy/wz-config.toml by scripts/lib/wz_config.py --emit "
-                     "config-schema. Do not edit: `wz_config.py --check` fails when this file is "
-                     "stale."),
-        "title": "wz run-time configuration",
+        # Shipped in the library's package, so its prose names no file of this repository and
+        # not the implementation: the generated banner of the repository's other outputs is not it.
+        "$comment": ("Generated from the build's declaration of its policies and limits. Do not "
+                     "edit: the generator's check fails when this file is stale."),
+        "title": "Run-time configuration",
         "description": ("The policies and limits a document may state when a node opens or while "
                         "it runs. A policy the build fixes, a limit only the build sizes, and a "
                         "limit no machine of the build reads from a statement are not here."),

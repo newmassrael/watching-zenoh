@@ -311,7 +311,7 @@ contract name of wz's own doors (owner, Q5), and the header's prose keeps naming
 | String | What it is | Class |
 |---|---|---|
 | `wz_capi_pico.dll`, `wz_capi_pico.pdb` | the library's file name in the export directory and the CodeView record | the library's own name; follows `--library` (section 4) |
-| limit names (`MAX_QUERIERS`, `PICO_LEASE_MS`, ...), policy names (`tx-expiry-keeps-session`, ...), `status-only`, `last-value` | the tables the configuration reader matches a document's keys and values against | public: the configuration document's contract (`deploy/wz-config.toml`, `deploy/wz-config.schema.json`, shipped in the package) |
+| limit names (`MAX_QUERIERS`, `PICO_LEASE_MS`, ...), policy names (`tx-expiry-keeps-session`, ...), `status-only`, `last-value` | the tables the configuration reader matches a document's keys and values against | public: the configuration document's contract (`deploy/wz-config.toml`, `deploy/wz-config.schema.json`, shipped in the package as `config/config.schema.json`) |
 | `wz-session-unicast`, `wz-session-multicast`, `wz-unicast-link`, `wz-multicast-peer`, `wz-peer-connection`, `wz-app-link`, `wz-reassembly-slot`, `wz-replay-round`, `wz-replay-serving`, `wz-stream-activation`, `wz-clock-quality`, `wz-scouting`, `wz-supervision` | the `_sessionid` the engine crates give each SCE machine (`sce_rust_runtime::session_id!`, e.g. `crates/wz-session-core/src/drive.rs` 3595), an SCXML Nmtoken the machine keeps and no door of the C ABI returns | internal: the names of the engine's machines |
 
 The internal ones are renamed in the engine crates to ids that say the machine's role without the
