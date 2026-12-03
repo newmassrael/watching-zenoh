@@ -1985,7 +1985,9 @@ pub struct CoopEngine<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> 
     releases: RowReleases,
     /// Whether a read of the matching listeners found a change since a walk of their rows last
     /// found none owed, written under the session's lock: a delivery that reads it clear takes no
-    /// lock to look for one.
+    /// lock to look for one. Without the round the producer that read the change hands it out
+    /// itself (`Self::tell_matching`), and no word is kept.
+    #[cfg(wz_round)]
     matching_owed: AtomicBool,
     /// The queries waiting for their callbacks and the Finals held for them (`query`).
     #[cfg(feature = "queryable")]
@@ -11910,6 +11912,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             addr_of_mut!((*at).samples).write(samples);
             #[cfg(not(wz_round))]
             addr_of_mut!((*at).releases).write(RowReleases::new());
+            #[cfg(wz_round)]
             addr_of_mut!((*at).matching_owed).write(AtomicBool::new(false));
             #[cfg(feature = "queryable")]
             addr_of_mut!((*at).plane).write(plane);
@@ -12016,7 +12019,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     samples: _,
                 #[cfg(not(wz_round))]
                     releases: _,
-                matching_owed: _,
+                #[cfg(wz_round)]
+                    matching_owed: _,
                 #[cfg(feature = "queryable")]
                     plane: _,
                 #[cfg(all(feature = "query", wz_round))]
@@ -13214,8 +13218,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     }
 
     /// Whether a delivery has anything to hand out, read off the word each plane that queues for
-    /// it sets under the session's lock before the queuer's own delivery: a listener's verdict, a
-    /// change of the faces, a declaration watch's event. A read whose records
+    /// it sets under the session's lock before the queuer's own delivery: a change of the faces, a
+    /// declaration watch's event. A read whose records
     /// were handed in its walk (a Push to its subscribers) sets none, and enters no delivery: the
     /// entry reads the thread's word and takes the owner's place, which a read paid for nothing
     /// at each message. A word set by another thread after this read is handed out by that
@@ -13224,7 +13228,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     #[inline(always)]
     fn owes_delivery(&self) -> bool {
         #[allow(unused_mut)]
-        let mut owes = self.matching_owed.load(Ordering::Acquire);
+        let mut owes = false;
         #[cfg(feature = "connectivity")]
         {
             owes |= self.faces.owed();
@@ -13501,34 +13505,58 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // The round the session wrote under its lock, in the order it was written. A build that
         // puts nothing in the round hands none out (`wz_round`, the crate's build script).
         #[cfg(wz_round)]
-        let mut handed = self.samples.deliver();
+        let handed = self.samples.deliver();
         #[cfg(not(wz_round))]
-        let mut handed = false;
+        let handed = false;
         // A face that came up or went down, a change at a time in the order the face table made
         // them, taken out of its place under the session's lock and told to each watcher after
         // it, each taken out of its lock alone, so a sink that undeclares a watcher does not wait
         // on it. One thread hands them out at a time, so the order holds across threads.
         #[cfg(feature = "connectivity")]
-        if self.faces.hand_out(|| self.next_face_change()) {
+        let handed = self.faces.hand_out(|| self.next_face_change()) | handed;
+        // Each listener owed its verdict: without the round, the producer that read it hands it
+        // out (`Self::tell_matching`).
+        #[cfg(wz_round)]
+        let handed = (self.matching_owed.load(Ordering::Acquire) && self.hand_matching()) | handed;
+        handed
+    }
+
+    /// Each listener owed its verdict, one at a time: its callback is taken out of its row under
+    /// the session's lock and called after it, and put back under the lock that looks for the
+    /// next. A callback out for a call is not taken again, so two calls of one never overlap, and
+    /// the thread that put it back finds the verdict it is owed since. A listener undeclared since
+    /// its verdict changed is handed nothing. Whether any was called.
+    fn hand_matching(&self) -> bool {
+        // Each callback is moved into the walk that puts it back, so this walk itself lets none
+        // go: `Self::owed_matching` is where one is.
+        let mut handed = false;
+        let mut called = None;
+        while let Some((handle, matching, sink)) = self.owed_matching(called) {
             handed = true;
-        }
-        // Each listener owed its verdict, one at a time: its callback is taken out of its row
-        // under the session's lock and called after it, and put back under the lock that looks
-        // for the next. A callback out for a call is not taken again, so two calls of one never
-        // overlap, and the thread that put it back finds the verdict it is owed since. A listener
-        // undeclared since its verdict changed is handed nothing.
-        if self.matching_owed.load(Ordering::Acquire) {
-            // Each callback is moved into the walk that puts it back, so the pass itself lets
-            // none go: `Self::owed_matching` is where one is.
-            let mut called = None;
-            while let Some((handle, matching, sink)) = self.owed_matching(called) {
-                handed = true;
-                sink.call(matching);
-                called = Some((handle, sink));
-            }
+            sink.call(matching);
+            called = Some((handle, sink));
         }
         handed
     }
+
+    /// Hand out, with no lock held, the verdicts the producer's hold left owed (`owed`): a read of
+    /// the listeners that found a change (`Self::read_matching`), or a listener's declaration,
+    /// which is owed its first verdict whether or not a filter's status changed. Called by the
+    /// producer on its own thread once it let go of that hold, as zenoh-pico calls each callback
+    /// where the filter's state changed (`vendor/zenoh-pico/src/net/filtering.c` @
+    /// `_z_write_filter_ctx_update_state`).
+    #[cfg(not(wz_round))]
+    #[inline(never)]
+    fn tell_matching(&self, owed: bool) {
+        if owed {
+            self.deliveries.within(|_| self.hand_matching());
+        }
+    }
+
+    /// See the form without the round: the round's delivery hands them out (`Self::hand_out`).
+    #[cfg(wz_round)]
+    #[inline(always)]
+    fn tell_matching(&self, _owed: bool) {}
 
     /// The first change of the session's faces its places hold untold, taken out of its place
     /// under the session's lock, in the order the face table made them; `None` when none is
@@ -13579,6 +13607,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 let next = tables.take_owed_matching(&mut 0, |call| call.sink.take());
                 // Cleared under the lock a read sets it under, so a change found after this walk
                 // keeps its word.
+                #[cfg(wz_round)]
                 if next.is_none() {
                     self.matching_owed.store(false, Ordering::Release);
                 }
@@ -15677,6 +15706,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // of the call, past the lock, as what a key keeps may re-enter the session as it goes.
         #[cfg(feature = "liveliness")]
         let mut unkept: Option<WireKey> = None;
+        // Whether the declaration moved a matching listener's verdict, told once the lock is let go.
+        let mut matched = false;
         let declared = self.planned(|core, legs| {
             // Taken once: the declaration runs once.
             let Some(order) = unmade.take() else {
@@ -15864,7 +15895,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             // A matching listener that counts the session's own entities of its kind may now
             // match: it is told, outside the lock.
             if counted_locally(row.table) {
-                self.read_matching(core);
+                matched = self.read_matching(core);
             }
             Ok(Declared {
                 id: entity_row(row),
@@ -15879,6 +15910,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             None => return Err(Declined::Closed),
         };
         if counted {
+            self.tell_matching(matched);
+            #[cfg(wz_round)]
             self.deliver();
         }
         Ok(declared)
@@ -15895,6 +15928,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     // Out of line: the port's undeclarations of every kind are this one call.
     #[inline(never)]
     fn undeclare_row(&self, row: DeclaredRow) {
+        // Whether the undeclaration moved a matching listener's verdict, told once the lock is let
+        // go.
+        let mut matched = false;
         let undeclared = self
             .planned(|core, legs| {
                 // What the links are told is read while the row stands. A row of an earlier
@@ -15952,7 +15988,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 }
                 // A listener that counted it may now match no more.
                 if counted_locally(row.table) {
-                    self.read_matching(core);
+                    matched = self.read_matching(core);
                 }
                 Some(undeclared.taken)
             })
@@ -15965,6 +16001,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             None => {}
         }
         if counted_locally(row.table) {
+            self.tell_matching(matched);
+            #[cfg(wz_round)]
             self.deliver();
         }
     }
@@ -17396,13 +17434,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 core.announce(DeclaredRow::of(opened.handle), legs);
             }
             // A listener that matches already is told so as it is declared, as zenoh-pico tells
-            // it (`vendor/zenoh-pico/src/net/filtering.c` @ `_z_write_filter_ctx_add_callback`).
+            // it (`vendor/zenoh-pico/src/net/filtering.c` @ `_z_write_filter_ctx_add_callback`):
+            // its row is owed its first verdict whether or not a filter's status changed here.
             self.read_matching(core);
+            #[cfg(wz_round)]
+            self.matching_owed.store(true, Ordering::Release);
             Ok(row_id(watching.handle))
         });
         drop(refused_call);
         match declared {
             Some(Ok(id)) => {
+                self.tell_matching(true);
+                #[cfg(wz_round)]
                 self.deliver();
                 Ok(id)
             }
@@ -17412,21 +17455,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     }
 
     /// Read the verdict of every matching listener off what the peers and the session itself
-    /// declare now, each one that changed owed to its callback in its row, which the delivery
-    /// after the lock hands it: after a step that wrote the faces' tables, and after each
-    /// declaration of the session's own that may move a verdict.
-    fn read_matching(&self, core: &Core<L, C>) {
+    /// declare now, each one that changed owed to its callback in its row: after a step that wrote
+    /// the faces' tables, and after each declaration of the session's own that may move a verdict.
+    /// Whether one changed, which the caller hands out once it lets the lock go
+    /// (`Self::tell_matching`).
+    fn read_matching(&self, core: &Core<L, C>) -> bool {
         let peers = Peers::of(&core.session);
         core.session
             .matching
             .read_at(core.session.matching.written());
         let mut cursor = 0;
+        let mut changed = false;
         while tables(&core.session.app)
             .next_matching_change(&mut cursor, &peers)
             .is_some()
         {
+            changed = true;
+        }
+        #[cfg(wz_round)]
+        if changed {
             self.matching_owed.store(true, Ordering::Release);
         }
+        changed
     }
 
     /// Ask the session's own queryables a get of this session, as zenoh-pico's

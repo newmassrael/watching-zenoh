@@ -2845,6 +2845,123 @@ fn a_listener_from_a_filter_counts_what_the_filter_counts() {
     );
 }
 
+/// A listener declared on a filter that matches already is told so as it is declared, with
+/// nothing else happening after it, as zenoh-pico calls a callback added to a filter whose state
+/// matches (`vendor/zenoh-pico/src/net/filtering.c` @ `_z_write_filter_ctx_add_callback`): no
+/// filter's status changes at that declaration, so the verdict it is owed is its row's alone. The
+/// CONTROL is the first listener, told once as the filter opened. Turned red by a declaration that
+/// hands out only what a change of a filter's status left owed.
+#[test]
+fn a_listener_declared_on_a_matching_filter_is_told_as_it_is_declared() {
+    let router = Router::start(CatchAll::None);
+    let engine = open(&router);
+    let filter = engine
+        .declare_write_filter(
+            FilterPlane::Subscribers,
+            "demo/f",
+            &WireKey::literal(),
+            Some(InterestAsk {
+                mapping_id: 0,
+                suffix: Some("demo/f"),
+                aggregate: false,
+            }),
+            false,
+            None,
+        )
+        .expect("a session with ids left declares")
+        .id;
+    let (sink, first) = heard();
+    engine
+        .declare_filter_matching_listener(filter, sink)
+        .expect("the filter is declared");
+    until(&engine, "the router to see the Interest", || {
+        router.seen(|s| s.interests) >= 1
+    });
+    router.send(Command::DeclareSubscriber(1, "demo/f"));
+    until(&engine, "CONTROL: the first listener to match", || {
+        *first.lock().unwrap() == [true]
+    });
+    let (sink, second) = heard();
+    engine
+        .declare_filter_matching_listener(filter, sink)
+        .expect("the filter is declared");
+    until(&engine, "the second listener to be told it matches", || {
+        !second.lock().unwrap().is_empty()
+    });
+    assert_eq!(*second.lock().unwrap(), [true], "told once that it matches");
+    assert_eq!(
+        *first.lock().unwrap(),
+        [true],
+        "the first is not told again"
+    );
+}
+
+/// A listener's verdict is called by the read whose bookkeeping read the peer's declaration that
+/// moved it, once that read let the session's lock go, and through no delivery: the verdict finds
+/// the session free, and the deliveries entered between the peer's declaration and the call are
+/// none. The CONTROL is the verdict itself, `true`. Turned red by a verdict left to a delivery after
+/// the read (an owed word a hand-out pass reads, which the deliveries entered count), or called
+/// under the session's lock.
+#[cfg(not(wz_round))]
+#[test]
+fn a_matching_verdict_is_called_by_its_reader_with_no_lock() {
+    let router = Router::start(CatchAll::None);
+    let engine = open(&router);
+    let filter = engine
+        .declare_write_filter(
+            FilterPlane::Subscribers,
+            "demo/v",
+            &WireKey::literal(),
+            Some(InterestAsk {
+                mapping_id: 0,
+                suffix: Some("demo/v"),
+                aggregate: false,
+            }),
+            false,
+            None,
+        )
+        .expect("a session with ids left declares")
+        .id;
+    // What each call saw from inside it: the verdict, whether the session was free, and how many
+    // deliveries had been entered by then.
+    let seen: Arc<Mutex<Vec<(bool, bool, usize)>>> = Arc::default();
+    let sink = {
+        let seen = seen.clone();
+        let session = EngineHold::downgrade(&engine);
+        wz_capi_port::MatchingSink::shared(move |matching| {
+            if let Some(engine) = session.upgrade() {
+                let entered = engine.takes.deliveries_entered.load(Ordering::SeqCst);
+                seen.lock()
+                    .unwrap()
+                    .push((matching, engine.session_is_free(), entered));
+            }
+        })
+    };
+    engine
+        .declare_filter_matching_listener(filter, sink)
+        .expect("the filter is declared");
+    until(&engine, "the router to see the Interest", || {
+        router.seen(|s| s.interests) >= 1
+    });
+    let entered = engine.takes.deliveries_entered.load(Ordering::SeqCst);
+    router.send(Command::DeclareSubscriber(1, "demo/v"));
+    until(&engine, "the listener to be told", || {
+        !seen.lock().unwrap().is_empty()
+    });
+    let seen = seen.lock().unwrap().clone();
+    assert_eq!(seen.len(), 1, "one call: {seen:?}");
+    let (matching, free, entered_then) = seen[0];
+    assert!(matching, "CONTROL: told it matches");
+    assert!(
+        free,
+        "the verdict is called with the session's lock let go of"
+    );
+    assert_eq!(
+        entered_then, entered,
+        "no delivery was entered to hand the verdict out: the read that read it called it"
+    );
+}
+
 /// A build without a querier or a queryable holds no table of the queryables a peer declares, so a
 /// matching listener and a write filter on that plane are refused (a listener with
 /// `Refusal::NotBuilt`, a filter with none) and the listener's sink goes with the refusal. The CONTROL is a listener on the

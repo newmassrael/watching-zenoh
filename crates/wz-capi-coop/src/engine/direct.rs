@@ -4008,6 +4008,11 @@ struct LinkTurn {
     /// Whether the look ended a get, by its deadline or with a link it lost, which the look hands
     /// out once its lock is let go of (`CoopEngine::end_gets`).
     gets_ended: bool,
+    /// Whether the look's bookkeeping, where the one face serves the session's, moved a matching
+    /// listener's verdict, which the look hands out once its lock is let go of
+    /// (`CoopEngine::tell_matching`).
+    #[cfg(not(any(feature = "listen", feature = "group")))]
+    matching: bool,
     /// The look's reading of the session's clock, in microseconds.
     now_us: u64,
     /// The same instant on the epoch the link's session measures on.
@@ -4042,6 +4047,9 @@ struct SessionServed {
     retracts: bool,
     /// Whether the bookkeeping ended a get past its deadline (`CoopEngine::end_gets`).
     gets_ended: bool,
+    /// Whether the bookkeeping moved a matching listener's verdict
+    /// (`CoopEngine::tell_matching`).
+    matching: bool,
 }
 
 impl LinkTurn {
@@ -4051,6 +4059,8 @@ impl LinkTurn {
         #[cfg(feature = "liveliness")]
         retracts: false,
         gets_ended: false,
+        #[cfg(not(any(feature = "listen", feature = "group")))]
+        matching: false,
         now_us: 0,
         now_ms: 0,
         #[cfg(not(any(feature = "listen", feature = "group")))]
@@ -4363,6 +4373,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             // A get the open's bookkeeping ended is handed out by the open that ended it.
             if let Some(served) = served {
                 self.end_gets(served.gets_ended);
+                self.tell_matching(served.matching);
             }
         }
         Ok(())
@@ -4765,6 +4776,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             self.hand_lost_tokens();
         }
         self.end_gets(served.gets_ended);
+        self.tell_matching(served.matching);
         if let Some(started_ms) = served.jobs_due_ms {
             self.run_due_tickers(started_ms);
         }
@@ -5612,6 +5624,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             self.hand_lost_tokens();
         }
         self.end_gets(served.gets_ended);
+        self.tell_matching(served.matching);
         #[cfg(feature = "listen")]
         if served.accepts {
             self.accept_links();
@@ -5654,6 +5667,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// What the session owes once its lock is let go of (`SessionServed`).
     #[cfg(any(feature = "listen", feature = "group"))]
     fn serve_session(&self, core: &mut Core<L, C>, now_us: u64) -> SessionServed {
+        let mut matching = false;
         if core
             .engine
             .ledger
@@ -5669,7 +5683,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             // listeners were last read.
             let written = core.session.matching.written();
             if core.session.matching.moved(written) {
-                self.read_matching(core);
+                matching = self.read_matching(core);
             }
             #[cfg(feature = "listen")]
             self.wake_standing_by(core, now_us);
@@ -5682,6 +5696,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             #[cfg(feature = "liveliness")]
             retracts: core.session.faces.retracting(),
             gets_ended: self.ended_gets(&core.session),
+            matching,
         }
     }
 
@@ -6821,6 +6836,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         }
         // The gets the look ended, a session it ended included: told by the look that ended them.
         self.end_gets(turn.gets_ended);
+        #[cfg(not(any(feature = "listen", feature = "group")))]
+        self.tell_matching(turn.matching);
         if turn.end.is_some() {
             return;
         }
@@ -7197,6 +7214,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let mut replays = false;
         // Whether this look brought the link up, which owes its peer the replay's first turn.
         let mut brought_up = false;
+        // Whether the look's bookkeeping moved a matching listener's verdict.
+        #[cfg(not(any(feature = "listen", feature = "group")))]
+        let mut matching = false;
         #[cfg(not(any(feature = "listen", feature = "group")))]
         let books = core
             .engine
@@ -7251,7 +7271,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             {
                 let written = core.session.matching.written();
                 if core.session.matching.moved(written) {
-                    self.read_matching(core);
+                    matching = self.read_matching(core);
                 }
             }
             // A life standing by is not at rest: it dials again once no other face holds its
@@ -7279,6 +7299,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             #[cfg(feature = "liveliness")]
             retracts: core.session.faces.retracting(),
             gets_ended: self.ended_gets(&core.session),
+            #[cfg(not(any(feature = "listen", feature = "group")))]
+            matching,
             now_us,
             now_ms,
             #[cfg(not(any(feature = "listen", feature = "group")))]
