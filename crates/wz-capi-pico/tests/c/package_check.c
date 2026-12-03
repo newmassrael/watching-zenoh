@@ -33,6 +33,14 @@
  *    than success into a session that sends nothing, and the refused get still drops its closure.
  *    The session listens on a loopback port of its own, with no peer; the same put before the
  *    close is the control, answering Z_OK.
+ * 7. A message larger than one batch crosses in fragments and is rejoined whole
+ *    (Z_FEATURE_FRAGMENTATION): a client of a listening session of this process puts a patterned
+ *    payload halfway between the build's Z_BATCH_UNICAST_SIZE and Z_FRAG_MAX_SIZE, and the
+ *    listener's subscriber is handed it once, every byte as sent. A put of one frame, heard first,
+ *    is the control that the path delivers at all.
+ * 8. The library ran every callback the checks above handed it: zext_callbacks_refused(), the
+ *    count of callbacks a library without std leaves unrun when the threads inside callbacks fill
+ *    its table, reads 0 through the DLL.
  *
  * Each check calls the doors of one capability, and zext.h declares a door only in a build that
  * has its capability, so a check runs only where the build has it: one the build leaves out is
@@ -279,6 +287,135 @@ static void check_session_check(void) {
 }
 #endif
 
+/* Check 7 needs a message larger than the session's batch and smaller than the size it rejoins. */
+#if Z_FEATURE_FRAGMENTATION == 1 && Z_FEATURE_PUBLICATION == 1 && Z_FEATURE_SUBSCRIPTION == 1 && \
+    Z_FEATURE_MULTI_THREAD == 1 && Z_FEATURE_LINK_TCP == 1 && Z_FRAG_MAX_SIZE > Z_BATCH_UNICAST_SIZE + 256
+#define PACKAGE_CHECK_FRAGMENTS 1
+/* Past one batch by half the room fragments have, so it crosses in two fragments or more and its
+ * headers still fit what the receiver rejoins. */
+#define FRAGMENTED_BYTES (Z_BATCH_UNICAST_SIZE + (Z_FRAG_MAX_SIZE - Z_BATCH_UNICAST_SIZE) / 2)
+
+static uint8_t fragmented[FRAGMENTED_BYTES];
+
+static struct {
+    z_owned_mutex_t lock;
+    int probes;
+    int whole;
+    int damaged;
+} heard;
+
+static void heard_add(int *field) {
+    z_mutex_lock(z_mutex_loan_mut(&heard.lock));
+    (*field)++;
+    z_mutex_unlock(z_mutex_loan_mut(&heard.lock));
+}
+
+static int heard_get(const int *field) {
+    z_mutex_lock(z_mutex_loan_mut(&heard.lock));
+    int value = *field;
+    z_mutex_unlock(z_mutex_loan_mut(&heard.lock));
+    return value;
+}
+
+static void on_sample(z_loaned_sample_t *sample, void *context) {
+    (void)context;
+    const z_loaned_bytes_t *payload = z_sample_payload(sample);
+    size_t len = z_bytes_len(payload);
+    if (len != FRAGMENTED_BYTES) {
+        heard_add(&heard.probes);
+        return;
+    }
+    z_owned_slice_t slice;
+    if (z_bytes_to_slice(payload, &slice) != Z_OK) {
+        heard_add(&heard.damaged);
+        return;
+    }
+    int same = z_slice_len(z_slice_loan(&slice)) == FRAGMENTED_BYTES &&
+               memcmp(z_slice_data(z_slice_loan(&slice)), fragmented, FRAGMENTED_BYTES) == 0;
+    z_slice_drop(z_slice_move(&slice));
+    heard_add(same ? &heard.whole : &heard.damaged);
+}
+
+static z_result_t put_bytes(const z_loaned_session_t *session, const z_loaned_keyexpr_t *ke, const uint8_t *data,
+                            size_t len) {
+    z_owned_bytes_t payload;
+    z_result_t rc = z_bytes_copy_from_buf(&payload, data, len);
+    if (rc != Z_OK) return rc;
+    return z_put(session, ke, z_bytes_move(&payload), NULL);
+}
+
+static void check_fragmentation(void) {
+    for (size_t i = 0; i < FRAGMENTED_BYTES; i++) fragmented[i] = (uint8_t)(i * 31u + 7u);
+    z_mutex_init(&heard.lock);
+    heard.probes = heard.whole = heard.damaged = 0;
+
+    z_owned_session_t listener;
+    z_result_t opened = -1;
+    char locator[64];
+    for (int attempt = 0; attempt < 10 && opened != Z_OK; attempt++) {
+        snprintf(locator, sizeof locator, "tcp/127.0.0.1:%u", 20000u + (unsigned)(z_random_u32() % 20000u));
+        z_owned_config_t config;
+        z_config_default(&config);
+        zp_config_insert(z_config_loan_mut(&config), Z_CONFIG_LISTEN_KEY, locator);
+        opened = z_open(&listener, z_config_move(&config), NULL);
+    }
+    CHECK(opened == Z_OK, "a session listening on %s did not open (rc %d)", locator, (int)opened);
+    if (opened != Z_OK) {
+        z_mutex_drop(z_mutex_move(&heard.lock));
+        return;
+    }
+    z_view_keyexpr_t ke;
+    z_view_keyexpr_from_str(&ke, "package/check/fragments");
+    z_owned_closure_sample_t closure;
+    z_closure_sample(&closure, on_sample, NULL, NULL);
+    z_owned_subscriber_t sub;
+    z_result_t sub_rc =
+        z_declare_subscriber(z_session_loan(&listener), &sub, z_view_keyexpr_loan(&ke), z_closure_sample_move(&closure), NULL);
+    CHECK(sub_rc == Z_OK, "the subscriber was not declared (rc %d)", (int)sub_rc);
+
+    z_owned_session_t dialer;
+    z_result_t dialed = -1;
+    for (int attempt = 0; attempt < 100 && dialed != Z_OK; attempt++) {
+        z_owned_config_t config;
+        z_config_default(&config);
+        zp_config_insert(z_config_loan_mut(&config), Z_CONFIG_MODE_KEY, "client");
+        zp_config_insert(z_config_loan_mut(&config), Z_CONFIG_CONNECT_KEY, locator);
+        dialed = z_open(&dialer, z_config_move(&config), NULL);
+        if (dialed != Z_OK) z_sleep_ms(100);
+    }
+    CHECK(dialed == Z_OK, "a client of %s did not open (rc %d)", locator, (int)dialed);
+    if (dialed == Z_OK && sub_rc == Z_OK) {
+        const z_loaned_session_t *s = z_session_loan(&dialer);
+        /* Until the subscriber's declaration has reached the client a put reaches nobody: a
+         * small put, one frame, until one is heard, which is also the control that the path
+         * delivers at all. */
+        const uint8_t probe[] = {'p', 'r', 'o', 'b', 'e'};
+        for (int i = 0; i < 400 && heard_get(&heard.probes) == 0; i++) {
+            put_bytes(s, z_view_keyexpr_loan(&ke), probe, sizeof probe);
+            z_sleep_ms(25);
+        }
+        CHECK(heard_get(&heard.probes) > 0, "the subscriber was never handed a put of one frame");
+        z_result_t put = put_bytes(s, z_view_keyexpr_loan(&ke), fragmented, FRAGMENTED_BYTES);
+        CHECK(put == Z_OK, "a put of %d bytes over batches of %d answered %d", (int)FRAGMENTED_BYTES,
+              (int)Z_BATCH_UNICAST_SIZE, (int)put);
+        for (int waited = 0; waited < 5000 && heard_get(&heard.whole) + heard_get(&heard.damaged) == 0; waited += 10) {
+            z_sleep_ms(10);
+        }
+        CHECK(heard_get(&heard.whole) == 1 && heard_get(&heard.damaged) == 0,
+              "a message of %d bytes over batches of %d arrived whole %d time(s) and damaged %d time(s)",
+              (int)FRAGMENTED_BYTES, (int)Z_BATCH_UNICAST_SIZE, heard_get(&heard.whole), heard_get(&heard.damaged));
+    }
+    if (dialed == Z_OK) {
+        z_close(z_session_loan_mut(&dialer), NULL);
+        z_session_drop(z_session_move(&dialer));
+    }
+    if (sub_rc == Z_OK) z_subscriber_drop(z_subscriber_move(&sub));
+    z_close(z_session_loan_mut(&listener), NULL);
+    z_session_drop(z_session_move(&listener));
+    z_mutex_drop(z_mutex_move(&heard.lock));
+}
+#endif
+
 int main(int argc, char **argv) {
     if (argc != 3) {
         printf("usage: package_check <digest> <catalog>\n");
@@ -353,6 +490,22 @@ int main(int argc, char **argv) {
     check_session_check();
 #else
     printf("package-check: the session check: not run, the build has no session check, publication or query\n");
+#endif
+
+#if defined(PACKAGE_CHECK_FRAGMENTS)
+    check_fragmentation();
+#else
+    printf("package-check: fragmentation: not run, the build lacks fragmentation, publication, subscription, "
+           "threads or tcp/, or room between its batch and the size it rejoins\n");
+#endif
+
+#if defined(WZ_FEATURE_CALLBACKS_REFUSED) && WZ_FEATURE_CALLBACKS_REFUSED == 1
+    /* Read after the sessions above ran their callbacks, two threads at most inside one at once. */
+    size_t refused = zext_callbacks_refused();
+    CHECK(refused == 0, "the library left %u callback(s) unrun, its table of threads inside callbacks full",
+          (unsigned)refused);
+#else
+    printf("package-check: the callbacks left unrun: not run, the build does not count them\n");
 #endif
 
     printf("package-check: %d check(s), %d failure(s)\n", checks, failures);
