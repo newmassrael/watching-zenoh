@@ -416,11 +416,21 @@ fn a_catalog_and_a_schema_are_read_by_threads_at_once() {
                         assert_eq!((rc, found), (Z_OK, index), "a key finds its own entry");
 
                         let serial = (thread * ROUNDS + round) as u64;
-                        let rc = zext_message_payload_set_uint(mine, path.as_ptr(), serial);
+                        let rc = zext_message_payload_set_uint(
+                            mine,
+                            path.as_ptr(),
+                            serial,
+                            std::ptr::null_mut(),
+                        );
                         assert_eq!(rc, Z_OK);
                         let mut size = 0usize;
-                        let rc =
-                            zext_message_payload_encode(mine, std::ptr::null_mut(), 0, &mut size);
+                        let rc = zext_message_payload_encode(
+                            mine,
+                            std::ptr::null_mut(),
+                            0,
+                            &mut size,
+                            std::ptr::null_mut(),
+                        );
                         assert!(rc == Z_OK || rc == Z_ERR_OVERFLOW, "{rc}");
                         let mut bytes = vec![0u8; size];
                         let rc = zext_message_payload_encode(
@@ -428,14 +438,25 @@ fn a_catalog_and_a_schema_are_read_by_threads_at_once() {
                             bytes.as_mut_ptr(),
                             bytes.len(),
                             &mut size,
+                            std::ptr::null_mut(),
                         );
                         assert_eq!(rc, Z_OK);
                         let rc = zext_message_payload_reset(mine);
                         assert_eq!(rc, Z_OK);
-                        let rc = zext_message_payload_decode(mine, bytes.as_ptr(), bytes.len());
+                        let rc = zext_message_payload_decode(
+                            mine,
+                            bytes.as_ptr(),
+                            bytes.len(),
+                            std::ptr::null_mut(),
+                        );
                         assert_eq!(rc, Z_OK);
                         let mut back = u64::MAX;
-                        let rc = zext_message_payload_get_uint(mine, path.as_ptr(), &mut back);
+                        let rc = zext_message_payload_get_uint(
+                            mine,
+                            path.as_ptr(),
+                            &mut back,
+                            std::ptr::null_mut(),
+                        );
                         assert_eq!(
                             (rc, back),
                             (Z_OK, serial),

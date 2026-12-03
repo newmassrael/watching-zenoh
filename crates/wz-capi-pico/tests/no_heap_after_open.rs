@@ -1094,29 +1094,45 @@ impl MessagePayload {
         self.serial += 1;
         let sending = zext_message_payload_loan_mut(&mut self.sending);
         assert_eq!(
-            zext_message_payload_set_uint(sending, c"serial".as_ptr(), self.serial),
+            zext_message_payload_set_uint(
+                sending,
+                c"serial".as_ptr(),
+                self.serial,
+                std::ptr::null_mut()
+            ),
             Z_OK
         );
         assert_eq!(
-            zext_message_payload_set_int(sending, c"origin.x".as_ptr(), -3),
+            zext_message_payload_set_int(sending, c"origin.x".as_ptr(), -3, std::ptr::null_mut()),
             Z_OK
         );
         let mut bytes = [0u8; PAYLOAD_ROOM];
         let mut written = 0usize;
         assert_eq!(
-            zext_message_payload_encode(sending, bytes.as_mut_ptr(), bytes.len(), &mut written),
+            zext_message_payload_encode(
+                sending,
+                bytes.as_mut_ptr(),
+                bytes.len(),
+                &mut written,
+                std::ptr::null_mut()
+            ),
             Z_OK,
             "the payload encodes into the room"
         );
         let receiving = zext_message_payload_loan_mut(&mut self.receiving);
         assert_eq!(
-            zext_message_payload_decode(receiving, bytes.as_ptr(), written),
+            zext_message_payload_decode(receiving, bytes.as_ptr(), written, std::ptr::null_mut()),
             Z_OK,
             "the bytes decode"
         );
         let mut serial = 0u64;
         assert_eq!(
-            zext_message_payload_get_uint(receiving, c"serial".as_ptr(), &mut serial),
+            zext_message_payload_get_uint(
+                receiving,
+                c"serial".as_ptr(),
+                &mut serial,
+                std::ptr::null_mut()
+            ),
             Z_OK
         );
         assert_eq!(serial, self.serial, "the serial set is the serial read");

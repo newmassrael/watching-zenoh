@@ -283,11 +283,11 @@ zext_internal_instance_keyer_check(const zext_owned_instance_keyer_t *this_);
  * otherwise; a proto2 required field that is not set refuses the encoding.
  *
  * A refused call returns a ZEXT_ERR_PAYLOAD_* code (errors.h), or
- * ZEXT_ERR_OVERFLOW (-74) for
- * a buffer too small or a storage with no room left, and changes nothing,
- * except a decode whose values do not fit the storage, which leaves the
- * payload empty; zext_message_payload_refusal gives the sentence of the
- * last refused call on the payload.
+ * ZEXT_ERR_OVERFLOW (-74) for a buffer too small or a storage with no room
+ * left, and changes nothing, except a decode whose values do not fit the
+ * storage, which leaves the payload empty. Every door that can be refused
+ * takes refusal last, which may be NULL: it holds the sentence of that call's
+ * refusal, and the null state otherwise.
  *
  * STORAGE. A payload keeps its values in storage the program gives when it
  * makes the payload, the program's until the payload is dropped: fields
@@ -406,23 +406,28 @@ zext_message_payload_get_key_expr(const zext_loaned_message_payload_t *this_);
  * may be NULL with a len of 0). */
 ZEXT_API z_result_t ZEXT_CALL
 zext_message_payload_set_int(zext_loaned_message_payload_t *this_,
-                             const char *path, int64_t value);
+                             const char *path, int64_t value,
+                             z_owned_string_t *refusal);
 ZEXT_API z_result_t ZEXT_CALL
 zext_message_payload_set_uint(zext_loaned_message_payload_t *this_,
-                              const char *path, uint64_t value);
+                              const char *path, uint64_t value,
+                              z_owned_string_t *refusal);
 ZEXT_API z_result_t ZEXT_CALL
 zext_message_payload_set_double(zext_loaned_message_payload_t *this_,
-                                const char *path, double value);
+                                const char *path, double value,
+                                z_owned_string_t *refusal);
 ZEXT_API z_result_t ZEXT_CALL
 zext_message_payload_set_bool(zext_loaned_message_payload_t *this_,
-                              const char *path, bool value);
+                              const char *path, bool value,
+                              z_owned_string_t *refusal);
 ZEXT_API z_result_t ZEXT_CALL
 zext_message_payload_set_string(zext_loaned_message_payload_t *this_,
-                                const char *path, const char *value);
+                                const char *path, const char *value,
+                                z_owned_string_t *refusal);
 ZEXT_API z_result_t ZEXT_CALL
 zext_message_payload_set_bytes(zext_loaned_message_payload_t *this_,
                                const char *path, const uint8_t *data,
-                               size_t len);
+                               size_t len, z_owned_string_t *refusal);
 
 /* Read the field path names into out, which is written only on Z_OK.
  * ZEXT_ERR_PAYLOAD_PATH, _TYPE, _RANGE or _ABSENT; Z_EINVAL; ZEXT_ERR_NULL.
@@ -432,34 +437,39 @@ zext_message_payload_set_bytes(zext_loaned_message_payload_t *this_,
  * the length. The string door reads an enum field as its value's name. */
 ZEXT_API z_result_t ZEXT_CALL
 zext_message_payload_get_int(const zext_loaned_message_payload_t *this_,
-                             const char *path, int64_t *out);
+                             const char *path, int64_t *out,
+                             z_owned_string_t *refusal);
 ZEXT_API z_result_t ZEXT_CALL
 zext_message_payload_get_uint(const zext_loaned_message_payload_t *this_,
-                              const char *path, uint64_t *out);
+                              const char *path, uint64_t *out,
+                              z_owned_string_t *refusal);
 ZEXT_API z_result_t ZEXT_CALL
 zext_message_payload_get_double(const zext_loaned_message_payload_t *this_,
-                                const char *path, double *out);
+                                const char *path, double *out,
+                                z_owned_string_t *refusal);
 ZEXT_API z_result_t ZEXT_CALL
 zext_message_payload_get_bool(const zext_loaned_message_payload_t *this_,
-                              const char *path, bool *out);
+                              const char *path, bool *out,
+                              z_owned_string_t *refusal);
 ZEXT_API z_result_t ZEXT_CALL
 zext_message_payload_get_string(const zext_loaned_message_payload_t *this_,
                                 const char *path, char *out, size_t capacity,
-                                size_t *len);
+                                size_t *len, z_owned_string_t *refusal);
 ZEXT_API z_result_t ZEXT_CALL
 zext_message_payload_get_bytes(const zext_loaned_message_payload_t *this_,
                                const char *path, uint8_t *out, size_t capacity,
-                               size_t *len);
+                               size_t *len, z_owned_string_t *refusal);
 
 /* How many elements the repeated field path names holds (0 inside a message
  * that is not there); clear the field, or the one element, path names (the
  * elements after it moving down); clear every field. */
 ZEXT_API z_result_t ZEXT_CALL
 zext_message_payload_get_count(const zext_loaned_message_payload_t *this_,
-                               const char *path, size_t *out);
+                               const char *path, size_t *out,
+                               z_owned_string_t *refusal);
 ZEXT_API z_result_t ZEXT_CALL
 zext_message_payload_clear(zext_loaned_message_payload_t *this_,
-                           const char *path);
+                           const char *path, z_owned_string_t *refusal);
 ZEXT_API z_result_t ZEXT_CALL
 zext_message_payload_reset(zext_loaned_message_payload_t *this_);
 
@@ -470,20 +480,16 @@ zext_message_payload_reset(zext_loaned_message_payload_t *this_);
  * option the writer cannot act on. */
 ZEXT_API z_result_t ZEXT_CALL
 zext_message_payload_encode(const zext_loaned_message_payload_t *this_,
-                            uint8_t *out, size_t capacity, size_t *written);
+                            uint8_t *out, size_t capacity, size_t *written,
+                            z_owned_string_t *refusal);
 /* Replace the payload's values with those the bytes carry.
  * ZEXT_ERR_PAYLOAD_WIRE for bytes that are not a message of the schema,
  * the payload then as it was; ZEXT_ERR_OVERFLOW for values the storage has no
  * room for, the payload then empty. */
 ZEXT_API z_result_t ZEXT_CALL
 zext_message_payload_decode(zext_loaned_message_payload_t *this_,
-                            const uint8_t *bytes, size_t len);
-/* Why the last call on the payload was refused; the null state when it was
- * not. */
-ZEXT_API z_result_t ZEXT_CALL
-zext_message_payload_refusal(const zext_loaned_message_payload_t *this_,
-                             z_owned_string_t *out);
-
+                            const uint8_t *bytes, size_t len,
+                            z_owned_string_t *refusal);
 ZEXT_API const zext_loaned_message_payload_t *ZEXT_CALL
 zext_message_payload_loan(const zext_owned_message_payload_t *this_);
 ZEXT_API zext_loaned_message_payload_t *ZEXT_CALL
@@ -582,46 +588,55 @@ typedef z_result_t (ZEXT_CALL *zext_pfn_message_payload_new_t)(
 typedef const char *(ZEXT_CALL *zext_pfn_message_payload_get_key_expr_t)(
     const zext_loaned_message_payload_t *this_);
 typedef z_result_t (ZEXT_CALL *zext_pfn_message_payload_set_int_t)(
-    zext_loaned_message_payload_t *this_, const char *path, int64_t value);
+    zext_loaned_message_payload_t *this_, const char *path, int64_t value,
+    z_owned_string_t *refusal);
 typedef z_result_t (ZEXT_CALL *zext_pfn_message_payload_set_uint_t)(
-    zext_loaned_message_payload_t *this_, const char *path, uint64_t value);
+    zext_loaned_message_payload_t *this_, const char *path, uint64_t value,
+    z_owned_string_t *refusal);
 typedef z_result_t (ZEXT_CALL *zext_pfn_message_payload_set_double_t)(
-    zext_loaned_message_payload_t *this_, const char *path, double value);
+    zext_loaned_message_payload_t *this_, const char *path, double value,
+    z_owned_string_t *refusal);
 typedef z_result_t (ZEXT_CALL *zext_pfn_message_payload_set_bool_t)(
-    zext_loaned_message_payload_t *this_, const char *path, bool value);
+    zext_loaned_message_payload_t *this_, const char *path, bool value,
+    z_owned_string_t *refusal);
 typedef z_result_t (ZEXT_CALL *zext_pfn_message_payload_set_string_t)(
-    zext_loaned_message_payload_t *this_, const char *path, const char *value);
+    zext_loaned_message_payload_t *this_, const char *path, const char *value,
+    z_owned_string_t *refusal);
 typedef z_result_t (ZEXT_CALL *zext_pfn_message_payload_set_bytes_t)(
     zext_loaned_message_payload_t *this_, const char *path, const uint8_t *data,
-    size_t len);
+    size_t len, z_owned_string_t *refusal);
 typedef z_result_t (ZEXT_CALL *zext_pfn_message_payload_get_int_t)(
-    const zext_loaned_message_payload_t *this_, const char *path, int64_t *out);
+    const zext_loaned_message_payload_t *this_, const char *path, int64_t *out,
+    z_owned_string_t *refusal);
 typedef z_result_t (ZEXT_CALL *zext_pfn_message_payload_get_uint_t)(
     const zext_loaned_message_payload_t *this_, const char *path,
-    uint64_t *out);
+    uint64_t *out, z_owned_string_t *refusal);
 typedef z_result_t (ZEXT_CALL *zext_pfn_message_payload_get_double_t)(
-    const zext_loaned_message_payload_t *this_, const char *path, double *out);
+    const zext_loaned_message_payload_t *this_, const char *path, double *out,
+    z_owned_string_t *refusal);
 typedef z_result_t (ZEXT_CALL *zext_pfn_message_payload_get_bool_t)(
-    const zext_loaned_message_payload_t *this_, const char *path, bool *out);
+    const zext_loaned_message_payload_t *this_, const char *path, bool *out,
+    z_owned_string_t *refusal);
 typedef z_result_t (ZEXT_CALL *zext_pfn_message_payload_get_string_t)(
     const zext_loaned_message_payload_t *this_, const char *path, char *out,
-    size_t capacity, size_t *len);
+    size_t capacity, size_t *len, z_owned_string_t *refusal);
 typedef z_result_t (ZEXT_CALL *zext_pfn_message_payload_get_bytes_t)(
     const zext_loaned_message_payload_t *this_, const char *path, uint8_t *out,
-    size_t capacity, size_t *len);
+    size_t capacity, size_t *len, z_owned_string_t *refusal);
 typedef z_result_t (ZEXT_CALL *zext_pfn_message_payload_get_count_t)(
-    const zext_loaned_message_payload_t *this_, const char *path, size_t *out);
+    const zext_loaned_message_payload_t *this_, const char *path, size_t *out,
+    z_owned_string_t *refusal);
 typedef z_result_t (ZEXT_CALL *zext_pfn_message_payload_clear_t)(
-    zext_loaned_message_payload_t *this_, const char *path);
+    zext_loaned_message_payload_t *this_, const char *path,
+    z_owned_string_t *refusal);
 typedef z_result_t (ZEXT_CALL *zext_pfn_message_payload_reset_t)(
     zext_loaned_message_payload_t *this_);
 typedef z_result_t (ZEXT_CALL *zext_pfn_message_payload_encode_t)(
     const zext_loaned_message_payload_t *this_, uint8_t *out, size_t capacity,
-    size_t *written);
+    size_t *written, z_owned_string_t *refusal);
 typedef z_result_t (ZEXT_CALL *zext_pfn_message_payload_decode_t)(
-    zext_loaned_message_payload_t *this_, const uint8_t *bytes, size_t len);
-typedef z_result_t (ZEXT_CALL *zext_pfn_message_payload_refusal_t)(
-    const zext_loaned_message_payload_t *this_, z_owned_string_t *out);
+    zext_loaned_message_payload_t *this_, const uint8_t *bytes, size_t len,
+    z_owned_string_t *refusal);
 typedef const zext_loaned_message_payload_t *(
     ZEXT_CALL *zext_pfn_message_payload_loan_t)(
     const zext_owned_message_payload_t *this_);
