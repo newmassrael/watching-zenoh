@@ -86,6 +86,16 @@ then Windows x64 by the same ratio as today.
   (`KeyIds::from_given` 3,033) and the doors (1,061), read again after B.
 - **Confirmation.** Linux: no `core::slice::sort` symbol in the door's library; the door's delta.
   Windows: the row.
+- **Read after A and B.** A took 7,040 (25,040 to 18,000) and no sort of the standard library is
+  linked. B took 480 more (17,520): the send sites' growth is not the choice inlined but each
+  site's own use of what the choice answers, the reply's mirror read under the link's lock in
+  `send_reply_parts` (+1,098, of it `LinkKeys::reply_key` 302 and the writer's key 315), the
+  request's note (`note_requests` 890) and the per-link forms (`KeyIdsAtOpen::forms` 737,
+  `set_link` 423). What remains: the dictionary's build and checks (`from_given` 3,033,
+  `sorted_places` 668, `id_of` 297, the doors 1,061), about 5 KB at the send and receive sites,
+  about 2.5 KB at the open (`assemble` 760, `open_request` 716, `place_link_session` 580,
+  `z_open` 496). 11,000 needs about 6.5 KB more, which no single body holds: it is read again with
+  the Windows row of B.
 
 ### 3.2 config-policy (Linux 42,512; budget 12,000 / 11,000)
 
@@ -148,6 +158,15 @@ then Windows x64 by the same ratio as today.
 - **Expected.** Linux about 7 to 8 KB after TB1 and TB2; the doors and the hold are the rest.
 - **Confirmation.** Linux: the engine's bodies the same size with and without the door; Windows: the
   row.
+- **Read after TB1.** 15,776 to 7,072. The clock is a copy (`Host` or `Program(TimeBaseRef)`),
+  read through one out-of-line `now_us` (272); the session's hold of its time base is the room its
+  word is watched from, which the engine keeps for as long as it runs. Every generic body of the
+  engine is now the base build's size renamed. What remains is the time base's own code: the
+  doors (`zext_time_base_advanced` 1,193, `zext_time_base_new` 712, `zext_config_time_base` 87),
+  the last hold's drop (`TimeBaseHold::drop` 1,000, its wake batch's initialisation 216 of it),
+  `reserve` 391, the word's watch (344, `MoveWatch::drop` 235, `WakeBatch` drop 310) and
+  `PicoSessionExt::new` out of line (560). TB2 as written (the word through one slot of a room)
+  is how the code already was. 5,000 needs about 2.1 KB more from the time base's own wake paths.
 
 ### 3.5 remote-declaration-watch (Linux 10,784; budget 7,000 / 7,000)
 
@@ -326,8 +345,8 @@ the bytes that changed remain. A body new to the door is placed by its line tabl
 | app-transport | 84,152 | | |
 | config-policy | 42,512 | | |
 | config-document | 29,724 (over config-policy) | | |
-| shared-key-ids | 25,040 | | |
-| time-base | 15,776 | | |
+| shared-key-ids | 25,040 | 18,000 (A); 17,520 (A, B) | `a1febb2838`; `169bf353cd` |
+| time-base | 15,776 | 7,072 (TB1) | `13ab09437c` |
 | remote-declaration-watch | 10,784 | | |
 | device-requires | 9,960 | | |
 | switch-doors | 8,464 | | |
