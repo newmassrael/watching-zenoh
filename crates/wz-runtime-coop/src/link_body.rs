@@ -318,8 +318,9 @@ impl<C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + 'static> BoxedLinkD
     }
 }
 
-// Inline, every entry: the session's walk of a link's input (its turn, the read, the take of what
-// was read) reaches these at each message received, where a call would be paid per message.
+// Inline, every entry but the two marked: the session's walk of a link's input (its turn, the
+// read, the take of what was read) reaches these at each message received, where a call would be
+// paid per message.
 impl<C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + 'static> SessionDatagramLink
     for LinkBody<C, X>
 {
@@ -352,6 +353,10 @@ impl<C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + 'static> SessionDat
         on_flow!(self, flow => flow.take_rx_dropped())
     }
 
+    // Out of line, this entry and `waits_for_buffer`: the turn asks each and so do the readiness
+    // facts a wait reads (`crate::session_drive::LinkReadiness`), and a copy of both flows'
+    // answers in each is larger than the body and its calls.
+    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     fn holds_input(&self) -> bool {
         on_flow!(self, flow => flow.holds_input())
     }
@@ -361,6 +366,7 @@ impl<C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + 'static> SessionDat
     }
 
     #[cfg(feature = "session-unicast-accept")]
+    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     fn waits_for_buffer(&self) -> bool {
         on_flow!(self, flow => flow.waits_for_buffer())
     }

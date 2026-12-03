@@ -1359,21 +1359,15 @@ impl<C: CellFlag> StreamFlow<C> {
         // batch the last receive found there is what a reading would find again, nothing having
         // been read since, so this receive reads the stream for the rest first.
         let mut lent = false;
-        let mut part_known = self.rx.behind.get() == Behind::Part;
+        // The front is read at the end of a turn, so a receive that knows nothing of it starts as
+        // past a unit of no bytes. A flag the first turn clears instead, false from the second
+        // turn on, has the compiler copy the whole loop for the first.
+        let mut unit = if self.rx.behind.get() == Behind::Part {
+            Front::Partial
+        } else {
+            Front::Skip(0)
+        };
         let behind = loop {
-            // `start` and `held` are places of the buffer, `start` the earlier, and a batch `front`
-            // answered lies whole between them: the sums below stay inside it.
-            let unit = if core::mem::take(&mut part_known) {
-                Front::Partial
-            } else {
-                #[cfg(test)]
-                self.rx.fronts.set(self.rx.fronts.get() + 1);
-                self.framing.front(
-                    bytes.get_mut(start..held).unwrap_or_default(),
-                    self.rx.len,
-                    !lent,
-                )
-            };
             match unit {
                 Front::Batch { .. } | Front::Skip(_) if lent => break Behind::Whole,
                 Front::Partial if lent => break Behind::Part,
@@ -1467,6 +1461,7 @@ impl<C: CellFlag> StreamFlow<C> {
                     }
                 }
             }
+            unit = self.front_of(bytes, start, held, !lent);
         };
         self.rx.spent.set(start);
         self.rx.held.set(held);
@@ -1481,6 +1476,20 @@ impl<C: CellFlag> StreamFlow<C> {
             buf.idle();
         }
         lent
+    }
+
+    /// The unit at the front of what the buffer holds from `start` to `held`, as the framing reads
+    /// it ([`StreamFraming::front`], `consume` as there). `start` and `held` are places of the
+    /// buffer, `start` the earlier, and a batch it answers lies whole between them, so the sums the
+    /// receive makes of it stay inside them.
+    fn front_of(&self, bytes: &mut [u8], start: usize, held: usize, consume: bool) -> Front {
+        #[cfg(test)]
+        self.rx.fronts.set(self.rx.fronts.get() + 1);
+        self.framing.front(
+            bytes.get_mut(start..held).unwrap_or_default(),
+            self.rx.len,
+            consume,
+        )
     }
 
     /// Whether the link owes the stream anything (a frame or the rest of one, or a unit of the
