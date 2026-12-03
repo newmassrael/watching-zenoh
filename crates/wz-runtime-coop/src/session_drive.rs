@@ -1416,8 +1416,8 @@ impl DynSink for dyn BoxedLinkDriver {
 /// A sink type that holds a link no stack opened, `X`, beside the stack's links: what a composer
 /// that makes a link of its own (a group's send socket) hands the session's actions, so they send
 /// through it as the stack's links' sessions send through theirs. A closed set holds it as the
-/// variant it adds for it (`crate::ip_link::IpLink::Added`), so the walk a session sends with is one
-/// instance for both; the driver's trait holds any driver behind its table.
+/// variant it adds for it (`crate::link_body::LinkBody::Added`), so the walk a session sends with
+/// is one instance for both; the driver's trait holds any driver behind its table.
 #[cfg(not(feature = "session-slot"))]
 pub trait HoldsLink<X, N: crate::link_cells::CountKind>: DynSink {
     /// `link` in a cell of the heap, held by its one owner, the sink the session's actions send

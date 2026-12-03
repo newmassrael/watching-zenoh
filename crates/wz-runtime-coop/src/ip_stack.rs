@@ -370,7 +370,7 @@ impl<N: CountKind> LinkPlace<N> {
         tx: TxOf<N>,
     ) -> SetOpened<N, F> {
         let fits = socket.ends().is_some_and(StreamEnds::fit);
-        IpLink::<N, F::Added>::open_link::<F>(&self.cells, fits, |place| {
+        crate::ip_link::open_link::<N, F>(&self.cells, fits, |place| {
             LinkBody::stream_in(place, |flow| {
                 let flow =
                     StreamFlow::erased_in(flow, socket, rx, 0, tx, StreamFraming::LengthPrefix);
@@ -403,7 +403,7 @@ impl<N: CountKind> LinkPlace<N> {
         #[cfg(feature = "udp-listen")]
         let socket = LinkSocket::<U, N::Shared, N::Ports>::Own(socket);
         let fits = datagram_ends_fit(&socket, peer);
-        IpLink::<N, F::Added>::open_link::<F>(&self.cells, fits, |place| {
+        crate::ip_link::open_link::<N, F>(&self.cells, fits, |place| {
             LinkBody::datagram_in(place, |flow| {
                 let flow = DatagramFlow::with_peer_in(flow, socket, peer, rx, tx);
                 if self.owner_waits {
@@ -431,7 +431,7 @@ impl<N: CountKind> LinkPlace<N> {
     {
         let share = LinkSocket::<U, N::Shared, N::Ports>::Port(share);
         let fits = datagram_ends_fit(&share, Some(peer));
-        IpLink::<N, F::Added>::open_link::<F>(&self.cells, fits, |place| {
+        crate::ip_link::open_link::<N, F>(&self.cells, fits, |place| {
             LinkBody::datagram_in(place, |flow| {
                 let flow = DatagramFlow::with_peer_in(flow, share, Some(peer), rx, tx);
                 if self.owner_waits {
@@ -565,8 +565,8 @@ where
     /// whose sessions open over these links and no others states, so that each call a session's
     /// read makes on a link is the tag test and the variant's body, and no table is reached. `X` is
     /// the one kind of link the build's composer adds beside these, held as that type's
-    /// [`IpLink::Added`] ([`crate::session_drive::HoldsLink`]); [`crate::ip_link::NoLink`] where
-    /// it adds none. `K` are the kinds of link the stacks wrapping these add, each placed as an
+    /// [`LinkBody::Added`] ([`crate::session_drive::HoldsLink`]); [`crate::ip_link::NoLink`]
+    /// where it adds none. `K` are the kinds of link the stacks wrapping these add, each placed as an
     /// added variant of the same type ([`PlacesLink`]); [`crate::ip_link::NoKinds`] where no
     /// stack wraps them.
     #[must_use]
@@ -927,7 +927,7 @@ where
     ) -> Result<Self::Placed, LinkOpenError> {
         // SAFETY: `WS` is the discriminant of the added link's variant whose field is a
         // `K::Ws`, which `make` leaves whole, as a maker of a driver in place does.
-        unsafe { IpLink::<N, AddedLink<X, K>>::place_added(cells, fits, crate::ip_link::WS, make) }
+        unsafe { crate::ip_link::place_added::<N, X, K, _>(cells, fits, crate::ip_link::WS, make) }
     }
 
     fn driver(placed: &Self::Placed) -> Option<&K::Ws> {
@@ -967,7 +967,7 @@ where
         // SAFETY: `SERIAL` is the discriminant of the added link's variant whose field is a
         // `K::Serial`, which `make` leaves whole, as a maker of a driver in place does.
         unsafe {
-            IpLink::<N, AddedLink<X, K>>::place_added(cells, fits, crate::ip_link::SERIAL, make)
+            crate::ip_link::place_added::<N, X, K, _>(cells, fits, crate::ip_link::SERIAL, make)
         }
     }
 
@@ -1008,7 +1008,7 @@ where
         // SAFETY: `PIPE` is the discriminant of the added link's variant whose field is a
         // `K::Pipe`, which `make` leaves whole, as a maker of a driver in place does.
         unsafe {
-            IpLink::<N, AddedLink<X, K>>::place_added(cells, fits, crate::ip_link::PIPE, make)
+            crate::ip_link::place_added::<N, X, K, _>(cells, fits, crate::ip_link::PIPE, make)
         }
     }
 
@@ -3106,21 +3106,13 @@ mod tests {
             .expect("a datagram link");
         // SAFETY: the copy is read while the opened link, which holds its sink, lives.
         let whole = unsafe { datagram.pump().reference() };
-        let IpLink::Unicast(body) = &*whole else {
-            panic!("a udp/ dial is the stack's own link");
-        };
-        let LinkBody::Datagram(flow) = body else {
-            panic!("a udp/ dial is a datagram flow");
+        let LinkBody::Datagram(flow) = &*whole else {
+            panic!("a udp/ dial is the stack's own link over a datagram flow");
         };
         assert_eq!(
-            core::ptr::from_ref(body) as usize - CellRef::as_ptr(&whole) as usize,
-            core::mem::align_of_val(body),
-            "the variant's field lies where the variant's layout puts it"
-        );
-        assert_eq!(
-            core::ptr::from_ref(flow) as usize - core::ptr::from_ref(body) as usize,
+            core::ptr::from_ref(flow) as usize - CellRef::as_ptr(&whole) as usize,
             core::mem::align_of_val(flow),
-            "the flow lies where the link's layout puts it"
+            "the flow lies where the link's one tag puts it"
         );
         assert!(
             core::ptr::eq(
@@ -3135,15 +3127,11 @@ mod tests {
             .expect("a stream link");
         // SAFETY: the copy is read while the opened link, which holds its sink, lives.
         let whole = unsafe { stream.pump().reference() };
-        let IpLink::Unicast(body @ LinkBody::Stream(flow)) = &*whole else {
+        let LinkBody::Stream(flow) = &*whole else {
             panic!("a tcp/ dial is the stack's own link over a stream flow");
         };
         assert_eq!(
-            core::ptr::from_ref(body) as usize - CellRef::as_ptr(&whole) as usize,
-            core::mem::align_of_val(body)
-        );
-        assert_eq!(
-            core::ptr::from_ref(flow) as usize - core::ptr::from_ref(body) as usize,
+            core::ptr::from_ref(flow) as usize - CellRef::as_ptr(&whole) as usize,
             core::mem::align_of_val(flow)
         );
         assert!(core::ptr::eq(
@@ -3161,9 +3149,9 @@ mod tests {
         // SAFETY: the copy is read while the opened link, which holds its sink, lives.
         let pumped = CellRef::as_ptr(&unsafe { open.pump().reference() }).cast::<u8>() as usize;
         let owned = core::ptr::from_ref(&**open.sink()).cast::<u8>() as usize;
-        assert!(
-            pumped > owned,
-            "CONTROL: links left open pump the variant inside the link the sink owns"
+        assert_eq!(
+            pumped, owned,
+            "links left open pump the link the sink owns, whose one tag their table reads"
         );
     }
 
@@ -3237,9 +3225,9 @@ mod tests {
                 .tx_slot_acquire(0, Priority::DEFAULT)
                 .expect("a slot the link lends");
             let variant: &dyn BoxedLinkDriver = match &*whole {
-                IpLink::Unicast(LinkBody::Datagram(flow)) => flow,
-                IpLink::Unicast(LinkBody::Stream(flow)) => flow,
-                _ => panic!("a udp/ or tcp/ dial is the stack's own link"),
+                LinkBody::Datagram(flow) => flow,
+                LinkBody::Stream(flow) => flow,
+                LinkBody::Added(_) => panic!("a udp/ or tcp/ dial is the stack's own link"),
             };
             assert_eq!(
                 whole.tx_slot_storage(grant.slot),
@@ -3380,7 +3368,7 @@ mod tests {
         // Where a wrapping stack's kind is built the held link is a variant of the added link,
         // which carries a tag of its own; elsewhere it is the added variant's field itself.
         #[cfg(any(feature = "ws", feature = "serial", feature = "unixpipe"))]
-        let (IpLink::Added(crate::ip_link::AddedLink::Held(field)), offset) = (
+        let (LinkBody::Added(crate::ip_link::AddedLink::Held(field)), offset) = (
             &*whole,
             core::mem::align_of::<crate::ip_link::AddedLink<Added, crate::ip_link::NoKinds>>()
                 + core::mem::align_of::<Added>(),
@@ -3388,7 +3376,7 @@ mod tests {
             panic!("the added link is the stack's added variant, the held kind");
         };
         #[cfg(not(any(feature = "ws", feature = "serial", feature = "unixpipe")))]
-        let (IpLink::Added(field), offset) = (&*whole, core::mem::align_of::<Added>()) else {
+        let (LinkBody::Added(field), offset) = (&*whole, core::mem::align_of::<Added>()) else {
             panic!("the added link is the stack's added variant");
         };
         assert!(
@@ -3526,7 +3514,7 @@ mod tests {
         })
         .expect("a heap cell");
         assert!(
-            matches!(&*placed, IpLink::Added(AddedLink::Ws(_))),
+            matches!(&*placed, LinkBody::Added(AddedLink::Ws(_))),
             "the placed link is the stack's added variant of the ws/ kind"
         );
         assert_eq!(

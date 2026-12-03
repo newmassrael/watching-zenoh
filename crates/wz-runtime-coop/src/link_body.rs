@@ -2,11 +2,12 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The session's link over one platform socket, whatever its protocol: [`LinkBody`], the one type
-//! a session names for a unicast link, on the slot profile (`crate::ip_stack::IpDriver`) and in a
-//! closed set's cell (`crate::ip_link::IpLink`). A datagram socket's link ([`DatagramFlow`]) and
-//! a stream's ([`StreamFlow`], under its framing: zenoh's length or a WebSocket's frame) are its
-//! two flows, and every call of the session's traits is answered by the flow the link was made
-//! with.
+//! a session names for a link, on the slot profile (`crate::ip_stack::IpDriver`) and in a closed
+//! set's cell (`crate::ip_link::IpLink`). A datagram socket's link ([`DatagramFlow`]) and a
+//! stream's ([`StreamFlow`], under its framing: zenoh's length or a WebSocket's frame) are its
+//! two flows, beside the one kind of link a closed set adds that its stack does not open
+//! ([`LinkBody::Added`], a group's driver), and every call of the session's traits is answered by
+//! the variant the link was made as: one tag, one test.
 
 use core::cell::Cell;
 use core::mem::MaybeUninit;
@@ -33,9 +34,13 @@ use crate::udp_link::DatagramFlow;
 const DATAGRAM: u8 = 0;
 /// The discriminant of [`LinkBody::Stream`].
 const STREAM: u8 = 1;
+/// The discriminant of [`LinkBody::Added`].
+pub(crate) const ADDED: u8 = 2;
 
 /// A session's link over one platform socket, its buffers in regions of flags `C`: a datagram
-/// socket's or a stream's, as the stack that made it opened it.
+/// socket's or a stream's, as the stack that made it opened it; or the one kind of link `X` the
+/// set it is read through adds beside the stack's ([`Self::Added`]), [`NoLink`] where it adds
+/// none, which no link can be, so every match of the variant drops its arm.
 ///
 /// Laid out by its primitive representation (`repr(u8)`): each variant is a C struct of the tag
 /// and the variant's flow, so a link is written where the cell or the slot that keeps it lies
@@ -44,36 +49,80 @@ const STREAM: u8 = 1;
 // link on a heap the slot profile does not have.
 #[allow(clippy::large_enum_variant)]
 #[repr(u8)]
-pub enum LinkBody<C: CellFlag = Cell<bool>> {
+pub enum LinkBody<C: CellFlag = Cell<bool>, X = NoLink> {
     /// A link over a datagram socket, bound to one peer.
     Datagram(DatagramFlow<C>) = DATAGRAM,
     /// A link over a connected stream, under its framing.
     Stream(StreamFlow<C>) = STREAM,
+    /// A link the stack does not open, of the kind the set it is read through adds: made and
+    /// placed by the set's composer (`crate::session_drive::HoldsLink`), never one where the set
+    /// adds [`NoLink`].
+    Added(X) = ADDED,
 }
 
-impl<C: CellFlag> From<DatagramFlow<C>> for LinkBody<C> {
+impl<C: CellFlag, X> From<DatagramFlow<C>> for LinkBody<C, X> {
     fn from(flow: DatagramFlow<C>) -> Self {
         Self::Datagram(flow)
     }
 }
 
-impl<C: CellFlag> From<StreamFlow<C>> for LinkBody<C> {
+impl<C: CellFlag, X> From<StreamFlow<C>> for LinkBody<C, X> {
     fn from(flow: StreamFlow<C>) -> Self {
         Self::Stream(flow)
     }
 }
 
-/// Every call of the link, answered by the flow it was made with.
+/// Every call of the link, answered by the variant it was made as.
 macro_rules! on_flow {
     ($self:ident, $flow:ident => $body:expr) => {
         match $self {
             LinkBody::Datagram($flow) => $body,
             LinkBody::Stream($flow) => $body,
+            LinkBody::Added($flow) => $body,
         }
     };
 }
 
-impl<C: CellFlag> LinkBody<C> {
+/// The kind of link a set that adds none to its stack's names ([`LinkBody::Added`]): no value of
+/// it can be made, so the variant over it is no link a stack holds.
+#[derive(Debug)]
+pub enum NoLink {}
+
+impl SessionDatagramLink for NoLink {
+    fn kept_by<R>(self, _keep: impl FnOnce(Self) -> R) -> R {
+        match self {}
+    }
+
+    fn service(&self) {
+        match *self {}
+    }
+
+    #[cfg(feature = "alloc")]
+    fn try_recv(&self) -> Option<RxFrame> {
+        match *self {}
+    }
+
+    #[cfg(not(feature = "alloc"))]
+    fn recv_with(&self, _f: &mut dyn FnMut(&[u8])) -> bool {
+        match *self {}
+    }
+}
+
+impl BoxedLinkDriver for NoLink {
+    fn send_blocking(&self, _bytes: &[u8], _reliability: Reliability) -> LinkSendOutcome {
+        match *self {}
+    }
+
+    fn open_blocking(&self) {
+        match *self {}
+    }
+
+    fn close_blocking(&self) {
+        match *self {}
+    }
+}
+
+impl<C: CellFlag, X> LinkBody<C, X> {
     /// The datagram link `make` writes in `place`, where the link stays, and lent: a stack that
     /// opens the link in a cell or a slot writes it there. `place` is overwritten without dropping
     /// what it held.
@@ -105,28 +154,24 @@ impl<C: CellFlag> LinkBody<C> {
         self
     }
 
-    /// [`Self::waited_by_owner`] where the link lies.
+    /// [`Self::waited_by_owner`] where the link lies. A link the set adds is waited on as its
+    /// composer set it.
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     pub fn wait_by_owner(&mut self) {
-        on_flow!(self, flow => flow.wait_by_owner())
+        match self {
+            LinkBody::Datagram(flow) => flow.wait_by_owner(),
+            LinkBody::Stream(flow) => flow.wait_by_owner(),
+            LinkBody::Added(_) => {}
+        }
     }
 
-    /// The failure the socket reported first, the one that ended the link, if it has failed.
+    /// The failure the socket reported first, the one that ended the link, if it has failed; a
+    /// link the set adds reports its own.
     pub fn error(&self) -> Option<SocketFault> {
         match self {
             LinkBody::Datagram(flow) => flow.rx_error(),
             LinkBody::Stream(flow) => flow.error(),
-        }
-    }
-
-    /// `sent`, what the copying send answered for a frame of this link handed over as bytes,
-    /// checked as the flow's own send checks it: a closed set's link (`crate::ip_link::IpLink`)
-    /// copies the frame through its own type and hands the answer here.
-    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-    pub(crate) fn checked_copy(&self, sent: LinkSendOutcome) -> LinkSendOutcome {
-        match self {
-            LinkBody::Datagram(flow) => flow.check_copied(sent),
-            LinkBody::Stream(flow) => flow.copied(sent),
+            LinkBody::Added(_) => None,
         }
     }
 }
@@ -157,24 +202,54 @@ pub(crate) unsafe fn write_tagged<E, V>(
     }
 }
 
-impl<C: CellFlag> BoxedLinkDriver for LinkBody<C> {
+// On the heap profile each entry is out of line: a session sends through the link from many places
+// (every lease it lets go of gives its slot back here) and reads its ends, its bounds and its close
+// where it sets it up or ends it, none of them on the walk of its input, and each carries a call
+// instead of the test and every variant. Left inline are the entries whose answer is one
+// variant's alone.
+impl<C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + 'static> BoxedLinkDriver
+    for LinkBody<C, X>
+{
+    // The copying send over the link's own type (`crate::link_storage::send_copied`), not the
+    // flow's: the slot entries are reached as this type's, and no table of a flow is built for the
+    // send; the answer is checked as the flow's own send would check it. A link the set adds sends
+    // as it sends itself.
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    #[inline(never)]
+    fn send_blocking(&self, bytes: &[u8], reliability: Reliability) -> LinkSendOutcome {
+        if let LinkBody::Added(link) = self {
+            return link.send_blocking(bytes, reliability);
+        }
+        let sent = crate::link_storage::send_copied(self, bytes, reliability, Priority::DEFAULT);
+        match self {
+            LinkBody::Datagram(flow) => flow.check_copied(sent),
+            LinkBody::Stream(flow) => flow.copied(sent),
+            LinkBody::Added(_) => sent,
+        }
+    }
+
+    #[cfg(not(all(feature = "alloc", not(feature = "session-slot"))))]
     fn send_blocking(&self, bytes: &[u8], reliability: Reliability) -> LinkSendOutcome {
         on_flow!(self, flow => flow.send_blocking(bytes, reliability))
     }
 
     // Forwarded, or every session over this link would find room on a stream that has none.
+    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     fn wait_for_room(&self, priority: Priority, wait: RoomWait) -> RoomAnswer {
         on_flow!(self, flow => flow.wait_for_room(priority, wait))
     }
 
+    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     fn tx_slot_acquire(&self, want: usize, priority: Priority) -> Option<TxSlotGrant> {
         on_flow!(self, flow => flow.tx_slot_acquire(want, priority))
     }
 
+    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     fn tx_slot_storage(&self, slot: TxSlot) -> (*mut u8, usize) {
         on_flow!(self, flow => flow.tx_slot_storage(slot))
     }
 
+    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     fn tx_slot_send(
         &self,
         slot: TxSlot,
@@ -186,16 +261,19 @@ impl<C: CellFlag> BoxedLinkDriver for LinkBody<C> {
         on_flow!(self, flow => flow.tx_slot_send(slot, start, len, reliability, priority))
     }
 
+    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     fn tx_slot_abort(&self, slot: TxSlot) {
         on_flow!(self, flow => flow.tx_slot_abort(slot))
     }
 
     #[cfg(feature = "session-unicast-accept")]
+    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     fn tx_slot_spare(&self) -> bool {
         on_flow!(self, flow => flow.tx_slot_spare())
     }
 
     #[cfg(feature = "session-unicast-accept")]
+    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     fn tx_slot_claimable(&self) -> bool {
         on_flow!(self, flow => flow.tx_slot_claimable())
     }
@@ -204,19 +282,23 @@ impl<C: CellFlag> BoxedLinkDriver for LinkBody<C> {
         on_flow!(self, flow => flow.open_blocking())
     }
 
+    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     fn close_blocking(&self) {
         on_flow!(self, flow => flow.close_blocking())
     }
 
+    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     fn link_ends(&self) -> Option<LinkEnds<'_>> {
         on_flow!(self, flow => flow.link_ends())
     }
 
     #[cfg(feature = "alloc")]
+    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     fn link_subject(&self) -> Option<&LinkSubject> {
         on_flow!(self, flow => flow.link_subject())
     }
 
+    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     fn peer_credential_zid(&self) -> Option<[u8; CREDENTIAL_ZID_BYTES]> {
         on_flow!(self, flow => flow.peer_credential_zid())
     }
@@ -225,16 +307,22 @@ impl<C: CellFlag> BoxedLinkDriver for LinkBody<C> {
         on_flow!(self, flow => flow.batch_length_prefixed())
     }
 
+    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     fn link_mtu(&self) -> usize {
         on_flow!(self, flow => flow.link_mtu())
     }
 
+    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     fn link_rx_capacity(&self) -> usize {
         on_flow!(self, flow => flow.link_rx_capacity())
     }
 }
 
-impl<C: CellFlag> SessionDatagramLink for LinkBody<C> {
+// Inline, every entry: the session's walk of a link's input (its turn, the read, the take of what
+// was read) reaches these at each message received, where a call would be paid per message.
+impl<C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + 'static> SessionDatagramLink
+    for LinkBody<C, X>
+{
     fn service(&self) {
         on_flow!(self, flow => flow.service())
     }
