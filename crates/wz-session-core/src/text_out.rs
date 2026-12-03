@@ -292,9 +292,11 @@ fn decimal(mut n: u64, digits: &mut [u8; 20]) -> &str {
 }
 
 /// `n` in lowercase hexadecimal with no leading zeros, as `{n:x}` prints it, written at the end
-/// of `nibbles`: the text of the digits. Out of line, as [`decimal`] is.
+/// of `nibbles`: the text of the digits. The bytes before the digits are left as they were, so
+/// `nibbles` filled with `0` holds `n` in all 32 digits, the text zenoh-pico writes a zid in:
+/// the one writer of a number's hexadecimal digits. Out of line, as [`decimal`] is.
 #[inline(never)]
-fn hexadecimal(mut n: u128, nibbles: &mut [u8; 32]) -> &str {
+pub fn hexadecimal(mut n: u128, nibbles: &mut [u8; 32]) -> &str {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";
     let mut start = nibbles.len();
     for slot in nibbles.iter_mut().rev() {
