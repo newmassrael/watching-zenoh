@@ -3076,7 +3076,7 @@ pub struct SharedSession {
     /// ([`wz_capi_port::face_record`]).
     pub(crate) face_record: Arc<wz_capi_port::face_record::FaceRecord>,
     /// The queries a program keeps past their handlers on this node's faces
-    /// ([`wz_capi_port::QueryHolder::keep_query`]), each under the id its keep answers. The
+    /// ([`wz_capi_port::SessionEngine::keep_query`]), each under the row its keep answers. The
     /// faces' holders hold it weakly, so a keep the program never releases goes with the session.
     #[cfg(feature = "queryable")]
     pub(crate) kept_queries: Arc<wz_capi_port::HeldSlab<crate::engine_port::FaceKept>>,

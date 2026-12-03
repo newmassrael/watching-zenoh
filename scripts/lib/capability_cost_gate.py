@@ -464,6 +464,15 @@ HELD_OPERATION = r"HeldOperation|UnderHeldFaces"
 # its place inline. No build links either, so none can be required.
 LINK_TURN = r"wz_capi_coop::.*::link_turn\b"
 ONE_FACE = r"wz_runtime_coop::faces::OneFace\b"
+# What a queryable's callback was minted with before it was handed its query's row (D3-4,
+# docs/design/d3-one-call-path.md 6.2): the holder the callback kept a query through, the id the keep
+# was named by and the cooperative engine's holder. A callback is handed the row of its query, and
+# the engine answers, keeps and releases a query by row alone, so none of them is linked.
+QUERY_HOLDER = (r"wz_capi_port::query::(?:QueryHolder|HeldQueryId)\b"
+                r"|wz_capi_coop::.*::CoopHolder\b")
+# The engine's second way to answer and release a kept query, by the id of its keep (D3-4): a kept
+# query is answered and released by its row through the one answer every row takes.
+HELD_REPLY = r"wz_capi_port::engine::SessionEngine>?::(?:reply|release)_held\b"
 
 
 @dataclass(frozen=True)
@@ -489,6 +498,12 @@ REMOVED: Mapping[str, Removed] = types.MappingProxyType({
     ONE_FACE: Removed("pico-client-coop-nostd", r"\bstruct\s+OneFace\b"),
     HELD_OPERATION: Removed("pico-peer-coop", r"\b(?:struct|enum|trait|type|union)\s+"
                                               r"(?:HeldOperation|UnderHeldFaces)\b"),
+    QUERY_HOLDER: Removed("pico-client-coop-query",
+                          r"\b(?:trait\s+QueryHolder|struct\s+(?:HeldQueryId|CoopHolder))\b"),
+    # The tokio runtime's router keeps a held record under the same two names, so the definition
+    # is read in the port alone, which declares the engine's operations.
+    HELD_REPLY: Removed("pico-client-coop-query", r"\bfn\s+(?:reply|release)_held\b",
+                        within="crates/wz-capi-port/src"),
 })
 COOP_REMOVED = tuple(REMOVED)
 

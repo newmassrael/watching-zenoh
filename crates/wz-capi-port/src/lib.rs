@@ -25,9 +25,9 @@
 //! session, which an ABI reaches through `Arc<dyn SessionEngine>` and nothing else; and
 //! [`SessionDrive`], the session as a C handle holds it (its close, and how it is driven).
 //!
-//! A queryable's callbacks are minted with what the face's queries are held through
-//! ([`QueryHolder`]), so a query a C program keeps past its handler ([`HeldQueryId`]) answers on
-//! its own route whatever engine carried it.
+//! A queryable's callback is handed the row of the query it answers ([`QueryRow`]), so a query a
+//! C program keeps past its callback answers by that row on its own route whatever engine carried
+//! it.
 //!
 //! What stays with an engine is everything that names its sessions: the liveliness sample of the
 //! tokio runtime, and the registry itself.
@@ -161,8 +161,8 @@ pub use peers::{
     each_group_member, each_known_node, each_peer, KnownNode, PeerIdentity, PeerLists,
 };
 pub use query::{
-    CQueryCallback, CQueryMarshal, HeldQueryId, QblId, QueryHolder, QueryRow, QueryableSink,
-    RawQueryCallback, RawQueryFn, ReplyCallback, SessionWord, SharedQueryFn,
+    CQueryCallback, CQueryMarshal, QblId, QueryRow, QueryableSink, RawQueryCallback, RawQueryFn,
+    ReplyCallback, SessionWord, SharedQueryFn,
 };
 pub use refusal::Refusal;
 pub use scout_ask::ScoutAsk;

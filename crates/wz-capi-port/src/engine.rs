@@ -45,9 +45,9 @@ use crate::entity_place::{CacheBytes, PlaceLender};
 use crate::held_key::SessionKeys;
 use crate::peers::PeerIdentity;
 use crate::{
-    BatchStep, Declared, EntityRow, FanoutError, FilterId, FilterPlane, FilteredPut, HeldQueryId,
-    HoldRefused, KeyHold, LinksNotHonoured, MatchId, MatchingSink, QueryRow, Refusal,
-    ReplyCallback, Tick, TickerId, WireKey,
+    BatchStep, Declared, EntityRow, FanoutError, FilterId, FilterPlane, FilteredPut, HoldRefused,
+    KeyHold, LinksNotHonoured, MatchId, MatchingSink, QueryRow, Refusal, ReplyCallback, Tick,
+    TickerId, WireKey,
 };
 
 /// Why [`SessionEngine::redeclare`] told no peer anything.
@@ -839,26 +839,6 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
     /// `zp_batch_start`, `zp_batch_flush` and `zp_batch_stop`): how many windows took it. One
     /// walk of the links for the three steps.
     fn batch_all(&self, step: BatchStep) -> usize;
-
-    /// Answer the kept query `id` ([`crate::QueryHolder::keep_query`]) now, with what `answer`
-    /// writes into a responder built as its handler's was (the replies its parameters accept and
-    /// its QoS, which the engine keeps, and `key`, the query's key, which the caller keeps), on
-    /// the route it came in on. The caller holds the keep `id` for the length of the call and
-    /// releases it only after ([`Self::release_held`]), as an owned query holds its keep until
-    /// the last of its copies is let go of, so the engine takes no keep of its own for the reply
-    /// and the query's Final cannot leave before it. A query no longer kept, one of a closed
-    /// session and one whose link has since been lost send nothing; an engine that keeps no query
-    /// answers nothing, which is the provided answer.
-    fn reply_held(&self, id: HeldQueryId, key: &str, answer: &mut dyn FnMut(&mut dyn ReplyOut)) {
-        let _ = (id, key, answer);
-    }
-
-    /// Let go of one keep of query `id`: its last hold sends the query's `ResponseFinal` when
-    /// its dispatch owes one, and gives back what the keep held of it. Each keep is released once;
-    /// what a closed session keeps goes with its memory. The provided answer does nothing.
-    fn release_held(&self, id: HeldQueryId) {
-        let _ = id;
-    }
 
     /// Answer the query `row` names with what `write` writes into a responder of it, built as
     /// its callback's is (the replies its parameters accept, its QoS, and `query_key`, the query's

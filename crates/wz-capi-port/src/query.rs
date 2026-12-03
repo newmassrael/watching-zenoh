@@ -20,26 +20,9 @@ use wz_session_core::query_sink::QueryView;
 use wz_session_core::reply_sink::ReplyView;
 use wz_session_core::wire_id::RequestId;
 
-use crate::Refusal;
-
 /// The entity id a queryable is declared under on the wire, of the width [`crate::SubId`] has for
 /// the same reason; what an ABI's object of the queryable keeps is its row ([`crate::EntityRow`]).
 pub type QblId = wz_session_core::wire_id::EntityId;
-
-/// A query a C program keeps past its handler, as the engine that keeps it names it
-/// ([`QueryHolder::keep_query`]): plain values. Each keep is one hold of the query's
-/// `ResponseFinal`, given back once ([`crate::SessionEngine::release_held`]): a query kept twice
-/// is held twice, under one id or under two as the engine names its keeps.
-#[must_use = "a kept query holds its Final until it is released (`SessionEngine::release_held`)"]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct HeldQueryId {
-    /// What the engine knows the keep by beside its request id: the cooperative engine's
-    /// generation of the link the query came in on, or the row and its turn in an engine's
-    /// [`crate::HeldSlab`].
-    pub generation: u64,
-    /// The query's request id.
-    pub rid: RequestId,
-}
 
 /// A query an engine answers, named as its engine names the query's row: plain values, copied
 /// freely and dropped with nothing to let go of. A queryable's callback is handed the row of the
@@ -53,26 +36,6 @@ pub struct QueryRow {
     pub generation: u64,
     /// The query's request id.
     pub rid: RequestId,
-}
-
-/// What a queryable's callbacks are minted with: the session a query arrives on, as far as a query
-/// needs it.
-pub trait QueryHolder: Send + Sync {
-    /// Keep the query `view` describes past its handler, its `ResponseFinal` held until the id
-    /// answered is released ([`crate::SessionEngine::release_held`]). The engine keeps of it only
-    /// what a reply is built from beside its key (the replies its parameters accept and its QoS),
-    /// so a keep holds none of the session's memory but its row: the caller keeps the key and the
-    /// parameters itself, and hands the key to each reply ([`crate::SessionEngine::reply_held`]).
-    /// Called from inside the handler, which is what makes the hold visible before the query's
-    /// Final would otherwise go out. `Ok(None)` when `view` is not the query this thread's
-    /// handler answers, which nothing can keep. Refused with [`Refusal::TableFull`] when the
-    /// query's row holds as many holds as a count holds, and [`Refusal::Closed`] for a closed
-    /// session.
-    fn keep_query(&self, view: &dyn QueryView) -> Result<Option<HeldQueryId>, Refusal>;
-
-    /// Whether the session has been closed: zenoh-pico refuses a reply on a query whose session
-    /// is closed before it does anything else.
-    fn session_closed(&self) -> bool;
 }
 
 /// A queryable's callback, as an ABI hands it to an engine: one for the declaration, kept in the

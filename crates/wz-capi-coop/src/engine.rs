@@ -18597,25 +18597,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
     }
 
     #[cfg(feature = "queryable")]
-    fn reply_held(
-        &self,
-        id: wz_capi_port::HeldQueryId,
-        key: &str,
-        answer: &mut dyn FnMut(&mut dyn wz_session_core::query_sink::ReplyOut),
-    ) {
-        let row = wz_capi_port::QueryRow {
-            generation: id.generation,
-            rid: id.rid,
-        };
-        let _ = self.reply_row(row, key, answer);
-    }
-
-    #[cfg(feature = "queryable")]
-    fn release_held(&self, id: wz_capi_port::HeldQueryId) {
-        self.answer(id.generation, id.rid, query::Release::Kept, false);
-    }
-
-    #[cfg(feature = "queryable")]
     fn answer_query(
         &self,
         row: wz_capi_port::QueryRow,
