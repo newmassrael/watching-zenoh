@@ -437,6 +437,11 @@ pub(crate) fn resolve_open(
 /// preset's Kconfig (`CONFIG_WZ_LIMITS_ZENOH_PICO`) states zenoh-pico's own bounds, such as the
 /// ten peers of `Z_LISTEN_MAX_CONNECTION_NB`. A config only lowers them (`crate::config_limits`).
 /// The process pools are sized by the same (`crate::process_pool`).
+///
+/// The bound is what a table holds, not what the open writes: where the session's tables take
+/// their memory on use (`tables-on-use`, the zenoh-pico preset's `table-memory` axis), a table
+/// opens empty and takes its rows at its first one, so the open writes nothing for it whatever its
+/// bound, as zenoh-pico's open allocates no list of entities.
 pub(crate) const fn opening_limits() -> SessionLimits {
     SessionLimits::BUILD
 }
@@ -5515,6 +5520,13 @@ pub unsafe extern "C" fn zp_read_options_default(options: *mut zp_read_options_t
 /// `single_read`). An engine that reads continuously on its own runtime answers `Z_OK` for a
 /// live session; one the program steps reads here. A null or closed session answers
 /// `_Z_ERR_SESSION_CLOSED`, the code pico's session check uses.
+///
+/// A session has one reader at a time. A `zp_read` made while another reads it (a second
+/// program thread's `zp_read` or step, or a read from inside a callback) reads nothing and
+/// answers `Z_OK`: it waits for the reader to finish for at most the session's wait for input
+/// (pico's socket timeout), so a program reading in a loop does not spin. zenoh-pico's read
+/// waits on its receive mutex with no bound; to a program that reads its session from one
+/// thread, as pico documents, the two are the same.
 #[cfg(not(feature = "multi-thread"))]
 #[no_mangle]
 pub unsafe extern "C" fn zp_read(

@@ -9,7 +9,6 @@
 //! to the world and stepped by its turns, or, facing the world's stand-in, read on the test's
 //! thread. The ids and keys are synthetic.
 
-use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Mutex};
 
 use wz_capi_port::{
@@ -23,12 +22,12 @@ use wz_session_core::policy::{KeyWireForm, SessionPolicy};
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::query_sink::{QueryView, ReplyOut};
 use wz_session_core::reply_sink::ReplyView;
-use wz_session_core::shared_key_ids::{key_wire, KeyIds, KeyIdsAtOpen, KeyWire, SharedKeyIds};
+use wz_session_core::shared_key_ids::{KeyIds, KeyIdsAtOpen, SharedKeyIds};
 use wz_session_core::sink::SampleView;
 use wz_session_core::wire_id::ExprId;
 use wz_session_core::WhatAmI;
 
-use super::get::{count_end, ignore_reply, remote_get};
+use super::get::remote_get;
 use super::listen::host;
 use super::sim::{each_seed, HandedSession, IpEngine, Sim, SESSION_HOST, STAND_IN_AT};
 use super::{client_config, config_zid, fixed_keys_policy, CatchAll, Command, ROUTER_ZID};
@@ -355,69 +354,79 @@ fn a_get_by_a_shared_id_and_the_rest_is_answered_where_the_dictionary_is_held() 
     });
 }
 
-/// The legs of the get that counts its allocations by a shared id, ended: a counter of its own,
-/// as the leg may end after its test returns.
-static SHARED_GET_ENDS: AtomicUsize = AtomicUsize::new(0);
+/// A get's allocations counted. A build whose tables take their memory on use (`wz_on_use`)
+/// takes each table's rows from the allocator the first time it is used, by that form's contract,
+/// so there a first get is asked and ended before the get that is counted; a build whose tables
+/// are laid out at the open counts the session's first get.
+mod shared_get_allocations {
+    use std::sync::atomic::AtomicUsize;
 
-/// A get on a link of the shared form names its key by the dictionary's id and the rest of the
-/// key, the rest read where the key lies, so it is asked with no allocation. The CONTROL is the
-/// form the link names this key in: the dictionary's prefix and the rest, not the literal.
-///
-/// A build whose tables take their memory on use (`wz_on_use`) takes each table's rows from the
-/// allocator the first time it is used, by that form's contract, so there a first get is asked
-/// and ended before the get that is counted; a build whose tables are laid out at the open
-/// counts the session's first get. On use, the keyexpr the pending get keeps is a key of its own
-/// allocation too (`wz_session_core::on_use::HeapKey`, the reply registry's `keys`), so there the
-/// get takes that one allocation and no other: the rest copied would be a second.
-///
-/// Turned red by a key on the link that copies the rest (`WireKey::aliased` over `String::from`
-/// in `wz_capi_port::wire_on_link`).
-#[test]
-fn a_get_by_a_shared_id_and_the_rest_allocates_nothing() {
-    each_seed(|seed| {
-        let sim = Sim::new(seed);
-        assert_eq!(
-            key_wire(KeyWireForm::Shared, &dictionary(), "lab/q/x", false),
-            KeyWire::Shared {
-                id: 43,
-                suffix: Some("/x")
-            },
-            "CONTROL: the link names the key by the dictionary's prefix and the rest"
-        );
-        let (listener, endpoint) = listener(&sim, Some(dictionary()), KeyWireForm::Shared);
-        let _client = dialler(&sim, &listener, &endpoint);
-        let context = core::ptr::from_ref(&SHARED_GET_ENDS)
-            .cast_mut()
-            .cast::<core::ffi::c_void>();
-        let opts = remote_get();
-        let ask = || {
-            listener.get(
-                wz_capi_port::GetAsk {
-                    keyexpr: "lab/q/x",
-                    wire: &WireKey::literal(),
-                    of: wz_capi_port::GetOf::Query(&opts),
+    use wz_session_core::shared_key_ids::{key_wire, KeyWire};
+
+    use super::super::get::{count_end, ignore_reply};
+    use super::*;
+
+    /// The legs of the get that counts its allocations by a shared id, ended: a counter of its own,
+    /// as the leg may end after its test returns.
+    static SHARED_GET_ENDS: AtomicUsize = AtomicUsize::new(0);
+
+    /// A get on a link of the shared form names its key by the dictionary's id and the rest of the
+    /// key, the rest read where the key lies, so it is asked with no allocation. The CONTROL is the
+    /// form the link names this key in: the dictionary's prefix and the rest, not the literal.
+    ///
+    /// On use, the keyexpr the pending get keeps is a key of its own allocation too
+    /// (`wz_session_core::on_use::HeapKey`, the reply registry's `keys`), so there the get takes
+    /// that one allocation and no other: the rest copied would be a second.
+    ///
+    /// Turned red by a key on the link that copies the rest (`WireKey::aliased` over `String::from`
+    /// in `wz_capi_port::wire_on_link`).
+    #[test]
+    fn a_get_by_a_shared_id_and_the_rest_allocates_nothing() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            assert_eq!(
+                key_wire(KeyWireForm::Shared, &dictionary(), "lab/q/x", false),
+                KeyWire::Shared {
+                    id: 43,
+                    suffix: Some("/x")
                 },
-                None, // SAFETY: the counter is a static, which outlives every get.
-                unsafe { ReplyCallback::raw(ignore_reply, context, Some(count_end)) },
-            )
-        };
-        #[cfg(wz_on_use)]
-        {
-            let ended = SHARED_GET_ENDS.load(std::sync::atomic::Ordering::SeqCst);
-            assert_eq!(ask(), Ok(1), "the first get's one leg");
-            sim.turns_until("the first get to end", || {
-                SHARED_GET_ENDS.load(std::sync::atomic::Ordering::SeqCst) > ended
-            });
-        }
-        let mut issued = Ok(0);
-        let allocations = super::redial_heap::counted(|| issued = ask());
-        assert_eq!(issued, Ok(1), "one leg for the one face");
-        let kept_key = u64::from(cfg!(wz_on_use));
-        assert_eq!(
-            allocations, kept_key,
-            "a get by a shared id and the rest is asked with no allocation past the key it keeps"
-        );
-    });
+                "CONTROL: the link names the key by the dictionary's prefix and the rest"
+            );
+            let (listener, endpoint) = listener(&sim, Some(dictionary()), KeyWireForm::Shared);
+            let _client = dialler(&sim, &listener, &endpoint);
+            let context = core::ptr::from_ref(&SHARED_GET_ENDS)
+                .cast_mut()
+                .cast::<core::ffi::c_void>();
+            let opts = remote_get();
+            let ask = || {
+                listener.get(
+                    wz_capi_port::GetAsk {
+                        keyexpr: "lab/q/x",
+                        wire: &WireKey::literal(),
+                        of: wz_capi_port::GetOf::Query(&opts),
+                    },
+                    None, // SAFETY: the counter is a static, which outlives every get.
+                    unsafe { ReplyCallback::raw(ignore_reply, context, Some(count_end)) },
+                )
+            };
+            #[cfg(wz_on_use)]
+            {
+                let ended = SHARED_GET_ENDS.load(std::sync::atomic::Ordering::SeqCst);
+                assert_eq!(ask(), Ok(1), "the first get's one leg");
+                sim.turns_until("the first get to end", || {
+                    SHARED_GET_ENDS.load(std::sync::atomic::Ordering::SeqCst) > ended
+                });
+            }
+            let mut issued = Ok(0);
+            let allocations = super::super::redial_heap::counted(|| issued = ask());
+            assert_eq!(issued, Ok(1), "one leg for the one face");
+            let kept_key = u64::from(cfg!(wz_on_use));
+            assert_eq!(
+                allocations, kept_key,
+                "a get by a shared id and the rest is asked with no allocation past the key it keeps"
+            );
+        });
+    }
 }
 
 #[test]

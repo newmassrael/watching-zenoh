@@ -14,6 +14,7 @@ use std::time::Duration;
 
 use wz_capi_port::cancellation::CancellableFan;
 use wz_capi_port::column::{Ask, Column, ColumnOut, Entry, Handed, Staged};
+use wz_capi_port::EngineHolder;
 use wz_capi_port::IdentifiedLoan;
 use wz_capi_port::{
     BatchStep, EntityOrder, EntityRow, FanoutError, FilterId, FilterPlane, FilteredPut,
@@ -49,10 +50,16 @@ const ZID: [u8; 4] = [0xAB, 0xCD, 0xEF, 0x01];
 
 /// What a subscription's sink mints.
 type SampleFn = Box<dyn FnMut(&dyn wz_session_core::sink::SampleView) + Send>;
+/// A liveliness subscription's callback as a test calls it.
+type TokenFn = Box<dyn FnMut(LivelinessSample<'_>) + Send>;
 
 /// A subscriber with what its callbacks collected: the payloads delivered and the sizes of the
 /// holes reported.
-type Recorded = (EngineSubscriber, Arc<Mutex<Vec<u8>>>, Arc<Mutex<Vec<u32>>>);
+type Recorded<E = Arc<dyn SessionEngine>> = (
+    EngineSubscriber<E>,
+    Arc<Mutex<Vec<u8>>>,
+    Arc<Mutex<Vec<u32>>>,
+);
 
 /// One subscription the engine declared: its id, its keyexpr, its key on the wire and its sink.
 type SubscriptionRecord = (SubId, String, WireKey, Arc<RowSink>, Box<IdentifiedLoan>);
@@ -132,8 +139,6 @@ struct Script {
     walking: Mutex<Vec<(usize, std::thread::ThreadId)>>,
     /// The jobs stopped, which run no more.
     stopped: Mutex<Vec<TickerId>>,
-    /// The side rows tied to a column, by their rows' words and the column's.
-    ties: Mutex<Vec<(u64, u64)>>,
     /// The holds of the columns that own the jobs started, by job.
     job_holds: Mutex<Vec<(TickerId, Arc<ScriptColumn>)>>,
     /// The listener rows of the script's subscribers ([`SessionEngine::ext_listeners`]).
@@ -208,15 +213,37 @@ impl Script {
         self.events.lock().unwrap().clone()
     }
 
-    /// The `n`th subscription's callback, called as an engine calls it: a sample for a row
+    /// The `n`th subscription's callback, called as an engine calls it: a side subscription's is
+    /// walked through the column its route names, as an engine walks it, and a sample for a row
     /// retracted since is handed nothing, as an engine finds no row for it.
-    fn callback(&self, n: usize) -> SampleFn {
+    fn callback(self: &Arc<Self>, n: usize) -> SampleFn {
         let row = Arc::clone(&self.subscriptions.lock().unwrap()[n].3);
+        let script = Arc::clone(self);
         Box::new(move |sample: &dyn wz_session_core::sink::SampleView| {
-            if row.stands.load(Ordering::SeqCst) {
-                row.sink.call(sample);
+            if !row.stands.load(Ordering::SeqCst) {
+                return;
+            }
+            match row.sink.column_route() {
+                Some(route) => script.walk_column(
+                    route.row,
+                    Entry::Side(route.side, &wz_session_core::sink::SampleRef::of(sample)),
+                ),
+                None => row.sink.call(sample),
             }
         })
+    }
+
+    /// The `n`th liveliness subscription's callback, called as an engine calls it, a side
+    /// subscription's walked through its column as [`Self::callback`] walks one.
+    fn token_callback(self: &Arc<Self>, n: usize) -> TokenFn {
+        let sink = Arc::clone(&self.liveliness.lock().unwrap()[n].3);
+        let script = Arc::clone(self);
+        Box::new(
+            move |sample: LivelinessSample<'_>| match sink.column_route() {
+                Some(row) => script.walk_column(row, Entry::Token(&sample)),
+                None => sink.call(sample),
+            },
+        )
     }
 
     /// The column whose place is `owner`, if one stands: what an owned get or job holds.
@@ -701,14 +728,6 @@ impl SessionEngine for Script {
     fn ext_listeners(&self) -> Option<&wz_capi_port::ext_listeners::ExtListenerRows> {
         Some(&self.ext.0)
     }
-    // The script records each tie; its tests keep the part themselves.
-    fn tie_to_column(&self, row: EntityRow, column_row: EntityRow) -> Result<(), Refusal> {
-        self.ties
-            .lock()
-            .unwrap()
-            .push((row.bits(), column_row.bits()));
-        Ok(())
-    }
     fn walk_column(&self, row: EntityRow, entry: Entry<'_>) {
         let found = self
             .columns
@@ -801,6 +820,67 @@ fn engine(script: &Arc<Script>) -> Arc<dyn SessionEngine> {
     engine
 }
 
+/// A holder of the script's engine a test declares a subscriber through: the port's object, or
+/// [`Rounds`].
+trait ScriptHolder: EngineHolder {
+    /// The holder of `script`'s engine.
+    fn of(script: &Arc<Script>) -> Self;
+}
+
+impl ScriptHolder for Arc<dyn SessionEngine> {
+    fn of(script: &Arc<Script>) -> Self {
+        engine(script)
+    }
+}
+
+/// The script's engine held as an engine of rounds holds it, one that takes a column walk's outs as
+/// the walk stages them and owes a walk what it refused (`EngineHolder::COLUMN_ROUNDS`): what a
+/// test of a round's walks declares its subscriber through.
+#[derive(Clone)]
+struct Rounds(Arc<dyn SessionEngine>);
+
+impl core::ops::Deref for Rounds {
+    type Target = dyn SessionEngine;
+
+    fn deref(&self) -> &Self::Target {
+        &*self.0
+    }
+}
+
+impl EngineHolder for Rounds {
+    type Handle = Weak<dyn SessionEngine>;
+
+    const COLUMN_ROUNDS: bool = true;
+
+    fn downgrade(this: &Self) -> Self::Handle {
+        Arc::downgrade(&this.0)
+    }
+
+    fn upgrade(handle: &Self::Handle) -> Option<Self> {
+        handle.upgrade().map(Self)
+    }
+
+    fn ptr_eq(this: &Self, other: &Self) -> bool {
+        Arc::ptr_eq(&this.0, &other.0)
+    }
+
+    fn address(this: &Self) -> core::ptr::NonNull<Self::Target> {
+        <Arc<dyn SessionEngine> as EngineHolder>::address(&this.0)
+    }
+
+    unsafe fn hold_at(engine: core::ptr::NonNull<Self::Target>) -> Option<Self> {
+        // SAFETY: the caller's, as the port's object's: `engine` is an address this holder's
+        // `Arc` answered.
+        unsafe { <Arc<dyn SessionEngine> as EngineHolder>::hold_at(engine) }.map(Self)
+    }
+}
+
+impl ScriptHolder for Rounds {
+    fn of(script: &Arc<Script>) -> Self {
+        Self(engine(script))
+    }
+}
+
 /// A sample on `demo/data` from the publisher `(ZID of 0x02, eid 7)` with sequence number `sn`.
 fn sample(sn: u32, v: u8) -> Sample {
     let mut sample = Sample::new_put("demo/data", vec![v]);
@@ -885,6 +965,55 @@ fn a_plain_subscriber_orders_reports_a_miss_and_is_named_by_the_trimmed_zid() {
     assert_eq!(*delivered.lock().unwrap(), [10, 11, 14]);
     assert_eq!(*misses.lock().unwrap(), [2]);
     assert_eq!(script.get_count(), 0, "no recovery was asked for");
+}
+
+/// How many times the scope of [`the_miss_listeners_are_called_in_their_hosts_scope`] was entered,
+/// and how deep in it the calling thread is.
+static SCOPES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static SCOPE_DEPTH: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// A host's scope that counts its entries and marks the depth for the calls inside it.
+fn counting_scope(tell: &mut dyn FnMut()) {
+    use std::sync::atomic::Ordering::SeqCst;
+    SCOPES.fetch_add(1, SeqCst);
+    SCOPE_DEPTH.fetch_add(1, SeqCst);
+    tell();
+    SCOPE_DEPTH.fetch_sub(1, SeqCst);
+}
+
+/// A host's scope is entered once for each hole a hand-out tells, and every listener row of the
+/// subscription is called inside it. Turned red by a hand-out that calls the rows outside the
+/// scope, or enters it for no hole.
+#[test]
+fn the_miss_listeners_are_called_in_their_hosts_scope() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let script = Script::new(1);
+    let subscriber = EngineSubscriber::declare_with(
+        &engine(&script),
+        "demo/data",
+        AdvancedSubscriberOptions::new(),
+        Callbacks {
+            on_sample: OnSample::boxed(Box::new(|_: Delivery<'_>| {})),
+            scope: Some(counting_scope),
+        },
+    )
+    .expect("the subscriber declares on the scripted engine");
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let t = Arc::clone(&told);
+    subscriber
+        .sample_miss_listener(move |miss| {
+            t.lock()
+                .unwrap()
+                .push((miss.nb(), SCOPE_DEPTH.load(SeqCst)))
+        })
+        .background();
+    let mut callback = script.callback(0);
+    callback(&sample(0, 10));
+    assert_eq!(SCOPES.load(SeqCst), 0, "no hole, no scope");
+    callback(&sample(4, 14)); // a forward gap of three
+    assert_eq!(*told.lock().unwrap(), [(3, 1)], "told inside the scope");
+    assert_eq!(SCOPES.load(SeqCst), 1);
+    drop(subscriber);
 }
 
 /// A recovering subscriber that sees a gap asks the publisher's cache for the range, buffers what
@@ -1618,8 +1747,8 @@ fn a_late_publisher_has_its_cache_recovered() {
     // The startup get ends with nothing; then a publisher's token arrives.
     script.end_leg(0, 0);
     let token = format!("demo/data/@adv/pub/{}/7/_", publisher_hex());
-    let sink = Arc::clone(&script.liveliness.lock().unwrap()[0].3);
-    sink.call(LivelinessSample {
+    let mut sink = script.token_callback(0);
+    sink(LivelinessSample {
         kind: LivelinessSampleKind::Put,
         keyexpr: &token,
         token_id: 1,
@@ -1635,7 +1764,7 @@ fn a_late_publisher_has_its_cache_recovered() {
     assert_eq!(*delivered.lock().unwrap(), [10, 11]);
 
     // The same token again while it is in no get asks again; a departure asks nothing.
-    sink.call(LivelinessSample {
+    sink(LivelinessSample {
         kind: LivelinessSampleKind::Delete,
         keyexpr: &token,
         token_id: 1,
@@ -1661,10 +1790,10 @@ fn an_adv_key_without_a_numbered_id_asks_nothing_in_either_arm() {
         format!("demo/data/@adv/pub/{}", publisher_hex()),
         format!("demo/data/@adv/pub/{}/seven/_", publisher_hex()),
     ];
-    let tokens = Arc::clone(&script.liveliness.lock().unwrap()[0].3);
+    let mut tokens = script.token_callback(0);
     let mut heartbeat = script.callback(1);
     for keyexpr in &refused {
-        tokens.call(LivelinessSample {
+        tokens(LivelinessSample {
             kind: LivelinessSampleKind::Put,
             keyexpr: keyexpr.as_str(),
             token_id: 1,
@@ -1687,7 +1816,7 @@ fn an_adv_key_without_a_numbered_id_asks_nothing_in_either_arm() {
         "the beacon asks for its range"
     );
     let numbered = format!("demo/data/@adv/pub/{}/8/_", publisher_hex());
-    tokens.call(LivelinessSample {
+    tokens(LivelinessSample {
         kind: LivelinessSampleKind::Put,
         keyexpr: &numbered,
         token_id: 2,
@@ -1826,7 +1955,7 @@ fn a_background_subscriber_retracts_nothing() {
         &Aliased,
         Callbacks {
             on_sample: OnSample::boxed(Box::new(|_: Delivery<'_>| {})),
-            misses: MissHandlers::default(),
+            scope: None,
         },
         lent,
     )
@@ -1906,7 +2035,7 @@ fn each_entity_is_declared_in_its_own_role_by_the_declarer() {
         &named,
         Callbacks {
             on_sample: OnSample::boxed(Box::new(|_: Delivery<'_>| {})),
-            misses: MissHandlers::default(),
+            scope: None,
         },
         lent,
     )
@@ -1979,7 +2108,7 @@ fn a_declaration_refused_at_its_third_entity_retracts_the_two_before_it() {
         &declarer,
         Callbacks {
             on_sample: OnSample::boxed(Box::new(|_: Delivery<'_>| {})),
-            misses: MissHandlers::default(),
+            scope: None,
         },
         lent,
     )
@@ -2148,19 +2277,9 @@ fn shared_on_key(
             handle,
             // Written as the host writes it: retransmitting, the startup get in flight, no
             // bound on the samples held back for it.
-            |cell, span| {
-                State::write_in(
-                    cell,
-                    super::HoldBack::inline(span),
-                    OnSample::none(),
-                    MissHandlers::default(),
-                    true,
-                    1,
-                    usize::MAX,
-                )
-            },
+            |cell, span| State::write_in(cell, super::HoldBack::inline(span), true, 1, usize::MAX),
             on_sample,
-            MissHandlers::default(),
+            None,
             base_keyexpr,
             Locality::SessionLocal,
             1_000,
@@ -2671,7 +2790,7 @@ fn a_subscriber_holds_samples_back_in_the_bytes_its_host_lends() {
             on_sample: OnSample::boxed(Box::new(move |s: Delivery<'_>| {
                 d.lock().unwrap().push(s.view().payload()[0])
             })),
-            misses: MissHandlers::default(),
+            scope: None,
         },
         lent,
     )
@@ -2704,14 +2823,14 @@ fn a_subscriber_holds_samples_back_in_the_bytes_its_host_lends() {
 /// The core `lent_core` a host lends a subscriber, given back into `given`, with `words` lent it
 /// for a ring of `samples` records whose key and payload take `sample_bytes`, which does
 /// `overflow` when full. The caller keeps `lent_core`, `words` and `given` past the script.
-fn lent_core_over(
-    lent_core: &mut SubscriberCore<Arc<dyn SessionEngine>>,
+fn lent_core_over<E: EngineHolder>(
+    lent_core: &mut SubscriberCore<E>,
     words: &mut Vec<u64>,
     samples: usize,
     sample_bytes: usize,
     overflow: crate::advanced_cache::Overflow,
     given: &AtomicU64,
-) -> LentCore<Arc<dyn SessionEngine>> {
+) -> LentCore<E> {
     let bytes =
         super::super::state::hold_back_bytes(samples, sample_bytes).expect("a span of room");
     words.resize(bytes.div_ceil(8), u64::MAX);
@@ -2737,22 +2856,22 @@ fn lent_core_over(
 
 /// A recovering subscriber of the script's on `demo/data`, declared in `lent`, handing its samples
 /// to `on_sample` and its holes to `on_miss`.
-fn declared_in_lent(
+fn declared_in_lent<E: ScriptHolder>(
     script: &Arc<Script>,
-    lent: LentCore<Arc<dyn SessionEngine>>,
+    lent: LentCore<E>,
     on_sample: impl FnMut(Delivery<'_>) + Send + 'static,
     on_miss: impl FnMut(Miss) + Send + 'static,
-) -> EngineSubscriber {
+) -> EngineSubscriber<E> {
     let mut place = core::mem::MaybeUninit::uninit();
     let _ = EngineSubscriber::declare_in(
         &mut place,
-        &engine(script),
+        &E::of(script),
         "demo/data",
         &AdvancedSubscriberOptions::new().with_recovery(RecoveryConfig::new()),
         &Literal,
         Callbacks {
             on_sample: OnSample::boxed(Box::new(on_sample)),
-            misses: MissHandlers::default(),
+            scope: None,
         },
         lent,
     )
@@ -2767,14 +2886,14 @@ fn declared_in_lent(
 /// `words` for a ring of `samples` records of one-byte samples that does `overflow` when full,
 /// recording what it delivers and the sizes of the holes it reports. The caller keeps
 /// `lent_core`, `words` and `given` past the script.
-fn lent_recording(
+fn lent_recording<E: ScriptHolder>(
     script: &Arc<Script>,
-    lent_core: &mut SubscriberCore<Arc<dyn SessionEngine>>,
+    lent_core: &mut SubscriberCore<E>,
     words: &mut Vec<u64>,
     samples: usize,
     overflow: crate::advanced_cache::Overflow,
     given: &AtomicU64,
-) -> Recorded {
+) -> Recorded<E> {
     // Each record is `demo/data` and one byte of payload.
     let lent = lent_core_over(lent_core, words, samples, 10, overflow, given);
     let delivered = Arc::new(Mutex::new(Vec::new()));
@@ -2953,7 +3072,7 @@ impl Staged for Taking {
 #[test]
 fn a_sample_a_round_owes_with_the_lent_ring_full_is_staged_again_as_a_hole() {
     let given = AtomicU64::new(0);
-    let mut core = SubscriberCore::<Arc<dyn SessionEngine>>::vacant();
+    let mut core = SubscriberCore::<Rounds>::vacant();
     let mut words = Vec::new();
     let script = Script::new(1);
     let (subscriber, delivered, _) = lent_recording(
@@ -2999,7 +3118,7 @@ fn unsourced(payload: Vec<u8>) -> Sample {
 fn a_sample_of_no_source_a_round_owes_with_the_lent_ring_full_is_counted_lost() {
     let given = AtomicU64::new(0);
     let losses = AtomicU64::new(0);
-    let mut core = SubscriberCore::<Arc<dyn SessionEngine>>::vacant();
+    let mut core = SubscriberCore::<Rounds>::vacant();
     let mut words = Vec::new();
     let script = Script::new(1);
     let lent = lent_core_over(
@@ -3210,9 +3329,23 @@ fn settle(column: Column, round: bool, script: &Script, asked: &mut Vec<u64>) {
 /// source closed with one more sample. Each source's samples sent or skipped are delivered in
 /// order or told as its holes, and each sample of no source is delivered or counted lost.
 fn property_run(seed: u64, round: bool, samples: usize, overflow: crate::advanced_cache::Overflow) {
+    if round {
+        property_run_on::<Rounds>(seed, round, samples, overflow);
+    } else {
+        property_run_on::<Arc<dyn SessionEngine>>(seed, round, samples, overflow);
+    }
+}
+
+/// [`property_run`] with the script's engine held by `E`: [`Rounds`] for a round's engine.
+fn property_run_on<E: ScriptHolder>(
+    seed: u64,
+    round: bool,
+    samples: usize,
+    overflow: crate::advanced_cache::Overflow,
+) {
     let given = AtomicU64::new(0);
     let losses = AtomicU64::new(0);
-    let mut core = SubscriberCore::<Arc<dyn SessionEngine>>::vacant();
+    let mut core = SubscriberCore::<E>::vacant();
     let mut words = Vec::new();
     let script = Script::new(1);
     // Each record is `demo/data` and three bytes of payload.
@@ -3473,7 +3606,7 @@ fn a_subscriber_lodged_in_a_lent_core_gives_it_back_once_after_its_last_holder()
         &Literal,
         Callbacks {
             on_sample: OnSample::boxed(Box::new(|_: Delivery<'_>| {})),
-            misses: MissHandlers::default(),
+            scope: None,
         },
         lent,
     )
@@ -3514,7 +3647,7 @@ fn a_subscriber_lodged_in_a_lent_core_gives_it_back_once_after_its_last_holder()
         &Literal,
         Callbacks {
             on_sample: OnSample::boxed(Box::new(|_: Delivery<'_>| {})),
-            misses: MissHandlers::default(),
+            scope: None,
         },
         lent,
     );
@@ -3551,7 +3684,7 @@ fn a_subscriber_is_declared_in_the_place_its_host_gives() {
         &Literal,
         Callbacks {
             on_sample: OnSample::boxed(Box::new(|_: Delivery<'_>| {})),
-            misses: MissHandlers::default(),
+            scope: None,
         },
         lent,
     )
@@ -3601,7 +3734,7 @@ fn a_subscriber_is_declared_in_the_place_its_host_gives() {
         &Literal,
         Callbacks {
             on_sample: OnSample::boxed(Box::new(|_: Delivery<'_>| {})),
-            misses: MissHandlers::default(),
+            scope: None,
         },
         lent,
     )
@@ -3657,27 +3790,33 @@ fn a_form_named_in_place_reads_as_its_builders_and_gives_up_its_keep() {
     assert_eq!(Arc::strong_count(&anchor), 1);
 }
 
-/// The late-publisher subscription's callback is the engine's plain form over the subscriber's
-/// part, so declaring it takes no closure of its own and no count: the row is tied to the
-/// subscription's column, which holds the part. Turned red by a callback that takes a count of the
-/// part, or a row the host does not tie (`tie_to_column`).
+/// Both side subscriptions are routed through the subscription's column: each one's sink names
+/// the subscription's row, so the engine walks what reaches them through the machine and calls no
+/// callback of the host's. Turned red by a side row declared with a callback, or routed to
+/// another row.
 #[test]
-fn the_late_publisher_callback_is_plain_and_tied_to_the_column() {
+fn the_side_subscriptions_are_routed_through_the_subscriptions_column() {
     let script = Script::new(1);
     let options = AdvancedSubscriberOptions::new()
+        .with_recovery(RecoveryConfig::new().with_heartbeat())
         .with_history(HistoryConfig::new().detect_late_publishers());
     let _subscriber = EngineSubscriber::declare(&engine(&script), "demo/data", options, |_| {})
-        .expect("a late-publisher subscriber declares");
-    let sink = script.liveliness.lock().unwrap().remove(0).3;
-    assert!(
-        matches!(*sink, LivelinessSink::Plain(_)),
-        "the callback is the plain form, which allocates no closure"
-    );
-    drop(sink);
+        .expect("a subscriber with both side subscriptions declares");
+    let subscription = EntityRow::by_id(script.subscriptions.lock().unwrap()[0].0);
+    let tokens = Arc::clone(&script.liveliness.lock().unwrap()[0].3);
     assert_eq!(
-        script.ties.lock().unwrap().len(),
-        1,
-        "its row is tied to the subscription's column"
+        tokens.column_route(),
+        Some(subscription),
+        "the late publishers' tokens are walked through the subscription's column"
+    );
+    let heartbeat = Arc::clone(&script.subscriptions.lock().unwrap()[1].3);
+    assert_eq!(
+        heartbeat.sink.column_route(),
+        Some(wz_capi_port::ColumnRoute {
+            row: subscription,
+            side: wz_capi_port::column::Side::Heartbeat,
+        }),
+        "the heartbeats are walked through it as its heartbeat side"
     );
 }
 

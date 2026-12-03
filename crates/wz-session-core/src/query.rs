@@ -101,11 +101,8 @@ use alloc::vec::Vec;
 
 // R311gb (Track 2) — bounded backing + the capacity SSOT for the
 // no-alloc control plane (queryable table + per-row keyexpr pattern).
-use crate::bounded::{
-    Arena, BoundedString, BoundedVec, KeyMaker, KeyUnkept, LendRefused, Lent, Profile, Storage,
-};
+use crate::bounded::{BoundedString, BoundedVec, KeyMaker, KeyUnkept, Profile, Storage};
 use crate::caps;
-use crate::key_arena::{KeySpace, LentKeys};
 use crate::link_restriction::{FaceLink, RowLinks};
 use crate::pubsub::HeardFrom;
 use crate::query_mode::QueryTarget;
@@ -3091,19 +3088,6 @@ impl<C> QueryableRegistry<C, Profile> {
     /// `Default`.
     pub fn with_sink_backing() -> Self {
         Self::default()
-    }
-}
-
-impl<C> QueryableRegistry<C, Lent> {
-    /// An empty registry whose queryables are `rows` rows lent from `arena`, at most
-    /// `MAX_QUERYABLES`, their patterns kept in `keys`, the session's key arena: a session's, at
-    /// its open. Refused, taking nothing, past that ceiling or past what the arena has left.
-    pub fn lent(arena: &mut Arena, keys: KeySpace, rows: usize) -> Result<Self, LendRefused> {
-        Ok(Self {
-            queryables: arena.lend(rows)?,
-            keys: LentKeys::from(keys),
-            ..Self::default()
-        })
     }
 }
 

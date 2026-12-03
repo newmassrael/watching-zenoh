@@ -250,6 +250,18 @@ pub const MAX_DECL_WATCHES: LimitBinding = LimitBinding {
     wire: Wire::None,
 };
 
+/// Where [`super::PLAN_SLOTS`] is bound.
+pub const PLAN_SLOTS: LimitBinding = LimitBinding {
+    kind: LimitKind::Bound,
+    driven: Some(Driven::Local),
+    range: None,
+    storage: Storage::Both,
+    scope: &[Scope::Session],
+    binding_heap: Some(Binding::Open),
+    binding_fixed: Some(Binding::Open),
+    wire: Wire::None,
+};
+
 /// Where [`super::MAX_TRANSPORT_EVENTS_LISTENERS`] is bound.
 pub const MAX_TRANSPORT_EVENTS_LISTENERS: LimitBinding = LimitBinding {
     kind: LimitKind::Bound,

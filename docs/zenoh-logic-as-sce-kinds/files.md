@@ -183,8 +183,10 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/engine/link_sets.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/liveliness.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/pinned.rs` | S7 | |
+| `crates/wz-capi-coop/src/engine/plan.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/queries.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/query.rs` | S7 | |
+| `crates/wz-capi-coop/src/engine/query/answering.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/reach.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/registry.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/registry/counted.rs` | S7 | |
@@ -193,6 +195,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/engine/registry/sets.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/replay.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/replies.rs` | S7 | |
+| `crates/wz-capi-coop/src/engine/seat.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/state_places.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/ticker.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/told.rs` | S7 | |
@@ -542,6 +545,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-coop/src/executor.rs` | S5 | |
 | `crates/wz-runtime-coop/src/faces.rs` | S5 | |
 | `crates/wz-runtime-coop/src/gates.rs` | S5 | |
+| `crates/wz-runtime-coop/src/held_gates.rs` | S5 | |
 | `crates/wz-runtime-coop/src/group_transport.rs` | S5 | |
 | `crates/wz-runtime-coop/src/ip_link.rs` | S5 | |
 | `crates/wz-runtime-coop/src/ip_stack.rs` | S5 | |

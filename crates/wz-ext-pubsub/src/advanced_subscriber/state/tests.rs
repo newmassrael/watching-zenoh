@@ -272,15 +272,15 @@ fn a_state_written_in_its_place_is_the_one_the_builder_makes() {
         State::write_in(
             &mut place,
             HoldBack::inline(NonNull::from(&mut *span)),
-            OnSample::boxed(owned_samples(Box::new(move |s: Sample| {
-                d.lock().unwrap().push(s.payload[0])
-            }))),
-            MissHandlers::default(),
             true,
             1,
             usize::MAX,
         )
     };
+    // A state written in its place hands nothing on itself until a callback is set.
+    state.on_sample = OnSample::boxed(owned_samples(Box::new(move |s: Sample| {
+        d.lock().unwrap().push(s.payload[0])
+    })));
     assert!(state.ingest(sequenced(0, 0xA0), true, NOW).is_none());
     assert!(
         delivered.lock().unwrap().is_empty(),
@@ -336,6 +336,14 @@ fn recovery_flush_reports_miss_for_unfilled_hole() {
     );
 }
 
+/// The periodic requests `state` hands, in the order it hands them.
+#[cfg(feature = "advanced-recovery")]
+fn periodic(state: &mut State) -> Vec<RecoveryRequest> {
+    let mut requests = Vec::new();
+    state.periodic_requests(|request| requests.push(request));
+    requests
+}
+
 /// R311y83 periodic-trigger unit (no session): `periodic_requests` re-asks
 /// every retransmission source `_sn=last+1..` once, marking each with a GET
 /// in flight so a second tick is a no-op until the GET finalises.
@@ -346,7 +354,7 @@ fn periodic_requests_reask_each_source_once() {
     put(&mut state, src(&[0x01], 1), source_at(Some(4)));
     put(&mut state, src(&[0x02], 2), source_at(Some(0)));
 
-    let mut reqs = state.periodic_requests();
+    let mut reqs = periodic(&mut state);
     reqs.sort_by_key(|r| r.source.eid());
     assert_eq!(reqs.len(), 2);
     assert_eq!(
@@ -360,7 +368,7 @@ fn periodic_requests_reask_each_source_once() {
         "source B re-asks from last_delivered(0)+1"
     );
     assert!(
-        state.periodic_requests().is_empty(),
+        periodic(&mut state).is_empty(),
         "a GET is now in flight per source -> no re-ask until it finalises"
     );
 
@@ -368,7 +376,7 @@ fn periodic_requests_reask_each_source_once() {
     let mut plain = silent(false);
     put(&mut plain, src(&[0x01], 1), source_at(Some(0)));
     assert!(
-        plain.periodic_requests().is_empty(),
+        periodic(&mut plain).is_empty(),
         "no retransmission -> periodic_requests is a no-op"
     );
 }
@@ -386,8 +394,7 @@ fn periodic_requests_come_in_the_order_the_sources_were_met() {
         let key = src(&[0x01, eid], u32::from(eid));
         put(&mut state, key, source_at(Some(0)));
     }
-    let asked: Vec<u32> = state
-        .periodic_requests()
+    let asked: Vec<u32> = periodic(&mut state)
         .into_iter()
         .map(|r| r.source.eid())
         .collect();
@@ -501,10 +508,7 @@ fn a_get_whose_source_was_swept_closes_no_other_source() {
     let now: u64 = 1_000_000;
     let gone = src(&[0xAA], 1);
     put(&mut state, gone, SourceState::new(now));
-    let old = state
-        .periodic_requests()
-        .pop()
-        .expect("the source is asked for");
+    let old = periodic(&mut state).pop().expect("the source is asked for");
     assert_eq!(old.source, gone);
     // Nobody heard from it since and no token calls it live: the sweep lets it go, get and all.
     assert_eq!(
@@ -514,8 +518,7 @@ fn a_get_whose_source_was_swept_closes_no_other_source() {
 
     let next = src(&[0xBB], 1);
     put(&mut state, next, SourceState::new(now));
-    let asked = state
-        .periodic_requests()
+    let asked = periodic(&mut state)
         .pop()
         .expect("the new source is asked for");
     assert_eq!(
@@ -1448,19 +1451,12 @@ unsafe fn over_lent<'p>(
     // SAFETY: the caller's.
     let hold_back = unsafe { HoldBack::lent(span, overflow) }.expect("an aligned span of room");
     // SAFETY: as above.
-    unsafe {
-        State::write_in(
-            place,
-            hold_back,
-            OnSample::boxed(owned_samples(Box::new(move |s: Sample| {
-                d.lock().unwrap().push(s.source_info.unwrap().sn)
-            }))),
-            recording_miss_handlers(Arc::clone(misses)),
-            true,
-            0,
-            usize::MAX,
-        )
-    }
+    let state = unsafe { State::write_in(place, hold_back, true, 0, usize::MAX) };
+    state.on_sample = OnSample::boxed(owned_samples(Box::new(move |s: Sample| {
+        d.lock().unwrap().push(s.source_info.unwrap().sn)
+    })));
+    state.miss_handlers = recording_miss_handlers(Arc::clone(misses));
+    state
 }
 
 /// Whether `inner` lies wholly inside `outer`.

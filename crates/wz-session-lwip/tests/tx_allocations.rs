@@ -223,7 +223,7 @@ type Binding = SessionActionsBinding<CoopRuntime<Frozen>, CoopTime<Frozen>>;
 /// what the other end sent and the hold that keeps the socket driver the actions send through.
 struct Side {
     actions: wz_runtime_coop::session_runtime::SessionHandle<Frozen>,
-    link: LwipLinkParts,
+    link: LwipLinkParts<Frozen>,
     /// The session's entropy, which the handshake binding this end's machine is driven
     /// through draws from.
     entropy: wz_runtime_coop::session_runtime::SessionEntropy,
@@ -288,20 +288,20 @@ fn pair(link: &Rc<LwipLink>, port: u16) -> (Side, Side) {
     let links = new_links(link.clone());
 
     // Each side owns its link; no window below opens one, so how a link is held moves no count.
-    let (actions, link) = session_actions(
+    let (_key, link) = session_actions(
         links.open_acceptor(port).expect("bind the acceptor"),
         params(0xa1),
         CoopTime::new(&runtime),
     )
     .expect("the heap has room");
     let acceptor = Side {
-        actions,
+        actions: link.actions().clone(),
         link,
         entropy: wz_runtime_coop::session_runtime::SessionEntropy::try_new(Counting(1))
             .expect("the heap has room"),
     };
 
-    let (actions, link) = session_actions(
+    let (_key, link) = session_actions(
         links
             .open_initiator(Locator::udp(std::net::SocketAddr::from((
                 [127, 0, 0, 1],
@@ -313,7 +313,7 @@ fn pair(link: &Rc<LwipLink>, port: u16) -> (Side, Side) {
     )
     .expect("the heap has room");
     let initiator = Side {
-        actions,
+        actions: link.actions().clone(),
         link,
         entropy: wz_runtime_coop::session_runtime::SessionEntropy::try_new(Counting(2))
             .expect("the heap has room"),

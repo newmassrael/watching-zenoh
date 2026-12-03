@@ -150,7 +150,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             // Every token handed: the places departed faces kept for theirs go.
             #[cfg(feature = "listen")]
             if !taken {
-                core.let_go_retracted();
+                core.engine.let_go_retracted(&mut core.session);
             }
             taken
         } {
@@ -235,9 +235,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                         ListenerCall::Samples(call) => {
                             let call = SubscriberCall::new(call);
                             if let (true, Handed::Sample(sample)) = (open, handed) {
-                                // A row whose callbacks share a machine is walked through it.
+                                // A side row is walked through the column its route names, and a
+                                // row whose callbacks share a machine through that machine.
                                 #[cfg(all(feature = "advanced", not(wz_round)))]
-                                if call.row().column().is_some() {
+                                if let Some(route) = call.row().sink.column_route() {
+                                    if !call.row().latch.retired() {
+                                        wz_capi_port::SessionEngine::walk_column(
+                                            self,
+                                            route.row,
+                                            wz_capi_port::column::Entry::Side(route.side, sample),
+                                        );
+                                    }
+                                } else if call.row().column().is_some() {
                                     self.walk_kept(
                                         call.row(),
                                         wz_capi_port::column::Entry::Sample(sample),
@@ -256,7 +265,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                         ListenerCall::Tokens(call) => {
                             let call = LivelinessCall::new(call);
                             if let (true, Handed::Token(sample)) = (open, handed) {
-                                call.hand(sample);
+                                self.tell_token(&call, sample);
                             }
                             call.end()
                         }

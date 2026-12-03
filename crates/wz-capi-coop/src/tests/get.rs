@@ -580,7 +580,7 @@ fn a_get_between_long_reads_ends_at_its_deadline() {
 /// bookkeeping at none of them: a leg held in the session's legs is the session's own ask, no
 /// write of what the face's peer declared, and its deadline is far off on a clock that stands
 /// still. CONTROL: each get is answered, after a first get and a rest that serve whatever the open
-/// left owed. Turned red by a leg held as a write of the face's tables (`registry::asks`),
+/// left owed. Turned red by a leg held as a write of the face's tables (`registry::leg_place`),
 /// which owes the bookkeeping at the face's next look, once a get.
 #[cfg(not(wz_round))]
 #[test]
@@ -1260,13 +1260,14 @@ fn a_get_whose_last_leg_is_not_sent_ends_at_once_and_is_handed_out_once() {
 }
 
 /// A session that sends to each of its peers passes over a face whose link ended under it, which
-/// no read has let go of yet, as over a face that is not up: a key declared then is declared, held
-/// for the face's next link, and a get whose one face it is asks nobody and ends before it returns.
-/// A client's one link is its session's, and the same calls are refused on it: the get as
-/// `Unavailable`, the key as a declaration no link carried. The link's writer is lost
-/// (`Sim::lose_writes_to`): the first get's write is dropped, which closes the face's gate. The
-/// CONTROL is that first get, issued. Turned red by the declaration or the get's leg answering an
-/// ended link's refusal in a peer's session, and by either passing over it in a client's.
+/// no read has let go of yet, as over a face that is not up: a get whose one face it is asks
+/// nobody and ends before it returns. A client's one link is its session's, and its get is
+/// refused on it as `Unavailable`. A key declared then is declared in either session, held for
+/// the face's next link: a declaration a link refuses is told by that link's replay in its turn,
+/// not undone. The link's writer is lost (`Sim::lose_writes_to`): the first get's write is dropped,
+/// which closes the face's gate. The CONTROL is that first get, issued. Turned red by the get's
+/// leg answering an ended link's refusal in a peer's session or passing over it in a client's, or
+/// by a key the ended link refused undone.
 #[test]
 fn a_peer_passes_over_a_face_whose_link_ended_and_a_client_is_refused() {
     for whatami in [WhatAmI::Client, WhatAmI::Peer] {
@@ -1291,16 +1292,11 @@ fn a_peer_passes_over_a_face_whose_link_ended_and_a_client_is_refused() {
             let key = engine.acquire_keyexpr("demo/p/key");
             if whatami == WhatAmI::Client {
                 assert_eq!(second, Err(Refusal::Unavailable), "the client's get");
-                assert_eq!(
-                    key.err(),
-                    Some(Refusal::ExceedsCapacity),
-                    "the client's key"
-                );
             } else {
                 assert_eq!(second, Ok(0), "the peer's get asks nobody");
                 assert!(ended(&leg), "and ends before it returns");
-                assert!(key.is_ok(), "the peer's key is declared: {key:?}");
             }
+            assert!(key.is_ok(), "{whatami:?}: the key is declared: {key:?}");
         });
     }
 }

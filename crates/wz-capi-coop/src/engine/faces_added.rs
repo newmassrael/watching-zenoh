@@ -49,7 +49,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// besides it are owed their faces ([`Besides::Owed`]); `None` before that face settles, and
     /// once they were dialled.
     pub(super) fn besides_due(&self) -> Option<usize> {
-        if self.besides != Besides::Owed {
+        if self.engine.besides != Besides::Owed {
             return None;
         }
         let place = self.session.faces.place(0)?;
@@ -67,8 +67,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// `if (!_z_backoff_sleep(&pending_peers->_start, pending_peers->_timeout_ms, &pending_peers->_sleep_ms)) {`);
     /// otherwise those are left to the reads, as pico leaves them to its background task.
     pub(super) fn besides_pending(&self) -> bool {
-        let required = self.config.persistence.connect_required;
-        matches!(self.besides, Besides::Dialled { .. })
+        let required = self.engine.config.persistence.connect_required;
+        matches!(self.engine.besides, Besides::Dialled { .. })
             && self.session.faces.placed().any(|(_, place)| {
                 place.row.id != DIAL_FACE
                     && match place.row.life.phase() {
@@ -85,20 +85,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// (`vendor/zenoh-pico/src/net/session.c` @ `return _Z_ERR_TRANSPORT_OPEN_PARTIAL_CONNECTIVITY;`).
     /// Read once nothing is pending (`Self::besides_pending`).
     pub(super) fn besides_short(&self) -> bool {
-        self.config.persistence.connect_required
-            && matches!(self.besides, Besides::Dialled { dialled, up } if up < dialled)
-    }
-
-    /// Count the face at `at` as come up where it is one dialled besides the dial role's.
-    pub(super) fn note_besides_up(&mut self, at: usize) {
-        let added = self
-            .session
-            .faces
-            .get(at)
-            .is_some_and(|place| matches!(place.row.life.role(), LinkRole::Added { .. }));
-        if let (true, Besides::Dialled { up, .. }) = (added, &mut self.besides) {
-            *up = up.saturating_add(1);
-        }
+        self.engine.config.persistence.connect_required
+            && matches!(self.engine.besides, Besides::Dialled { dialled, up } if up < dialled)
     }
 
     /// Dial each of the session's own endpoints besides the one its dial role's face settled on as
@@ -123,9 +111,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             .faces
             .get(0)
             .map_or(OpenRetry::Once, |place| place.row.life.retry_left(now_us));
-        let dials = self.transport.endpoints.dials();
+        let dials = self.engine.transport.endpoints.dials();
         let dialled = u16::try_from(dials.saturating_sub(1)).unwrap_or(u16::MAX);
-        self.besides = Besides::Dialled { dialled, up: 0 };
+        self.engine.besides = Besides::Dialled { dialled, up: 0 };
         for row in (0..dials).filter(|row| *row != settled) {
             let _ = self.dial_added(row, retry, &mut make_row, &mut hold);
         }
@@ -149,7 +137,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         if self.faces_full() {
             return Err(Refusal::FacesFull);
         }
-        let id = self.transport.links.next_face_id();
+        let id = self.engine.transport.links.next_face_id();
         let Some(held) = self.place_for(id) else {
             return Err(Refusal::FacesFull);
         };
@@ -157,12 +145,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             return Err(Refusal::FacesFull);
         }
         let begun = self
+            .engine
             .transport
-            .begin_dial(self.transport.endpoints.dial_text(row));
+            .begin_dial(self.engine.transport.endpoints.dial_text(row));
         if let (Err(why), OpenRetry::Once) = (&begun, retry) {
             return Err(*why);
         }
-        self.transport.links.advance_face_id();
+        self.engine.transport.links.advance_face_id();
         let at = held.at();
         let times = LinkTimes {
             open_retry: retry,
@@ -171,7 +160,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         let life = (
             times,
             LinkRole::Added { row: endpoint },
-            self.transport.endpoints.dials(),
+            self.engine.transport.endpoints.dials(),
         );
         if !self.push_face(held, Link::Idle, life, super::link_sets::attached()) {
             return Err(Refusal::FacesFull);
@@ -180,9 +169,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             Ok(begun) => {
                 // The dial reaches the session's own endpoint in the life's row, so it names none
                 // apart (`Dial::begun`).
-                self.transport
-                    .links
-                    .put_dial(&mut self.session.faces, at, Dial::begun(begun));
+                self.engine.transport.links.put_dial(
+                    &mut self.session.faces,
+                    at,
+                    Dial::begun(begun),
+                );
                 LinkInput::DialPending
             }
             Err(_) => LinkInput::DialRefused,
@@ -215,7 +206,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         if self.faces_full() {
             return Err(Refusal::FacesFull);
         }
-        let id = self.transport.links.next_face_id();
+        let id = self.engine.transport.links.next_face_id();
         let Some(held) = self.place_for(id) else {
             return Err(Refusal::FacesFull);
         };
@@ -227,14 +218,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         }
         // The dial is begun here and asked at each step, as the dial role's is: the session is
         // held here, and a connection is not waited for while it is.
-        let begun = self.transport.begin_dial(named.as_str())?;
-        self.transport.links.advance_face_id();
+        let begun = self.engine.transport.begin_dial(named.as_str())?;
+        self.engine.transport.links.advance_face_id();
         let at = held.at();
         // Its life dials its one endpoint once: the dial begun above is that dial, under way, and
         // its answer is asked at the steps that follow.
         let life = (self.link_times(), LinkRole::Taken, 1);
         if self.push_face(held, Link::Idle, life, super::link_sets::attached()) {
-            self.transport.links.put_dial(
+            self.engine.transport.links.put_dial(
                 &mut self.session.faces,
                 at,
                 Dial::named(DialNamed::apart(named), begun),
@@ -265,7 +256,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         if !self.takes_a_face() {
             return;
         }
-        let id = self.transport.links.next_face_id();
+        let id = self.engine.transport.links.next_face_id();
         // The face's record first, with its tables: the link's task dispatches to them from its
         // first step. A link past the places the open counted is closed unread, as one past
         // `max_faces` is.
@@ -277,19 +268,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             return;
         }
         let at = held.at();
-        let Ok(wire) = self.open_wire(held, opened, SessionRole::Acceptor, endpoint.as_ref())
-        else {
-            self.remove_face(at);
+        let Ok(wire) = self.engine.open_wire(
+            &mut self.session,
+            &mut self.registry_lend,
+            held,
+            opened,
+            SessionRole::Acceptor,
+            endpoint.as_ref(),
+        ) else {
+            self.engine.remove_face(&mut self.session, at);
             return;
         };
-        self.transport.links.advance_face_id();
-        self.transport
+        self.engine.transport.links.advance_face_id();
+        self.engine
+            .transport
             .links
             .put_link(&mut self.session.faces, at, Link::Wire(wire));
         // The handshake is given up at the acceptor's whole-handshake bound (`link_times`); the
         // session's own timer in the state machine is the same bound and ends the task, so
         // whichever is first removes the face.
-        let now_us = self.clock.now_us();
+        let now_us = self.engine.clock.now_us();
         if let Some(place) = self.session.faces.get_mut(at) {
             // A taken link's handshake asks for nothing of the session.
             let _ = place.row.life.input(LinkInput::Taken, now_us);
@@ -314,14 +312,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         if !self.takes_a_face() {
             return None;
         }
-        let id = self.transport.links.next_face_id();
+        let id = self.engine.transport.links.next_face_id();
         let held = self.place_for(id)?;
         // The read's row of the place is made before the place takes a face: one the allocator has
         // no room for refuses the link.
         if !make_row(self, held.at()) {
             return None;
         }
-        self.transport.links.advance_face_id();
+        self.engine.transport.links.advance_face_id();
         let at = held.at();
         let life = (self.link_times(), LinkRole::Taken, 0);
         self.push_face(held, Link::Idle, life, super::link_sets::taken(port))
@@ -345,7 +343,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                     && matches!(place.row.life.phase(), LinkPhase::Handshaking { .. })
             })
             .count();
-        pending >= self.config.accept_pending
+        pending >= self.engine.config.accept_pending
     }
 
     /// Hold the ports the session listens on while as many handshakes of taken links are under
@@ -357,12 +355,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// ports are held.
     pub(super) fn hold_ports_while_handshaking(&mut self) -> bool {
         let full = self.handshakes_full();
-        self.transport.links.hold_ports(full);
+        self.engine.transport.links.hold_ports(full);
         full
     }
 
     /// Whether the table holds as many faces as `max_faces` admits beside the dial role's, a place
-    /// kept for a departed face counted among them (`Self::keep_departed`): it is not given up, so
+    /// kept for a departed face counted among them (`EngineHalf::keep_departed`): it is not given up, so
     /// the face is refused, and counted apart when the departures untold alone fill the table
     /// (`told`). Each call that answers `true` is one refusal.
     fn faces_full(&mut self) -> bool {
@@ -372,7 +370,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         if self.full_for_untold() {
             self.session.note_refused_for_untold();
         }
-        self.session.faces.faces().count() > self.config.max_faces
+        self.session.faces.faces().count() > self.engine.config.max_faces
     }
 
     /// The key of the face numbered `id` were it taken beside the dial role's now: at the first
@@ -381,70 +379,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     fn place_for(&self, id: FaceId) -> Option<HeldFace> {
         let at = self.free_place()?;
         Some(HeldFace::new(at, id))
-    }
-
-    /// Keep the taken face at `at`, whose link went, as a departed place while it is still owed
-    /// (`registry::place_is_owed`): its departure untold to the watchers of the faces, or its
-    /// lost link's tokens unretracted to the liveliness subscribers. Its place keeps its set, which
-    /// no walk or lookup of the faces reads but the tokens' retraction, and is taken by no face
-    /// meanwhile; both go together once it is owed nothing (`Self::let_go_if_spent`). `false`
-    /// for a face owed nothing, and for the dial role's, which stays.
-    #[cfg(any(feature = "connectivity", feature = "liveliness"))]
-    pub(super) fn keep_departed(&mut self, at: usize) -> bool {
-        if self.session.faces.face(at).is_none() {
-            return false;
-        }
-        let Some((id, owed)) = self
-            .session
-            .faces
-            .get(at)
-            .map(|place| (place.row.id, registry::place_is_owed(place)))
-        else {
-            return false;
-        };
-        if id == DIAL_FACE || !owed {
-            return false;
-        }
-        // The face is not dialled again: its life, closed with its link, moves no more. Let go of
-        // through the faces, which keep what the link counted.
-        self.transport
-            .links
-            .put_link(&mut self.session.faces, at, Link::Idle);
-        self.session.departed.remove_face(
-            #[cfg(feature = "query")]
-            &mut self.session.gets,
-            &self.session.matching,
-            id,
-        );
-        if let Some(place) = self.session.faces.get_mut(at) {
-            place.told.departed = true;
-        }
-        true
-    }
-
-    /// Let go of the place at `at`, with its set, when it is a departed face's owed nothing
-    /// (`registry::place_is_spent`).
-    #[cfg(any(feature = "connectivity", feature = "liveliness"))]
-    pub(super) fn let_go_if_spent(&mut self, at: usize) {
-        let spent = self.session.faces.face(at).is_some()
-            && self
-                .session
-                .faces
-                .get(at)
-                .is_some_and(registry::place_is_spent);
-        if spent {
-            self.transport.links.drop_face(&mut self.session.faces, at);
-            self.session.faces.let_go(at);
-        }
-    }
-
-    /// Let go of each departed face's place its lost link's tokens were all retracted from, where
-    /// it is owed nothing else: what a retraction that handed the last of a face's tokens leaves.
-    #[cfg(feature = "liveliness")]
-    pub(super) fn let_go_retracted(&mut self) {
-        for at in 1..self.session.faces.places() {
-            self.let_go_if_spent(at);
-        }
     }
 
     /// Add a face whose link is `link` at the free place `held` names: a dial under way or a
@@ -462,7 +396,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         slot: wz_session_core::link_restriction::FaceLink,
     ) -> bool {
         let Self {
-            transport, session, ..
+            engine: EngineHalf { transport, .. },
+            session,
+            ..
         } = self;
         let at = held.at();
         // The face's row first, its life and its tables where they lie in the session's table of
@@ -508,6 +444,80 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             session.faces.let_go(at);
         }
         placed
+    }
+}
+
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> EngineHalf<L, C> {
+    /// Count the face at `at` as come up where it is one dialled besides the dial role's.
+    pub(super) fn note_besides_up(&mut self, session: &SessionState<FaceRec<C, L>>, at: usize) {
+        let added = session
+            .faces
+            .get(at)
+            .is_some_and(|place| matches!(place.row.life.role(), LinkRole::Added { .. }));
+        if let (true, Besides::Dialled { up, .. }) = (added, &mut self.besides) {
+            *up = up.saturating_add(1);
+        }
+    }
+
+    /// Keep the taken face at `at` of `session`, whose link went, as a departed place while it is
+    /// still owed (`registry::place_is_owed`): its departure untold to the watchers of the faces,
+    /// or its lost link's tokens unretracted to the liveliness subscribers. Its place keeps its
+    /// set, which no walk or lookup of the faces reads but the tokens' retraction, and is taken by
+    /// no face meanwhile; both go together once it is owed nothing (`Self::let_go_if_spent`).
+    /// `false` for a face owed nothing, and for the dial role's, which stays.
+    #[cfg(any(feature = "connectivity", feature = "liveliness"))]
+    pub(super) fn keep_departed(
+        &mut self,
+        session: &mut SessionState<FaceRec<C, L>>,
+        at: usize,
+    ) -> bool {
+        let Some((id, owed)) = session
+            .faces
+            .get(at)
+            .map(|place| (place.row.id, registry::place_is_owed(place)))
+        else {
+            return false;
+        };
+        if id == DIAL_FACE || !owed {
+            return false;
+        }
+        // The face is not dialled again: its life, closed with its link, moves no more. Let go of
+        // through the faces, which keep what the link counted.
+        self.transport
+            .links
+            .put_link(&mut session.faces, at, Link::Idle);
+        session.departed.remove_face(
+            #[cfg(feature = "query")]
+            tables_mut(&mut session.app),
+            &session.matching,
+            HeldFace::new(at, id),
+        );
+        if let Some(place) = session.faces.get_mut(at) {
+            place.told.departed = true;
+        }
+        true
+    }
+
+    /// Let go of the place at `at` of `session`, with its set, when it is a departed face's owed
+    /// nothing (`registry::place_is_spent`).
+    #[cfg(any(feature = "connectivity", feature = "liveliness"))]
+    pub(super) fn let_go_if_spent(&mut self, session: &mut SessionState<FaceRec<C, L>>, at: usize) {
+        let spent = session.faces.face(at).is_some()
+            && session.faces.get(at).is_some_and(registry::place_is_spent);
+        if spent {
+            self.transport.links.drop_face(&mut session.faces, at);
+            session.faces.let_go(at);
+        }
+    }
+
+    /// Let go of each departed face's place of `session` its lost link's tokens were all
+    /// retracted from, where it is owed nothing else: what a retraction that handed the last of a
+    /// face's tokens leaves.
+    #[cfg(feature = "liveliness")]
+    pub(super) fn let_go_retracted(&mut self, session: &mut SessionState<FaceRec<C, L>>) {
+        for at in 1..session.faces.places() {
+            self.let_go_if_spent(session, at);
+        }
     }
 }
 

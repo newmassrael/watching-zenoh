@@ -951,6 +951,10 @@ pub enum PublishError {
     /// skips: read so, the put would be answered as sent and never reach the peer. Under upstream's
     /// behaviour the session closes instead, and this is never answered.
     Expired,
+    /// The session's owner asks its sends to try for room and the Push's link had none now
+    /// ([`SendWireError::NoRoom`]). No wire bytes were emitted and nothing was counted as a drop;
+    /// the publication is its caller's to send again once the link has room.
+    NoRoom,
 }
 
 impl core::fmt::Display for PublishError {
@@ -1011,6 +1015,11 @@ impl core::fmt::Display for PublishError {
                 "PublishError: the link took nothing within the deadline and the \
                  session was kept; the Push was dropped"
             ),
+            PublishError::NoRoom => write!(
+                f,
+                "PublishError: the session tries for room and the link had none \
+                 now; the Push was not emitted"
+            ),
         }
     }
 }
@@ -1048,6 +1057,7 @@ impl From<SendWireError> for PublishError {
             },
             SendWireError::HeldConduit => PublishError::HeldConduit,
             SendWireError::Expired => PublishError::Expired,
+            SendWireError::NoRoom => PublishError::NoRoom,
         }
     }
 }
@@ -1310,6 +1320,21 @@ mod plain_put_tests {
             PublishError::from(SendWireError::Expired),
             PublishError::from(SendWireError::TransportUnavailable),
             "CONTROL: a link that is down keeps its own answer"
+        );
+    }
+
+    /// A send a session that tries for room found none for is a publish and a declaration that
+    /// found none, each still its caller's, not a refusal of another kind. Turned red by an arm of
+    /// either projection that maps it elsewhere.
+    #[test]
+    fn a_send_that_found_no_room_is_a_publish_and_a_declaration_that_found_none() {
+        assert_eq!(
+            PublishError::from(SendWireError::NoRoom),
+            PublishError::NoRoom
+        );
+        assert_eq!(
+            crate::send_declare_error::SendDeclareError::from(SendWireError::NoRoom),
+            crate::send_declare_error::SendDeclareError::NoRoom
         );
     }
 

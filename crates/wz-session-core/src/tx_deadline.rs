@@ -221,6 +221,24 @@ impl PushDeadline {
         }
     }
 
+    /// The deadline of a sender that spent the message's wait before it sent, with nothing of the
+    /// session held: every ask for room is made with a wait of zero, and one that finds none is
+    /// the message's congestion past its wait, a drop or a blocking message's expiry, as an
+    /// ordinary deadline's is once spent. Unlike [`Self::probe`] it sends a chain of fragments.
+    #[cfg(feature = "tx-probe")]
+    pub fn spent(droppable: bool) -> Self {
+        Self {
+            droppable,
+            left_us: 0,
+            step_us: 0,
+            extend_left_us: 0,
+            window_us: None,
+            window_left_us: 0,
+            probing: false,
+            covered: false,
+        }
+    }
+
     /// How long the next ask may wait: what is left of the total wait, and, under the
     /// `tx-no-progress-deadline` policy, no more than what is left of the window.
     fn wait_us(&self) -> u64 {
@@ -524,6 +542,20 @@ mod tests {
         let mut probe = PushDeadline::probe(false);
         probe.next_fragment();
         assert_eq!(probe.ask(), RoomWait::Block { wait_us: 0 });
+    }
+
+    /// A sender that spent its wait asks without one and is no probe, so a lane with no room is
+    /// its congestion and not a message left to it. Red if it waits, or is taken for a probe.
+    #[cfg(feature = "tx-probe")]
+    #[test]
+    fn a_spent_deadline_asks_without_a_wait_and_is_no_probe() {
+        let mut block = PushDeadline::spent(false);
+        assert!(!block.is_probe());
+        block.next_fragment();
+        assert_eq!(block.ask(), RoomWait::Block { wait_us: 0 });
+        let mut drop = PushDeadline::spent(true);
+        drop.next_fragment();
+        assert_eq!(drop.ask(), RoomWait::Drop { wait_us: 0 });
     }
 
     /// The default is upstream's: an expired blocking message closes the session.

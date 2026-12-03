@@ -129,6 +129,14 @@ pub enum SendDeclareError {
     /// Variant ordering: appended at end, per the note on
     /// [`Self::FeatureDisabled`].
     HeldConduit,
+    /// Declare-plane projection of
+    /// [`SendWireError::NoRoom`](crate::send_wire_error::SendWireError::NoRoom): the session's
+    /// owner asks its sends to try for room and the link had none now. Nothing was emitted or
+    /// cached; the caller declares again once the link has room.
+    ///
+    /// Variant ordering: appended at end, per the note on
+    /// [`Self::FeatureDisabled`].
+    NoRoom,
 }
 
 impl fmt::Display for SendDeclareError {
@@ -194,6 +202,11 @@ impl fmt::Display for SendDeclareError {
                  droppable message and the queue profile drops it at once — \
                  no bytes emitted and nothing cached",
             ),
+            Self::NoRoom => f.write_str(
+                "send_declare: the session tries for room and the link had \
+                 none now — no bytes emitted and nothing cached; re-declare \
+                 once the link has room",
+            ),
         }
     }
 }
@@ -239,6 +252,7 @@ impl From<crate::send_wire_error::SendWireError> for SendDeclareError {
             // A declaration the link did not take within its deadline is one the transport did
             // not take now: a replay paces it and tries again, as it does a link that is down.
             W::Expired => Self::TransportUnavailable,
+            W::NoRoom => Self::NoRoom,
         }
     }
 }

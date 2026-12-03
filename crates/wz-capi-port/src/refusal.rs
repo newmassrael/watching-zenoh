@@ -48,6 +48,10 @@ pub enum Refusal {
     /// is outside the image's closed key set, or the image declares no entity of that kind on it.
     /// Nothing of the entity was declared or told.
     KeyNotDeclared(wz_session_core::key_gate::Refusal),
+    /// A get reached more groups than its row counts the members' Finals of: the bound of groups
+    /// a session joins at once (the cooperative engine's `GROUP_FACES`), past which no group is
+    /// asked.
+    GroupsPastBound,
 }
 
 impl From<StatementNotHonoured> for Refusal {
@@ -96,6 +100,7 @@ impl core::fmt::Display for Refusal {
                 "the image declares no entity of this kind on the key"
             }
             Self::KeyNotDeclared(_) => "the key is outside the image's key set",
+            Self::GroupsPastBound => "the get reached more groups than the session joins at once",
         })
     }
 }
@@ -122,6 +127,7 @@ mod tests {
             Refusal::KeyHoldsFull,
             Refusal::NoRoom,
             Refusal::Unavailable,
+            Refusal::GroupsPastBound,
         ];
         let texts: Vec<_> = all.iter().map(ToString::to_string).collect();
         for (at, text) in texts.iter().enumerate() {

@@ -2181,6 +2181,7 @@ impl RowCallbacks for CoreRows {
     type LivelinessPresence = wz_session_core::session_tables::Present;
     type FilterPresence = wz_session_core::session_tables::Present;
     type GetPresence = wz_session_core::session_tables::Present;
+    type GetLegs = wz_session_core::get_legs::OwedLegs<0, 0>;
 }
 
 /// The declarations an entry the registry records names, each once: the one its key is named by,
@@ -7417,6 +7418,22 @@ impl SharedSession {
     pub fn now_ms(&self) -> u64 {
         use wz_runtime_core::TimeSource as _;
         self.clock.now_monotonic_ms()
+    }
+
+    /// How this session walks a side subscription's deliveries through the column its route names.
+    #[cfg(feature = "advanced")]
+    pub(crate) fn router(&self) -> crate::column::Router {
+        /// The session at `engine`'s clock.
+        ///
+        /// # Safety
+        /// `engine` is a session that stands.
+        unsafe fn now_of(engine: *const ()) -> u64 {
+            // SAFETY: the caller's.
+            unsafe { &*engine.cast::<SharedSession>() }.now_ms()
+        }
+        // SAFETY: the session's clock is read from any thread, and a row's callback is called only
+        // while the session that holds the row stands.
+        unsafe { crate::column::Router::new(core::ptr::from_ref(self).cast(), now_of) }
     }
 
     /// Run `tick` every `period_ms` in a task of the `net` runtime, on the session's clock, until

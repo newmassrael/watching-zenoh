@@ -919,30 +919,6 @@ impl SessionEngine for RouterState {
         }
     }
 
-    // The column held by the side subscription's callback too, of either kind, let go of with it
-    // after its last call.
-    #[cfg(feature = "advanced")]
-    fn tie_to_column(&self, row: EntityRow, column_row: EntityRow) -> Result<(), Refusal> {
-        let id = row.as_id().ok_or(Refusal::NotBuilt)?;
-        let tied = crate::column::tie(core::ptr::from_ref(self).cast(), column_row, |held| {
-            self.engine
-                .subscriptions
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .get(&id)
-                .is_some_and(|subscribed| match &subscribed.held {
-                    Held::Plain(_, release) | Held::Liveliness(_, release) => {
-                        release.keep_until_let_go(held)
-                    }
-                })
-        });
-        if tied {
-            Ok(())
-        } else {
-            Err(Refusal::NotBuilt)
-        }
-    }
-
     #[cfg(feature = "advanced")]
     fn walk_column(&self, row: EntityRow, entry: wz_capi_port::column::Entry<'_>) {
         crate::column::walk(core::ptr::from_ref(self).cast(), row, entry, || {
@@ -1100,6 +1076,22 @@ impl RouterState {
 /// The program's entities on the node, one body for each kind, which the port's one declaration
 /// ([`SessionEngine::declare_entity_on_wire`]) picks by the kind its order names.
 impl RouterState {
+    /// How the node walks a side subscription's deliveries through the column its route names.
+    #[cfg(feature = "advanced")]
+    fn router(&self) -> crate::column::Router {
+        /// The node at `engine`'s clock.
+        ///
+        /// # Safety
+        /// `engine` is a node that stands.
+        unsafe fn now_of(engine: *const ()) -> u64 {
+            // SAFETY: the caller's.
+            SessionEngine::now_ms(unsafe { &*engine.cast::<RouterState>() })
+        }
+        // SAFETY: the node's clock is read from any thread, and a row's callback is called only
+        // while the node that holds the row stands.
+        unsafe { crate::column::Router::new(core::ptr::from_ref(self).cast(), now_of) }
+    }
+
     /// A subscriber of the program's, hosted on the node's one data plane.
     fn declare_subscription(
         &self,
@@ -1110,6 +1102,8 @@ impl RouterState {
         // The id first, so a session with none left hosts nothing.
         let id = self.engine.entity_id().ok_or(Refusal::NoEntityId)?;
         let deliveries = self.engine.deliveries;
+        #[cfg(feature = "advanced")]
+        let sink = self.router().subscriber_sink(sink);
         let (sink, release) = Released::new(sink, deliveries);
         // One callback for the node's one data plane, where a registry mints one for each face.
         let host = self.forwarder.host_subscriber_from(
@@ -1260,6 +1254,8 @@ impl RouterState {
         // The id first, so a session with none left subscribes nothing.
         let id = self.engine.entity_id().ok_or(Refusal::NoEntityId)?;
         let deliveries = self.engine.deliveries;
+        #[cfg(feature = "advanced")]
+        let sink = self.router().liveliness_sink(sink);
         let (sink, release) = Released::new(sink, deliveries);
         let face = self.liveliness.subscribe(
             keyexpr,

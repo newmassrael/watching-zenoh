@@ -11,6 +11,7 @@
 //! which is what a source's retention is measured in.
 
 use alloc::collections::BTreeMap;
+#[cfg(any(test, feature = "callback-outlet", not(feature = "engine-host")))]
 use alloc::sync::Weak;
 use core::ffi::c_void;
 #[cfg(feature = "advanced-recovery")]
@@ -308,7 +309,7 @@ impl OnSample {
 
     /// A callback that hands nothing on: what a machine its host walks holds, the host handing
     /// its samples on itself.
-    #[cfg(feature = "engine-host")]
+    #[cfg(all(feature = "engine-host", any(test, feature = "callback-outlet")))]
     pub(crate) fn none() -> Self {
         /// Hands nothing on.
         unsafe fn nothing(_context: *mut c_void, _sample: Delivery<'_>) {}
@@ -391,7 +392,8 @@ pub struct SampleMissListener {
 
 /// What a listener reaches its subscriber's state through.
 enum StatesRef {
-    /// The state's lock, held weakly.
+    /// The state's lock, held weakly, of a machine that holds its listeners itself.
+    #[cfg(any(test, feature = "callback-outlet", not(feature = "engine-host")))]
     Weak(Weak<dyn StateCell>),
     /// A host's own weak count of its subscriber ([`SampleMissListener::lent`]).
     Lent {
@@ -409,6 +411,7 @@ unsafe impl Sync for SampleMissListener {}
 
 impl SampleMissListener {
     /// The listener registered as `id` in the state `statesref` names.
+    #[cfg(any(test, feature = "callback-outlet", not(feature = "engine-host")))]
     pub fn new(id: usize, statesref: Weak<impl StateCell + 'static>) -> Self {
         Self {
             id,
@@ -460,6 +463,7 @@ impl SampleMissListener {
         // `Drop` below try again.
         self.undeclare_on_drop = false;
         match &self.statesref {
+            #[cfg(any(test, feature = "callback-outlet", not(feature = "engine-host")))]
             StatesRef::Weak(statesref) => {
                 if let Some(cell) = statesref.upgrade() {
                     lock_state(cell.state_cell())
@@ -482,12 +486,15 @@ impl Drop for SampleMissListener {
         if self.undeclare_on_drop {
             self.undeclare_impl();
         }
-        if let StatesRef::Lent {
-            context, let_go, ..
-        } = self.statesref
-        {
-            // SAFETY: `Self::lent`'s: the count is let go of once, here, after its last use.
-            unsafe { let_go(context) };
+        match self.statesref {
+            StatesRef::Lent {
+                context, let_go, ..
+            } => {
+                // SAFETY: `Self::lent`'s: the count is let go of once, here, after its last use.
+                unsafe { let_go(context) };
+            }
+            #[cfg(any(test, feature = "callback-outlet", not(feature = "engine-host")))]
+            StatesRef::Weak(_) => {}
         }
     }
 }
@@ -927,6 +934,7 @@ const _: () = assert!(
 
 #[cfg(feature = "advanced-recovery")]
 impl PendingSpan {
+    #[cfg(any(test, feature = "callback-outlet", not(feature = "engine-host")))]
     const fn empty() -> Self {
         Self([0; INLINE_SPAN_BYTES])
     }
@@ -1468,13 +1476,28 @@ struct Outlet<'a> {
     /// What the ring does with a sample it has no room for.
     #[cfg(feature = "advanced-recovery")]
     overflow: Overflow,
+    #[cfg(any(test, feature = "callback-outlet", not(feature = "engine-host")))]
     on_sample: &'a mut OnSample,
+    #[cfg(any(test, feature = "callback-outlet", not(feature = "engine-host")))]
     miss_handlers: &'a mut MissHandlers,
     /// The samples lost that no miss listener is told of, outside a host's walk.
     #[cfg(feature = "advanced-history")]
     lost: &'a mut u64,
     #[cfg(feature = "engine-host")]
     stage: Option<Stage<'a>>,
+    /// Where a hole is told outside a walk in a build whose machine holds no listeners of its own:
+    /// nowhere, as no machine of it is reached but by its column's walks.
+    #[cfg(not(any(test, feature = "callback-outlet", not(feature = "engine-host"))))]
+    quiet: Quiet,
+}
+
+/// A report that tells no one ([`Outlet::report`]).
+#[cfg(not(any(test, feature = "callback-outlet", not(feature = "engine-host"))))]
+struct Quiet;
+
+#[cfg(not(any(test, feature = "callback-outlet", not(feature = "engine-host"))))]
+impl Report for Quiet {
+    fn fire(&mut self, _miss: Miss) {}
 }
 
 impl Outlet<'_> {
@@ -1512,8 +1535,10 @@ impl Outlet<'_> {
             } else {
                 stage.lose(source, 1);
             }
+            #[cfg(any(test, feature = "callback-outlet"))]
             return;
         }
+        #[cfg(any(test, feature = "callback-outlet", not(feature = "engine-host")))]
         self.on_sample.call(sample);
     }
 
@@ -1530,10 +1555,15 @@ impl Outlet<'_> {
 
     /// Where a hole is told: the miss listeners, or the walk's staging.
     fn report(&mut self) -> &mut dyn Report {
-        #[cfg(feature = "engine-host")]
+        #[cfg(all(feature = "engine-host", any(test, feature = "callback-outlet")))]
         match self.stage.as_mut() {
             Some(stage) => stage,
             None => &mut *self.miss_handlers,
+        }
+        #[cfg(all(feature = "engine-host", not(any(test, feature = "callback-outlet"))))]
+        match self.stage.as_mut() {
+            Some(stage) => stage,
+            None => &mut self.quiet,
         }
         #[cfg(not(feature = "engine-host"))]
         {
@@ -1585,6 +1615,7 @@ impl Outlet<'_> {
                 }
                 return;
             }
+            #[cfg(any(test, feature = "callback-outlet", not(feature = "engine-host")))]
             if let Some(view) = ring.view_at(at) {
                 self.on_sample.call(Delivery::Lent(&view));
             }
@@ -1620,6 +1651,7 @@ impl Outlet<'_> {
                 }
                 continue;
             }
+            #[cfg(any(test, feature = "callback-outlet", not(feature = "engine-host")))]
             if let Some(view) = ring.view_at(at) {
                 if goes(key, view.timestamp(), &mut *self.miss_handlers) {
                     self.on_sample.call(Delivery::Lent(&view));
@@ -1646,6 +1678,43 @@ pub struct RecoveryRequest {
     pub from_sn: u32,
     /// The last one, when the request is bounded.
     pub to_sn: Option<u32>,
+}
+
+/// Each source of `sources` with no get in flight marked as asked, and the get that asks it for
+/// what followed its last delivered sample handed to `each` ([`State::periodic_requests`]).
+#[cfg(feature = "advanced-recovery")]
+fn each_periodic(
+    sources: &mut Sources<SourceKey, SourceRow>,
+    mut each: impl FnMut(RecoveryRequest),
+) {
+    for (tag, key, row) in sources.iter_mut() {
+        let (SourceKey::Sequenced(source), SourceRow::Sequenced(state)) = (key, row) else {
+            continue;
+        };
+        if let Some(request) = periodic_request(tag, *source, state) {
+            each(request);
+        }
+    }
+}
+
+/// The periodic get of the sequenced source `source`, whose row is `state` at `tag`, the source
+/// marked as asked; `None` while a get of it is in flight.
+#[cfg(feature = "advanced-recovery")]
+fn periodic_request(
+    tag: SourceTag,
+    source: EntityGlobalId,
+    state: &mut SourceState,
+) -> Option<RecoveryRequest> {
+    if state.pending_queries != 0 {
+        return None;
+    }
+    state.pending_queries += 1;
+    Some(RecoveryRequest {
+        source,
+        tag,
+        from_sn: state.last_delivered.map(|s| s.wrapping_add(1)).unwrap_or(0),
+        to_sn: None,
+    })
 }
 
 /// A sample the machine is handed or hands on: a live one read where the session lent it, or
@@ -1784,8 +1853,11 @@ pub struct State {
     /// walk alone ([`Self::walk`]); none outside one, where the machine calls its callbacks.
     #[cfg(feature = "engine-host")]
     stage: Option<(NonNull<dyn Staged>, *const ())>,
+    /// The sample callback a machine walked with no engine's column delivers to.
+    #[cfg(any(test, feature = "callback-outlet", not(feature = "engine-host")))]
     on_sample: OnSample,
     /// R2814 — every declared sample-miss listener; see [`MissHandlers`].
+    #[cfg(any(test, feature = "callback-outlet", not(feature = "engine-host")))]
     miss_handlers: MissHandlers,
     /// The samples lost that no miss listener is told of outside a host's walk
     /// ([`Self::unattributed_losses`]).
@@ -1844,6 +1916,7 @@ impl State {
     /// A machine that delivers to `on_sample` and reports holes to `miss_handlers`, with
     /// forward gaps reported and delivered past (the plain subscriber) and no history get in
     /// flight. [`Self::with_retransmission`] and [`Self::with_history`] configure the rest.
+    #[cfg(any(test, feature = "callback-outlet", not(feature = "engine-host")))]
     pub fn new(
         on_sample: Box<dyn FnMut(Delivery<'_>) + Send>,
         miss_handlers: MissHandlers,
@@ -1852,6 +1925,7 @@ impl State {
     }
 
     /// [`Self::new`] over a sample callback in either of its forms.
+    #[cfg(any(test, feature = "callback-outlet", not(feature = "engine-host")))]
     pub fn delivering_to(on_sample: OnSample, miss_handlers: MissHandlers) -> Self {
         #[cfg(feature = "advanced-recovery")]
         let mut span = Box::new(PendingSpan::empty());
@@ -1916,8 +1990,6 @@ impl State {
     pub(crate) unsafe fn write_in(
         place: &mut core::mem::MaybeUninit<Self>,
         hold_back: HoldBack,
-        on_sample: OnSample,
-        miss_handlers: MissHandlers,
         retransmission: bool,
         global_pending_queries: usize,
         max_history_depth: usize,
@@ -1938,8 +2010,10 @@ impl State {
             core::ptr::addr_of_mut!((*at).overflow).write(hold_back.overflow);
             core::ptr::addr_of_mut!((*at).staging).write(Staging::over(&carved));
             core::ptr::addr_of_mut!((*at).stage).write(None);
-            core::ptr::addr_of_mut!((*at).on_sample).write(on_sample);
-            core::ptr::addr_of_mut!((*at).miss_handlers).write(miss_handlers);
+            #[cfg(any(test, feature = "callback-outlet", not(feature = "engine-host")))]
+            core::ptr::addr_of_mut!((*at).on_sample).write(OnSample::none());
+            #[cfg(any(test, feature = "callback-outlet", not(feature = "engine-host")))]
+            core::ptr::addr_of_mut!((*at).miss_handlers).write(MissHandlers::default());
             core::ptr::addr_of_mut!((*at).lost).write(0);
             core::ptr::addr_of_mut!((*at).retransmission).write(retransmission);
             core::ptr::addr_of_mut!((*at).global_pending_queries).write(global_pending_queries);
@@ -1955,8 +2029,10 @@ impl State {
                 overflow: _,
                 staging: _,
                 stage: _,
-                on_sample: _,
-                miss_handlers: _,
+                #[cfg(any(test, feature = "callback-outlet", not(feature = "engine-host")))]
+                    on_sample: _,
+                #[cfg(any(test, feature = "callback-outlet", not(feature = "engine-host")))]
+                    miss_handlers: _,
                 lost: _,
                 retransmission: _,
                 global_pending_queries: _,
@@ -1983,6 +2059,7 @@ impl State {
     }
 
     /// The listener registry, for declaring and retracting a listener.
+    #[cfg(any(test, feature = "callback-outlet", not(feature = "engine-host")))]
     pub fn miss_handlers(&mut self) -> &mut MissHandlers {
         &mut self.miss_handlers
     }
@@ -2000,7 +2077,9 @@ impl State {
         handed: usize,
         step: impl FnOnce(&mut Self),
     ) {
-        self.let_go_handed(handed);
+        if handed != 0 {
+            self.let_go_handed(handed);
+        }
         self.stage = Some((erase(staged), entry));
         step(self);
         self.stage = None;
@@ -2117,7 +2196,9 @@ impl State {
                 ring: unsafe { RecordRing::over_raw(self.pending) },
                 #[cfg(feature = "advanced-recovery")]
                 overflow: self.overflow,
+                #[cfg(any(test, feature = "callback-outlet", not(feature = "engine-host")))]
                 on_sample: &mut self.on_sample,
+                #[cfg(any(test, feature = "callback-outlet", not(feature = "engine-host")))]
                 miss_handlers: &mut self.miss_handlers,
                 #[cfg(feature = "advanced-history")]
                 lost: &mut self.lost,
@@ -2129,6 +2210,8 @@ impl State {
                     entry,
                     staging: &mut self.staging,
                 }),
+                #[cfg(not(any(test, feature = "callback-outlet", not(feature = "engine-host"))))]
+                quiet: Quiet,
             },
         )
     }
@@ -2750,7 +2833,7 @@ impl State {
         }
     }
 
-    /// R311y83 — the periodic trigger: collect a `_sn=last+1..` recovery
+    /// R311y83 — the periodic trigger: hand `each` a `_sn=last+1..` recovery
     /// request for every sequenced source with no GET in flight. Re-asking past
     /// `last_delivered` catches a lost LAST sample that no later live sample
     /// would trigger sample-driven recovery for (zenoh `PeriodicQuery::run`,
@@ -2768,26 +2851,53 @@ impl State {
     /// upstream issues overlapping GETs while wz issues at most one. wz is the
     /// more conservative of the two and no leg in the cross-impl corpus witnesses
     /// the difference; removing this gate reds nothing today.
-    pub fn periodic_requests(&mut self) -> Vec<RecoveryRequest> {
-        if !self.retransmission {
-            return Vec::new();
+    ///
+    /// The requests are handed one at a time, so the machine holds no list of
+    /// them: a caller that issues them outside its lock of the state keeps them
+    /// itself until it lets the lock go.
+    pub fn periodic_requests(&mut self, each: impl FnMut(RecoveryRequest)) {
+        if self.retransmission {
+            each_periodic(&mut self.sources, each);
         }
-        let mut requests = Vec::new();
-        for (tag, key, row) in self.sources.iter_mut() {
+    }
+
+    /// Stage, as [`Self::periodic_requests`] asks them, each source's periodic get, made into the
+    /// engine's ask by `ask_of`: a walk's, which holds no list of its own.
+    #[cfg(feature = "engine-host")]
+    pub(crate) fn stage_periodic(
+        &mut self,
+        ask_of: impl Fn(RecoveryRequest) -> wz_capi_port::column::Ask,
+    ) {
+        if !self.retransmission {
+            return;
+        }
+        #[cfg(feature = "advanced-history")]
+        let history_pending = self.global_pending_queries != 0;
+        let (sources, mut out) = self.parts();
+        for (tag, key, row) in sources.iter_mut() {
             let (SourceKey::Sequenced(source), SourceRow::Sequenced(state)) = (key, row) else {
                 continue;
             };
-            if state.pending_queries == 0 {
-                state.pending_queries += 1;
-                requests.push(RecoveryRequest {
-                    source: *source,
-                    tag,
-                    from_sn: state.last_delivered.map(|s| s.wrapping_add(1)).unwrap_or(0),
-                    to_sn: None,
-                });
+            let Some(request) = periodic_request(tag, *source, state) else {
+                continue;
+            };
+            if out
+                .stage
+                .as_mut()
+                .is_some_and(|stage| stage.ask(ask_of(request)))
+            {
+                continue;
+            }
+            // Past the gets the machine keeps for an engine that owes them, the get ends unasked,
+            // as one the engine refuses ends (`Self::finish_recovery`).
+            state.pending_queries = state.pending_queries.saturating_sub(1);
+            let may_flush = state.pending_queries == 0;
+            #[cfg(feature = "advanced-history")]
+            let may_flush = may_flush && !history_pending;
+            if may_flush {
+                flush_sequenced(state, *source, &mut out);
             }
         }
-        requests
     }
 
     /// R311y84 — the heartbeat trigger: a beacon reporting the publisher's last

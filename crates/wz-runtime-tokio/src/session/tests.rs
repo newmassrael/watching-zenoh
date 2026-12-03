@@ -13262,22 +13262,24 @@ fn spend_interest_ids(session: &TokioSession) {
         .store(u64::from(u32::MAX) + 1, Ordering::Relaxed);
 }
 
-/// An interest id is a `u32` on the wire, so a session hands out `u32::MAX`
-/// and then refuses the liveliness subscriber, with no slot and nothing
-/// emitted, rather than wrap onto an id a standing Interest may hold.
-/// CONTROL: the last id is handed out.
+/// A session's Interest ids end below the ids its liveliness snapshots take
+/// (`SNAPSHOT_INTERESTS`), so it hands out the last id below them and then
+/// refuses the liveliness subscriber, with no slot and nothing emitted,
+/// rather than take a snapshot's id or wrap onto one a standing Interest may
+/// hold. CONTROL: the last id is handed out.
 #[cfg(feature = "liveliness-subscriber")]
 #[test]
 fn declare_liveliness_subscriber_is_refused_once_every_interest_id_is_spent() {
+    let last_id = wz_session_core::wire_id::SNAPSHOT_INTERESTS - 1;
     let (session, driver) = build_session();
     session
         .actions()
         .next_outbound_interest_id
-        .store(u64::from(u32::MAX), Ordering::Relaxed);
+        .store(u64::from(last_id), Ordering::Relaxed);
     let last = session
         .declare_liveliness_subscriber("live/last", LivelinessSubscriberOptions::default(), |_| {})
         .expect("CONTROL: the last id is free");
-    assert_eq!(last.interest_id(), u64::from(u32::MAX));
+    assert_eq!(last.interest_id(), u64::from(last_id));
     let frames = driver.frame_count();
     let refused = session.declare_liveliness_subscriber(
         "live/past",
@@ -16042,7 +16044,7 @@ fn group_membership(
     let list: Vec<MulticastMember> = (1..=members)
         .map(|i| MulticastMember {
             peer: MulticastPeerId::from_wire(&[i]),
-            whatami: Some(wz_session_core::WhatAmI::Peer),
+            whatami: wz_session_core::WhatAmI::Peer,
             locator: std::net::SocketAddr::from(([10, 0, 0, i], 7447)),
         })
         .collect();
