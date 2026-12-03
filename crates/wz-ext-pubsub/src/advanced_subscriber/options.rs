@@ -268,9 +268,9 @@ pub struct AdvancedSubscriberOptions {
     #[cfg(feature = "advanced-recovery")]
     pub periodic_queries: Option<Duration>,
     /// How a host on an engine's port runs the periodic gets: one job over every source from the
-    /// declaration (default), or one job for each sequenced source from when it is first met,
-    /// zenoh-pico's. The tokio runtime's subscriber runs one task from the declaration whatever
-    /// this says.
+    /// declaration (default, wz's), or one job for each sequenced source from when it is first
+    /// met, both upstreams', under [`Self::contract`]'s rules. The tokio runtime's subscriber runs
+    /// one task from the declaration whatever this says.
     #[cfg(feature = "advanced-recovery")]
     pub periodic_jobs: PeriodicJobs,
     /// Make this subscriber DETECTABLE: declare a liveliness token on
@@ -293,8 +293,9 @@ pub struct AdvancedSubscriberOptions {
     /// runtime session does; see [`DeclarationForms`].
     pub forms: Option<FormsHandle>,
     /// Which upstream's rules the subscriber follows where zenoh and zenoh-pico differ: the text
-    /// of a zid in the `@adv` keys it writes, and how it reads a publisher's. zenoh's by default;
-    /// the zenoh-pico ABI hands zenoh-pico's.
+    /// of a zid in the `@adv` keys it writes, how it reads a publisher's, what a beacon asks and
+    /// when a source's periodic job starts and asks. zenoh's by default; the zenoh-pico ABI hands
+    /// zenoh-pico's.
     pub contract: AdvancedContract,
 }
 
@@ -750,12 +751,15 @@ pub enum PeriodicJobs {
     #[default]
     AtDeclare,
     /// One job for each sequenced source, started when the source is first met by a live sample
-    /// or its publisher's token, or at the end of the history get for a source met while it was
-    /// out, as zenoh-pico spawns them
+    /// or its publisher's token. Under zenoh-pico's contract a source met while the history get
+    /// is out has its job at the history get's end, and a period asks nothing while that get or
+    /// the source's own is out
     /// (`vendor/zenoh-pico/src/api/advanced_subscriber.c` @
-    /// `static z_result_t __unsafe_ze_advanced_subscriber_spawn_periodic_query(`). A job the
-    /// engine refuses leaves its source with no periodic gets and the declaration standing, as
-    /// zenoh-pico ignores a refused spawn.
+    /// `static z_result_t __unsafe_ze_advanced_subscriber_spawn_periodic_query(`); under zenoh's
+    /// the job starts the history get out or not, starts again at the history get's end, and
+    /// every period asks (`zenoh-ext/src/advanced_subscriber.rs` @ `fn spawn_periodic_queries(`).
+    /// A job the engine refuses leaves its source with no periodic gets and the declaration
+    /// standing, as zenoh-pico ignores a refused spawn.
     PerSource,
 }
 

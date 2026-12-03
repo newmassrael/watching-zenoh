@@ -1061,8 +1061,8 @@ struct Outlet<'a> {
     #[cfg(feature = "engine-host")]
     stage: Option<Stage<'a>>,
     /// Whether a source's periodic job may be asked for now: the machine runs one per sequenced
-    /// source (`State::source_jobs`) and no history get is out, as zenoh-pico starts none while
-    /// one is.
+    /// source (`State::source_jobs`), and under zenoh-pico's contract no history get is out, as
+    /// zenoh-pico starts none while one is; zenoh starts it the history get out or not.
     #[cfg(feature = "engine-host")]
     source_jobs: bool,
     /// Where a hole is told outside a walk in a build whose machine holds no listeners of its own:
@@ -1096,6 +1096,24 @@ impl Outlet<'_> {
             .stage
             .as_mut()
             .is_some_and(|stage| stage.out(ColumnOut::Job(JobOut::Start(tag.word()))));
+    }
+
+    /// Ask for the periodic job of the sequenced source `state` whose row `tag` names again,
+    /// whether it has one or not, where the machine runs one per source: zenoh's history end
+    /// spawns each source's job anew, the one it had dropped
+    /// (`zenoh-ext/src/advanced_subscriber.rs` @
+    /// `spawn_periodic_queries(&self.statesref, states.period, *source_id);`). A start the walk's
+    /// staging could not keep leaves the job the source had running.
+    #[cfg(feature = "engine-host")]
+    fn restart_job(&mut self, state: &mut SourceState, tag: SourceTag) {
+        if !self.source_jobs {
+            return;
+        }
+        let staged = self
+            .stage
+            .as_mut()
+            .is_some_and(|stage| stage.out(ColumnOut::Job(JobOut::Start(tag.word()))));
+        state.job |= staged;
     }
 
     /// Ask that the periodic job of the source `tag` named stops: the source was let go of.
@@ -1272,22 +1290,23 @@ fn each_periodic(
 ) {
     for (tag, key, row) in sources.iter_mut() {
         if let (SourceKey::Sequenced(source), SourceRow::Sequenced(state)) = (key, row) {
-            ask_periodic(*source, tag, state, &mut each);
+            ask_periodic(*source, tag, state, true, &mut each);
         }
     }
 }
 
 /// The sequenced source `source`, whose row `tag` names and whose state is `state`, marked as
-/// asked when it has no get in flight, and the get that asks it for what followed its last
-/// delivered sample handed to `ask`, which answers whether the get goes out.
+/// asked, and the get that asks it for what followed its last delivered sample handed to `ask`,
+/// which answers whether the get goes out; with `waits`, none while a get of it is in flight.
 #[cfg(feature = "advanced-recovery")]
 fn ask_periodic(
     source: EntityGlobalId,
     tag: SourceTag,
     state: &mut SourceState,
+    waits: bool,
     ask: impl FnOnce(RecoveryRequest) -> bool,
 ) {
-    if state.pending_queries != 0 {
+    if waits && state.pending_queries != 0 {
         return;
     }
     state.pending_queries += 1;
@@ -1828,7 +1847,9 @@ impl State {
                     staging: &mut self.staging,
                 }),
                 #[cfg(feature = "engine-host")]
-                source_jobs: self.source_jobs && self.global_pending_queries == 0,
+                source_jobs: self.source_jobs
+                    && (self.contract == AdvancedContract::Zenoh
+                        || self.global_pending_queries == 0),
                 #[cfg(not(any(test, feature = "callback-outlet", not(feature = "engine-host"))))]
                 quiet: Quiet,
             },
@@ -2350,6 +2371,8 @@ impl State {
         if self.global_pending_queries != 0 {
             return;
         }
+        #[cfg(feature = "engine-host")]
+        let contract = self.contract;
         let (sources, mut out) = self.parts();
         // The sequenced sources first, then the timestamped ones, as upstream's handler drains
         // its two maps.
@@ -2361,9 +2384,13 @@ impl State {
                 // Each source met while the history was out asks for its periodic job now, as
                 // zenoh-pico's history end spawns the job of each source that has none
                 // (`vendor/zenoh-pico/src/api/advanced_subscriber.c` @
-                // `if (_z_fut_handle_is_null(sequenced_state->_periodic_query_handle)) {`).
+                // `if (_z_fut_handle_is_null(sequenced_state->_periodic_query_handle)) {`);
+                // zenoh's spawns every source's anew.
                 #[cfg(feature = "engine-host")]
-                out.start_job(state, tag);
+                match contract {
+                    AdvancedContract::Zenoh => out.restart_job(state, tag),
+                    AdvancedContract::ZenohPico => out.start_job(state, tag),
+                }
                 #[cfg(not(feature = "engine-host"))]
                 let _ = tag;
             }
@@ -2527,17 +2554,21 @@ impl State {
 
     /// One period of the job of the sequenced source whose row `tag` names, where the machine runs
     /// one per source (`State::source_jobs`): its get staged, made into the engine's ask by
-    /// `ask_of`, as [`Self::stage_periodic`] stages each source's, and none while the history get
-    /// is out or the source's own get is, as zenoh-pico's job waits
+    /// `ask_of`, as [`Self::stage_periodic`] stages each source's. Under zenoh-pico's contract
+    /// none while the history get is out or the source's own get is, as zenoh-pico's job waits
     /// (`vendor/zenoh-pico/src/api/advanced_subscriber.c` @
-    /// `static _z_fut_fn_result_t _ze_advanced_subscriber_periodic_query_handler(`). A tag that names
-    /// no sequenced source any more stops its job: the row was let go of or holds another kind.
+    /// `static _z_fut_fn_result_t _ze_advanced_subscriber_periodic_query_handler(`); under zenoh's
+    /// every period asks, whatever is out (`zenoh-ext/src/advanced_subscriber.rs` @
+    /// `fn periodic_query(statesref: &Arc<Mutex<State>>, source_id: EntityGlobalId) {`). A tag that
+    /// names no sequenced source any more stops its job: the row was let go of or holds another
+    /// kind.
     #[cfg(feature = "engine-host")]
     pub(crate) fn stage_source_periodic(
         &mut self,
         tag: SourceTag,
         ask_of: impl FnOnce(RecoveryRequest) -> wz_capi_port::column::Ask,
     ) {
+        let waits = self.contract == AdvancedContract::ZenohPico;
         let history_pending = self.global_pending_queries != 0;
         let (sources, mut out) = self.parts();
         let Some((SourceKey::Sequenced(source), SourceRow::Sequenced(state))) =
@@ -2546,10 +2577,10 @@ impl State {
             out.stop_job(tag);
             return;
         };
-        if history_pending {
+        if waits && history_pending {
             return;
         }
-        ask_periodic(*source, tag, state, |request| {
+        ask_periodic(*source, tag, state, waits, |request| {
             out.stage
                 .as_mut()
                 .is_some_and(|stage| stage.out(ColumnOut::Ask(ask_of(request))))

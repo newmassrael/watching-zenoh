@@ -34,6 +34,8 @@ use wz_session_core::session_zid::SessionZid;
 use wz_session_core::sink::SampleRef;
 use wz_session_core::zid_hex::zid_to_zenoh_hex;
 
+use crate::advanced_contract::AdvancedContract;
+
 use super::super::options::{
     AdvancedSubscriberOptions, EntityForm, HistoryConfig, Kept, PeriodicJobs, RecoveryConfig,
     SubscriberDetection,
@@ -1628,11 +1630,18 @@ fn a_period_given_apart_from_the_recovery_asks_each_period() {
     assert_eq!(script.gets.lock().unwrap()[0].parameters, "_sn=1..;_anyke");
 }
 
-/// The options of a subscriber that runs one periodic job for each source, as zenoh-pico does.
-fn jobs_per_source() -> AdvancedSubscriberOptions {
+/// The options of a subscriber that runs one periodic job for each source, as both upstreams do,
+/// under `contract`'s rules for when a job starts and when a period asks.
+fn jobs_per_source(contract: AdvancedContract) -> AdvancedSubscriberOptions {
     AdvancedSubscriberOptions::new()
         .with_periodic_queries(Duration::from_millis(500))
         .with_periodic_jobs(PeriodicJobs::PerSource)
+        .with_contract(contract)
+}
+
+/// The publisher's zid as zenoh-pico writes it in an `@adv` key: 32 digits.
+fn wide_publisher_hex() -> String {
+    String::from_utf8(wz_session_core::zid_hex::wide_hex(&[0x02]).to_vec()).expect("hex digits")
 }
 
 /// A subscriber of one job for each source starts none at its declaration and one for each source
@@ -1643,7 +1652,8 @@ fn jobs_per_source() -> AdvancedSubscriberOptions {
 #[test]
 fn a_subscriber_of_jobs_per_source_starts_one_for_each_source_a_live_sample_meets() {
     let script = Script::new(1);
-    let (subscriber, delivered, _misses) = recording(&script, jobs_per_source());
+    let (subscriber, delivered, _misses) =
+        recording(&script, jobs_per_source(AdvancedContract::ZenohPico));
     assert_eq!(
         script.events(),
         ["declare subscriber demo/data"],
@@ -1700,7 +1710,8 @@ fn a_subscriber_of_jobs_per_source_starts_one_for_each_source_a_live_sample_meet
 #[test]
 fn a_source_met_while_the_history_is_out_has_its_job_once_it_is_in() {
     let script = Script::new(1);
-    let options = jobs_per_source().with_history(HistoryConfig::new().max_samples(8));
+    let options = jobs_per_source(AdvancedContract::ZenohPico)
+        .with_history(HistoryConfig::new().max_samples(8));
     let (_subscriber, delivered, _misses) = recording(&script, options);
     let mut live = script.callback(0);
     live(&sample(2, 12));
@@ -1721,16 +1732,82 @@ fn a_source_met_while_the_history_is_out_has_its_job_once_it_is_in() {
     assert_eq!(script.gets.lock().unwrap()[1].parameters, "_sn=3..;_anyke");
 }
 
+/// Under zenoh's contract a source first met by a live sample while the history get is out has
+/// its job at once, and every period of it asks for what followed its last delivered sample,
+/// whatever is out: the history get and the source's own gets. Turned red by a job held back for
+/// the history, or a period that waits for a get in flight.
+#[test]
+fn a_zenoh_source_job_starts_under_the_history_and_asks_every_period() {
+    let script = Script::new(1);
+    let options =
+        jobs_per_source(AdvancedContract::Zenoh).with_history(HistoryConfig::new().max_samples(8));
+    let (_subscriber, delivered, _misses) = recording(&script, options);
+    let mut live = script.callback(0);
+    live(&sample(2, 12));
+    assert_eq!(
+        script.tickers.lock().unwrap().len(),
+        1,
+        "the job starts while the history is out"
+    );
+    assert_eq!(script.get_count(), 1, "the history get");
+    assert!(script.tick(0));
+    assert!(script.tick(0));
+    assert_eq!(
+        script.get_count(),
+        3,
+        "every period asks, the history get and the first period's own out"
+    );
+    let gets = script.gets.lock().unwrap();
+    assert_eq!(gets[1].parameters, "_sn=..;_anyke");
+    assert_eq!(gets[2].parameters, "_sn=..;_anyke");
+    drop(gets);
+    assert!(delivered.lock().unwrap().is_empty(), "held for the history");
+}
+
+/// Under zenoh's contract the history get's end starts every sequenced source's job again, the
+/// one it had stopped, so the job's period counts from the end. Turned red by a history end that
+/// leaves a running job as it was, as zenoh-pico's does.
+#[test]
+fn the_history_end_starts_every_zenoh_source_job_again() {
+    let script = Script::new(1);
+    let options =
+        jobs_per_source(AdvancedContract::Zenoh).with_history(HistoryConfig::new().max_samples(8));
+    let (_subscriber, delivered, _misses) = recording(&script, options);
+    let mut live = script.callback(0);
+    live(&sample(0, 10));
+    assert_eq!(script.tickers.lock().unwrap().len(), 1);
+    script.end_leg(0, 0);
+    assert_eq!(*delivered.lock().unwrap(), [10]);
+    assert_eq!(
+        script.tickers.lock().unwrap().len(),
+        2,
+        "the end starts the job again"
+    );
+    assert_eq!(
+        script
+            .events()
+            .iter()
+            .filter(|e| *e == "stop ticker")
+            .count(),
+        1,
+        "and stops the one it had"
+    );
+    assert!(!script.tick(0), "the first job runs no more");
+    assert!(script.tick(1));
+    assert_eq!(script.gets.lock().unwrap()[1].parameters, "_sn=1..;_anyke");
+}
+
 /// A source first met by its publisher's token has its job, and asks from no first number while
 /// nothing of it was delivered, as zenoh-pico's job asks before any delivery. Turned red by a
 /// token's source left without a job, or a first number asked of a source that has none.
 #[test]
 fn a_source_met_by_its_token_has_its_job_and_asks_from_no_number() {
     let script = Script::new(1);
-    let options = jobs_per_source().with_history(HistoryConfig::new().detect_late_publishers());
+    let options = jobs_per_source(AdvancedContract::ZenohPico)
+        .with_history(HistoryConfig::new().detect_late_publishers());
     let (_subscriber, _delivered, _misses) = recording(&script, options);
     script.end_leg(0, 0);
-    let token = format!("demo/data/@adv/pub/{}/7/_", publisher_hex());
+    let token = format!("demo/data/@adv/pub/{}/7/_", wide_publisher_hex());
     let mut sink = script.token_callback(0);
     sink(LivelinessSample {
         kind: LivelinessSampleKind::Put,
@@ -1762,7 +1839,8 @@ fn a_source_met_by_its_token_has_its_job_and_asks_from_no_number() {
 fn a_refused_source_job_leaves_the_subscriber_standing() {
     let script = Script::new(1);
     script.no_tickers.store(true, Ordering::SeqCst);
-    let (subscriber, delivered, _misses) = recording(&script, jobs_per_source());
+    let (subscriber, delivered, _misses) =
+        recording(&script, jobs_per_source(AdvancedContract::ZenohPico));
     let mut live = script.callback(0);
     live(&sample(0, 10));
     live(&sample(1, 11));
@@ -1781,7 +1859,8 @@ fn a_refused_source_job_leaves_the_subscriber_standing() {
 #[test]
 fn a_source_job_whose_row_was_taken_stops_itself() {
     let script = Script::new(1);
-    let (_subscriber, _delivered, _misses) = recording(&script, jobs_per_source());
+    let (_subscriber, _delivered, _misses) =
+        recording(&script, jobs_per_source(AdvancedContract::ZenohPico));
     let mut live = script.callback(0);
     let rows = wz_session_core::caps::MAX_ADVANCED_SOURCES;
     for eid in 0..rows {
@@ -1816,7 +1895,7 @@ fn a_source_job_whose_row_was_taken_stops_itself() {
 #[test]
 fn the_sweep_stops_the_job_of_a_source_it_lets_go_of() {
     let script = Script::new(1);
-    let options = jobs_per_source()
+    let options = jobs_per_source(AdvancedContract::ZenohPico)
         .with_recovery(RecoveryConfig::new().with_retention_period(Duration::from_secs(60)));
     let (_subscriber, _delivered, _misses) = recording(&script, options);
     assert_eq!(
@@ -1996,7 +2075,6 @@ fn an_adv_key_without_a_numbered_id_asks_nothing_in_either_arm() {
 /// under this contract, or a get key written in zenoh's text.
 #[test]
 fn a_zenoh_pico_subscriber_reads_and_asks_in_zenoh_picos_text_in_each_arm() {
-    use crate::advanced_contract::AdvancedContract;
     let script = Script::new(1);
     let options = AdvancedSubscriberOptions::new()
         .with_recovery(RecoveryConfig::new().with_heartbeat())
@@ -2792,12 +2870,14 @@ fn an_unidentified_publishers_ask_the_staging_cannot_keep_leaves_the_history_in(
 }
 
 /// A source's job whose start the walk's staging cannot keep is not taken as started: the next
-/// history end starts it, as zenoh-pico's history end spawns the job of each source that has
-/// none. Turned red by a refused start that marks the source's job as running (`start_job`).
+/// history end starts it, as each upstream's history end spawns the job of a source that has
+/// none (zenoh's spawns every source's). Turned red by a refused start that marks the source's
+/// job as running (`start_job`).
 #[test]
 fn a_source_job_the_staging_cannot_keep_is_started_at_the_next_history_end() {
     let script = Script::new(1);
-    let options = jobs_per_source().with_history(HistoryConfig::new().detect_late_publishers());
+    let options = jobs_per_source(AdvancedContract::Zenoh)
+        .with_history(HistoryConfig::new().detect_late_publishers());
     let (subscriber, _delivered, _misses) = recording(&script, options);
     script.end_leg(0, 0);
     let token = format!("demo/data/@adv/pub/{}/7/_", publisher_hex());

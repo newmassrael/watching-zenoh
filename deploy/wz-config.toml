@@ -1118,19 +1118,22 @@ help = "An advanced publisher takes a sample's sequence number after its time, s
 
 # An advanced subscriber given a period runs one periodic job from its declaration, over every
 # source it has met. On in a build that names nothing, which has had it with `advanced`, and off in
-# the zenoh-pico preset: zenoh-pico's subscriber runs one job for each sequenced source, started
-# when a live sample or its publisher's token first names it, or at the end of the history get
+# the three presets: both upstreams' subscribers run one job for each sequenced source, started
+# when a live sample or its publisher's token first names it, zenoh-pico's at the end of the
+# history get for a source met while it was out
 # (`vendor/zenoh-pico/src/api/advanced_subscriber.c` @
-# `static z_result_t __unsafe_ze_advanced_subscriber_spawn_periodic_query(`). A behaviour of the
+# `static z_result_t __unsafe_ze_advanced_subscriber_spawn_periodic_query(`), zenoh's the history
+# get out or not and again at its end, each period asking whatever is out
+# (`zenoh-ext/src/advanced_subscriber.rs` @ `fn spawn_periodic_queries(`). A behaviour of the
 # subscriber, not a door, so it implies nothing.
 [[capability]]
 id = "advanced-periodic-at-declare"
 kconfig = "WZ_CAP_ADVANCED_PERIODIC_AT_DECLARE"
 os_needs = []
-upstream_off = ["zenoh-pico"]
-abis = ["core", "pico"]
+upstream_off = ["zenoh", "zenoh-c", "zenoh-pico"]
+abis = ["core", "pico", "c"]
 implies = []
-help = "An advanced subscriber given a period runs one periodic job from its declaration, which asks every source it has met each period, a source met by a recovered sample or a beacon included, and is refused when the engine runs no periodic job. Off, it runs one job for each sequenced source, started when a live sample or its publisher's token first names it or at the end of the history get, as zenoh-pico's subscriber does; a job the engine refuses leaves that source unasked and the subscriber standing."
+help = "An advanced subscriber given a period runs one periodic job from its declaration, which asks every source it has met each period, a source met by a recovered sample or a beacon included, and is refused when the engine runs no periodic job. Off, it runs one job for each sequenced source, started when a live sample or its publisher's token first names it, under its upstream's rules: zenoh-pico's starts none while the history get is out and asks nothing while a get is out, zenoh's starts it at once, again at the history get's end, and asks every period; a job the engine refuses leaves that source unasked and the subscriber standing."
 
 # A scouting window's socket joined to the scouting group, beside its ask sockets. On in a build
 # that names nothing and off in the zenoh-pico preset: zenoh-pico's scout opens a unicast link per
