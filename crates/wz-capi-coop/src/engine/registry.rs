@@ -657,10 +657,15 @@ pub(super) type FaceTable<Rec> = wz_session_core::face_table::FaceTable<
 /// from the session's arena after its head at the open where faces come and go, taken at the first
 /// member where the tables take their memory on use. Inline, at the build's bound of every group's
 /// members, they made the table a value of tens of kilobytes that each frame of the open held
-/// while writing it.
+/// while writing it. Their chains are one for each group the plan counts (`GROUP_FACES`), held
+/// by a group's face while it has members, not one for each of the table's places: at a chain for
+/// each place, a build that admits a thousand faces carried eight kilobytes of them.
 #[cfg(feature = "group")]
-pub(super) type FacePeerRows =
-    wz_session_core::face_table::PeerRows<GROUP_PEERS, FACE_PLACES, crate::FacePolicy>;
+pub(super) type FacePeerRows = wz_session_core::face_table::PeerRows<
+    GROUP_PEERS,
+    { crate::arena::GROUP_FACES },
+    crate::FacePolicy,
+>;
 
 /// The bytes of one row of [`FacePeerRows`], which the plan counts for each it lends
 /// (`crate::arena::ArenaPart::FacePeers`).
@@ -3314,7 +3319,8 @@ mod tests {
     /// The table of faces holds its members' rows by a handle to them and not inline: the open
     /// writes the table in a frame, and rows inline at the build's bound of every group's members
     /// carried tens of kilobytes through the frames of the open, on the stack of the program that
-    /// opens the session. Turned red by member rows held inline in the table.
+    /// opens the session. Turned red by member rows held inline in the table, or by a chain of members
+    /// kept for each of the table's places rather than for each group (`FacePeerRows`).
     #[cfg(feature = "group")]
     #[test]
     fn the_face_table_holds_its_members_rows_apart() {
