@@ -13,6 +13,7 @@
 #ifndef INCLUDE_ZEXT_LINKS_H
 #define INCLUDE_ZEXT_LINKS_H
 
+#include "api.h"
 #include "errors.h"
 #include "transport.h"
 
@@ -41,8 +42,9 @@ typedef struct {
  * count; Z_EINVAL for no slot or a slot past 63. A refused call leaves
  * out as it was. */
 #if defined(WZ_FEATURE_SWITCH_DOORS) && WZ_FEATURE_SWITCH_DOORS == 1
-z_result_t zext_link_set_from_slots(const uint8_t *slots, size_t count,
-                                      zext_link_set_t *out);
+ZEXT_API z_result_t ZEXT_CALL zext_link_set_from_slots(const uint8_t *slots,
+                                                       size_t count,
+                                                       zext_link_set_t *out);
 #endif
 
 /* The upstream calls, each limited to the links of the set links names: an
@@ -65,43 +67,39 @@ z_result_t zext_link_set_from_slots(const uint8_t *slots, size_t count,
     defined(Z_FEATURE_QUERY) && Z_FEATURE_QUERY == 1 && \
     defined(Z_FEATURE_QUERYABLE) && Z_FEATURE_QUERYABLE == 1 && \
     defined(Z_FEATURE_LIVELINESS) && Z_FEATURE_LIVELINESS == 1
-z_result_t zext_declare_publisher_on_links(
+ZEXT_API z_result_t ZEXT_CALL zext_declare_publisher_on_links(
     const z_loaned_session_t *session, z_owned_publisher_t *publisher,
     const z_loaned_keyexpr_t *keyexpr, const z_publisher_options_t *options,
     const zext_link_set_t *links);
-z_result_t zext_declare_subscriber_on_links(
+ZEXT_API z_result_t ZEXT_CALL zext_declare_subscriber_on_links(
     const z_loaned_session_t *session, z_owned_subscriber_t *subscriber,
     const z_loaned_keyexpr_t *keyexpr, z_moved_closure_sample_t *callback,
     const z_subscriber_options_t *options, const zext_link_set_t *links);
-z_result_t zext_declare_queryable_on_links(
+ZEXT_API z_result_t ZEXT_CALL zext_declare_queryable_on_links(
     const z_loaned_session_t *session, z_owned_queryable_t *queryable,
     const z_loaned_keyexpr_t *keyexpr, z_moved_closure_query_t *callback,
     const z_queryable_options_t *options, const zext_link_set_t *links);
-z_result_t zext_liveliness_declare_token_on_links(
+ZEXT_API z_result_t ZEXT_CALL zext_liveliness_declare_token_on_links(
     const z_loaned_session_t *session, z_owned_liveliness_token_t *token,
     const z_loaned_keyexpr_t *keyexpr,
-    const z_liveliness_token_options_t *options,
-    const zext_link_set_t *links);
-z_result_t zext_liveliness_declare_subscriber_on_links(
+    const z_liveliness_token_options_t *options, const zext_link_set_t *links);
+ZEXT_API z_result_t ZEXT_CALL zext_liveliness_declare_subscriber_on_links(
     const z_loaned_session_t *session, z_owned_subscriber_t *subscriber,
     const z_loaned_keyexpr_t *keyexpr, z_moved_closure_sample_t *callback,
     z_liveliness_subscriber_options_t *options, const zext_link_set_t *links);
-z_result_t zext_declare_querier_on_links(const z_loaned_session_t *session,
-                                           z_owned_querier_t *querier,
-                                           const z_loaned_keyexpr_t *keyexpr,
-                                           z_querier_options_t *options,
-                                           const zext_link_set_t *links);
-z_result_t zext_get_on_links(const z_loaned_session_t *session,
-                               const z_loaned_keyexpr_t *keyexpr,
-                               const char *parameters,
-                               z_moved_closure_reply_t *callback,
-                               z_get_options_t *options,
-                               const zext_link_set_t *links);
-z_result_t zext_put_on_links(const z_loaned_session_t *session,
-                               const z_loaned_keyexpr_t *keyexpr,
-                               z_moved_bytes_t *payload,
-                               const z_put_options_t *options,
-                               const zext_link_set_t *links);
+ZEXT_API z_result_t ZEXT_CALL zext_declare_querier_on_links(
+    const z_loaned_session_t *session, z_owned_querier_t *querier,
+    const z_loaned_keyexpr_t *keyexpr, z_querier_options_t *options,
+    const zext_link_set_t *links);
+ZEXT_API z_result_t ZEXT_CALL
+zext_get_on_links(const z_loaned_session_t *session,
+                  const z_loaned_keyexpr_t *keyexpr, const char *parameters,
+                  z_moved_closure_reply_t *callback, z_get_options_t *options,
+                  const zext_link_set_t *links);
+ZEXT_API z_result_t ZEXT_CALL
+zext_put_on_links(const z_loaned_session_t *session,
+                  const z_loaned_keyexpr_t *keyexpr, z_moved_bytes_t *payload,
+                  const z_put_options_t *options, const zext_link_set_t *links);
 #endif
 
 /* ---- A key declared on a set of links (keyexpr-on-links) ---------------- */
@@ -114,10 +112,9 @@ z_result_t zext_put_on_links(const z_loaned_session_t *session,
  * entity's own set lies within this one; a put or a get, which may go to any
  * link, names the key whole. declared is written on Z_OK alone. The refusals
  * are the ones above. */
-z_result_t zext_declare_keyexpr_on_links(const z_loaned_session_t *session,
-                                           z_owned_keyexpr_t *declared,
-                                           const z_loaned_keyexpr_t *keyexpr,
-                                           const zext_link_set_t *links);
+ZEXT_API z_result_t ZEXT_CALL zext_declare_keyexpr_on_links(
+    const z_loaned_session_t *session, z_owned_keyexpr_t *declared,
+    const z_loaned_keyexpr_t *keyexpr, const zext_link_set_t *links);
 #endif
 
 /* ---- A write filter answered link by link (matching-links) -------------- */
@@ -151,10 +148,12 @@ typedef struct zext_matching_links_t {
  * matching-links capability. */
 #if defined(WZ_FEATURE_MATCHING_LINKS) && WZ_FEATURE_MATCHING_LINKS == 1 && \
     defined(Z_FEATURE_QUERY) && Z_FEATURE_QUERY == 1
-z_result_t zext_publisher_get_matching_links(
-    const z_loaned_publisher_t *publisher, zext_matching_links_t *out);
-z_result_t zext_querier_get_matching_links(const z_loaned_querier_t *querier,
-                                             zext_matching_links_t *out);
+ZEXT_API z_result_t ZEXT_CALL
+zext_publisher_get_matching_links(const z_loaned_publisher_t *publisher,
+                                  zext_matching_links_t *out);
+ZEXT_API z_result_t ZEXT_CALL
+zext_querier_get_matching_links(const z_loaned_querier_t *querier,
+                                zext_matching_links_t *out);
 #endif
 
 /* ---- The set an entity was declared on (link-set-reads) ----------------- */
@@ -179,16 +178,21 @@ typedef struct zext_entity_links_t {
     defined(Z_FEATURE_QUERY) && Z_FEATURE_QUERY == 1 && \
     defined(Z_FEATURE_QUERYABLE) && Z_FEATURE_QUERYABLE == 1 && \
     defined(Z_FEATURE_LIVELINESS) && Z_FEATURE_LIVELINESS == 1
-z_result_t zext_publisher_link_set(const z_loaned_publisher_t *publisher,
-                                     zext_entity_links_t *out);
-z_result_t zext_subscriber_link_set(const z_loaned_subscriber_t *subscriber,
-                                      zext_entity_links_t *out);
-z_result_t zext_queryable_link_set(const z_loaned_queryable_t *queryable,
-                                     zext_entity_links_t *out);
-z_result_t zext_querier_link_set(const z_loaned_querier_t *querier,
-                                   zext_entity_links_t *out);
-z_result_t zext_liveliness_token_link_set(
-    const z_loaned_liveliness_token_t *token, zext_entity_links_t *out);
+ZEXT_API z_result_t ZEXT_CALL
+zext_publisher_link_set(const z_loaned_publisher_t *publisher,
+                        zext_entity_links_t *out);
+ZEXT_API z_result_t ZEXT_CALL
+zext_subscriber_link_set(const z_loaned_subscriber_t *subscriber,
+                         zext_entity_links_t *out);
+ZEXT_API z_result_t ZEXT_CALL
+zext_queryable_link_set(const z_loaned_queryable_t *queryable,
+                        zext_entity_links_t *out);
+ZEXT_API z_result_t ZEXT_CALL
+zext_querier_link_set(const z_loaned_querier_t *querier,
+                      zext_entity_links_t *out);
+ZEXT_API z_result_t ZEXT_CALL
+zext_liveliness_token_link_set(const z_loaned_liveliness_token_t *token,
+                               zext_entity_links_t *out);
 #endif
 
 /* The set of links a key's declaration was told to
@@ -200,8 +204,9 @@ z_result_t zext_liveliness_token_link_set(
  * refusal writes nothing. Present only in a build with the keyexpr-on-links
  * capability. */
 #if defined(WZ_FEATURE_KEYEXPR_ON_LINKS) && WZ_FEATURE_KEYEXPR_ON_LINKS == 1
-z_result_t zext_keyexpr_link_set(const z_loaned_keyexpr_t *keyexpr,
-                                   zext_entity_links_t *out);
+ZEXT_API z_result_t ZEXT_CALL
+zext_keyexpr_link_set(const z_loaned_keyexpr_t *keyexpr,
+                      zext_entity_links_t *out);
 #endif
 
 /* ---- A config's table of sets (entity-link-table) ----------------------- */
@@ -237,9 +242,9 @@ typedef struct zext_entity_links_row_t {
 } zext_entity_links_row_t;
 
 #if defined(WZ_FEATURE_ENTITY_LINK_TABLE) && WZ_FEATURE_ENTITY_LINK_TABLE == 1
-z_result_t zext_config_entity_links(z_loaned_config_t *config,
-                                      const zext_entity_links_row_t *rows,
-                                      size_t count);
+ZEXT_API z_result_t ZEXT_CALL
+zext_config_entity_links(z_loaned_config_t *config,
+                         const zext_entity_links_row_t *rows, size_t count);
 #endif
 
 /* ---- What one link is opened with (link-settings) ---- */
@@ -289,7 +294,8 @@ typedef struct zext_link_settings_t {
 
 /* Fill in the default statement, no further than its struct_size: the
  * session's width, the config's carrier, the derived origin. */
-void zext_link_settings_default(zext_link_settings_t *settings);
+ZEXT_API void ZEXT_CALL
+zext_link_settings_default(zext_link_settings_t *settings);
 
 /* State what the link to locator is opened with: settings replaces whatever
  * was stated for the endpoint before, whole, every member judged first; no
@@ -315,9 +321,9 @@ void zext_link_settings_default(zext_link_settings_t *settings);
  * locator over that stack is. ZEXT_ERR_UNSUPPORTED from z_open on the tokio
  * engine for any statement. The cooperative engine opens a session whose
  * links ride both stacks over both, each link on the stack it states. */
-z_result_t zext_config_link_settings(z_loaned_config_t *config,
-                                       const char *locator,
-                                       const zext_link_settings_t *settings);
+ZEXT_API z_result_t ZEXT_CALL
+zext_config_link_settings(z_loaned_config_t *config, const char *locator,
+                          const zext_link_settings_t *settings);
 #endif
 
 #if defined(WZ_FEATURE_LINK_PEER) && WZ_FEATURE_LINK_PEER == 1
@@ -330,12 +336,15 @@ z_result_t zext_config_link_settings(z_loaned_config_t *config,
  * whose link named no node (a multicast group's), out left as it was;
  * ZEXT_ERR_UNSUPPORTED where the engine names no link's peer (the tokio
  * engine); ZEXT_ERR_NULL for a NULL message or out. */
-z_result_t zext_sample_link_peer(const z_loaned_sample_t *sample, z_id_t *out);
+ZEXT_API z_result_t ZEXT_CALL
+zext_sample_link_peer(const z_loaned_sample_t *sample, z_id_t *out);
 #if defined(Z_FEATURE_QUERYABLE) && Z_FEATURE_QUERYABLE == 1
-z_result_t zext_query_link_peer(const z_loaned_query_t *query, z_id_t *out);
+ZEXT_API z_result_t ZEXT_CALL
+zext_query_link_peer(const z_loaned_query_t *query, z_id_t *out);
 #endif
 #if defined(Z_FEATURE_QUERY) && Z_FEATURE_QUERY == 1
-z_result_t zext_reply_link_peer(const z_loaned_reply_t *reply, z_id_t *out);
+ZEXT_API z_result_t ZEXT_CALL
+zext_reply_link_peer(const z_loaned_reply_t *reply, z_id_t *out);
 #endif
 #endif
 
@@ -383,7 +392,7 @@ typedef struct zext_link_event_with_cause_callback_t {
  * library's; ZEXT_ERR_SESSION_CLOSED for a NULL or closed session: on each of
  * these the context stays the program's and drop does not run.
  * ZEXT_ERR_SYSTEM_OUT_OF_MEMORY when every place is held, drop run then. */
-z_result_t zext_declare_link_events_listener(
+ZEXT_API z_result_t ZEXT_CALL zext_declare_link_events_listener(
     const z_loaned_session_t *session, z_owned_link_events_listener_t *listener,
     const zext_link_event_with_cause_callback_t *callback,
     z_link_events_listener_options_t *options);
@@ -391,20 +400,23 @@ z_result_t zext_declare_link_events_listener(
 /* Why the link of event left, written to out no further than its
  * struct_size. Z_OK; ZEXT_ERR_NULL for a NULL event or out; Z_EINVAL for a
  * struct_size of either short of its struct, nothing written. */
-z_result_t zext_link_event_cause(const zext_link_event_with_cause_t *event,
-                                   zext_link_cause_t *out);
+ZEXT_API z_result_t ZEXT_CALL
+zext_link_event_cause(const zext_link_event_with_cause_t *event,
+                      zext_link_cause_t *out);
 
 /* src copied into dst: pico's event cloned with z_link_event_clone and the
  * cause with it; dst's struct_size kept, what it held not released. Z_OK;
  * ZEXT_ERR_NULL for a NULL dst or src; Z_EINVAL for a struct_size of either
  * short of the struct, nothing written. */
-z_result_t zext_link_event_with_cause_clone(zext_link_event_with_cause_t *dst,
-                                   const zext_link_event_with_cause_t *src);
+ZEXT_API z_result_t ZEXT_CALL
+zext_link_event_with_cause_clone(zext_link_event_with_cause_t *dst,
+                                 const zext_link_event_with_cause_t *src);
 
 /* Release what a clone holds: pico's event dropped, the cause left unstated.
  * NULL, and a struct_size short of the struct, are left alone. Not for the
  * event a callback is lent, which the library releases. */
-void zext_link_event_with_cause_drop(zext_link_event_with_cause_t *event);
+ZEXT_API void ZEXT_CALL
+zext_link_event_with_cause_drop(zext_link_event_with_cause_t *event);
 #endif
 
 /* ================================================ what a session says of each link
@@ -447,8 +459,9 @@ typedef struct zext_link_facts_t {
  * of the struct; ZEXT_ERR_SESSION_CLOSED for a closed session;
  * ZEXT_ERR_LINK_UNKNOWN when no link of the session is link (it went since,
  * or its ends were taken out of the value). out is written only with Z_OK. */
-z_result_t zext_link_facts(const z_loaned_session_t *session,
-                           const z_loaned_link_t *link, zext_link_facts_t *out);
+ZEXT_API z_result_t ZEXT_CALL zext_link_facts(const z_loaned_session_t *session,
+                                              const z_loaned_link_t *link,
+                                              zext_link_facts_t *out);
 
 /* Sized as zext_link_facts_t is: the base ends at accepted_synced. */
 typedef struct zext_session_links_t {
@@ -466,8 +479,9 @@ typedef struct zext_session_links_t {
  * further than its struct_size. Z_OK; ZEXT_ERR_NULL for a NULL session or out;
  * Z_EINVAL for a struct_size short of the struct; ZEXT_ERR_SESSION_CLOSED for a
  * closed session. out is written only with Z_OK. */
-z_result_t zext_session_links(const z_loaned_session_t *session,
-                              zext_session_links_t *out);
+ZEXT_API z_result_t ZEXT_CALL
+zext_session_links(const z_loaned_session_t *session,
+                   zext_session_links_t *out);
 #endif
 
 #ifdef __cplusplus

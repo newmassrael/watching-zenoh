@@ -12,6 +12,7 @@
 #ifndef INCLUDE_ZEXT_CONFIG_H
 #define INCLUDE_ZEXT_CONFIG_H
 
+#include "api.h"
 #include "errors.h"
 
 #ifdef __cplusplus
@@ -34,8 +35,9 @@ extern "C" {
  * Z_OK with the object, or the code z_open would refuse the config with,
  * the string then naming the reason. */
 #if defined(WZ_FEATURE_DEVICE_REQUIRES) && WZ_FEATURE_DEVICE_REQUIRES == 1
-z_result_t zext_config_device_requires(const z_loaned_config_t *config,
-                                         z_owned_string_t *out_requirement);
+ZEXT_API z_result_t ZEXT_CALL
+zext_config_device_requires(const z_loaned_config_t *config,
+                            z_owned_string_t *out_requirement);
 #endif
 
 /* The policies of the session z_open opens from this config, stated from
@@ -91,14 +93,15 @@ z_result_t zext_config_device_requires(const z_loaned_config_t *config,
  * zext/entity-links states the rows zext_config_entity_links is lent (see
  * there); a build without it refuses the member. */
 #if defined(WZ_FEATURE_CONFIG_POLICY) && WZ_FEATURE_CONFIG_POLICY == 1
-z_result_t zext_config_policy(z_loaned_config_t *config, const char *policy,
-                                const char *value);
-z_result_t zext_config_profile(z_loaned_config_t *config,
-                                 const char *profile);
+ZEXT_API z_result_t ZEXT_CALL zext_config_policy(z_loaned_config_t *config,
+                                                 const char *policy,
+                                                 const char *value);
+ZEXT_API z_result_t ZEXT_CALL zext_config_profile(z_loaned_config_t *config,
+                                                  const char *profile);
 #endif
 #if defined(WZ_FEATURE_CONFIG_DOCUMENT) && WZ_FEATURE_CONFIG_DOCUMENT == 1
-z_result_t zext_config_document(z_loaned_config_t *config,
-                                  const char *json5);
+ZEXT_API z_result_t ZEXT_CALL zext_config_document(z_loaned_config_t *config,
+                                                   const char *json5);
 #endif
 
 /* The config key (zp_config_insert) whose value states the limits of the
@@ -151,7 +154,7 @@ z_result_t zext_config_document(z_loaned_config_t *config,
  * ZEXT_ERR_CONFIG_INVALID_VALUE, whenever the call comes, and change nothing;
  * a NULL json5 answers ZEXT_ERR_NULL. */
 #if defined(WZ_FEATURE_CONFIG_DOCUMENT) && WZ_FEATURE_CONFIG_DOCUMENT == 1
-z_result_t zext_runtime_limits_document(const char *json5);
+ZEXT_API z_result_t ZEXT_CALL zext_runtime_limits_document(const char *json5);
 #endif
 
 #ifdef __cplusplus

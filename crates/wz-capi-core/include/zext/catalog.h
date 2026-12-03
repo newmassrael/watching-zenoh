@@ -12,6 +12,7 @@
 #ifndef INCLUDE_ZEXT_CATALOG_H
 #define INCLUDE_ZEXT_CATALOG_H
 
+#include "api.h"
 #include "errors.h"
 #include "e2e.h"
 
@@ -89,41 +90,43 @@ typedef struct zext_message_entry_t {
  * Z_OK; ZEXT_ERR_NULL for a NULL this_ or text; Z_EINVAL (-75) for text that is
  * not UTF-8; ZEXT_ERR_CONFIG_INVALID_VALUE for a catalog refused. */
 #if defined(WZ_FEATURE_MESSAGE_CATALOG) && WZ_FEATURE_MESSAGE_CATALOG == 1
-z_result_t zext_message_catalog_new(zext_owned_message_catalog_t *this_,
-                                      const char *text,
-                                      z_owned_string_t *refusal);
+ZEXT_API z_result_t ZEXT_CALL
+zext_message_catalog_new(zext_owned_message_catalog_t *this_, const char *text,
+                         z_owned_string_t *refusal);
 
 /* How many messages it declares; 0 for a NULL catalog. */
-size_t zext_message_catalog_len(const zext_loaned_message_catalog_t *this_);
+ZEXT_API size_t ZEXT_CALL
+zext_message_catalog_len(const zext_loaned_message_catalog_t *this_);
 
 /* The index of the message put on key_expr, of the message of id, and of the
  * node called name. Z_OK; ZEXT_ERR_NOT_FOUND when there is none; Z_EINVAL for
  * text that is not UTF-8; ZEXT_ERR_NULL for a NULL argument. */
-z_result_t zext_message_catalog_find(
-    const zext_loaned_message_catalog_t *this_, const char *key_expr,
-    size_t *out_index);
-z_result_t zext_message_catalog_find_id(
-    const zext_loaned_message_catalog_t *this_, uint32_t id,
-    size_t *out_index);
-z_result_t zext_message_catalog_node(
-    const zext_loaned_message_catalog_t *this_, const char *name,
-    size_t *out_node);
+ZEXT_API z_result_t ZEXT_CALL
+zext_message_catalog_find(const zext_loaned_message_catalog_t *this_,
+                          const char *key_expr, size_t *out_index);
+ZEXT_API z_result_t ZEXT_CALL
+zext_message_catalog_find_id(const zext_loaned_message_catalog_t *this_,
+                             uint32_t id, size_t *out_index);
+ZEXT_API z_result_t ZEXT_CALL
+zext_message_catalog_node(const zext_loaned_message_catalog_t *this_,
+                          const char *name, size_t *out_node);
 
 /* The entry of message index, written to out (zeroed on every error). Z_OK;
  * Z_EINVAL for no such message; ZEXT_ERR_NULL for a NULL argument. */
-z_result_t zext_message_catalog_entry(
-    const zext_loaned_message_catalog_t *this_, size_t index,
-    zext_message_entry_t *out);
+ZEXT_API z_result_t ZEXT_CALL
+zext_message_catalog_entry(const zext_loaned_message_catalog_t *this_,
+                           size_t index, zext_message_entry_t *out);
 
 /* Whether node publishes or subscribes to message index: the
  * ZEXT_MESSAGE_PUBLISHES and _SUBSCRIBES bits, 0 for neither or no such
  * message or node. */
-uint8_t zext_message_catalog_direction(
-    const zext_loaned_message_catalog_t *this_, size_t index, size_t node);
+ZEXT_API uint8_t ZEXT_CALL
+zext_message_catalog_direction(const zext_loaned_message_catalog_t *this_,
+                               size_t index, size_t node);
 
 /* The start delay every reception supervisor of the deployment is made with,
  * in milliseconds; 0 when the catalog states none. */
-uint32_t zext_message_catalog_supervision_start_delay(
+ZEXT_API uint32_t ZEXT_CALL zext_message_catalog_supervision_start_delay(
     const zext_loaned_message_catalog_t *this_);
 
 /* With e2e-sender: the sender node protects message index with, from the
@@ -136,7 +139,7 @@ uint32_t zext_message_catalog_supervision_start_delay(
  * message, the message is not protected or an option is refused, refusal
  * saying why; ZEXT_ERR_NULL for a NULL catalog or out. */
 #if defined(WZ_FEATURE_E2E_SENDER) && WZ_FEATURE_E2E_SENDER == 1
-z_result_t zext_message_catalog_e2e_sender_new(
+ZEXT_API z_result_t ZEXT_CALL zext_message_catalog_e2e_sender_new(
     const zext_loaned_message_catalog_t *this_, size_t index, size_t node,
     const zext_e2e_sender_options_t *options, zext_owned_e2e_sender_t *out,
     z_owned_string_t *refusal);
@@ -153,7 +156,7 @@ z_result_t zext_message_catalog_e2e_sender_new(
  * or it is not protected, refusal saying why; ZEXT_ERR_NULL for a NULL catalog
  * or out. */
 #if defined(WZ_FEATURE_E2E_RECEIVER) && WZ_FEATURE_E2E_RECEIVER == 1
-z_result_t zext_message_catalog_e2e_receiver_new(
+ZEXT_API z_result_t ZEXT_CALL zext_message_catalog_e2e_receiver_new(
     const zext_loaned_message_catalog_t *this_, size_t index, size_t node,
     zext_owned_e2e_receiver_t *out, z_owned_string_t *refusal);
 #endif
@@ -173,24 +176,25 @@ z_result_t zext_message_catalog_e2e_receiver_new(
  * zext_stream_supervisor_add when the supervisor refuses a row, the rows
  * before it added and counted in written; ZEXT_ERR_NULL for a NULL argument. */
 #if defined(WZ_FEATURE_E2E_SUPERVISION) && WZ_FEATURE_E2E_SUPERVISION == 1
-z_result_t zext_message_catalog_supervision_rows(
+ZEXT_API z_result_t ZEXT_CALL zext_message_catalog_supervision_rows(
     const zext_loaned_message_catalog_t *this_, size_t index, size_t node,
     size_t *out_rows, z_owned_string_t *refusal);
-z_result_t zext_message_catalog_supervise(
+ZEXT_API z_result_t ZEXT_CALL zext_message_catalog_supervise(
     const zext_loaned_message_catalog_t *this_, size_t index, size_t node,
     const zext_loaned_stream_supervisor_t *supervisor, uint32_t *out_streams,
     size_t capacity, size_t *written, z_owned_string_t *refusal);
 #endif
 
-const zext_loaned_message_catalog_t *zext_message_catalog_loan(
-    const zext_owned_message_catalog_t *this_);
-zext_moved_message_catalog_t *zext_message_catalog_move(
-    zext_owned_message_catalog_t *this_);
-void zext_message_catalog_drop(zext_moved_message_catalog_t *this_);
-void zext_internal_message_catalog_null(
-    zext_owned_message_catalog_t *this_);
-bool zext_internal_message_catalog_check(
-    const zext_owned_message_catalog_t *this_);
+ZEXT_API const zext_loaned_message_catalog_t *ZEXT_CALL
+zext_message_catalog_loan(const zext_owned_message_catalog_t *this_);
+ZEXT_API zext_moved_message_catalog_t *ZEXT_CALL
+zext_message_catalog_move(zext_owned_message_catalog_t *this_);
+ZEXT_API void ZEXT_CALL
+zext_message_catalog_drop(zext_moved_message_catalog_t *this_);
+ZEXT_API void ZEXT_CALL
+zext_internal_message_catalog_null(zext_owned_message_catalog_t *this_);
+ZEXT_API bool ZEXT_CALL
+zext_internal_message_catalog_check(const zext_owned_message_catalog_t *this_);
 #endif /* WZ_FEATURE_MESSAGE_CATALOG */
 
 #ifdef __cplusplus

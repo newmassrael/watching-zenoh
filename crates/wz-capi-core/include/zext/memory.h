@@ -14,6 +14,7 @@
 #ifndef INCLUDE_ZEXT_MEMORY_H
 #define INCLUDE_ZEXT_MEMORY_H
 
+#include "api.h"
 #include "errors.h"
 #include "node.h"
 
@@ -158,8 +159,9 @@ typedef struct zext_object_pool_class_t {
  * Z_EINVAL for a struct_size short of the base (THE SIZE) or a payload_bytes
  * not 0. */
 #if defined(WZ_FEATURE_OBJECT_POOL) && WZ_FEATURE_OBJECT_POOL == 1
-z_result_t zext_object_pool_bytes(const zext_object_pool_counts_t *counts,
-                                    size_t *out_bytes);
+ZEXT_API z_result_t ZEXT_CALL
+zext_object_pool_bytes(const zext_object_pool_counts_t *counts,
+                       size_t *out_bytes);
 
 /* Reserve the pools of counts from the heap, in one allocation. Z_OK;
  * ZEXT_ERR_NULL for a NULL counts; ZEXT_ERR_CONFIG_INVALID_VALUE for counts that
@@ -167,7 +169,8 @@ z_result_t zext_object_pool_bytes(const zext_object_pool_counts_t *counts,
  * memory; Z_EINVAL when pools are reserved already, for a struct_size short
  * of the base (THE SIZE), or for a payload_bytes not 0. A refusal leaves the
  * heap as it was. */
-z_result_t zext_object_pool_reserve(const zext_object_pool_counts_t *counts);
+ZEXT_API z_result_t ZEXT_CALL
+zext_object_pool_reserve(const zext_object_pool_counts_t *counts);
 
 /* Reserve the pools of counts over the len bytes at base, which the program
  * hands over until zext_object_pool_release and must not touch meanwhile.
@@ -178,8 +181,9 @@ z_result_t zext_object_pool_reserve(const zext_object_pool_counts_t *counts);
  * under what zext_object_pool_bytes answers. A refused call writes nothing
  * at base. */
 #if defined(WZ_FEATURE_OBJECT_POOL_REGION) && WZ_FEATURE_OBJECT_POOL_REGION == 1
-z_result_t zext_object_pool_place(void *base, size_t len,
-                                    const zext_object_pool_counts_t *counts);
+ZEXT_API z_result_t ZEXT_CALL
+zext_object_pool_place(void *base, size_t len,
+                       const zext_object_pool_counts_t *counts);
 #endif
 
 /* The pools of size class (0 to ZEXT_OBJECT_POOL_CLASSES - 1) together, in
@@ -189,14 +193,14 @@ z_result_t zext_object_pool_place(void *base, size_t len,
  * (bytes), those in use, the most in use at once and the objects they
  * refused. Z_OK; ZEXT_ERR_NULL for a NULL out; Z_EINVAL for a class past the
  * last. */
-z_result_t zext_object_pool_class(size_t class_index,
-                                    zext_object_pool_class_t *out);
+ZEXT_API z_result_t ZEXT_CALL
+zext_object_pool_class(size_t class_index, zext_object_pool_class_t *out);
 
 /* Give the pools up: the heap's memory is freed and the program's is the
  * program's again; the next object reserves the build's pools again. Z_OK,
  * also when none are reserved; Z_EINVAL while an object is held in them,
  * which keeps them. */
-z_result_t zext_object_pool_release(void);
+ZEXT_API z_result_t ZEXT_CALL zext_object_pool_release(void);
 #endif /* WZ_FEATURE_OBJECT_POOL */
 
 /* ================================================ channels in the program's memory
@@ -267,11 +271,12 @@ typedef struct zext_channel_counts_t {
   bool closed;        /* the callback has been dropped */
 } zext_channel_counts_t;
 
-void zext_channel_options_default(zext_channel_options_t *options);
+ZEXT_API void ZEXT_CALL
+zext_channel_options_default(zext_channel_options_t *options);
 
 /* Whether the channel placed in storage is still held by its handle or its
  * callback; false for NULL. Only for storage a channel was placed in. */
-bool zext_channel_storage_held(const void *storage);
+ZEXT_API bool ZEXT_CALL zext_channel_storage_held(const void *storage);
 
 /* The doors of the channels of each element kind, as the section states:
  *
@@ -300,29 +305,33 @@ typedef struct zext_moved_channel_sample_t {
   zext_owned_channel_sample_t _this;
 } zext_moved_channel_sample_t;
 
-z_result_t zext_channel_sample_bytes(const zext_channel_options_t *options,
-                                   size_t *out_bytes);
-z_result_t zext_channel_sample_place(void *storage, size_t len,
-                                   const zext_channel_options_t *options,
-                                   z_owned_closure_sample_t *callback,
-                                   zext_owned_channel_sample_t *channel);
-z_result_t zext_channel_sample_try_recv(
-    const zext_loaned_channel_sample_t *channel, z_owned_sample_t *out);
+ZEXT_API z_result_t ZEXT_CALL
+zext_channel_sample_bytes(const zext_channel_options_t *options,
+                          size_t *out_bytes);
+ZEXT_API z_result_t ZEXT_CALL zext_channel_sample_place(
+    void *storage, size_t len, const zext_channel_options_t *options,
+    z_owned_closure_sample_t *callback, zext_owned_channel_sample_t *channel);
+ZEXT_API z_result_t ZEXT_CALL
+zext_channel_sample_try_recv(const zext_loaned_channel_sample_t *channel,
+                             z_owned_sample_t *out);
 #if defined(Z_FEATURE_MULTI_THREAD) && Z_FEATURE_MULTI_THREAD == 1
-z_result_t zext_channel_sample_recv(const zext_loaned_channel_sample_t *channel,
-                                  z_owned_sample_t *out,
-                                  const z_clock_t *deadline);
+ZEXT_API z_result_t ZEXT_CALL
+zext_channel_sample_recv(const zext_loaned_channel_sample_t *channel,
+                         z_owned_sample_t *out, const z_clock_t *deadline);
 #endif
-z_result_t zext_channel_sample_counts(
-    const zext_loaned_channel_sample_t *channel, zext_channel_counts_t *out);
-const zext_loaned_channel_sample_t *zext_channel_sample_loan(
-    const zext_owned_channel_sample_t *channel);
-zext_moved_channel_sample_t *zext_channel_sample_move(
-    zext_owned_channel_sample_t *channel);
-void zext_channel_sample_drop(zext_moved_channel_sample_t *channel);
-void zext_internal_channel_sample_null(zext_owned_channel_sample_t *channel);
-bool zext_internal_channel_sample_check(
-    const zext_owned_channel_sample_t *channel);
+ZEXT_API z_result_t ZEXT_CALL
+zext_channel_sample_counts(const zext_loaned_channel_sample_t *channel,
+                           zext_channel_counts_t *out);
+ZEXT_API const zext_loaned_channel_sample_t *ZEXT_CALL
+zext_channel_sample_loan(const zext_owned_channel_sample_t *channel);
+ZEXT_API zext_moved_channel_sample_t *ZEXT_CALL
+zext_channel_sample_move(zext_owned_channel_sample_t *channel);
+ZEXT_API void ZEXT_CALL
+zext_channel_sample_drop(zext_moved_channel_sample_t *channel);
+ZEXT_API void ZEXT_CALL
+zext_internal_channel_sample_null(zext_owned_channel_sample_t *channel);
+ZEXT_API bool ZEXT_CALL
+zext_internal_channel_sample_check(const zext_owned_channel_sample_t *channel);
 
 #if defined(Z_FEATURE_QUERYABLE) && Z_FEATURE_QUERYABLE == 1
 typedef struct zext_owned_channel_query_t {
@@ -335,29 +344,33 @@ typedef struct zext_moved_channel_query_t {
   zext_owned_channel_query_t _this;
 } zext_moved_channel_query_t;
 
-z_result_t zext_channel_query_bytes(const zext_channel_options_t *options,
-                                   size_t *out_bytes);
-z_result_t zext_channel_query_place(void *storage, size_t len,
-                                   const zext_channel_options_t *options,
-                                   z_owned_closure_query_t *callback,
-                                   zext_owned_channel_query_t *channel);
-z_result_t zext_channel_query_try_recv(
-    const zext_loaned_channel_query_t *channel, z_owned_query_t *out);
+ZEXT_API z_result_t ZEXT_CALL
+zext_channel_query_bytes(const zext_channel_options_t *options,
+                         size_t *out_bytes);
+ZEXT_API z_result_t ZEXT_CALL zext_channel_query_place(
+    void *storage, size_t len, const zext_channel_options_t *options,
+    z_owned_closure_query_t *callback, zext_owned_channel_query_t *channel);
+ZEXT_API z_result_t ZEXT_CALL
+zext_channel_query_try_recv(const zext_loaned_channel_query_t *channel,
+                            z_owned_query_t *out);
 #if defined(Z_FEATURE_MULTI_THREAD) && Z_FEATURE_MULTI_THREAD == 1
-z_result_t zext_channel_query_recv(const zext_loaned_channel_query_t *channel,
-                                  z_owned_query_t *out,
-                                  const z_clock_t *deadline);
+ZEXT_API z_result_t ZEXT_CALL
+zext_channel_query_recv(const zext_loaned_channel_query_t *channel,
+                        z_owned_query_t *out, const z_clock_t *deadline);
 #endif
-z_result_t zext_channel_query_counts(
-    const zext_loaned_channel_query_t *channel, zext_channel_counts_t *out);
-const zext_loaned_channel_query_t *zext_channel_query_loan(
-    const zext_owned_channel_query_t *channel);
-zext_moved_channel_query_t *zext_channel_query_move(
-    zext_owned_channel_query_t *channel);
-void zext_channel_query_drop(zext_moved_channel_query_t *channel);
-void zext_internal_channel_query_null(zext_owned_channel_query_t *channel);
-bool zext_internal_channel_query_check(
-    const zext_owned_channel_query_t *channel);
+ZEXT_API z_result_t ZEXT_CALL
+zext_channel_query_counts(const zext_loaned_channel_query_t *channel,
+                          zext_channel_counts_t *out);
+ZEXT_API const zext_loaned_channel_query_t *ZEXT_CALL
+zext_channel_query_loan(const zext_owned_channel_query_t *channel);
+ZEXT_API zext_moved_channel_query_t *ZEXT_CALL
+zext_channel_query_move(zext_owned_channel_query_t *channel);
+ZEXT_API void ZEXT_CALL
+zext_channel_query_drop(zext_moved_channel_query_t *channel);
+ZEXT_API void ZEXT_CALL
+zext_internal_channel_query_null(zext_owned_channel_query_t *channel);
+ZEXT_API bool ZEXT_CALL
+zext_internal_channel_query_check(const zext_owned_channel_query_t *channel);
 #endif
 
 #if defined(Z_FEATURE_QUERY) && Z_FEATURE_QUERY == 1
@@ -371,29 +384,33 @@ typedef struct zext_moved_channel_reply_t {
   zext_owned_channel_reply_t _this;
 } zext_moved_channel_reply_t;
 
-z_result_t zext_channel_reply_bytes(const zext_channel_options_t *options,
-                                   size_t *out_bytes);
-z_result_t zext_channel_reply_place(void *storage, size_t len,
-                                   const zext_channel_options_t *options,
-                                   z_owned_closure_reply_t *callback,
-                                   zext_owned_channel_reply_t *channel);
-z_result_t zext_channel_reply_try_recv(
-    const zext_loaned_channel_reply_t *channel, z_owned_reply_t *out);
+ZEXT_API z_result_t ZEXT_CALL
+zext_channel_reply_bytes(const zext_channel_options_t *options,
+                         size_t *out_bytes);
+ZEXT_API z_result_t ZEXT_CALL zext_channel_reply_place(
+    void *storage, size_t len, const zext_channel_options_t *options,
+    z_owned_closure_reply_t *callback, zext_owned_channel_reply_t *channel);
+ZEXT_API z_result_t ZEXT_CALL
+zext_channel_reply_try_recv(const zext_loaned_channel_reply_t *channel,
+                            z_owned_reply_t *out);
 #if defined(Z_FEATURE_MULTI_THREAD) && Z_FEATURE_MULTI_THREAD == 1
-z_result_t zext_channel_reply_recv(const zext_loaned_channel_reply_t *channel,
-                                  z_owned_reply_t *out,
-                                  const z_clock_t *deadline);
+ZEXT_API z_result_t ZEXT_CALL
+zext_channel_reply_recv(const zext_loaned_channel_reply_t *channel,
+                        z_owned_reply_t *out, const z_clock_t *deadline);
 #endif
-z_result_t zext_channel_reply_counts(
-    const zext_loaned_channel_reply_t *channel, zext_channel_counts_t *out);
-const zext_loaned_channel_reply_t *zext_channel_reply_loan(
-    const zext_owned_channel_reply_t *channel);
-zext_moved_channel_reply_t *zext_channel_reply_move(
-    zext_owned_channel_reply_t *channel);
-void zext_channel_reply_drop(zext_moved_channel_reply_t *channel);
-void zext_internal_channel_reply_null(zext_owned_channel_reply_t *channel);
-bool zext_internal_channel_reply_check(
-    const zext_owned_channel_reply_t *channel);
+ZEXT_API z_result_t ZEXT_CALL
+zext_channel_reply_counts(const zext_loaned_channel_reply_t *channel,
+                          zext_channel_counts_t *out);
+ZEXT_API const zext_loaned_channel_reply_t *ZEXT_CALL
+zext_channel_reply_loan(const zext_owned_channel_reply_t *channel);
+ZEXT_API zext_moved_channel_reply_t *ZEXT_CALL
+zext_channel_reply_move(zext_owned_channel_reply_t *channel);
+ZEXT_API void ZEXT_CALL
+zext_channel_reply_drop(zext_moved_channel_reply_t *channel);
+ZEXT_API void ZEXT_CALL
+zext_internal_channel_reply_null(zext_owned_channel_reply_t *channel);
+ZEXT_API bool ZEXT_CALL
+zext_internal_channel_reply_check(const zext_owned_channel_reply_t *channel);
 #endif
 #endif /* WZ_FEATURE_PLACED_CHANNELS */
 
@@ -440,7 +457,8 @@ typedef struct zext_object_pool_kind_t {
  * ZEXT_ERR_UNSUPPORTED for a kind this build keeps no pool of (a session of
  * the cooperative engine lies in its own arena). A refusal writes nothing. */
 #if defined(WZ_FEATURE_OBJECT_POOL) && WZ_FEATURE_OBJECT_POOL == 1
-z_result_t zext_object_pool_kind(size_t kind, zext_object_pool_kind_t *out);
+ZEXT_API z_result_t ZEXT_CALL
+zext_object_pool_kind(size_t kind, zext_object_pool_kind_t *out);
 #endif
 
 /* ================================================ the TLS library's memory
@@ -461,13 +479,13 @@ z_result_t zext_object_pool_kind(size_t kind, zext_object_pool_kind_t *out);
  * the start replaces the first, whose memory is the program's again. Z_OK;
  * ZEXT_ERR_NULL for a NULL base; Z_EINVAL for a len of 0, or once the library
  * has started. A refusal takes nothing. */
-z_result_t zext_tls_memory_place(void *base, size_t len);
+ZEXT_API z_result_t ZEXT_CALL zext_tls_memory_place(void *base, size_t len);
 
 /* Give the placed memory back while the library has not started on it, so
  * that the first start takes the heap's block. Z_OK, also with nothing
  * placed or when the library started without it; Z_EINVAL once the library
  * has started on the placed memory, which it keeps. */
-z_result_t zext_tls_memory_release(void);
+ZEXT_API z_result_t ZEXT_CALL zext_tls_memory_release(void);
 #endif /* WZ_FEATURE_TLS_MBEDTLS */
 
 /* ================================================ the most memory a session holds
@@ -530,15 +548,16 @@ typedef struct zext_session_memory_row_t {
 /* The most session holds, in out. A closed session reports what it held
  * while open. Z_OK; ZEXT_ERR_NULL for a NULL out or a NULL session. */
 #if defined(WZ_FEATURE_SESSION_MEMORY) && WZ_FEATURE_SESSION_MEMORY == 1
-z_result_t zext_session_memory(const z_loaned_session_t *session,
-                                 zext_session_memory_t *out);
+ZEXT_API z_result_t ZEXT_CALL
+zext_session_memory(const z_loaned_session_t *session,
+                    zext_session_memory_t *out);
 
 /* Row index of what session holds, in out, rows counted from 0 in the order
  * zext_session_memory sums them. Z_OK; ZEXT_ERR_NULL for a NULL out or a NULL
  * session; Z_EINVAL for an index past the last row, out then as it was. */
-z_result_t zext_session_memory_row(const z_loaned_session_t *session,
-                                     size_t index,
-                                     zext_session_memory_row_t *out);
+ZEXT_API z_result_t ZEXT_CALL
+zext_session_memory_row(const z_loaned_session_t *session, size_t index,
+                        zext_session_memory_row_t *out);
 #endif
 
 /* ================================================ an advanced publisher's history
@@ -595,7 +614,8 @@ typedef struct zext_history_storage_t {
  * sample_bytes together; 0 when the size overflows. */
 #if defined(Z_FEATURE_ADVANCED_PUBLICATION) && \
     Z_FEATURE_ADVANCED_PUBLICATION == 1
-size_t zext_history_storage_size(size_t samples, size_t sample_bytes);
+ZEXT_API size_t ZEXT_CALL zext_history_storage_size(size_t samples,
+                                                    size_t sample_bytes);
 #endif
 
 /* The bytes an advanced subscriber's hold-back takes to hold samples samples
@@ -604,8 +624,8 @@ size_t zext_history_storage_size(size_t samples, size_t sample_bytes);
  * 0 when the size overflows. */
 #if defined(Z_FEATURE_ADVANCED_SUBSCRIPTION) && \
     Z_FEATURE_ADVANCED_SUBSCRIPTION == 1
-size_t zext_advanced_subscriber_storage_size(size_t samples,
-                                             size_t sample_bytes);
+ZEXT_API size_t ZEXT_CALL
+zext_advanced_subscriber_storage_size(size_t samples, size_t sample_bytes);
 #endif
 
 #if defined(Z_FEATURE_ADVANCED_PUBLICATION) && \
@@ -618,7 +638,7 @@ size_t zext_advanced_subscriber_storage_size(size_t samples,
  * storage or bytes; Z_EINVAL for a struct_size refused, an unknown overflow,
  * bytes off their alignment or too few, or options with no cache;
  * ZEXT_ERR_UNSUPPORTED for a longer struct with a field this build lacks. */
-z_result_t zext_declare_advanced_publisher_in(
+ZEXT_API z_result_t ZEXT_CALL zext_declare_advanced_publisher_in(
     const z_loaned_session_t *session, ze_owned_advanced_publisher_t *pub,
     const z_loaned_keyexpr_t *keyexpr,
     const ze_advanced_publisher_options_t *options,
@@ -644,7 +664,7 @@ z_result_t zext_declare_advanced_publisher_in(
  * zext_advanced_subscriber_storage_size(1, 0); ZEXT_ERR_UNSUPPORTED for a
  * longer struct with a field this build lacks. The callback is consumed on
  * every path once sub and callback are not NULL. */
-z_result_t zext_declare_advanced_subscriber_in(
+ZEXT_API z_result_t ZEXT_CALL zext_declare_advanced_subscriber_in(
     const z_loaned_session_t *session, ze_owned_advanced_subscriber_t *sub,
     const z_loaned_keyexpr_t *keyexpr, z_moved_closure_sample_t *callback,
     ze_advanced_subscriber_options_t *options,
@@ -667,9 +687,9 @@ typedef struct zext_advanced_subscriber_losses_t {
  *
  * Z_OK and the count; ZEXT_ERR_NULL for a NULL out or sub; Z_EINVAL for a
  * struct_size short of the struct. A refusal writes nothing. */
-z_result_t zext_advanced_subscriber_losses(
-    const ze_loaned_advanced_subscriber_t *sub,
-    zext_advanced_subscriber_losses_t *out);
+ZEXT_API z_result_t ZEXT_CALL
+zext_advanced_subscriber_losses(const ze_loaned_advanced_subscriber_t *sub,
+                                zext_advanced_subscriber_losses_t *out);
 #endif
 
 /* Set the clock the advanced publishers of session stamp their samples'
@@ -687,9 +707,9 @@ z_result_t zext_advanced_subscriber_losses(
  * Z_OK; ZEXT_ERR_NULL for a NULL session. */
 #if defined(Z_FEATURE_ADVANCED_PUBLICATION) && \
     Z_FEATURE_ADVANCED_PUBLICATION == 1
-z_result_t zext_session_history_clock(const z_loaned_session_t *session,
-                                        zext_clock_read_fn *read,
-                                        void *context);
+ZEXT_API z_result_t ZEXT_CALL
+zext_session_history_clock(const z_loaned_session_t *session,
+                           zext_clock_read_fn *read, void *context);
 #endif
 
 /* ================================================ a session's region
@@ -724,14 +744,14 @@ typedef struct zext_session_region_state_t {
  * open or a session holds, or too short for the arena, answers
  * ZEXT_ERR_SYSTEM_OUT_OF_MEMORY. */
 #if defined(WZ_FEATURE_OBJECT_POOL_REGION) && WZ_FEATURE_OBJECT_POOL_REGION == 1
-z_result_t zext_config_session_region(z_loaned_config_t *config, void *base,
-                                      size_t len);
+ZEXT_API z_result_t ZEXT_CALL
+zext_config_session_region(z_loaned_config_t *config, void *base, size_t len);
 
 /* The library's record of the region at base, in out. Z_OK; ZEXT_ERR_NULL for
  * a NULL argument; Z_EINVAL for a struct_size short of the struct, a base
  * not aligned, or a head that holds no record. A refusal writes nothing. */
-z_result_t zext_session_region_state(const void *base,
-                                     zext_session_region_state_t *out);
+ZEXT_API z_result_t ZEXT_CALL
+zext_session_region_state(const void *base, zext_session_region_state_t *out);
 #endif
 
 #ifdef __cplusplus

@@ -13,6 +13,7 @@
 #ifndef INCLUDE_ZEXT_PUBLICATION_H
 #define INCLUDE_ZEXT_PUBLICATION_H
 
+#include "api.h"
 #include "errors.h"
 
 #ifdef __cplusplus
@@ -97,15 +98,14 @@ typedef z_result_t zext_segment_piece_fn(void *context, const uint8_t *piece,
  * ZEXT_ERR_CONFIG_INVALID_VALUE (-89) for a profile or values text that is
  * refused. */
 #if defined(WZ_FEATURE_SEGMENT_SENDER) && WZ_FEATURE_SEGMENT_SENDER == 1
-z_result_t zext_segment_sender_new(zext_owned_segment_sender_t *this_,
-                                     const char *profile_json,
-                                     const char *values_json,
-                                     uint64_t first_transfer,
-                                     zext_segment_rollover_t rollover,
-                                     z_owned_string_t *refusal);
+ZEXT_API z_result_t ZEXT_CALL zext_segment_sender_new(
+    zext_owned_segment_sender_t *this_, const char *profile_json,
+    const char *values_json, uint64_t first_transfer,
+    zext_segment_rollover_t rollover, z_owned_string_t *refusal);
 
 /* Fill in the default put options: no timestamp. */
-void zext_segment_put_options_default(zext_segment_put_options_t *this_);
+ZEXT_API void ZEXT_CALL
+zext_segment_put_options_default(zext_segment_put_options_t *this_);
 
 /* Cut message into chunks of chunk_bytes and put each piece on publisher, in
  * order (options may be NULL). result and refusal may be NULL.
@@ -116,7 +116,7 @@ void zext_segment_put_options_default(zext_segment_put_options_t *this_);
  * no number used; the failing put's code, after result->sent pieces, when one
  * failed (the number is used); ZEXT_ERR_NULL for a NULL or dropped sender, a NULL
  * publisher, or a NULL message with a length. */
-z_result_t zext_segment_sender_put(
+ZEXT_API z_result_t ZEXT_CALL zext_segment_sender_put(
     const zext_loaned_segment_sender_t *this_,
     const z_loaned_publisher_t *publisher, const uint8_t *message, size_t len,
     size_t chunk_bytes, const zext_segment_put_options_t *options,
@@ -126,31 +126,35 @@ z_result_t zext_segment_sender_put(
  * emit with context instead of put: for a program that sends the pieces some
  * other way, as the replies of a query for instance. Returns what emit returned
  * when it stopped the split; ZEXT_ERR_NULL for a NULL emit. */
-z_result_t zext_segment_sender_split(
+ZEXT_API z_result_t ZEXT_CALL zext_segment_sender_split(
     const zext_loaned_segment_sender_t *this_, const uint8_t *message,
-    size_t len, size_t chunk_bytes, zext_segment_piece_fn *emit,
-    void *context, zext_segment_result_t *result, z_owned_string_t *refusal);
+    size_t len, size_t chunk_bytes, zext_segment_piece_fn *emit, void *context,
+    zext_segment_result_t *result, z_owned_string_t *refusal);
 
 /* The number the next message carries. false, and nothing written, when the
  * largest was sent and the sender does not restart, or for a NULL argument or
  * a dropped sender. */
-bool zext_segment_sender_next(const zext_loaned_segment_sender_t *this_,
-                                uint64_t *out);
+ZEXT_API bool ZEXT_CALL
+zext_segment_sender_next(const zext_loaned_segment_sender_t *this_,
+                         uint64_t *out);
 
 /* Make value the number the next message carries. A value past the transfer
  * field's width is refused by the next message, as a first number is. Z_OK;
  * ZEXT_ERR_NULL for a NULL or dropped sender. */
-z_result_t zext_segment_sender_set(const zext_loaned_segment_sender_t *this_,
-                                     uint64_t value);
+ZEXT_API z_result_t ZEXT_CALL
+zext_segment_sender_set(const zext_loaned_segment_sender_t *this_,
+                        uint64_t value);
 
-const zext_loaned_segment_sender_t *zext_segment_sender_loan(
-    const zext_owned_segment_sender_t *this_);
-zext_moved_segment_sender_t *zext_segment_sender_move(
-    zext_owned_segment_sender_t *this_);
-void zext_segment_sender_drop(zext_moved_segment_sender_t *this_);
-void zext_internal_segment_sender_null(zext_owned_segment_sender_t *this_);
-bool zext_internal_segment_sender_check(
-    const zext_owned_segment_sender_t *this_);
+ZEXT_API const zext_loaned_segment_sender_t *ZEXT_CALL
+zext_segment_sender_loan(const zext_owned_segment_sender_t *this_);
+ZEXT_API zext_moved_segment_sender_t *ZEXT_CALL
+zext_segment_sender_move(zext_owned_segment_sender_t *this_);
+ZEXT_API void ZEXT_CALL
+zext_segment_sender_drop(zext_moved_segment_sender_t *this_);
+ZEXT_API void ZEXT_CALL
+zext_internal_segment_sender_null(zext_owned_segment_sender_t *this_);
+ZEXT_API bool ZEXT_CALL
+zext_internal_segment_sender_check(const zext_owned_segment_sender_t *this_);
 #endif /* WZ_FEATURE_SEGMENT_SENDER */
 
 /* ---- A put's bounded retry for links with no room (publish-retry) ------- */
@@ -190,15 +194,14 @@ typedef struct zext_admission_retry_t {
  * earlier in the same pass keeps what it took. A chain the queue holds whole
  * is offered as a frame is. */
 #if defined(WZ_FEATURE_PUBLISH_RETRY) && WZ_FEATURE_PUBLISH_RETRY == 1
-z_result_t zext_put_with_retry(const z_loaned_session_t *session,
-                               const z_loaned_keyexpr_t *keyexpr,
-                               z_moved_bytes_t *payload,
-                               const z_put_options_t *options,
-                               const zext_admission_retry_t *retry);
-z_result_t zext_delete_with_retry(const z_loaned_session_t *session,
-                                  const z_loaned_keyexpr_t *keyexpr,
-                                  const z_delete_options_t *options,
-                                  const zext_admission_retry_t *retry);
+ZEXT_API z_result_t ZEXT_CALL
+zext_put_with_retry(const z_loaned_session_t *session,
+                    const z_loaned_keyexpr_t *keyexpr, z_moved_bytes_t *payload,
+                    const z_put_options_t *options,
+                    const zext_admission_retry_t *retry);
+ZEXT_API z_result_t ZEXT_CALL zext_delete_with_retry(
+    const z_loaned_session_t *session, const z_loaned_keyexpr_t *keyexpr,
+    const z_delete_options_t *options, const zext_admission_retry_t *retry);
 
 /* The upstream z_publisher_put and z_publisher_delete, made with the retry
  * retry states, as zext_put_with_retry makes a put. The publisher keeps, from
@@ -210,14 +213,15 @@ z_result_t zext_delete_with_retry(const z_loaned_session_t *session,
  * The payload is consumed on every path, and the options' moved values as the
  * upstream call consumes them; each refusal sends nothing. A NULL retry
  * states none, and the call is its upstream twin's. */
-z_result_t zext_publisher_put_with_retry(const z_loaned_publisher_t *publisher,
-                                         z_moved_bytes_t *payload,
-                                         const z_publisher_put_options_t *options,
-                                         const zext_admission_retry_t *retry);
-z_result_t zext_publisher_delete_with_retry(
-    const z_loaned_publisher_t *publisher,
-    const z_publisher_delete_options_t *options,
-    const zext_admission_retry_t *retry);
+ZEXT_API z_result_t ZEXT_CALL
+zext_publisher_put_with_retry(const z_loaned_publisher_t *publisher,
+                              z_moved_bytes_t *payload,
+                              const z_publisher_put_options_t *options,
+                              const zext_admission_retry_t *retry);
+ZEXT_API z_result_t ZEXT_CALL
+zext_publisher_delete_with_retry(const z_loaned_publisher_t *publisher,
+                                 const z_publisher_delete_options_t *options,
+                                 const zext_admission_retry_t *retry);
 #endif
 
 /* ================================================ a locality, an encoding
@@ -233,8 +237,8 @@ z_result_t zext_publisher_delete_with_retry(
  * admits the traffic of other sessions. A value zenoh-pico does not name
  * admits both, as its predicates' default arms do. */
 #if defined(WZ_FEATURE_LOCALITY_CHECK) && WZ_FEATURE_LOCALITY_CHECK == 1
-bool zext_locality_allows_local(z_locality_t locality);
-bool zext_locality_allows_remote(z_locality_t locality);
+ZEXT_API bool ZEXT_CALL zext_locality_allows_local(z_locality_t locality);
+ZEXT_API bool ZEXT_CALL zext_locality_allows_remote(z_locality_t locality);
 #endif
 
 /* ---- An encoding's parts (encoding-parts) -------------------------------- */
@@ -259,8 +263,9 @@ typedef struct zext_encoding_parts_t {
  * taken for, zenoh/bytes with no schema. Z_OK; ZEXT_ERR_NULL for a NULL out;
  * Z_EINVAL for a struct_size short of the struct, nothing written. */
 #if defined(WZ_FEATURE_ENCODING_PARTS) && WZ_FEATURE_ENCODING_PARTS == 1
-z_result_t zext_encoding_parts(const z_loaned_encoding_t *encoding,
-                                 zext_encoding_parts_t *out);
+ZEXT_API z_result_t ZEXT_CALL
+zext_encoding_parts(const z_loaned_encoding_t *encoding,
+                    zext_encoding_parts_t *out);
 #endif
 
 /* ================================================ what a write states
@@ -321,7 +326,8 @@ typedef struct zext_publication_options_t {
 
 #if defined(WZ_FEATURE_PUBLICATION_OPTIONS) && WZ_FEATURE_PUBLICATION_OPTIONS == 1
 /* Nothing stated, written no further than struct_size, which is kept. */
-void zext_publication_options_default(zext_publication_options_t *options);
+ZEXT_API void ZEXT_CALL
+zext_publication_options_default(zext_publication_options_t *options);
 
 /* Each door is its upstream twin when publication is NULL. Otherwise the
  * stated QoS is laid over the write's for this write alone (a publisher keeps
@@ -334,21 +340,24 @@ void zext_publication_options_default(zext_publication_options_t *options);
  * write, whose reach is fixed when it is declared: zext_declare_publisher
  * below, or zext_put for a write of its own). The report is written last, on
  * every path that read the struct; a short report is Z_EINVAL, nothing sent. */
-z_result_t zext_put(const z_loaned_session_t *session,
-                    const z_loaned_keyexpr_t *keyexpr,
-                    z_moved_bytes_t *payload, const z_put_options_t *options,
-                    const zext_publication_options_t *publication);
-z_result_t zext_delete(const z_loaned_session_t *session,
-                       const z_loaned_keyexpr_t *keyexpr,
-                       const z_delete_options_t *options,
-                       const zext_publication_options_t *publication);
-z_result_t zext_publisher_put(const z_loaned_publisher_t *publisher,
-                              z_moved_bytes_t *payload,
-                              const z_publisher_put_options_t *options,
-                              const zext_publication_options_t *publication);
-z_result_t zext_publisher_delete(const z_loaned_publisher_t *publisher,
-                                 const z_publisher_delete_options_t *options,
-                                 const zext_publication_options_t *publication);
+ZEXT_API z_result_t ZEXT_CALL
+zext_put(const z_loaned_session_t *session, const z_loaned_keyexpr_t *keyexpr,
+         z_moved_bytes_t *payload, const z_put_options_t *options,
+         const zext_publication_options_t *publication);
+ZEXT_API z_result_t ZEXT_CALL
+zext_delete(const z_loaned_session_t *session,
+            const z_loaned_keyexpr_t *keyexpr,
+            const z_delete_options_t *options,
+            const zext_publication_options_t *publication);
+ZEXT_API z_result_t ZEXT_CALL
+zext_publisher_put(const z_loaned_publisher_t *publisher,
+                   z_moved_bytes_t *payload,
+                   const z_publisher_put_options_t *options,
+                   const zext_publication_options_t *publication);
+ZEXT_API z_result_t ZEXT_CALL
+zext_publisher_delete(const z_loaned_publisher_t *publisher,
+                      const z_publisher_delete_options_t *options,
+                      const zext_publication_options_t *publication);
 #endif
 
 /* What a publisher's declaration states beside its upstream options: its
@@ -362,7 +371,7 @@ typedef struct zext_publisher_declare_options_t {
 
 #if defined(WZ_FEATURE_PUBLICATION_OPTIONS) && WZ_FEATURE_PUBLICATION_OPTIONS == 1
 /* Nothing stated, written no further than struct_size, which is kept. */
-void zext_publisher_declare_options_default(
+ZEXT_API void ZEXT_CALL zext_publisher_declare_options_default(
     zext_publisher_declare_options_t *options);
 
 /* z_declare_publisher when declaration is NULL or states no destination.
@@ -376,7 +385,7 @@ void zext_publisher_declare_options_default(
  * id; ZEXT_ERR_UNSUPPORTED from an engine that addresses no publisher. The
  * options' moved encoding is consumed on every path once publisher is a
  * valid out-parameter, and a refused declaration leaves publisher null. */
-z_result_t zext_declare_publisher(
+ZEXT_API z_result_t ZEXT_CALL zext_declare_publisher(
     const z_loaned_session_t *session, z_owned_publisher_t *publisher,
     const z_loaned_keyexpr_t *keyexpr, const z_publisher_options_t *options,
     const zext_publisher_declare_options_t *declaration);
@@ -411,8 +420,9 @@ typedef struct zext_publisher_settings_t {
 #if defined(WZ_FEATURE_PUBLISHER_SETTINGS) && WZ_FEATURE_PUBLISHER_SETTINGS == 1
 /* Writes every member, stated naming them all. Z_OK; ZEXT_ERR_NULL for a NULL
  * publisher or out; Z_EINVAL for a struct_size short of the struct. */
-z_result_t zext_publisher_settings(const z_loaned_publisher_t *publisher,
-                                   zext_publisher_settings_t *out);
+ZEXT_API z_result_t ZEXT_CALL
+zext_publisher_settings(const z_loaned_publisher_t *publisher,
+                        zext_publisher_settings_t *out);
 /* Changes the members stated names, from the publisher's next write on; a
  * write in flight on another thread is sent wholly with the settings before
  * or wholly with those after. allowed_destination is taken only as the one
@@ -422,13 +432,15 @@ z_result_t zext_publisher_settings(const z_loaned_publisher_t *publisher,
  * argument; Z_EINVAL for a short struct or a value the enum does not name;
  * ZEXT_ERR_UNSUPPORTED for a stated bit, a reserved byte or a byte past the
  * struct this library does not have. */
-z_result_t zext_publisher_set_settings(const z_loaned_publisher_t *publisher,
-                                       const zext_publisher_settings_t *settings);
+ZEXT_API z_result_t ZEXT_CALL
+zext_publisher_set_settings(const z_loaned_publisher_t *publisher,
+                            const zext_publisher_settings_t *settings);
 /* Writes the encoding the publisher was declared with as zext_encoding_parts
  * writes one, its schema valid while the publisher stands. ZEXT_ERR_NOT_FOUND
  * for a publisher declared with none, nothing written. */
-z_result_t zext_publisher_encoding(const z_loaned_publisher_t *publisher,
-                                   zext_encoding_parts_t *out);
+ZEXT_API z_result_t ZEXT_CALL
+zext_publisher_encoding(const z_loaned_publisher_t *publisher,
+                        zext_encoding_parts_t *out);
 #endif
 
 #ifdef __cplusplus

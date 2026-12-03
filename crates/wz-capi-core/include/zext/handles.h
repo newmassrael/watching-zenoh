@@ -14,6 +14,7 @@
 #ifndef INCLUDE_ZEXT_HANDLES_H
 #define INCLUDE_ZEXT_HANDLES_H
 
+#include "api.h"
 #include "errors.h"
 
 #ifdef __cplusplus
@@ -58,10 +59,10 @@ extern "C" {
  * inside callbacks filled its table; 0 in a library with std, which runs
  * every one. */
 #if defined(WZ_FEATURE_CALLBACKS_REFUSED) && WZ_FEATURE_CALLBACKS_REFUSED == 1
-size_t zext_callbacks_get_refused(void);
+ZEXT_API size_t ZEXT_CALL zext_callbacks_get_refused(void);
 #endif
 
-typedef size_t (*zext_pfn_callbacks_get_refused_t)(void);
+typedef size_t (ZEXT_CALL *zext_pfn_callbacks_get_refused_t)(void);
 
 /* ================================================ closures
  *
@@ -175,202 +176,204 @@ typedef struct zext_moved_closure_replay_sample_t {
      WZ_FEATURE_REMOTE_DECLARATION_WATCH == 1) || \
     (defined(WZ_FEATURE_DECLARATIONS_SYNCED_EVENT) && \
      WZ_FEATURE_DECLARATIONS_SYNCED_EVENT == 1)
-z_result_t zext_closure_declaration_event(
-    zext_owned_closure_declaration_event_t *closure,
-    zext_closure_declaration_event_callback_t call,
-    z_closure_drop_callback_t drop,
-    void *context);
-void zext_closure_declaration_event_call(
+ZEXT_API z_result_t ZEXT_CALL
+zext_closure_declaration_event(zext_owned_closure_declaration_event_t *closure,
+                               zext_closure_declaration_event_callback_t call,
+                               z_closure_drop_callback_t drop, void *context);
+ZEXT_API void ZEXT_CALL zext_closure_declaration_event_call(
     const zext_loaned_closure_declaration_event_t *closure,
     const struct zext_declaration_event_t *event);
-const zext_loaned_closure_declaration_event_t *zext_closure_declaration_event_loan(
+ZEXT_API const zext_loaned_closure_declaration_event_t *ZEXT_CALL
+zext_closure_declaration_event_loan(
     const zext_owned_closure_declaration_event_t *closure);
-zext_moved_closure_declaration_event_t *zext_closure_declaration_event_move(
+ZEXT_API zext_moved_closure_declaration_event_t *ZEXT_CALL
+zext_closure_declaration_event_move(
     zext_owned_closure_declaration_event_t *closure);
-void zext_closure_declaration_event_drop(
+ZEXT_API void ZEXT_CALL zext_closure_declaration_event_drop(
     zext_moved_closure_declaration_event_t *closure);
-void zext_internal_closure_declaration_event_null(
+ZEXT_API void ZEXT_CALL zext_internal_closure_declaration_event_null(
     zext_owned_closure_declaration_event_t *closure);
-bool zext_internal_closure_declaration_event_check(
+ZEXT_API bool ZEXT_CALL zext_internal_closure_declaration_event_check(
     const zext_owned_closure_declaration_event_t *closure);
 #endif
 
 /* link-event-cause */
 #if defined(Z_FEATURE_CONNECTIVITY) && Z_FEATURE_CONNECTIVITY == 1 && \
     defined(WZ_FEATURE_LINK_EVENT_CAUSE) && WZ_FEATURE_LINK_EVENT_CAUSE == 1
-z_result_t zext_closure_link_event_with_cause(
+ZEXT_API z_result_t ZEXT_CALL zext_closure_link_event_with_cause(
     zext_owned_closure_link_event_with_cause_t *closure,
     zext_closure_link_event_with_cause_callback_t call,
-    z_closure_drop_callback_t drop,
-    void *context);
-void zext_closure_link_event_with_cause_call(
+    z_closure_drop_callback_t drop, void *context);
+ZEXT_API void ZEXT_CALL zext_closure_link_event_with_cause_call(
     const zext_loaned_closure_link_event_with_cause_t *closure,
     const struct zext_loaned_link_event_with_cause_t *event);
-const zext_loaned_closure_link_event_with_cause_t *zext_closure_link_event_with_cause_loan(
+ZEXT_API const zext_loaned_closure_link_event_with_cause_t *ZEXT_CALL
+zext_closure_link_event_with_cause_loan(
     const zext_owned_closure_link_event_with_cause_t *closure);
-zext_moved_closure_link_event_with_cause_t *zext_closure_link_event_with_cause_move(
+ZEXT_API zext_moved_closure_link_event_with_cause_t *ZEXT_CALL
+zext_closure_link_event_with_cause_move(
     zext_owned_closure_link_event_with_cause_t *closure);
-void zext_closure_link_event_with_cause_drop(
+ZEXT_API void ZEXT_CALL zext_closure_link_event_with_cause_drop(
     zext_moved_closure_link_event_with_cause_t *closure);
-void zext_internal_closure_link_event_with_cause_null(
+ZEXT_API void ZEXT_CALL zext_internal_closure_link_event_with_cause_null(
     zext_owned_closure_link_event_with_cause_t *closure);
-bool zext_internal_closure_link_event_with_cause_check(
+ZEXT_API bool ZEXT_CALL zext_internal_closure_link_event_with_cause_check(
     const zext_owned_closure_link_event_with_cause_t *closure);
 #endif
 
 /* supervision */
 #if defined(WZ_FEATURE_SUPERVISION) && WZ_FEATURE_SUPERVISION == 1
-z_result_t zext_closure_supervision(
-    zext_owned_closure_supervision_t *closure,
-    zext_closure_supervision_callback_t call,
-    z_closure_drop_callback_t drop,
-    void *context);
-void zext_closure_supervision_call(
-    const zext_loaned_closure_supervision_t *closure,
-    const struct zext_supervision_expiry_t *event);
-const zext_loaned_closure_supervision_t *zext_closure_supervision_loan(
-    const zext_owned_closure_supervision_t *closure);
-zext_moved_closure_supervision_t *zext_closure_supervision_move(
+ZEXT_API z_result_t ZEXT_CALL
+zext_closure_supervision(zext_owned_closure_supervision_t *closure,
+                         zext_closure_supervision_callback_t call,
+                         z_closure_drop_callback_t drop, void *context);
+ZEXT_API void ZEXT_CALL
+zext_closure_supervision_call(const zext_loaned_closure_supervision_t *closure,
+                              const struct zext_supervision_expiry_t *event);
+ZEXT_API const zext_loaned_closure_supervision_t *ZEXT_CALL
+zext_closure_supervision_loan(const zext_owned_closure_supervision_t *closure);
+ZEXT_API zext_moved_closure_supervision_t *ZEXT_CALL
+zext_closure_supervision_move(zext_owned_closure_supervision_t *closure);
+ZEXT_API void ZEXT_CALL
+zext_closure_supervision_drop(zext_moved_closure_supervision_t *closure);
+ZEXT_API void ZEXT_CALL zext_internal_closure_supervision_null(
     zext_owned_closure_supervision_t *closure);
-void zext_closure_supervision_drop(zext_moved_closure_supervision_t *closure);
-void zext_internal_closure_supervision_null(
-    zext_owned_closure_supervision_t *closure);
-bool zext_internal_closure_supervision_check(
+ZEXT_API bool ZEXT_CALL zext_internal_closure_supervision_check(
     const zext_owned_closure_supervision_t *closure);
 #endif
 
 /* e2e-supervision */
 #if defined(WZ_FEATURE_E2E_SUPERVISION) && WZ_FEATURE_E2E_SUPERVISION == 1
-z_result_t zext_closure_stream_loss(
-    zext_owned_closure_stream_loss_t *closure,
-    zext_closure_stream_loss_callback_t call,
-    z_closure_drop_callback_t drop,
-    void *context);
-void zext_closure_stream_loss_call(
-    const zext_loaned_closure_stream_loss_t *closure,
-    const struct zext_stream_loss_t *event);
-const zext_loaned_closure_stream_loss_t *zext_closure_stream_loss_loan(
-    const zext_owned_closure_stream_loss_t *closure);
-zext_moved_closure_stream_loss_t *zext_closure_stream_loss_move(
+ZEXT_API z_result_t ZEXT_CALL
+zext_closure_stream_loss(zext_owned_closure_stream_loss_t *closure,
+                         zext_closure_stream_loss_callback_t call,
+                         z_closure_drop_callback_t drop, void *context);
+ZEXT_API void ZEXT_CALL
+zext_closure_stream_loss_call(const zext_loaned_closure_stream_loss_t *closure,
+                              const struct zext_stream_loss_t *event);
+ZEXT_API const zext_loaned_closure_stream_loss_t *ZEXT_CALL
+zext_closure_stream_loss_loan(const zext_owned_closure_stream_loss_t *closure);
+ZEXT_API zext_moved_closure_stream_loss_t *ZEXT_CALL
+zext_closure_stream_loss_move(zext_owned_closure_stream_loss_t *closure);
+ZEXT_API void ZEXT_CALL
+zext_closure_stream_loss_drop(zext_moved_closure_stream_loss_t *closure);
+ZEXT_API void ZEXT_CALL zext_internal_closure_stream_loss_null(
     zext_owned_closure_stream_loss_t *closure);
-void zext_closure_stream_loss_drop(zext_moved_closure_stream_loss_t *closure);
-void zext_internal_closure_stream_loss_null(
-    zext_owned_closure_stream_loss_t *closure);
-bool zext_internal_closure_stream_loss_check(
+ZEXT_API bool ZEXT_CALL zext_internal_closure_stream_loss_check(
     const zext_owned_closure_stream_loss_t *closure);
 #endif
 
 /* replay-cache */
 #if defined(WZ_FEATURE_REPLAY_CACHE) && WZ_FEATURE_REPLAY_CACHE == 1
-z_result_t zext_closure_replay_sample(
-    zext_owned_closure_replay_sample_t *closure,
-    zext_closure_replay_sample_callback_t call,
-    z_closure_drop_callback_t drop,
-    void *context);
-void zext_closure_replay_sample_call(
+ZEXT_API z_result_t ZEXT_CALL
+zext_closure_replay_sample(zext_owned_closure_replay_sample_t *closure,
+                           zext_closure_replay_sample_callback_t call,
+                           z_closure_drop_callback_t drop, void *context);
+ZEXT_API void ZEXT_CALL zext_closure_replay_sample_call(
     const zext_loaned_closure_replay_sample_t *closure,
     const struct zext_replay_sample_t *event);
-const zext_loaned_closure_replay_sample_t *zext_closure_replay_sample_loan(
+ZEXT_API const zext_loaned_closure_replay_sample_t *ZEXT_CALL
+zext_closure_replay_sample_loan(
     const zext_owned_closure_replay_sample_t *closure);
-zext_moved_closure_replay_sample_t *zext_closure_replay_sample_move(
+ZEXT_API zext_moved_closure_replay_sample_t *ZEXT_CALL
+zext_closure_replay_sample_move(zext_owned_closure_replay_sample_t *closure);
+ZEXT_API void ZEXT_CALL
+zext_closure_replay_sample_drop(zext_moved_closure_replay_sample_t *closure);
+ZEXT_API void ZEXT_CALL zext_internal_closure_replay_sample_null(
     zext_owned_closure_replay_sample_t *closure);
-void zext_closure_replay_sample_drop(
-    zext_moved_closure_replay_sample_t *closure);
-void zext_internal_closure_replay_sample_null(
-    zext_owned_closure_replay_sample_t *closure);
-bool zext_internal_closure_replay_sample_check(
+ZEXT_API bool ZEXT_CALL zext_internal_closure_replay_sample_check(
     const zext_owned_closure_replay_sample_t *closure);
 #endif
 
-typedef z_result_t (*zext_pfn_closure_declaration_event_t)(
+typedef z_result_t (ZEXT_CALL *zext_pfn_closure_declaration_event_t)(
     zext_owned_closure_declaration_event_t *closure,
     zext_closure_declaration_event_callback_t call,
     z_closure_drop_callback_t drop,
     void *context);
-typedef void (*zext_pfn_closure_declaration_event_call_t)(
+typedef void (ZEXT_CALL *zext_pfn_closure_declaration_event_call_t)(
     const zext_loaned_closure_declaration_event_t *closure,
     const struct zext_declaration_event_t *event);
-typedef const zext_loaned_closure_declaration_event_t *(*zext_pfn_closure_declaration_event_loan_t)(
+typedef const zext_loaned_closure_declaration_event_t *(ZEXT_CALL *zext_pfn_closure_declaration_event_loan_t)(
     const zext_owned_closure_declaration_event_t *closure);
-typedef zext_moved_closure_declaration_event_t *(*zext_pfn_closure_declaration_event_move_t)(
+typedef zext_moved_closure_declaration_event_t *(ZEXT_CALL *zext_pfn_closure_declaration_event_move_t)(
     zext_owned_closure_declaration_event_t *closure);
-typedef void (*zext_pfn_closure_declaration_event_drop_t)(
+typedef void (ZEXT_CALL *zext_pfn_closure_declaration_event_drop_t)(
     zext_moved_closure_declaration_event_t *closure);
-typedef void (*zext_pfn_internal_closure_declaration_event_null_t)(
+typedef void (ZEXT_CALL *zext_pfn_internal_closure_declaration_event_null_t)(
     zext_owned_closure_declaration_event_t *closure);
-typedef bool (*zext_pfn_internal_closure_declaration_event_check_t)(
+typedef bool (ZEXT_CALL *zext_pfn_internal_closure_declaration_event_check_t)(
     const zext_owned_closure_declaration_event_t *closure);
-typedef z_result_t (*zext_pfn_closure_link_event_with_cause_t)(
+typedef z_result_t (ZEXT_CALL *zext_pfn_closure_link_event_with_cause_t)(
     zext_owned_closure_link_event_with_cause_t *closure,
     zext_closure_link_event_with_cause_callback_t call,
     z_closure_drop_callback_t drop,
     void *context);
-typedef void (*zext_pfn_closure_link_event_with_cause_call_t)(
+typedef void (ZEXT_CALL *zext_pfn_closure_link_event_with_cause_call_t)(
     const zext_loaned_closure_link_event_with_cause_t *closure,
     const struct zext_loaned_link_event_with_cause_t *event);
-typedef const zext_loaned_closure_link_event_with_cause_t *(*zext_pfn_closure_link_event_with_cause_loan_t)(
+typedef const zext_loaned_closure_link_event_with_cause_t *(ZEXT_CALL *zext_pfn_closure_link_event_with_cause_loan_t)(
     const zext_owned_closure_link_event_with_cause_t *closure);
-typedef zext_moved_closure_link_event_with_cause_t *(*zext_pfn_closure_link_event_with_cause_move_t)(
+typedef zext_moved_closure_link_event_with_cause_t *(ZEXT_CALL *zext_pfn_closure_link_event_with_cause_move_t)(
     zext_owned_closure_link_event_with_cause_t *closure);
-typedef void (*zext_pfn_closure_link_event_with_cause_drop_t)(
+typedef void (ZEXT_CALL *zext_pfn_closure_link_event_with_cause_drop_t)(
     zext_moved_closure_link_event_with_cause_t *closure);
-typedef void (*zext_pfn_internal_closure_link_event_with_cause_null_t)(
+typedef void (ZEXT_CALL *zext_pfn_internal_closure_link_event_with_cause_null_t)(
     zext_owned_closure_link_event_with_cause_t *closure);
-typedef bool (*zext_pfn_internal_closure_link_event_with_cause_check_t)(
+typedef bool (ZEXT_CALL *zext_pfn_internal_closure_link_event_with_cause_check_t)(
     const zext_owned_closure_link_event_with_cause_t *closure);
-typedef z_result_t (*zext_pfn_closure_supervision_t)(
+typedef z_result_t (ZEXT_CALL *zext_pfn_closure_supervision_t)(
     zext_owned_closure_supervision_t *closure,
     zext_closure_supervision_callback_t call,
     z_closure_drop_callback_t drop,
     void *context);
-typedef void (*zext_pfn_closure_supervision_call_t)(
+typedef void (ZEXT_CALL *zext_pfn_closure_supervision_call_t)(
     const zext_loaned_closure_supervision_t *closure,
     const struct zext_supervision_expiry_t *event);
-typedef const zext_loaned_closure_supervision_t *(*zext_pfn_closure_supervision_loan_t)(
+typedef const zext_loaned_closure_supervision_t *(ZEXT_CALL *zext_pfn_closure_supervision_loan_t)(
     const zext_owned_closure_supervision_t *closure);
-typedef zext_moved_closure_supervision_t *(*zext_pfn_closure_supervision_move_t)(
+typedef zext_moved_closure_supervision_t *(ZEXT_CALL *zext_pfn_closure_supervision_move_t)(
     zext_owned_closure_supervision_t *closure);
-typedef void (*zext_pfn_closure_supervision_drop_t)(
+typedef void (ZEXT_CALL *zext_pfn_closure_supervision_drop_t)(
     zext_moved_closure_supervision_t *closure);
-typedef void (*zext_pfn_internal_closure_supervision_null_t)(
+typedef void (ZEXT_CALL *zext_pfn_internal_closure_supervision_null_t)(
     zext_owned_closure_supervision_t *closure);
-typedef bool (*zext_pfn_internal_closure_supervision_check_t)(
+typedef bool (ZEXT_CALL *zext_pfn_internal_closure_supervision_check_t)(
     const zext_owned_closure_supervision_t *closure);
-typedef z_result_t (*zext_pfn_closure_stream_loss_t)(
+typedef z_result_t (ZEXT_CALL *zext_pfn_closure_stream_loss_t)(
     zext_owned_closure_stream_loss_t *closure,
     zext_closure_stream_loss_callback_t call,
     z_closure_drop_callback_t drop,
     void *context);
-typedef void (*zext_pfn_closure_stream_loss_call_t)(
+typedef void (ZEXT_CALL *zext_pfn_closure_stream_loss_call_t)(
     const zext_loaned_closure_stream_loss_t *closure,
     const struct zext_stream_loss_t *event);
-typedef const zext_loaned_closure_stream_loss_t *(*zext_pfn_closure_stream_loss_loan_t)(
+typedef const zext_loaned_closure_stream_loss_t *(ZEXT_CALL *zext_pfn_closure_stream_loss_loan_t)(
     const zext_owned_closure_stream_loss_t *closure);
-typedef zext_moved_closure_stream_loss_t *(*zext_pfn_closure_stream_loss_move_t)(
+typedef zext_moved_closure_stream_loss_t *(ZEXT_CALL *zext_pfn_closure_stream_loss_move_t)(
     zext_owned_closure_stream_loss_t *closure);
-typedef void (*zext_pfn_closure_stream_loss_drop_t)(
+typedef void (ZEXT_CALL *zext_pfn_closure_stream_loss_drop_t)(
     zext_moved_closure_stream_loss_t *closure);
-typedef void (*zext_pfn_internal_closure_stream_loss_null_t)(
+typedef void (ZEXT_CALL *zext_pfn_internal_closure_stream_loss_null_t)(
     zext_owned_closure_stream_loss_t *closure);
-typedef bool (*zext_pfn_internal_closure_stream_loss_check_t)(
+typedef bool (ZEXT_CALL *zext_pfn_internal_closure_stream_loss_check_t)(
     const zext_owned_closure_stream_loss_t *closure);
-typedef z_result_t (*zext_pfn_closure_replay_sample_t)(
+typedef z_result_t (ZEXT_CALL *zext_pfn_closure_replay_sample_t)(
     zext_owned_closure_replay_sample_t *closure,
     zext_closure_replay_sample_callback_t call,
     z_closure_drop_callback_t drop,
     void *context);
-typedef void (*zext_pfn_closure_replay_sample_call_t)(
+typedef void (ZEXT_CALL *zext_pfn_closure_replay_sample_call_t)(
     const zext_loaned_closure_replay_sample_t *closure,
     const struct zext_replay_sample_t *event);
-typedef const zext_loaned_closure_replay_sample_t *(*zext_pfn_closure_replay_sample_loan_t)(
+typedef const zext_loaned_closure_replay_sample_t *(ZEXT_CALL *zext_pfn_closure_replay_sample_loan_t)(
     const zext_owned_closure_replay_sample_t *closure);
-typedef zext_moved_closure_replay_sample_t *(*zext_pfn_closure_replay_sample_move_t)(
+typedef zext_moved_closure_replay_sample_t *(ZEXT_CALL *zext_pfn_closure_replay_sample_move_t)(
     zext_owned_closure_replay_sample_t *closure);
-typedef void (*zext_pfn_closure_replay_sample_drop_t)(
+typedef void (ZEXT_CALL *zext_pfn_closure_replay_sample_drop_t)(
     zext_moved_closure_replay_sample_t *closure);
-typedef void (*zext_pfn_internal_closure_replay_sample_null_t)(
+typedef void (ZEXT_CALL *zext_pfn_internal_closure_replay_sample_null_t)(
     zext_owned_closure_replay_sample_t *closure);
-typedef bool (*zext_pfn_internal_closure_replay_sample_check_t)(
+typedef bool (ZEXT_CALL *zext_pfn_internal_closure_replay_sample_check_t)(
     const zext_owned_closure_replay_sample_t *closure);
 
 /* ================================================ the time base
@@ -429,11 +432,12 @@ typedef struct zext_moved_time_base_t {
 /* app-transport */
 #if defined(WZ_FEATURE_APP_TRANSPORT) && WZ_FEATURE_APP_TRANSPORT == 1
 extern "C" {
-const struct zext_loaned_transport_t *zext_transport_loan(
-    const struct zext_owned_transport_t *this_);
-struct zext_moved_transport_t *zext_transport_move(
-    struct zext_owned_transport_t *this_);
-void zext_transport_drop(struct zext_moved_transport_t *this_);
+ZEXT_API const struct zext_loaned_transport_t *ZEXT_CALL
+zext_transport_loan(const struct zext_owned_transport_t *this_);
+ZEXT_API struct zext_moved_transport_t *ZEXT_CALL
+zext_transport_move(struct zext_owned_transport_t *this_);
+ZEXT_API void ZEXT_CALL
+zext_transport_drop(struct zext_moved_transport_t *this_);
 }
 inline const struct zext_loaned_transport_t *zext_loan(
     const struct zext_owned_transport_t &x) {
@@ -451,11 +455,12 @@ inline void zext_drop(struct zext_moved_transport_t *x) {
 /* segment-sender */
 #if defined(WZ_FEATURE_SEGMENT_SENDER) && WZ_FEATURE_SEGMENT_SENDER == 1
 extern "C" {
-const struct zext_loaned_segment_sender_t *zext_segment_sender_loan(
-    const struct zext_owned_segment_sender_t *this_);
-struct zext_moved_segment_sender_t *zext_segment_sender_move(
-    struct zext_owned_segment_sender_t *this_);
-void zext_segment_sender_drop(struct zext_moved_segment_sender_t *this_);
+ZEXT_API const struct zext_loaned_segment_sender_t *ZEXT_CALL
+zext_segment_sender_loan(const struct zext_owned_segment_sender_t *this_);
+ZEXT_API struct zext_moved_segment_sender_t *ZEXT_CALL
+zext_segment_sender_move(struct zext_owned_segment_sender_t *this_);
+ZEXT_API void ZEXT_CALL
+zext_segment_sender_drop(struct zext_moved_segment_sender_t *this_);
 }
 inline const struct zext_loaned_segment_sender_t *zext_loan(
     const struct zext_owned_segment_sender_t &x) {
@@ -473,11 +478,12 @@ inline void zext_drop(struct zext_moved_segment_sender_t *x) {
 /* placed-channels */
 #if defined(WZ_FEATURE_PLACED_CHANNELS) && WZ_FEATURE_PLACED_CHANNELS == 1
 extern "C" {
-const struct zext_loaned_channel_sample_t *zext_channel_sample_loan(
-    const struct zext_owned_channel_sample_t *this_);
-struct zext_moved_channel_sample_t *zext_channel_sample_move(
-    struct zext_owned_channel_sample_t *this_);
-void zext_channel_sample_drop(struct zext_moved_channel_sample_t *this_);
+ZEXT_API const struct zext_loaned_channel_sample_t *ZEXT_CALL
+zext_channel_sample_loan(const struct zext_owned_channel_sample_t *this_);
+ZEXT_API struct zext_moved_channel_sample_t *ZEXT_CALL
+zext_channel_sample_move(struct zext_owned_channel_sample_t *this_);
+ZEXT_API void ZEXT_CALL
+zext_channel_sample_drop(struct zext_moved_channel_sample_t *this_);
 }
 inline const struct zext_loaned_channel_sample_t *zext_loan(
     const struct zext_owned_channel_sample_t &x) {
@@ -496,11 +502,12 @@ inline void zext_drop(struct zext_moved_channel_sample_t *x) {
 #if defined(WZ_FEATURE_PLACED_CHANNELS) && WZ_FEATURE_PLACED_CHANNELS == 1 && \
     defined(Z_FEATURE_QUERYABLE) && Z_FEATURE_QUERYABLE == 1
 extern "C" {
-const struct zext_loaned_channel_query_t *zext_channel_query_loan(
-    const struct zext_owned_channel_query_t *this_);
-struct zext_moved_channel_query_t *zext_channel_query_move(
-    struct zext_owned_channel_query_t *this_);
-void zext_channel_query_drop(struct zext_moved_channel_query_t *this_);
+ZEXT_API const struct zext_loaned_channel_query_t *ZEXT_CALL
+zext_channel_query_loan(const struct zext_owned_channel_query_t *this_);
+ZEXT_API struct zext_moved_channel_query_t *ZEXT_CALL
+zext_channel_query_move(struct zext_owned_channel_query_t *this_);
+ZEXT_API void ZEXT_CALL
+zext_channel_query_drop(struct zext_moved_channel_query_t *this_);
 }
 inline const struct zext_loaned_channel_query_t *zext_loan(
     const struct zext_owned_channel_query_t &x) {
@@ -519,11 +526,12 @@ inline void zext_drop(struct zext_moved_channel_query_t *x) {
 #if defined(WZ_FEATURE_PLACED_CHANNELS) && WZ_FEATURE_PLACED_CHANNELS == 1 && \
     defined(Z_FEATURE_QUERY) && Z_FEATURE_QUERY == 1
 extern "C" {
-const struct zext_loaned_channel_reply_t *zext_channel_reply_loan(
-    const struct zext_owned_channel_reply_t *this_);
-struct zext_moved_channel_reply_t *zext_channel_reply_move(
-    struct zext_owned_channel_reply_t *this_);
-void zext_channel_reply_drop(struct zext_moved_channel_reply_t *this_);
+ZEXT_API const struct zext_loaned_channel_reply_t *ZEXT_CALL
+zext_channel_reply_loan(const struct zext_owned_channel_reply_t *this_);
+ZEXT_API struct zext_moved_channel_reply_t *ZEXT_CALL
+zext_channel_reply_move(struct zext_owned_channel_reply_t *this_);
+ZEXT_API void ZEXT_CALL
+zext_channel_reply_drop(struct zext_moved_channel_reply_t *this_);
 }
 inline const struct zext_loaned_channel_reply_t *zext_loan(
     const struct zext_owned_channel_reply_t &x) {
@@ -541,11 +549,12 @@ inline void zext_drop(struct zext_moved_channel_reply_t *x) {
 /* time-base */
 #if defined(WZ_FEATURE_TIME_BASE) && WZ_FEATURE_TIME_BASE == 1
 extern "C" {
-const struct zext_loaned_time_base_t *zext_time_base_loan(
-    const struct zext_owned_time_base_t *this_);
-struct zext_moved_time_base_t *zext_time_base_move(
-    struct zext_owned_time_base_t *this_);
-void zext_time_base_drop(struct zext_moved_time_base_t *this_);
+ZEXT_API const struct zext_loaned_time_base_t *ZEXT_CALL
+zext_time_base_loan(const struct zext_owned_time_base_t *this_);
+ZEXT_API struct zext_moved_time_base_t *ZEXT_CALL
+zext_time_base_move(struct zext_owned_time_base_t *this_);
+ZEXT_API void ZEXT_CALL
+zext_time_base_drop(struct zext_moved_time_base_t *this_);
 }
 inline const struct zext_loaned_time_base_t *zext_loan(
     const struct zext_owned_time_base_t &x) {
@@ -610,11 +619,12 @@ inline void zext_drop(struct zext_moved_closure_link_event_with_cause_t *x) {
 /* e2e-sender */
 #if defined(WZ_FEATURE_E2E_SENDER) && WZ_FEATURE_E2E_SENDER == 1
 extern "C" {
-const struct zext_loaned_e2e_sender_t *zext_e2e_sender_loan(
-    const struct zext_owned_e2e_sender_t *this_);
-struct zext_moved_e2e_sender_t *zext_e2e_sender_move(
-    struct zext_owned_e2e_sender_t *this_);
-void zext_e2e_sender_drop(struct zext_moved_e2e_sender_t *this_);
+ZEXT_API const struct zext_loaned_e2e_sender_t *ZEXT_CALL
+zext_e2e_sender_loan(const struct zext_owned_e2e_sender_t *this_);
+ZEXT_API struct zext_moved_e2e_sender_t *ZEXT_CALL
+zext_e2e_sender_move(struct zext_owned_e2e_sender_t *this_);
+ZEXT_API void ZEXT_CALL
+zext_e2e_sender_drop(struct zext_moved_e2e_sender_t *this_);
 }
 inline const struct zext_loaned_e2e_sender_t *zext_loan(
     const struct zext_owned_e2e_sender_t &x) {
@@ -632,11 +642,12 @@ inline void zext_drop(struct zext_moved_e2e_sender_t *x) {
 /* e2e-receiver */
 #if defined(WZ_FEATURE_E2E_RECEIVER) && WZ_FEATURE_E2E_RECEIVER == 1
 extern "C" {
-const struct zext_loaned_e2e_receiver_t *zext_e2e_receiver_loan(
-    const struct zext_owned_e2e_receiver_t *this_);
-struct zext_moved_e2e_receiver_t *zext_e2e_receiver_move(
-    struct zext_owned_e2e_receiver_t *this_);
-void zext_e2e_receiver_drop(struct zext_moved_e2e_receiver_t *this_);
+ZEXT_API const struct zext_loaned_e2e_receiver_t *ZEXT_CALL
+zext_e2e_receiver_loan(const struct zext_owned_e2e_receiver_t *this_);
+ZEXT_API struct zext_moved_e2e_receiver_t *ZEXT_CALL
+zext_e2e_receiver_move(struct zext_owned_e2e_receiver_t *this_);
+ZEXT_API void ZEXT_CALL
+zext_e2e_receiver_drop(struct zext_moved_e2e_receiver_t *this_);
 }
 inline const struct zext_loaned_e2e_receiver_t *zext_loan(
     const struct zext_owned_e2e_receiver_t &x) {
@@ -654,11 +665,12 @@ inline void zext_drop(struct zext_moved_e2e_receiver_t *x) {
 /* e2e-supervision */
 #if defined(WZ_FEATURE_E2E_SUPERVISION) && WZ_FEATURE_E2E_SUPERVISION == 1
 extern "C" {
-const struct zext_loaned_stream_supervisor_t *zext_stream_supervisor_loan(
-    const struct zext_owned_stream_supervisor_t *this_);
-struct zext_moved_stream_supervisor_t *zext_stream_supervisor_move(
-    struct zext_owned_stream_supervisor_t *this_);
-void zext_stream_supervisor_drop(struct zext_moved_stream_supervisor_t *this_);
+ZEXT_API const struct zext_loaned_stream_supervisor_t *ZEXT_CALL
+zext_stream_supervisor_loan(const struct zext_owned_stream_supervisor_t *this_);
+ZEXT_API struct zext_moved_stream_supervisor_t *ZEXT_CALL
+zext_stream_supervisor_move(struct zext_owned_stream_supervisor_t *this_);
+ZEXT_API void ZEXT_CALL
+zext_stream_supervisor_drop(struct zext_moved_stream_supervisor_t *this_);
 }
 inline const struct zext_loaned_stream_supervisor_t *zext_loan(
     const struct zext_owned_stream_supervisor_t &x) {
@@ -687,16 +699,18 @@ inline void zext_drop(struct zext_moved_closure_stream_loss_t *x) {
 /* replay-cache */
 #if defined(WZ_FEATURE_REPLAY_CACHE) && WZ_FEATURE_REPLAY_CACHE == 1
 extern "C" {
-const struct zext_loaned_replay_publisher_t *zext_replay_publisher_loan(
-    const struct zext_owned_replay_publisher_t *this_);
-struct zext_moved_replay_publisher_t *zext_replay_publisher_move(
-    struct zext_owned_replay_publisher_t *this_);
-void zext_replay_publisher_drop(struct zext_moved_replay_publisher_t *this_);
-const struct zext_loaned_replay_subscriber_t *zext_replay_subscriber_loan(
-    const struct zext_owned_replay_subscriber_t *this_);
-struct zext_moved_replay_subscriber_t *zext_replay_subscriber_move(
-    struct zext_owned_replay_subscriber_t *this_);
-void zext_replay_subscriber_drop(struct zext_moved_replay_subscriber_t *this_);
+ZEXT_API const struct zext_loaned_replay_publisher_t *ZEXT_CALL
+zext_replay_publisher_loan(const struct zext_owned_replay_publisher_t *this_);
+ZEXT_API struct zext_moved_replay_publisher_t *ZEXT_CALL
+zext_replay_publisher_move(struct zext_owned_replay_publisher_t *this_);
+ZEXT_API void ZEXT_CALL
+zext_replay_publisher_drop(struct zext_moved_replay_publisher_t *this_);
+ZEXT_API const struct zext_loaned_replay_subscriber_t *ZEXT_CALL
+zext_replay_subscriber_loan(const struct zext_owned_replay_subscriber_t *this_);
+ZEXT_API struct zext_moved_replay_subscriber_t *ZEXT_CALL
+zext_replay_subscriber_move(struct zext_owned_replay_subscriber_t *this_);
+ZEXT_API void ZEXT_CALL
+zext_replay_subscriber_drop(struct zext_moved_replay_subscriber_t *this_);
 }
 inline const struct zext_loaned_replay_publisher_t *zext_loan(
     const struct zext_owned_replay_publisher_t &x) {
@@ -736,11 +750,12 @@ inline void zext_drop(struct zext_moved_closure_replay_sample_t *x) {
 /* message-catalog */
 #if defined(WZ_FEATURE_MESSAGE_CATALOG) && WZ_FEATURE_MESSAGE_CATALOG == 1
 extern "C" {
-const struct zext_loaned_message_catalog_t *zext_message_catalog_loan(
-    const struct zext_owned_message_catalog_t *this_);
-struct zext_moved_message_catalog_t *zext_message_catalog_move(
-    struct zext_owned_message_catalog_t *this_);
-void zext_message_catalog_drop(struct zext_moved_message_catalog_t *this_);
+ZEXT_API const struct zext_loaned_message_catalog_t *ZEXT_CALL
+zext_message_catalog_loan(const struct zext_owned_message_catalog_t *this_);
+ZEXT_API struct zext_moved_message_catalog_t *ZEXT_CALL
+zext_message_catalog_move(struct zext_owned_message_catalog_t *this_);
+ZEXT_API void ZEXT_CALL
+zext_message_catalog_drop(struct zext_moved_message_catalog_t *this_);
 }
 inline const struct zext_loaned_message_catalog_t *zext_loan(
     const struct zext_owned_message_catalog_t &x) {
@@ -758,11 +773,12 @@ inline void zext_drop(struct zext_moved_message_catalog_t *x) {
 /* instance-key */
 #if defined(WZ_FEATURE_INSTANCE_KEY) && WZ_FEATURE_INSTANCE_KEY == 1
 extern "C" {
-const struct zext_loaned_instance_keyer_t *zext_instance_keyer_loan(
-    const struct zext_owned_instance_keyer_t *this_);
-struct zext_moved_instance_keyer_t *zext_instance_keyer_move(
-    struct zext_owned_instance_keyer_t *this_);
-void zext_instance_keyer_drop(struct zext_moved_instance_keyer_t *this_);
+ZEXT_API const struct zext_loaned_instance_keyer_t *ZEXT_CALL
+zext_instance_keyer_loan(const struct zext_owned_instance_keyer_t *this_);
+ZEXT_API struct zext_moved_instance_keyer_t *ZEXT_CALL
+zext_instance_keyer_move(struct zext_owned_instance_keyer_t *this_);
+ZEXT_API void ZEXT_CALL
+zext_instance_keyer_drop(struct zext_moved_instance_keyer_t *this_);
 }
 inline const struct zext_loaned_instance_keyer_t *zext_loan(
     const struct zext_owned_instance_keyer_t &x) {
@@ -780,16 +796,18 @@ inline void zext_drop(struct zext_moved_instance_keyer_t *x) {
 /* message-payload */
 #if defined(WZ_FEATURE_MESSAGE_PAYLOAD) && WZ_FEATURE_MESSAGE_PAYLOAD == 1
 extern "C" {
-const struct zext_loaned_payload_schema_t *zext_payload_schema_loan(
-    const struct zext_owned_payload_schema_t *this_);
-struct zext_moved_payload_schema_t *zext_payload_schema_move(
-    struct zext_owned_payload_schema_t *this_);
-void zext_payload_schema_drop(struct zext_moved_payload_schema_t *this_);
-const struct zext_loaned_message_payload_t *zext_message_payload_loan(
-    const struct zext_owned_message_payload_t *this_);
-struct zext_moved_message_payload_t *zext_message_payload_move(
-    struct zext_owned_message_payload_t *this_);
-void zext_message_payload_drop(struct zext_moved_message_payload_t *this_);
+ZEXT_API const struct zext_loaned_payload_schema_t *ZEXT_CALL
+zext_payload_schema_loan(const struct zext_owned_payload_schema_t *this_);
+ZEXT_API struct zext_moved_payload_schema_t *ZEXT_CALL
+zext_payload_schema_move(struct zext_owned_payload_schema_t *this_);
+ZEXT_API void ZEXT_CALL
+zext_payload_schema_drop(struct zext_moved_payload_schema_t *this_);
+ZEXT_API const struct zext_loaned_message_payload_t *ZEXT_CALL
+zext_message_payload_loan(const struct zext_owned_message_payload_t *this_);
+ZEXT_API struct zext_moved_message_payload_t *ZEXT_CALL
+zext_message_payload_move(struct zext_owned_message_payload_t *this_);
+ZEXT_API void ZEXT_CALL
+zext_message_payload_drop(struct zext_moved_message_payload_t *this_);
 }
 inline const struct zext_loaned_payload_schema_t *zext_loan(
     const struct zext_owned_payload_schema_t &x) {

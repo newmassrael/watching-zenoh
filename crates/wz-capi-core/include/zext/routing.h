@@ -14,6 +14,7 @@
 #ifndef INCLUDE_ZEXT_ROUTING_H
 #define INCLUDE_ZEXT_ROUTING_H
 
+#include "api.h"
 #include "errors.h"
 #include "links.h"
 
@@ -133,18 +134,17 @@ typedef struct zext_owned_decl_watch_t {
     WZ_FEATURE_REMOTE_DECLARATION_WATCH == 1) || \
     (defined(WZ_FEATURE_DECLARATIONS_SYNCED_EVENT) && \
     WZ_FEATURE_DECLARATIONS_SYNCED_EVENT == 1)
-z_result_t zext_decl_watch_declare(const z_loaned_session_t *session,
-                                     zext_owned_decl_watch_t *watch,
-                                     uint8_t entity,
-                                     zext_decl_watch_fn *call,
-                                     zext_decl_watch_drop_fn *drop,
-                                     void *context);
+ZEXT_API z_result_t ZEXT_CALL
+zext_decl_watch_declare(const z_loaned_session_t *session,
+                        zext_owned_decl_watch_t *watch, uint8_t entity,
+                        zext_decl_watch_fn *call, zext_decl_watch_drop_fn *drop,
+                        void *context);
 
 /* Stop the watch and leave it NULL: no event is told after this returns, and
  * drop(context) has run by then, unless this is called from inside the
  * watch's own callback, when it runs as the callback returns. A NULL watch, or
  * one that holds none, is left as it is. */
-void zext_decl_watch_drop(zext_owned_decl_watch_t *watch);
+ZEXT_API void ZEXT_CALL zext_decl_watch_drop(zext_owned_decl_watch_t *watch);
 #endif
 
 /* How a watch is declared. struct_size is the program's sizeof of the struct,
@@ -162,7 +162,8 @@ typedef struct zext_decl_watch_options_t {
     WZ_FEATURE_REMOTE_DECLARATION_WATCH == 1) || \
     (defined(WZ_FEATURE_DECLARATIONS_SYNCED_EVENT) && \
     WZ_FEATURE_DECLARATIONS_SYNCED_EVENT == 1)
-void zext_decl_watch_options_default(zext_decl_watch_options_t *options);
+ZEXT_API void ZEXT_CALL
+zext_decl_watch_options_default(zext_decl_watch_options_t *options);
 
 /* zext_decl_watch_declare, declared as options say (NULL: the defaults).
  * Refused as zext_decl_watch_declare is, and besides: Z_EINVAL for a key
@@ -171,7 +172,7 @@ void zext_decl_watch_options_default(zext_decl_watch_options_t *options);
  * build's with a byte set past it; ZEXT_ERR_UNSUPPORTED for a keyed watch of
  * tokens, whose retractions name no key the library could judge them by;
  * ZEXT_ERR_SYSTEM_OUT_OF_MEMORY for a key longer than any the session holds. */
-z_result_t zext_decl_watch_declare_with_options(
+ZEXT_API z_result_t ZEXT_CALL zext_decl_watch_declare_with_options(
     const z_loaned_session_t *session, zext_owned_decl_watch_t *watch,
     uint8_t entity, const zext_decl_watch_options_t *options,
     zext_decl_watch_fn *call, zext_decl_watch_drop_fn *drop, void *context);
@@ -195,11 +196,11 @@ z_result_t zext_decl_watch_declare_with_options(
  * plane's, which a header without Z_FEATURE_QUERY does not have. */
 #if defined(Z_FEATURE_QUERY) && Z_FEATURE_QUERY == 1 && \
     defined(WZ_FEATURE_GET_TO_PEER) && WZ_FEATURE_GET_TO_PEER == 1
-z_result_t zext_get_to_peer(const z_loaned_session_t *session,
-                              const z_loaned_keyexpr_t *keyexpr,
-                              const char *parameters,
-                              z_moved_closure_reply_t *callback,
-                              z_get_options_t *options, const z_id_t *peer);
+ZEXT_API z_result_t ZEXT_CALL
+zext_get_to_peer(const z_loaned_session_t *session,
+                 const z_loaned_keyexpr_t *keyexpr, const char *parameters,
+                 z_moved_closure_reply_t *callback, z_get_options_t *options,
+                 const z_id_t *peer);
 #endif
 
 /* A get told how it ended. zenoh-pico ends a get with the drop of its reply
@@ -237,17 +238,16 @@ typedef struct zext_get_options_t {
   uint8_t reserved[7];
 } zext_get_options_t;
 
-void zext_get_options_default(zext_get_options_t *options);
-z_result_t zext_get(const z_loaned_session_t *session,
-                    const z_loaned_keyexpr_t *keyexpr, const char *parameters,
-                    z_moved_closure_reply_t *callback, z_get_options_t *options,
-                    const zext_get_options_t *ext);
+ZEXT_API void ZEXT_CALL zext_get_options_default(zext_get_options_t *options);
+ZEXT_API z_result_t ZEXT_CALL
+zext_get(const z_loaned_session_t *session, const z_loaned_keyexpr_t *keyexpr,
+         const char *parameters, z_moved_closure_reply_t *callback,
+         z_get_options_t *options, const zext_get_options_t *ext);
 #if defined(Z_FEATURE_LIVELINESS) && Z_FEATURE_LIVELINESS == 1
-z_result_t zext_liveliness_get(const z_loaned_session_t *session,
-                               const z_loaned_keyexpr_t *keyexpr,
-                               z_moved_closure_reply_t *callback,
-                               z_liveliness_get_options_t *options,
-                               const zext_get_options_t *ext);
+ZEXT_API z_result_t ZEXT_CALL zext_liveliness_get(
+    const z_loaned_session_t *session, const z_loaned_keyexpr_t *keyexpr,
+    z_moved_closure_reply_t *callback, z_liveliness_get_options_t *options,
+    const zext_get_options_t *ext);
 #endif
 #endif
 
@@ -302,8 +302,8 @@ typedef struct zext_key_set_t {
  * config as it was. z_open refuses with ZEXT_ERR_CONFIG_INVALID_VALUE a config
  * with a set whose session resolves key-set open, and with
  * ZEXT_ERR_UNSUPPORTED a session the tokio engine opens with a set. */
-z_result_t zext_config_key_set(z_loaned_config_t *config,
-                                 const zext_key_set_t *set);
+ZEXT_API z_result_t ZEXT_CALL zext_config_key_set(z_loaned_config_t *config,
+                                                  const zext_key_set_t *set);
 #endif /* WZ_FEATURE_KEY_SET_CLOSED */
 
 /* ---- A token's state (token-state) ------------------------------------- */
@@ -338,8 +338,9 @@ typedef struct zext_liveliness_token_state_t {
 /* Z_OK and the state (CLOSED included); ZEXT_ERR_NULL for a NULL token or out;
  * Z_EINVAL for a struct_size short of the struct; ZEXT_ERR_UNSUPPORTED for an
  * engine that keeps no such record. A refusal writes nothing. */
-z_result_t zext_liveliness_token_state(const z_loaned_liveliness_token_t *token,
-                                         zext_liveliness_token_state_t *out);
+ZEXT_API z_result_t ZEXT_CALL
+zext_liveliness_token_state(const z_loaned_liveliness_token_t *token,
+                            zext_liveliness_token_state_t *out);
 #endif /* WZ_FEATURE_TOKEN_STATE */
 
 /* ---- Declarations told again ------------------------------------------- */
@@ -355,7 +356,7 @@ z_result_t zext_liveliness_token_state(const z_loaned_liveliness_token_t *token,
  * closed session, ZEXT_ERR_UNSUPPORTED when the session's engine keeps no
  * record of what it declared, ZEXT_ERR_NULL for a null session. */
 #if defined(WZ_FEATURE_REDECLARE) && WZ_FEATURE_REDECLARE == 1
-z_result_t zext_redeclare(const z_loaned_session_t *session);
+ZEXT_API z_result_t ZEXT_CALL zext_redeclare(const z_loaned_session_t *session);
 #endif
 
 /* The same telling narrowed to one entity: the peer of every link that is up
@@ -369,13 +370,15 @@ z_result_t zext_redeclare(const z_loaned_session_t *session);
  * entity of a closed session, ZEXT_ERR_UNSUPPORTED when the session's engine
  * keeps no record of what it declared, ZEXT_ERR_NULL for a NULL entity. */
 #if defined(WZ_FEATURE_REDECLARE) && WZ_FEATURE_REDECLARE == 1
-z_result_t zext_subscriber_redeclare(const z_loaned_subscriber_t *subscriber);
+ZEXT_API z_result_t ZEXT_CALL
+zext_subscriber_redeclare(const z_loaned_subscriber_t *subscriber);
 #if defined(Z_FEATURE_QUERYABLE) && Z_FEATURE_QUERYABLE == 1
-z_result_t zext_queryable_redeclare(const z_loaned_queryable_t *queryable);
+ZEXT_API z_result_t ZEXT_CALL
+zext_queryable_redeclare(const z_loaned_queryable_t *queryable);
 #endif
 #if defined(Z_FEATURE_LIVELINESS) && Z_FEATURE_LIVELINESS == 1
-z_result_t zext_liveliness_token_redeclare(
-    const z_loaned_liveliness_token_t *token);
+ZEXT_API z_result_t ZEXT_CALL
+zext_liveliness_token_redeclare(const z_loaned_liveliness_token_t *token);
 #endif
 #endif
 
@@ -409,9 +412,10 @@ z_result_t zext_liveliness_token_redeclare(
  * than the session's MAX_SHARED_KEY_IDS: the build's, or the value the
  * config's document states under zext/limits. */
 #if defined(WZ_FEATURE_SHARED_KEY_IDS) && WZ_FEATURE_SHARED_KEY_IDS == 1
-z_result_t zext_config_key_ids(z_loaned_config_t *config,
-                                 const uint16_t *ids,
-                                 const char *const *keys, size_t count);
+ZEXT_API z_result_t ZEXT_CALL zext_config_key_ids(z_loaned_config_t *config,
+                                                  const uint16_t *ids,
+                                                  const char *const *keys,
+                                                  size_t count);
 
 /* State the key-wire form of the link to locator apart from the session's:
  * form is "declared", "shared" or "literal", as the key-wire-form policy
@@ -426,9 +430,9 @@ z_result_t zext_config_key_ids(z_loaned_config_t *config,
  * that is not UTF-8, an empty locator, or a form the policy has no value of;
  * ZEXT_ERR_POLICY_OFF for a form the build's domain of key-wire-form leaves
  * out. A refused call leaves the config as it was. */
-z_result_t zext_config_key_wire_form_for(z_loaned_config_t *config,
-                                           const char *locator,
-                                           const char *form);
+ZEXT_API z_result_t ZEXT_CALL
+zext_config_key_wire_form_for(z_loaned_config_t *config, const char *locator,
+                              const char *form);
 #endif /* WZ_FEATURE_SHARED_KEY_IDS */
 
 #ifdef __cplusplus

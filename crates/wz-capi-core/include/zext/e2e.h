@@ -12,6 +12,7 @@
 #ifndef INCLUDE_ZEXT_E2E_H
 #define INCLUDE_ZEXT_E2E_H
 
+#include "api.h"
 #include "errors.h"
 
 #ifdef __cplusplus
@@ -122,11 +123,10 @@ typedef struct zext_moved_stream_supervisor_t {
  * last-value; Z_EINVAL for a slot_count of 0 or past 2^32 - 1, a start
  * delay past 2147483647, or under last-value a value_cell of 0. */
 #if defined(WZ_FEATURE_E2E_SUPERVISION) && WZ_FEATURE_E2E_SUPERVISION == 1
-z_result_t zext_stream_supervisor_new(
+ZEXT_API z_result_t ZEXT_CALL zext_stream_supervisor_new(
     zext_owned_stream_supervisor_t *this_, zext_stream_slot_t *slots,
     size_t slot_count, uint8_t *values, size_t value_cell,
-    uint32_t start_delay_ms, zext_stream_clock_fn *clock,
-    void *clock_context);
+    uint32_t start_delay_ms, zext_stream_clock_fn *clock, void *clock_context);
 
 /* Supervise a stream of period_ms that may miss factor periods, from sender,
  * and write its number to out_stream (which may be NULL). An awaited stream can
@@ -136,9 +136,10 @@ z_result_t zext_stream_supervisor_new(
  * Z_OK; ZEXT_ERR_NULL for a NULL or dropped supervisor; Z_EINVAL for a
  * period or factor of 0, or a deadline past 2147483646 ms; ZEXT_ERR_OVERFLOW when
  * the table is full. */
-z_result_t zext_stream_supervisor_add(
-    const zext_loaned_stream_supervisor_t *this_, uint32_t period_ms,
-    uint16_t factor, uint32_t sender, bool awaited, uint32_t *out_stream);
+ZEXT_API z_result_t ZEXT_CALL
+zext_stream_supervisor_add(const zext_loaned_stream_supervisor_t *this_,
+                           uint32_t period_ms, uint16_t factor, uint32_t sender,
+                           bool awaited, uint32_t *out_stream);
 
 /* The stream was received now, carrying payload (NULL with 0 for none), which
  * is kept under last-value. A loss it was in is over.
@@ -147,19 +148,20 @@ z_result_t zext_stream_supervisor_add(
  * length; Z_EINVAL for a stream there is none of; ZEXT_ERR_OVERFLOW under
  * last-value for a payload longer than the cell: the reception counts, the
  * value is not kept. */
-z_result_t zext_stream_supervisor_received(
-    const zext_loaned_stream_supervisor_t *this_, uint32_t stream,
-    const uint8_t *payload, size_t len);
+ZEXT_API z_result_t ZEXT_CALL
+zext_stream_supervisor_received(const zext_loaned_stream_supervisor_t *this_,
+                                uint32_t stream, const uint8_t *payload,
+                                size_t len);
 
 /* Whether the program's condition holds. Z_OK; ZEXT_ERR_NULL for a NULL or
  * dropped supervisor. */
-z_result_t zext_stream_supervisor_set_condition(
+ZEXT_API z_result_t ZEXT_CALL zext_stream_supervisor_set_condition(
     const zext_loaned_stream_supervisor_t *this_, bool holds);
 
 /* Mark a sender present or absent. The error counts are left as they are.
  * Z_OK, also when it already was; ZEXT_ERR_NULL for a NULL or dropped supervisor;
  * Z_EINVAL when no stream was added with that sender. */
-z_result_t zext_stream_supervisor_set_sender_present(
+ZEXT_API z_result_t ZEXT_CALL zext_stream_supervisor_set_sender_present(
     const zext_loaned_stream_supervisor_t *this_, uint32_t sender,
     bool present);
 
@@ -167,35 +169,36 @@ z_result_t zext_stream_supervisor_set_sender_present(
  * callback must be safe to call from the thread that polls, and context must
  * stay valid, for as long as it is set. Z_OK; ZEXT_ERR_NULL for a NULL or dropped
  * supervisor. */
-z_result_t zext_stream_supervisor_set_callback(
+ZEXT_API z_result_t ZEXT_CALL zext_stream_supervisor_set_callback(
     const zext_loaned_stream_supervisor_t *this_, zext_stream_loss_fn *call,
     void *context);
 
 /* Look at every stream now and tell the callback once for each newly lost;
  * out_told (which may be NULL) receives how many. Z_OK; ZEXT_ERR_NULL for a NULL
  * or dropped supervisor. */
-z_result_t zext_stream_supervisor_poll(
-    const zext_loaned_stream_supervisor_t *this_, size_t *out_told);
+ZEXT_API z_result_t ZEXT_CALL
+zext_stream_supervisor_poll(const zext_loaned_stream_supervisor_t *this_,
+                            size_t *out_told);
 
 /* The stream's error count. Z_OK; ZEXT_ERR_NULL for a NULL or dropped supervisor
  * or a NULL out; Z_EINVAL for a stream there is none of. */
-z_result_t zext_stream_supervisor_stream_errors(
+ZEXT_API z_result_t ZEXT_CALL zext_stream_supervisor_stream_errors(
     const zext_loaned_stream_supervisor_t *this_, uint32_t stream,
     uint8_t *out);
 
 /* The node's error count since the last activation; 0 for a NULL supervisor. */
-uint8_t zext_stream_supervisor_node_errors(
+ZEXT_API uint8_t ZEXT_CALL zext_stream_supervisor_node_errors(
     const zext_loaned_stream_supervisor_t *this_);
 
 /* One of ZEXT_STREAM_UNCLOCKED, _DELAYING, _INACTIVE, _ACTIVE, or
  * ZEXT_STREAM_NO_SUPERVISOR. */
-uint8_t zext_stream_supervisor_phase(
-    const zext_loaned_stream_supervisor_t *this_);
+ZEXT_API uint8_t ZEXT_CALL
+zext_stream_supervisor_phase(const zext_loaned_stream_supervisor_t *this_);
 
 /* ZEXT_STREAM_NOTIFY_STATUS_ONLY or _LAST_VALUE, or
  * ZEXT_STREAM_NO_SUPERVISOR. */
-uint8_t zext_stream_supervisor_notify(
-    const zext_loaned_stream_supervisor_t *this_);
+ZEXT_API uint8_t ZEXT_CALL
+zext_stream_supervisor_notify(const zext_loaned_stream_supervisor_t *this_);
 
 /* The library polls every period_ms on a task of its own until stopped or
  * dropped; the callback then runs on that task. Z_OK; ZEXT_ERR_NULL for a NULL or
@@ -204,22 +207,24 @@ uint8_t zext_stream_supervisor_notify(
  * task, and is refused with ZEXT_ERR_GENERIC from the task itself. Declared in the
  * multi-threaded arm only, as the tasks of the drop-in are. */
 #if defined(Z_FEATURE_MULTI_THREAD) && Z_FEATURE_MULTI_THREAD == 1
-z_result_t zext_stream_supervisor_start_task(
-    const zext_loaned_stream_supervisor_t *this_, uint32_t period_ms);
-z_result_t zext_stream_supervisor_stop_task(
-    const zext_loaned_stream_supervisor_t *this_);
+ZEXT_API z_result_t ZEXT_CALL
+zext_stream_supervisor_start_task(const zext_loaned_stream_supervisor_t *this_,
+                                  uint32_t period_ms);
+ZEXT_API z_result_t ZEXT_CALL
+zext_stream_supervisor_stop_task(const zext_loaned_stream_supervisor_t *this_);
 #endif
 
-const zext_loaned_stream_supervisor_t *zext_stream_supervisor_loan(
-    const zext_owned_stream_supervisor_t *this_);
-zext_moved_stream_supervisor_t *zext_stream_supervisor_move(
-    zext_owned_stream_supervisor_t *this_);
+ZEXT_API const zext_loaned_stream_supervisor_t *ZEXT_CALL
+zext_stream_supervisor_loan(const zext_owned_stream_supervisor_t *this_);
+ZEXT_API zext_moved_stream_supervisor_t *ZEXT_CALL
+zext_stream_supervisor_move(zext_owned_stream_supervisor_t *this_);
 /* Stops the task first; the storage is the program's again once it returns.
  * Not from the callback or the clock. */
-void zext_stream_supervisor_drop(zext_moved_stream_supervisor_t *this_);
-void zext_internal_stream_supervisor_null(
-    zext_owned_stream_supervisor_t *this_);
-bool zext_internal_stream_supervisor_check(
+ZEXT_API void ZEXT_CALL
+zext_stream_supervisor_drop(zext_moved_stream_supervisor_t *this_);
+ZEXT_API void ZEXT_CALL
+zext_internal_stream_supervisor_null(zext_owned_stream_supervisor_t *this_);
+ZEXT_API bool ZEXT_CALL zext_internal_stream_supervisor_check(
     const zext_owned_stream_supervisor_t *this_);
 #endif /* WZ_FEATURE_E2E_SUPERVISION */
 
@@ -279,7 +284,8 @@ typedef struct zext_e2e_sender_options_t {
 
 /* One stream, a first counter of 0, refuse after the largest, no cache. */
 #if defined(WZ_FEATURE_E2E_SENDER) && WZ_FEATURE_E2E_SENDER == 1
-void zext_e2e_sender_options_default(zext_e2e_sender_options_t *this_);
+ZEXT_API void ZEXT_CALL
+zext_e2e_sender_options_default(zext_e2e_sender_options_t *this_);
 
 /* A sender for profile_json with the fixed header values values_json, made as
  * options says (NULL: the defaults). this_ holds the null state on every
@@ -291,15 +297,16 @@ void zext_e2e_sender_options_default(zext_e2e_sender_options_t *this_);
  * ZEXT_ERR_CONFIG_INVALID_VALUE for a profile, values text or option refused (no
  * stream, a first counter the counter field cannot hold, values that state
  * the counter or leave a field out). */
-z_result_t zext_e2e_sender_new(zext_owned_e2e_sender_t *this_,
-                                 const char *profile_json,
-                                 const char *values_json,
-                                 const zext_e2e_sender_options_t *options,
-                                 z_owned_string_t *refusal);
+ZEXT_API z_result_t ZEXT_CALL
+zext_e2e_sender_new(zext_owned_e2e_sender_t *this_, const char *profile_json,
+                    const char *values_json,
+                    const zext_e2e_sender_options_t *options,
+                    z_owned_string_t *refusal);
 
 /* The size of the frame that protects payload_len bytes. Z_OK; ZEXT_ERR_NULL. */
-z_result_t zext_e2e_sender_frame_size(
-    const zext_loaned_e2e_sender_t *this_, size_t payload_len, size_t *out);
+ZEXT_API z_result_t ZEXT_CALL
+zext_e2e_sender_frame_size(const zext_loaned_e2e_sender_t *this_,
+                           size_t payload_len, size_t *out);
 
 /* Protect payload on stream: the frame written to out (room for capacity
  * bytes), its length to written, the counter it carries to counter (may be
@@ -310,29 +317,33 @@ z_result_t zext_e2e_sender_frame_size(
  * written, or a NULL payload with a length. Anything but Z_OK writes nothing
  * to out and consumes no counter value. The frame is written into out where
  * it lies, so out must not overlap payload. */
-z_result_t zext_e2e_sender_protect(const zext_loaned_e2e_sender_t *this_,
-                                     size_t stream, const uint8_t *payload,
-                                     size_t len, uint8_t *out, size_t capacity,
-                                     size_t *written, uint64_t *counter,
-                                     z_owned_string_t *refusal);
+ZEXT_API z_result_t ZEXT_CALL
+zext_e2e_sender_protect(const zext_loaned_e2e_sender_t *this_, size_t stream,
+                        const uint8_t *payload, size_t len, uint8_t *out,
+                        size_t capacity, size_t *written, uint64_t *counter,
+                        z_owned_string_t *refusal);
 
 /* The counter the stream's next frame carries; false when the stream is spent,
  * for no such stream, or a NULL argument. */
-bool zext_e2e_sender_next(const zext_loaned_e2e_sender_t *this_,
-                            size_t stream, uint64_t *out);
+ZEXT_API bool ZEXT_CALL
+zext_e2e_sender_next(const zext_loaned_e2e_sender_t *this_, size_t stream,
+                     uint64_t *out);
 
 /* Make value the stream's next counter. Z_OK; Z_EINVAL for a value the counter
  * field cannot hold or no such stream; ZEXT_ERR_NULL. */
-z_result_t zext_e2e_sender_set(const zext_loaned_e2e_sender_t *this_,
-                                 size_t stream, uint64_t value);
+ZEXT_API z_result_t ZEXT_CALL
+zext_e2e_sender_set(const zext_loaned_e2e_sender_t *this_, size_t stream,
+                    uint64_t value);
 
-const zext_loaned_e2e_sender_t *zext_e2e_sender_loan(
-    const zext_owned_e2e_sender_t *this_);
-zext_moved_e2e_sender_t *zext_e2e_sender_move(
-    zext_owned_e2e_sender_t *this_);
-void zext_e2e_sender_drop(zext_moved_e2e_sender_t *this_);
-void zext_internal_e2e_sender_null(zext_owned_e2e_sender_t *this_);
-bool zext_internal_e2e_sender_check(const zext_owned_e2e_sender_t *this_);
+ZEXT_API const zext_loaned_e2e_sender_t *ZEXT_CALL
+zext_e2e_sender_loan(const zext_owned_e2e_sender_t *this_);
+ZEXT_API zext_moved_e2e_sender_t *ZEXT_CALL
+zext_e2e_sender_move(zext_owned_e2e_sender_t *this_);
+ZEXT_API void ZEXT_CALL zext_e2e_sender_drop(zext_moved_e2e_sender_t *this_);
+ZEXT_API void ZEXT_CALL
+zext_internal_e2e_sender_null(zext_owned_e2e_sender_t *this_);
+ZEXT_API bool ZEXT_CALL
+zext_internal_e2e_sender_check(const zext_owned_e2e_sender_t *this_);
 #endif /* WZ_FEATURE_E2E_SENDER */
 
 /* How a receiver's streams are chosen. */
@@ -395,7 +406,8 @@ typedef struct zext_e2e_receiver_options_t {
 
 /* One stream named by the program, the profile's gap. */
 #if defined(WZ_FEATURE_E2E_RECEIVER) && WZ_FEATURE_E2E_RECEIVER == 1
-void zext_e2e_receiver_options_default(zext_e2e_receiver_options_t *this_);
+ZEXT_API void ZEXT_CALL
+zext_e2e_receiver_options_default(zext_e2e_receiver_options_t *this_);
 #endif
 
 /* The verdict on one frame. The payload is frame + payload_offset, for
@@ -435,40 +447,43 @@ typedef struct zext_e2e_verdict_t {
  * keying under a cell with no sender, more slots than E2E_SENDER_SLOTS, a bound
  * list that does not fit), refusal saying why. */
 #if defined(WZ_FEATURE_E2E_RECEIVER) && WZ_FEATURE_E2E_RECEIVER == 1
-z_result_t zext_e2e_receiver_new(zext_owned_e2e_receiver_t *this_,
-                                   const char *profile_json,
-                                   const char *expected_json,
-                                   const zext_e2e_receiver_options_t *options,
-                                   z_owned_string_t *refusal);
+ZEXT_API z_result_t ZEXT_CALL
+zext_e2e_receiver_new(zext_owned_e2e_receiver_t *this_,
+                      const char *profile_json, const char *expected_json,
+                      const zext_e2e_receiver_options_t *options,
+                      z_owned_string_t *refusal);
 
 /* Judge frame, received at now_ms (the program's clock) on stream; under
  * sender keying stream is 0 and the receiver chooses. Z_OK with the verdict;
  * Z_EINVAL for no such stream (out zeroed, nothing moved); ZEXT_ERR_NULL for a
  * NULL receiver or out, or a NULL frame with a length. */
-z_result_t zext_e2e_receiver_judge(const zext_loaned_e2e_receiver_t *this_,
-                                     size_t stream, const uint8_t *frame,
-                                     size_t len, uint64_t now_ms,
-                                     zext_e2e_verdict_t *out);
+ZEXT_API z_result_t ZEXT_CALL
+zext_e2e_receiver_judge(const zext_loaned_e2e_receiver_t *this_, size_t stream,
+                        const uint8_t *frame, size_t len, uint64_t now_ms,
+                        zext_e2e_verdict_t *out);
 
 /* With e2e-sender-demux: how many frames were judged in no slot, by reason
  * (either out may be NULL), and the sender a slot holds (false for a free
  * slot or no such slot). */
 #if defined(WZ_FEATURE_E2E_SENDER_DEMUX) && WZ_FEATURE_E2E_SENDER_DEMUX == 1
-z_result_t zext_e2e_receiver_counts(
-    const zext_loaned_e2e_receiver_t *this_, uint64_t *not_listed,
-    uint64_t *full);
-bool zext_e2e_receiver_slot_sender(const zext_loaned_e2e_receiver_t *this_,
-                                     size_t slot, uint64_t *out);
+ZEXT_API z_result_t ZEXT_CALL
+zext_e2e_receiver_counts(const zext_loaned_e2e_receiver_t *this_,
+                         uint64_t *not_listed, uint64_t *full);
+ZEXT_API bool ZEXT_CALL
+zext_e2e_receiver_slot_sender(const zext_loaned_e2e_receiver_t *this_,
+                              size_t slot, uint64_t *out);
 #endif
 
-const zext_loaned_e2e_receiver_t *zext_e2e_receiver_loan(
-    const zext_owned_e2e_receiver_t *this_);
-zext_moved_e2e_receiver_t *zext_e2e_receiver_move(
-    zext_owned_e2e_receiver_t *this_);
-void zext_e2e_receiver_drop(zext_moved_e2e_receiver_t *this_);
-void zext_internal_e2e_receiver_null(zext_owned_e2e_receiver_t *this_);
-bool zext_internal_e2e_receiver_check(
-    const zext_owned_e2e_receiver_t *this_);
+ZEXT_API const zext_loaned_e2e_receiver_t *ZEXT_CALL
+zext_e2e_receiver_loan(const zext_owned_e2e_receiver_t *this_);
+ZEXT_API zext_moved_e2e_receiver_t *ZEXT_CALL
+zext_e2e_receiver_move(zext_owned_e2e_receiver_t *this_);
+ZEXT_API void ZEXT_CALL
+zext_e2e_receiver_drop(zext_moved_e2e_receiver_t *this_);
+ZEXT_API void ZEXT_CALL
+zext_internal_e2e_receiver_null(zext_owned_e2e_receiver_t *this_);
+ZEXT_API bool ZEXT_CALL
+zext_internal_e2e_receiver_check(const zext_owned_e2e_receiver_t *this_);
 #endif /* WZ_FEATURE_E2E_RECEIVER */
 
 #ifdef __cplusplus

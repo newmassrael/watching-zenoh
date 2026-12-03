@@ -12,6 +12,7 @@
 #ifndef INCLUDE_ZEXT_SESSION_H
 #define INCLUDE_ZEXT_SESSION_H
 
+#include "api.h"
 #include "errors.h"
 
 #ifdef __cplusplus
@@ -80,8 +81,8 @@ extern "C" {
  * for a NULL session. */
 #if defined(Z_FEATURE_MULTI_THREAD) && Z_FEATURE_MULTI_THREAD == 1 && \
     defined(WZ_FEATURE_SESSION_STEP) && WZ_FEATURE_SESSION_STEP == 1
-z_result_t zext_session_step(const z_loaned_session_t *session,
-                               uint32_t timeout_ms);
+ZEXT_API z_result_t ZEXT_CALL
+zext_session_step(const z_loaned_session_t *session, uint32_t timeout_ms);
 #endif
 
 /* THE DRIVE OF A SESSION, chosen at the open.
@@ -172,7 +173,8 @@ typedef uint8_t zext_drive_t;
 /* Z_OK; ZEXT_ERR_NULL for a NULL config; Z_EINVAL for a value that is neither;
  * ZEXT_ERR_UNSUPPORTED for ZEXT_DRIVE_APPLICATION on the tokio engine. A
  * second call replaces the first. */
-z_result_t zext_config_drive(z_loaned_config_t *config, zext_drive_t drive);
+ZEXT_API z_result_t ZEXT_CALL zext_config_drive(z_loaned_config_t *config,
+                                                zext_drive_t drive);
 #endif
 
 #if defined(Z_FEATURE_MULTI_THREAD) && Z_FEATURE_MULTI_THREAD == 1 && \
@@ -203,9 +205,9 @@ typedef struct zext_session_step_report_t {
  * e.g. zext_session_step_report_t r = {.struct_size = sizeof r};. Its answers
  * are zext_session_step's, ZEXT_ERR_NULL for a NULL report, and Z_EINVAL for a
  * struct_size short of the struct, the session not stepped then. */
-z_result_t zext_session_step_report(const z_loaned_session_t *session,
-                                    uint32_t timeout_ms,
-                                    zext_session_step_report_t *report);
+ZEXT_API z_result_t ZEXT_CALL
+zext_session_step_report(const z_loaned_session_t *session, uint32_t timeout_ms,
+                         zext_session_step_report_t *report);
 
 /* The tasks of a session, run on threads the program makes. The cooperative
  * engine runs one task per session, its read task ("read"), which reads
@@ -221,31 +223,32 @@ z_result_t zext_session_step_report(const z_loaned_session_t *session,
 
 /* How many tasks session runs, in out: 1, or 0 when the application drives
  * it. */
-z_result_t zext_session_task_count(const z_loaned_session_t *session,
-                                   size_t *out);
+ZEXT_API z_result_t ZEXT_CALL
+zext_session_task_count(const z_loaned_session_t *session, size_t *out);
 
 /* The name of task index, a static string of the library, in out. */
-z_result_t zext_session_task_name(const z_loaned_session_t *session,
-                                  size_t index, const char **out);
+ZEXT_API z_result_t ZEXT_CALL
+zext_session_task_name(const z_loaned_session_t *session, size_t index,
+                       const char **out);
 
 /* Arm task index for a thread the program makes. Z_OK; ZEXT_ERR_APP_DRIVEN
  * for a session the application drives; ZEXT_ERR_READ_TASK_RUNS while the
  * library's read task runs or the task is armed already;
  * ZEXT_ERR_SESSION_CLOSED for a closed session. */
-z_result_t zext_session_task_arm(const z_loaned_session_t *session,
-                                 size_t index);
+ZEXT_API z_result_t ZEXT_CALL
+zext_session_task_arm(const z_loaned_session_t *session, size_t index);
 
 /* Run armed task index on the calling thread until it is told to stop or the
  * session ends. Z_OK once the run ended, also for a task stopped before its
  * run began; Z_EINVAL for a task not armed or run already;
  * ZEXT_ERR_SESSION_CLOSED for a session closed before the run began. */
-z_result_t zext_session_task_run(const z_loaned_session_t *session,
-                                 size_t index);
+ZEXT_API z_result_t ZEXT_CALL
+zext_session_task_run(const z_loaned_session_t *session, size_t index);
 
 /* Withdraw the arm of task index. Z_OK; Z_EINVAL for a task not armed or
  * whose run has begun. */
-z_result_t zext_session_task_cancel(const z_loaned_session_t *session,
-                                    size_t index);
+ZEXT_API z_result_t ZEXT_CALL
+zext_session_task_cancel(const z_loaned_session_t *session, size_t index);
 #endif
 
 /* The rows of a session's queryables kept for history caches (an advanced
@@ -261,8 +264,9 @@ z_result_t zext_session_task_cancel(const z_loaned_session_t *session,
  * ZEXT_ERR_SESSION_CLOSED for a closed session; ZEXT_ERR_UNSUPPORTED on the
  * tokio engine, which keeps no row for caches. */
 #if defined(Z_FEATURE_QUERYABLE) && Z_FEATURE_QUERYABLE == 1
-z_result_t zext_session_history_queryables(const z_loaned_session_t *session,
-                                           size_t share);
+ZEXT_API z_result_t ZEXT_CALL
+zext_session_history_queryables(const z_loaned_session_t *session,
+                                size_t share);
 #endif
 
 #if defined(Z_FEATURE_MULTI_THREAD) && Z_FEATURE_MULTI_THREAD == 1 && \
@@ -281,8 +285,9 @@ z_result_t zext_session_history_queryables(const z_loaned_session_t *session,
  * from another thread; ZEXT_ERR_SESSION_CLOSED; ZEXT_ERR_UNSUPPORTED where the
  * engine keeps no such hold (the tokio engine, the single-threaded arm);
  * ZEXT_ERR_NULL for a NULL session. */
-z_result_t zext_session_hold_transmit(const z_loaned_session_t *session,
-                                      bool hold, uint32_t timeout_ms);
+ZEXT_API z_result_t ZEXT_CALL
+zext_session_hold_transmit(const z_loaned_session_t *session, bool hold,
+                           uint32_t timeout_ms);
 #endif
 
 #if defined(WZ_FEATURE_OPEN_DECLARED) && WZ_FEATURE_OPEN_DECLARED == 1
@@ -325,10 +330,10 @@ typedef struct zext_declaration_t {
  * kind no ZEXT_DECLARE_* names, or a callback given to a publisher or a token;
  * ZEXT_ERR_UNSUPPORTED for a kind this build does not declare, and on the
  * tokio engine. */
-z_result_t zext_open_declared(z_owned_session_t *session,
-                              z_moved_config_t *config,
-                              const z_open_options_t *options,
-                              zext_declaration_t *declarations, size_t count);
+ZEXT_API z_result_t ZEXT_CALL
+zext_open_declared(z_owned_session_t *session, z_moved_config_t *config,
+                   const z_open_options_t *options,
+                   zext_declaration_t *declarations, size_t count);
 
 /* Undeclare the entities of the count elements of declarations, the last
  * first, each through its kind's undeclare door (its entity left null; a null
@@ -336,8 +341,9 @@ z_result_t zext_open_declared(z_owned_session_t *session,
  * answer is the first step's that was not Z_OK. ZEXT_ERR_NULL for a NULL session
  * or a NULL array of a count; Z_EINVAL for an array whose sizes
  * zext_open_declared refuses, nothing undeclared then. */
-z_result_t zext_close_declared(z_loaned_session_t *session,
-                               zext_declaration_t *declarations, size_t count);
+ZEXT_API z_result_t ZEXT_CALL
+zext_close_declared(z_loaned_session_t *session,
+                    zext_declaration_t *declarations, size_t count);
 #endif
 
 #ifdef __cplusplus

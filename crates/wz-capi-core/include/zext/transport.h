@@ -12,6 +12,7 @@
 #ifndef INCLUDE_ZEXT_TRANSPORT_H
 #define INCLUDE_ZEXT_TRANSPORT_H
 
+#include "api.h"
 #include "errors.h"
 
 #ifdef __cplusplus
@@ -200,15 +201,17 @@ typedef struct zext_moved_transport_t {
  * library's table is zero: a call the program sets and the library does not
  * have is refused rather than left uncalled. */
 #if defined(WZ_FEATURE_APP_TRANSPORT) && WZ_FEATURE_APP_TRANSPORT == 1
-z_result_t zext_transport_new(zext_owned_transport_t *this_,
-                                const zext_transport_t *transport);
+ZEXT_API z_result_t ZEXT_CALL
+zext_transport_new(zext_owned_transport_t *this_,
+                   const zext_transport_t *transport);
 
 /* The session opened from config uses transport for every link its connect
  * and listen locators name; a second call replaces the first. The config
  * holds a reference of its own. Z_OK; ZEXT_ERR_NULL for a NULL config, a NULL
  * transport or the null state. */
-z_result_t zext_config_transport(z_loaned_config_t *config,
-                                   const zext_loaned_transport_t *transport);
+ZEXT_API z_result_t ZEXT_CALL
+zext_config_transport(z_loaned_config_t *config,
+                      const zext_loaned_transport_t *transport);
 
 /* Bytes that arrived on link, copied before this returns; source is the
  * locator a datagram came from, or NULL (a group's datagrams need one). Z_OK;
@@ -217,17 +220,18 @@ z_result_t zext_config_transport(z_loaned_config_t *config,
  * more than the link could ever hold at once (THE RECEIVE BOUND);
  * ZEXT_ERR_LINK_UNKNOWN, _NOT_OPEN, _CLOSED or _KIND; ZEXT_ERR_LINK_FULL
  * past the receive bound, nothing taken. */
-z_result_t zext_transport_received(const zext_loaned_transport_t *transport,
-                                     zext_link_t link, const uint8_t *data,
-                                     size_t len, const char *source);
+ZEXT_API z_result_t ZEXT_CALL
+zext_transport_received(const zext_loaned_transport_t *transport,
+                        zext_link_t link, const uint8_t *data, size_t len,
+                        const char *source);
 
 /* What happened to link: ZEXT_LINK_EVENT_CONNECTED, _CLOSED or _WRITABLE.
  * Z_OK; ZEXT_ERR_NULL for a NULL transport; Z_EINVAL for another event;
  * ZEXT_ERR_LINK_UNKNOWN, or ZEXT_ERR_LINK_CLOSED for a link already
  * closed. */
-z_result_t zext_transport_event(const zext_loaned_transport_t *transport,
-                                  zext_link_t link,
-                                  zext_link_event_t event);
+ZEXT_API z_result_t ZEXT_CALL
+zext_transport_event(const zext_loaned_transport_t *transport, zext_link_t link,
+                     zext_link_event_t event);
 #endif /* WZ_FEATURE_APP_TRANSPORT */
 
 /* Why a link went: a kind, and the stack's own number for it (errno, a
@@ -259,9 +263,9 @@ typedef struct zext_link_cause_t {
  * longer struct with a byte set past this library's; ZEXT_ERR_LINK_UNKNOWN,
  * or ZEXT_ERR_LINK_CLOSED for a link already closed, its cause not taken. */
 #if defined(WZ_FEATURE_APP_TRANSPORT) && WZ_FEATURE_APP_TRANSPORT == 1
-z_result_t zext_transport_failed(const zext_loaned_transport_t *transport,
-                                   zext_link_t link,
-                                   const zext_link_cause_t *cause);
+ZEXT_API z_result_t ZEXT_CALL
+zext_transport_failed(const zext_loaned_transport_t *transport,
+                      zext_link_t link, const zext_link_cause_t *cause);
 
 /* A stream the program accepted on listener, whose remote end it names remote
  * (a locator such as "tcp/<address>:<port>"); out_link receives the new
@@ -269,17 +273,20 @@ z_result_t zext_transport_failed(const zext_loaned_transport_t *transport,
  * remote or out_link; Z_EINVAL for a remote that is not UTF-8;
  * ZEXT_ERR_LINK_UNKNOWN, _NOT_OPEN (not listening yet), _CLOSED or _KIND
  * (not a listener). */
-z_result_t zext_transport_accepted(const zext_loaned_transport_t *transport,
-                                     zext_link_t listener, const char *remote,
-                                     zext_link_t *out_link);
+ZEXT_API z_result_t ZEXT_CALL
+zext_transport_accepted(const zext_loaned_transport_t *transport,
+                        zext_link_t listener, const char *remote,
+                        zext_link_t *out_link);
 
-const zext_loaned_transport_t *zext_transport_loan(
-    const zext_owned_transport_t *this_);
-zext_moved_transport_t *zext_transport_move(
-    zext_owned_transport_t *this_);
-void zext_transport_drop(zext_moved_transport_t *this_);
-void zext_internal_transport_null(zext_owned_transport_t *this_);
-bool zext_internal_transport_check(const zext_owned_transport_t *this_);
+ZEXT_API const zext_loaned_transport_t *ZEXT_CALL
+zext_transport_loan(const zext_owned_transport_t *this_);
+ZEXT_API zext_moved_transport_t *ZEXT_CALL
+zext_transport_move(zext_owned_transport_t *this_);
+ZEXT_API void ZEXT_CALL zext_transport_drop(zext_moved_transport_t *this_);
+ZEXT_API void ZEXT_CALL
+zext_internal_transport_null(zext_owned_transport_t *this_);
+ZEXT_API bool ZEXT_CALL
+zext_internal_transport_check(const zext_owned_transport_t *this_);
 #endif /* WZ_FEATURE_APP_TRANSPORT */
 
 /* The local binding of a group link, read for the program's stack. The
@@ -319,7 +326,8 @@ typedef struct zext_group_binding_t {
  * build does not read (bind= without the multicast-locator-keys capability)
  * and for a group of a kind other than UDP. Nothing is written on a refusal. */
 #if defined(WZ_FEATURE_APP_TRANSPORT) && WZ_FEATURE_APP_TRANSPORT == 1
-z_result_t zext_group_binding(const char *locator, zext_group_binding_t *out);
+ZEXT_API z_result_t ZEXT_CALL zext_group_binding(const char *locator,
+                                                 zext_group_binding_t *out);
 #endif
 
 #ifdef __cplusplus

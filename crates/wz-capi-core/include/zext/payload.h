@@ -12,6 +12,7 @@
 #ifndef INCLUDE_ZEXT_PAYLOAD_H
 #define INCLUDE_ZEXT_PAYLOAD_H
 
+#include "api.h"
 #include "errors.h"
 #include "e2e.h"
 #include "catalog.h"
@@ -116,8 +117,8 @@ typedef struct zext_instance_key_t {
 } zext_instance_key_t;
 
 #if defined(WZ_FEATURE_INSTANCE_KEY) && WZ_FEATURE_INSTANCE_KEY == 1
-void zext_instance_keyer_options_default(
-    zext_instance_keyer_options_t *this_);
+ZEXT_API void ZEXT_CALL
+zext_instance_keyer_options_default(zext_instance_keyer_options_t *this_);
 
 /* A keyer of the message description names, over the schema in the len
  * bytes at bytes, a FileDescriptorSet. description is JSON:
@@ -132,7 +133,7 @@ void zext_instance_keyer_options_default(
  * naming the limit exceeded. ZEXT_ERR_NULL (-127) for a NULL argument the call
  * needs, NULL bytes with a length, or NULL storage with a value_capacity;
  * Z_EINVAL (-75) for a description that is not UTF-8. */
-z_result_t zext_instance_keyer_from_descriptor_set(
+ZEXT_API z_result_t ZEXT_CALL zext_instance_keyer_from_descriptor_set(
     zext_owned_instance_keyer_t *this_, const uint8_t *bytes, size_t len,
     const char *description, const zext_instance_keyer_options_t *options,
     z_owned_string_t *refusal);
@@ -141,48 +142,53 @@ z_result_t zext_instance_keyer_from_descriptor_set(
  * what it imports), in a build with proto-text. ZEXT_ERR_NULL also for NULL files
  * with a count or a file with a NULL name or text; Z_EINVAL for any text that
  * is not UTF-8. */
-z_result_t zext_instance_keyer_new(
+ZEXT_API z_result_t ZEXT_CALL zext_instance_keyer_new(
     zext_owned_instance_keyer_t *this_, const zext_proto_file_t *files,
     size_t file_count, const char *description,
-    const zext_instance_keyer_options_t *options,
-    z_owned_string_t *refusal);
+    const zext_instance_keyer_options_t *options, z_owned_string_t *refusal);
 #endif
-z_result_t zext_instance_keyer_instances(
-    const zext_loaned_instance_keyer_t *this_, size_t *out);
+ZEXT_API z_result_t ZEXT_CALL
+zext_instance_keyer_instances(const zext_loaned_instance_keyer_t *this_,
+                              size_t *out);
 /* The instance payload, received or about to be sent at now_ms, is; an
  * indexed payload becomes the instance's last value. Z_OK whatever out says. */
-z_result_t zext_instance_keyer_index(
-    const zext_loaned_instance_keyer_t *this_, const uint8_t *payload,
-    size_t len, uint64_t now_ms, zext_instance_key_t *out);
+ZEXT_API z_result_t ZEXT_CALL
+zext_instance_keyer_index(const zext_loaned_instance_keyer_t *this_,
+                          const uint8_t *payload, size_t len, uint64_t now_ms,
+                          zext_instance_key_t *out);
 /* The report of the drops held since the last one, when the interval has
  * passed: true, out naming the latest drop's reason and the count. */
-bool zext_instance_keyer_flush(const zext_loaned_instance_keyer_t *this_,
-                                 uint64_t now_ms, zext_instance_key_t *out);
-z_result_t zext_instance_keyer_counts(
-    const zext_loaned_instance_keyer_t *this_, uint64_t *undecodable,
-    uint64_t *absent, uint64_t *not_listed);
+ZEXT_API bool ZEXT_CALL
+zext_instance_keyer_flush(const zext_loaned_instance_keyer_t *this_,
+                          uint64_t now_ms, zext_instance_key_t *out);
+ZEXT_API z_result_t ZEXT_CALL
+zext_instance_keyer_counts(const zext_loaned_instance_keyer_t *this_,
+                           uint64_t *undecodable, uint64_t *absent,
+                           uint64_t *not_listed);
 /* Copy an instance's last value: Z_OK; Z_CHANNEL_NODATA (2) before its first;
  * ZEXT_ERR_OVERFLOW (-74) when capacity is short (len is the value's length);
  * Z_EINVAL for an instance the keyer has not or a keyer without storage. */
-z_result_t zext_instance_keyer_last(
-    const zext_loaned_instance_keyer_t *this_, size_t instance, uint8_t *out,
-    size_t capacity, size_t *len);
+ZEXT_API z_result_t ZEXT_CALL
+zext_instance_keyer_last(const zext_loaned_instance_keyer_t *this_,
+                         size_t instance, uint8_t *out, size_t capacity,
+                         size_t *len);
 /* Make value an instance's last value (what a publisher sends before its
  * first, say). ZEXT_ERR_OVERFLOW for a value longer than an instance's room. */
-z_result_t zext_instance_keyer_set_last(
-    const zext_loaned_instance_keyer_t *this_, size_t instance,
-    const uint8_t *value, size_t len);
+ZEXT_API z_result_t ZEXT_CALL
+zext_instance_keyer_set_last(const zext_loaned_instance_keyer_t *this_,
+                             size_t instance, const uint8_t *value, size_t len);
 /* With e2e-receiver: judge frame in receiver's stream of the instance its
  * payload (what follows the receiver's header) is. Z_OK whatever key and
  * verdict say; verdict is zeroed for a dropped frame, which moves nothing.
  * ZEXT_ERR_CONFIG_INVALID_VALUE for a receiver kept per sender or with fewer
  * streams than the keyer has instances. */
 #if defined(WZ_FEATURE_E2E_RECEIVER) && WZ_FEATURE_E2E_RECEIVER == 1
-z_result_t zext_instance_keyer_judge(
-    const zext_loaned_instance_keyer_t *this_,
-    const zext_loaned_e2e_receiver_t *receiver, const uint8_t *frame,
-    size_t len, uint64_t now_ms, zext_instance_key_t *key,
-    zext_e2e_verdict_t *verdict);
+ZEXT_API z_result_t ZEXT_CALL
+zext_instance_keyer_judge(const zext_loaned_instance_keyer_t *this_,
+                          const zext_loaned_e2e_receiver_t *receiver,
+                          const uint8_t *frame, size_t len, uint64_t now_ms,
+                          zext_instance_key_t *key,
+                          zext_e2e_verdict_t *verdict);
 #endif
 /* With e2e-sender: protect payload on sender's counter stream of its
  * instance. Z_EINVAL when the payload is no instance (key says why; nothing is
@@ -190,21 +196,24 @@ z_result_t zext_instance_keyer_judge(
  * short; ZEXT_ERR_CONFIG_INVALID_VALUE for a sender with fewer streams than the
  * keyer has instances. */
 #if defined(WZ_FEATURE_E2E_SENDER) && WZ_FEATURE_E2E_SENDER == 1
-z_result_t zext_instance_keyer_protect(
-    const zext_loaned_instance_keyer_t *this_,
-    const zext_loaned_e2e_sender_t *sender, const uint8_t *payload,
-    size_t len, uint64_t now_ms, uint8_t *out, size_t capacity,
-    size_t *written, uint64_t *counter, zext_instance_key_t *key);
+ZEXT_API z_result_t ZEXT_CALL
+zext_instance_keyer_protect(const zext_loaned_instance_keyer_t *this_,
+                            const zext_loaned_e2e_sender_t *sender,
+                            const uint8_t *payload, size_t len, uint64_t now_ms,
+                            uint8_t *out, size_t capacity, size_t *written,
+                            uint64_t *counter, zext_instance_key_t *key);
 #endif
-const zext_loaned_instance_keyer_t *zext_instance_keyer_loan(
-    const zext_owned_instance_keyer_t *this_);
-zext_moved_instance_keyer_t *zext_instance_keyer_move(
-    zext_owned_instance_keyer_t *this_);
+ZEXT_API const zext_loaned_instance_keyer_t *ZEXT_CALL
+zext_instance_keyer_loan(const zext_owned_instance_keyer_t *this_);
+ZEXT_API zext_moved_instance_keyer_t *ZEXT_CALL
+zext_instance_keyer_move(zext_owned_instance_keyer_t *this_);
 /* The storage of the last values is the program's again once it returns. */
-void zext_instance_keyer_drop(zext_moved_instance_keyer_t *this_);
-void zext_internal_instance_keyer_null(zext_owned_instance_keyer_t *this_);
-bool zext_internal_instance_keyer_check(
-    const zext_owned_instance_keyer_t *this_);
+ZEXT_API void ZEXT_CALL
+zext_instance_keyer_drop(zext_moved_instance_keyer_t *this_);
+ZEXT_API void ZEXT_CALL
+zext_internal_instance_keyer_null(zext_owned_instance_keyer_t *this_);
+ZEXT_API bool ZEXT_CALL
+zext_internal_instance_keyer_check(const zext_owned_instance_keyer_t *this_);
 #endif /* WZ_FEATURE_INSTANCE_KEY */
 
 /* ================================================ the payload of a catalog message
@@ -288,9 +297,10 @@ typedef struct zext_moved_message_payload_t {
  * NULL) holds why the bytes are refused. ZEXT_ERR_NULL (-127) for a NULL this_,
  * or NULL bytes with a length. */
 #if defined(WZ_FEATURE_MESSAGE_PAYLOAD) && WZ_FEATURE_MESSAGE_PAYLOAD == 1
-z_result_t zext_payload_schema_from_descriptor_set(
-    zext_owned_payload_schema_t *this_, const uint8_t *bytes, size_t len,
-    z_owned_string_t *refusal);
+ZEXT_API z_result_t ZEXT_CALL
+zext_payload_schema_from_descriptor_set(zext_owned_payload_schema_t *this_,
+                                        const uint8_t *bytes, size_t len,
+                                        z_owned_string_t *refusal);
 #endif
 #if defined(WZ_FEATURE_MESSAGE_PAYLOAD) && WZ_FEATURE_MESSAGE_PAYLOAD == 1 && \
     defined(WZ_FEATURE_PROTO_TEXT) && WZ_FEATURE_PROTO_TEXT == 1
@@ -298,20 +308,22 @@ z_result_t zext_payload_schema_from_descriptor_set(
  * proto-text. As above, and refusal holds the text reader's diagnostic;
  * ZEXT_ERR_NULL also for NULL files with a count, or a file with a NULL name or
  * text; Z_EINVAL (-75) for text that is not UTF-8. */
-z_result_t zext_payload_schema_new(zext_owned_payload_schema_t *this_,
-                                     const zext_proto_file_t *files,
-                                     size_t file_count,
-                                     z_owned_string_t *refusal);
+ZEXT_API z_result_t ZEXT_CALL
+zext_payload_schema_new(zext_owned_payload_schema_t *this_,
+                        const zext_proto_file_t *files, size_t file_count,
+                        z_owned_string_t *refusal);
 #endif
 #if defined(WZ_FEATURE_MESSAGE_PAYLOAD) && WZ_FEATURE_MESSAGE_PAYLOAD == 1
-const zext_loaned_payload_schema_t *zext_payload_schema_loan(
-    const zext_owned_payload_schema_t *this_);
-zext_moved_payload_schema_t *zext_payload_schema_move(
-    zext_owned_payload_schema_t *this_);
-void zext_payload_schema_drop(zext_moved_payload_schema_t *this_);
-void zext_internal_payload_schema_null(zext_owned_payload_schema_t *this_);
-bool zext_internal_payload_schema_check(
-    const zext_owned_payload_schema_t *this_);
+ZEXT_API const zext_loaned_payload_schema_t *ZEXT_CALL
+zext_payload_schema_loan(const zext_owned_payload_schema_t *this_);
+ZEXT_API zext_moved_payload_schema_t *ZEXT_CALL
+zext_payload_schema_move(zext_owned_payload_schema_t *this_);
+ZEXT_API void ZEXT_CALL
+zext_payload_schema_drop(zext_moved_payload_schema_t *this_);
+ZEXT_API void ZEXT_CALL
+zext_internal_payload_schema_null(zext_owned_payload_schema_t *this_);
+ZEXT_API bool ZEXT_CALL
+zext_internal_payload_schema_check(const zext_owned_payload_schema_t *this_);
 #endif
 
 /* How a payload is made: storage_len bytes at storage (NULL when the size is
@@ -327,12 +339,13 @@ typedef struct zext_message_payload_options_t {
 
 /* No storage, no value and no byte. */
 #if defined(WZ_FEATURE_MESSAGE_PAYLOAD) && WZ_FEATURE_MESSAGE_PAYLOAD == 1
-void zext_message_payload_options_default(
-    zext_message_payload_options_t *this_);
+ZEXT_API void ZEXT_CALL
+zext_message_payload_options_default(zext_message_payload_options_t *this_);
 
 /* The storage a payload of fields values and bytes bytes takes, wherever it
  * begins; 0 for one whose size overflows, and for no value and no byte. */
-size_t zext_message_payload_storage_size(size_t fields, size_t bytes);
+ZEXT_API size_t ZEXT_CALL zext_message_payload_storage_size(size_t fields,
+                                                            size_t bytes);
 
 /* An empty payload of message index of catalog, of the message type named
  * message in schema, keeping its values in the storage options gives. Z_OK;
@@ -342,40 +355,40 @@ size_t zext_message_payload_storage_size(size_t fields, size_t bytes);
  * that overflows, refusal saying why; Z_EINVAL for a name that is not UTF-8;
  * ZEXT_ERR_NULL for a NULL argument or a NULL storage of a size. this_ holds the
  * null state on every error. */
-z_result_t zext_message_payload_new(
+ZEXT_API z_result_t ZEXT_CALL zext_message_payload_new(
     zext_owned_message_payload_t *this_,
     const zext_loaned_message_catalog_t *catalog, size_t index,
     const zext_loaned_payload_schema_t *schema, const char *message,
-    const zext_message_payload_options_t *options,
-    z_owned_string_t *refusal);
+    const zext_message_payload_options_t *options, z_owned_string_t *refusal);
 
 /* The key expression the payload's message is put on, valid while the
  * payload lives; NULL for a NULL payload. */
-const char *zext_message_payload_key_expr(
-    const zext_loaned_message_payload_t *this_);
+ZEXT_API const char *ZEXT_CALL
+zext_message_payload_key_expr(const zext_loaned_message_payload_t *this_);
 
 /* Set the field path names. Z_OK; ZEXT_ERR_PAYLOAD_PATH, _TYPE or _RANGE;
  * ZEXT_ERR_OVERFLOW when the storage has no room for the value; Z_EINVAL for a
  * path or a string that is not UTF-8; ZEXT_ERR_NULL for a NULL argument (data
  * may be NULL with a len of 0). */
-z_result_t zext_message_payload_set_int(
-    const zext_loaned_message_payload_t *this_, const char *path,
-    int64_t value);
-z_result_t zext_message_payload_set_uint(
-    const zext_loaned_message_payload_t *this_, const char *path,
-    uint64_t value);
-z_result_t zext_message_payload_set_double(
-    const zext_loaned_message_payload_t *this_, const char *path,
-    double value);
-z_result_t zext_message_payload_set_bool(
-    const zext_loaned_message_payload_t *this_, const char *path,
-    bool value);
-z_result_t zext_message_payload_set_string(
-    const zext_loaned_message_payload_t *this_, const char *path,
-    const char *value);
-z_result_t zext_message_payload_set_bytes(
-    const zext_loaned_message_payload_t *this_, const char *path,
-    const uint8_t *data, size_t len);
+ZEXT_API z_result_t ZEXT_CALL
+zext_message_payload_set_int(const zext_loaned_message_payload_t *this_,
+                             const char *path, int64_t value);
+ZEXT_API z_result_t ZEXT_CALL
+zext_message_payload_set_uint(const zext_loaned_message_payload_t *this_,
+                              const char *path, uint64_t value);
+ZEXT_API z_result_t ZEXT_CALL
+zext_message_payload_set_double(const zext_loaned_message_payload_t *this_,
+                                const char *path, double value);
+ZEXT_API z_result_t ZEXT_CALL
+zext_message_payload_set_bool(const zext_loaned_message_payload_t *this_,
+                              const char *path, bool value);
+ZEXT_API z_result_t ZEXT_CALL
+zext_message_payload_set_string(const zext_loaned_message_payload_t *this_,
+                                const char *path, const char *value);
+ZEXT_API z_result_t ZEXT_CALL
+zext_message_payload_set_bytes(const zext_loaned_message_payload_t *this_,
+                               const char *path, const uint8_t *data,
+                               size_t len);
 
 /* Read the field path names into out, which is written only on Z_OK.
  * ZEXT_ERR_PAYLOAD_PATH, _TYPE, _RANGE or _ABSENT; Z_EINVAL; ZEXT_ERR_NULL.
@@ -383,65 +396,70 @@ z_result_t zext_message_payload_set_bytes(
  * len their length (without the NUL); when capacity is too small they answer
  * ZEXT_ERR_OVERFLOW with len set and out untouched, so a capacity of 0 asks for
  * the length. The string door reads an enum field as its value's name. */
-z_result_t zext_message_payload_get_int(
-    const zext_loaned_message_payload_t *this_, const char *path,
-    int64_t *out);
-z_result_t zext_message_payload_get_uint(
-    const zext_loaned_message_payload_t *this_, const char *path,
-    uint64_t *out);
-z_result_t zext_message_payload_get_double(
-    const zext_loaned_message_payload_t *this_, const char *path,
-    double *out);
-z_result_t zext_message_payload_get_bool(
-    const zext_loaned_message_payload_t *this_, const char *path,
-    bool *out);
-z_result_t zext_message_payload_get_string(
-    const zext_loaned_message_payload_t *this_, const char *path,
-    char *out, size_t capacity, size_t *len);
-z_result_t zext_message_payload_get_bytes(
-    const zext_loaned_message_payload_t *this_, const char *path,
-    uint8_t *out, size_t capacity, size_t *len);
+ZEXT_API z_result_t ZEXT_CALL
+zext_message_payload_get_int(const zext_loaned_message_payload_t *this_,
+                             const char *path, int64_t *out);
+ZEXT_API z_result_t ZEXT_CALL
+zext_message_payload_get_uint(const zext_loaned_message_payload_t *this_,
+                              const char *path, uint64_t *out);
+ZEXT_API z_result_t ZEXT_CALL
+zext_message_payload_get_double(const zext_loaned_message_payload_t *this_,
+                                const char *path, double *out);
+ZEXT_API z_result_t ZEXT_CALL
+zext_message_payload_get_bool(const zext_loaned_message_payload_t *this_,
+                              const char *path, bool *out);
+ZEXT_API z_result_t ZEXT_CALL
+zext_message_payload_get_string(const zext_loaned_message_payload_t *this_,
+                                const char *path, char *out, size_t capacity,
+                                size_t *len);
+ZEXT_API z_result_t ZEXT_CALL
+zext_message_payload_get_bytes(const zext_loaned_message_payload_t *this_,
+                               const char *path, uint8_t *out, size_t capacity,
+                               size_t *len);
 
 /* How many elements the repeated field path names holds (0 inside a message
  * that is not there); clear the field, or the one element, path names (the
  * elements after it moving down); clear every field. */
-z_result_t zext_message_payload_count(
-    const zext_loaned_message_payload_t *this_, const char *path,
-    size_t *out);
-z_result_t zext_message_payload_clear(
-    const zext_loaned_message_payload_t *this_, const char *path);
-z_result_t zext_message_payload_reset(
-    const zext_loaned_message_payload_t *this_);
+ZEXT_API z_result_t ZEXT_CALL
+zext_message_payload_count(const zext_loaned_message_payload_t *this_,
+                           const char *path, size_t *out);
+ZEXT_API z_result_t ZEXT_CALL
+zext_message_payload_clear(const zext_loaned_message_payload_t *this_,
+                           const char *path);
+ZEXT_API z_result_t ZEXT_CALL
+zext_message_payload_reset(const zext_loaned_message_payload_t *this_);
 
 /* The protobuf bytes of the payload into out, their count into written.
  * ZEXT_ERR_OVERFLOW when capacity is less, written then holding the count and
  * out untouched (a capacity of 0 asks for the size); ZEXT_ERR_PAYLOAD_ABSENT
  * for a required field not set; ZEXT_ERR_CONFIG_INVALID_VALUE for a packed
  * option the writer cannot act on. */
-z_result_t zext_message_payload_encode(
-    const zext_loaned_message_payload_t *this_, uint8_t *out,
-    size_t capacity, size_t *written);
+ZEXT_API z_result_t ZEXT_CALL
+zext_message_payload_encode(const zext_loaned_message_payload_t *this_,
+                            uint8_t *out, size_t capacity, size_t *written);
 /* Replace the payload's values with those the bytes carry.
  * ZEXT_ERR_PAYLOAD_WIRE for bytes that are not a message of the schema,
  * the payload then as it was; ZEXT_ERR_OVERFLOW for values the storage has no
  * room for, the payload then empty. */
-z_result_t zext_message_payload_decode(
-    const zext_loaned_message_payload_t *this_, const uint8_t *bytes,
-    size_t len);
+ZEXT_API z_result_t ZEXT_CALL
+zext_message_payload_decode(const zext_loaned_message_payload_t *this_,
+                            const uint8_t *bytes, size_t len);
 /* Why the last call on the payload was refused; the null state when it was
  * not. */
-z_result_t zext_message_payload_refusal(
-    const zext_loaned_message_payload_t *this_, z_owned_string_t *out);
+ZEXT_API z_result_t ZEXT_CALL
+zext_message_payload_refusal(const zext_loaned_message_payload_t *this_,
+                             z_owned_string_t *out);
 
-const zext_loaned_message_payload_t *zext_message_payload_loan(
-    const zext_owned_message_payload_t *this_);
-zext_moved_message_payload_t *zext_message_payload_move(
-    zext_owned_message_payload_t *this_);
-void zext_message_payload_drop(zext_moved_message_payload_t *this_);
-void zext_internal_message_payload_null(
-    zext_owned_message_payload_t *this_);
-bool zext_internal_message_payload_check(
-    const zext_owned_message_payload_t *this_);
+ZEXT_API const zext_loaned_message_payload_t *ZEXT_CALL
+zext_message_payload_loan(const zext_owned_message_payload_t *this_);
+ZEXT_API zext_moved_message_payload_t *ZEXT_CALL
+zext_message_payload_move(zext_owned_message_payload_t *this_);
+ZEXT_API void ZEXT_CALL
+zext_message_payload_drop(zext_moved_message_payload_t *this_);
+ZEXT_API void ZEXT_CALL
+zext_internal_message_payload_null(zext_owned_message_payload_t *this_);
+ZEXT_API bool ZEXT_CALL
+zext_internal_message_payload_check(const zext_owned_message_payload_t *this_);
 #endif
 
 #ifdef __cplusplus

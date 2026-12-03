@@ -12,6 +12,7 @@
 #ifndef INCLUDE_ZEXT_REPLAY_H
 #define INCLUDE_ZEXT_REPLAY_H
 
+#include "api.h"
 #include "errors.h"
 #include "e2e.h"
 
@@ -132,7 +133,8 @@ typedef struct zext_moved_replay_publisher_t {
 /* The storage a cache of shape takes; 0 for a NULL shape, one with no depth,
  * instance or frame room, or one whose size overflows. */
 #if defined(WZ_FEATURE_REPLAY_CACHE) && WZ_FEATURE_REPLAY_CACHE == 1
-size_t zext_replay_publisher_storage_size(const zext_replay_shape_t *shape);
+ZEXT_API size_t ZEXT_CALL
+zext_replay_publisher_storage_size(const zext_replay_shape_t *shape);
 
 /* A cache of shape over storage, on session (whose policies and
  * REPLAY_DEPTH_MAX it reads once), putting the message on publisher. this_
@@ -140,19 +142,18 @@ size_t zext_replay_publisher_storage_size(const zext_replay_shape_t *shape);
  * for a NULL argument; ZEXT_ERR_SESSION_CLOSED; ZEXT_ERR_CONFIG_INVALID_VALUE (-89)
  * for a shape out of range (a depth past the session's REPLAY_DEPTH_MAX among
  * them) or storage too short, refusal saying why. */
-z_result_t zext_replay_publisher_new(zext_owned_replay_publisher_t *this_,
-                                       const z_loaned_session_t *session,
-                                       const z_loaned_publisher_t *publisher,
-                                       uint8_t *storage, size_t storage_len,
-                                       const zext_replay_shape_t *shape,
-                                       z_owned_string_t *refusal);
+ZEXT_API z_result_t ZEXT_CALL zext_replay_publisher_new(
+    zext_owned_replay_publisher_t *this_, const z_loaned_session_t *session,
+    const z_loaned_publisher_t *publisher, uint8_t *storage, size_t storage_len,
+    const zext_replay_shape_t *shape, z_owned_string_t *refusal);
 
 /* Record a frame sent at time_ms on instance, without putting it. Z_OK;
  * Z_EINVAL (-75) for no such instance or a frame past frame_max (nothing
  * recorded); ZEXT_ERR_NULL. */
-z_result_t zext_replay_publisher_record(
-    const zext_loaned_replay_publisher_t *this_, size_t instance,
-    uint64_t time_ms, const uint8_t *frame, size_t len);
+ZEXT_API z_result_t ZEXT_CALL
+zext_replay_publisher_record(const zext_loaned_replay_publisher_t *this_,
+                             size_t instance, uint64_t time_ms,
+                             const uint8_t *frame, size_t len);
 
 /* Record a frame and put it, or hold it while an answer is served under
  * replay-serve-holds-sends; dispatch (may be NULL) says which. Under
@@ -161,13 +162,15 @@ z_result_t zext_replay_publisher_record(
  * put's code when it failed (the frame is recorded); Z_EINVAL for no such
  * instance, a frame past frame_max, an unknown kind, or a segmented cache that
  * does not serve yet (nothing recorded); ZEXT_ERR_NULL. */
-z_result_t zext_replay_publisher_put(
-    const zext_loaned_replay_publisher_t *this_, size_t instance,
-    uint64_t time_ms, const uint8_t *frame, size_t len, uint8_t kind,
-    uint8_t *dispatch);
+ZEXT_API z_result_t ZEXT_CALL
+zext_replay_publisher_put(const zext_loaned_replay_publisher_t *this_,
+                          size_t instance, uint64_t time_ms,
+                          const uint8_t *frame, size_t len, uint8_t kind,
+                          uint8_t *dispatch);
 
 /* No segment profile, chunks of 0 bytes. */
-void zext_replay_serve_options_default(zext_replay_serve_options_t *this_);
+ZEXT_API void ZEXT_CALL
+zext_replay_serve_options_default(zext_replay_serve_options_t *this_);
 
 /* Declare the cache's queryable on keyexpr followed by suffix. options may be
  * NULL under frame-per-sample. Z_OK; ZEXT_ERR_NULL; Z_EINVAL for text that is not
@@ -175,27 +178,28 @@ void zext_replay_serve_options_default(zext_replay_serve_options_t *this_);
  * Z_EINVAL for a suffixed key that is no key expression;
  * ZEXT_ERR_CONFIG_INVALID_VALUE for a segment profile or values refused;
  * otherwise what z_declare_queryable answers. */
-z_result_t zext_replay_publisher_serve(
+ZEXT_API z_result_t ZEXT_CALL zext_replay_publisher_serve(
     const zext_loaned_replay_publisher_t *this_,
     const z_loaned_keyexpr_t *keyexpr, const char *suffix,
     const zext_replay_serve_options_t *options, z_owned_string_t *refusal);
 
 /* ZEXT_REPLAY_SERVING_*, or ZEXT_REPLAY_NO_CACHE. */
-uint8_t zext_replay_publisher_phase(
-    const zext_loaned_replay_publisher_t *this_);
-z_result_t zext_replay_publisher_counts(
-    const zext_loaned_replay_publisher_t *this_,
-    zext_replay_publisher_counts_t *out);
+ZEXT_API uint8_t ZEXT_CALL
+zext_replay_publisher_phase(const zext_loaned_replay_publisher_t *this_);
+ZEXT_API z_result_t ZEXT_CALL
+zext_replay_publisher_counts(const zext_loaned_replay_publisher_t *this_,
+                             zext_replay_publisher_counts_t *out);
 
-const zext_loaned_replay_publisher_t *zext_replay_publisher_loan(
-    const zext_owned_replay_publisher_t *this_);
-zext_moved_replay_publisher_t *zext_replay_publisher_move(
-    zext_owned_replay_publisher_t *this_);
+ZEXT_API const zext_loaned_replay_publisher_t *ZEXT_CALL
+zext_replay_publisher_loan(const zext_owned_replay_publisher_t *this_);
+ZEXT_API zext_moved_replay_publisher_t *ZEXT_CALL
+zext_replay_publisher_move(zext_owned_replay_publisher_t *this_);
 /* Undeclares the queryable; the storage is the program's again on return. */
-void zext_replay_publisher_drop(zext_moved_replay_publisher_t *this_);
-void zext_internal_replay_publisher_null(
-    zext_owned_replay_publisher_t *this_);
-bool zext_internal_replay_publisher_check(
+ZEXT_API void ZEXT_CALL
+zext_replay_publisher_drop(zext_moved_replay_publisher_t *this_);
+ZEXT_API void ZEXT_CALL
+zext_internal_replay_publisher_null(zext_owned_replay_publisher_t *this_);
+ZEXT_API bool ZEXT_CALL zext_internal_replay_publisher_check(
     const zext_owned_replay_publisher_t *this_);
 #endif /* WZ_FEATURE_REPLAY_CACHE */
 
@@ -278,8 +282,8 @@ typedef struct zext_moved_replay_subscriber_t {
 /* No storage, a depth of 1, the querier's bound, stream 0, the library's
  * clock, and no deadlines. */
 #if defined(WZ_FEATURE_REPLAY_CACHE) && WZ_FEATURE_REPLAY_CACHE == 1
-void zext_replay_subscriber_options_default(
-    zext_replay_subscriber_options_t *this_);
+ZEXT_API void ZEXT_CALL
+zext_replay_subscriber_options_default(zext_replay_subscriber_options_t *this_);
 
 /* A replay subscriber of keyexpr on session, watching for keyexpr followed by
  * suffix, judging by receiver (taken), handing each sample to deliver. The
@@ -296,33 +300,33 @@ void zext_replay_subscriber_options_default(
  * transfers of each answer from the same first number or on from its last
  * answer: both are joined alike, and a frame two answers carry is told by
  * its counter, never by its transfer number. */
-z_result_t zext_replay_subscriber_new(
+ZEXT_API z_result_t ZEXT_CALL zext_replay_subscriber_new(
     zext_owned_replay_subscriber_t *this_, const z_loaned_session_t *session,
     const z_loaned_keyexpr_t *keyexpr, const char *suffix,
     zext_moved_e2e_receiver_t *receiver,
     const zext_replay_subscriber_options_t *options,
-    zext_replay_deliver_fn *deliver, zext_replay_drop_fn *drop,
-    void *context);
+    zext_replay_deliver_fn *deliver, zext_replay_drop_fn *drop, void *context);
 
 /* Judge the deadlines now and hand on what an ended round released. */
-z_result_t zext_replay_subscriber_poll(
-    const zext_loaned_replay_subscriber_t *this_);
+ZEXT_API z_result_t ZEXT_CALL
+zext_replay_subscriber_poll(const zext_loaned_replay_subscriber_t *this_);
 /* ZEXT_REPLAY_ROUND_*, or ZEXT_REPLAY_NO_SUBSCRIBER. */
-uint8_t zext_replay_subscriber_phase(
-    const zext_loaned_replay_subscriber_t *this_);
-z_result_t zext_replay_subscriber_counts(
-    const zext_loaned_replay_subscriber_t *this_,
-    zext_replay_subscriber_counts_t *out);
+ZEXT_API uint8_t ZEXT_CALL
+zext_replay_subscriber_phase(const zext_loaned_replay_subscriber_t *this_);
+ZEXT_API z_result_t ZEXT_CALL
+zext_replay_subscriber_counts(const zext_loaned_replay_subscriber_t *this_,
+                              zext_replay_subscriber_counts_t *out);
 
-const zext_loaned_replay_subscriber_t *zext_replay_subscriber_loan(
-    const zext_owned_replay_subscriber_t *this_);
-zext_moved_replay_subscriber_t *zext_replay_subscriber_move(
-    zext_owned_replay_subscriber_t *this_);
+ZEXT_API const zext_loaned_replay_subscriber_t *ZEXT_CALL
+zext_replay_subscriber_loan(const zext_owned_replay_subscriber_t *this_);
+ZEXT_API zext_moved_replay_subscriber_t *ZEXT_CALL
+zext_replay_subscriber_move(zext_owned_replay_subscriber_t *this_);
 /* Nothing is handed on after this returns; drop(context) has run. */
-void zext_replay_subscriber_drop(zext_moved_replay_subscriber_t *this_);
-void zext_internal_replay_subscriber_null(
-    zext_owned_replay_subscriber_t *this_);
-bool zext_internal_replay_subscriber_check(
+ZEXT_API void ZEXT_CALL
+zext_replay_subscriber_drop(zext_moved_replay_subscriber_t *this_);
+ZEXT_API void ZEXT_CALL
+zext_internal_replay_subscriber_null(zext_owned_replay_subscriber_t *this_);
+ZEXT_API bool ZEXT_CALL zext_internal_replay_subscriber_check(
     const zext_owned_replay_subscriber_t *this_);
 #endif /* WZ_FEATURE_REPLAY_CACHE */
 

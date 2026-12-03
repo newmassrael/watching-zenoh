@@ -19,6 +19,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "api.h"
 #include "errors.h"
 
 #ifdef __cplusplus
@@ -262,7 +263,7 @@ typedef struct zext_version_info_t {
  *
  * Z_OK; ZEXT_ERR_NULL for a NULL out; Z_EINVAL for a struct_size short of
  * the struct, nothing written. */
-z_result_t zext_version_info(zext_version_info_t *out);
+ZEXT_API z_result_t ZEXT_CALL zext_version_info(zext_version_info_t *out);
 
 /* Whether the library was built with the capability cap (a ZEXT_CAP_*). An
  * id this library does not know, 0 among them, answers false. A program that
@@ -272,7 +273,7 @@ z_result_t zext_version_info(zext_version_info_t *out);
  * the capability-query capability (off in the MCU presets, on in the host
  * profiles that carry the extension doors). Since revision 11. */
 #if defined(WZ_FEATURE_CAPABILITY_QUERY) && WZ_FEATURE_CAPABILITY_QUERY == 1
-bool zext_capability_present(zext_capability_t cap);
+ZEXT_API bool ZEXT_CALL zext_capability_present(zext_capability_t cap);
 #endif
 
 /* The conformance digest of this build, read from the configuration it
@@ -285,15 +286,15 @@ bool zext_capability_present(zext_capability_t cap);
  * In a build with the conformance-digest capability (on in a build that
  * names nothing, off in the zenoh-pico preset). */
 #if defined(WZ_FEATURE_CONFORMANCE_DIGEST) && WZ_FEATURE_CONFORMANCE_DIGEST == 1
-const char *zext_conformance_digest(void);
+ZEXT_API const char *ZEXT_CALL zext_conformance_digest(void);
 #endif
 
 /* The type of each door above, for a program that looks the door up in a
  * library it loads itself (GetProcAddress, dlsym): declared in every build,
  * as a type is. Since revision 11. */
-typedef z_result_t (*zext_pfn_version_info_t)(zext_version_info_t *out);
-typedef bool (*zext_pfn_capability_present_t)(zext_capability_t cap);
-typedef const char *(*zext_pfn_conformance_digest_t)(void);
+typedef z_result_t (ZEXT_CALL *zext_pfn_version_info_t)(zext_version_info_t *out);
+typedef bool (ZEXT_CALL *zext_pfn_capability_present_t)(zext_capability_t cap);
+typedef const char *(ZEXT_CALL *zext_pfn_conformance_digest_t)(void);
 
 /* ================================================ the extension interface
  *
@@ -331,7 +332,8 @@ typedef struct zext_interface_version_t {
     WZ_FEATURE_INSTANCE_KEY == 1) || (defined(WZ_FEATURE_MESSAGE_CATALOG) && \
     WZ_FEATURE_MESSAGE_CATALOG == 1) || (defined(WZ_FEATURE_REPLAY_CACHE) && \
     WZ_FEATURE_REPLAY_CACHE == 1)
-z_result_t zext_interface_version(zext_interface_version_t *out);
+ZEXT_API z_result_t ZEXT_CALL
+zext_interface_version(zext_interface_version_t *out);
 #endif
 
 /* What the library says of a session, a closed one included (closed is then
@@ -364,8 +366,9 @@ typedef struct zext_session_facts_t {
     WZ_FEATURE_MESSAGE_CATALOG == 1) || (defined(WZ_FEATURE_REPLAY_CACHE) && \
     WZ_FEATURE_REPLAY_CACHE == 1)) && defined(Z_FEATURE_QUERY) && \
     Z_FEATURE_QUERY == 1
-z_result_t zext_interface_session_facts(const z_loaned_session_t *session,
-                                          zext_session_facts_t *out);
+ZEXT_API z_result_t ZEXT_CALL
+zext_interface_session_facts(const z_loaned_session_t *session,
+                             zext_session_facts_t *out);
 #endif
 
 /* What the library says of the process's runtime: the rows its limits lend
@@ -390,7 +393,8 @@ typedef struct zext_runtime_facts_t {
     WZ_FEATURE_INSTANCE_KEY == 1) || (defined(WZ_FEATURE_MESSAGE_CATALOG) && \
     WZ_FEATURE_MESSAGE_CATALOG == 1) || (defined(WZ_FEATURE_REPLAY_CACHE) && \
     WZ_FEATURE_REPLAY_CACHE == 1)
-z_result_t zext_interface_runtime_facts(zext_runtime_facts_t *out);
+ZEXT_API z_result_t ZEXT_CALL
+zext_interface_runtime_facts(zext_runtime_facts_t *out);
 
 /* Where the bytes of a payload are, in place: the library keeps a payload in
  * one buffer, so the view is the whole payload, copied from nothing and
@@ -398,8 +402,9 @@ z_result_t zext_interface_runtime_facts(zext_runtime_facts_t *out);
  *
  * Z_OK; ZEXT_ERR_NULL for a NULL data or len, and for a NULL payload or the
  * gravestone, with *data NULL and *len 0. */
-z_result_t zext_interface_bytes_view(const z_loaned_bytes_t *bytes,
-                                       const uint8_t **data, size_t *len);
+ZEXT_API z_result_t ZEXT_CALL
+zext_interface_bytes_view(const z_loaned_bytes_t *bytes, const uint8_t **data,
+                          size_t *len);
 
 /* Run body(context) on the calling thread as one of the program's callbacks:
  * a call of this library that waits for the program's callbacks to finish
@@ -411,8 +416,8 @@ z_result_t zext_interface_bytes_view(const z_loaned_bytes_t *bytes,
  * ZEXT_ERR_SYSTEM_OUT_OF_MEMORY, running nothing, when the library marks the
  * threads in callbacks in a table of fixed room (a build without std) and
  * other threads fill it (zext_callbacks_get_refused). */
-z_result_t zext_interface_run_in_callback(void (*body)(void *context),
-                                            void *context);
+ZEXT_API z_result_t ZEXT_CALL
+zext_interface_run_in_callback(void (*body)(void *context), void *context);
 
 /* z_declare_queryable, but as a history cache's (a replay publisher's): the
  * queryable's row is one the session's open kept for caches
@@ -421,7 +426,7 @@ z_result_t zext_interface_run_in_callback(void (*body)(void *context),
  * Answers, and consumes callback, as z_declare_queryable does. Added in minor
  * version 4. */
 #if defined(WZ_FEATURE_REPLAY_CACHE) && WZ_FEATURE_REPLAY_CACHE == 1
-z_result_t zext_interface_declare_history_queryable(
+ZEXT_API z_result_t ZEXT_CALL zext_interface_declare_history_queryable(
     const z_loaned_session_t *session, z_owned_queryable_t *queryable,
     const z_loaned_keyexpr_t *keyexpr, z_moved_closure_query_t *callback,
     const z_queryable_options_t *options);
@@ -431,7 +436,7 @@ z_result_t zext_interface_declare_history_queryable(
  * the additional features built apart from this one calls it, so the system's
  * loader does not load that library over a library of another major version,
  * whose function has another name. */
-uint16_t zext_interface_major_1(void);
+ZEXT_API uint16_t ZEXT_CALL zext_interface_major_1(void);
 
 /* ================================================ one library or two
  *
@@ -458,7 +463,8 @@ uint16_t zext_interface_major_1(void);
  * minor one; ZEXT_ERR_UNSUPPORTED (-10) when it does not, out written all the
  * same with the version the doors need; ZEXT_ERR_NULL for a NULL out; Z_EINVAL
  * for a struct_size smaller than the struct, nothing written. */
-z_result_t zext_additional_interface(zext_interface_version_t *out);
+ZEXT_API z_result_t ZEXT_CALL
+zext_additional_interface(zext_interface_version_t *out);
 #endif
 
 #ifdef __cplusplus

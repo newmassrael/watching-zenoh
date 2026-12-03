@@ -22,6 +22,7 @@ extra `-I` (H2).
 
 | Header | Holds |
 |---|---|
+| `zext/api.h` | `ZEXT_API` and `ZEXT_CALL`, the marks of every door (H7); `zext.h` includes it first |
 | `zext/errors.h` | every result code a door answers, by name (E1, E3); unconditional |
 | `zext/version.h` | `ZEXT_ABI_REVISION`, `zext_version_info`, `ZEXT_CAP_*` and `zext_capability_present` (V1, V2, V4, D1) |
 | `zext/handles.h` | the generic `zext_loan` / `zext_loan_mut` / `zext_move` / `zext_drop`, the closure types, and `zext_time_base`'s types (L3, C1, C2) |
@@ -619,10 +620,15 @@ section of their own, before the types and doors that use them.
 
 ### H7. `ZEXT_API` and `ZEXT_CALL` on every declaration
 
-**Rule.** Every door is `ZEXT_API <ret> ZEXT_CALL zext_X(...)`. `ZEXT_API`
-expands to `__declspec(dllimport)` for a Windows DLL consumer and to the
-visibility attribute elsewhere. `ZEXT_CALL` fixes the calling convention
-(`__cdecl` on Windows x86).
+**Rule.** Every door is `ZEXT_API <ret> ZEXT_CALL zext_X(...)`, and every
+`zext_pfn_X_t` is a pointer of convention `ZEXT_CALL`. `ZEXT_API`
+expands to `__declspec(dllimport)` on Windows and to nothing elsewhere; a
+program that links the library statically defines it empty first. The
+library's build needs no `dllexport` and no visibility attribute: its doors
+are Rust functions, which the Rust compiler exports. `ZEXT_CALL` fixes the
+calling convention (`__cdecl` on Windows x86, nothing elsewhere). Both are
+defined in `zext/api.h`, which `zext.h` includes first and every
+sub-header that declares a door includes.
 
 **Rationale.** dllimport saves a thunk on every call, and an explicit
 convention keeps an x86 program built with `/Gz` from calling the library

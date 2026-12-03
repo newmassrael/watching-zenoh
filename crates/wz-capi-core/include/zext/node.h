@@ -13,6 +13,7 @@
 #ifndef INCLUDE_ZEXT_NODE_H
 #define INCLUDE_ZEXT_NODE_H
 
+#include "api.h"
 #include "errors.h"
 #include "handles.h"
 
@@ -43,12 +44,13 @@ typedef int8_t zext_clock_read_fn(void *context, uint64_t *secs,
  * Z_OK; ZEXT_ERR_NULL for a NULL callback; ZEXT_ERR_OVERFLOW when the build's
  * CLOCK_SOURCES are all taken. */
 #if defined(WZ_FEATURE_CLOCK_SOURCE) && WZ_FEATURE_CLOCK_SOURCE == 1
-z_result_t zext_clock_source_register(zext_clock_read_fn *read,
-                                        void *context, uint32_t *out_handle);
+ZEXT_API z_result_t ZEXT_CALL
+zext_clock_source_register(zext_clock_read_fn *read, void *context,
+                           uint32_t *out_handle);
 
 /* Remove a clock registered earlier; the library then no longer calls the
  * callback. Z_EINVAL for a handle that is not registered. */
-z_result_t zext_clock_source_unregister(uint32_t handle);
+ZEXT_API z_result_t ZEXT_CALL zext_clock_source_unregister(uint32_t handle);
 #endif
 
 /* What the program tells the library about the registered clock. The library
@@ -67,7 +69,7 @@ typedef uint8_t zext_clock_event_t;
 /* Z_OK; Z_EINVAL for another value. Reporting what is already so is not
  * an error. */
 #if defined(WZ_FEATURE_CLOCK_SOURCE) && WZ_FEATURE_CLOCK_SOURCE == 1
-z_result_t zext_clock_report(zext_clock_event_t event);
+ZEXT_API z_result_t ZEXT_CALL zext_clock_report(zext_clock_event_t event);
 #endif
 
 /* The node's event log: a ring of fixed-size records that the library and the
@@ -143,8 +145,9 @@ typedef struct zext_event_t {
  * Z_OK; ZEXT_ERR_OVERFLOW when a full log under drop-newest refused the event (it
  * is counted); ZEXT_ERR_NULL for a NULL args with a count. */
 #if defined(WZ_FEATURE_EVENT_RING) && WZ_FEATURE_EVENT_RING == 1
-z_result_t zext_event_emit(uint8_t level, uint16_t source,
-                             const uint64_t *args, size_t arg_count);
+ZEXT_API z_result_t ZEXT_CALL zext_event_emit(uint8_t level, uint16_t source,
+                                              const uint64_t *args,
+                                              size_t arg_count);
 
 /* Read the event at *cursor, the number the program reads next (0 at the
  * start); it moves past the event read, or past the events that were lost. out
@@ -152,16 +155,17 @@ z_result_t zext_event_emit(uint8_t level, uint16_t source,
  * args_capacity of them (args may be NULL when that is 0). Any number of
  * programs read the same log, each with a cursor of its own. Z_OK;
  * ZEXT_ERR_NULL for a NULL cursor or out. */
-z_result_t zext_event_read(uint64_t *cursor, zext_event_t *out,
-                             uint64_t *args, size_t args_capacity);
+ZEXT_API z_result_t ZEXT_CALL zext_event_read(uint64_t *cursor,
+                                              zext_event_t *out, uint64_t *args,
+                                              size_t args_capacity);
 
 /* Say that every event before sequence number upto has been read and may be
  * overwritten. Only forward. Under overwrite-oldest nothing waits for it; under
  * drop-newest it is what makes room. */
-z_result_t zext_event_release(uint64_t upto);
+ZEXT_API z_result_t ZEXT_CALL zext_event_release(uint64_t upto);
 
 /* How many events a full log refused under drop-newest. */
-uint32_t zext_event_dropped(void);
+ZEXT_API uint32_t ZEXT_CALL zext_event_dropped(void);
 #endif /* WZ_FEATURE_EVENT_RING */
 
 /* The node's supervisor: checkpoints a program feeds, each with a deadline, and
@@ -195,37 +199,38 @@ typedef void zext_supervision_hook_fn(void *context, uint8_t checkpoint);
  * to call from the thread that calls zext_supervision_check, and context must
  * stay valid, for as long as it is set. Z_OK. */
 #if defined(WZ_FEATURE_SUPERVISION) && WZ_FEATURE_SUPERVISION == 1
-z_result_t zext_supervision_set_hook(zext_supervision_hook_fn *hook,
-                                       void *context);
+ZEXT_API z_result_t ZEXT_CALL
+zext_supervision_set_hook(zext_supervision_hook_fn *hook, void *context);
 
 /* Begin supervising a checkpoint, with a deadline timeout_ms after now and
  * after each feed. A checkpoint already supervised is left as it is. Z_OK;
  * Z_EINVAL for a checkpoint the process does not watch, or a timeout of
  * 0 or past 2147483647. */
-z_result_t zext_supervision_start(uint8_t checkpoint, uint32_t timeout_ms);
+ZEXT_API z_result_t ZEXT_CALL zext_supervision_start(uint8_t checkpoint,
+                                                     uint32_t timeout_ms);
 
 /* The program made progress: start the checkpoint's deadline again. A
  * checkpoint that is not armed ignores it, so a feed after an expiry does not
  * hide it (the build's supervision-after-expiry policy can have such a feed
  * supervise the checkpoint again). Z_OK; Z_EINVAL for a checkpoint the
  * process does not watch. */
-z_result_t zext_supervision_feed(uint8_t checkpoint);
+ZEXT_API z_result_t ZEXT_CALL zext_supervision_feed(uint8_t checkpoint);
 
 /* Stop supervising a checkpoint. Z_OK; ZEXT_ERR_GENERIC when its hook is running:
  * it does not stop until the hook returns; Z_EINVAL for a checkpoint the
  * process does not watch. */
-z_result_t zext_supervision_stop(uint8_t checkpoint);
+ZEXT_API z_result_t ZEXT_CALL zext_supervision_stop(uint8_t checkpoint);
 
 /* Look at every supervised checkpoint now and run the hook once for each whose
  * deadline has passed. Z_OK. */
-z_result_t zext_supervision_check(void);
+ZEXT_API z_result_t ZEXT_CALL zext_supervision_check(void);
 
 /* 1 when at least one checkpoint is supervised and every supervised one is
  * armed, 0 otherwise. Nothing under watch is not healthy. */
-uint8_t zext_supervision_healthy(void);
+ZEXT_API uint8_t ZEXT_CALL zext_supervision_healthy(void);
 
 /* The state of a checkpoint, one of the values above. */
-uint8_t zext_supervision_state(uint8_t checkpoint);
+ZEXT_API uint8_t ZEXT_CALL zext_supervision_state(uint8_t checkpoint);
 #endif /* WZ_FEATURE_SUPERVISION */
 
 /* The node's resource snapshot: a fixed-layout, versioned record of the CPU
@@ -273,18 +278,19 @@ typedef int8_t zext_snapshot_source_fn(void *context,
  * be safe to call from the thread that calls zext_snapshot_poll, and context
  * must stay valid, for as long as it is set. Z_OK. */
 #if defined(WZ_FEATURE_RESOURCE_SNAPSHOT) && WZ_FEATURE_RESOURCE_SNAPSHOT == 1
-z_result_t zext_snapshot_set_source(zext_snapshot_source_fn *read,
-                                      void *context);
+ZEXT_API z_result_t ZEXT_CALL
+zext_snapshot_set_source(zext_snapshot_source_fn *read, void *context);
 
 /* Take a snapshot if the build's period has passed since the last, of the
  * session's received messages and whatever the source answers. 1 when one was
  * taken, 0 when none was due, ZEXT_ERR_NULL for a null or spent session. The first
  * call takes one. */
-z_result_t zext_snapshot_poll(const z_loaned_session_t *session);
+ZEXT_API z_result_t ZEXT_CALL
+zext_snapshot_poll(const z_loaned_session_t *session);
 
 /* How many bytes zext_snapshot_read writes: the size of this build's record,
  * which grows with SNAPSHOT_HISTOGRAM_BUCKETS. */
-size_t zext_snapshot_size(void);
+ZEXT_API size_t ZEXT_CALL zext_snapshot_size(void);
 
 /* Copy the latest snapshot into out, which has room for capacity bytes, and
  * write its length to length. The record is little-endian and starts with its
@@ -292,7 +298,8 @@ size_t zext_snapshot_size(void);
  * one. Z_OK; ZEXT_ERR_GENERIC before the first snapshot; ZEXT_ERR_OVERFLOW when
  * capacity is less than zext_snapshot_size; ZEXT_ERR_NULL for a null out or
  * length. */
-z_result_t zext_snapshot_read(uint8_t *out, size_t capacity, size_t *length);
+ZEXT_API z_result_t ZEXT_CALL zext_snapshot_read(uint8_t *out, size_t capacity,
+                                                 size_t *length);
 #endif /* WZ_FEATURE_RESOURCE_SNAPSHOT */
 
 /* ================================================ a time base the program supplies
@@ -337,28 +344,32 @@ z_result_t zext_snapshot_read(uint8_t *out, size_t capacity, size_t *length);
  * ZEXT_ERR_UNSUPPORTED for a struct_size past this library's table whose
  * bytes past it are not all zero. */
 #if defined(WZ_FEATURE_TIME_BASE) && WZ_FEATURE_TIME_BASE == 1
-z_result_t zext_time_base_new(zext_owned_time_base_t *this_,
-                                const zext_time_base_t *time_base);
+ZEXT_API z_result_t ZEXT_CALL
+zext_time_base_new(zext_owned_time_base_t *this_,
+                   const zext_time_base_t *time_base);
 
 /* The session opened from config times its deadlines by time_base; a second
  * call replaces the first. The config holds a reference of its own. Z_OK;
  * ZEXT_ERR_NULL for a NULL config, a NULL time base or the null state. */
-z_result_t zext_config_time_base(z_loaned_config_t *config,
-                                   const zext_loaned_time_base_t *time_base);
+ZEXT_API z_result_t ZEXT_CALL
+zext_config_time_base(z_loaned_config_t *config,
+                      const zext_loaned_time_base_t *time_base);
 
 /* The program's time has moved on: every wait of a session on time_base whose
  * time has come by the program's reading now ends. Z_OK; ZEXT_ERR_NULL for a
  * NULL time base or the null state. */
-z_result_t zext_time_base_advanced(
-    const zext_loaned_time_base_t *time_base);
+ZEXT_API z_result_t ZEXT_CALL
+zext_time_base_advanced(const zext_loaned_time_base_t *time_base);
 
-const zext_loaned_time_base_t *zext_time_base_loan(
-    const zext_owned_time_base_t *this_);
-zext_moved_time_base_t *zext_time_base_move(
-    zext_owned_time_base_t *this_);
-void zext_time_base_drop(zext_moved_time_base_t *this_);
-void zext_internal_time_base_null(zext_owned_time_base_t *this_);
-bool zext_internal_time_base_check(const zext_owned_time_base_t *this_);
+ZEXT_API const zext_loaned_time_base_t *ZEXT_CALL
+zext_time_base_loan(const zext_owned_time_base_t *this_);
+ZEXT_API zext_moved_time_base_t *ZEXT_CALL
+zext_time_base_move(zext_owned_time_base_t *this_);
+ZEXT_API void ZEXT_CALL zext_time_base_drop(zext_moved_time_base_t *this_);
+ZEXT_API void ZEXT_CALL
+zext_internal_time_base_null(zext_owned_time_base_t *this_);
+ZEXT_API bool ZEXT_CALL
+zext_internal_time_base_check(const zext_owned_time_base_t *this_);
 #endif /* WZ_FEATURE_TIME_BASE */
 
 #ifdef __cplusplus
