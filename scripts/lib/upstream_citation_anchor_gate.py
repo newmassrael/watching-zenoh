@@ -774,12 +774,14 @@ ROOTLESS_RESIDUE_BY_SEGMENT: dict[str, int] = {
     "lowlatency": 3,
     "memory_backend": 11,
     "protocol": 7,
-    "replication": 4,
+    # 4 -> 2: two went with the query views lane S11 (value records) replaced.
+    "replication": 2,
     # 2 -> 1: the codec gate's transport-OAM count, retaken at the 1.10.2 pin, cites
     # the gossip OAM sender with its root and a needle.
     "routing": 1,
     "runtime": 1,
-    "storages_mgt": 25,
+    # 25 -> 23: two went with the query views lane S11 (value records) replaced.
+    "storages_mgt": 23,
     # 75 -> 74: a root-less citation of the unicast link went with the same removal.
     "unicast": 74,
     "universal": 6,
@@ -801,7 +803,8 @@ ROOTLESS_RESIDUE_BY_SEGMENT: dict[str, int] = {
     # 41 -> 40: one went with the code the twelfth pico ABI integration removed.
     # 40 -> 38: the locator grammar, moved into its own module with a third citation of the
     # endpoint module, cites all three with their root and a needle.
-    "zenoh-protocol": 38,
+    # 38 -> 36: two went with the query views lane S11 (value records) replaced.
+    "zenoh-protocol": 36,
     "zenoh-runtime": 2,
     "zenoh-util": 3,
 }
@@ -930,7 +933,9 @@ def rootless_undeclared_budget() -> int:
 # ABI integration removed.
 # 465 -> 461, the `codec` row 4 -> 3, the `unicast` row 75 -> 74 and the `zenoh-protocol` row
 # 40 -> 38, as noted on each row.
-ROOTLESS_TOTAL_BUDGET = 461
+# 461 -> 455, the `replication`, `storages_mgt` and `zenoh-protocol` rows two each, as noted
+# on each row.
+ROOTLESS_TOTAL_BUDGET = 455
 
 #: The pico axis's two legacy forms, held both ways like `LINE_BUDGET`. MEASURED
 #: when the axis landed, by reading `PICO_LINE_CITE` and the plain path pattern
