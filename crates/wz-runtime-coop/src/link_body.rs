@@ -133,8 +133,8 @@ impl<C: CellFlag> LinkBody<C> {
     }
 
     /// `sent`, what the copying send answered for a frame of this link handed over as bytes,
-    /// checked as the flow's own send checks it: a closed set's link sends through its own type
-    /// (`crate::ip_link::IpLink`), so the flow's table is not built for the send.
+    /// checked as the flow's own send checks it: a closed set's link (`crate::ip_link::IpLink`)
+    /// copies the frame through its own type and hands the answer here.
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     pub(crate) fn checked_copy(&self, sent: LinkSendOutcome) -> LinkSendOutcome {
         match self {

@@ -556,6 +556,8 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-coop/src/join_handle.rs` | S5 | |
 | `crates/wz-runtime-coop/src/kept.rs` | S5 | |
 | `crates/wz-runtime-coop/src/lib.rs` | S5, S10, S12 | |
+| `crates/wz-runtime-coop/src/link_body.rs` | S5 | |
+| `crates/wz-runtime-coop/src/link_body/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-runtime-coop/src/link_cells.rs` | S5 | |
 | `crates/wz-runtime-coop/src/link_region.rs` | S5 | |
 | `crates/wz-runtime-coop/src/link_storage.rs` | S5 | |
