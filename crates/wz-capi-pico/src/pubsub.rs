@@ -1534,13 +1534,13 @@ impl QosLevels {
     }
 
     /// Their congestion control.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "advanced"))]
     pub(crate) fn congestion_control(self) -> wz_session_core::qos::CongestionControl {
         self.congestion_control
     }
 
     /// These with `congestion_control` in place of theirs.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "advanced"))]
     pub(crate) fn with_congestion_control(
         self,
         congestion_control: wz_session_core::qos::CongestionControl,
@@ -1611,7 +1611,7 @@ impl PublisherQos {
     }
 
     /// The levels it was declared with.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "advanced"))]
     pub(crate) fn levels(&self) -> QosLevels {
         self.levels
     }
