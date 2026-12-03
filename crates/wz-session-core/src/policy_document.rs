@@ -73,7 +73,7 @@ use crate::limits::{
 };
 use crate::policy::{KeyWireForm, SessionPolicy, POLICIES, POLICY_COUNT, PROFILES};
 use crate::policy_binding::{
-    Binding, LimitKind, PolicyEntry, PolicyValue, Scope, SelectError, ValueSet,
+    Binding, LimitKind, PolicyEntry, PolicyValue, Scope, SelectError, ValueNames, ValueSet,
 };
 use crate::zid_derivation::OwnedAddressRefused;
 
@@ -242,11 +242,11 @@ impl PolicySet {
         let Some((entry, held)) = POLICIES
             .iter()
             .zip(self.values.iter_mut())
-            .find(|(entry, _)| entry.id() == policy)
+            .find(|(entry, _)| entry.is_named(policy))
         else {
             return Err(Reason::UnknownPolicy { policy, value });
         };
-        let place = entry.values().iter().position(|known| *known == value);
+        let place = entry.values().position(value);
         match place.and_then(|place| u8::try_from(place.checked_add(1)?).ok()) {
             Some(place) => {
                 *held = place;
@@ -265,7 +265,7 @@ impl PolicySet {
         POLICIES
             .iter()
             .zip(self.values.iter())
-            .any(|(entry, held)| *held != 0 && entry.id() == policy)
+            .any(|(entry, held)| *held != 0 && entry.is_named(policy))
     }
 
     /// The id of the value the set states for the policy whose id is `policy`, which is the
@@ -274,9 +274,9 @@ impl PolicySet {
         let (entry, held) = POLICIES
             .iter()
             .zip(self.values.iter())
-            .find(|(entry, _)| entry.id() == policy)?;
+            .find(|(entry, _)| entry.is_named(policy))?;
         let place = usize::from(*held).checked_sub(1)?;
-        entry.values().get(place).copied()
+        entry.values().get(place)
     }
 
     /// Whether the set states nothing.
@@ -319,7 +319,7 @@ impl PolicySet {
         let mut entries: &[PolicyEntry] = &POLICIES;
         let mut held: &mut [u8] = &mut self.values;
         while let ([entry, entries_rest @ ..], [byte, held_rest @ ..]) = (entries, held) {
-            if crate::policy::same(entry.id(), statement.policy) {
+            if entry.is_named(statement.policy) {
                 if let (0, Some(place)) = (*byte, held_place(entry.values(), statement.value)) {
                     *byte = place;
                 }
@@ -341,20 +341,11 @@ impl PolicySet {
 
 /// One more than the place of `word` among `values`, the byte a [`PolicySet`] holds for it; none
 /// for a word `values` does not have, or one past the places a byte holds.
-const fn held_place(values: &[&str], word: &str) -> Option<u8> {
-    let mut place: u8 = 1;
-    let mut rest = values;
-    while let [value, tail @ ..] = rest {
-        if crate::policy::same(value, word) {
-            return Some(place);
-        }
-        place = match place.checked_add(1) {
-            Some(next) => next,
-            None => return None,
-        };
-        rest = tail;
+const fn held_place(values: ValueNames, word: &str) -> Option<u8> {
+    match values.place_of(word) {
+        Some(place) if place < u8::MAX as usize => (place as u8).checked_add(1),
+        _ => None,
     }
-    None
 }
 
 impl IntoIterator for PolicySet {
@@ -642,7 +633,7 @@ impl Provenance {
         POLICIES
             .iter()
             .zip(self.origins)
-            .find(|(entry, _)| entry.id() == policy)
+            .find(|(entry, _)| entry.is_named(policy))
             .map(|(_, origin)| origin)
     }
 
@@ -779,7 +770,7 @@ pub enum Reason<'a> {
         /// The value stated.
         value: &'a str,
         /// The values the policy has.
-        values: &'static [&'static str],
+        values: ValueNames,
     },
     /// The build's domain of the policy leaves the value out: the field's `select_*` refused it.
     OutsideDomain {
@@ -1106,7 +1097,7 @@ impl fmt::Display for KeyIdsReason<'_> {
                     "states the key-wire form `{form}` for `{locator}`, and `{FORM}` has no \
                      value `{form}` (its values: "
                 )?;
-                write_ids(f, <KeyWireForm as PolicyValue>::IDS.iter().copied())?;
+                write_ids(f, PolicyEntry::of::<KeyWireForm>().values())?;
                 f.write_str(")")
             }
             Self::FormOutsideDomain { locator, form } => write!(
@@ -1150,7 +1141,7 @@ impl fmt::Display for Refusal<'_> {
                     "{layer} states `{policy}` = `{value}`, and `{policy}` has no value `{value}` \
                      (its values: "
                 )?;
-                write_ids(f, values.iter().copied())?;
+                write_ids(f, values.iter())?;
                 f.write_str(")")
             }
             Reason::OutsideDomain {
@@ -1446,7 +1437,7 @@ fn select_policy<'a>(
     let Some((index, entry)) = table
         .iter()
         .enumerate()
-        .find(|(_, entry)| entry.id() == policy)
+        .find(|(_, entry)| entry.is_named(policy))
     else {
         return Err(Reason::UnknownPolicy { policy, value });
     };
@@ -2449,6 +2440,7 @@ mod tests {
 
     impl PolicyValue for Pinned {
         const POLICY: &'static str = "test-pinned";
+        const NAMES: &'static str = "test-pinned\0off\0on";
         const ALL: &'static [Self] = &[Self::Off, Self::On];
         const IDS: &'static [&'static str] = &["off", "on"];
         const DOMAIN: Domain<Self> = Domain::from_allowed(&[false, true]);
@@ -2485,6 +2477,7 @@ mod tests {
 
     impl PolicyValue for BuildOnly {
         const POLICY: &'static str = "test-build-only";
+        const NAMES: &'static str = "test-build-only\0off\0on";
         const ALL: &'static [Self] = &[Self::Off, Self::On];
         const IDS: &'static [&'static str] = &["off", "on"];
         const DOMAIN: Domain<Self> = Domain::from_allowed(&[true, true]);
@@ -2743,7 +2736,7 @@ mod tests {
             Reason::UnknownValue {
                 policy: "subscriber-overload",
                 value: "sometimes",
-                values: <SubscriberOverload as PolicyValue>::IDS,
+                values: PolicyEntry::of::<SubscriberOverload>().values(),
             }
         );
         assert_eq!(
@@ -3006,7 +2999,7 @@ mod tests {
                 entry.id()
             );
             let held = entry.value_in(&defaults);
-            assert!(entry.values().contains(&held), "{}", entry.id());
+            assert!(entry.values().contains(held), "{}", entry.id());
             assert!(entry.domain().contains(held), "{}", entry.id());
             let mut policy = defaults;
             assert_eq!(entry.select(&mut policy, held), Ok(()), "{}", entry.id());
@@ -3035,7 +3028,7 @@ mod tests {
         assert_eq!(standard.statements.len(), POLICY_COUNT);
         for (statement, entry) in standard.statements.iter().zip(POLICIES.iter()) {
             assert_eq!(statement.policy, entry.id());
-            assert!(entry.values().contains(&statement.value), "{statement:?}");
+            assert!(entry.values().contains(statement.value), "{statement:?}");
         }
         assert_eq!(
             standard.layer().origin,
@@ -3053,7 +3046,8 @@ mod tests {
         let (Some(first), Some(last)) = (POLICIES.first(), POLICIES.last()) else {
             return;
         };
-        let (value, other) = (first.values()[0], first.values()[first.values().len() - 1]);
+        let names = first.values();
+        let (value, other) = (names.get(0).unwrap(), names.get(names.len() - 1).unwrap());
         let one = PolicySet::declared(&[Statement::new(first.id(), value)]);
         assert_eq!(one.len(), 1);
         let mut read = one.iter();
@@ -3070,7 +3064,7 @@ mod tests {
         assert!(PolicySet::declared(&[Statement::new("no-such-policy", value)]).is_empty());
         assert!(PolicySet::declared(&[Statement::new(first.id(), "no-such-value")]).is_empty());
         if POLICY_COUNT > 1 {
-            let last_value = last.values()[0];
+            let last_value = last.values().get(0).unwrap();
             let both = PolicySet::declared(&[
                 Statement::new(last.id(), last_value),
                 Statement::new(first.id(), value),
@@ -3113,7 +3107,7 @@ mod tests {
         for ((statement, base), entry) in rows {
             assert_eq!(statement.policy, entry.id());
             assert_eq!(base.policy, entry.id());
-            assert!(entry.values().contains(&statement.value), "{statement:?}");
+            assert!(entry.values().contains(statement.value), "{statement:?}");
             let apart = FIXED_KEYS_APART
                 .iter()
                 .find(|(policy, _)| *policy == statement.policy);
@@ -3141,6 +3135,7 @@ mod tests {
 
         impl PolicyValue for Nothing {
             const POLICY: &'static str = "test-nothing";
+            const NAMES: &'static str = "test-nothing\0off\0on";
             const ALL: &'static [Self] = &[Self::Off, Self::On];
             const IDS: &'static [&'static str] = &["off", "on"];
             const DOMAIN: Domain<Self> = Domain::from_allowed(&[false, false]);

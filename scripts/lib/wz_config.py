@@ -4815,6 +4815,7 @@ def policy_value_rust(pol: dict) -> list[str]:
             f"    const POLICY: &'static str = {rust_word(pol['id'])};"]
     out += rust_const_slice("ALL", "&'static [Self]", [f"Self::{camel(v)}" for v in values])
     out += rust_const_slice("IDS", "&'static [&'static str]", [rust_word(v) for v in values])
+    out += rust_policy_names(pol["id"], values)
     out += ["    const DOMAIN: Domain<Self> = Domain::from_stated(", "        &["]
     for value in values:
         out += rust_domain_entry(rust_word(policy_allows_symbol(pol, value)))
@@ -4837,6 +4838,17 @@ def policy_value_rust(pol: dict) -> list[str]:
     out += ["", "    fn index(self) -> usize {", f"        {self_index}", "    }", "}", ""]
     return (out + rust_stated_assert(pol) + [""] + rust_default_assert(name, pol["id"], index)
             + policy_field_rust(pol))
+
+
+def rust_policy_names(pid: str, values: list[str]) -> list[str]:
+    """`const NAMES`, the policy's id and then each of its values after a NUL, the text its row
+    of the table keeps its names in; as rustfmt lays it out: on one line when it fits, else the
+    literal on a line of its own."""
+    literal = '"' + "\\0".join(rust_word(word)[1:-1] for word in [pid, *values]) + '"'
+    one = f"    const NAMES: &'static str = {literal};"
+    if len(one) <= RUST_MAX_WIDTH:
+        return [one]
+    return ["    const NAMES: &'static str =", f"        {literal};"]
 
 
 def rust_value_index(pol: dict) -> str:
@@ -7185,6 +7197,10 @@ def cmd_selftest() -> int:
            and "impl PolicyValue for EagerFlush {" in rpolicies
            and "    const ALL: &'static [Self] = &[Self::OsDefault, Self::On, Self::Off];\n" in rpolicies
            and '    const IDS: &\'static [&\'static str] = &["off", "on"];\n' in rpolicies
+           and '    const NAMES: &\'static str = "eager-flush\\0off\\0on";\n' in rpolicies
+           and rust_policy_names("p" * 60, ["v" * 20, "w" * 20])
+           == ["    const NAMES: &'static str =",
+               '        "' + "p" * 60 + "\\0" + "v" * 20 + "\\0" + "w" * 20 + '";']
            and "    const DOMAIN: Domain<Self> = Domain::from_stated(\n        &[\n"
                '            option_env!("WZ_POLICY_EAGER_FLUSH_ALLOWS_OFF"),\n'
                '            option_env!("WZ_POLICY_EAGER_FLUSH_ALLOWS_ON"),\n'
