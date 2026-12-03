@@ -16,7 +16,9 @@
 #
 # The router is the stock zenohd at the pin: WZ_ZENOHD_BIN when it is set, else the one
 # scripts/build-zenohd.sh installs under the artifact root. zenoh-pico itself is built from the
-# pinned submodule as the same build, by the runner, with cmake.
+# pinned submodule as the same build, by the runner, with cmake; when that build has the tls/ link,
+# over the Mbed TLS 3 scripts/install-mbedtls.sh installs (WZ_MBEDTLS_PREFIX, else its default
+# prefix under the artifact root), which the runner refuses to go without.
 #
 # Exit status: the runner's (0 every scenario passed, 1 one failed or was not measured, 2 a
 # refusal).
@@ -47,4 +49,7 @@ if [ ! -f vendor/zenoh-pico/CMakeLists.txt ]; then
     exit 2
 fi
 
-exec python3 scripts/lib/pico_upstream_programs.py --host-library "$profile" --zenohd "$zenohd" "$@"
+mbedtls="${WZ_MBEDTLS_PREFIX:-$WZ_ARTIFACTS/target/mbedtls}"
+
+exec python3 scripts/lib/pico_upstream_programs.py --host-library "$profile" --zenohd "$zenohd" \
+    --mbedtls "$mbedtls" "$@"
