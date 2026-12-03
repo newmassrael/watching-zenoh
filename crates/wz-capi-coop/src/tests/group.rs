@@ -321,17 +321,18 @@ fn a_group_past_the_task_cells_is_refused_for_want_of_a_task() {
 
 /// A member's stack that joins [`GROUP`] as [`MemberStack`] does and, once it has joined, has the
 /// heap refuse the join's table of gates (`wz_runtime_coop::gates::new_gates`): the session's join
-/// is refused after the stack joined the group and before the group's face is made. The transport's
-/// own record of the link the stack answered (the `Rc` of the link's hold that
-/// `AppGroupTransport::join_bounded` makes) is of the same layout and is made first, so it is let
-/// through.
+/// is refused after the stack joined the group and before the group's face is made. The first
+/// allocation of the table's layout after the stack joined is the table's: the transport's record
+/// of the link the stack answered (the `Rc` of the link's hold that
+/// `AppGroupTransport::join_bounded` makes) is of another layout. Were the two to meet, that
+/// infallible `Rc` would be refused and the test would abort rather than pass.
 struct GatesRefusedAtJoin(MemberStack);
 
 impl AppPort for GatesRefusedAtJoin {
     fn open(&self, link: LinkHandle, kind: AppLinkKind, locator: &str) -> ProgramOpen {
         let opened = self.0.open(link, kind, locator);
         if opened == ProgramOpen::Up {
-            super::redial_heap::refuse_after(wz_runtime_coop::gates::GatesRef::layout(), 1);
+            super::redial_heap::refuse_after(wz_runtime_coop::gates::GatesRef::layout(), 0);
         }
         opened
     }
