@@ -18411,6 +18411,7 @@ impl<R: SessionRuntime, T: TimeSource> crate::namespace::LentIngress for Namespa
             .admit_namespace(false, |ing| crate::namespace::LentIngress::keyed(ing, key))
     }
 
+    #[cfg(feature = "codec-declare")]
     fn declare(&mut self, declare: &mut wz_codecs::declare::DeclareView<'_>) -> bool {
         self.0.admit_namespace(false, |ing| {
             crate::namespace::LentIngress::declare(ing, declare)
