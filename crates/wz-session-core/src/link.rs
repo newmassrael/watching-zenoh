@@ -1915,10 +1915,13 @@ pub struct LocalHeld;
 /// The values of a session that keep a lock of their own ([`SessionRuntime::OwnLock`]), whatever
 /// holds the rest of the session: each is reached by several of its holders on paths of their own
 /// (a send, the link's writer, the read's own sends), and a try of it that finds another holder is
-/// part of what the value means. The one such value is a transmit conduit
-/// ([`TxConduits`](crate::transport_tx::TxConduits)): a dropping send gives up on a conduit another
-/// send holds. The list is the impls of this trait and no other: it is sealed, so no other value
-/// takes a lock of its own by naming the family.
+/// part of what the value means. Two values are: a transmit conduit
+/// ([`TxConduits`](crate::transport_tx::TxConduits)), where a dropping send gives up on a conduit
+/// another send holds; and, with `transport-stats`, a transport's partition of the stats registry
+/// (`TransportMetrics`), which a send counts into where it hands a frame to its link, the read
+/// where it reads one, and the session's calls read, each under the locks of its own path alone.
+/// The list is the impls of this trait and no other: it is sealed, so no other value takes a lock
+/// of its own by naming the family.
 ///
 /// ```compile_fail
 /// fn own_locked<T: wz_session_core::link::OwnLocked>() {}
@@ -1935,6 +1938,9 @@ mod own_locked {
         any(feature = "session-unicast", feature = "session-multicast")
     ))]
     impl Listed for crate::transport_tx::BatchTx {}
+
+    #[cfg(feature = "transport-stats")]
+    impl Listed for crate::stats_registry::TransportMetrics {}
 }
 
 #[cfg(all(
@@ -1942,6 +1948,9 @@ mod own_locked {
     any(feature = "session-unicast", feature = "session-multicast")
 ))]
 impl OwnLocked for crate::transport_tx::BatchTx {}
+
+#[cfg(feature = "transport-stats")]
+impl OwnLocked for crate::stats_registry::TransportMetrics {}
 
 /// The heap had no room for a value a runtime keeps behind its pointer
 /// ([`ShareValues::share`], `WrapsActions::wrap_actions` with `alloc` and no `session-slot`).
@@ -2995,6 +3004,21 @@ mod tests {
             core::any::type_name::<T>()
         }
         assert!(own_locked::<crate::transport_tx::BatchTx>().ends_with("BatchTx"));
+    }
+
+    /// A transport's partition of the stats registry keeps a lock of its own (`OwnLocked`): a
+    /// send, the read and the session's calls each count into it under the locks of their own
+    /// paths, which hold none in common where several threads drive the faces. Turned red, at
+    /// build, by the partition taken off the list.
+    #[cfg(feature = "transport-stats")]
+    #[test]
+    fn a_transports_stats_partition_keeps_a_lock_of_its_own() {
+        fn own_locked<T: OwnLocked>() -> &'static str {
+            core::any::type_name::<T>()
+        }
+        assert!(
+            own_locked::<crate::stats_registry::TransportMetrics>().ends_with("TransportMetrics")
+        );
     }
 
     /// Each loss is told as its kind: the peer's close and a timeout as theirs, a host's number by

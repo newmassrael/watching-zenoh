@@ -38,13 +38,16 @@ pub struct TransportTx<R: SessionRuntime> {
     #[cfg(feature = "transport-stats")]
     pub stats: crate::stats::TransportStats,
     /// R2825 — the transport's partition of the node's stats registry: the labelled families the
-    /// metrics document is written from, its links' cells among them. Under a lock of its own,
-    /// which a counting call takes alone; the host copies it into its registry when it answers a
+    /// metrics document is written from, its links' cells among them. Under a lock of its own
+    /// ([`crate::link::OwnLocked`]), which a counting call takes alone, whatever holds the rest of
+    /// the session: a send counts into it where it hands a frame to its link, the read where it
+    /// reads one, and the session's own calls read and reset it, each on its own path. The host
+    /// copies it into its registry when it answers a
     /// query and once more when the session closes
     /// ([`crate::stats_registry::StatsRegistry::set_transport_metrics`]), so no message ever
     /// takes a node-wide lock.
     #[cfg(feature = "transport-stats")]
-    metrics: R::Mutex<crate::stats_registry::TransportMetrics>,
+    metrics: R::OwnLock<crate::stats_registry::TransportMetrics>,
     /// Fixed-memory step S4 — the sends a lend-only transport refused for want of a slot
     /// (`TxRefusalCounts::no_slot`) and as past its budget (`TxRefusalCounts::oversize`): a word
     /// each, counted where the refusal is raised and read by a host whenever it asks.
@@ -145,7 +148,7 @@ impl<R: SessionRuntime> TransportTx<R> {
             #[cfg(feature = "transport-stats")]
             stats: crate::stats::TransportStats::default(),
             #[cfg(feature = "transport-stats")]
-            metrics: R::new_mutex(metrics),
+            metrics: R::own_lock(metrics),
             #[cfg(feature = "tx-lend-only")]
             refused_no_slot: <R::Word as crate::runtime_cell::WordCell>::new(0),
             #[cfg(feature = "tx-lend-only")]
@@ -307,7 +310,7 @@ impl<R: SessionRuntime> TransportTx<R> {
         &self,
         f: impl FnOnce(&mut crate::stats_registry::TransportMetrics) -> U,
     ) -> U {
-        R::with_mutex_mut(&self.metrics, f)
+        R::with_own_lock(&self.metrics, f)
     }
 
     /// R2825 — record on `link`'s cells in this transport's partition. A link without a slot
