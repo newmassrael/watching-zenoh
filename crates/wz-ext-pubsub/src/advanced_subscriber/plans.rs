@@ -283,17 +283,18 @@ impl GetParameters {
         parameters
     }
 
-    /// A recovery get: the sequence numbers from `from_sn`, up to `to_sn` when it is bounded.
-    pub fn recovery(from_sn: u32, to_sn: Option<u32>) -> Self {
+    /// A recovery get: the sequence numbers from `from_sn`, up to `to_sn`, each end left out of
+    /// the text when it is open.
+    pub fn recovery(from_sn: Option<u32>, to_sn: Option<u32>) -> Self {
         let mut parameters = Self::none();
-        let from = digits(u64::from(from_sn));
-        match to_sn {
-            Some(to_sn) => {
-                let to = digits(u64::from(to_sn));
-                parameters.push(&["_sn=", from.prefix(), "..", to.prefix()]);
-            }
-            None => parameters.push(&["_sn=", from.prefix(), ".."]),
-        }
+        let from = from_sn.map(|sn| digits(u64::from(sn)));
+        let to = to_sn.map(|sn| digits(u64::from(sn)));
+        parameters.push(&[
+            "_sn=",
+            from.as_ref().map_or("", |from| from.prefix()),
+            "..",
+            to.as_ref().map_or("", |to| to.prefix()),
+        ]);
         parameters
     }
 

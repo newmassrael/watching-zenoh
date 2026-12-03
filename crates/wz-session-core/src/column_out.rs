@@ -20,6 +20,56 @@ pub enum AskOn {
     Key(usize),
 }
 
+/// The sequence numbers a recovery get asks for, `_sn=<from>..<to>`, either end left open: a
+/// source nothing was delivered of yet is asked from no first number, as zenoh and zenoh-pico ask
+/// it (`_sn=..`), not from 0.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SnRange {
+    // The two ends and which of them stand, rather than two `Option<u32>`: an `Option` of this
+    // then takes its niche from `ends` and is as large as the pair of numbers alone.
+    from: u32,
+    to: u32,
+    ends: SnEnds,
+}
+
+/// Which ends of an [`SnRange`] stand.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SnEnds {
+    Neither,
+    From,
+    To,
+    Both,
+}
+
+impl SnRange {
+    /// From `from` to `to`, each end open when `None`.
+    pub const fn new(from: Option<u32>, to: Option<u32>) -> Self {
+        let (ends, from, to) = match (from, to) {
+            (None, None) => (SnEnds::Neither, 0, 0),
+            (Some(from), None) => (SnEnds::From, from, 0),
+            (None, Some(to)) => (SnEnds::To, 0, to),
+            (Some(from), Some(to)) => (SnEnds::Both, from, to),
+        };
+        Self { from, to, ends }
+    }
+
+    /// The first number asked for; `None` for no first.
+    pub const fn from(self) -> Option<u32> {
+        match self.ends {
+            SnEnds::From | SnEnds::Both => Some(self.from),
+            SnEnds::Neither | SnEnds::To => None,
+        }
+    }
+
+    /// The last number asked for; `None` for no last.
+    pub const fn to(self) -> Option<u32> {
+        match self.ends {
+            SnEnds::To | SnEnds::Both => Some(self.to),
+            SnEnds::Neither | SnEnds::From => None,
+        }
+    }
+}
+
 /// A get a subscriber's machine asks: where, the range of sequence numbers it asks for (none for a
 /// history get), and the tag its replies and its end are walked with.
 #[derive(Clone, Copy, Debug)]
@@ -28,8 +78,8 @@ pub struct Ask {
     pub tag: u64,
     /// Where it is asked.
     pub on: AskOn,
-    /// The first sequence number asked for, and the last when bounded; `None` for a history get.
-    pub range: Option<(u32, Option<u32>)>,
+    /// The sequence numbers asked for; `None` for a history get.
+    pub range: Option<SnRange>,
 }
 
 /// One thing a subscriber's machine hands on after the session's lock, in the order it staged it.
@@ -47,4 +97,25 @@ pub enum ColumnOut {
     },
     /// A get to ask.
     Ask(Ask),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Each end reads back as it was given, open or not, and an `Option` of a range is no larger
+    /// than the two numbers. Turned red by an end that reads back as another, or a range that grew.
+    #[test]
+    fn a_range_reads_back_its_two_ends() {
+        for from in [None, Some(0), Some(7), Some(u32::MAX)] {
+            for to in [None, Some(0), Some(9), Some(u32::MAX)] {
+                let range = SnRange::new(from, to);
+                assert_eq!((range.from(), range.to()), (from, to));
+            }
+        }
+        assert_eq!(
+            core::mem::size_of::<Option<SnRange>>(),
+            core::mem::size_of::<(u32, u32, u32)>()
+        );
+    }
 }

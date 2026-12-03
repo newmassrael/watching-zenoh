@@ -66,7 +66,7 @@ pub enum Entry<'a> {
 }
 
 // What a walk asks and where, shared with the round that holds it for a later hand-out.
-pub use wz_session_core::column_out::{Ask, AskOn, ColumnOut};
+pub use wz_session_core::column_out::{Ask, AskOn, ColumnOut, SnRange};
 
 /// What a walk stages for the engine to hand on after its lock, in the order staged. Each call
 /// answers whether the engine took it now: `false` leaves it to the machine, which keeps it in the

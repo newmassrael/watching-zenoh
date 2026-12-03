@@ -357,8 +357,14 @@ fn get_parameters_write_the_selector_and_the_longest_values_fit() {
         GetParameters::history(None, Some(Duration::ZERO)).as_str(),
         "_time=[now()..]"
     );
-    assert_eq!(GetParameters::recovery(7, None).as_str(), "_sn=7..");
-    assert_eq!(GetParameters::recovery(7, Some(9)).as_str(), "_sn=7..9");
+    assert_eq!(GetParameters::recovery(Some(7), None).as_str(), "_sn=7..");
+    assert_eq!(
+        GetParameters::recovery(Some(7), Some(9)).as_str(),
+        "_sn=7..9"
+    );
+    // An open start is left out of the text, as zenoh and zenoh-pico write it.
+    assert_eq!(GetParameters::recovery(None, None).as_str(), "_sn=..");
+    assert_eq!(GetParameters::recovery(None, Some(9)).as_str(), "_sn=..9");
     assert_eq!(
         GetParameters::history(Some(usize::MAX), Some(Duration::MAX)).as_str(),
         format!(
@@ -369,7 +375,7 @@ fn get_parameters_write_the_selector_and_the_longest_values_fit() {
         "the longest values are written whole"
     );
     assert_eq!(
-        GetParameters::recovery(u32::MAX, Some(u32::MAX)).as_str(),
+        GetParameters::recovery(Some(u32::MAX), Some(u32::MAX)).as_str(),
         format!("_sn={}..{}", u32::MAX, u32::MAX)
     );
 }

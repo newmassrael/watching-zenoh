@@ -184,7 +184,7 @@ fn recovery_buffers_forward_gap_and_drains_when_filled() {
         src(&key.0, key.1),
         "GET targets the gapped source"
     );
-    assert_eq!(req.from_sn, 2, "GET starts at last_delivered+1 = 2");
+    assert_eq!(req.from_sn, Some(2), "GET starts at last_delivered+1 = 2");
     assert_eq!(
         *delivered.lock().unwrap(),
         vec![0xA0, 0xA1],
@@ -284,7 +284,7 @@ fn a_state_written_in_its_place_is_the_one_the_builder_makes() {
     let request = state
         .ingest(sequenced(2, 0xA2), true, NOW)
         .expect("a forward gap asks for its range");
-    assert_eq!(request.from_sn, 1);
+    assert_eq!(request.from_sn, Some(1));
     let _ = state.ingest(sequenced(1, 0xA1), false, NOW);
     state.finish_recovery(request.tag);
     assert_eq!(*delivered.lock().unwrap(), [0xA0, 0xA1, 0xA2]);
@@ -314,7 +314,7 @@ fn recovery_flush_reports_miss_for_unfilled_hole() {
     let req = state
         .ingest(sequenced(2, 0xB2), true, NOW)
         .expect("gap requests recovery");
-    assert_eq!(req.from_sn, 1);
+    assert_eq!(req.from_sn, Some(1));
     // The GET finalises with NOTHING for sn 1 (the cache never had it).
     state.finish_recovery(req.tag);
     assert_eq!(
@@ -355,12 +355,12 @@ fn periodic_requests_reask_each_source_once() {
     assert_eq!(reqs.len(), 2);
     assert_eq!(
         (reqs[0].source, reqs[0].from_sn),
-        (src(&[0x01], 1), 5),
+        (src(&[0x01], 1), Some(5)),
         "source A re-asks from last_delivered(4)+1"
     );
     assert_eq!(
         (reqs[1].source, reqs[1].from_sn),
-        (src(&[0x02], 2), 1),
+        (src(&[0x02], 2), Some(1)),
         "source B re-asks from last_delivered(0)+1"
     );
     assert!(
@@ -397,7 +397,7 @@ fn a_periodic_get_that_does_not_go_out_is_asked_again_the_next_period() {
             .iter()
             .map(|r| (r.source, r.from_sn))
             .collect::<Vec<_>>(),
-        vec![(src(&[0x01], 1), 5)],
+        vec![(src(&[0x01], 1), Some(5))],
         "refused, it is asked again from the same number"
     );
     assert!(
@@ -470,7 +470,7 @@ fn handle_heartbeat_requests_bounded_get_when_ahead() {
     let req = state
         .handle_heartbeat(&key.0, key.1, 4, NOW)
         .expect("a beacon ahead of last_delivered requests recovery");
-    assert_eq!((req.from_sn, req.to_sn), (2, Some(4)));
+    assert_eq!((req.from_sn, req.to_sn), (Some(2), Some(4)));
     // A GET is now in flight -> a second beacon is a no-op.
     assert!(state.handle_heartbeat(&key.0, key.1, 5, NOW).is_none());
     // A caught-up beacon (<= last_delivered) on a fresh source is a no-op.
@@ -640,14 +640,15 @@ fn a_beacon_from_a_new_source_is_skipped_only_while_a_global_pull_is_running() {
     let req = known
         .handle_heartbeat(&[0x0B], 7, 5, NOW)
         .expect("the guard is about NEW sources only; a known one still recovers");
-    assert_eq!((req.from_sn, req.to_sn), (2, Some(5)));
+    assert_eq!((req.from_sn, req.to_sn), (Some(2), Some(5)));
 
     // CONTROL B: never-seen source, NO global pull -> recovers.
     let mut idle = new_state(0);
     let req = idle
         .handle_heartbeat(&[0x0C], 7, 5, NOW)
         .expect("with no global pull in flight a new source must recover normally");
-    assert_eq!((req.from_sn, req.to_sn), (0, Some(5)));
+    // Nothing of it delivered yet: asked from no first number.
+    assert_eq!((req.from_sn, req.to_sn), (None, Some(5)));
 }
 
 /// R311y86 history-gating unit (no session): while `history_pending`, a

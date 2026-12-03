@@ -1203,8 +1203,9 @@ pub struct RecoveryRequest {
     pub source: EntityGlobalId,
     /// The publisher's row, which the get's end closes ([`State::finish_recovery`]).
     pub tag: SourceTag,
-    /// The first sequence number to ask for.
-    pub from_sn: u32,
+    /// The first sequence number to ask for; `None` before anything of the source was delivered,
+    /// which asks from no first number (`_sn=..`), as zenoh and zenoh-pico do.
+    pub from_sn: Option<u32>,
     /// The last one, when the request is bounded.
     pub to_sn: Option<u32>,
 }
@@ -1226,7 +1227,7 @@ fn each_periodic(
             let asked = each(RecoveryRequest {
                 source: *source,
                 tag,
-                from_sn: state.last_delivered.map(|s| s.wrapping_add(1)).unwrap_or(0),
+                from_sn: state.last_delivered.map(|s| s.wrapping_add(1)),
                 to_sn: None,
             });
             // A get that does not go out never ends, so nothing would take its mark back and the
@@ -2129,7 +2130,7 @@ impl State {
         // in flight issues one for `_sn=last_delivered+1..`.
         if live && retransmission && state.pending_queries == 0 && state.held.held() != 0 {
             state.pending_queries += 1;
-            let from_sn = state.last_delivered.map(|s| s.wrapping_add(1)).unwrap_or(0);
+            let from_sn = state.last_delivered.map(|s| s.wrapping_add(1));
             Some(RecoveryRequest {
                 source,
                 tag: sources.tag(slot),
@@ -2426,7 +2427,7 @@ impl State {
             .unwrap_or(false);
         if !caught_up && state.pending_queries == 0 {
             state.pending_queries += 1;
-            let from_sn = state.last_delivered.map(|s| s.wrapping_add(1)).unwrap_or(0);
+            let from_sn = state.last_delivered.map(|s| s.wrapping_add(1));
             Some(RecoveryRequest {
                 source,
                 tag: sources.tag(slot),

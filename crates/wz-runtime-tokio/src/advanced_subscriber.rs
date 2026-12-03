@@ -389,9 +389,12 @@ fn issue_recovery_query<R, T>(
     // accepts any key. The `_sn` range is separator-independent on its own (it is
     // the only knob here), but it goes through the shared builder so the dialect
     // has ONE spelling rather than two that can drift apart again.
+    // A source nothing was delivered of yet is asked from no first number (`_sn=..`), as zenoh's
+    // `seq_num_range` writes an open start.
+    let from = req.from_sn.map_or_else(String::new, |sn| sn.to_string());
     let sn_part = match req.to_sn {
-        Some(to) => format!("_sn={}..{}", req.from_sn, to),
-        None => format!("_sn={}..", req.from_sn),
+        Some(to) => format!("_sn={from}..{to}"),
+        None => format!("_sn={from}.."),
     };
     let params = wz_session_core::selector_params::anyke_params(&[sn_part]).into_bytes();
     // R311y89 (review C3) — bound the GET with a timeout so the deadline sweep can

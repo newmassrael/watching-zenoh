@@ -62,7 +62,7 @@ use core::ptr::{addr_of_mut, NonNull};
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use wz_capi_port::column::{
-    Ask, AskOn, Column, ColumnLife, ColumnOut, Entry, Handed, Job, Side, Staged,
+    Ask, AskOn, Column, ColumnLife, ColumnOut, Entry, Handed, Job, Side, SnRange, Staged,
 };
 use wz_capi_port::{
     EngineHolder, EntityOrder, EntityRow, LivelinessSink, Refusal, ReplyCallback, SessionEngine,
@@ -1473,7 +1473,7 @@ fn ask_of_recovery(request: RecoveryRequest) -> Ask {
     Ask {
         tag: Finish::Sequenced(request.tag).tag(),
         on: AskOn::Source(request.source),
-        range: Some((request.from_sn, request.to_sn)),
+        range: Some(SnRange::new(request.from_sn, request.to_sn)),
     }
 }
 
@@ -1604,7 +1604,7 @@ unsafe fn hand_out_one<E: EngineHolder>(shared: &Shared<E>, out: &ColumnOut) -> 
         ColumnOut::Ask(ask) => {
             let finish = Finish::of_tag(ask.tag);
             let parameters = match ask.range {
-                Some((from_sn, to_sn)) => GetParameters::recovery(from_sn, to_sn),
+                Some(range) => GetParameters::recovery(range.from(), range.to()),
                 None => GetParameters::history(shared.late.0, shared.late.1),
             };
             match ask.on {
