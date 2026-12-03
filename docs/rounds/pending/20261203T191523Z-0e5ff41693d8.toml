@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/what-it-does", "watching-zenoh/local-ci-gates"]
+decision = '''
+- The ABI gate reads docs/abi/releases.toml on the floor interpreter.
+'''
+changes = '''
+- capi_abi_baseline_gate reads the ledger with wz_config.read_decl_toml.
+- A duplicated tempfile import removed.
+'''
+verification = '''
+- python_floor_lint: 0 findings over 299 scripts.
+- capi_abi_baseline_gate --selftest PASS and --check PASS revision 13.
+'''
+carry = '''
+- pico_option_field_reader_gate: 62 fields of the R0 options read through traits.
+'''
