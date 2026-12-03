@@ -568,6 +568,9 @@ object-pool|files::ext_handles_across_threads::"
     # The transfer sender driven from C (`zext_transfer_sender_*`): the module's unit tests and the
     # view's of the publisher it puts on.
     "wz-capi-pico|hook|transfer-sender|transfer_sender"
+    # The two sides together, each made from its own door (`transfer_doors`, whose module is behind
+    # both features, and its loopback half, a put on a real publisher, behind `peer` too).
+    "wz-capi-pico|hook|transfer-sender,transfer-receiver,peer,object-pool|--test=transfer_doors"
     # The doors' library's view of the core (`wz-capi-pico-ext/src/core_view.rs`) held to the core's
     # declarations (`additional_view_tests`, behind any door capability): the replay cache's leg
     # above runs its replay half; these run the event log's constants the instance keys report with
