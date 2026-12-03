@@ -117,11 +117,12 @@ this lane's to decide.
 - **A1, the ruler.** An image is judged by its own gate's reading of the whole image as it ships:
   the size gate's text for the Linux library, Layer Q's `.text` for an MCU binary. A fold counts
   only when that reading falls.
-- **A2, the linker.** ICF is taken in the linker the image already ships with, and only where that
-  linker has it: `rust-lld` for the MCU binaries, `lld-link` for the Windows DLL. The Linux
-  library and the Zephyr images take it only if an image linked by a folding linker reads below
-  the same image linked as today with T6 and T7, which section 7 expects not to happen; they are
-  not changed unless M1 says otherwise.
+- **A2, the linker.** The size diet is held on the MCU images alone; the Linux library and the
+  Windows DLL are not held to a size by it (main session, 2026-12-03). So ICF is taken only in the
+  linker an MCU image already ships with, `rust-lld` for the `cortex-m-rt` binaries. The Zephyr
+  images keep the kit's GNU ld, which has none; the Linux library and the DLL change nothing here.
+  An image that exports C entry points takes `--icf=all` only with every exported symbol kept
+  unique (A3), and `--icf=safe` is expected to fold close to nothing (section 5).
 - **A3, addresses.** Every symbol a C program can name keeps an address of its own. Rust's own
   functions may fold. Data is not folded.
 - **A4, behaviour.** An MCU binary linked with ICF passes the lane that runs it (its QEMU or board
@@ -132,16 +133,29 @@ this lane's to decide.
 - **A6, the copies it was handed.** `finish_grow` is not ICF's (section 3); its rows leave with D7
   section 9, which the one-body gate's rows hold.
 
-## 9. Measurements asked of the main session
+## 9. The measurement asked of the main session
 
-- **M1, the Linux library, twin and client.** Linked (a) as shipped; (b) by lld with no folding
-  (`-C link-arg=-fuse-ld=lld` in place of `capi-discard-unwind-tables.toml`, which names GNU
-  ld); (c) by lld with `-Wl,--icf=all`; (d) as (c) with `-Wl,--print-icf-sections`, to read
-  whether exported symbols were folded; (e) by lld with `-Wl,--icf=safe`. For each: the size
-  gate's text, `.text`, `.eh_frame` with `.eh_frame_hdr`, and `.relr.dyn`.
-- **M2, the MCU binaries of Layer Q.** Each linked as shipped and with `-C link-arg=--icf=all` and
-  `-C link-arg=--icf=safe`: `.text`, and `--print-icf-sections` of the first.
-- **M3, the Windows DLL, x64.** Linked as shipped and with `-C link-arg=/OPT:NOICF`: if the two
-  read the same, the DLL is not folded today and `/OPT:ICF` is the row to measure next.
-- **M4, gold, optional.** The Linux twin linked by gold (`-fuse-ld=gold`) with the two link
-  scripts: whether it links, and its text against (a).
+M1 (the Linux library), M3 (the DLL) and M4 (gold) are not taken, by A2. M2 is Layer Q's two
+footprint-gated binaries, built as Layer Q builds them, three times each: as shipped, with
+`-C link-arg=--icf=safe` and with `-C link-arg=--icf=all` added to the flags Layer Q exports.
+
+| binary | Layer Q's build (`scripts/run-ci.sh`) | targets | the ELF the gate reads (`scripts/check-footprint.sh`) |
+|---|---|---|---|
+| `mcu-qemu-demo` | `:21719-21721`, `WZ_LWIP_PORT="$lwip_port" cargo build --release --manifest-path deploy/mcu-qemu-demo/Cargo.toml --target "$target" --bin mcu-qemu-demo`, no features; `$lwip_port` is `realpath crates/lwip-sys/port/cross-test` (`:21564-21565`) | the sub-lanes of `:21677-21682`: `thumbv6m-none-eabi` (microbit), `thumbv7m-none-eabi` (mps2-an385), `thumbv7em-none-eabihf` (mps2-an386, mps2-an500); the footprint is read once a triple (`:21752-21760`) | `:1240-1241`, `$WZ_ARTIFACTS/deploy/mcu-qemu-demo/target/<target>/release/mcu-qemu-demo` |
+| `mcu-multicast-e2e` | `:22046-22048`, the same with `--manifest-path deploy/mcu-multicast-e2e/Cargo.toml --bin mcu-multicast-e2e`, no features | `:22041`, `thumbv7m-none-eabi` and `thumbv7em-none-eabihf` | `:1245-1246`, `$WZ_ARTIFACTS/deploy/mcu-multicast-e2e/target/<target>/release/mcu-multicast-e2e` |
+
+- **The flags.** Layer Q exports `RUSTFLAGS="$(footprint_remap_rustflags)"` (`:21482-21487`),
+  which is `python3 scripts/lib/build_normalization.py --rustflags --repo-root "$repo_root"
+  --artifacts "$WZ_ARTIFACTS"` (`:661-664`). The variant appends `-C link-arg=--icf=all` or
+  `-C link-arg=--icf=safe` to that one line. The environment's `RUSTFLAGS` replaces each binary's
+  `.cargo/config.toml` `rustflags`, which is safe because every one of these binaries' `build.rs`
+  gives `-Tlink.x` itself (`:21477-21481`). For these targets `rustc` runs `rust-lld` itself,
+  so the option goes to it bare, with no `-Wl,`.
+- **The reading.** `arm-none-eabi-size --format=berkeley` of the ELF: text, data, bss
+  (`check-footprint.sh:1344-1346`); the gate holds text and data within 256 bytes of its baseline
+  (`:1222`), so a fold reads as a text figure, not as the gate's verdict. Which functions folded
+  is read from the ELF: two function symbols at one address in `arm-none-eabi-nm -n`.
+- **Apart.** The three builds of one binary write the same path, so each is read before the next
+  is built, or each is given a `CARGO_TARGET_DIR` of its own and read there.
+- **A4.** The `mcu-qemu-demo` build that folds boots in QEMU as Layer Q boots it (`:21739-21749`,
+  `run_qemu_case` on each machine with `run`).
