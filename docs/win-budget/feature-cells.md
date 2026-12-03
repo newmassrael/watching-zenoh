@@ -332,6 +332,11 @@ then Windows x64 by the same ratio as today.
 - **Expected.** About 900 from the batch and the one loop, about 250 from the pool: 6,662 to
   about 5,500.
 - **Confirmation.** Linux: the row, and the word's and the drop's bodies by line.
+- **Read after.** 6,662 to 5,318 on `7d5b11dd69`: the one loop (`TimeBase::wake`) is 967, the word's
+  door 271 and the last hold's drop 215; the pool's growth paths are gone. What remains is the
+  session's watch (`TimeBaseMoves::watch` 344 with its drop 99, `MoveWatch::drop` 242, the
+  room's push and growth 93 and part of 162), the open's room and clock (`z_open` +772,
+  `assemble` +284), `zext_time_base_new` 694 and the clock's read (`now_us` 272).
 
 ### 3.5 remote-declaration-watch (Linux 10,784; budget 7,000 / 7,000)
 
@@ -634,7 +639,7 @@ the bytes that changed remain. A body new to the door is placed by its line tabl
 | config-policy | 42,512 | 22,456 (A, B); 22,104 (CD1) | `5562a45eea`, `a52b7fef64`; `08609fde90` |
 | config-document | 29,724 (over config-policy) | 49,844 (over config-policy after A); 46,636 (CD1); 40,884 (CD2); 36,152 (CD3, CD2's ids, CD4); 30,888 (one walk, on `cfb52e6f13`); 28,344 (the lexer) | `a52b7fef64`; `08609fde90`; `ab4697900f`, `9c2ae1ec7e`; `71eb8d309f`; `abac547319`; `67083221c3` |
 | shared-key-ids | 25,040 | 18,000 (A); 17,520 (A, B) | `a1febb2838`; `169bf353cd` |
-| time-base | 15,776 | 7,072 (TB1) | `13ab09437c` |
+| time-base | 15,776 | 7,072 (TB1); 6,662 (on `0fce5e4029`); 5,318 (one wake loop, pool list) | `13ab09437c`; `7d5b11dd69` |
 | remote-declaration-watch | 10,784 | | |
 | device-requires | 9,960 | 9,696 (on `f6b3534813`); 6,312 (one reader); 5,776 (merged with `a10a47c394`) | `43c1d82592`; `6677d2b8e9` |
 | switch-doors | 8,464 | 8,888 (on `6677d2b8e9`); 8,136 (one admission); 8,088 (one door body) | `43f4235d03`; `a51c63469a` |
