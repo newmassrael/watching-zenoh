@@ -82,10 +82,14 @@ use crate::pubsub::{
     admit_from_peer, any_local_match, fire_into_marked, fire_into_memoized, past_matcher_depth,
     row_reaches, scan_subscribers, Admission, HeardFrom, MatchMemo, PeerOf, RowRef, SubscriberRows,
 };
+#[cfg(all(
+    feature = "alloc",
+    feature = "declare-queryable",
+    any(feature = "liveliness-token", feature = "declare-subscriber")
+))]
+use crate::query::answer_queryable_interest;
 #[cfg(feature = "storage-profile")]
 use crate::query::any_local_queryable;
-#[cfg(feature = "alloc")]
-use crate::query::stage_queryable_interest;
 use crate::query::{fire_queryables, QueryableRef, QueryableRows};
 use crate::registry_error::RegisterError;
 use crate::row_callback::{Listener, ListenerKind, RowCallback};
@@ -2579,7 +2583,7 @@ pub fn request_of(handle: PendingGetHandle) -> RequestId {
 
 /// The get whose legs carry `request`, read off the id with no look at the tables: [`request_of`]
 /// read back, `None` for an id no handle makes. Whether that get stands, and is a query's, is its
-/// row's to say ([`SessionTables::admit_reply`], [`SessionTables::pending_get`]).
+/// row's to say (`SessionTables::admit_reply`, [`SessionTables::pending_get`]).
 pub fn get_of_request(request: RequestId) -> Option<PendingGetHandle> {
     PendingGetHandle::from_bits(core::num::NonZeroU32::new(request)?)
 }
@@ -4179,14 +4183,47 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         &self,
         words: core::ptr::NonNull<[usize; KEY_LOAN_WORDS]>,
     ) -> Option<DeclaredRow> {
+        self.entity_over(words).map(|(handle, found)| DeclaredRow {
+            table: DeclaredTable::of_listener(found.callback.kind()),
+            row: handle.to_bits(),
+        })
+    }
+
+    /// The key of the row whose own words ([`KeyLoan`]) lie at `words`, an entity's or a write
+    /// filter's, read where the row keeps it: one lookup of each table, the row found by the
+    /// words' address read for its key as it is found. `None` for words of no standing row.
+    pub fn key_of_loan(
+        &self,
+        words: core::ptr::NonNull<[usize; KEY_LOAN_WORDS]>,
+    ) -> Option<RowKey> {
+        match self.entity_over(words) {
+            Some((_, found)) => Some(found.key.lent()),
+            None => self.filter_over(words).map(|(_, found)| found.lent_key()),
+        }
+    }
+
+    /// The row of the one table of entities whose own words lie at `words`, with its handle.
+    fn entity_over(
+        &self,
+        words: core::ptr::NonNull<[usize; KEY_LOAN_WORDS]>,
+    ) -> Option<(SubscriberHandle, &Subscriber<F, P>)> {
         let handle = self
             .subscribers
             .handle_over(words.as_ptr().cast_const().cast())?;
         let found = self.subscribers.get(handle)?;
-        (found.loan.words() == words).then(|| DeclaredRow {
-            table: DeclaredTable::of_listener(found.callback.kind()),
-            row: handle.to_bits(),
-        })
+        (found.loan.words() == words).then_some((handle, found))
+    }
+
+    /// The write filter's row whose own words lie at `words`, with its handle, where the tables
+    /// keep write filters.
+    fn filter_over(
+        &self,
+        words: core::ptr::NonNull<[usize; KEY_LOAN_WORDS]>,
+    ) -> Option<(WriteFilterHandle, &WriteFilterRow<P::Key>)> {
+        let filters = self.kept_write_filters()?;
+        let handle = filters.handle_over(words.as_ptr().cast_const().cast())?;
+        let found = filters.get(handle)?;
+        (found.loan.words() == words).then_some((handle, found))
     }
 
     /// The write filter whose row's own words ([`KeyLoan`]) lie at `words`, read back from their
@@ -4198,9 +4235,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         &self,
         words: core::ptr::NonNull<[usize; KEY_LOAN_WORDS]>,
     ) -> Option<WriteFilterHandle> {
-        let filters = self.kept_write_filters()?;
-        let handle = filters.handle_over(words.as_ptr().cast_const().cast())?;
-        (filters.get(handle)?.loan.words() == words).then_some(handle)
+        self.filter_over(words).map(|(handle, _)| handle)
     }
 
     /// The row of the one table of entities `row` names, of the kind its table's name says, read
@@ -5531,7 +5566,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 continue;
             };
             let found = QueryableRef {
-                #[cfg(feature = "alloc")]
+                #[cfg(all(
+                    feature = "alloc",
+                    feature = "declare-queryable",
+                    any(feature = "liveliness-token", feature = "declare-subscriber")
+                ))]
                 id: u64::from(row.id),
                 pattern: text(&row.key.key),
                 facts: row.facts,
@@ -6400,7 +6439,11 @@ impl<F: RowCallbacks, P: Storage> QueryableRows for OwnQueryables<F, P> {
                     continue;
                 };
                 let found = QueryableRef {
-                    #[cfg(feature = "alloc")]
+                    #[cfg(all(
+                        feature = "alloc",
+                        feature = "declare-queryable",
+                        any(feature = "liveliness-token", feature = "declare-subscriber")
+                    ))]
                     id: u64::from(row.id),
                     pattern: text(&row.key.key),
                     facts: row.facts,
@@ -6414,7 +6457,11 @@ impl<F: RowCallbacks, P: Storage> QueryableRows for OwnQueryables<F, P> {
             // The row's fields are borrowed apart: its key to read, its callback to change.
             for (_, handle, row) in self.0.live_handles_mut() {
                 let found = QueryableRef {
-                    #[cfg(feature = "alloc")]
+                    #[cfg(all(
+                        feature = "alloc",
+                        feature = "declare-queryable",
+                        any(feature = "liveliness-token", feature = "declare-subscriber")
+                    ))]
                     id: u64::from(row.id),
                     pattern: text(&row.key.key),
                     facts: row.facts,
@@ -6433,7 +6480,11 @@ impl<F: RowCallbacks, P: Storage> QueryableRows for OwnQueryables<F, P> {
     fn any_row<G: FnMut(QueryableRef<'_>) -> bool>(&self, mut f: G) -> bool {
         self.iter().any(|(_, row)| {
             f(QueryableRef {
-                #[cfg(feature = "alloc")]
+                #[cfg(all(
+                    feature = "alloc",
+                    feature = "declare-queryable",
+                    any(feature = "liveliness-token", feature = "declare-subscriber")
+                ))]
                 id: u64::from(row.id),
                 pattern: text(&row.key.key),
                 facts: row.facts,
@@ -6480,7 +6531,7 @@ impl<T: crate::declare::liveliness_subscriber::LocalLivelinessSubscribers>
 }
 
 /// The queryables are asked as a view of the one table of entities, apart from the key expressions
-/// a peer's query is resolved through ([`SessionTables::queries_mut`]).
+/// a peer's query is resolved through (`SessionTables::queries_mut`).
 impl<F: RowCallbacks, P: Storage> crate::query::LocalQueryables for OwnQueryables<F, P> {
     type Sink = F::Queryable;
     type RowId = QueryableHandle;
@@ -6495,16 +6546,20 @@ impl<F: RowCallbacks, P: Storage> crate::query::LocalQueryables for OwnQueryable
         crate::query::any_local_queryable_any_origin(self, query_keyexpr, require_complete)
     }
 
-    #[cfg(feature = "alloc")]
-    fn respond_to_queryable_interest(
+    #[cfg(all(
+        feature = "alloc",
+        feature = "declare-queryable",
+        any(feature = "liveliness-token", feature = "declare-subscriber")
+    ))]
+    fn answer_queryable_interest<S: crate::response_sink::DeclareReplySink + ?Sized>(
         &self,
         interest_id: u64,
         pattern: Option<&str>,
         aggregate: bool,
-        staged: &mut alloc::vec::Vec<crate::query::QueryableInterestReply>,
         to: FaceLink,
+        sink: &S,
     ) -> usize {
-        stage_queryable_interest(self, interest_id, pattern, aggregate, staged, to)
+        answer_queryable_interest(self, interest_id, pattern, aggregate, to, sink)
     }
 
     fn fire_matching_queryables<D: FnMut(QueryableHandle, RowAccess<'_, Self::Sink>)>(

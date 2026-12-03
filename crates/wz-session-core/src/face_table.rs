@@ -13,7 +13,7 @@
 //! at the open and written by nothing until a face first takes the place, so a place no face takes
 //! leaves its pages untouched ([`Strided::lent`]); an array of a region the build lays out
 //! ([`Strided::over`]); or an allocation of its own made at the place's first use, where the
-//! session's tables take their memory on use ([`Allocated`]). The kinds are a column apart from
+//! session's tables take their memory on use (`Allocated`). The kinds are a column apart from
 //! the places, so a walk of the held faces reads no free place's bytes.
 
 use core::marker::PhantomData;

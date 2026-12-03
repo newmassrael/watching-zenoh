@@ -30,11 +30,11 @@ use core::ptr::addr_of_mut;
 
 #[cfg(feature = "threads")]
 use portable_atomic::AtomicUsize;
-#[cfg(feature = "threads")]
-use wz_capi_port::os;
-#[cfg(feature = "threads")]
-use wz_capi_port::sync::Lock;
 use wz_capi_port::{DeferredLetGo, EngineDeliveries};
+#[cfg(feature = "threads")]
+use wz_platform::os;
+#[cfg(feature = "threads")]
+use wz_platform::sync::Lock;
 
 #[allow(unused_imports)]
 use crate::prelude::*;

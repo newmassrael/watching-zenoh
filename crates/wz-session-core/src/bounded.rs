@@ -2053,14 +2053,11 @@ pub enum RowCount {
     /// each set past the dial role's, whose face holds its set for the engine's life and so has no
     /// row: a table of its own beside the sets', so a plan reads each from its own lines.
     HeldSets,
-    /// The tables of tokens the faces that went still owe the liveliness subscribers, one for each
-    /// row of the session's pool of its peers' tokens.
-    OwedTokens,
 }
 
 impl RowCount {
     /// The last count: a count added after it moves this.
-    const LAST: Self = Self::OwedTokens;
+    const LAST: Self = Self::HeldSets;
     /// The counts a plan states, `Bound`'s place among them unused.
     const SLOTS: usize = (Self::LAST as usize).wrapping_add(1);
 }
@@ -5189,11 +5186,7 @@ mod tests {
             2,
             "the larger of the two"
         );
-        assert_eq!(
-            joined.of(&line(RowCount::OwedTokens)),
-            0,
-            "stated by neither"
-        );
+        assert_eq!(joined.of(&line(RowCount::HeldSets)), 0, "stated by neither");
         assert_eq!(sets.and(&tables), joined, "either order");
     }
 

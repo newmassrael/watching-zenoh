@@ -280,6 +280,10 @@ members = [
     # Why a link went, and the one reading of a host's error numbers into the kinds a session tells
     # a program, which both engines read a socket's failure through.
     "wz-link-cause",
+    # The platform every engine and C ABI stands on: the one lock their shared state is held under,
+    # the mutex, condition variable and threads of the host or the MCU kernel, and the TLS
+    # material an open carries. Below the session core, which takes its process-wide lock from it.
+    "wz-platform",
     # The fixed-memory profile's secure channel (decision D9): TLS 1.3 with mutual
     # authentication over the pinned Mbed TLS, as a stream over the cooperative runtime's
     # stream port.

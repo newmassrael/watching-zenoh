@@ -40,6 +40,9 @@ crate-type = ["rlib"]
 [dependencies]
 # The port, without its host half: `std` below asks for it (src/lib.rs, "Where it builds").
 wz-capi-port = { path = "../wz-capi-port", default-features = false }
+# The lock, the mutex, the condition variable and the threads the engine's state is held under, and
+# the TLS material an open carries: the platform's, its host half as the port's (`std` below).
+wz-platform = { path = "../wz-platform", default-features = false }
 # What a zenoh-pico client does on a session: publish (Put and Delete, with every
 # metadata field of pico's stable API), declare key expressions and subscribers and retract them, ask a
 # router who subscribes or answers (the write filter and the matching status),

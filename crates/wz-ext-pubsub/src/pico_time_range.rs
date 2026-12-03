@@ -12,6 +12,8 @@
 //! the query's moment in NTP64 words, as zenoh-pico's does. wz's own builds read zenoh's whole
 //! grammar instead ([`crate::time_range`]).
 
+use wz_session_core::ascii_split::{split_once, AsciiSep};
+
 /// The number at the head of a text as C's `strtod` reads it: its value, `0.0` when no number
 /// heads it. A C library hands its own reader, as zenoh-pico reads with it.
 pub type HeadRead = fn(&str) -> f64;
@@ -36,6 +38,12 @@ pub struct PicoRange {
     /// The upper end.
     pub end: PicoBound,
 }
+
+/// What separates a range's two bounds.
+const RANGE_SEPARATOR: AsciiSep<2> = AsciiSep::new(*b"..");
+
+/// What separates a range's start from its span.
+const SPAN_SEPARATOR: AsciiSep<1> = AsciiSep::of_char(';');
 
 /// The multiplier of each unit, zenoh-pico's (`include/zenoh-pico/utils/time_range.h`).
 const U_TO_SECS: f64 = 0.000_001;
@@ -121,17 +129,17 @@ pub fn parse(text: &str, read: HeadRead) -> Option<PicoRange> {
     };
     // Both brackets are one byte, so the text between them is a text.
     let inner = text.get(1..text.len() - 1)?;
-    if let Some(at) = inner.find("..") {
-        let start = bound(inner.get(..at)?, inclusive_start, read)?;
-        let end = bound(inner.get(at + 2..)?, inclusive_end, read)?;
+    if let Some((from, to)) = split_once(inner, RANGE_SEPARATOR) {
+        let start = bound(from, inclusive_start, read)?;
+        let end = bound(to, inclusive_end, read)?;
         return Some(PicoRange { start, end });
     }
-    let at = inner.find(';')?;
-    let start = bound(inner.get(..at)?, inclusive_start, read)?;
+    let (from, span) = split_once(inner, SPAN_SEPARATOR)?;
+    let start = bound(from, inclusive_start, read)?;
     let (PicoBound::Inclusive(from) | PicoBound::Exclusive(from)) = start else {
         return None;
     };
-    let span = duration(inner.get(at + 1..)?, read)?;
+    let span = duration(span, read)?;
     let end = if inclusive_end {
         PicoBound::Inclusive(from + span)
     } else {

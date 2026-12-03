@@ -39,9 +39,9 @@ use alloc::sync::Arc;
 use crate::prelude::*;
 
 use core::ptr::{addr_of_mut, NonNull};
-use wz_capi_port::os::{self, Mutex};
 use wz_capi_port::Refusal as Declined;
 use wz_capi_port::{DeclPlane, DeclWatchEvent, DeclWatchId, DeclWatchSink};
+use wz_platform::os::{self, Mutex};
 use wz_session_core::bounded::{LendRefused, Storage};
 use wz_session_core::caps;
 use wz_session_core::decl_sink::{BoxedDeclSink, DeclSink, DeclView, UndeclSink};

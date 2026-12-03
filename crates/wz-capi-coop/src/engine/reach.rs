@@ -51,7 +51,7 @@ use core::sync::atomic::{AtomicU32, Ordering};
 use wz_capi_port::cancellation::EngineAt;
 #[cfg(feature = "query")]
 use wz_capi_port::cancellation::{Canceller, FanCanceller, FanEnd};
-use wz_capi_port::sync::Lock;
+use wz_platform::sync::Lock;
 use wz_runtime_coop::kept::Shared;
 use wz_session_core::bounded::{Heap, Profile, Static};
 use wz_session_core::caps;

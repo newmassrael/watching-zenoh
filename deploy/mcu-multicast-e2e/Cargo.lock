@@ -1031,9 +1031,9 @@ dependencies = [
 name = "wz-capi-port"
 version = "0.1.0"
 dependencies = [
- "critical-section",
  "wz-host-sync",
  "wz-node-time",
+ "wz-platform",
  "wz-session-core",
 ]
 
@@ -1115,6 +1115,14 @@ dependencies = [
  "wz-codecs",
  "wz-host-sync",
  "wz-session-core",
+]
+
+[[package]]
+name = "wz-platform"
+version = "0.1.0"
+dependencies = [
+ "critical-section",
+ "wz-host-sync",
 ]
 
 [[package]]

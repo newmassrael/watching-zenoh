@@ -3,7 +3,7 @@
 //
 //! `z_cancellation_token_*` — pico's cancellation token, which both of its header arms declare.
 //!
-//! It lived in [`crate::sync`] until that module became what it documents, the multi-threaded
+//! It lived in `crate::sync` until that module became what it documents, the multi-threaded
 //! arm's host surface (mutex, condvar, task), which a build without `multi-thread` does not
 //! have. The token does not depend on the arm.
 

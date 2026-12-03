@@ -61,7 +61,7 @@ use core::ffi::c_void;
 use core::ptr::{addr_of_mut, NonNull};
 use core::sync::atomic::{fence, AtomicUsize, Ordering};
 
-use wz_capi_port::os::{condvar_in, mutex_in, Condvar, Mutex};
+use wz_platform::os::{condvar_in, mutex_in, Condvar, Mutex};
 
 use crate::bytes::NoRoom;
 use crate::prelude::*;

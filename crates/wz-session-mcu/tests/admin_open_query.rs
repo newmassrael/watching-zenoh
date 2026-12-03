@@ -30,7 +30,7 @@ use wz_session_core::lifecycle_monitor::{Grant, Monitor, NoRecord, Policy};
 use wz_session_core::lifecycle_node::Verb;
 use wz_session_core::lifecycle_wire::{OpenMode, OpenOutcome, RefusedReason};
 use wz_session_core::network_message::NetworkMessage;
-use wz_session_core::peer_tables::PeerTables;
+use wz_session_core::peer_tables::{PeerTables, PEER_LINK};
 use wz_session_core::query::{QueryPeer, QueryReply, QueryableRegistry, ReplyBody};
 use wz_session_core::request_build::RequestQueryBuilder;
 use wz_session_mcu::admin_fixed::{
@@ -210,7 +210,7 @@ fn ask<O: InBand>(opener: &'static O, key: &str) -> (Vec<(String, String)>, usiz
             &messages,
             peers.subscribers.mapping_spaces(),
             &mut peers.replies,
-            &mut peers.finals,
+            &mut peers.finals.of_link(PEER_LINK, 0),
         );
     });
     assert_eq!(peers.finals.len(), 1, "a GET is terminated either way");

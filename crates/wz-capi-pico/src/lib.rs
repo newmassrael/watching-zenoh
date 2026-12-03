@@ -657,6 +657,7 @@ mod sim_world;
     feature = "session-memory",
     feature = "event-ring",
     feature = "segment-sender",
+    feature = "session-step",
     all(
         not(wz_additional_apart),
         any(

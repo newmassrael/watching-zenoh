@@ -371,7 +371,7 @@ pub struct ReassemblyConfig {
     pub fragmentation_markers: bool,
     /// The largest message a chain may reach, in bytes: the deploy's
     /// `transport/link/rx/max_message_size`
-    /// ([`crate::session_init_params::LinkRxConf`]). A fragment whose bytes
+    /// (`crate::session_init_params::LinkRxConf`). A fragment whose bytes
     /// would take its chain past it ends the chain as
     /// [`AbortReason::CapacityOverflow`], as upstream's defragmentation buffer
     /// ends one past its capacity

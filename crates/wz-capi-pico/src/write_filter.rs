@@ -49,11 +49,9 @@ use wz_capi_port::{
     FilterId, FilterPlane, FilteredPut, FilteredRequest, InterestRule, MatchId, MatchingSink,
     Refusal,
 };
-// What a write filter's entity key is lent as (`advanced`) and a querier keeps (`query`).
-#[cfg(any(feature = "query", feature = "advanced"))]
-use wz_capi_port::KeyView;
+// What a querier keeps of its key (`FilteredKey`).
 #[cfg(feature = "query")]
-use wz_capi_port::WireKey;
+use wz_capi_port::{KeyView, WireKey};
 use wz_session_core::WhatAmI;
 
 use crate::keyexpr::DeclaredKeyexpr;
@@ -273,18 +271,6 @@ impl WriteFilter {
     pub(crate) fn schema(&self, engine: &EngineHold) -> Option<wz_capi_port::BytesView> {
         row_read();
         engine.filter_schema(self.id)
-    }
-
-    /// The entity's key as the filter's record on `engine` lends it, with the declaration the
-    /// record holds that it begins with; absent once the filter is gone. Read by an advanced
-    /// publisher's key.
-    #[cfg(feature = "advanced")]
-    pub(crate) fn key(&self, engine: &EngineHold) -> KeyView {
-        match self.key_loan(engine) {
-            // SAFETY: the words are the standing filter's own, as the engine answered them.
-            Some(words) => unsafe { engine.key_of_loan(words) },
-            None => KeyView::ABSENT,
-        }
     }
 
     /// Retract the filter from `engine`, the session it was declared in: the engine retires its

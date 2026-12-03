@@ -68,7 +68,17 @@
 /// `large_payload_blocks` at the end; and the report of a size class counts the payload blocks of
 /// its size among its slots. So a program built against 5 that states payload bytes has its
 /// counts refused.
-pub const WZ_CAPI_PICO_ABI_REVISION: u32 = 6;
+///
+/// It moved to 7 when the last structs without a `size_t` size first took one: the report of a
+/// step (`zext_session_step_report_t`), which had none, and the two structs a callback is handed
+/// whose size was a 32-bit word among their fields (`zext_decl_event_t`, `zext_stream_loss_t`).
+/// So a program built against 6 hands a report whose first field the library reads as its size,
+/// and reads an event or a loss at offsets they no longer have.
+///
+/// It moved to 8 when `zext.h` named `ZEXT_ERR_NO_OWNED_ADDRESS`, the refusal of an open whose
+/// derived zid needs an own address the config does not name: an addition, so a program built
+/// against 7 keeps working and one built against 8 may test for the new code.
+pub const WZ_CAPI_PICO_ABI_REVISION: u32 = 8;
 
 wz_abi_stamp::stamp!(
     family = "capi-pico",

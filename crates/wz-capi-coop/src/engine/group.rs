@@ -3716,22 +3716,22 @@ pub(super) fn dispatch<
         let dispatched = registry.with(|lent| {
             let mut hand = lent.parts();
             plane.set_arriving(generation);
-            // A member's record is handed by its kind, an event that is no record to the planes.
+            // A member's record is handed by its kind, an event that is no record to the planes; a
+            // query arrives at its row of the plane, which keeps what it owes of its Final.
             match event {
-                IterationEvent::InPlace(record) => hand.dispatch_record(face, &record),
+                IterationEvent::InPlace(record) => {
+                    hand.dispatch_record(face, &record);
+                    hand.dispatch_query_record(
+                        face,
+                        &record,
+                        &mut plane.arrivals(generation, face.at()),
+                    );
+                }
                 event => hand.dispatch_event(face, event),
             }
+            // The Finals the dispatch owes leave after the replies it staged.
             hand.flush_pending_replies(face, replies);
-            super::registry::drain_pending_finals(
-                &hand.state.matching,
-                &mut hand.state.faces,
-                face,
-                &mut |rid, qos| {
-                    if plane.with_holds(|holds| holds.owe(generation, rid, qos)) {
-                        replies.send_response_final(rid, qos);
-                    }
-                },
-            );
+            plane.end_arrivals(generation, |rid, qos| replies.send_response_final(rid, qos));
         });
         debug_assert!(dispatched.is_some(), "{}", super::UNLENT);
     }
@@ -4357,7 +4357,7 @@ mod awaited_alone_tests {
             awaited_alone(&mut links, 5_000, Some(WAKE), group_awaits),
             None
         );
-        assert_eq!(links.len(), 3);
+        assert_eq!(links, [other, GROUP, WAKE], "the wait is left as it was");
         let mut not_the_wake = vec![GROUP, other];
         assert_eq!(
             awaited_alone(&mut not_the_wake, 5_000, Some(WAKE), group_awaits),

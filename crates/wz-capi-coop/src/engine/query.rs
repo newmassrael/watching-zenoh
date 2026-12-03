@@ -46,9 +46,9 @@
 #[allow(unused_imports)]
 use crate::prelude::*;
 
-use wz_capi_port::os::{self, ThreadId};
-use wz_capi_port::sync::Lock;
 use wz_capi_port::{HeldQueryId, QueryHolder, QueryableSink, Refusal};
+use wz_platform::os::{self, ThreadId};
+use wz_platform::sync::Lock;
 
 use super::CoopLinks;
 use wz_runtime_coop::ClockSource;
@@ -220,6 +220,9 @@ pub(super) enum Release {
     Hold,
     /// One keep of the query, and its hold: the program let the query go.
     Kept,
+    /// Nothing of the query: a reply to a kept query was made under the keep its caller holds,
+    /// and only the hold on the link's replies its turn raised is let go of.
+    Turn,
 }
 
 /// The engine's query plane ([`wz_session_core::query_plane`]): the Finals its queryables still
@@ -229,11 +232,16 @@ pub(super) enum Release {
 /// alone, so none of them reads a row of its held Finals after the arena that lent them went.
 pub(super) type QueryPlane = wz_session_core::query_plane::QueryPlane<CoopCalls>;
 
-// The rows a form that lays its state out at the open lends the Finals and refusals; the on-use
-// form counts them in its own tables and names neither.
+// The rows a form that lays its state out at the open lends the queries answered; the on-use form
+// counts them in its own tables and names none.
 #[cfg(not(wz_on_use))]
-pub(crate) use wz_session_core::query_plane::{FinalHold, RefusedFinal};
-pub(super) use wz_session_core::query_plane::{FinalHolds, HeldFinals, RefusedFinals};
+pub(crate) use wz_session_core::query_plane::{FinalHold, KeptRow};
+pub(super) use wz_session_core::query_plane::{FinalHolds, HeldFinals, Kept, KeptRows};
+
+/// The queries the plane answers and the answers of those programs keep, of the session's policy:
+/// named where a value of it is made apart from the open's own lending (`state_places`, tests).
+#[cfg(any(test, not(wz_lent)))]
+pub(super) type PlaneHolds = FinalHolds<crate::StatePolicy, Kept<crate::StatePolicy>>;
 
 #[cfg(feature = "local-queryable")]
 pub(super) use wz_session_core::query_plane::LOCAL_QUERY;
@@ -343,18 +351,14 @@ impl QueryView for OwnGet<'_> {
 /// A plane that holds the Finals of at most `rows` queries at once, in rows lent from an arena
 /// the test leaks, or counted where the tables take their memory on use. Only the registry's tests
 /// ask one, which a build that plans at the open runs, or one whose tables take their memory on
-/// use, and only with the queryables a plane holds Finals for (`registry::tests::state_of`).
+/// use where its faces can depart, and only with the queryables a plane holds Finals for
+/// (`test_faces::state_of`).
 #[cfg(all(
     test,
     feature = "queryable",
     any(
         wz_lent,
-        all(
-            wz_on_use,
-            feature = "std",
-            feature = "liveliness",
-            any(feature = "listen", feature = "group")
-        )
+        all(wz_on_use, feature = "std", feature = "liveliness", feature = "listen")
     )
 ))]
 pub(super) fn leaked_plane(rows: usize) -> Box<QueryPlane> {
@@ -372,19 +376,17 @@ pub(super) fn leaked_plane(rows: usize) -> Box<QueryPlane> {
 
 /// The Finals of at most `rows` queries, in rows lent from an arena the test leaks.
 #[cfg(all(test, wz_lent, feature = "queryable"))]
-fn leaked_holds(rows: usize) -> FinalHolds<crate::StatePolicy> {
+fn leaked_holds(rows: usize) -> PlaneHolds {
     use wz_session_core::bounded::Arena;
-    let held = Arena::table_bytes::<FinalHold>(rows).expect("rows the address space holds");
-    let refused = Arena::table_bytes::<RefusedFinal>(rows).expect("rows the address space holds");
+    let held = Arena::table_bytes::<FinalHold>(rows)
+        .and_then(|held| held.checked_add(Arena::table_bytes::<KeptRow>(rows)?))
+        .expect("rows the address space holds");
     let arena: &'static mut crate::arena::SessionArena = Box::leak(Box::new(
-        crate::arena::SessionArena::of_bytes(
-            held.saturating_add(refused),
-            &crate::arena::AllocatorMemory,
-        )
-        .expect("the host has the memory"),
+        crate::arena::SessionArena::of_bytes(held, &crate::arena::AllocatorMemory)
+            .expect("the host has the memory"),
     ));
     let mut lend = arena.lender();
-    let holds = FinalHolds::over(lend.table(rows), lend.table(rows));
+    let holds = FinalHolds::keeping(lend.table(rows), Kept::over(lend.table(rows)));
     lend.finish().expect("the arena has the rows");
     holds
 }
@@ -396,11 +398,14 @@ fn leaked_holds(rows: usize) -> FinalHolds<crate::StatePolicy> {
     feature = "queryable",
     feature = "std",
     feature = "liveliness",
-    any(feature = "listen", feature = "group")
+    feature = "listen"
 ))]
-fn leaked_holds(rows: usize) -> FinalHolds<crate::StatePolicy> {
+fn leaked_holds(rows: usize) -> PlaneHolds {
     use wz_session_core::bounded::BoundedVec;
-    FinalHolds::over(BoundedVec::counted(rows), BoundedVec::counted(rows))
+    FinalHolds::keeping(
+        BoundedVec::counted(rows),
+        Kept::over(BoundedVec::counted(rows)),
+    )
 }
 
 /// The query each thread's callback is answering now: the thread, its engine (by address), the
@@ -482,6 +487,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         self.plane.refused()
     }
 
+    /// How many replies and Finals were dropped for a place that holds another session than their
+    /// query came on.
+    #[cfg(all(test, feature = "std"))]
+    pub(crate) fn queries_stale(&self) -> u64 {
+        self.plane.stale()
+    }
+
     /// Keep the query `view` describes, which this thread's callback answers under link
     /// `generation` and whose row its call holds: the row keeps what its replies are built from
     /// beside its key, which the caller keeps, and one hold more of its Final. A query kept already
@@ -494,25 +506,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             generation,
             rid: view.rid(),
         };
-        self.plane.with_holds(|holds| {
-            if let Some(again) = holds.keep_again(generation, id.rid) {
-                return again.map(|_| Some(id)).map_err(|_| Refusal::TableFull);
-            }
-            let answer = (
-                ReplyKeyExpr::from_parameter_bytes_in(self.reply_keys, view.parameters()),
-                view.qos(),
-            );
-            if holds.keep(generation, id.rid, answer) {
-                Ok(Some(id))
-            } else {
-                Err(Refusal::TableFull)
-            }
-        })
+        let answer = (
+            ReplyKeyExpr::from_parameter_bytes_in(self.reply_keys, view.parameters()),
+            view.qos(),
+        );
+        self.plane
+            .with_holds(|holds| holds.keep(generation, id.rid, answer))
+            .map(|_| Some(id))
+            .ok_or(Refusal::TableFull)
     }
 
     /// Answer the kept query `id`, whose key is `key`, with what `answer` writes
-    /// ([`super::SessionEngine::reply_held`]). The reply holds a keep of its own while it answers,
-    /// so a release of the caller's keep from another thread meanwhile sends no Final before it.
+    /// ([`super::SessionEngine::reply_held`]), built from what its row's keep keeps. The reply is
+    /// made under the keep its caller holds for the call, as a kept query's owned copy holds it
+    /// until the last of its clones is let go of, so it takes no keep of its own and the Final
+    /// cannot leave before it.
     pub(super) fn reply_kept(
         &self,
         id: HeldQueryId,
@@ -524,8 +532,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         }
         let kept = self
             .plane
-            .with_holds(|holds| holds.keep_again(id.generation, id.rid));
-        let Some(Ok((accept, qos))) = kept else {
+            .with_holds(|holds| holds.kept_answer(id.generation, id.rid));
+        let Some((accept, qos)) = kept else {
             return;
         };
         let mut onward = Onward::to(self, id.generation);
@@ -533,7 +541,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             let mut responder = QueryResponder::borrowing(id.rid, key, accept, qos, &mut onward);
             answer(&mut responder);
         }
-        self.answer(id.generation, id.rid, Release::Kept, onward.raised());
+        self.answer(id.generation, id.rid, Release::Turn, onward.raised());
     }
 }
 

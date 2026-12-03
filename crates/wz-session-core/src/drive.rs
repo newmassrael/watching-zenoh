@@ -399,10 +399,7 @@ fn decide_unit_in<R: SessionRuntime, T: TimeSource>(
 /// beside them, an Init's or an Open's and empty for any other message, in the form the caller
 /// read it. The event the engine is to take is handed back in `to_engine`; the engine is read
 /// here, never driven. Inlined into each caller, so the frame each had before holds what it held.
-#[cfg(any(
-    all(feature = "alloc", feature = "codec-frame"),
-    all(feature = "codec-frame", feature = "session-slot")
-))]
+#[cfg(wz_frame_admission)]
 #[inline(always)]
 // The engine's state is read only by the handshake checks, which a build without the Init body
 // has none of.
@@ -1090,8 +1087,7 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
 /// before it is admitted or merged.
 // Called from the admission of a frame walk alone (`decide_admitted`), which reads frames.
 #[cfg(all(
-    feature = "codec-frame",
-    any(feature = "alloc", feature = "session-slot"),
+    wz_frame_admission,
     any(feature = "codec-init-body", feature = "codec-open-body")
 ))]
 fn judge_handshake_step<R: SessionRuntime, T: TimeSource>(
@@ -1122,8 +1118,7 @@ fn judge_handshake_step<R: SessionRuntime, T: TimeSource>(
 /// Send the held establishment answer again, for a peer that repeated the step it answers.
 // Called from the admission of a frame walk alone (`decide_admitted`), which reads frames.
 #[cfg(all(
-    feature = "codec-frame",
-    any(feature = "alloc", feature = "session-slot"),
+    wz_frame_admission,
     any(feature = "codec-init-body", feature = "codec-open-body")
 ))]
 fn replay_held_answer<R: SessionRuntime, T: TimeSource>(
@@ -1143,8 +1138,7 @@ fn replay_held_answer<R: SessionRuntime, T: TimeSource>(
 /// so no state of the establishment awaits nothing.
 // Called from the admission of a frame walk alone (`decide_admitted`), which reads frames.
 #[cfg(all(
-    feature = "codec-frame",
-    any(feature = "alloc", feature = "session-slot"),
+    wz_frame_admission,
     any(feature = "codec-init-body", feature = "codec-open-body")
 ))]
 fn awaited_in(
@@ -3904,6 +3898,7 @@ mod walk_admission_tests {
     use crate::driver_loop::{
         Admission, DriverLoopOutcome, EventSink, InPlaceRecord, IterationEvent,
     };
+    use alloc::vec::Vec;
 
     /// A host that judges (`judges`) and admits (`admits`) or refuses every record, counting
     /// what it is asked and what reaches it, lent or in an owned outcome.
@@ -3939,36 +3934,71 @@ mod walk_admission_tests {
         }
     }
 
-    /// A frame of one record of each kind a session reads: a Push, a Request, a Response, a
-    /// ResponseFinal, a Declare and an Interest, as a peer writes them one after another.
-    fn every_kind() -> alloc::vec::Vec<u8> {
-        use crate::wire_key::WireKey;
-        let key = || WireKey::literal("demo/q").expect("a literal key");
-        let mut payload = alloc::vec::Vec::new();
-        let push = crate::push_build::build_push_literal("demo/a", b"x").expect("push");
-        payload.extend(push.try_as_borrowed().expect("a view").encode_to_vec());
-        let request = crate::request_build::build_request_query(1, key()).expect("request");
-        payload.extend(request.try_as_borrowed().expect("a view").encode_to_vec());
-        let response =
-            crate::response_build::build_response_reply(1, key(), b"abc").expect("response");
-        payload.extend(response.try_as_borrowed().expect("a view").encode_to_vec());
-        let done =
-            crate::response_final_build::build_response_final(1, crate::sample::QosLevel::DEFAULT);
-        payload.extend(done.try_as_borrowed().expect("a view").encode_to_vec());
-        let declare = crate::declare_build::build_declare_subscriber(9, 0, Some("home/sub"))
-            .expect("declare");
-        payload.extend(declare.try_as_borrowed().expect("a view").encode_to_vec());
-        let interest = crate::interest_build::build_interest_final(7);
-        payload.extend(interest.try_as_borrowed().expect("a view").encode_to_vec());
-        payload
+    /// The bytes of `message`'s view, as a peer writes it into a frame.
+    macro_rules! wire {
+        ($message:expr) => {
+            $message.try_as_borrowed().expect("a view").encode_to_vec()
+        };
     }
 
-    /// The records of [`every_kind`].
-    const KINDS: usize = 6;
+    /// A Request, a kind every build of this module reads (`codec-request`).
+    fn request() -> Vec<u8> {
+        let key = crate::wire_key::WireKey::literal("demo/q").expect("a literal key");
+        wire!(crate::request_build::build_request_query(1, key).expect("request"))
+    }
 
-    /// The frame of [`every_kind`] walked into `host`, every record lent.
-    fn walk(host: &mut Judge) {
-        let payload = every_kind();
+    /// One record of each kind a session reads, in the order a peer writes them one after another:
+    /// a Push, a Request, a Response, a ResponseFinal, a Declare and an Interest, each with whether
+    /// this build reads its kind off the wire (`network_message::pull`): a Push with `rx-push`, a
+    /// Response and a ResponseFinal with `rx-response`, a Declare and an Interest with
+    /// `rx-control`, a Request always.
+    fn records() -> [(bool, Vec<u8>); 6] {
+        let key = crate::wire_key::WireKey::literal("demo/q").expect("a literal key");
+        let done =
+            crate::response_final_build::build_response_final(1, crate::sample::QosLevel::DEFAULT);
+        [
+            (
+                cfg!(feature = "rx-push"),
+                wire!(crate::push_build::build_push_literal("demo/a", b"x").expect("push")),
+            ),
+            (true, request()),
+            (
+                cfg!(feature = "rx-response"),
+                wire!(
+                    crate::response_build::build_response_reply(1, key, b"abc").expect("response")
+                ),
+            ),
+            (cfg!(feature = "rx-response"), wire!(done)),
+            (
+                cfg!(feature = "rx-control"),
+                wire!(
+                    crate::declare_build::build_declare_subscriber(9, 0, Some("home/sub"))
+                        .expect("declare")
+                ),
+            ),
+            (
+                cfg!(feature = "rx-control"),
+                wire!(crate::interest_build::build_interest_final(7)),
+            ),
+        ]
+    }
+
+    /// A frame of the records of `records` whose kind this build reads, and how many it holds. A
+    /// kind the build does not read ends the walk of its frame, so it is left out here.
+    fn every_kind_read() -> (Vec<u8>, usize) {
+        let mut payload = Vec::new();
+        let mut kinds = 0;
+        for (read, record) in records() {
+            if read {
+                payload.extend(record);
+                kinds += 1;
+            }
+        }
+        (payload, kinds)
+    }
+
+    /// `payload`, a frame's, walked into `host`, every record lent.
+    fn walk(payload: &[u8], host: &mut Judge) {
         let carrier = super::RecordCarrier {
             reliable: true,
             sn: 0,
@@ -3977,7 +4007,7 @@ mod walk_admission_tests {
             may_stop: false,
         };
         super::walk_records_in_place(
-            &payload,
+            payload,
             carrier,
             super::UnitFrame::default(),
             #[cfg(feature = "transport-stats")]
@@ -3989,16 +4019,14 @@ mod walk_admission_tests {
         .expect("the frame walks");
     }
 
-    /// A host that refuses every record is asked of each kind and handed none; one that admits
-    /// them is handed each; one that does not judge is asked nothing and handed each. Red on any
-    /// kind that reaches the host without the admission (`report_lent_record`): it is handed
-    /// although refused.
-    #[test]
-    fn every_kind_of_record_reaches_the_host_only_through_its_admission() {
+    /// `payload` walked into a host that refuses every record, one that admits them and one that
+    /// does not judge: the first is asked of `kinds` records and handed none, the second is handed
+    /// each, the third is asked nothing and handed each.
+    fn holds_admission(payload: &[u8], kinds: usize) {
         for (judges, admits, asked, handed) in [
-            (true, false, KINDS, 0),
-            (true, true, KINDS, KINDS),
-            (false, false, 0, KINDS),
+            (true, false, kinds, 0),
+            (true, true, kinds, kinds),
+            (false, false, 0, kinds),
         ] {
             let mut host = Judge {
                 judges,
@@ -4006,13 +4034,39 @@ mod walk_admission_tests {
                 asked: 0,
                 handed: 0,
             };
-            walk(&mut host);
+            walk(payload, &mut host);
             assert_eq!(
                 (host.asked, host.handed),
                 (asked, handed),
                 "judges {judges}, admits {admits}"
             );
         }
+    }
+
+    /// Each record of every kind this build reads is asked of before it is handed. Red on any kind
+    /// that reaches the host without the admission (`report_lent_record`): it is handed although
+    /// refused.
+    #[test]
+    fn every_kind_of_record_reaches_the_host_only_through_its_admission() {
+        let (payload, kinds) = every_kind_read();
+        holds_admission(&payload, kinds);
+    }
+
+    /// A build that does not read some kind (a node that asked no query reads no Response) takes
+    /// the frame from the first record of that kind on as one it has no decoder for: the records
+    /// before it are asked of and handed, it and a Request after it are neither. Red if a kind the
+    /// build does not read is asked of or handed, or if the walk reads past it.
+    #[cfg(not(all(feature = "rx-push", feature = "rx-response", feature = "rx-control")))]
+    #[test]
+    fn a_kind_this_build_does_not_read_ends_the_walk_unasked() {
+        let (mut payload, kinds) = every_kind_read();
+        for (read, record) in records() {
+            if !read {
+                payload.extend(record);
+            }
+        }
+        payload.extend(request());
+        holds_admission(&payload, kinds);
     }
 }
 

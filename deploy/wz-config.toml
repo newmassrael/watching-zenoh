@@ -357,6 +357,38 @@ os_provides = ["threads", "sockets-tcp", "sockets-udp", "multicast", "raw-ethern
 system_assumed = ["libgcc_s.so.1", "libm.so.6", "libc.so.6", "ld-linux-x86-64.so.2"]
 help = "The x86_64 Linux host the workspace is built and tested on; the one platform the entry has run on."
 
+# The platform the pico C library ships on as a DLL (scripts/lib/pico_windows_package.py builds and
+# tests the package; the entry does not package for it, so its lane is none and it is `built`).
+# `os_provides` is what the Windows paths of the host crates use: Winsock TCP, UDP and IP multicast
+# (wz-host-net multicast.rs), GetAdaptersAddresses (link_interfaces.rs), the system's random source,
+# files, the calendar clock and name resolution. `unix-sockets` is left out (the unixsock-stream
+# link is a Unix target's) and so is `raw-ethernet` (zenoh-pico's raweth transport is Linux
+# AF_PACKET). No `system_assumed`: the DLLs a package needs are read by the package script, not the
+# entry, so the entry's lanes do not list this row.
+[[platform]]
+id = "windows-x86_64-msvc"
+triple = "x86_64-pc-windows-msvc"
+os = "windows"
+libc = "msvc"
+std = "prebuilt"
+lane = "none"
+support = "built"
+os_provides = ["threads", "sockets-tcp", "sockets-udp", "multicast", "filesystem", "entropy", "wall-clock", "interface-list", "name-resolution"]
+help = "Windows on x86_64 with the MSVC C runtime, the platform of the shipped pico DLL. The Windows package script builds it and tests the package on a Windows host; the entry does not package for it."
+
+# The 32-bit width of the same package (pico_windows_package.py ARCHES x86, a release matrix row):
+# the same host code and so the same facilities as the x86_64 row above.
+[[platform]]
+id = "windows-x86-msvc"
+triple = "i686-pc-windows-msvc"
+os = "windows"
+libc = "msvc"
+std = "prebuilt"
+lane = "none"
+support = "built"
+os_provides = ["threads", "sockets-tcp", "sockets-udp", "multicast", "filesystem", "entropy", "wall-clock", "interface-list", "name-resolution"]
+help = "Windows on 32-bit x86 with the MSVC C runtime, the 32-bit width of the shipped pico DLL. The Windows package script builds it and tests the package on a Windows host; the entry does not package for it."
+
 # ─── Assessed packages and their features (docs/target-build-contract.md T9) ──────────────────
 #
 # The packages of an executable whose code asks the operating system for something, each with what
@@ -5118,7 +5150,7 @@ scope = "runtime"
 binding_heap = "open"
 binding_fixed = "build"
 # The one supervisor of a C ABI's process is made by the first call of a supervision door, from
-# the process's runtime limits (wz-capi-port runtime_limits, ProcessRows of wz-session-core); the
+# the process's runtime limits (the snapshot of wz-session-core's process_limits, ProcessRows); the
 # build's value sizes its storage and a stated value is lent under it.
 read = "snapshot"
 wire = "none"
@@ -5144,7 +5176,7 @@ scope = "runtime"
 binding_heap = "open"
 binding_fixed = "open"
 # `zext_stream_supervisor_new` makes a reception supervisor with the rows the process's runtime
-# limits lend it (wz-capi-port runtime_limits, ProcessRows of wz-session-core), under the build's
+# limits lend it (the snapshot of wz-session-core's process_limits, ProcessRows), under the build's
 # value.
 read = "snapshot"
 wire = "none"
@@ -5337,7 +5369,7 @@ scope = "runtime"
 binding_heap = "open"
 binding_fixed = "build"
 # `zext_message_catalog_new` reads a catalog against the messages the process's runtime limits
-# lend it (wz-capi-port runtime_limits, ProcessRows of wz-session-core), under the build's value.
+# lend it (the snapshot of wz-session-core's process_limits, ProcessRows), under the build's value.
 read = "snapshot"
 wire = "none"
 help = '''
@@ -6743,9 +6775,11 @@ deployment whose peers declare nothing.
 # that build. Each is generated into `PROFILES` (crates/wz-session-core/src/policy_generated.rs)
 # and into the enum of `zext/profile` in the schema.
 #
-# `standard` states every policy a document may state at its `default`, upstream's behaviour, so a
-# document that names it behaves as the original even where the build states other defaults
-# (`WZ_POLICY_<NAME>`); `wz_config.py --check` holds it to every policy's default.
+# Every profile states every policy a document may state, so a document that names one opens the
+# same session even where the build states other defaults (`WZ_POLICY_<NAME>`), and a policy
+# declared later is stated in each profile in the change that declares it. `standard` states each
+# at its `default`, upstream's behaviour, so a document that names it behaves as the original;
+# `wz_config.py --check` holds every profile to every policy and `standard` to every default.
 [[profile]]
 id = "standard"
 help = '''
@@ -6790,6 +6824,56 @@ handshake-cookie = "stateless"
 key-wire-form = "declared"
 held-publish-drop = "held-faces"
 write-filter-scope = "session"
+
+# `fixed-keys` is `standard` but for the seven values a deployment whose nodes share fixed key ids
+# and send no declarations needs, each argued in docs/design/fixed-keys-profile.md.
+[[profile]]
+id = "fixed-keys"
+help = '''
+For a deployment whose nodes share one dictionary of key ids and send no
+declarations: keys go on the wire by their id, a peer that echoes no handshake
+cookie can open, a node's zid starts with its own address and decides crossing
+dials by it, the write filter asks no peer, a query on an id nobody declared is
+answered at once, and a reconnect replays this node's declarations in turns.
+Every other policy is at upstream's behaviour, as in standard. A document that
+names it also states the key ids and the node's own address.
+'''
+
+[profile.policies]
+multicast-loopback = "os-default"
+tx-no-progress-deadline = "off"
+tx-expiry-keeps-session = "off"
+declaration-sync-pacing = "on"
+datagram-fragment-pacing = "off"
+multicast-link-requires-iface = "off"
+reliable-gap-reconnect = "off"
+entity-link-restriction = "off"
+targeted-query = "off"
+publisher-admission-retry = "off"
+multi-route-atomic-tx = "off"
+entity-timestamp-opt-in = "off"
+reply-auto-timestamp = "off"
+subscriber-overload = "block"
+key-set = "open"
+sn-resolution = "bits-32"
+supervision-after-expiry = "latch"
+e2e-supervision-notify = "status-only"
+replay-reply-shape = "frame-per-sample"
+replay-serve-holds-sends = "off"
+replay-live-before-answer = "deliver"
+event-ring-full = "overwrite-oldest"
+clock-quality-stamping = "always"
+routing-face-drive = "task-per-face"
+routing-table-sharing = "rwlock"
+reassembly-pool-overflow = "reject"
+link-tie-order = "zid-bytes"
+query-unanswerable-final = "empty-final"
+zid-derivation = "address-ports"
+handshake-stray-message = "fail"
+handshake-cookie = "fixed"
+key-wire-form = "shared"
+held-publish-drop = "held-faces"
+write-filter-scope = "off"
 
 # ─── Protocol facts (part of the conformance statement a build gives of itself) ───────────────
 #
