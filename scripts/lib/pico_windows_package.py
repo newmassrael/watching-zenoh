@@ -1528,18 +1528,32 @@ def resolve_build(decl: dict, option: str, name: str, with_features: tuple[str, 
     return resolve_preset(decl, name, with_features)
 
 
-def arm_header(decl: dict, features: list[str], env: dict[str, str]) -> str:
-    """zenoh-pico's config.h of the build of exactly `features`, with the limits `env` states."""
+def arm_header(decl: dict, features: list[str], env: dict[str, str], platform: str) -> str:
+    """zenoh-pico's config.h of the build of exactly `features`, with the limits `env` states,
+    rendered for `platform` (a declared platform's id; `wz_config.pico_config_header`): a header
+    is always the one a program on some platform compiles against."""
     try:
         table = wz_config.manifest_features(wz_config.MANIFESTS["pico"])
         enabled = wz_config.enabled_features(table, features)
-        header = wz_config.pico_config_header(decl, enabled, env)
+        header = wz_config.pico_config_header(decl, enabled, env, platform=platform)
     except (KeyError, ValueError, OSError) as err:
         raise Refusal(f"the header of the library's arm did not render: {err}") from err
     conflicts = wz_config.pico_header_conflicts(decl, "pico", header)
     if conflicts:
         raise Refusal("the rendered header does not read back as the build: " + "; ".join(conflicts))
     return header
+
+
+def package_header(decl: dict, features: list[str], env: dict[str, str], arch: str) -> str:
+    """The `zenoh-pico/config.h` a package of `arch` ships: the arm's header (`arm_header`)
+    rendered for the declared platform of that width, so a switch zenoh-pico's Windows port has not
+    is 0 in it, as in zenoh-pico's own Windows header, and the capability of this library it names
+    is stated by its own macro."""
+    try:
+        platform = wz_config.platform_of_triple(decl, ARCHES[arch][0])
+    except ValueError as err:
+        raise Refusal(f"the {arch} package's target is no declared platform: {err}") from err
+    return arm_header(decl, features, env, platform)
 
 
 def with_selection(options: list[str]) -> tuple[list[str], tuple[str, ...]]:
@@ -1727,7 +1741,7 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
         raise Refusal(f"{plan['preset']}'s preset is made in the form a release ships "
                       f"({', '.join(RELEASE_FORMS)}), the one the performance matrix measures")
     features = library_features(plan["features"], wz_config.manifest_features(wz_config.MANIFESTS["pico"]))
-    header = arm_header(decl, features, plan["env"])
+    header = package_header(decl, features, plan["env"], arch)
     env = {**os.environ, **plan["env"], **DEBUG_INFO_ENV}
 
     # The workspace the library is built in: wz's own, or a pinning repository's, whose crate builds
@@ -1776,8 +1790,9 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
         pathlib.Path(metadata["target_directory"]) / "pico-nostd", libraries)
 
     # The headers are the same text for either width (a width is the compiler's, and the config.h
-    # of the build's switches is rendered below), so they come from the vendored library's build
-    # for the host, which is the build of them a host already has.
+    # of the build's switches, rendered above for the width's platform, is written below), so they
+    # come from the vendored library's build for the host, which is the build of them a host
+    # already has.
     include = pico_include(run(["cargo", "build", "-p", "zenoh-pico-sys", "--message-format=json-render-diagnostics"],
                                CRATES, env))
     for src in sorted(p for p in include.rglob("*") if p.is_file()):
@@ -3472,8 +3487,22 @@ def selftest() -> int:
         twin_decl = wz_config.load_decl()
         twin_table = wz_config.manifest_features(wz_config.MANIFESTS["pico"])
         twin = library_features(resolve_profile(twin_decl, LIKE_PROFILE)["features"], twin_table)
-        release_features = library_features(
-            resolve_profile(twin_decl, wz_config.PACKAGE_PICO_PROFILE.stem)["features"], twin_table)
+        release_plan = resolve_profile(twin_decl, wz_config.PACKAGE_PICO_PROFILE.stem)
+        release_features = library_features(release_plan["features"], twin_table)
+        # The config.h each width's package ships is rendered for that width's platform: a switch
+        # zenoh-pico's Windows port has not is 0 in it (at 1 a program compiles the port's absent
+        # plane: the TLS stream's Mbed TLS includes), and the release's tls/ link, wz's own plane
+        # on Windows, is stated by its own macro and read back.
+        for arch in ARCHES:
+            shipped_header = package_header(twin_decl, release_features, release_plan["env"], arch)
+            off = wz_config.absent_switches(
+                twin_decl, wz_config.platform_of_triple(twin_decl, ARCHES[arch][0]))
+            expect(f"the {arch} package's config.h states 0 each switch zenoh-pico's Windows port has "
+                   "not, the tls/ link's among them, and the release's tls/ link by its own macro",
+                   "Z_FEATURE_LINK_TLS" in off
+                   and all(f"#define {switch} 0\n" in shipped_header for switch in off)
+                   and wz_config.wz_feature_states(shipped_header).get("WZ_FEATURE_LINK_TLS") == 1
+                   and "link-tls" in wz_config.read_config(twin_decl, shipped_header))
         expect("the twin's profile carries none of the features held apart, and the release "
                "profile is the twin and exactly them",
                not set(twin) & set(HELD_APART)
