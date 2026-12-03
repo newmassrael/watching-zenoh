@@ -1533,6 +1533,24 @@ impl QosLevels {
         }
     }
 
+    /// Their congestion control.
+    #[cfg(test)]
+    pub(crate) fn congestion_control(self) -> wz_session_core::qos::CongestionControl {
+        self.congestion_control
+    }
+
+    /// These with `congestion_control` in place of theirs.
+    #[cfg(test)]
+    pub(crate) fn with_congestion_control(
+        self,
+        congestion_control: wz_session_core::qos::CongestionControl,
+    ) -> Self {
+        Self {
+            congestion_control,
+            ..self
+        }
+    }
+
     /// These as bits of one word, read back by [`Self::of_bits`]: the priority's wire value (bits
     /// 0 to 2), the congestion control's two flags (3, 4), the express flag (5), whether reliable
     /// (6) and the destination (7, 8). Within 16 bits, so a word of any target holds them.
@@ -1590,6 +1608,12 @@ impl PublisherQos {
             z_publisher_options_default(options.as_mut_ptr());
             Self::declared_by(options.as_ptr())
         }
+    }
+
+    /// The levels it was declared with.
+    #[cfg(test)]
+    pub(crate) fn levels(&self) -> QosLevels {
+        self.levels
     }
 
     /// Whether the publisher's write filter and matching status count the session's

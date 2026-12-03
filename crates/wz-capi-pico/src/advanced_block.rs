@@ -46,7 +46,9 @@ use crate::last_timestamp::SessionTime;
 // The engine's operations, which the cooperative engine's own type reaches through the trait.
 #[cfg(not(feature = "engine-tokio"))]
 use crate::prelude::*;
-use crate::pubsub::{PlainPublisher, PublisherQos};
+use crate::pubsub::{
+    z_publisher_options_default, z_publisher_options_t, PlainPublisher, PublisherQos,
+};
 use crate::query::PlainQueryable;
 use crate::result::{
     ZResult, Z_ERR_GENERIC, Z_ERR_INVALID, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_ERR_TRANSPORT_TX_FAILED,
@@ -205,6 +207,24 @@ unsafe fn beacon_let_go<T>(context: *mut c_void) {
 fn pico_publish(options: &mut PublishOptions<'_>) {
     options.reliability = Reliability::Reliable;
     options.allowed_destination = crate::locality::default_locality!("local-subscriber");
+}
+
+/// What the heartbeat's publisher is declared with: zenoh-pico's defaults, not the program's
+/// options, and a sporadic one blocking (`vendor/zenoh-pico/src/api/advanced_publisher.c` @
+/// `heatbeat_opts.congestion_control = Z_CONGESTION_CONTROL_BLOCK;`): a sporadic beacon is sent
+/// only when the counter moved, so a dropped one is not sent again, where a periodic one is.
+fn beacon_qos(sporadic: bool) -> PublisherQos {
+    let mut options = core::mem::MaybeUninit::<z_publisher_options_t>::uninit();
+    // SAFETY: the default writes every field of the options.
+    let mut options = unsafe {
+        z_publisher_options_default(options.as_mut_ptr());
+        options.assume_init()
+    };
+    if sporadic {
+        options.congestion_control = crate::qos::Z_CONGESTION_CONTROL_BLOCK;
+    }
+    // SAFETY: the options were written above and hold no moved encoding.
+    unsafe { PublisherQos::declared_by(&options) }
 }
 
 /// What a heartbeat beacon is sent with: a plain put of this ABI.
@@ -564,10 +584,7 @@ impl Block {
         let Some((period_ms, sporadic)) = options.heartbeat else {
             return Ok(());
         };
-        // The heartbeat's publisher is declared with pico's defaults, not the program's options
-        // (`vendor/zenoh-pico/src/api/advanced_publisher.c` @
-        // `z_publisher_options_default(&heatbeat_opts);`).
-        let beacon = PlainPublisher::declare(session, adv_keyexpr, PublisherQos::pico_default())
+        let beacon = PlainPublisher::declare(session, adv_keyexpr, beacon_qos(sporadic))
             .map_err(|_| Z_ERR_GENERIC)?;
         // SAFETY: the caller's: the beacon is written once, before the job that reads it stands;
         // the job's keep, parted into its context, holds the place until `beacon_let_go` takes it
@@ -959,6 +976,25 @@ mod tests {
         drop(engine);
         // SAFETY: the session is live and owned here, and given up by this call.
         unsafe { z_session_drop(z_session_move(&mut session)) };
+    }
+
+    /// A sporadic heartbeat's publisher is declared blocking and a periodic one with zenoh-pico's
+    /// defaults, which drop; the rest of each is the defaults. Turned red by `beacon_qos` declaring
+    /// both with the defaults, or the sporadic one blocking past its congestion control.
+    #[test]
+    fn a_sporadic_beacon_is_declared_blocking_and_a_periodic_one_dropping() {
+        use wz_session_core::qos::CongestionControl;
+        let defaults = PublisherQos::pico_default().levels();
+        let periodic = beacon_qos(false).levels();
+        assert_eq!(periodic, defaults);
+        assert_eq!(periodic.congestion_control(), CongestionControl::Drop);
+        let sporadic = beacon_qos(true).levels();
+        assert_eq!(sporadic.congestion_control(), CongestionControl::Block);
+        assert_eq!(
+            sporadic.with_congestion_control(CongestionControl::Drop),
+            defaults,
+            "only the congestion control differs"
+        );
     }
 
     /// The one put body numbers the block's samples from its counter, 0, 1, 2 in order, and a block
