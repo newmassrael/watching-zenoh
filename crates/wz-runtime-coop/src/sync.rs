@@ -139,7 +139,7 @@ pub trait LockKind: 'static {
     /// time reaches every place. A send on a face waits for a send on the same face whatever the
     /// kind's values are held by, so the place has a lock of its own.
     #[cfg(feature = "session-unicast")]
-    type PlaceLock: wz_host_sync::RawMutex + Send + Sync + 'static;
+    type PlaceLock: wz_host_sync::ConstRawMutex + Send + Sync + 'static;
 
     /// How the handles on the parts of one link of a session of this kind are counted (its pump,
     /// its actions, its sink): each such handle is held by its face alone, so they are counted for
@@ -620,7 +620,7 @@ pub unsafe trait ConfinedOwner: 'static {
     /// where the owner's lock keeps every send to one thread at a time, the host's lock where a
     /// send on a face is made beside that lock.
     #[cfg(feature = "session-unicast")]
-    type PlaceLock: wz_host_sync::RawMutex + Send + Sync + 'static;
+    type PlaceLock: wz_host_sync::ConstRawMutex + Send + Sync + 'static;
 
     /// How the owner's sessions hold what their holders write without a lock: one task's cells
     /// where one thread at a time reaches every value, atomics where several threads each reach
@@ -1031,7 +1031,7 @@ impl<K: LockKind, X: Send + 'static> FacePlace<K, X> {
     pub fn empty() -> Self {
         Self {
             place: wz_host_sync::in_place::Mutex::const_new(
-                <K::PlaceLock as wz_host_sync::RawMutex>::INIT,
+                <K::PlaceLock as wz_host_sync::ConstRawMutex>::INIT,
                 None,
             ),
         }

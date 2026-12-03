@@ -4,8 +4,10 @@
 //! The raw locks a typed lock is made over ([`crate::in_place::Mutex`]): one trait, in the shape of
 //! `lock_api`'s `RawMutex`, and its body for a build of one thread ([`Flag`]), which needs no
 //! host and is the one part of this crate a build with no host (an image's) compiles. The host's
-//! body, the word its waiters sleep on, is `RawLock`, a host's alone.
+//! body, the word its waiters sleep on, is `RawLock`, a host's alone; an image's kernel mutex is
+//! `wz_platform`'s `KernelLock`, which is made only where it stays.
 
+use core::ptr::NonNull;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 /// A lock with no value of its own, which keeps one holder at a time: what [`crate::in_place::Mutex`]
@@ -16,8 +18,13 @@ use core::sync::atomic::{AtomicBool, Ordering};
 /// follows it, no other take succeeds; a release orders the holder's writes before the reads of the
 /// next holder.
 pub unsafe trait RawMutex: Sized {
-    /// A lock no thread holds, made in a `const` context.
-    const INIT: Self;
+    /// Make a lock no thread holds at `place`, where it stays.
+    ///
+    /// # Safety
+    /// `place` is valid for writes of a `Self` and aligned for it, and what it held is overwritten
+    /// without being dropped. A lock that is not a [`ConstRawMutex`] may point at itself: it is not
+    /// moved from `place` until it is dropped there.
+    unsafe fn init_at(place: NonNull<Self>);
 
     /// Whether a take can wait for a hold another thread has: true for a lock of threads, false for
     /// one whose every take comes from one thread at a time, which a caller that orders its waits
@@ -35,6 +42,17 @@ pub unsafe trait RawMutex: Sized {
     /// # Safety
     /// The calling thread holds the lock.
     unsafe fn unlock(&self);
+}
+
+/// A raw lock made in a `const` context, which may move while no thread holds it: a word of its
+/// owner's, which a value made by value (a `static`, a field of a value that moves) can be.
+///
+/// # Safety
+/// [`Self::INIT`] is a lock no thread holds, as one [`RawMutex::init_at`] makes, and a lock no
+/// thread holds stays one when its bytes are moved.
+pub unsafe trait ConstRawMutex: RawMutex {
+    /// A lock no thread holds, made in a `const` context.
+    const INIT: Self;
 }
 
 /// The lock of a build of one thread: a flag read and written with loads and stores, as zenoh-pico's
@@ -88,7 +106,8 @@ impl Flag {
         if self.held.load(Ordering::Acquire) {
             return false;
         }
-        #[cfg(debug_assertions)]
+        // A target with no exchange (`thumbv6m`) is checked by the load above alone.
+        #[cfg(all(debug_assertions, target_has_atomic = "8"))]
         {
             let raced = self.held.swap(true, Ordering::Acquire);
             debug_assert!(
@@ -96,7 +115,7 @@ impl Flag {
                 "a lock of a build of one thread is taken on two threads at once"
             );
         }
-        #[cfg(not(debug_assertions))]
+        #[cfg(not(all(debug_assertions, target_has_atomic = "8")))]
         self.held.store(true, Ordering::Relaxed);
         true
     }
@@ -111,6 +130,11 @@ impl Flag {
     }
 }
 
+// SAFETY: `new` is a clear flag, and a flag is its one word wherever it lies.
+unsafe impl ConstRawMutex for Flag {
+    const INIT: Self = Self::new();
+}
+
 impl Default for Flag {
     fn default() -> Self {
         Self::new()
@@ -121,7 +145,11 @@ impl Default for Flag {
 // contract), with a release store a take's acquire load reads; a build of one thread makes no two
 // takes at once, and a debug build fails two that do.
 unsafe impl RawMutex for Flag {
-    const INIT: Self = Self::new();
+    #[inline]
+    unsafe fn init_at(place: NonNull<Self>) {
+        // SAFETY: `place` is valid for writes of a `Self` (the trait's contract).
+        unsafe { place.as_ptr().write(Self::new()) }
+    }
 
     // A take that finds the flag held is the one thread taking it again, never a wait on another.
     const WAITS: bool = false;
@@ -145,7 +173,7 @@ unsafe impl RawMutex for Flag {
 
 #[cfg(test)]
 mod tests {
-    use super::{Flag, RawMutex};
+    use super::{ConstRawMutex, Flag, RawMutex};
     use crate::in_place::Mutex;
 
     /// A flag taken is held: a try meanwhile is refused, a release clears it, and a try then takes
@@ -198,6 +226,21 @@ mod tests {
         );
     }
 
+    /// A flag made in its place is clear, as the flag made in a `const` context is. Turned red by a
+    /// make in place that leaves the flag set.
+    #[test]
+    fn a_flag_made_in_place_is_clear_as_the_const_one_is() {
+        let mut place = core::mem::MaybeUninit::<Flag>::uninit();
+        // SAFETY: the place is this frame's, written whole by the make before it is read.
+        let made = unsafe {
+            <Flag as RawMutex>::init_at(core::ptr::NonNull::from(&mut place).cast());
+            place.assume_init_ref()
+        };
+        assert!(made.try_lock(), "made clear in place");
+        let by_value = <Flag as ConstRawMutex>::INIT;
+        assert!(by_value.try_lock(), "made clear in a const context");
+    }
+
     /// The flag says it never waits for another thread, and the trait's default, a lock of threads,
     /// says it can. Turned red, at build, by a flag that reads as a lock a caller must order its
     /// waits on.
@@ -206,7 +249,7 @@ mod tests {
         struct Threads;
         // SAFETY: never taken; it stands for a lock that keeps the trait's default.
         unsafe impl RawMutex for Threads {
-            const INIT: Self = Threads;
+            unsafe fn init_at(_place: core::ptr::NonNull<Self>) {}
             fn lock(&self) {}
             fn try_lock(&self) -> bool {
                 true

@@ -32,7 +32,7 @@ use core::time::Duration;
 
 #[cfg(any(unix, windows))]
 use crate::{monotonic_ns, sys, RawCondvar};
-use crate::{HostLock, RawMutex};
+use crate::{ConstRawMutex, HostLock, RawMutex};
 
 /// A value behind a raw lock (`R`, the build's [`HostLock`] unless named), reached through a
 /// guard: the shape of `std::sync::Mutex`, whose poisoning it keeps as a flag beside a value it
@@ -53,12 +53,14 @@ impl<T> Mutex<T> {
     /// lock, as `HashMap::new` is only over its default hasher, so a caller that names no raw lock
     /// gets the build's.
     pub const fn new(value: T) -> Self {
-        Self::const_new(<HostLock as RawMutex>::INIT, value)
+        Self::const_new(<HostLock as ConstRawMutex>::INIT, value)
     }
 }
 
 impl<T, R: RawMutex> Mutex<T, R> {
-    /// `value`, behind `raw`, which no thread holds: the lock over a raw lock the caller names.
+    /// `value`, behind `raw`, which no thread holds: the lock over a raw lock the caller names. A
+    /// raw lock that is not a [`ConstRawMutex`] is handed in only by the module that makes it, to
+    /// make it where the mutex then stays before the mutex is reached ([`Self::raw`]).
     pub const fn const_new(raw: R, value: T) -> Self {
         Self {
             raw,
@@ -75,7 +77,9 @@ impl<T, R: RawMutex> Mutex<T, R> {
     ///
     /// # Safety
     /// `place` is valid for writes of a `Self` and aligned for it, and what it held is
-    /// overwritten without being dropped. A maker that panics leaves `place` as unwritten.
+    /// overwritten without being dropped. A maker that panics leaves `place` as unwritten. A mutex
+    /// over a raw lock that is not a [`ConstRawMutex`] is not moved from `place` until it is
+    /// dropped there ([`RawMutex::init_at`]).
     pub unsafe fn init_at(place: NonNull<Self>, make: impl FnOnce(&mut MaybeUninit<T>) -> &mut T) {
         // SAFETY: the caller's contract is `init_lock_at`'s, and the value's place it hands back is
         // written by `make` before anything reads it.
@@ -98,11 +102,11 @@ impl<T, R: RawMutex> Mutex<T, R> {
     /// the mutex is taken, dropped, or reached by another thread.
     pub unsafe fn init_lock_at(place: NonNull<Self>) -> NonNull<T> {
         let at = place.as_ptr();
-        // SAFETY: `at` is valid for writes of a `Self` (the caller's contract): the lock's fields
-        // are written once each, and the value's place lies inside it (`UnsafeCell<T>` has the
-        // layout of `T`), so it is not null.
+        // SAFETY: `at` is valid for writes of a `Self` (the caller's contract): the raw lock is made
+        // in its place, which stays where the mutex does, the other fields are written once each,
+        // and every place lies inside `at` (`UnsafeCell<T>` has the layout of `T`), so none is null.
         unsafe {
-            addr_of_mut!((*at).raw).write(R::INIT);
+            R::init_at(NonNull::new_unchecked(addr_of_mut!((*at).raw)));
             #[cfg(feature = "std")]
             addr_of_mut!((*at).poisoned).write(AtomicBool::new(false));
             NonNull::new_unchecked(addr_of_mut!((*at).value).cast::<T>())
@@ -183,13 +187,25 @@ impl<T, R: RawMutex> Mutex<T, R> {
         self.value.get_mut()
     }
 
-    /// The value, the lock gone.
+    /// The raw lock, which a condition variable of its kind waits on with the lock held
+    /// ([`MutexGuard::mutex`]), or which the module that handed it in unmade makes in place.
+    ///
+    /// # Safety
+    /// The raw lock is let go only by the guard that took it: a caller that lets it go itself, or
+    /// takes it outside a guard, keeps the hold it reaches it under as a guard does.
+    pub unsafe fn raw(&self) -> &R {
+        &self.raw
+    }
+}
+
+impl<T, R: ConstRawMutex> Mutex<T, R> {
+    /// The value, the lock gone: a raw lock that may move, as this one is moved here.
     pub fn into_inner(self) -> T {
         self.value.into_inner()
     }
 }
 
-impl<T: Default, R: RawMutex> Default for Mutex<T, R> {
+impl<T: Default, R: ConstRawMutex> Default for Mutex<T, R> {
     fn default() -> Self {
         Self::const_new(R::INIT, T::default())
     }
@@ -222,6 +238,12 @@ impl<'a, T, R: RawMutex> MutexGuard<'a, T, R> {
             panicking: std::thread::panicking(),
             _value: PhantomData,
         }
+    }
+
+    /// The mutex this guard holds, as `lock_api`'s guard names it: an associated function, so a
+    /// method of the value's of the same name is not shadowed.
+    pub fn mutex(guard: &Self) -> &'a Mutex<T, R> {
+        guard.mutex
     }
 }
 

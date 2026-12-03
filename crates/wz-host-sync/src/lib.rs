@@ -61,7 +61,7 @@ extern crate std;
 // The raw lock's trait and the body of a build of one thread need no host: they are what a build
 // with no host compiles, beside the typed lock over them (`in_place::Mutex`).
 mod raw;
-pub use raw::{Flag, RawMutex};
+pub use raw::{ConstRawMutex, Flag, RawMutex};
 
 /// The lock the typed forms take by default ([`in_place::Mutex`]), the process's section and a
 /// condition variable's waits: on a POSIX or Windows host the word the host's waiters sleep on
@@ -74,6 +74,11 @@ pub type HostLock = host_lock::Body;
 mod host_lock {
     #[cfg(all(any(unix, windows), not(feature = "one-thread")))]
     pub(super) type Body = super::RawLock;
+    // With no host (an image) the flag, not the kernel's mutex (`wz_platform`'s `KernelLock`):
+    // the default lock is made by value (a face's place, `Mutex::new`), which a kernel's mutex is
+    // not, and an image reaches a face's place under one holder at a time, the runtime's one task
+    // or, in the threads form, the session's lock (`Confined<UnderCoreLock>`), so the flag marks
+    // the borrow and keeps no thread out.
     #[cfg(any(feature = "one-thread", not(any(unix, windows))))]
     pub(super) type Body = super::Flag;
 }
@@ -426,7 +431,11 @@ impl Default for RawLock {
 // holder's release frees or hands it on, with a release ordering a take's acquire reads.
 #[cfg(any(unix, windows))]
 unsafe impl RawMutex for RawLock {
-    const INIT: Self = Self::new();
+    #[inline]
+    unsafe fn init_at(place: core::ptr::NonNull<Self>) {
+        // SAFETY: `place` is valid for writes of a `Self` (the trait's contract).
+        unsafe { place.as_ptr().write(Self::new()) }
+    }
 
     #[inline]
     fn lock(&self) {
@@ -443,6 +452,12 @@ unsafe impl RawMutex for RawLock {
         // SAFETY: the caller holds the lock (the trait's contract).
         unsafe { RawLock::unlock(self) }
     }
+}
+
+// SAFETY: `new` is a free lock, and a lock no thread holds or waits on is free wherever it lies.
+#[cfg(any(unix, windows))]
+unsafe impl ConstRawMutex for RawLock {
+    const INIT: Self = Self::new();
 }
 
 /// A [`HostLock`] its holder may take again: the lock, the thread that holds it and how deep that
