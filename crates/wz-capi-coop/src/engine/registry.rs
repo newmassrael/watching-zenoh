@@ -2182,7 +2182,7 @@ impl<Rec: 'static> Dispatch<'_, Rec> {
     /// (`record`), answered on the group as `answering` says from the session's tables
     /// (`replay::answer_member`) and handed to no plane: the group keeps nothing of it, as
     /// zenoh-pico's multicast answer keeps nothing (`vendor/zenoh-pico/src/session/interest.c` @
-    /// `z_result_t _z_interest_process_interest(`), and what is declared later reaches the group as
+    /// `z_result_t _z_interest_process_interest(_z_session_t *zn, const _z_wireexpr_t *wireexpr,`), and what is declared later reaches the group as
     /// every declaration does. Only its CURRENT half is read. Its key is resolved through the
     /// declarations of the member that sent it and the session's own; a key that names a
     /// declaration of neither is answered with nothing, as the session core's planes drop one, and

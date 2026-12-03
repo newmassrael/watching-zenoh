@@ -626,7 +626,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// the declaration failed whole: a destination's refusal is that destination's, and the
     /// declaration stands at every other one, as zenoh-pico's peer sends a declaration to each of
     /// its peers and reads no peer's refusal (`vendor/zenoh-pico/src/transport/common/tx.c` @
-    /// `_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, &curr_peer->_socket);`), the refusing face's
+    /// `static z_result_t _z_transport_tx_flush_buffer(`), the refusing face's
     /// replay telling it again in its next turn; only where the session is a client, whose one
     /// link is every destination it has, does a refusal fail it ([`fails_whole`]), and then no
     /// group is told of it. A refusal found at a plan's write, after the lock, is the face's
@@ -1212,7 +1212,7 @@ impl MemberAsk<'_> {
 /// only where the group is told the session's keyexprs. An AGGREGATE Interest is answered entity
 /// by entity, as zenoh-pico's answer reads no AGGREGATE flag
 /// (`vendor/zenoh-pico/src/session/interest.c` @
-/// `static z_result_t _z_interest_send_decl_subscriber(`): the group keeps nothing of an Interest,
+/// `ret = _z_interest_send_decl_subscriber(zn, id, NULL, restr_key_opt);`): the group keeps nothing of an Interest,
 /// so a declaration made for the aggregate would stay with the member after the last entity it
 /// stood for went, while each entity's own retraction reaches the group.
 #[cfg(feature = "group")]

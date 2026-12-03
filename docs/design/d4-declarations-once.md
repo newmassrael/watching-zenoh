@@ -37,9 +37,13 @@ Read again at the same build (the explain report
    that ends with the `DeclareFinal` of the initial interest (`Core::tell_in_one_lap`,
    `end_initial_interest`), as zenoh-pico pushes its declarations to a new unicast peer
    (`vendor/zenoh-pico/src/session/interest.c` @
-   `z_result_t _z_interest_push_declarations_to_peer(`, called from
-   `src/transport/unicast/accept.c:149` and `src/transport/manager.c:245`). The function the row
-   cites, `_z_interest_replay_declare` (`interest.c:597`), replays the REMOTE declarations to a
+   `z_result_t _z_interest_push_declarations_to_peer(`, called by the accepting side,
+   `vendor/zenoh-pico/src/transport/unicast/accept.c` @
+   `_z_transport_common_get_session(&ztu->_common), (void *)new_peer);`, and by the opening side,
+   `vendor/zenoh-pico/src/transport/manager.c` @
+   `_z_transport_common_get_session(&zt->_transport._unicast._common), &peer->common);`). The
+   function the row cites, `_z_interest_replay_declare`
+   (`vendor/zenoh-pico/src/session/interest.c` @ `void _z_interest_replay_declare(`), replays the REMOTE declarations to a
    LOCAL interest's callback; it is not how zenoh-pico tells its own declarations to a peer.
 2. **The stronger contracts are already out of the twin.** The source lines of
    `replay_cursor.rs` and `replay_pacing.rs` (the paced replay) and of `link_restriction.rs` (the
@@ -63,7 +67,8 @@ and, inlined into those, the groups' own declaration arms (`GroupFace::announce`
 `announce_keyexpr`, `retract_keyexpr`, `ask_liveliness`, `end_liveliness_ask`, `ask_filter`,
 `end_filter`, all in `crates/wz-capi-coop/src/engine/group.rs`, whose lines hold 16,486 B
 of the api image for every group job together). The same work in zenoh-pico is one register body
-per kind, one `_z_send_declare` (`src/net/primitives.c:52`) and the four
+per kind, one `_z_send_declare`
+(`vendor/zenoh-pico/src/net/primitives.c` @ `z_result_t _z_send_declare(_z_session_t *zn, const _z_network_message_t *n_msg) {`) and the four
 `_z_interest_send_decl_*` of the push.
 
 Where the shape costs: a declaration is told by TWO fan-outs, one over the unicast faces and one
@@ -79,22 +84,28 @@ expression); and the state a face is told when it comes up is read by a body of 
 ## 2. The reference: what zenoh-pico does
 
 - **Live change.** `_z_declare_subscriber` registers the row, builds the message and calls
-  `_z_send_declare` once (`src/net/primitives.c:230-245`). `_z_send_n_msg`
-  (`src/transport/common/tx.c:486`) writes it once into the transport's one buffer under one
-  sequence number and `_z_transport_tx_flush_buffer` (`tx.c:139-152`) hands the same bytes to
+  `_z_send_declare` once (`vendor/zenoh-pico/src/net/primitives.c` @
+  `_z_declaration_t declaration = _z_make_decl_subscriber(&wire_expr, s._id);`). `_z_send_n_msg`
+  (`vendor/zenoh-pico/src/transport/common/tx.c` @ `z_result_t _z_send_n_msg(_z_session_t *zn,`) writes it once
+  into the transport's one buffer under one sequence number and `_z_transport_tx_flush_buffer`
+  (`vendor/zenoh-pico/src/transport/common/tx.c` @ `static z_result_t _z_transport_tx_flush_buffer(`) hands the same bytes to
   each peer's socket, ignoring each peer's result. On a multicast transport the one send is the
   group's.
 - **A refused send.** A client returns the send's error and unregisters the row
-  (`primitives.c:242-245`, `_z_declare_resource` at `primitives.c:106-109`); a peer's send to
+  (`vendor/zenoh-pico/src/net/primitives.c` @ `_z_unregister_subscription(_Z_RC_IN_VAL(zn), _Z_SUBSCRIBER_KIND_SUBSCRIBER, &sp_s);`, and `_z_declare_resource` at
+  `vendor/zenoh-pico/src/net/primitives.c` @ `_z_unregister_resource(zn, *out_id, NULL);`); a peer's send to
   its peers fails only when the message cannot be written, since the flush drops each peer's
   result.
 - **A new unicast peer** is pushed key expressions, subscribers, queryables, tokens, then
-  `DeclareFinal(0)` (`interest.c:194-200`). A client that reconnects sends its cached list
+  `DeclareFinal(0)` (`vendor/zenoh-pico/src/session/interest.c` @
+  `_Z_RETURN_IF_ERR(_z_interest_send_declare_final(zn, 0, peer));`). A client that reconnects sends its cached list
   of declaration messages again (`Z_FEATURE_AUTO_RECONNECT`, `_z_cache_declaration` at
-  `primitives.c:56-60`).
-- **An Interest** is ignored on unicast (`interest.c:535`, "Nothing to do on unicast"); on a
+  `vendor/zenoh-pico/src/net/primitives.c` @ `_z_cache_declaration(zn, n_msg);`).
+- **An Interest** is ignored on unicast
+  (`vendor/zenoh-pico/src/session/interest.c` @ `return _Z_RES_OK;  // Nothing to do on unicast`); on a
   multicast transport its CURRENT part is answered with the matching declarations and a Final,
-  and its FUTURE part keeps nothing (`interest.c:531-590`).
+  and its FUTURE part keeps nothing (`vendor/zenoh-pico/src/session/interest.c` @
+  `z_result_t _z_interest_process_interest(_z_session_t *zn, const _z_wireexpr_t *wireexpr,`).
 
 ## 3. The structure
 
@@ -180,12 +191,14 @@ that end, no later delta may reach the destination.
   the capability `declaration-refusal-excludes` is on, the refusal sets the destination's
   `excluded` factor and its link is ended; its return is a join, which its transfer repairs.
   Where it is off (the zenoh-pico preset) the refusal sets nothing and the destination misses the
-  delta, as zenoh-pico's peer drops each peer's send result (`tx.c:139-152`). The caller is
+  delta, as zenoh-pico's peer drops each peer's send result
+  (`vendor/zenoh-pico/src/transport/common/tx.c` @ `static z_result_t _z_transport_tx_flush_buffer(`). The caller is
   refused only when the declaration fails as a whole: by local admission (room, key, id; a key no
   link could carry, judged by the outbound key gate, is refused before the walk), or in a client
   session, whose one destination refusing is every destination it has, where the row is removed
-  and the refusal is the caller's error, as zenoh-pico's client does (`primitives.c:107-108` for a
-  key expression, `primitives.c:242-245` for an entity).
+  and the refusal is the caller's error, as zenoh-pico's client does
+  (`vendor/zenoh-pico/src/net/primitives.c` @ `_z_unregister_resource(zn, *out_id, NULL);` for a key expression,
+  `vendor/zenoh-pico/src/net/primitives.c` @ `_z_unregister_subscription(_Z_RC_IN_VAL(zn), _Z_SUBSCRIBER_KIND_SUBSCRIBER, &sp_s);` for an entity).
 
 The engine's `declare_row` and `undeclare_row` become: the tables' operation, one
 `fan_out`, and what is let go of after the lock. The per-kind ask they build stays until D9's
@@ -212,9 +225,9 @@ it.
 | | contract | zenoh-pico | wz today | after D4 | switch |
 |---|---|---|---|---|---|
 | K1 | a declaration is sent once to every destination that is up | yes (one send on the transport) | yes, by two fan-outs | yes, by one | none |
-| K2 | a unicast peer that comes up is told the state, then Final(0) | yes (`interest.c:194`) | yes (`tell_in_one_lap`) | yes (`transfer`) | none |
-| K3 | a group member's CURRENT Interest is answered, then Final(id) | yes (`interest.c:550`) | yes (group stage) | in zenoh-pico's dialects, from the tables by the transfer's scan, filtered; nothing in zenoh's (section 4.1) | none |
-| K4 | a linked peer's Interest is answered | no (`interest.c:535`) | under `interest-answer` | the same, the filter of `transfer` and the `asked` factor | `interest-answer` (exists), off in the preset |
+| K2 | a unicast peer that comes up is told the state, then Final(0) | yes (`vendor/zenoh-pico/src/session/interest.c` @ `z_result_t _z_interest_push_declarations_to_peer(`) | yes (`tell_in_one_lap`) | yes (`transfer`) | none |
+| K3 | a group member's CURRENT Interest is answered, then Final(id) | yes (`vendor/zenoh-pico/src/session/interest.c` @ `if (_Z_HAS_FLAG(flags, _Z_INTEREST_FLAG_CURRENT)) {`) | yes (group stage) | in zenoh-pico's dialects, from the tables by the transfer's scan, filtered; nothing in zenoh's (section 4.1) | none |
+| K4 | a linked peer's Interest is answered | no (`vendor/zenoh-pico/src/session/interest.c` @ `return _Z_RES_OK;  // Nothing to do on unicast`) | under `interest-answer` | the same, the filter of `transfer` and the `asked` factor | `interest-answer` (exists), off in the preset |
 | K5 | a FUTURE Interest filters later deltas | no | under `interest-future` | the `asked` factor | `interest-future` (exists), off |
 | K6 | a refused send | client: error, row removed; peer: ignored | entity: row kept, link kept (`Forget`); keyexpr: taken back from every face, error (`Undo`); a lap: the link ends | nothing undone in any build: the declaration stands at every other destination (the client: error, row removed); the refusing destination excluded where the switch is on, missed where it is off | `declaration-refusal-excludes`, off in the preset, on in wz's release profiles |
 | K7 | the transfer paced in turns | no | `declaration-sync-pacing` | the same | the policy (exists), its domain off in the preset |
@@ -228,11 +241,12 @@ it.
 a stronger guarantee is a switch. The structure stays one predicate: "excluded on refusal" is the
 `excluded` factor of section 3.2, and the switch decides only whether a refusal sets it; there is
 no second path. The zenoh-pico preset leaves it off and diverges as zenoh-pico's peer does
-(`tx.c:139-152`, the model's run without `Exclusion`, section 8.1); wz's release profiles turn it
+(`vendor/zenoh-pico/src/transport/common/tx.c` @ `static z_result_t _z_transport_tx_flush_buffer(`, the model's run without
+`Exclusion`, section 8.1); wz's release profiles turn it
 on. A destination's refusal vetoes no other replica in either form: there is no undo, and a key
 expression a peer refused is not taken back from the peers that took it, as zenoh-pico's peer
 takes nothing back (it unregisters a key expression only when its one send fails whole,
-`primitives.c:107-108`). The caller is refused only when the declaration fails as a whole: local
+`vendor/zenoh-pico/src/net/primitives.c` @ `_z_unregister_resource(zn, *out_id, NULL);`). The caller is refused only when the declaration fails as a whole: local
 admission, or a client whose one destination refused, which takes zenoh-pico's form in that
 preset: the error, and the row removed. A client's refused key expression is refused so from
 D4.1, and a client's refused entity from D4.4, which ends the entity kept and reported made.
@@ -246,8 +260,8 @@ section 1), and lands with D4.4:
   `CONFIG_WZ_CAP_DECLARATION_REFUSAL_EXCLUDES` (`kconfig = "WZ_CAP_DECLARATION_REFUSAL_EXCLUDES"`),
   the cargo feature of the same name in `wz-capi-coop` and `wz-capi-pico`;
 - its census row, C75 of `docs/c-abi-migration/contract-switches.md` (the next free row after
-  C74), with the zenoh-pico evidence (`src/transport/common/tx.c` @
-  `_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, &curr_peer->_socket);`, the result dropped), the
+  C74), with the zenoh-pico evidence (`vendor/zenoh-pico/src/transport/common/tx.c` @ `static z_result_t _z_transport_tx_flush_buffer(`,
+  which drops each peer's `_z_link_send_wbuf` result), the
   value in each preset (zp n; the release profiles y), what breaks off (a peer that refused a
   delta keeps a stale or missing row until its lease ends) and the tests of each form;
 - the gate rows of section 8.4.
@@ -275,7 +289,7 @@ dialect: it is added when a profile has a use for it.
   the answer, so a member that has not yet seen the session admits it
   (`vendor/zenoh-pico/src/session/interest.c` @ `// Push a join in case it's a new node`), then
   the session's declarations that meet the Interest's kinds and key, in the group's dialect, then
-  its `DeclareFinal` (the same file @
+  its `DeclareFinal` (`vendor/zenoh-pico/src/session/interest.c` @
   `_Z_SET_IF_OK(ret, _z_interest_send_declare_final(zn, id, NULL));`). The answer is read from
   the tables by the transfer's scan, in its order (`replay::answer_member`, key expressions
   first, and only under `Mapped`, the one dialect that tells the group the session's keyexprs);
@@ -283,7 +297,7 @@ dialect: it is added when a profile has a use for it.
   so one of the session alone, or one a link set keeps from the group, is not.
 - **AGGREGATE is answered entity by entity.** zenoh-pico's answer reads no AGGREGATE flag
   (`vendor/zenoh-pico/src/session/interest.c` @
-  `static z_result_t _z_interest_send_decl_subscriber(`), and the group keeps nothing of an
+  `ret = _z_interest_send_decl_subscriber(zn, id, NULL, restr_key_opt);`), and the group keeps nothing of an
   Interest: a declaration made for the aggregate would outlive the last entity it stood for,
   while each entity's own retraction reaches the group.
 - **The FUTURE of a group is met by announce.** The contract: a group's FUTURE is met by its
@@ -292,7 +306,7 @@ dialect: it is added when a profile has a use for it.
   reaches the group as a delta (section 3.3), so a member's FUTURE Interest needs no state of its
   own; the group keeps none, with `interest-future` or without, as zenoh-pico's multicast answer
   keeps nothing (`vendor/zenoh-pico/src/session/interest.c` @
-  `z_result_t _z_interest_process_interest(`). A delta is told the group whatever key the
+  `z_result_t _z_interest_process_interest(_z_session_t *zn, const _z_wireexpr_t *wireexpr,`). A delta is told the group whatever key the
   Interest restricted, wider than the Interest asked.
 
 The answer is the engine's: the session core's transport (`session-multicast`) no longer brings
@@ -313,7 +327,8 @@ name it themselves (`wz-runtime-tokio` and `wz-session-lwip`'s `transport-multic
 - **Two families kept, the walk made generic over them.** Two instances, two walks, and the
   group's exception stays; U3's closed set is one enum.
 - **Encoding once and copying the bytes to each face** (zenoh-pico's one buffer). zenoh-pico's
-  buffer carries one sequence number for every peer (`tx.c:139-152`), which a zenoh unicast
+  buffer carries one sequence number for every peer
+  (`vendor/zenoh-pico/src/transport/common/tx.c` @ `static z_result_t _z_transport_tx_flush_buffer(`), which a zenoh unicast
   transport does not share; wz frames each face with its own. Writing the delta per destination
   through the one lent writer costs instructions per extra face, not bytes; the opprofile cells
   of section 8 decide whether a later step tries it.

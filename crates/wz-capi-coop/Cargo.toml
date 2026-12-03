@@ -333,8 +333,8 @@ interest-answer = ["interest-future", "wz-session-core/interest-answer"]
 # peer as its answer and an AGGREGATE Interest is answered under its own key. `interest-answer`
 # turns it on for the links. A group's member keeps no Interest with it or without it, as
 # zenoh-pico's multicast answer keeps nothing of one
-# (`vendor/zenoh-pico/src/session/interest.c` @ `z_result_t _z_interest_process_interest(`): a
-# later declaration reaches the group as every declaration does. Off, the engine keeps and
+# (`vendor/zenoh-pico/src/session/interest.c` @
+# `z_result_t _z_interest_process_interest(_z_session_t *zn, const _z_wireexpr_t *wireexpr,`): a later declaration reaches the group as every declaration does. Off, the engine keeps and
 # reconciles no Interest (`wz_interest_future`, build.rs, read as `wz_interest_answer` is).
 interest-future = ["wz-session-core/interest-future"]
 # The send's behaviours that zenoh-pico's transport does not have, each the session core's feature

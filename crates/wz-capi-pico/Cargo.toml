@@ -792,7 +792,7 @@ outbound-key-canon = [
 # join whose transfer repairs what it missed. On in a build that names nothing and off in the
 # zenoh-pico preset, whose peer sends a declaration to each of its peers and reads no peer's
 # refusal (`vendor/zenoh-pico/src/transport/common/tx.c` @
-# `_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, &curr_peer->_socket);`): off, the refusing peer misses
+# `static z_result_t _z_transport_tx_flush_buffer(`): off, the refusing peer misses
 # the change and keeps a stale or missing row until its link ends. In neither form is a change
 # taken back from the peers that took it. The cooperative engine's feature of the same name; the
 # tokio engine's carries the name alone, its refusing link missing the change as with it off.

@@ -2258,7 +2258,7 @@ kconfig = "WZ_CAP_DECLARATION_REFUSAL_EXCLUDES"
 # On in a build that names nothing and off in the zenoh-pico preset: zenoh-pico's peer sends a
 # declaration to each of its peers and drops each peer's send result
 # (`vendor/zenoh-pico/src/transport/common/tx.c` @
-# `_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, &curr_peer->_socket);`), so a peer that refused it
+# `static z_result_t _z_transport_tx_flush_buffer(`), so a peer that refused it
 # misses it. On, the refusing destination leaves the view (fail-stop exclusion): its link is ended
 # and its return is a join whose transfer repairs what it missed. In neither form is a change taken
 # back from the destinations that took it, and a client's one link refusing a declaration fails it

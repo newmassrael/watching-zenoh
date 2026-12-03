@@ -31,8 +31,7 @@
 (*     it, as zenoh does when a transport closes.                          *)
 (*   A transfer's refusal ends its link in every form (Down), as           *)
 (*     zenoh-pico's reopen clears a transport it could not send over       *)
-(*     (vendor/zenoh-pico/src/net/session.c @                              *)
-(*     `_z_transport_clear(&s->_tp);`).                                   *)
+(*     (`vendor/zenoh-pico/src/net/session.c` @ `_z_transport_clear(&s->_tp);`). *)
 (***************************************************************************)
 EXTENDS FiniteSets, Naturals, Sequences
 
