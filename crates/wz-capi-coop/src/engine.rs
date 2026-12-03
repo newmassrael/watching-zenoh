@@ -5746,13 +5746,10 @@ impl SubscriberRow {
     /// its callback is not to see. Whether a call begun before an undeclaration still hands it is
     /// the call's to say (`SubscriberCall`).
     fn hand(&self, sample: &SampleRef<'_>) {
-        // A row whose callbacks share a machine is handed its samples by the machine's walk alone,
-        // which the column hands on itself.
+        // A row whose callbacks share a machine is handed its samples by the machine's walk alone
+        // (`CoopEngine::walk_kept`), never by its callback.
         #[cfg(feature = "advanced")]
-        if let Some(column) = self.column() {
-            // SAFETY: no lock of the session is held as a call is made, the column stays attached
-            // while its row stands, and the sample is the one the walk handed.
-            unsafe { column.hand_out(wz_capi_port::column::Handed::Entry(sample)) };
+        if self.column().is_some() {
             return;
         }
         self.sink.call_ref(sample, self.exposes());
@@ -13921,9 +13918,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         }
     }
 
-    /// Walk the column of `row` with `entry` under the session's lock where the build keeps no
-    /// round, and hand on what the machine kept of the walk as the lock is let go of, `lent` handed
-    /// where the walk staged its entry. One thread at a time hands a column's outs, each walk's in
+    /// Walk the column of `row` with `entry` under the session's lock, and hand on what the
+    /// machine kept of the walk as the lock is let go of, `lent` handed where the walk kept its
+    /// entry's place. One thread at a time hands a column's outs, each walk's in
     /// its turn: so what one walk kept is handed before the next walk's.
     #[cfg(feature = "advanced")]
     pub(super) fn walk_kept(
@@ -13944,11 +13941,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             let now_ms = held.0.engine.clock.now_us() / 1000;
             // SAFETY: under the session's lock, which serializes the walks of every column; the
             // column stays attached while its row stands.
-            unsafe { machine.walk(entry, now_ms, &mut column::KeepStaged) };
+            unsafe { machine.walk(entry, now_ms) };
         }
         // SAFETY: no lock of the session is held, and what is handed was kept by the walk just
         // made of this column.
-        unsafe { machine.hand_out(wz_capi_port::column::Handed::Kept(lent)) };
+        unsafe { machine.hand_out(lent) };
     }
 
     /// Return once the get `handle` named, cancelled while a call of it ran, is let go of: as an

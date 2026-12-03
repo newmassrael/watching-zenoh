@@ -1,21 +1,22 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 //! A subscriber whose callbacks share one machine, held as a column of its row: every entry is
-//! walked under the session's lock, what a walk hands on keeps one order with the round's samples,
-//! and what the round had no room for is handed in the next round, before the link is read again.
+//! walked under the session's lock, and what a walk kept is handed on once the lock is let go of.
 //! The column's place goes once, after the last of the engine's reaches of it: its row, and each
 //! get and job it owns.
 //!
 //! Each test runs in the simulated world (`tests::sim`): the router stand-in answers on the
 //! test's own thread, and the world's clock moves only as the test moves it.
 
-use std::sync::atomic::{AtomicPtr, AtomicU64, AtomicUsize, Ordering};
+#[cfg(feature = "ticker")]
+use std::sync::atomic::AtomicPtr;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
-use wz_capi_port::column::{Column, ColumnOut, Entry, Handed, Side, Staged};
+use wz_capi_port::column::{Column, Entry, Side};
 use wz_capi_port::{EntityRow, SessionEngine, SubscriberSink, WireKey};
 use wz_session_core::locality::Locality;
-use wz_session_core::sink::SampleView;
+use wz_session_core::sink::{SampleRef, SampleView};
 
 use super::sim::{Sim, SimEngine};
 use super::{CatchAll, Command};
@@ -26,24 +27,17 @@ const SEED: u64 = 0x5eed_c01a;
 /// The engine of these tests: a session of the simulated world.
 type Engine = SimEngine;
 
-/// A machine that hands on each sample as it comes and, for a get's end, the record its tag names;
-/// it keeps what the round refuses and stages it again when walked for it. On the first sample it
-/// is handed it walks its own get's end from inside the hand, as a reply handed in a round does.
+/// A machine that keeps the payload of each sample of its own row it is walked with and hands
+/// them on in order, and records what its side rows were walked with.
 struct Machine {
     /// What it handed the program, in order.
     handed: Mutex<Vec<String>>,
-    /// What the round refused, in the order staged.
-    kept: Mutex<Vec<usize>>,
-    /// The engine and the row, set once the column is attached.
-    engine: AtomicPtr<Engine>,
-    row: Mutex<Option<EntityRow>>,
+    /// What its walks kept, in order, until a hand-out takes it.
+    kept: Mutex<Vec<String>>,
     /// What its side rows were walked with, as each came.
     sides: Mutex<Vec<String>>,
     /// How many walks were made.
     walks: AtomicUsize,
-    /// The engine's time the first sample and the last get's end were walked at.
-    sample_ms: AtomicU64,
-    end_ms: AtomicU64,
 }
 
 /// The let-go of a test's place: counts its runs in the counter it names.
@@ -87,22 +81,18 @@ fn declared(engine: &Engine, keyexpr: &str) -> EntityRow {
         .id
 }
 
-/// A column over a leaked machine of `engine`'s row `row`, which no test here walks.
-fn leaked_column(engine: &Engine, row: EntityRow) -> Column {
-    leaked_machine(engine, row).1
+/// A column over a leaked machine, which no test here walks.
+fn leaked_column() -> Column {
+    leaked_machine().1
 }
 
 /// As [`leaked_column`], with the machine to read.
-fn leaked_machine(engine: &Engine, row: EntityRow) -> (&'static Machine, Column) {
+fn leaked_machine() -> (&'static Machine, Column) {
     let machine: &'static Machine = Box::leak(Box::new(Machine {
         handed: Mutex::default(),
         kept: Mutex::default(),
-        engine: AtomicPtr::new(core::ptr::from_ref::<Engine>(engine).cast_mut()),
-        row: Mutex::new(Some(row)),
         sides: Mutex::default(),
         walks: AtomicUsize::new(0),
-        sample_ms: AtomicU64::new(0),
-        end_ms: AtomicU64::new(0),
     }));
     // SAFETY: the machine is leaked, and its walk and its hand read it through shared borrows.
     let column = unsafe {
@@ -136,25 +126,14 @@ fn side_row(
 }
 
 /// The machine's walk.
-unsafe fn walk(at: *mut core::ffi::c_void, entry: Entry<'_>, now_ms: u64, staged: &mut dyn Staged) {
+unsafe fn walk(at: *mut core::ffi::c_void, entry: Entry<'_>, _now_ms: u64) {
     // SAFETY: the column's place is a machine the test leaked.
     let machine = unsafe { &*at.cast::<Machine>() };
     machine.walks.fetch_add(1, Ordering::SeqCst);
-    let mut kept = machine.kept.lock().unwrap();
     match entry {
-        Entry::Sample(_) => {
-            let _ =
-                machine
-                    .sample_ms
-                    .compare_exchange(0, now_ms, Ordering::SeqCst, Ordering::SeqCst);
-            staged.hand_entry();
-        }
-        Entry::GetEnd { tag } => {
-            machine.end_ms.store(now_ms, Ordering::SeqCst);
-            let at = usize::try_from(tag).expect("a small tag");
-            if !staged.hand_held(at) {
-                kept.push(at);
-            }
+        Entry::Sample(sample) => {
+            let payload = String::from_utf8(sample.payload.to_vec()).expect("text");
+            machine.kept.lock().unwrap().push(payload);
         }
         Entry::Side(side, sample) => {
             let payload = String::from_utf8(sample.payload.to_vec()).expect("text");
@@ -169,42 +148,25 @@ unsafe fn walk(at: *mut core::ffi::c_void, entry: Entry<'_>, now_ms: u64, staged
             let told = format!("token {:?} {}", token.kind, token.keyexpr);
             machine.sides.lock().unwrap().push(told);
         }
-        Entry::Owed => {
-            let mut left = Vec::new();
-            for at in kept.drain(..) {
-                if !left.is_empty() || !staged.hand_held(at) {
-                    left.push(at);
-                }
-            }
-            *kept = left;
-        }
         _ => {}
     }
 }
 
-/// The machine's hand.
-unsafe fn hand(at: *mut core::ffi::c_void, handed: Handed<'_>) {
+/// The machine's hand: what its walks kept, in order. The sample a hand-out is lent is the one
+/// the walk before it was made with.
+unsafe fn hand(at: *mut core::ffi::c_void, lent: Option<&SampleRef<'_>>) {
     // SAFETY: as `walk`'s.
     let machine = unsafe { &*at.cast::<Machine>() };
-    let first = match handed {
-        Handed::Entry(sample) => {
-            let payload = String::from_utf8(sample.payload().to_vec()).expect("text");
-            let first = payload == "1";
-            machine.handed.lock().unwrap().push(payload);
-            first
-        }
-        Handed::Out(ColumnOut::Held(at)) => {
-            machine.handed.lock().unwrap().push(format!("held {at}"));
-            false
-        }
-        _ => false,
-    };
-    if first {
-        let engine = machine.engine.load(Ordering::SeqCst);
-        let row = machine.row.lock().unwrap().expect("attached");
-        // SAFETY: the engine outlives every delivery of its session the test makes.
-        unsafe { &*engine }.walk_column(row, Entry::GetEnd { tag: 7 });
+    let kept = core::mem::take(&mut *machine.kept.lock().unwrap());
+    if let Some(lent) = lent {
+        let lent = String::from_utf8(lent.payload.to_vec()).expect("text");
+        assert_eq!(
+            kept.last(),
+            Some(&lent),
+            "a hand-out is lent its walk's sample"
+        );
     }
+    machine.handed.lock().unwrap().extend(kept);
 }
 
 /// A column's place is let go of once, with its row: by the row's undeclaration, and by the
@@ -224,14 +186,14 @@ fn a_columns_place_is_let_go_of_once_with_its_row() {
     // SAFETY: the machines and the let-goes are leaked.
     unsafe {
         engine
-            .attach_column(undeclared, leaked_column(&engine, undeclared), first)
+            .attach_column(undeclared, leaked_column(), first)
             .expect("a subscriber of the session holds a column");
         engine
-            .attach_column(background, leaked_column(&engine, background), second)
+            .attach_column(background, leaked_column(), second)
             .expect("a subscriber of the session holds a column");
         assert!(
             engine
-                .attach_column(undeclared, leaked_column(&engine, undeclared), refused)
+                .attach_column(undeclared, leaked_column(), refused)
                 .is_err(),
             "one column a row"
         );
@@ -306,7 +268,7 @@ fn a_gets_end_after_its_row_went_reaches_a_standing_place() {
     let engine = sim.open(sim.config());
     router.send(Command::Silence);
     let row = declared(&engine, "demo/t/sub");
-    let column = leaked_column(&engine, row);
+    let column = leaked_column();
     let (life, runs) = counted_life();
     let _ = GET_RUNS.set(runs);
     // SAFETY: the machine and the life are leaked.
@@ -357,6 +319,11 @@ static JOB_RUNS: std::sync::OnceLock<&'static AtomicUsize> = std::sync::OnceLock
 /// That test's job.
 #[cfg(feature = "ticker")]
 static JOB_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// That test's engine and the subscriber's row its job tears down, once.
+#[cfg(feature = "ticker")]
+static JOB_ENGINE: AtomicPtr<Engine> = AtomicPtr::new(core::ptr::null_mut());
+#[cfg(feature = "ticker")]
+static JOB_ROW: Mutex<Option<EntityRow>> = Mutex::new(None);
 
 /// The owned job's run: tears the subscriber down from inside it, the row undeclared and the job
 /// stopped, which does not wait for the run it is made in, then reads the place.
@@ -364,9 +331,9 @@ static JOB_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(
 unsafe fn job_tears_down(owner: *mut core::ffi::c_void) -> bool {
     // SAFETY: the owner is the column's place, a machine the test leaked.
     let machine = unsafe { &*owner.cast::<Machine>() };
-    if let Some(row) = machine.row.lock().unwrap().take() {
+    if let Some(row) = JOB_ROW.lock().unwrap().take() {
         // SAFETY: the engine outlives every run of its jobs the test makes.
-        let engine = unsafe { &*machine.engine.load(Ordering::SeqCst) };
+        let engine = unsafe { &*JOB_ENGINE.load(Ordering::SeqCst) };
         engine.undeclare_entity(row);
         wz_capi_port::Tickers::stop_ticker(engine, JOB_ID.load(Ordering::SeqCst));
     }
@@ -387,9 +354,14 @@ fn a_jobs_run_after_a_teardown_it_does_not_wait_for_reaches_a_standing_place() {
     let _router = sim.stand_in(CatchAll::None);
     let engine = sim.open(sim.config());
     let row = declared(&engine, "demo/j/sub");
-    let column = leaked_column(&engine, row);
+    let column = leaked_column();
     let (life, runs) = counted_life();
     let _ = JOB_RUNS.set(runs);
+    JOB_ENGINE.store(
+        core::ptr::from_ref::<Engine>(&engine).cast_mut(),
+        Ordering::SeqCst,
+    );
+    *JOB_ROW.lock().unwrap() = Some(row);
     // SAFETY: the machine and the life are leaked.
     unsafe { engine.attach_column(row, column, life) }
         .expect("a subscriber of the session holds a column");
@@ -416,17 +388,16 @@ fn a_jobs_run_after_a_teardown_it_does_not_wait_for_reaches_a_standing_place() {
 }
 
 /// A side subscription's sample is walked through the column of the subscriber its route names, as
-/// that side, in every form of the engine: in rounds at the side row's dispatch, under the lock,
-/// through the column it carries, and elsewhere where the engine hands the call, by the route's
-/// row. It is no entry of the subscriber's own, and nothing is handed the side row itself. Turned
-/// red by a side delivery that bypasses the walk (the side row's sink called, which calls nothing).
+/// that side, by the route's row where the engine hands the call. It is no entry of the
+/// subscriber's own, and nothing is handed the side row itself. Turned red by a side delivery that
+/// bypasses the walk (the side row's sink called, which calls nothing).
 #[test]
 fn a_side_rows_sample_is_walked_through_its_subscribers_column() {
     let sim = Sim::new(SEED);
     let router = sim.stand_in(CatchAll::None);
     let engine = sim.open(sim.config());
     let row = declared(&engine, "demo/s/main");
-    let (machine, column) = leaked_machine(&engine, row);
+    let (machine, column) = leaked_machine();
     let (life, _) = counted_life();
     // SAFETY: the machine and the life are leaked.
     unsafe { engine.attach_column(row, column, life) }
@@ -447,12 +418,10 @@ fn a_side_rows_sample_is_walked_through_its_subscribers_column() {
     );
 }
 
-/// A side row's hold of the column's place follows the engine's form: in rounds the side row
-/// carries the column, so the place stands past the subscriber's row until the side row goes, and
-/// a side row naming a subscriber that holds no column is refused; where the engine walks by the
-/// route's row the side row holds nothing, and the place goes with the subscriber's row. Either
-/// way it goes once its last hold does. Turned red by a carried column whose hold the side row's
-/// drop keeps (the place outliving its last hold), or a side row that carries none in rounds.
+/// A side row is walked by its route's row and holds nothing of the column's place: a side row
+/// naming a subscriber that holds no column is taken, the place goes with the subscriber's row,
+/// and once. Turned red by a side row that holds the place (it outlives the subscriber's row), or
+/// a let-go the side row's drop runs again.
 #[test]
 fn a_side_rows_hold_of_the_place_follows_the_engines_form() {
     let sim = Sim::new(SEED);
@@ -462,7 +431,7 @@ fn a_side_rows_hold_of_the_place_follows_the_engines_form() {
     let row = declared(&engine, "demo/k/main");
     let (life, runs) = counted_life();
     // SAFETY: the machine and the life are leaked.
-    unsafe { engine.attach_column(row, leaked_column(&engine, row), life) }
+    unsafe { engine.attach_column(row, leaked_column(), life) }
         .expect("a subscriber of the session holds a column");
     let side = side_row(&engine, "demo/k/hb/**", row, Side::Heartbeat).expect("a side row");
     let plain = declared(&engine, "demo/k/plain");
@@ -487,7 +456,7 @@ fn a_side_rows_hold_of_the_place_follows_the_engines_form() {
 }
 
 /// A side liveliness subscription's changes are walked through the column of the subscriber its
-/// route names, in every form, as the side subscription's samples are: a token that appears and
+/// route names, as the side subscription's samples are: a token that appears and
 /// one that goes. Turned red by a change handed to the side row's sink, which calls nothing.
 #[cfg(feature = "liveliness")]
 #[test]
@@ -496,7 +465,7 @@ fn a_side_liveliness_rows_changes_are_walked_through_its_subscribers_column() {
     let router = sim.stand_in(CatchAll::None);
     let engine = sim.open(sim.config());
     let row = declared(&engine, "demo/l/main");
-    let (machine, column) = leaked_machine(&engine, row);
+    let (machine, column) = leaked_machine();
     let (life, _) = counted_life();
     // SAFETY: the machine and the life are leaked.
     unsafe { engine.attach_column(row, column, life) }

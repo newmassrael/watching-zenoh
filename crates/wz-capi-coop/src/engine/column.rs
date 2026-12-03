@@ -4,11 +4,8 @@
 //! (`SessionEngine::attach_column`): an advanced subscriber's ordering of its sources. Every entry
 //! of the machine is walked under the session's lock: a sample of the row where the dispatch
 //! reaches it, every other entry where it is handed to the subscriber (`SessionEngine::walk_column`).
-//! What a walk hands on is held in the round as calls of the row, so it keeps one order with the
-//! round's samples, and handed with no lock held by the column itself. What the round has no room
-//! for is kept by the machine, the round told it is owed, and walked again before a link is read
-//! (`Owing::Columns`). A build without the round has what the machine keeps of a walk handed by
-//! the walk's caller as it lets go of the lock, one thread at a time where calls run on several.
+//! What the machine keeps of a walk is handed on by the walk's caller as it lets go of the lock,
+//! one thread at a time where calls run on several, so it keeps the order of the walks.
 
 use core::cell::UnsafeCell;
 use core::ptr::NonNull;
@@ -29,32 +26,30 @@ use portable_atomic::AtomicUsize;
 #[cfg(feature = "threads")]
 use wz_platform::os;
 
-use wz_capi_port::column::{Ask, Column, ColumnHold, Finisher, JobOut, Staged};
+use wz_capi_port::column::{Column, ColumnHold, Finisher};
 use wz_capi_port::DeferredLetGo;
-use wz_session_core::sample::EntityGlobalId;
 
 use super::{Deliveries, SubscriberRow};
 
 /// What a subscriber's callback is shown beside what it is handed: whether it sees each sample's
 /// timestamp, the subscriber's machine where its callbacks share one, and the engine's hold of a
-/// column's place where the row is the column's or a side row tied to it, let go of as the row is
-/// dropped, after its last call.
+/// column's place where the row is the column's, let go of as the row is dropped, after its last
+/// call.
 pub(crate) struct SubscriberShown {
     expose: bool,
     column: UnsafeCell<Option<Column>>,
-    /// Written once, under the session's lock, as the column is attached or the row is tied.
+    /// Written once, under the session's lock, as the column is attached.
     hold: UnsafeCell<Option<ColumnHold>>,
     /// The word of the thread that hands on what the column's walks kept, or 0: where calls run
-    /// on several threads and no round orders them, the column's outs are handed by one thread at a
-    /// time, each walk's in its turn.
+    /// on several threads, the column's outs are handed by one thread at a time, each walk's in
+    /// its turn.
     #[cfg(feature = "threads")]
     handing: AtomicUsize,
 }
 
-// SAFETY: the column and the hold are written once, under the session's lock, before any record of
-// the column is staged (`SubscriberRow::attach`, `SubscriberRow::tie`); they are read under that
-// lock, or by the hand-out of a record staged after the write, which the round's seal and its
-// delivery order after it; the hold is let go of by the row's drop alone.
+// SAFETY: the column and the hold are written once, under the session's lock, before the column is
+// walked (`SubscriberRow::attach`); they are read under that lock, or by a hand-out that follows a
+// walk made under it after the write; the hold is let go of by the row's drop alone.
 unsafe impl Sync for SubscriberShown {}
 
 /// How the engine lets a column's place go once its last hold is let go of: through the session's
@@ -118,8 +113,7 @@ impl SubscriberRow {
     /// Hold `column` as the row's machine, with the engine's first hold of its place.
     ///
     /// # Safety
-    /// Under the session's lock, before any record of the column is staged, the row holding no
-    /// column and tied to none.
+    /// Under the session's lock, before the column is walked, the row holding no column.
     pub(super) unsafe fn attach(&self, column: Column, hold: ColumnHold) {
         // SAFETY: the caller's: no call reads the column yet, and the lock is held.
         unsafe {
@@ -156,32 +150,5 @@ pub(crate) struct Handing<'a>(&'a AtomicUsize);
 impl Drop for Handing<'_> {
     fn drop(&mut self) {
         self.0.store(0, Ordering::Release);
-    }
-}
-
-/// What a walk stages where the build keeps no round: all of it left to the machine, which the
-/// walk's caller has hand on, on the walk's one thread, as it lets go of the lock. A build of
-/// rounds stages so a side row's change its dispatch walks: the column's own row stages it again.
-pub(super) struct KeepStaged;
-
-impl Staged for KeepStaged {
-    fn hand_entry(&mut self) -> bool {
-        false
-    }
-
-    fn hand_held(&mut self, _at: usize) -> bool {
-        false
-    }
-
-    fn tell_miss(&mut self, _source: EntityGlobalId, _nb: u32) -> bool {
-        false
-    }
-
-    fn ask(&mut self, _ask: Ask) -> bool {
-        false
-    }
-
-    fn job(&mut self, _job: JobOut) -> bool {
-        false
     }
 }
