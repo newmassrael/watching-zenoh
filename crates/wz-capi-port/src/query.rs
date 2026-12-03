@@ -40,6 +40,20 @@ pub struct HeldQueryId {
     pub rid: RequestId,
 }
 
+/// A query an engine answers, named as its engine names the query's row: plain values, copied
+/// freely and dropped with nothing to let go of. A queryable's callback is handed the row of the
+/// query it answers; a reply names it ([`crate::SessionEngine::reply_query`]), and so does a
+/// program that keeps the query past the callback ([`crate::SessionEngine::keep_query`]), by the
+/// row the keep answers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct QueryRow {
+    /// What the engine knows the query by beside its request id: the cooperative engine's
+    /// generation of the link the query came in on.
+    pub generation: u64,
+    /// The query's request id.
+    pub rid: RequestId,
+}
+
 /// What a queryable's callbacks are minted with: the session a query arrives on, as far as a query
 /// needs it.
 pub trait QueryHolder: Send + Sync {

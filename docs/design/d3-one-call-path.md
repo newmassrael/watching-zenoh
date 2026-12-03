@@ -534,9 +534,11 @@ reply reads the thread's innermost answer record, so a query's row stays sixteen
   `QueryAnswer::write_to(&mut dyn ReplyOut)` is the one body that writes any answer into a responder, so
   the doors' own writers (`flush_one` in both C ABIs, the Rust API's `write_answer`) go.
 - Three operations of the engine name the row: `reply_query(row, query_key, &QueryAnswer)`,
-  `keep_query(row) -> Result<QueryRow, Refusal>` (the row a kept query is answered and released by,
-  which the cooperative engine answers with `row` itself and an engine that keeps a value of its own
-  names) and `release_query(row)`. A reply inside the callback and one after a keep are the same call.
+  `keep_query(row) -> Result<Option<QueryRow>, Refusal>` (the row a kept query is answered and
+  released by, which the cooperative engine answers with `row` itself and an engine that keeps a value
+  of its own names; `None` for a row whose callback is not running on the calling thread) and
+  `release_query(row)`. A reply inside the callback and one after a keep are the same call; a reply on
+  a row neither answered nor kept is `ReplyError::NoQuery`.
 - The cooperative engine knows the query a thread's callback answers from `query::answering::HEADS`.
   The record in the frame of `run_queryable` grows from (engine, generation, rid) to also hold the
   query's reply key acceptance, its QoS, its key's facts and the turn's `raised` flag (a `Cell`); a
@@ -566,17 +568,17 @@ written through it. Each commit that changes `answering.rs` is named to the coor
 1. L3 and the cooperative engine: `QueryAnswer` and its writer; `QueryRow` and the three operations on
    the port's `SessionEngine` beside the old ones, implemented by the cooperative engine over the widened
    HEADS record; the old in-callback responder built from the same record.
-2. The pico door: its queryable callback answers by row, `Deferred` and the door's responder cell go,
-   the three reply doors call `reply_query`; the clone and the drop of a kept query call `keep_query`
-   and `release_query`.
-3. The callback form changed for every engine and ABI: `QueryableSink::call(query, row)`, the tokio
-   engine's answering record, the zenoh-c ABI, the Rust API, the advanced and admin planes, the tests.
-4. Deleted: `QueryHolder`, `HeldQueryId`, `reply_held`, `release_held`, `CoopHolder`, the
+2. The callback form changed for every engine and ABI in one commit, as the pico door cannot answer
+   by row before its callback is handed one: `QueryableSink::call(query, row)`; the pico door (its
+   `Deferred` and responder cell go, the three reply doors call `reply_query`, the clone and the drop
+   of a kept query call `keep_query` and `release_query`), the tokio engine's answering record, the
+   zenoh-c ABI, the Rust API, the advanced and admin planes, the tests.
+3. Deleted: `QueryHolder`, `HeldQueryId`, `reply_held`, `release_held`, `CoopHolder`, the
    responder argument of every queryable callback; the names go to the capability-cost gate's `REMOVED`
    table in that commit.
 
 **Acceptance.** Section 7.1 on both pico cases, read on commit 2 (the pico image's change) and on
-commit 4. Equal contracts kept, each with a test: a reply keyed outside the query answers
+commit 3. Equal contracts kept, each with a test: a reply keyed outside the query answers
 `Z_ERR_KEYEXPR_NOT_MATCH`; a reply on a kept query of a closed session answers `Z_ERR_SESSION_CLOSED`
 before anything is read; a reply on a loaned query after its callback returned is refused
 (`Z_ERR_GENERIC`); a cloned query's Final leaves once, after the last clone; a query refused for want

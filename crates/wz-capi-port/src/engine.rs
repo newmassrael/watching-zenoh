@@ -29,7 +29,7 @@ use wz_session_core::link_restriction::LinkRestriction;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::{PlainPutParams, PublishOptions};
 use wz_session_core::query_options::QueryOptionsOf;
-use wz_session_core::query_sink::ReplyOut;
+use wz_session_core::query_sink::{QueryAnswer, ReplyError, ReplyOut};
 use wz_session_core::reply_sink::DeadlineTold;
 use wz_session_core::sample::TimestampHint;
 use wz_session_core::session_tables::{KeyexprHandle, KeyexprRef};
@@ -46,8 +46,8 @@ use crate::held_key::SessionKeys;
 use crate::peers::PeerIdentity;
 use crate::{
     BatchStep, Declared, EntityRow, FanoutError, FilterId, FilterPlane, FilteredPut, HeldQueryId,
-    HoldRefused, KeyHold, LinksNotHonoured, MatchId, MatchingSink, Refusal, ReplyCallback, Tick,
-    TickerId, WireKey,
+    HoldRefused, KeyHold, LinksNotHonoured, MatchId, MatchingSink, QueryRow, Refusal,
+    ReplyCallback, Tick, TickerId, WireKey,
 };
 
 /// Why [`SessionEngine::redeclare`] told no peer anything.
@@ -858,6 +858,43 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
     /// what a closed session keeps goes with its memory. The provided answer does nothing.
     fn release_held(&self, id: HeldQueryId) {
         let _ = id;
+    }
+
+    /// Answer the query `row` names with `answer`, on the route it came in on: inside the
+    /// query's callback on the calling thread, or after a program kept it ([`Self::keep_query`]),
+    /// which one call serves alike. `query_key` is the query's own key, which the caller holds:
+    /// a reply keyed outside it is refused ([`ReplyError::KeyExprNotMatch`]) unless the query
+    /// accepts any. Refused with [`ReplyError::NoQuery`] when no callback of the query runs on the
+    /// calling thread and no keep of it is held, which is the provided answer, of an engine that
+    /// answers no query by its row. A closed session, and a query whose link has since been lost,
+    /// send nothing and refuse nothing.
+    fn reply_query(
+        &self,
+        row: QueryRow,
+        query_key: &str,
+        answer: &QueryAnswer<'_>,
+    ) -> Result<(), ReplyError> {
+        let _ = (row, query_key, answer);
+        Err(ReplyError::NoQuery)
+    }
+
+    /// Keep the query `row` names past its callback, which runs on the calling thread: one hold
+    /// more of its `ResponseFinal`, until the row answered is released ([`Self::release_query`]).
+    /// The row answered names the keep for its replies and its release. `Ok(None)`, keeping
+    /// nothing, when no callback of the query runs on the calling thread, a keep made anywhere
+    /// else coming after the Final it was meant to hold, which is the provided answer. Refused with
+    /// [`Refusal::TableFull`] when the query's row holds as many keeps as a count holds, and
+    /// [`Refusal::Closed`] for a closed session.
+    fn keep_query(&self, row: QueryRow) -> Result<Option<QueryRow>, Refusal> {
+        let _ = row;
+        Ok(None)
+    }
+
+    /// Let go of one keep of the query `row` names: its last hold sends the query's
+    /// `ResponseFinal` when its dispatch owes one. Each keep is released once; what a closed
+    /// session keeps goes with its memory. The provided answer does nothing.
+    fn release_query(&self, row: QueryRow) {
+        let _ = row;
     }
     /// Ask the get `ask` names, of either kind, by one issue: one leg per peer the engine reaches;
     /// for a query, one to the session's own queryables where its options admit them; for the

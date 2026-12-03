@@ -1643,6 +1643,20 @@ impl<'a> QueryResponder<'a> {
         )
     }
 
+    /// [`Self::borrowing`] over facts of `keyexpr` its caller found already
+    /// ([`crate::keyexpr_match::KeyFacts::of`]): what an engine builds for each reply a
+    /// callback makes, the facts found once for the call.
+    pub fn of_facts(
+        rid: crate::wire_id::RequestId,
+        keyexpr: &'a str,
+        keyexpr_facts: crate::keyexpr_match::KeyFacts,
+        accept: ReplyKeyExpr,
+        qos: QosLevel,
+        replies: &'a mut dyn StagesReplies,
+    ) -> Self {
+        Self::over(rid, keyexpr, keyexpr_facts, accept, qos, replies)
+    }
+
     /// [`Self::new`] over a keyexpr borrowed for as long as the responder is:
     /// what the registry's own fan-out builds, once per matched queryable.
     fn over(

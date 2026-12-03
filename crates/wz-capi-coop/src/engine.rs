@@ -13445,20 +13445,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// caller ends the call.
     #[cfg(feature = "queryable")]
     fn run_queryable(&self, call: &QueryableCall, query: &dyn QueryView, generation: u64) {
-        let mut onward = Onward::to(self, generation);
-        if !call.retired() {
-            let answer = query::answering::Answer {
-                engine: self as *const Self as usize,
-                generation,
-                rid: query.rid(),
-            };
-            query::answering::HEADS.answering(answer, || {
-                let mut responder = query::responder_for(
-                    query.rid(),
+        // The record of the answer lies in this frame for the call, so every reply the callback
+        // makes, by its row or through the responder, is built from it and joins one turn.
+        let raised = !call.retired() && {
+            let answer = self.answer_of(query, generation);
+            query::answering::HEADS.answering(&answer, || {
+                let mut onward = Onward::to(self, generation, &answer.raised);
+                let mut responder = QueryResponder::of_facts(
+                    answer.rid,
                     query.keyexpr(),
-                    query.parameters(),
-                    query.qos(),
-                    self.reply_keys,
+                    answer.facts,
+                    answer.accept,
+                    answer.qos,
                     &mut onward,
                 );
                 // The queries the callback keeps are held through the session, as the face's
@@ -13468,13 +13466,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 };
                 call.ask(query, &mut responder, &holder);
             });
-        }
-        self.answer(
-            generation,
-            query.rid(),
-            query::Release::Hold,
-            onward.raised(),
-        );
+            answer.raised.get()
+        };
+        self.answer(generation, query.rid(), query::Release::Hold, raised);
     }
 
     /// One put of the session, the body every put goes through: a publish with options
@@ -16607,7 +16601,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         &self,
         generation: u64,
         parts: ReplyParts<'_>,
-        raised: &mut bool,
+        raised: &core::cell::Cell<bool>,
     ) -> Result<(), ReplyError> {
         let fits = |core: &Core<L, C>| {
             let (payload, attachment) = parts.bounded_lengths();
@@ -16654,7 +16648,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // leaves in one send. A hold another turn raised is that turn's to let go of. The reply
         // is the operation's own message: its parts are the caller's, written to the query's
         // face as they lie.
-        let hold = !*raised;
+        let hold = !raised.get();
         let held = core::cell::Cell::new(false);
         let reply = |actions: &LinkActions<C, SinkOf<L>>| {
             held.set(hold && actions.hold_replies());
@@ -16674,8 +16668,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 let mut answer = Some(parts);
                 through_group::<L, C>(group, legs.tx(), |push| {
                     push.answer(&mut |sink| {
-                        if !*raised {
-                            *raised = sink.hold_replies();
+                        if !raised.get() {
+                            raised.set(sink.hold_replies());
                         }
                         if let Some(parts) = answer.take() {
                             sink.send_reply_parts(parts);
@@ -16692,7 +16686,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             Ok(())
         });
         if held.get() {
-            *raised = true;
+            raised.set(true);
         }
         sent.unwrap_or(Ok(()))
     }
@@ -18621,12 +18615,44 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
         key: &str,
         answer: &mut dyn FnMut(&mut dyn wz_session_core::query_sink::ReplyOut),
     ) {
-        self.reply_kept(id, key, answer);
+        let row = wz_capi_port::QueryRow {
+            generation: id.generation,
+            rid: id.rid,
+        };
+        let _ = self.reply_row(row, key, answer);
     }
 
     #[cfg(feature = "queryable")]
     fn release_held(&self, id: wz_capi_port::HeldQueryId) {
         self.answer(id.generation, id.rid, query::Release::Kept, false);
+    }
+
+    #[cfg(feature = "queryable")]
+    fn reply_query(
+        &self,
+        row: wz_capi_port::QueryRow,
+        query_key: &str,
+        answer: &wz_session_core::query_sink::QueryAnswer<'_>,
+    ) -> Result<(), ReplyError> {
+        match self.reply_row(row, query_key, |out| answer.write_to(out)) {
+            Ok(written) => written,
+            // A closed session answers nothing and refuses nothing.
+            Err(None) => Ok(()),
+            Err(Some(refused)) => Err(refused),
+        }
+    }
+
+    #[cfg(feature = "queryable")]
+    fn keep_query(
+        &self,
+        row: wz_capi_port::QueryRow,
+    ) -> Result<Option<wz_capi_port::QueryRow>, wz_capi_port::Refusal> {
+        self.keep_row(row)
+    }
+
+    #[cfg(feature = "queryable")]
+    fn release_query(&self, row: wz_capi_port::QueryRow) {
+        self.answer(row.generation, row.rid, query::Release::Kept, false);
     }
 }
 

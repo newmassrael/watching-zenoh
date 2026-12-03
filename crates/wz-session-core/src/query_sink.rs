@@ -391,6 +391,105 @@ impl<'a> ReplyMeta<'a> {
     }
 }
 
+/// One reply a queryable makes to a query, as plain data: what the engine answering the query is
+/// handed, inside the query's callback and after a program kept it alike, so no responder object
+/// crosses to the program and every ABI's reply is written by one body ([`Self::write_to`]).
+#[cfg(feature = "alloc")]
+#[derive(Clone, Copy)]
+pub struct QueryAnswer<'a> {
+    kind: crate::reply_sink::ReplyKind,
+    /// The sample's key, for a Put or a Del; an Err is sent under the query's own.
+    key: &'a str,
+    /// A Put's value or an Err's blob; empty for a Del.
+    payload: &'a [u8],
+    /// The sample's metadata; for an Err, its encoding alone is read.
+    meta: ReplyMeta<'a>,
+    /// The identity (`zid`, entity id) the reply is sent as, when the replier states one.
+    responder: Option<(&'a [u8], u32)>,
+    /// The timestamp stack the reply carries (extension `0x7` of its Response).
+    #[cfg(feature = "pubsub-ts-stack")]
+    ts_stack: Option<&'a crate::ts_stack::TsStack>,
+}
+
+#[cfg(feature = "alloc")]
+impl<'a> QueryAnswer<'a> {
+    fn of(
+        kind: crate::reply_sink::ReplyKind,
+        key: &'a str,
+        payload: &'a [u8],
+        meta: ReplyMeta<'a>,
+    ) -> Self {
+        Self {
+            kind,
+            key,
+            payload,
+            meta,
+            responder: None,
+            #[cfg(feature = "pubsub-ts-stack")]
+            ts_stack: None,
+        }
+    }
+
+    /// A data reply of `payload` under `key`.
+    pub fn put(key: &'a str, payload: &'a [u8], meta: ReplyMeta<'a>) -> Self {
+        Self::of(crate::reply_sink::ReplyKind::Put, key, payload, meta)
+    }
+
+    /// A deletion reply under `key`.
+    pub fn del(key: &'a str, meta: ReplyMeta<'a>) -> Self {
+        Self::of(crate::reply_sink::ReplyKind::Del, key, &[], meta)
+    }
+
+    /// An error reply of `payload`, with the encoding `meta` states.
+    pub fn err(payload: &'a [u8], meta: ReplyMeta<'a>) -> Self {
+        Self::of(crate::reply_sink::ReplyKind::Err, "", payload, meta)
+    }
+
+    /// The reply sent as the entity `eid` of the node `zid`.
+    pub fn with_responder(mut self, zid: &'a [u8], eid: u32) -> Self {
+        self.responder = Some((zid, eid));
+        self
+    }
+
+    /// The reply carrying the timestamp stack `stack`.
+    #[cfg(feature = "pubsub-ts-stack")]
+    pub fn with_ts_stack(mut self, stack: Option<&'a crate::ts_stack::TsStack>) -> Self {
+        self.ts_stack = stack;
+        self
+    }
+
+    /// What kind of reply this is.
+    pub fn kind(&self) -> crate::reply_sink::ReplyKind {
+        self.kind
+    }
+
+    /// Write the reply into `out`, a responder of its query: the one body every engine answers a
+    /// query's reply through. An Err's encoding goes as the content type and schema
+    /// `ReplyOut::reply_err` packs itself, so the packed word is unpacked here.
+    pub fn write_to(&self, out: &mut dyn ReplyOut) -> Result<(), ReplyError> {
+        if let Some((zid, eid)) = self.responder {
+            out.with_responder(zid, eid);
+        }
+        #[cfg(feature = "pubsub-ts-stack")]
+        if let Some(stack) = self.ts_stack {
+            out.with_ts_stack(stack);
+        }
+        match self.kind {
+            crate::reply_sink::ReplyKind::Put => {
+                out.reply_keyed_meta(self.key, self.payload, self.meta)
+            }
+            crate::reply_sink::ReplyKind::Del => out.reply_keyed_del_meta(self.key, self.meta),
+            crate::reply_sink::ReplyKind::Err => {
+                let (id, schema) = self.meta.encoding.map_or((None, None), |encoding| {
+                    (Some(encoding.packed_id >> 1), encoding.schema)
+                });
+                out.reply_err(id, schema, self.payload);
+                Ok(())
+            }
+        }
+    }
+}
+
 /// Why a reply staged through [`ReplyOut`] was REFUSED rather than staged.
 ///
 /// Returned by every `ReplyOut` method that takes an explicit reply keyexpr,
@@ -426,6 +525,9 @@ pub enum ReplyError {
     /// the fixed backing's capacity ([`crate::caps::MAX_PENDING_REPLIES`]). Counted.
     /// Never answered on the growable backing with no quota stated.
     StagingFull,
+    /// The query the reply names has no route to answer on: no callback of it runs on the calling
+    /// thread and no program keeps it, or its row was let go of already.
+    NoQuery,
 }
 
 impl core::fmt::Display for ReplyError {
@@ -441,6 +543,7 @@ impl core::fmt::Display for ReplyError {
             Self::StagingFull => {
                 f.write_str("the session's table of staged replies is full until the next drain")
             }
+            Self::NoQuery => f.write_str("no callback answers the query and no program keeps it"),
         }
     }
 }
@@ -1408,5 +1511,129 @@ mod tests {
         assert_eq!(view.rid(), 7);
         assert!(view.is_local());
         assert_eq!(view.qos(), crate::sample::QosLevel::DEFAULT);
+    }
+    #[cfg(feature = "alloc")]
+    use alloc::{borrow::ToOwned, string::String, vec::Vec};
+
+    /// What a responder was asked to write, by one answer.
+    #[cfg(feature = "alloc")]
+    #[derive(Default, Debug, PartialEq)]
+    struct Written {
+        put: Option<(String, Vec<u8>, Option<Vec<u8>>)>,
+        del: Option<(String, Option<Vec<u8>>)>,
+        err: Option<WrittenErr>,
+        responder: Option<(Vec<u8>, u32)>,
+    }
+
+    /// An Err a responder was asked to write: its content type, its schema and its payload.
+    #[cfg(feature = "alloc")]
+    #[derive(Debug, PartialEq)]
+    struct WrittenErr {
+        encoding_id: Option<u32>,
+        schema: Option<Vec<u8>>,
+        payload: Vec<u8>,
+    }
+
+    #[cfg(feature = "alloc")]
+    impl ReplyOut for Written {
+        fn reply(&mut self, _payload: &[u8]) {}
+        fn reply_del(&mut self) {}
+        fn reply_err(&mut self, encoding_id: Option<u32>, schema: Option<&[u8]>, payload: &[u8]) {
+            self.err = Some(WrittenErr {
+                encoding_id,
+                schema: schema.map(<[u8]>::to_vec),
+                payload: payload.to_vec(),
+            });
+        }
+        fn with_responder(&mut self, zid: &[u8], eid: u32) {
+            self.responder = Some((zid.to_vec(), eid));
+        }
+        fn clear_responder(&mut self) {}
+        fn responder(&self) -> Option<(&[u8], u32)> {
+            None
+        }
+        fn reply_keyed_meta(
+            &mut self,
+            keyexpr: &str,
+            payload: &[u8],
+            meta: ReplyMeta<'_>,
+        ) -> Result<(), ReplyError> {
+            self.put = Some((
+                keyexpr.to_owned(),
+                payload.to_vec(),
+                meta.attachment.map(<[u8]>::to_vec),
+            ));
+            Ok(())
+        }
+        fn reply_keyed_del_meta(
+            &mut self,
+            keyexpr: &str,
+            meta: ReplyMeta<'_>,
+        ) -> Result<(), ReplyError> {
+            self.del = Some((keyexpr.to_owned(), meta.attachment.map(<[u8]>::to_vec)));
+            Ok(())
+        }
+    }
+
+    /// Each kind of answer reaches the responder's method of its kind and no other: a Put with its
+    /// key, payload and attachment, a Del with its key and no payload, an Err with its encoding's
+    /// content type unpacked from the packed word and its schema; the stated responder is set
+    /// before the reply. Turned red by an Err written with the packed word (`packed_id` not
+    /// shifted in `QueryAnswer::write_to`), a kind sent to another's method, or a responder
+    /// identity dropped.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn one_body_writes_each_kind_of_answer() {
+        let meta = ReplyMeta::new().with_attachment(Some(b"att"));
+        let mut put = Written::default();
+        QueryAnswer::put("demo/a", b"v", meta)
+            .with_responder(b"zid", 7)
+            .write_to(&mut put)
+            .expect("staged");
+        assert_eq!(
+            put,
+            Written {
+                put: Some(("demo/a".to_owned(), b"v".to_vec(), Some(b"att".to_vec()))),
+                responder: Some((b"zid".to_vec(), 7)),
+                ..Written::default()
+            }
+        );
+
+        let mut del = Written::default();
+        QueryAnswer::del("demo/b", ReplyMeta::new())
+            .write_to(&mut del)
+            .expect("staged");
+        assert_eq!(
+            del,
+            Written {
+                del: Some(("demo/b".to_owned(), None)),
+                ..Written::default()
+            }
+        );
+
+        // Content type 5 with a schema: the packed word is `(5 << 1) | 1`.
+        let encoding = crate::sample::EncodingRef {
+            packed_id: (5 << 1) | 1,
+            schema: Some(b"s"),
+        };
+        let mut err = Written::default();
+        QueryAnswer::err(b"broken", ReplyMeta::new().with_encoding(Some(encoding)))
+            .write_to(&mut err)
+            .expect("an Err is always written");
+        assert_eq!(
+            err,
+            Written {
+                err: Some(WrittenErr {
+                    encoding_id: Some(5),
+                    schema: Some(b"s".to_vec()),
+                    payload: b"broken".to_vec(),
+                }),
+                ..Written::default()
+            }
+        );
+        assert_eq!(
+            QueryAnswer::err(b"x", ReplyMeta::new()).kind(),
+            crate::reply_sink::ReplyKind::Err
+        );
     }
 }
