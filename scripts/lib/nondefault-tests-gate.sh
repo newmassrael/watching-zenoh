@@ -1142,6 +1142,12 @@ tests::group::watched::every_reader_reads_the_members_in_the_order_they_came"
         carries-link-admission,carries-handshake-regions,carries-ext-body-rules,\
         carries-outbound-key-canon|\
 policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it"
+    # Each policy the tokio engine runs one way is that value alone in a build of the pico ABI on
+    # that engine, whatever the build carries and selects; the default build defaults upstream's.
+    "wz-session-core|hook|\
+        fixed-by-engine-tokio,policy-selection,carries-tx-probe,carries-tx-stream-owed,\
+        carries-dial-in-flight,carries-dial-address-reader,carries-query-replies-with-final|\
+policy::tests::a_policy_the_tokio_engine_runs_one_way_is_that_value_alone_in_its_builds"
     # The process's one snapshot of its runtime limits (`process-runtime`): stated before its first
     # machine, refused after, and agreed with by an open (`process_limits::snapshot::`).
     "wz-session-core|hook|process-runtime|process_limits::snapshot::"
