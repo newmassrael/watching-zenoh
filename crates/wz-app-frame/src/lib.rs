@@ -40,6 +40,7 @@
 //! | `segment_chain` | the joining state of those pieces: a transfer per stream, a verdict per piece, the whole message on the piece that completes it | `alloc` |
 //! | `segment_sender` | the writer of those pieces: one message cut under a segment profile | `alloc` |
 //! | `transfer_reassembly` | the joining of one stream's protected segments into storage the caller lends, with no allocation | always |
+//! | `transfer_sender` | one message cut into segments, each protected on one stream and handed out as its own frame, written into an area the caller holds | `alloc` |
 //! | `message_catalog_table` | a deployment's message catalog as static tables, for an image that links it (`wz-app-schema`'s) | always |
 //! | `message_catalog` | a message catalog read (by `wz-app-schema`'s reader) and judged against its profiles, and the senders, receivers and supervision rows made from it | `alloc` |
 //! | `proto_types` | the type tables a linked schema is, whichever reader made them (`wz-app-schema`'s) | `proto` |
@@ -159,3 +160,5 @@ pub mod segment_profile;
 #[cfg(feature = "alloc")]
 pub mod segment_sender;
 pub mod transfer_reassembly;
+#[cfg(feature = "alloc")]
+pub mod transfer_sender;

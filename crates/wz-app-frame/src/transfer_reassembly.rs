@@ -16,8 +16,9 @@
 //! A segment states its transfer's number, the message's total length, where
 //! its chunk starts in the message, and, when the header has one, whether it
 //! is the last ([`Segment`]). Every segment but a transfer's last carries
-//! exactly [`TransferShape::segment_bytes`]; the last carries the rest. So a
-//! segment's offset names its index, the index names one bit of the received
+//! exactly [`TransferShape::segment_bytes`]; the last carries the rest. The
+//! offset is in bytes or counts segments, as the shape's [`OffsetUnit`] says;
+//! either way it names the segment's index, the index names one bit of the received
 //! map, and a duplicate, a gap and the completion are each read from that map
 //! in constant time. A segment cut otherwise is refused ([`Refusal`]): the
 //! cut is the sender's and the receiver's shared contract, not a guess.
@@ -58,6 +59,27 @@
 //! The message lies in the lent storage from the segment that completed it
 //! until the next transfer begins or the stream is reset: [`Reassembler::message`].
 
+/// What a segment's offset counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OffsetUnit {
+    /// Bytes: the offset is where the chunk starts. The default.
+    #[default]
+    Bytes,
+    /// Segments: the offset is the chunk's index, which starts at the index
+    /// times [`TransferShape::segment_bytes`].
+    Segments,
+}
+
+#[cfg(feature = "alloc")]
+impl From<crate::segment_profile::OffsetUnit> for OffsetUnit {
+    fn from(unit: crate::segment_profile::OffsetUnit) -> Self {
+        match unit {
+            crate::segment_profile::OffsetUnit::Bytes => Self::Bytes,
+            crate::segment_profile::OffsetUnit::Segments => Self::Segments,
+        }
+    }
+}
+
 /// How large a transfer may be and how it is cut.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TransferShape {
@@ -65,6 +87,8 @@ pub struct TransferShape {
     pub total_max: usize,
     /// The bytes every segment but a transfer's last carries.
     pub segment_bytes: usize,
+    /// What a segment's offset counts.
+    pub unit: OffsetUnit,
 }
 
 /// Why a shape, or the storage lent for it, is refused.
@@ -129,7 +153,7 @@ pub struct Segment<'a> {
     pub transfer: u64,
     /// The message's whole length.
     pub total: u64,
-    /// Where the chunk starts in the message.
+    /// Where the chunk starts in the message, in the shape's [`OffsetUnit`].
     pub offset: u64,
     /// Whether the header says this is the transfer's last segment; `None`
     /// when the header has no such field.
@@ -474,13 +498,20 @@ impl<'s> Reassembler<'s> {
         if segment.chunk.is_empty() {
             return Err(Refusal::EmptyChunk);
         }
-        let end = segment.offset.checked_add(segment.chunk.len() as u64);
-        if end.is_none_or(|end| end > segment.total) {
+        let offset = match self.shape.unit {
+            OffsetUnit::Bytes => Some(segment.offset),
+            OffsetUnit::Segments => segment.offset.checked_mul(self.shape.segment_bytes as u64),
+        };
+        let end = offset.and_then(|offset| offset.checked_add(segment.chunk.len() as u64));
+        let (Some(offset), Some(end)) = (offset, end) else {
+            return Err(Refusal::PastTotal);
+        };
+        if end > segment.total {
             return Err(Refusal::PastTotal);
         }
         // Both fit a usize now: the total is at most total_max, the offset below it.
         let total = segment.total as usize;
-        let offset = segment.offset as usize;
+        let offset = offset as usize;
         let size = self.shape.segment_bytes;
         if offset % size != 0 {
             return Err(Refusal::Misaligned);
@@ -681,6 +712,7 @@ mod tests {
     const SHAPE: TransferShape = TransferShape {
         total_max: 40,
         segment_bytes: 8,
+        unit: OffsetUnit::Bytes,
     };
     const STORAGE: usize = 41;
     const NO_LIMIT: TransferTimeouts = TransferTimeouts {
@@ -724,6 +756,7 @@ mod tests {
             TransferShape {
                 total_max,
                 segment_bytes,
+                unit: OffsetUnit::Bytes,
             }
             .storage_size()
         };
@@ -1290,5 +1323,39 @@ mod tests {
                 assert_ne!(a.word(), b.word());
             }
         }
+    }
+    /// Under a shape whose offsets count segments, a segment's offset is its
+    /// index. Turned red by an index read as a byte offset, or an index whose
+    /// scaling overflows wrapping onto a place in the message.
+    #[test]
+    fn an_offset_that_counts_segments_is_scaled_by_the_segment_size() {
+        let shape = TransferShape {
+            unit: OffsetUnit::Segments,
+            ..SHAPE
+        };
+        let mut storage = [0u8; STORAGE];
+        let mut r = Reassembler::new(&mut storage, shape, NO_LIMIT).unwrap();
+        let msg = message(20);
+        let msg = &msg[..20];
+        let indexed = |index: usize| Segment {
+            offset: index as u64,
+            ..seg(4, msg, index)
+        };
+        for index in [3u64, u64::MAX, u64::MAX / 8 + 1] {
+            let segment = Segment {
+                offset: index,
+                ..seg(4, msg, 0)
+            };
+            assert_eq!(
+                outcome(&mut r, &segment, 0),
+                Outcome::Refused(Refusal::PastTotal),
+                "index {index}"
+            );
+        }
+        assert_eq!(outcome(&mut r, &indexed(2), 0), Outcome::First);
+        assert_eq!(outcome(&mut r, &indexed(0), 0), Outcome::Continuing);
+        assert_eq!(outcome(&mut r, &indexed(1), 0), Outcome::Closing);
+        assert_eq!(r.message(), Some((4, msg)));
+        assert_eq!(OffsetUnit::default(), OffsetUnit::Bytes);
     }
 }
