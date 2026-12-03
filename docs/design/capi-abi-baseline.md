@@ -291,3 +291,27 @@ headers' to fix, not the rule's to relax.
    of zext's headers names (`Z_EINVAL` and zenoh-pico's other `Z_E*`, `Z_ERR_*`, `_Z_ERR_*`,
    `ZEXT_ERR_*`) must be an integer constant a shipped header defines for that arm: the probe
    evaluates each as an enumerator, as it evaluates macros, and the compiler names those it cannot.
+
+## 10. The re-baseline before the first release
+
+ABI stability begins at the first public release (semantic versioning's 1.0.0). No library of the
+pico C ABI has been distributed yet, so the freeze of section 5 is provisional: before the first
+release the surface is rewritten to its final form once more, and the gate has one path for that.
+
+- `--write --rebase-before-first-release --reason R` rewrites every baseline from the headers,
+  the breaks of a frozen one included, and records
+  `{"revision": N, "reason": R, "rebase": "before first release", "breaks": [...]}` in its
+  `changes`. An addition still needs the revision moved, and a frozen baseline stays frozen.
+- The path is open only while `docs/abi/releases.toml` records no release. That ledger holds one
+  `[[release]]` table per public release, which the release workflow appends, and nothing else;
+  a key other than `release` is a refusal rather than no release. An absent ledger refuses the
+  path as a ledger with a release does.
+- `--check` judges a committed re-baseline by the same ledger: a change recorded as one is
+  accepted while the ledger records no release and refused once it records one, so a rewrite
+  committed before a release and landed after it is caught. A change that names any other
+  `rebase` is no re-baseline and is judged as every other change is.
+
+After the first release, a frozen baseline only grows, by section 4 and the erratum of section 5.
+The selftest drives the path: a frozen break is written and recorded, and refused with a release in
+the ledger, with no ledger, without a reason, and as an addition without a revision move; a
+committed re-baseline is judged by the ledger; the ledger reads its tables and refuses anything else.

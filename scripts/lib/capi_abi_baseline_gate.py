@@ -15,6 +15,9 @@ model.
     --check              compare every arm and target with its baseline, and read each arm's C++
                          linkage (also with no argument)
     --write [--reason R] rewrite the baselines from the headers (an author's act; see below)
+    --write --rebase-before-first-release --reason R
+                         rewrite them with the breaks of a frozen baseline too, only while no
+                         release is recorded (section The re-baseline before the first release)
     --against REV        with --check: judge the committed baselines' own change since REV
                          (default: the merge base with origin/main), so a hand-edited baseline is
                          judged as the headers are
@@ -76,6 +79,18 @@ The change is recorded in the baseline's changes as {"erratum": ERRATUM, "functi
 reason, and "types": [...] when types left with the functions. Any other break of a frozen baseline
 is refused as before.
 
+## The re-baseline before the first release (design section 10)
+
+ABI stability begins at the first public release; a freeze taken before any binary was
+distributed is provisional. Before that release, --write --rebase-before-first-release --reason R
+rewrites the baselines from the headers, breaks of a frozen one included, and records
+{"rebase": "before first release", "breaks": [...]} with the reason in each one's changes; an
+addition still needs the revision moved, and a frozen baseline stays frozen. The path is open only
+while docs/abi/releases.toml, the release ledger the release workflow appends a [[release]] table
+to, records no release; an absent ledger refuses it as one that records a release does, and
+--check judges a committed re-baseline by the same ledger. After the first release a frozen
+baseline only grows, by the rules above.
+
 ## Header rules (design section 9)
 
 --check also holds the shipped headers to four rules, on every arm and target, and fails on each
@@ -114,6 +129,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
+import tempfile
 from collections.abc import Iterable, Iterator
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -124,6 +141,10 @@ import drop_in_header_gate as dig  # noqa: E402  the one list of the extension h
 PICO_INCLUDE = ROOT / "vendor" / "zenoh-pico" / "include"
 EXT_INCLUDE = ROOT / "crates" / "wz-capi-core" / "include"
 BASELINES = ROOT / "docs" / "abi" / "capi-pico"
+# The release ledger: one [[release]] table per public release, appended by the release workflow.
+RELEASES = ROOT / "docs" / "abi" / "releases.toml"
+REBASE_FLAG = "--rebase-before-first-release"
+REBASE = "before first release"
 REVISION_RS = ROOT / "crates" / "wz-capi-pico" / "src" / "revision.rs"
 REVISION_RE = re.compile(r"WZ_CAPI_PICO_ABI_REVISION\s*:\s*u32\s*=\s*(\d+)")
 FORMAT = "wz-capi-abi-baseline"
@@ -1317,10 +1338,50 @@ def erratum_of(breaks: list[str], reason: str | None,
     return names, held, ""
 
 
+def parse_ledger(text: str) -> list[dict]:
+    """The releases a release ledger's text records, oldest first: its [[release]] tables, and
+    nothing else, so a misspelt table is a refusal rather than no release."""
+    where = RELEASES.relative_to(ROOT).as_posix()
+    try:
+        data = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as err:
+        raise Refusal(f"{where} is not TOML: {err}") from err
+    other = sorted(set(data) - {"release"})
+    if other:
+        raise Refusal(f"{where} holds {other[0]}, and only [[release]] tables belong in it")
+    releases = data.get("release", [])
+    if not isinstance(releases, list) or not all(isinstance(r, dict) for r in releases):
+        raise Refusal(f"{where}: release is not an array of tables ([[release]])")
+    return releases
+
+
+def read_ledger() -> list[dict] | None:
+    """The releases docs/abi/releases.toml records; None when it is absent."""
+    return parse_ledger(RELEASES.read_text(encoding="utf-8")) if RELEASES.is_file() else None
+
+
+def rebase_refusals(releases: list[dict] | None, reason: str | None) -> list[str]:
+    """Why a re-baseline before the first release may not be written: the ledger ('releases', None
+    when absent) does not show that no release exists, or no reason names why."""
+    where = RELEASES.relative_to(ROOT).as_posix()
+    out = []
+    if releases is None:
+        out.append(f"{REBASE_FLAG}: {where} is absent, so no release is shown not to exist")
+    elif releases:
+        out.append(f"{REBASE_FLAG}: {where} records {len(releases)} release(s), first "
+                   f"{releases[0].get('version', '?')}: a released ABI is never re-baselined")
+    if not reason:
+        out.append(f"{REBASE_FLAG} needs --reason")
+    return out
+
+
 def judge_write(old: dict | None, facts: dict, rev: int, reason: str | None,
-                prove=None) -> tuple[dict, list[str]]:
+                prove=None, rebase: bool = False,
+                releases: list[dict] | None = None) -> tuple[dict, list[str]]:
     """The baseline --write makes from 'facts' (a probe's), and the refusals that keep it from
-    writing. 'prove' reads the guards of removed functions for an erratum (guard_prover)."""
+    writing. 'prove' reads the guards of removed functions for an erratum (guard_prover). With
+    'rebase' the breaks of a frozen baseline are written too, while 'releases' (the release ledger,
+    None when it is absent) records no release (section The re-baseline before the first release)."""
     if old is None:
         return {"format": FORMAT, "version": FORMAT_VERSION, "revision": rev, "frozen": False,
                 "open_enums": sorted(OPEN_ENUMS), "changes": [], **current(facts)}, []
@@ -1329,7 +1390,9 @@ def judge_write(old: dict | None, facts: dict, rev: int, reason: str | None,
     if adds and rev <= old["revision"]:
         refusals.append(f"{len(adds)} addition(s) but WZ_CAPI_PICO_ABI_REVISION is {rev}, as the "
                         f"baseline records: move it; first: {adds[0]}")
-    if breaks and old.get("frozen"):
+    if rebase:
+        refusals += rebase_refusals(releases, reason)
+    elif breaks and old.get("frozen"):
         erratum, held, why_not = erratum_of(breaks, reason, prove)
         if not erratum:
             refusals.append(f"{len(breaks)} break(s) of a frozen ABI, not an erratum ({why_not}); "
@@ -1341,7 +1404,9 @@ def judge_write(old: dict | None, facts: dict, rev: int, reason: str | None,
     changes = list(old.get("changes", []))
     if old.get("version") != FORMAT_VERSION:
         changes.append({"revision": rev, "reason": NOTATION_CHANGE})
-    if erratum:
+    if rebase and breaks:
+        changes.append({"revision": rev, "reason": reason, "rebase": REBASE, "breaks": breaks})
+    elif erratum:
         change = {"revision": rev, "reason": reason, "erratum": ERRATUM, "functions": erratum}
         if held:
             change["types"] = held
@@ -1353,10 +1418,11 @@ def judge_write(old: dict | None, facts: dict, rev: int, reason: str | None,
 
 
 def judge_history(before: dict | None, after: dict, facts: dict | None = None,
-                  prove=None) -> list[str]:
+                  prove=None, releases: list[dict] | None = None) -> list[str]:
     """A committed baseline's own change, judged as --write judges one. A change of format is
     judged against 'facts', the probe of the headers the baseline is for (Unjudged without it),
-    since only that reading holds both notations; 'prove' reads an erratum's guards."""
+    since only that reading holds both notations; 'prove' reads an erratum's guards, and a change
+    recorded as a re-baseline is judged by 'releases', the release ledger (None when absent)."""
     if before is None:
         return []
     if before.get("frozen") and not after.get("frozen"):
@@ -1366,6 +1432,7 @@ def judge_history(before: dict | None, after: dict, facts: dict | None = None,
     new_changes = after.get("changes", [])[len(before.get("changes", [])):]
     stated = [c for c in new_changes if c.get("reason") != NOTATION_CHANGE]
     reason = stated[-1].get("reason") if stated else None
+    rebase = any(c.get("rebase") == REBASE for c in stated)
     if after.get("version") == before.get("version"):
         read = {**current(after), NOTATION_1: current(after)}
     elif after.get("version") != FORMAT_VERSION:
@@ -1381,7 +1448,7 @@ def judge_history(before: dict | None, after: dict, facts: dict | None = None,
         return [f"rewritten in format {FORMAT_VERSION} without {NOTATION_CHANGE!r} in its changes"]
     else:
         read = facts
-    return judge_write(before, read, after.get("revision", 0), reason, prove)[1]
+    return judge_write(before, read, after.get("revision", 0), reason, prove, rebase, releases)[1]
 
 
 def committed(path: pathlib.Path, rev: str) -> dict | None:
@@ -1456,6 +1523,7 @@ def cmd_check(against: str | None) -> int:
     why_not = compiler()
     since = against or merge_base()
     no_arms = interpreter()
+    releases = read_ledger()
     if REQUIRED and (why_not or no_arms):
         raise Refusal(f"required (WZ_C0_REQUIRE or WZ_KCONFIG_REQUIRE set) but {no_arms or why_not}")
     if no_arms:
@@ -1487,7 +1555,7 @@ def cmd_check(against: str | None) -> int:
                              for r in judge_history(committed(path, since), base,
                                                     facts.get((arm, target)),
                                                     guard_prover(spec["headers"][target], target,
-                                                                 why_not))]
+                                                                 why_not), releases)]
             except Unjudged as err:
                 deferred.append(f"{arm} on {target}: its change since {since[:10]} is not "
                                 f"judged: {err}")
@@ -1560,8 +1628,9 @@ def cmd_freeze() -> int:
     return 0
 
 
-def cmd_write(reason: str | None) -> int:
+def cmd_write(reason: str | None, rebase: bool = False) -> int:
     rev = revision()
+    releases = read_ledger() if rebase else None
     BASELINES.mkdir(parents=True, exist_ok=True)
     refusals, written = [], 0
     why_not = compiler()
@@ -1578,7 +1647,8 @@ def cmd_write(reason: str | None) -> int:
             continue
         path = baseline_path(arm, target)
         doc, why = judge_write(load(path), facts[(arm, target)], rev, reason,
-                               guard_prover(spec["headers"][target], target, None))
+                               guard_prover(spec["headers"][target], target, None), rebase,
+                               releases)
         if why:
             refusals += [f"{path.name}: {w}" for w in why]
             continue
@@ -1980,6 +2050,41 @@ def cmd_selftest() -> int:
     expect("a member appended to a plain struct is a break", refused(plain))
     expect("a break with a reason before the freeze is accepted", not refused(plain, reason="fixture"))
     expect("a break of a frozen ABI is refused with a reason", refused(plain, reason="fixture", frozen=True))
+    plain_facts, frozen_base, released = selftest_facts(plain), dict(base, frozen=True), [{"version": "1.0.0"}]
+    plain_breaks = classify(base, current(plain_facts), set(base["open_enums"]))[1]
+    rebased, why = judge_write(frozen_base, plain_facts, 2, "fixture", rebase=True, releases=[])
+    expect("a frozen break is re-baselined before the first release, recorded so, still frozen",
+           not why and plain_breaks and rebased["frozen"] and current(rebased) == current(plain_facts)
+           and rebased["changes"] == [{"revision": 2, "reason": "fixture", "rebase": REBASE,
+                                       "breaks": plain_breaks}])
+    expect("a re-baseline is refused once the ledger records a release",
+           bool(judge_write(frozen_base, plain_facts, 2, "fixture", rebase=True, releases=released)[1]))
+    expect("a re-baseline is refused when the ledger is absent",
+           bool(judge_write(frozen_base, plain_facts, 2, "fixture", rebase=True, releases=None)[1]))
+    expect("a re-baseline without a reason is refused",
+           bool(judge_write(frozen_base, plain_facts, 2, None, rebase=True, releases=[])[1]))
+    expect("a re-baseline still holds an addition to a revision move",
+           bool(judge_write(frozen_base, selftest_facts(added), 1, "fixture", rebase=True,
+                            releases=[])[1]))
+    other_rebase = dict(rebased, changes=[dict(rebased["changes"][0], rebase="after release")])
+    expect("a committed re-baseline is judged by the ledger, and only one so named is one",
+           judge_history(frozen_base, rebased, releases=[]) == []
+           and judge_history(frozen_base, rebased, releases=released) != []
+           and judge_history(frozen_base, rebased) != []
+           and judge_history(frozen_base, other_rebase, releases=[]) != [])
+
+    def ledger_refused(text: str) -> bool:
+        try:
+            parse_ledger(text)
+        except Refusal:
+            return True
+        return False
+
+    expect("the release ledger reads its [[release]] tables and refuses anything else",
+           parse_ledger("# no release yet\n") == []
+           and parse_ledger('[[release]]\nversion = "1.0.0"\n') == [{"version": "1.0.0"}]
+           and ledger_refused('releases = []\n') and ledger_refused('release = "1.0.0"\n')
+           and ledger_refused('[[release]\n'))
     expect("a changed prototype is a break",
            refused(swap("z_plain_t out);", "z_plain_t *out);")))
     gone = swap("int z_take(const z_sized_t *in, z_plain_t out);", "")
@@ -2042,7 +2147,8 @@ def main(argv: list[str]) -> int:
         if args == ["--freeze"]:
             return cmd_freeze()
         if args[0] == "--write":
-            return cmd_write(args[args.index("--reason") + 1] if "--reason" in args else None)
+            return cmd_write(args[args.index("--reason") + 1] if "--reason" in args else None,
+                             REBASE_FLAG in args)
         if args[0] == "--selftest":
             return cmd_selftest()
     except Refusal as err:
