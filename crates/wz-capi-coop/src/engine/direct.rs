@@ -1139,6 +1139,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> RecordHand for Di
     }
 }
 
+// A group's step walks its reads into the one hand of every face's reads, by the face's walk, and
+// tells the departures its end judges to the hand as a sink.
+#[cfg(feature = "group")]
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> super::group::StepReader
+    for DirectSink<'_, L, C>
+{
+    fn walk<X: FaceRx>(&mut self, reads: &mut X, now_ms: u64) {
+        let taken = super::group::walk_reads(reads, now_ms, self);
+        #[cfg(test)]
+        self.engine
+            .takes
+            .group_walk_units
+            .fetch_add(taken, Ordering::Relaxed);
+        #[cfg(not(test))]
+        let _ = taken;
+    }
+
+    fn end(&mut self, end: &mut dyn FnMut(&mut dyn wz_session_core::driver_loop::EventSink)) {
+        end(&mut HandSink::new(self));
+    }
+}
+
 /// A group's pump in its row, whose slot a read that waits in the group's receive holds, stepped
 /// by the read's engine ([`super::group::read_awaited`]).
 #[cfg(feature = "group")]
@@ -5464,7 +5486,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             records,
         } = pump.lend();
         let mut hand = DirectSink::group(self, records, notes);
-        let ended = step.run(&mut HandSink::new(&mut hand), router, most, now_us, held);
+        let ended = step.run(&mut hand, router, most, now_us, held);
         #[cfg(feature = "threads")]
         hand.let_go();
         hand.end_records();

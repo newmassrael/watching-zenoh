@@ -1492,10 +1492,12 @@ same order.
    session is open from its join); `walk_datagram` reads nothing (a group's reads take each datagram
    from its socket with its source, and none is lent from outside). `StepReads::settle` ends the
    step.
-3. The engine: `GroupPlace::step` begins the step, walks its reads with the hand it is handed
-   (`FaceRead::walk`, `ReadInput::Resume`) and settles it; `GroupPlace::stop` is the stop of
-   `GroupPump::leave`, which reads nothing. `CoopEngine::step_group` hands `DirectSink` itself:
-   `HandSink` leaves the engine's step.
+3. The engine: `GroupPlace::step` begins the step, has the reader it is handed walk its reads
+   (`StepReader::walk`) and settle it (`StepReader::end`). `CoopEngine::step_group` hands
+   `DirectSink` itself: it walks the reads into itself (`FaceRead::walk`, `ReadInput::Resume`) and
+   is handed the settle's departures through `HandSink`, the one place that adapter stays, since
+   what the settle tells is an event and not a record. `GroupPump::leave` hands `Unread`, which
+   walks nothing: a leave's step ends at `begin`.
 
 **Acceptance.**
 

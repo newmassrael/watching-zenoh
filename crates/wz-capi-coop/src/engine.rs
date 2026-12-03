@@ -2137,6 +2137,10 @@ pub(crate) struct Takes {
     /// look at the group and a step of its session where it runs (`direct`).
     #[cfg(all(not(wz_round), feature = "group"))]
     pub(crate) group_row_turns: core::sync::atomic::AtomicUsize,
+    /// The units the walks of a group's steps took, each a datagram of a member the face's walk
+    /// read through the group's reads (`direct`).
+    #[cfg(all(not(wz_round), feature = "group"))]
+    pub(crate) group_walk_units: core::sync::atomic::AtomicUsize,
     /// The looks at a face's life a turn made after its step, each where the step moved the link
     /// (its session established, its pump ended) or the life's time came (`direct`).
     #[cfg(not(wz_round))]

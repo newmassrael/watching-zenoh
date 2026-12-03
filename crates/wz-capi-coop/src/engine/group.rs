@@ -91,6 +91,7 @@ use {
     wz_session_core::chain_staging::ChainStaging,
     wz_session_core::driver_loop::EventSink,
     wz_session_core::due_word::DueLend,
+    wz_session_core::face_read::{FaceRead, FaceRx, ReadInput, RecordHand},
     wz_session_core::group_step::{GroupHost, StepInput, StepParts},
     wz_session_core::multicast_rx::GroupResume,
     wz_session_core::multicast_stats::MulticastStatsRecorder,
@@ -3143,18 +3144,21 @@ impl<T: GroupTransport> GroupPlace<T> {
     /// buffers back to the session's chains at once. Each step bounds a message by the group's
     /// `transport/link/rx/max_message_size`, as a link's receive bounds it at each fragment. What
     /// the step sends of its own leaves through `host` (`SendsHost`), which is told once those
-    /// sends are made, before anything the step reads is handed out.
-    fn step<C: ClockSource + 'static, const SLOTS: usize, const CAP: usize, S, P, H>(
+    /// sends are made, before anything the step reads is handed out. The step's reads are handed
+    /// to `reader` as a face's receive, which it walks as a face's reads are walked, then the step
+    /// is ended with its departures told the sink `reader` hands.
+    fn step<C: ClockSource + 'static, const SLOTS: usize, const CAP: usize, S, P, H, D>(
         &mut self,
         turn: GroupTurn<'_, C>,
         host: &mut H,
         reasm: &mut ReassemblyDispatcher<SLOTS, CAP, S, P>,
-        events: &mut dyn EventSink,
+        reader: &mut D,
     ) -> Option<MulticastOutcome>
     where
         S: ChainStaging<SLOTS, CAP>,
         P: ChainPeers<Peer = PeerKey>,
         H: for<'l> GroupHost<StepLink<'l, T>>,
+        D: StepReader + ?Sized,
     {
         let Self { table, run } = self;
         let Some(run) = run.as_mut() else {
@@ -3190,26 +3194,69 @@ impl<T: GroupTransport> GroupPlace<T> {
         );
         #[cfg(feature = "resource-snapshot")]
         let stats = &tapped;
-        let outcome = run.step.step(
-            StepInput {
-                params: &run.params,
-                now_ms: turn.clock.ms_at(turn.now_us),
-                most: turn.most,
-                stop: turn.stop.get(),
-            },
-            StepParts {
-                table: &mut dispatcher,
-                link: &mut StepLink(&mut run.transport),
-                host,
-                chains: &mut *reasm,
-            },
-            events,
-            stats,
-        );
+        let now_ms = turn.clock.ms_at(turn.now_us);
+        let input = StepInput {
+            params: &run.params,
+            now_ms,
+            most: turn.most,
+            stop: turn.stop.get(),
+        };
+        let mut link = StepLink(&mut run.transport);
+        let mut parts = StepParts {
+            table: &mut dispatcher,
+            link: &mut link,
+            host,
+            chains: &mut *reasm,
+        };
+        let outcome = match run.step.begin(input, &mut parts, stats) {
+            Ok(begun) => {
+                let mut reads = run.step.reads(begun, turn.most, parts, stats);
+                reader.walk(&mut reads, now_ms);
+                reader.end(&mut |events| reads.settle(events));
+                None
+            }
+            Err(outcome) => Some(outcome),
+        };
         if outcome.is_some() {
             reasm.abort_every();
         }
         outcome
+    }
+}
+
+/// What a begun step of a group's session hands its reads to (`GroupPlace::step`): the read's
+/// hand, which walks them as a face's reads are walked, or nothing, for the stop of
+/// `GroupPump::leave`, whose step reads nothing.
+#[cfg(not(wz_round))]
+pub(super) trait StepReader {
+    /// Walk `reads`, the step's reads as a face's receive, at the step's reading `now_ms`.
+    fn walk<X: FaceRx>(&mut self, reads: &mut X, now_ms: u64);
+
+    /// Hand `end` the sink the step's end tells the departures it judges.
+    fn end(&mut self, end: &mut dyn FnMut(&mut dyn EventSink));
+}
+
+/// Walk `reads`, a begun step's reads as a face's receive, at the step's reading `now_ms`, into
+/// `hand` by the walk every face's reads are walked by: the step's bookkeeping lies before and
+/// after its reads, so they are walked on, not served. The units the walk took.
+#[cfg(not(wz_round))]
+pub(super) fn walk_reads<X: FaceRx, H: RecordHand>(
+    reads: &mut X,
+    now_ms: u64,
+    hand: &mut H,
+) -> usize {
+    let mut read = FaceRead::over(reads);
+    read.walk(ReadInput::Resume, now_ms, hand);
+    read.taken()
+}
+
+// A stopped step reads nothing and judges nothing: it is begun alone.
+#[cfg(not(wz_round))]
+impl StepReader for wz_session_core::driver_loop::Unread {
+    fn walk<X: FaceRx>(&mut self, _reads: &mut X, _now_ms: u64) {}
+
+    fn end(&mut self, end: &mut dyn FnMut(&mut dyn EventSink)) {
+        end(self);
     }
 }
 
@@ -3300,17 +3347,18 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static>
     GroupStep<'_, K, C, G>
 {
     /// One step of the group's session at the read's reading `now_us` of the session's clock,
-    /// reading up to `most` of the group's datagrams, each event it yields handed to `events` as
-    /// it is read, so each datagram's records are handed out before the next is received. The
+    /// reading up to `most` of the group's datagrams, walked by `reader` as a face's reads are
+    /// walked (`StepReader`), so each datagram's records are handed out before the next is
+    /// received. The
     /// group's mark of input (`GroupFace::took_input`) is left where the reads ended on `most`,
     /// the socket then maybe holding more, and cleared where they ended on a receive that found
     /// none. Whether the session ended at this step, its end left for the session to read. The
     /// members' chains are staged in `reasm`, the Router of the group's face. The step's own sends
     /// leave through `held`, the hold of the group's row's send place the read took for them,
     /// let go of once they are made; with none, through a try of that place.
-    pub(super) fn run<H: HeldRow<K, C, G>>(
+    pub(super) fn run<H: HeldRow<K, C, G>, D: StepReader + ?Sized>(
         self,
-        events: &mut dyn EventSink,
+        reader: &mut D,
         reasm: &mut SessionReassembly,
         most: core::num::NonZeroUsize,
         now_us: u64,
@@ -3331,7 +3379,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static>
             GroupTurn::of(runtime, clock, reads, most, now_us),
             &mut host,
             reasm,
-            events,
+            reader,
         );
         let Some(outcome) = outcome else {
             reads.shared.host().took.set(place.read_to_bound());
@@ -4698,6 +4746,42 @@ mod place_tests {
         fn event(&mut self, _event: IterationEvent<'_, '_>) {}
     }
 
+    /// The hand a step's reads are walked into over a sink of events: what the walk reads handed
+    /// to the sink, which answers whether it takes another.
+    struct SinkHand<'e>(&'e mut dyn EventSink);
+
+    impl RecordHand for SinkHand<'_> {
+        fn record(&mut self, record: wz_session_core::driver_loop::InPlaceRecord<'_, '_>) {
+            self.0.record(record);
+        }
+
+        fn event(&mut self, event: IterationEvent<'_, '_>) {
+            self.0.event(event);
+        }
+
+        fn fragment(&mut self, fragment: wz_session_core::driver_loop::InPlaceFragment<'_>) {
+            self.0.fragment(fragment);
+        }
+
+        fn end_records(&mut self) {
+            self.0.end_records();
+        }
+
+        fn takes_another(&mut self) -> bool {
+            self.0.takes_another()
+        }
+    }
+
+    impl StepReader for SinkHand<'_> {
+        fn walk<X: FaceRx>(&mut self, reads: &mut X, now_ms: u64) {
+            walk_reads(reads, now_ms, self);
+        }
+
+        fn end(&mut self, end: &mut dyn FnMut(&mut dyn EventSink)) {
+            end(&mut *self.0);
+        }
+    }
+
     /// A group whose beacon is due a second after the last.
     fn params() -> MulticastParams {
         MulticastParams {
@@ -5135,7 +5219,7 @@ mod place_tests {
                 },
                 &mut Beacon,
                 &mut *self.router.borrow_mut(),
-                events,
+                &mut SinkHand(events),
             )
         }
 

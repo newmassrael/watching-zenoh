@@ -3770,6 +3770,22 @@ mod in_place {
         );
     }
 
+    /// A group's reads are walked by the walk every face's reads are walked by (`FaceRead::walk`,
+    /// through `StepReads`): each of a member's datagrams a read reads is a unit that walk took.
+    /// CONTROL: every frame's sample is delivered (`over_member_samples`). Turned red by a group's
+    /// step that reads its datagrams by a loop of its own (`GroupStep::step` called from
+    /// `GroupPlace::step`), which the walk's count does not see (`Takes::group_walk_units` at none).
+    #[cfg(not(wz_round))]
+    #[test]
+    fn a_groups_reads_are_walked_by_the_faces_walk() {
+        use std::sync::atomic::Ordering::SeqCst;
+        assert_eq!(
+            over_member_samples(|takes| takes.group_walk_units.load(SeqCst)),
+            4,
+            "each read's one datagram a unit of the face's walk"
+        );
+    }
+
     /// A member's datagrams of one sample each, `FRAMES` of them after the member's first, read by
     /// the program's reads: the change `count` reads off the session's counts across them. CONTROL:
     /// every frame's sample is delivered.
