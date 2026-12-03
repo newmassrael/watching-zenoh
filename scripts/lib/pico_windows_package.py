@@ -275,39 +275,38 @@ SIZE_CASES = (
 # The DLL a release ships, of each width, held against zenoh-pico by its row of
 # `deploy/pico_host_ceiling.json`: the case -> its width.
 CEILING_CASES = {f"pico-release-windows-{arch}": arch for arch in ARCHES}
-# The release DLL's like-for-like twin: zenoh-pico's preset with the four switches of zenoh-pico's
-# the release turns on (the peer role, the advanced plane, the unstable API and connectivity), and
-# nothing zenoh-pico has no switch of, so the reference derived from its features is the release
-# DLL's and the two texts carry the same work. Its row is the like-for-like verdict
-# (docs/upstream-parity.md D9; the owner's delegated ruling of 2026-11-28, form (a),
+# The release DLL's like-for-like twin: zenoh-pico's preset with every switch of zenoh-pico's the
+# release turns on (the peer role, the advanced plane, the unstable API, connectivity and the admin
+# space), and nothing zenoh-pico has no switch of, so the reference derived from its features is the
+# release DLL's and the two texts carry the same work. One reference serves every row because a
+# feature that turns a switch of zenoh-pico's on is on in the twin and never held apart: the twin
+# and each row over it then ask zenoh-pico for one set of switches. Its row is the like-for-like
+# verdict (docs/upstream-parity.md D9; the owner's delegated ruling of 2026-11-28, form (a),
 # docs/c-abi-migration/api-size.md section 4.1).
 LIKE_PROFILE = "host-peer"
 # The features the release DLL has over `LIKE_PROFILE`, as both profiles resolve, in two lists, each
 # feature held apart by a row of the twin and that feature alone, as capability_cost_gate.py pairs
 # a capability with the build without it: wz's own doors (`zext_*`), each to a size budget the
-# owner approves, and wz's own behaviours of every session, which zenoh-pico's switches leave out
-# and the release keeps, each to a ratchet only. `--size-features` holds the release's features to
-# the two lists, so a feature the release gains without its rows is a finding where they are read.
+# owner approves, and the behaviours of wz's own the release turns on, each to a ratchet only:
+# those that change nothing a session does until the program states a config, an endpoint or a
+# policy that asks for them (owner, 2026-12-03; the others stay off in the release, and
+# docs/release-proof-pico-windows.md section 9.1 gives the reason for each). `--size-features`
+# holds the release's features to the two lists, so a feature the release gains without its rows
+# is a finding where they are read.
 RELEASE_DOORS = (
-    "admin-space", "app-transport", "callbacks-refused", "clock-source", "config-document",
-    "config-drive", "config-policy", "conformance-digest", "declarations-synced-event",
-    "device-requires", "e2e-receiver", "e2e-sender", "e2e-sender-demux", "e2e-supervision",
-    "encoding-parts", "event-ring", "get-to-peer", "instance-key", "key-set-closed",
-    "link-event-cause", "link-settings", "locality-check", "message-catalog", "message-payload",
-    "object-pool", "object-pool-region", "placed-channels", "proto-text", "publication-options",
-    "publisher-settings", "redeclare", "remote-declaration-watch", "replay-cache",
-    "resource-snapshot", "segment-sender", "session-memory", "session-step", "shared-key-ids",
-    "supervision", "switch-doors", "time-base", "tls-mbedtls", "token-state",
+    "app-transport", "callbacks-refused", "clock-source", "config-document", "config-drive",
+    "config-policy", "conformance-digest", "declarations-synced-event", "device-requires",
+    "e2e-receiver", "e2e-sender", "e2e-sender-demux", "e2e-supervision", "encoding-parts",
+    "event-ring", "get-options", "get-to-peer", "instance-key", "key-set-closed",
+    "link-event-cause", "link-facts", "link-peer", "link-settings", "locality-check",
+    "message-catalog", "message-payload", "object-pool", "object-pool-region", "open-declared",
+    "placed-channels", "proto-text", "publication-options", "publisher-settings", "redeclare",
+    "remote-declaration-watch", "replay-cache", "resource-snapshot", "segment-sender",
+    "session-memory", "session-step", "shared-key-ids", "supervision", "switch-doors", "time-base",
+    "tls-mbedtls", "token-state",
 )
 RELEASE_BEHAVIOURS = (
-    "accept-cookie", "advanced-node-clock", "advanced-source-retention", "advanced-time-grammar",
-    "advanced-miss-self-retract", "config-limits",
-    "dial-address-reader", "dial-in-flight", "ext-body-rules", "face-send-places",
-    "handshake-regions", "interest-answer", "interest-future", "link-admission", "local-queryable",
-    "local-subscriber", "multicast-declarations", "multicast-locator-keys",
-    "multicast-send-hold", "outbound-key-canon", "query-replies-with-final", "scout-group-socket",
-    "scout-rx-verdicts", "scouting-ext-read-past",
-    "tx-expiry-run", "tx-fragment-credit", "tx-held-wait", "tx-probe", "tx-stream-owed", "udp-listen",
+    "config-limits", "multicast-locator-keys", "tx-expiry-run", "udp-listen",
 )
 # Every feature held apart over the twin, the doors first.
 HELD_APART = RELEASE_DOORS + RELEASE_BEHAVIOURS
@@ -3191,7 +3190,7 @@ def selftest() -> int:
            and len(set(HELD_APART)) == len(HELD_APART) == len(RELEASE_DOORS) + len(RELEASE_BEHAVIOURS))
     # A behaviour's row starts unfilled: well formed, and its first reading fails with the
     # ratchet row to paste, which states no door's bytes and no budget.
-    behaviour_case = "pico-api-windows-x64-with-tx-probe"
+    behaviour_case = "pico-api-windows-x64-with-tx-expiry-run"
     unfilled_behaviour = {"target": ceiling.TARGET_RATCHET, "ratio_at_most": None}
     behaviour_found, _ = ceiling.grade_ceiling(
         behaviour_case, unfilled_behaviour,
@@ -3275,7 +3274,7 @@ def selftest() -> int:
            len(FEATURE_CASES) == len(ARCHES) * (1 + len(HELD_APART))
            and FEATURE_CASES["pico-api-windows-x86"] == ("x86", None)
            and FEATURE_CASES["pico-api-windows-x64-with-replay-cache"] == ("x64", "replay-cache")
-           and FEATURE_CASES["pico-api-windows-x64-with-accept-cookie"] == ("x64", "accept-cookie")
+           and FEATURE_CASES["pico-api-windows-x64-with-udp-listen"] == ("x64", "udp-listen")
            and not set(FEATURE_CASES) & set(CEILING_CASES))
     like = ["os-host", "link-udp", "peer"]
     builds = feature_builds("x86", like)
