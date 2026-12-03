@@ -997,6 +997,45 @@ fn a_gap_asks_the_cache_and_the_get_ends_with_the_last_leg() {
     drop(subscriber);
 }
 
+/// Each contract's gets carry the parameters in its upstream's text: zenoh-pico's open with the
+/// flag, which the host writes and the get then does not append again, and write the history's age
+/// as `%.17f` of its milliseconds in seconds; zenoh's have the get append the flag after them and
+/// write the age as the seconds it is. Turned red by a zenoh-pico get with the flag last or twice,
+/// by its age in zenoh's text, or by zenoh's gets in zenoh-pico's.
+#[test]
+fn a_zenoh_pico_get_writes_anyke_first_and_the_age_as_printf_does() {
+    for (contract, history, recovery) in [
+        (
+            AdvancedContract::ZenohPico,
+            "_anyke;_max=4;_time=[now(-0.10000000000000001s)..]",
+            "_anyke;_sn=1..",
+        ),
+        (
+            AdvancedContract::Zenoh,
+            "_max=4;_time=[now(-0.1s)..];_anyke",
+            "_sn=1..;_anyke",
+        ),
+    ] {
+        let script = Script::new(1);
+        let options = AdvancedSubscriberOptions::new()
+            .with_recovery(RecoveryConfig::new())
+            .with_history(HistoryConfig::new().max_samples(4).max_age(0.1))
+            .with_get_locality(Locality::SessionLocal)
+            .with_contract(contract);
+        let (subscriber, delivered, _misses) = recording(&script, options);
+        script.end_leg(0, 0);
+        let mut callback = script.callback(0);
+        callback(&sample(0, 10));
+        callback(&sample(3, 13));
+        assert_eq!(*delivered.lock().unwrap(), [10], "{contract:?}: sn 3 waits");
+        let gets = script.gets.lock().unwrap();
+        let sent: Vec<&str> = gets.iter().map(|get| get.parameters.as_str()).collect();
+        assert_eq!(sent, [history, recovery], "{contract:?}");
+        drop(gets);
+        drop(subscriber);
+    }
+}
+
 /// A reply keyed outside the subscription is refused here, though `_anyke` invited it.
 #[test]
 fn a_reply_outside_the_subscription_is_dropped() {
@@ -1672,14 +1711,14 @@ fn a_subscriber_of_jobs_per_source_starts_one_for_each_source_a_live_sample_meet
     }
     assert!(script.tick(0), "the job goes on");
     assert_eq!(script.get_count(), 1);
-    assert_eq!(script.gets.lock().unwrap()[0].parameters, "_sn=2..;_anyke");
+    assert_eq!(script.gets.lock().unwrap()[0].parameters, "_anyke;_sn=2..");
     assert!(script.tick(0));
     assert_eq!(script.get_count(), 1, "not while the source's get is out");
     script.reply(0, 0, &reply(2, 12));
     script.end_leg(0, 0);
     assert_eq!(*delivered.lock().unwrap(), [10, 11, 12]);
     assert!(script.tick(0));
-    assert_eq!(script.gets.lock().unwrap()[1].parameters, "_sn=3..;_anyke");
+    assert_eq!(script.gets.lock().unwrap()[1].parameters, "_anyke;_sn=3..");
 
     let mut other = sample(0, 20);
     other.source_info = Some(SourceInfo::new(&[0x03], 9, 0));
@@ -1729,7 +1768,7 @@ fn a_source_met_while_the_history_is_out_has_its_job_once_it_is_in() {
         "its job, at the end"
     );
     assert!(script.tick(0));
-    assert_eq!(script.gets.lock().unwrap()[1].parameters, "_sn=3..;_anyke");
+    assert_eq!(script.gets.lock().unwrap()[1].parameters, "_anyke;_sn=3..");
 }
 
 /// Under zenoh's contract a source first met by a live sample while the history get is out has
@@ -1829,7 +1868,7 @@ fn a_source_met_by_its_token_has_its_job_and_asks_from_no_number() {
     script.end_leg(1, 0);
     assert!(script.tick(0));
     assert_eq!(script.get_count(), 3);
-    assert_eq!(script.gets.lock().unwrap()[2].parameters, "_sn=..;_anyke");
+    assert_eq!(script.gets.lock().unwrap()[2].parameters, "_anyke;_sn=..");
 }
 
 /// A subscriber of one job for each source on an engine that runs none stands, and its sources
@@ -2924,7 +2963,11 @@ fn a_history_gets_parameters_are_lent_and_take_no_memory() {
     let shared = shared_on(&script, &delivered);
 
     let before = allocations();
-    let parameters = super::GetParameters::history(Some(4), Some(Duration::from_millis(1_500)));
+    let parameters = super::GetParameters::history(
+        AdvancedContract::Zenoh,
+        Some(4),
+        Some(Duration::from_millis(1_500)),
+    );
     let opts = super::get_options(shared, &parameters);
     let parts = opts.query_parts();
     let lent = (
@@ -2995,7 +3038,7 @@ fn every_get_is_asked_on_the_key_its_data_names() {
     let script = Script::new(1);
     let delivered = Arc::new(Mutex::new(Vec::new()));
     let shared = shared_on(&script, &delivered);
-    let parameters = super::GetParameters::history(Some(2), None);
+    let parameters = super::GetParameters::history(AdvancedContract::Zenoh, Some(2), None);
     for on in [
         super::GetOn::History,
         super::GetOn::Source(&[0x02], 7),
@@ -3051,7 +3094,7 @@ fn a_history_get_whose_key_does_not_fit_ends_at_once() {
     super::ask(
         shared,
         super::GetOn::History,
-        &super::GetParameters::history(None, None),
+        &super::GetParameters::history(AdvancedContract::Zenoh, None, None),
         super::Finish::History,
     );
 

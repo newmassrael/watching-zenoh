@@ -13,6 +13,9 @@
 use core::time::Duration;
 
 #[cfg(feature = "advanced-recovery")]
+use crate::advanced_contract::AdvancedContract;
+
+#[cfg(feature = "advanced-recovery")]
 #[cfg(feature = "advanced-recovery")]
 use super::HashSet;
 #[cfg(feature = "advanced-recovery")]
@@ -176,7 +179,11 @@ impl SampleView for RecoveredView<'_> {
 /// samples on a `z_advanced_pub` oracle.
 #[cfg(feature = "advanced-history")]
 pub fn history_selector(sample_depth: Option<usize>, max_age: Option<Duration>) -> String {
-    let stated = GetParameters::history(sample_depth, max_age);
+    let stated = GetParameters::history(
+        crate::advanced_contract::AdvancedContract::Zenoh,
+        sample_depth,
+        max_age,
+    );
     let flag = core::str::from_utf8(wz_session_core::selector_params::anyke_suffix(
         stated.as_bytes(),
     ))
@@ -186,19 +193,23 @@ pub fn history_selector(sample_depth: Option<usize>, max_age: Option<Duration>) 
     selector
 }
 
-/// The most bytes the parameters of a get take as [`GetParameters`] writes them: `_max=` and a
-/// `usize`, the separator, and `_time=[now(-`, the seconds of a `Duration` with the nine digits
-/// of its fraction, and `s)..]`, which is more than a `_sn` range of two `u32`s takes. The flag
-/// is not among them: the get writes it after them.
+/// The most bytes the parameters of a get take as [`GetParameters`] writes them: the flag and the
+/// separator zenoh-pico's text opens with, `_max=` and a `usize`, the separator, and
+/// `_time=[now(-`, the longer of the two ages, and `s)..]`, which is more than a `_sn` range of
+/// two `u32`s takes.
 #[cfg(feature = "advanced-recovery")]
-const GET_PARAMETERS_BYTES: usize = "_max=".len()
+const GET_PARAMETERS_BYTES: usize = wz_session_core::selector_params::ANYKE_PARAM.len()
+    + 1
+    + "_max=".len()
     + U64_DIGITS
     + 1
     + "_time=[now(-".len()
-    + U64_DIGITS
-    + ".".len()
-    + 9
+    + crate::pico_time_range::AGE_SECONDS_BYTES
     + "s)..]".len();
+
+// zenoh-pico's age, seventeen places, is the longer: zenoh's is a `Duration`'s seconds and nine.
+#[cfg(feature = "advanced-recovery")]
+const _: () = assert!(crate::pico_time_range::AGE_SECONDS_BYTES >= U64_DIGITS + 1 + 9);
 
 /// The most digits a `u64` takes in decimal.
 #[cfg(feature = "advanced-recovery")]
@@ -248,36 +259,60 @@ fn seconds_text(age: Duration) -> wz_session_core::text_out::FixedText<{ U64_DIG
     text
 }
 
-/// The selector parameters of one get the subscriber asks, written where the caller keeps them
-/// and lent to the get for the call, so asking it takes no memory. The reply-keyexpr-any flag the
-/// subscriber's gets carry is not written here: the get writes it after them
-/// (`QueryOptionsOf::with_parameters_lent_anyke`).
+/// The selector parameters of one get the subscriber asks, in the text of its contract, written
+/// where the caller keeps them and lent to the get for the call, so asking it takes no memory.
+/// Every get of the subscriber carries the reply-keyexpr-any flag, which the two upstreams place
+/// apart: zenoh-pico writes it first (`vendor/zenoh-pico/src/api/advanced_subscriber.c` @
+/// `// Allow responses for any key expression`), and so it is written here; zenoh's get appends
+/// it after the parameters (`accept_replies`), and so the get writes it
+/// (`QueryOptionsOf::with_parameters_lent_anyke`) where [`Self::carries_anyke`] says it is not
+/// here.
 #[cfg(feature = "advanced-recovery")]
 pub struct GetParameters {
     bytes: [u8; GET_PARAMETERS_BYTES],
     len: usize,
+    anyke: bool,
 }
 
 #[cfg(feature = "advanced-recovery")]
 impl GetParameters {
     /// The startup or a late publisher's history get: at most `sample_depth` samples of each
-    /// source, none older than `max_age`.
+    /// source, none older than `max_age`. Under zenoh-pico's contract a bound of zero is no bound,
+    /// as zenoh-pico writes neither part for one, and the age is its whole milliseconds in
+    /// zenoh-pico's text ([`crate::pico_time_range::age_seconds_text`]).
     #[cfg(feature = "advanced-history")]
-    pub fn history(sample_depth: Option<usize>, max_age: Option<Duration>) -> Self {
-        let mut parameters = Self::none();
+    pub fn history(
+        contract: AdvancedContract,
+        sample_depth: Option<usize>,
+        max_age: Option<Duration>,
+    ) -> Self {
+        let mut parameters = Self::none(contract);
+        let sample_depth = match contract {
+            AdvancedContract::Zenoh => sample_depth,
+            AdvancedContract::ZenohPico => sample_depth.filter(|&max| max > 0),
+        };
         if let Some(max) = sample_depth {
             let max = digits(u64::try_from(max).unwrap_or(u64::MAX));
             parameters.push(&["_max=", max.prefix()]);
         }
-        if let Some(age) = max_age {
+        match (contract, max_age) {
+            (_, None) => {}
             // Upstream's `TimeExpr` Display writes a zero offset as `now()`, not `now(-0s)`
             // (zenoh-util/src/time_range.rs:333-339); both parse to the same instant, and the
             // selector is what a foreign peer logs and a diff compares.
-            if age.is_zero() {
+            (AdvancedContract::Zenoh, Some(age)) if age.is_zero() => {
                 parameters.push(&["_time=[now()..]"]);
-            } else {
+            }
+            (AdvancedContract::Zenoh, Some(age)) => {
                 let seconds = seconds_text(age);
                 parameters.push(&["_time=[now(-", seconds.prefix(), "s)..]"]);
+            }
+            (AdvancedContract::ZenohPico, Some(age)) => {
+                let ms = u64::try_from(age.as_millis()).unwrap_or(u64::MAX);
+                if ms > 0 {
+                    let seconds = crate::pico_time_range::age_seconds_text(ms);
+                    parameters.push(&["_time=[now(-", seconds.prefix(), "s)..]"]);
+                }
             }
         }
         parameters
@@ -285,8 +320,8 @@ impl GetParameters {
 
     /// A recovery get: the sequence numbers from `from_sn`, up to `to_sn`, each end left out of
     /// the text when it is open.
-    pub fn recovery(from_sn: Option<u32>, to_sn: Option<u32>) -> Self {
-        let mut parameters = Self::none();
+    pub fn recovery(contract: AdvancedContract, from_sn: Option<u32>, to_sn: Option<u32>) -> Self {
+        let mut parameters = Self::none(contract);
         let from = from_sn.map(|sn| digits(u64::from(sn)));
         let to = to_sn.map(|sn| digits(u64::from(sn)));
         parameters.push(&[
@@ -298,7 +333,14 @@ impl GetParameters {
         parameters
     }
 
-    /// The parameters as the get sends them, the flag aside.
+    /// Whether the flag is written here, first, as zenoh-pico writes it; the get appends it where
+    /// it is not.
+    pub fn carries_anyke(&self) -> bool {
+        self.anyke
+    }
+
+    /// The parameters as the get is handed them, the flag among them where
+    /// [`Self::carries_anyke`].
     pub fn as_bytes(&self) -> &[u8] {
         self.bytes.get(..self.len).unwrap_or_default()
     }
@@ -308,11 +350,18 @@ impl GetParameters {
         core::str::from_utf8(self.as_bytes()).unwrap_or_default()
     }
 
-    fn none() -> Self {
-        Self {
+    /// No parameters but the flag zenoh-pico opens every get's with.
+    fn none(contract: AdvancedContract) -> Self {
+        let mut parameters = Self {
             bytes: [0; GET_PARAMETERS_BYTES],
             len: 0,
+            anyke: false,
+        };
+        if contract == AdvancedContract::ZenohPico {
+            parameters.push(&[wz_session_core::selector_params::ANYKE_PARAM]);
+            parameters.anyke = parameters.len != 0;
         }
+        parameters
     }
 
     /// Write one parameter, the text of `pieces` in order, after the separator when one precedes

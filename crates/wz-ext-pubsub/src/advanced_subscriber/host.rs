@@ -1055,7 +1055,7 @@ impl<E: EngineHolder> EngineSubscriber<E> {
             ask(
                 shared,
                 GetOn::History,
-                &GetParameters::history(history.sample_depth, history.max_age),
+                &GetParameters::history(shared.contract, history.sample_depth, history.max_age),
                 Finish::History,
             );
         }
@@ -1339,12 +1339,13 @@ fn get_options<'a, E: EngineHolder>(
     parameters: &'a GetParameters,
 ) -> QueryOptionsOf<'a> {
     // `_anyke`: a cached sample comes back on its own key, which a get on the `@adv` namespace
-    // does not intersect; the responder accepts it only with the flag.
+    // does not intersect; the responder accepts it only with the flag, which the get writes after
+    // the parameters unless they open with it.
     QueryOptionsOf::get()
         .with_expose_timestamp(true)
         .with_allowed_destination(shared.dest)
         .with_timeout_ms(shared.timeout_ms)
-        .with_parameters_lent_anyke(parameters.as_bytes(), true)
+        .with_parameters_lent_anyke(parameters.as_bytes(), !parameters.carries_anyke())
         .with_target(QueryTarget::All)
         .with_consolidation(ConsolidationMode::None)
 }
@@ -1679,8 +1680,8 @@ unsafe fn hand_out_one<E: EngineHolder>(shared: &Shared<E>, out: &ColumnOut) -> 
         ColumnOut::Ask(ask) => {
             let finish = Finish::of_tag(ask.tag);
             let parameters = match ask.range {
-                Some(range) => GetParameters::recovery(range.from(), range.to()),
-                None => GetParameters::history(shared.late.0, shared.late.1),
+                Some(range) => GetParameters::recovery(shared.contract, range.from(), range.to()),
+                None => GetParameters::history(shared.contract, shared.late.0, shared.late.1),
             };
             match ask.on {
                 AskOn::History => self::ask(shared, GetOn::History, &parameters, finish),

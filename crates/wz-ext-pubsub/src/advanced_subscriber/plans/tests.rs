@@ -295,7 +295,7 @@ fn an_age_is_written_as_the_seconds_it_is() {
     ] {
         let age = Duration::from_millis(ms);
         assert_eq!(
-            GetParameters::history(None, Some(age)).as_str(),
+            GetParameters::history(Zenoh, None, Some(age)).as_str(),
             format!("_time=[now(-{}s)..]", ms as f64 / 1000.0),
             "{ms} ms"
         );
@@ -307,7 +307,7 @@ fn an_age_is_written_as_the_seconds_it_is() {
         (Duration::new(7, 999_999_999), "7.999999999"),
     ] {
         assert_eq!(
-            GetParameters::history(None, Some(age)).as_str(),
+            GetParameters::history(Zenoh, None, Some(age)).as_str(),
             format!("_time=[now(-{seconds}s)..]"),
         );
     }
@@ -330,7 +330,7 @@ fn a_cache_reads_the_age_as_the_range_the_seconds_named() {
         Duration::from_micros(2_500),
         Duration::from_nanos(1_234_567_891),
     ] {
-        let written = GetParameters::history(None, Some(age));
+        let written = GetParameters::history(Zenoh, None, Some(age));
         let range = of_parameters(written.as_str(), now);
         assert!(range.is_some(), "{} is a range", written.as_str());
         assert_eq!(
@@ -348,25 +348,34 @@ fn a_cache_reads_the_age_as_the_range_the_seconds_named() {
 #[cfg(feature = "advanced-history")]
 #[test]
 fn get_parameters_write_the_selector_and_the_longest_values_fit() {
-    assert_eq!(GetParameters::history(None, None).as_bytes(), b"");
+    assert_eq!(GetParameters::history(Zenoh, None, None).as_bytes(), b"");
     assert_eq!(
-        GetParameters::history(Some(2), Some(Duration::from_secs(30))).as_str(),
+        GetParameters::history(Zenoh, Some(2), Some(Duration::from_secs(30))).as_str(),
         "_max=2;_time=[now(-30s)..]"
     );
     assert_eq!(
-        GetParameters::history(None, Some(Duration::ZERO)).as_str(),
+        GetParameters::history(Zenoh, None, Some(Duration::ZERO)).as_str(),
         "_time=[now()..]"
     );
-    assert_eq!(GetParameters::recovery(Some(7), None).as_str(), "_sn=7..");
     assert_eq!(
-        GetParameters::recovery(Some(7), Some(9)).as_str(),
+        GetParameters::recovery(Zenoh, Some(7), None).as_str(),
+        "_sn=7.."
+    );
+    assert_eq!(
+        GetParameters::recovery(Zenoh, Some(7), Some(9)).as_str(),
         "_sn=7..9"
     );
     // An open start is left out of the text, as zenoh and zenoh-pico write it.
-    assert_eq!(GetParameters::recovery(None, None).as_str(), "_sn=..");
-    assert_eq!(GetParameters::recovery(None, Some(9)).as_str(), "_sn=..9");
     assert_eq!(
-        GetParameters::history(Some(usize::MAX), Some(Duration::MAX)).as_str(),
+        GetParameters::recovery(Zenoh, None, None).as_str(),
+        "_sn=.."
+    );
+    assert_eq!(
+        GetParameters::recovery(Zenoh, None, Some(9)).as_str(),
+        "_sn=..9"
+    );
+    assert_eq!(
+        GetParameters::history(Zenoh, Some(usize::MAX), Some(Duration::MAX)).as_str(),
         format!(
             "_max={};_time=[now(-{}.999999999s)..]",
             usize::MAX,
@@ -375,8 +384,54 @@ fn get_parameters_write_the_selector_and_the_longest_values_fit() {
         "the longest values are written whole"
     );
     assert_eq!(
-        GetParameters::recovery(Some(u32::MAX), Some(u32::MAX)).as_str(),
+        GetParameters::recovery(Zenoh, Some(u32::MAX), Some(u32::MAX)).as_str(),
         format!("_sn={}..{}", u32::MAX, u32::MAX)
+    );
+}
+
+/// Under zenoh-pico's contract every get's parameters open with the flag, as zenoh-pico writes
+/// them, so the get writes no second one; a bound of zero is no bound, and the age is the
+/// `%.17f` text of its milliseconds in seconds, the longest of each still written whole. Turned
+/// red by the flag written after the parameters or not at all, a zero bound written, or the age
+/// written in zenoh's text.
+#[cfg(feature = "advanced-history")]
+#[test]
+fn zenoh_picos_parameters_open_with_the_flag_and_write_the_age_as_printf_does() {
+    let history = |depth, age| GetParameters::history(ZenohPico, depth, age);
+    assert_eq!(history(None, None).as_str(), "_anyke");
+    assert!(history(None, None).carries_anyke());
+    assert_eq!(
+        history(Some(4), Some(Duration::from_millis(100))).as_str(),
+        "_anyke;_max=4;_time=[now(-0.10000000000000001s)..]"
+    );
+    assert_eq!(
+        history(Some(0), Some(Duration::from_micros(999))).as_str(),
+        "_anyke",
+        "a zero depth and an age under a millisecond bound nothing"
+    );
+    assert_eq!(
+        GetParameters::recovery(ZenohPico, Some(7), None).as_str(),
+        "_anyke;_sn=7.."
+    );
+    assert_eq!(
+        GetParameters::recovery(ZenohPico, None, Some(9)).as_str(),
+        "_anyke;_sn=..9"
+    );
+    assert_eq!(
+        history(Some(usize::MAX), Some(Duration::MAX)).as_str(),
+        format!(
+            "_anyke;_max={};_time=[now(-18446744073709552s)..]",
+            usize::MAX
+        ),
+        "the longest values are written whole"
+    );
+    assert!(
+        !GetParameters::recovery(Zenoh, Some(7), None).carries_anyke(),
+        "under zenoh's contract the get writes the flag"
+    );
+    assert_eq!(
+        GetParameters::history(Zenoh, Some(4), Some(Duration::from_millis(100))).as_str(),
+        "_max=4;_time=[now(-0.1s)..]"
     );
 }
 
