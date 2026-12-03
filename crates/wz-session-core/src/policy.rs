@@ -514,4 +514,154 @@ mod tests {
             ][..]
         );
     }
+    /// A policy that turns on what a capability's code does admits `on` only in a build that
+    /// carries that code (the session core's `carries-<capability>`), and every value the build
+    /// states it allows where it does: `off`, upstream's, is the whole domain of a build without
+    /// it. A build that keeps only its defaults (`WZ_POLICY_DOMAINS`, or nothing that selects a
+    /// policy) or that states `on` refused admits `off` alone whatever it carries. Turned red by
+    /// a domain that reads a capability other than its own, or none.
+    #[test]
+    fn a_capabilitys_policy_admits_on_only_where_the_build_carries_it() {
+        let full = matches!(
+            crate::policy::policy_defaults_only(option_env!("WZ_POLICY_DOMAINS")),
+            Some(false)
+        );
+        macro_rules! carried {
+            ($policy:ident, $feature:literal, $allows_on:literal) => {{
+                let carried = cfg!(feature = $feature);
+                let allowed = full
+                    && !matches!(
+                        crate::policy::policy_allows(option_env!($allows_on), true),
+                        Some(false)
+                    );
+                assert_eq!(
+                    $policy::DOMAIN.contains($policy::On),
+                    carried && allowed,
+                    "{}: on is admitted exactly where the build carries it",
+                    $feature
+                );
+                assert!(
+                    $policy::DOMAIN.contains($policy::Off),
+                    "{}: off, upstream's, is always admitted",
+                    $feature
+                );
+            }};
+        }
+        carried!(
+            MulticastDeclarations,
+            "carries-multicast-declarations",
+            "WZ_POLICY_MULTICAST_DECLARATIONS_ALLOWS_ON"
+        );
+        carried!(
+            LocalSubscriber,
+            "carries-local-subscriber",
+            "WZ_POLICY_LOCAL_SUBSCRIBER_ALLOWS_ON"
+        );
+        carried!(
+            LocalQueryable,
+            "carries-local-queryable",
+            "WZ_POLICY_LOCAL_QUERYABLE_ALLOWS_ON"
+        );
+        carried!(
+            AdvancedSourceRetention,
+            "carries-advanced-source-retention",
+            "WZ_POLICY_ADVANCED_SOURCE_RETENTION_ALLOWS_ON"
+        );
+        carried!(
+            AdvancedNodeClock,
+            "carries-advanced-node-clock",
+            "WZ_POLICY_ADVANCED_NODE_CLOCK_ALLOWS_ON"
+        );
+        carried!(
+            AdvancedTimeGrammar,
+            "carries-advanced-time-grammar",
+            "WZ_POLICY_ADVANCED_TIME_GRAMMAR_ALLOWS_ON"
+        );
+        carried!(
+            AdvancedMissSelfRetract,
+            "carries-advanced-miss-self-retract",
+            "WZ_POLICY_ADVANCED_MISS_SELF_RETRACT_ALLOWS_ON"
+        );
+        carried!(
+            ScoutGroupSocket,
+            "carries-scout-group-socket",
+            "WZ_POLICY_SCOUT_GROUP_SOCKET_ALLOWS_ON"
+        );
+        carried!(
+            ScoutRxVerdicts,
+            "carries-scout-rx-verdicts",
+            "WZ_POLICY_SCOUT_RX_VERDICTS_ALLOWS_ON"
+        );
+        carried!(
+            ScoutingExtReadPast,
+            "carries-scouting-ext-read-past",
+            "WZ_POLICY_SCOUTING_EXT_READ_PAST_ALLOWS_ON"
+        );
+        carried!(TxProbe, "carries-tx-probe", "WZ_POLICY_TX_PROBE_ALLOWS_ON");
+        carried!(
+            TxFragmentCredit,
+            "carries-tx-fragment-credit",
+            "WZ_POLICY_TX_FRAGMENT_CREDIT_ALLOWS_ON"
+        );
+        carried!(
+            TxHeldWait,
+            "carries-tx-held-wait",
+            "WZ_POLICY_TX_HELD_WAIT_ALLOWS_ON"
+        );
+        carried!(
+            TxStreamOwed,
+            "carries-tx-stream-owed",
+            "WZ_POLICY_TX_STREAM_OWED_ALLOWS_ON"
+        );
+        carried!(
+            DialInFlight,
+            "carries-dial-in-flight",
+            "WZ_POLICY_DIAL_IN_FLIGHT_ALLOWS_ON"
+        );
+        carried!(
+            DialAddressReader,
+            "carries-dial-address-reader",
+            "WZ_POLICY_DIAL_ADDRESS_READER_ALLOWS_ON"
+        );
+        carried!(
+            InterestFuture,
+            "carries-interest-future",
+            "WZ_POLICY_INTEREST_FUTURE_ALLOWS_ON"
+        );
+        carried!(
+            InterestAnswer,
+            "carries-interest-answer",
+            "WZ_POLICY_INTEREST_ANSWER_ALLOWS_ON"
+        );
+        carried!(
+            QueryRepliesWithFinal,
+            "carries-query-replies-with-final",
+            "WZ_POLICY_QUERY_REPLIES_WITH_FINAL_ALLOWS_ON"
+        );
+        carried!(
+            MulticastSendHold,
+            "carries-multicast-send-hold",
+            "WZ_POLICY_MULTICAST_SEND_HOLD_ALLOWS_ON"
+        );
+        carried!(
+            LinkAdmission,
+            "carries-link-admission",
+            "WZ_POLICY_LINK_ADMISSION_ALLOWS_ON"
+        );
+        carried!(
+            HandshakeRegions,
+            "carries-handshake-regions",
+            "WZ_POLICY_HANDSHAKE_REGIONS_ALLOWS_ON"
+        );
+        carried!(
+            ExtBodyRules,
+            "carries-ext-body-rules",
+            "WZ_POLICY_EXT_BODY_RULES_ALLOWS_ON"
+        );
+        carried!(
+            OutboundKeyCanon,
+            "carries-outbound-key-canon",
+            "WZ_POLICY_OUTBOUND_KEY_CANON_ALLOWS_ON"
+        );
+    }
 }
