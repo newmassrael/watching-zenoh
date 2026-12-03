@@ -651,8 +651,11 @@ publication-options = ["unstable-api"]
 publisher-settings = ["unstable-api", "encoding-parts"]
 # The tls/ link of the cooperative engine and the doors that place its TLS library's memory
 # (`deploy/wz-config.toml`, off by default). Only the cooperative engine has it, so the pico crate
-# forwards it weakly and this feature turns nothing on.
-tls-mbedtls = []
+# forwards it weakly and this feature turns nothing on but the link it provides.
+tls-mbedtls = ["link-tls"]
+# The tls/ link, which a secure channel provides (`deploy/wz-config.toml`): every capability is one
+# of the core's, and this one turns nothing on here.
+link-tls = []
 # A hold of every link's transmit admission for a test, and a session opened with its
 # declarations: doors the cooperative engine of the pico ABI keeps and the model answers
 # unsupported, features here because every capability is one of the core's.

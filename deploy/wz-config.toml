@@ -1586,6 +1586,22 @@ abis = ["core", "pico"]
 implies = ["unstable-api", "encoding-parts"]
 help = "A live publisher's QoS read back and changed, and its declared encoding read in place (zext_publisher_settings, zext_publisher_set_settings, zext_publisher_encoding, wz-own doors)."
 
+# The tls/ link, dial and accept: the one capability zenoh-pico's `Z_FEATURE_LINK_TLS` maps to,
+# whichever secure channel carries it. It has no code of its own and cannot be turned on without a
+# provider, which brings the link and turns it on: `tls-mbedtls` on the cooperative engine, or the
+# tokio engine's rustls link (the pico crate's `transport-link-tls`, a feature and no capability).
+# Off by default, as zenoh-pico's own tls/ link is off in its default build.
+[[capability]]
+id = "link-tls"
+kconfig = "WZ_CAP_LINK_TLS"
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = []
+provided_by = ["tls-mbedtls"]
+help = "The tls/ link, dial and accept, as zenoh-pico's Z_FEATURE_LINK_TLS names it; a secure channel provides it (tls-mbedtls)."
+
 # The tls/ link on the cooperative engine, over the Mbed TLS channel its stack is given, with the
 # doors that place the memory the TLS library starts on before its first tls/ link and take it
 # back while it has not started (zext_tls_memory_place, zext_tls_memory_release). Off by default,
@@ -1601,7 +1617,7 @@ default = "off"
 os_needs = ["filesystem", "wall-clock"]
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
-implies = []
+implies = ["link-tls"]
 help = "The tls/ link on the cooperative engine over Mbed TLS, and the memory its TLS library starts on placed by the program (zext_tls_memory_place, zext_tls_memory_release, wz-own doors)."
 
 # The link kinds and the handshake methods zenoh-c turns on by default. They carry zenoh-c's own
@@ -2581,6 +2597,8 @@ original = "zenoh-pico"
 switch = "Z_FEATURE_LINK_BLUETOOTH"
 class = "never"
 note = "no bt/ scheme in any wz build; open-debt item 912"
+upstream_absent_on = ["windows-x86_64-msvc", "windows-x86-msvc"]
+absent_reason = "zenoh-pico's Windows port refuses it: `vendor/zenoh-pico/src/system/windows/network.c` @ `#error \"Bluetooth not supported yet on Windows port of Zenoh-Pico\"`"
 
 [[upstream_switch]]
 original = "zenoh-pico"
@@ -2588,6 +2606,8 @@ switch = "Z_FEATURE_LINK_WS"
 class = "maps"
 anchor = "wz-capi-pico/transport-link-ws"
 note = "the ws/ link, dial and accept; upstream allows it only on emscripten, wz on its host runtime"
+upstream_absent_on = ["linux-aarch64-glibc", "android-arm64", "qnx710-iosock-aarch64", "qnx710-iopkt-aarch64", "linux-x86_64-glibc", "windows-x86_64-msvc", "windows-x86-msvc"]
+absent_reason = "zenoh-pico's WebSocket socket layer is emscripten's alone (`vendor/zenoh-pico/src/link/transport/upper/ws_emscripten.c` @ `#if defined(ZENOH_EMSCRIPTEN) && Z_FEATURE_LINK_WS == 1`), and its CMake refuses the switch on any other system"
 
 [[upstream_switch]]
 original = "zenoh-pico"
@@ -2595,19 +2615,25 @@ switch = "Z_FEATURE_LINK_SERIAL"
 class = "maps"
 anchor = "wz-capi-pico/transport-link-serial"
 note = "the serial/ link, dial and accept, one peer at a time on a listener"
+upstream_absent_on = ["windows-x86_64-msvc", "windows-x86-msvc"]
+absent_reason = "zenoh-pico's Windows port refuses it: `vendor/zenoh-pico/src/system/windows/network.c` @ `#error \"Serial not supported yet on Windows port of Zenoh-Pico\"`"
 
 [[upstream_switch]]
 original = "zenoh-pico"
 switch = "Z_FEATURE_LINK_SERIAL_USB"
 class = "never"
 note = "the USB CDC serial link of one board family; absent from wz; open-debt item 912"
+upstream_absent_on = ["windows-x86_64-msvc", "windows-x86-msvc"]
+absent_reason = "zenoh-pico's Windows port has no serial link at all: `vendor/zenoh-pico/src/system/windows/network.c` @ `#error \"Serial not supported yet on Windows port of Zenoh-Pico\"`"
 
 [[upstream_switch]]
 original = "zenoh-pico"
 switch = "Z_FEATURE_LINK_TLS"
 class = "maps"
-anchor = "wz-capi-pico/transport-link-tls"
+anchor = "wz-capi-pico/link-tls"
 note = "the tls/ link, dial and accept"
+upstream_absent_on = ["windows-x86_64-msvc", "windows-x86-msvc"]
+absent_reason = "zenoh-pico's TLS stream is POSIX sockets only, which its Windows port has not: `vendor/zenoh-pico/src/link/transport/upper/tls_stream.c` @ `#include <sys/socket.h>`"
 
 [[upstream_switch]]
 original = "zenoh-pico"
@@ -2650,6 +2676,8 @@ switch = "Z_FEATURE_RAWETH_TRANSPORT"
 class = "maps"
 anchor = "wz-capi-pico/raweth-transport"
 note = "a reth/ listen endpoint joins a group over raw ethernet, one frame per message, its destination from the endpoint's mapping; linux only, as pico's"
+upstream_absent_on = ["windows-x86_64-msvc", "windows-x86-msvc"]
+absent_reason = "zenoh-pico's Windows port refuses it: `vendor/zenoh-pico/src/system/windows/network.c` @ `#error \"Raw ethernet transport not supported yet on Windows port of Zenoh-Pico\"`"
 
 [[upstream_switch]]
 original = "zenoh-pico"

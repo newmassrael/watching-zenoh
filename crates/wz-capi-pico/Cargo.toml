@@ -1127,7 +1127,12 @@ transport-link-quic = ["engine-tokio", "dep:wz-tls-pem", "wz-capi-core/transport
 # twelve `Z_CONFIG_TLS_*` keys into real dial/accept material; without it the
 # `tls/` scheme still parses but bind and dial return a feature-gated
 # `Unsupported`, so the keys are inert rather than misleading.
-transport-link-tls = ["engine-tokio", "dep:wz-tls-pem", "wz-capi-core/transport-link-tls"]
+transport-link-tls = ["engine-tokio", "dep:wz-tls-pem", "wz-capi-core/transport-link-tls", "link-tls"]
+# The `tls/` link, dial and accept, as zenoh-pico's `Z_FEATURE_LINK_TLS` names it: the capability that
+# switch maps to (`deploy/wz-config.toml`). It carries no code: a secure channel provides the link
+# and turns it on, `tls-mbedtls` on the cooperative engine or `transport-link-tls` on the tokio one,
+# and a build that names it with neither is refused (`src/lib.rs`).
+link-tls = ["wz-capi-core?/link-tls"]
 # The `tls/` link on the COOPERATIVE engine (step T4 of L6, docs/capi-pico-on-coop-engine.md): the
 # same twelve `Z_CONFIG_TLS_*` keys as `transport-link-tls`, resolved once to PEM bytes, run over
 # the Mbed TLS channel the cooperative engine's stack is given (`wz-capi-coop`'s `tls::HostTls`),
@@ -1139,7 +1144,7 @@ transport-link-tls = ["engine-tokio", "dep:wz-tls-pem", "wz-capi-core/transport-
 # them) and resolved by `wz-tls-pem` without `std`, so the library links none. It is a capability
 # (`deploy/wz-config.toml`), which also declares the TLS memory doors in `zext.h`; the weak forward
 # to the core is the one every capability carries and turns nothing on.
-tls-mbedtls = ["os-host", "dep:wz-tls-pem", "wz-capi-coop/tls-mbedtls", "wz-capi-core?/tls-mbedtls"]
+tls-mbedtls = ["os-host", "dep:wz-tls-pem", "wz-capi-coop/tls-mbedtls", "wz-capi-core?/tls-mbedtls", "link-tls"]
 # The `ws/` link, dial and accept: zenoh-pico's `Z_FEATURE_LINK_WS` (default 0; upstream builds
 # it only for emscripten, while this ABI runs on a host runtime). With it a `ws/` endpoint under
 # `Z_CONFIG_CONNECT_KEY` or `Z_CONFIG_LISTEN_KEY` dials or binds. It selects no engine: the tokio
@@ -1263,6 +1268,7 @@ pinning-lock = [
     "transport-link-unixpipe",
     "transport-link-quic",
     "transport-link-tls",
+    "link-tls",
     "tls-mbedtls",
     "transport-link-ws",
     "transport-link-serial",

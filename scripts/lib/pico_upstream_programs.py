@@ -1787,10 +1787,11 @@ def unstated_values(values: dict[str, int], header: str) -> list[str]:
                   if re.search(rf"^#define Z_{name} {value}[ \t]*$", header, re.M) is None)
 
 
-def reference_library(host, features: list[str], scratch: pathlib.Path,
+def reference_library(host, features: list[str], target: str, scratch: pathlib.Path,
                       values: dict[str, int] | None = None) -> Library:
     """zenoh-pico built as the same build as the library of `features`: every switch the declaration
-    answers set from those features (`wz_config.pico_reference`), and the value switches of `values`
+    answers set from those features for the library's `target` (`wz_config.pico_reference`, a switch
+    zenoh-pico's port for that target has not left off), and the value switches of `values`
     at those values, a shared library, no examples and no tests; its headers are its source tree's
     with the config.h its CMake generated on top."""
     table = wz_config.manifest_features(wz_config.MANIFESTS["pico"])
@@ -1798,7 +1799,7 @@ def reference_library(host, features: list[str], scratch: pathlib.Path,
         enabled = wz_config.enabled_features(table, features)
     except KeyError as err:
         raise Refusal(f"the library names a feature this tree's wz-capi-pico does not have: {err}") from None
-    switches = {**wz_config.pico_reference(wz_config.load_decl(), enabled), **REFERENCE_CORRECTIONS}
+    switches = {**wz_config.pico_reference(wz_config.load_decl(), enabled, target), **REFERENCE_CORRECTIONS}
     src = export_pico(scratch / "pico-src")
     build = scratch / "pico-build"
     configure = ["cmake", "-S", str(src), "-B", str(build), "-DCMAKE_BUILD_TYPE=Release", "-DBUILD_SHARED_LIBS=ON",
@@ -2743,11 +2744,13 @@ def cmd_run(args: argparse.Namespace) -> int:
         subject = None
         if args.package:
             subject, features, arch = package_library(pathlib.Path(args.package), scratch)
+            target = pwp.ARCHES[arch][0]
             host = Windows(pwp.ARCHES[arch][1], arch)
             # The Windows lane runs on a hosted runner that holds nothing but this run.
             network = Network("own")
         else:
             host = Linux()
+            target = host_triple()
             if own:
                 subject, features = host_library(args.host_library, scratch)
             network = linux_network()
@@ -2763,7 +2766,7 @@ def cmd_run(args: argparse.Namespace) -> int:
             labels.append(runner.libs[LIBRARY].label)
 
         if own:
-            reference = reference_library(host, features, scratch)
+            reference = reference_library(host, features, target, scratch)
             count(Runner(host, subject, reference, zenohd, scratch, not args.no_control, network), own)
         if made and subject is not None and args.package:
             for sc in made:
@@ -2775,7 +2778,7 @@ def cmd_run(args: argparse.Namespace) -> int:
             at = scratch / "make"
             at.mkdir()
             made_subject, made_features = host_library(args.host_library, at, values)
-            made_reference = reference_library(host, made_features, at, values)
+            made_reference = reference_library(host, made_features, target, at, values)
             count(Runner(host, made_subject, made_reference, zenohd, at, not args.no_control, network), made)
         say(f"pico-upstream on {host.name} {host.width}: {tally['PASS']}/{len(scenarios)} scenario(s) "
             f"pass on {' and '.join(labels) or 'no library'}; {tally['FAIL']} fail, "

@@ -280,9 +280,13 @@ CEILING_CASES = {f"pico-release-windows-{arch}": arch for arch in ARCHES}
 # space), and nothing zenoh-pico has no switch of, so the reference derived from its features is the
 # release DLL's and the two texts carry the same work. One reference serves every row because a
 # feature that turns a switch of zenoh-pico's on is on in the twin and never held apart: the twin
-# and each row over it then ask zenoh-pico for one set of switches. Its row is the like-for-like
-# verdict (docs/upstream-parity.md D9; the owner's delegated ruling of 2026-11-28, form (a),
-# docs/c-abi-migration/api-size.md section 4.1).
+# and each row over it then ask zenoh-pico for one set of switches. The twin's row is the
+# like-for-like verdict (docs/upstream-parity.md D9; the owner's delegated ruling of 2026-11-28,
+# form (a), docs/c-abi-migration/api-size.md section 4.1). A switch zenoh-pico's Windows port has
+# not (`upstream_absent_on` of its row in `deploy/wz-config.toml`) is off in every reference built
+# for Windows, so a feature that turns only such a switch on (`tls-mbedtls`, through `link-tls`)
+# asks nothing of zenoh-pico there and is held apart as a plane of wz's own, its row the bytes it
+# and what it links statically add over the twin, against zenoh-pico's DLL without it.
 LIKE_PROFILE = "host-peer"
 # The features the release DLL has over `LIKE_PROFILE`, as both profiles resolve, in two lists, each
 # feature held apart by a row of the twin and that feature alone, as capability_cost_gate.py pairs
@@ -1253,15 +1257,17 @@ def size_facts(manifest: dict, table: dict, decl: dict) -> dict:
 
 def reference_facts(arch: str, features: list[str], table: dict, decl: dict) -> dict:
     """The width `arch` of a DLL of `features` and zenoh-pico built as its same build: every
-    switch `wz_config.pico_reference` derives from the features, with the CMake platform of the
-    width and `REFERENCE_CMAKE`. `table` is the feature table of wz-capi-pico, `decl` the
+    switch `wz_config.pico_reference` derives from the features for the width's target (a switch
+    zenoh-pico's Windows port has not is off), with the CMake platform of the width and
+    `REFERENCE_CMAKE`. `table` is the feature table of wz-capi-pico, `decl` the
     declaration. A feature the crate does not have is refused."""
     try:
         enabled = wz_config.enabled_features(table, features)
     except KeyError as err:
         raise Refusal(f"the build names a feature this tree's {CRATE} does not have: {err}") from None
     return {"arch": arch, "vcvars": ARCHES[arch][1], "cmake_platform": CMAKE_PLATFORMS[arch],
-            "features": sorted(features), "reference_switches": wz_config.pico_reference(decl, enabled),
+            "features": sorted(features),
+            "reference_switches": wz_config.pico_reference(decl, enabled, ARCHES[arch][0]),
             "reference_cmake": list(REFERENCE_CMAKE), "reference_config": REFERENCE_CONFIG}
 
 
@@ -1291,18 +1297,27 @@ def feature_builds(arch: str, like: list[str]) -> list[tuple[str, str | None, li
             for case, (width, feature) in FEATURE_CASES.items() if width == arch]
 
 
-def door_findings(release: list[str], like: list[str]) -> list[str]:
+def provided(decl: dict) -> dict[str, list[str]]:
+    """Each capability a provider brings (its `provided_by` in the declaration) to its providers."""
+    return {cid: list(cap["provided_by"]) for cid, cap in decl["caps"].items() if cap.get("provided_by")}
+
+
+def door_findings(release: list[str], like: list[str], providers: dict[str, list[str]]) -> list[str]:
     """What keeps the release DLL's features `release` from being the like-for-like library's
     `like` and exactly the features of `HELD_APART`: a feature of the like-for-like library the
     release has not, a feature the release has over it with no rows, and a feature with rows it
-    has not."""
+    has not. A feature a provider brings (`providers`, from `provided`) has no build without
+    one, so it is no finding over the twin while a provider of it is held apart: its bytes are
+    that provider's row's."""
     over = [feature for feature in release if feature not in like]
+    carried = {feature for feature in over if feature not in HELD_APART
+               and set(providers.get(feature, [])) & set(over) & set(HELD_APART)}
     findings = [f"{LIKE_PROFILE} has {feature}, which the release DLL has not: it is no twin of "
                 f"the release DLL" for feature in like if feature not in release]
     findings += [f"the release DLL has {feature} over {LIKE_PROFILE}, a feature with no rows: add "
                  f"it to RELEASE_DOORS (a door, `zext_*`) or RELEASE_BEHAVIOURS (a behaviour of "
                  f"every session) with a row of each width"
-                 for feature in over if feature not in HELD_APART]
+                 for feature in over if feature not in HELD_APART and feature not in carried]
     findings += [f"{feature} has rows, and the release DLL does not have it over {LIKE_PROFILE}: "
                  f"take it out of {'RELEASE_DOORS' if feature in RELEASE_DOORS else 'RELEASE_BEHAVIOURS'} "
                  f"with its rows" for feature in HELD_APART if feature not in over]
@@ -2051,7 +2066,7 @@ def size_features(reading_dir: pathlib.Path) -> int:
     like_plan = resolve_profile(decl, LIKE_PROFILE)
     like = library_features(like_plan["features"], table)
     where = f"pico-size-ceiling on Windows {arch}"
-    findings = door_findings(release, like)
+    findings = door_findings(release, like, provided(decl))
     if findings:
         for finding in findings:
             say(f"{where}: FAIL: {finding}")
@@ -3065,13 +3080,18 @@ def selftest() -> int:
         {"original": "zenoh-pico", "switch": "Z_FEATURE_LIVELINESS", "class": "always"},
         {"original": "zenoh-pico", "switch": "Z_FEATURE_RAWETH_TRANSPORT", "class": "never"},
         {"original": "zenoh-pico", "switch": "FRAG_MAX_SIZE", "class": "maps", "anchor": drop_in + "query"},
-        {"original": "zenoh-c", "switch": "Z_FEATURE_SHARED_MEMORY", "class": "always"}]}
+        {"original": "zenoh-pico", "switch": "Z_FEATURE_LINK_TLS", "class": "maps", "anchor": drop_in + "query",
+         "upstream_absent_on": ["windows-x86_64-msvc", "windows-x86-msvc"]},
+        {"original": "zenoh-c", "switch": "Z_FEATURE_SHARED_MEMORY", "class": "always"}],
+        "platforms": [{"id": "windows-x86_64-msvc", "triple": "x86_64-pc-windows-msvc"},
+                      {"id": "windows-x86-msvc", "triple": "i686-pc-windows-msvc"}]}
     shipped = {"target": "x86_64-pc-windows-msvc", "stdlib": "nostd", "form": "single",
                "features": ["query", "os-host"]}
     asked = {"Z_FEATURE_QUERY": 1, "Z_FEATURE_LINK_UDP_UNICAST": 0, "Z_FEATURE_LIVELINESS": 1,
-             "Z_FEATURE_RAWETH_TRANSPORT": 0}
+             "Z_FEATURE_RAWETH_TRANSPORT": 0, "Z_FEATURE_LINK_TLS": 0}
     facts = size_facts(shipped, feature_table, switch_rows)
-    expect("the reference of a release package is its width's, its switches derived from its features",
+    expect("the reference of a release package is its width's, its switches derived from its features, "
+           "and a switch zenoh-pico's Windows port has not off though the feature it maps is on",
            facts == {"case": "pico-release-windows-x64", "arch": "x64", "vcvars": "x64",
                      "cmake_platform": "x64", "features": ["os-host", "query"],
                      "reference_switches": asked, "reference_cmake": list(REFERENCE_CMAKE),
@@ -3287,19 +3307,24 @@ def selftest() -> int:
     release = like + list(HELD_APART)
     without_door = [f for f in release if f != RELEASE_DOORS[0]]
     expect("a release that is the like-for-like library and exactly the features with rows is no "
-           "finding", door_findings(release, like) == [] and door_findings(list(reversed(release)), like) == [])
+           "finding", door_findings(release, like, {}) == []
+           and door_findings(list(reversed(release)), like, {}) == [])
+    expect("a feature a held-apart provider brings is carried by that provider's row, and one whose "
+           "provider is not held apart is a finding",
+           door_findings(release + ["link-x"], like, {"link-x": [RELEASE_DOORS[0]]}) == []
+           and len(door_findings(release + ["link-x"], like, {"link-x": ["gossip"]})) == 1)
     for features, base, word in ((release + ["gossip"], like, "gossip"),
                                  (release[:-1], like, RELEASE_BEHAVIOURS[-1]),
                                  (without_door, like, RELEASE_DOORS[0]),
                                  (release, like + ["raweth-transport"], "raweth-transport")):
-        found = door_findings(features, base)
+        found = door_findings(features, base, {})
         expect(f"a feature with no rows, rows of no feature and a like-for-like feature the release "
                f"has not are each one finding naming it ({word}: {found})",
                len(found) == 1 and word in found[0])
     expect("a door with rows the release lacks is told to leave RELEASE_DOORS, a behaviour "
            "RELEASE_BEHAVIOURS",
-           "RELEASE_BEHAVIOURS" in door_findings(release[:-1], like)[0]
-           and "RELEASE_DOORS" in door_findings(without_door, like)[0])
+           "RELEASE_BEHAVIOURS" in door_findings(release[:-1], like, {})[0]
+           and "RELEASE_DOORS" in door_findings(without_door, like, {})[0])
     if wz_config.kconfiglib_module() is not None:
         twin_decl = wz_config.load_decl()
         twin_table = wz_config.manifest_features(wz_config.MANIFESTS["pico"])
@@ -3308,7 +3333,8 @@ def selftest() -> int:
             resolve_profile(twin_decl, wz_config.PACKAGE_PICO_PROFILE.stem)["features"], twin_table)
         expect("the twin's profile carries none of the features held apart, and the release "
                "profile is the twin and exactly them",
-               not set(twin) & set(HELD_APART) and door_findings(release_features, twin) == []
+               not set(twin) & set(HELD_APART)
+               and door_findings(release_features, twin, provided(twin_decl)) == []
                and {"peer", "advanced", "unstable-api", "connectivity"} <= set(twin))
     two = render_notices("p", "x86_64-pc-windows-msvc", [], [],
                          {"release": "rustc 1.0.0", "dir": "licenses/rust-std-1.0.0",

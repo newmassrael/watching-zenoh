@@ -216,6 +216,18 @@ compile_error!(
      line in src/coop_host.rs: drop the feature from this library, or give that file the \
      target's serial lines"
 );
+// `link-tls` is the tls/ link zenoh-pico's `Z_FEATURE_LINK_TLS` names, and carries no code of its
+// own: a secure channel provides it. A build that names it with none would have the switch on and
+// no link behind it, so it is refused by name.
+#[cfg(all(
+    feature = "link-tls",
+    not(any(feature = "tls-mbedtls", feature = "transport-link-tls"))
+))]
+compile_error!(
+    "wz-capi-pico: `link-tls` is the tls/ link a secure channel provides, and this build names \
+     none: add `tls-mbedtls` (the cooperative engine) or `transport-link-tls` (the tokio engine), \
+     or drop `link-tls`"
+);
 #[cfg(all(
     feature = "transport-link-tls",
     any(feature = "os-host", feature = "os-zephyr")
