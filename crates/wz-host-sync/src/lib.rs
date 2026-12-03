@@ -63,15 +63,19 @@ mod raw;
 pub use raw::{Flag, RawMutex};
 
 /// The lock the typed forms take by default ([`in_place::Mutex`]), the process's section and a
-/// condition variable's waits: the word the host's waiters sleep on ([`RawLock`]), or in a build
-/// of one thread the flag that keeps nobody out ([`Flag`]).
-#[cfg(all(any(unix, windows), not(feature = "one-thread")))]
-pub type HostLock = RawLock;
-/// The lock the typed forms take by default ([`in_place::Mutex`]), the process's section and a
-/// condition variable's waits: in a build of one thread, or a build with no host, which starts no
-/// thread and so has no other thread to keep out, the flag ([`Flag`]).
-#[cfg(any(feature = "one-thread", not(any(unix, windows))))]
-pub type HostLock = Flag;
+/// condition variable's waits: on a POSIX or Windows host the word the host's waiters sleep on
+/// (`RawLock`); in a build of one thread, or a build with no host, which starts no thread and so
+/// has no other thread to keep out, the flag ([`Flag`]).
+pub type HostLock = host_lock::Body;
+
+// The build picks the host lock's body here, so that its public name is one item in every build and
+// `one-thread` swaps what it is rather than whether a caller can name it.
+mod host_lock {
+    #[cfg(all(any(unix, windows), not(feature = "one-thread")))]
+    pub(super) type Body = super::RawLock;
+    #[cfg(any(feature = "one-thread", not(any(unix, windows))))]
+    pub(super) type Body = super::Flag;
+}
 
 #[cfg(any(unix, windows))]
 use core::cell::UnsafeCell;
