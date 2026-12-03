@@ -20,6 +20,30 @@
   <sce:feature name="app-link" requires="alloc"/>
   <sce:feature name="attachment-bytes"/>
   <sce:feature name="bounded-heapless"/>
+  <sce:feature name="carries-advanced-miss-self-retract"/>
+  <sce:feature name="carries-advanced-node-clock"/>
+  <sce:feature name="carries-advanced-source-retention"/>
+  <sce:feature name="carries-advanced-time-grammar"/>
+  <sce:feature name="carries-dial-address-reader"/>
+  <sce:feature name="carries-dial-in-flight"/>
+  <sce:feature name="carries-ext-body-rules"/>
+  <sce:feature name="carries-handshake-regions"/>
+  <sce:feature name="carries-interest-answer"/>
+  <sce:feature name="carries-interest-future"/>
+  <sce:feature name="carries-link-admission"/>
+  <sce:feature name="carries-local-queryable"/>
+  <sce:feature name="carries-local-subscriber"/>
+  <sce:feature name="carries-multicast-declarations"/>
+  <sce:feature name="carries-multicast-send-hold"/>
+  <sce:feature name="carries-outbound-key-canon"/>
+  <sce:feature name="carries-query-replies-with-final"/>
+  <sce:feature name="carries-scout-group-socket"/>
+  <sce:feature name="carries-scout-rx-verdicts"/>
+  <sce:feature name="carries-scouting-ext-read-past"/>
+  <sce:feature name="carries-tx-fragment-credit"/>
+  <sce:feature name="carries-tx-held-wait"/>
+  <sce:feature name="carries-tx-probe"/>
+  <sce:feature name="carries-tx-stream-owed"/>
   <sce:feature name="clock-quality"/>
   <sce:feature name="clock-source" requires="clock-quality"/>
   <sce:feature name="codec-close"/>
