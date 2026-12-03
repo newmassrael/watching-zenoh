@@ -600,20 +600,13 @@ type SocketLinks = <SecuredLinks as wz_capi_coop::ComposedLinks>::WithGroups<Hos
 #[cfg(all(not(feature = "engine-tokio"), not(feature = "multicast-transport")))]
 type SocketLinks = SecuredLinks;
 
-/// The `serial/` link the build's serial links make over the host's ttys
-/// (`transport-link-serial`), and no link where it has none.
-#[cfg(all(not(feature = "engine-tokio"), feature = "transport-link-serial"))]
-type SerialLink = crate::coop_host::SerialLink;
-#[cfg(all(not(feature = "engine-tokio"), not(feature = "transport-link-serial")))]
-type SerialLink = wz_capi_coop::NoLink;
-
 /// [`SocketLinks`] as the session reads them: the one type every link of the build is, the
 /// host's sockets' and those the stacks wrapping them add ([`NetLinks`], [`TtyLinks`],
-/// [`HostLinks`]) as variants of it (a `ws/` or `unixpipe/` link as its stream variant, a
-/// `serial/` one as its added kind), with no table between a read and its link ([`open_on_coop`]).
+/// [`HostLinks`]) as its stream variant (a `ws/`, `serial/` or `unixpipe/` link), with no
+/// table between a read and its link ([`open_on_coop`]).
 #[cfg(not(feature = "engine-tokio"))]
 type ReadSocketLinks =
-    <SocketLinks as wz_capi_coop::ComposedLinks>::ClosedOver<wz_capi_coop::Kinds<SerialLink>>;
+    <SocketLinks as wz_capi_coop::ComposedLinks>::ClosedOver<wz_capi_coop::Kinds>;
 
 /// The links a cooperative session opens over the host's network: its sockets', and WebSocket
 /// links over its TCP beside them where the build has them (`transport-link-ws`).

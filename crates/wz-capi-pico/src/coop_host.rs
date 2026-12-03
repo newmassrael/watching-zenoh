@@ -56,11 +56,6 @@ mod posix_host {
     pub(crate) type WithSerial<S> =
         wz_runtime_posix::serial::PosixSerialLinks<S, wz_capi_coop::LinkCount>;
 
-    /// The link [`WithSerial`] makes over a tty, which the closed set of the links it wraps places
-    /// as one of its own.
-    #[cfg(feature = "transport-link-serial")]
-    pub(crate) type SerialLink = wz_runtime_posix::serial::PosixSerialLink<wz_capi_coop::LinkCount>;
-
     /// `links`, and links over the host's ttys beside them, set as zenoh-pico's POSIX tty sets a
     /// line.
     #[cfg(feature = "transport-link-serial")]

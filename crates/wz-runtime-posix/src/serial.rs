@@ -298,11 +298,6 @@ wz_runtime_coop::with_heap_link_seams! {
     /// (`PosixSerialLinks::<S>::new(links, PosixSerialOpen)`).
     pub type PosixSerialLinks<S, N = wz_runtime_coop::link_cells::OneTask> =
         wz_runtime_coop::serial_link::SerialLinks<S, PosixSerialOpen, N>;
-
-    /// The `serial/` link [`PosixSerialLinks`] make over a tty, for sessions that count its
-    /// handles as `N` does: the kind a closed set of links they wrap places as one of its own.
-    pub type PosixSerialLink<N = wz_runtime_coop::link_cells::OneTask> =
-        wz_runtime_coop::serial_link::SerialDriverOf<PosixSerialLine, N>;
 }
 
 #[cfg(test)]
