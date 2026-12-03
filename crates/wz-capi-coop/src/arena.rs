@@ -1202,7 +1202,7 @@ const TX_BASIS: &str = "PICO_UNICAST_BATCH_BYTES";
 /// (`StreamDriver::tx_slot_acquire` in `wz-runtime-coop`).
 pub const LINK_TX_SLOTS: usize = 1;
 
-// A link of a pool holds one slot at a time (`wz_runtime_coop::link_storage::PooledTx`).
+// A link of a pool holds one slot at a time (`wz_runtime_coop::link_region::TxRegion`).
 const _: () = assert!(LINK_TX_SLOTS == 1);
 
 /// A limit an arena is sized by, as a refusal names it ([`ArenaRefused::Limit`]): a byte, so
@@ -3212,7 +3212,7 @@ const fn reassembly_pool(limits: &SessionLimits) -> Result<usize, ArenaRefused> 
 /// listens lends pools the links share, each holding a buffer only while it holds part of a batch
 /// or something it was asked to keep (`wz_runtime_coop::link_storage::PooledRx`) and a slot from
 /// its grant to its send, or until a frame its stream took in part is written
-/// (`wz_runtime_coop::link_storage::PooledTx`): the pool's limit, and no more than the links, as a
+/// (`wz_runtime_coop::link_region::TxRegion`): the pool's limit, and no more than the links, as a
 /// buffer no link can take is memory nothing uses. A build that only dials holds its dial and the
 /// faces it attaches, and lends each link a buffer and a slot of its own.
 const fn pooled_buffers(

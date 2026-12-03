@@ -27,6 +27,7 @@ use wz_session_core::session_slot::SlotDriver;
 use super::handshake::{answer_request, client_keys, read_answer, send_request, OPEN_WAIT_US};
 use super::{WsFraming, WsSource};
 use crate::ip_stack::{named, opens_ipv6, IpDriver, IpStack};
+use crate::link_storage::TxRegion;
 use crate::session_drive::{Accept, Bind, DriverPump, LinkOpenError, Locator, SlotStack};
 use crate::stream_link::{StreamDial, StreamDriver, StreamListen, StreamSocket};
 use crate::udp_link::{DatagramSocket, SERVICE_WAIT_MS};
@@ -313,7 +314,7 @@ where
                         stream,
                         rx,
                         held,
-                        tx,
+                        TxRegion::whole(tx),
                         WsFraming::server(),
                     ))));
                 }

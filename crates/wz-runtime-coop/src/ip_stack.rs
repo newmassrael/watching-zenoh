@@ -58,6 +58,8 @@ use crate::ip_link::WsKind;
 use crate::ip_link::{AddedKind, AddedKinds, ClosedSet, IpLink, LinkSet, OwnedOpenSet, PlacesLink};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::link_cells::{CellClaim, CellRc, CellSource, CountKind, OneTask};
+#[cfg(feature = "session-slot")]
+use crate::link_storage::TxRegion;
 use crate::link_storage::TxStore;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::link_storage::{BufferSource, LinkBuffers, RxOf, TxOf};
@@ -129,7 +131,7 @@ pub enum IpDriver<
     T: StreamSocket + 'static,
     L: StreamSocket + 'static = NoStream,
     B: crate::link_storage::RxStore + 'static = ByteBuf,
-    X: TxStore + 'static = ByteBuf,
+    X: TxStore + 'static = crate::link_storage::TxRegion,
 > {
     /// A `udp/` link.
     Udp(UdpDriver<U, B, X>) = DRIVER_UDP,
@@ -454,7 +456,7 @@ where
 /// its receive buffer when it opens, a datagram link's sized to the largest datagram and a stream
 /// link's to the largest batch with its length, and lends the session `tx_slots` buffers of
 /// `tx_capacity` bytes to encode its frames into, at least the slots its session needs and by default
-/// each as long as its receive buffer (`HeapTx::for_link`). A session that lends the stack its tables
+/// each as long as its receive buffer (`TxRegion::for_link`). A session that lends the stack its tables
 /// ([`SessionLinks::lend_buffers`]) has every link claim its buffers there instead, and none
 /// allocate. A multicast group is joined by the host's joiner `G` ([`IpLinks::with_groups`]);
 /// links given none join no group.
@@ -869,7 +871,7 @@ where
 
     /// Links that lend the session `slots` buffers of `bytes` each to encode its frames into, as
     /// a datagram stack's do: `bytes` is the batch the sessions negotiate, and a link holds at
-    /// least the slots its session needs whatever `slots` says (`HeapTx::for_link`).
+    /// least the slots its session needs whatever `slots` says (`TxRegion::for_link`).
     #[must_use]
     pub fn with_tx_buffers(mut self, slots: usize, bytes: usize) -> Self {
         self.shape.tx_slots = slots;
@@ -1819,10 +1821,10 @@ where
     }
 
     /// A stream link's receive buffer and frame buffer from the image's tables.
-    pub(crate) fn claim(&self) -> Result<(ByteBuf, ByteBuf), LinkOpenError> {
+    pub(crate) fn claim(&self) -> Result<(ByteBuf, TxRegion), LinkOpenError> {
         let rx = self.rx.claim().ok_or(LinkOpenError::Exhausted)?;
         let tx = self.tx.claim().ok_or(LinkOpenError::Exhausted)?;
-        Ok((rx, tx))
+        Ok((rx, TxRegion::whole(tx)))
     }
 }
 
@@ -1910,6 +1912,7 @@ where
             self.refused = self.refused.saturating_add(1);
             return Err(LinkOpenError::Exhausted);
         };
+        let tx = TxRegion::whole(tx);
         Ok(Some(IpDriver::Tcp(link_over::<
             _,
             _,
@@ -1969,6 +1972,7 @@ where
             self.refused = self.refused.saturating_add(1);
             return Err(LinkOpenError::Exhausted);
         };
+        let tx = TxRegion::whole(tx);
         Ok(Some(IpDriver::Tls(link_over::<
             _,
             _,
@@ -3659,13 +3663,13 @@ mod tests {
         use alloc::vec::Vec;
         use core::cell::{Cell, RefCell};
 
-        use crate::link_storage::{copied_send, HeapTx, TxLender};
+        use crate::link_storage::{copied_send, TxLender, TxRegion};
         use crate::session_drive::HoldsLink;
 
         /// A link no stack opens: it sends each frame it is handed into what it saw, and counts its
         /// drops.
         struct Added {
-            tx: TxLender<HeapTx>,
+            tx: TxLender<TxRegion>,
             seen: Rc<RefCell<Vec<Vec<u8>>>>,
             drops: Rc<Cell<u32>>,
         }
@@ -3747,7 +3751,7 @@ mod tests {
         }
 
         let added = |seen: &Rc<RefCell<Vec<Vec<u8>>>>, drops: &Rc<Cell<u32>>| Added {
-            tx: TxLender::new(HeapTx::new(1, 64)),
+            tx: TxLender::new(TxRegion::heap(1, 64)),
             seen: Rc::clone(seen),
             drops: Rc::clone(drops),
         };
@@ -3836,11 +3840,11 @@ mod tests {
         use core::cell::Cell;
 
         use crate::ip_link::{Kinds, NoLink};
-        use crate::link_storage::{copied_send, HeapTx, TxLender};
+        use crate::link_storage::{copied_send, TxLender, TxRegion};
 
         /// A link a wrapping stack makes: it sends nothing anywhere, and counts its drops.
         struct Wrapped {
-            tx: TxLender<HeapTx>,
+            tx: TxLender<TxRegion>,
             drops: Rc<Cell<u32>>,
         }
 
@@ -3912,7 +3916,7 @@ mod tests {
         let drops = Rc::new(Cell::new(0));
         let placed = <Closed as PlacesLink<Ws, OneTask>>::place(&None, true, |place| {
             place.write(Wrapped {
-                tx: TxLender::new(HeapTx::new(1, 64)),
+                tx: TxLender::new(TxRegion::heap(1, 64)),
                 drops: Rc::clone(&drops),
             })
         })
@@ -4699,20 +4703,21 @@ mod tests {
     /// that cannot be made, so no stream link is made for it.
     #[test]
     fn a_stream_names_its_link_and_the_stream_there_is_none_of_names_none() {
+        use crate::link_storage::TxRegion;
         // Each binding compiles only while the stream names that link.
         let none: fn(
-            <NoStream as StreamSocket>::Link<ByteBuf, ByteBuf, crate::session_drive::WaitsInLoop>,
+            <NoStream as StreamSocket>::Link<ByteBuf, TxRegion, crate::session_drive::WaitsInLoop>,
         ) -> NoStream = core::convert::identity;
         type StreamLinkOf =
-            <Stream as StreamSocket>::Link<ByteBuf, ByteBuf, crate::session_drive::WaitsInLoop>;
-        type StreamDriverOf = crate::stream_link::StreamDriver<Stream, ByteBuf, ByteBuf>;
+            <Stream as StreamSocket>::Link<ByteBuf, TxRegion, crate::session_drive::WaitsInLoop>;
+        type StreamDriverOf = crate::stream_link::StreamDriver<Stream, ByteBuf, TxRegion>;
         let some: fn(StreamLinkOf) -> StreamDriverOf = core::convert::identity;
         let _ = (none, some);
         assert_eq!(
             core::mem::size_of::<
                 <NoStream as StreamSocket>::Link<
                     ByteBuf,
-                    ByteBuf,
+                    TxRegion,
                     crate::session_drive::WaitsInLoop,
                 >,
             >(),

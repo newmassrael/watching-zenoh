@@ -61,9 +61,7 @@ use wz_session_core::qos::Priority;
 use wz_session_core::reliability::Reliability;
 
 use crate::atomic::{AtomicU8, Ordering};
-#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-use crate::link_storage::HeapTx;
-use crate::link_storage::{RxStore, TxStore};
+use crate::link_storage::{RxStore, TxRegion, TxStore};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::session_drive::WaitOn;
 use crate::session_drive::{
@@ -834,7 +832,7 @@ impl StreamFraming for LengthPrefix {
 
 /// The most frames a stream link owes its stream at once: one for each slot its book can lend.
 #[cfg(feature = "tx-stream-owed")]
-const OWED: usize = crate::link_storage::LENT_SLOTS;
+const OWED: usize = crate::link_region::LENT_SLOTS;
 
 /// How long a service turn waits for room to write, in microseconds.
 const SERVICE_WAIT_US: u64 = SERVICE_WAIT_MS as u64 * 1_000;
@@ -941,7 +939,7 @@ fn front(held: &[u8], capacity: usize) -> Front {
 }
 
 /// The session's link over one connected stream socket `S`, with its receive buffer in `B` and
-/// its outbound frames built in `T`: a `Vec<u8>` and `HeapTx` on the heap profile, claims on the
+/// its outbound frames built in `T`: a `Vec<u8>` and `TxRegion` on the heap profile, claims on the
 /// image's byte tables on the fixed one ([`FixedStreamDriver`]).
 ///
 /// The peer is the other end of the connection, so the link has no binding to make: what arrives
@@ -1263,14 +1261,13 @@ impl<E: Copy> FirstError<E> {
 
 /// The fixed-memory profile's driver: its receive buffer and the buffer its frames are built in
 /// are each lent by a table the image declares.
-pub type FixedStreamDriver<S> =
-    StreamDriver<S, wz_session_core::byte_cells::ByteBuf, wz_session_core::byte_cells::ByteBuf>;
+pub type FixedStreamDriver<S> = StreamDriver<S, wz_session_core::byte_cells::ByteBuf, TxRegion>;
 
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-impl<S: StreamSocket> StreamDriver<S, Vec<u8>, HeapTx> {
+impl<S: StreamSocket> StreamDriver<S, Vec<u8>, TxRegion> {
     /// The link over `socket`, receiving a batch of up to `rx_capacity` bytes with its length (the
     /// largest zenoh negotiates is [`STREAM_RX_CAPACITY`]) and encoding into the slots of `tx`.
-    pub fn with_buffers(socket: S, rx_capacity: usize, tx: HeapTx) -> Self {
+    pub fn with_buffers(socket: S, rx_capacity: usize, tx: TxRegion) -> Self {
         Self::over(socket, vec![0u8; rx_capacity], tx)
     }
 }
@@ -4100,7 +4097,7 @@ mod tests {
         slots: usize,
     ) -> (
         crate::link_storage::LinkTables,
-        std::vec::Vec<StreamDriver<Pipe<true>, [u8; 34], crate::link_storage::LinkTx>>,
+        std::vec::Vec<StreamDriver<Pipe<true>, [u8; 34], crate::link_storage::TxRegion>>,
     ) {
         use wz_session_core::bounded::{Arena, ARENA_ALIGN};
 
@@ -4746,7 +4743,7 @@ mod tests {
         use super::Pipe;
         use crate::ip_link::{owned_link, OwnedLink};
         use crate::link_cells::OneTask;
-        use crate::link_storage::HeapTx;
+        use crate::link_storage::TxRegion;
         use crate::owned_session::{owned_actions, OwnedLinkParts};
         use crate::session_runtime::SessionHandle;
         use crate::stream_link::{StreamDriver, STREAM_RX_CAPACITY};
@@ -4767,7 +4764,7 @@ mod tests {
             }
         }
 
-        type Heap = StreamDriver<Pipe, Vec<u8>, HeapTx>;
+        type Heap = StreamDriver<Pipe, Vec<u8>, TxRegion>;
 
         /// A session whose frames each leave at once (no batch window), with the waits above.
         fn params() -> SessionInitParams {
@@ -4804,7 +4801,7 @@ mod tests {
             crate::link_cells::CellRc::try_boxed(StreamDriver::with_buffers(
                 Pipe::<false>::default(),
                 STREAM_RX_CAPACITY,
-                HeapTx::new(4, 2048),
+                TxRegion::heap(4, 2048),
             ))
             .expect("the heap has room")
         }
@@ -4991,10 +4988,10 @@ mod tests {
         }
 
         /// Two conduits alternate reliable messages in one window over a stream link that holds
-        /// the slots its session needs (`HeapTx::for_link`): every message reaches the stream
+        /// the slots its session needs (`TxRegion::for_link`): every message reaches the stream
         /// once, each conduit's in the order it was sent, as before the link sent its bytes
         /// through its slots. Turned red by a link that holds fewer slots than its session needs
-        /// (`HeapTx::for_link` without its `max`), whose frames are refused for want of one.
+        /// (`TxRegion::for_link` without its `max`), whose frames are refused for want of one.
         #[cfg(all(feature = "transport-qos", feature = "transport-batching"))]
         #[test]
         fn two_conduits_alternating_on_a_stream_lose_no_message() {
@@ -5004,7 +5001,7 @@ mod tests {
                 crate::link_cells::CellRc::try_boxed(StreamDriver::with_buffers(
                     Pipe::<false>::default(),
                     STREAM_RX_CAPACITY,
-                    HeapTx::for_link(0, 0, 1024 + STREAM_BATCH_LENGTH_BYTES),
+                    TxRegion::for_link(0, 0, 1024 + STREAM_BATCH_LENGTH_BYTES),
                 ))
                 .expect("the heap has room"),
                 &runtime,

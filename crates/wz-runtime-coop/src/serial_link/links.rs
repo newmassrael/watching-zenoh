@@ -46,7 +46,7 @@ use super::{SerialDevice, SerialOpen};
 use crate::ip_link::{PlacesLink, SerialKind};
 use crate::link_cells::{CellRc, CellSource, CountKind, OneTask};
 use crate::link_storage::{
-    BufferSource, RxBuffer, RxOf, RxStore, TxBuffer, TxLender, TxOf, TxStore,
+    BufferSource, RxBuffer, RxOf, RxStore, TxLender, TxOf, TxRegion, TxStore,
 };
 use crate::session_drive::{
     LinkListener, LinkOpenError, ListenerBeside, Locator, OpenedLink, PendingDial, SerialLine,
@@ -90,7 +90,7 @@ const fn payload_bound(capacity: usize) -> usize {
 pub struct SerialDriver<
     D: SerialDevice,
     B: RxStore = RxBuffer,
-    T: TxStore = TxBuffer,
+    T: TxStore = TxRegion,
     M: CountKind = OneTask,
 > {
     line: LineLease<D, M>,

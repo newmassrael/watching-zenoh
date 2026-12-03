@@ -14,7 +14,7 @@ use wz_session_core::reliability::Reliability;
 use wz_session_core::ws_link::MASK_SEED_LEN;
 
 use super::*;
-use crate::link_storage::{HeapTx, RxStore, TxStore};
+use crate::link_storage::{RxStore, TxRegion, TxStore};
 use crate::session_drive::{LinkProto, SessionDatagramLink};
 use crate::stream_link::StreamDriver;
 
@@ -73,7 +73,7 @@ impl StreamSocket for Pipe {
     fn shutdown(&self) {}
 }
 
-type Link = StreamDriver<Pipe, Vec<u8>, HeapTx, WsFraming>;
+type Link = StreamDriver<Pipe, Vec<u8>, TxRegion, WsFraming>;
 
 fn open(framing: WsFraming) -> (Link, Rc<Wire>) {
     let wire = Rc::new(Wire::default());
@@ -81,7 +81,7 @@ fn open(framing: WsFraming) -> (Link, Rc<Wire>) {
         Pipe(wire.clone()),
         std::vec![0u8; 512],
         0,
-        HeapTx::for_link(0, 300, 0),
+        TxRegion::for_link(0, 300, 0),
         framing,
     );
     (link, wire)
