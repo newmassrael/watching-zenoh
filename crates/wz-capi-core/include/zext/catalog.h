@@ -48,7 +48,8 @@ typedef uint8_t zext_message_has_t;
  * replay depth, its supervision and its segment profile. The library reads
  * and judges it once; the program then asks, per message, for its entry and
  * for the pieces the other doors take, so one library serves every deployment
- * whose catalog it is given. The shape is deploy/message-catalog.schema.json.
+ * whose catalog it is given. The shape is the catalog's JSON Schema, which a
+ * package ships as config/message-catalog.schema.json.
  * Part of the unstable surface, and present only in a build with the
  * message-catalog capability; the doors that make a sender, a receiver or
  * supervision rows also need e2e-sender, e2e-receiver or e2e-supervision.

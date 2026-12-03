@@ -1,0 +1,19 @@
+impact = ["watching-zenoh/what-it-does", "watching-zenoh/local-ci-gates"]
+decision = '''
+- A shipped file names no internal name, source path or renamed header; the core refuses it.
+- A consumer of a built package reads its library names from the manifest.
+'''
+changes = '''
+- pico_upstream_programs: packaged_library reads names and the ABI major.
+- zext headers cite zenoh-pico's public API; source citations moved to the conventions.
+- The packager renames the umbrella header in shipped prose and in the notices.
+- shipped_names text rules; the packager checks include/ and config/ with them.
+'''
+verification = '''
+- pico_windows_package, pico_upstream_programs and shipped_names selftests: OK.
+- ABI gate PASS revision 13; drop-in header gate and every pre-push gate: PASS.
+- The delivery gate's names check over the shipped headers: 0 findings.
+'''
+carry = '''
+- A Windows package build at the landed SHA confirms the renamed stage.
+'''

@@ -28,6 +28,14 @@ checked file by file.
   name as the export directory and the import library record it) are not a finding.
 * In an ELF, a symbol table (`.symtab`) or a debug section: a shipped library keeps its exports
   (`.dynsym`) alone, and its debug information is kept apart (owner, 2026-12-01).
+* In a shipped text a program or a tool reads (a header, a configuration document; `text_findings`),
+  besides the rules above: the core's own name in prose (`wz` as a word in any case, the
+  repository's name in either spelling), a directory of the source tree a citation names
+  (`vendor/`, `docs/`, `deploy/`), and the name of a file the package ships under another name
+  (wz's extension header renamed by the package). The name inside a machine name is no finding: a
+  part of an upper-case identifier of the interface (`WZ_FEATURE_<ID>`, its family `WZ_FEATURE_*`),
+  a part of a name that is the whole of a code span (`x-wz-range`) or of a JSON document's key, the
+  library's own names, and the licence tag a file is under.
 * The compiler's message for a value of a type that has none (`attempted to instantiate uninhabited
   type`): an unoptimised build keeps it wherever its code declares such a value made, naming the
   type by its crate's path, and no type that has no value may reach such code in any image (owner,
@@ -89,6 +97,29 @@ UNINHABITED_KIND = "the compiler's message for a value of a type that has none"
 #: The names of the engine's machines, `wz-<word>` standing alone (not inside a longer word such
 #: as a schema keyword).
 INTERNAL_PATTERNS: tuple[str, ...] = (r"(?<![A-Za-z0-9_-])wz-[a-z][a-z0-9]*(?:-[a-z0-9]+)*",)
+
+
+#: The core's own names, which a shipped text does not hold in its prose (`text_findings`): its
+#: short name as a word, in any case, and its repository's name in either spelling.
+CORE_NAMES: tuple[str, ...] = (r"(?<![A-Za-z0-9])wz(?![A-Za-z0-9])", r"watching[-_]zenoh")
+CORE_NAME_KIND = "a name of the core"
+#: The directories of the source tree a citation in a shipped text names; the ones every shipped
+#: file is held to (`PATH_RULES`) are found there already.
+SOURCE_DIRECTORY = re.compile(r"(?<![A-Za-z0-9_.-])(?:vendor|docs|deploy)[\\/][A-Za-z0-9_.-]")
+SOURCE_DIRECTORY_KIND = "a directory of the source tree"
+ABSENT_KIND = "a file the package ships under another name"
+#: The name inside a machine name, which a program or a tool reads as one word: an upper-case
+#: identifier of the interface, a name that is the whole of a code span, a key of a JSON document.
+API_IDENTIFIER = re.compile(r"[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+")
+MACHINE_NAME = re.compile(r"[A-Za-z_$][A-Za-z0-9_$.\-]*")
+CODE_SPAN = re.compile(r"`([^`]+)`")
+JSON_KEY = re.compile(r'"([^"\\]*)"\s*:')
+#: The licence a file is under, stated as the licensor states it.
+SPDX_LICENSE = re.compile(r"\bSPDX-License-Identifier:")
+#: How a shipped text is read: as text whose code spans hold machine names, or as a JSON document
+#: whose keys do too.
+TEXT, JSON = "text", "json"
+JSON_SUFFIXES = (".json", ".json5")
 
 
 @dataclass(frozen=True)
@@ -223,6 +254,87 @@ def path_findings(path: pathlib.Path, rule: Rule, root: pathlib.Path | None = No
         return out
     name = path.relative_to(root).as_posix() if root is not None else str(path)
     return findings(path.read_bytes(), rule, name)
+
+
+def _in_machine_name(run: str, match: re.Match[str], kind: str) -> bool:
+    """Whether `match` is a part, not the whole, of a machine name of `run` as a text of `kind`
+    reads it: an upper-case identifier (or its family, the prefix and a star), a name that is the
+    whole of a code span, or a key of a JSON document."""
+    start, end = match.span()
+    while start > 0 and (run[start - 1].isalnum() or run[start - 1] == "_"):
+        start -= 1
+    while end < len(run) and (run[end].isalnum() or run[end] == "_"):
+        end += 1
+    token = run[start:end]
+    if token != match.group() and API_IDENTIFIER.fullmatch(token):
+        return True
+    if run[end:end + 1] == "*" and token.endswith("_") and API_IDENTIFIER.fullmatch(token[:-1]):
+        return True
+    for form in (CODE_SPAN, JSON_KEY) if kind == JSON else (CODE_SPAN,):
+        for enclosing in form.finditer(run):
+            name = enclosing.group(1)
+            if (enclosing.start(1) <= match.start() and match.end() <= enclosing.end(1)
+                    and name.lower() != match.group().lower() and MACHINE_NAME.fullmatch(name)):
+                return True
+    return False
+
+
+@functools.lru_cache(maxsize=None)
+def _file_pattern(name: str) -> re.Pattern[str]:
+    """`name` standing as a file name: no letter, digit or `_` on either side."""
+    return re.compile(r"(?<![A-Za-z0-9_])" + re.escape(name) + r"(?![A-Za-z0-9_])")
+
+
+def text_run_findings(run: str, kind: str, own: Iterable[str] = (),
+                      absent: Iterable[str] = ()) -> list[tuple[str, str]]:
+    """(rule, what matched) of one run of a shipped text of `kind`: a directory of the source tree,
+    a name of the core in prose (`own`, the library's own names, apart), and a file name of
+    `absent`, the files the package ships under another name."""
+    out: list[tuple[str, str]] = []
+    match = SOURCE_DIRECTORY.search(run)
+    if match:
+        out.append((SOURCE_DIRECTORY_KIND, match.group()))
+    if not SPDX_LICENSE.search(run):
+        spans = _own_spans(run, own)
+        for pattern in CORE_NAMES:
+            for match in re.finditer(pattern, run, re.I):
+                if not _inside(match.span(), spans) and not _in_machine_name(run, match, kind):
+                    out.append((CORE_NAME_KIND, match.group()))
+                    break
+    for name in absent:
+        if _file_pattern(name).search(run):
+            out.append((ABSENT_KIND, name))
+    return out
+
+
+def text_findings(data: bytes, what: str, kind: str = TEXT, own: Iterable[str] = (),
+                  absent: Iterable[str] = ()) -> list[str]:
+    """The findings of the shipped text named `what` (`text_run_findings`), read run by run as
+    every shipped file is, past `SHOWN` of a rule counted."""
+    own, absent = tuple(own), tuple(absent)
+    out: list[str] = []
+    counted: dict[str, int] = {}
+    for run in runs(data):
+        for rule_kind, matched in text_run_findings(run, kind, own, absent):
+            counted[rule_kind] = counted.get(rule_kind, 0) + 1
+            if counted[rule_kind] <= SHOWN:
+                out.append(f"{what}: {rule_kind}: {matched!r} in {run.strip()[:120]!r}")
+    out += [f"{what}: {rule_kind}: {count - SHOWN} more" for rule_kind, count in counted.items() if count > SHOWN]
+    return out
+
+
+def text_path_findings(path: pathlib.Path, root: pathlib.Path | None = None, own: Iterable[str] = (),
+                       absent: Iterable[str] = ()) -> list[str]:
+    """`text_findings` of a file, or of every file under a directory, each read as JSON or as text
+    by its suffix and named by its path from `root` (the path itself when not given)."""
+    if path.is_dir():
+        out: list[str] = []
+        for child in sorted(p for p in path.rglob("*") if p.is_file()):
+            out += text_path_findings(child, root or path, own, absent)
+        return out
+    name = path.relative_to(root).as_posix() if root is not None else str(path)
+    kind = JSON if path.suffix.lower() in JSON_SUFFIXES else TEXT
+    return text_findings(path.read_bytes(), name, kind, own, absent)
 
 
 def patched_copy(pkg: Mapping) -> bool:
@@ -385,6 +497,46 @@ def selftest() -> int:
     }
     expect("the internal names are the graph's path packages in both spellings, not registry ones",
            internal_names(graph, "wz-a") == ("wz-a", "wz_a"))
+    def kinds(found: list[str]) -> list[str]:
+        return [f.split(": ")[1] for f in found if not f.endswith(" more")]
+
+    licensed = (b"/*\n * SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0\n"
+                b" * under WZ_FEATURE_E2E_SENDER, or the WZ_FEATURE_* family, `x-wz-range` names\n"
+                b" * wz_capi_pico.dll, the library's own\n */\n")
+    expect("a header's interface identifiers, a code span's machine name, the library's own name and the "
+           "licence tag are no finding of a shipped text",
+           text_findings(licensed, "h", TEXT, own=("wz_capi_pico",)) == [])
+    expect("the core's name in prose is found in any case, and so is the repository's",
+           kinds(text_findings(b"what wz adds\x00the WZ library\x00see watching_zenoh\x00", "h"))
+           == [CORE_NAME_KIND] * 3)
+    expect("the core's name alone in a code span is the name, inside a longer one it is a machine name",
+           kinds(text_findings(b"see `wz` here\n", "h")) == [CORE_NAME_KIND]
+           and text_findings(b"the keywords prefixed `x-wz-` are rules\n", "h") == []
+           and kinds(text_findings(b"the `x-wz-*` keywords\n", "h")) == [CORE_NAME_KIND])
+    expect("a JSON document's key is a machine name, its prose values are read as prose",
+           text_findings(b'  "x-wz-scope": "the scope",\n', "j", JSON) == []
+           and kinds(text_findings(b'  "x-wz-scope": "the scope",\n', "t", TEXT)) == [CORE_NAME_KIND]
+           and kinds(text_findings(b'  "description": "as wz reads it",\n', "j", JSON)) == [CORE_NAME_KIND])
+    expect("a directory of the source tree a citation names is found, a header's include path is not",
+           kinds(text_findings(b" * (`vendor/zenoh-pico/CMakeLists.txt` @\n * rule H3 of docs/design/z.md\n", "h"))
+           == [SOURCE_DIRECTORY_KIND] * 2
+           and text_findings(b"#include <zenoh-pico/config.h>\n", "h") == [])
+    expect("a file the package ships under another name is found by that name, not inside a longer one",
+           kinds(text_findings(b" * a program includes zext.h after zenoh-pico.h\n", "h", absent=("zext.h",)))
+           == [ABSENT_KIND]
+           and text_findings(b" * zext_spi.h, INCLUDE_ZEXT_H\n", "h", absent=("zext.h",)) == []
+           and text_findings(b" * a program includes zext.h\n", "h") == [])
+    with tempfile.TemporaryDirectory() as tmp:
+        top = pathlib.Path(tmp)
+        (top / "include").mkdir()
+        (top / "config").mkdir()
+        (top / "include" / "a.h").write_text("/* what wz adds */\n", encoding="utf-8")
+        (top / "config" / "c.json").write_text('{"x-wz-scope": "a value"}\n', encoding="utf-8")
+        (top / "config" / "d.json5").write_text('{"x-wz-key": "as wz reads it"}\n', encoding="utf-8")
+        found = text_path_findings(top, top)
+        expect("a directory of shipped texts is read file by file, a JSON document by its keys",
+               len(found) == 2 and found[0].startswith(f"config/d.json5: {CORE_NAME_KIND}: ")
+               and found[1].startswith(f"include/a.h: {CORE_NAME_KIND}: "))
     print(f"  shipped-names selftest: {ok}/{ok + bad} arm(s) pass")
     return 0 if bad == 0 else 1
 
