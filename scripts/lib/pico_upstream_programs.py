@@ -1719,8 +1719,12 @@ def host_library(profile: str, scratch: pathlib.Path,
                                         "--message-format=json-render-diagnostics"], CRATES, env))
     arm = scratch / "include-W"
     shutil.copytree(include, arm)
-    (arm / "zenoh-pico" / "config.h").write_text(pwp.arm_header(decl, features, plan["env"]), encoding="utf-8",
-                                                 newline="\n")
+    try:
+        platform = wz_config.platform_of_triple(decl, target)
+    except ValueError as err:
+        raise Refusal(f"the host's target is no declared platform to render its header for: {err}") from err
+    (arm / "zenoh-pico" / "config.h").write_text(pwp.arm_header(decl, features, plan["env"], platform),
+                                                 encoding="utf-8", newline="\n")
     link = ["-L", str(libdir), f"-l{pwp.LIBRARY}", f"-Wl,-rpath,{libdir}"]
     return Library(LIBRARY, f"{said} without std ({target})", [arm], link, []), features
 

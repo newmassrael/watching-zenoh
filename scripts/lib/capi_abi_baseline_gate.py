@@ -178,8 +178,11 @@ class Unjudged(Exception):
 # Arms
 
 def arms() -> dict[str, dict]:
-    """Each pico-ABI arm the package script can build: its rendered config.h and the capabilities
-    it turns on."""
+    """Each pico-ABI arm the package script can build: its config.h rendered for the platform of
+    each target (`headers`, by target), and the capabilities it turns on. A header is the one a
+    program on that platform compiles against: a switch zenoh-pico's port there has not is 0 in it
+    (`wz_config.pico_config_header`), so one arm's headers can differ by target, as the Windows
+    one states 0 the serial and raw Ethernet links zenoh-pico's Windows port has not."""
     import pico_windows_package as pk
     import wz_config
 
@@ -193,7 +196,9 @@ def arms() -> dict[str, dict]:
     for option, name in names:
         try:
             build = pk.resolve_build(decl, option, name)
-            out[name] = {"header": pk.arm_header(decl, build["features"], build["env"]),
+            out[name] = {"headers": {target: pk.arm_header(decl, build["features"], build["env"],
+                                                           spec["catalogue"])
+                                     for target, spec in TARGETS.items()},
                          "on": set(build["features"]) & set(decl["caps"])}
         except pk.Refusal as err:
             raise Refusal(f"arm {name} does not resolve: {err}") from err
@@ -1006,7 +1011,7 @@ def probe_all(jobs: list[tuple[str, dict, str]]) -> dict[tuple[str, str], dict]:
     would alone."""
     with concurrent.futures.ProcessPoolExecutor(max_workers=min(len(jobs), os.cpu_count() or 1)
                                                 or 1) as pool:
-        futures = {(arm, target): pool.submit(probe, spec["header"], target)
+        futures = {(arm, target): pool.submit(probe, spec["headers"][target], target)
                    for arm, spec, target in jobs}
         return {key: future.result() for key, future in futures.items()}
 
@@ -1061,7 +1066,8 @@ def cmd_check(against: str | None) -> int:
                 findings += [f"{path.name} since {since[:10]}: {r}"
                              for r in judge_history(committed(path, since), base,
                                                     facts.get((arm, target)),
-                                                    guard_prover(spec["header"], target, why_not))]
+                                                    guard_prover(spec["headers"][target], target,
+                                                                 why_not))]
             except Unjudged as err:
                 deferred.append(f"{arm} on {target}: its change since {since[:10]} is not "
                                 f"judged: {err}")
@@ -1099,7 +1105,7 @@ def cxx_findings(every: list, facts: dict, deferred: list[str]) -> list[str]:
     """The C++ linkage findings of every arm held on CXX_TARGET, over the functions its C probe
     accepted there; an arm not held there leaves its linkage unread, which is said in 'deferred'."""
     held = {arm: spec for arm, spec, target, _, _ in every if (arm, target) in facts}
-    jobs = [(arm, spec["header"], sorted(facts[(arm, CXX_TARGET)]["functions"]))
+    jobs = [(arm, spec["headers"][CXX_TARGET], sorted(facts[(arm, CXX_TARGET)]["functions"]))
             for arm, spec in held.items() if (arm, CXX_TARGET) in facts]
     deferred += [f"{arm}: C++ linkage unread, the arm is not held on {CXX_TARGET}"
                  for arm in sorted(held) if (arm, CXX_TARGET) not in facts]
@@ -1151,7 +1157,7 @@ def cmd_write(reason: str | None) -> int:
             continue
         path = baseline_path(arm, target)
         doc, why = judge_write(load(path), facts[(arm, target)], rev, reason,
-                               guard_prover(spec["header"], target, None))
+                               guard_prover(spec["headers"][target], target, None))
         if why:
             refusals += [f"{path.name}: {w}" for w in why]
             continue
