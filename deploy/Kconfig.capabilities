@@ -415,9 +415,19 @@ config WZ_CAP_PUBLISHER_SETTINGS
 	  A live publisher's QoS read back and changed, and its declared encoding read in place (zext_publisher_settings, zext_publisher_set_settings, zext_publisher_encoding, wz-own doors).
 	  Exported by: pico.
 
+config WZ_CAP_LINK_TLS
+	bool "link-tls"
+	default n
+	depends on WZ_CAP_TLS_MBEDTLS
+	help
+	  The tls/ link, dial and accept, as zenoh-pico's Z_FEATURE_LINK_TLS names it; a secure channel provides it (tls-mbedtls).
+	  zenoh-pico's switch for it: Z_FEATURE_LINK_TLS.
+	  Exported by: pico.
+
 config WZ_CAP_TLS_MBEDTLS
 	bool "tls-mbedtls"
 	default n
+	select WZ_CAP_LINK_TLS
 	help
 	  The tls/ link on the cooperative engine over Mbed TLS, and the memory its TLS library starts on placed by the program (zext_tls_memory_place, zext_tls_memory_release, wz-own doors).
 	  Exported by: pico.
