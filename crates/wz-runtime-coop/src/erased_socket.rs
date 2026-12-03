@@ -1,0 +1,748 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! A platform's socket with its type kept at the edge: the socket held by value in a few words
+//! beside the table of its calls ([`SocketOps`]), made once per socket type from its trait
+//! (`DatagramSocket` or `StreamSocket`). A link written over [`ErasedSocket`] is one body for
+//! every socket of every platform, and each of its system calls is one indirect call through the
+//! table, as zenoh-pico's link reaches its platform through the function pointers of its link value
+//! (`vendor/zenoh-pico/include/zenoh-pico/link/link.h` @ `typedef struct _z_link_t {`), with no
+//! box.
+//!
+//! The unsafe code of the erasure is this module's alone: the socket is written into the words
+//! once, read as its own type only by the table made for that type, and dropped once, by that
+//! table. A socket larger than the words, or aligned past them, does not compile.
+
+use core::cell::{Cell, UnsafeCell};
+use core::ffi::c_int;
+use core::marker::PhantomData;
+use core::mem::MaybeUninit;
+use core::net::SocketAddr;
+#[cfg(target_has_atomic = "8")]
+use core::sync::atomic::AtomicBool;
+
+use wz_session_core::byte_cells::CellFlag;
+use wz_session_core::credential_identity::CREDENTIAL_ZID_BYTES;
+use wz_session_core::link::LostCause;
+
+use crate::session_drive::PostedRead;
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+use crate::session_drive::WaitOn;
+use crate::stream_link::{StreamEnds, StreamSocket};
+use crate::udp_link::{DatagramSocket, Received};
+
+/// The memory an [`ErasedSocket`] holds its socket in, as its table's calls name it: words of no
+/// stated length, written through a shared reference as a socket's own cells are.
+pub type SocketPlace = UnsafeCell<[MaybeUninit<usize>]>;
+
+/// How a socket carries its bytes, which the link over it reads off its table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Flow {
+    /// One datagram at a time, to and from a peer's address.
+    Datagram,
+    /// An ordered stream of bytes over a connection.
+    Stream,
+}
+
+/// Why a socket's call failed, as the link over it acts on it: the loss of the link and its
+/// cause, or none for a failure the link outlives (a datagram socket's, whose peer's silence is the
+/// lease's to judge). The platform's own error is read into it by the table of the socket's type
+/// (`StreamSocket::lost_cause_of`, `DatagramSocket::lost_cause_of`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SocketFault {
+    /// The cause of the link's loss, when the failure ends it.
+    pub lost: Option<LostCause>,
+    /// A datagram socket's send that lost that datagram alone, for want of room the socket has
+    /// again later (`DatagramSocket::lost_datagram`); a stream's failure never is.
+    pub no_room: bool,
+}
+
+impl SocketFault {
+    /// A call of the other flow's, which no socket of this one answers: the link ends.
+    pub const WRONG_FLOW: Self = Self {
+        lost: Some(LostCause::OsError(0)),
+        no_room: false,
+    };
+
+    /// What a link that ends for this failure lost its link for: the cause the socket named, or
+    /// the host's unnamed failure where it named none.
+    pub fn cause(self) -> LostCause {
+        self.lost.unwrap_or(LostCause::OsError(0))
+    }
+}
+
+/// The calls of one socket type, made once for it ([`Self::datagram`], [`Self::stream`]): each a
+/// forward to the socket's trait over the words its [`ErasedSocket`] holds it in. A call of the
+/// other flow's is a shared body that answers it refused.
+pub struct SocketOps {
+    flow: Flow,
+    /// The socket's type, which a test asks before it reads the socket as its own.
+    #[cfg(test)]
+    type_id: fn() -> core::any::TypeId,
+    drop: unsafe fn(&mut SocketPlace),
+    wait_readable: unsafe fn(&SocketPlace, c_int),
+    posted_read: unsafe fn(&SocketPlace) -> PostedRead,
+    completes_into_buffer: bool,
+    names_input_wait: bool,
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    input_wait: unsafe fn(&SocketPlace) -> Option<WaitOn>,
+    // A stream's.
+    write: unsafe fn(&SocketPlace, &[u8]) -> Result<usize, SocketFault>,
+    wait_writable: unsafe fn(&SocketPlace, u64) -> (bool, u64),
+    try_read: unsafe fn(&SocketPlace, &mut [u8]) -> Result<Option<usize>, SocketFault>,
+    read_posted: unsafe fn(&SocketPlace, &mut [u8]) -> Result<Option<usize>, SocketFault>,
+    connected: unsafe fn(&mut SocketPlace) -> Result<bool, SocketFault>,
+    shutdown: unsafe fn(&SocketPlace),
+    ends: for<'a> unsafe fn(&'a SocketPlace) -> Option<StreamEnds<'a>>,
+    peer_credential_zid: unsafe fn(&SocketPlace) -> Option<[u8; CREDENTIAL_ZID_BYTES]>,
+    writes_now: bool,
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    room_wait: unsafe fn(&SocketPlace) -> Option<WaitOn>,
+    // A datagram socket's.
+    local: unsafe fn(&SocketPlace) -> Option<SocketAddr>,
+    send_to: unsafe fn(&SocketPlace, SocketAddr, &[u8]) -> Result<(), SocketFault>,
+    times_out: unsafe fn(&SocketPlace) -> bool,
+    set_receive_timeout: unsafe fn(&SocketPlace, c_int) -> bool,
+    recv_waiting: unsafe fn(&SocketPlace, &mut [u8]) -> Result<Option<Received>, SocketFault>,
+    try_recv: unsafe fn(&SocketPlace, &mut [u8]) -> Result<Option<Received>, SocketFault>,
+    recv_posted: unsafe fn(&SocketPlace, &mut [u8]) -> Result<Option<Received>, SocketFault>,
+    holds_datagram: unsafe fn(&SocketPlace) -> bool,
+    can_set_receive_timeout: bool,
+}
+
+/// The socket of type `S` in `place`.
+///
+/// # Safety
+///
+/// `place` holds a live `S`, written there by [`ErasedSocket`] for the table of `S`.
+unsafe fn socket<S>(place: &SocketPlace) -> &S {
+    // SAFETY: the caller's contract: an `S` lies at the start of the words, aligned for it, and
+    // stays there while `place` is borrowed; its own cells are written through it as through any
+    // shared reference to it, which the words' `UnsafeCell` allows.
+    unsafe { &*place.get().cast::<S>() }
+}
+
+/// The socket of type `S` in `place`, held alone.
+///
+/// # Safety
+///
+/// As [`socket`].
+unsafe fn socket_mut<S>(place: &mut SocketPlace) -> &mut S {
+    // SAFETY: as in `socket`, and `place` is borrowed alone.
+    unsafe { &mut *place.get_mut().as_mut_ptr().cast::<S>() }
+}
+
+/// The table of the stream socket `S`.
+struct StreamTable<S>(PhantomData<fn() -> S>);
+
+impl<S: StreamSocket + 'static> StreamTable<S> {
+    const OPS: SocketOps = SocketOps {
+        flow: Flow::Stream,
+        #[cfg(test)]
+        type_id: core::any::TypeId::of::<S>,
+        drop: drop_socket::<S>,
+        wait_readable: stream_wait_readable::<S>,
+        posted_read: stream_posted_read::<S>,
+        completes_into_buffer: S::COMPLETES_INTO_BUFFER,
+        names_input_wait: S::NAMES_INPUT_WAIT,
+        #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+        input_wait: stream_input_wait::<S>,
+        write: stream_write::<S>,
+        wait_writable: stream_wait_writable::<S>,
+        try_read: stream_try_read::<S>,
+        read_posted: stream_read_posted::<S>,
+        connected: stream_connected::<S>,
+        shutdown: stream_shutdown::<S>,
+        ends: stream_ends::<S>,
+        peer_credential_zid: stream_peer_credential_zid::<S>,
+        writes_now: S::WRITES_NOW,
+        #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+        room_wait: stream_room_wait::<S>,
+        local: no_local,
+        send_to: no_send_to,
+        times_out: no_answer,
+        set_receive_timeout: no_receive_timeout,
+        recv_waiting: no_recv,
+        try_recv: no_recv,
+        recv_posted: no_recv,
+        holds_datagram: no_answer,
+        can_set_receive_timeout: false,
+    };
+}
+
+/// The table of the datagram socket `S`.
+struct DatagramTable<S>(PhantomData<fn() -> S>);
+
+impl<S: DatagramSocket + 'static> DatagramTable<S> {
+    const OPS: SocketOps = SocketOps {
+        flow: Flow::Datagram,
+        #[cfg(test)]
+        type_id: core::any::TypeId::of::<S>,
+        drop: drop_socket::<S>,
+        wait_readable: datagram_wait_readable::<S>,
+        posted_read: datagram_posted_read::<S>,
+        completes_into_buffer: S::COMPLETES_INTO_BUFFER,
+        names_input_wait: S::NAMES_INPUT_WAIT,
+        #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+        input_wait: datagram_input_wait::<S>,
+        write: no_write,
+        wait_writable: no_room,
+        try_read: no_read,
+        read_posted: no_read,
+        connected: no_connection,
+        shutdown: no_shutdown,
+        ends: no_ends,
+        peer_credential_zid: no_credential,
+        writes_now: false,
+        #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+        room_wait: no_wait,
+        local: datagram_local::<S>,
+        send_to: datagram_send_to::<S>,
+        times_out: datagram_times_out::<S>,
+        set_receive_timeout: datagram_set_receive_timeout::<S>,
+        recv_waiting: datagram_recv_waiting::<S>,
+        try_recv: datagram_try_recv::<S>,
+        recv_posted: datagram_recv_posted::<S>,
+        holds_datagram: datagram_holds_datagram::<S>,
+        can_set_receive_timeout: S::CAN_SET_RECEIVE_TIMEOUT,
+    };
+}
+
+impl SocketOps {
+    /// The table of the stream socket `S`, made once for the type.
+    pub const fn stream<S: StreamSocket + 'static>() -> &'static Self {
+        &StreamTable::<S>::OPS
+    }
+
+    /// The table of the datagram socket `S`, made once for the type.
+    pub const fn datagram<S: DatagramSocket + 'static>() -> &'static Self {
+        &DatagramTable::<S>::OPS
+    }
+
+    /// How the sockets of this table carry their bytes.
+    pub const fn flow(&self) -> Flow {
+        self.flow
+    }
+}
+
+/// Whether a link whose regions' flags are `Self` may hold a socket `S`: any socket where the
+/// flags are cells, which one task holds; only a socket that moves and is shared between threads
+/// where they are atomics, which a link that moves to another thread holds.
+pub trait HoldsSocket<S>: CellFlag {}
+
+impl<S> HoldsSocket<S> for Cell<bool> {}
+
+#[cfg(target_has_atomic = "8")]
+impl<S: Send + Sync> HoldsSocket<S> for AtomicBool {}
+
+/// The words a link holds its socket in: 128 bytes, which hold every socket of the platforms (a
+/// TCP socket and its two ends, a secure channel over one), whatever the width of a word.
+pub const SOCKET_WORDS: usize = 128 / core::mem::size_of::<usize>();
+
+/// The words a socket is held in, aligned for any socket the platform has.
+#[repr(C, align(8))]
+struct Words<const W: usize>(UnsafeCell<[MaybeUninit<usize>; W]>);
+
+/// A platform socket held by value in `W` words beside the table of its type: the link's one
+/// form of a socket. `F` is the form of the flags of the link's regions, which says whether the
+/// link may move to another thread ([`HoldsSocket`]).
+pub struct ErasedSocket<const W: usize, F: CellFlag = Cell<bool>> {
+    words: Words<W>,
+    ops: &'static SocketOps,
+    /// Neither moved nor shared between threads, save where the flags' form says so (below).
+    held: PhantomData<(F, *const ())>,
+}
+
+// SAFETY: a socket held with atomic flags is one that moves and is shared between threads
+// (`HoldsSocket<S> for AtomicBool` asks `S: Send + Sync`, and no other constructor writes the
+// words), and the table is plain function pointers.
+#[cfg(target_has_atomic = "8")]
+unsafe impl<const W: usize> Send for ErasedSocket<W, AtomicBool> {}
+// SAFETY: as above.
+#[cfg(target_has_atomic = "8")]
+unsafe impl<const W: usize> Sync for ErasedSocket<W, AtomicBool> {}
+
+impl<const W: usize, F: CellFlag> ErasedSocket<W, F> {
+    /// Whether a socket `S` fits the words: as long and as aligned as they are at most. A socket
+    /// that does not is refused where it is held, at compile time.
+    pub const fn fits<S>() -> bool {
+        core::mem::size_of::<S>() <= core::mem::size_of::<Words<W>>()
+            && core::mem::align_of::<S>() <= core::mem::align_of::<Words<W>>()
+    }
+
+    /// `socket`, a stream, held in the words.
+    pub fn stream<S: StreamSocket + 'static>(socket: S) -> Self
+    where
+        F: HoldsSocket<S>,
+    {
+        Self::hold(socket, SocketOps::stream::<S>())
+    }
+
+    /// `socket`, a datagram socket, held in the words.
+    pub fn datagram<S: DatagramSocket + 'static>(socket: S) -> Self
+    where
+        F: HoldsSocket<S>,
+    {
+        Self::hold(socket, SocketOps::datagram::<S>())
+    }
+
+    /// `socket` written into the words, read from here on by `ops` alone, the table of its type.
+    fn hold<S>(socket: S, ops: &'static SocketOps) -> Self {
+        const {
+            assert!(
+                Self::fits::<S>(),
+                "the socket does not fit the words of its place"
+            );
+        }
+        let words = Words(UnsafeCell::new([MaybeUninit::uninit(); W]));
+        // SAFETY: the words are at least as long as `S` and aligned for it (checked above), and
+        // nothing lies in them yet; the socket is moved in whole and dropped only by `ops`'s drop.
+        unsafe { words.0.get().cast::<S>().write(socket) };
+        Self {
+            words,
+            ops,
+            held: PhantomData,
+        }
+    }
+
+    fn place(&self) -> &SocketPlace {
+        &self.words.0
+    }
+
+    fn place_mut(&mut self) -> &mut SocketPlace {
+        &mut self.words.0
+    }
+
+    /// How the socket carries its bytes.
+    pub fn flow(&self) -> Flow {
+        self.ops.flow
+    }
+
+    /// The table of the socket's type.
+    pub fn ops(&self) -> &'static SocketOps {
+        self.ops
+    }
+
+    /// The socket, read as the `S` a test placed: what the test's own socket recorded.
+    #[cfg(test)]
+    pub(crate) fn peek<S: 'static>(&self) -> &S {
+        assert!(
+            (self.ops.type_id)() == core::any::TypeId::of::<S>(),
+            "the socket is read as the type it was placed as"
+        );
+        // SAFETY: the words hold the socket of the table's type (`hold`), which is `S`.
+        unsafe { socket::<S>(self.place()) }
+    }
+
+    /// Wait up to `timeout_ms` for input (`StreamSocket::wait_readable`,
+    /// `DatagramSocket::wait_readable`).
+    pub fn wait_readable(&self, timeout_ms: c_int) {
+        // SAFETY: the words hold the socket of the table's type (`hold`).
+        unsafe { (self.ops.wait_readable)(self.place(), timeout_ms) }
+    }
+
+    /// Where the read or receive last posted stands.
+    pub fn posted_read(&self) -> PostedRead {
+        // SAFETY: as in `Self::wait_readable`.
+        unsafe { (self.ops.posted_read)(self.place()) }
+    }
+
+    /// Whether a read of the socket completes into the buffer after the call returns.
+    pub fn completes_into_buffer(&self) -> bool {
+        self.ops.completes_into_buffer
+    }
+
+    /// Whether every socket of the type names a wait for its input.
+    pub fn names_input_wait(&self) -> bool {
+        self.ops.names_input_wait
+    }
+
+    /// What another thread waits on for the socket's input.
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    pub fn input_wait(&self) -> Option<WaitOn> {
+        // SAFETY: as in `Self::wait_readable`.
+        unsafe { (self.ops.input_wait)(self.place()) }
+    }
+
+    /// Write as much of `bytes` as the stream takes (`StreamSocket::write`).
+    pub fn write(&self, bytes: &[u8]) -> Result<usize, SocketFault> {
+        // SAFETY: as in `Self::wait_readable`.
+        unsafe { (self.ops.write)(self.place(), bytes) }
+    }
+
+    /// Wait up to `timeout_us` for room on the stream (`StreamSocket::wait_writable`).
+    pub fn wait_writable(&self, timeout_us: u64) -> (bool, u64) {
+        // SAFETY: as in `Self::wait_readable`.
+        unsafe { (self.ops.wait_writable)(self.place(), timeout_us) }
+    }
+
+    /// Read what the stream holds into `buf` without waiting (`StreamSocket::try_read`).
+    pub fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, SocketFault> {
+        // SAFETY: as in `Self::wait_readable`.
+        unsafe { (self.ops.try_read)(self.place(), buf) }
+    }
+
+    /// Take what a read posted into `buf` completed with, or post one
+    /// (`StreamSocket::read_posted`).
+    ///
+    /// # Safety
+    ///
+    /// The contract of `StreamSocket::read_posted` for `buf`.
+    pub unsafe fn read_posted(&self, buf: &mut [u8]) -> Result<Option<usize>, SocketFault> {
+        // SAFETY: as in `Self::wait_readable`; the caller keeps the posted read's contract.
+        unsafe { (self.ops.read_posted)(self.place(), buf) }
+    }
+
+    /// Whether a connection begun without waiting is made (`StreamSocket::connected`).
+    pub fn connected(&mut self) -> Result<bool, SocketFault> {
+        let connected = self.ops.connected;
+        // SAFETY: as in `Self::wait_readable`.
+        unsafe { connected(self.place_mut()) }
+    }
+
+    /// End the connection in both directions (`StreamSocket::shutdown`).
+    pub fn shutdown(&self) {
+        // SAFETY: as in `Self::wait_readable`.
+        unsafe { (self.ops.shutdown)(self.place()) }
+    }
+
+    /// The two ends of a stream's connection (`StreamSocket::ends`); `None` for a datagram
+    /// socket, which has no connection.
+    pub fn ends(&self) -> Option<StreamEnds<'_>> {
+        // SAFETY: as in `Self::wait_readable`.
+        unsafe { (self.ops.ends)(self.place()) }
+    }
+
+    /// The zid of the key the peer proved, for a secure channel.
+    pub fn peer_credential_zid(&self) -> Option<[u8; CREDENTIAL_ZID_BYTES]> {
+        // SAFETY: as in `Self::wait_readable`.
+        unsafe { (self.ops.peer_credential_zid)(self.place()) }
+    }
+
+    /// Whether a write returns without waiting for the stream (`StreamSocket::WRITES_NOW`).
+    pub fn writes_now(&self) -> bool {
+        self.ops.writes_now
+    }
+
+    /// What another thread waits on for room on the stream.
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    pub fn room_wait(&self) -> Option<WaitOn> {
+        // SAFETY: as in `Self::wait_readable`.
+        unsafe { (self.ops.room_wait)(self.place()) }
+    }
+
+    /// The address a datagram socket is bound to; `None` for a stream, whose ends say it.
+    pub fn local(&self) -> Option<SocketAddr> {
+        // SAFETY: as in `Self::wait_readable`.
+        unsafe { (self.ops.local)(self.place()) }
+    }
+
+    /// Send one datagram to `to` (`DatagramSocket::send_to`).
+    pub fn send_to(&self, to: SocketAddr, bytes: &[u8]) -> Result<(), SocketFault> {
+        // SAFETY: as in `Self::wait_readable`.
+        unsafe { (self.ops.send_to)(self.place(), to, bytes) }
+    }
+
+    /// Whether a waiting receive gives up (`DatagramSocket::times_out`).
+    pub fn times_out(&self) -> bool {
+        // SAFETY: as in `Self::wait_readable`.
+        unsafe { (self.ops.times_out)(self.place()) }
+    }
+
+    /// Whether the socket's receive timeout can be set
+    /// (`DatagramSocket::CAN_SET_RECEIVE_TIMEOUT`).
+    pub fn can_set_receive_timeout(&self) -> bool {
+        self.ops.can_set_receive_timeout
+    }
+
+    /// Bound every blocking receive by `ms` (`DatagramSocket::set_receive_timeout`).
+    pub fn set_receive_timeout(&self, ms: c_int) -> bool {
+        // SAFETY: as in `Self::wait_readable`.
+        unsafe { (self.ops.set_receive_timeout)(self.place(), ms) }
+    }
+
+    /// Wait for a datagram and take it (`DatagramSocket::recv_waiting`).
+    pub fn recv_waiting(&self, buf: &mut [u8]) -> Result<Option<Received>, SocketFault> {
+        // SAFETY: as in `Self::wait_readable`.
+        unsafe { (self.ops.recv_waiting)(self.place(), buf) }
+    }
+
+    /// Take a queued datagram without waiting (`DatagramSocket::try_recv`).
+    pub fn try_recv(&self, buf: &mut [u8]) -> Result<Option<Received>, SocketFault> {
+        // SAFETY: as in `Self::wait_readable`.
+        unsafe { (self.ops.try_recv)(self.place(), buf) }
+    }
+
+    /// Take what a receive posted into `buf` completed with, or post one
+    /// (`DatagramSocket::recv_posted`).
+    ///
+    /// # Safety
+    ///
+    /// The contract of `DatagramSocket::recv_posted` for `buf`.
+    pub unsafe fn recv_posted(&self, buf: &mut [u8]) -> Result<Option<Received>, SocketFault> {
+        // SAFETY: as in `Self::wait_readable`; the caller keeps the posted receive's contract.
+        unsafe { (self.ops.recv_posted)(self.place(), buf) }
+    }
+
+    /// Whether a datagram for the link was taken off the stack already
+    /// (`DatagramSocket::holds_datagram`).
+    pub fn holds_datagram(&self) -> bool {
+        // SAFETY: as in `Self::wait_readable`.
+        unsafe { (self.ops.holds_datagram)(self.place()) }
+    }
+}
+
+impl<const W: usize, F: CellFlag> Drop for ErasedSocket<W, F> {
+    fn drop(&mut self) {
+        let drop = self.ops.drop;
+        // SAFETY: the words hold the socket of the table's type, dropped here once: nothing reads
+        // them after.
+        unsafe { drop(self.place_mut()) }
+    }
+}
+
+/// Drop the `S` in `place`.
+///
+/// # Safety
+///
+/// `place` holds a live `S`, read by nothing after.
+unsafe fn drop_socket<S>(place: &mut SocketPlace) {
+    // SAFETY: the caller's contract.
+    unsafe { core::ptr::drop_in_place(socket_mut::<S>(place)) }
+}
+
+/// A stream's failure as the link acts on it: its link ends, for the cause the stream names.
+fn stream_fault<S: StreamSocket>(error: S::Error) -> SocketFault {
+    SocketFault {
+        lost: Some(S::lost_cause_of(&error)),
+        no_room: false,
+    }
+}
+
+/// A datagram socket's failure as the link acts on it: an end of its link only where the socket
+/// says so.
+fn datagram_fault<S: DatagramSocket>(error: S::Error) -> SocketFault {
+    SocketFault {
+        lost: S::lost_cause_of(&error),
+        no_room: S::lost_datagram(&error),
+    }
+}
+
+// The stream's calls. Each: the caller's contract is that `place` holds a live `S`.
+
+unsafe fn stream_wait_readable<S: StreamSocket>(place: &SocketPlace, timeout_ms: c_int) {
+    // SAFETY: the caller's contract.
+    unsafe { socket::<S>(place) }.wait_readable(timeout_ms);
+}
+
+unsafe fn stream_posted_read<S: StreamSocket>(place: &SocketPlace) -> PostedRead {
+    // SAFETY: the caller's contract.
+    unsafe { socket::<S>(place) }.posted_read()
+}
+
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+unsafe fn stream_input_wait<S: StreamSocket>(place: &SocketPlace) -> Option<WaitOn> {
+    // SAFETY: the caller's contract.
+    unsafe { socket::<S>(place) }.input_wait()
+}
+
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+unsafe fn stream_room_wait<S: StreamSocket>(place: &SocketPlace) -> Option<WaitOn> {
+    // SAFETY: the caller's contract.
+    unsafe { socket::<S>(place) }.room_wait()
+}
+
+unsafe fn stream_write<S: StreamSocket>(
+    place: &SocketPlace,
+    bytes: &[u8],
+) -> Result<usize, SocketFault> {
+    // SAFETY: the caller's contract.
+    unsafe { socket::<S>(place) }
+        .write(bytes)
+        .map_err(stream_fault::<S>)
+}
+
+unsafe fn stream_wait_writable<S: StreamSocket>(
+    place: &SocketPlace,
+    timeout_us: u64,
+) -> (bool, u64) {
+    // SAFETY: the caller's contract.
+    unsafe { socket::<S>(place) }.wait_writable(timeout_us)
+}
+
+unsafe fn stream_try_read<S: StreamSocket>(
+    place: &SocketPlace,
+    buf: &mut [u8],
+) -> Result<Option<usize>, SocketFault> {
+    // SAFETY: the caller's contract.
+    unsafe { socket::<S>(place) }
+        .try_read(buf)
+        .map_err(stream_fault::<S>)
+}
+
+unsafe fn stream_read_posted<S: StreamSocket>(
+    place: &SocketPlace,
+    buf: &mut [u8],
+) -> Result<Option<usize>, SocketFault> {
+    // SAFETY: the caller's contract, and the caller of `ErasedSocket::read_posted` keeps the
+    // posted read's.
+    unsafe { socket::<S>(place).read_posted(buf) }.map_err(stream_fault::<S>)
+}
+
+unsafe fn stream_connected<S: StreamSocket>(place: &mut SocketPlace) -> Result<bool, SocketFault> {
+    // SAFETY: the caller's contract.
+    unsafe { socket_mut::<S>(place) }
+        .connected()
+        .map_err(stream_fault::<S>)
+}
+
+unsafe fn stream_shutdown<S: StreamSocket>(place: &SocketPlace) {
+    // SAFETY: the caller's contract.
+    unsafe { socket::<S>(place) }.shutdown();
+}
+
+unsafe fn stream_ends<S: StreamSocket + 'static>(place: &SocketPlace) -> Option<StreamEnds<'_>> {
+    // SAFETY: the caller's contract.
+    Some(unsafe { socket::<S>(place) }.ends())
+}
+
+unsafe fn stream_peer_credential_zid<S: StreamSocket>(
+    place: &SocketPlace,
+) -> Option<[u8; CREDENTIAL_ZID_BYTES]> {
+    // SAFETY: the caller's contract.
+    unsafe { socket::<S>(place) }.peer_credential_zid()
+}
+
+// The datagram socket's calls. Each: the caller's contract is that `place` holds a live `S`.
+
+unsafe fn datagram_wait_readable<S: DatagramSocket>(place: &SocketPlace, timeout_ms: c_int) {
+    // SAFETY: the caller's contract.
+    unsafe { socket::<S>(place) }.wait_readable(timeout_ms);
+}
+
+unsafe fn datagram_posted_read<S: DatagramSocket>(place: &SocketPlace) -> PostedRead {
+    // SAFETY: the caller's contract.
+    unsafe { socket::<S>(place) }.posted_read()
+}
+
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+unsafe fn datagram_input_wait<S: DatagramSocket>(place: &SocketPlace) -> Option<WaitOn> {
+    // SAFETY: the caller's contract.
+    unsafe { socket::<S>(place) }.input_wait()
+}
+
+unsafe fn datagram_local<S: DatagramSocket>(place: &SocketPlace) -> Option<SocketAddr> {
+    // SAFETY: the caller's contract.
+    Some(unsafe { socket::<S>(place) }.local())
+}
+
+unsafe fn datagram_send_to<S: DatagramSocket>(
+    place: &SocketPlace,
+    to: SocketAddr,
+    bytes: &[u8],
+) -> Result<(), SocketFault> {
+    // SAFETY: the caller's contract.
+    unsafe { socket::<S>(place) }
+        .send_to(to, bytes)
+        .map_err(datagram_fault::<S>)
+}
+
+unsafe fn datagram_times_out<S: DatagramSocket>(place: &SocketPlace) -> bool {
+    // SAFETY: the caller's contract.
+    unsafe { socket::<S>(place) }.times_out()
+}
+
+unsafe fn datagram_set_receive_timeout<S: DatagramSocket>(place: &SocketPlace, ms: c_int) -> bool {
+    // SAFETY: the caller's contract.
+    unsafe { socket::<S>(place) }.set_receive_timeout(ms)
+}
+
+unsafe fn datagram_recv_waiting<S: DatagramSocket>(
+    place: &SocketPlace,
+    buf: &mut [u8],
+) -> Result<Option<Received>, SocketFault> {
+    // SAFETY: the caller's contract.
+    unsafe { socket::<S>(place) }
+        .recv_waiting(buf)
+        .map_err(datagram_fault::<S>)
+}
+
+unsafe fn datagram_try_recv<S: DatagramSocket>(
+    place: &SocketPlace,
+    buf: &mut [u8],
+) -> Result<Option<Received>, SocketFault> {
+    // SAFETY: the caller's contract.
+    unsafe { socket::<S>(place) }
+        .try_recv(buf)
+        .map_err(datagram_fault::<S>)
+}
+
+unsafe fn datagram_recv_posted<S: DatagramSocket>(
+    place: &SocketPlace,
+    buf: &mut [u8],
+) -> Result<Option<Received>, SocketFault> {
+    // SAFETY: the caller's contract, and the caller of `ErasedSocket::recv_posted` keeps the
+    // posted receive's.
+    unsafe { socket::<S>(place).recv_posted(buf) }.map_err(datagram_fault::<S>)
+}
+
+unsafe fn datagram_holds_datagram<S: DatagramSocket>(place: &SocketPlace) -> bool {
+    // SAFETY: the caller's contract.
+    unsafe { socket::<S>(place) }.holds_datagram()
+}
+
+// The other flow's calls, one body each for every table: none reads the words.
+
+unsafe fn no_write(_: &SocketPlace, _: &[u8]) -> Result<usize, SocketFault> {
+    Err(SocketFault::WRONG_FLOW)
+}
+
+unsafe fn no_room(_: &SocketPlace, _: u64) -> (bool, u64) {
+    (true, 0)
+}
+
+unsafe fn no_read(_: &SocketPlace, _: &mut [u8]) -> Result<Option<usize>, SocketFault> {
+    Err(SocketFault::WRONG_FLOW)
+}
+
+unsafe fn no_connection(_: &mut SocketPlace) -> Result<bool, SocketFault> {
+    Ok(true)
+}
+
+unsafe fn no_shutdown(_: &SocketPlace) {}
+
+unsafe fn no_ends(_: &SocketPlace) -> Option<StreamEnds<'_>> {
+    None
+}
+
+unsafe fn no_credential(_: &SocketPlace) -> Option<[u8; CREDENTIAL_ZID_BYTES]> {
+    None
+}
+
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+unsafe fn no_wait(_: &SocketPlace) -> Option<WaitOn> {
+    None
+}
+
+unsafe fn no_local(_: &SocketPlace) -> Option<SocketAddr> {
+    None
+}
+
+unsafe fn no_send_to(_: &SocketPlace, _: SocketAddr, _: &[u8]) -> Result<(), SocketFault> {
+    Err(SocketFault::WRONG_FLOW)
+}
+
+unsafe fn no_answer(_: &SocketPlace) -> bool {
+    false
+}
+
+unsafe fn no_receive_timeout(_: &SocketPlace, _: c_int) -> bool {
+    false
+}
+
+unsafe fn no_recv(_: &SocketPlace, _: &mut [u8]) -> Result<Option<Received>, SocketFault> {
+    Err(SocketFault::WRONG_FLOW)
+}
+
+#[cfg(test)]
+mod tests;

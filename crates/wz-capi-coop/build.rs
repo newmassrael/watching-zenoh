@@ -2,24 +2,23 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The one statement of which builds keep the session's round of deliveries (`src/round.rs`) and
-//! the work form that steps the faces as tasks of one set, as the cfg `wz_round` every use reads,
-//! of which give each value a session lends its links a lock of its own, as the cfg
-//! `wz_value_locks` the engine's form reads (`src/form.rs`, `LockForm::SessionLock`), and of
-//! which storage policy the session's tables take ([`TablePolicy`]), as the cfg of its name.
+//! the work form that steps the faces as tasks of one set, as the cfg `wz_round` every use reads
+//! (the engine's form among them: `src/form.rs`, `LockForm::SessionLock`), and of which storage
+//! policy the session's tables take ([`TablePolicy`]), as the cfg of its name.
 //!
 //! The read that hands each record out as it is read (`direct`), the faces a session listening
 //! takes and the groups it joins among them, hands out every sample, token, query, reply and
 //! declaration watch's event itself, and puts nothing in the round: its text keeps none of what
 //! hands a round out. A read task beside the program's calls (`threads`) reads that way too where
-//! each value has a lock of its own: it reaches a face's values with no session's lock held, and a
-//! group's, of one thread's types, under that lock. A `threads` build keeps the round where its
-//! form has no such lock.
+//! its values are held under the face's locks: it reaches a face's values with no session's lock
+//! held, and a group's, of one thread's types, under that lock. A `threads` build keeps the round
+//! where its target has no host's lock to make the face's locks of.
 //!
-//! The environment may withhold those locks from a build whose host would give them
+//! The environment may withhold those locks from a build whose target would give them
 //! (`WZ_COOP_VALUE_LOCKS=off`): the form of a `threads` image with no host lock, which keeps the
-//! round, is then built on a host, whose tests have `std`. No feature can say it, since `std` is
-//! both what the tests need and what gives the locks; a leg of the non-default tests gate builds
-//! the crate's tests so, and it is the one host build that compiles the round.
+//! round, is then built on a host, whose tests have `std`. No feature can say it, since the
+//! target is what gives the locks; a leg of the non-default tests gate builds the crate's tests
+//! so, and it is the one host build that compiles the round.
 //!
 //! And of how the direct form's sends hold the faces they send on, where the read takes faces
 //! past the dial role's (`listen`, `group`): each face's send place apart, taken before the
@@ -43,16 +42,23 @@
 //! It also states whether the session core answers a peer's Interest, as the cfg
 //! `wz_interest_answer` the engine's half of that answer reads. This crate's `interest-answer`
 //! asks the core for it, but Cargo unifies the core's features across the graph, so another crate
-//! can turn the core's on while this crate's stays off (a group's `session-multicast` does, to answer
-//! the group's members); the core's build script says what it built (`links = "wz_session_core"`),
-//! handed to this direct dependent as `DEP_WZ_SESSION_CORE_INTEREST_ANSWER`. Where the core answers
-//! and this crate's feature is off, the engine answers its groups and drops its links' Interests.
+//! can turn the core's on while this crate's stays off (an engine beside this one in the graph that
+//! answers its groups' members through the core); the core's build script says what it built
+//! (`links = "wz_session_core"`), handed to this direct dependent as
+//! `DEP_WZ_SESSION_CORE_INTEREST_ANSWER`. Where the core answers and this crate's feature is off,
+//! the engine drops its links' Interests. A group's member is answered by the engine itself, from
+//! its tables, whatever the core builds.
+//!
+//! And of whether a face that comes up is ended with the `DeclareFinal` of the initial interest,
+//! as the cfg `wz_initial_final`: a build that answers Interests sends it (the core's answer to a
+//! link, or the engine's own to a group's member, `group`), and so does one that listens, as
+//! zenoh-pico's peer ends its push to a new peer with it.
 //! Whether the core keeps a peer's Interest to answer what is declared later (`interest-future`)
 //! is stated the same way, as the cfg `wz_interest_future`, from
 //! `DEP_WZ_SESSION_CORE_INTEREST_FUTURE`: the engine reconciles a face's kept Interests with what
 //! the application declared only where the core keeps them.
 
-/// The environment word that withholds the value locks a host lock would give ([`withheld`]).
+/// The environment word that withholds the face's locks a host's target would give ([`withheld`]).
 const VALUE_LOCKS: &str = "WZ_COOP_VALUE_LOCKS";
 
 /// The session core's statement of whether it answers a peer's Interest (`1` it does).
@@ -64,7 +70,6 @@ const INTEREST_FUTURE: &str = "DEP_WZ_SESSION_CORE_INTEREST_FUTURE";
 
 fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_round)");
-    println!("cargo:rustc-check-cfg=cfg(wz_value_locks)");
     println!("cargo:rustc-check-cfg=cfg(wz_face_places)");
     println!("cargo:rustc-check-cfg=cfg(wz_one_send_place)");
     println!("cargo:rustc-check-cfg=cfg(wz_transmit_hold)");
@@ -86,12 +91,9 @@ fn main() {
     println!("cargo:rerun-if-env-changed={VALUE_LOCKS}");
     // Read whatever the target, so a word the script refuses is refused on every build.
     let withheld = withheld();
-    let value_locks = value_locks() && !withheld;
-    if value_locks {
-        println!("cargo:rustc-cfg=wz_value_locks");
-    }
+    let face_locks = face_locks() && !withheld;
     let threads = set("CARGO_FEATURE_THREADS");
-    let round = threads && !value_locks;
+    let round = threads && !face_locks;
     if round {
         println!("cargo:rustc-cfg=wz_round");
     }
@@ -122,8 +124,13 @@ fn main() {
     );
     println!("cargo:rustc-check-cfg=cfg(wz_interest_answer)");
     println!("cargo:rerun-if-env-changed={INTEREST_ANSWER}");
-    if std::env::var(INTEREST_ANSWER).is_ok_and(|answers| answers == "1") {
+    let interest_answer = std::env::var(INTEREST_ANSWER).is_ok_and(|answers| answers == "1");
+    if interest_answer {
         println!("cargo:rustc-cfg=wz_interest_answer");
+    }
+    println!("cargo:rustc-check-cfg=cfg(wz_initial_final)");
+    if interest_answer || set("CARGO_FEATURE_LISTEN") || set("CARGO_FEATURE_GROUP") {
+        println!("cargo:rustc-cfg=wz_initial_final");
     }
     println!("cargo:rustc-check-cfg=cfg(wz_interest_future)");
     println!("cargo:rerun-if-env-changed={INTEREST_FUTURE}");
@@ -163,17 +170,17 @@ fn set(feature: &str) -> bool {
     std::env::var_os(feature).is_some()
 }
 
-/// Whether the form of several threads gives each value a session lends its links a lock of its
-/// own: a host lock (`std` or `host-sys`, the runtime's `host-lock`) on a target with 8- and
-/// 64-bit atomics, the terms the runtime builds `wz_runtime_coop::sync::ManyThreads` by.
-fn value_locks() -> bool {
-    let host_lock = set("CARGO_FEATURE_STD") || set("CARGO_FEATURE_HOST_SYS");
+/// Whether the form of several threads holds each value a session lends its links under the
+/// face's locks: a target with a host's lock (a POSIX or Windows one) and 8- and 64-bit atomics,
+/// the terms the runtime builds `wz_runtime_coop::sync::HeldByThreads` by.
+fn face_locks() -> bool {
+    let host_lock = set("CARGO_CFG_UNIX") || set("CARGO_CFG_WINDOWS");
     let atomics = std::env::var("CARGO_CFG_TARGET_HAS_ATOMIC").unwrap_or_default();
     let has = |width: &str| atomics.split(',').any(|held| held == width);
     host_lock && has("8") && has("64")
 }
 
-/// Whether the environment withholds the value locks (`WZ_COOP_VALUE_LOCKS=off`). Any other
+/// Whether the environment withholds the face's locks (`WZ_COOP_VALUE_LOCKS=off`). Any other
 /// value is refused: a misspelt word would otherwise build the host's form under a leg that
 /// claims the other.
 fn withheld() -> bool {

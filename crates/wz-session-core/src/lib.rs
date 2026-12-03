@@ -720,6 +720,9 @@ pub mod locator;
 // The part of the locator grammar that needs no heap: the span split every leaf shares and the
 // serial leaf, read and written, for the heap profile's leaf above and an engine without a heap.
 pub mod locator_grammar;
+// An endpoint's text read once into views of it and the tag of its scheme, for every reader of an
+// endpoint.
+pub mod endpoint;
 // The endpoint a session joins a multicast group by, read once into fields of fixed size, for
 // every engine that opens group sockets.
 pub mod group_locator;

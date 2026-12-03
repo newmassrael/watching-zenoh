@@ -21,6 +21,7 @@ use wz_session_core::limit_binding::{OutsideLimitDomain, Quota};
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::locality::Locality;
 use wz_session_core::sink::SampleView;
+use wz_session_core::WhatAmI;
 
 use super::client_config;
 use super::sim::{each_seed, Sim, SimEngine};
@@ -1332,43 +1333,227 @@ fn a_wild_key_is_declared_and_reaches_the_router() {
     });
 }
 
-/// A key expression declaration the wire's key gate refuses is not made: the session judges it
-/// before any face is told, so nothing is sent for it, the session keeps no row or block of it,
-/// and the replay is left as it was, so the next declaration is the one the link is told. The CONTROL is a key the link takes, declared after. A build without the
-/// outbound key gate refuses nothing for the key: it is declared and told as it is held, as
-/// zenoh-pico sends it. Turned red by the gate's switch and the session's refusal disagreeing.
+/// A key expression declaration no link could carry is not made, in a client's session and in a
+/// peer's alike: the outbound key gate judges the key alone, so the declaration is refused before
+/// any link is told, nothing is sent for it, the session keeps no row or block of it, and the
+/// replay is left as it was, so the next declaration is the one the link is told. The CONTROL is a
+/// key the link takes, declared after, and the client's session, which a refusal of its one link
+/// would fail as well. A build without the outbound key gate refuses nothing for the key: it is
+/// declared and told as it is held, as zenoh-pico sends it. Turned red by the gate's switch and the
+/// session's refusal disagreeing, or by a peer's session that stores the key and tells no link
+/// (the judgement left to each link's send).
 #[test]
-fn a_key_expression_the_link_refuses_is_not_declared() {
+fn a_key_expression_no_link_could_carry_is_not_declared() {
     each_seed(|seed| {
-        let sim = Sim::new(seed);
-        let router = sim.stand_in(CatchAll::None);
-        let engine = open_under(&sim, SessionLimits::defaults());
-        let used = engine.key_counts().used;
-        let seen = router.seen(|s| s.declares);
-        // A key zenoh-pico's canonizer aborts on (a one-byte chunk between `**` and `*`): the link
-        // refuses to send its declaration where the build has the gate.
-        let aborting = engine.acquire_keyexpr("**/a/*");
-        if !wz_session_core::keyexpr_canon::OUTBOUND_KEY_GATE {
-            let _held = aborting.expect("a build without the gate declares the key as it is held");
-            sim.reads_until(&engine, "the router to see the declaration", || {
-                router.seen(|s| s.declares) > seen
-            });
+        for whatami in [WhatAmI::Client, WhatAmI::Peer] {
+            refuses_a_key_no_link_could_carry(seed, whatami);
+        }
+    });
+}
+
+/// A declaration a link refuses fails whole in a client's session, whose one link is every
+/// destination it has, and stands in a peer's, nothing taken back from a destination that took
+/// it. The link's writer is lost (`Sim::lose_writes_to`): the first declaration's write is
+/// dropped, which closes the session's gate, and the second declaration is refused at it, at the
+/// write of the plan it was decided into where the build writes plans. In the
+/// client's session the refusal is the caller's (`Refusal::ExceedsCapacity`, the failed send
+/// zenoh-pico's client answers), the callback is let go of, and the row goes back, so a third
+/// declaration is refused by the link again and not as one past a table of two. In the peer's the
+/// declaration is made and its callback held; where a refusal excludes
+/// (`declaration-refusal-excludes`) the refusing link leaves the view and is ended, while the
+/// client's, whose refused declaration went back whole, stays in it. The CONTROL is the first
+/// declaration, made in both. Turned red by a client's refused declaration kept and reported made
+/// (its take-back not reached, under the lock or after a plan's write: `CoopEngine::planned_whole`),
+/// by a row not given back (the third refused as
+/// `TableFull`), by a peer's declaration failed for one link's refusal (`fails_whole`), by an
+/// excluding build that keeps the refusing link (`exclude_refusing`), or by a client's refusal
+/// that excludes its one link, the third then made with no link told (`fan_out`'s
+/// `refusal_fails_whole`, `LegRefused::whole_refused`; the face counted as left the view
+/// where the refusal is found under the session's lock).
+#[cfg(feature = "query")]
+#[test]
+fn a_declaration_a_link_refuses_fails_a_clients_session_and_stands_in_a_peers() {
+    each_seed(|seed| {
+        for whatami in [WhatAmI::Client, WhatAmI::Peer] {
+            refused_by_the_link(seed, whatami);
+        }
+    });
+}
+
+/// [`a_declaration_a_link_refuses_fails_a_clients_session_and_stands_in_a_peers`] for a session
+/// that is `whatami`.
+#[cfg(feature = "query")]
+fn refused_by_the_link(seed: u64, whatami: WhatAmI) {
+    use super::sim::STAND_IN_AT;
+    let sim = Sim::new(seed);
+    let _router = sim.stand_in(CatchAll::None);
+    let limits = lowered(|l| l.select_max_subscriptions(Quota::at_most(2)));
+    let engine = sim.open(CoopConfig {
+        whatami,
+        limits,
+        ..sim.config()
+    });
+    sim.lose_writes_to(STAND_IN_AT);
+    let dropped = Arc::new(AtomicUsize::new(0));
+    assert!(
+        declare_subscriber(&engine, "demo/r/a", &dropped).is_ok(),
+        "{whatami:?}: CONTROL: the first declaration is made"
+    );
+    let refused = declare_subscriber(&engine, "demo/r/b", &dropped);
+    if whatami == WhatAmI::Client {
+        assert_eq!(
+            refused,
+            Err(Refusal::ExceedsCapacity),
+            "the client's one link refused it"
+        );
+        assert_eq!(
+            dropped.load(Ordering::SeqCst),
+            1,
+            "its callback is let go of"
+        );
+        #[cfg(feature = "declaration-refusal-excludes")]
+        assert_eq!(
+            engine.excluded_faces(),
+            0,
+            "a refusal that fails the declaration whole leaves the link in the view"
+        );
+        assert_eq!(
+            declare_subscriber(&engine, "demo/r/c", &dropped),
+            Err(Refusal::ExceedsCapacity),
+            "its row went back: the third is refused by the link, not past a full table"
+        );
+        return;
+    }
+    assert!(refused.is_ok(), "{whatami:?}: the declaration stands");
+    assert_eq!(dropped.load(Ordering::SeqCst), 0, "its callback is held");
+    #[cfg(feature = "declaration-refusal-excludes")]
+    {
+        use wz_capi_port::PeerLists;
+        sim.reads_until(&engine, "the refusing link to end", || {
+            engine.peer_identities().is_empty()
+        });
+    }
+}
+
+/// A key expression declaration a link refuses fails whole in a client's session and stands in a
+/// peer's, as an entity's does
+/// ([`a_declaration_a_link_refuses_fails_a_clients_session_and_stands_in_a_peers`]). The link's
+/// writer is lost (`Sim::lose_writes_to`): the first key's write is dropped, which closes the
+/// session's gate, and the second key's declaration is refused at it: as it is sent, under the
+/// session's lock, where the build writes no plans, or at the write of the plan it was decided
+/// into, after the lock. In the client's session the hold is refused
+/// (`Refusal::ExceedsCapacity`) and the key's block goes back; in the peer's the key is held.
+/// Either way each replay counts as many declarations as the session holds, so a row taken back
+/// moved every replay it was counted in; the session is paced, so a refusal keeps its replay. The CONTROL is the first key, held in both. Turned red by
+/// a refusal at a plan's write the hold is not told of (`CoopEngine::planned_whole`,
+/// `Legs::fails_whole_at_write`), by a client's refused key kept, by a peer's key failed for one
+/// link's refusal, or by a key taken back with its place left in a replay's count
+/// (`Core::take_back_keyexpr`).
+#[test]
+fn a_key_a_link_refuses_fails_a_clients_hold_and_stands_in_a_peers() {
+    each_seed(|seed| {
+        for whatami in [WhatAmI::Client, WhatAmI::Peer] {
+            key_refused_by_the_link(seed, whatami);
+        }
+    });
+}
+
+/// [`a_key_a_link_refuses_fails_a_clients_hold_and_stands_in_a_peers`] for a session that is
+/// `whatami`.
+fn key_refused_by_the_link(seed: u64, whatami: WhatAmI) {
+    use super::sim::STAND_IN_AT;
+    use wz_session_core::replay_pacing::ReplayPacing;
+    let sim = Sim::new(seed);
+    let _router = sim.stand_in(CatchAll::None);
+    let engine = sim.open(CoopConfig {
+        whatami,
+        ..sim.config()
+    });
+    // Paced, with a refused turn tried again and never given up, so a refusal keeps the replay
+    // rather than giving it up with the link, which would leave nothing counted to compare.
+    let paced = ReplayPacing::REACHABLE;
+    if paced {
+        engine
+            .set_replay_pacing(
+                ReplayPacing::new(1, 50).and_then(|pace| pace.with_refusal(10, 0).ok()),
+            )
+            .expect("CONTROL: a build that reaches a pace takes one");
+    }
+    sim.lose_writes_to(STAND_IN_AT);
+    let _first = engine
+        .acquire_keyexpr("demo/kr/a")
+        .unwrap_or_else(|why| panic!("{whatami:?}: CONTROL: the first key is held: {why:?}"));
+    let counts_held = |when: &str| {
+        if !paced {
             return;
         }
-        assert_eq!(aborting, Err(Refusal::ExceedsCapacity));
+        let (totals, held) = engine.replay_totals();
+        assert!(
+            totals.iter().all(|&total| total == held),
+            "{whatami:?}: {when}: each replay counts what the session holds ({totals:?} of {held})"
+        );
+    };
+    counts_held("CONTROL: the first key");
+    let used = engine.key_counts().used;
+    let refused = engine.acquire_keyexpr("demo/kr/b");
+    if whatami == WhatAmI::Client {
+        assert_eq!(
+            refused.err(),
+            Some(Refusal::ExceedsCapacity),
+            "the client's one link refused it"
+        );
         assert_eq!(
             engine.key_counts().used,
             used,
             "the refused key keeps no block"
         );
-        sim.rest(&engine);
-        assert_eq!(router.seen(|s| s.declares), seen, "nothing was sent");
-        let _held = engine
-            .acquire_keyexpr("demo/kx/ok")
-            .expect("CONTROL: a key the link takes");
+    } else {
+        assert!(refused.is_ok(), "{whatami:?}: the key stands");
+        assert!(
+            engine.key_counts().used > used,
+            "{whatami:?}: the key keeps its block"
+        );
+    }
+    counts_held("after the second key");
+}
+
+/// [`a_key_expression_no_link_could_carry_is_not_declared`] for a session that is `whatami`.
+fn refuses_a_key_no_link_could_carry(seed: u64, whatami: WhatAmI) {
+    let sim = Sim::new(seed);
+    let router = sim.stand_in(CatchAll::None);
+    let engine = sim.open(CoopConfig {
+        whatami,
+        ..sim.config()
+    });
+    let used = engine.key_counts().used;
+    let seen = router.seen(|s| s.declares);
+    // A key zenoh-pico's canonizer aborts on (a one-byte chunk between `**` and `*`): no link
+    // could send its declaration where the build has the gate.
+    let aborting = engine.acquire_keyexpr("**/a/*");
+    if !wz_session_core::keyexpr_canon::OUTBOUND_KEY_GATE {
+        let _held = aborting.expect("a build without the gate declares the key as it is held");
         sim.reads_until(&engine, "the router to see the declaration", || {
             router.seen(|s| s.declares) > seen
         });
+        return;
+    }
+    assert_eq!(aborting, Err(Refusal::ExceedsCapacity), "{whatami:?}");
+    assert_eq!(
+        engine.key_counts().used,
+        used,
+        "{whatami:?}: the refused key keeps no block"
+    );
+    sim.rest(&engine);
+    assert_eq!(
+        router.seen(|s| s.declares),
+        seen,
+        "{whatami:?}: nothing was sent"
+    );
+    let _held = engine
+        .acquire_keyexpr("demo/kx/ok")
+        .expect("CONTROL: a key the link takes");
+    sim.reads_until(&engine, "the router to see the declaration", || {
+        router.seen(|s| s.declares) > seen
     });
 }
 

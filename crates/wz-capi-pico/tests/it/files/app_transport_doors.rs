@@ -28,11 +28,11 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use wz_capi_pico::app_transport::{
-    zext_config_transport, zext_internal_transport_check, zext_link_event_t, zext_link_kind_t,
-    zext_link_result_t, zext_link_t, zext_loaned_transport_t, zext_owned_transport_t,
-    zext_transport_accepted, zext_transport_drop, zext_transport_event, zext_transport_loan,
-    zext_transport_move, zext_transport_new, zext_transport_received, zext_transport_t,
-    ZEXT_LINK_CLOSED, ZEXT_LINK_DATAGRAM, ZEXT_LINK_DATAGRAM_LISTEN, ZEXT_LINK_EVENT_CLOSED,
+    zext_config_transport, zext_internal_transport_check, zext_link_kind_t, zext_link_result_t,
+    zext_link_t, zext_loaned_transport_t, zext_owned_transport_t, zext_transport_accepted,
+    zext_transport_drop, zext_transport_event, zext_transport_loan, zext_transport_move,
+    zext_transport_new, zext_transport_received, zext_transport_t, ZEXT_LINK_CLOSED,
+    ZEXT_LINK_DATAGRAM, ZEXT_LINK_DATAGRAM_LISTEN, ZEXT_LINK_EVENT_CLOSED,
     ZEXT_LINK_EVENT_CONNECTED, ZEXT_LINK_EVENT_WRITABLE, ZEXT_LINK_GROUP, ZEXT_LINK_OK,
     ZEXT_LINK_STREAM_DIAL, ZEXT_LINK_STREAM_LISTEN, ZEXT_LINK_WOULD_BLOCK,
 };
@@ -118,11 +118,9 @@ struct Pipe {
     drained: AtomicUsize,
     /// What a side's transport answered each hand-over it did not take (`zext_transport_received`).
     refusals: Mutex<Vec<ZResult>>,
-    /// The program's threads that tell a link's event a moment after the call that set it off
-    /// ([`Self::tell_later`]), until [`drop_transport`] joins them.
-    tellers: Mutex<Vec<JoinHandle<()>>>,
-    /// What each teller's `zext_transport_event` answered, in the order they answered.
-    told: Mutex<Vec<ZResult>>,
+    /// The threads that tell a transport of a link a moment after the call that began it (a dial
+    /// up, a stream writable again), which reach the transport through its slot.
+    later_threads: Mutex<Vec<JoinHandle<()>>>,
 }
 
 impl Pipe {
@@ -135,29 +133,30 @@ impl Pipe {
         }
     }
 
-    /// Tell `side` that `event` happened to `link`, from the program's own thread a moment from
-    /// now, as a stack reports what it learns after the call that asked.
-    fn tell_later(self: &Arc<Self>, side: Side, link: u64, event: zext_link_event_t) {
+    /// Run `tell` on a thread of its own a moment from now, as a program's own thread reports a
+    /// link's state after the call that asked has answered.
+    fn later(self: &Arc<Self>, tell: impl FnOnce(&Pipe) + Send + 'static) {
         let pipe = Arc::clone(self);
-        let teller = std::thread::spawn(move || {
+        let thread = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(2));
-            // A link closed since is refused by name; the event is then moot.
-            let code = unsafe { zext_transport_event(pipe.loan(side), link, event) };
-            pipe.told.lock().unwrap().push(code);
+            tell(&pipe);
         });
-        self.tellers.lock().unwrap().push(teller);
+        self.later_threads.lock().unwrap().push(thread);
     }
 
-    /// Wait for every teller to end. An event a teller tells can make the session send again,
-    /// and that send can start another teller, so the set is taken until it stays empty.
-    fn join_tellers(&self) {
+    /// Wait for every thread [`Self::later`] started: one still running when a transport's slot
+    /// is freed would loan the freed slot. An event such a thread tells can make the session send
+    /// again, and that send can start another thread, so the set is taken until it stays empty.
+    fn settle(&self) {
         loop {
-            let tellers = std::mem::take(&mut *self.tellers.lock().unwrap());
-            if tellers.is_empty() {
+            let threads = std::mem::take(&mut *self.later_threads.lock().unwrap());
+            if threads.is_empty() {
                 return;
             }
-            for teller in tellers {
-                teller.join().expect("a teller ends");
+            for thread in threads {
+                thread
+                    .join()
+                    .expect("a thread that tells a transport later ends");
             }
         }
     }
@@ -233,7 +232,13 @@ unsafe extern "C" fn on_open(
                 return ZEXT_LINK_CLOSED;
             }
             // Reported up from the program's own thread, after open has answered.
-            pipe.tell_later(Side::Dialling, link, ZEXT_LINK_EVENT_CONNECTED);
+            pipe.later(move |pipe| {
+                let _ = zext_transport_event(
+                    pipe.loan(Side::Dialling),
+                    link,
+                    ZEXT_LINK_EVENT_CONNECTED,
+                );
+            });
             ZEXT_LINK_WOULD_BLOCK
         }
         // A datagram link is up at once: there is no connection to make.
@@ -332,7 +337,10 @@ unsafe extern "C" fn on_send(
         let n = pipe.dialler_sends.fetch_add(1, Ordering::SeqCst);
         if n % 7 == 3 {
             pipe.blocks.fetch_add(1, Ordering::SeqCst);
-            pipe.tell_later(Side::Dialling, link, ZEXT_LINK_EVENT_WRITABLE);
+            pipe.later(move |pipe| {
+                let _ =
+                    zext_transport_event(pipe.loan(Side::Dialling), link, ZEXT_LINK_EVENT_WRITABLE);
+            });
             return ZEXT_LINK_WOULD_BLOCK;
         }
         if n % 5 == 1 && len > 1 {
@@ -410,15 +418,14 @@ fn make_transport(pipe: &Arc<Pipe>, side: Side) -> *mut zext_owned_transport_t {
     owned
 }
 
-/// Release the program's reference to a transport and free its slot. The program's tellers
-/// are joined first and the slot leaves the pipe before it is freed: a teller still sleeping
-/// when a test ends would otherwise read the freed slot as a transport.
+/// Release the program's reference to a transport and free its slot, once no thread the pipe
+/// started can reach it, and take the slot out of the pipe so that no later loan finds it.
 fn drop_transport(pipe: &Pipe, owned: *mut zext_owned_transport_t) {
-    pipe.join_tellers();
+    pipe.settle();
     pipe.transports
         .lock()
         .unwrap()
-        .retain(|_, raw| *raw != owned as usize);
+        .retain(|_, slot| *slot != owned as usize);
     unsafe {
         zext_transport_drop(zext_transport_move(owned));
         assert!(!zext_internal_transport_check(owned));
@@ -946,14 +953,25 @@ fn a_transport_the_program_drops_waits_for_the_events_its_threads_still_tell() {
     let _program = crate::programs::admit();
     let pipe = Arc::new(Pipe::default());
     let transport = make_transport(&pipe, Side::Dialling);
-    pipe.tell_later(Side::Dialling, 42, ZEXT_LINK_EVENT_CONNECTED);
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let teller = Arc::clone(&told);
+    pipe.later(move |pipe| {
+        // A link closed since is refused by name; the event is then moot.
+        let code = unsafe {
+            zext_transport_event(pipe.loan(Side::Dialling), 42, ZEXT_LINK_EVENT_CONNECTED)
+        };
+        teller.lock().unwrap().push(code);
+    });
     drop_transport(&pipe, transport);
     assert_eq!(
-        pipe.told.lock().unwrap().as_slice(),
+        told.lock().unwrap().as_slice(),
         [ZEXT_ERR_LINK_UNKNOWN],
-        "the teller told its event before the transport went"
+        "the thread told its event before the transport went"
     );
-    assert!(pipe.tellers.lock().unwrap().is_empty(), "no teller is left");
+    assert!(
+        pipe.later_threads.lock().unwrap().is_empty(),
+        "no thread is left"
+    );
     assert!(
         pipe.loan(Side::Dialling).is_null(),
         "a dropped transport lends nothing"

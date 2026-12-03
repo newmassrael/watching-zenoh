@@ -515,7 +515,8 @@ Each holds for every form that builds it (`threads`, `listen`, `group`, and thei
 Each lands on its own, builds and passes its tests:
 
 1. **Locks.** The runtime's lock per value in every `threads` build, the kernel's mutex where there
-   is no host lock; a hold of a place as a value (`HoldKind`) for the read slot and the send place.
+   is no host lock; a hold of a place as a value (`PlaceHold`, over the place's own lock) for the read slot and the
+   send place.
 2. **Accepted faces read directly.** The read slot and send place per face row; the port's accept
    and the face's read task; the site changes of 8.6.
 3. **Groups read directly.**

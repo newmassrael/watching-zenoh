@@ -47,8 +47,8 @@
 //! `no_std` with `alloc`, so the pico C ABI on an MCU runs on this engine and not on a copy of it
 //! (`docs/upstream-parity.md` section 5a). What the engine asks of an operating system (its mutex,
 //! its read task's thread, its sleep) is `wz-platform`'s `os`; the `std` feature, on by default,
-//! gives it the host's, and the runtime's critical sections the process's lock (`host-lock`).
-//! Without it the image supplies both: the kernel's answers to `os` and a `critical-section`
+//! gives it the host's, and the runtime's critical sections no lock (`single-context`): the
+//! engine reaches each runtime only under the session's lock. Without it the image supplies both: the kernel's answers to `os` and a `critical-section`
 //! implementation. Scouting with a socket for each interface (`scout`) and a group joined on the
 //! host's sockets (`group-host`) ask a host's multicast sockets and its interface table, which
 //! `wz-runtime-posix` gives without `std`; scouting over one datagram socket of the stack, as
@@ -243,23 +243,24 @@ mod form;
 /// the engine opens its links over is counted by (`counted_by`) before it is handed to the open.
 /// One task's count where one thread steps the session, or where the build gives no value a lock
 /// of its own; one face's where several threads drive the session's faces, each face's link
-/// handles moved between threads with the face whole. The terms are the form's
-/// (`wz_value_locks`, the build script's), whose lock kind counts a link's parts so. Each part
+/// handles moved between threads with the face whole. The terms are the form's (`threads`
+/// without the round, which the build script keeps where the target has no host's lock), whose
+/// lock kind counts a link's parts so. Each part
 /// made of the tables the open lent and of nothing else: the open lends them before any link
 /// opens, so no stack of the engine names the heap for a link's cell or buffers.
-#[cfg(all(feature = "threads", wz_value_locks, not(wz_on_use)))]
+#[cfg(all(feature = "threads", not(wz_round), not(wz_on_use)))]
 pub type LinkCount = wz_runtime_coop::link_cells::OnLent<wz_runtime_coop::link_cells::OneFace>;
 /// How the handles on the parts of one link of the engine's sessions are counted: one task's,
 /// each part made of the tables the open lent.
-#[cfg(all(not(all(feature = "threads", wz_value_locks)), not(wz_on_use)))]
+#[cfg(all(not(all(feature = "threads", not(wz_round))), not(wz_on_use)))]
 pub type LinkCount = wz_runtime_coop::link_cells::OnLent<wz_runtime_coop::link_cells::OneTask>;
 /// How the handles on the parts of one link of the engine's sessions are counted where the tables
 /// take their memory on use: one face's, each part made on the heap as its link opens, so no stack
 /// and no transport of the session names a table of cells.
-#[cfg(all(feature = "threads", wz_value_locks, wz_on_use))]
+#[cfg(all(feature = "threads", not(wz_round), wz_on_use))]
 pub type LinkCount = wz_runtime_coop::link_cells::OnHeap<wz_runtime_coop::link_cells::OneFace>;
 /// One task's, each part made on the heap as its link opens.
-#[cfg(all(not(all(feature = "threads", wz_value_locks)), wz_on_use))]
+#[cfg(all(not(all(feature = "threads", not(wz_round))), wz_on_use))]
 pub type LinkCount = wz_runtime_coop::link_cells::OnHeap<wz_runtime_coop::link_cells::OneTask>;
 #[cfg(feature = "group-host")]
 pub mod host_group;

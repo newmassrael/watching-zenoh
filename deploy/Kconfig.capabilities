@@ -934,4 +934,11 @@ config WZ_CAP_SCOUTING_EXT_READ_PAST
 	  A Scout or a Hello whose extension chain carries a mandatory extension, which neither message declares, is read past, as zenoh's reader does (wz-own). Off, such a message is refused, as zenoh-pico's scouting decode refuses it: a scouting window does not take the Hello and a responder does not answer the Scout.
 	  Exported by: pico.
 
+config WZ_CAP_DECLARATION_REFUSAL_EXCLUDES
+	bool "declaration-refusal-excludes"
+	default y
+	help
+	  A peer whose link refuses a change of the session's declarations leaves the view (wz-own): its link is ended, no later change reaches it, and its return is a join whose transfer repairs what it missed. Off, the refusing peer misses the change and keeps a stale or missing row until its link ends, as zenoh-pico's peer reads no peer's refusal. In neither form is a change taken back from the peers that took it.
+	  Exported by: pico.
+
 endmenu

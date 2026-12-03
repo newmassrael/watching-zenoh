@@ -297,7 +297,7 @@ enum Command {
     /// Ask the session, as Interest `.0`, for its subscribers on the key, those it holds now and
     /// those it declares later. Sent by the tests of a link's answer, with and without this
     /// crate's `interest-answer`, which a build that listens or whose session core answers has.
-    #[cfg(any(wz_interest_answer, feature = "listen"))]
+    #[cfg(wz_initial_final)]
     AskSubscribers(u64, &'static str),
     /// Ask the session, as Interest `.0`, for its declarations of the kinds `.2` on the key the
     /// stand-in declared as id `.1` of its own space, those it holds now and those it makes later,
@@ -328,6 +328,9 @@ struct Seen {
     declares: usize,
     /// The id of each subscriber the router was declared, in the order the declarations arrived.
     subscribers: Vec<u64>,
+    /// The kind of each key expression and subscriber declaration the router was told, in the
+    /// order they arrived: what the replay's order of kinds is read by.
+    declared_kinds: Vec<&'static str>,
     /// The place among the declarations of each `DeclareFinal` of the initial interest the router
     /// was told: the count of declarations that had arrived with it, itself included.
     initial_finals: Vec<usize>,
@@ -345,10 +348,10 @@ struct Seen {
     undeclared_keyexprs: Vec<u64>,
     interests: usize,
     /// The Interest each subscriber declaration that answers one names, in the order they arrived.
-    #[cfg(any(wz_interest_answer, feature = "listen"))]
+    #[cfg(wz_initial_final)]
     subscriber_answers: Vec<u64>,
     /// The Interest each declaration Final names, in the order they arrived.
-    #[cfg(any(wz_interest_answer, feature = "listen"))]
+    #[cfg(wz_initial_final)]
     interest_finals: Vec<u64>,
     /// The Interest each queryable declaration that answers one names, with whether it says the
     /// queryable is complete, in the order they arrived (`tests::link_interest` reads it).
@@ -829,6 +832,10 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                                 subscriber,
                             ) => {
                                 seen.subscribers.push(subscriber.id);
+                                seen.declared_kinds.push("subscriber");
+                            }
+                            wz_codecs::declare::DeclareViewVariant::CodecZenohDeclKexpr(_) => {
+                                seen.declared_kinds.push("keyexpr");
                             }
                             #[cfg(not(wz_round))]
                             wz_codecs::declare::DeclareViewVariant::CodecZenohUndeclSubscriber(
@@ -856,7 +863,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             let at = seen.declares;
                             seen.initial_finals.push(at);
                         }
-                        #[cfg(any(wz_interest_answer, feature = "listen"))]
+                        #[cfg(wz_initial_final)]
                         if let Some(interest) = declare.interest_id {
                             match &declare.body {
                                 wz_codecs::declare::DeclareViewVariant::CodecZenohDeclSubscriber(_) => {
@@ -1023,7 +1030,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
             Command::UndeclareQueryable(id) => {
                 self.actions.send_undeclare_queryable(id);
             }
-            #[cfg(any(wz_interest_answer, feature = "listen"))]
+            #[cfg(wz_initial_final)]
             Command::AskSubscribers(id, key) => {
                 let _ = self
                     .actions
@@ -1745,20 +1752,20 @@ fn a_subscriber_declared_after_a_peers_interest_is_answered_by_the_declaration()
 
 /// The engine's halves of the answer to a peer's Interest are compiled where the session core's
 /// are (`wz_interest_answer` and `wz_interest_future`, which `build.rs` reads from the core's own
-/// statements), whichever crate of the graph turned the core's on: a group answers its members
-/// wherever the core answers, which a group's `session-multicast` turns on, and keeps their
-/// FUTURE Interests wherever the core keeps their rows. A link answers only with this crate's
+/// statements), whichever crate of the graph turned the core's on: a face's FUTURE Interests are
+/// kept wherever the core keeps their rows. A group's member is answered by the engine from its
+/// tables whatever the core builds (`tests/group.rs`). A link answers only with this crate's
 /// `interest-answer`, which turns the core's on; where the core answers without it the link drops
 /// the Interest unread, which the two tests of a link's answer beside this one hold. Turned red by
 /// `build.rs` relaying this crate's own features instead of the core's metadata: a group's build,
-/// or Layer C1's workspace graph (where `wz-tls-mbedtls` lists this crate with `listen` and other
-/// members take the core with its defaults), would answer in the core and not in the engine.
+/// Layer C1's workspace graph (where `wz-tls-mbedtls` lists this crate with `listen` and other
+/// members take the core with its defaults) would answer a link in the core and not drop it.
 #[test]
 fn the_engines_answer_is_compiled_where_the_session_core_answers() {
     assert_eq!(
         cfg!(wz_interest_answer),
         wz_session_core::pubsub::ANSWERS_INTERESTS,
-        "the engine answers a group's Interest exactly where its session core does"
+        "the engine's half of the answer is compiled exactly where its session core's is"
     );
     // Every test build has the core's `declare-subscriber` and `peer-row-pools` (the crate's
     // dependency and dev-dependency lines), so the constant is the core's `interest-future` alone.
@@ -1772,15 +1779,12 @@ fn the_engines_answer_is_compiled_where_the_session_core_answers() {
 /// A session built without this crate's `interest-answer` (as the zenoh-pico preset builds a peer)
 /// answers no Interest a peer asks on a link, as zenoh-pico's unicast session answers none: no
 /// `DeclareFinal` names it, and a subscriber declared after it reaches the peer as a declaration
-/// and not as an answer. The CONTROL is that declaration. It runs where the session listens or its
-/// core answers, which another crate of the graph or a group's `session-multicast` turns on: there
-/// the link drops the Interest unread (`lent_interest`). Turned red by the core's answer reaching a
+/// and not as an answer. The CONTROL is that declaration. It runs where the session listens, joins
+/// groups or its core answers, which another crate of the graph turns on: there the link drops the
+/// Interest unread where the core answers (`lent_interest`) and has no answer where it does not. Turned red by the core's answer reaching a
 /// link of a build without the feature (`RecordActions::drops_interests` false for a link, or the
 /// drop taken out of the link's dispatch).
-#[cfg(all(
-    any(wz_interest_answer, feature = "listen"),
-    not(feature = "interest-answer")
-))]
+#[cfg(all(wz_initial_final, not(feature = "interest-answer")))]
 #[test]
 fn a_build_without_the_answer_answers_no_interest_on_a_link() {
     const INTEREST: u64 = 41;
@@ -3542,9 +3546,9 @@ fn a_quiet_session_waits_on_its_link_and_wakes_for_a_push() {
 /// waits for, is sent and returns, and the callback returns after it. Turned red by a read that
 /// holds the session's lock or the face's send place across a record's callbacks (the put would
 /// wait for the callback, which waits for the put), and, as it does not build, by `threads` kept
-/// among the features that keep the round where each value has a lock of its own (`build.rs`):
-/// the face count read below is the direct read's.
-#[cfg(all(feature = "threads", wz_value_locks, not(feature = "group")))]
+/// among the features that keep the round where the values are held under the face's locks
+/// (`build.rs`): the face count read below is the direct read's.
+#[cfg(all(feature = "threads", not(wz_round), not(feature = "group")))]
 #[test]
 fn a_put_another_thread_makes_inside_a_read_tasks_callback_is_sent_and_both_return() {
     let router = Router::start(CatchAll::Held);
@@ -5079,8 +5083,8 @@ mod direct_receive;
 #[cfg(not(wz_round))]
 mod direct_runtime;
 mod entity_tables;
-// The mark the session's lock makes against a wait on a face is kept only in a debug build, and
-// there not with the host's own locks (`host-sys`), which the module's tests read.
+// The mark the session's lock makes against a wait on a face is kept only in a debug build on
+// `std`'s thread-locals, which the module's tests read.
 #[cfg(all(feature = "std", debug_assertions))]
 mod face_order;
 // Each face's Router, where the read steps each face's pump itself and takes faces beside the dial
@@ -5207,7 +5211,6 @@ mod open_turn;
     feature = "std",
     feature = "threads",
     debug_assertions,
-    not(feature = "host-sys"),
     not(wz_round),
     not(any(feature = "listen", feature = "group", feature = "connectivity"))
 ))]
@@ -5259,25 +5262,24 @@ mod tx_pool;
 mod tx_expiry;
 
 /// The round is kept by exactly the builds that queue a record into it (`wz_round`, the crate's
-/// build script): a build whose read task runs beside the program's calls with no lock of each
-/// value's own (`wz_value_locks`: a host lock on a target with 8- and 64-bit atomics). A group's
+/// build script): a build whose read task runs beside the program's calls with no face's locks to
+/// hold its values under (a host's lock on a target with 8- and 64-bit atomics). A group's
 /// read is no reason to keep it: the read task steps a group's session under the session's lock
 /// and hands its records out with that lock let go of. The read that hands each record out as it
 /// is read queues none, a get's reply included. A build that keeps none compiles no
 /// `crate::round`, so this is read here, where every build reads it. The environment withholds
-/// the value locks (`WZ_COOP_VALUE_LOCKS=off`), read here as the compiler was handed it, so a
+/// the face's locks (`WZ_COOP_VALUE_LOCKS=off`), read here as the compiler was handed it, so a
 /// host builds the form of a `threads` image with no host lock. Turned red by `group` put back
 /// in the script's predicate: the shipped host preset (`threads` and `group`) would read
 /// through the round again; and by a script that gives the locks the environment withholds.
 #[test]
 fn the_round_is_kept_by_exactly_the_builds_that_queue_into_it() {
     let withheld = option_env!("WZ_COOP_VALUE_LOCKS") == Some("off");
-    let value_locks = !withheld
+    let face_locks = !withheld
         && cfg!(all(
-            any(feature = "std", feature = "host-sys"),
+            any(unix, windows),
             target_has_atomic = "8",
             target_has_atomic = "64"
         ));
-    assert_eq!(cfg!(wz_value_locks), value_locks);
-    assert_eq!(cfg!(wz_round), cfg!(feature = "threads") && !value_locks);
+    assert_eq!(cfg!(wz_round), cfg!(feature = "threads") && !face_locks);
 }

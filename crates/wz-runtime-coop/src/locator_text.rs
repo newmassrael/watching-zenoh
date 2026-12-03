@@ -30,8 +30,8 @@ use crate::session_drive::{LinkProto, Locator};
 use crate::session_drive::{SerialLine, SerialLocator, SerialPath};
 #[cfg(feature = "unixpipe")]
 use crate::session_drive::{UnixpipeLocator, UnixpipePath};
-use wz_session_core::address_text::{read_port, read_socket_addr_v4, read_socket_addr_v6};
-use wz_session_core::locator_grammar::{read_endpoint, EndpointParts};
+use wz_session_core::address_text::{read_socket_addr_v4, read_socket_addr_v6};
+use wz_session_core::endpoint::{read_endpoint, EndpointView, Scheme};
 #[cfg(feature = "serial")]
 use wz_session_core::locator_grammar::{read_serial_locator, SerialAddress, SerialTextError};
 #[cfg(feature = "unixpipe")]
@@ -195,13 +195,13 @@ pub fn read_dial_target(endpoint: &str, resolves: bool) -> Result<DialTarget<'_>
     if resolves {
         return read_dial_host(endpoint);
     }
-    let (link, parts) = match scheme_of(endpoint) {
-        Scheme::Read(read) => return read.map(DialTarget::At),
-        Scheme::Ip(link, parts) => (link, parts),
+    let (link, parts) = match reading(endpoint) {
+        Reading::Read(read) => return read.map(DialTarget::At),
+        Reading::Ip(link, parts) => (link, parts),
     };
     match socket_addr::<true>(&parts, false) {
         Ok(at) => Ok(DialTarget::At(link.locator(at))),
-        Err(DialRefused::BadAddress) => match named_host(link, parts.address) {
+        Err(DialRefused::BadAddress) => match named_host(link, &parts) {
             None => Err(DialRefused::BadAddress),
             Some(_) if link.names_peer_by_address() => Err(DialRefused::PeerNamedByAddress),
             Some(_) if !resolves => Err(DialRefused::NoResolver),
@@ -229,25 +229,14 @@ pub fn read_dial_target(endpoint: &str, resolves: bool) -> Result<DialTarget<'_>
 /// refusal of a link the other end did not take, as a name's is.
 #[cfg(not(feature = "dial-address-reader"))]
 pub fn read_dial_host(endpoint: &str) -> Result<DialTarget<'_>, DialRefused> {
-    let (link, parts) = match scheme_of(endpoint) {
-        Scheme::Read(read) => return read.map(DialTarget::At),
-        Scheme::Ip(link, parts) => (link, parts),
+    let (link, parts) = match reading(endpoint) {
+        Reading::Read(read) => return read.map(DialTarget::At),
+        Reading::Ip(link, parts) => (link, parts),
     };
     if parts.tail {
         return Err(DialRefused::Unsupported);
     }
-    let rest = parts.address;
-    let colon = rest
-        .bytes()
-        .rposition(|b| b == b':')
-        .ok_or(DialRefused::BadAddress)?;
-    let written = rest.get(..colon).ok_or(DialRefused::BadAddress)?;
-    let port = rest
-        .as_bytes()
-        .get(colon.wrapping_add(1)..)
-        .and_then(read_port)
-        .filter(|port| *port != 0)
-        .ok_or(DialRefused::BadAddress)?;
+    let (written, port) = parts.host_port().ok_or(DialRefused::BadAddress)?;
     // A resolver reads an IPv6 address without the brackets a locator writes it in.
     let host = written
         .strip_prefix('[')
@@ -270,13 +259,10 @@ pub fn read_dial_address(endpoint: &str) -> Result<DialTarget<'_>, DialRefused> 
     read_dial_target(endpoint, false)
 }
 
-/// The host and port of an IP scheme's address, the text after its `<scheme>/`, or `None` for a
-/// text that names none. The port is read by the address reader's own reader of a port.
-fn named_host(link: NamedLink, rest: &str) -> Option<NamedHost<'_>> {
-    let colon = rest.bytes().rposition(|b| b == b':')?;
-    let host = rest.get(..colon)?;
-    let port =
-        read_port(rest.as_bytes().get(colon.wrapping_add(1)..)?).filter(|port| *port != 0)?;
+/// The host name and port of an IP scheme's address, cut by the view's one cut of a host from its
+/// port ([`EndpointView::host_port`]), or `None` for a text that names none.
+fn named_host<'a>(link: NamedLink, parts: &EndpointView<'a>) -> Option<NamedHost<'a>> {
+    let (host, port) = parts.host_port()?;
     is_host_name(host.as_bytes()).then_some(NamedHost { host, port, link })
 }
 
@@ -342,58 +328,54 @@ fn parse_endpoint<const IPV6: bool>(
     endpoint: &str,
     any_port: bool,
 ) -> Result<Locator, DialRefused> {
-    match scheme_of(endpoint) {
-        Scheme::Read(read) => read,
-        Scheme::Ip(link, parts) => socket_addr::<IPV6>(&parts, any_port).map(|at| link.locator(at)),
+    match reading(endpoint) {
+        Reading::Read(read) => read,
+        Reading::Ip(link, parts) => {
+            socket_addr::<IPV6>(&parts, any_port).map(|at| link.locator(at))
+        }
     }
 }
 
-/// What the scheme an endpoint's text opens with makes of it: a link reached at a socket address
-/// and the endpoint's parts ([`Scheme::Ip`]), or the reading of a link of another kind, or the
-/// refusal of a scheme no link here carries ([`Scheme::Read`]).
-enum Scheme<'a> {
-    Ip(NamedLink, EndpointParts<'a>),
+/// What an endpoint's text names to this runtime: a link reached at a socket address and the view
+/// of the text ([`Reading::Ip`]), or the reading of a link of another kind, or the refusal of a
+/// scheme no link here carries ([`Reading::Read`]).
+enum Reading<'a> {
+    Ip(NamedLink, EndpointView<'a>),
     Read(Result<Locator, DialRefused>),
 }
 
-/// The one reader of an endpoint's scheme, for the reader of an address and the reader of a
-/// dial's text alike.
-#[inline(always)]
-fn scheme_of(endpoint: &str) -> Scheme<'_> {
-    #[cfg(feature = "serial")]
-    if let Some(serial) = serial_endpoint(endpoint) {
-        return Scheme::Read(serial);
-    }
-    #[cfg(feature = "unixpipe")]
-    if let Some(unixpipe) = unixpipe_endpoint(endpoint) {
-        return Scheme::Read(unixpipe);
-    }
-    // A WebSocket link is reached at a socket address as a TCP one is
-    // (`io/zenoh-links/zenoh-link-ws/src/lib.rs` @ `pub async fn get_ws_addr(`), so its text is
-    // read by the same reader. Upstream's link reads no config key and no metadata, so a `#` or
-    // `?` part (zenoh-pico's `tout` among them) is refused below as on every IP scheme.
-    // The scheme, the address and whether a tail follows, by the grammar's one reader of an
-    // endpoint.
-    let parts = read_endpoint(endpoint);
-    #[cfg(feature = "ws")]
-    if parts.scheme == wz_session_core::link::LinkKind::Ws.scheme() {
-        return Scheme::Ip(NamedLink::Ws, parts);
-    }
-    match [LinkProto::Udp, LinkProto::Tcp, LinkProto::Tls]
-        .into_iter()
-        .find(|proto| proto.scheme() == parts.scheme)
-    {
-        Some(proto) => Scheme::Ip(NamedLink::Ip(proto), parts),
-        None => Scheme::Read(Err(DialRefused::Unsupported)),
-    }
+/// The one reading of an endpoint's text, for the reader of an address and the reader of a dial's
+/// text alike: the text read by the grammar's one reader of an endpoint, and its scheme's tag
+/// matched once. Out of line: in line, each reader carried the comparison of the scheme of its own.
+#[inline(never)]
+fn reading(endpoint: &str) -> Reading<'_> {
+    let view = read_endpoint(endpoint);
+    let link = match view.scheme {
+        Scheme::Udp => NamedLink::Ip(LinkProto::Udp),
+        Scheme::Tcp => NamedLink::Ip(LinkProto::Tcp),
+        Scheme::Tls => NamedLink::Ip(LinkProto::Tls),
+        // A WebSocket link is reached at a socket address as a TCP one is
+        // (`io/zenoh-links/zenoh-link-ws/src/lib.rs` @ `pub async fn get_ws_addr(`), so its text is
+        // read by the same reader. Upstream's link reads no config key and no metadata, so a `#` or
+        // `?` part (zenoh-pico's `tout` among them) is refused as on every IP scheme.
+        #[cfg(feature = "ws")]
+        Scheme::Ws => NamedLink::Ws,
+        #[cfg(feature = "serial")]
+        Scheme::Serial => return Reading::Read(serial_endpoint(endpoint)),
+        #[cfg(feature = "unixpipe")]
+        Scheme::Unixpipe => return Reading::Read(unixpipe_endpoint(endpoint)),
+        _ => return Reading::Read(Err(DialRefused::Unsupported)),
+    };
+    Reading::Ip(link, view)
 }
 
 /// The socket address an IP scheme's endpoint names, read for a stack that opens IPv6 links when
 /// `IPV6` is true. A `?metadata` or `#config` part, even an empty one, is refused as one no link
-/// here honours. A port of 0 is taken only where `any_port` says the stack chooses one.
-#[inline(always)]
+/// here honours. A port of 0 is taken only where `any_port` says the stack chooses one. Out of
+/// line, one body for each family set a stack reads, called by every reader of an address.
+#[inline(never)]
 fn socket_addr<const IPV6: bool>(
-    parts: &EndpointParts<'_>,
+    parts: &EndpointView<'_>,
     any_port: bool,
 ) -> Result<SocketAddr, DialRefused> {
     if parts.tail {
@@ -423,61 +405,53 @@ fn socket_addr<const IPV6: bool>(
     Ok(at)
 }
 
-/// A `serial/` endpoint's text read into its locator, or `None` for a text of another scheme. A
-/// line that cannot be read, or a device path longer than a row of the build names
-/// ([`SerialPath`]), is [`DialRefused::BadAddress`]; a `?metadata` span is
-/// [`DialRefused::Unsupported`], as on every other scheme here. A listener reads the same text:
-/// a line has no port for the stack to choose.
+/// A `serial/` endpoint's text read into its locator. A line that cannot be read, or a device path
+/// longer than a row of the build names ([`SerialPath`]), is [`DialRefused::BadAddress`]; a
+/// `?metadata` span is [`DialRefused::Unsupported`], as on every other scheme here. A listener
+/// reads the same text: a line has no port for the stack to choose. Handed only a text whose scheme
+/// the reading's tag named `serial/`; another scheme would be one no link here carries.
 #[cfg(feature = "serial")]
-fn serial_endpoint(endpoint: &str) -> Option<Result<Locator, DialRefused>> {
-    let read = match read_serial_locator(endpoint) {
-        Ok(read) => read,
-        Err(SerialTextError::NotSerialScheme) => return None,
-        Err(SerialTextError::EmptyAddress | SerialTextError::BadNumber(_)) => {
-            return Some(Err(DialRefused::BadAddress))
-        }
-    };
+fn serial_endpoint(endpoint: &str) -> Result<Locator, DialRefused> {
+    let read = read_serial_locator(endpoint).map_err(|refused| match refused {
+        SerialTextError::NotSerialScheme => DialRefused::Unsupported,
+        SerialTextError::EmptyAddress | SerialTextError::BadNumber(_) => DialRefused::BadAddress,
+    })?;
     if !read.metadata.is_empty() {
-        return Some(Err(DialRefused::Unsupported));
+        return Err(DialRefused::Unsupported);
     }
     let line = match read.address {
-        SerialAddress::Device(path) => match SerialPath::new(path) {
-            Some(path) => SerialLine::Device(path),
-            None => return Some(Err(DialRefused::BadAddress)),
-        },
+        SerialAddress::Device(path) => {
+            SerialLine::Device(SerialPath::new(path).ok_or(DialRefused::BadAddress)?)
+        }
         SerialAddress::Pins { tx, rx } => SerialLine::Pins { tx, rx },
     };
-    Some(Ok(Locator::Serial(SerialLocator {
+    Ok(Locator::Serial(SerialLocator {
         line,
         baudrate: read.baudrate,
         options: read.options,
-    })))
+    }))
 }
 
-/// A `unixpipe/` endpoint's text read into its locator, or `None` for a text of another scheme.
-/// An empty path, a path longer than a row of the build names with the suffix of a link's end
-/// ([`UnixpipePath`]), or a `file_mask` that is no decimal `u32` is [`DialRefused::BadAddress`];
-/// a `?metadata` span is [`DialRefused::Unsupported`], as on every other scheme here. A listener
-/// reads the same text: a path has no port for the stack to choose.
+/// A `unixpipe/` endpoint's text read into its locator. An empty path, a path longer than a row of
+/// the build names with the suffix of a link's end ([`UnixpipePath`]), or a `file_mask` that is no
+/// decimal `u32` is [`DialRefused::BadAddress`]; a `?metadata` span is
+/// [`DialRefused::Unsupported`], as on every other scheme here. A listener reads the same text: a
+/// path has no port for the stack to choose. Handed only a text whose scheme the reading's tag
+/// named `unixpipe/`; another scheme would be one no link here carries.
 #[cfg(feature = "unixpipe")]
-fn unixpipe_endpoint(endpoint: &str) -> Option<Result<Locator, DialRefused>> {
-    let read = match read_unixpipe_locator(endpoint) {
-        Ok(read) => read,
-        Err(UnixpipeTextError::NotUnixpipeScheme) => return None,
-        Err(UnixpipeTextError::EmptyPath | UnixpipeTextError::BadFileMask(_)) => {
-            return Some(Err(DialRefused::BadAddress))
-        }
-    };
+fn unixpipe_endpoint(endpoint: &str) -> Result<Locator, DialRefused> {
+    let read = read_unixpipe_locator(endpoint).map_err(|refused| match refused {
+        UnixpipeTextError::NotUnixpipeScheme => DialRefused::Unsupported,
+        UnixpipeTextError::EmptyPath | UnixpipeTextError::BadFileMask(_) => DialRefused::BadAddress,
+    })?;
     if !read.metadata.is_empty() {
-        return Some(Err(DialRefused::Unsupported));
+        return Err(DialRefused::Unsupported);
     }
-    let Some(path) = UnixpipePath::new(read.path) else {
-        return Some(Err(DialRefused::BadAddress));
-    };
-    Some(Ok(Locator::Unixpipe(UnixpipeLocator {
+    let path = UnixpipePath::new(read.path).ok_or(DialRefused::BadAddress)?;
+    Ok(Locator::Unixpipe(UnixpipeLocator {
         path,
         file_mask: read.file_mask,
-    })))
+    }))
 }
 
 #[cfg(test)]

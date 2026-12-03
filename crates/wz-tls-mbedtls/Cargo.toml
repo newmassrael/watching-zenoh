@@ -56,6 +56,8 @@ wz-runtime-coop = { path = "../wz-runtime-coop", default-features = false, featu
 wz-session-core = { path = "../wz-session-core", default-features = false, features = ["no_std", "secure-channel"] }
 # The port a sealed lifecycle command is verified through (`es256`), without its host signer.
 wz-command-seal = { path = "../wz-command-seal", default-features = false, optional = true }
+# The library's lock and each stream's, where threads reach them (`host-lock`).
+wz-host-sync = { path = "../wz-host-sync", optional = true }
 
 [build-dependencies]
 # The pinned Mbed TLS through its own CMake, as zenoh-pico-sys builds zenoh-pico.
@@ -101,9 +103,10 @@ vendored = []
 # A process-wide lock around every call into the C side, for a host whose threads reach the
 # library (a C program's read task beside its own thread, two engines of a test): Mbed TLS's arena
 # and PSA's key store are process-wide state with no lock of their own. An image that runs one
-# thread leaves it off and pays nothing (`src/lock.rs`). The lock is the runtime's lock of one value
-# (`wz-runtime-coop`'s `host-lock`), which takes no memory when it is first taken on any host.
-host-lock = ["wz-runtime-coop/host-lock"]
+# thread leaves it off and pays nothing (`src/lock.rs`). The lock is the host's (`wz-host-sync`'s
+# lock in place, over its own calls, with `std` or without), which takes no memory when it is
+# first taken on any host and asks nothing of the runtime.
+host-lock = ["dep:wz-host-sync"]
 # RSA keys and signatures, beside the P-256 ones: a certificate authority's chain as the stock
 # zenoh-pico examples and zenoh's own tests carry it is RSA-2048 (signed with
 # `sha256WithRSAEncryption`, its keys `RSA PRIVATE KEY`), measured in Layer E (step T4 of L6), and

@@ -29,6 +29,7 @@ use wz_session_core::ws_link::{MaskKeys, KEY_LEN, MAX_HEAD_LEN};
 
 use super::handshake::{answer_request, client_keys, read_answer, send_request, OPEN_WAIT_US};
 use super::{WsFraming, WsSource, WS_MTU};
+use crate::erased_socket::HoldsSocket;
 use crate::ip_link::{PlacesLink, WsKind};
 use crate::link_cells::{CellRc, CellSource, CountKind, OneTask};
 use crate::link_storage::{BufferSource, LinkBuffers, RxOf, TxOf};
@@ -59,10 +60,10 @@ type Stream<O> = <<O as WsOpen>::Dial as StreamDial>::Stream;
 /// The `ws/` link over the connections `O` opens, for sessions that count as `N` does: the stream
 /// link under WebSocket framing, which the stack the WebSocket links wrap places as one of its own
 /// ([`PlacesLink`]).
-pub type WsDriverOf<O, N> = StreamDriver<Stream<O>, RxOf<N>, TxOf<N>, WsFraming>;
+pub type WsDriverOf<N> = StreamDriver<<N as CountKind>::Flag, WsFraming>;
 
 /// The kind a `ws/` link of `O` is to the stack that places it.
-type WsKindOf<O, N> = WsKind<WsDriverOf<O, N>>;
+type WsKindOf<N> = WsKind<WsDriverOf<N>>;
 
 /// Where a WebSocket link of a [`WsLinks`] is placed once its handshake is done: in a cell of the
 /// session's when it lent them, and waited on by its owner when the stack says so.
@@ -143,12 +144,13 @@ impl<N: CountKind> WsPlace<N> {
     where
         O: WsOpen,
         Stream<O>: 'static,
-        T: PlacesLink<WsKindOf<O, N>, N>,
+        <N as CountKind>::Flag: HoldsSocket<Stream<O>>,
+        T: PlacesLink<WsKindOf<N>, N>,
     {
         let owner_waits = self.owner_waits;
         let fits = stream_ends_fit(&stream);
         let placed = T::place(&self.cells, fits, |place| {
-            let link = WsDriverOf::<O, N>::framed_in(place, stream, rx, held, tx, framing);
+            let link = WsDriverOf::<N>::framed_in(place, stream, rx, held, tx, framing);
             if owner_waits {
                 link.wait_by_owner();
             }
@@ -209,10 +211,11 @@ pub struct WsDial<O: WsOpen, T, N: CountKind = OneTask> {
     placing: PhantomData<fn() -> T>,
 }
 
-impl<O: WsOpen, T: PlacesLink<WsKindOf<O, N>, N>, N: CountKind> PendingDial<T::Pump, N>
+impl<O: WsOpen, T: PlacesLink<WsKindOf<N>, N>, N: CountKind> PendingDial<T::Pump, N>
     for WsDial<O, T, N>
 where
     Stream<O>: 'static,
+    <N as CountKind>::Flag: HoldsSocket<Stream<O>>,
 {
     fn poll(&mut self) -> Option<Result<OpenedLink<T::Pump, N>, LinkOpenError>> {
         let made = self.dialing.as_deref()?.borrow_mut().as_mut()?.step()?;
@@ -234,9 +237,10 @@ where
     }
 }
 
-impl<O: WsOpen, T: PlacesLink<WsKindOf<O, N>, N>, N: CountKind> WsDial<O, T, N>
+impl<O: WsOpen, T: PlacesLink<WsKindOf<N>, N>, N: CountKind> WsDial<O, T, N>
 where
     Stream<O>: 'static,
+    <N as CountKind>::Flag: HoldsSocket<Stream<O>>,
 {
     /// The dial, waited out: asked again each time its connection can be written or read, until
     /// the server answers or [`OPEN_WAIT_US`] has passed on the opener's clock, which refuses it
@@ -281,9 +285,10 @@ impl<D, O, T, N> PendingDial<T::Pump, N> for WsLinksDial<D, O, T, N>
 where
     D: PendingDial<T::Pump, N>,
     O: WsOpen,
-    T: PlacesLink<WsKindOf<O, N>, N>,
+    T: PlacesLink<WsKindOf<N>, N>,
     N: CountKind,
     Stream<O>: 'static,
+    <N as CountKind>::Flag: HoldsSocket<Stream<O>>,
 {
     fn poll(&mut self) -> Option<Result<OpenedLink<T::Pump, N>, LinkOpenError>> {
         match self {
@@ -351,10 +356,11 @@ impl<O: WsOpen, T, N: CountKind> WsListener<O, T, N> {
     }
 }
 
-impl<O: WsOpen, T: PlacesLink<WsKindOf<O, N>, N>, N: CountKind> LinkListener<T::Pump, N>
+impl<O: WsOpen, T: PlacesLink<WsKindOf<N>, N>, N: CountKind> LinkListener<T::Pump, N>
     for WsListener<O, T, N>
 where
     Stream<O>: 'static,
+    <N as CountKind>::Flag: HoldsSocket<Stream<O>>,
 {
     fn local(&self) -> Locator {
         Locator::ws(self.listener.local())
@@ -537,9 +543,10 @@ impl<S, O: WsOpen, N: CountKind> WsLinks<S, O, N> {
 
 impl<S, O, N: CountKind> SessionLinks<N> for WsLinks<S, O, N>
 where
-    S: PlacesLink<WsKindOf<O, N>, N> + 'static,
+    S: PlacesLink<WsKindOf<N>, N> + 'static,
     O: WsOpen + Clone + 'static,
     Stream<O>: 'static,
+    <N as CountKind>::Flag: HoldsSocket<Stream<O>>,
 {
     // A WebSocket link is one of the wrapped stack's own, placed by it: its set closed over the
     // kind reads it with no table, an open one behind the link's tables.
@@ -599,10 +606,7 @@ where
     const LINK_CELL_BYTES: usize = match S::LINK_CELL_BYTES {
         0 => 0,
         links => crate::link_cells::larger_cell(
-            crate::link_cells::larger_cell(
-                links,
-                CellRc::<StreamDriver<Stream<O>, RxOf<N>, TxOf<N>, WsFraming>>::cell_bytes(),
-            ),
+            crate::link_cells::larger_cell(links, CellRc::<WsDriverOf<N>>::cell_bytes()),
             CellRc::<DialCell<O, N>>::cell_bytes(),
         ),
     };
@@ -656,9 +660,10 @@ where
 impl<K, S, O, N> PlacesLink<K, N> for WsLinks<S, O, N>
 where
     K: crate::ip_link::AddedKind,
-    S: PlacesLink<K, N> + PlacesLink<WsKindOf<O, N>, N> + 'static,
+    S: PlacesLink<K, N> + PlacesLink<WsKindOf<N>, N> + 'static,
     O: WsOpen + Clone + 'static,
     Stream<O>: 'static,
+    <N as CountKind>::Flag: HoldsSocket<Stream<O>>,
     N: CountKind,
 {
     type Placed = <S as PlacesLink<K, N>>::Placed;
