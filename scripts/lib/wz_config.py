@@ -1492,6 +1492,29 @@ def pico_value_env(decl: dict, text: str, macros: dict[str, str]) -> tuple[list[
     return lines, problems
 
 
+def pico_reference_values(decl: dict, limits: dict[str, int]) -> dict[str, int]:
+    """zenoh-pico's value switches (`limit_rows`) that a build whose limits are `limits` (limit id to
+    value; one not named is at its default) states otherwise than the limit's default, each at the
+    build's number: what a zenoh-pico built as the same build is configured with beside the on/off
+    switches of `pico_reference`. A limit's default is zenoh-pico's own number
+    (`pico_limit_values`), so a build at the defaults asks for none."""
+    defaults = {lim["id"]: lim["default"] for lim in decl.get("limits", [])}
+    return {switch: limits[lid] for switch, lid in limit_rows(decl)
+            if lid in defaults and limits.get(lid, defaults[lid]) != defaults[lid]}
+
+
+def pico_unstated_values(values: dict[str, int], header: str, macros: dict[str, str]) -> list[str]:
+    """The value switches of `values` a zenoh-pico `config.h` (`header`) does not define at their
+    number through the macro `macros` (`pico_value_macros`) gives each; a switch with no macro is
+    one of them."""
+    stated: dict[str, int] = {}
+    for line in header.splitlines():
+        if m := VALUE_DEFINE_RE.match(line):
+            stated[m.group(1)] = int(m.group(2), 0)
+    return sorted(name for name, value in values.items()
+                  if name not in macros or stated.get(macros[name]) != value)
+
+
 def pico_rows_to(switches: list[dict], cid: str) -> list[str]:
     """The zenoh-pico switches a `maps` row anchors to capability `cid`, in row order."""
     return [s["switch"] for s in switches
@@ -2868,8 +2891,8 @@ def pico_switch_values(decl: dict, enabled: set[str], platform: str | None) -> d
     for row in decl["switches"]:
         if row.get("original") != "zenoh-pico":
             continue
-        # A value switch is not on or off: the reference keeps pico's number, which is also the
-        # default of the limit a `maps` value row anchors to, so the two builds state the same one.
+        # A value switch is not on or off: the build's number is the limit a `maps` value row
+        # anchors to, which `pico_reference_values` reads from the build's limits.
         if not row["switch"].startswith("Z_FEATURE_"):
             continue
         cls = row["class"]
@@ -6221,6 +6244,19 @@ def cmd_selftest() -> int:
            pico_value_env(value_decl, "#define Z_TRANSPORT_LEASE LEASE_MS\n", macros)[1] != [])
     expect("a value row whose switch the template does not carry is a problem",
            pico_value_env(value_decl, "", {})[1] != [])
+    expect("a build whose limit differs from its default asks zenoh-pico for that number, and a "
+           "build at its defaults, or silent on a limit, asks for none",
+           pico_reference_values(value_decl, {"MCAST": 8192, "LEASE": 10000}) == {"BATCH_MULTICAST_SIZE": 8192}
+           and pico_reference_values(value_decl, {}) == {}
+           and pico_reference_values({"switches": value_decl["switches"]}, {"MCAST": 8192}) == {})
+    expect("a value a header defines at its number through its macro is stated, and one defined "
+           "otherwise, not at all or with no macro is not",
+           pico_unstated_values({"BATCH_MULTICAST_SIZE": 8192, "Z_TRANSPORT_LEASE": 10000},
+                                "#define Z_BATCH_MULTICAST_SIZE 0x2000\n#define Z_TRANSPORT_LEASE 9000\n",
+                                macros) == ["Z_TRANSPORT_LEASE"]
+           and pico_unstated_values({"BATCH_MULTICAST_SIZE": 8192}, "", macros) == ["BATCH_MULTICAST_SIZE"]
+           and pico_unstated_values({"FRAG_MAX_SIZE": 1}, "#define Z_FRAG_MAX_SIZE 1\n", macros)
+           == ["FRAG_MAX_SIZE"])
     expect("only a zenoh-pico maps row anchors to a limit, and only to a declared one",
            validate_switches({"limit": [{"id": "MCAST"}], "upstream_switch": [
                {"original": "zenoh-pico", "switch": "BATCH_MULTICAST_SIZE", "class": "maps",
