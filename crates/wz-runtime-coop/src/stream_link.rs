@@ -1333,6 +1333,10 @@ impl<C: CellFlag> StreamFlow<C> {
     /// as zenoh-pico compacts its buffer only before such a read
     /// (`vendor/zenoh-pico/src/transport/unicast/read.c` @
     /// `_z_zbuf_set_rpos(&ztu->_common._zbuf, _z_zbuf_get_rpos(&ztu->_common._zbuf) - _Z_MSG_LEN_ENC_SIZE);`).
+    // Out of line: the session's turn reaches it through one arm of the link's tag, and the copy
+    // the compiler inlines there is larger than this body and a call (measured on the twin and
+    // the client, size ledger, about 700 B each).
+    #[inline(never)]
     fn receive(&self, f: &mut dyn FnMut(&[u8])) -> bool {
         if self.lost.get().is_some() {
             return false;
