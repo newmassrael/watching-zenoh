@@ -4921,8 +4921,11 @@ int main(void) {
      * retransmission. A key arrives; nothing retires.
      * 93: each TCP direction gains `copies_given_up`, the segments it gave
      * up remembering while a copy of them could still be read off another
-     * interface. A key arrives; nothing retires. */
-    revisioned[2].revision = 93;
+     * interface. A key arrives; nothing retires.
+     * 94: each `network` direction gains `vlan_ids_more` and
+     * `interface_ids_more`, each list's own overflow beside their union
+     * `ids_more`. Keys arrive; nothing retires. */
+    revisioned[2].revision = 94;
     revisioned[2].doc = NULL;
     rc = wz_dissect_pcap_fields(pcap, sizeof pcap, 0, &revisioned[2].doc);
     CHECK(rc == WZ_DISSECT_OK, "fields rc=%d", rc);
