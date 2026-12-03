@@ -4320,8 +4320,8 @@ pub(super) fn dispatch<
                 }
                 event => hand.dispatch_event(face, event),
             }
-            // The Finals the dispatch owes leave after the replies it staged.
-            hand.flush_pending_replies(face, replies);
+            // The Finals the dispatch owes leave after the answers it staged.
+            hand.drain_interest_answers(face, replies);
             plane.end_arrivals(generation, |rid, qos| replies.send_response_final(rid, qos));
         });
         debug_assert!(dispatched.is_some(), "{}", super::UNLENT);
@@ -4346,16 +4346,19 @@ pub(super) fn dispatch<
         let dispatched = registry.with(|lent| {
             let mut hand = lent.parts();
             // A member's record is handed by its kind, an event that is no record to the planes;
-            // what either staged is drained after it.
+            // the answers either staged are sent after it.
             match event {
                 IterationEvent::InPlace(record) if record.kind() == RecordKind::Interest => {
                     hand.answer_member(face, &record, answering, replies);
                 }
                 IterationEvent::InPlace(record) => {
                     hand.dispatch_record(face, &record);
-                    hand.drain_after(face, replies);
+                    hand.drain_interest_answers(face, replies);
                 }
-                event => hand.dispatch(face, event, replies),
+                event => {
+                    hand.dispatch_event(face, event);
+                    hand.drain_interest_answers(face, replies);
+                }
             }
         });
         debug_assert!(dispatched.is_some(), "{}", super::UNLENT);

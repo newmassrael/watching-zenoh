@@ -419,8 +419,9 @@ pub(super) struct RecordsLent<'a, X> {
 
 impl<X: RecordActions> RecordsLent<'_, X> {
     /// Dispatch `event`, an event of the face that is no record (a verdict of the link, an empty
-    /// frame), to the face's tables `hand` reaches, the held session's, and send what it staged.
-    #[cfg(feature = "queryable")]
+    /// frame), to the face's tables `hand` reaches, the held session's, and send the answers to
+    /// the peer's Interests it staged: nothing of a query waits there
+    /// (`Dispatch::drain_interest_answers`).
     fn dispatch<Rec: 'static>(&self, hand: &mut Dispatch<'_, Rec>, event: IterationEvent<'_, '_>) {
         let face = self.face;
         // What the declaration watches are told of this frame is this face's peer's.
@@ -430,14 +431,14 @@ impl<X: RecordActions> RecordsLent<'_, X> {
         ))]
         hand.hear_decl_link(|| self.answer.record_peer());
         hand.dispatch_event(face, event);
-        hand.flush_pending_replies(face, self.answer.sink());
+        hand.drain_interest_answers(face, self.answer.sink());
+        #[cfg(feature = "queryable")]
         self.end_arrivals();
     }
 
     /// Dispatch `record`, a record that is not a Push lent where its frame lies, to the planes its
-    /// kind names of the face's tables `hand` reaches, the held session's, and send what it
-    /// staged.
-    #[cfg(feature = "queryable")]
+    /// kind names of the face's tables `hand` reaches, the held session's, and send the answers to
+    /// the peer's Interests it staged.
     fn dispatch_record<Rec: 'static>(
         &self,
         hand: &mut Dispatch<'_, Rec>,
@@ -451,7 +452,8 @@ impl<X: RecordActions> RecordsLent<'_, X> {
         ))]
         hand.hear_decl_link(|| self.answer.record_peer());
         hand.dispatch_record(face, record);
-        hand.flush_pending_replies(face, self.answer.sink());
+        hand.drain_interest_answers(face, self.answer.sink());
+        #[cfg(feature = "queryable")]
         self.end_arrivals();
     }
 
@@ -504,35 +506,6 @@ impl<X: RecordActions> RecordsLent<'_, X> {
     /// A build without the shared key ids keeps no key form of a query.
     #[cfg(all(feature = "queryable", not(feature = "shared-key-ids")))]
     pub(super) fn note_requests(&self, _event: &IterationEvent<'_, '_>) {}
-
-    /// See the build with queryables: one without has no query to owe a Final.
-    #[cfg(not(feature = "queryable"))]
-    fn dispatch<Rec: 'static>(&self, hand: &mut Dispatch<'_, Rec>, event: IterationEvent<'_, '_>) {
-        // What the declaration watches are told of this frame is this face's peer's.
-        #[cfg(any(
-            feature = "remote-declaration-watch",
-            feature = "declarations-synced-event"
-        ))]
-        hand.hear_decl_link(|| self.answer.record_peer());
-        hand.dispatch_to(self.face, event, self.answer.sink());
-    }
-
-    /// See the build with queryables: one without has no query to owe a Final.
-    #[cfg(not(feature = "queryable"))]
-    fn dispatch_record<Rec: 'static>(
-        &self,
-        hand: &mut Dispatch<'_, Rec>,
-        record: &InPlaceRecord<'_, '_>,
-    ) {
-        // What the declaration watches are told of this record is this face's peer's.
-        #[cfg(any(
-            feature = "remote-declaration-watch",
-            feature = "declarations-synced-event"
-        ))]
-        hand.hear_decl_link(|| self.answer.record_peer());
-        hand.dispatch_record(self.face, record);
-        hand.drain_after(self.face, self.answer.sink());
-    }
 }
 
 /// Whether `event` is one a face's records hand nothing for (`DirectSink::hand`): a verdict of the
@@ -802,6 +775,13 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSink<'a
             {
                 return AfterRecord::NOTHING
             }
+            // A build without queryables drops a peer's Request unread, the session not taken:
+            // nothing of the session answers it, as zenoh-pico's without them drops a query
+            // (`vendor/zenoh-pico/src/session/rx.c` @
+            // `_Z_DEBUG("_Z_REQUEST_QUERY dropped, queryables not supported");`), so no plane
+            // stages a reply or a Final for it.
+            #[cfg(not(feature = "queryable"))]
+            RecordKind::Request => return AfterRecord::NOTHING,
             RecordKind::Push => *self.records.after_pushes = true,
             _ => {}
         }

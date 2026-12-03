@@ -8084,8 +8084,8 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink, Rec: 'static> EventSink
                 }
                 event => hand.dispatch_event(face, event),
             }
-            // The Finals the dispatch owes leave after the replies it staged.
-            hand.flush_pending_replies(face, actions);
+            // The Finals the dispatch owes leave after the answers it staged.
+            hand.drain_interest_answers(face, actions);
             plane.end_arrivals(generation, |rid, qos| actions.send_response_final(rid, qos));
         });
         debug_assert!(dispatched.is_some(), "{UNLENT}");
@@ -8157,15 +8157,13 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink, Rec: 'static> EventSink
                 feature = "declarations-synced-event"
             ))]
             hand.hear_decl_link(|| actions.peer_session_zid());
-            // A record is handed by its kind, an event that is no record to the planes; what
-            // either staged is drained after it, the `Final`s with the rest.
+            // A record is handed by its kind, an event that is no record to the planes; the
+            // answers to the peer's Interests either staged are sent after it.
             match event {
-                IterationEvent::InPlace(record) => {
-                    hand.dispatch_record(face, &record);
-                    hand.drain_after(face, actions);
-                }
-                event => hand.dispatch(face, event, actions),
+                IterationEvent::InPlace(record) => hand.dispatch_record(face, &record),
+                event => hand.dispatch_event(face, event),
             }
+            hand.drain_interest_answers(face, actions);
         });
         debug_assert!(dispatched.is_some(), "{UNLENT}");
     }

@@ -64,9 +64,12 @@ use wz_session_core::peer_tables::lend_peer_pools;
 use wz_session_core::pubsub::LentPush;
 #[cfg(feature = "queryable")]
 use wz_session_core::reply_stage::RequestFinals;
-use wz_session_core::response_sink::{DeclareReplySink, LivelinessGetPrune, ResponseSink};
+#[cfg(feature = "liveliness-get")]
+use wz_session_core::response_sink::LivelinessGetPrune;
+use wz_session_core::response_sink::{DeclareReplySink, ResponseSink};
 #[cfg(not(any(feature = "listen", feature = "group")))]
 use wz_session_core::slot_observer::NoOtherPeers;
+#[cfg(not(feature = "liveliness-get"))]
 use wz_session_core::slot_observer::NoRequesters;
 #[cfg(not(any(
     feature = "remote-declaration-watch",
@@ -1229,14 +1232,15 @@ fn face_declares(face: &FaceRow, plane: Plane, keyexpr: &str) -> bool {
 }
 
 /// What the read takes of a face's records itself, ahead of the face's dispatch: every query of
-/// the face, its Final owed in the query's row of the plane (`queries`, with queryables), handed
+/// the face (`queries`), with queryables its Final owed in the query's row of the plane, handed
 /// to the queryables by the read where it steps its one link itself and by
-/// [`Dispatch::dispatch_query_record`] where the round hands them; and, in a build whose read steps
-/// its link itself, every peer token, handed to the liveliness subscribers (`tokens`) with
-/// liveliness. A build without leaves the tokens to their plane, which hands them through the
-/// round.
+/// `Dispatch::dispatch_query_record` where the round hands them, and without them dropped
+/// unread, so no plane stages a reply or a Final the engine would have to drain; and, in a build
+/// whose read steps its link itself, every peer token, handed to the liveliness subscribers
+/// (`tokens`) with liveliness. A build without leaves the tokens to their plane, which hands them
+/// through the round.
 const READ_TAKES: TakenAhead = TakenAhead {
-    queries: cfg!(feature = "queryable"),
+    queries: true,
     tokens: cfg!(all(feature = "liveliness", not(wz_round))),
     declares: false,
 };
@@ -1743,18 +1747,18 @@ impl<Rec: 'static> Dispatch<'_, Rec> {
         }
     }
 
-    /// Drain what the last [`Self::dispatch_record`] of face `face` staged: the replies, the answers
-    /// to the peer's interests and the terminated-get prunes leave through `actions`. The `Final`s
-    /// the queries owe are kept in their rows of the plane (`QueryPlane::end_arrivals`).
-    #[cfg(feature = "queryable")]
-    pub(super) fn flush_pending_replies<S>(&mut self, face: HeldFace, actions: &S)
+    /// Send the answers to face `face`'s peer's Interests that its last record or event staged,
+    /// through `actions`, and nothing of a query: a queryable's reply leaves inside its reply call
+    /// (`query::Onward`) and a query's `Final` as the last holder of the query lets it go
+    /// (`QueryPlane::end_arrivals`), so neither waits in the face's tables.
+    pub(super) fn drain_interest_answers<S>(&mut self, face: HeldFace, actions: &S)
     where
-        S: ResponseSink + DeclareReplySink + LivelinessGetPrune,
+        S: ResponseSink + DeclareReplySink,
     {
         #[cfg(wz_interest_future)]
         self.reconcile_subscribers(face);
         self.with_face(face, true, &mut |app, _, set, _, _| {
-            app.flush_pending_replies(&mut set.peer, &mut NoRequesters, actions);
+            app.drain_interest_answers(&mut set.peer, actions);
         });
     }
 
@@ -2327,85 +2331,17 @@ impl<Rec: 'static> Dispatch<'_, Rec> {
         admit_to(&mut self.state.app.tables, get, GetKind::Snapshot, reply)
     }
 
-    /// What face `face`'s peer is owed outside the dispatch of a record that drains it, under one
-    /// lookup of the face: the subscribers' tables reconciled with what the application registered
-    /// since, what anything staged drained through `actions` ([`Self::flush_pending_replies`]).
-    /// Settled once after a run of lent Pushes (`Self::dispatch_push`, or `Self::lend_push`), and
-    /// after the application declares or undeclares a subscriber, which no record of the peer's
-    /// need follow. A face the face table no longer holds owes nothing.
-    #[cfg(all(feature = "queryable", any(wz_round, wz_interest_answer)))]
-    pub(super) fn settle<S>(&mut self, face: HeldFace, actions: &S)
-    where
-        S: ResponseSink + DeclareReplySink + LivelinessGetPrune,
-    {
-        let SessionState {
-            faces,
-            app,
-            delivery,
-            matching,
-            ..
-        } = &mut *self.state;
-        if let Some(set) = face_set(
-            #[cfg(all(test, feature = "std"))]
-            &mut delivery.counts,
-            matching,
-            faces,
-            face,
-            false,
-        ) {
-            settle_set(app, delivery, set, actions);
-        }
-    }
-
-    /// Fan and drain in one call, the `Final`s with the rest: what a session with no queryable
-    /// to wait for does with each event.
-    #[cfg(all(not(feature = "queryable"), wz_round))]
-    pub(super) fn dispatch<S>(&mut self, face: HeldFace, event: IterationEvent<'_, '_>, actions: &S)
-    where
-        S: ResponseSink + DeclareReplySink + LivelinessGetPrune,
-    {
-        self.dispatch_to(face, event, actions);
-    }
-
-    /// Fan and drain one event of face `face` (`Self::dispatch_event`), the `Final`s with the
-    /// rest.
-    #[cfg(not(feature = "queryable"))]
-    pub(super) fn dispatch_to<S>(
-        &mut self,
-        face: HeldFace,
-        event: IterationEvent<'_, '_>,
-        actions: &S,
-    ) where
-        S: ResponseSink + DeclareReplySink + LivelinessGetPrune,
-    {
-        self.dispatch_event(face, event);
-        self.drain_after(face, actions);
-    }
-
-    /// What the dispatch of face `face`'s last record or event staged, the `Final`s with the rest,
-    /// drained through `actions`: what a session with no queryable to wait for does after each
-    /// record it hands by its kind (`Self::dispatch_record`), as `Self::dispatch_to` does after
-    /// an event.
-    #[cfg(not(feature = "queryable"))]
-    pub(super) fn drain_after<S>(&mut self, face: HeldFace, actions: &S)
-    where
-        S: ResponseSink + DeclareReplySink + LivelinessGetPrune,
-    {
-        #[cfg(wz_interest_future)]
-        self.reconcile_subscribers(face);
-        self.with_face(face, true, &mut |app, _, set, _, _| {
-            app.flush_pending(&mut set.peer, &mut NoRequesters, actions);
-        });
-    }
-
-    /// What face `face`'s peer is owed outside the dispatch of a record, drained under one lookup
-    /// of the face, as `dispatch_to` drains after every other record: after a run of lent Pushes
+    /// What face `face`'s peer is owed outside the dispatch of a record, under one lookup of the
+    /// face: the subscribers' tables reconciled with what the application registered since, and
+    /// the answers to its Interests that staged drained through `actions`
+    /// ([`Self::drain_interest_answers`]). Settled once after a run of lent Pushes
     /// (`Self::dispatch_push`, or `Self::lend_push`), and after the application declares or
-    /// undeclares a subscriber.
-    #[cfg(all(not(feature = "queryable"), any(wz_round, wz_interest_answer)))]
+    /// undeclares a subscriber, which no record of the peer's need follow. A face the face table no
+    /// longer holds owes nothing.
+    #[cfg(any(wz_round, wz_interest_answer))]
     pub(super) fn settle<S>(&mut self, face: HeldFace, actions: &S)
     where
-        S: ResponseSink + DeclareReplySink + LivelinessGetPrune,
+        S: ResponseSink + DeclareReplySink,
     {
         let SessionState {
             faces,
@@ -2466,14 +2402,14 @@ impl<Rec: 'static> Dispatch<'_, Rec> {
 /// [`Dispatch::settle`] for `set`, a face's set its caller holds in the face's record, the
 /// application's half `app` and the delivery `delivery` beside it, which counts the settle for
 /// the tests.
-#[cfg(all(feature = "queryable", any(wz_round, wz_interest_answer)))]
+#[cfg(any(wz_round, wz_interest_answer))]
 pub(super) fn settle_set<S>(
     app: &mut App,
     delivery: &mut RoundDelivery,
     set: &mut FaceRow,
     actions: &S,
 ) where
-    S: ResponseSink + DeclareReplySink + LivelinessGetPrune,
+    S: ResponseSink + DeclareReplySink,
 {
     #[cfg(all(test, feature = "std", feature = "query"))]
     {
@@ -2483,35 +2419,7 @@ pub(super) fn settle_set<S>(
     let _ = delivery;
     #[cfg(wz_interest_future)]
     reconcile_face(app, set);
-    app.flush_pending_replies(&mut set.peer, &mut NoRequesters, actions);
-    // No `Final` is owed here: only a Request's dispatch owes one
-    // (`wz_session_core::query::QueryPeer::dispatch_request_in_place` and
-    // `QueryPeer::dispatch_messages_with`), and the dispatch of a record that is not a Push
-    // takes every one it owed before the next record is read (`FaceDispatch::event`).
-    debug_assert!(set.peer.finals.is_empty(), "a run of Pushes owes no Final");
-}
-
-/// [`Dispatch::settle`] for `set`, a face's set its caller holds in the face's record, the
-/// application's half `app` and the delivery `delivery` beside it, which counts the settle for
-/// the tests.
-#[cfg(all(not(feature = "queryable"), any(wz_round, wz_interest_answer)))]
-pub(super) fn settle_set<S>(
-    app: &mut App,
-    delivery: &mut RoundDelivery,
-    set: &mut FaceRow,
-    actions: &S,
-) where
-    S: ResponseSink + DeclareReplySink + LivelinessGetPrune,
-{
-    #[cfg(all(test, feature = "std", feature = "query"))]
-    {
-        delivery.counts.settles += 1;
-    }
-    #[cfg(not(all(test, feature = "std", feature = "query")))]
-    let _ = delivery;
-    #[cfg(wz_interest_future)]
-    reconcile_face(app, set);
-    app.flush_pending(&mut set.peer, &mut NoRequesters, actions);
+    app.drain_interest_answers(&mut set.peer, actions);
 }
 
 /// The token liveliness subscriber `id` is owed next by its history, from where `cursor` stands:

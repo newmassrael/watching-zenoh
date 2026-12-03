@@ -2279,6 +2279,34 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         actions.end_burst(burst);
     }
 
+    /// The answers to the peer's Interests that the dispatches staged, and nothing else, as one
+    /// burst: for a host that writes a query's replies to the link inside the reply call and sends
+    /// each `Final` as the last holder of its query lets it go, so nothing of a query waits in
+    /// `peers.replies` or `peers.finals`, and the drains of those are not linked into it. A
+    /// build that answers no Interest stages none and sends nothing.
+    pub fn drain_interest_answers<S, T: Storage>(&mut self, peers: &mut PeerTables<T>, actions: &S)
+    where
+        S: ResponseSink + DeclareReplySink,
+    {
+        #[cfg(all(
+            feature = "interest-answer",
+            any(feature = "declare-subscriber", feature = "liveliness-token")
+        ))]
+        {
+            if !stages_interest_answers(peers) {
+                return;
+            }
+            let burst = actions.begin_burst();
+            self.drain_declare_replies(peers, actions);
+            actions.end_burst(burst);
+        }
+        #[cfg(not(all(
+            feature = "interest-answer",
+            any(feature = "declare-subscriber", feature = "liveliness-token")
+        )))]
+        let _ = (peers, actions);
+    }
+
     /// Fan and drain in one call: [`Self::dispatch_event`] then
     /// [`Self::flush_pending`], the shape a session's `on_event` takes.
     pub fn dispatch<S, Q: RequesterTables, T: Storage>(
@@ -2615,29 +2643,46 @@ fn stages_replies<Q: RequesterTables, T: Storage>(peers: &PeerTables<T>, request
     {
         staged |= !peers.replies.is_empty();
     }
-    #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
-    {
-        staged |= peers.subscribers.has_staged_sub_interest_replies();
-    }
-    #[cfg(all(feature = "liveliness-token", feature = "interest-answer"))]
-    {
-        staged |= !peers.token_answers.is_empty();
-    }
     #[cfg(all(
-        feature = "alloc",
-        feature = "query-queryable",
-        feature = "declare-queryable",
         feature = "interest-answer",
-        any(feature = "liveliness-token", feature = "declare-subscriber")
+        any(feature = "declare-subscriber", feature = "liveliness-token")
     ))]
     {
-        staged |= peers.queries.owes_queryables_answer();
+        staged |= stages_interest_answers(peers);
     }
     #[cfg(feature = "liveliness-get")]
     {
         staged |= requesters.has_finalized();
     }
     let _ = (peers, requesters);
+    staged
+}
+
+/// Whether an answer to one of the peer's Interests is staged
+/// ([`SlotObserverOf::drain_interest_answers`]), asked first for the reason `stages_replies` is.
+#[cfg(all(
+    feature = "interest-answer",
+    any(feature = "declare-subscriber", feature = "liveliness-token")
+))]
+fn stages_interest_answers<T: Storage>(peers: &PeerTables<T>) -> bool {
+    #[allow(unused_mut)]
+    let mut staged = false;
+    #[cfg(feature = "declare-subscriber")]
+    {
+        staged |= peers.subscribers.has_staged_sub_interest_replies();
+    }
+    #[cfg(feature = "liveliness-token")]
+    {
+        staged |= !peers.token_answers.is_empty();
+    }
+    #[cfg(all(
+        feature = "alloc",
+        feature = "query-queryable",
+        feature = "declare-queryable"
+    ))]
+    {
+        staged |= peers.queries.owes_queryables_answer();
+    }
     staged
 }
 
@@ -4233,10 +4278,15 @@ mod tests {
         assert!(f.declared.lock().unwrap().is_empty());
     }
 
-    /// A sink that counts the bursts a drain opens and sends nothing.
+    /// A sink that counts the bursts a drain opens, the `Final`s of queries and the `Final`s of
+    /// Interests it is handed, and sends nothing.
     #[cfg(feature = "interest-answer")]
     #[derive(Default)]
-    struct Bursts(core::cell::Cell<usize>);
+    struct Bursts(
+        core::cell::Cell<usize>,
+        core::cell::Cell<usize>,
+        core::cell::Cell<usize>,
+    );
 
     #[cfg(feature = "interest-answer")]
     impl ResponseSink for Bursts {
@@ -4249,6 +4299,7 @@ mod tests {
             _request_id: crate::wire_id::RequestId,
             _qos: crate::sample::QosLevel,
         ) {
+            self.1.set(self.1.get() + 1);
         }
 
         fn begin_burst(&self) -> bool {
@@ -4262,7 +4313,9 @@ mod tests {
         #[cfg(feature = "liveliness-token")]
         fn send_declare_token_reply(&self, _token_id: u64, _keyexpr: &str, _interest_id: u64) {}
 
-        fn send_declare_final_reply(&self, _interest_id: u64) {}
+        fn send_declare_final_reply(&self, _interest_id: u64) {
+            self.2.set(self.2.get() + 1);
+        }
 
         fn send_declare_subscriber_reply(
             &self,
@@ -4320,6 +4373,53 @@ mod tests {
         f.observer
             .flush_pending_replies(&mut f.peers, &mut f.requesters, &bursts);
         assert_eq!(bursts.0.get(), 1, "and the drain took it");
+    }
+    /// The drain of the Interests' answers sends what the peer's Interest staged and leaves what a
+    /// query owes where it is: a host that sends each query's `Final` itself links no drain of
+    /// them. The CONTROL is `flush_pending`, which sends the same owed `Final`.
+    #[cfg(all(
+        feature = "interest-answer",
+        feature = "query-queryable",
+        feature = "codec-response-final"
+    ))]
+    #[test]
+    fn the_interest_drain_sends_the_answers_and_leaves_a_querys_final_owed() {
+        let mut f = fixture(false);
+        let sink = Bursts::default();
+        f.peers.limit_to(&crate::limits::SessionLimits::BUILD);
+        assert!(f.peers.finals.arrive(crate::peer_tables::PEER_LINK, 4, 0));
+        f.peers.finals.owe(
+            crate::peer_tables::PEER_LINK,
+            4,
+            crate::sample::QosLevel::DEFAULT,
+        );
+        let staged = f
+            .observer
+            .tables
+            .subscribers
+            .respond_to_subscriber_interest_borrowed(
+                &mut f.peers.subscribers,
+                9,
+                Some("ours/x"),
+                false,
+                true,
+                false,
+            );
+        assert!(staged > 0, "a subscription answers the interest");
+        f.observer.drain_interest_answers(&mut f.peers, &sink);
+        assert_eq!(sink.0.get(), 1, "one burst for the answers");
+        assert_eq!(sink.2.get(), 1, "the Interest's chain ends with its Final");
+        assert_eq!(sink.1.get(), 0, "no query's Final is sent");
+        assert_eq!(f.peers.finals.len(), 1, "the query's Final stays owed");
+        f.observer.drain_interest_answers(&mut f.peers, &sink);
+        assert_eq!(sink.0.get(), 1, "a drain of nothing opens no burst");
+        f.observer
+            .flush_pending(&mut f.peers, &mut f.requesters, &sink);
+        assert_eq!(
+            sink.1.get(),
+            1,
+            "CONTROL: the full drain sends the owed Final"
+        );
     }
 }
 

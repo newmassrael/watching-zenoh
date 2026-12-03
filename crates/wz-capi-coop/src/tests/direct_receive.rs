@@ -2386,3 +2386,30 @@ fn an_interest_a_link_drops_is_handed_with_the_session_not_taken() {
         );
     });
 }
+
+/// A peer's query to a build without queryables is dropped by the one dispatch with the session
+/// not taken: nothing of the session answers it, so no plane stages a reply or a Final for it,
+/// and the engine drains none. The CONTROL is the count of the Requests handed. Turned red by a
+/// dispatch that hands the Request to the planes (`DirectSink::on_record`), which takes the
+/// session.
+#[cfg(all(not(feature = "queryable"), not(wz_round)))]
+#[test]
+fn a_query_a_build_without_queryables_drops_is_handed_with_the_session_not_taken() {
+    use wz_session_core::driver_loop::RecordKind;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let requests =
+            || engine.takes.record_hands[RecordKind::Request as usize].load(Ordering::SeqCst);
+        let before = requests();
+        router.send(Command::Query(9, "demo/q/a"));
+        sim.reads_until(&engine, "the Request to be handed", || requests() > before);
+        assert_eq!(
+            engine.takes.record_holds[RecordKind::Request as usize].load(Ordering::SeqCst),
+            0,
+            "a Request no queryable reads took the session"
+        );
+    });
+}

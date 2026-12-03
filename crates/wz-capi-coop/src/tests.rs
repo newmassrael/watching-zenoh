@@ -231,7 +231,7 @@ enum Command {
     /// Close the session and stop, as a router that goes away does.
     Close,
     /// Ask a query of request id `.0` on the key.
-    #[cfg(feature = "queryable")]
+    #[cfg(any(feature = "queryable", not(wz_round)))]
     Query(wz_session_core::wire_id::RequestId, &'static str),
     /// In one batch window, so that one frame carries all three: push on the key `.0`, ask a
     /// query of request id `.1` on the key `.2`, and push on `.0` again.
@@ -1213,7 +1213,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                 self.local.run_until_idle();
                 return false;
             }
-            #[cfg(feature = "queryable")]
+            #[cfg(any(feature = "queryable", not(wz_round)))]
             Command::Query(rid, key) => {
                 let _ = self.actions.send_request_query(rid, 0, Some(key));
             }
