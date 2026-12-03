@@ -1247,7 +1247,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             false,
                             BoxedQuerySink::new(
                                 move |query: &QueryRef<'_>, out: &mut dyn ReplyOut| {
-                                    let _ = out.send(AnswerParts::keyed(query.keyexpr(), value));
+                                    let _ = out.send(AnswerParts::keyed(query.keyexpr, value));
                                 },
                             ),
                         )
@@ -1268,7 +1268,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             BoxedQuerySink::new(
                                 move |query: &QueryRef<'_>, out: &mut dyn ReplyOut| {
                                     let _ = out.send(AnswerParts::keyed_stamped(
-                                        query.keyexpr(),
+                                        query.keyexpr,
                                         value,
                                         None,
                                         (&stamp).into(),
