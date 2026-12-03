@@ -719,7 +719,7 @@ fn a_heartbeat_is_due_as_the_mode_and_the_counter_say() {
 /// that refuses the sample, or carries no time, where the node holds no clock.
 #[test]
 fn a_node_without_a_clock_proposes_the_wall_clocks_time() {
-    let proposed = proposed_stamp(&NodeHlc::disabled()).expect("no clock is no refusal");
+    let proposed = proposed_stamp(NodeHlc::disabled().view()).expect("no clock is no refusal");
     assert!(
         proposed >> 32 > 1_700_000_000,
         "the wall clock's seconds: {}",

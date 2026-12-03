@@ -1189,6 +1189,7 @@ dependencies = [
  "portable-atomic",
  "sce-forge-runtime",
  "wz-capi-port",
+ "wz-node-time",
  "wz-platform",
  "wz-runtime-coop",
  "wz-runtime-posix",

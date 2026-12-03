@@ -1433,6 +1433,7 @@ fn client_config() -> CoopConfig {
                 .expect("the build admits its own value"),
         groups: Vec::new(),
         clock_moves: None,
+        node_clock: None,
         limits: wz_session_core::limits::SessionLimits::defaults(),
         initial_interest: false,
         reply_keys: Default::default(),
@@ -1786,6 +1787,40 @@ fn a_build_without_the_answer_answers_no_interest_on_a_link() {
         !router.seen(|s| s.subscriber_answers.contains(&INTEREST)),
         "no subscriber answers it"
     );
+}
+
+/// The open builds the session's node clock from its config's ask, over the session's zid as the
+/// session's ABI reads it, and a config that asks for none leaves the engine a clock that stamps
+/// nothing. Turned red by a clock built over a zid other than the session's (`engine_of`), or one
+/// built for a config that asked for none.
+#[cfg(feature = "node-clock")]
+#[test]
+fn the_open_builds_the_node_clock_its_config_asks_for_over_the_sessions_zid() {
+    static LIMITS: wz_session_core::limits::RuntimeLimits =
+        wz_session_core::limits::RuntimeLimits::BUILD;
+    let router = Router::start(CatchAll::None);
+    let asked = open_with(CoopConfig {
+        node_clock: Some(crate::NodeClockAsk {
+            enabled: wz_node_time::node_clock::TimestampingEnabled::all(true),
+            limits: &LIMITS,
+        }),
+        ..config(&router)
+    });
+    let zid = SessionEngine::zid(&*asked);
+    let clock = asked.node_clock().view();
+    assert!(asked.node_clock().clock_refused().is_none());
+    assert!(clock.is_stamping(), "every role stamps under the ask");
+    assert_eq!(clock.stamp_zid(), Some(&zid[..]), "over the session's zid");
+    let first = clock.stamp().expect("a clock under `always` stamps").time;
+    let second = clock.stamp().expect("and stamps again").time;
+    assert!(first < second, "one clock: {first} then {second}");
+
+    let other = Router::start(CatchAll::None);
+    let unasked = open(&other);
+    let none = unasked.node_clock().view();
+    assert!(!none.is_stamping(), "CONTROL: a config that asks for none");
+    assert_eq!(none.stamp_zid(), None);
+    assert!(none.stamp().is_none());
 }
 
 /// A publish that finds nothing handed to the session takes the session's lock once and the queue

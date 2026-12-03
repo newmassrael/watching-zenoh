@@ -35,7 +35,6 @@ use wz_ext_pubsub::advanced_publisher::{
     heartbeat_due, proposed_stamp, publish_sample, AdvancedPutOptions, OnePut, SampleKeep,
     SamplePayload, SampleStamps, Sequencing,
 };
-use wz_node_time::node_clock::NodeHlc;
 use wz_session_core::publish_options::{PublishError, PublishOptions};
 use wz_session_core::query_sink::{QueryView, ReplyOut};
 use wz_session_core::reliability::Reliability;
@@ -43,6 +42,7 @@ use wz_session_core::sample::{EncodingRef, SampleKind, SourceInfo, TimestampHint
 
 use crate::advanced::AdvPubState;
 use crate::last_timestamp::SessionTime;
+use crate::session_ext::NodeClockHold;
 // The engine's operations, which the cooperative engine's own type reaches through the trait.
 #[cfg(not(feature = "engine-tokio"))]
 use crate::prelude::*;
@@ -77,8 +77,8 @@ pub(crate) use wz_ext_pubsub::advanced_ke::AdvKey;
 
 /// The block beside an advanced publisher's plain publisher.
 pub(crate) struct Block {
-    /// The session's node clock, which proposes each sample's time.
-    hlc: NodeHlc,
+    /// How the session's node clock is reached, which proposes each sample's time.
+    clock: NodeClockHold,
     /// Every time the session gives, which orders each sample's time, as a program's
     /// `z_timestamp_new` is ordered.
     time: SessionTime,
@@ -454,7 +454,7 @@ impl Block {
         keyexpr: &str,
         declared: PublisherQos,
         options: &BlockOptions<'_>,
-        hlc: NodeHlc,
+        clock: NodeClockHold,
         time: SessionTime,
         adv_keyexpr: &mut AdvKey,
     ) -> Result<(PlainPublisher, Self, Option<CacheOf>), ZResult> {
@@ -496,7 +496,7 @@ impl Block {
         };
         write_adv_keyexpr(&mut *adv_keyexpr, publisher.entity_id(session.engine));
         let block = Self {
-            hlc,
+            clock,
             time,
             next: None,
             ticker: None,
@@ -622,6 +622,7 @@ impl Block {
             engine,
         });
         let zid = engine.session_zid();
+        let clock = self.clock.view(EngineHold::as_ref(engine));
         let mut wire = PublishOptions::put();
         pico_publish(&mut wire);
         publish_sample(
@@ -637,7 +638,7 @@ impl Block {
                 counter: self.next.as_ref().map(KeptCounter::get),
             },
             keep.as_ref(),
-            || self.time.order_data_stamp(proposed_stamp(&self.hlc)?),
+            || self.time.order_data_stamp(proposed_stamp(clock)?, clock),
             wire,
             |options| {
                 match publisher.publish(engine, payload, Some(options)) {
@@ -1036,7 +1037,7 @@ mod engine_tests {
 
     use wz_capi_core::faces::SharedSession;
     use wz_capi_core::runtime::runtime_impl::TokioTime;
-    use wz_node_time::node_clock::TimestampingEnabled;
+    use wz_node_time::node_clock::{NodeHlc, TimestampingEnabled};
     use wz_node_time::timestamp_source::SystemEpoch;
     use wz_session_core::WhatAmI;
 
@@ -1074,7 +1075,7 @@ mod engine_tests {
         session: PicoSession<'_>,
         keyexpr: &str,
         options: &BlockOptions<'_>,
-        hlc: NodeHlc,
+        clock: NodeClockHold,
         time: SessionTime,
     ) -> Result<*mut AdvPubState, ZResult> {
         let slot = crate::object_slot::Slot::take_entity(
@@ -1090,7 +1091,7 @@ mod engine_tests {
                 keyexpr,
                 PublisherQos::pico_default(),
                 options,
-                hlc,
+                clock,
                 time,
             )
         }
@@ -1137,7 +1138,7 @@ mod engine_tests {
                 session,
                 "demo/pico/retract",
                 &options,
-                NodeHlc::default(),
+                NodeClockHold::over(NodeHlc::default()),
                 SessionTime::new(),
             )
             .expect("the declaration is accepted");
@@ -1187,7 +1188,7 @@ mod engine_tests {
             },
             &keyexpr,
             &plain_options(),
-            NodeHlc::default(),
+            NodeClockHold::over(NodeHlc::default()),
             SessionTime::new(),
         )
         .err();
@@ -1213,7 +1214,7 @@ mod engine_tests {
             },
             "demo/pico/ts",
             &plain_options(),
-            hlc.clone(),
+            NodeClockHold::over(hlc.clone()),
             time.clone(),
         )
         .expect("the declaration is accepted");
@@ -1236,7 +1237,7 @@ mod engine_tests {
     #[test]
     fn with_the_policy_off_a_sample_takes_the_sessions_next_time() {
         let hlc = node_clock(false);
-        let time = SessionTime::new().learned_by(hlc.clone());
+        let time = SessionTime::new();
         let (_shared, engine, state) = declared_over(&hlc, &time);
         // SAFETY: the state stands until its undeclare below.
         let (publisher, block) = unsafe { (*state).parts() };
@@ -1255,7 +1256,7 @@ mod engine_tests {
     #[test]
     fn a_session_with_no_time_left_refuses_a_put_and_a_delete() {
         let hlc = node_clock(false);
-        let time = SessionTime::new().learned_by(hlc.clone());
+        let time = SessionTime::new();
         assert_eq!(time.give(u64::MAX), Some(u64::MAX));
         let (_shared, engine, state) = declared_over(&hlc, &time);
         // SAFETY: the state stands until its undeclare below.
@@ -1277,7 +1278,7 @@ mod engine_tests {
     #[test]
     fn a_trusted_only_session_refuses_a_sample_until_its_clock_is_trusted() {
         let hlc = node_clock(true);
-        let time = SessionTime::new().learned_by(hlc.clone());
+        let time = SessionTime::new();
         let (_shared, engine, state) = declared_over(&hlc, &time);
         // SAFETY: the state stands until its undeclare below.
         let (publisher, block) = unsafe { (*state).parts() };

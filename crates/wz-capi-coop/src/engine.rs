@@ -620,6 +620,12 @@ pub struct CoopConfig<E = Vec<String>> {
     /// wait. `None` for a clock that moves by itself, whose waits the wall bounds. Always `None`
     /// in a build without `time-base`, whose [`ClockMovesWord`] has no value.
     pub clock_moves: Option<ClockMovesWord>,
+    /// Which roles of the node stamp with its node clock, and the runtime limits the clock runs
+    /// under: the open builds the clock from the session's zid and policy and keeps it in the
+    /// engine's place, where whatever stamps for the session borrows it ([`CoopEngine::node_clock`]).
+    /// `None` for a session whose ABI stamps nothing. Always `None` in a build without
+    /// `node-clock`, whose [`NodeClockAsk`] has no value.
+    pub node_clock: Option<NodeClockAsk>,
     /// The session limits the ABI resolved for the session, which its tables are held to:
     /// `SessionLimits::defaults()` for an ABI that states none.
     pub limits: SessionLimits,
@@ -663,6 +669,7 @@ impl CoopConfig {
             max_faces,
             groups,
             clock_moves,
+            node_clock,
             limits,
             initial_interest,
             reply_keys,
@@ -687,6 +694,7 @@ impl CoopConfig {
             max_faces,
             groups,
             clock_moves,
+            node_clock,
             limits,
             initial_interest,
             reply_keys,
@@ -781,6 +789,24 @@ pub type ClockMovesWord = Arc<dyn ClockMoves>;
 /// drop of a word, are not in the text.
 #[cfg(not(feature = "time-base"))]
 pub enum ClockMovesWord {}
+
+/// What [`CoopConfig::node_clock`] holds: which roles of the node stamp, and the runtime limits
+/// its clock runs under (`node-clock`).
+#[cfg(feature = "node-clock")]
+#[derive(Debug, Clone, Copy)]
+pub struct NodeClockAsk {
+    /// Which roles of the node stamp.
+    pub enabled: wz_node_time::node_clock::TimestampingEnabled,
+    /// The runtime limits the clock runs under.
+    pub limits: &'static wz_session_core::limits::RuntimeLimits,
+}
+
+/// What [`CoopConfig::node_clock`] holds in a build without `node-clock`: the session has no node
+/// clock, so the type has no value and the field is `None`, as [`ClockMovesWord`] is without
+/// `time-base`.
+#[cfg(not(feature = "node-clock"))]
+#[derive(Debug, Clone, Copy)]
+pub enum NodeClockAsk {}
 
 /// What a read of a session waits on beside its links, and the longest it then waits of `most`:
 /// the session's wake (`wake`, `Core::wake`), which the program's word that the clock moved on
@@ -1977,6 +2003,12 @@ pub struct CoopEngine<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> 
     ))]
     decl_watches: DeclWatches,
     zid: SessionZid,
+    /// The session's node clock, built by the open from [`CoopConfig::node_clock`], a disabled one
+    /// for a session that asked for none: in the engine's place, so the session's block counts it,
+    /// and borrowed by whatever stamps for the session through its hold ([`Self::node_clock`]),
+    /// which counts no holder of the clock.
+    #[cfg(feature = "node-clock")]
+    node_clock: wz_node_time::node_clock::PlacedNodeHlc,
     /// The longest key a row of the session holds, its `MAX_KEYEXPR_BYTES` as the open resolved
     /// it, kept apart from the state so a declaration refuses a longer key without the lock.
     longest_key: wz_session_core::limit_binding::Quota,
@@ -11713,6 +11745,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let handed_limits = HandedLimits::new(core.engine.config.tx_queue.sizes);
         #[cfg(not(wz_on_use))]
         let arena_bytes = core.arena.bytes();
+        // The clock's identity is the zid as the session's ABI reads it (`SessionEngine::zid`).
+        #[cfg(feature = "node-clock")]
+        let node_clock = match core.engine.config.node_clock {
+            Some(ask) => wz_node_time::node_clock::PlacedNodeHlc::for_node_by(
+                &wire.to_padded(),
+                core.engine.config.whatami,
+                ask.enabled,
+                &core.engine.policy,
+                ask.limits,
+            ),
+            None => wz_node_time::node_clock::PlacedNodeHlc::disabled(),
+        };
         // SAFETY: `this` is where the `Shared` the open places lays the engine, which is
         // taken out of its row at its close and first in its drop, before its place is given
         // back.
@@ -11814,6 +11858,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             ))]
             addr_of_mut!((*at).decl_watches).write(decl_watches);
             addr_of_mut!((*at).zid).write(wire);
+            #[cfg(feature = "node-clock")]
+            addr_of_mut!((*at).node_clock).write(node_clock);
             addr_of_mut!((*at).longest_key).write(longest_key);
             addr_of_mut!((*at).closed).write(AtomicBool::new(false));
             #[cfg(feature = "ticker")]
@@ -11912,6 +11958,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 ))]
                     decl_watches: _,
                 zid: _,
+                #[cfg(feature = "node-clock")]
+                    node_clock: _,
                 longest_key: _,
                 closed: _,
                 #[cfg(feature = "ticker")]
@@ -12118,6 +12166,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         {
             0
         }
+    }
+
+    /// The session's node clock (`CoopConfig::node_clock`), borrowed for as long as the engine is:
+    /// a holder of the engine reaches it through its hold for the length of one use.
+    #[cfg(feature = "node-clock")]
+    pub fn node_clock(&self) -> &wz_node_time::node_clock::PlacedNodeHlc {
+        &self.node_clock
     }
 
     /// What the session's key arena holds now, closed or not.

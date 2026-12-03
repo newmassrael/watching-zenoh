@@ -563,7 +563,7 @@ pub(crate) unsafe fn declare_advanced_in(
     keyexpr: &str,
     declared: crate::pubsub::PublisherQos,
     options: &BlockOptions<'_>,
-    hlc: wz_node_time::node_clock::NodeHlc,
+    clock: crate::session_ext::NodeClockHold,
     time: crate::last_timestamp::SessionTime,
 ) -> Result<*mut AdvPubState, ZResult> {
     let mut adv_keyexpr = crate::advanced_block::AdvKey::new();
@@ -572,7 +572,7 @@ pub(crate) unsafe fn declare_advanced_in(
         keyexpr,
         declared,
         options,
-        hlc,
+        clock,
         time,
         &mut adv_keyexpr,
     )?;
@@ -681,7 +681,7 @@ pub unsafe extern "C" fn ze_declare_advanced_publisher(
             ke,
             declared,
             &block_options,
-            handle.ext.hlc.clone(),
+            handle.ext.clock.clone(),
             handle.ext.time.clone(),
         ) {
             Ok(state) => {

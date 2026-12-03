@@ -29,7 +29,7 @@ use alloc::sync::Arc;
 use core::sync::atomic::{AtomicU32, Ordering};
 use core::time::Duration;
 
-use wz_node_time::node_clock::{DataStamp, NodeHlc};
+use wz_node_time::node_clock::{DataStamp, NodeHlc, NodeHlcRef};
 use wz_node_time::timestamp_source::wall_clock_ntp64;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::{PublishError, PublishOptions};
@@ -827,7 +827,7 @@ impl PublisherBlock {
                 counter: self.seqnum.as_deref(),
             },
             self.cache.as_ref(),
-            || proposed_stamp(hlc),
+            || proposed_stamp(hlc.view()),
             self.qos.apply(PublishOptions::put()),
             // A host's publish takes its options whole, and the cache keeps the stamps of the
             // options the put wrote, which the copy carries unchanged.
@@ -909,7 +909,7 @@ impl PublisherBlock {
 /// `None` arm of `Session::new_timestamp`). A node whose `trusted-only` policy withholds its
 /// clock's stamp refuses the sample ([`PublishError::ClockUntrusted`]): the wall clock in its place
 /// would be a time the policy says the node does not stamp data with.
-pub fn proposed_stamp(hlc: &NodeHlc) -> Result<u64, PublishError> {
+pub fn proposed_stamp(hlc: NodeHlcRef<'_>) -> Result<u64, PublishError> {
     match hlc.data_stamp() {
         DataStamp::Stamped(stamp) => Ok(stamp.time),
         DataStamp::NoClock => Ok(wall_clock_ntp64()),
