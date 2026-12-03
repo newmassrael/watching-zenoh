@@ -12296,6 +12296,26 @@
         "Behaviour policies left: ext-body-rules, the tokio remainder, the MCU 0 B check and the release doors ratchet.",
         "zext final form (R0) on zext-w3-1203: layer, ledger and prose gate reds in repair, then one ABI re-baseline."
       ]
+    },
+    "Round 4880": {
+      "decision_summary": "The extension chain rules become a value a reader is handed instead of a type the build picks: `ChainRules` (Pico, and Body where the build carries ext-body-rules; of no size without it) is the first argument of every judging function and a field of a chain admission, so one library can judge a chain by zenoh-pico's rules on one session and by zenoh's on another. This step hands every reader `ChainRules::BUILD`, so no behaviour changes; the next step carries the session's value in its link configuration and takes the pico ABI's from its policy.",
+      "changes_bullets": [
+        "wz-session-core: ChainRules handed to every chain judge.",
+        "Callers in session-core, capture and the tests hand BUILD."
+      ],
+      "verification_bullets": [
+        "session-core tests with and without ext-body-rules: 40, 31, 105.",
+        "clippy of session-core both forms, capi-coop, integration tests.",
+        "Pre-push gates: citation, census, legs, wz_config, ABI: PASS."
+      ],
+      "impact_refs": [
+        "watching-zenoh/what-it-does",
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "ext-body-rules step B: the session's link configuration carries ChainRules; the pico ABI takes it from its policy.",
+        "zext final form (R0) on zext-w3-1203: merge of main at revision 11, then revision 12 and one ABI re-baseline."
+      ]
     }
   },
   "inventory_entries": {
