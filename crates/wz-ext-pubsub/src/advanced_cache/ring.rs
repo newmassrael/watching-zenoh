@@ -1038,8 +1038,8 @@ impl Order {
 }
 
 /// Whether a source's sequence number `later` comes after `earlier`: ahead of it by at most half
-/// the ring of a `u32`, as zenoh orders a source's numbers (`WrappingSn` in
-/// `zenoh-ext/src/utils.rs`) and zenoh-pico compares them
+/// the ring of a `u32`, as zenoh orders a source's numbers (`zenoh-ext/src/utils.rs` @
+/// `sub if sub <= SourceSn::MAX / 2 => cmp::Ordering::Greater,`) and zenoh-pico compares them
 /// (`vendor/zenoh-pico/src/api/advanced_subscriber.c` @
 /// `int64_t diff = _z_seqnumber_diff(*source_sn, next_sn);`): a source's count goes on past
 /// `u32::MAX`, and a number 2^31 or more ahead reads as behind.

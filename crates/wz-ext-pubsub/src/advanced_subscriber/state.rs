@@ -603,9 +603,10 @@ struct SourceState {
     /// sample from this source).
     last_delivered: Option<u32>,
     /// In-flight recovery GETs for this source (zenoh `pending_queries`): a
-    /// new GET is only issued when this is 0, and the buffer is flushed when
-    /// it returns to 0. Upstream counts in a `u64`; every increment here is
-    /// behind that zero test, so the count is 0 or 1 and a `u32` holds it.
+    /// sample, a beacon or a period asks only when this is 0, a late
+    /// publisher's every token asks whatever it is, and the buffer is flushed
+    /// when it returns to 0. Upstream counts in a `u64`; a get in flight holds
+    /// a row of the engine's table of gets, far fewer than a `u32` counts.
     #[cfg(feature = "advanced-recovery")]
     pending_queries: u32,
     /// The samples this source holds back, in sequence order, as records of the subscriber's
@@ -683,10 +684,9 @@ struct TimestampedState {
     /// first). Upstream's `last_delivered: Option<T>` at `T = Timestamp`.
     last_delivered: Option<wz_session_core::sample::TimestampHint>,
     /// In-flight history GETs for this source, the timestamped twin of
-    /// [`SourceState::pending_queries`]: the `uhlc` late-publisher trigger
-    /// opens a slot and the GET's terminal Final closes it, so a second token
-    /// Put for the same publisher while its cache GET is still outstanding does
-    /// not fan a duplicate. 0 or 1, as [`SourceState::pending_queries`] is.
+    /// [`SourceState::pending_queries`]: each `uhlc` late-publisher token
+    /// opens one and the GET's terminal Final closes it, and the source's held
+    /// samples wait until none is open.
     pending_queries: u32,
     /// The samples this source holds back, in time order, as records of the subscriber's ring.
     held: Chain,
@@ -859,7 +859,8 @@ pub(super) const SPAN_RECORDS: usize =
 
 /// The most outs the engine may leave to the machine at once: a record for each the span holds,
 /// and for each row of sources a hole, a get, and the stop of its last source's job and the start
-/// of its new one's. What a walk stages past it does not go out ([`State::stage_ask`]).
+/// of its new one's. What a walk stages past it does not go out ([`State::stage_ask`]): a late
+/// publisher's tokens, each of which asks, may run past it while the engine refuses.
 #[cfg(feature = "engine-host")]
 const KEPT_OUTS: usize = SPAN_RECORDS + 4 * caps::MAX_ADVANCED_SOURCES;
 
@@ -2179,9 +2180,17 @@ impl State {
                 // R311y86 — while the startup history GET is in flight, BUFFER a
                 // first sample (live or recovered) so the whole history delivers
                 // in order on completion (zenoh advanced_subscriber.rs:504-516).
-                // Skip the recovery trigger — the history GET is recovering it.
+                // The trigger below still asks the source from no number, as both
+                // upstreams' subscriber callbacks ask after the sample whatever get
+                // is out: `zenoh-ext/src/advanced_subscriber.rs` @
+                // `&& !state.pending_samples.is_empty()`, and
+                // `vendor/zenoh-pico/src/api/advanced_subscriber.c` @
+                // `if (state != NULL && states->_retransmission && state->_pending_queries == 0 &&`.
                 #[cfg(feature = "advanced-history")]
-                if history_pending {
+                let held_for_history = history_pending;
+                #[cfg(not(feature = "advanced-history"))]
+                let held_for_history = false;
+                if held_for_history {
                     // R2503 — SPILL, and note the order: upstream inserts FIRST
                     // and then checks, so the buffer transiently holds
                     // depth + 1. Copying the order matters because the
@@ -2191,7 +2200,6 @@ impl State {
                     // (`deliver_and_flush`, which also drains the contiguous
                     // successors) — a "bounded" buffer that dropped would pass
                     // a length assertion and silently lose a sample.
-                    // ⚠⚠ BEFORE the `return None` below, or it never runs.
                     hold_sequenced(
                         state,
                         source,
@@ -2201,9 +2209,9 @@ impl State {
                         max_history_depth,
                         &mut out,
                     );
-                    return None;
+                } else {
+                    deliver_and_flush(state, sn, sample, &mut out);
                 }
-                deliver_and_flush(state, sn, sample, &mut out);
             }
             Some(last) if sn == last.wrapping_add(1) => {
                 deliver_and_flush(state, sn, sample, &mut out)
@@ -2211,30 +2219,14 @@ impl State {
             // Forward gap.
             Some(last) if sn_follows(last, sn) => {
                 if retransmission {
-                    // BUFFER; the recovery GET (below) back-fills the hole.
-                    // R2503 — the SAME ceiling as the history arm above. The
-                    // residual clause named only that arm, and a build that
-                    // trusted it would leave this one unbounded: upstream
-                    // guards BOTH inserts and spills after each --
-                    // `zenoh-ext/src/advanced_subscriber.rs` @ `if state.pending_samples.len() >= states.max_history_depth {`,
-                    // which occurs TWICE there, once per insert. (R2509 — the
-                    // needle is on the citation's own line: a path with none is
-                    // a BARE mention, and the bare budget is a ratchet that
-                    // reds the whole of Layers C0 and Z rather than this file.)
-                    // ⚠ GATED, and that is upstream's answer rather than an
-                    // omission: `max_history_depth` is `usize::MAX` when there
-                    // is no history config, i.e. NO spill. With the history
-                    // feature off there is no `HistoryConfig` to read, and
-                    // unbounded is exactly what upstream does in that case.
-                    hold_sequenced(
-                        state,
-                        source,
-                        owner,
-                        sn,
-                        sample,
-                        max_history_depth,
-                        &mut out,
-                    );
+                    // BUFFER; the recovery GET (below) back-fills the hole. With no
+                    // bound but the ring's: both upstreams hold a gap until its get
+                    // ends, the history's depth bounding only the history arm and the
+                    // timestamped one (`zenoh-ext/src/advanced_subscriber.rs` @
+                    // `if states.retransmission {`, and
+                    // `vendor/zenoh-pico/src/api/advanced_subscriber.c` @
+                    // `if (states->_retransmission) {`).
+                    hold_sequenced(state, source, owner, sn, sample, usize::MAX, &mut out);
                 } else {
                     // No retransmission: report the miss, deliver, advance.
                     out.report().fire(Miss {
@@ -2622,12 +2614,10 @@ impl State {
     /// R311y100 — the late-publisher trigger: a publisher `(zid, eid)` appeared
     /// (its `@adv` liveliness token Put was detected). Open a recovery slot
     /// (`pending_queries += 1`) so the per-publisher history GET's replies flush
-    /// in order, UNLESS a GET for this source is already in flight (the
-    /// `pending_queries == 0` gate avoids piling up concurrent GETs — zenoh's
-    /// own TODO at advanced_subscriber.rs:824 notes the un-deduped re-query;
-    /// gating on no-in-flight is the wz refinement). Answers the source's tag
-    /// when the GET is to be issued, which its end closes
-    /// ([`Self::finish_recovery`]), and none when it is not. NOT gated on
+    /// in order, a GET of this source in flight or not, as both upstreams open
+    /// one for every token. Answers the source's tag, which the GET's end closes
+    /// ([`Self::finish_recovery`]), and none for a source no row is left for.
+    /// NOT gated on
     /// `retransmission`: late-publisher detection is a HISTORY trigger,
     /// independent of the sample-driven recovery flag (zenoh gates it on
     /// `historyconf.liveliness`, not retransmission).
@@ -2668,9 +2658,9 @@ impl State {
         }
         #[cfg(not(feature = "engine-host"))]
         let _ = made;
-        if state.pending_queries != 0 {
-            return None;
-        }
+        // Every token asks, a get of the source out or not, as both upstreams' liveliness
+        // callbacks do (`zenoh-ext/src/advanced_subscriber.rs` @
+        // `// we should query with the appropriate range to avoid unnecessary retransmissions`).
         state.pending_queries += 1;
         Some(tag)
     }
@@ -2688,9 +2678,8 @@ impl State {
     /// a slot for has to be the identity the replies land under, or the slot
     /// belongs to a source no reply will ever close.
     ///
-    /// wz's one-in-flight gate is kept here for the reason
-    /// [`Self::handle_late_publisher`] gives (upstream's own TODO notes the
-    /// un-deduped re-query); the RETURN, the source's tag or none, is what says
+    /// Every token asks, as [`Self::handle_late_publisher`]'s does; the RETURN,
+    /// the source's tag or none for a source no row is left for, is what says
     /// whether to issue, and the tag is what the GET's end closes
     /// ([`Self::finish_timestamped_recovery`]).
     #[cfg(feature = "advanced-history")]
@@ -2709,9 +2698,6 @@ impl State {
             // Every row is busy: the history of a source with none is not asked for.
             return None;
         };
-        if state.pending_queries != 0 {
-            return None;
-        }
         state.pending_queries += 1;
         Some(sources.tag(slot))
     }
@@ -2720,14 +2706,10 @@ impl State {
     /// identity. Upstream's `states.global_pending_queries += 1` in the third
     /// liveliness arm.
     ///
-    /// UNCONDITIONAL, where the two keyed triggers return whether to issue:
-    /// their one-in-flight gate exists because a per-source slot can be
-    /// observed to be occupied, and here there is no source to observe. That is
-    /// upstream's behaviour too — its third arm increments without testing —
-    /// and the honest consequence is that repeated tokens from unidentifiable
-    /// publishers each cost a GET. The alternative would be de-duplicating on
-    /// the token key expression, which is a wz invention rather than a mirror,
-    /// so it is not taken here.
+    /// UNCONDITIONAL, as the two keyed triggers are and as upstream's third arm
+    /// increments without testing: repeated tokens from unidentifiable
+    /// publishers each cost a GET. De-duplicating on the token key expression
+    /// would be a wz invention rather than a mirror, so it is not taken here.
     #[cfg(feature = "advanced-history")]
     pub fn open_global_history_slot(&mut self) {
         self.global_pending_queries += 1;

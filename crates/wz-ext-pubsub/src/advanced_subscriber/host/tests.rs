@@ -1875,9 +1875,19 @@ fn the_startup_get_holds_live_samples_until_the_history_is_in() {
         delivered.lock().unwrap().is_empty(),
         "held while the history is out"
     );
+    assert_eq!(
+        script.gets.lock().unwrap()[1].parameters,
+        "_sn=..;_anyke",
+        "the held sample asks its source"
+    );
     script.reply(0, 0, &reply(0, 10));
     script.reply(0, 0, &reply(1, 11));
     script.end_leg(0, 0);
+    assert!(
+        delivered.lock().unwrap().is_empty(),
+        "the source's own get is still out"
+    );
+    script.end_leg(1, 0);
     assert_eq!(*delivered.lock().unwrap(), [10, 11, 12]);
 }
 
@@ -2627,17 +2637,17 @@ fn a_get_the_engine_refuses_ends_at_once() {
     let script = Script::new(1);
     let delivered = Arc::new(Mutex::new(Vec::new()));
     let shared = shared_on(&script, &delivered);
+    script.gets_refused.store(true, Ordering::SeqCst);
     shared.walk(Entry::Sample(&SampleRef::of(&sample(0, 10))));
     assert_eq!(
         script.get_count(),
         0,
-        "a live sample during the history asks nothing"
+        "the source's get the held sample asks is refused"
     );
     assert!(
         delivered.lock().unwrap().is_empty(),
         "a live sample is held while the history is in flight"
     );
-    script.gets_refused.store(true, Ordering::SeqCst);
 
     super::issue_get(
         shared,

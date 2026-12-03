@@ -282,7 +282,8 @@ fn a_state_written_in_its_place_is_the_one_the_builder_makes() {
     state.on_sample = OnSample::boxed(owned_samples(Box::new(move |s: Sample| {
         d.lock().unwrap().push(s.payload[0])
     })));
-    assert!(state.ingest(sequenced(0, 0xA0), true, NOW).is_none());
+    // A reply of the history get, which asks nothing of its source.
+    assert!(state.ingest(sequenced(0, 0xA0), false, NOW).is_none());
     assert!(
         delivered.lock().unwrap().is_empty(),
         "held while the history get is out"
@@ -908,47 +909,38 @@ fn a_bounded_history_buffer_spills_the_oldest_and_delivers_it() {
     );
 }
 
-/// R2503 clause (4), the FORWARD-GAP arm — the site the residual clause
-/// did NOT name.
-///
-/// The clause spoke only of the history arm, and a build that trusted it
-/// would have left this one unbounded; upstream guards BOTH inserts. Same
-/// pair shape: identical samples, only the bound differs.
+/// A recovering source holds a gap past the history's depth until its get ends, as both
+/// upstreams hold it with no bound but memory (`zenoh-ext/src/advanced_subscriber.rs` @
+/// `if states.retransmission {`); the depth bounds the history arm alone. Turned red by the gap
+/// arm spilling at the depth (`hold_sequenced` given `max_history_depth`).
 #[cfg(feature = "advanced-history")]
 #[test]
-fn a_bounded_gap_buffer_spills_the_oldest_and_delivers_it() {
-    let feed = |depth: usize| {
-        let delivered = Arc::new(Mutex::new(Vec::<u8>::new()));
-        let d = Arc::clone(&delivered);
-        let mut state = machine(
-            Box::new(move |s: Sample| d.lock().unwrap().push(s.payload[0])),
-            MissHandlers::default(),
-            true,
-            // NOT the history arm: this exercises the `if retransmission`
-            // insert, which compiles with the history feature off.
-            0,
-            depth,
-        );
-        let _ = state.ingest(sequenced(0, 0xA0), false, NOW);
-        // Forward gaps: 2 and 3 buffer while 1 is missing.
-        let _ = state.ingest(sequenced(2, 0xA2), false, NOW);
-        let _ = state.ingest(sequenced(3, 0xA3), false, NOW);
-        let got = delivered.lock().unwrap().clone();
-        got
-    };
-
-    assert_eq!(
-        feed(2),
-        vec![0xA0, 0xA2, 0xA3],
-        "the gap buffer honours the SAME ceiling, delivering the oldest \
-         held sample rather than growing without bound"
+fn a_gap_is_held_past_the_history_depth_until_its_get_ends() {
+    let delivered = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let misses = Arc::new(Mutex::new(Vec::<Miss>::new()));
+    let d = Arc::clone(&delivered);
+    let mut state = machine(
+        Box::new(move |s: Sample| d.lock().unwrap().push(s.payload[0])),
+        recording_miss_handlers(Arc::clone(&misses)),
+        true,
+        0,
+        2,
     );
+    assert!(state.ingest(sequenced(0, 0xA0), true, NOW).is_none());
+    let request = state
+        .ingest(sequenced(2, 0xA2), true, NOW)
+        .expect("the gap asks for 1");
+    for (sn, v) in [(3, 0xA3), (4, 0xA4)] {
+        assert!(state.ingest(sequenced(sn, v), true, NOW).is_none());
+    }
     assert_eq!(
-        feed(usize::MAX),
-        vec![0xA0],
-        "unbounded, the gap holds 2 and 3 for the recovery GET to \
-         back-fill -- which is what makes the bounded arm above a finding"
+        *delivered.lock().unwrap(),
+        [0xA0],
+        "three held past a depth of two"
     );
+    state.finish_recovery(request.tag);
+    assert_eq!(*delivered.lock().unwrap(), [0xA0, 0xA2, 0xA3, 0xA4]);
+    assert_eq!(*misses.lock().unwrap(), [miss_of(&[0x02], 7, 1)]);
 }
 
 /// R311y87 (review C2) regression: a per-source recovery GET that completes
@@ -1012,80 +1004,61 @@ fn recovery_completing_mid_history_defers_flush() {
     );
 }
 
-/// R311y100 — handle_late_publisher opens exactly one recovery slot per
-/// source and no-ops while a GET is in flight (avoids piling up concurrent
-/// per-publisher GETs); independent of `retransmission` (a history trigger).
+/// Every token of a late publisher asks its history, a get of it out or not, as both upstreams'
+/// liveliness callbacks count one more get for each; independent of `retransmission` (a history
+/// trigger). Turned red by a token that asks nothing while a get of its source is out.
 #[cfg(feature = "advanced-history")]
 #[test]
-fn handle_late_publisher_opens_one_slot_per_source() {
-    // late-pub detection is NOT a retransmission concern
+fn every_token_of_a_late_publisher_asks_its_history() {
     let mut state = silent(false);
     let zid = vec![0x09u8];
-    // First detection opens a slot.
-    assert!(state.handle_late_publisher(&zid, 4, NOW).is_some());
+    let first = state
+        .handle_late_publisher(&zid, 4, NOW)
+        .expect("a first token asks");
     assert_eq!(seq(&state, &src(&zid, 4)).pending_queries, 1);
-    // A second detection while the GET is in flight is a no-op.
-    assert!(state.handle_late_publisher(&zid, 4, NOW).is_none());
-    assert_eq!(seq(&state, &src(&zid, 4)).pending_queries, 1);
-    // A distinct publisher gets its own slot.
+    assert_eq!(state.handle_late_publisher(&zid, 4, NOW), Some(first));
+    assert_eq!(seq(&state, &src(&zid, 4)).pending_queries, 2);
+    // A distinct publisher has its own count.
     assert!(state.handle_late_publisher(&zid, 5, NOW).is_some());
     assert_eq!(seq(&state, &src(&zid, 5)).pending_queries, 1);
+    // One get's end closes one of the two.
+    state.finish_recovery(first);
+    assert_eq!(seq(&state, &src(&zid, 4)).pending_queries, 1);
 }
 
-/// R2553 — the TIMESTAMPED trigger's own slot arithmetic, and the property
-/// the sequenced test above cannot state: the two maps are INDEPENDENT.
-///
-/// A `uhlc` token and a numeric-entity token from the same zid are two
-/// different publishers, and their slots must not alias — otherwise a
-/// sequenced GET in flight would suppress the timestamped one for the same
-/// node, which is a delivery loss with no symptom. The third assertion is
-/// therefore the load-bearing one.
+/// R2553 — the TIMESTAMPED trigger's own count, and the property the sequenced test above cannot
+/// state: the two kinds are INDEPENDENT. A `uhlc` token and a numeric-entity token from the same
+/// zid are two different publishers, and their counts must not alias. Turned red by a token that
+/// asks nothing while its source's get is out, or by the two kinds sharing a count.
 #[cfg(feature = "advanced-history")]
 #[test]
-fn handle_late_timestamped_publisher_opens_one_slot_per_zid() {
+fn every_token_of_a_timestamped_publisher_asks_its_history() {
     let mut state = silent(false);
     let zid = vec![0x09u8];
     let other = vec![0x0Au8];
 
-    // First detection opens a slot; a second while it is in flight does not.
     let tag = state
         .handle_late_timestamped_publisher(&zid, NOW)
-        .expect("a first detection opens a slot");
-    assert_eq!(ts(&state, &ts_src(&zid)).pending_queries, 1);
-    assert!(state.handle_late_timestamped_publisher(&zid, NOW).is_none());
-    assert_eq!(ts(&state, &ts_src(&zid)).pending_queries, 1);
+        .expect("a first token asks");
+    assert_eq!(
+        state.handle_late_timestamped_publisher(&zid, NOW),
+        Some(tag)
+    );
+    assert_eq!(ts(&state, &ts_src(&zid)).pending_queries, 2);
 
-    // A SEQUENCED publisher on the SAME zid is a different source: its slot
-    // is opened independently and leaves the timestamped one untouched.
+    // A SEQUENCED publisher on the SAME zid is a different source.
     assert!(state.handle_late_publisher(&zid, 4, NOW).is_some());
     assert_eq!(seq(&state, &src(&zid, 4)).pending_queries, 1);
-    assert_eq!(ts(&state, &ts_src(&zid)).pending_queries, 1);
+    assert_eq!(ts(&state, &ts_src(&zid)).pending_queries, 2);
 
-    // A distinct zid gets its own slot.
+    // A distinct zid has its own count.
     assert!(state
         .handle_late_timestamped_publisher(&other, NOW)
         .is_some());
     assert_eq!(ts(&state, &ts_src(&other)).pending_queries, 1);
 
-    // The GET's terminal Final closes the slot, re-opening the gate.
+    // A get's terminal Final closes one.
     state.finish_timestamped_recovery(tag);
-    assert_eq!(ts(&state, &ts_src(&zid)).pending_queries, 0);
-    assert!(state.handle_late_timestamped_publisher(&zid, NOW).is_some());
-    assert_eq!(ts(&state, &ts_src(&zid)).pending_queries, 1);
-}
-
-/// The in-flight count of a source is 0 or 1 however often its publisher is met again, which
-/// is what lets a `u32` hold what upstream counts in a `u64`.
-#[cfg(feature = "advanced-history")]
-#[test]
-fn a_source_has_at_most_one_get_in_flight() {
-    let mut state = silent(false);
-    let zid = vec![0x0Bu8];
-    for _ in 0..1_000 {
-        state.handle_late_publisher(&zid, 4, NOW);
-        state.handle_late_timestamped_publisher(&zid, NOW);
-    }
-    assert_eq!(seq(&state, &src(&zid, 4)).pending_queries, 1);
     assert_eq!(ts(&state, &ts_src(&zid)).pending_queries, 1);
 }
 
@@ -1615,4 +1588,38 @@ fn a_plain_subscribers_gap_across_the_wrap_is_a_hole_of_its_size() {
     state.handle(&numbered(1 + (1 << 31), 0xE2), 0);
     assert_eq!(*delivered.lock().unwrap(), [0xE0, 0xE1]);
     assert_eq!(*misses.lock().unwrap(), [2]);
+}
+
+/// A first live sample held while the history get is out asks its source from no number, as
+/// both upstreams' subscriber callbacks ask after the sample whatever get is out; a recovered one
+/// asks nothing. The source's held samples then wait for its own get as well as the history's.
+/// Turned red by the history arm returning before the trigger (`State::admit`).
+#[cfg(feature = "advanced-history")]
+#[test]
+fn a_first_sample_held_for_the_history_asks_its_source_from_no_number() {
+    let delivered = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let d = Arc::clone(&delivered);
+    let mut state = machine(
+        Box::new(move |s: Sample| d.lock().unwrap().push(s.payload[0])),
+        MissHandlers::default(),
+        true,
+        1,
+        usize::MAX,
+    );
+    let request = state
+        .ingest(sequenced(5, 0xF5), true, NOW)
+        .expect("held for the history, the sample asks its source");
+    assert_eq!(request.source, src(&[0x02], 7));
+    assert_eq!((request.from_sn, request.to_sn), (None, None));
+    assert!(
+        state.ingest(sequenced(6, 0xF6), false, NOW).is_none(),
+        "a recovered sample asks nothing"
+    );
+    state.finish_history();
+    assert!(
+        delivered.lock().unwrap().is_empty(),
+        "the source's own get is still out"
+    );
+    state.finish_recovery(request.tag);
+    assert_eq!(*delivered.lock().unwrap(), [0xF5, 0xF6]);
 }
