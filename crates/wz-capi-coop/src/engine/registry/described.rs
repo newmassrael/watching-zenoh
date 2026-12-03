@@ -24,10 +24,6 @@ use core::mem::offset_of;
 #[cfg(wz_face_spans)]
 use wz_session_core::bounded::seq_bytes;
 use wz_session_core::bounded::RegionLines;
-#[cfg(wz_face_spans)]
-use wz_session_core::bounded::RowCount;
-#[cfg(wz_face_spans)]
-use wz_session_core::bounded::SeqPlace;
 use wz_session_core::face_row::FACE_ROW_LINES;
 #[cfg(wz_face_spans)]
 use wz_session_core::peer_tables::PeerRows;
@@ -37,29 +33,21 @@ use wz_session_core::pubsub::SubscriberPeer;
 use wz_session_core::session_tables::SESSION_TABLE_LINES;
 use wz_session_core::slot_observer::SLOT_OBSERVER_LINES;
 
-#[cfg(wz_face_spans)]
-use super::Departed;
 use super::{App, AppHold, FaceRow};
 use crate::engine::CoopTables;
 
-/// The rows a region keeps for one face's row: its peer's stagings and the Finals owed to its
-/// peer's queries. A plan keeps none, and reads no line's offset into them.
+/// The rows a region keeps for one face's row: its peer's stagings. Its peer's queries owe their
+/// Finals in the rows of the queryables' plane (`query::FinalHolds`), so it keeps none of them. A
+/// plan keeps none, and reads no line's offset into them.
 pub(super) struct FaceRowRows {
     peer: PeerTableRows,
-    #[cfg(feature = "queryable")]
-    finals: wz_session_core::reply_stage::FinalStageRows,
 }
 
 /// The description of a face's row at `at` and, in a region, its `FaceRowRows` at `rows`: the
-/// session core's description of the row ([`FaceRow::places`]), its peer's tables' lines and its
-/// Finals' where the build answers queries, each lent by a plan the count of the face's rows that
-/// holds it.
+/// session core's description of the row ([`FaceRow::places`]) and its peer's tables' lines, each
+/// lent by a plan the count of the face's rows that holds it.
 pub(super) const fn row_places(at: usize, rows: usize) -> RegionLines<FACE_ROW_LINES> {
-    #[cfg(feature = "queryable")]
-    let finals = Some(rows.wrapping_add(offset_of!(FaceRowRows, finals)));
-    #[cfg(not(feature = "queryable"))]
-    let finals = None;
-    FaceRow::places(at, rows.wrapping_add(offset_of!(FaceRowRows, peer)), finals)
+    FaceRow::places(at, rows.wrapping_add(offset_of!(FaceRowRows, peer)), None)
 }
 
 /// The description of a face's row from its start: the lines `FaceRow::lend_set_at` lends a
@@ -87,15 +75,6 @@ pub(crate) const fn set_peer_bytes(peer: PeerRows) -> Option<usize> {
 /// and its tables'.
 pub(super) const APP_LINES: usize = SLOT_OBSERVER_LINES + SESSION_TABLE_LINES;
 
-/// The lines of the description of what the faces that went owe (`Departed::places`), at most:
-/// the owed tokens', a line in a build whose faces go. The registry describes no table: each face's
-/// set is the face's record's, described by the set's own lines where it lies (`row_places`).
-#[cfg(wz_face_spans)]
-const DEPARTED_LINES: usize = cfg!(all(
-    feature = "liveliness",
-    any(feature = "listen", feature = "group")
-)) as usize;
-
 /// Where a region keeps the rows of each part of the application's half's description, from the
 /// start of what the description describes. A plan keeps none: it lends each line the arena's next
 /// span and reads no line's offset into them (`Self::LENT`).
@@ -119,50 +98,4 @@ impl AppHold {
                 0,
             )
     }
-}
-
-#[cfg(wz_face_spans)]
-impl Departed {
-    /// The description of what the faces that went owe at `at`: the tokens owed where faces go.
-    /// A session of the build's shape holds none, as its one face never goes, and keeps no row of
-    /// them in its region.
-    const fn places(at: usize) -> RegionLines<DEPARTED_LINES> {
-        let lines = RegionLines::EMPTY;
-        #[cfg(all(feature = "liveliness", any(feature = "listen", feature = "group")))]
-        let lines = lines.seq(super::owed::Owed::place(
-            at.wrapping_add(offset_of!(Self, owed)),
-        ));
-        // A build whose faces never go describes no table here: its place names nothing.
-        #[cfg(not(all(feature = "liveliness", any(feature = "listen", feature = "group"))))]
-        let _ = at;
-        lines
-    }
-}
-
-#[cfg(wz_face_spans)]
-impl Departed {
-    /// The description of what the faces that went owe from its start: the lines
-    /// `PartsAt::init` lends after the application's half's, or a region's open after its head.
-    pub(super) const LINES: RegionLines<DEPARTED_LINES> = Self::places(0);
-}
-
-/// The bytes of one row of the tokens the faces that went owe: what a region whose faces come and
-/// go lends after its head for each (`Departed::lent`), the application's half lying in the head.
-/// None where the build describes no table of them.
-#[cfg(wz_face_spans)]
-pub(crate) const fn departed_row_bytes() -> Option<usize> {
-    stride_of(Departed::LINES.seq_lines(), RowCount::OwedTokens)
-}
-
-/// The bytes of one row of the first of `lines` lent by `count`, none where no line is.
-#[cfg(wz_face_spans)]
-const fn stride_of(lines: &[SeqPlace], count: RowCount) -> Option<usize> {
-    let mut rest = lines;
-    while let [line, tail @ ..] = rest {
-        if line.count as u8 == count as u8 {
-            return Some(line.stride as usize);
-        }
-        rest = tail;
-    }
-    None
 }

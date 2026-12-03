@@ -441,8 +441,8 @@ unsafe impl<T: Send + Sync, C: Counts> Sync for WeakRef<T, C> {}
 
 impl<T> Strong<T> {
     /// The value `make` writes in a box of its own ([`Lent::try_boxed`]), where it stays: what a
-    /// value holding a lock is made in, its locks made there ([`crate::os::mutex_in`]). [`NoPlace`]
-    /// when the heap refuses the box, with `make` not called.
+    /// value holding a lock is made in, its locks made there ([`wz_platform::os::mutex_in`]).
+    /// [`NoPlace`] when the heap refuses the box, with `make` not called.
     ///
     /// # Safety
     /// `make` leaves a valid `T` in the place it is handed, which is valid for writes of one,
@@ -501,7 +501,7 @@ impl<T> Strong<T> {
 
     /// The value `make` writes in the place at `place`, where it stays, as [`Self::lodge`] lodges
     /// one: what a value holding a lock is made in, its locks made there
-    /// ([`crate::os::mutex_in`]).
+    /// ([`wz_platform::os::mutex_in`]).
     ///
     /// # Safety
     /// As [`Self::lodge`]; and `make` leaves a valid `T` in the place it is handed, which is valid
@@ -780,14 +780,14 @@ mod tests {
     #[test]
     fn a_value_made_in_its_place_is_shared_by_its_counts() {
         struct Held {
-            count: crate::os::Mutex<u32>,
+            count: wz_platform::os::Mutex<u32>,
         }
         let mut place = Lodging::<Held>::vacant();
         let given = AtomicUsize::new(0);
         let make = |at: NonNull<Held>| {
             // SAFETY: the place is the lodging's, valid for one `Held`, never moved while counted.
             unsafe {
-                crate::os::mutex_in(
+                wz_platform::os::mutex_in(
                     NonNull::new_unchecked(addr_of_mut!((*at.as_ptr()).count)),
                     |value| value.write(1),
                 );

@@ -193,7 +193,7 @@ pub type OwnSessionChains = OwnStaging<SESSION_REASSEMBLY_SLOTS, { caps::PICO_FR
 
 /// Where the chains of a session's Routers take their buffers, as the storage policy of the
 /// session's tables says: a table the open lent ([`Lent`]), whose buffers the session's Routers
-/// share, or the allocator at each chain's first fragment ([`OnUse`]), counted against a table of
+/// share, or the allocator at each chain's first fragment (`OnUse`), counted against a table of
 /// the same count, which the Routers share as they share a lent one. The session holds a
 /// [`Self::Source`] and makes each Router's staging of it.
 pub trait ChainStore {

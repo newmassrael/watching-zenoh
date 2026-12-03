@@ -9,7 +9,7 @@
 //! A query goes to every link whose peers declared a queryable the key matches, and the caller
 //! has no say in which. A caller that wants an answer from one node, a node it has just heard of
 //! or one it must not mix with the others, names the node's identity. The identity is the one
-//! the session handshake gave the link ([`crate::lifecycle_node::Zid`] is its fixed-size form);
+//! the session handshake gave the link (`crate::lifecycle_node::Zid` is its fixed-size form);
 //! it names a node, not a link or a queryable, because a node is what the caller knows and
 //! the link that reaches it is the engine's business.
 //!

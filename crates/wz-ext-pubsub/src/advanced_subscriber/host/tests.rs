@@ -2975,7 +2975,7 @@ fn the_side_subscriptions_are_routed_through_the_subscriptions_column() {
     );
     let heartbeat = Arc::clone(&script.subscriptions.lock().unwrap()[1].3);
     assert_eq!(
-        heartbeat.column_route(),
+        heartbeat.sink.column_route(),
         Some(wz_capi_port::ColumnRoute {
             row: subscription,
             side: wz_capi_port::column::Side::Heartbeat,

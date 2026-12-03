@@ -1195,10 +1195,10 @@ fn the_dial_roles_link_and_face_are_laid_out_only_for_a_session_that_dials() {
 }
 
 /// Each face's peer tables are lent the values of their limits the open resolved, the build's for a
-/// session that states none, the `Final`s none in a build without `queryable`; a limit lowered at
-/// the open lowers the row where the build stages what the limit sizes. The reply stage is lent no
-/// row in any build: the engine's queryable answers into a stage of its own, and a reply limit over
-/// the build's still refuses the open by its name.
+/// session that states none; a limit lowered at the open lowers the row where the build stages what
+/// the limit sizes. The reply stage is lent no row in any build: the engine's queryable answers into
+/// a stage of its own, and a reply limit over the build's still refuses the open by its name. Nor
+/// is the `Final`s' stage: a peer's queries owe theirs in the rows of the queryables' plane.
 #[test]
 fn each_faces_peer_tables_take_the_values_the_open_resolved() {
     let built =
@@ -1206,10 +1206,7 @@ fn each_faces_peer_tables_take_the_values_the_open_resolved() {
     let rows = built.peers().rows;
     assert_eq!(rows.pending_declares, caps::MAX_PENDING_DECLARES);
     let answers = cfg!(feature = "queryable");
-    assert_eq!(
-        (rows.replies, rows.reply_bytes, rows.finals),
-        (0, 0, if answers { caps::MAX_PENDING_FINALS } else { 0 })
-    );
+    assert_eq!((rows.replies, rows.reply_bytes, rows.finals), (0, 0, 0));
     let mut over = SessionLimits::defaults();
     // A build that sizes the stage by the limit has no value over it in its domain.
     if answers
@@ -1733,20 +1730,22 @@ fn the_plan_holds_the_queries_its_limit_resolves() {
     assert_eq!(at_one.held_queries(), 1);
 }
 
-/// The Finals held for those queries and the requests a dispatch refused lie in rows of the
-/// arena, one of each for each query the session holds at once, as its limit resolves it, where
-/// the arena lends them; a build of the region's form keeps them in its region
-/// (`StatePlaces::tables`) and its arena lays out none. Turned red by rows sized by the build's
-/// ceiling, by a plan that lends none, or by a region's plan that lends them again.
+/// The rows of the queries a session answers lie in rows of the arena, one for each query the
+/// session holds at once, as its limit resolves it, where the arena lends them; a build of the
+/// region's form keeps them in its region (`StatePlaces::tables`) and its arena lays out none.
+/// What a reply to each query a program keeps is built from lies in a table of its own beside
+/// them, as many rows, and not in the rows of the queries. Turned red by rows sized by the build's
+/// ceiling, by a plan that lends none, by a region's plan that lends them again, by a second
+/// table of rows for the same queries, or by kept answers counted apart from the queries held.
 #[cfg(feature = "queryable")]
 #[test]
-fn the_plan_lends_a_row_of_held_and_refused_finals_for_each_query_held() {
+fn the_plan_lends_a_row_of_held_finals_for_each_query_held() {
     let lowered = lowered(|l| l.select_max_pending_finals(Quota::at_most(3)));
     let plan = ArenaPlan::of(&client_config(), &lowered).expect("lays an arena out");
     assert_eq!(plan.held_queries(), 3, "the limit is held either way");
     let finals: Vec<_> = plan
         .rows()
-        .filter(|row| row.part().ends_with(" finals"))
+        .filter(|row| row.part().ends_with(" finals") || row.part() == "kept answers")
         .map(|row| (row.part(), row.count, row.entry_bytes))
         .collect();
     assert!(finals.is_empty(), "{finals:?}");
@@ -2575,21 +2574,6 @@ fn the_pico_presets_arena_for_a_client_and_a_peer_is_the_notes_sum() {
         );
     }
 
-    // The tokens the faces that went owe apart are the peer's alone: a client's one face never
-    // goes. A row for each row of the session's token pool.
-    let owed: Vec<_> = peer
-        .rows()
-        .filter(|row| row.part() == "owed tokens")
-        .collect();
-    let owes = cfg!(all(
-        wz_face_spans,
-        feature = "liveliness",
-        any(feature = "listen", feature = "group")
-    ));
-    assert_eq!(owed.len(), usize::from(owes), "{owed:?}");
-    if let Some(row) = owed.first() {
-        assert_eq!(row.count, peer.peers().pools.remote_decls);
-    }
     // The peer listens on `tcp/` alone and binds no udp port, so neither lays out a port's row.
     assert!(
         peer.rows()
@@ -2597,12 +2581,8 @@ fn the_pico_presets_arena_for_a_client_and_a_peer_is_the_notes_sum() {
             .all(|row| !PORT_PARTS.contains(&row.part())),
         "a session that binds no udp port lays out no row of one"
     );
-    let rows: Vec<_> = peer
-        .rows()
-        .filter(|row| row.part() != "owed tokens")
-        .collect();
-    assert_eq!(rows.len(), client.rows().count());
-    for (theirs, ours) in rows.into_iter().zip(client.rows()) {
+    assert_eq!(peer.rows().count(), client.rows().count());
+    for (theirs, ours) in peer.rows().zip(client.rows()) {
         assert_eq!(
             (theirs.part(), theirs.basis()),
             (ours.part(), ours.basis()),
@@ -2936,8 +2916,7 @@ fn a_plan_with_every_row_holds_exactly_arena_rows() {
             held.with_entity(kind, place)
         })
         .with_abi_value(place);
-    // Faces that share their pools where the build takes faces beside its dial role's, so the
-    // table of tokens the faces that went owe is put too.
+    // Faces that share their pools where the build takes faces beside its dial role's.
     let listen = if cfg!(feature = "listen") {
         vec!["udp/127.0.0.1:0".to_owned()]
     } else {

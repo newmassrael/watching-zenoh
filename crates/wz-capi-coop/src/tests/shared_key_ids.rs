@@ -9,7 +9,6 @@
 //! to the world and stepped by its turns, or, facing the world's stand-in, read on the test's
 //! thread. The ids and keys are synthetic.
 
-use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Mutex};
 
 use wz_capi_port::{
@@ -23,15 +22,15 @@ use wz_session_core::policy::{KeyWireForm, SessionPolicy};
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::query_sink::{QueryView, ReplyOut};
 use wz_session_core::reply_sink::ReplyView;
-use wz_session_core::shared_key_ids::{key_wire, KeyIds, KeyIdsAtOpen, KeyWire, SharedKeyIds};
+use wz_session_core::shared_key_ids::{KeyIds, KeyIdsAtOpen, SharedKeyIds};
 use wz_session_core::sink::SampleView;
 use wz_session_core::wire_id::ExprId;
 use wz_session_core::WhatAmI;
 
-use super::get::{count_end, ignore_reply, remote_get};
+use super::get::remote_get;
 use super::listen::host;
 use super::sim::{each_seed, HandedSession, IpEngine, Sim, SESSION_HOST, STAND_IN_AT};
-use super::{client_config, config_zid, CatchAll, Command, ROUTER_ZID};
+use super::{client_config, config_zid, fixed_keys_policy, CatchAll, Command, ROUTER_ZID};
 use crate::EngineHold;
 use crate::{CoopConfig, KeyWireFormRefused, OpenError, OpenKeyIds};
 
@@ -354,52 +353,65 @@ fn a_get_by_a_shared_id_and_the_rest_is_answered_where_the_dictionary_is_held() 
     });
 }
 
-/// The legs of the get that counts its allocations by a shared id, ended: a counter of its own,
-/// as the leg may end after its test returns.
-static SHARED_GET_ENDS: AtomicUsize = AtomicUsize::new(0);
+/// A get's allocations counted, where the build lays its tables out: where they take their memory
+/// on use the get's first row is the allocator's, so a count of the get's allocations is not one
+/// of its key's.
+#[cfg(not(wz_on_use))]
+mod shared_get_allocations {
+    use std::sync::atomic::AtomicUsize;
 
-/// A get on a link of the shared form names its key by the dictionary's id and the rest of the
-/// key, the rest read where the key lies, so it is asked with no allocation. The CONTROL is the
-/// form the link names this key in: the dictionary's prefix and the rest, not the literal.
-///
-/// Turned red by a key on the link that copies the rest (`WireKey::aliased` over `String::from`
-/// in `wz_capi_port::wire_on_link`).
-#[test]
-fn a_get_by_a_shared_id_and_the_rest_allocates_nothing() {
-    each_seed(|seed| {
-        let sim = Sim::new(seed);
-        assert_eq!(
-            key_wire(KeyWireForm::Shared, &dictionary(), "lab/q/x", false),
-            KeyWire::Shared {
-                id: 43,
-                suffix: Some("/x")
-            },
-            "CONTROL: the link names the key by the dictionary's prefix and the rest"
-        );
-        let (listener, endpoint) = listener(&sim, Some(dictionary()), KeyWireForm::Shared);
-        let _client = dialler(&sim, &listener, &endpoint);
-        let context = core::ptr::from_ref(&SHARED_GET_ENDS)
-            .cast_mut()
-            .cast::<core::ffi::c_void>();
-        let opts = remote_get();
-        let mut issued = Ok(0);
-        let allocations = super::redial_heap::counted(|| {
-            issued = listener.get(
-                wz_capi_port::GetAsk {
-                    keyexpr: "lab/q/x",
-                    wire: &WireKey::literal(),
-                    of: wz_capi_port::GetOf::Query(&opts),
+    use wz_session_core::shared_key_ids::{key_wire, KeyWire};
+
+    use super::super::get::{count_end, ignore_reply};
+    use super::*;
+
+    /// The legs of the get that counts its allocations by a shared id, ended: a counter of its own,
+    /// as the leg may end after its test returns.
+    static SHARED_GET_ENDS: AtomicUsize = AtomicUsize::new(0);
+
+    /// A get on a link of the shared form names its key by the dictionary's id and the rest of the
+    /// key, the rest read where the key lies, so it is asked with no allocation. The CONTROL is the
+    /// form the link names this key in: the dictionary's prefix and the rest, not the literal.
+    ///
+    /// Turned red by a key on the link that copies the rest (`WireKey::aliased` over `String::from`
+    /// in `wz_capi_port::wire_on_link`).
+    #[test]
+    fn a_get_by_a_shared_id_and_the_rest_allocates_nothing() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            assert_eq!(
+                key_wire(KeyWireForm::Shared, &dictionary(), "lab/q/x", false),
+                KeyWire::Shared {
+                    id: 43,
+                    suffix: Some("/x")
                 },
-                None, // SAFETY: the counter is a static, which outlives every get.
-                unsafe { ReplyCallback::raw(ignore_reply, context, Some(count_end)) },
+                "CONTROL: the link names the key by the dictionary's prefix and the rest"
+            );
+            let (listener, endpoint) = listener(&sim, Some(dictionary()), KeyWireForm::Shared);
+            let _client = dialler(&sim, &listener, &endpoint);
+            let context = core::ptr::from_ref(&SHARED_GET_ENDS)
+                .cast_mut()
+                .cast::<core::ffi::c_void>();
+            let opts = remote_get();
+            let mut issued = Ok(0);
+            let allocations = super::super::redial_heap::counted(|| {
+                issued = listener.get(
+                    wz_capi_port::GetAsk {
+                        keyexpr: "lab/q/x",
+                        wire: &WireKey::literal(),
+                        of: wz_capi_port::GetOf::Query(&opts),
+                    },
+                    None, // SAFETY: the counter is a static, which outlives every get.
+                    unsafe { ReplyCallback::raw(ignore_reply, context, Some(count_end)) },
+                );
+            });
+            assert_eq!(issued, Ok(1), "one leg for the one face");
+            assert_eq!(
+                allocations, 0,
+                "a get by a shared id and the rest is asked with no allocation"
             );
         });
-        assert_eq!(issued, Ok(1), "one leg for the one face");
-        assert_eq!(
-            allocations, 0,
-            "a get by a shared id and the rest is asked with no allocation"
-        );
-    });
+    }
 }
 
 #[test]
@@ -996,5 +1008,169 @@ fn a_publishers_bare_put_is_planned_where_its_link_names_its_key_by_the_declarat
             });
             assert!(heard.lock().unwrap().iter().all(|key| key == "lab/p"));
         }
+    });
+}
+
+/// The node the dialling session of the `fixed-keys` tests runs on, as its config states it.
+const DIALLER_ADDRESS: [u8; 4] = [10, 0, 0, 3];
+
+/// A peer under `policy` listening on [`listen_at`] with no zid of its own, holding `ids`,
+/// handed to the world, with the endpoint it is bound to.
+fn fixed_listener(sim: &Sim, policy: SessionPolicy, ids: SharedKeyIds) -> (HandedSession, String) {
+    let engine = sim
+        .open_ip_keyed(
+            SESSION_HOST,
+            CoopConfig {
+                whatami: WhatAmI::Peer,
+                zid: None,
+                listen: vec![listen_at()],
+                ..client_config()
+            },
+            policy,
+            OpenKeyIds::shared(ids),
+        )
+        .expect("the listener opens");
+    let endpoint = engine.listening().pop().expect("one port is bound");
+    (sim.hand(engine), endpoint)
+}
+
+/// A client under `policy` on [`DIALLER_ADDRESS`] that only dials `endpoint`, with no zid of its
+/// own and that address as its own, holding `ids`, handed to the world once its face is up.
+fn fixed_dialler(
+    sim: &Sim,
+    listener: &HandedSession,
+    endpoint: &str,
+    policy: SessionPolicy,
+    ids: SharedKeyIds,
+) -> HandedSession {
+    let client = sim.hand(
+        sim.open_ip_keyed(
+            host(3),
+            CoopConfig {
+                endpoints: vec![endpoint.to_owned()],
+                zid: None,
+                owned_address: Some(DIALLER_ADDRESS),
+                ..client_config()
+            },
+            policy,
+            OpenKeyIds::shared(ids),
+        )
+        .expect("the client opens"),
+    );
+    sim.turns_until("the listener to hold the client's face", || {
+        listener.faces_up() == 1
+    });
+    client
+}
+
+/// Two nodes under the `fixed-keys` profile, each holding the dictionary and neither stating a
+/// zid: the one that only dials opens on the zid its own address heads, its session replays its
+/// declarations paced, and a put it names by the dictionary's id reaches the listener with no
+/// declaration first. Turned red by a profile whose zid, key wire or pace is not its class's.
+#[test]
+fn two_nodes_under_fixed_keys_exchange_a_put_by_id_from_an_address_zid() {
+    let policy = fixed_keys_policy();
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = fixed_listener(&sim, policy, dictionary());
+        let heard = hear(&listener, "lab/**", WireKey::literal());
+        let client = fixed_dialler(&sim, &listener, &endpoint, policy, dictionary());
+        assert_eq!(
+            &SessionEngine::zid(&*client)[..8],
+            &[10, 0, 0, 3, 0, 0, 0, 0],
+            "the own address, then no listener's ports"
+        );
+        let (pacing, held) = client.policy_in_force().expect("the session is open");
+        assert_eq!(held, policy);
+        assert!(pacing.is_some(), "the replay is paced");
+        client
+            .publish_on_wire_all(
+                "lab/rig/alpha",
+                &WireKey::aliased(41, None),
+                b"one",
+                &remote(),
+            )
+            .expect("a put the link carries");
+        sim.turns_until("the listener to hear the put", || {
+            !heard.lock().unwrap().is_empty()
+        });
+        assert_eq!(*heard.lock().unwrap(), ["lab/rig/alpha"]);
+    });
+}
+
+/// Whether a get the client names by an id only its own dictionary holds has ended by the time
+/// everything the listener sent before a mark has reached the client: the listener cannot run
+/// the query, and `listener_policy` says whether it answers it at once. The client puts a mark
+/// after the get on the same reliable link; the listener answers it with a mark of its own, which
+/// the client hears after any final the listener sent first.
+fn unanswerable_get_ends_at_once(sim: &Sim, listener_policy: SessionPolicy) -> bool {
+    let client_policy = fixed_keys_policy();
+    let (listener, endpoint) = fixed_listener(sim, listener_policy, dictionary());
+    let marks = hear(&listener, "lab/mark", WireKey::literal());
+    let wider = Arc::new(
+        KeyIds::new([
+            (40, "lab/rig"),
+            (41, "lab/rig/alpha"),
+            (43, "lab/q"),
+            (44, "lab/z"),
+        ])
+        .expect("a valid dictionary"),
+    );
+    let client = fixed_dialler(sim, &listener, &endpoint, client_policy, wider);
+    let back = hear(&client, "lab/back", WireKey::literal());
+    let ended = Arc::new(Mutex::new(0usize));
+    struct End(Arc<Mutex<usize>>);
+    impl Drop for End {
+        fn drop(&mut self) {
+            *self.0.lock().unwrap() += 1;
+        }
+    }
+    let end = End(ended.clone());
+    let issued = client.get(
+        wz_capi_port::GetAsk {
+            keyexpr: "lab/z",
+            wire: &WireKey::aliased(44, None),
+            of: wz_capi_port::GetOf::Query(&remote_get()),
+        },
+        None,
+        ReplyCallback::shared(move |_: &dyn ReplyView| {
+            let _held = &end;
+        }),
+    );
+    assert_eq!(issued, Ok(1), "one leg for the one face");
+    client
+        .publish_on_wire_all("lab/mark", &WireKey::literal(), b"mark", &remote())
+        .expect("a put the link carries");
+    sim.turns_until("the listener to hear the mark", || {
+        !marks.lock().unwrap().is_empty()
+    });
+    listener
+        .publish_on_wire_all("lab/back", &WireKey::literal(), b"back", &remote())
+        .expect("a put the link carries");
+    sim.turns_until("the client to hear the mark back", || {
+        !back.lock().unwrap().is_empty()
+    });
+    let legs_ended = *ended.lock().unwrap();
+    legs_ended == 1
+}
+
+/// Under the `fixed-keys` profile a query on an id outside the listener's dictionary, which no
+/// declaration will ever resolve, is answered at once with a final and no reply. The CONTROL is
+/// the same listener under `query-unanswerable-final = none`, upstream's, whose asker is told
+/// nothing. Turned red by a profile that leaves the asker to its timeout.
+#[test]
+fn under_fixed_keys_a_query_on_an_id_outside_the_dictionary_ends_at_once() {
+    use wz_session_core::policy::QueryUnanswerableFinal;
+    let policy = fixed_keys_policy();
+    let mut upstream = policy;
+    upstream
+        .select_query_unanswerable_final(QueryUnanswerableFinal::None)
+        .expect("the default is always in the domain");
+    each_seed(|seed| {
+        assert!(
+            !unanswerable_get_ends_at_once(&Sim::new(seed), upstream),
+            "CONTROL: upstream's listener sends nothing back"
+        );
+        assert!(unanswerable_get_ends_at_once(&Sim::new(seed), policy));
     });
 }

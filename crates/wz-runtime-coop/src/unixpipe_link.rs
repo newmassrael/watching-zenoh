@@ -105,10 +105,12 @@ pub trait Fifo: Sized {
         None
     }
 
-    /// What a thread other than the link's waits on for room on this FIFO; `None` when the
-    /// platform gives none.
+    /// What a thread other than the link's waits on for room on this FIFO: by default the handle
+    /// [`Self::input_wait`] names, since a handle names the FIFO and the wait made on it
+    /// ([`crate::session_drive::LinkWaits::wait_room`]) asks for room; `None` when the platform
+    /// gives none.
     fn room_wait(&self) -> Option<WaitOn> {
-        None
+        self.input_wait()
     }
 }
 
@@ -936,6 +938,34 @@ mod tests {
         }
 
         fn wait_readable(&self, _timeout_ms: c_int) {}
+    }
+
+    /// A FIFO end that names its input's handle and nothing more.
+    struct NamedFifo;
+
+    impl Fifo for NamedFifo {
+        type Error = ();
+
+        fn write(&self, bytes: &[u8]) -> Result<usize, ()> {
+            Ok(bytes.len())
+        }
+
+        fn try_read(&self, _buf: &mut [u8]) -> Result<Option<usize>, ()> {
+            Ok(None)
+        }
+
+        fn wait_readable(&self, _timeout_ms: c_int) {}
+
+        fn input_wait(&self) -> Option<WaitOn> {
+            Some(WaitOn::Socket(5))
+        }
+    }
+
+    /// A FIFO end that names only its input's handle names its room by the same handle. Turned red
+    /// by a provided `Fifo::room_wait` that names nothing.
+    #[test]
+    fn a_fifo_that_names_its_input_names_its_room_by_the_same_handle() {
+        assert_eq!(NamedFifo.room_wait(), Some(WaitOn::Socket(5)));
     }
 
     impl FifoOpen for TestOpen {

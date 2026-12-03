@@ -1,21 +1,24 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The functions an MCU image links for the port's `os` (its module doc), made of the test
-//! process's own `std`, for a test build with neither `std` nor `os-sys`: the kernel arm's
-//! tests run on the host linked as an image would link them, where without these the test binary
-//! has no definition of a name the kernel arm calls. The places are the kernel arm's, so each
-//! object here fits the words it states (`MUTEX_WORDS`, `CONDVAR_WORDS`).
+//! The functions an MCU image links for the platform's `os` (its module doc), made on the test
+//! process's host, for a test build with neither `std` nor `os-sys`, of this crate or of one over
+//! it (`image-stand-in`, which only a dev-dependency names): the kernel arm's tests run on the host
+//! linked as an image would link them, where without these the test binary has no definition of a
+//! name the kernel arm calls. The locks are the host's own calls (`wz-host-sync`), as every lock
+//! of a crate the cooperative pico links is; the threads and the sleep are the test process's
+//! `std`. The places are the kernel arm's, so each object here fits the words it states
+//! (`MUTEX_WORDS`, `CONDVAR_WORDS`).
 
 extern crate std;
 
 use core::cell::Cell;
 use core::ffi::{c_int, c_void};
 use core::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use std::vec::Vec;
+use wz_host_sync::{Condvar, Mutex};
 
 /// A kernel's mutex: held or not, under a lock of the process's that is never held across a call,
 /// so a thread holds it from its `wz_os_mutex_lock` to its `wz_os_mutex_unlock` as a kernel's.
@@ -42,12 +45,6 @@ const _: () = assert!(
     "a stand-in condition variable fits the place the kernel arm makes it in"
 );
 
-/// The process's lock, as it was left by a panic that held it: a test that panics fails by its
-/// own assertion, not by every test after it.
-fn taken<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
-    lock.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
 /// The object made in `place`.
 ///
 /// # Safety
@@ -72,12 +69,9 @@ unsafe extern "C" fn wz_os_mutex_init(place: *mut c_void) {
 unsafe extern "C" fn wz_os_mutex_lock(mutex: *mut c_void) {
     // SAFETY: the kernel arm hands a mutex `wz_os_mutex_init` made, not yet ended.
     let mutex = unsafe { placed::<StandInMutex>(mutex) };
-    let mut held = taken(&mutex.held);
+    let mut held = mutex.held.lock();
     while *held {
-        held = mutex
-            .freed
-            .wait(held)
-            .unwrap_or_else(PoisonError::into_inner);
+        held = mutex.freed.wait(held);
     }
     *held = true;
 }
@@ -86,7 +80,7 @@ unsafe extern "C" fn wz_os_mutex_lock(mutex: *mut c_void) {
 unsafe extern "C" fn wz_os_mutex_try_lock(mutex: *mut c_void) -> c_int {
     // SAFETY: as for `wz_os_mutex_lock`.
     let mutex = unsafe { placed::<StandInMutex>(mutex) };
-    let mut held = taken(&mutex.held);
+    let mut held = mutex.held.lock();
     if *held {
         return 1;
     }
@@ -98,7 +92,7 @@ unsafe extern "C" fn wz_os_mutex_try_lock(mutex: *mut c_void) -> c_int {
 unsafe extern "C" fn wz_os_mutex_unlock(mutex: *mut c_void) {
     // SAFETY: as for `wz_os_mutex_lock`.
     let mutex = unsafe { placed::<StandInMutex>(mutex) };
-    *taken(&mutex.held) = false;
+    *mutex.held.lock() = false;
     mutex.freed.notify_one();
 }
 
@@ -124,15 +118,12 @@ unsafe extern "C" fn wz_os_condvar_wait(condvar: *mut c_void, mutex: *mut c_void
     // SAFETY: the kernel arm hands a condition variable `wz_os_condvar_init` made and a mutex
     // this thread holds, both alive across the call.
     let condvar = unsafe { placed::<StandInCondvar>(condvar) };
-    let mut seen = taken(&condvar.notified);
+    let mut seen = condvar.notified.lock();
     let since = *seen;
     // SAFETY: the mutex this thread holds; taken again below before the call returns.
     unsafe { wz_os_mutex_unlock(mutex) };
     while *seen == since {
-        seen = condvar
-            .changed
-            .wait(seen)
-            .unwrap_or_else(PoisonError::into_inner);
+        seen = condvar.changed.wait(seen);
     }
     drop(seen);
     // SAFETY: as above.
@@ -147,8 +138,9 @@ unsafe extern "C" fn wz_os_condvar_wait_ms(
 ) -> c_int {
     // SAFETY: as for `wz_os_condvar_wait`.
     let condvar = unsafe { placed::<StandInCondvar>(condvar) };
-    let deadline = Instant::now() + Duration::from_millis(u64::from(ms));
-    let mut seen = taken(&condvar.notified);
+    let wait = Duration::from_millis(u64::from(ms));
+    let start = Instant::now();
+    let mut seen = condvar.notified.lock();
     let since = *seen;
     // SAFETY: as for `wz_os_condvar_wait`.
     unsafe { wz_os_mutex_unlock(mutex) };
@@ -156,15 +148,13 @@ unsafe extern "C" fn wz_os_condvar_wait_ms(
         if *seen != since {
             break true;
         }
-        let left = deadline.saturating_duration_since(Instant::now());
+        let left = wait.saturating_sub(start.elapsed());
         if left.is_zero() {
             break false;
         }
-        seen = condvar
-            .changed
-            .wait_timeout(seen, left)
-            .unwrap_or_else(PoisonError::into_inner)
-            .0;
+        // Whole milliseconds, rounded up: a wait rounded down to none would spin out the rest.
+        let left_ms = u64::try_from(left.as_micros().div_ceil(1000)).unwrap_or(u64::MAX);
+        seen = condvar.changed.wait_timeout_ms(seen, left_ms).0;
     };
     drop(seen);
     // SAFETY: as for `wz_os_condvar_wait`.
@@ -176,7 +166,7 @@ unsafe extern "C" fn wz_os_condvar_wait_ms(
 unsafe extern "C" fn wz_os_condvar_notify_one(condvar: *mut c_void) {
     // SAFETY: a condition variable `wz_os_condvar_init` made, not yet ended.
     let condvar = unsafe { placed::<StandInCondvar>(condvar) };
-    let mut notified = taken(&condvar.notified);
+    let mut notified = condvar.notified.lock();
     *notified = notified.wrapping_add(1);
     condvar.changed.notify_one();
 }
@@ -185,7 +175,7 @@ unsafe extern "C" fn wz_os_condvar_notify_one(condvar: *mut c_void) {
 unsafe extern "C" fn wz_os_condvar_notify_all(condvar: *mut c_void) {
     // SAFETY: as for `wz_os_condvar_notify_one`.
     let condvar = unsafe { placed::<StandInCondvar>(condvar) };
-    let mut notified = taken(&condvar.notified);
+    let mut notified = condvar.notified.lock();
     *notified = notified.wrapping_add(1);
     condvar.changed.notify_all();
 }
@@ -245,7 +235,7 @@ unsafe extern "C" fn wz_os_thread_spawn(
     let Ok(handle) = spawned else {
         return 1;
     };
-    taken(&SPAWNED).push((number, handle));
+    SPAWNED.lock().push((number, handle));
     // SAFETY: the kernel arm hands a word of its own for the number.
     unsafe { id.write(number) };
     0
@@ -254,7 +244,7 @@ unsafe extern "C" fn wz_os_thread_spawn(
 #[unsafe(no_mangle)]
 extern "C" fn wz_os_thread_join(id: usize) -> c_int {
     let handle = {
-        let mut spawned = taken(&SPAWNED);
+        let mut spawned = SPAWNED.lock();
         let Some(at) = spawned.iter().position(|(number, _)| *number == id) else {
             return 1;
         };
@@ -267,7 +257,7 @@ extern "C" fn wz_os_thread_join(id: usize) -> c_int {
 
 #[unsafe(no_mangle)]
 extern "C" fn wz_os_thread_is_finished(id: usize) -> c_int {
-    let spawned = taken(&SPAWNED);
+    let spawned = SPAWNED.lock();
     let running = spawned
         .iter()
         .any(|(number, handle)| *number == id && !handle.is_finished());

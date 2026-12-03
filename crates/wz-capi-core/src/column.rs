@@ -22,7 +22,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use wz_capi_port::column::{Ask, Column, ColumnHold, ColumnLife, Entry, Finisher, Handed, Staged};
-use wz_capi_port::{os, EntityRow};
+use wz_capi_port::EntityRow;
+use wz_platform::os;
 use wz_session_core::sample::EntityGlobalId;
 
 /// One column: the machine, the lock its walks are made under, the thread that holds it, and the

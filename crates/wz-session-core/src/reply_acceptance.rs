@@ -247,7 +247,7 @@ impl<P: Storage> ReplyAcceptanceStored<P> {
 }
 
 /// Whether a get whose replies must intersect `gate` admits `reply`, `None` being pico's
-/// `_anyke`: the rule of [`ReplyAcceptanceStored::admits`], over a key however the get keeps it.
+/// `_anyke`: the rule of `ReplyAcceptanceStored::admits`, over a key however the get keeps it.
 pub fn admits_reply(gate: Option<&str>, reply: &dyn ReplyView) -> bool {
     let Some(keyexpr) = gate else {
         return true;
@@ -418,6 +418,78 @@ mod tests {
         assert_eq!(ReplyKeyDialect::default(), Zenoh);
         assert_eq!(Pico.snapshot_accepts(), ReplyKeyExpr::MatchingQuery);
         assert_eq!(Zenoh.snapshot_accepts(), ReplyKeyExpr::Any);
+    }
+
+    /// zenoh-pico's scan for a bare `_anyke` as its source spells it
+    /// (`vendor/zenoh-pico/src/utils/query_params.c` @ `bool _z_parameters_has_anyke(`): each
+    /// occurrence of the token whose left is the list's start or a `;` and whose right is its end
+    /// or a `;`, the search going on past the token and one byte more.
+    fn pico_reads_anyke(list: &[u8]) -> bool {
+        let token = ANYKE_PARAM.as_bytes();
+        let mut start = 0usize;
+        while let Some(found) = list[start..]
+            .windows(token.len())
+            .position(|window| window == token)
+        {
+            let at = start + found;
+            let left = at == 0 || list[at - 1] == b';';
+            let right = at + token.len() == list.len() || list[at + token.len()] == b';';
+            if left && right {
+                return true;
+            }
+            start = at + token.len() + 1;
+            if start > list.len() {
+                break;
+            }
+        }
+        false
+    }
+
+    /// zenoh's reading: a list that is text, one of whose `;`-separated parameters has the key
+    /// `_anyke`, with a value or none (`zenoh/src/api/selector.rs` @
+    /// `self.contains_key(REPLY_KEY_EXPR_ANY_SEL_PARAM)`).
+    fn zenoh_reads_anyke(list: &[u8]) -> bool {
+        core::str::from_utf8(list).is_ok_and(|text| {
+            text.split(';').any(|parameter| {
+                parameter.split_once('=').map_or(parameter, |(key, _)| key) == ANYKE_PARAM
+            })
+        })
+    }
+
+    /// Each dialect accepts any key for exactly the lists its API does: over every list of up to
+    /// five pieces drawn from the token, the separator, `=`, a letter and a byte that is not text,
+    /// zenoh-pico's dialect reads `_anyke` where zenoh-pico's own scan finds it and zenoh's where
+    /// zenoh's parameters hold the key, and the corpus holds lists where the two part. Turned red
+    /// by a dialect that reads the other's rule, or a pico reading that takes a valued or embedded
+    /// token.
+    #[test]
+    fn each_dialect_accepts_exactly_the_lists_its_api_does() {
+        use ReplyKeyDialect::{Pico, Zenoh};
+        const PIECES: [&[u8]; 5] = [b"_anyke", b";", b"=", b"x", b"\xff"];
+        let mut list = [0u8; 30];
+        let (mut pico_any, mut zenoh_any, mut parted) = (0u32, 0u32, 0u32);
+        for pieces in 0..=5u32 {
+            for mut code in 0..5u32.pow(pieces) {
+                let mut len = 0usize;
+                for _ in 0..pieces {
+                    let piece = PIECES[(code % 5) as usize];
+                    list[len..len + piece.len()].copy_from_slice(piece);
+                    len += piece.len();
+                    code /= 5;
+                }
+                let list = &list[..len];
+                let (pico, zenoh) = (pico_reads_anyke(list), zenoh_reads_anyke(list));
+                let read = |dialect| {
+                    ReplyKeyExpr::from_parameter_bytes_in(dialect, Some(list)) == ReplyKeyExpr::Any
+                };
+                assert_eq!(read(Pico), pico, "zenoh-pico's reading of {list:?}");
+                assert_eq!(read(Zenoh), zenoh, "zenoh's reading of {list:?}");
+                pico_any += u32::from(pico);
+                zenoh_any += u32::from(zenoh);
+                parted += u32::from(pico != zenoh);
+            }
+        }
+        assert!(pico_any > 0 && zenoh_any > 0 && parted > 0);
     }
 
     #[test]

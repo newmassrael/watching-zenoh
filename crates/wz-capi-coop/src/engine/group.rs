@@ -1437,7 +1437,8 @@ pub(super) struct GroupFace<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup> 
     /// due with nothing arriving on it, as its last step said, the JOIN the session asks of the
     /// group between two beacons ([`Self::ask_join`]), the spacing of the transport messages it
     /// received (`resource-snapshot`, retired into the session's reading when the join's end is
-    /// read or the session closes, `Core::retired_groups`), and the face's own ([`FaceCells`]).
+    /// read or the session closes, `EngineHalf::retired_groups`), and the face's own
+    /// ([`FaceCells`]).
     shared: JoinShared,
     /// Whether this join is still to ask the group for its members' keyexprs
     /// ([`Self::owes_keyexpr_ask`]).
@@ -3429,16 +3430,17 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
         self.place().holds()
     }
 
-    /// Whether a step at the reading `now_us` of the session's clock is at the session's due, as
-    /// its last step held it (its beacon, its members' leases, its chains), or owes its first
-    /// reading of it: the step whose own sends the read holds the group's row's send place for
-    /// (`CoopEngine::step_group`). Read off the session the slot alone reaches.
+    /// Whether a step at the reading `now_us` of the session's clock sends the session's beacon,
+    /// its first one or one an interval after the last: the step whose own sends the read holds
+    /// the group's row's send place for (`CoopEngine::step_group`). A due a member's JOIN re-armed
+    /// owes no send, so the read waits behind no holder of the place for each beacon of a member.
+    /// Read off the session the slot alone reaches.
     pub(super) fn owes_sends(&self, now_us: u64) -> bool {
         let now_ms = self.row.clock.ms_at(now_us);
         self.place()
             .run
             .as_ref()
-            .is_some_and(|run| run.step.held_due_ms().is_none_or(|due_ms| now_ms >= due_ms))
+            .is_some_and(|run| run.step.owes_beacon(now_ms, run.params.join_interval_ms))
     }
 
     /// Let go of the session, which ended: its transport goes now, so the group's next join finds
@@ -3865,7 +3867,8 @@ pub(super) fn dispatch<
             let mut hand = lent.parts();
             plane.set_arriving(generation);
             // A member's record is handed by its kind, an event that is no record to the planes;
-            // a member's ask for the session's keyexprs is answered ahead of what it stages.
+            // a member's ask for the session's keyexprs is answered ahead of what it stages, and a
+            // query arrives at its row of the plane, which keeps what it owes of its Final.
             match event {
                 IterationEvent::InPlace(record) => {
                     answer_keyexprs(
@@ -3874,21 +3877,18 @@ pub(super) fn dispatch<
                         declares_keyexprs,
                         replies,
                     );
-                    hand.dispatch_record(face, &record)
+                    hand.dispatch_record(face, &record);
+                    hand.dispatch_query_record(
+                        face,
+                        &record,
+                        &mut plane.arrivals(generation, face.at()),
+                    );
                 }
                 event => hand.dispatch_event(face, event),
             }
+            // The Finals the dispatch owes leave after the replies it staged.
             hand.flush_pending_replies(face, replies);
-            super::registry::drain_pending_finals(
-                &hand.state.matching,
-                &mut hand.state.faces,
-                face,
-                &mut |rid, qos| {
-                    if plane.with_holds(|holds| holds.owe(generation, rid, qos)) {
-                        replies.send_response_final(rid, qos);
-                    }
-                },
-            );
+            plane.end_arrivals(generation, |rid, qos| replies.send_response_final(rid, qos));
         });
         debug_assert!(dispatched.is_some(), "{}", super::UNLENT);
     }
@@ -4520,7 +4520,7 @@ mod awaited_alone_tests {
             awaited_alone(&mut links, 5_000, Some(WAKE), group_awaits),
             None
         );
-        assert_eq!(links.len(), 3);
+        assert_eq!(links, [other, GROUP, WAKE], "the wait is left as it was");
         let mut not_the_wake = vec![GROUP, other];
         assert_eq!(
             awaited_alone(&mut not_the_wake, 5_000, Some(WAKE), group_awaits),
@@ -5182,7 +5182,7 @@ mod place_tests {
         place.build(seed(&refused, &shared));
         assert_eq!(
             shell.step(&mut place),
-            Some(MulticastOutcome::LinkLost(LostCause::OsError))
+            Some(MulticastOutcome::LinkLost(LostCause::OsError(0)))
         );
         assert!(
             taken(&refused).is_empty(),
@@ -5195,7 +5195,7 @@ mod place_tests {
         gone.borrow_mut().carrier_down = true;
         assert_eq!(
             shell.step(&mut place),
-            Some(MulticastOutcome::LinkLost(LostCause::OsError))
+            Some(MulticastOutcome::LinkLost(LostCause::OsError(0)))
         );
         assert_eq!(taken(&gone), ["join"], "no Close on a link that went away");
     }

@@ -86,6 +86,7 @@ on:
       - "crates/wz-integration-tests/**"
       - "crates/wz-capi-core/**"
       - "crates/wz-capi-port/**"
+      - "crates/wz-platform/**"
       - "crates/wz-capi-coop/**"
       - "crates/wz-session-mcu/**"
       - "crates/wz-command-seal/**"
@@ -103,6 +104,7 @@ on:
       - "crates/wz-analyze/**"
       - "crates/wz-packet-socket/**"
       - "crates/wz-host-net/**"
+      - "crates/wz-link-cause/**"
       - "crates/wz-tls-pem/**"
       - "crates/wz-ext-pubsub/**"
       - "crates/wz-node-time/**"
@@ -724,11 +726,12 @@ jobs:
           # hosted runner of either kind had built it before this list named it, so the claim
           # that it builds on Windows was a reading of its source. It owes what dissect owes.
           #
-          # `wz-capi-port` is the port both C ABIs stand on, and its lock and condition variable
-          # are the part of it that differs by host: on macOS `std`'s boxes a pthread object the
-          # first time it is taken, so the port holds its in-place lock there. Its unit tests count
-          # what a lock's first take allocates, which each host answers for its own arm.
-          for crate in wz-capi-port wz-capi-core wz-capi-pico wz-capi-c wz-capi-dissect wz-capi-replay; do
+          # `wz-platform` is the platform both C ABIs and their port stand on, and its lock and
+          # condition variable are the part that differs by host: on macOS `std`'s boxes a pthread
+          # object the first time it is taken, so the platform holds its in-place lock there. Its
+          # unit tests count what a lock's first take allocates, which each host answers for its
+          # own arm. `wz-capi-port` is the port both C ABIs stand on, over that lock.
+          for crate in wz-platform wz-capi-port wz-capi-core wz-capi-pico wz-capi-c wz-capi-dissect wz-capi-replay; do
             # wz-capi-pico's default build is the cooperative engine, on both hosts: its host
             # runtime (wz-runtime-posix) is Winsock on Windows and the POSIX one on macOS.
             built=FAIL
@@ -1649,6 +1652,15 @@ jobs:
     timeout-minutes: 120
     if: ${{ inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows' }}
     steps:
+      # Git for Windows keeps the 260-character path limit unless told otherwise, and the SCE
+      # submodule holds file names past it (docs/adr/0170-... is 214 characters), so the
+      # checkout below could not write them. NTFS holds such paths; only git's setting refused.
+      # scripts/lib/windows_longpaths_gate.py holds every Windows job to this step.
+      - name: Let git write paths longer than 260 characters
+        if: runner.os == 'Windows'
+        shell: bash
+        run: git config --system core.longpaths true
+
       - name: Checkout (with submodules)
         uses: actions/checkout@v4
         with:

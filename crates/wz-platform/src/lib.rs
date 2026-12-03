@@ -1,0 +1,49 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! The platform an engine and a C ABI stand on: what they ask of the system they run on.
+//!
+//! - [`sync`]: the one lock shared state is held under, the host's or a critical section an MCU
+//!   image links, and the debug mark of a session's lock held by the calling thread.
+//! - [`os`]: the mutex held across a step, the condition variable a thread waits on with it, the
+//!   identity of the calling thread, a thread of its own and a sleep: the host's own calls
+//!   (`wz-host-sync`), with `std` or without (`os-sys`), or in an MCU image the kernel's, through
+//!   the `wz_os_*` functions the image links.
+//! - [`tls_material`]: the TLS material an open carries, resolved to PEM bytes, which both engines
+//!   build their channels from.
+//!
+//! It names no session and no engine: the session core, the engine port, the engines and the C
+//! ABIs are built on it, and it is built on none of them.
+
+#![cfg_attr(not(feature = "std"), no_std)]
+// Total functions in release code (docs/c-abi-architecture.md, P6): no panic is reachable from
+// input. A module not yet converted is allowed by name with its row of the totality debt register
+// (section 7 of that document), which scripts/lib/totality_debt_gate.py holds to these attributes.
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::unreachable,
+        clippy::todo,
+        clippy::unimplemented,
+        clippy::arithmetic_side_effects
+    )
+)]
+
+extern crate alloc;
+
+pub mod os;
+pub mod sync;
+pub mod tls_material;
+
+// The functions an image links for `os`, in a test build of neither host form, this crate's or
+// that of a crate over it (`image-stand-in`): the kernel arm's callers link as an image's do.
+#[cfg(all(
+    any(test, feature = "image-stand-in"),
+    not(feature = "std"),
+    not(feature = "os-sys")
+))]
+mod image_stand_in;

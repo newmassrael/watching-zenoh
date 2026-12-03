@@ -3255,7 +3255,7 @@ impl FaceLeg {
 /// The TLS material a C-ABI `z_open` carries, already RESOLVED to PEM bytes: the port's value,
 /// because the cooperative engine takes the same one. Re-exported here at the path this crate has
 /// always had.
-pub use wz_capi_port::tls_material::CapiTlsConfig;
+pub use wz_platform::tls_material::CapiTlsConfig;
 
 /// The mTLS client-auth pair of `tls`, in the type the tokio runtime's dial takes: `Some` only
 /// when BOTH halves are present ([`CapiTlsConfig::client_auth_pair`]).

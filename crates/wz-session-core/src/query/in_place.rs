@@ -47,7 +47,7 @@ use super::{
 };
 use crate::driver_loop::{InPlaceRecord, OwedToProjection};
 use crate::network_message::{RequestExts, RequestRead};
-use crate::reply_stage::{FinalStage, FinalStaging, ReplyStage};
+use crate::reply_stage::{Arrival, ReplyStage, RequestFinals};
 use crate::wireexpr_resolve::{
     resolve_wireexpr_viewed, KeyexprBuf, KeyexprPastBound, MappingSpaces,
 };
@@ -225,6 +225,7 @@ impl QueryPeer {
         L: LocalQueryables,
         X,
         S: crate::bounded::Storage,
+        F: RequestFinals,
         PS: crate::bounded::Storage,
         OS: crate::bounded::Storage,
     >(
@@ -234,19 +235,21 @@ impl QueryPeer {
         lent: LentRequest<'_, '_>,
         spaces: MappingSpaces<'_, PS, OS>,
         pending_replies: &mut ReplyStage<S>,
-        pending_final_rids: &mut FinalStage<S>,
+        pending_final_rids: &mut F,
     ) where
         L::Sink: QueryDelivered<X, L::RowId>,
     {
         let request = &lent.read.view;
         // As the owned path: a Query that would owe a Final the table cannot
         // hold is refused before any queryable runs, and counted.
-        if matches!(request.body, RequestViewVariant::CodecZenohQuery(_))
-            && !pending_final_rids.make_room()
-        {
-            pending_final_rids.refuse_request();
-            return;
-        }
+        let arrival = if matches!(request.body, RequestViewVariant::CodecZenohQuery(_)) {
+            match Arrival::of(&mut *pending_final_rids, request.rid) {
+                Some(arrival) => arrival,
+                None => return,
+            }
+        } else {
+            Arrival::untaken(&mut *pending_final_rids, request.rid)
+        };
         // The target and the QoS come off the entries the reader kept of the Request's chain, and
         // the QoS the terminator carries is the one the replies inherit: the one the host's
         // ingress gave the record, where it gave one.
@@ -266,27 +269,30 @@ impl QueryPeer {
                 if outcome.owes_final(self.answers_unresolved_queries()) {
                     // The terminator carries the query's QoS, read by the rule
                     // the owned path reads it by.
-                    pending_final_rids.owe(request.rid, qos);
+                    arrival.owe_final(qos);
+                } else {
+                    arrival.close();
                 }
             }
             #[cfg(all(feature = "alloc", not(feature = "rx-lent-only")))]
-            Err(Fallback::SlicedValue | Fallback::KeyexprPastBound) => self
-                .dispatch_owned_projection(
+            Err(Fallback::SlicedValue | Fallback::KeyexprPastBound) => {
+                // The owned projection arrives again and owes the Final there.
+                arrival.hand_on();
+                self.dispatch_owned_projection(
                     queryables,
                     cx,
                     lent,
                     spaces,
                     pending_replies,
                     pending_final_rids,
-                ),
+                );
+            }
             // With no allocator there is no owned projection to fall back on, and a build that
             // lends only (`rx-lent-only`) links none, so a Request the lent form cannot represent
             // reaches no queryable, and is owed its Final as a query that matched nobody is: the
             // requester's query ends with no reply, where a refused one would be left to time out.
             #[cfg(any(not(feature = "alloc"), feature = "rx-lent-only"))]
-            Err(Fallback::SlicedValue | Fallback::KeyexprPastBound) => {
-                pending_final_rids.owe(request.rid, qos);
-            }
+            Err(Fallback::SlicedValue | Fallback::KeyexprPastBound) => arrival.owe_final(qos),
         }
     }
 
@@ -307,12 +313,12 @@ impl QueryPeer {
         record: &InPlaceRecord<'r, 'f>,
         peer_keyexpr_table: impl Into<MappingSpaces<'q, PS, OS>>,
         room: &'q mut KeyexprBuf,
-        pending_final_rids: &mut FinalStage<S>,
+        pending_final_rids: &mut S,
     ) -> Result<Option<PinnedQuery<'q>>, OwedToProjection>
     where
         PS: crate::bounded::Storage,
         OS: crate::bounded::Storage,
-        S: crate::bounded::Storage,
+        S: RequestFinals,
     {
         let Some(read) = record.request_read() else {
             return Ok(None);
@@ -321,26 +327,27 @@ impl QueryPeer {
         let RequestViewVariant::CodecZenohQuery(query) = &request.body else {
             return Ok(None);
         };
-        if !pending_final_rids.make_room() {
-            pending_final_rids.refuse_request();
+        let Some(arrival) = Arrival::of(&mut *pending_final_rids, request.rid) else {
             return Ok(None);
-        }
+        };
         let (target, carried) = read_envelope_extensions(exts);
         let qos = record.effective_qos().unwrap_or(carried);
         if has_sliced_value(exts) {
-            return lent_form_refused(request.rid, qos, pending_final_rids);
+            return lent_form_refused(qos, arrival);
         }
         let spaces = MappingSpaces::from_sender(peer_keyexpr_table.into(), record.sender());
         let keyexpr = match resolve_wireexpr_viewed(&request.keyexpr.body, spaces, room) {
             Ok(Some(keyexpr)) => keyexpr,
             Ok(None) => {
                 if DispatchOutcome::UNRESOLVED.owes_final(self.answers_unresolved_queries()) {
-                    pending_final_rids.owe(request.rid, qos);
+                    arrival.owe_final(qos);
+                } else {
+                    arrival.close();
                 }
                 return Ok(None);
             }
             Err(KeyexprPastBound) => {
-                return lent_form_refused(request.rid, qos, pending_final_rids);
+                return lent_form_refused(qos, arrival);
             }
         };
         #[cfg(all(feature = "alloc", feature = "pubsub-ts-stack"))]
@@ -362,7 +369,7 @@ impl QueryPeer {
             max_attachment,
         ) {
             self.oversize_refused = self.oversize_refused.saturating_add(1);
-            pending_final_rids.owe(request.rid, qos);
+            arrival.owe_final(qos);
             return Ok(None);
         }
         #[cfg(all(feature = "alloc", feature = "query-value"))]
@@ -383,6 +390,8 @@ impl QueryPeer {
         let (payload, encoding, lent_encoding) = (None, None, None);
         #[cfg(not(feature = "alloc"))]
         let lent_encoding = None;
+        // The walk of the query owes its Final once it is over.
+        arrival.hand_on();
         Ok(Some(PinnedQuery {
             rid: request.rid,
             target,
@@ -471,6 +480,7 @@ impl QueryPeer {
         L: LocalQueryables,
         X,
         S: crate::bounded::Storage,
+        F: RequestFinals,
         PS: crate::bounded::Storage,
         OS: crate::bounded::Storage,
     >(
@@ -480,30 +490,36 @@ impl QueryPeer {
         lent: LentRequest<'_, '_>,
         spaces: MappingSpaces<'_, PS, OS>,
         pending_replies: &mut ReplyStage<S>,
-        pending_final_rids: &mut FinalStage<S>,
+        pending_final_rids: &mut F,
     ) where
         L::Sink: QueryDelivered<X, L::RowId>,
     {
         // The wire profile is unbounded (`Heap`, or the AP's shared frame
         // ranges), so this projection cannot refuse a decoded Request.
-        if let Some(mut owned) = project_request(&lent.read.view) {
-            // The projection is dispatched with the QoS the host's ingress gave the record.
-            if let Some(qos) = lent.effective_qos {
-                if crate::declare_ext_qos::set_request_qos(&mut owned, qos).is_err() {
-                    return;
-                }
+        // A projection refused, or one whose QoS cannot be set, drops the Request whole: it owes
+        // no Final, as one whose value cannot be read owes none.
+        let rid = lent.read.view.rid;
+        let Some(mut owned) = project_request(&lent.read.view) else {
+            pending_final_rids.close(rid);
+            return;
+        };
+        // The projection is dispatched with the QoS the host's ingress gave the record.
+        if let Some(qos) = lent.effective_qos {
+            if crate::declare_ext_qos::set_request_qos(&mut owned, qos).is_err() {
+                pending_final_rids.close(rid);
+                return;
             }
-            self.dispatch_messages_with(
-                queryables,
-                cx,
-                &[crate::network_message::NetworkMessage::Request(Box::new(
-                    owned,
-                ))],
-                spaces,
-                pending_replies,
-                pending_final_rids,
-            );
         }
+        self.dispatch_messages_with(
+            queryables,
+            cx,
+            &[crate::network_message::NetworkMessage::Request(Box::new(
+                owned,
+            ))],
+            spaces,
+            pending_replies,
+            pending_final_rids,
+        );
     }
 }
 
@@ -523,19 +539,20 @@ pub(super) fn project_request(
 /// A Request the lent form does not represent, read for a walk of the queryables: refused, for the
 /// caller to dispatch its owned projection, where the build has one; otherwise owed its Final as a
 /// query that matched nobody is, as [`QueryPeer::dispatch_request_in_place`] owes it.
-fn lent_form_refused<'q, S: crate::bounded::Storage>(
-    rid: crate::wire_id::RequestId,
+fn lent_form_refused<'q, S: RequestFinals>(
     qos: crate::sample::QosLevel,
-    pending_final_rids: &mut FinalStage<S>,
+    arrival: Arrival<'_, S>,
 ) -> Result<Option<PinnedQuery<'q>>, OwedToProjection> {
     #[cfg(all(feature = "alloc", not(feature = "rx-lent-only")))]
     {
-        let _ = (rid, qos, pending_final_rids);
+        // The caller dispatches the owned projection, which arrives again and owes it there.
+        let _ = qos;
+        arrival.hand_on();
         Err(OwedToProjection)
     }
     #[cfg(any(not(feature = "alloc"), feature = "rx-lent-only"))]
     {
-        pending_final_rids.owe(rid, qos);
+        arrival.owe_final(qos);
         Ok(None)
     }
 }
@@ -563,6 +580,16 @@ mod tests {
     use sce_forge_runtime::codec::SceCursor;
     use std::sync::{Arc, Mutex};
     use wz_codecs::request::RequestView;
+
+    /// The Finals a test's dispatch left owed to its rows (link 1), each let go of in the order the
+    /// rows lie, as a caller does once the replies are sent.
+    fn owed<P: crate::bounded::Storage>(
+        rows: &mut crate::query_rows::FinalHolds<P>,
+    ) -> Vec<(crate::wire_id::RequestId, crate::sample::QosLevel)> {
+        let mut owed = Vec::new();
+        rows.end_owed(1, |rid, qos| owed.push((rid, qos)));
+        owed
+    }
 
     /// Everything a queryable can read through the view, as owned values.
     #[derive(Debug, Clone, PartialEq)]
@@ -647,17 +674,23 @@ mod tests {
         let (mut owned, owned_log) = recording();
         let messages = parse_frame_payload(&wire).expect("the record decodes");
         assert!(matches!(messages.as_slice(), [NetworkMessage::Request(_)]));
-        let (mut owned_replies, mut owned_finals) = (ReplyStage::new(), FinalStage::new());
+        let (mut owned_replies, mut owned_finals) = (
+            ReplyStage::new(),
+            crate::query_rows::FinalHolds::<crate::bounded::Static>::new_static(),
+        );
         QueryPeer::default().dispatch_messages(
             &mut owned,
             &messages,
             &peer,
             &mut owned_replies,
-            &mut owned_finals,
+            &mut owned_finals.of_link(1, 0),
         );
         let (mut lent, lent_log) = recording();
         let decoded = read_of(&wire);
-        let (mut lent_replies, mut lent_finals) = (ReplyStage::new(), FinalStage::new());
+        let (mut lent_replies, mut lent_finals) = (
+            ReplyStage::new(),
+            crate::query_rows::FinalHolds::<crate::bounded::Static>::new_static(),
+        );
         QueryPeer::default().dispatch_record(
             &mut lent,
             &mut (),
@@ -669,7 +702,7 @@ mod tests {
             ),
             &peer,
             &mut lent_replies,
-            &mut lent_finals,
+            &mut lent_finals.of_link(1, 0),
         );
         let owned_seen = owned_log.lock().expect("not poisoned").clone();
         let lent_seen = lent_log.lock().expect("not poisoned").clone();
@@ -677,12 +710,12 @@ mod tests {
             (
                 owned_seen,
                 owned_replies.drain_staged().collect(),
-                owned_finals.drain_owed().collect(),
+                owed(&mut owned_finals),
             ),
             (
                 lent_seen,
                 lent_replies.drain_staged().collect(),
-                lent_finals.drain_owed().collect(),
+                owed(&mut lent_finals),
             ),
         )
     }
@@ -782,6 +815,82 @@ mod tests {
         assert_eq!(finals, cases.len() - 1, "every case but the unroutable one");
     }
 
+    /// What a dispatch tells a keeper of Finals of each Request, in order.
+    #[cfg(not(feature = "rx-lent-only"))]
+    #[derive(Default)]
+    struct Told {
+        arrived: Vec<crate::wire_id::RequestId>,
+        owed: Vec<crate::wire_id::RequestId>,
+        closed: Vec<crate::wire_id::RequestId>,
+    }
+
+    #[cfg(not(feature = "rx-lent-only"))]
+    impl crate::reply_stage::RequestFinals for Told {
+        fn arrive(&mut self, rid: crate::wire_id::RequestId) -> bool {
+            self.arrived.push(rid);
+            true
+        }
+
+        fn owe_final(&mut self, rid: crate::wire_id::RequestId, _qos: crate::sample::QosLevel) {
+            self.owed.push(rid);
+        }
+
+        fn close(&mut self, rid: crate::wire_id::RequestId) {
+            self.closed.push(rid);
+        }
+
+        fn forget(&mut self, rid: crate::wire_id::RequestId) {
+            self.owed.push(rid);
+        }
+    }
+
+    /// A Request whose key is past the bounded buffer is dispatched by its owned projection where
+    /// the fixed backing's lent form refuses it: it arrives twice, once each form, and leaves
+    /// owing its Final once, so a keeper that holds a row for each query (the session's queries'
+    /// rows, which take nothing more for a second arrival) holds it once. The growable backing
+    /// composes the key and arrives once. Turned red by a projection that owes the Final twice, or
+    /// closes the request it owes.
+    #[cfg(not(feature = "rx-lent-only"))]
+    #[test]
+    fn a_request_its_lent_form_refuses_arrives_again_and_owes_its_final_once() {
+        let request = RequestQueryBuilder::new(
+            18,
+            crate::wire_key::WireKey::from_parts(6, Some("/tail")).expect("a key"),
+        )
+        .build()
+        .expect("build");
+        let wire = request
+            .try_as_borrowed()
+            .expect("a borrowed view")
+            .encode_to_vec();
+        let peer = peer();
+        let (mut lent, _) = recording();
+        let decoded = read_of(&wire);
+        let mut replies = ReplyStage::new();
+        let mut told = Told::default();
+        QueryPeer::default().dispatch_record(
+            &mut lent,
+            &mut (),
+            &InPlaceRecord::of_frame(
+                crate::driver_loop::RecordView::Request(&decoded),
+                true,
+                0,
+                crate::qos::Priority::DEFAULT,
+            ),
+            &peer,
+            &mut replies,
+            &mut told,
+        );
+        let arrivals = if crate::bounded::ENFORCES_CAPACITY {
+            2
+        } else {
+            1
+        };
+        assert_eq!(told.arrived, alloc::vec![18; arrivals], "once each form");
+        assert_eq!(told.owed, [18], "owed its Final once");
+        assert!(told.closed.is_empty(), "the request is not closed");
+    }
+
     /// A Request lent with the shareable storage its unit lies in shows a queryable its value and
     /// its attachment as ranges of that storage, as the owned form a frame decodes to shows them:
     /// a queryable that keeps the query takes a second reference to the frame, not a copy.
@@ -821,14 +930,17 @@ mod tests {
             );
             let record = record.lying_in(lent_with);
             let peer = peer();
-            let (mut replies, mut finals) = (ReplyStage::new(), FinalStage::new());
+            let (mut replies, mut finals) = (
+                ReplyStage::new(),
+                crate::query_rows::FinalHolds::<crate::bounded::Static>::new_static(),
+            );
             QueryPeer::default().dispatch_record(
                 &mut registry,
                 &mut (),
                 &record,
                 &peer,
                 &mut replies,
-                &mut finals,
+                &mut finals.of_link(1, 0),
             );
             let shown = seen.lock().expect("not poisoned").take();
             shown.expect("the queryable ran")
@@ -1043,10 +1155,14 @@ mod tests {
                 crate::qos::Priority::DEFAULT,
             );
             let mut room = KeyexprBuf::new();
-            let mut finals = FinalStage::new();
-            let pinned =
-                QueryPeer::default().pin_request_in_place(&record, &peer, &mut room, &mut finals);
-            let staged: Vec<_> = finals.drain_owed().collect();
+            let mut finals = crate::query_rows::FinalHolds::<crate::bounded::Static>::new_static();
+            let pinned = QueryPeer::default().pin_request_in_place(
+                &record,
+                &peer,
+                &mut room,
+                &mut finals.of_link(1, 0),
+            );
+            let staged: Vec<_> = owed(&mut finals);
             match pinned {
                 Ok(Some(query)) => {
                     assert!(staged.is_empty(), "case {i}: the walk owes the Final");
@@ -1144,9 +1260,14 @@ mod tests {
         for (i, request) in cases.iter().enumerate() {
             let (owned, _) = both(request);
             let mut room = crate::query::pinned::QueryRoom::default();
-            let mut finals = FinalStage::new();
-            let query = QueryPeer::default().pin_request(request, &peer, &mut room, &mut finals);
-            let staged: Vec<_> = finals.drain_owed().collect();
+            let mut finals = crate::query_rows::FinalHolds::<crate::bounded::Static>::new_static();
+            let query = QueryPeer::default().pin_request(
+                request,
+                &peer,
+                &mut room,
+                &mut finals.of_link(1, 0),
+            );
+            let staged: Vec<_> = owed(&mut finals);
             match query {
                 Some(query) => {
                     assert!(staged.is_empty(), "case {i}: the walk owes the Final");
@@ -1315,9 +1436,13 @@ mod tests {
             .encode_to_vec();
         let decoded = read_of(&wire);
         let (mut reg, log) = recording();
-        let (mut replies, mut finals) = (ReplyStage::new(), FinalStage::new());
+        let (mut replies, mut finals) = (
+            ReplyStage::new(),
+            crate::query_rows::FinalHolds::<crate::bounded::Static>::new_static(),
+        );
         for rid in 0..crate::caps::MAX_PENDING_FINALS as u32 {
-            finals.owe(rid, QosLevel::DEFAULT);
+            assert!(finals.arrive(1, rid, 0));
+            finals.owe(1, rid, QosLevel::DEFAULT);
         }
         QueryPeer::default().dispatch_record(
             &mut reg,
@@ -1330,11 +1455,11 @@ mod tests {
             ),
             &peer(),
             &mut replies,
-            &mut finals,
+            &mut finals.of_link(1, 0),
         );
         let ran = log.lock().expect("not poisoned").len();
         assert_eq!(
-            (ran, replies.staged(), finals.owed(), finals.refusals()),
+            (ran, replies.staged(), finals.len(), finals.refused()),
             (0, 0, crate::caps::MAX_PENDING_FINALS, 1),
             "(handler runs, replies staged, finals owed, requests refused)"
         );
@@ -1390,13 +1515,13 @@ mod tests {
             crate::qos::Priority::DEFAULT,
         );
         let mut room = KeyexprBuf::new();
-        let mut finals = FinalStage::new();
+        let mut finals = crate::query_rows::FinalHolds::<crate::bounded::Static>::new_static();
         let query = QueryPeer::default()
             .pin_request_in_place(
                 &record,
                 MappingSpaces::with_own(&peer, &own),
                 &mut room,
-                &mut finals,
+                &mut finals.of_link(1, 0),
             )
             .expect("the lent form holds it")
             .expect("an M=0 alias resolves in our space");
@@ -1416,12 +1541,12 @@ mod tests {
             crate::qos::Priority::DEFAULT,
         );
         let mut room = KeyexprBuf::new();
-        let mut finals = FinalStage::new();
+        let mut finals = crate::query_rows::FinalHolds::<crate::bounded::Static>::new_static();
         let pinned = QueryPeer::default().pin_request_in_place(
             &record,
             MappingSpaces::peer_only(&peer),
             &mut room,
-            &mut finals,
+            &mut finals.of_link(1, 0),
         );
         assert!(matches!(pinned, Ok(None)));
     }

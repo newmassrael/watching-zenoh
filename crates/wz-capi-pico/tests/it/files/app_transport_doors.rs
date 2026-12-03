@@ -369,6 +369,7 @@ fn make_transport(pipe: &Arc<Pipe>, side: Side) -> *mut zext_owned_transport_t {
         side,
     })) as *mut c_void;
     let calls = zext_transport_t {
+        struct_size: core::mem::size_of::<zext_transport_t>(),
         context,
         open: Some(on_open),
         send: Some(on_send),
@@ -940,6 +941,7 @@ fn the_programs_calls_are_refused_by_name() {
         );
         // A transport without its required calls is not made.
         let calls = zext_transport_t {
+            struct_size: core::mem::size_of::<zext_transport_t>(),
             context: std::ptr::null_mut(),
             open: Some(on_open),
             send: None,
@@ -1448,6 +1450,181 @@ mod living {
                 alive_on(&dialler, c"demo/alive/**"),
                 Vec::<String>::new(),
                 "a token dropped answers no more"
+            );
+            close(dialler);
+            close(listener);
+        }
+        drop_transport(dialling);
+        drop_transport(listening);
+        wait_until("both transports to drop", Duration::from_secs(10), || {
+            pipe.drops.load(Ordering::SeqCst) == 2
+        });
+    }
+}
+
+/// Why a link went, through the program's transport: the program fails one end of a link with a
+/// cause (`zext_transport_failed`) and closes the other end with no cause, and each session's
+/// link events listener of wz's door (`zext_declare_link_events_listener`) reads, in its
+/// `DELETE`, the cause its link went for (`zext_link_event_cause`).
+#[cfg(feature = "link-event-cause")]
+mod link_cause {
+    use super::*;
+    use wz_capi_pico::app_transport::zext_transport_failed;
+    use wz_capi_pico::connectivity::{
+        z_link_event_kind, z_link_event_loan, z_link_events_listener_move,
+        z_owned_link_events_listener_t, z_undeclare_link_events_listener,
+        zext_declare_link_events_listener,
+    };
+    use wz_capi_pico::link_cause::{
+        zext_link_cause_t, zext_link_event_cause, zext_link_event_with_cause_callback_t,
+        zext_link_event_with_cause_t, ZEXT_LINK_CAUSE_CLOSED_BY_PEER, ZEXT_LINK_CAUSE_RESET,
+        ZEXT_LINK_CAUSE_UNSTATED,
+    };
+    use wz_capi_pico::{z_sample_kind_t, Z_SAMPLE_KIND_DELETE, Z_SAMPLE_KIND_PUT};
+
+    /// What a listener read of each link event: its kind, and the cause's kind and number.
+    type Told = Mutex<Vec<(z_sample_kind_t, u8, i32)>>;
+
+    unsafe extern "C" fn on_link_event(
+        event: *const zext_link_event_with_cause_t,
+        context: *mut c_void,
+    ) {
+        let told = &*(context as *const Told);
+        let mut cause = zext_link_cause_t {
+            struct_size: core::mem::size_of::<zext_link_cause_t>(),
+            kind: 0xEE,
+            reserved: [0; 3],
+            native: -1,
+        };
+        assert_eq!(zext_link_event_cause(event, &mut cause), Z_OK);
+        let kind = z_link_event_kind(z_link_event_loan(&(*event).event));
+        told.lock().unwrap().push((kind, cause.kind, cause.native));
+    }
+
+    unsafe extern "C" fn release(context: *mut c_void) {
+        drop(Arc::from_raw(context as *const Told));
+    }
+
+    /// wz's link listener on `session`: what it is told, and its handle.
+    unsafe fn listen_links(
+        session: &z_owned_session_t,
+    ) -> (Arc<Told>, z_owned_link_events_listener_t) {
+        let told = Arc::new(Told::default());
+        let callback = zext_link_event_with_cause_callback_t {
+            struct_size: core::mem::size_of::<zext_link_event_with_cause_callback_t>(),
+            call: Some(on_link_event),
+            drop: Some(release),
+            context: Arc::into_raw(Arc::clone(&told)) as *mut c_void,
+        };
+        let mut listener: z_owned_link_events_listener_t = std::mem::zeroed();
+        assert_eq!(
+            zext_declare_link_events_listener(
+                z_session_loan(session),
+                &mut listener,
+                &callback,
+                std::ptr::null_mut(),
+            ),
+            Z_OK
+        );
+        (told, listener)
+    }
+
+    /// The first `DELETE` a listener read: the cause's kind and number.
+    fn first_delete(told: &Told) -> Option<(u8, i32)> {
+        told.lock()
+            .unwrap()
+            .iter()
+            .find(|(kind, _, _)| *kind == Z_SAMPLE_KIND_DELETE)
+            .map(|&(_, cause, native)| (cause, native))
+    }
+
+    /// A stream pair: the end the program failed is told the cause it said, number and all; the
+    /// far end, which the program closed with no cause, is told the peer closed it; a link that
+    /// came is told no cause. Turned red by a cause the session does not keep to its link's end,
+    /// or a door that reads anything but the event.
+    #[test]
+    fn each_end_of_a_failed_stream_is_told_why_it_went() {
+        let _program = crate::programs::admit();
+        each_end_is_told_why_it_went(LISTEN);
+    }
+
+    /// The same for a datagram pair, which ends by the same rule as a stream. Turned red by a
+    /// datagram link that waits for its lease when the program ended it.
+    #[cfg(any(not(feature = "engine-tokio"), feature = "link-udp"))]
+    #[test]
+    fn each_end_of_a_failed_datagram_link_is_told_why_it_went() {
+        let _program = crate::programs::admit();
+        each_end_is_told_why_it_went(DATAGRAM_LISTEN);
+    }
+
+    /// The caller holds its program's permit.
+    fn each_end_is_told_why_it_went(locator: &str) {
+        let pipe = Arc::new(Pipe::default());
+        let listening = make_transport(&pipe, Side::Listening);
+        let dialling = make_transport(&pipe, Side::Dialling);
+        unsafe {
+            let listener = open_over(Z_CONFIG_LISTEN_KEY, locator, listening);
+            let dialler = open_over(Z_CONFIG_CONNECT_KEY, locator, dialling);
+            wait_for_peer(&dialler);
+            let (dialler_told, mut dialler_links) = listen_links(&dialler);
+            let (listener_told, mut listener_links) = listen_links(&listener);
+            let (link, peer) = {
+                let mut peers = pipe.peers.lock().unwrap();
+                let (&(_, link), &peer) = peers
+                    .iter()
+                    .find(|((side, _), _)| *side == Side::Dialling)
+                    .expect("the dialler's link is paired");
+                peers.remove(&(Side::Dialling, link));
+                peers.remove(&(Side::Listening, peer));
+                (link, peer)
+            };
+            let cause = zext_link_cause_t {
+                struct_size: core::mem::size_of::<zext_link_cause_t>(),
+                kind: ZEXT_LINK_CAUSE_RESET,
+                reserved: [0; 3],
+                native: 104,
+            };
+            assert_eq!(
+                zext_transport_failed(pipe.loan(Side::Dialling), link, &cause),
+                Z_OK
+            );
+            assert_eq!(
+                zext_transport_event(pipe.loan(Side::Listening), peer, ZEXT_LINK_EVENT_CLOSED),
+                Z_OK
+            );
+            wait_until_told(
+                "both ends to be told their link went",
+                Duration::from_secs(10),
+                || first_delete(&dialler_told).is_some() && first_delete(&listener_told).is_some(),
+                || Some(pipe.summary()),
+            );
+            assert_eq!(
+                first_delete(&dialler_told),
+                Some((ZEXT_LINK_CAUSE_RESET, 104)),
+                "the end the program failed: the cause it said"
+            );
+            assert_eq!(
+                first_delete(&listener_told),
+                Some((ZEXT_LINK_CAUSE_CLOSED_BY_PEER, 0)),
+                "the far end: its peer closed it"
+            );
+            for told in [&dialler_told, &listener_told] {
+                assert!(
+                    told.lock()
+                        .unwrap()
+                        .iter()
+                        .filter(|(kind, _, _)| *kind == Z_SAMPLE_KIND_PUT)
+                        .all(|&(_, cause, native)| (cause, native) == (ZEXT_LINK_CAUSE_UNSTATED, 0)),
+                    "a link that came is told no cause"
+                );
+            }
+            assert_eq!(
+                z_undeclare_link_events_listener(z_link_events_listener_move(&mut dialler_links)),
+                Z_OK
+            );
+            assert_eq!(
+                z_undeclare_link_events_listener(z_link_events_listener_move(&mut listener_links)),
+                Z_OK
             );
             close(dialler);
             close(listener);

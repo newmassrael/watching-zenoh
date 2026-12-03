@@ -156,8 +156,11 @@ fn a_pico_dialect_snapshot_drops_a_token_off_its_key() {
             reply_keys: dialect,
             ..super::config(&router)
         });
-        router.send(Command::HoldToken(10, "demo/snap/a"));
+        // The stand-in applies its commands in order, one between each of its turns, so the
+        // stray is told first: the held token the wait reads then shows the stray is set too,
+        // and the Interest cannot reach the stand-in in a turn before it.
         router.send(Command::StrayToken(11, "other/stray"));
+        router.send(Command::HoldToken(10, "demo/snap/a"));
         until(&engine, "the router to hold its token", || {
             router.seen(|s| s.held == 1)
         });

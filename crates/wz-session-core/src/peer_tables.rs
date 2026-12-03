@@ -22,8 +22,8 @@
 //!   liveliness plane (`TokenAnswers`);
 //! - what its queries make us OWE it: the replies staged and the `Final`s that
 //!   follow ([`crate::reply_stage::ReplyStage`],
-//!   [`crate::caps::MAX_PENDING_REPLIES`]; [`crate::reply_stage::FinalStage`],
-//!   [`crate::caps::MAX_PENDING_FINALS`]).
+//!   [`crate::caps::MAX_PENDING_REPLIES`]; the rows of the queries answered,
+//!   [`crate::query_rows::FinalHolds`], [`crate::caps::MAX_PENDING_FINALS`]).
 //!
 //! # Why per session
 //!
@@ -52,7 +52,8 @@ use crate::declare::subscriber::RemoteSubscriberPeer;
 use crate::key_arena::{KeySpace, LentKeys};
 use crate::pubsub::{SubscriberPeer, SubscriberPeerRows};
 use crate::query::QueryPeer;
-use crate::reply_stage::{FinalStage, ReplyStage};
+use crate::query_rows::FinalHolds;
+use crate::reply_stage::ReplyStage;
 #[cfg(feature = "peer-row-pools")]
 use crate::row_pool::{Keyed, RowPool, RowSpace, SlotSpace};
 use core::mem::MaybeUninit;
@@ -81,8 +82,10 @@ pub struct PeerTables<P: Storage = Profile> {
     pub tokens: PeerTokens<P>,
     /// The replies a queryable staged for the peer's queries.
     pub replies: ReplyStage<P>,
-    /// The `Final`s owed to the peer's queries.
-    pub finals: FinalStage<P>,
+    /// The rows of the peer's queries, each held from its Request's arrival until the Final it
+    /// owes leaves: the session's one table of the queries it answers, as the slot is the
+    /// session's.
+    pub finals: FinalHolds<P>,
     /// What the peer's queries are judged by: who its link proved it to be, the session's answer
     /// to a key it cannot resolve, the bounds of its queries and the shared memory of their values.
     pub queries: QueryPeer,
@@ -91,6 +94,11 @@ pub struct PeerTables<P: Storage = Profile> {
     #[cfg(feature = "liveliness-token")]
     pub token_answers: TokenAnswers<P>,
 }
+
+/// The link generation a peer's queries are held under in its tables' rows
+/// ([`PeerTables::finals`]): the tables are one session's, whose queries each end in the dispatch
+/// that brought them, so no other link's queries share the rows.
+pub const PEER_LINK: u64 = 1;
 
 impl<P: Storage> Default for PeerTables<P> {
     fn default() -> Self {
@@ -146,7 +154,7 @@ impl<P: Storage> PeerTables<P> {
             );
             ptr::write(addr_of_mut!((*at).tokens), PeerTokens::default());
             ptr::write(addr_of_mut!((*at).replies), ReplyStage::default());
-            ptr::write(addr_of_mut!((*at).finals), FinalStage::default());
+            ptr::write(addr_of_mut!((*at).finals), FinalHolds::default());
             ptr::write(addr_of_mut!((*at).queries), QueryPeer::new());
             #[cfg(feature = "liveliness-token")]
             ptr::write(addr_of_mut!((*at).token_answers), TokenAnswers::default());
@@ -171,7 +179,7 @@ impl<P: Storage> PeerTables<P> {
 
 impl<P: Storage> PeerTables<P> {
     /// The link this face came in on, as its peer's sides were told it
-    /// ([`Self::set_face_link`]): [`crate::link_restriction::FaceLink::UNNAMED`] until it is said,
+    /// (`Self::set_face_link`): [`crate::link_restriction::FaceLink::UNNAMED`] until it is said,
     /// and in a build that keeps no link.
     pub const fn face_link(&self) -> crate::link_restriction::FaceLink {
         self.subscribers.face_link()
@@ -195,7 +203,7 @@ impl PeerTables<Static> {
     pub const fn new_static() -> Self {
         Self::static_with(
             ReplyStage::new_static(),
-            FinalStage::new_static(),
+            FinalHolds::new_static(),
             QueryPeer::new(),
         )
     }
@@ -206,7 +214,7 @@ impl PeerTables<Static> {
     pub const fn unstated_static() -> Self {
         Self::static_with(
             ReplyStage::unstated_static(),
-            FinalStage::unstated_static(),
+            FinalHolds::unstated_static(),
             QueryPeer::unstated(),
         )
     }
@@ -215,7 +223,7 @@ impl PeerTables<Static> {
     /// and `queries`.
     const fn static_with(
         replies: ReplyStage<Static>,
-        finals: FinalStage<Static>,
+        finals: FinalHolds<Static>,
         queries: QueryPeer,
     ) -> Self {
         Self {
@@ -337,11 +345,11 @@ impl<P: crate::bounded::LaidOut> PeerTables<P> {
         ReplyStage::<P>::places(at.wrapping_add(core::mem::offset_of!(Self, replies)), rows)
     }
 
-    /// The line that places the final stage's rows, the tables at `at` and, in a region, a
-    /// [`FinalStageRows`](crate::reply_stage::FinalStageRows) at `rows`: for a region whose peer's
-    /// queries are owed their Finals here, and for every plan.
+    /// The line that places the rows of the queries answered, the tables at `at` and, in a
+    /// region, a [`FinalHoldRows`](crate::query_rows::FinalHoldRows) at `rows`: for a region
+    /// whose peer's queries are answered here, and for every plan.
     pub const fn finals_place(at: usize, rows: usize) -> crate::bounded::SeqPlace {
-        FinalStage::<P>::place(at.wrapping_add(core::mem::offset_of!(Self, finals)), rows)
+        FinalHolds::<P>::place(at.wrapping_add(core::mem::offset_of!(Self, finals)), rows)
     }
 }
 
@@ -450,7 +458,7 @@ impl PeerTables<crate::bounded::OnUse> {
         self.keep_keys_in(keys);
         self.subscribers.count_rows(rows.pending_declares);
         self.replies = ReplyStage::counted(rows.replies, rows.reply_bytes);
-        self.finals = FinalStage::counted(rows.finals);
+        self.finals = FinalHolds::over(crate::bounded::BoundedVec::counted(rows.finals));
         #[cfg(feature = "liveliness-token")]
         self.token_answers.count_rows(rows.pending_declares);
         self.limit_to(limits);
@@ -1063,9 +1071,7 @@ mod lent_tests {
     use crate::caps;
     use crate::limits::SessionLimits;
     use crate::query_sink::ReplyError;
-    use crate::reply_stage::{
-        FinalStaging, PartsBody, PartsKind, ReplyParts, ReplyStaging, TimestampParts,
-    };
+    use crate::reply_stage::{PartsBody, PartsKind, ReplyParts, ReplyStaging, TimestampParts};
     use crate::sample::QosLevel;
     use core::ptr::NonNull;
 
@@ -1154,7 +1160,7 @@ mod lent_tests {
         tables: PeerTables<Region>,
         rows: PeerTableRows,
         replies: crate::reply_stage::ReplyStageRows,
-        finals: crate::reply_stage::FinalStageRows,
+        finals: crate::query_rows::FinalHoldRows,
         keys: crate::key_arena::KeyArena<4096>,
     }
 
@@ -1225,7 +1231,7 @@ mod lent_tests {
         // are reached only through the tables from here on.
         let tables = unsafe { &mut *core::ptr::addr_of_mut!((*peer).tables) };
         assert!(tables.replies.is_empty());
-        assert_eq!(tables.finals.owed(), 0);
+        assert_eq!(tables.finals.len(), 0);
         assert_eq!(tables.queries.requester(), None);
         assert_eq!(
             tables.finals.has_room(),
@@ -1238,13 +1244,16 @@ mod lent_tests {
         for _ in 0..caps::MAX_PENDING_FINALS {
             assert!(tables.finals.has_room());
             rid += 1;
-            tables.finals.owe(rid, QosLevel::DEFAULT);
+            assert!(tables.finals.arrive(PEER_LINK, rid, 0));
+            tables.finals.owe(PEER_LINK, rid, QosLevel::DEFAULT);
         }
         assert!(
             !tables.finals.has_room(),
             "the build's bound of Finals is held"
         );
-        assert_eq!(tables.finals.take_owed().len(), caps::MAX_PENDING_FINALS);
+        let mut owed = 0;
+        tables.finals.end_owed(PEER_LINK, |_, _| owed += 1);
+        assert_eq!(owed, caps::MAX_PENDING_FINALS);
         assert!(tables.finals.has_room());
         if caps::MAX_PENDING_REPLIES > 0 {
             assert_eq!(tables.replies.stage_parts(reply(1, None, None)), Ok(()));
@@ -1352,7 +1361,8 @@ mod lent_tests {
                 tables.replies.stage_parts(reply(2, None, None)),
                 Err(ReplyError::StagingFull)
             );
-            tables.finals.owe(1, QosLevel::DEFAULT);
+            assert!(tables.finals.arrive(PEER_LINK, 1, 0));
+            tables.finals.owe(PEER_LINK, 1, QosLevel::DEFAULT);
             assert!(!tables.finals.has_room(), "one row of Finals");
             #[cfg(feature = "liveliness-token")]
             {
@@ -1391,7 +1401,7 @@ mod lent_tests {
         // SAFETY: `PeerTables<Lent>` is `ZeroEmpty`: the zeroed place is whole tables of no rows.
         let zeroed = unsafe { place.assume_init_mut() };
         assert!(zeroed.replies.is_empty());
-        assert_eq!(zeroed.finals.owed(), 0);
+        assert_eq!(zeroed.finals.len(), 0);
         #[cfg(feature = "storage-profile")]
         assert_eq!(zeroed.remote_subscribers.declared_count(), 0);
         zeroed
@@ -1408,7 +1418,8 @@ mod lent_tests {
                 tables.replies.stage_parts(reply(2, None, None)),
                 Err(ReplyError::StagingFull)
             );
-            tables.finals.owe(1, QosLevel::DEFAULT);
+            assert!(tables.finals.arrive(PEER_LINK, 1, 0));
+            tables.finals.owe(PEER_LINK, 1, QosLevel::DEFAULT);
             assert!(!tables.finals.has_room(), "one row of Finals");
         }
         #[cfg(all(
@@ -1520,16 +1531,19 @@ mod lent_tests {
         );
 
         assert!(tables.finals.has_room());
-        tables.finals.owe(1, QosLevel::DEFAULT);
+        assert!(tables.finals.arrive(PEER_LINK, 1, 0));
+        tables.finals.owe(PEER_LINK, 1, QosLevel::DEFAULT);
         assert!(!tables.finals.has_room(), "the one row holds a Final");
-        let owed = tables.finals.take_owed();
-        assert_eq!(owed.len(), 1);
+        let mut owed = 0;
+        tables.finals.end_owed(PEER_LINK, |_, _| owed += 1);
+        assert_eq!(owed, 1);
         assert!(
             tables.finals.has_room(),
-            "taking what is owed keeps the row the arena lent"
+            "letting go of what is owed keeps the row the arena lent"
         );
-        tables.finals.owe(2, QosLevel::DEFAULT);
-        assert_eq!(tables.finals.owed(), 1);
+        assert!(tables.finals.arrive(PEER_LINK, 2, 0));
+        tables.finals.owe(PEER_LINK, 2, QosLevel::DEFAULT);
+        assert_eq!(tables.finals.len(), 1);
     }
 
     /// The identities a staged reply carries are inline in its row, not tables of their own: a
@@ -2086,7 +2100,7 @@ mod on_use_tests {
     use crate::limits::SessionLimits;
     use crate::on_use::KeyBudget;
     use crate::query_sink::ReplyError;
-    use crate::reply_stage::{FinalStaging, ReplyStaging};
+    use crate::reply_stage::ReplyStaging;
     use crate::sample::QosLevel;
 
     /// A key budget of `bytes` the test leaks, so it outlives every table and key counted against
@@ -2128,9 +2142,12 @@ mod on_use_tests {
         );
 
         assert!(tables.finals.has_room());
-        tables.finals.owe(1, QosLevel::DEFAULT);
+        assert!(tables.finals.arrive(PEER_LINK, 1, 0));
+        tables.finals.owe(PEER_LINK, 1, QosLevel::DEFAULT);
         assert!(!tables.finals.has_room(), "one row of Finals");
-        assert_eq!(tables.finals.take_owed().len(), 1);
+        let mut owed = 0;
+        tables.finals.end_owed(PEER_LINK, |_, _| owed += 1);
+        assert_eq!(owed, 1);
         assert!(tables.finals.has_room());
 
         #[cfg(feature = "liveliness-token")]

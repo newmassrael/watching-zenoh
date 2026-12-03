@@ -225,6 +225,7 @@ fuzz_target!(|data: &[u8]| {
     });
     let context = &*far as *const Far as *mut c_void;
     let calls = zext_transport_t {
+        struct_size: core::mem::size_of::<zext_transport_t>(),
         context,
         open: Some(on_open),
         send: Some(on_send),

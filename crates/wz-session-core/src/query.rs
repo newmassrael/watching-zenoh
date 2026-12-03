@@ -107,6 +107,12 @@ use crate::link_restriction::{FaceLink, RowLinks};
 use crate::pubsub::HeardFrom;
 use crate::query_mode::QueryTarget;
 use crate::registry_error::RegisterError;
+#[cfg(all(
+    feature = "alloc",
+    feature = "declare-queryable",
+    any(feature = "liveliness-token", feature = "declare-subscriber")
+))]
+use crate::response_sink::DeclareReplySink;
 // R311y834 — the only consumers are `QueryResponder` and the dispatcher, both
 // of which carry `all(codec-request, alloc)`; without them the name is unused,
 // which is the cfg-gated-import shape Layer C1cf exists to catch.
@@ -116,12 +122,15 @@ use crate::reply_acceptance::ReplyKeyExpr;
 // on the growable backing and tables that refuse and count on the fixed one.
 #[cfg(all(feature = "codec-request", feature = "storage-profile"))]
 use crate::reply_stage::{
-    EncodingParts, FinalStage, PartsBody, PartsKind, ReplyParts, ReplyStage, StagesReplies,
+    EncodingParts, PartsBody, PartsKind, ReplyParts, ReplyStage, RequestFinals, StagesReplies,
 };
-// The staging methods that take an owned hint (the timestamp) and the `Final` table's
-// trait are the heap profile's: a build with no allocator stages through `ReplyParts`.
+// The owned dispatch, the heap profile's, takes each request as an arrival of its own.
 #[cfg(all(feature = "codec-request", feature = "alloc"))]
-use crate::reply_stage::{FinalStaging, TimestampParts};
+use crate::reply_stage::Arrival;
+// The staging methods that take an owned hint (the timestamp) are the heap profile's: a build
+// with no allocator stages through `ReplyParts`.
+#[cfg(all(feature = "codec-request", feature = "alloc"))]
+use crate::reply_stage::TimestampParts;
 // `CodecError` is referenced only by `into_response`, which lives in the
 // `all(codec-response, alloc)` impl block (ResponseOwned is alloc-backed),
 // so the import must carry the same gate — otherwise a
@@ -625,8 +634,13 @@ struct Queryable<C, P: Storage = Profile> {
 /// [`KeyFacts`]: crate::keyexpr_match::KeyFacts
 #[derive(Clone, Copy)]
 pub(crate) struct QueryableRef<'a> {
-    /// Read only by the answer to an Interest, which only a heap build stages.
-    #[cfg(feature = "alloc")]
+    /// Read only by the answer to an Interest, which only a heap build that can send a
+    /// queryable's declaration and its `Final` sends.
+    #[cfg(all(
+        feature = "alloc",
+        feature = "declare-queryable",
+        any(feature = "liveliness-token", feature = "declare-subscriber")
+    ))]
     pub(crate) id: u64,
     pub(crate) pattern: &'a str,
     pub(crate) facts: crate::keyexpr_match::KeyFacts,
@@ -718,7 +732,11 @@ impl<C, P: Storage> QueryableRows for BoundedVec<Queryable<C, P>, { caps::MAX_QU
     ) {
         for queryable in self.iter_mut() {
             let row = QueryableRef {
-                #[cfg(feature = "alloc")]
+                #[cfg(all(
+                    feature = "alloc",
+                    feature = "declare-queryable",
+                    any(feature = "liveliness-token", feature = "declare-subscriber")
+                ))]
                 id: queryable.id.as_u64(),
                 pattern: &queryable.pattern,
                 facts: queryable.pattern_facts,
@@ -738,7 +756,11 @@ impl<C, P: Storage> QueryableRows for BoundedVec<Queryable<C, P>, { caps::MAX_QU
     fn any_row<F: FnMut(QueryableRef<'_>) -> bool>(&self, mut f: F) -> bool {
         self.iter().any(|queryable| {
             f(QueryableRef {
-                #[cfg(feature = "alloc")]
+                #[cfg(all(
+                    feature = "alloc",
+                    feature = "declare-queryable",
+                    any(feature = "liveliness-token", feature = "declare-subscriber")
+                ))]
                 id: queryable.id.as_u64(),
                 pattern: &queryable.pattern,
                 facts: queryable.pattern_facts,
@@ -837,17 +859,50 @@ pub(crate) fn any_local_queryable_any_origin<R: QueryableRows>(
     })
 }
 
-/// Stage into `staged` the interest-response chain a peer through the face of `to` is owed for
-/// its QUERYABLE `Interest` out of `rows`, of the queryables whose links admit `to` ([`QueryableRegistry::respond_to_queryable_interest`] says what it is): how many
-/// `Declared` items.
-#[cfg(feature = "alloc")]
-pub(crate) fn stage_queryable_interest<R: QueryableRows>(
+/// Send through `sink` the interest-response chain a peer through the face of `to` is owed for
+/// its QUERYABLE `Interest` `interest_id` on `pattern` (`None` asks every key), out of `rows`:
+/// one declaration stamped with the interest's id for each queryable whose links admit `to` and
+/// whose key meets the Interest's, or for an AGGREGATE Interest one under the Interest's own key
+/// (the id of the first match, complete where any match is), then the `Final`, sent even when
+/// nothing matched so the peer's CURRENT Interest ends. Nothing is staged: the chain is read off
+/// the table as it stands when the face's drain sends it. How many declarations.
+///
+/// This is the queryable twin of the subscriber chain
+/// (`crate::pubsub::SubscriberRegistry::respond_to_subscriber_interest_borrowed`)
+/// and exists for the same reason. A zenoh-pico QUERIER arms a write filter
+/// per `z_declare_querier` (`net/filtering.c` @ `_z_write_filter_create`) and
+/// silently drops every query it is handed until the filter observes a
+/// matching `DeclQueryable` CARRYING THE ID OF ITS INTEREST: a declaration
+/// that reached it unsolicited, earlier, opens the filter only if it was
+/// processed before the filter was created, and the two are processed on
+/// different threads. A session that never answers the interest therefore
+/// serves a querier only when it happens to win that race, and the querier
+/// then waits for a reply to a query that was never sent.
+///
+/// Only the CURRENT half is answered here: a peer that asks for the
+/// queryables to come (FUTURE) is told of the ones declared later by the
+/// unsolicited push every declaration already makes.
+///
+/// `pattern` is the interest's keyexpr (`None` = match-all). An AGGREGATE
+/// interest (pico client queriers always are) gets ONE reply, carrying the
+/// INTEREST's keyexpr, when any queryable reaches it: the peer associates an
+/// aggregate interest's replies by key equality
+/// (`session/interest.c:274-276`), so a wildcard queryable's own key would
+/// match nothing. Its `complete` is the merge of the matching queryables'. A
+/// non-aggregate interest gets one reply per matching queryable, with its own
+/// key. Only queryables that accept a REMOTE origin are visible to a peer.
+#[cfg(all(
+    feature = "alloc",
+    feature = "declare-queryable",
+    any(feature = "liveliness-token", feature = "declare-subscriber")
+))]
+pub(crate) fn answer_queryable_interest<R: QueryableRows, S: DeclareReplySink + ?Sized>(
     rows: &R,
     interest_id: u64,
     pattern: Option<&str>,
     aggregate: bool,
-    staged: &mut Vec<QueryableInterestReply>,
     to: FaceLink,
+    sink: &S,
 ) -> usize {
     let interest_key = pattern.unwrap_or("**");
     let mut declared = 0usize;
@@ -865,26 +920,21 @@ pub(crate) fn stage_queryable_interest<R: QueryableRows>(
                 None => (queryable.id, queryable.complete),
             });
         } else {
-            staged.push(QueryableInterestReply::Declared {
+            sink.send_declare_queryable_reply(
+                queryable.id,
+                queryable.pattern,
+                queryable.complete,
                 interest_id,
-                queryable_id: queryable.id,
-                keyexpr: String::from(queryable.pattern),
-                complete: queryable.complete,
-            });
+            );
             declared = declared.saturating_add(1);
         }
         false
     });
     if let Some((queryable_id, complete)) = merged {
-        staged.push(QueryableInterestReply::Declared {
-            interest_id,
-            queryable_id,
-            keyexpr: String::from(interest_key),
-            complete,
-        });
+        sink.send_declare_queryable_reply(queryable_id, interest_key, complete, interest_id);
         declared = declared.saturating_add(1);
     }
-    staged.push(QueryableInterestReply::Final { interest_id });
+    sink.send_declare_final_reply(interest_id);
     declared
 }
 
@@ -912,17 +962,23 @@ pub trait LocalQueryables {
     #[cfg(all(feature = "storage-profile", feature = "shared-application-half"))]
     fn has_local_queryable_any_origin(&self, query_keyexpr: &str, require_complete: bool) -> bool;
 
-    /// Stage the interest-response chain a peer's QUERYABLE `Interest` is owed
-    /// ([`QueryableRegistry::respond_to_queryable_interest`]): how many `Declared` items.
-    #[cfg(feature = "alloc")]
-    fn respond_to_queryable_interest(
+    /// Send through `sink` the interest-response chain a peer's QUERYABLE `Interest` is owed
+    /// (this module's `answer_queryable_interest` says what it is): how many declarations.
+    #[cfg(all(
+        feature = "alloc",
+        feature = "declare-queryable",
+        any(feature = "liveliness-token", feature = "declare-subscriber")
+    ))]
+    fn answer_queryable_interest<S: DeclareReplySink + ?Sized>(
         &self,
         interest_id: u64,
         pattern: Option<&str>,
         aggregate: bool,
-        staged: &mut Vec<QueryableInterestReply>,
         to: FaceLink,
-    ) -> usize;
+        sink: &S,
+    ) -> usize
+    where
+        Self: Sized;
 
     /// Hand `deliver` the id and the sink of each queryable a query on `keyexpr` (whose
     /// [`KeyFacts`] are `keyexpr_facts`) reaches from `heard`, a peer through a face or the
@@ -955,23 +1011,20 @@ impl<C, P: Storage> LocalQueryables for QueryableRegistry<C, P> {
         any_local_queryable_any_origin(&self.queryables, query_keyexpr, require_complete)
     }
 
-    #[cfg(feature = "alloc")]
-    fn respond_to_queryable_interest(
+    #[cfg(all(
+        feature = "alloc",
+        feature = "declare-queryable",
+        any(feature = "liveliness-token", feature = "declare-subscriber")
+    ))]
+    fn answer_queryable_interest<S: DeclareReplySink + ?Sized>(
         &self,
         interest_id: u64,
         pattern: Option<&str>,
         aggregate: bool,
-        staged: &mut Vec<QueryableInterestReply>,
         to: FaceLink,
+        sink: &S,
     ) -> usize {
-        stage_queryable_interest(
-            &self.queryables,
-            interest_id,
-            pattern,
-            aggregate,
-            staged,
-            to,
-        )
+        answer_queryable_interest(&self.queryables, interest_id, pattern, aggregate, to, sink)
     }
 
     fn fire_matching_queryables<D: FnMut(QueryableId, crate::sink::RowAccess<'_, C>)>(
@@ -2523,36 +2576,6 @@ impl<X, Id> QueryDelivered<X, Id> for core::convert::Infallible {
     }
 }
 
-/// One staged element of the interest-response chain a peer's QUERYABLE
-/// `Interest` is owed (see [`QueryableRegistry::respond_to_queryable_interest`]).
-/// Owned, unlike the id-only liveliness items, because an AGGREGATE reply names
-/// the interest's key and not a held queryable's, so the drain cannot resolve it
-/// from the registry; the heap form is the only one that answers it.
-#[cfg(feature = "alloc")]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum QueryableInterestReply {
-    /// One `Declare(DeclQueryable)` stamped with the peer's `interest_id`.
-    Declared {
-        /// The peer's `interest_id`, echoed.
-        interest_id: u64,
-        /// The `DeclQueryable.id`: a held queryable's, or the first matching
-        /// one's for an aggregate reply.
-        queryable_id: u64,
-        /// The reply key: the queryable's own, or the interest's for an
-        /// aggregate reply.
-        keyexpr: String,
-        /// The queryable's completeness, merged across the matches of an
-        /// aggregate reply.
-        complete: bool,
-    },
-    /// The terminating `Declare(DeclFinal)` of the chain, staged even when no
-    /// queryable matched, so the peer's CURRENT interest resolves.
-    Final {
-        /// The peer's `interest_id`, echoed on the terminator.
-        interest_id: u64,
-    },
-}
-
 /// Queryable table backing the inbound `Request(Query)` → callback
 /// dispatch. `!Sync` by construction; cross-task sharing goes
 /// through `Arc<Mutex<…>>`. See module-level docs for scope.
@@ -2649,12 +2672,87 @@ pub struct QueryPeer {
     /// registries'.
     #[cfg(feature = "transport-shm")]
     shm: crate::extshm::ShmReceiveState,
+    /// The peer's QUERYABLES `Interest` read on this face and not yet answered: the face's drain
+    /// answers it from the session's queryables as they stand then
+    /// (`Self::take_queryables_answer`).
+    #[cfg(all(
+        feature = "alloc",
+        feature = "query-queryable",
+        feature = "declare-queryable",
+        feature = "interest-answer",
+        any(feature = "liveliness-token", feature = "declare-subscriber")
+    ))]
+    owed_answer: OwedQueryablesAnswer,
+}
+
+/// A peer's QUERYABLES `Interest` read and not yet answered: its id, whether it asked for one
+/// aggregated declaration, and the key it named, resolved where it was read, while the peer's
+/// declarations it may name by id stand. Only the Interest is kept, not its answer, so it costs
+/// one key whatever the queryables it reaches. All zero bytes is none owed.
+#[cfg(all(
+    feature = "alloc",
+    feature = "query-queryable",
+    feature = "declare-queryable",
+    feature = "interest-answer",
+    any(feature = "liveliness-token", feature = "declare-subscriber")
+))]
+struct OwedQueryablesAnswer {
+    owed: bool,
+    aggregate: bool,
+    /// Whether the Interest named a key: one that names none asks for every key.
+    keyed: bool,
+    /// Whether the key was longer than `key` holds. No queryable's key is, so the answer is the
+    /// `Final` alone.
+    past_bound: bool,
+    interest_id: u64,
+    key: crate::wireexpr_resolve::KeyexprRow,
+}
+
+#[cfg(all(
+    feature = "alloc",
+    feature = "query-queryable",
+    feature = "declare-queryable",
+    feature = "interest-answer",
+    any(feature = "liveliness-token", feature = "declare-subscriber")
+))]
+impl OwedQueryablesAnswer {
+    const NONE: Self = Self {
+        owed: false,
+        aggregate: false,
+        keyed: false,
+        past_bound: false,
+        interest_id: 0,
+        key: crate::wireexpr_resolve::KeyexprRow::new_static(),
+    };
+}
+
+/// What a face's drain answers a peer's QUERYABLES `Interest` with
+/// (`QueryPeer::take_queryables_answer`).
+#[cfg(all(
+    feature = "alloc",
+    feature = "query-queryable",
+    feature = "declare-queryable",
+    feature = "interest-answer",
+    any(feature = "liveliness-token", feature = "declare-subscriber")
+))]
+pub(crate) struct QueryablesAnswer<'a> {
+    /// The Interest's id, which every declaration of the answer and its `Final` carry.
+    pub(crate) interest_id: u64,
+    /// The Interest's key, `None` for every key.
+    pub(crate) pattern: Option<&'a str>,
+    /// Whether the Interest asked for one declaration under its own key.
+    pub(crate) aggregate: bool,
+    /// Whether the answer is the `Final` alone: a key past the bound no queryable's reaches.
+    pub(crate) final_only: bool,
+    /// The link of the face, which a queryable's links must admit for it to be told.
+    pub(crate) to: FaceLink,
 }
 
 // SAFETY: no requester is all zero bytes; the face's link is unnamed (`FaceLink`'s zero byte); the size bounds are `Limited` (`ZeroEmpty`, a bound of
 // nothing until the session states them); no refusal is a zero count; the policy value is a
 // `ZeroOption` of none, read as the build's default; the reply-key dialect's zero is `Zenoh`
-// (`ReplyKeyDialect` is `repr(u8)` with `Zenoh = 0`); the shared-memory state is `ZeroEmpty`.
+// (`ReplyKeyDialect` is `repr(u8)` with `Zenoh = 0`); the shared-memory state is `ZeroEmpty`; no
+// queryables Interest is owed (`owed` false, the key an empty bounded string).
 unsafe impl crate::bounded::ZeroEmpty for QueryPeer {}
 
 impl Default for QueryPeer {
@@ -2698,6 +2796,14 @@ impl QueryPeer {
             reply_keys: crate::reply_acceptance::ReplyKeyDialect::Zenoh,
             #[cfg(feature = "transport-shm")]
             shm: crate::extshm::ShmReceiveState::new(),
+            #[cfg(all(
+                feature = "alloc",
+                feature = "query-queryable",
+                feature = "declare-queryable",
+                feature = "interest-answer",
+                any(feature = "liveliness-token", feature = "declare-subscriber")
+            ))]
+            owed_answer: OwedQueryablesAnswer::NONE,
         }
     }
 
@@ -2756,6 +2862,98 @@ impl QueryPeer {
     /// The link this face came in on, [`FaceLink::UNNAMED`] until it is said.
     pub const fn face_link(&self) -> FaceLink {
         self.face
+    }
+
+    /// Owe the face's peer the answer to `interest`, an `Interest` lent where its frame lies,
+    /// when it is a CURRENT one for the queryables (the `Q` bit): its key resolved now through
+    /// `spaces`, the peer's and our own, and the answer sent by the next drain of the face
+    /// (`Self::take_queryables_answer`). A FUTURE-only Interest asks for no dump, and the
+    /// queryables declared later reach the peer by the declaration each makes. A key naming a
+    /// mapping the peer never declared is not answered, as every sibling plane drops one.
+    #[cfg(all(
+        feature = "alloc",
+        feature = "query-queryable",
+        feature = "declare-queryable",
+        feature = "interest-answer",
+        any(feature = "liveliness-token", feature = "declare-subscriber")
+    ))]
+    pub(crate) fn owe_queryables_answer<PS: Storage, OS: Storage>(
+        &mut self,
+        interest: &wz_codecs::interest::InterestView<'_>,
+        spaces: crate::wireexpr_resolve::MappingSpaces<'_, PS, OS>,
+    ) {
+        if !interest.c() {
+            return;
+        }
+        let Some(body) = crate::interest_build::interest_body(&interest.header_c_or_f) else {
+            return;
+        };
+        if !body.qu() {
+            return;
+        }
+        let owed = &mut self.owed_answer;
+        let (keyed, past_bound) = match &body.keyexpr {
+            Some(w) => {
+                let mut composed = crate::wireexpr_resolve::KeyexprRow::new_static();
+                match crate::wireexpr_resolve::resolve_wireexpr_viewed(
+                    &w.body,
+                    spaces,
+                    &mut composed,
+                ) {
+                    Ok(Some(key)) => {
+                        owed.key.clear();
+                        (true, owed.key.push_str(key).is_err())
+                    }
+                    Ok(None) => return,
+                    Err(crate::wireexpr_resolve::KeyexprPastBound) => (true, true),
+                }
+            }
+            None => (false, false),
+        };
+        owed.owed = true;
+        owed.aggregate = body.ag();
+        owed.keyed = keyed;
+        owed.past_bound = past_bound;
+        owed.interest_id = interest.interest_id;
+    }
+
+    /// Whether a queryables `Interest` of the peer is owed its answer
+    /// (`Self::owe_queryables_answer`).
+    #[cfg(all(
+        feature = "alloc",
+        feature = "query-queryable",
+        feature = "declare-queryable",
+        feature = "interest-answer",
+        any(feature = "liveliness-token", feature = "declare-subscriber")
+    ))]
+    pub(crate) const fn owes_queryables_answer(&self) -> bool {
+        self.owed_answer.owed
+    }
+
+    /// The queryables `Interest` the peer is owed an answer to, which this hands over and owes no
+    /// more: what the face's drain sends, `None` when nothing is owed.
+    #[cfg(all(
+        feature = "alloc",
+        feature = "query-queryable",
+        feature = "declare-queryable",
+        feature = "interest-answer",
+        any(feature = "liveliness-token", feature = "declare-subscriber")
+    ))]
+    pub(crate) fn take_queryables_answer(&mut self) -> Option<QueryablesAnswer<'_>> {
+        let to = self.face;
+        let owed = &mut self.owed_answer;
+        if !owed.owed {
+            return None;
+        }
+        owed.owed = false;
+        let owed: &OwedQueryablesAnswer = owed;
+        Some(QueryablesAnswer {
+            interest_id: owed.interest_id,
+            pattern: (owed.keyed && !owed.past_bound).then(|| owed.key.as_str()),
+            aggregate: owed.aggregate,
+            final_only: owed.past_bound,
+            to,
+        })
     }
 
     /// State the `query-unanswerable-final` value of the session about to be dispatched, from
@@ -3086,53 +3284,6 @@ impl<C, P: Storage> QueryableRegistry<C, P> {
     #[cfg(feature = "storage-profile")]
     pub fn has_local_matching(&self, query_keyexpr: &str, require_complete: bool) -> bool {
         any_local_queryable(&self.queryables, query_keyexpr, require_complete)
-    }
-
-    /// Stage the interest-response chain a peer's QUERYABLE `Interest` is owed:
-    /// the queryables this session already holds that the interest reaches, then
-    /// the terminating `Final`. Returns how many `Declared` items were staged.
-    ///
-    /// This is the queryable twin of the subscriber chain
-    /// (`crate::pubsub::SubscriberRegistry::respond_to_subscriber_interest_borrowed`)
-    /// and exists for the same reason. A zenoh-pico QUERIER arms a write filter
-    /// per `z_declare_querier` (`net/filtering.c` @ `_z_write_filter_create`) and
-    /// silently drops every query it is handed until the filter observes a
-    /// matching `DeclQueryable` CARRYING THE ID OF ITS INTEREST: a declaration
-    /// that reached it unsolicited, earlier, opens the filter only if it was
-    /// processed before the filter was created, and the two are processed on
-    /// different threads. A session that never answers the interest therefore
-    /// serves a querier only when it happens to win that race, and the querier
-    /// then waits for a reply to a query that was never sent.
-    ///
-    /// Only the CURRENT half is answered here: a peer that asks for the
-    /// queryables to come (FUTURE) is told of the ones declared later by the
-    /// unsolicited push every declaration already makes.
-    ///
-    /// `pattern` is the interest's keyexpr (`None` = match-all). An AGGREGATE
-    /// interest (pico client queriers always are) gets ONE reply, carrying the
-    /// INTEREST's keyexpr, when any queryable reaches it: the peer associates an
-    /// aggregate interest's replies by key equality
-    /// (`session/interest.c:274-276`), so a wildcard queryable's own key would
-    /// match nothing. Its `complete` is the merge of the matching queryables'. A
-    /// non-aggregate interest gets one reply per matching queryable, with its own
-    /// key. Only queryables that accept a REMOTE origin are visible to a peer.
-    #[cfg(feature = "alloc")]
-    pub fn respond_to_queryable_interest(
-        &self,
-        interest_id: u64,
-        pattern: Option<&str>,
-        aggregate: bool,
-        staged: &mut Vec<QueryableInterestReply>,
-        to: FaceLink,
-    ) -> usize {
-        stage_queryable_interest(
-            &self.queryables,
-            interest_id,
-            pattern,
-            aggregate,
-            staged,
-            to,
-        )
     }
 }
 
@@ -3810,13 +3961,20 @@ impl QueryPeer {
     /// [`Self::dispatch_request`]; they do not enqueue a Final
     /// either.
     #[cfg(feature = "alloc")]
-    pub fn dispatch_messages<'a, L: LocalQueryables, S: Storage, PS: Storage, OS: Storage>(
+    pub fn dispatch_messages<
+        'a,
+        L: LocalQueryables,
+        S: Storage,
+        F: RequestFinals,
+        PS: Storage,
+        OS: Storage,
+    >(
         &mut self,
         queryables: &mut L,
         messages: &[NetworkMessage],
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
         pending_replies: &mut ReplyStage<S>,
-        pending_final_rids: &mut FinalStage<S>,
+        pending_final_rids: &mut F,
     ) where
         L::Sink: ResponderSink,
     {
@@ -3832,14 +3990,22 @@ impl QueryPeer {
 
     /// [`Self::dispatch_messages`], each matched row asked through `cx` ([`QueryDelivered`]).
     #[cfg(feature = "alloc")]
-    pub fn dispatch_messages_with<'a, L: LocalQueryables, X, S: Storage, PS: Storage, OS: Storage>(
+    pub fn dispatch_messages_with<
+        'a,
+        L: LocalQueryables,
+        X,
+        S: Storage,
+        F: RequestFinals,
+        PS: Storage,
+        OS: Storage,
+    >(
         &mut self,
         queryables: &mut L,
         cx: &mut X,
         messages: &[NetworkMessage],
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
         pending_replies: &mut ReplyStage<S>,
-        pending_final_rids: &mut FinalStage<S>,
+        pending_final_rids: &mut F,
     ) where
         L::Sink: QueryDelivered<X, L::RowId>,
     {
@@ -3887,12 +4053,14 @@ impl QueryPeer {
                 // Final can follow leaves the requester's `get` open until its own
                 // timeout, and the handler's work would answer nobody. Only a
                 // Query body can owe one, so only it is refused.
-                if matches!(req.body, RequestOwnedVariant::CodecZenohQuery(_))
-                    && !pending_final_rids.make_room()
-                {
-                    pending_final_rids.refuse_request();
-                    continue;
-                }
+                let arrival = if matches!(req.body, RequestOwnedVariant::CodecZenohQuery(_)) {
+                    match Arrival::of(&mut *pending_final_rids, req.rid) {
+                        Some(arrival) => arrival,
+                        None => continue,
+                    }
+                } else {
+                    Arrival::untaken(&mut *pending_final_rids, req.rid)
+                };
                 let outcome = self.dispatch_request_with(
                     queryables,
                     cx,
@@ -3900,11 +4068,15 @@ impl QueryPeer {
                     peer_keyexpr_table,
                     pending_replies,
                 );
-                if outcome.owes_final(self.answers_unresolved_queries()) {
-                    // R2595 — the terminator carries the QUERY's QoS, as every
-                    // reply before it does: upstream stamps it on the final from
-                    // the same `QueryInner::qos` the replies came from.
-                    pending_final_rids.owe(req.rid, crate::declare_ext_qos::read_request_qos(req));
+                // R2595 — the terminator carries the QUERY's QoS, as every
+                // reply before it does: upstream stamps it on the final from
+                // the same `QueryInner::qos` the replies came from.
+                let owes = outcome
+                    .owes_final(self.answers_unresolved_queries())
+                    .then(|| crate::declare_ext_qos::read_request_qos(req));
+                match owes {
+                    Some(qos) => arrival.owe_final(qos),
+                    None => arrival.close(),
                 }
             }
         }
@@ -3916,14 +4088,22 @@ impl QueryPeer {
     // Out of line, for the stack: the observer's fan (`SlotObserverOf::dispatch_event_among`)
     // calls each plane in turn, and each plane's temporaries stay in a frame of its own.
     #[inline(never)]
-    pub fn dispatch_record<'a, L: LocalQueryables, X, S: Storage, PS: Storage, OS: Storage>(
+    pub fn dispatch_record<
+        'a,
+        L: LocalQueryables,
+        X,
+        S: Storage,
+        F: RequestFinals,
+        PS: Storage,
+        OS: Storage,
+    >(
         &mut self,
         queryables: &mut L,
         cx: &mut X,
         record: &crate::driver_loop::InPlaceRecord<'_, '_>,
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
         pending_replies: &mut ReplyStage<S>,
-        pending_final_rids: &mut FinalStage<S>,
+        pending_final_rids: &mut F,
     ) where
         L::Sink: QueryDelivered<X, L::RowId>,
     {
@@ -4303,6 +4483,17 @@ pub fn response_final_for(rid: crate::wire_id::RequestId) -> ResponseFinalOwned 
 ))]
 mod tests {
     use super::*;
+
+    /// The Finals a test's dispatch left owed to its rows (link 1), each let go of in the order the
+    /// rows lie, as a caller does once the replies are sent.
+    #[cfg(feature = "storage-profile")]
+    fn owed<P: crate::bounded::Storage>(
+        rows: &mut crate::query_rows::FinalHolds<P>,
+    ) -> Vec<(crate::wire_id::RequestId, QosLevel)> {
+        let mut owed = Vec::new();
+        rows.end_owed(1, |rid, qos| owed.push((rid, qos)));
+        owed
+    }
 
     /// A face that proved no requester reads none, also at all zero bytes of its requester; one
     /// proved reads it back, and a zid of zero bytes is none. Turned red by `QueryPeer::requester`
@@ -6592,18 +6783,18 @@ mod tests {
             NetworkMessage::Request(Box::new(request_query(12, 0, Some("garden/temp")))),
         ];
         let mut replies = ReplyStage::new();
-        let mut finals = FinalStage::new();
+        let mut finals = crate::query_rows::FinalHolds::<crate::bounded::Static>::new_static();
         QueryPeer::default().dispatch_messages(
             &mut reg,
             &messages,
             &HashMap::new(),
             &mut replies,
-            &mut finals,
+            &mut finals.of_link(1, 0),
         );
 
         assert_eq!(replies.len(), 2, "two matched Queries produce two Replies");
         assert_eq!(
-            finals
+            owed(&mut finals)
                 .iter()
                 .map(|(rid, _)| *rid)
                 .collect::<Vec<crate::wire_id::RequestId>>(),
@@ -6612,6 +6803,46 @@ mod tests {
              but matched nobody, and a query that reached the table still owes \
              its requester the terminator"
         );
+    }
+
+    /// A queryable's callback that panics while its request's arrival is open unwinds out of the
+    /// dispatch with its own panic: the arrival dropped as the panic unwinds does not panic a
+    /// second time, which would abort the process, and the request is still owed a Final, so its
+    /// requester is answered. The CONTROL is the payload caught, the callback's own. Turned red by
+    /// an arrival whose drop asserts while a panic unwinds (the test process aborts), or one that
+    /// leaves the request unanswered.
+    #[cfg(feature = "storage-profile")]
+    #[test]
+    fn a_callback_that_panics_with_an_arrival_open_unwinds_and_its_request_is_answered() {
+        let mut reg = QueryableRegistry::new();
+        reg.register("home/temp", |_q, _responder| {
+            panic!("the callback's own panic");
+        })
+        .expect("no quota is stated on this table");
+        let messages = vec![NetworkMessage::Request(Box::new(request_query(
+            9,
+            0,
+            Some("home/temp"),
+        )))];
+        let mut replies = ReplyStage::new();
+        let mut finals = crate::query_rows::FinalHolds::<crate::bounded::Static>::new_static();
+        let caught = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| {
+            QueryPeer::default().dispatch_messages(
+                &mut reg,
+                &messages,
+                &HashMap::new(),
+                &mut replies,
+                &mut finals.of_link(1, 0),
+            );
+        }));
+        let payload = caught.expect_err("the callback's panic unwinds out of the dispatch");
+        assert_eq!(
+            payload.downcast_ref::<&str>(),
+            Some(&"the callback's own panic"),
+            "CONTROL: the panic caught is the callback's"
+        );
+        assert_eq!(finals.forgotten(), 1, "the arrival dropped as it unwound");
+        assert_eq!(owed(&mut finals), [(9, QosLevel::DEFAULT)]);
     }
 
     #[test]
@@ -6643,17 +6874,17 @@ mod tests {
             Some("garden/humid"),
         )))];
         let mut replies = ReplyStage::new();
-        let mut finals = FinalStage::new();
+        let mut finals = crate::query_rows::FinalHolds::<crate::bounded::Static>::new_static();
         QueryPeer::default().dispatch_messages(
             &mut reg,
             &messages,
             &HashMap::new(),
             &mut replies,
-            &mut finals,
+            &mut finals.of_link(1, 0),
         );
         assert!(replies.is_empty(), "nothing matched, so nothing replied");
         assert_eq!(
-            &finals[..],
+            &owed(&mut finals)[..],
             &[(7, QosLevel::DEFAULT)][..],
             "a resolvable query that matched NOBODY still owes exactly one \
              Final -- zenoh's Drop<QueryInner> and pico's qle_nb==0 branch both \
@@ -6687,20 +6918,20 @@ mod tests {
             .expect("build AllComplete request"),
         ))];
         let mut replies = ReplyStage::new();
-        let mut finals = FinalStage::new();
+        let mut finals = crate::query_rows::FinalHolds::<crate::bounded::Static>::new_static();
         QueryPeer::default().dispatch_messages(
             &mut reg,
             &messages,
             &HashMap::new(),
             &mut replies,
-            &mut finals,
+            &mut finals.of_link(1, 0),
         );
         assert!(
             replies.is_empty(),
             "AllComplete filtered the incomplete queryable out, so it never fired"
         );
         assert_eq!(
-            &finals[..],
+            &owed(&mut finals)[..],
             &[(9, QosLevel::DEFAULT)][..],
             "the query DID reach the table, so it owes a Final even though the \
              completeness filter left nothing to fire"
@@ -6720,13 +6951,13 @@ mod tests {
             99, 99, None,
         )))];
         let mut replies = ReplyStage::new();
-        let mut finals = FinalStage::new();
+        let mut finals = crate::query_rows::FinalHolds::<crate::bounded::Static>::new_static();
         QueryPeer::default().dispatch_messages(
             &mut reg,
             &messages,
             &HashMap::new(),
             &mut replies,
-            &mut finals,
+            &mut finals.of_link(1, 0),
         );
         assert!(replies.is_empty());
         assert!(
@@ -6773,13 +7004,13 @@ mod tests {
             };
             assert_eq!(peer.answers_unresolved_queries(), answers, "{}", value.id());
             let mut replies = ReplyStage::new();
-            let mut finals = FinalStage::new();
+            let mut finals = crate::query_rows::FinalHolds::<crate::bounded::Static>::new_static();
             peer.dispatch_messages(
                 &mut reg,
                 &messages,
                 &HashMap::new(),
                 &mut replies,
-                &mut finals,
+                &mut finals.of_link(1, 0),
             );
             assert!(
                 replies.is_empty(),
@@ -6787,7 +7018,7 @@ mod tests {
             );
             if answers {
                 assert_eq!(
-                    &finals[..],
+                    &owed(&mut finals)[..],
                     &[(77, QosLevel::DEFAULT)][..],
                     "empty-final: the asker is told at once that nothing will come"
                 );
@@ -6854,13 +7085,13 @@ mod tests {
             "home/temp",
         )))];
         let mut replies = ReplyStage::new();
-        let mut finals = FinalStage::new();
+        let mut finals = crate::query_rows::FinalHolds::<crate::bounded::Static>::new_static();
         QueryPeer::default().dispatch_messages(
             &mut reg,
             &messages,
             &HashMap::new(),
             &mut replies,
-            &mut finals,
+            &mut finals.of_link(1, 0),
         );
         assert!(replies.is_empty(), "a MsgPut body fires no queryable");
         assert!(
@@ -6889,13 +7120,13 @@ mod tests {
             "home/temp",
         )))];
         let mut replies = ReplyStage::new();
-        let mut finals = FinalStage::new();
+        let mut finals = crate::query_rows::FinalHolds::<crate::bounded::Static>::new_static();
         QueryPeer::default().dispatch_messages(
             &mut reg,
             &messages,
             &HashMap::new(),
             &mut replies,
-            &mut finals,
+            &mut finals.of_link(1, 0),
         );
         assert_eq!(invocations.load(Ordering::SeqCst), 0);
         assert!(replies.is_empty());
@@ -7477,7 +7708,12 @@ mod tests {
 
     /// A peer's queryable interest is answered with the queryables its face may be told of: one
     /// restricted to another link is left out of the answer.
-    #[cfg(feature = "shared-application-half")]
+    #[cfg(all(
+        feature = "shared-application-half",
+        feature = "alloc",
+        feature = "declare-queryable",
+        any(feature = "liveliness-token", feature = "declare-subscriber")
+    ))]
     #[test]
     fn a_queryable_interest_is_answered_with_the_queryables_its_face_may_be_told_of() {
         use crate::link_restriction::{LinkRestriction, LinkSlot};
@@ -7493,16 +7729,25 @@ mod tests {
             BoxedQuerySink::new(|_q, _responder| {}),
         )
         .unwrap();
-        let mut staged = Vec::new();
+        // The count the answer returns is what is read; what it sends is the observer's tests'.
+        struct Unread;
+        impl crate::response_sink::DeclareReplySink for Unread {
+            #[cfg(feature = "liveliness-token")]
+            fn send_declare_token_reply(&self, _token_id: u64, _keyexpr: &str, _interest_id: u64) {}
+            fn send_declare_final_reply(&self, _interest_id: u64) {}
+            #[cfg(feature = "declare-subscriber")]
+            fn send_declare_subscriber_reply(&self, _id: u64, _keyexpr: &str, _interest_id: u64) {}
+            #[cfg(all(feature = "declare-subscriber", feature = "declare-undeclare"))]
+            fn send_undeclare_subscriber_reply(&self, _subscriber_id: u64) {}
+        }
         let near = FaceLink::of(LinkSlot::new(1));
         let far = FaceLink::of(LinkSlot::new(2));
         assert_eq!(
-            reg.respond_to_queryable_interest(1, None, false, &mut staged, near),
+            reg.answer_queryable_interest(1, None, false, near, &Unread),
             1
         );
-        staged.clear();
         assert_eq!(
-            reg.respond_to_queryable_interest(1, None, false, &mut staged, far),
+            reg.answer_queryable_interest(1, None, false, far, &Unread),
             2
         );
     }

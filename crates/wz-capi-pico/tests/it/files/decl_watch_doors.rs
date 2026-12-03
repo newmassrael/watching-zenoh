@@ -104,6 +104,8 @@ impl Log {
 unsafe extern "C" fn on_event(context: *mut c_void, event: *const zext_decl_event_t) {
     let log = &*(context as *const Log);
     let event = &*event;
+    // The library states the bytes it filled, which a program built later reads fields under.
+    assert_eq!(event.struct_size, std::mem::size_of::<zext_decl_event_t>());
     let key = if event.keyexpr.is_null() {
         None
     } else {

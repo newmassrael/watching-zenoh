@@ -12,8 +12,8 @@
 
 #![deny(clippy::undocumented_unsafe_blocks)]
 
-use wz_capi_port::os::{self, ThreadId};
-use wz_capi_port::sync::Lock;
+use wz_platform::os::{self, ThreadId};
+use wz_platform::sync::Lock;
 use wz_session_core::wire_id::RequestId;
 
 /// A query a callback answers: its engine (by address), the generation of its link, and its
@@ -26,18 +26,23 @@ pub(in crate::engine) struct Answer {
 }
 
 /// One thread inside answers: the thread, and the address of its innermost [`Answer`], which lies
-/// in the frame of the call answering it. `head` is never 0 while `thread` is set.
+/// in the frame of the call answering it. `head` is never null while `thread` is set.
 struct Row {
     thread: Option<ThreadId>,
-    head: usize,
+    head: *const Answer,
 }
 
 impl Row {
     const FREE: Self = Self {
         thread: None,
-        head: 0,
+        head: core::ptr::null(),
     };
 }
+
+// SAFETY: a row's head is read through only by the thread the row names (`Heads::innermost`),
+// while the answer it points to lies in a live frame of that thread; any other thread reaches the
+// row only under the lock, to read whether it names that thread, or to take it while it is free.
+unsafe impl Send for Row {}
 
 /// The heads of the threads inside answers at once, `N` of them.
 pub(in crate::engine) struct Heads<const N: usize>(Lock<[Row; N]>);
@@ -59,7 +64,7 @@ impl<const N: usize> Heads<N> {
         let thread = os::current();
         // `answer` stays in this frame, unmoved, until the guard below has put the head back: the
         // caller's `body` cannot reach it, and the guard is dropped before it.
-        let address = core::ptr::from_ref(&answer).expose_provenance();
+        let address = core::ptr::from_ref(&answer);
         let entered = self.0.with(|rows| {
             let at = rows
                 .iter()
@@ -88,14 +93,13 @@ impl<const N: usize> Heads<N> {
                 .find(|row| row.thread == Some(thread))
                 .map(|row| row.head)
         })?;
-        let answer: *const Answer = core::ptr::with_exposed_provenance(head);
         // SAFETY: a row names a thread only while one of its calls to `answering` runs, and its
-        // head is then the address of the answer in the frame of the innermost of those calls,
-        // exposed there. Answers nest strictly (LIFO): each call's guard puts the head back to the
+        // head is then the address of the answer in the frame of the innermost of those calls.
+        // Answers nest strictly (LIFO): each call's guard puts the head back to the
         // answer before it as that call returns or unwinds, before its frame ends, and only the
         // owning thread writes its row's head. So the head read here, by the thread that owns the
         // row, names an answer whose frame is still live, and nothing writes it while it is read.
-        Some(unsafe { *answer })
+        Some(unsafe { *head })
     }
 }
 
@@ -104,8 +108,8 @@ impl<const N: usize> Heads<N> {
 struct Entered<'h, const N: usize> {
     heads: &'h Heads<N>,
     at: usize,
-    /// The address of the answer before this one, 0 where there is none.
-    outer: usize,
+    /// The answer before this one, null where there is none.
+    outer: *const Answer,
 }
 
 impl<const N: usize> Drop for Entered<'_, N> {
@@ -113,7 +117,7 @@ impl<const N: usize> Drop for Entered<'_, N> {
         self.heads.0.with(|rows| {
             if let Some(row) = rows.get_mut(self.at) {
                 row.head = self.outer;
-                if self.outer == 0 {
+                if self.outer.is_null() {
                     row.thread = None;
                 }
             }

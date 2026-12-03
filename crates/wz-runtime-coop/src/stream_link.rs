@@ -92,6 +92,14 @@ pub trait StreamSocket: Sized {
     /// failure for the deploy to report.
     type Error: Copy + Debug;
 
+    /// What a link ended by `error` lost its link for: the host's own number for it, where the
+    /// stream has one ([`LostCause::OsError`]), or what the stack under it said
+    /// ([`LostCause::Stated`]). The provided form gives no number.
+    fn lost_cause_of(error: &Self::Error) -> LostCause {
+        let _ = error;
+        LostCause::OsError(0)
+    }
+
     /// The link a stack holds over this stream: [`StreamDriver`] over it, for every stream there
     /// is one of, of the type that says who waits for its input (`W`, the stack's). [`NoStream`]
     /// names itself, a link there is none of, so the case a stack keeps for a protocol it does not
@@ -230,12 +238,14 @@ pub trait StreamSocket: Sized {
     }
 
     /// What a thread other than the link's waits on for room on this stream
-    /// ([`SessionDatagramLink::room_wait`]): the stream's own handle, a value a wait copies;
-    /// `None` when the platform gives none, and then a sender that finds the session held waits
-    /// for it.
+    /// ([`SessionDatagramLink::room_wait`]): the stream's own handle, a value a wait copies. By
+    /// default the handle [`Self::input_wait`] names, since a handle names the stream and the wait
+    /// made on it ([`crate::session_drive::LinkWaits::wait_room`]) asks for room; a stream that
+    /// withholds its input's handle (a secure channel) names its room apart. `None` when the
+    /// platform gives none, and then a sender that finds the session held waits for it.
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     fn room_wait(&self) -> Option<WaitOn> {
-        None
+        self.input_wait()
     }
 }
 
@@ -1176,51 +1186,25 @@ mod tx_half {
     }
 }
 
-/// Why a link is gone, once it is, in one byte that the first end writes and every reach reads,
-/// on whichever thread: `0` while the link stands, the cause's code ([`lost_code`]) after.
-struct Lost(AtomicU8);
+/// Why a link is gone, once it is: the first end's cause, written once by whichever reach met it
+/// (a receive or a send, which may be two threads) and read by every reach once it is whole, the
+/// host's number of an `OsError` and a stated cause with it.
+struct Lost(FirstError<LostCause>);
 
 impl Lost {
     /// A link that stands.
     const fn standing() -> Self {
-        Self(AtomicU8::new(0))
+        Self(FirstError::none())
     }
 
     /// Why the link is gone; `None` while it stands.
     fn get(&self) -> Option<LostCause> {
-        lost_cause(self.0.load(Ordering::Acquire))
+        self.0.get()
     }
 
     /// The link is gone for `cause`, unless it is gone already: the first cause is kept.
     fn end(&self, cause: LostCause) {
-        let _ = self
-            .0
-            .compare_exchange(0, lost_code(cause), Ordering::AcqRel, Ordering::Acquire);
-    }
-}
-
-/// The code [`Lost`] keeps `cause` by: never `0`, which is a link that stands.
-const fn lost_code(cause: LostCause) -> u8 {
-    match cause {
-        LostCause::PeerClosed => 1,
-        LostCause::Timeout => 2,
-        LostCause::OsError => 3,
-        LostCause::CertificateExpired => 4,
-        LostCause::UnknownPriority => 5,
-        LostCause::ReliableGap => 6,
-    }
-}
-
-/// The cause [`lost_code`] keeps as `code`; `None` for `0`, a link that stands.
-const fn lost_cause(code: u8) -> Option<LostCause> {
-    match code {
-        1 => Some(LostCause::PeerClosed),
-        2 => Some(LostCause::Timeout),
-        3 => Some(LostCause::OsError),
-        4 => Some(LostCause::CertificateExpired),
-        5 => Some(LostCause::UnknownPriority),
-        6 => Some(LostCause::ReliableGap),
-        _ => None,
+        self.0.set(cause);
     }
 }
 
@@ -1591,7 +1575,7 @@ impl<S: StreamSocket, B: RxStore, T: TxStore, F: StreamFraming, W: InputWaiter>
                         Ok(None) => break Behind::Part,
                         Err(e) => {
                             self.error.set(e);
-                            self.end(LostCause::OsError);
+                            self.end(S::lost_cause_of(&e));
                             break Behind::Unread;
                         }
                     }
@@ -1741,7 +1725,7 @@ impl<S: StreamSocket, B: RxStore, T: TxStore, F: StreamFraming, W: InputWaiter>
     /// The stream failed a write with `error`: the link ends, REPORTED and not swallowed.
     fn fail(&self, tx: &TxHold<'_, T>, error: S::Error) {
         self.error.set(error);
-        self.end(LostCause::OsError);
+        self.end(S::lost_cause_of(&error));
         self.drop_owed(tx);
     }
 
@@ -1847,7 +1831,7 @@ impl<S: StreamSocket, B: RxStore, T: TxStore, F: StreamFraming, W: InputWaiter>
         if skip == 0 {
             return LinkSendOutcome::Dropped(LinkDropCause::NoTxSlot);
         }
-        self.end(LostCause::OsError);
+        self.end(LostCause::OsError(0));
         self.drop_owed(tx);
         LinkSendOutcome::Dropped(LinkDropCause::WriterGone)
     }
@@ -2393,8 +2377,15 @@ mod tests {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     struct Broken;
 
+    /// The host's number a failure of the test's stream carries.
+    const BROKEN_NUMBER: i32 = 104;
+
     impl<const TRIES: bool> StreamSocket for Pipe<TRIES> {
         type Error = Broken;
+
+        fn lost_cause_of(_error: &Broken) -> LostCause {
+            LostCause::OsError(BROKEN_NUMBER)
+        }
 
         type Link<
             B: RxStore + 'static,
@@ -2576,6 +2567,66 @@ mod tests {
             looped.input_wait(),
             None,
             "CONTROL: and names its owner no wait"
+        );
+    }
+
+    /// A stream that names only its input's handle names its room by the same handle, so a link
+    /// over it names its room whoever waits for its input. Turned red by a provided
+    /// `StreamSocket::room_wait` that names nothing.
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    #[test]
+    fn a_stream_that_names_its_input_names_its_room_by_the_same_handle() {
+        /// The test's pipe, naming its input's handle and nothing more.
+        struct Named(Pipe);
+
+        impl StreamSocket for Named {
+            type Error = Broken;
+
+            type Link<B: RxStore + 'static, X: TxStore + 'static, W: InputWaiter>
+                = StreamDriver<Self, B, X, LengthPrefix, W>
+            where
+                Self: 'static;
+
+            fn ends(&self) -> StreamEnds<'_> {
+                self.0.ends()
+            }
+
+            fn write(&self, bytes: &[u8]) -> Result<usize, Broken> {
+                self.0.write(bytes)
+            }
+
+            fn wait_readable(&self, timeout_ms: c_int) {
+                self.0.wait_readable(timeout_ms);
+            }
+
+            fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, Broken> {
+                self.0.try_read(buf)
+            }
+
+            fn shutdown(&self) {
+                self.0.shutdown();
+            }
+
+            fn input_wait(&self) -> Option<WaitOn> {
+                Some(WaitOn::Socket(PIPE_HANDLE))
+            }
+        }
+
+        let link =
+            <StreamDriver<Named, [u8; 34], Slots, LengthPrefix, WaitsInLoop> as StreamLink<
+                Named,
+                [u8; 34],
+                Slots,
+            >>::over(
+                Named(Pipe::default()),
+                [0u8; 34],
+                Slots(UnsafeCell::new([0; 64])),
+            );
+        assert_eq!(link.room_wait(), Some(WaitOn::Socket(PIPE_HANDLE)));
+        assert_eq!(
+            link.input_wait(),
+            None,
+            "CONTROL: its own loop waits for its input"
         );
     }
 
@@ -3575,12 +3626,14 @@ mod tests {
         assert_eq!(link.lost(), Some(LostCause::PeerClosed));
     }
 
+    /// A failed read ends the link with the host's number its stream gave, which is what a face's
+    /// departure tells of why. Turned red by a link that ends a failed stream with no number.
     #[test]
     fn a_failed_read_ends_the_link_and_is_kept() {
         let link = link();
         link.socket.fails.set(true);
         assert_eq!(received(&link), None);
-        assert_eq!(link.lost(), Some(LostCause::OsError));
+        assert_eq!(link.lost(), Some(LostCause::OsError(BROKEN_NUMBER)));
         assert_eq!(link.error(), Some(Broken));
     }
 
@@ -3596,26 +3649,31 @@ mod tests {
         assert_eq!(kept.get(), Some(1));
     }
 
-    /// Every cause of a link's loss reads back as itself, and the first end is the one kept.
-    /// Turned red by a code `lost_cause` does not read back as `lost_code` wrote it, or by an end
-    /// that writes over the cause kept.
+    /// Every cause of a link's loss reads back as itself, a host's number and a stated cause with
+    /// it, and the first end is the one kept. Turned red by an end that writes over the cause kept,
+    /// or a cause kept without what it carries.
     #[test]
     fn every_cause_of_a_loss_reads_back_and_the_first_is_kept() {
         for cause in [
             LostCause::PeerClosed,
             LostCause::Timeout,
-            LostCause::OsError,
+            LostCause::OsError(0),
+            LostCause::OsError(104),
             LostCause::CertificateExpired,
             LostCause::UnknownPriority,
             LostCause::ReliableGap,
+            LostCause::Stated(wz_session_core::link::LinkCause::new(
+                wz_session_core::link::LinkCauseKind::Refused,
+                -3,
+            )),
         ] {
             let lost = Lost::standing();
             assert_eq!(lost.get(), None, "CONTROL: a link that stands");
             lost.end(cause);
-            let later = if cause == LostCause::OsError {
+            let later = if matches!(cause, LostCause::OsError(_)) {
                 LostCause::PeerClosed
             } else {
-                LostCause::OsError
+                LostCause::OsError(0)
             };
             lost.end(later);
             assert_eq!(lost.get(), Some(cause));
@@ -4301,7 +4359,7 @@ mod tests {
         );
         link.socket.write_fails.set(true);
         link.service();
-        assert_eq!(link.lost(), Some(LostCause::OsError));
+        assert_eq!(link.lost(), Some(LostCause::OsError(BROKEN_NUMBER)));
         assert_eq!(link.error(), Some(Broken));
         assert!(!link.owes(), "nothing is owed by a link that has ended");
         assert_eq!(
@@ -4653,7 +4711,7 @@ mod tests {
             send_lent(&link, b"lost", None),
             LinkSendOutcome::Dropped(LinkDropCause::WriterGone)
         );
-        assert_eq!(link.lost(), Some(LostCause::OsError));
+        assert_eq!(link.lost(), Some(LostCause::OsError(BROKEN_NUMBER)));
         assert_eq!(link.error(), Some(Broken));
         assert!(link.socket.writes.borrow().is_empty(), "nothing written");
         let one = link

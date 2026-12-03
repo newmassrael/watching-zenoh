@@ -371,7 +371,8 @@ pub enum ReadError {
 /// The facts note of the ELF file `elf`, read from its section headers, which a stripped file
 /// keeps: `Ok(None)` for a file with no facts section, which is a file built without the note.
 /// A file the reader cannot read whole is refused, never answered as one with no note: a damaged
-/// artifact must not pass for one that carries none.
+/// artifact must not pass for one that carries none. Zero bytes from the end of a note to the end
+/// of the section are padding the toolchain laid there, and are not read as a note.
 pub fn read_facts(elf: &[u8]) -> Result<Option<Facts<'_>>, ReadError> {
     let file = Elf::of(elf)?;
     let Some(section) = file.section(FACTS_SECTION)? else {
@@ -380,6 +381,11 @@ pub fn read_facts(elf: &[u8]) -> Result<Option<Facts<'_>>, ReadError> {
     let mut found = None;
     let mut at = 0;
     while at < section.len() {
+        // AddressSanitizer appends a zeroed redzone to the note's static, up to a multiple of 32
+        // bytes, which need not be a whole number of note headers.
+        if section[at..].iter().all(|&byte| byte == 0) {
+            break;
+        }
         let name_size = file.u32_in(section, at)? as usize;
         let desc_size = file.u32_in(section, at + 4)? as usize;
         let kind = file.u32_in(section, at + 8)?;
@@ -938,6 +944,41 @@ mod tests {
             &[(FACTS_SECTION, Elf::SHT_NOTE, overrun.as_slice())],
         );
         assert_eq!(read_facts(&long).err(), Some(ReadError::Malformed));
+    }
+
+    /// The facts note reads back from a section padded after it with zeros of any length a note
+    /// ends on, as an AddressSanitizer build pads it, in either class; a tail that is not all zeros
+    /// is still refused. Turned red by a reader that reads a zero tail as a note cut short.
+    #[test]
+    fn a_facts_note_followed_by_zero_padding_reads() {
+        let note = facts_note(false, r#"{"schema":1,"lists":{"engine":["coop"]}}"#);
+        for wide in [false, true] {
+            for tail in [4, 8, 12, 32, 44] {
+                let mut section = note.clone();
+                section.resize(section.len() + tail, 0);
+                let file = elf(
+                    wide,
+                    false,
+                    &[(FACTS_SECTION, Elf::SHT_NOTE, section.as_slice())],
+                );
+                let facts = read_facts(&file)
+                    .expect("a padded section reads")
+                    .expect("the padded section carries the note");
+                assert_eq!(
+                    words_of(&facts, ENGINE_FACT),
+                    Some(std::vec![ENGINE_COOP]),
+                    "wide {wide}, tail {tail}"
+                );
+            }
+        }
+        let mut stray = note;
+        stray.extend_from_slice(&[0, 0, 0, 1]);
+        let file = elf(
+            true,
+            false,
+            &[(FACTS_SECTION, Elf::SHT_NOTE, stray.as_slice())],
+        );
+        assert_eq!(read_facts(&file).err(), Some(ReadError::Malformed));
     }
 
     /// An object that is not of the facts form (the stamp's, a word out of the alphabet, a

@@ -232,6 +232,11 @@ fn eventually(what: &str, mut holds: impl FnMut() -> bool) {
 /// `a` listens and dials `b`; `b` goes and a node of a new zid takes its port and dials `a`. The
 /// pair keeps one transport on each side, and the link carries what each puts. The pause after the
 /// restart is longer than the redial period (a second), so `a`'s redial has had its turn.
+///
+/// The cooperative engine keeps one link per node only with `link-admission`; without it each
+/// link is a face of its own, as each is a peer of its own in zenoh-pico, and the pair holds two.
+/// The tokio engine admits its links whatever is named.
+#[cfg(any(feature = "link-admission", feature = "engine-tokio"))]
 #[test]
 fn a_restarted_peer_that_dials_back_while_its_old_dialler_redials_keeps_one_transport() {
     let _program = crate::programs::admit();

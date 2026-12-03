@@ -559,7 +559,9 @@ fn token_zid(hex: &str) -> Option<TimestampZid> {
 #[cfg(feature = "advanced-recovery")]
 pub fn parse_heartbeat_source(keyexpr: &str) -> Option<AdvPublisherSource> {
     // The chunks are walked, not collected: the four after the first `@adv` are all it reads.
-    let mut chunks = keyexpr.split('/');
+    const CHUNK_SEPARATOR: wz_session_core::ascii_split::AsciiSep<1> =
+        wz_session_core::ascii_split::AsciiSep::of_char('/');
+    let mut chunks = wz_session_core::ascii_split::split(keyexpr, CHUNK_SEPARATOR);
     chunks.find(|chunk| *chunk == crate::advanced_ke::KE_ADV_PREFIX)?;
     if chunks.next() != Some(crate::advanced_ke::KE_ADV_PUB) {
         return None;
