@@ -597,7 +597,9 @@ impl State {
             self.tell(&zext_transfer_event_t::ended(stream, ended));
         }
         if answer.outcome.completed() {
-            if let Some((transfer, message)) = self.streams[stream].message() {
+            if let Some((transfer, message)) =
+                self.streams.get(stream).and_then(Reassembler::message)
+            {
                 receipt.message = message.as_ptr();
                 receipt.message_len = message.len();
                 self.tell(&zext_transfer_event_t::completed(transfer, stream, message));
@@ -614,11 +616,18 @@ impl State {
     /// Let every stream's open transfer go whose time ran out, telling the closure of each.
     fn poll(&mut self) -> usize {
         let now = self.time.now();
-        let mut ended = 0;
-        for stream in 0..self.streams.len() {
-            if let Some(gone) = self.streams[stream].poll(now) {
-                ended += 1;
-                self.tell(&zext_transfer_event_t::ended(stream, &gone));
+        let mut ended = 0usize;
+        let Self {
+            streams,
+            on_transfer,
+            ..
+        } = self;
+        for (stream, joining) in streams.iter_mut().enumerate() {
+            if let Some(gone) = joining.poll(now) {
+                ended = ended.saturating_add(1);
+                if let Some(closure) = on_transfer {
+                    closure.tell(&zext_transfer_event_t::ended(stream, &gone));
+                }
             }
         }
         ended
@@ -835,10 +844,11 @@ pub unsafe extern "C" fn zext_transfer_receiver_new_in(
             whole_ms: u64::from(options.whole_ms),
         };
         let mut streams = Vec::with_capacity(shape.streams);
-        for stream in 0..shape.streams {
-            // Disjoint parts of the storage the program lends until the drop.
-            let part: &'static mut [u8] =
-                core::slice::from_raw_parts_mut(storage.add(stream * per_stream), per_stream);
+        let mut at = storage;
+        for _ in 0..shape.streams {
+            // Disjoint parts of the storage the program lends until the drop, `need` bytes in all.
+            let part: &'static mut [u8] = core::slice::from_raw_parts_mut(at, per_stream);
+            at = at.add(per_stream);
             match Reassembler::new(part, one, timeouts) {
                 Ok(joining) => streams.push(joining),
                 Err(_) => return Z_EINVAL,
@@ -1170,10 +1180,14 @@ mod tests {
         }
     }
 
+    /// One event as the closure heard it: the transfer, the ending, the message, the bytes received
+    /// and the total.
+    type Heard = (u64, u8, Option<Vec<u8>>, usize, u64);
+
     /// What the closure was told: the transfer, the ending, the message and the bytes received.
     #[derive(Default)]
     struct Told {
-        events: RefCell<Vec<(u64, u8, Option<Vec<u8>>, usize, u64)>>,
+        events: RefCell<Vec<Heard>>,
         drops: RefCell<usize>,
     }
 
