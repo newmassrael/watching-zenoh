@@ -2971,7 +2971,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> CoreLock<L, C> {
         ) -> StateGuard<'a, Confined<Core<L, C>>>,
     ) -> CoreGuard<'a, L, C> {
         let held = wz_platform::sync::SessionHeld::enter(core::ptr::from_ref(self).cast());
-        let rank = crate::form::rank_waited(HoldRank::Session);
+        let rank = crate::form::rank_waited(HoldRank::Session).naming(self);
         CoreGuard::taken(
             take(&self.0),
             held,
@@ -2994,7 +2994,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> CoreLock<L, C> {
         Some(CoreGuard::taken(
             guard,
             held,
-            crate::form::rank_tried(HoldRank::Session),
+            crate::form::rank_tried(HoldRank::Session).naming(self),
             #[cfg(all(
                 not(wz_round),
                 feature = "threads",
@@ -3006,11 +3006,35 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> CoreLock<L, C> {
 
     /// The state with no lock, the engine being let go of: the key arena is its owner's alone for
     /// the rest of the engine's drop, which drops every row that keeps a key on whichever thread
-    /// let go of the engine last.
-    fn dropping(&mut self) -> &mut Core<L, C> {
+    /// let go of the engine last. The only reference to the lock keeps every other thread out as
+    /// a hold of it does, so the state handed back names the lock held, as a take of it names it,
+    /// to the lockset check of the values taken through it.
+    fn dropping(&mut self) -> Dropping<'_, L, C> {
+        let rank = crate::form::rank_tried(HoldRank::Session).naming(&*self);
         let core = &mut <CoopForm as LockForm>::get_mut(&mut self.0.lock).0;
         core.session.keys.owner_alone();
-        core
+        Dropping { core, _rank: rank }
+    }
+}
+
+/// The session's state reached through the only reference to its lock ([`CoreLock::dropping`]),
+/// the lock marked held on the calling thread for as long as it is kept.
+struct Dropping<'a, L: CoopLinks + 'static, C: ClockSource + 'static> {
+    core: &'a mut Core<L, C>,
+    _rank: RankHeld,
+}
+
+impl<L: CoopLinks + 'static, C: ClockSource + 'static> Deref for Dropping<'_, L, C> {
+    type Target = Core<L, C>;
+
+    fn deref(&self) -> &Core<L, C> {
+        self.core
+    }
+}
+
+impl<L: CoopLinks + 'static, C: ClockSource + 'static> DerefMut for Dropping<'_, L, C> {
+    fn deref_mut(&mut self) -> &mut Core<L, C> {
+        self.core
     }
 }
 

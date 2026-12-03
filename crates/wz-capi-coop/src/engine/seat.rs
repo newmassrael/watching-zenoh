@@ -121,7 +121,7 @@ impl<T> ReaderSeat<T> {
         Some(Seated {
             seat: self,
             monitor,
-            _rank: rank,
+            _rank: rank.naming(self),
         })
     }
 
@@ -151,7 +151,7 @@ impl<T> ReaderSeat<T> {
         Some(Seated {
             seat: self,
             monitor,
-            _rank: rank,
+            _rank: rank.naming(self),
         })
     }
 

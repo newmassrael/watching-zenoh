@@ -163,7 +163,7 @@ default = [
     "face-send-places",
     "engine-rows",
 ]
-std = ["wz-capi-port/std", "wz-runtime-coop/host-lock"]
+std = ["wz-capi-port/std", "wz-runtime-coop/host-lock", "wz-runtime-coop/std"]
 # A read task beside the program's calls (pico's multi-threaded arm): the session is stepped by a
 # thread of its own, so a callback's call may end on one thread while another undeclares its row,
 # and the rows count their calls on an atomic latch (`row_callback::Threads`). Off, which is

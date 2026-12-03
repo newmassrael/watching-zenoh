@@ -258,7 +258,7 @@ impl<'a, T: 'a> DerefMut for RankedGuard<'a, T> {
 ))]
 #[inline]
 pub(crate) fn lock_ranked<'a, T: 'a>(lock: &'a StateLock<T>, rank: HoldRank) -> RankedGuard<'a, T> {
-    let rank = rank_waited(rank);
+    let rank = rank_waited(rank).naming(lock);
     RankedGuard {
         guard: <CoopForm as LockForm>::lock(lock),
         _rank: rank,
@@ -279,7 +279,7 @@ pub(crate) fn try_lock_ranked<'a, T: 'a>(
     let guard = <CoopForm as LockForm>::try_lock(lock)?;
     Some(RankedGuard {
         guard,
-        _rank: rank_tried(rank),
+        _rank: rank_tried(rank).naming(lock),
     })
 }
 

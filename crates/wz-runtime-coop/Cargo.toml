@@ -424,6 +424,12 @@ host-lock = ["dep:wz-host-sync"]
 # the one built, so a build that names it links no `std` through this crate.
 host-lock-sys = ["host-lock"]
 
+# A host with `std`'s thread-locals, which a debug build keeps its marks of the locks each thread
+# holds in (`sync::RankHeld`): the order a session's locks are taken in, and the lockset check of
+# the values a runtime lends with no lock of their own (src/lockset.rs). Nothing of a release build,
+# and nothing where `host-lock-sys` names the host's own calls in place of `std`.
+std = []
+
 # The runtime's critical sections take no lock: `cs::with` hands out the token without masking
 # interrupts. An image selects it when it states, and holds to, the contract the lock exists for
 # the want of: no interrupt handler and no other thread calls into this runtime or into a
