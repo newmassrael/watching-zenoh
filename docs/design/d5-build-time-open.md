@@ -253,25 +253,16 @@ where the alias keeps it: `HeapKey::held()` is `None` (the `KeyBacking` default 
 them where they lie, the copy goes, and the in-place test of a key named by an alias the peer
 undeclares expects the declared key in both forms again.
 
-D5.5, the rows of this lane. Of d7 section 9's growing vectors, the file owners give this lane
-the two of `MemberDeclarations`: its `held` ids first (the type's own definition), then the
-dispatcher's `departed` members. The others are other lanes' (`LinkSupervisor::listeners` and the
-ext listeners' `blocks` U1's, `ANSWERING` D3's, `periodic_requests` the advanced lane's). The
-bytes of each row are measured by the main session.
-
-- `held` (`wz-session-core/src/multicast_member_scope.rs`). Pass:
-  - `MemberDeclarations::held` is `[HeldIds; 3]`, one column of `MAX_REMOTE_DECLS` raw ids per kind
-    at its index of `DeclKind::HELD`, inline in the member's row; no `Vec` is left in the
-    module's non-test code;
-  - a new id past a kind's rows is refused: its record reaches the observer with no
-    declaration, and the observer counts it with that kind's table's refusals;
-  - the tests `a_member_holds_each_kinds_ids_to_its_rows`,
-    `a_walk_hands_on_no_declaration_past_the_members_rows`,
-    `a_walk_hands_a_declaration_past_the_members_rows_on_refused` and
-    `a_declaration_past_its_members_rows_is_counted_with_its_tables_refusals` hold it.
-  - Landed on this lane's branch as `e6c63dfcf8` and `9c483bfcb6`; measured by the main session.
-- `departed` (`wz-session-core/src/multicast_dispatch.rs`). Its acceptance is fixed before its code,
-  after the shape is agreed with lane G1, whose change to the same file is in flight.
+D5.5, the rows of `MemberDeclarations`. Of d7 section 9's growing vectors, the two of
+`MemberDeclarations`, its `held` ids and the dispatcher's `departed` members, are closed by
+MP11 of `multicast-parity.md`: MP11 removes `MemberDeclarations`, `departed` and the state of a
+member owing retractions, and a member's declarations become the session's remote declaration
+rows, so a column placed for either here would be code MP11 deletes. The `held` column already
+on this lane's branch (`e6c63dfcf8`, `9c483bfcb6`: `[HeldIds; 3]`, a new id past a kind's rows
+refused and counted) stays until MP11 removes it with its type; `departed` gets no code in D5.5.
+The other rows are other lanes' (`LinkSupervisor::listeners` and the ext listeners' `blocks`
+U1's, `ANSWERING` D3's, `periodic_requests` the advanced lane's). The bytes of each row are
+measured by the main session.
 
 Owners. D5.4 is `RegionPlan::of` of `u1-one-session-core.md` 3.6. Lane U1 holds no commit of
 it (U1, 2026-12-02) and this lane takes it. D5.3 shares `engine.rs` and the face rows with U1's
