@@ -2089,6 +2089,35 @@ static int check_follow_door(void) {
             rc = wz_dissect_live_row_facts_since_flagged(NULL, NULL, 0, "", 0, 0, 0, NULL, 0,
                                                          &flagged_needed);
             CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG, "null handle flagged rc=%d", rc);
+            /* (ABI 70) Numbered keys: the document at row-facts revision 38,
+             * named in text, whose last member is the key table. */
+            rc = wz_dissect_live_row_facts_since_flagged(
+                h, NULL, 0, "", 0, 0,
+                WZ_DISSECT_ROW_FACTS_CHANGED_HEADS | WZ_DISSECT_ROW_FACTS_NUMBERED_KEYS,
+                flagged, sizeof flagged, &flagged_needed);
+            CHECK(rc == WZ_DISSECT_OK && flagged_needed > 0 && (flagged[0] >> 5) == 5,
+                  "row_facts_since_flagged with numbered keys rc=%d needed=%zu", rc,
+                  flagged_needed);
+            {
+                static const unsigned char revision[] = {0x68, 'r', 'e', 'v', 'i', 's',
+                                                         'i',  'o', 'n', 0x18, 38};
+                static const unsigned char table[] = {0x64, 'k', 'e', 'y', 's'};
+                int at_38 = 0, keyed = 0;
+                for (size_t i = 0; i + sizeof revision <= flagged_needed; i++) {
+                    if (memcmp(flagged + i, revision, sizeof revision) == 0) {
+                        at_38 = 1;
+                        break;
+                    }
+                }
+                for (size_t i = 0; i + sizeof table <= flagged_needed; i++) {
+                    if (memcmp(flagged + i, table, sizeof table) == 0) {
+                        keyed = 1;
+                        break;
+                    }
+                }
+                CHECK(at_38 && keyed, "numbered keys: revision 38 %d, a key table %d", at_38,
+                      keyed);
+            }
         }
     }
     wz_dissect_live_close(h);
