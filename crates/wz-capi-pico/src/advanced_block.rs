@@ -52,8 +52,8 @@ use crate::pubsub::{
 };
 use crate::query::PlainQueryable;
 use crate::result::{
-    ZResult, Z_ERR_GENERIC, Z_ERR_INVALID, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_ERR_TRANSPORT_TX_FAILED,
-    Z_OK,
+    ZResult, Z_ERR_FAILED_TO_SPAWN_TASK, Z_ERR_GENERIC, Z_ERR_INVALID, Z_ERR_SYSTEM_OUT_OF_MEMORY,
+    Z_ERR_TRANSPORT_TX_FAILED, Z_OK,
 };
 use crate::session::EngineHold;
 use crate::write_filter::PicoSession;
@@ -532,7 +532,8 @@ impl Block {
 
     /// What the block declares after the publisher, in zenoh-pico's order (the cache's queryable,
     /// the token, the heartbeat's publisher and its job), each part written into the block as it
-    /// stands, so a refusal (`Z_ERR_GENERIC`) leaves the block holding exactly what its owner
+    /// stands, so a refusal (`Z_ERR_GENERIC`, or `Z_ERR_FAILED_TO_SPAWN_TASK` for the heartbeat's
+    /// job) leaves the block holding exactly what its owner
     /// retracts ([`Self::retract`]). `place` is the publisher's place, which the block lies in.
     ///
     /// # Safety
@@ -609,9 +610,15 @@ impl Block {
                 Some(beacon_let_go::<AdvPubState>),
             )
         };
-        // An engine that runs no periodic job lets the tick go, and with it the beacon, and the
-        // publisher sends no heartbeat.
-        self.ticker = session.engine.start_ticker(period_ms, tick).ok();
+        // An engine that runs no periodic job lets the tick go, and with it the beacon; the
+        // declaration is refused and its owner retracts what stood, as zenoh-pico's is
+        // (`vendor/zenoh-pico/src/api/advanced_publisher.c` @ `return _Z_ERR_FAILED_TO_SPAWN_TASK;`).
+        self.ticker = Some(
+            session
+                .engine
+                .start_ticker(period_ms, tick)
+                .map_err(|_| Z_ERR_FAILED_TO_SPAWN_TASK)?,
+        );
         Ok(())
     }
 
@@ -978,6 +985,88 @@ mod tests {
         );
 
         drop(engine);
+        // SAFETY: the session is live and owned here, and given up by this call.
+        unsafe { z_session_drop(z_session_move(&mut session)) };
+    }
+
+    /// A heartbeat publisher on a session whose table of periodic jobs is full is refused with
+    /// zenoh-pico's code, its publisher, token and place given back; one with no heartbeat is
+    /// declared. Turned red by `declare_rest` declaring without the beacon's job, or keeping its
+    /// place after the refusal.
+    #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
+    #[test]
+    fn a_heartbeat_whose_job_is_refused_refuses_the_declaration() {
+        use crate::object_slot::{Kind, Slot};
+        use crate::session::{
+            listening_on_loopback, session_handle, z_session_drop, z_session_loan, z_session_move,
+        };
+
+        /// A job that runs on and reads nothing.
+        unsafe fn goes_on(_: *mut c_void) -> bool {
+            true
+        }
+
+        let mut session = listening_on_loopback();
+        // SAFETY: the session is live and owned by this frame.
+        let handle = unsafe { session_handle(z_session_loan(&session)) }
+            .expect("an open session has its handle");
+        let pico = PicoSession::of(handle);
+        let free = || {
+            let claimed: alloc::vec::Vec<Slot<u64>> = core::iter::from_fn(|| {
+                Slot::<u64>::take_entity(pico.engine, Kind::AdvancedPublisher)
+            })
+            .collect();
+            claimed.len()
+        };
+        let places = free();
+        // Every row of the session's table of jobs taken.
+        let mut fillers = alloc::vec::Vec::new();
+        // SAFETY: the job reads no context and lets nothing go.
+        while let Ok(id) = pico.engine.start_ticker(60_000, unsafe {
+            Tick::raw(goes_on, core::ptr::null_mut(), None)
+        }) {
+            fillers.push(id);
+        }
+        let declare = |heartbeat| {
+            let slot = Slot::take_entity(pico.engine, Kind::AdvancedPublisher)
+                .expect("an advanced publisher's place");
+            let options = BlockOptions {
+                sequencing: Sequencing::SequenceNumber,
+                cache: None,
+                detection: true,
+                heartbeat,
+                metadata: None,
+            };
+            // SAFETY: the slot is a place of the session's, which this frame holds.
+            unsafe {
+                crate::advanced::declare_advanced_in(
+                    slot,
+                    pico,
+                    "demo/beat/refused",
+                    PublisherQos::pico_default(),
+                    &options,
+                    handle.ext.hlc.clone(),
+                    handle.ext.time.clone(),
+                )
+            }
+        };
+        assert_eq!(
+            declare(Some((10, false))).err(),
+            Some(Z_ERR_FAILED_TO_SPAWN_TASK)
+        );
+        assert_eq!(
+            free(),
+            places,
+            "the refused declaration gave its place back"
+        );
+        let state = declare(None).expect("no heartbeat, no job");
+        // SAFETY: the state is live, and let go of once, here.
+        unsafe { crate::advanced::free_advanced_publisher(state) };
+        assert_eq!(free(), places);
+
+        for id in fillers {
+            pico.engine.stop_ticker(id);
+        }
         // SAFETY: the session is live and owned here, and given up by this call.
         unsafe { z_session_drop(z_session_move(&mut session)) };
     }
