@@ -207,15 +207,6 @@ impl Drop for WakeBatch {
     }
 }
 
-/// What a wake takes from the tables of a time base.
-#[derive(Clone, Copy)]
-enum Wakes {
-    /// Every watch, and the waits whose time has come by this reading, which leave their table.
-    Due(u64),
-    /// Every wait and every watch, which all leave their tables.
-    All,
-}
-
 impl Sleepers {
     const fn new() -> Self {
         Self {
@@ -356,15 +347,6 @@ impl Sleepers {
         Some(watcher)
     }
 
-    /// Take the watch made last out of its table.
-    fn pop_watch(&mut self) -> Option<Watcher> {
-        let watcher = self.watching.pop()?;
-        if watcher.roomed {
-            self.watch_slots.give();
-        }
-        Some(watcher)
-    }
-
     /// Keep in `batch` the wakers of the watches made after the one `after` names (every watch
     /// for `None`), which stay, and then of the waits whose time has come by `now`, earliest first,
     /// which leave their table: whether the batch filled with some left for another.
@@ -394,20 +376,11 @@ impl Sleepers {
         false
     }
 
-    /// Keep in `batch` the wakers of every wait, earliest first, and then of every watch, each of
-    /// which leaves its table: whether the batch filled with some left for another.
-    fn take_all(&mut self, batch: &mut WakeBatch) -> bool {
-        while !batch.is_full() {
-            let next = match self.pop_wait() {
-                Some(sleeper) => Some(sleeper.waker),
-                None => self.pop_watch().map(|watcher| watcher.waker),
-            };
-            let Some(waker) = next else {
-                return false;
-            };
-            batch.push(waker);
-        }
-        !self.waiting.is_empty() || !self.watching.is_empty()
+    /// Take every watch out of its table, to let go of after the lock. For the end of a lease: no
+    /// room remains then (each is a hold), so no slot of a watch is set aside or taken after it.
+    fn let_go_of_watches(&mut self) -> Vec<Watcher> {
+        self.watch_slots = Slots::NONE;
+        core::mem::take(&mut self.watching)
     }
 }
 
@@ -520,24 +493,18 @@ impl TimeBase {
     /// first. The wakers run with no lock of the time base held: a woken task may poll at once on
     /// another thread.
     fn wake_due(&self, lease: u64) {
-        self.wake(Wakes::Due(self.now_ns(lease)));
+        self.wake(self.now_ns(lease));
     }
 
-    /// Take what `wakes` names from the tables a batch at a time, and wake each batch with no lock
-    /// of the time base held. One body for the word and the retirement, which differ only in what
-    /// they take.
+    /// Wake every watch, and every wait whose time has come by `now`, which leaves its table, a
+    /// batch at a time, each batch with no lock of the time base held. One body for the word and
+    /// the retirement, which wakes at the end of time.
     #[inline(never)]
-    fn wake(&self, wakes: Wakes) {
+    fn wake(&self, now: u64) {
         let mut after = None;
         let mut batch = WakeBatch::new();
         loop {
-            let more = {
-                let mut sleepers = locked(&self.sleepers);
-                match wakes {
-                    Wakes::Due(now) => sleepers.take_due(now, &mut after, &mut batch),
-                    Wakes::All => sleepers.take_all(&mut batch),
-                }
-            };
+            let more = locked(&self.sleepers).take_due(now, &mut after, &mut batch);
             batch.wake_all();
             if !more {
                 return;
@@ -604,7 +571,9 @@ impl TimeBase {
             installed.program.take()
         };
         drop(program);
-        self.wake(Wakes::All);
+        self.wake(u64::MAX);
+        let watching = locked(&self.sleepers).let_go_of_watches();
+        drop(watching);
     }
 }
 
@@ -1109,6 +1078,37 @@ mod tests {
             kept_wakes.0.load(Ordering::SeqCst),
             1,
             "the last hold's going woke the watch"
+        );
+    }
+
+    /// The end of a lease wakes each watch once more and lets go of it, and the next lease's room
+    /// has every slot it sets aside, whatever watch of a room the last one left. A base of the
+    /// test's own, so no other test's hold takes it from the pool. Turned red by a retirement that
+    /// keeps the watches (their wakers held) or leaves their slots taken.
+    #[test]
+    fn the_end_of_a_lease_lets_go_of_its_watches_and_their_slots() {
+        let base: &'static TimeBase = Box::leak(Box::new(TimeBase::new()));
+        let first = base.install(Box::new(SetTime(Arc::new(AtomicU64::new(0)))));
+        let (woken, waker) = wakes();
+        {
+            let mut sleepers = locked(&base.sleepers);
+            sleepers.set_aside(0, 1).expect("the heap gives the slot");
+            let placed = sleepers.place_watch_in_room(waker.clone());
+            assert!(placed.is_some(), "CONTROL: the room's slot");
+            // The room goes while its watch stays, as a watch that outlives its room does.
+            sleepers.give_back(0, 1);
+        }
+        base.retire();
+        assert_eq!(woken.0.load(Ordering::SeqCst), 1, "the end woke the watch");
+        assert_eq!(Arc::strong_count(&woken), 2, "the end let go of the watch");
+
+        let second = base.install(Box::new(SetTime(Arc::new(AtomicU64::new(0)))));
+        assert_ne!(first, second);
+        let mut sleepers = locked(&base.sleepers);
+        sleepers.set_aside(0, 1).expect("the heap gives the slot");
+        assert!(
+            sleepers.place_watch_in_room(waker.clone()).is_some(),
+            "the next lease's room has its slot"
         );
     }
 
