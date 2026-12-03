@@ -22,7 +22,7 @@ use wz_session_core::limit_binding::Quota;
 use wz_session_core::locality::Locality;
 use wz_session_core::query_mode::ConsolidationMode;
 use wz_session_core::query_options::QueryOptions;
-use wz_session_core::query_sink::{QueryView, ReplyOut};
+use wz_session_core::query_sink::{QueryRef, ReplyOut};
 use wz_session_core::reply_sink::{ReplyKind, ReplyView};
 use wz_session_core::sample::SourceInfo;
 
@@ -44,7 +44,7 @@ fn declare(
     engine: &Engine,
     keyexpr: &str,
     origin: Locality,
-    answer: impl Fn(&dyn QueryHolder, &dyn QueryView, &mut dyn ReplyOut) + Send + Sync + 'static,
+    answer: impl Fn(&dyn QueryHolder, &QueryRef<'_>, &mut dyn ReplyOut) + Send + Sync + 'static,
 ) -> EntityRow {
     engine
         .declare_entity_on_wire(
@@ -69,7 +69,7 @@ fn answering(
     payload: &'static [u8],
 ) -> EntityRow {
     declare(engine, keyexpr, origin, move |_, query, out| {
-        out.send(AnswerParts::keyed(query.keyexpr(), payload))
+        out.send(AnswerParts::keyed(query.keyexpr, payload))
             .expect("a reply on the query's own key");
     })
 }
@@ -150,7 +150,7 @@ fn an_own_answer_is_handed_inside_its_reply_and_a_held_one_at_the_end() {
         "demo/lq/**",
         Locality::Any,
         move |_, query, out| {
-            out.send(AnswerParts::keyed(query.keyexpr(), b"own"))
+            out.send(AnswerParts::keyed(query.keyexpr, b"own"))
                 .expect("a reply on the query's own key");
             seen.lock().unwrap().push(count.load(Ordering::SeqCst));
         },
@@ -474,12 +474,10 @@ fn a_get_made_inside_a_queryables_own_callback_reaches_it_there_at_once() {
         "demo/lq/**",
         Locality::Any,
         move |_, query, out| {
-            log.lock()
-                .unwrap()
-                .push(format!("enter {}", query.keyexpr()));
-            out.send(AnswerParts::keyed(query.keyexpr(), b"own"))
+            log.lock().unwrap().push(format!("enter {}", query.keyexpr));
+            out.send(AnswerParts::keyed(query.keyexpr, b"own"))
                 .expect("a reply on the query's own key");
-            if query.keyexpr() == "demo/lq/outer" {
+            if query.keyexpr == "demo/lq/outer" {
                 if let Some(engine) = session.upgrade() {
                     let (issued, leg) = ask(
                         &engine,
@@ -496,9 +494,7 @@ fn a_get_made_inside_a_queryables_own_callback_reaches_it_there_at_once() {
                     *into.lock().unwrap() = Some((issued, reached, leg));
                 }
             }
-            log.lock()
-                .unwrap()
-                .push(format!("exit {}", query.keyexpr()));
+            log.lock().unwrap().push(format!("exit {}", query.keyexpr));
         },
     );
 
@@ -646,10 +642,10 @@ fn a_queryable_of_the_session_reads_what_its_own_get_carries() {
     let into = shown.clone();
     declare(&engine, "demo/lq/**", Locality::Any, move |_, query, _| {
         into.lock().unwrap().push((
-            query.parameters().map(<[u8]>::to_vec),
-            query.payload().map(<[u8]>::to_vec),
-            query.attachment().map(<[u8]>::to_vec),
-            query.encoding().is_some(),
+            query.parameters.map(<[u8]>::to_vec),
+            query.payload.map(<[u8]>::to_vec),
+            query.attachment.map(<[u8]>::to_vec),
+            query.encoding.is_some(),
         ));
     });
     let carrying = get_for(Locality::SessionLocal)
@@ -700,7 +696,7 @@ fn a_queryable_that_undeclares_itself_inside_an_own_get_is_let_go_of_before_the_
         let own = own.clone();
         move |_, query, out| {
             let _held = &guard;
-            out.send(AnswerParts::keyed(query.keyexpr(), b"v"))
+            out.send(AnswerParts::keyed(query.keyexpr, b"v"))
                 .expect("a reply on the query's own key");
             let id = own.lock().unwrap().take();
             if let (Some(id), Some(engine)) = (id, session.upgrade()) {

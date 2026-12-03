@@ -1,20 +1,20 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! A reply and a query as one record each: every field a borrow of where it lies or a value read
-//! off it, read as a field rather than asked through a view.
+//! A reply as one record: every field a borrow of where it lies or a value read off it, read as
+//! a field rather than asked through a view.
 //!
 //! zenoh-pico hands its callbacks one struct per value, by pointer
 //! (`vendor/zenoh-pico/include/zenoh-pico/net/reply.h` @ `typedef struct _z_reply_data_t {`,
 //! `vendor/zenoh-pico/include/zenoh-pico/net/query.h` @ `typedef struct _z_query_t {`); each view
 //! trait of this crate answers the same fields through a body per implementor and accessor. A
 //! record is `Copy`, so it has no drop glue, and the borrow checker bounds it to the call it is
-//! lent for. [`crate::sink::SampleRef`] is the sample's.
+//! lent for. [`crate::sink::SampleRef`] is the sample's and [`crate::query_sink::QueryRef`] the
+//! query's.
 //!
-//! [`ReplyRef::of`] and [`QueryRef::of`] read a record off any view, so a reader can take the
-//! record before its producer builds one (`docs/design/s11-value-records.md`, section 8).
+//! [`ReplyRef::of`] reads a record off any view, so a reader can take the record before its
+//! producer builds one (`docs/design/s11-value-records.md`, section 8).
 
-use crate::query_sink::QueryView;
 use crate::reply_sink::{ReplyKind, ReplyView};
 use crate::reply_stage::TimestampParts;
 use crate::wire_id::RequestId;
@@ -100,71 +100,11 @@ impl<'a> ReplyRef<'a> {
     }
 }
 
-/// A query a queryable is handed, as one value: zenoh-pico's `_z_query_t`.
-#[derive(Clone, Copy)]
-pub struct QueryRef<'a> {
-    /// The id of the request, what every reply to the query echoes.
-    pub rid: RequestId,
-    /// The key the query asks, resolved.
-    pub keyexpr: &'a str,
-    /// The parameters, the query string after the key.
-    pub parameters: Option<&'a [u8]>,
-    /// The value the querier attached.
-    pub payload: Option<&'a [u8]>,
-    /// The encoding of `payload`, as its packed id and its schema's bytes.
-    pub encoding: Option<(u32, Option<&'a [u8]>)>,
-    /// The attachment.
-    pub attachment: Option<&'a [u8]>,
-    /// The source the querier claims, `(zid, eid, sn)`.
-    pub source_info: Option<&'a crate::sample::SourceInfo>,
-    /// The quality of service the query arrived with, what every reply to it starts from.
-    pub qos: crate::sample::QosLevel,
-    /// Whether the query was asked by this session, so a reply goes back to it and not onto a
-    /// link: zenoh-pico's `_is_local`.
-    pub is_local: bool,
-    /// The zid the key of the link the query arrived on proved, when it proved one.
-    pub requester: Option<[u8; 16]>,
-    /// The storage `payload` lies in, when a keeper may take a share of it instead of a copy.
-    #[cfg(feature = "alloc")]
-    pub payload_shared: Option<&'a crate::link::RxBytes>,
-    /// The storage `attachment` lies in, as `payload_shared`.
-    #[cfg(feature = "alloc")]
-    pub attachment_shared: Option<&'a crate::link::RxBytes>,
-    /// The timestamp stack the query carried.
-    #[cfg(feature = "pubsub-ts-stack")]
-    pub ts_stack: Option<&'a crate::ts_stack::TsStack>,
-}
-
-impl<'a> QueryRef<'a> {
-    /// What `view` hands, read once.
-    pub fn of(view: &'a dyn QueryView) -> Self {
-        Self {
-            rid: view.rid(),
-            keyexpr: view.keyexpr(),
-            parameters: view.parameters(),
-            payload: view.payload(),
-            encoding: view.encoding_parts(),
-            attachment: view.attachment(),
-            source_info: view.source_info(),
-            qos: view.qos(),
-            is_local: view.is_local(),
-            requester: view.requester(),
-            #[cfg(feature = "alloc")]
-            payload_shared: view.payload_shared(),
-            #[cfg(feature = "alloc")]
-            attachment_shared: view.attachment_shared(),
-            #[cfg(feature = "pubsub-ts-stack")]
-            ts_stack: view.ts_stack(),
-        }
-    }
-}
-
 #[cfg(all(test, feature = "alloc"))]
 mod tests {
     use super::*;
-    use crate::query_sink::{BorrowedQuery, ProvenQuery};
     use crate::reply_sink::BorrowedReply;
-    use crate::sample::{EncodingHint, QosLevel, SourceInfo, TimestampHint};
+    use crate::sample::{QosLevel, SourceInfo, TimestampHint};
 
     /// A reply view with every accessor answered, each with its own value, its timestamp held as
     /// parts or only as the owned hint.
@@ -345,61 +285,5 @@ mod tests {
             }
             other => panic!("an Err is kept as an Err, not {other:?}"),
         }
-    }
-
-    fn query<'a>(source: &'a SourceInfo, encoding: Option<&'a EncodingHint>) -> BorrowedQuery<'a> {
-        BorrowedQuery {
-            keyexpr: "demo/query",
-            parameters: Some(&b"p=1"[..]),
-            attachment: Some(&b"att"[..]),
-            source_info: Some(source),
-            payload: Some(&b"val"[..]),
-            encoding,
-            rid: 23,
-            is_local: true,
-            qos: QosLevel::from_raw(0x05),
-        }
-    }
-
-    /// The record of a query holds every field its view hands, the encoding as parts of the hint
-    /// the view holds. Turned red by a field `QueryRef::of` drops.
-    #[test]
-    fn a_query_record_holds_every_field_its_view_hands() {
-        let source = SourceInfo::new(&[0x61], 2, 8);
-        let hint = EncodingHint {
-            packed_id: 7,
-            schema: Some(b"s".to_vec()),
-        };
-        let view = query(&source, Some(&hint));
-        let query = QueryRef::of(&view);
-        assert_eq!((query.rid, query.keyexpr), (23, "demo/query"));
-        assert_eq!(query.parameters, Some(&b"p=1"[..]));
-        assert_eq!(query.payload, Some(&b"val"[..]));
-        assert_eq!(query.encoding, Some((7, Some(&b"s"[..]))));
-        assert_eq!(query.attachment, Some(&b"att"[..]));
-        assert_eq!(query.source_info, Some(&source));
-        assert_eq!(query.qos, QosLevel::from_raw(0x05));
-        assert!(query.is_local);
-        assert!(query.requester.is_none());
-        assert!(query.payload_shared.is_none());
-        assert!(query.attachment_shared.is_none());
-    }
-
-    /// A query as its link stands hands the zid the link proved and the encoding where the
-    /// dispatcher read it, over the inner view's. Turned red by a record that reads the inner
-    /// view past the proven one.
-    #[test]
-    fn a_proven_querys_record_holds_its_requester_and_its_encodings_parts() {
-        let source = SourceInfo::new(&[0x61], 2, 8);
-        let inner = query(&source, None);
-        let proven = ProvenQuery {
-            inner: &inner,
-            peer: Some([0x33; 16]),
-            encoding: Some((11, Some(&b"laid"[..]))),
-        };
-        let query = QueryRef::of(&proven);
-        assert_eq!(query.requester, Some([0x33; 16]));
-        assert_eq!(query.encoding, Some((11, Some(&b"laid"[..]))));
-        assert_eq!(query.keyexpr, "demo/query");
     }
 }

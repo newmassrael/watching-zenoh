@@ -171,7 +171,7 @@ fn host_admin_space(session: &WeakSession, whatami: WhatAmI) {
         admin_queryable_key, answer_admin_query, answer_router_admin_query, AdminAnswerCtx,
         AdminAnswerOutcome, AdminDeclaration, AdminEntityKind, AdminPlugin, AdminRouterCtx,
     };
-    use wz_session_core::query_sink::{QueryView, ReplyOut};
+    use wz_session_core::query_sink::{QueryRef, ReplyOut};
 
     let views = session.admin_views();
     let zid_hex = session.zid().to_string();
@@ -180,7 +180,7 @@ fn host_admin_space(session: &WeakSession, whatami: WhatAmI) {
     let key = admin_queryable_key(&zid_hex, whatami);
     let config = session.config_notifier();
     let version = env!("CARGO_PKG_VERSION").to_owned();
-    let handler = move |view: &dyn QueryView, out: &mut dyn ReplyOut| {
+    let handler = move |view: &QueryRef<'_>, out: &mut dyn ReplyOut| {
         let (read, config_json, metadata_json) = {
             let config = config.lock();
             (
@@ -240,7 +240,7 @@ fn host_admin_space(session: &WeakSession, whatami: WhatAmI) {
         {
             tracing::error!(
                 "{}",
-                wz_runtime_tokio::adminspace::denied_read_diagnostic(view.keyexpr())
+                wz_runtime_tokio::adminspace::denied_read_diagnostic(view.keyexpr)
             );
         }
         if !is_router {

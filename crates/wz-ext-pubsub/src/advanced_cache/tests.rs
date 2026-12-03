@@ -1,5 +1,5 @@
 use super::*;
-use wz_session_core::query_sink::{AnswerParts, BorrowedQuery, ErrParts, ReplyError};
+use wz_session_core::query_sink::{AnswerParts, ErrParts, QueryRef, ReplyError};
 use wz_session_core::reply_stage::ReplyStage;
 
 /// A recorded source identity `(zid_prefix, eid, sn)`, or `None` when the
@@ -84,17 +84,11 @@ impl ReplyOut for Rec {
 }
 
 /// A query on `demo/k` carrying `params`.
-fn query(params: Option<&'static [u8]>) -> BorrowedQuery<'static> {
-    BorrowedQuery {
-        keyexpr: "demo/k",
+fn query(params: Option<&'static [u8]>) -> QueryRef<'static> {
+    QueryRef {
         parameters: params,
-        attachment: None,
-        source_info: None,
-        payload: None,
-        encoding: None,
-        rid: 0,
         is_local: true,
-        qos: QosLevel::DEFAULT,
+        ..QueryRef::new(0, "demo/k", QosLevel::DEFAULT)
     }
 }
 
@@ -696,16 +690,9 @@ fn the_cache_replies_on_its_own_qos_not_the_querys() {
         ));
     }
 
-    let view = BorrowedQuery {
-        keyexpr: "demo/k",
-        parameters: None,
-        attachment: None,
-        source_info: None,
-        payload: None,
-        encoding: None,
-        rid: 7,
+    let view = QueryRef {
         is_local: true,
-        qos: asked,
+        ..QueryRef::new(7, "demo/k", asked)
     };
 
     let mut replies = ReplyStage::new();

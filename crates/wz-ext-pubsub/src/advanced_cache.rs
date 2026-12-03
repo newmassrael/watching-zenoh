@@ -53,7 +53,7 @@ use wz_session_core::query_sink::AnswerParts;
 
 use wz_session_core::publish_options::PublishError;
 use wz_session_core::qos::{CongestionControl, Priority};
-use wz_session_core::query_sink::{QueryView, ReplyMeta, ReplyOut};
+use wz_session_core::query_sink::{QueryRef, ReplyMeta, ReplyOut};
 use wz_session_core::sample::{
     EncodingHint, EncodingRef, QosLevel, SampleKind, SourceInfo, TimestampHint,
 };
@@ -670,7 +670,7 @@ impl CacheStore {
     pub fn query_handler(
         &self,
         now: impl Fn() -> u64 + Send + Sync + 'static,
-    ) -> impl Fn(&dyn QueryView, &mut dyn ReplyOut) + Send + Sync + 'static {
+    ) -> impl Fn(&QueryRef<'_>, &mut dyn ReplyOut) + Send + Sync + 'static {
         self.query_handler_reading(now, wz_session_core::time_range::core_float)
     }
 
@@ -683,10 +683,10 @@ impl CacheStore {
         &self,
         now: impl Fn() -> u64 + Send + Sync + 'static,
         read: wz_session_core::time_range::FloatRead,
-    ) -> impl Fn(&dyn QueryView, &mut dyn ReplyOut) + Send + Sync + 'static {
+    ) -> impl Fn(&QueryRef<'_>, &mut dyn ReplyOut) + Send + Sync + 'static {
         let samples = Arc::clone(&self.samples);
         let replies_config = self.replies_config;
-        move |view: &dyn QueryView, out: &mut dyn ReplyOut| {
+        move |view: &QueryRef<'_>, out: &mut dyn ReplyOut| {
             let now_ntp64 = now();
             samples.with_held(&mut |held| {
                 answer_from_ring(
@@ -896,7 +896,7 @@ impl CacheRows {
     pub fn answer<F: TimeFilter>(
         &self,
         span: &mut [u8],
-        view: &dyn QueryView,
+        view: &QueryRef<'_>,
         out: &mut dyn ReplyOut,
         now_ntp64: u64,
         filter: &F,
@@ -929,13 +929,13 @@ impl CacheRows {
 /// concrete keyexpr + timestamp).
 fn answer_from_ring<R: HeldSamples + ?Sized, F: TimeFilter>(
     ring: &R,
-    view: &dyn QueryView,
+    view: &QueryRef<'_>,
     out: &mut dyn ReplyOut,
     now_ntp64: u64,
     replies_config: RepliesConfig,
     filter: &F,
 ) {
-    let params = cache_params(view.parameters());
+    let params = cache_params(view.parameters);
     let sn_range = params.sn.map(parse_sn_range);
     // Read as upstream reads it, a `u32`: a cap past one caps no ring's samples, as no cap does.
     let max = params

@@ -345,7 +345,7 @@ fn a_liveliness_subscribers_callback_is_dropped_once_on_each_end() {
 #[test]
 fn a_queryables_callback_is_dropped_once_on_each_end() {
     use wz_capi_port::{QueryHolder, QueryableSink};
-    use wz_session_core::query_sink::{QueryView, ReplyOut};
+    use wz_session_core::query_sink::{QueryRef, ReplyOut};
 
     let limits = lowered(|l| l.select_max_queryables(Quota::at_most(1)));
     let router = Router::start(CatchAll::None);
@@ -353,7 +353,7 @@ fn a_queryables_callback_is_dropped_once_on_each_end() {
     let sink = |counts: &Counts| -> QueryableSink {
         let guard = Dropped(counts.callbacks_dropped.clone());
         QueryableSink::shared(
-            move |_query: &dyn QueryView, _out: &mut dyn ReplyOut, _holder: &dyn QueryHolder| {
+            move |_query: &QueryRef<'_>, _out: &mut dyn ReplyOut, _holder: &dyn QueryHolder| {
                 let _held = &guard;
             },
         )
@@ -407,7 +407,7 @@ fn a_queryables_callback_is_dropped_once_on_each_end() {
 fn a_queryable_undeclared_while_a_query_owes_it_a_call_is_let_go_of_after_it() {
     use std::sync::Mutex;
     use wz_capi_port::{EntityRow, QueryHolder, QueryableSink};
-    use wz_session_core::query_sink::{QueryView, ReplyOut};
+    use wz_session_core::query_sink::{QueryRef, ReplyOut};
 
     let router = Router::start(CatchAll::None);
     let engine = open(&router);
@@ -423,7 +423,7 @@ fn a_queryable_undeclared_while_a_query_owes_it_a_call_is_let_go_of_after_it() {
         let undeclaring = engine.clone();
         let guard = Dropped(dropped);
         QueryableSink::shared(
-            move |query: &dyn QueryView, out: &mut dyn ReplyOut, _holder: &dyn QueryHolder| {
+            move |query: &QueryRef<'_>, out: &mut dyn ReplyOut, _holder: &dyn QueryHolder| {
                 let _held = &guard;
                 called.fetch_add(1, Ordering::SeqCst);
                 let both = ids.lock().unwrap().take();
@@ -431,7 +431,7 @@ fn a_queryable_undeclared_while_a_query_owes_it_a_call_is_let_go_of_after_it() {
                     undeclaring.undeclare_entity(both[1 - me]);
                 }
                 out.send(wz_session_core::query_sink::AnswerParts::keyed(
-                    query.keyexpr(),
+                    query.keyexpr,
                     b"one",
                 ))
                 .expect("a reply on the query's own key");

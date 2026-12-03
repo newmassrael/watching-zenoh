@@ -1411,7 +1411,7 @@ mod asked {
     };
     use wz_session_core::locality::Locality;
     use wz_session_core::query_options::QueryOptions;
-    use wz_session_core::query_sink::{QueryView, ReplyOut};
+    use wz_session_core::query_sink::{QueryRef, ReplyOut};
     use wz_session_core::reply_sink::{ReplyKind, ReplyView};
 
     use super::{
@@ -1478,11 +1478,11 @@ mod asked {
                     complete: false,
                     allowed_origin: Locality::Remote,
                     sink: QueryableSink::shared(
-                        move |query: &dyn QueryView,
+                        move |query: &QueryRef<'_>,
                               out: &mut dyn ReplyOut,
                               _holder: &dyn QueryHolder| {
                             out.send(wz_session_core::query_sink::AnswerParts::keyed(
-                                query.keyexpr(),
+                                query.keyexpr,
                                 payload,
                             ))
                             .expect("a reply on the query's own key");
@@ -1656,7 +1656,7 @@ mod asked {
                     complete: false,
                     allowed_origin: Locality::Remote,
                     sink: QueryableSink::shared(
-                        move |query: &dyn QueryView,
+                        move |query: &QueryRef<'_>,
                               _out: &mut dyn ReplyOut,
                               holder: &dyn QueryHolder| {
                             *slot.lock().unwrap() =

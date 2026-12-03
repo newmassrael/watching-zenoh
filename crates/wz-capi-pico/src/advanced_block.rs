@@ -38,7 +38,7 @@ use wz_ext_pubsub::advanced_publisher::{
 };
 use wz_node_time::node_clock::NodeHlc;
 use wz_session_core::publish_options::{PublishError, PublishOptions};
-use wz_session_core::query_sink::{QueryView, ReplyOut};
+use wz_session_core::query_sink::{QueryRef, ReplyOut};
 use wz_session_core::reliability::Reliability;
 use wz_session_core::sample::{EncodingRef, SampleKind, SourceInfo, TimestampHint};
 
@@ -415,7 +415,7 @@ unsafe fn declare_cache_queryable(
         time_number,
     );
     let sink = QueryableSink::shared(
-        move |query: &dyn QueryView, out: &mut dyn ReplyOut, _face: &dyn QueryHolder| {
+        move |query: &QueryRef<'_>, out: &mut dyn ReplyOut, _face: &dyn QueryHolder| {
             answer(query, out)
         },
     );
@@ -432,7 +432,7 @@ unsafe fn declare_cache_queryable(
 #[cfg(not(feature = "engine-tokio"))]
 unsafe fn answer_cache(
     context: *mut c_void,
-    view: &dyn QueryView,
+    view: &QueryRef<'_>,
     out: &mut dyn ReplyOut,
     _holder: &dyn wz_capi_port::QueryHolder,
 ) {

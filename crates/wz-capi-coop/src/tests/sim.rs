@@ -3929,7 +3929,7 @@ fn a_stand_in_asks_a_query_and_hears_its_reply_and_final() {
                 allowed_origin: Locality::Remote,
                 sink: wz_capi_port::QueryableSink::shared(move |query, out, _| {
                     out.send(wz_session_core::query_sink::AnswerParts::keyed(
-                        query.keyexpr(),
+                        query.keyexpr,
                         b"one",
                     ))
                     .expect("a reply on the query's own key");

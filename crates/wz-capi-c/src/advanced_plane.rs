@@ -121,7 +121,7 @@ impl CPlane {
         // going out on the query's own.
         let answer = store.query_handler(wz_runtime_tokio::timestamp_source::wall_clock_ntp64);
         let sink = QueryableSink::shared(
-            move |query: &dyn wz_runtime_tokio::query_sink::QueryView,
+            move |query: &wz_runtime_tokio::query_sink::QueryRef<'_>,
                   out: &mut dyn wz_runtime_tokio::query_sink::ReplyOut,
                   _face: &dyn QueryHolder| { answer(query, out) },
         );

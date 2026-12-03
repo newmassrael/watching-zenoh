@@ -72,7 +72,7 @@ use wz_runtime_tokio::session_open::{
 };
 use wz_runtime_tokio_test_support::fixture_session_init_params;
 use wz_session_core::locator::parse_any_locator;
-use wz_session_core::query_sink::{QueryView, ReplyOut};
+use wz_session_core::query_sink::{QueryRef, ReplyOut};
 use wz_session_core::reply_sink::ReplyView;
 use wz_session_core::session_timeouts::SessionTimeouts;
 
@@ -149,7 +149,7 @@ async fn query_reaches_remote_queryable_and_reply_returns() {
         .declare_queryable(
             KEYEXPR,
             QueryableOptions::default(), // Locality::Any — fires on the remote query
-            |_view: &dyn QueryView, out: &mut dyn ReplyOut| {
+            |_view: &QueryRef<'_>, out: &mut dyn ReplyOut| {
                 let _ = out.send(wz_session_core::query_sink::AnswerParts::put(REPLY_PAYLOAD));
             },
         )
@@ -294,12 +294,12 @@ async fn a_query_value_and_attachment_reach_the_handler_as_ranges_of_the_frame()
         .declare_queryable(
             KEYEXPR,
             QueryableOptions::default(),
-            move |view: &dyn QueryView, out: &mut dyn ReplyOut| {
+            move |view: &QueryRef<'_>, out: &mut dyn ReplyOut| {
                 sink.lock().unwrap().push(Handled {
-                    payload: view.payload().map(<[u8]>::to_vec),
-                    attachment: view.attachment().map(<[u8]>::to_vec),
-                    payload_lent: view.payload_shared().map(|s| s.is_shared()),
-                    attachment_lent: view.attachment_shared().map(|s| s.is_shared()),
+                    payload: view.payload.map(<[u8]>::to_vec),
+                    attachment: view.attachment.map(<[u8]>::to_vec),
+                    payload_lent: view.payload_shared.map(|s| s.is_shared()),
+                    attachment_lent: view.attachment_shared.map(|s| s.is_shared()),
                 });
                 let _ = out.send(wz_session_core::query_sink::AnswerParts::put(REPLY_PAYLOAD));
             },

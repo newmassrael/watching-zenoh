@@ -472,7 +472,7 @@ impl RouterKeys {
 #[cfg(feature = "engine-tokio")]
 pub(crate) type AdminQueryHandler = Arc<
     dyn Fn(
-            &dyn wz_session_core::query_sink::QueryView,
+            &wz_session_core::query_sink::QueryRef<'_>,
             &mut dyn wz_session_core::query_sink::ReplyOut,
         ) + Send
         + Sync,
@@ -1078,23 +1078,21 @@ impl Engine {
     fn host_admin_queryable(&self, key: &str, handler: AdminQueryHandler) {
         use wz_capi_port::{QueryHolder, QueryableSink};
         use wz_runtime_tokio::adminspace::ADMIN_QUERYABLE_COMPLETE;
-        use wz_session_core::query_sink::{QueryView, ReplyOut};
+        use wz_session_core::query_sink::{QueryRef, ReplyOut};
 
         match self {
             Engine::Router(router) => {
                 router.node.forwarder().register_local_queryable(
                     key,
                     ADMIN_QUERYABLE_COMPLETE,
-                    Box::new(move |view: &dyn QueryView, out: &mut dyn ReplyOut| {
-                        handler(view, out)
-                    }),
+                    Box::new(move |view: &QueryRef<'_>, out: &mut dyn ReplyOut| handler(view, out)),
                 );
             }
             Engine::Tokio(state) => {
                 // One callback, answering through the handler: the answer is made inside the
                 // call, so the face's own query is never kept.
                 let sink = QueryableSink::shared(
-                    move |view: &dyn QueryView,
+                    move |view: &QueryRef<'_>,
                           out: &mut dyn ReplyOut,
                           _holder: &dyn QueryHolder| { handler(view, out) },
                 );
@@ -1401,7 +1399,7 @@ impl Engine {
                     complete,
                     tokio_engine::engine_locality(origin),
                     Box::new(
-                        move |query: &dyn wz_session_core::query_sink::QueryView,
+                        move |query: &wz_session_core::query_sink::QueryRef<'_>,
                               out: &mut dyn wz_session_core::query_sink::ReplyOut| {
                             sink.call(query, out, &holder);
                         },
@@ -2042,7 +2040,7 @@ mod tokio_engine {
         runtime::{
             locality::Locality as EngineLocality,
             qos::{CongestionControl as EngineCongestion, Priority as EnginePriority},
-            query_sink::{QueryView, ReplyMeta, ReplyOut},
+            query_sink::{QueryRef, ReplyMeta, ReplyOut},
             reply_sink::{ReplyKind, ReplyView},
             sample::{EncodingHint, QosLevel, SampleKind as EngineSampleKind, TimestampHint},
             session::{InterestForm, PublishOptions, QueryOptions},
@@ -2054,10 +2052,7 @@ mod tokio_engine {
         EntityRow, HeldQueryId, MatchingSink, QueryHolder, QueryableSink, Refusal, ReplyCallback,
         SessionEngine, SharedLivelinessFn, SubscriberSink,
     };
-    use wz_session_core::{
-        sink::SampleRef,
-        value_records::{QueryRef, ReplyRef},
-    };
+    use wz_session_core::{sink::SampleRef, value_records::ReplyRef};
     use zenoh_config::{wrappers::ZenohId, ExpandedConfig, ModeDependent};
     use zenoh_protocol::{
         core::{CongestionControl, EndPoints, ExprId, Parameters, WhatAmI},
@@ -3120,13 +3115,13 @@ mod tokio_engine {
             promotion,
         });
         QueryableSink::shared(
-            move |view: &dyn QueryView, _out: &mut dyn ReplyOut, holder: &dyn QueryHolder| {
+            move |view: &QueryRef<'_>, _out: &mut dyn ReplyOut, holder: &dyn QueryHolder| {
                 // A closed session keeps nothing, and a reply on it would send nothing.
                 let kept = match holder.keep_query(view) {
                     Ok(kept) => kept.map(|id| KeptQuery {
                         engine: delivery.engine.clone(),
                         id,
-                        key: view.keyexpr().into(),
+                        key: view.keyexpr.into(),
                     }),
                     Err(Refusal::Closed) => None,
                     Err(refusal) => {
@@ -3184,7 +3179,7 @@ mod tokio_engine {
     /// session keeps, which answers nothing), its large replies copied into shared memory as
     /// `promotion` says.
     fn query_of(
-        view: &dyn QueryView,
+        query: &QueryRef<'_>,
         kept: Option<KeptQuery>,
         zid: ZenohId,
         eid: Id,
@@ -3193,7 +3188,6 @@ mod tokio_engine {
             ReplyPromotion,
         >,
     ) -> ZResult<Query> {
-        let query = QueryRef::of(view);
         // A reply to a query of the session itself crosses no link, and nothing is copied for it.
         #[cfg(all(feature = "unstable", feature = "shared-memory"))]
         let promotion = promotion.filter(|_| !query.is_local);
@@ -3205,7 +3199,7 @@ mod tokio_engine {
                 .unwrap_or_default(),
         );
         let value =
-            value_of_query(&query).map(|payload| (payload, encoding_of_parts(query.encoding)));
+            value_of_query(query).map(|payload| (payload, encoding_of_parts(query.encoding)));
         let attachment = query.attachment.map(|bytes| ZBytes::from(bytes.to_vec()));
         // The stack the query arrives with: what the nodes it crossed recorded on it, and what
         // this node records on receiving it (its routing first, when the query came in over a

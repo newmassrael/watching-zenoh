@@ -185,7 +185,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             // Pinned in the table's order, and taken in it.
             let mut drained = false;
             while let Some(call) = calls.take() {
-                query.hand(|view| self.run_queryable(&call, view, generation));
+                self.run_queryable(&call, &query.record(), generation);
                 #[cfg(test)]
                 self.takes.pinned_queries.fetch_add(1, Ordering::Relaxed);
                 drained |= call.end();

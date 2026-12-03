@@ -47,7 +47,7 @@ use wz_session_core::network_message::NetworkMessage;
 use wz_session_core::observer::ApplicationLayerObserver;
 use wz_session_core::publish_options::PublishOptions;
 #[cfg(feature = "query")]
-use wz_session_core::query_sink::{BoxedQuerySink, QueryView, ReplyOut};
+use wz_session_core::query_sink::{BoxedQuerySink, QueryRef, ReplyOut};
 use wz_session_core::reliability::Reliability;
 use wz_session_core::session_init_params::{
     KeepAliveConf, LinkRxConf, SessionInitParams, SessionZid, TxQueueConf,
@@ -1228,8 +1228,8 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             Locality::Any,
                             false,
                             BoxedQuerySink::new(
-                                move |query: &dyn QueryView, out: &mut dyn ReplyOut| {
-                                    let _ = out.send(AnswerParts::keyed(query.keyexpr(), value));
+                                move |query: &QueryRef<'_>, out: &mut dyn ReplyOut| {
+                                    let _ = out.send(AnswerParts::keyed(query.keyexpr, value));
                                 },
                             ),
                         )
@@ -1248,9 +1248,9 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             Locality::Any,
                             false,
                             BoxedQuerySink::new(
-                                move |query: &dyn QueryView, out: &mut dyn ReplyOut| {
+                                move |query: &QueryRef<'_>, out: &mut dyn ReplyOut| {
                                     let _ = out.send(AnswerParts::keyed_stamped(
-                                        query.keyexpr(),
+                                        query.keyexpr,
                                         value,
                                         None,
                                         (&stamp).into(),
@@ -1272,7 +1272,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             Locality::Any,
                             false,
                             BoxedQuerySink::new(
-                                move |_query: &dyn QueryView, out: &mut dyn ReplyOut| {
+                                move |_query: &QueryRef<'_>, out: &mut dyn ReplyOut| {
                                     for answered in keys {
                                         let _ = out.send(AnswerParts::keyed(answered, value));
                                     }
@@ -1345,9 +1345,9 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             Locality::Any,
                             false,
                             BoxedQuerySink::new(
-                                move |query: &dyn QueryView, out: &mut dyn ReplyOut| {
+                                move |query: &QueryRef<'_>, out: &mut dyn ReplyOut| {
                                     asked.lock().unwrap().selectors.push(
-                                        String::from_utf8_lossy(query.parameters().unwrap_or(&[]))
+                                        String::from_utf8_lossy(query.parameters.unwrap_or(&[]))
                                             .into_owned(),
                                     );
                                     cache(query, out);

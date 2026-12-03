@@ -69,7 +69,7 @@ use wz_capi_pico::{
 };
 
 use wz_capi_core::runtime::observer::ApplicationLayerObserver;
-use wz_capi_core::runtime::query_sink::{QueryView, ReplyOut};
+use wz_capi_core::runtime::query_sink::{QueryRef, ReplyOut};
 use wz_capi_core::runtime::runtime_impl::TokioTime;
 use wz_capi_core::runtime::session::{QueryableOptions, TokioSession};
 use wz_capi_core::runtime::session_glue::{
@@ -387,9 +387,9 @@ fn native_peer(endpoint: String, behaviour: PeerBehaviour, ready_tx: mpsc::Sende
             .declare_queryable(
                 KEYEXPR.to_owned(),
                 QueryableOptions::new().with_complete(true),
-                move |view: &dyn QueryView, out: &mut dyn ReplyOut| {
+                move |view: &QueryRef<'_>, out: &mut dyn ReplyOut| {
                     out.send(wz_capi_core::runtime::query_sink::AnswerParts::keyed(
-                        view.keyexpr(),
+                        view.keyexpr,
                         &reply_bytes,
                     ))
                     .unwrap();

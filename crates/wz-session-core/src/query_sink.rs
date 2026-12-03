@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! Query-dispatch seam (`QueryView` inbound accessor contract +
-//! `ReplyOut` outbound emit contract + `QuerySink` trait + the
-//! `alloc`-only `BoxedQuerySink` closure adapter) for the
-//! application-layer queryable registry.
+//! Query-dispatch seam: the inbound query as one record ([`QueryRef`]), the answer out
+//! ([`ReplyOut`]), the [`QuerySink`] trait a queryable registry dispatches through and the
+//! `alloc`-only [`BoxedQuerySink`] closure adapter.
 //!
 //! Model B (statechart-event) callback architecture, the
 //! request/response sibling of the one-way data-plane [`crate::sink`]
@@ -24,260 +23,106 @@
 //!   no heap. wz ships only the traits + the AP adapter; the no-heap sink
 //!   is the consumer's (generated or hand-written) type.
 //!
-//! **Two narrow contracts (DIP + ISP), not the wire-codec types.**
-//! Unlike the data-plane sink, a queryable handler also *emits*: it reads
-//! the inbound query through [`QueryView`] and writes zero or more
-//! replies back through the injected [`ReplyOut`] output contract (the
-//! §3-a "hard case" — the HAL-injection output side, §4.10 trampoline
-//! precedent). Both are passed by borrowed trait object
-//! (`&dyn QueryView`, `&mut dyn ReplyOut`) so dispatch stays heap-free
-//! and copy-free and the handler depends on the two contracts rather
-//! than on `wz_codecs::query::Query` / the alloc-bound
-//! `crate::query::QueryResponder`. On the wire-dispatch path the reply
-//! accumulator `crate::query::QueryResponder` `impl`s [`ReplyOut`]
-//! directly and the dispatch builds a [`BorrowedQuery`] for the inbound
-//! [`QueryView`], so no intermediate wrapper sits on the seam.
+//! **A record in, a contract out.** A queryable handler reads the inbound query as a
+//! [`QueryRef`], one `Copy` record of borrowed fields as zenoh-pico hands `_z_query_t`, and
+//! writes zero or more replies through the injected [`ReplyOut`]. The record is lent for the
+//! call (`&QueryRef<'_>`), so dispatch stays heap-free and copy-free; every producer of a query
+//! (the wire dispatch, a session's own get, a held query, a C door) builds the record, and no
+//! handler depends on `wz_codecs::query::Query` or the reply stage.
 //!
 //! **The typed form.** The queryable registry calls its sinks through
-//! [`QuerySinkOf`], which names the view and the output as the types the
-//! dispatch holds them in. A registry of one closed sink type (the
-//! fixed-memory profile's) then calls it with no vtable between them, and an
-//! image links only the output methods its sink calls. Every [`QuerySink`] is
-//! a [`QuerySinkOf`] for any view and output, handed them as the two trait
-//! objects above, so a boxed closure is dispatched by the same registry and
-//! sees the same contract.
+//! [`QuerySinkOf`], which names the output as the type the dispatch holds it in. A registry of
+//! one closed sink type (the fixed-memory profile's) then calls it with no vtable between them,
+//! and an image links only the output methods its sink calls. Every [`QuerySink`] is a
+//! [`QuerySinkOf`] for any output, handed it as the trait object above, so a boxed closure is
+//! dispatched by the same registry and sees the same contract.
 
 #[cfg(feature = "alloc")]
 use alloc::boxed::Box;
 
-/// Read-only accessor contract for an inbound query handed to a
-/// [`QuerySink`]. The query side of the delivery currency (passed as
-/// `&dyn QueryView`); a contract rather than a new data representation,
-/// so the dispatch's [`BorrowedQuery`] and any borrowed link-runtime
-/// query each `impl` it instead of being re-projected into a third
-/// struct (DIP + ISP).
+/// A query a queryable is handed, as one value: zenoh-pico's `_z_query_t`
+/// (`vendor/zenoh-pico/include/zenoh-pico/net/query.h` @ `typedef struct _z_query_t {`).
 ///
-/// Six of the eight accessors are unconditional plain types; `source_info`
-/// and `encoding` are `alloc`-only because their return types live in the
-/// `alloc`-gated `sample` module. The returns borrow from the dispatcher's
-/// per-callback stack frame; a handler that retains the data past the call
-/// must copy it explicitly. (R311y316: this paragraph read "All four
-/// accessors are unconditional plain types" — written when the trait had
-/// four, and left stale through the four that followed.)
-///
-/// **Feature relationship, stated once for all five projection-gated
-/// accessors** ([`Self::parameters`], [`Self::attachment`],
-/// [`Self::source_info`], [`Self::payload`], `Self::encoding`): each
-/// atom's feature gates the DISPATCHER's projection — `extract_query_`
-/// `{attachment, source_info, value}` for the four ext-chain values, and the
-/// `parameters_view` slice for [`Self::parameters`], which is a top-level
-/// `Query` codec field beside `extensions` rather than an ext. No atom
-/// feature gates the accessor itself (`source_info` / `encoding` are gated,
-/// but on `alloc` — type availability, not the atom). So on the
-/// wire-dispatch path a build without the feature never surfaces that ext or
-/// field to a handler, while an impl handed a value by its own caller (a
-/// literal [`BorrowedQuery`], a link-runtime query) returns what it was
-/// handed. The feature gates the projection, not what the contract can
-/// express — the emit-side mirror of the hedge [`ReplyOut`]'s notes carry
-/// ("or a sink that does not carry it"). Per-accessor docs below therefore
-/// describe the VALUE and leave the gate to this paragraph.
-pub trait QueryView {
-    /// Resolved keyexpr literal (peer DECLARE table lookup already
-    /// applied). Always non-empty — an un-resolvable keyexpr drops the
-    /// dispatch before the handler is reached.
-    fn keyexpr(&self) -> &str;
-    /// Raw parameters bytes (URL-style query string). `None` when the
-    /// inbound query carries no parameters segment.
-    fn parameters(&self) -> Option<&[u8]>;
-    /// Attachment payload extracted from the Query ext-chain. `None` when
-    /// no attachment ext is present.
-    fn attachment(&self) -> Option<&[u8]>;
-    /// Source-info record extracted from the Query ext-chain (querier
-    /// identity: zid / eid / sn). `None` when no source-info ext is
-    /// present. Default impl returns `None`
-    /// so `QueryView` impls that predate this accessor stay valid.
-    /// Present with the session machinery (`storage-profile`: the `SourceInfo`
-    /// type lives in the `sample` module that machinery brings, and it is a plain
-    /// record with no heap); mirrors `SampleView`'s metadata accessors.
-    #[cfg(feature = "storage-profile")]
-    fn source_info(&self) -> Option<&crate::sample::SourceInfo> {
-        None
-    }
-    /// Value payload extracted from the Query body VALUE ext (id 0x03 — the
-    /// querier's attached value, zenoh-pico `z_query_payload`). `None` when no
-    /// value ext is present. Default impl returns
-    /// `None` so `QueryView` impls that predate this accessor stay valid.
-    /// Pairs with `Self::encoding` (the value's content type).
-    fn payload(&self) -> Option<&[u8]> {
-        None
-    }
-    /// The value as the shareable type the view holds it in, when it holds one (R3061): a
-    /// query whose value arrived as a chunk of shared memory, or that this session sent
-    /// itself as one, answers with the page the chunk lies on, so a queryable that keeps
-    /// the query takes a second reference to it and one that asks whether the value is
-    /// shared memory gets an answer. [`Self::payload`] reads the same bytes.
-    ///
-    /// Defaults to `None`: a view over loose borrowed bytes has nothing to share, and the
-    /// value is copied wherever it is kept, as it always was. Mirrors
-    /// [`SampleView::payload_shared`](crate::sink::SampleView::payload_shared).
-    ///
-    /// A value that arrived in a frame the link lent is answered too: it is the range of
-    /// that frame, not a chunk of shared memory, so a caller that needs to know whether it
-    /// is shared MEMORY asks the bytes (`RxBytes::is_shared_memory`).
-    #[cfg(feature = "alloc")]
-    fn payload_shared(&self) -> Option<&crate::link::RxBytes> {
-        None
-    }
-    /// The attachment as the shareable type the view holds it in, when it holds one: a query
-    /// that arrived in a frame the link lent answers with the range of that frame, so a
-    /// queryable that keeps the query takes a second reference to the storage instead of
-    /// copying the bytes out. [`Self::attachment`] reads the same bytes. The twin of
-    /// [`Self::payload_shared`] and of
-    /// [`SampleView::attachment_shared`](crate::sink::SampleView::attachment_shared);
-    /// defaults to `None` for a view over loose borrowed bytes.
-    #[cfg(feature = "alloc")]
-    fn attachment_shared(&self) -> Option<&crate::link::RxBytes> {
-        None
-    }
-    /// Value encoding extracted from the Query body VALUE ext (id 0x03),
-    /// describing [`Self::payload`]'s content type (zenoh-pico
-    /// `z_query_encoding`). `None` when no value ext is present.
-    /// Default `None`. `alloc`-only (the `EncodingHint`
-    /// type lives in the `alloc`-gated `sample` module); mirrors
-    /// [`Self::source_info`].
-    #[cfg(feature = "alloc")]
-    fn encoding(&self) -> Option<&crate::sample::EncodingHint> {
-        None
-    }
-    /// `Self::encoding` as its parts, the packed id and the schema's bytes, read where they lie
-    /// when the view read them in the frame the query came in: a holder that keeps the query
-    /// past the call may read the schema there rather than copy it. The provided answer reads
-    /// them off `Self::encoding`'s hint, which a holder copies.
-    fn encoding_parts(&self) -> Option<(u32, Option<&[u8]>)> {
-        #[cfg(feature = "alloc")]
-        {
-            self.encoding()
-                .map(|hint| (hint.packed_id, hint.schema.as_deref()))
-        }
-        #[cfg(not(feature = "alloc"))]
-        {
-            None
-        }
-    }
-    /// Request id from the outer `Request.rid` envelope (correlation key
-    /// for the matching reply chain).
-    fn rid(&self) -> crate::wire_id::RequestId;
-    /// R311li — `true` when the query originated in-process (the
-    /// requester is this same session's `query` loopback branch), so a
-    /// reply must route back into the local reply registry rather than
-    /// onto the wire. Mirrors zenoh-pico's `_z_query_t._is_local`.
-    /// Default `false` (wire origin) so `QueryView` impls that predate
-    /// this accessor stay valid.
-    fn is_local(&self) -> bool {
-        false
-    }
-    /// The timestamp stack the query carried (extension `0x7` of its Request, or the stack of a
-    /// session-local query), if it was instrumented: what the nodes it crossed recorded on it.
-    /// Defaults to `None`.
-    #[cfg(feature = "pubsub-ts-stack")]
-    fn ts_stack(&self) -> Option<&crate::ts_stack::TsStack> {
-        None
-    }
-    /// R2594 — the QoS the query arrived with: the `ext_qos` of its Request,
-    /// or the requester's options for a local query. `QosLevel::DEFAULT` when
-    /// the Request carried none.
-    ///
-    /// It is what every reply to this query starts from. Upstream's reply
-    /// builders read `query.inner.qos`
-    /// (`zenoh/src/api/builders/reply.rs` @ `qos: query.inner.qos.into(),`),
-    /// so a runtime that rebuilds a responder away from the dispatcher reads it
-    /// back here.
-    ///
-    /// NO default body, unlike the optional accessors above. Those return
-    /// `None` meaning "absent", which is a true answer for an impl that never
-    /// sees the ext. A default QoS is not "absent": it is a specific value
-    /// that marks a reply droppable, so an impl that inherited it would give
-    /// a wrong answer silently. Present with the session machinery
-    /// (`storage-profile`), where `QosLevel` lives.
-    #[cfg(feature = "storage-profile")]
-    fn qos(&self) -> crate::sample::QosLevel;
-    /// The zid the key of the link this query arrived on PROVED, when the link proved one
-    /// (decision D12 of `docs/session-lifecycle-intent.md`): the commander a lifecycle verb
-    /// asked in band is judged by. `None` when the link proved no zid (a link nothing protects, a
-    /// one-way channel, a query from this very node), and that is the whole of what `None`
-    /// says: the zid the sender CLAIMS is [`Self::source_info`]'s and proves nothing.
-    ///
-    /// Defaults to `None`, the safe direction: a view that does not say who is asking has not
-    /// shown that anybody is.
-    fn requester(&self) -> Option<[u8; 16]> {
-        None
-    }
-}
-
-/// A query as the link it arrived on stands (decision D12): every accessor is `inner`'s, and
-/// [`QueryView::requester`] answers `peer` when the link's key proved a zid, `inner`'s own answer
-/// when it proved none. It is the one view the queryable registry hands its sinks, whatever the
-/// dispatcher built, so a sink typed by its view ([`QuerySinkOf`]) is typed by this. A separate
-/// type and not a field of [`BorrowedQuery`] for the reason `SharedQuery` is one: that struct is
-/// built as a literal in a dozen places that have no link to ask.
-pub struct ProvenQuery<'a> {
-    /// The query as the dispatcher built it.
-    pub inner: &'a dyn QueryView,
-    /// The zid the link's key proved, or `None` when it proved none.
-    pub peer: Option<[u8; 16]>,
-    /// The value's encoding as its parts, where the dispatcher read them in the frame the query
-    /// came in ([`QueryView::encoding_parts`]); `None` hands the inner view's.
+/// Every field borrows from the producer's frame for the call; a handler that keeps a piece past
+/// the call copies it, or takes a reference to the storage `payload_shared` and
+/// `attachment_shared` name. The value, the attachment, the parameters and the source info are
+/// what the dispatcher projected under their atoms' features: a build without one never fills
+/// that field on the wire path, while a producer that holds a value by its own caller's hand
+/// fills what it holds.
+#[derive(Clone, Copy)]
+pub struct QueryRef<'a> {
+    /// The id of the request, what every reply to the query echoes.
+    pub rid: crate::wire_id::RequestId,
+    /// The key the query asks, resolved (never empty: a key that cannot be resolved drops the
+    /// dispatch before a handler is reached).
+    pub keyexpr: &'a str,
+    /// The parameters, the query string after the key.
+    pub parameters: Option<&'a [u8]>,
+    /// The value the querier attached (the Request's value extension, zenoh-pico
+    /// `z_query_payload`).
+    pub payload: Option<&'a [u8]>,
+    /// The encoding of `payload`, as its packed id and its schema's bytes, read where they lie.
     pub encoding: Option<(u32, Option<&'a [u8]>)>,
+    /// The attachment.
+    pub attachment: Option<&'a [u8]>,
+    /// The source the querier claims, `(zid, eid, sn)`; it proves nothing (see `requester`).
+    #[cfg(feature = "storage-profile")]
+    pub source_info: Option<&'a crate::sample::SourceInfo>,
+    /// The quality of service the query arrived with (its Request's `ext_qos`, or the
+    /// requester's options for a local query): what every reply to it starts from, as
+    /// upstream's reply builders read `query.inner.qos`
+    /// (`zenoh/src/api/builders/reply.rs` @ `qos: query.inner.qos.into(),`).
+    #[cfg(feature = "storage-profile")]
+    pub qos: crate::sample::QosLevel,
+    /// Whether this session asked the query, so a reply goes back to it and not onto a link:
+    /// zenoh-pico's `_is_local`.
+    pub is_local: bool,
+    /// The zid the key of the link the query arrived on proved, when it proved one (decision
+    /// D12 of `docs/session-lifecycle-intent.md`): the commander a lifecycle verb asked in band
+    /// is judged by. `None` says only that no link key proved a zid.
+    pub requester: Option<[u8; 16]>,
+    /// The storage `payload` lies in, when a keeper may take a second reference to it instead of
+    /// a copy: a chunk of shared memory, or the range of a frame the link lent (a caller that
+    /// needs to know which asks `RxBytes::is_shared_memory`).
+    #[cfg(feature = "alloc")]
+    pub payload_shared: Option<&'a crate::link::RxBytes>,
+    /// The storage `attachment` lies in, as `payload_shared`.
+    #[cfg(feature = "alloc")]
+    pub attachment_shared: Option<&'a crate::link::RxBytes>,
+    /// The timestamp stack the query carried (its Request's extension `0x7`, or the stack of a
+    /// session-local query), when it was instrumented.
+    #[cfg(feature = "pubsub-ts-stack")]
+    pub ts_stack: Option<&'a crate::ts_stack::TsStack>,
 }
 
-impl QueryView for ProvenQuery<'_> {
-    fn keyexpr(&self) -> &str {
-        self.inner.keyexpr()
-    }
-    fn parameters(&self) -> Option<&[u8]> {
-        self.inner.parameters()
-    }
-    fn attachment(&self) -> Option<&[u8]> {
-        self.inner.attachment()
-    }
-    #[cfg(feature = "storage-profile")]
-    fn source_info(&self) -> Option<&crate::sample::SourceInfo> {
-        self.inner.source_info()
-    }
-    fn payload(&self) -> Option<&[u8]> {
-        self.inner.payload()
-    }
-    #[cfg(feature = "alloc")]
-    fn payload_shared(&self) -> Option<&crate::link::RxBytes> {
-        self.inner.payload_shared()
-    }
-    #[cfg(feature = "alloc")]
-    fn attachment_shared(&self) -> Option<&crate::link::RxBytes> {
-        self.inner.attachment_shared()
-    }
-    #[cfg(feature = "alloc")]
-    fn encoding(&self) -> Option<&crate::sample::EncodingHint> {
-        self.inner.encoding()
-    }
-    fn encoding_parts(&self) -> Option<(u32, Option<&[u8]>)> {
-        self.encoding.or_else(|| self.inner.encoding_parts())
-    }
-    fn rid(&self) -> crate::wire_id::RequestId {
-        self.inner.rid()
-    }
-    fn is_local(&self) -> bool {
-        self.inner.is_local()
-    }
-    #[cfg(feature = "pubsub-ts-stack")]
-    fn ts_stack(&self) -> Option<&crate::ts_stack::TsStack> {
-        self.inner.ts_stack()
-    }
-    #[cfg(feature = "storage-profile")]
-    fn qos(&self) -> crate::sample::QosLevel {
-        self.inner.qos()
-    }
-    fn requester(&self) -> Option<[u8; 16]> {
-        self.peer.or_else(|| self.inner.requester())
+#[cfg(feature = "storage-profile")]
+impl<'a> QueryRef<'a> {
+    /// The query `rid` under `keyexpr`, arrived at `qos`, carrying nothing else: no value,
+    /// parameters, attachment or source, asked over a link that proved nobody. The QoS is named
+    /// because none is a safe default: `QosLevel::DEFAULT` marks a reply droppable.
+    pub const fn new(
+        rid: crate::wire_id::RequestId,
+        keyexpr: &'a str,
+        qos: crate::sample::QosLevel,
+    ) -> Self {
+        Self {
+            rid,
+            keyexpr,
+            parameters: None,
+            payload: None,
+            encoding: None,
+            attachment: None,
+            source_info: None,
+            qos,
+            is_local: false,
+            requester: None,
+            #[cfg(feature = "alloc")]
+            payload_shared: None,
+            #[cfg(feature = "alloc")]
+            attachment_shared: None,
+            #[cfg(feature = "pubsub-ts-stack")]
+            ts_stack: None,
+        }
     }
 }
 
@@ -325,7 +170,7 @@ pub struct ReplyMeta<'a> {
     /// therefore ignores it rather than pretending to carry it.
     pub attachment: Option<&'a [u8]>,
     /// R2596 — a PER-REPLY QoS, which OVERRIDES the query's own
-    /// ([`QueryView::qos`], what R2594 made every reply inherit). `None` keeps
+    /// ([`QueryRef::qos`], what R2594 made every reply inherit). `None` keeps
     /// the inheritance, so a caller that names nothing is byte-unchanged.
     ///
     /// It exists because inheriting is not always right: an advanced cache
@@ -771,176 +616,32 @@ pub trait ReplyOut {
 /// docs](self) for the AP (`BoxedQuerySink`) vs MCU (consumer-supplied
 /// closed `enum`) backing contract.
 pub trait QuerySink {
-    /// Handle one matched inbound query. Read the query through `query`
-    /// and emit any replies through `out`; both are borrowed for the
-    /// duration of the call only.
-    fn handle(&mut self, query: &dyn QueryView, out: &mut dyn ReplyOut);
+    /// Handle one matched inbound query. Read the query's fields and emit any replies through
+    /// `out`; both are borrowed for the duration of the call only.
+    fn handle(&mut self, query: &QueryRef<'_>, out: &mut dyn ReplyOut);
 }
 
-/// [`QuerySink`] with the view and the output named as the types the dispatch holds them in,
-/// `V` and `O`, instead of as trait objects (see the module docs, "The typed form"). The
-/// queryable registry dispatches through this; a sink that implements it for its registry's view
-/// and responder is called with no vtable, and nothing of `O` it does not call is linked.
-pub trait QuerySinkOf<V: QueryView + ?Sized, O: ReplyOut + ?Sized> {
+/// [`QuerySink`] with the output named as the type the dispatch holds it in, `O`, instead of as
+/// a trait object (see the module docs, "The typed form"). The queryable registry dispatches
+/// through this; a sink that implements it for its registry's responder is called with no
+/// vtable, and nothing of `O` it does not call is linked.
+pub trait QuerySinkOf<O: ReplyOut + ?Sized> {
     /// Handle one matched inbound query, as [`QuerySink::handle`] does.
-    fn handle_typed(&mut self, query: &V, out: &mut O);
+    fn handle_typed(&mut self, query: &QueryRef<'_>, out: &mut O);
 }
 
-/// Every [`QuerySink`] takes any view and output, as the trait objects its contract names: the
-/// one bridge between the typed dispatch and a sink of the heap profile.
-impl<V: QueryView, O: ReplyOut, S: QuerySink + ?Sized> QuerySinkOf<V, O> for S {
-    fn handle_typed(&mut self, query: &V, out: &mut O) {
+/// Every [`QuerySink`] takes any output, as the trait object its contract names: the one bridge
+/// between the typed dispatch and a sink of the heap profile.
+impl<O: ReplyOut, S: QuerySink + ?Sized> QuerySinkOf<O> for S {
+    fn handle_typed(&mut self, query: &QueryRef<'_>, out: &mut O) {
         self.handle(query, out);
     }
 }
 
-/// A [`QueryView`] over loose borrowed fields — the canonical impl for a
-/// query not backed by an owned projection (a local / loopback
-/// synthesised query, and the seam's own tests). One `QueryView` impl
-/// among several; not the delivery currency itself (that is
-/// `&dyn QueryView`).
-pub struct BorrowedQuery<'a> {
-    /// Resolved keyexpr literal.
-    pub keyexpr: &'a str,
-    /// Raw parameters bytes (URL-style query string), if any.
-    pub parameters: Option<&'a [u8]>,
-    /// Attachment payload, if any.
-    pub attachment: Option<&'a [u8]>,
-    /// Source-info record (querier identity), if any. Borrowed — the
-    /// dispatcher decodes the ext once into a local that outlives the
-    /// per-queryable fan and lends it, matching the other fields' borrow
-    /// shape (no per-match clone). Present with the session machinery
-    /// (`storage-profile`), where the `SourceInfo` type lives.
-    #[cfg(feature = "storage-profile")]
-    pub source_info: Option<&'a crate::sample::SourceInfo>,
-    /// Value payload (Query body VALUE ext id 0x03 — the querier's attached
-    /// value), if any. Borrowed — the dispatcher decodes the ext once into a
-    /// local that outlives the per-queryable fan and lends the payload slice,
-    /// matching the attachment / source_info borrow shape.
-    pub payload: Option<&'a [u8]>,
-    /// Value encoding (the VALUE ext's content type, describing
-    /// [`Self::payload`]). Owned by the same dispatcher local, lent here.
-    /// `alloc`-only — the `EncodingHint` type lives in the `alloc`-gated
-    /// `sample` module (mirrors `source_info`).
-    #[cfg(feature = "alloc")]
-    pub encoding: Option<&'a crate::sample::EncodingHint>,
-    /// Request id (correlation key).
-    pub rid: crate::wire_id::RequestId,
-    /// R311li — in-process loopback origin marker (see
-    /// [`QueryView::is_local`]). `false` for wire dispatch.
-    pub is_local: bool,
-    /// R2594 — the query's QoS (see [`QueryView::qos`]). The dispatcher reads
-    /// it off the Request envelope once per query and hands every matched
-    /// queryable the same value.
-    #[cfg(feature = "storage-profile")]
-    pub qos: crate::sample::QosLevel,
-}
-
-impl QueryView for BorrowedQuery<'_> {
-    fn keyexpr(&self) -> &str {
-        self.keyexpr
-    }
-    fn parameters(&self) -> Option<&[u8]> {
-        self.parameters
-    }
-    fn attachment(&self) -> Option<&[u8]> {
-        self.attachment
-    }
-    #[cfg(feature = "storage-profile")]
-    fn source_info(&self) -> Option<&crate::sample::SourceInfo> {
-        self.source_info
-    }
-    fn payload(&self) -> Option<&[u8]> {
-        self.payload
-    }
-    #[cfg(feature = "alloc")]
-    fn encoding(&self) -> Option<&crate::sample::EncodingHint> {
-        self.encoding
-    }
-    fn rid(&self) -> crate::wire_id::RequestId {
-        self.rid
-    }
-    fn is_local(&self) -> bool {
-        self.is_local
-    }
-    #[cfg(feature = "storage-profile")]
-    fn qos(&self) -> crate::sample::QosLevel {
-        self.qos
-    }
-}
-
-/// A [`BorrowedQuery`] whose value and attachment are held as shareable
-/// [`RxBytes`](crate::link::RxBytes) (R3061; the attachment joined the value when the
-/// receive path stopped copying it): every accessor is `base`'s, and
-/// [`QueryView::payload_shared`] and [`QueryView::attachment_shared`] answer with the two.
-/// Either may be absent: a query can arrive with a value and no attachment, or the reverse.
-///
-/// A separate type and not fields on [`BorrowedQuery`] because that struct is built as a
-/// literal in a dozen places that have nothing to share, and a field would make each of
-/// them say so. `base.payload` must read the SAME bytes as `value`, and `base.attachment`
-/// the same as `attachment`; the dispatcher that builds this lends `as_slice()` of each.
-#[cfg(feature = "alloc")]
-pub struct SharedQuery<'a> {
-    /// The query, whose `payload` is `value`'s bytes and `attachment` is `attachment`'s.
-    pub base: BorrowedQuery<'a>,
-    /// The value, shareable, when the view holds it so.
-    pub value: Option<&'a crate::link::RxBytes>,
-    /// The attachment, shareable, when the view holds it so.
-    pub attachment: Option<&'a crate::link::RxBytes>,
-    /// The timestamp stack the query carried, when it is instrumented.
-    #[cfg(feature = "pubsub-ts-stack")]
-    pub ts_stack: Option<&'a crate::ts_stack::TsStack>,
-}
-
-#[cfg(feature = "alloc")]
-impl QueryView for SharedQuery<'_> {
-    fn keyexpr(&self) -> &str {
-        self.base.keyexpr()
-    }
-    fn parameters(&self) -> Option<&[u8]> {
-        self.base.parameters()
-    }
-    fn attachment(&self) -> Option<&[u8]> {
-        self.base.attachment()
-    }
-    fn source_info(&self) -> Option<&crate::sample::SourceInfo> {
-        self.base.source_info()
-    }
-    fn payload(&self) -> Option<&[u8]> {
-        self.base.payload()
-    }
-    fn payload_shared(&self) -> Option<&crate::link::RxBytes> {
-        self.value
-    }
-    fn attachment_shared(&self) -> Option<&crate::link::RxBytes> {
-        self.attachment
-    }
-    fn encoding(&self) -> Option<&crate::sample::EncodingHint> {
-        self.base.encoding()
-    }
-    fn encoding_parts(&self) -> Option<(u32, Option<&[u8]>)> {
-        self.base.encoding_parts()
-    }
-    fn rid(&self) -> crate::wire_id::RequestId {
-        self.base.rid()
-    }
-    fn is_local(&self) -> bool {
-        self.base.is_local()
-    }
-    #[cfg(feature = "pubsub-ts-stack")]
-    fn ts_stack(&self) -> Option<&crate::ts_stack::TsStack> {
-        self.ts_stack
-    }
-    fn qos(&self) -> crate::sample::QosLevel {
-        self.base.qos()
-    }
-}
-
 /// Heap handler type backing [`BoxedQuerySink`]. Factored to a `type` per
-/// `clippy::type_complexity` — the two nested trait-object arguments push
-/// the inline `Box<dyn FnMut(...)>` over the complexity threshold.
+/// `clippy::type_complexity`.
 #[cfg(feature = "alloc")]
-type BoxedQueryFn = Box<dyn FnMut(&dyn QueryView, &mut dyn ReplyOut) + Send + 'static>;
+type BoxedQueryFn = Box<dyn FnMut(&QueryRef<'_>, &mut dyn ReplyOut) + Send + 'static>;
 
 /// The closed query sink of a node with no allocator: a function and the state it
 /// works on, stored inline, the twin of [`crate::sink::FnSink`] for a queryable. The
@@ -948,18 +649,18 @@ type BoxedQueryFn = Box<dyn FnMut(&dyn QueryView, &mut dyn ReplyOut) + Send + 's
 /// heap.
 pub struct FnQuerySink<S> {
     state: S,
-    call: fn(&mut S, &dyn QueryView, &mut dyn ReplyOut),
+    call: fn(&mut S, &QueryRef<'_>, &mut dyn ReplyOut),
 }
 
 impl<S> FnQuerySink<S> {
     /// A sink that calls `call` with `state` and each matched query.
-    pub const fn new(state: S, call: fn(&mut S, &dyn QueryView, &mut dyn ReplyOut)) -> Self {
+    pub const fn new(state: S, call: fn(&mut S, &QueryRef<'_>, &mut dyn ReplyOut)) -> Self {
         Self { state, call }
     }
 }
 
 impl<S> QuerySink for FnQuerySink<S> {
-    fn handle(&mut self, query: &dyn QueryView, out: &mut dyn ReplyOut) {
+    fn handle(&mut self, query: &QueryRef<'_>, out: &mut dyn ReplyOut) {
         (self.call)(&mut self.state, query, out);
     }
 }
@@ -977,7 +678,7 @@ pub struct BoxedQuerySink {
 #[cfg(feature = "alloc")]
 impl BoxedQuerySink {
     /// Wrap a capturing handler as a heap-stored query sink.
-    pub fn new(handler: impl FnMut(&dyn QueryView, &mut dyn ReplyOut) + Send + 'static) -> Self {
+    pub fn new(handler: impl FnMut(&QueryRef<'_>, &mut dyn ReplyOut) + Send + 'static) -> Self {
         Self {
             inner: Box::new(handler),
         }
@@ -986,7 +687,7 @@ impl BoxedQuerySink {
 
 #[cfg(feature = "alloc")]
 impl QuerySink for BoxedQuerySink {
-    fn handle(&mut self, query: &dyn QueryView, out: &mut dyn ReplyOut) {
+    fn handle(&mut self, query: &QueryRef<'_>, out: &mut dyn ReplyOut) {
         (self.inner)(query, out)
     }
 }
@@ -1049,9 +750,9 @@ mod tests {
     }
 
     // A no-heap concrete query sink: the shape an MCU consumer `enum`
-    // variant takes. Reads the inbound query through `QueryView` and
-    // emits through `ReplyOut` with no `Box`, so it compiles + runs on
-    // both the `alloc` and no-`alloc` profiles.
+    // variant takes. Reads the inbound query's fields and emits through
+    // `ReplyOut` with no `Box`, so it compiles + runs on both the
+    // `alloc` and no-`alloc` profiles.
     #[derive(Default)]
     struct EchoQuerySink {
         calls: u32,
@@ -1061,12 +762,41 @@ mod tests {
     }
 
     impl QuerySink for EchoQuerySink {
-        fn handle(&mut self, query: &dyn QueryView, out: &mut dyn ReplyOut) {
+        fn handle(&mut self, query: &QueryRef<'_>, out: &mut dyn ReplyOut) {
             self.calls += 1;
-            self.last_key_len = query.keyexpr().len();
-            self.last_rid = query.rid();
-            self.last_param_len = query.parameters().map(|p| p.len());
+            self.last_key_len = query.keyexpr.len();
+            self.last_rid = query.rid;
+            self.last_param_len = query.parameters.map(|p| p.len());
             let _ = out.send(AnswerParts::put(b"ok"));
+        }
+    }
+
+    /// The record of a query `rid` under `keyexpr` with `parameters`, written field by field so
+    /// that every profile builds it, the one without the session machinery too.
+    fn asked<'a>(
+        rid: crate::wire_id::RequestId,
+        keyexpr: &'a str,
+        parameters: Option<&'a [u8]>,
+    ) -> QueryRef<'a> {
+        QueryRef {
+            rid,
+            keyexpr,
+            parameters,
+            payload: None,
+            encoding: None,
+            attachment: None,
+            #[cfg(feature = "storage-profile")]
+            source_info: None,
+            #[cfg(feature = "storage-profile")]
+            qos: crate::sample::QosLevel::DEFAULT,
+            is_local: false,
+            requester: None,
+            #[cfg(feature = "alloc")]
+            payload_shared: None,
+            #[cfg(feature = "alloc")]
+            attachment_shared: None,
+            #[cfg(feature = "pubsub-ts-stack")]
+            ts_stack: None,
         }
     }
 
@@ -1074,23 +804,7 @@ mod tests {
     fn concrete_query_sink_reads_view_and_emits_through_reply_out() {
         let mut sink = EchoQuerySink::default();
         let mut out = CountingReplyOut::default();
-        sink.handle(
-            &BorrowedQuery {
-                keyexpr: "robot/**",
-                parameters: Some(b"p=1"),
-                attachment: None,
-                #[cfg(feature = "storage-profile")]
-                source_info: None,
-                payload: None,
-                #[cfg(feature = "alloc")]
-                encoding: None,
-                rid: 42,
-                is_local: false,
-                #[cfg(feature = "storage-profile")]
-                qos: crate::sample::QosLevel::DEFAULT,
-            },
-            &mut out,
-        );
+        sink.handle(&asked(42, "robot/**", Some(b"p=1")), &mut out);
         assert_eq!(sink.calls, 1);
         assert_eq!(sink.last_key_len, 8);
         assert_eq!(sink.last_rid, 42);
@@ -1099,108 +813,22 @@ mod tests {
         assert_eq!(out.last_len, 2);
     }
 
-    /// Decision D12: a view says nobody asks unless it was handed over as asked by a zid the
-    /// link proved, and the proof changes nothing else the sink reads of the query.
-    #[test]
-    fn a_query_is_asked_by_nobody_unless_the_links_key_proved_a_zid() {
-        type Seen = Option<(Option<[u8; 16]>, crate::wire_id::RequestId, usize)>;
-        struct Who([Seen; 2], usize);
-        impl QuerySink for Who {
-            fn handle(&mut self, query: &dyn QueryView, _out: &mut dyn ReplyOut) {
-                self.0[self.1] = Some((query.requester(), query.rid(), query.keyexpr().len()));
-                self.1 += 1;
-            }
-        }
-        let view = BorrowedQuery {
-            keyexpr: "robot/**",
-            parameters: None,
-            attachment: None,
-            #[cfg(feature = "storage-profile")]
-            source_info: None,
-            payload: None,
-            #[cfg(feature = "alloc")]
-            encoding: None,
-            rid: 7,
-            is_local: false,
-            #[cfg(feature = "storage-profile")]
-            qos: crate::sample::QosLevel::DEFAULT,
-        };
-        let mut sink = Who([None; 2], 0);
-        let mut out = CountingReplyOut::default();
-        sink.handle(
-            &ProvenQuery {
-                inner: &view,
-                peer: None,
-                encoding: None,
-            },
-            &mut out,
-        );
-        sink.handle(
-            &ProvenQuery {
-                inner: &view,
-                peer: Some([0x2f; 16]),
-                encoding: None,
-            },
-            &mut out,
-        );
-        assert_eq!(
-            sink.0,
-            [Some((None, 7, 8)), Some((Some([0x2f; 16]), 7, 8))],
-            "the proof is the one thing the view gains"
-        );
-        assert_eq!(
-            view.requester(),
-            None,
-            "a view that says nothing shows nobody"
-        );
-        let proven = ProvenQuery {
-            inner: &view,
-            peer: Some([0x3c; 16]),
-            encoding: None,
-        };
-        assert_eq!(
-            ProvenQuery {
-                inner: &proven,
-                peer: None,
-                encoding: None,
-            }
-            .requester(),
-            Some([0x3c; 16]),
-            "a link that proved nothing leaves the view's own answer standing"
-        );
-    }
-
-    /// The typed call reaches a sink typed by the view and the output with them as they are, and
-    /// a sink of the two trait objects through the same call: the one shape the registry calls
-    /// both profiles' sinks by.
+    /// The typed call reaches a sink typed by the output with it as it is, and a sink of the trait
+    /// object through the same call: the one shape the registry calls both profiles' sinks by.
     #[test]
     fn a_typed_call_reaches_a_typed_sink_and_a_trait_object_sink_alike() {
         struct Typed {
             key_len: usize,
             rid: crate::wire_id::RequestId,
         }
-        impl<'q> QuerySinkOf<BorrowedQuery<'q>, CountingReplyOut> for Typed {
-            fn handle_typed(&mut self, query: &BorrowedQuery<'q>, out: &mut CountingReplyOut) {
-                // The fields themselves, which only a sink handed the concrete view can read.
+        impl QuerySinkOf<CountingReplyOut> for Typed {
+            fn handle_typed(&mut self, query: &QueryRef<'_>, out: &mut CountingReplyOut) {
                 self.key_len = query.keyexpr.len();
                 self.rid = query.rid;
                 let _ = out.send(AnswerParts::put(b"typed"));
             }
         }
-        let view = BorrowedQuery {
-            keyexpr: "robot/arm",
-            parameters: None,
-            attachment: None,
-            #[cfg(feature = "storage-profile")]
-            source_info: None,
-            payload: None,
-            #[cfg(feature = "alloc")]
-            encoding: None,
-            rid: 9,
-            is_local: false,
-            #[cfg(feature = "storage-profile")]
-            qos: crate::sample::QosLevel::DEFAULT,
-        };
+        let view = asked(9, "robot/arm", None);
         let mut out = CountingReplyOut::default();
 
         let mut typed = Typed { key_len: 0, rid: 0 };
@@ -1424,37 +1052,17 @@ mod tests {
 
         let seen: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
         let seen_cb = Arc::clone(&seen);
-        let mut sink = BoxedQuerySink::new(move |q: &dyn QueryView, out: &mut dyn ReplyOut| {
-            seen_cb.lock().unwrap().push(q.keyexpr().to_string());
+        let mut sink = BoxedQuerySink::new(move |q: &QueryRef<'_>, out: &mut dyn ReplyOut| {
+            seen_cb.lock().unwrap().push(q.keyexpr.to_string());
             let _ = out.send(AnswerParts::put(b"r"));
         });
 
         let mut out = CountingReplyOut::default();
+        sink.handle(&asked(1, "a/b", None), &mut out);
         sink.handle(
-            &BorrowedQuery {
-                keyexpr: "a/b",
-                parameters: None,
-                attachment: None,
-                source_info: None,
-                payload: None,
-                encoding: None,
-                rid: 1,
-                is_local: false,
-                qos: crate::sample::QosLevel::DEFAULT,
-            },
-            &mut out,
-        );
-        sink.handle(
-            &BorrowedQuery {
-                keyexpr: "c/d",
-                parameters: Some(b"x=2"),
+            &QueryRef {
                 attachment: Some(b"att"),
-                source_info: None,
-                payload: None,
-                encoding: None,
-                rid: 2,
-                is_local: false,
-                qos: crate::sample::QosLevel::DEFAULT,
+                ..asked(2, "c/d", Some(b"x=2"))
             },
             &mut out,
         );
@@ -1464,54 +1072,5 @@ mod tests {
         assert_eq!(got[0], "a/b");
         assert_eq!(got[1], "c/d");
         assert_eq!(out.replies, 2);
-    }
-
-    // R3061 -- a view over loose borrowed bytes has nothing to share, and the view that
-    // carries a shareable value and attachment answers with them while every other
-    // accessor stays the base's. The pair is one test because each half is the other's
-    // control: a default that answered `Some`, or a wrapper that dropped a field, fails
-    // here. The two buffers are different ones, so an accessor that answered with the
-    // other's cannot pass.
-    #[cfg(feature = "alloc")]
-    #[test]
-    fn a_shared_view_adds_the_buffers_and_changes_nothing_else() {
-        let value = crate::link::RxBytes::from(b"abc".to_vec());
-        let attachment = crate::link::RxBytes::from(b"att".to_vec());
-        let base = BorrowedQuery {
-            keyexpr: "a/b",
-            parameters: Some(b"x=1"),
-            attachment: Some(attachment.as_slice()),
-            source_info: None,
-            payload: Some(value.as_slice()),
-            encoding: None,
-            rid: 7,
-            is_local: true,
-            qos: crate::sample::QosLevel::DEFAULT,
-        };
-        assert!(
-            base.payload_shared().is_none() && base.attachment_shared().is_none(),
-            "loose borrowed bytes hold nothing shareable"
-        );
-
-        let view = SharedQuery {
-            base: BorrowedQuery { ..base },
-            value: Some(&value),
-            attachment: Some(&attachment),
-            #[cfg(feature = "pubsub-ts-stack")]
-            ts_stack: None,
-        };
-        let shared = view.payload_shared().expect("the view carries the buffer");
-        assert_eq!(shared.as_slice().as_ptr(), value.as_slice().as_ptr());
-        let shared = view
-            .attachment_shared()
-            .expect("the view carries the attachment");
-        assert_eq!(shared.as_slice().as_ptr(), attachment.as_slice().as_ptr());
-        assert_eq!(view.payload(), Some(&b"abc"[..]));
-        assert_eq!(view.keyexpr(), "a/b");
-        assert_eq!(view.parameters(), Some(&b"x=1"[..]));
-        assert_eq!(view.attachment(), Some(&b"att"[..]));
-        assert_eq!(view.rid(), 7);
-        assert!(view.is_local());
-        assert_eq!(view.qos(), crate::sample::QosLevel::DEFAULT);
     }
 }

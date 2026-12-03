@@ -1121,14 +1121,14 @@ pub(crate) struct FaceKept {
 impl wz_capi_port::QueryHolder for FaceHolder {
     fn keep_query(
         &self,
-        view: &dyn wz_session_core::query_sink::QueryView,
+        view: &wz_session_core::query_sink::QueryRef<'_>,
     ) -> Result<Option<wz_capi_port::HeldQueryId>, Refusal> {
         if self.closed.load(std::sync::atomic::Ordering::SeqCst) {
             return Err(Refusal::Closed);
         }
         let kept = self.kept.upgrade().ok_or(Refusal::Closed)?;
         kept.keep(
-            view.rid(),
+            view.rid,
             FaceKept {
                 // A queryable of the node's shared half is held on the face the query arrived
                 // on, which the row's registration does not name.
@@ -1184,7 +1184,7 @@ impl SharedSession {
                 };
                 let sink = Arc::clone(&sink);
                 Box::new(
-                    move |query: &dyn wz_session_core::query_sink::QueryView,
+                    move |query: &wz_session_core::query_sink::QueryRef<'_>,
                           out: &mut dyn wz_session_core::query_sink::ReplyOut| {
                         deliveries.within(|| sink.call(query, out, &holder));
                     },

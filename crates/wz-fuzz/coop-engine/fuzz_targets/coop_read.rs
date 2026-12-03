@@ -47,7 +47,7 @@ use wz_session_core::limits::SessionLimits;
 use wz_session_core::link::{BoxedLinkDriver, LinkSendOutcome, RxFrame};
 use wz_session_core::locality::Locality;
 use wz_session_core::policy::{SessionPolicy, SnResolution};
-use wz_session_core::query_sink::{QueryView, ReplyOut};
+use wz_session_core::query_sink::{QueryRef, ReplyOut};
 use wz_session_core::reliability::Reliability;
 use wz_session_core::session_init_params::{KeepAliveConf, LinkRxConf, SessionZid, TxQueueConf};
 use wz_session_core::session_timeouts::SessionTimeouts;
@@ -222,7 +222,7 @@ fuzz_target!(|data: &[u8]| {
             complete: false,
             allowed_origin: Locality::Any,
             sink: QueryableSink::shared(
-                |_query: &dyn QueryView, _out: &mut dyn ReplyOut, _holder: &dyn QueryHolder| {},
+                |_query: &QueryRef<'_>, _out: &mut dyn ReplyOut, _holder: &dyn QueryHolder| {},
             ),
         },
     );
