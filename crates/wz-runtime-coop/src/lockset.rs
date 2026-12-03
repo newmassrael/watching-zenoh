@@ -89,6 +89,10 @@ pub(crate) struct Lockset {
     /// against the value's contract on a second thread at once must not tear it.
     busy: AtomicBool,
     state: UnsafeCell<State>,
+    /// Whether a take holds the value now, where the check reports (`WZ_LOCKSET=report`): each
+    /// take is then made one at a time, as a lock of the value's own would make it, so a value the
+    /// check fails is reported and not raced on, and the suite runs on to the next.
+    serial: AtomicUsize,
 }
 
 #[cfg(feature = "runtime")]
@@ -114,6 +118,7 @@ impl Lockset {
     pub(crate) const fn new() -> Self {
         Self {
             busy: AtomicBool::new(false),
+            serial: AtomicUsize::new(0),
             state: UnsafeCell::new(State {
                 thread: 0,
                 shared: false,
@@ -123,9 +128,12 @@ impl Lockset {
         }
     }
 
-    /// The calling thread takes the value: the set is narrowed to the locks it holds now, and a
-    /// set narrowed to none fails.
-    pub(crate) fn take(&self) {
+    /// The calling thread takes the value, of type `what`, until the hold handed back drops: the
+    /// set is narrowed to the locks it holds now, and a set narrowed to none fails, or where the
+    /// environment asks for a report (`WZ_LOCKSET=report`) is written once for each type to the
+    /// standard error, with the take's stack and the ranks it holds, and the take goes on.
+    pub(crate) fn take(&self, what: &'static str) -> Serial<'_> {
+        let serial = Serial::take(&self.serial);
         let me = this_thread();
         let (held, held_len) = HELD.with(Cell::get);
         let held = held.get(..held_len).unwrap_or(&[]);
@@ -175,11 +183,85 @@ impl Lockset {
             *state = before;
         }
         self.busy.store(false, Ordering::Release);
+        if empty && reported(what) {
+            return serial;
+        }
         assert!(
             !empty,
-            "a session's value is taken by a second thread under no lock every take of it held"
+            "a session's value ({what}) is taken by a second thread under no lock every take of it \
+             held"
+        );
+        serial
+    }
+}
+
+/// A take of a value made one at a time where the check reports ([`Lockset::take`]), from the
+/// take to its drop; nothing otherwise.
+#[cfg(feature = "runtime")]
+pub(crate) struct Serial<'a>(Option<&'a AtomicUsize>);
+
+#[cfg(feature = "runtime")]
+impl<'a> Serial<'a> {
+    /// The value taken by the calling thread once no other holds it. A take inside the calling
+    /// thread's own takes nothing more, so the value's own check fails it as nested.
+    fn take(serial: &'a AtomicUsize) -> Self {
+        let me = this_thread();
+        if !report() || serial.load(Ordering::Relaxed) == me {
+            return Self(None);
+        }
+        while serial
+            .compare_exchange_weak(0, me, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
+            std::thread::yield_now();
+        }
+        Self(Some(serial))
+    }
+}
+
+#[cfg(feature = "runtime")]
+impl Drop for Serial<'_> {
+    fn drop(&mut self) {
+        if let Some(serial) = self.0 {
+            serial.store(0, Ordering::Release);
+        }
+    }
+}
+
+/// Whether the environment asks the check for a report (`WZ_LOCKSET=report`), read once.
+#[cfg(feature = "runtime")]
+fn report() -> bool {
+    static REPORT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *REPORT.get_or_init(|| std::env::var("WZ_LOCKSET").is_ok_and(|word| word == "report"))
+}
+
+/// Whether a failed take of a value of type `what` is reported and not failed
+/// (`WZ_LOCKSET=report`): written to the standard error with its stack the first time a value of
+/// the type fails, so one run of a suite reads every type that would fail and not only the first.
+#[cfg(feature = "runtime")]
+fn reported(what: &'static str) -> bool {
+    static SEEN: std::sync::Mutex<std::vec::Vec<&'static str>> =
+        std::sync::Mutex::new(std::vec::Vec::new());
+    if !report() {
+        return false;
+    }
+    let first = SEEN.lock().is_ok_and(|mut seen| {
+        let first = !seen.contains(&what);
+        if first {
+            seen.push(what);
+        }
+        first
+    });
+    if first {
+        let [seat, slot, place, session] = crate::sync::ranks_held();
+        std::eprintln!(
+            "lockset: a value of {what} is taken by a second thread under no lock every take of it \
+             held, holding seat {seat}, read slot {slot}, send place {place}, session {session}, \
+             at:\n{}",
+            std::backtrace::Backtrace::force_capture()
         );
     }
+    true
 }
 
 #[cfg(all(test, feature = "runtime"))]
@@ -197,6 +279,8 @@ mod tests {
     unsafe impl ConfinedOwner for OneAfterAnother {
         #[cfg(feature = "session-unicast")]
         type PlaceLock = wz_host_sync::Flag;
+        #[cfg(feature = "session-unicast")]
+        type Holders = crate::sync::HeldByOneTask;
     }
 
     type Held = Confined<OneAfterAnother>;

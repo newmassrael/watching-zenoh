@@ -4501,7 +4501,10 @@ pub struct TxConduits<R: SessionRuntime> {
     /// a declaration staged before it, which is the order this is kept for.
     #[cfg(all(feature = "transport-batching", feature = "transport-qos"))]
     control_open: R::Flag,
-    conduits: [R::Mutex<BatchTx>; TX_CONDUITS],
+    /// Each behind a lock of its own (`SessionRuntime::OwnLock`), whatever holds the rest of the
+    /// session: a send, the link's writer and the read's own sends each reach a conduit on a path
+    /// of their own, and a dropping send reads a failed try of it.
+    conduits: [R::OwnLock<BatchTx>; TX_CONDUITS],
     /// Per conduit, whether a SENDER holds it: one staging its message, writing its frame or
     /// waiting for room for it ([`SenderInside`]). A conduit is also held by what is not a
     /// sender (the writer's flush of what is staged, a drain), and that holder lets go once it
@@ -4624,8 +4627,9 @@ impl<R: SessionRuntime> TxConduits<R> {
             control_open: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
             // A blocking sender keeps its conduit while it waits for room (a chain's fragments
             // keep their sequence numbers), and a probe takes it without waiting
-            // (`DispatchStage::Probe`): the lock is one held across a wait for an event.
-            conduits: core::array::from_fn(|_| R::new_mutex_held_across_waits(BatchTx::default())),
+            // (`DispatchStage::Probe`): the lock is one held across a wait for an event, which
+            // the conduit's own lock is (`SessionRuntime::OwnLock`).
+            conduits: core::array::from_fn(|_| R::own_lock(BatchTx::default())),
             #[cfg(any(
                 feature = "codec-push",
                 feature = "codec-request",
@@ -4671,7 +4675,7 @@ impl<R: SessionRuntime> TxConduits<R> {
         priority: Priority,
         f: impl FnOnce(&mut BatchTx) -> U,
     ) -> U {
-        R::with_mutex_mut(Self::conduit_of(&self.conduits, priority), f)
+        R::with_own_lock(Self::conduit_of(&self.conduits, priority), f)
     }
 
     /// [`Self::with_conduit`] that waits for no holder: `None`, and `f` not run, where another
@@ -4695,7 +4699,7 @@ impl<R: SessionRuntime> TxConduits<R> {
         priority: Priority,
         f: impl FnOnce(&mut BatchTx) -> U,
     ) -> Option<U> {
-        R::try_with_mutex_mut(Self::conduit_of(&self.conduits, priority), f)
+        R::try_with_own_lock(Self::conduit_of(&self.conduits, priority), f)
     }
 
     /// The conduit `priority` rides. With `transport-qos` this is zenoh's
@@ -4716,9 +4720,9 @@ impl<R: SessionRuntime> TxConduits<R> {
     /// (`GroupTx::advertise`) whether or not the build sends a network message.
     #[inline(always)]
     fn conduit_of(
-        conduits: &[R::Mutex<BatchTx>; TX_CONDUITS],
+        conduits: &[R::OwnLock<BatchTx>; TX_CONDUITS],
         priority: Priority,
-    ) -> &R::Mutex<BatchTx> {
+    ) -> &R::OwnLock<BatchTx> {
         conduit_row(conduits, priority)
     }
 
@@ -4949,7 +4953,7 @@ impl<R: SessionRuntime> TxConduits<R> {
         #[cfg(feature = "transport-batching")]
         self.set_active(false);
         for conduit in &self.conduits {
-            R::with_mutex_mut(conduit, BatchTx::reset);
+            R::with_own_lock(conduit, BatchTx::reset);
         }
         #[cfg(all(feature = "transport-batching", feature = "transport-qos"))]
         self.control_taken();
@@ -4965,7 +4969,7 @@ impl<R: SessionRuntime> TxConduits<R> {
     pub(crate) fn batch_lend_counts(&self) -> BatchLendCounts {
         let mut sum = BatchLendCounts::default();
         for conduit in &self.conduits {
-            R::with_mutex_mut(conduit, |batch| sum.add(&batch.lend));
+            R::with_own_lock(conduit, |batch| sum.add(&batch.lend));
         }
         sum
     }
@@ -4980,7 +4984,7 @@ impl<R: SessionRuntime> TxConduits<R> {
     pub(crate) fn fragment_lend_counts(&self) -> FragmentLendCounts {
         let mut sum = FragmentLendCounts::default();
         for conduit in &self.conduits {
-            R::with_mutex_mut(conduit, |batch| sum.add(&batch.frag_lend));
+            R::with_own_lock(conduit, |batch| sum.add(&batch.frag_lend));
         }
         sum
     }
@@ -4991,7 +4995,7 @@ impl<R: SessionRuntime> TxConduits<R> {
     pub(crate) fn frame_lend_counts(&self) -> FrameLendCounts {
         let mut sum = FrameLendCounts::default();
         for conduit in &self.conduits {
-            R::with_mutex_mut(conduit, |batch| sum.add(&batch.frame_lend));
+            R::with_own_lock(conduit, |batch| sum.add(&batch.frame_lend));
         }
         sum
     }

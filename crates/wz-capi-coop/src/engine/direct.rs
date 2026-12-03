@@ -1194,6 +1194,7 @@ pub(super) enum DirectOwner {}
 #[cfg(not(feature = "threads"))]
 unsafe impl ConfinedOwner for DirectOwner {
     type PlaceLock = wz_host_sync::Flag;
+    type Holders = wz_runtime_coop::sync::HeldByOneTask;
 }
 
 /// How the place of the one link's parts is held: by the one thread of the session's form.
@@ -1206,10 +1207,12 @@ type DirectLock = wz_runtime_coop::sync::Confined<DirectOwner>;
 #[cfg(feature = "threads")]
 type DirectLock = SessionLock;
 
-// Such a read reaches a face's values with no session's lock held, which only a lock of each
-// value's own keeps to one thread at a time: a form with none keeps the round (`build.rs`).
+// Such a read reaches a face's values with no session's lock held, under the face's own locks
+// (`UnderFaceLocks`): a form with none keeps the round (`build.rs`).
 #[cfg(feature = "threads")]
-const _: fn(PhantomData<crate::form::FormLock>) -> PhantomData<wz_runtime_coop::sync::ManyThreads> =
+const _: fn(
+    PhantomData<crate::form::FormLock>,
+) -> PhantomData<wz_runtime_coop::sync::Confined<crate::form::UnderFaceLocks>> =
     core::convert::identity;
 
 /// The link the session's record of the face holds while it is up or in its handshake: a handle

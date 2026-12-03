@@ -114,14 +114,15 @@ pub(crate) trait LockForm: ThreadForm {
 impl LockForm for Threads {
     type Lock<T> = Mutex<T>;
     type Guard<'a, T: 'a> = MutexGuard<'a, T>;
-    // Several threads drive the session's faces: each value a link's session is lent has a lock of
-    // its own, what the faces share is counted across threads, and a link's own handles are
-    // counted for one task and move between threads with their face whole. A host lock is what
-    // makes those locks; a build with none keeps every value under the session's one lock. The
-    // terms are the build script's (`wz_value_locks`), which names the runtime's kind here, so a
-    // script that says a lock per value where the runtime builds none does not compile.
+    // Several threads drive the session's faces: each value a link's session is lent is reached
+    // under one of the face's locks (`UnderFaceLocks`), what the faces share is counted across
+    // threads, and a link's own handles are counted for one task and move between threads with
+    // their face whole. A host lock is what makes the face's locks; a build with none keeps every
+    // value under the session's one lock. The terms are the build script's (`wz_value_locks`),
+    // which names the runtime's kind here, so a script that says the face's locks where the
+    // runtime builds none does not compile.
     #[cfg(wz_value_locks)]
-    type SessionLock = wz_runtime_coop::sync::ManyThreads;
+    type SessionLock = Confined<UnderFaceLocks>;
     #[cfg(not(wz_value_locks))]
     type SessionLock = Confined<UnderCoreLock>;
 
@@ -365,6 +366,26 @@ unsafe impl ConfinedOwner for UnderCoreLock {
     // Every place of such a runtime is reached under the session's lock too, so its lock is the
     // flag of one holder at a time.
     type PlaceLock = Flag;
+    type Holders = wz_runtime_coop::sync::HeldByOneTask;
+}
+
+/// The owner of the values the session's runtime lends its links' sessions where a read task
+/// steps each face beside the program's calls: each value is reached under one lock of the face's
+/// or the session's (the reader's seat, the face's send place, the session's lock), the same one
+/// at every take, so it takes no lock of its own.
+#[cfg(wz_value_locks)]
+pub(crate) enum UnderFaceLocks {}
+
+// SAFETY: each value a runtime of `Confined<UnderFaceLocks>` lends has one holder, the lock every
+// path to it holds (the table of `docs/design/d6-one-lock.md` 4.3.1); a debug build on `std`
+// fails the take of a value made by a second thread under no lock every take of it held
+// (`wz_runtime_coop::sync::OwnerHeld`), over every suite of this crate.
+#[cfg(wz_value_locks)]
+unsafe impl ConfinedOwner for UnderFaceLocks {
+    // A send on a face is made by whichever thread holds the face's place, beside the session's
+    // lock: the place's lock is the host's.
+    type PlaceLock = wz_host_sync::HostLock;
+    type Holders = wz_runtime_coop::sync::HeldByThreads;
 }
 
 /// The lock kind the form chooses ([`LockForm::SessionLock`]), made here once for the engine.
@@ -556,18 +577,41 @@ mod tests {
     }
 
     /// The one-thread form lends a link's session its values under the session's one lock, with no
-    /// lock of their own; the form of several threads gives each value its own lock, counts what
-    /// the faces share across threads and a link's own handles for one task, where the build gives
-    /// value locks (`wz_value_locks`), and keeps them under the session's lock as the one-thread
-    /// form does where it does not. Turned red, at build, by a form whose `SessionLock` is
-    /// another kind.
+    /// lock of their own; the form of several threads lends them under the face's locks, with no
+    /// lock of their own either, counts what the faces share across threads and a link's own
+    /// handles for one task, where the build gives the face's locks (`wz_value_locks`), and keeps
+    /// them under the session's lock as the one-thread form does where it does not. Turned red, at
+    /// build, by a form whose `SessionLock` is another kind, whose holders are one task's where
+    /// threads drive the faces, or whose transmit conduit (`LockKind::OwnLock`) keeps a lock in a
+    /// form where one lock keeps every value, or none where threads drive the faces.
     #[test]
     fn each_form_lends_a_links_values_under_its_own_lock_kind() {
         fn same<T>(_: PhantomData<T>, _: PhantomData<T>) {}
         #[cfg(wz_value_locks)]
         same(
             PhantomData::<<Threads as LockForm>::SessionLock>,
-            PhantomData::<wz_runtime_coop::sync::ManyThreads>,
+            PhantomData::<Confined<super::UnderFaceLocks>>,
+        );
+        #[cfg(wz_value_locks)]
+        same(
+            PhantomData::<<<Threads as LockForm>::SessionLock as LockKind>::PlaceLock>,
+            PhantomData::<wz_host_sync::HostLock>,
+        );
+        // A transmit conduit keeps the host's lock where threads drive the faces, and is held as
+        // every other value where one lock keeps them all: no lock, no flag, no steps of its own.
+        #[cfg(wz_value_locks)]
+        same(
+            PhantomData::<<<Threads as LockForm>::SessionLock as LockKind>::OwnLock<u32>>,
+            PhantomData::<wz_host_sync::in_place::Mutex<u32>>,
+        );
+        #[cfg(not(wz_value_locks))]
+        same(
+            PhantomData::<<<Threads as LockForm>::SessionLock as LockKind>::OwnLock<u32>>,
+            PhantomData::<wz_runtime_coop::sync::OwnerHeld<u32, UnderCoreLock>>,
+        );
+        same(
+            PhantomData::<<<OneThread as LockForm>::SessionLock as LockKind>::OwnLock<u32>>,
+            PhantomData::<wz_runtime_coop::sync::OwnerHeld<u32, UnderCoreLock>>,
         );
         #[cfg(wz_value_locks)]
         same(

@@ -288,11 +288,11 @@ The order, each step building in every form and carrying its tests:
 |---|---|---|
 | a1 | a face's place over a raw lock its kind names (`LockKind::PlaceLock: RawMutex`, the owner's for `Confined`): `Flag` for an owner of one thread, `HostLock` for the threads form; the place's `LentMark` goes, its work done by the flag's try | the place's tests restated over the flag (`a_try_inside_a_confined_faces_own_lend_finds_it_held`, `a_try_inside_a_confined_faces_hold_finds_it_held_until_it_drops`: red when the try of a held flag is answered); `a_face_place_waits_as_the_lock_its_kind_names` (red when a place's lock is not its kind's); `the_flag_never_waits_for_another_thread` |
 | a2 | the lockset check (Eraser's, Savage et al. 1997) of an `OwnerHeld` in a debug build with `std`: each hold of the seat, a read slot, a send place and the session's lock marks the lock's address on its thread (`RankHeld`), each take of a value narrows the value's set of locks to those held at every take since a second thread first took it, and a take that narrows it to none fails; a runtime `std` feature names the thread-locals in place of `host-lock` | `a_value_taken_under_two_locks_with_none_in_common_fails`; `a_value_of_one_thread_needs_no_lock`; `a_value_always_taken_under_one_lock_passes`; `a_value_a_second_thread_takes_with_no_lock_fails`; `a_value_made_with_no_lock_is_kept_by_the_lock_it_is_shared_under`; the round form's suites (`WZ_COOP_VALUE_LOCKS=off`), whose values are `Confined` across threads, run under the check |
-| a3 | the threads form's `SessionLock` `Confined<UnderFaceLocks>`, whose contract is the check's discipline; the capi-coop suites run under the check, and each value it fails is moved under one holder or into an atomic; the holder of each value is written in a table here; `ManyThreads` goes | `each_form_lends_a_links_values_under_its_own_lock_kind` restated; `a_leg_is_written_while_the_reader_reads_the_same_link` (Miri, two threads, one link) |
+| a3 | the threads form's `SessionLock` `Confined<UnderFaceLocks>` (its place the host's lock, its flags, words and counts atomics: `Holders`, chosen by the owner), whose contract is the check's discipline; the capi-coop suites run under the check, and each value it fails is moved under one holder, into an atomic, or, for the one value whose meaning is its own lock, a transmit conduit, behind that lock (`OwnLock`, below); the holder of each value is written in a table here; `ManyThreads` goes | `each_form_lends_a_links_values_under_its_own_lock_kind` restated (red when a form's kind, place lock or `OwnLock` is another); `a_conduit_another_thread_holds_is_not_taken_by_a_try` (red when the threads' `OwnLock` is `OwnerHeld`, whose try always runs: the dropping send would no longer drop behind another send); `one_tasks_value_of_its_own_lock_is_held_as_the_owner_holds_the_rest` (red when one task's `OwnLock` gains a lock or a cell); `a_value_of_its_own_lock_is_no_value_of_the_lockset_check`; `a_transmit_conduit_keeps_a_lock_of_its_own` and the `compile_fail` example of `OwnLocked`; `a_leg_is_written_while_the_reader_reads_the_same_link` (two threads, one link; for Miri, filter `held_by_threads_tests`) |
 | a4 | the runtime's own cells under the engine's lock on a host, chosen at build and not at run time, so a host library links no section; the entropy source under the session's lock; the fuzz targets and the host test binaries take `critical-section`'s `std` section | the cells' tests unchanged; a host library's symbols carry no `_critical_section_1_0_` |
 | a5 | the TLS locks and the app link's wait over `wz-host-sync` directly (`in_place::Mutex`, `in_place::Condvar`), by the host target and not by a feature of the runtime | that crate's lock tests unchanged |
 | a6 | `HostMutex`, `cs::host_std`, `cs::host_sys`, `host-lock`, `host-lock-sys`, `wz_value_locks` and the `host-lock` units of `scripts/lib/verify_plan.py` deleted | builds of every form |
-| a7 | each value typed by its holder: `R::Mutex` split into three families in `wz-session-core` (the seat's, the send place's, the session lock's), a3's table the input; deferred, not dropped | accepted when every value lent to a link's session names its holder in its type, and the lockset check of a2 never finds an empty set over the capi-coop suites |
+| a7 | each value typed by its holder: `R::Mutex` split into three families in `wz-session-core` (the seat's, the send place's, the session lock's) beside the conduit's own lock (`R::OwnLock`, a3), a3's table the input; deferred, not dropped | accepted when every value lent to a link's session names its holder in its type, and the lockset check of a2 never finds an empty set over the capi-coop suites |
 
 The lockset check is a verification device of the debug tests, not the contract: what states that
 each value has one holder is a3's table, and, after a7, each value's type. A release build carries
@@ -301,6 +301,31 @@ no check.
 The marks the check reads live on `std`'s thread-locals. `wz-runtime-coop` has no feature of that
 meaning but `host-lock`, which a6 deletes (its features read 2026-12-03: none named `std`,
 `threads` or `host-sys`), so a2 adds `std`, and `wz-capi-coop`'s `std` names it.
+
+#### 4.3.2 a3: the holder of each value, measured
+
+Measured on the capi-coop library suites under the check (a debug build with `std`): the default
+features (393 tests), `group` (442), `listen` (441), `listen,group` (475), the round form
+(`WZ_COOP_VALUE_LOCKS=off`, 394) and the one-thread form (343). `WZ_LOCKSET=report` runs a suite
+past the first failure: each value's take is then made one at a time, and each type that fails is
+written once, with its stack and the ranks its thread held.
+
+| value | holder in the threads form | what the measurement showed |
+|---|---|---|
+| a transmit conduit (`BatchTx`: `wz-session-core/src/transport_tx.rs` @ `conduits: [R::OwnLock<BatchTx>; TX_CONDUITS],`) | a lock of its own (`SessionRuntime::OwnLock`: `wz-host-sync`'s `in_place::Mutex` over `HostLock`), outside the check | the one value the check failed before a3: the read's own send (`judge_keepalive` -> `flush_open_batch` -> `drain_conduits`, holding the seat and the face's read slot) and a publish's leg (holding the face's send place) reach it with no lock in common, and the two writes were seen at once. Its lock is its meaning: zenoh locks each priority's stage, and a dropping send gives up on a conduit another send holds (`TxConduits::sending`) |
+| every other value lent to a link's session (`R::Mutex`: the kernel's and the link's, `OwnerHeld`) | one of: the seat and the face's read slot (the read's own step), the face's send place (a publish's leg), the session's lock (dispatch, operations), the same at every take | no empty set in any suite above |
+| a link's flags, words and counts (`R::Flag`, `R::Word`, `R::Count`) | atomics (`HeldByThreads`) | read with no lock, as before |
+| a face's send place | the host's lock (`UnderFaceLocks`'s `PlaceLock`) | a1 |
+
+The values that keep a lock of their own are listed in one place, the sealed trait `OwnLocked`
+(`wz-session-core/src/link.rs` @ `pub trait OwnLocked: own_locked::Listed + Send + 'static {}`):
+no other value takes a lock of its own by naming the family. Where one lock keeps every value
+(the one-thread form, the round, the one link a read steps itself) `OwnLock` is the value as the
+owner holds the rest (`OwnerHeld`), so those forms pay no byte and no step for it.
+
+The table states that a common lock exists for each value over what the suites reach; it does not
+yet name, value by value, which of the three it is. That is a7's work, which types each value by
+its holder and so turns this measurement into the compiler's.
 
 ### 4.4 Locks that stay
 

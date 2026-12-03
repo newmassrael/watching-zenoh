@@ -1912,6 +1912,37 @@ pub trait ShareValues: SessionRuntime {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LocalHeld;
 
+/// The values of a session that keep a lock of their own ([`SessionRuntime::OwnLock`]), whatever
+/// holds the rest of the session: each is reached by several of its holders on paths of their own
+/// (a send, the link's writer, the read's own sends), and a try of it that finds another holder is
+/// part of what the value means. The one such value is a transmit conduit
+/// ([`TxConduits`](crate::transport_tx::TxConduits)): a dropping send gives up on a conduit another
+/// send holds. The list is the impls of this trait and no other: it is sealed, so no other value
+/// takes a lock of its own by naming the family.
+///
+/// ```compile_fail
+/// fn own_locked<T: wz_session_core::link::OwnLocked>() {}
+/// own_locked::<u32>();
+/// ```
+pub trait OwnLocked: own_locked::Listed + Send + 'static {}
+
+mod own_locked {
+    /// What [`super::OwnLocked`] is implemented for, and nothing else.
+    pub trait Listed {}
+
+    #[cfg(all(
+        feature = "storage-profile",
+        any(feature = "session-unicast", feature = "session-multicast")
+    ))]
+    impl Listed for crate::transport_tx::BatchTx {}
+}
+
+#[cfg(all(
+    feature = "storage-profile",
+    any(feature = "session-unicast", feature = "session-multicast")
+))]
+impl OwnLocked for crate::transport_tx::BatchTx {}
+
 /// The heap had no room for a value a runtime keeps behind its pointer
 /// ([`ShareValues::share`], `WrapsActions::wrap_actions` with `alloc` and no `session-slot`).
 /// The same answer from every runtime: what asked for the value refuses what it was making (an
@@ -2043,6 +2074,27 @@ pub trait SessionRuntime: Runtime + Sized {
     ) -> Result<U, LocalHeld>
     where
         T: Send + 'static;
+
+    /// A value with a lock of its own ([`OwnLocked`]): a lock where the session's holders are
+    /// threads, held across a wait for an event (a sender keeps its conduit while it waits for
+    /// room); where one lock of the session's owner keeps every value to one thread at a time, the
+    /// value as that owner holds the rest, as a lock there would keep out no one.
+    type OwnLock<T>: Send + Sync
+    where
+        T: OwnLocked;
+
+    /// `value` in a new [`Self::OwnLock`].
+    fn own_lock<T: OwnLocked>(value: T) -> Self::OwnLock<T>;
+
+    /// Run `f` on the value of `lock`, waiting for its holder.
+    fn with_own_lock<T: OwnLocked, U>(lock: &Self::OwnLock<T>, f: impl FnOnce(&mut T) -> U) -> U;
+
+    /// [`Self::with_own_lock`] that waits for no holder: `None`, and `f` not run, where another
+    /// holds the value now. Never `None` where no other holder can reach the value at once.
+    fn try_with_own_lock<T: OwnLocked, U>(
+        lock: &Self::OwnLock<T>,
+        f: impl FnOnce(&mut T) -> U,
+    ) -> Option<U>;
 
     /// The session's one entropy source, as each of its links' handshake bindings holds it
     /// ([`SessionActionsBinding`](crate::session_actions::SessionActionsBinding)): what every
@@ -2929,6 +2981,21 @@ impl LostCause {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A transmit conduit is the value that keeps a lock of its own (`OwnLocked`), whatever
+    /// holds the rest of the session; that no other value is, the trait's sealed list and its
+    /// `compile_fail` example hold. Turned red, at build, by the conduit taken off the list.
+    #[cfg(all(
+        feature = "storage-profile",
+        any(feature = "session-unicast", feature = "session-multicast")
+    ))]
+    #[test]
+    fn a_transmit_conduit_keeps_a_lock_of_its_own() {
+        fn own_locked<T: OwnLocked>() -> &'static str {
+            core::any::type_name::<T>()
+        }
+        assert!(own_locked::<crate::transport_tx::BatchTx>().ends_with("BatchTx"));
+    }
 
     /// Each loss is told as its kind: the peer's close and a timeout as theirs, a host's number by
     /// its kind with the number kept, a failure with no number and this side's own teardowns as

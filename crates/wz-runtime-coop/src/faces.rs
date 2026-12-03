@@ -4909,6 +4909,7 @@ mod tests {
     // of the test that made it.
     unsafe impl crate::sync::ConfinedOwner for TestOwner {
         type PlaceLock = wz_host_sync::Flag;
+        type Holders = crate::sync::HeldByOneTask;
     }
 
     /// The parts of a face's link in a face's place: its wire, while it holds one, and the sum of

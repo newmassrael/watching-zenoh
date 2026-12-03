@@ -46,7 +46,7 @@ use wz_runtime_core::TimeSource;
 use wz_session_core::entropy::EntropySource;
 #[cfg(not(feature = "session-slot"))]
 use wz_session_core::entropy::EntropyUnavailable;
-use wz_session_core::link::{BoxedLinkDriver, LocalHeld, SessionRuntime};
+use wz_session_core::link::{BoxedLinkDriver, LocalHeld, OwnLocked, SessionRuntime};
 #[cfg(not(feature = "session-slot"))]
 use wz_session_core::link::{HeapRefused, ShareValues};
 #[cfg(not(feature = "session-slot"))]
@@ -182,6 +182,29 @@ impl<C: ClockSource, D: BoxedLinkDriver + ?Sized + 'static, K: LockKind> Session
         T: Send + 'static,
     {
         K::with_local(local, f)
+    }
+
+    // A value of a lock of its own is held as the lock kind holds such values
+    // (`LockKind::OwnLock`): behind a lock where several threads drive the faces, as the rest of
+    // the session's values where one lock of their owner keeps every value to one thread.
+    type OwnLock<T>
+        = K::OwnLock<T>
+    where
+        T: OwnLocked;
+
+    fn own_lock<T: OwnLocked>(value: T) -> Self::OwnLock<T> {
+        K::own_lock(value)
+    }
+
+    fn with_own_lock<T: OwnLocked, U>(lock: &Self::OwnLock<T>, f: impl FnOnce(&mut T) -> U) -> U {
+        K::with_own(lock, f)
+    }
+
+    fn try_with_own_lock<T: OwnLocked, U>(
+        lock: &Self::OwnLock<T>,
+        f: impl FnOnce(&mut T) -> U,
+    ) -> Option<U> {
+        K::try_with_own(lock, f)
     }
 
     // A reference that counts nothing to the actions where their holder keeps them (`CoopActions`),
