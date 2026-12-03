@@ -4458,8 +4458,11 @@ size_t zext_history_storage_size(size_t samples, size_t sample_bytes);
  * (one at least) whose key, payload, encoding schema and attachment take at
  * most sample_bytes together, with the queue of what it stages to hand on;
  * 0 when the size overflows. */
+#if defined(Z_FEATURE_ADVANCED_SUBSCRIPTION) && \
+    Z_FEATURE_ADVANCED_SUBSCRIPTION == 1
 size_t zext_advanced_subscriber_storage_size(size_t samples,
                                              size_t sample_bytes);
+#endif
 
 #if defined(Z_FEATURE_ADVANCED_PUBLICATION) && \
     Z_FEATURE_ADVANCED_PUBLICATION == 1
