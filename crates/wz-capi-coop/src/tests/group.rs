@@ -93,7 +93,7 @@ fn two_members_learn_each_other_by_their_joins_and_a_put_crosses_the_group() {
 /// every face's (`CoopEngine::faces_due_us`). CONTROL: the end was read, and the group waits to be
 /// joined again. Turned red by a join again whose time lies in the group's join alone
 /// (`GroupFace::rejoin_at_us`, read only by `Core::dues`), the row due at no time
-/// (`CoopEngine::group_turn` leaving the row's due unwritten).
+/// (`CoopEngine::group_look` leaving the row's due unwritten).
 #[cfg(not(wz_round))]
 #[test]
 fn a_lost_group_is_joined_again_at_its_rows_due() {
@@ -652,7 +652,7 @@ fn a_members_put_tries_no_send_place_of_a_face_at_rest() {
 /// that place, once for the one group, before it takes the session and sends. Turned red by a
 /// leg that sends on the group with the row's place not held
 /// (`CoopEngine::put_on_group_rows`, `CoopEngine::put_on_group_rows_held`), or a join whose
-/// send part never reaches the row's place (`CoopEngine::group_turn`).
+/// send part never reaches the row's place (`CoopEngine::group_look`).
 #[cfg(not(wz_round))]
 #[test]
 fn a_put_on_a_group_holds_the_group_rows_send_place() {
@@ -906,7 +906,7 @@ fn a_close_leaves_the_group_through_its_rows_send_place() {
 /// row's send place, which the read takes before the session as it reads the end: while another
 /// thread holds the place, the read waits there and no join again is made. Turned red by an end
 /// read, and a join again placed in the row, with the row's place not held
-/// (`CoopEngine::group_turn`, `GroupFace::changes_send_half`).
+/// (`CoopEngine::group_look`, `GroupFace::changes_send_half`).
 #[cfg(all(feature = "threads", not(wz_round), not(feature = "host-sys")))]
 #[test]
 fn a_lost_groups_link_goes_and_the_group_is_joined_again_under_its_rows_send_place() {
@@ -3591,7 +3591,7 @@ mod in_place {
     /// as one receive of a link's is read: a step of a group moves no face's link, and the read
     /// looks at the faces' lives once, which moves a link only where one is due or brought
     /// something. Turned red by a read that leaves the datagrams after the first to the next read
-    /// (a bound of one handed to the group's step in `CoopEngine::group_turn`), or by one that
+    /// (a bound of one handed to the group's step in `CoopEngine::group_step`), or by one that
     /// moves the links once a datagram.
     #[test]
     fn a_burst_of_a_members_datagrams_moves_the_links_once() {
@@ -3692,7 +3692,7 @@ mod in_place {
     /// reading of the clock: each read turns the one face once and steps the group with no reading
     /// of its own, and each frame handed in is delivered by the read after it. CONTROL: the
     /// member's first put. Turned red by a walk that steps the group's row before the look in the
-    /// row before it, which reads the clock again for the group (`CoopEngine::group_turn`
+    /// row before it, which reads the clock again for the group (`CoopEngine::group_step`
     /// handed no reading), or by a read that makes no look while every face rests.
     #[cfg(not(wz_round))]
     #[test]
@@ -3745,6 +3745,29 @@ mod in_place {
             "the group stepped at the reading of the look before it"
         );
         SessionDrive::close(&*session);
+    }
+
+    /// Every row a read walks is turned by the one turn of a row (`CoopEngine::row_turn`), its
+    /// phases choosing their arm by the row's kind: each read of a member that dials nothing turns
+    /// the dial role's row once, for the session's bookkeeping, and the group's row once, the two
+    /// counted apart by kind. CONTROL: every frame's sample is delivered (`over_member_samples`).
+    /// Turned red by a walk that turns the group's row by a body of its own, which the one turn's
+    /// count by kind does not see (`Takes::group_row_turns` at none), or by a turn that counts a
+    /// group's row as a face's (`Takes::face_turns` past one a read).
+    #[cfg(not(wz_round))]
+    #[test]
+    fn every_row_a_read_walks_is_turned_by_the_one_row_turn() {
+        use std::sync::atomic::Ordering::SeqCst;
+        assert_eq!(
+            over_member_samples(|takes| takes.group_row_turns.load(SeqCst)),
+            4,
+            "the group's row turned once a read, by the one turn of a row"
+        );
+        assert_eq!(
+            over_member_samples(|takes| takes.face_turns.load(SeqCst)),
+            4,
+            "the dial role's row turned once a read, the group's not counted as a face's"
+        );
     }
 
     /// A member's datagrams of one sample each, `FRAMES` of them after the member's first, read by
@@ -3879,7 +3902,7 @@ mod in_place {
     /// again, builds the new join's session in the row and steps it, whose first step sends its
     /// JOIN, all by two reads. CONTROL: the stack is asked to join once by the open, and not again
     /// by the read that finds the link lost. Turned red by a turn that leaves the join again to a
-    /// pass over the groups after the walk (`Core::upkeep_group` out of `CoopEngine::group_turn`):
+    /// pass over the groups after the walk (`Core::upkeep_group` out of `CoopEngine::group_look`):
     /// the new join's session is then built and stepped a read later, and the second read sends no
     /// JOIN.
     #[cfg(not(wz_round))]

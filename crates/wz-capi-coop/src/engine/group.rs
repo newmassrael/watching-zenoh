@@ -168,7 +168,7 @@ pub(super) struct GroupSlot<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup> 
     row: GroupRow<K, C, G>,
     members: MemberPlace,
     /// The send place of the group's row in the face table, which the read's turn that seats a
-    /// join names (`CoopEngine::group_turn`): what the group's replies are tried through before
+    /// join names (`CoopEngine::group_look`): what the group's replies are tried through before
     /// they are queued (`RowReplies`). `None` before the group's first join is seated. Held as
     /// the trait's object: the face table's row is `direct::DirectFace<L, C>`, of the stack `L`,
     /// and a row of groups is of the stack's sink, clock and group transport alone (`K`, `C`,
@@ -1490,7 +1490,7 @@ pub(super) struct GroupFace<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup> 
     link: Option<FaceLink<G>>,
     /// What this join owes the group's read slot, the row of the group's place in the read
     /// slots' table, until the holder of that slot takes it and builds the session there
-    /// (`CoopEngine::group_turn`).
+    /// (`CoopEngine::group_look`).
     #[cfg(not(wz_round))]
     seat: Option<JoinSeat<K, C, G>>,
     /// What a read may wait for in the group's receive itself while the session runs
@@ -1916,7 +1916,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
 
     /// Name the send place of the group's row in the face table, `row`, which the group's replies
     /// are tried through: by the read's turn that seats a join of the group, under the session's
-    /// lock (`CoopEngine::group_turn`). The row stands until the engine's drop.
+    /// lock (`CoopEngine::group_look`). The row stands until the engine's drop.
     #[cfg(not(wz_round))]
     pub(super) fn seat_row(&self, row: &(dyn GroupRowPlace<K, C, G> + 'static)) {
         self.slot
@@ -2110,7 +2110,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
         let outcome = self.cells().end.outcome.take();
         // Where each face's session is a task, the face lets the link go; where the read steps the
         // session, the read let its send half go under the row's send place as it read the end
-        // (`CoopEngine::group_turn`).
+        // (`CoopEngine::group_look`).
         #[cfg(wz_round)]
         if let Some(mut link) = self.link.take() {
             link.close();
@@ -2125,7 +2125,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
 
     /// Whether the read's turn of the group's row at `now_us` changes what the row's send place
     /// reaches: a join to seat, whose session opens the group's link, or an end to read or a join
-    /// again, which places the next join's transport in the row (`CoopEngine::group_turn`).
+    /// again, which places the next join's transport in the row (`CoopEngine::group_look`).
     #[cfg(not(wz_round))]
     pub(super) fn changes_send_half(&self, now_us: u64) -> bool {
         self.seat.is_some() || self.finished() == Some(true) || self.rejoin_due(now_us)
@@ -2179,7 +2179,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     }
 
     /// What this join owes the group's read slot, taken once by the holder of that slot, which
-    /// builds the join's session in its row (`CoopEngine::group_turn`).
+    /// builds the join's session in its row (`CoopEngine::group_look`).
     #[cfg(not(wz_round))]
     pub(super) fn take_seat(&mut self) -> Option<JoinSeat<K, C, G>> {
         self.seat.take()
@@ -2713,7 +2713,7 @@ pub(super) type GroupRecords<K, C, G> = FaceRecords<GroupReplies<K, C, G>>;
 /// What one join of a group owes the read's turn of its row, taken whole by that turn
 /// (`GroupFace::take_seat`): the join's session, which the turn builds in the row's read slot
 /// (`GroupSeat`), and the join's send part, which the same turn places in the row's send place
-/// it holds (`CoopEngine::group_turn`). The one owner of both until then, so the send part is
+/// it holds (`CoopEngine::group_look`). The one owner of both until then, so the send part is
 /// handed to nothing else.
 #[cfg(not(wz_round))]
 pub(super) struct JoinSeat<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup> {
@@ -3348,7 +3348,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static>
 /// it with the session let go of while each record it read is handed out, and takes the session's
 /// lock for each record it dispatches. Its values are one thread's, shared with the group's face:
 /// where other threads reach the session (`threads`) the rest of a step is made under the
-/// session's lock (`CoopEngine::group_turn`), and so is its making and its leave; its receive
+/// session's lock (`CoopEngine::group_step`), and so is its making and its leave; its receive
 /// half alone, which no face shares, is waited in with that lock let go of.
 /// It lies in the row of the group's place in the read slots' table, held by the holder of that
 /// row's slot, and never moves: the holder builds it there from the seat the group's first join
@@ -3544,7 +3544,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     }
 
     /// What the group's events are noted against, borrowed apart from a step: what the read's turn
-    /// sends the replies the session queued through once a step is made (`CoopEngine::group_turn`).
+    /// sends the replies the session queued through once a step is made (`CoopEngine::group_step`).
     pub(super) fn notes(&self) -> GroupNotes<'_, K, C, G> {
         GroupNotes {
             reads: &self.join.reads,

@@ -2133,6 +2133,10 @@ pub(crate) struct Takes {
     /// and a step of its pump (`direct`).
     #[cfg(not(wz_round))]
     pub(crate) face_turns: core::sync::atomic::AtomicUsize,
+    /// The turns of a group's row a read or the open made through the one turn of a row, each a
+    /// look at the group and a step of its session where it runs (`direct`).
+    #[cfg(all(not(wz_round), feature = "group"))]
+    pub(crate) group_row_turns: core::sync::atomic::AtomicUsize,
     /// The looks at a face's life a turn made after its step, each where the step moved the link
     /// (its session established, its pump ended) or the life's time came (`direct`).
     #[cfg(not(wz_round))]
@@ -4987,7 +4991,7 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static> {
     #[cfg(all(test, feature = "std"))]
     plan_links: core::cell::Cell<usize>,
     /// How many places for a group's session the rows of the read slots' table made
-    /// (`CoopEngine::group_turn`), which a test of a group of one thread joined again counts.
+    /// (`CoopEngine::group_look`), which a test of a group of one thread joined again counts.
     #[cfg(all(
         test,
         feature = "std",
@@ -9010,7 +9014,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// tables the registry holds at its place, where the read steps the group's session itself:
     /// the stack joins the group, and the face owes the row of its place in the read slots' table
     /// what the row's slot takes of the join, its session, with a fresh dispatcher, built in the
-    /// row by the slot's holder (`CoopEngine::group_turn`). Its first step is the read's, which
+    /// row by the slot's holder (`CoopEngine::group_look`). Its first step is the read's, which
     /// tells a link that did not open (`CoopEngine::first_group_steps`). [`OpenError::Group`]
     /// when the stack joins no such group.
     #[cfg(all(feature = "group", not(wz_round)))]
@@ -9271,7 +9275,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// redials a lost link. Which ends are worth a new join is the session core's rule
     /// (`MulticastOutcome::warrants_rejoin`); a session that redials nothing joins nothing again.
     /// Where the read steps each group's session itself, the row's own turn moves it
-    /// (`CoopEngine::group_turn`), so no read walks the face table again for the groups.
+    /// (`CoopEngine::row_turn`), so no read walks the face table again for the groups.
     #[cfg(feature = "group")]
     fn upkeep_group(&mut self, at: usize, now_us: u64, redial_ms: Option<u64>) {
         let again_at = |ms: u64| now_us.saturating_add(ms.saturating_mul(1000));
@@ -9310,7 +9314,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                     // Where the read steps the group's session itself, the new join's
                     // session is built in the row of the group's place by the turn of the row
                     // that made the join, in the place of the one that ended
-                    // (`CoopEngine::group_turn`).
+                    // (`CoopEngine::group_look`).
                     // The liveliness subscribers ask the group again, as they would have
                     // had it been there when they were declared, as the tokio engine's
                     // group asks again when it comes up. What the session announced is
@@ -9387,7 +9391,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
 
     /// What the group at place `at` owes its members, asked through `push`, the group's send part
     /// as the read's hold of the group's row's send place reaches it, with the session taken after
-    /// that place (`CoopEngine::group_turn`): its members' keyexprs once the join's first JOIN has
+    /// that place (`CoopEngine::group_look`): its members' keyexprs once the join's first JOIN has
     /// left, as `Self::ask_group_for_keyexprs` asks them where each face's session is a task,
     /// and, for a join again, the tokens of each of the session's liveliness subscribers.
     #[cfg(all(feature = "group", not(wz_round)))]
@@ -12608,7 +12612,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     }
 
     /// How many places for a group's session the session made since the open, its first join
-    /// of each group and each join again (`CoopEngine::group_turn`). Compiled where its reader
+    /// of each group and each join again (`CoopEngine::group_look`). Compiled where its reader
     /// is: the groups of one thread over the program's transport (`tests::one_thread::group`).
     #[cfg(all(
         test,

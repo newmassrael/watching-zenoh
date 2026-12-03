@@ -336,11 +336,11 @@ G4's row, item by item:
 | `KeptWaits` (U4's one reader) | gone with U4's seat (`5428ba6b90`); the read's kept wait is one `KeptWait` of the reader's own | done |
 | `poll_groups` outside the work form, `Core::dues`' group arm | compiled in the work form alone (`wz_round`); the direct form reads a group's due off its row with every face's | done |
 | the rejoin's time the group row's due | the row's due word holds the join again's time (`face.read.due.set_pump_us(GroupFace::due_us)`) | `a_lost_group_is_joined_again_at_its_rows_due`, no longer ignored, green |
-| `turn_rows`' group branch, `group_turn` as a second turn body, `upkeep_group` entered twice by it | still there | **G4 below** |
+| `turn_rows`' group branch, `group_turn` as a second turn body, `upkeep_group` entered twice by it | gone: one turn body over the row's kind, below | `every_row_a_read_walks_is_turned_by_the_one_row_turn` |
 | `read_awaited`'s own lend (`AwaitedReads`, `AwaitedGroup`) | still there | kept, below |
 | the rejoin the row's life (`FaceRow::life`) | the group row's life is written idle at the join and read by no one | moved to TR6, below |
 
-What G4 still does: **one turn body over the row's kind.** A read's walk (`turn_rows`) turns every
+What G4 does: **one turn body over the row's kind.** A read's walk (`turn_rows`) turns every
 row through `face_pass` and `row_turn`, with no branch of its own for a group. `row_turn` is the one
 turn: a look, a step, and a second look where the step moved the row, each phase choosing its arm by
 the row's kind (`RowKind` in the row's marks):
@@ -348,12 +348,16 @@ the row's kind (`RowKind` in the row's marks):
 - the look: a face's is `life_turn` (the life told what the link brings, the session's bookkeeping);
   a group's is the group's upkeep under the session's lock (the end of its last session read, a
   join again whose time came made, the join's session seated in the row with the row's send place
-  taken first where the seat changes the send half), then the row's due written and the members'
-  keyexprs asked once the join's first JOIN has left. A look that finds the session closed leaves
-  the group through its row's place and ends the read as a face's look ends it (`SessionClosed`);
+  taken first where the seat changes the send half), then the row's due written (`group_look`). A
+  look after a step also asks the members' keyexprs once the join's first JOIN has left, and the
+  liveliness tokens a join again owes, so no ask leaves ahead of the JOIN. A look after a step that
+  ran on skips the upkeep: `upkeep_group` runs at the first look and after a step that ended the
+  session, where an end or a join's time gives it work. A look that finds the session closed leaves the group through its row's place and
+  ends the read as a face's look ends it (`SessionClosed`);
 - the step: a face's is `pump_turn`; a group's is `step_group`, or the reads in the group's receive
-  where the read's wait was left to the group (`read_awaited`), then the replies owed drained and,
-  where the session ended, its link closed under the row's place and its pump let go of;
+  where the read's wait was left to the group (`read_awaited`), then the replies owed drained
+  (`group_step`); where the session ended, the second look closes its link under the row's place
+  and lets its pump go before it reads the end;
 - the second look: a face's where its step moved it (its life due, its session established); a
   group's after every step, as the turn before G4 took the session after every step: it reads the
   end of the session the step ended and writes the row's due.
@@ -365,8 +369,9 @@ so a pass that turned one is not steady and keeps no wait, as before. Nothing a 
 does changes; the group suites hold it (`tests::group` in both forms, with and without
 `multicast-beside-unicast`, and `host_group`). New test:
 `every_row_a_read_walks_is_turned_by_the_one_row_turn` (`tests/group.rs`): a read of a member that
-listens beside its group turns the dial row and the group row through `row_turn`, one turn each
-(`Takes::row_turns` counted by kind); red if the group row is turned by a body of its own.
+dials nothing turns the dial row and the group row through `row_turn`, one turn each, counted by
+kind (`Takes::face_turns`, `Takes::group_row_turns`); red if the group row is turned by a body of
+its own.
 
 Kept, and why:
 
