@@ -12495,6 +12495,27 @@
         "LayeredStream mirrors the TLS stream by its parts; the composer should size the place.",
         "Package step refused on Windows: lld names the DLL by /OUT, not by the .def LIBRARY."
       ]
+    },
+    "Round 4889": {
+      "decision_summary": "- The option field gate reads the R0 shapes: trait impls and generic doors.\n- A door refuses an options struct whose reserved byte is set.",
+      "changes_bullets": [
+        "pico_option_field_reader_gate: trait methods, generic readers, read_in copies.",
+        "Six selftest controls keep a wrong credit red.",
+        "Channel, e2e sender and receiver, replay serve doors refuse a reserved byte set.",
+        "zext-conventions S1 states the refusal."
+      ],
+      "verification_bullets": [
+        "pico_option_field_reader_gate --check OK, 11 listed; --selftest OK.",
+        "capi-pico lib 837 pass with the six door features; clippy all targets clean.",
+        "Every pre-push gate and python_floor_lint: PASS."
+      ],
+      "impact_refs": [
+        "watching-zenoh/what-it-does",
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "None from this item."
+      ]
     }
   },
   "inventory_entries": {
