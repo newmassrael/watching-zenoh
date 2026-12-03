@@ -517,10 +517,17 @@ object-pool|files::ext_handles_across_threads::"
     # (`zext_link_set_from_slots`, the `zext_*_on_links` doors): the module's unit tests, its
     # sessions over loopback on the cooperative engine, the default one (a door refused while the
     # policy is off, and the dialled link's slot that reaches the peer where another slot does
-    # not), and the set a door hands the body it shares with its upstream twin (`door_links`).
-    # Off by default, as zenoh-pico states no such set.
+    # not), and the set a door hands the body it shares with its upstream twin (`door_links`),
+    # with the retry a door of `publish-retry` hands it the same way. The doors split from it each
+    # a capability of their own: a publish's retry (`publish_retry`), the reads of a write filter
+    # link by link, of an entity's set and of a key's set (`link_reads`, whose sessions need all
+    # three), and a config's table of sets, read back by the set doors (`link_table`). Off by
+    # default, as zenoh-pico states no such set.
     "wz-capi-pico|hook|switch-doors|link_sets::"
-    "wz-capi-pico|hook|switch-doors|door_links::"
+    "wz-capi-pico|hook|switch-doors,publish-retry|door_links::"
+    "wz-capi-pico|hook|publish-retry|publish_retry::"
+    "wz-capi-pico|hook|matching-links,link-set-reads,keyexpr-on-links|link_reads::"
+    "wz-capi-pico|hook|entity-link-table,link-set-reads|link_table::"
     # Reception supervision per stream driven from C (`zext_stream_supervisor_*`): the unit
     # tests of the module and the file that drives the doors on a model clock, its task half with
     # the default `multi-thread` (`stream_supervision_doors`, whose module is behind the feature).
