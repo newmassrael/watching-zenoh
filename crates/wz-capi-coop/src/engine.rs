@@ -4526,7 +4526,7 @@ impl LinkLeg<'_> {
             // without any wait; one that waits under the session asks for a slot without one, and
             // waits for room its link's stack answers as its own send waits.
             #[cfg(wz_round)]
-            let probed = if waits_unheld(send, meta) {
+            let probed = if waits_unheld(send, self.meta) {
                 actions.probe_push_qos(key, parts, send)
             } else {
                 actions.try_send_push_qos(key, parts, send)
@@ -20668,7 +20668,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
                 .live_on_link(|core, tx| {
                     #[cfg(wz_round)]
                     if let Some(open) = window_open(step) {
-                        core.batching = open;
+                        core.engine.batching = open;
                     }
                     let links = core
                         .up_wires_at()
