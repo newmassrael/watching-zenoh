@@ -585,6 +585,7 @@ config WZ_CAP_MESSAGE_PAYLOAD
 config WZ_CAP_PROTO_TEXT
 	bool "proto-text"
 	default n
+	depends on WZ_CAP_MESSAGE_PAYLOAD || WZ_CAP_INSTANCE_KEY
 	select WZ_CAP_UNSTABLE_API
 	help
 	  The message payload and instance key doors that read a schema from .proto text at run time (zext_payload_schema_new, zext_instance_keyer_new, wz-own doors); without it a schema is read only from the FileDescriptorSet protoc compiled.
