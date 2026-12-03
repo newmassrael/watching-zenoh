@@ -132,7 +132,13 @@ pub const WZ_CAPI_PICO_ABI_MAJOR: u32 = 1;
 /// baselines were rewritten once (`--rebase-before-first-release`), and a program built against
 /// 11 is rebuilt against 12. The extension interface's minor is 6 (the time base at 5, the
 /// session facts' outbound key gate at 6).
-pub const WZ_CAPI_PICO_ABI_REVISION: u32 = 12;
+///
+/// It moved to 13 when the doors of `zext_testing.h` went behind their own capability
+/// (`testing-doors`, off by default and refused in a release profile): the stamp names
+/// `WZ_FEATURE_TESTING_DOORS` and `zext/version.h` names `ZEXT_CAP_TESTING_DOORS` (104), both
+/// additions, so a program built against 12 keeps working and one built against 13 may ask
+/// whether the library carries the test doors. No release arm carries them.
+pub const WZ_CAPI_PICO_ABI_REVISION: u32 = 13;
 
 /// The layout switches of the stamp, by its key for each and whether this build has it: the
 /// switches that change the size of a struct a pico program allocates. The bit of the switch at

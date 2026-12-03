@@ -258,6 +258,18 @@ impl ChainRules {
     #[cfg(not(feature = "ext-body-rules"))]
     pub const BUILD: Self = Self::Pico;
 
+    /// The rules a session judges its chains by: C33's only where its `ext-body-rules` policy is
+    /// on, which a build without the rules cannot turn on; zenoh-pico's, by default.
+    pub fn under(policy: &crate::policy::SessionPolicy) -> Self {
+        #[cfg(feature = "ext-body-rules")]
+        if policy.ext_body_rules() {
+            return Self::Body;
+        }
+        #[cfg(not(feature = "ext-body-rules"))]
+        let _ = policy;
+        Self::Pico
+    }
+
     /// The identities a rule these rules add may refuse an entry of where zenoh-pico's reader
     /// reads past it ([`AddedRules::SCREENED`]).
     #[inline(always)]
@@ -3285,6 +3297,35 @@ mod tests {
             judge_ext_entries(ChainRules::Body, push, [test_entries::zbuf(0x6F, &[])]),
             ExtAdmission::ReservedEncoding { eid: 0x6F }
         );
+    }
+
+    /// A session reads its chains by C33's rules only where its `ext-body-rules` policy is on, and
+    /// by zenoh-pico's by default and wherever the build's domain holds no `on`. Turned red by
+    /// `ChainRules::under` reading the build and not the policy.
+    #[test]
+    fn a_session_reads_its_chains_by_the_rules_its_policy_states() {
+        use crate::policy::{ExtBodyRules, SessionPolicy};
+        let defaults = SessionPolicy::defaults();
+        assert_eq!(
+            ChainRules::under(&defaults),
+            if cfg!(feature = "ext-body-rules") && defaults.ext_body_rules() {
+                ChainRules::BUILD
+            } else {
+                ChainRules::Pico
+            }
+        );
+        for value in [ExtBodyRules::Off, ExtBodyRules::On] {
+            let mut policy = SessionPolicy::defaults();
+            if policy.select_ext_body_rules(value).is_err() {
+                continue;
+            }
+            let on = value == ExtBodyRules::On;
+            assert_eq!(
+                ChainRules::under(&policy) == ChainRules::Pico,
+                !(on && cfg!(feature = "ext-body-rules")),
+                "{value:?}"
+            );
+        }
     }
 
     /// A build without the session core's `ext-body-rules` has zenoh-pico's rules alone, held in

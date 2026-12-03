@@ -1484,10 +1484,26 @@ abis = ["core", "pico"]
 implies = ["unstable-api"]
 help = "A session's declarations told to its peers again (zext_session_redeclare, wz-own door)."
 
+# wz's test hooks: the doors of zext_testing.h, which exist so a test can force a state of a session
+# (rule H4 of docs/design/zext-conventions.md). A build with it exports them and its config.h states
+# them declared; a program's sessions never need one. Off by default, named by no profile and
+# implied only by a capability of a test door, and `wz_config.py --check` refuses it in every
+# release profile (RELEASE_PICO_PROFILES), so neither the doors nor their header reach a release.
+[[capability]]
+id = "testing-doors"
+kconfig = "WZ_CAP_TESTING_DOORS"
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = []
+help = "wz's test hooks, the doors of zext_testing.h (zext_session_hold_transmit); a test build's switch, never on in a release."
+
 # A hold of every link's transmit admission, kept by the calling thread across its calls, for a test
-# that makes another thread's sends find their links held. Off by default and named by no profile: a
-# program's sessions never need it. The cooperative engine keeps the hold in its multi-threaded
-# arm; every other build answers the door unsupported.
+# that makes another thread's sends find their links held: the engine's hold behind the test door
+# zext_session_hold_transmit, so it implies the test doors. Off by default and named by no profile.
+# The cooperative engine keeps the hold in its multi-threaded arm; every other build with the test
+# doors answers the door unsupported.
 [[capability]]
 id = "transmit-hold"
 kconfig = "WZ_CAP_TRANSMIT_HOLD"
@@ -1495,8 +1511,8 @@ default = "off"
 os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
-implies = ["multi-thread"]
-help = "A hold of every link's transmit admission for a test (zext_session_hold_transmit, wz-own door)."
+implies = ["multi-thread", "testing-doors"]
+help = "The engine's hold of every link's transmit admission behind the test door zext_session_hold_transmit; never on in a release."
 
 # A session opened with its declarations as one step, so each link's first telling of the
 # session's declarations carries the whole set, and closed with them. Off by default: zenoh-pico

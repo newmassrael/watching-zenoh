@@ -365,6 +365,13 @@ pub struct LinkRxConf {
     /// passed over as unread, so a malformed one refuses nothing, and no bound is
     /// announced. The pico ABI states the session's policy of the same name.
     pub handshake_regions: bool,
+    /// The rules the session judges its peers' extension chains by beyond the reading zenoh-pico's
+    /// reader also does ([`ChainRules`](crate::ext_admit::ChainRules)). The default is the
+    /// build's ([`ChainRules::BUILD`](crate::ext_admit::ChainRules::BUILD)): zenoh's, which
+    /// refuses as well what zenoh 1.10.2 refuses of a chain, in a build with `ext-body-rules`.
+    /// The pico ABI states the session's policy of the same name
+    /// ([`ChainRules::under`](crate::ext_admit::ChainRules::under)).
+    pub chain_rules: crate::ext_admit::ChainRules,
 }
 
 /// Upstream's default `transport/link/rx/buffer_size`, one batch of the
@@ -379,6 +386,7 @@ impl Default for LinkRxConf {
             tcp_mtu: TcpLinkMtu::HalfMssMultiple,
             wider_init_ack_batch: WiderInitAckBatch::Adopt,
             handshake_regions: true,
+            chain_rules: crate::ext_admit::ChainRules::BUILD,
         }
     }
 }

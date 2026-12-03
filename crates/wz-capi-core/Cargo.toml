@@ -704,10 +704,12 @@ tls-mbedtls = ["link-tls"]
 # The tls/ link, which a secure channel provides (`deploy/wz-config.toml`): every capability is one
 # of the core's, and this one turns nothing on here.
 link-tls = []
-# A hold of every link's transmit admission for a test, and a session opened with its
-# declarations: doors the cooperative engine of the pico ABI keeps and the model answers
-# unsupported, features here because every capability is one of the core's.
-transmit-hold = ["multi-thread"]
+# wz's test hooks, the doors of `zext_testing.h`, never on in a release; a hold of every link's
+# transmit admission behind one of them, and a session opened with its declarations: doors the
+# cooperative engine of the pico ABI keeps and the model answers unsupported, features here because
+# every capability is one of the core's.
+testing-doors = []
+transmit-hold = ["multi-thread", "testing-doors"]
 open-declared = []
 # The node at the far end of each message's link, which the cooperative engine of the pico ABI
 # names and the model answers unsupported.
