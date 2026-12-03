@@ -91,7 +91,7 @@ typedef struct zext_message_entry_t {
  * INSTANCE_KEY_FIELDS and INSTANCES_PER_MESSAGE. this_ holds
  * the null state on every error; refusal may be NULL and, on
  * ZEXT_ERR_CONFIG_INVALID_VALUE (-89), holds why: the refusal's word (the
- * schema's `x-wz-refusals`, such as duplicate_id or replay_depth_out_of_range),
+ * schema's `x-zext-refusals`, such as duplicate_id or replay_depth_out_of_range),
  * the JSON pointer to the place, and a sentence.
  *
  * Z_OK; ZEXT_ERR_NULL for a NULL this_ or text; Z_EINVAL (-75) for text that is

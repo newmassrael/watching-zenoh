@@ -3996,8 +3996,8 @@ def first_sentence(text: str) -> str:
 
 
 def schema_annotations(row: dict, keys: tuple[str, ...]) -> dict:
-    """Where a policy or a limit is bound, as `x-wz-<key>` annotations of its schema."""
-    return {f"x-wz-{key.replace('_', '-')}": row[key] for key in keys if key in row}
+    """Where a policy or a limit is bound, as `x-zext-<key>` annotations of its schema."""
+    return {f"x-zext-{key.replace('_', '-')}": row[key] for key in keys if key in row}
 
 
 def emit_config_schema(decl: dict) -> str:
@@ -4007,7 +4007,7 @@ def emit_config_schema(decl: dict) -> str:
     build's machines read from a statement (`read = "snapshot"`; one read from the build would be
     refused by name at the open, so it is no member a document may state): a bound as an
     integer of at least 1 or `"unbounded"`, a parameter as an integer in its range with the
-    declared default. Each carries its help's first sentence and where it is bound (`x-wz-*`). The build may narrow a policy's values further (its domain), which a
+    declared default. Each carries its help's first sentence and where it is bound (`x-zext-*`). The build may narrow a policy's values further (its domain), which a
     document is checked against when it is applied, not here. `profile` is the enum of the
     declared profiles' ids, present only where the declaration states one. `key-ids` is the shape
     of the key ids every node shares, present where the declaration has `key-wire-form`, and
@@ -8002,10 +8002,10 @@ Close early.
            list(spolicies) == ["wire-mode", "eager-flush"]
            and spolicies["wire-mode"]["enum"] == ["os-default", "on", "off"]
            and spolicies["wire-mode"]["description"] == "How the wire is set."
-           and spolicies["wire-mode"]["x-wz-binding"] == "live"
-           and spolicies["wire-mode"]["x-wz-boundary"] == "the next time the link opens"
+           and spolicies["wire-mode"]["x-zext-binding"] == "live"
+           and spolicies["wire-mode"]["x-zext-boundary"] == "the next time the link opens"
            and spolicies["eager-flush"]["enum"] == ["off", "on"]
-           and "x-wz-boundary" not in spolicies["eager-flush"])
+           and "x-zext-boundary" not in spolicies["eager-flush"])
     build_bound = decl_of(read_decl_toml(with_policy.replace(
         'binding = "open"\nmutability = "fixed"\n', 'binding = "build"\nmutability = "fixed"\n')))
     expect("a policy the build fixes is not in the schema",
@@ -8015,10 +8015,10 @@ Close early.
            slimits["MAX_A"] == {"description": "A table.",
                                 "oneOf": [{"type": "integer", "minimum": 1},
                                           {"const": "unbounded"}],
-                                "x-wz-kind": "bound", "x-wz-driven": "remote",
-                                "x-wz-storage": "both", "x-wz-scope": "session",
-                                "x-wz-binding-heap": "open", "x-wz-binding-fixed": "build",
-                                "x-wz-wire": "none"})
+                                "x-zext-kind": "bound", "x-zext-driven": "remote",
+                                "x-zext-storage": "both", "x-zext-scope": "session",
+                                "x-zext-binding-heap": "open", "x-zext-binding-fixed": "build",
+                                "x-zext-wire": "none"})
     built_only = [dict(sdecl["limits"][0], storage="capacity", binding_heap=stage)
                   for stage in ("open", "none")]
     expect("a capacity alone is not in the schema, whatever stage sizes it",

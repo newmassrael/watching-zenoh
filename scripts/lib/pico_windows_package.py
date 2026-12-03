@@ -3470,19 +3470,20 @@ def selftest() -> int:
         (stage / "include" / "pinned_ext.h").write_text("/* under WZ_FEATURE_* */\n", encoding="utf-8")
         (stage / "include" / "zext" / "a.h").write_text("/* Part of pinned_ext.h. */\n", encoding="utf-8")
         (stage / "config" / "s.json").write_text(
-            '{"$comment": "The keywords prefixed `x-wz-` are rules.", "x-wz-range": [0, 1]}\n', encoding="utf-8")
+            '{"$comment": "The keywords prefixed `x-zext-` are rules.", "x-zext-range": [0, 1]}\n', encoding="utf-8")
         own_rule = shipped_names.Rule(own=("pinned_pico",))
         expect("a package's headers and configuration documents in its own names hold nothing a shipped "
                "file must not", shipped_text_findings(stage, own_rule, renamed) == [])
         (stage / "include" / "zext" / "b.h").write_text(
             " * Part of zext.h, with what wz adds\n * (`vendor/zenoh-pico/CMakeLists.txt` @\n", encoding="utf-8")
-        (stage / "config" / "t.json").write_text('{"$comment": "The `x-wz-*` keywords"}\n', encoding="utf-8")
+        (stage / "config" / "t.json").write_text('{"x-wz-range": [0, 1]}\n', encoding="utf-8")
         found = [finding.split(": ")[:2] for finding in shipped_text_findings(stage, own_rule, renamed)]
         expect(f"wz's header by its default name in a renamed package, the core's name in prose and a source "
-               f"directory, in a header or a configuration document, are findings ({found})",
+               f"directory in a header, and a schema keyword in the core's name, are findings ({found})",
                found == [["include/zext/b.h", shipped_names.CORE_NAME_KIND],
                          ["include/zext/b.h", shipped_names.ABSENT_KIND],
                          ["include/zext/b.h", shipped_names.SOURCE_DIRECTORY_KIND],
+                         ["config/t.json", "an internal name"],
                          ["config/t.json", shipped_names.CORE_NAME_KIND]])
         default = pathlib.Path(tmp) / "default"
         (default / "include").mkdir(parents=True)
