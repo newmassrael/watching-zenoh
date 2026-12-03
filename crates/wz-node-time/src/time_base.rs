@@ -497,7 +497,9 @@ impl TimeBase {
     }
 
     /// The time under `lease`: the program's reading held monotonic, or `u64::MAX` once the lease
-    /// is over.
+    /// is over. One body for every reader (a session's clock, the word, a wait's poll): inlined,
+    /// its lock and its raise of the mark are linked into each.
+    #[inline(never)]
     fn now_ns(&self, lease: u64) -> u64 {
         let installed = self.installed.read();
         let Some(program) = installed
