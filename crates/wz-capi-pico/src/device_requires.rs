@@ -16,7 +16,7 @@
 //! pico's open makes one attempt at its one locator and fails when it cannot dial or bind it, and
 //! scouts only when neither locator is given, which is then the only way to a node.
 
-use wz_session_core::facilities::{device_requires_of, EndpointReading, ReadFacts, Scouting};
+use wz_session_core::facilities::{EndpointReading, OpenTerms, RequirementReader, Scouting};
 
 use crate::abi::{z_loaned_config_t, z_owned_string_t};
 use crate::config::ConfigState;
@@ -136,7 +136,7 @@ fn requirement_of(cfg: &ConfigState) -> Result<String, Refused> {
     let OpenConfig {
         connect, listen, ..
     } = read_open(cfg, &mut stated).map_err(refused)?.open;
-    let files = tls_files_named(cfg);
+    let reads_files = !tls_files_named(cfg).is_empty();
     // The locator pico opens its one transport on, the listen locator or else the connect one, is
     // that transport when it names a group, and a connect locator beside a listened group opens
     // nothing (pico adds a peer to a unicast transport only). Both engines read it with
@@ -149,37 +149,27 @@ fn requirement_of(cfg: &ConfigState) -> Result<String, Refused> {
     } else {
         Scouting::Off
     };
-    let (dials, listens, groups): (Vec<&str>, Vec<&str>, Vec<&str>) = match group {
-        Some(group) => (Vec::new(), Vec::new(), vec![group]),
-        None => (
-            connect.into_iter().collect(),
-            listen.into_iter().collect(),
-            Vec::new(),
-        ),
-    };
-    let listen = read_all(&listens, Role::Listen)?;
-    let groups = read_all(&groups, Role::Group)?;
-    let connect = read_all(&dials, Role::Dial)?;
-    Ok(device_requires_of(&ReadFacts {
-        connect,
+    let mut requirement = RequirementReader::new(OpenTerms {
         dial_must_succeed: true,
-        listen,
-        groups,
         bind_must_succeed: true,
         scouting,
-        reads_files: !files.is_empty(),
+        reads_files,
         reads_calendar: false,
-    })
-    .to_json())
-}
-
-/// Each of `endpoints` read, in `role`, as the build's open reads it; the first the open refuses
-/// refuses the config.
-fn read_all(endpoints: &[&str], role: Role) -> Result<Vec<EndpointReading>, Refused> {
-    endpoints
-        .iter()
-        .map(|endpoint| read(endpoint, role))
-        .collect()
+    });
+    // Each locator is read as the open reads it, the listen one before the connect one, so the
+    // first the open refuses refuses the config.
+    match group {
+        Some(group) => requirement.joined(read(group, Role::Group)?),
+        None => {
+            if let Some(listen) = listen {
+                requirement.bound(read(listen, Role::Listen)?);
+            }
+            if let Some(connect) = connect {
+                requirement.dialled(read(connect, Role::Dial)?);
+            }
+        }
+    }
+    Ok(requirement.requirement().to_json())
 }
 
 /// The tokio engine's runtime reads every endpoint with the grammar of every scheme the tree
