@@ -33,7 +33,6 @@ use core::ffi::{c_char, c_void, CStr};
 use std::ffi::CString;
 use std::sync::{Arc, Mutex as StdMutex, MutexGuard};
 
-use crate::abi::z_loaned_config_t;
 use crate::app_transport::{
     transport_of, zext_config_transport, zext_link_kind_t, zext_link_result_t, zext_link_t,
     zext_loaned_transport_t, zext_owned_transport_t, zext_transport_accepted, zext_transport_drop,
@@ -200,7 +199,7 @@ impl World {
 
     /// The listening session, which every dial of the world reaches.
     pub(crate) fn listening(self: &Arc<Self>) -> Node {
-        self.open(Z_CONFIG_LISTEN_KEY, false, |_| {})
+        self.open(Z_CONFIG_LISTEN_KEY, false)
     }
 
     /// The listening session, driven by the application, whose listener's open the program answers
@@ -208,7 +207,7 @@ impl World {
     /// [`Self::report_listen`] reports it up.
     pub(crate) fn listening_late(self: &Arc<Self>) -> Node {
         self.state().listen_late = true;
-        let node = self.open(Z_CONFIG_LISTEN_KEY, true, |_| {});
+        let node = self.open(Z_CONFIG_LISTEN_KEY, true);
         assert!(
             self.state().late.is_some(),
             "the program answered the listener's open as under way"
@@ -237,23 +236,14 @@ impl World {
     /// A client session dialling the listening session; its face stands on the listener once the
     /// open returns.
     pub(crate) fn dialling(self: &Arc<Self>) -> Node {
-        self.open(Z_CONFIG_CONNECT_KEY, false, |_| {})
+        self.open(Z_CONFIG_CONNECT_KEY, false)
     }
 
     /// A client session dialling the listening session, driven by the application
     /// (`zext_config_drive`) on the test's thread: its open turns nothing and only begins the
     /// dial, so its link comes up in the turns that follow.
     pub(crate) fn driven(self: &Arc<Self>) -> Node {
-        self.driven_with(|_| {})
-    }
-
-    /// [`Self::driven`], its config given what `configure` states besides the world's own (a time
-    /// base, a policy) before the session opens from it.
-    pub(crate) fn driven_with(
-        self: &Arc<Self>,
-        configure: impl FnOnce(*mut z_loaned_config_t),
-    ) -> Node {
-        self.open(Z_CONFIG_CONNECT_KEY, true, configure)
+        self.open(Z_CONFIG_CONNECT_KEY, true)
     }
 
     /// A client session driven by the application whose dial's open the program answers as under
@@ -261,7 +251,7 @@ impl World {
     /// reports refused.
     pub(crate) fn driven_dial_late(self: &Arc<Self>) -> Node {
         self.state().dial_late = true;
-        let node = self.open(Z_CONFIG_CONNECT_KEY, true, |_| {});
+        let node = self.open(Z_CONFIG_CONNECT_KEY, true);
         assert!(
             self.state().late_dial.is_some(),
             "the program answered the dial's open as under way"
@@ -294,14 +284,8 @@ impl World {
 
     /// A session opened from a config whose `key` names the world's locator, over a transport of
     /// its own, without its read task, and stepped by the turns from here on; driven by the
-    /// application when `driven`, whose open waits on nothing, so no send of it turns the world;
-    /// `configure` states the rest of the config.
-    fn open(
-        self: &Arc<Self>,
-        key: u8,
-        driven: bool,
-        configure: impl FnOnce(*mut z_loaned_config_t),
-    ) -> Node {
+    /// application when `driven`, whose open waits on nothing, so no send of it turns the world.
+    fn open(self: &Arc<Self>, key: u8, driven: bool) -> Node {
         let (index, transport) = self.transport();
         // SAFETY: a zeroed handle is the null one, which the open overwrites.
         let mut node = Node(Box::new(unsafe { core::mem::zeroed() }));
@@ -331,7 +315,6 @@ impl World {
                     Z_OK
                 );
             }
-            configure(z_config_loan_mut(&mut config));
             let mut options: z_open_options_t = core::mem::zeroed();
             z_open_options_default(&mut options);
             options.auto_start_read_task = false;
