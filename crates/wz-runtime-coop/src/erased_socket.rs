@@ -238,15 +238,16 @@ const PLATFORM_SOCKET_BYTES: usize = 128;
 
 /// The largest socket a link holds, by its parts: a platform's stream socket (its handle, the two
 /// ends of its connection, two words of what its waits keep) under the secure channel of a `tls/`
-/// link (the lock of its session, the session, the claim of the cell its records pass through, the
-/// zid of the key its peer proved, and three flags of where it stands). Most of its parts are words, so it outgrows [`PLATFORM_SOCKET_BYTES`] on a target of
-/// 64-bit words and not on one of 32.
+/// link: its session's lock (two 32-bit words and the flag a lock whose holder panicked keeps)
+/// over the session and the claim of the cell its records pass through, the zid of the key its
+/// peer proved, and three flags of where it stands. The lock and what it guards are one value, as
+/// the channel holds them, so their padding is counted as the channel's is. Most of the parts are
+/// words, so it outgrows [`PLATFORM_SOCKET_BYTES`] on a target of 64-bit words and not on one of
+/// 32.
 type LayeredStream = (
     (usize, [SocketAddr; 2], [usize; 2]),
     (
-        usize,
-        *const (),
-        ByteBuf,
+        ((u32, u32, bool), (*const (), ByteBuf)),
         Option<[u8; CREDENTIAL_ZID_BYTES]>,
         [bool; 3],
     ),

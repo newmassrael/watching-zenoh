@@ -1264,28 +1264,28 @@ mod place {
     /// below that the place does not count.
     #[test]
     fn the_channel_over_the_widest_platform_stream_fits_a_links_socket_place() {
+        #[cfg(unix)]
+        type HostStream = wz_runtime_posix::stream::PosixTcpSocket;
+        #[cfg(windows)]
+        type HostStream = wz_runtime_posix::windows::stream::WindowsTcpSocket;
         let end = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 7447);
-        let widest = WidestPlatformStream((0, [end, end], [0, 0]));
+        let stand_in = WidestPlatformStream((0, [end, end], [0, 0]));
         assert!(
-            matches!(widest.ends(), StreamEnds::Ip { peer, .. } if peer == end),
+            matches!(stand_in.ends(), StreamEnds::Ip { peer, .. } if peer == end),
             "the stand-in is a stream of two ends"
         );
+        let place = SOCKET_WORDS * core::mem::size_of::<usize>();
+        let widest = core::mem::size_of::<TlsStream<WidestPlatformStream>>();
         assert!(
             ErasedSocket::<SOCKET_WORDS>::fits::<TlsStream<WidestPlatformStream>>(),
-            "the channel over the widest platform stream outgrows a link's socket place"
+            "the channel over the widest platform stream ({widest} bytes) outgrows a link's \
+             socket place ({place} bytes)"
         );
-        #[cfg(unix)]
+        let host = core::mem::size_of::<TlsStream<HostStream>>();
         assert!(
-            ErasedSocket::<SOCKET_WORDS>::fits::<TlsStream<wz_runtime_posix::stream::PosixTcpSocket>>(
-            ),
-            "the channel over this host's TCP socket outgrows a link's socket place"
-        );
-        #[cfg(windows)]
-        assert!(
-            ErasedSocket::<SOCKET_WORDS>::fits::<
-                TlsStream<wz_runtime_posix::windows::stream::WindowsTcpSocket>,
-            >(),
-            "the channel over this host's TCP socket outgrows a link's socket place"
+            ErasedSocket::<SOCKET_WORDS>::fits::<TlsStream<HostStream>>(),
+            "the channel over this host's TCP socket ({host} bytes) outgrows a link's socket \
+             place ({place} bytes)"
         );
     }
 }
