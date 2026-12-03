@@ -12059,6 +12059,22 @@
       "carry_forward_bullets": [
         "G2 and G4 (one row turn for a group row) land next from c40a8235aa; G5b and G5c wait for D6.5b's deletion of the round form; U1 S2 starts on G4."
       ]
+    },
+    "Round 4870": {
+      "decision_summary": "Batch 1 lands four lanes as one merge: G4 and U1 S2 turn a group's row by the one row turn and walk a group's reads with the face's walk; D4 makes a declaration once per session and a refusal that fails a client's declaration whole excludes no link; U3 holds a link's socket erased in a region, datagram and stream alike; D6 gives each lane and field with no common lock its own lock (OwnLocked) and an image's lock the kernel mutex in place, the round form's deletion (D6.5b) following.",
+      "changes_bullets": [
+        "wz-session-core group_step, face_read, endpoint; wz-capi-coop engine (direct, group, replay, row turn), tests; wz-runtime-coop erased_socket, link_region, lockset, faces; wz-host-sync raw, in_place; wz-capi-pico app_transport_doors test joins its late reporters; files.md, gate rows, design docs (group-face, u1, d4, d6)."
+      ],
+      "verification_bullets": [
+        "Gated 2f6037bba5 (the four lanes merged onto origin/main, generated files regenerated): the round-fed gate bundle passed with no finding, and cargo check --tests passed in seven cross-lane forms (capi-coop direct, no-beside and round, runtime-coop app-link std, capi-pico default and app-transport time-base, session-core unicast). Each lane passed its own crates' clippy and tests; the non-default legs are judged by hosted CI."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session"
+      ],
+      "carry_forward_bullets": [
+        "D1 rebases onto this batch (direct.rs conflict with the row turn); adv and S11 land in batch 2; D6.5b deletes the round form next; cut-hang follows D6.5b."
+      ]
     }
   },
   "inventory_entries": {
