@@ -2093,8 +2093,9 @@ pub enum Accepted<P: SharedPump<N>, N: CountKind = OneTask> {
     /// A connection, with the endpoint its port is stated for and the port's row in the list the
     /// session listens on.
     Link(OpenedLink<P, N>, Option<DialEndpoint>, usize),
-    /// No connection waits on the port now, no wait found it ready since it last had none, or the
-    /// stack had nothing left to take one with.
+    /// No connection waits on the port now, no wait found it ready since it last had none, the
+    /// stack had nothing left to take one with, or the ports are held
+    /// (`LinkSupervisor::hold_ports`).
     Idle,
     /// The port is broken for good, and let go of.
     Broken,
@@ -2609,6 +2610,10 @@ pub struct LinkSupervisor<L: SessionLinks<N>, F, N: CountKind = OneTask> {
     links: L,
     #[cfg(feature = "listen")]
     listeners: Vec<Listening<L::Listener>>,
+    /// Whether the ports are held ([`Self::hold_ports`]): no connection is taken off them and no
+    /// wait names them, so a connection that arrives meanwhile waits on its port.
+    #[cfg(feature = "listen")]
+    ports_held: bool,
     /// The one buffer a read's waits are gathered in, reserved at the open for every link, port
     /// and wake a read waits on at once; `None` while a read waits with it, so that a read on
     /// another thread then makes no buffer of its own after the open. Empty whenever it is here:
@@ -2674,6 +2679,8 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
             links,
             #[cfg(feature = "listen")]
             listeners: Vec::new(),
+            #[cfg(feature = "listen")]
+            ports_held: false,
             waits: Some(room.waits),
             next_face: 1,
             moves: 0,
@@ -2783,17 +2790,20 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
     }
 
     /// Whether a port is to be asked at the next step: one that listens and is asked at every
-    /// step or that a wait found ready (`accept_at`), one whose open is under way, and one whose
-    /// refusal the session has not judged yet. A port to be listened on again is due at its time
-    /// instead ([`Self::ports_again_us`]), so a session that waits for it is not stepped before.
-    /// Never in a build without `listen`, which holds no port.
+    /// step or that a wait found ready (`accept_at`), unless the ports are held
+    /// ([`Self::hold_ports`]); one whose open is under way; and one whose refusal the session
+    /// has not judged yet. A port to be listened on again is due at its time instead
+    /// ([`Self::ports_again_us`]), so a session that waits for it is not stepped before. Never
+    /// in a build without `listen`, which holds no port.
     pub fn ports_to_ask(&self) -> bool {
         #[cfg(feature = "listen")]
         {
             self.listeners
                 .iter()
                 .any(|listening| match listening.state {
-                    PortState::Listening => listening.on.is_none() || listening.ready,
+                    PortState::Listening => {
+                        !self.ports_held && (listening.on.is_none() || listening.ready)
+                    }
                     PortState::UnderWay | PortState::Refused => true,
                     PortState::Again(_) => false,
                 })
@@ -3058,9 +3068,33 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
             .map(|listening| listening.listener.local())
     }
 
-    /// Take a connection off the port at `at`: `None` past the last port. A port broken for good,
-    /// or whose open under way was refused, is let go of, so the port after it is then at `at`. A
-    /// port whose open is still under way is asked for no connection.
+    /// Hold the ports while `held`, or let them go: a held port has no connection taken off it
+    /// ([`Self::accept_at`]) and no wait names it ([`Self::idle_wait`]), so a connection that
+    /// arrives meanwhile waits on the port, in its stack's queue of connections not yet taken,
+    /// and none is taken only to be closed. What a session states while it runs as many
+    /// handshakes of taken links as it takes at once, as zenoh-pico's accept task takes no
+    /// connection while it runs the handshake of the one it took
+    /// (`vendor/zenoh-pico/src/transport/unicast/accept.c` @
+    /// `ret = _z_unicast_handshake_listen(&param, ztu->_common._link,`). A change is a move of
+    /// the ports ([`Self::moves`]). A session that listens on no port has none to hold: the
+    /// call changes nothing and counts no move, which a read that settles on the count would
+    /// otherwise be sent round again for.
+    #[cfg(feature = "listen")]
+    pub fn hold_ports(&mut self, held: bool) {
+        if self.listeners.is_empty() {
+            return;
+        }
+        if self.ports_held != held {
+            self.ports_held = held;
+            self.moved();
+        }
+    }
+
+    /// Take a connection off the port at `at`: `None` past the last port, and `Idle` for a port
+    /// that listens while the ports are held ([`Self::hold_ports`]). A port broken for good, or
+    /// whose open under way was refused, is let go of, so the port after it is then at `at`. A
+    /// port whose open is still under way is asked for no connection; its open is looked at
+    /// held or not, so a refusal is answered while the handshakes run.
     #[cfg(feature = "listen")]
     pub fn accept_at(&mut self, at: usize) -> Option<Accepted<L::Pump, N>> {
         let listening = self.listeners.get_mut(at)?;
@@ -3079,6 +3113,9 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
                 }
             },
             PortState::Refused | PortState::Again(_) => return Some(Accepted::Idle),
+        }
+        if self.ports_held {
+            return Some(Accepted::Idle);
         }
         // A port a wait names is asked only once a wait found it ready: under a stream of input
         // a step a batch would otherwise ask the stack for a connection that is not there.
@@ -3677,12 +3714,18 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
             return IdleWait::None;
         }
         // Asked at each wait: a listener whose own work is under way (a WebSocket handshake) or
-        // that takes no connection now gives no wait on its port until that changes.
+        // that takes no connection now gives no wait on its port until that changes. Held ports
+        // give none either, nor a look again: what waits on them is taken once they are let go.
         #[cfg(feature = "listen")]
         for listening in &mut self.listeners {
             // A port refused gives nothing to wait on: its time to be listened on again is the
             // session's due.
             if matches!(listening.state, PortState::Refused | PortState::Again(_)) {
+                continue;
+            }
+            // A held port that listens gives no wait either; one whose open is under way is
+            // still waited on, as its open takes no connection.
+            if self.ports_held && matches!(listening.state, PortState::Listening) {
                 continue;
             }
             let on = listening.listener.input_wait();
@@ -8242,6 +8285,85 @@ mod tests {
         assert_eq!(faces.links.port_pace(0), None, "let go of once it listens");
     }
 
+    /// Held ports have no connection taken off them, give the read no wait and ask it for no look
+    /// again, and are not a port to ask (`ports_to_ask`): a connection waits on its port, and a
+    /// read that waits on nothing else does not spin on it. Let go, the port is asked and waited
+    /// on as before. Each change of the hold is a move of the ports; holding them again is none.
+    /// CONTROL: before the hold, the port, asked at every look, is asked and waited on. Turned red
+    /// by a held port that is asked (`accept_at`), waited on or looked at again (`idle_wait`), or
+    /// counted to ask, or by a hold that is not let go.
+    #[cfg(feature = "listen")]
+    #[test]
+    fn held_ports_are_neither_asked_nor_waited_on_until_let_go() {
+        let asked = Rc::new(Cell::new(0));
+        let mut faces: Supervised<Ports> = Supervised::new(
+            Ports(asked.clone(), false),
+            TestFace {
+                life: idle_life(),
+                id: 100,
+                link: Link::Idle,
+            },
+            1,
+            2,
+        )
+        .expect("the heap holds two waits");
+        faces
+            .listen(
+                Locator::tcp(core::net::SocketAddr::from(([127, 0, 0, 1], 7447))),
+                None,
+            )
+            .expect("the port is bound");
+        let port = LinkWait::input(WaitOn::Socket(9));
+        // The wait a read makes now, handed back.
+        let wait_of = |faces: &mut Supervised<Ports>| {
+            let wait = faces.idle_wait(&(), 10, &mut || 0u64, [], None);
+            let on_port = matches!(wait, IdleWait::Input { ref on, .. } if *on == [port]);
+            let none = matches!(wait, IdleWait::None);
+            faces.waited(wait);
+            (on_port, none)
+        };
+
+        assert!(matches!(faces.accept_at(0), Some(Accepted::Idle)));
+        assert_eq!(asked.get(), 1, "CONTROL: the port is asked");
+        assert!(faces.ports_to_ask(), "CONTROL: a port asked at every look");
+        assert_eq!(wait_of(&mut faces), (true, false), "CONTROL: waited on");
+
+        let moves = faces.moves();
+        faces.links.hold_ports(true);
+        assert_ne!(faces.moves(), moves, "a hold is a move of the ports");
+        let moves = faces.moves();
+        faces.links.hold_ports(true);
+        assert_eq!(faces.moves(), moves, "held again, nothing moves");
+        for _ in 0..3 {
+            assert!(matches!(faces.accept_at(0), Some(Accepted::Idle)));
+        }
+        assert_eq!(asked.get(), 1, "a held port is asked for no connection");
+        assert!(!faces.ports_to_ask(), "nor counted to ask");
+        assert_eq!(
+            wait_of(&mut faces),
+            (false, true),
+            "no wait names it, and no look again is asked for it"
+        );
+
+        faces.links.hold_ports(false);
+        assert_ne!(faces.moves(), moves, "letting go is a move of the ports");
+        assert!(matches!(faces.accept_at(0), Some(Accepted::Idle)));
+        assert_eq!(asked.get(), 2, "let go, the port is asked");
+        assert_eq!(wait_of(&mut faces), (true, false), "and waited on");
+    }
+
+    /// A session that listens on no port has none to hold: a hold changes nothing and counts no
+    /// move of its links. Turned red by a hold of no port that moves the count, or that is kept.
+    #[cfg(feature = "listen")]
+    #[test]
+    fn a_hold_of_no_port_changes_nothing() {
+        let mut faces = supervisor(Link::Idle, 1);
+        assert!(!faces.listens(), "CONTROL: no port");
+        let moves = faces.moves();
+        faces.links.hold_ports(true);
+        assert_eq!(faces.moves(), moves, "a hold of no port moves nothing");
+        assert!(!faces.links.ports_held, "nor is it kept");
+    }
     /// A wake beside the links joins the wait they make, after them; a sleep to the next dial
     /// becomes a wait on the wake for the same time; and where they make no wait, it makes none.
     /// CONTROL: without it the same faces sleep. Turned red by a wake that is left out of a

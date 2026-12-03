@@ -678,8 +678,9 @@ pub struct CoopConfig<E = Vec<String>> {
     /// `MAX_ADMIN_LOCATORS`, each at most `MAX_LOCATOR_LEN` bytes, written into rows as the
     /// endpoints are.
     pub listen: E,
-    /// How many inbound links may be in their handshake at once; one that arrives past it is
-    /// closed unread. At most the session's `MAX_ACCEPT_PENDING` (zenoh's
+    /// How many inbound links may be in their handshake at once; one that arrives past it waits on
+    /// its port, untaken, until a handshake ends, as zenoh-pico's accept task takes one link at a
+    /// time and leaves the next queued. At most the session's `MAX_ACCEPT_PENDING` (zenoh's
     /// `transport/unicast/accept_pending`), which [`crate::arena::admitted_handshakes`] gives;
     /// the open of a session that listens refuses more (`listen`). How long a handshake may take
     /// is `timeouts.accepting_inactivity_ms`.
@@ -2274,6 +2275,11 @@ pub(crate) struct Takes {
     pub(crate) handed: core::sync::atomic::AtomicUsize,
     /// The turns a droppable publish spun on a held session before it tried the session again.
     pub(crate) spins: core::sync::atomic::AtomicUsize,
+    /// The next reads that count a reach of the faces as they gather their wait, which changes
+    /// nothing: a test stands it for a change of the links a read's own hold makes between the
+    /// look the read is bounded by and its wait (`direct`).
+    #[cfg(not(wz_round))]
+    pub(crate) moves_at_waits: core::sync::atomic::AtomicUsize,
     /// The reads whose wait was a wait on the input of the session's links and ports, which
     /// the step's read follows.
     pub(crate) polls: core::sync::atomic::AtomicUsize,
@@ -6037,14 +6043,16 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static> HeldLink<C> for L {
 /// The link a face of a session over `L` holds (`HeldLink`).
 type FaceLink<C, L> = <L as HeldLink<C>>::Wire;
 
-/// A lend of a face's link that found it held. Never so where the read steps the faces itself: an
-/// operation holds the place of every face that is up before the session's lock, walking the faces
-/// again when one came up between its walk and its take of the lock
-/// (`CoopEngine::live_on_link`), and no face comes up while it holds the lock, so it sends on no
-/// face it tries; where the faces share the session's lock as their one place
+/// A lend of a face's link that found it held. Never so where the read steps the faces itself and
+/// the caller holds what an operation holds: the place of every face that is up before the
+/// session's lock, the faces walked again when one came up between its walk and its take of the
+/// lock (`CoopEngine::live_on_link`), and no face comes up while it holds the lock, so it sends on
+/// no face it tries; where the faces share the session's lock as their one place
 /// (`wz_one_send_place`), it tries every face's place on the one thread of the form, which holds
 /// none of them while it holds the session. A debug build of either fails on it; a release build
-/// owes the send's debt, as any other form does.
+/// owes the send's debt, as any other form does. The take that decides a publish holds no face's
+/// place, so a publish's leg or an operation that waits for the lock may hold the one it tries: it
+/// reads a held place as a link not lent ([`send_through`]).
 #[inline(always)]
 fn found_held<U>(lent: &Lend<U>) {
     #[cfg(not(wz_round))]
@@ -6064,15 +6072,31 @@ fn found_held<U>(lent: &Lend<U>) {
 /// (`OnThisThread`). `Some` with whether the link took it; `None` while the link holds no
 /// session. A step of the link that answers yes or no (a batch's, or how the link names a key) is
 /// lent through it too.
-// Out of line and over `dyn`: one body lends a link for every send of the session.
-#[inline(never)]
+#[inline(always)]
 fn send_on<C: ClockSource + 'static, D: ?Sized + DynSink>(
     wire: &impl LendsSession<Session = LinkSession<C, D>>,
     send: &dyn SendTo<C, D>,
 ) -> Option<bool> {
-    let send = OnThisThread(send);
-    let lent = wire.try_session(move |session| send.get().send_to(&session.actions));
+    let lent = try_send(wire, send);
     found_held(&lent);
+    lent_took(lent)
+}
+
+/// Lend `send` the link `wire` holds by a try of the face's place, as [`send_on`] does, and
+/// answer what the try found, a place another holder has among it.
+// Out of line and over `dyn`: one body lends a link for every send of the session.
+#[inline(never)]
+fn try_send<C: ClockSource + 'static, D: ?Sized + DynSink>(
+    wire: &impl LendsSession<Session = LinkSession<C, D>>,
+    send: &dyn SendTo<C, D>,
+) -> Lend<bool> {
+    let send = OnThisThread(send);
+    wire.try_session(move |session| send.get().send_to(&session.actions))
+}
+
+/// Whether the link a try lent took the send; `None` where the try lent no link.
+#[inline(always)]
+fn lent_took(lent: Lend<bool>) -> Option<bool> {
     match lent {
         Lend::Lent(took) => Some(took),
         Lend::Held | Lend::Empty => None,
@@ -6578,7 +6602,10 @@ fn get_key_on_link<C: ClockSource + 'static, D: ?Sized + DynSink, U>(
 /// in `tx` where `wire` lies in the face whose place the caller holds, taken before the
 /// session's lock (`CoopEngine::live_on_link`), and by a try of the face's place otherwise
 /// ([`send_on`]). Whether the link took it; `None` while the face's place holds no wire, or is
-/// not lent. The send through the held place neither waits nor is owed.
+/// not lent. The send through the held place neither waits nor is owed. Under the take that
+/// decides a publish, which holds no face's place (`FaceTx::deciding`), another holder may have
+/// the place tried: the take may not wait for it under the session's lock, so the link is not
+/// lent, and the caller answers for a face it could not reach.
 #[cfg(not(wz_round))]
 fn send_through<L: CoopLinks + 'static, C: ClockSource + 'static>(
     wire: &direct::DirectWire<L, C>,
@@ -6587,6 +6614,8 @@ fn send_through<L: CoopLinks + 'static, C: ClockSource + 'static>(
 ) -> Option<bool> {
     match tx.held_wire(wire) {
         Some(held) => held.map(|held| send.send_to(&held.actions)),
+        #[cfg(wz_face_places)]
+        None if tx.holds_no_place() => lent_took(try_send(wire, send)),
         None => send_on(wire, send),
     }
 }
@@ -10470,9 +10499,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
 
     /// Take the connections that wait on the ports the session listens on, each as a face of its
     /// own. A port that had no socket or buffer for one just now is looked at again on the next
-    /// step, and one that is broken for good is let go of. The ports whose time to be listened on
-    /// again came are listened on first (`Self::listen_again`). A port whose open under way was
-    /// refused is judged as the open judges one (`Self::port_refused`): `Err` when that ends
+    /// step, and one that is broken for good is let go of. None is taken while the handshakes
+    /// under way are as many as the session takes at once, and those wait on their port
+    /// (`Self::hold_ports_while_handshaking`). The ports whose time to be listened on again came
+    /// are listened on first (`Self::listen_again`). A port whose open under way was refused is
+    /// judged as the open judges one (`Self::port_refused`), held or not: `Err` when that ends
     /// the session, the refusal in `last`.
     #[cfg(all(feature = "listen", wz_round))]
     fn accept_links(&mut self, last: &mut Option<TransportRefusal>) -> Result<(), SessionEnds> {
@@ -10480,6 +10511,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         let mut judged = self.listen_again(now_us);
         let mut at = 0;
         while judged.is_ok() {
+            // A hold keeps connections on their port, not the refusal of a port's open from its
+            // judgement: a held port answers `Idle` and the walk goes on to the next one.
+            self.hold_ports_while_handshaking();
             let Some(taken) = self.transport.next_accepted(&mut at) else {
                 break;
             };
@@ -11014,6 +11048,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// on the session's clock in microseconds, `u64::MAX` for none, as their rows hold it
     /// (`direct`): the session keeps no copy of it.
     fn idle_wait(&mut self, #[cfg(not(wz_round))] faces_due_us: u64, most_ms: u32) -> IdleWait {
+        // The ports are waited on only while the session takes a connection off them: a handshake
+        // that ended since the last take lets them go for this wait.
+        #[cfg(feature = "listen")]
+        self.hold_ports_while_handshaking();
         let Dues {
             due_ms,
             #[cfg(feature = "group")]
@@ -15363,7 +15401,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// is the filter's key and every link names it as the session does, by the head's declaration
     /// alone (`WriteFilterRow::keep_plan`), so a plan is never made of a key the put was not sent
     /// on. The epoch counts the session's own subscribers, the queryables none, so a filter that
-    /// counts queryables plans nothing.
+    /// counts queryables plans nothing. `tx` is the deciding take's, which holds no face's place:
+    /// a link whose place another sender holds is not asked, nor waited for under the lock, so no
+    /// plan is kept and the next bare put at the epoch plans again.
     fn keep_plan(
         core: &Core<L, C>,
         put: &PutOn<'_>,

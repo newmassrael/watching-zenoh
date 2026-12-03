@@ -117,11 +117,11 @@ mod prelude {
 }
 
 /// What the C library's artifact (`wz-capi-pico-lib`) defines in `std`'s place, named by
-/// [`c_library_runtime!`]: the host's heap and the abort a panic ends in.
+/// [`c_library_runtime!`]: the host's heap, the report a panic writes and the abort it ends in.
 #[cfg(feature = "os-host")]
 #[doc(hidden)]
 pub mod c_runtime {
-    pub use crate::os::{abort, Heap};
+    pub use crate::os::{abort, panicked, Heap};
 }
 
 /// The items a program without `std` needs from its last Rust crate: none in a build without

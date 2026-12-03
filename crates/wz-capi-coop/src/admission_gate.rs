@@ -144,6 +144,10 @@ where
         self.pump.holds_input()
     }
 
+    fn holds_whole_unit(&self) -> bool {
+        self.pump.holds_whole_unit()
+    }
+
     fn waits_for_buffer(&self) -> bool {
         self.pump.waits_for_buffer()
     }

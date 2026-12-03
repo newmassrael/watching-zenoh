@@ -2001,6 +2001,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> FaceRx for LinkRx<L, C> {
             && !self.waits_for_chain_buffer()
     }
 
+    fn holds_whole_unit(&self) -> bool {
+        // SAFETY: as `Self::lent`'s.
+        unsafe { self.pump.assume_init_ref() }
+            .link()
+            .holds_whole_unit()
+            && !self.waits_for_chain_buffer()
+    }
+
     fn established(&self) -> bool {
         // SAFETY: as `Self::lent`'s.
         unsafe { self.pump.assume_init_ref() }.handshake_completed()
@@ -2237,6 +2245,14 @@ impl<'a, C: ClockSource + 'static, D: ?Sized + DynSink> FaceTx<'a, C, D> {
         Self {
             held: Held::Deciding,
         }
+    }
+
+    /// Whether this is the take that decides a publish, which holds no face's place: a try of a
+    /// face's place under it may find another holder there (`super::send_through`).
+    #[cfg(wz_face_places)]
+    #[inline]
+    pub(super) fn holds_no_place(&self) -> bool {
+        matches!(self.held, Held::Deciding)
     }
 
     /// The wire of the face whose record holds `link`, through its held place: `None` while that
@@ -5744,6 +5760,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         };
         #[cfg(not(all(feature = "threads", any(feature = "listen", feature = "group"))))]
         let _ = looks;
+        #[cfg(test)]
+        if self
+            .takes
+            .moves_at_waits
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |left| {
+                left.checked_sub(1)
+            })
+            .is_ok()
+        {
+            let core = &mut held.0;
+            core.transport.links.places_mut(&mut core.session.faces);
+        }
         let wait = held.0.idle_wait(due_us, most_ms);
         #[cfg(feature = "threads")]
         let behind = matches!(wait, IdleWait::Behind(_)).then(|| self.hand_back.enter());
@@ -6573,10 +6601,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// Take the connections that wait on the ports the session listens on, each as a face of its
     /// own: a free row of the face table under the session's lock (`Core::take_face`), then the
     /// link's session made in that row's place (`Self::take_link`). Called with no face's slot
-    /// held. A connection the session takes no face for is closed unread. The ports whose time to
-    /// be listened on again came are listened on first (`Core::listen_again`). A port whose open
-    /// under way was refused is judged as the open judges one (`Core::port_refused`): `Err` when
-    /// that ends the session, which a handle reads closed from then on.
+    /// held. A connection the session takes no face for is closed unread; none is taken while the
+    /// handshakes under way are as many as the session takes at once, and those wait on their
+    /// port (`Core::hold_ports_while_handshaking`). The ports whose time to be listened on again
+    /// came are listened on first (`Core::listen_again`). A port whose open under way was refused
+    /// is judged as the open judges one (`Core::port_refused`), held or not: `Err` when that ends
+    /// the session, which a handle reads closed from then on.
     #[cfg(feature = "listen")]
     fn accept_links(&self) -> Result<(), SessionClosed> {
         let mut port = 0;
@@ -6592,6 +6622,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     self.end_with_links();
                     return Err(SessionClosed);
                 }
+                // A hold keeps connections on their port, not the refusal of a port's open from
+                // its judgement: a held port answers `Idle` and the walk goes on to the next one.
+                core.hold_ports_while_handshaking();
                 let Some(taken) = core.transport.next_accepted(&mut port) else {
                     return Ok(());
                 };
