@@ -138,7 +138,7 @@ switch of zenoh-pico's on), a reading of the single-threaded library, whose twin
 file that differs, one the manifest names that is missing, and one it does not name are each a
 finding, and so is a package whose manifest's name, directory or zip is not the name the manifest
 makes it (`name_findings`), and one whose files do not say one threading arm of zenoh-pico's: its
-build statement's `multi-thread` switch, its config.h's `Z_FEATURE_MULTI_THREAD` and the door of
+build statement's `multi-thread` capability, its config.h's `Z_FEATURE_MULTI_THREAD` and the door of
 that arm each build's library exports (`package_findings`), since the libraries of the two arms have
 one file name and a DLL carries no ABI stamp. `--test` is the regression test of a zip on a Windows host: it
 extracts and verifies it (both checks), then compiles `crates/wz-capi-pico/csrc/pico_layout_pins.c` (whose static assertions hold the words
@@ -1099,16 +1099,26 @@ def verify_findings(directory: pathlib.Path) -> list[str]:
     return out
 
 
-def statement_multi_threaded(statement: object) -> bool:
-    """Whether a build statement (`wz_config.conformance_statement`) states zenoh-pico's
-    multi-threaded arm: its `arm` row of `THREAD_SWITCH`. A statement with no such row, or with
-    it twice, is refused: a statement of the pico ABI states every layout switch of it."""
-    rows = statement.get("arm") if isinstance(statement, dict) else None
-    found = ([row.get("on") for row in rows if isinstance(row, dict) and row.get("id") == THREAD_SWITCH]
+def statement_capability(statement: object, cid: str) -> bool:
+    """Whether a build statement (`wz_config.conformance_statement`) states the capability `cid`
+    supported: its one `capabilities` row of that id. A statement lists every capability of its
+    ABI, the off ones too, so one with no such row, with it twice, or with a support that is not
+    true or false is refused rather than read as off."""
+    rows = statement.get("capabilities") if isinstance(statement, dict) else None
+    found = ([row.get("supported") for row in rows if isinstance(row, dict) and row.get("id") == cid]
              if isinstance(rows, list) else [])
-    if len(found) != 1 or not isinstance(found[0], bool):
-        raise Refusal(f"the build statement states the {THREAD_SWITCH} arm switch {len(found)} times, not once")
+    if len(found) != 1:
+        raise Refusal(f"the build statement states the {cid} capability {len(found)} times, not once")
+    if not isinstance(found[0], bool):
+        raise Refusal(f"the build statement states the {cid} capability as {found[0]!r}, not true or false")
     return found[0]
+
+
+def statement_multi_threaded(statement: object) -> bool:
+    """Whether a build statement states zenoh-pico's multi-threaded arm. Every layout switch of
+    the pico ABI is a capability (`wz_config.arm_switches`), so the arm is the statement's
+    `THREAD_SWITCH` capability row (`statement_capability`) and its `arm` list is empty."""
+    return statement_capability(statement, THREAD_SWITCH)
 
 
 def thread_arm_findings(statement: object, header: str, exports: dict[str, list[str]]) -> list[str]:
@@ -1289,7 +1299,7 @@ def release_notes(template: str, facts: dict) -> str:
     built = (f"- Preset: `{preset}`, the library's default build for the preset, which the "
              "performance matrix measures and no release carries" if preset is not None else
              f"- Profile: `{facts['profile']}`")
-    answers = any(c["id"] == DIGEST_DOOR and c["supported"] for c in statement["capabilities"])
+    answers = statement_capability(statement, DIGEST_DOOR)
     form = ("one library, `" + files[0] + "`" if len(libraries) == 1 else
             "the core and the additional library built apart from one feature list, "
             + ", ".join(f"`{dll}`" for dll in files) + " (a program links both)")
@@ -3115,6 +3125,42 @@ def selftest() -> int:
            stated_in_environment({"WZ_LIMIT_A": "1", "WZ_POLICY_B": "on", "WZ_ARTIFACT_ROOT": "/x", "PATH": "p"})
            == ["WZ_LIMIT_A", "WZ_POLICY_B"])
     expect("an empty environment states nothing", stated_in_environment({}) == [])
+
+    # Every build statement a check below reads is one `wz_config.conformance_statement` writes from
+    # the declaration this tree carries, so no fixture states a shape a package's statement has not.
+    statement_decl = wz_config.load_decl()
+
+    def built_statement(features: list[str], limits: dict[str, int] | None = None,
+                        policies: dict[str, str] | None = None) -> dict:
+        unknown = sorted(set(limits or {}) - {lim["id"] for lim in statement_decl["limits"]}
+                         | set(policies or {}) - {pol["id"] for pol in statement_decl["policies"]})
+        if unknown:
+            raise ValueError(f"no limit or policy of the declaration is named {', '.join(unknown)}")
+        return wz_config.conformance_statement(
+            statement_decl, "pico", features,
+            {**{lim["id"]: lim["default"] for lim in statement_decl["limits"]}, **(limits or {})},
+            {**{pol["id"]: pol["default"] for pol in statement_decl["policies"]}, **(policies or {})},
+            {"kind": "test"})
+
+    def thread_rows(supported: list[object]) -> dict:
+        """A statement of this tree's shape whose multi-thread row is stated once per item."""
+        base = built_statement([])
+        return {**base, "capabilities": [c for c in base["capabilities"] if c["id"] != THREAD_SWITCH]
+                + [{"id": THREAD_SWITCH, "supported": s} for s in supported]}
+
+    expect("a pico statement states the threading arm as its multi-thread capability and no layout "
+           "switch, and the arm is read from that row",
+           built_statement([THREAD_SWITCH])["arm"] == [] and built_statement([])["arm"] == []
+           and statement_multi_threaded(built_statement(["query", THREAD_SWITCH])) is True
+           and statement_multi_threaded(built_statement(["query"])) is False)
+    for statement, word in ((thread_rows([]), "0 times, not once"), (thread_rows([True, True]), "2 times, not once"),
+                            (thread_rows(["yes"]), "not true or false"), ({}, "0 times, not once"),
+                            ({**thread_rows([]), "arm": [{"id": THREAD_SWITCH, "on": True}]}, "0 times, not once")):
+        try:
+            statement_multi_threaded(statement)
+            expect(f"a statement whose multi-thread row is not one true or false is refused ({word})", False)
+        except Refusal as err:
+            expect(f"the refusal of a statement's multi-thread row says so ({word}: {err})", word in str(err))
     expect("env lines read as a mapping", parse_env_lines(["WZ_LIMIT_A=3", "WZ_POLICY_B=x=y"])
            == {"WZ_LIMIT_A": "3", "WZ_POLICY_B": "x=y"})
     expect("a git reading turns long paths on, before the repository it reads",
@@ -3399,19 +3445,17 @@ def selftest() -> int:
     except Refusal:
         pass
 
-    statement = {"digest": "sha256:" + "0" * 64, "engine": "tokio",
-                 "capabilities": [{"id": "a", "supported": True}, {"id": "b", "supported": False}],
-                 "limits": [{"id": "L", "value": 4, "default": 2}, {"id": "M", "value": 1, "default": 1}],
-                 "policies": [{"id": "p", "value": "on", "upstream": "off"}]}
+    statement = built_statement(["query"], {"PICO_UNICAST_BATCH_BYTES": 4096}, {"tx-no-progress-deadline": "on"})
     notes = release_notes("# Notes\n\nwritten\n", {
         "name": "n", "version": "0.1.0", "commit": "c" * 40, "tree_clean": False, "rustc": "rustc 1.0.0",
         "target": "i686-pc-windows-msvc", "profile": "host-peer-ext-admin", "features": ["std", "a"],
         "statement": statement, "abi_major": 1})
     expect("the release notes keep the written part first", notes.startswith("# Notes\n\nwritten\n\n## This build"))
     expect("the release notes name the build's target", "target `i686-pc-windows-msvc`" in notes)
-    expect("the release notes name the capabilities the build has and no other", "Capabilities (1): `a`" in notes)
+    expect("the release notes name the capabilities the build has and no other", "Capabilities (1): `query`" in notes)
     expect("the release notes name what is off its default, and only that",
-           "L = 4 (default 2)" in notes and "M = 1" not in notes and "p = on (upstream off)" in notes)
+           "PICO_UNICAST_BATCH_BYTES = 4096 (default 2048)" in notes and "MAX_KEYEXPR_BYTES" not in notes
+           and "tx-no-progress-deadline = on (upstream off)" in notes)
     expect("a tree with changes says so", "with changes not committed" in notes)
     expect("a build that states no form is the one library, its DLL named with the ABI major",
            "- Form: one library, `wz_capi_pico-1.dll`" in notes)
@@ -3543,7 +3587,7 @@ def selftest() -> int:
     preset_notes = release_notes("# Notes\n", {
         "name": "n", "version": "0.1.0", "commit": "c" * 40, "tree_clean": True, "rustc": "rustc 1.0.0",
         "target": "x86_64-pc-windows-msvc", "profile": None, "preset": "zenoh-pico", "features": ["os-host"],
-        "statement": {**statement, "capabilities": [{"id": DIGEST_DOOR, "supported": True}]}, "abi_major": 1})
+        "statement": built_statement(["os-host", DIGEST_DOOR]), "abi_major": 1})
     expect("a preset's notes name the preset and no profile, and a build with the "
            "digest's door says it answers it",
            "- Preset: `zenoh-pico`, the library's default build for the preset," in preset_notes
@@ -3884,8 +3928,8 @@ def selftest() -> int:
 
     # The threading arm of a package: its build statement, its config.h and each DLL's exports say
     # one arm, since a DLL of either has one file name.
-    def arm_statement(on: object) -> dict:
-        return {"arm": [{"id": "unstable-api", "on": True}, {"id": THREAD_SWITCH, "on": on}]}
+    def arm_statement(on: bool) -> dict:
+        return built_statement(["unstable-api", *([THREAD_SWITCH] if on else [])])
 
     multi_dlls = {"release/bin/l.dll": pe_exported("zp_start_read_task"), "debug/bin/l.dll": pe_exported("zp_start_read_task")}
     single_dlls = {"release/bin/l.dll": pe_exported("zp_spin_once"), "debug/bin/l.dll": pe_exported("zp_spin_once")}
@@ -3898,8 +3942,8 @@ def selftest() -> int:
             (arm_statement(False), "#define Z_FEATURE_MULTI_THREAD 0\n", multi_dlls, "exports zp_start_read_task"),
             (arm_statement(True), "#define X 1\n", multi_dlls, "0 times, not once"),
             (arm_statement(True), "#define Z_FEATURE_MULTI_THREAD 1\n", {}, "no DLL"),
-            (arm_statement("yes"), "#define Z_FEATURE_MULTI_THREAD 1\n", multi_dlls, "not once"),
-            ({"arm": []}, "#define Z_FEATURE_MULTI_THREAD 1\n", multi_dlls, "not once"),
+            (thread_rows(["yes"]), "#define Z_FEATURE_MULTI_THREAD 1\n", multi_dlls, "not true or false"),
+            (thread_rows([]), "#define Z_FEATURE_MULTI_THREAD 1\n", multi_dlls, "not once"),
             ({}, "#define Z_FEATURE_MULTI_THREAD 1\n", multi_dlls, "not once")):
         found = thread_arm_findings(statement, header, dlls)
         expect(f"a package whose arm is not one in every file is a finding that says so ({word}: {found})",
@@ -4090,13 +4134,13 @@ def selftest() -> int:
         {"original": "zenoh-pico", "switch": "FRAG_MAX_SIZE", "class": "maps", "anchor": drop_in + "query"},
         {"original": "zenoh-pico", "switch": "Z_FEATURE_LINK_TLS", "class": "maps", "anchor": drop_in + "query",
          "upstream_absent_on": ["windows-x86_64-msvc", "windows-x86-msvc"]},
-        {"original": "zenoh-pico", "switch": "BATCH_UNICAST_SIZE", "class": "maps", "anchor": "limit:UNICAST"},
+        {"original": "zenoh-pico", "switch": "BATCH_UNICAST_SIZE", "class": "maps",
+         "anchor": "limit:PICO_UNICAST_BATCH_BYTES"},
         {"original": "zenoh-c", "switch": "Z_FEATURE_SHARED_MEMORY", "class": "always"}],
-        "limits": [{"id": "UNICAST", "default": 2048}],
+        "limits": [lim for lim in statement_decl["limits"] if lim["id"] == "PICO_UNICAST_BATCH_BYTES"],
         "platforms": [{"id": "windows-x86_64-msvc", "triple": "x86_64-pc-windows-msvc"},
                       {"id": "windows-x86-msvc", "triple": "i686-pc-windows-msvc"}]}
-    at_defaults = {"limits": [{"id": "UNICAST", "value": 2048, "default": 2048}],
-                   "arm": [{"id": THREAD_SWITCH, "on": True}]}
+    at_defaults = built_statement(["query", "os-host", THREAD_SWITCH])
     shipped = {"target": "x86_64-pc-windows-msvc", "stdlib": "nostd", "form": "single",
                "features": ["query", "os-host", THREAD_SWITCH], "statement": at_defaults}
     asked = {"Z_FEATURE_QUERY": 1, "Z_FEATURE_LINK_UDP_UNICAST": 0, "Z_FEATURE_LIVELINESS": 1,
@@ -4111,7 +4155,7 @@ def selftest() -> int:
     # The single-threaded library is read as the multi-threaded one is, by the arm its statement
     # states and not by its profile's name, beside zenoh-pico built in that arm.
     single = {**shipped, "profile": RELEASE_PROFILES[1], "features": ["query", "os-host"],
-              "statement": {**at_defaults, "arm": [{"id": THREAD_SWITCH, "on": False}]}}
+              "statement": built_statement(["query", "os-host"])}
     single_facts = size_facts(single, feature_table, switch_rows)
     expect("a package of the single-threaded library is read by its own case, its zenoh-pico built in "
            "that arm and otherwise as the multi-threaded package's",
@@ -4127,7 +4171,7 @@ def selftest() -> int:
            features_arm_refusal({"arch": "x64", "case": "pico-release-windows-x64"}) is None
            and "--size-judge alone" in (features_arm_refusal({"arch": "x64", "case": single_facts["case"]}) or "")
            and features_arm_refusal({"arch": "arm", "case": "pico-release-windows-arm"}) is not None)
-    raised = {**shipped, "statement": {**at_defaults, "limits": [{"id": "UNICAST", "value": 65535, "default": 2048}]}}
+    raised = {**shipped, "statement": built_statement(shipped["features"], {"PICO_UNICAST_BATCH_BYTES": 65535})}
     expect("a package whose statement states a value switch's limit otherwise than its default asks "
            "zenoh-pico for that number beside its on/off switches",
            size_facts(raised, feature_table, switch_rows)["reference_switches"]
@@ -4143,7 +4187,8 @@ def selftest() -> int:
                            ({**shipped, "preset": "zenoh-pico"}, "preset"),
                            ({**single, "features": ["query", "os-host", THREAD_SWITCH]}, "single-threaded"),
                            ({**shipped, "features": ["query", "os-host"]}, "multi-threaded"),
-                           ({**shipped, "statement": {"limits": at_defaults["limits"]}}, "arm switch 0 times"),
+                           ({**shipped, "statement": {**at_defaults, "capabilities": thread_rows([])["capabilities"]}},
+                            "multi-thread capability 0 times"),
                            ({**shipped, "features": ["query", "absent"]}, "absent"),
                            ({**shipped, "features": []}, "features"),
                            ({**shipped, "statement": {}}, "limits"),
@@ -4538,7 +4583,7 @@ def selftest() -> int:
                 (stage / "README.md").write_text("r\n", encoding="utf-8")
                 (stage / "include" / "zenoh-pico" / "config.h").write_text(
                     f"#define {THREAD_MACRO} {int(multi)}\n", encoding="utf-8")
-                (stage / STATEMENT).write_text(render_json({"arm": [{"id": THREAD_SWITCH, "on": multi}]}),
+                (stage / STATEMENT).write_text(render_json(built_statement([THREAD_SWITCH] if multi else [])),
                                                encoding="utf-8")
                 major = differs.get("major", 1) if form == "single" else None
                 for where, _ in NOSTD_BUILDS:
