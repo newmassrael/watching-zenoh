@@ -46,6 +46,7 @@ wz-lock = [
     "abi/advanced-miss-self-retract",
     "abi/advanced-node-clock",
     "abi/advanced-number-after-time",
+    "abi/advanced-periodic-at-declare",
     "abi/advanced-source-retention",
     "abi/advanced-time-grammar",
     "abi/app-transport",

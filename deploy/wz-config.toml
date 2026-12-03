@@ -1116,6 +1116,22 @@ abis = ["core", "pico"]
 implies = []
 help = "An advanced publisher takes a sample's sequence number after its time, so a sample refused its time takes no number and no subscriber reads a miss for it. Off, the number is taken first, as zenoh-pico's publisher takes it, and a sample refused its time spends one, which a subscriber reads as a miss."
 
+# An advanced subscriber given a period runs one periodic job from its declaration, over every
+# source it has met. On in a build that names nothing, which has had it with `advanced`, and off in
+# the zenoh-pico preset: zenoh-pico's subscriber runs one job for each sequenced source, started
+# when a live sample or its publisher's token first names it, or at the end of the history get
+# (`vendor/zenoh-pico/src/api/advanced_subscriber.c` @
+# `static z_result_t __unsafe_ze_advanced_subscriber_spawn_periodic_query(`). A behaviour of the
+# subscriber, not a door, so it implies nothing.
+[[capability]]
+id = "advanced-periodic-at-declare"
+kconfig = "WZ_CAP_ADVANCED_PERIODIC_AT_DECLARE"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = []
+help = "An advanced subscriber given a period runs one periodic job from its declaration, which asks every source it has met each period, a source met by a recovered sample or a beacon included, and is refused when the engine runs no periodic job. Off, it runs one job for each sequenced source, started when a live sample or its publisher's token first names it or at the end of the history get, as zenoh-pico's subscriber does; a job the engine refuses leaves that source unasked and the subscriber standing."
+
 # A scouting window's socket joined to the scouting group, beside its ask sockets. On in a build
 # that names nothing and off in the zenoh-pico preset: zenoh-pico's scout opens a unicast link per
 # interface and reads on those alone, failing with none

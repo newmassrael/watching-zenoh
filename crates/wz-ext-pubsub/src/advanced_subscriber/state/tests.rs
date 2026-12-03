@@ -268,8 +268,16 @@ fn a_state_written_in_its_place_is_the_one_the_builder_makes() {
     }
     // SAFETY: the span is the test's box, reached by nothing but the state, and stands while it
     // does.
-    let state =
-        unsafe { State::write_in(&mut place, NonNull::from(&mut *span), true, 1, usize::MAX) };
+    let state = unsafe {
+        State::write_in(
+            &mut place,
+            NonNull::from(&mut *span),
+            true,
+            1,
+            usize::MAX,
+            false,
+        )
+    };
     // A state written in its place hands nothing on itself until a callback is set.
     state.on_sample = OnSample::boxed(owned_samples(Box::new(move |s: Sample| {
         d.lock().unwrap().push(s.payload[0])
@@ -368,12 +376,17 @@ fn periodic_requests_reask_each_source_once() {
         "a GET is now in flight per source -> no re-ask until it finalises"
     );
 
-    // Retransmission OFF -> the periodic trigger is inert.
+    // Retransmission OFF: a period given apart from the recovery asks all the same, as
+    // zenoh-pico's does.
     let mut plain = silent(false);
     put(&mut plain, src(&[0x01], 1), source_at(Some(0)));
-    assert!(
-        periodic(&mut plain).is_empty(),
-        "no retransmission -> periodic_requests is a no-op"
+    assert_eq!(
+        periodic(&mut plain)
+            .iter()
+            .map(|r| (r.source, r.from_sn))
+            .collect::<Vec<_>>(),
+        vec![(src(&[0x01], 1), Some(1))],
+        "a subscriber that does not recover is asked each period too"
     );
 }
 
@@ -1445,6 +1458,8 @@ fn the_one_drain_hands_on_what_goes_least_key_first_and_lets_the_rest_go() {
             miss_handlers: &mut miss_handlers,
             #[cfg(feature = "engine-host")]
             stage: None,
+            #[cfg(feature = "engine-host")]
+            source_jobs: false,
         };
         let (mut drained, mut other) = (Chain::default(), Chain::default());
         for (in_drained, sn) in [(true, 7u32), (true, 3), (false, 5), (true, 5)] {

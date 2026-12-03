@@ -21,7 +21,9 @@ use core::ptr::NonNull;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
-use wz_capi_port::column::{Ask, Column, ColumnHold, ColumnLife, Entry, Finisher, Handed, Staged};
+use wz_capi_port::column::{
+    Ask, Column, ColumnHold, ColumnLife, Entry, Finisher, Handed, JobOut, Staged,
+};
 use wz_capi_port::EntityRow;
 use wz_platform::os;
 use wz_session_core::sample::EntityGlobalId;
@@ -79,6 +81,10 @@ impl Staged for Kept {
     }
 
     fn ask(&mut self, _ask: Ask) -> bool {
+        false
+    }
+
+    fn job(&mut self, _job: JobOut) -> bool {
         false
     }
 }

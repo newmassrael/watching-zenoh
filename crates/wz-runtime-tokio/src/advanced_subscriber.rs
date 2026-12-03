@@ -214,11 +214,11 @@ use wz_ext_pubsub::advanced_contract::AdvancedContract;
 #[cfg(feature = "ext-pubsub-advanced-history")]
 pub use wz_ext_pubsub::advanced_subscriber::options::HistoryConfig;
 use wz_ext_pubsub::advanced_subscriber::options::Kept;
-#[cfg(feature = "ext-pubsub-advanced-recovery")]
-pub use wz_ext_pubsub::advanced_subscriber::options::RecoveryConfig;
 pub use wz_ext_pubsub::advanced_subscriber::options::{
     AdvancedSubscriberOptions, DeclarationForms, EntityForm, FormsHandle, SubscriberDetection,
 };
+#[cfg(feature = "ext-pubsub-advanced-recovery")]
+pub use wz_ext_pubsub::advanced_subscriber::options::{PeriodicJobs, RecoveryConfig};
 #[cfg(feature = "ext-pubsub-advanced-history")]
 use wz_ext_pubsub::advanced_subscriber::plans::history_selector;
 #[cfg(feature = "ext-pubsub-advanced-recovery")]
@@ -1706,7 +1706,7 @@ impl<R: SessionRuntime, T: TimeSource> AdvancedSubscriber<R, T> {
         // recovery/history GET locality; `sub_origin` = the live/heartbeat sub origin.
         let dest = options.get_locality;
         let sub_origin = options.allowed_origin;
-        let periodic = recovery.and_then(|c| c.periodic_queries());
+        let periodic = options.periodic_queries_period();
         // R2621 — retention is configured through `RecoveryConfig` because that
         // is where upstream puts it, so a subscriber with no recovery config
         // runs no sweep: the same scope its `gc_task` has.

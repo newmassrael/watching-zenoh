@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! An advanced subscriber hosted on an engine's port: what declares its entities, asks its gets,
-//! runs its two periodic jobs and takes it down, written over [`SessionEngine`] and nothing else.
+//! runs its periodic jobs and takes it down, written over [`SessionEngine`] and nothing else.
 //!
 //! The host is generic over what holds the engine, `E` ([`EngineHolder`]): the port's object by
 //! count by default, or a holder of an engine's own type, which an ABI built with one engine names
@@ -59,10 +59,10 @@ use core::ffi::c_void;
 use core::fmt::Write as _;
 use core::mem::MaybeUninit;
 use core::ptr::{addr_of_mut, NonNull};
-use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use wz_capi_port::column::{
-    Ask, AskOn, Column, ColumnLife, ColumnOut, Entry, Handed, Job, Side, SnRange, Staged,
+    Ask, AskOn, Column, ColumnLife, ColumnOut, Entry, Handed, Job, JobOut, Side, SnRange, Staged,
 };
 use wz_capi_port::{
     EngineHolder, EntityOrder, EntityRow, LivelinessSink, Refusal, ReplyCallback, SessionEngine,
@@ -79,7 +79,7 @@ use wz_session_core::sample_kind::SampleKind;
 use wz_session_core::sink::{SampleRef, SampleView as _};
 use wz_session_core::text_out::FixedText;
 
-use super::options::AdvancedSubscriberOptions;
+use super::options::{AdvancedSubscriberOptions, PeriodicJobs};
 use super::plans::{
     heartbeat_number, parse_heartbeat_source, recovery_query_timeout_ms, AdvPublisherSource,
     GetParameters, RecoveredView,
@@ -178,18 +178,49 @@ struct Shared<E: EngineHolder> {
     /// How long a source nobody hears from is kept, which the retention sweep reads each run.
     #[cfg(feature = "advanced-retention")]
     retention: core::time::Duration,
+    /// The period of each source's periodic job, in milliseconds ([`PeriodicJobs::PerSource`]).
+    period_ms: u64,
+    /// Set as the subscriber is taken down, before its sources' jobs are stopped: a job a hand-out
+    /// starts after it is stopped by that hand-out, so none outlives the teardown.
+    closing: AtomicBool,
     /// What lets go of the count of this part the engine holds for the subscription's column,
     /// which the engine runs once it is done with the row: written by [`attach_machine`] with
     /// that count, before the engine is handed it, and run by no one before.
     column_life: UnsafeCell<ColumnLife>,
     /// How the place goes back once the column's let-go drops the part ([`let_go_part`]).
     place_back: PlaceBack,
+    /// The periodic job of each row of the machine's table of sources, where the machine asks for
+    /// one per source ([`PeriodicJobs::PerSource`]): sized by the table, so meeting a source takes
+    /// no memory for its job.
+    source_jobs: [SourceJob; caps::MAX_ADVANCED_SOURCES],
     /// The key expression this subscriber subscribes to, kept inline.
     base_keyexpr: FixedKey,
     /// The bytes the machine holds samples back in, which it names by their address
     /// ([`State::write_in`]): a record staged to be handed on is read here, where it lies, with no
     /// lock held ([`hand_machine`]).
     span: UnsafeCell<PendingSpan>,
+}
+
+/// The periodic job of one row of a subscriber's table of sources ([`Shared::source_jobs`]).
+struct SourceJob {
+    /// The tag of the source the job was started for, as the machine names it
+    /// ([`SourceTag::word`]).
+    tag: AtomicU64,
+    /// The job's id, [`NO_JOB`] when none runs.
+    id: AtomicU64,
+}
+
+/// The id of no job: every engine counts its jobs' ids up from the bottom.
+const NO_JOB: TickerId = TickerId::MAX;
+
+impl SourceJob {
+    /// A row running no job.
+    fn vacant() -> Self {
+        Self {
+            tag: AtomicU64::new(0),
+            id: AtomicU64::new(NO_JOB),
+        }
+    }
 }
 
 /// How the place of a subscriber's part goes back once the part is dropped: a box of its own, or
@@ -247,6 +278,9 @@ impl<E: EngineHolder> Shared<E> {
             addr_of_mut!((*at).late).write((None, None));
             #[cfg(feature = "advanced-retention")]
             addr_of_mut!((*at).retention).write(core::time::Duration::ZERO);
+            addr_of_mut!((*at).period_ms).write(0);
+            addr_of_mut!((*at).closing).write(AtomicBool::new(false));
+            addr_of_mut!((*at).source_jobs).write(core::array::from_fn(|_| SourceJob::vacant()));
             // The place's own address: the column's let-go drops the part in it and gives it back.
             addr_of_mut!((*at).column_life).write(UnsafeCell::new(ColumnLife::new(
                 let_go_part::<E>,
@@ -545,6 +579,10 @@ unsafe fn let_go_miss<E: EngineHolder>(context: *mut c_void) {
 /// stands, so a declaration refused part way retracts exactly what stood.
 struct Rows<E: EngineHolder> {
     engine: E,
+    /// The place of the subscriber's part, whose sources' periodic jobs are stopped first, while
+    /// the subscription's column holds the part ([`stop_source_jobs`]): an address, read as the
+    /// part only while that column stands. None where the machine asks for no job of its own.
+    source_jobs: Option<usize>,
     subscriber: Option<EntityRow>,
     periodic: Option<TickerId>,
     #[cfg(feature = "advanced-retention")]
@@ -563,6 +601,7 @@ impl<E: EngineHolder> Rows<E> {
     fn on(engine: &E) -> Self {
         Self {
             engine: E::clone(engine),
+            source_jobs: None,
             subscriber: None,
             periodic: None,
             #[cfg(feature = "advanced-retention")]
@@ -577,6 +616,7 @@ impl<E: EngineHolder> Rows<E> {
     /// Let every row stand with nothing left to retract it: the jobs run on until their weak counts
     /// stop upgrading, and the gets in flight run to their Final.
     fn let_stand(&mut self) {
+        self.source_jobs = None;
         self.subscriber = None;
         self.periodic = None;
         #[cfg(feature = "advanced-retention")]
@@ -593,6 +633,11 @@ impl<E: EngineHolder> Rows<E> {
 impl<E: EngineHolder> Drop for Rows<E> {
     fn drop(&mut self) {
         let engine = &self.engine;
+        if let Some(part) = self.source_jobs.take() {
+            // SAFETY: the part the subscription's column holds, which stands until its row is
+            // retracted below.
+            stop_source_jobs(engine, unsafe { held::<E>(part as *mut c_void) });
+        }
         if let Some(row) = self.subscriber.take() {
             engine.undeclare_entity(row);
             // The subscription's listeners go with it.
@@ -986,8 +1031,14 @@ impl<E: EngineHolder> EngineSubscriber<E> {
                 sweep_job::<E>,
             )?);
         }
-        if let Some(period) = recovery.and_then(|c| c.periodic_queries()) {
-            rows.periodic = Some(start_job(engine, shared, period, periodic_job::<E>)?);
+        // One job over every source from here, or one for each source as the machine meets it,
+        // which the declaration starts none of.
+        match (options.periodic_queries_period(), options.periodic_jobs) {
+            (Some(period), PeriodicJobs::AtDeclare) => {
+                rows.periodic = Some(start_job(engine, shared, period, periodic_job::<E>)?);
+            }
+            (Some(_), PeriodicJobs::PerSource) => rows.source_jobs = Some(shared.place() as usize),
+            (None, _) => {}
         }
 
         // The startup get, after the live subscription, so a live sample that arrives during it
@@ -1195,6 +1246,7 @@ unsafe fn write_shared_part<E: EngineHolder>(
     place_back: PlaceBack,
 ) {
     let history = options.history;
+    let period = options.periodic_queries_period();
     // SAFETY: the caller's, which is `write_in`'s; the part is whole before its bounds are set.
     unsafe {
         Shared::write_in(
@@ -1212,6 +1264,7 @@ unsafe fn write_shared_part<E: EngineHolder>(
                         .as_ref()
                         .and_then(|h| h.sample_depth)
                         .unwrap_or(usize::MAX),
+                    period.is_some() && options.periodic_jobs == PeriodicJobs::PerSource,
                 )
             },
             callbacks.on_sample,
@@ -1225,6 +1278,7 @@ unsafe fn write_shared_part<E: EngineHolder>(
         (*place.as_ptr()).late = history
             .map(|h| (h.sample_depth, h.max_age))
             .unwrap_or((None, None));
+        (*place.as_ptr()).period_ms = period.map_or(0, period_ms);
         #[cfg(feature = "advanced-retention")]
         if let Some(recovery) = options.recovery.as_ref() {
             (*place.as_ptr()).retention = recovery.retention_period();
@@ -1546,6 +1600,9 @@ unsafe fn walk_machine<E: EngineHolder>(
         }
         Entry::GetEnd { tag } => Finish::of_tag(tag).run(state),
         Entry::Tick(Job::Periodic) => state.stage_periodic(ask_of_recovery),
+        Entry::Tick(Job::Source(word)) => {
+            state.stage_source_periodic(SourceTag::of_word(word), ask_of_recovery);
+        }
         #[cfg(feature = "advanced-retention")]
         Entry::Tick(Job::Retention) => {
             state.reclaim_expired_sources(now, shared.retention);
@@ -1626,6 +1683,14 @@ unsafe fn hand_out_one<E: EngineHolder>(shared: &Shared<E>, out: &ColumnOut) -> 
                     return true;
                 }
             }
+            false
+        }
+        ColumnOut::Job(JobOut::Start(word)) => {
+            start_source_job(shared, word);
+            false
+        }
+        ColumnOut::Job(JobOut::Stop(word)) => {
+            stop_source_job(shared, word);
             false
         }
     }
@@ -1716,7 +1781,7 @@ fn start_job<E: EngineHolder>(
     period: core::time::Duration,
     run: unsafe fn(owner: *mut c_void) -> bool,
 ) -> Result<TickerId, HostError> {
-    let period_ms = u64::try_from(period.as_millis()).unwrap_or(u64::MAX);
+    let period_ms = period_ms(period);
     // SAFETY: the owner is the part, which the engine holds for the job (above); a run reads it
     // through a shared borrow, which it admits from any thread.
     let tick = unsafe { Tick::of_owner(run, shared.place()) };
@@ -1745,6 +1810,90 @@ unsafe fn sweep_job<E: EngineHolder>(owner: *mut c_void) -> bool {
 unsafe fn periodic_job<E: EngineHolder>(owner: *mut c_void) -> bool {
     // SAFETY: the caller's.
     unsafe { held::<E>(owner) }.walk(Entry::Tick(Job::Periodic));
+    true
+}
+
+/// A job's period in the engine's milliseconds.
+fn period_ms(period: core::time::Duration) -> u64 {
+    u64::try_from(period.as_millis()).unwrap_or(u64::MAX)
+}
+
+/// Start the periodic job of the source `word` names ([`SourceTag::word`]), as its machine asked,
+/// in its row's place, stopping the job a source that held the row before left there. A start
+/// the engine refuses leaves the source with no job, as zenoh-pico ignores a refused spawn, and a
+/// start made as the subscriber is taken down is stopped at once.
+///
+/// From a hand-out of the subscriber's column, which the engine makes one at a time.
+fn start_source_job<E: EngineHolder>(shared: &Shared<E>, word: u64) {
+    let Some(job) = shared.source_jobs.get(SourceTag::of_word(word).slot()) else {
+        return;
+    };
+    if shared.closing.load(Ordering::SeqCst) {
+        return;
+    }
+    let Some(engine) = E::upgrade(&shared.engine) else {
+        return;
+    };
+    // SAFETY: the owner is the part, which the engine holds for the job its column owns until it
+    // lets the job go; a run reads it through a shared borrow, which it admits from any thread.
+    let tick = unsafe { Tick::of_owner_word(source_job::<E>, shared.place(), word) };
+    let Ok(id) = engine.start_ticker(shared.period_ms, tick) else {
+        return;
+    };
+    job.tag.store(word, Ordering::Relaxed);
+    let before = job.id.swap(id, Ordering::SeqCst);
+    if before != NO_JOB {
+        engine.stop_ticker(before);
+    }
+    // The teardown sets `closing` before it takes the jobs, so either it took this one or this
+    // reads that it is closing.
+    if shared.closing.load(Ordering::SeqCst) {
+        let id = job.id.swap(NO_JOB, Ordering::SeqCst);
+        if id != NO_JOB {
+            engine.stop_ticker(id);
+        }
+    }
+}
+
+/// Stop the periodic job of the source `word` names, if its row's job is still that source's: a
+/// source that took the row since has a job of its own.
+///
+/// As [`start_source_job`]'s.
+fn stop_source_job<E: EngineHolder>(shared: &Shared<E>, word: u64) {
+    let Some(job) = shared.source_jobs.get(SourceTag::of_word(word).slot()) else {
+        return;
+    };
+    if job.tag.load(Ordering::Relaxed) != word {
+        return;
+    }
+    let id = job.id.swap(NO_JOB, Ordering::SeqCst);
+    if id != NO_JOB {
+        if let Some(engine) = E::upgrade(&shared.engine) {
+            engine.stop_ticker(id);
+        }
+    }
+}
+
+/// Stop every source's periodic job of `shared` on `engine`, and every one a hand-out starts
+/// after this: the subscriber is being taken down.
+fn stop_source_jobs<E: EngineHolder>(engine: &E, shared: &Shared<E>) {
+    shared.closing.store(true, Ordering::SeqCst);
+    for job in &shared.source_jobs {
+        let id = job.id.swap(NO_JOB, Ordering::SeqCst);
+        if id != NO_JOB {
+            engine.stop_ticker(id);
+        }
+    }
+}
+
+/// A source's periodic job's run, walked through the machine: the `_sn=last+1..` get of the source
+/// `word` names. The job goes on until it is stopped.
+///
+/// # Safety
+/// As [`sweep_job`]'s.
+unsafe fn source_job<E: EngineHolder>(owner: *mut c_void, word: u64) -> bool {
+    // SAFETY: the caller's.
+    unsafe { held::<E>(owner) }.walk(Entry::Tick(Job::Source(word)));
     true
 }
 

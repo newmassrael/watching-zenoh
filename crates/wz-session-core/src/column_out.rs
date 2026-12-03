@@ -2,7 +2,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 //! What a subscriber's machine, held by its engine as a column of the subscriber's row, hands on
 //! once the session's lock is let go ([`ColumnOut`]): a record the machine holds, handed to the
-//! subscriber's callback where it lies; a hole, told to its miss listeners; a get it asks. The
+//! subscriber's callback where it lies; a hole, told to its miss listeners; a get it asks; a
+//! source's periodic job to start or stop. The
 //! session's round keeps each as a record of no bytes, so what the machine hands on keeps one order
 //! with the samples of the round (`crate::round`).
 
@@ -97,6 +98,19 @@ pub enum ColumnOut {
     },
     /// A get to ask.
     Ask(Ask),
+    /// A periodic job of one of the machine's sources to start or stop: a job is started and
+    /// stopped on the engine, which only a call made outside its lock may do.
+    Job(JobOut),
+}
+
+/// A periodic job of one source of a subscriber's machine, named by the source's tag, which the
+/// machine reads its row by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JobOut {
+    /// Start the source's job.
+    Start(u64),
+    /// Stop it: the source was let go of.
+    Stop(u64),
 }
 
 #[cfg(test)]

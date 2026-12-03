@@ -81,9 +81,10 @@ impl SourceTag {
         }
     }
 
-    /// The slot of the row, which a test compares two tags by.
-    #[cfg(test)]
-    pub(super) fn slot(self) -> usize {
+    /// The slot of the row, which a host keeps a source's periodic job in and a test compares two
+    /// tags by.
+    #[cfg(any(test, feature = "engine-host"))]
+    pub(crate) fn slot(self) -> usize {
         self.slot
     }
 
@@ -158,6 +159,16 @@ struct Row<K, V> {
     key: K,
     value: V,
     met: u64,
+}
+
+/// A row [`Sources::entry_met`] answers: its slot, its tag, whether it was made for the call, and
+/// its state.
+#[cfg(feature = "advanced-recovery")]
+pub(super) struct Met<'a, V> {
+    pub(super) slot: usize,
+    pub(super) tag: SourceTag,
+    pub(super) made: bool,
+    pub(super) value: &'a mut V,
 }
 
 /// The sources a subscriber orders at once.
@@ -265,6 +276,34 @@ impl<K: PartialEq + Clone, V> Sources<K, V> {
         })
     }
 
+    /// [`Self::entry`], with the tag of the row it answers and whether `make` made it: what a
+    /// source first met asks for by its row.
+    #[cfg(feature = "advanced-recovery")]
+    pub(super) fn entry_met(
+        &mut self,
+        key: &K,
+        make: impl FnOnce() -> V,
+        may_go: impl FnMut(usize, &V) -> bool,
+    ) -> Option<Met<'_, V>> {
+        let mut made = false;
+        let (slot, _) = self.entry(
+            key,
+            || {
+                made = true;
+                make()
+            },
+            may_go,
+        )?;
+        let tag = SourceTag::at(&self.generations, slot);
+        let value = &mut self.rows.get_mut(slot)?.as_mut()?.value;
+        Some(Met {
+            slot,
+            tag,
+            made,
+            value,
+        })
+    }
+
     /// The tag of the row in `slot`, which a get asked for the source it holds carries.
     #[cfg(feature = "advanced-recovery")]
     pub(super) fn tag(&self, slot: usize) -> SourceTag {
@@ -297,15 +336,19 @@ impl<K: PartialEq + Clone, V> Sources<K, V> {
             })
     }
 
-    /// Keep the rows `keep(slot, state)` says to and let the others go; the answer is how many
-    /// went.
+    /// Keep the rows `keep(tag, key, state)` says to and let the others go, each named by its tag
+    /// as it held the source; the answer is how many went.
     #[cfg(feature = "advanced-retention")]
-    pub(super) fn retain(&mut self, mut keep: impl FnMut(usize, &mut V) -> bool) -> usize {
+    pub(super) fn retain(&mut self, mut keep: impl FnMut(SourceTag, &K, &mut V) -> bool) -> usize {
         let mut gone = 0;
         let used = self.used;
         for (slot, row) in self.rows.iter_mut().take(used).enumerate() {
             let goes = match row.as_mut() {
-                Some(held) => !keep(slot, &mut held.value),
+                Some(held) => !keep(
+                    SourceTag::at(&self.generations, slot),
+                    &held.key,
+                    &mut held.value,
+                ),
                 None => false,
             };
             if goes {
@@ -490,7 +533,7 @@ mod tests {
         }
         #[cfg(feature = "advanced-retention")]
         {
-            assert_eq!(table.retain(|slot, _| slot != 1), 1);
+            assert_eq!(table.retain(|tag, _, _| tag.slot() != 1), 1);
             meet(&mut table, 99);
         }
         for slot in 0..caps::MAX_ADVANCED_SOURCES {
@@ -518,7 +561,7 @@ mod tests {
             meet(&mut table, key);
         }
         let old = table.tag(1);
-        assert_eq!(table.retain(|slot, _| slot != 1), 1);
+        assert_eq!(table.retain(|tag, _, _| tag.slot() != 1), 1);
         assert_eq!(
             meet(&mut table, 9),
             Some(1),
@@ -540,7 +583,7 @@ mod tests {
         for key in 0..3 {
             meet(&mut table, key);
         }
-        assert_eq!(table.retain(|slot, _| slot != 1), 1);
+        assert_eq!(table.retain(|tag, _, _| tag.slot() != 1), 1);
         assert_eq!(meet(&mut table, 9), Some(1), "the row let go comes first");
         assert_eq!(meet(&mut table, 10), Some(3), "then the first never held");
         assert!(

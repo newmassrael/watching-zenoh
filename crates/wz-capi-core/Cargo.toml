@@ -125,6 +125,9 @@ default = [
     "advanced-miss-self-retract",
     # A sample's number taken after its time (`advanced-number-after-time`).
     "advanced-number-after-time",
+    # A subscriber's periodic gets run as one job from its declaration
+    # (`advanced-periodic-at-declare`).
+    "advanced-periodic-at-declare",
     # A scouting window's socket joined to the group (deploy/wz-config.toml, `scout-group-socket`).
     "scout-group-socket",
     # A scouting window's verdicts on what it does not take (`scout-rx-verdicts`).
@@ -441,6 +444,10 @@ advanced-miss-self-retract = []
 # ABI's door hands the order to the put on either engine, so the feature only carries the
 # capability's name.
 advanced-number-after-time = []
+# A subscriber's periodic gets run as one job from its declaration
+# (`wz-capi-pico/advanced-periodic-at-declare`): the pico ABI's door hands the choice to the
+# subscriber on either engine, so the feature only carries the capability's name.
+advanced-periodic-at-declare = []
 # A scouting window's socket joined to the scouting group (`wz-capi-pico/scout-group-socket`):
 # this engine's runtime scouts on the group whatever is named, so the feature only carries the
 # capability's name.

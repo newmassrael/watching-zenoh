@@ -37,11 +37,11 @@ pub use host::{
 
 #[cfg(feature = "advanced-history")]
 pub use options::HistoryConfig;
-#[cfg(feature = "advanced-recovery")]
-pub use options::RecoveryConfig;
 pub use options::{
     AdvancedSubscriberOptions, DeclarationForms, EntityForm, FormsHandle, SubscriberDetection,
 };
+#[cfg(feature = "advanced-recovery")]
+pub use options::{PeriodicJobs, RecoveryConfig};
 #[cfg(feature = "advanced-history")]
 pub use plans::history_selector;
 #[cfg(feature = "advanced-recovery")]

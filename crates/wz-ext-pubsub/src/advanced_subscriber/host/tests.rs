@@ -13,7 +13,7 @@ use std::sync::{Arc, Barrier, Mutex, Weak};
 use std::time::Duration;
 
 use wz_capi_port::cancellation::CancellableFan;
-use wz_capi_port::column::{Ask, Column, Entry, Handed, Staged};
+use wz_capi_port::column::{Ask, Column, Entry, Handed, JobOut, Staged};
 use wz_capi_port::IdentifiedLoan;
 use wz_capi_port::{
     BatchStep, EntityOrder, EntityRow, FanoutError, FilterId, FilterPlane, FilteredPut,
@@ -35,7 +35,8 @@ use wz_session_core::sink::SampleRef;
 use wz_session_core::zid_hex::zid_to_zenoh_hex;
 
 use super::super::options::{
-    AdvancedSubscriberOptions, EntityForm, HistoryConfig, Kept, RecoveryConfig, SubscriberDetection,
+    AdvancedSubscriberOptions, EntityForm, HistoryConfig, Kept, PeriodicJobs, RecoveryConfig,
+    SubscriberDetection,
 };
 use super::super::state::{Delivery, Miss, MissHandlers, OnSample, State};
 use super::{
@@ -181,6 +182,9 @@ impl Staged for KeepAll {
         false
     }
     fn ask(&mut self, _ask: Ask) -> bool {
+        false
+    }
+    fn job(&mut self, _job: JobOut) -> bool {
         false
     }
 }
@@ -1537,7 +1541,7 @@ fn the_subscribers_jobs_are_plain_functions_their_column_owns() {
         assert!(
             tickers
                 .iter()
-                .all(|(_, _, tick)| matches!(tick, Tick::Raw(_))),
+                .all(|(_, _, tick)| matches!(tick, Tick::Raw(_) | Tick::Owned(_))),
             "each job is a plain function over its context"
         );
         let place = subscriber.rows.gets.expect("the part's place") as *const core::ffi::c_void;
@@ -1602,6 +1606,230 @@ fn an_engine_without_periodic_jobs_refuses_a_periodic_subscriber() {
         script.events(),
         ["declare subscriber demo/data", "retract demo/data"]
     );
+}
+
+/// A subscriber given a period apart from any recovery runs its one job from the declaration and
+/// asks each period all the same, as zenoh-pico reads the period whether or not it recovers.
+/// Turned red by the host reading the period from the recovery alone.
+#[test]
+fn a_period_given_apart_from_the_recovery_asks_each_period() {
+    let script = Script::new(1);
+    let options =
+        AdvancedSubscriberOptions::new().with_periodic_queries(Duration::from_millis(500));
+    let (_subscriber, _delivered, _misses) = recording(&script, options);
+    assert_eq!(
+        script.events(),
+        ["declare subscriber demo/data", "start ticker 500"]
+    );
+    let mut live = script.callback(0);
+    live(&sample(0, 10));
+    assert!(script.tick(0));
+    assert_eq!(script.get_count(), 1);
+    assert_eq!(script.gets.lock().unwrap()[0].parameters, "_sn=1..;_anyke");
+}
+
+/// The options of a subscriber that runs one periodic job for each source, as zenoh-pico does.
+fn jobs_per_source() -> AdvancedSubscriberOptions {
+    AdvancedSubscriberOptions::new()
+        .with_periodic_queries(Duration::from_millis(500))
+        .with_periodic_jobs(PeriodicJobs::PerSource)
+}
+
+/// A subscriber of one job for each source starts none at its declaration and one for each source
+/// a live sample first meets, owned by its part and named by the source; the job asks for what
+/// followed the source's last sample, not while the source's get is out, and the teardown stops
+/// every one. Turned red by a job started at the declaration, a second job for a source met
+/// again, or a job the teardown leaves running.
+#[test]
+fn a_subscriber_of_jobs_per_source_starts_one_for_each_source_a_live_sample_meets() {
+    let script = Script::new(1);
+    let (subscriber, delivered, _misses) = recording(&script, jobs_per_source());
+    assert_eq!(
+        script.events(),
+        ["declare subscriber demo/data"],
+        "no job at the declaration"
+    );
+    let mut live = script.callback(0);
+    live(&sample(0, 10));
+    live(&sample(1, 11));
+    {
+        let tickers = script.tickers.lock().unwrap();
+        assert_eq!(tickers.len(), 1, "one job for the one source, started once");
+        assert_eq!(tickers[0].1, 500);
+        assert!(matches!(tickers[0].2, Tick::Owned(_)));
+        let place = subscriber.rows.gets.expect("the part's place") as *const core::ffi::c_void;
+        assert_eq!(tickers[0].2.owner(), Some(place));
+    }
+    assert!(script.tick(0), "the job goes on");
+    assert_eq!(script.get_count(), 1);
+    assert_eq!(script.gets.lock().unwrap()[0].parameters, "_sn=2..;_anyke");
+    assert!(script.tick(0));
+    assert_eq!(script.get_count(), 1, "not while the source's get is out");
+    script.reply(0, 0, &reply(2, 12));
+    script.end_leg(0, 0);
+    assert_eq!(*delivered.lock().unwrap(), [10, 11, 12]);
+    assert!(script.tick(0));
+    assert_eq!(script.gets.lock().unwrap()[1].parameters, "_sn=3..;_anyke");
+
+    let mut other = sample(0, 20);
+    other.source_info = Some(SourceInfo::new(&[0x03], 9, 0));
+    live(&other);
+    assert_eq!(
+        script.tickers.lock().unwrap().len(),
+        2,
+        "a second source, a second job"
+    );
+
+    drop(subscriber);
+    assert_eq!(
+        script
+            .events()
+            .iter()
+            .filter(|e| *e == "stop ticker")
+            .count(),
+        2,
+        "the teardown stops each source's job"
+    );
+    assert!(!script.tick(0));
+    assert!(!script.tick(1));
+}
+
+/// A source first met while the history get is out has no job until the history is in, and has
+/// one then, as zenoh-pico starts none while its history query is pending and starts each
+/// source's at its end. Turned red by a job started while the history is out, or none at its end.
+#[test]
+fn a_source_met_while_the_history_is_out_has_its_job_once_it_is_in() {
+    let script = Script::new(1);
+    let options = jobs_per_source().with_history(HistoryConfig::new().max_samples(8));
+    let (_subscriber, delivered, _misses) = recording(&script, options);
+    let mut live = script.callback(0);
+    live(&sample(2, 12));
+    assert!(
+        script.tickers.lock().unwrap().is_empty(),
+        "no job while the history is out"
+    );
+    script.reply(0, 0, &reply(0, 10));
+    script.reply(0, 0, &reply(1, 11));
+    script.end_leg(0, 0);
+    assert_eq!(*delivered.lock().unwrap(), [10, 11, 12]);
+    assert_eq!(
+        script.tickers.lock().unwrap().len(),
+        1,
+        "its job, at the end"
+    );
+    assert!(script.tick(0));
+    assert_eq!(script.gets.lock().unwrap()[1].parameters, "_sn=3..;_anyke");
+}
+
+/// A source first met by its publisher's token has its job, and asks from no first number while
+/// nothing of it was delivered, as zenoh-pico's job asks before any delivery. Turned red by a
+/// token's source left without a job, or a first number asked of a source that has none.
+#[test]
+fn a_source_met_by_its_token_has_its_job_and_asks_from_no_number() {
+    let script = Script::new(1);
+    let options = jobs_per_source().with_history(HistoryConfig::new().detect_late_publishers());
+    let (_subscriber, _delivered, _misses) = recording(&script, options);
+    script.end_leg(0, 0);
+    let token = format!("demo/data/@adv/pub/{}/7/_", publisher_hex());
+    let mut sink = script.token_callback(0);
+    sink(LivelinessSample {
+        kind: LivelinessSampleKind::Put,
+        keyexpr: &token,
+        token_id: 1,
+    });
+    assert_eq!(
+        script.get_count(),
+        2,
+        "the publisher's history is asked for"
+    );
+    assert_eq!(
+        script.tickers.lock().unwrap().len(),
+        1,
+        "and its job started"
+    );
+    assert!(script.tick(0));
+    assert_eq!(script.get_count(), 2, "not while the history of it is out");
+    script.end_leg(1, 0);
+    assert!(script.tick(0));
+    assert_eq!(script.get_count(), 3);
+    assert_eq!(script.gets.lock().unwrap()[2].parameters, "_sn=..;_anyke");
+}
+
+/// A subscriber of one job for each source on an engine that runs none stands, and its sources
+/// go unasked, as zenoh-pico ignores a refused spawn. Turned red by the declaration refused, or a
+/// sample left undelivered because its source's job was refused.
+#[test]
+fn a_refused_source_job_leaves_the_subscriber_standing() {
+    let script = Script::new(1);
+    script.no_tickers.store(true, Ordering::SeqCst);
+    let (subscriber, delivered, _misses) = recording(&script, jobs_per_source());
+    let mut live = script.callback(0);
+    live(&sample(0, 10));
+    live(&sample(1, 11));
+    assert_eq!(*delivered.lock().unwrap(), [10, 11]);
+    assert!(script.tickers.lock().unwrap().is_empty());
+    drop(subscriber);
+    assert_eq!(
+        script.events(),
+        ["declare subscriber demo/data", "retract demo/data"]
+    );
+}
+
+/// A source's job whose row a source of the other kind took stops at its next run: the row names
+/// its source no more. Turned red by a job that goes on asking for a row that holds no sequenced
+/// source.
+#[test]
+fn a_source_job_whose_row_was_taken_stops_itself() {
+    let script = Script::new(1);
+    let (_subscriber, _delivered, _misses) = recording(&script, jobs_per_source());
+    let mut live = script.callback(0);
+    let rows = wz_session_core::caps::MAX_ADVANCED_SOURCES;
+    for eid in 0..rows {
+        let eid = u32::try_from(eid).expect("a row's index is a u32");
+        let [.., high, low] = eid.to_be_bytes();
+        let mut met = sample(0, 1);
+        met.source_info = Some(SourceInfo::new(&[0x01, high, low], eid, 0));
+        live(&met);
+    }
+    assert_eq!(script.tickers.lock().unwrap().len(), rows);
+    // A timestamped sample takes the row met longest ago, the first source's.
+    let mut stamped = Sample::new_put("demo/data", vec![2]);
+    stamped.timestamp =
+        Some(wz_session_core::sample::TimestampHint::new(1, &[0x04]).expect("a 1-byte test zid"));
+    live(&stamped);
+    assert!(script.tick(0), "the run itself goes on");
+    assert_eq!(script.get_count(), 0, "and asks nothing");
+    assert_eq!(
+        script
+            .events()
+            .iter()
+            .filter(|e| *e == "stop ticker")
+            .count(),
+        1
+    );
+    assert!(!script.tick(0), "stopped, it runs no more");
+}
+
+/// A source the sweep lets go of has its job stopped with it. Turned red by the sweep leaving the
+/// job of a source it let go of running.
+#[cfg(feature = "advanced-retention")]
+#[test]
+fn the_sweep_stops_the_job_of_a_source_it_lets_go_of() {
+    let script = Script::new(1);
+    let options = jobs_per_source()
+        .with_recovery(RecoveryConfig::new().with_retention_period(Duration::from_secs(60)));
+    let (_subscriber, _delivered, _misses) = recording(&script, options);
+    assert_eq!(
+        script.events(),
+        ["declare subscriber demo/data", "start ticker 60000"]
+    );
+    let mut live = script.callback(0);
+    live(&sample(0, 10));
+    assert_eq!(script.tickers.lock().unwrap().len(), 2);
+    script.now.store(10 * 60 * 1000, Ordering::SeqCst);
+    assert!(script.tick(0), "the sweep");
+    assert!(script.events().iter().any(|e| e == "stop ticker"));
+    assert!(!script.tick(1), "the source's job runs no more");
 }
 
 /// A build without the sweep of the sources that went away (`advanced-retention`, off in the
@@ -2269,7 +2497,7 @@ fn shared_on_key(
             handle,
             // Written as the host writes it: retransmitting, the startup get in flight, no
             // bound on the samples held back for it.
-            |cell, span| State::write_in(cell, span, true, 1, usize::MAX),
+            |cell, span| State::write_in(cell, span, true, 1, usize::MAX, false),
             on_sample,
             None,
             base_keyexpr,
