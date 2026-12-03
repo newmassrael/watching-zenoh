@@ -1,0 +1,264 @@
+# Feature cells: the Windows doors over budget, attributed and closed
+
+The release DLL is held, door by door, against the like-for-like library without that door
+(`scripts/lib/pico_windows_package.py --size-features`, rows `pico-api-windows-WIDTH-with-DOOR` of
+`deploy/pico_host_ceiling.json`): each door's bytes over `host-peer` (`LIKE_PROFILE`) are held to
+a budget the owner approved (2026-11-28, `docs/c-abi-migration/arch-win-ext.md` section 7.2). The
+reading of int-dll-1202 (`01a607cafd`, pc3-win) put eighteen rows over their budget, which keeps
+the DLL from being released. A budget is not raised and a row is not moved: each door's bytes are
+taken back until it fits. This note states, before any code, what each cell must read to be
+accepted, what is believed to put it over, what each fix is expected to leave, and how that is
+confirmed; it then records the Linux readings before and after each fix.
+
+## 1. What a cell must read to be accepted
+
+- **The verdict is the Windows row.** A cell is closed when `--size-features` on pc3-win reads the
+  door's bytes over `pico-api-windows-WIDTH` at or under its budget at both widths, built from a
+  commit that carries the fix. The main session takes that reading; this lane names the commit.
+- **The Linux reading is the attribution and the pre-check.** The same build on
+  `x86_64-unknown-linux-gnu`, host-peer's features with and without the door, read by symbol and
+  by section (section 5). Linux and Windows differ in bytes (unwind data, the PE's per-function
+  `.pdata`, the linker), not in what a door adds, so a fix is judged on Linux first: the door's
+  Linux delta must fall by about what the fix was expected to take.
+- **Behaviour does not change.** Every fix keeps each door's observable behaviour; it is held by the
+  touched crates' own tests (`cargo test` of each crate, one crate per command), `clippy
+  -D warnings` of each, and a build without the door that still compiles.
+- **Structure, not diets.** A fix removes a second copy of work another layer holds, a second
+  instance of a generic body a door's type made, or machinery the door's work does not need (a
+  general-purpose sort, a formatter, an ordered map). It does not trade a byte for a run-time cost on
+  the session's per-message path in a build without the door.
+
+## 2. The cells
+
+Measured (int-dll-1202 `01a607cafd`, pc3-win) and budget, in bytes the door adds over
+`pico-api-windows-WIDTH`; Linux is this lane's reading of the same door (section 5: `.text`,
+`.rodata` and `.data.rel.ro` the door adds, unwind data apart), at `bbee609a95`.
+
+| door | x64 measured | x64 budget | x86 measured | x86 budget | Linux adds |
+|---|---:|---:|---:|---:|---:|
+| app-transport | 86,704 | 24,000 | 81,676 | 23,000 | 84,152 |
+| config-policy | 41,124 | 12,000 | 36,068 | 11,000 | 42,512 |
+| config-document | 31,576 | 22,000 | 25,888 | 20,000 | 72,236 |
+| shared-key-ids | 25,208 | 11,000 | 21,912 | 10,000 | 25,040 |
+| time-base | 16,040 | 5,000 | 15,432 | 5,000 | 15,776 |
+| remote-declaration-watch | 15,560 | 7,000 | 14,116 | 7,000 | 10,784 |
+| device-requires | 11,328 | 4,000 | 9,652 | 4,000 | 9,960 |
+| switch-doors | 11,404 | 9,086 | 12,812 | 11,357 | 8,464 |
+| e2e-supervision | 8,836 | 8,000 | 9,568 | 8,000 | 6,208 |
+
+config-document implies config-policy, so its Linux reading holds config-policy's 42.5 KB. Its
+Windows reading (31,576) is under config-policy's own (41,124), which a door that implies the other
+cannot be: one of the two Windows readings is not of the build its row names, and the next pc3-win
+reading of both is the first fact to establish (section 4).
+
+## 3. Each cell: cause, fix, expected, confirmation
+
+The causes are the Linux symbol diff's (section 5), placed by body (generic arguments folded) and,
+where a body was new, by its source lines. "Expected" is the door's bytes after the fix, Linux and
+then Windows x64 by the same ratio as today.
+
+### 3.1 shared-key-ids (Linux 25,040; budget 11,000 / 10,000)
+
+- **Cause A, the sort.** `sorted_places` (`wz-session-core/src/shared_key_ids.rs`) orders the
+  dictionary's places once per handed dictionary with `slice::sort_unstable_by`, which links the
+  standard library's whole pattern-defeating quicksort for one element type: `quicksort` 5,823,
+  `ipnsort` 397, `heapsort` 259, `median3_rec` 244, `insertion_sort_shift_left` 151 (6,874 in
+  all). The dictionary is sorted once, at a door or an open, and is bounded by
+  `MAX_SHARED_KEY_IDS`: it needs an O(n log n) sort with no allocation, not a tuned one.
+- **Fix A.** One in-place heapsort of the places through the `dyn` comparator the function already
+  takes (one body of a few hundred bytes), the order and the duplicate checks after it unchanged.
+- **Cause B, the send's choice at every site.** `LinkKeys::key_wire` and the reply's mirror are
+  inlined at the send paths (`send_reply_parts` +1,098, `hand_request` +1,068, `tell_value` +967,
+  `assemble` +760, `place_link_session` +580, `pump` +451): 5,268 in the engine.
+- **Fix B (SK1).** The key-wire choice and the reply's mirror each one out-of-line body the send
+  paths call.
+- **Expected.** A: Linux about 18.5 KB. A and B: about 15 KB; the rest is the dictionary's checks
+  (`KeyIds::from_given` 3,033) and the doors (1,061), read again after B.
+- **Confirmation.** Linux: no `core::slice::sort` symbol in the door's library; the door's delta.
+  Windows: the row.
+
+### 3.2 config-policy (Linux 42,512; budget 12,000 / 11,000)
+
+- **Cause A, the open-time arena.** The feature turns on `wz-capi-coop/runtime-plan`
+  (`wz-capi-pico/Cargo.toml`, `config-policy`) because "a stated limit sizes the session's arena".
+  But config-policy states no limit: no profile states one (`wz-session-core/src/policy_document.rs`,
+  "No profile states a limit"), and a limit is stated only by `config-limits` or the document's
+  `zext/limits` member. What it brings: `ArenaPlan::lay_out` 2,244, `OpenRegions::admitted` 1,665,
+  `entity_rows`, `pool_rows`, `peer_rows`, `count` and the rest of the walk (6,473 in
+  `wz_capi_coop::arena`), and the engine's opens over a counted plan (`look` +1,935, `leg_refused`
+  1,350, `lend_session` +1,412, `get_on` +865: 6,827 in the engine). The one policy that changes
+  a session's shape, `held-publish-drop` (`keeps_handed`, `wz-capi-coop/src/arena.rs`), has two
+  values; a build can lay out the region of each when it is compiled, as it lays out each shape it
+  opens.
+- **Cause B, the limit tables.** The resolution links the generated tables of every limit
+  (`SESSION_LIMITS` 5,112, `RUNTIME_LIMITS` 720, `CAPACITY_LIMITS` 656) and the limit layer of
+  the resolution (`LimitSet`, `FoundLimit`), which only a build that can state a limit reads.
+- **Cause C, the names.** `POLICIES` 1,904 and the policy and profile name pairs: `.data.rel.ro`
+  11,568 on Linux, pointer-sized `&str` pairs (`arch-win-ext.md` CP1).
+- **Fix A.** `runtime-plan` turned on by what can state a limit (`config-limits`,
+  `config-document`), not by `config-policy`; a policy that changes the shape chooses among
+  regions the build laid out for each of its values.
+- **Fix B.** The limit layer of the resolution behind the feature that states limits; config-policy
+  alone resolves policies and the profile.
+- **Fix C (CP1).** The names as one string and a table of offsets.
+- **Expected.** A: about -13 KB; B: about -7 KB; C: about -4 KB on x64 (less on Linux and x86):
+  Linux about 18 to 20 KB after all three; the remaining resolution (`resolve_under_into` 2,370,
+  `write_layer` 922, the doors 1,140) read again then.
+- **Confirmation.** Linux: no `ArenaPlan::lay_out` and no `SESSION_LIMITS` in the door's library;
+  config-document's and config-limits' libraries still carry both. Windows: the row.
+
+### 3.3 config-document (Linux 72,236 with config-policy's; budget 22,000 / 20,000)
+
+- **Cause.** Beyond config-policy: `DocumentRows::read` 6,019 and `read_limits` 2,928
+  (`wz-capi-pico/src/config_policy.rs`), `compose_document` 3,182 and `compose` 2,233 (two
+  composition bodies), the JSON5 lexer 6,008 (`skip_value` 2,396, `walk_string_body` 1,826),
+  `zext_runtime_limits_document` 2,010, `parse_owned_address` 1,082, `core::fmt::write` 424
+  (a member written through `fmt::Write`).
+- **Fix.** config-policy's fixes first (it keeps cause A and B, which it needs); then CD1 (one pass
+  of the lexer into the statements, one composition body) and the address written without
+  `core::fmt`.
+- **Expected.** Per the reading after config-policy's fixes; not estimated before it.
+- **Confirmation.** The Windows reading of both rows from one commit (section 2), then as above.
+
+### 3.4 time-base (Linux 15,776; budget 5,000 / 5,000)
+
+- **Cause.** The session's clock becomes `SessionClock { Host, Program(TimeBaseHold) }`
+  (`wz-capi-pico/src/time_base.rs`), so every generic body over the clock is instantiated for it:
+  most are the same size renamed (`GroupPlace::step`, `window_hellos`, `lend_face_rows`), but each
+  read is a match and each holder clones and drops an `Arc` arm (`pump` +1,553, `group_turn`
+  +1,438, `pump_turn` +822, `look` +382, `walk_kept` +337, `drive_link` +337, ...: 6,856 in the
+  engine); the scout's `hold_table` +1,099; `TimeBaseHold`'s drop 1,000 and `reserve` 391; the
+  doors (`zext_time_base_advanced` 1,193, `zext_time_base_new` 712).
+- **Fix (TB1, TB2).** The clock one concrete type in a build with the door: a `(context, now)` pair
+  whose host form reads the host's clock, so no enum arm is cloned, dropped or matched in the
+  engine's bodies; the program's word through one slot of the time base's room.
+- **Expected.** Linux about 7 to 8 KB after TB1 and TB2; the doors and the hold are the rest.
+- **Confirmation.** Linux: the engine's bodies the same size with and without the door; Windows: the
+  row.
+
+### 3.5 remote-declaration-watch (Linux 10,784; budget 7,000 / 7,000)
+
+- **Cause.** `CoopEngine::hand_out` becomes a body of its own of 5,454 bytes (in the base build it
+  is inlined into `deliver`'s closure, 1,816 less), most of it the telling of each watch
+  (`wz-capi-coop/src/engine/told.rs`, 1,225 bytes by line) and the face plane's walk inlined into
+  it; `zext_decl_watch_declare` 1,834 (the engine's declare inlined into its one door) and
+  `zext_decl_watch_drop` 994.
+- **Fix.** The telling as one out-of-line body that `hand_out` calls when a watch is owed, so the
+  delivery is the base build's plus one call; the door's declare and drop through the engine's
+  entity path, as the other entities' doors.
+- **Expected.** Linux about 6 to 7 KB; Windows x64 under 7,000 needs the ratio of today (1.44, the
+  most of the nine: many small bodies) read again on the commit.
+- **Confirmation.** Linux: `hand_out` and `deliver` the base build's size plus the call; Windows:
+  the row.
+
+### 3.6 device-requires (Linux 9,960; budget 4,000 / 4,000)
+
+- **Cause.** The door (`zext_config_device_requires` 2,078), its JSON writer
+  (`DeviceRequires::to_json` 1,806, `push_words` 761, `Facilities::words` 602), the facilities'
+  reading (`device_requires_of` 1,424), the open's reading given a second caller
+  (`read_open` 1,005, `parse_group_locator` 1,965 and `parse_listen_locator` 458 now out of line,
+  `open_group` -1,770), `GenericShunt::next` 669 (a `collect` of `Result`s) and `read_all` 486.
+- **Fix.** The answer written by one writer over the facility bits (one pass, no word list built
+  first); `read_all` without collecting into a `Vec` of `Result`s; the endpoint kinds read from the
+  open's reading the door already calls, so no second parse of a locator is linked.
+- **Expected.** Linux about 5 to 6 KB; a budget of 4,000 asks for the door, the facility bits and
+  the writer alone, which is read again after this step.
+- **Confirmation.** Linux: no `GenericShunt` and no second locator parser in the door's delta;
+  Windows: the row.
+
+### 3.7 switch-doors (Linux 8,464; budget 9,086 / 11,357)
+
+- **Cause.** Eight doors `zext_*_on_links` of about 190 bytes each, `declare_on` 1,811 beside
+  `declare_entity`, `get_on` +1,211, the dispatch's reach of a link set (`slot_observer` +1,120).
+  Linux is under the budget; Windows is over by 2,318 (x64) and 1,455 (x86): the eight doors and
+  their `.pdata` and `.xdata` each.
+- **Fix.** The eight doors as one body over the entity kind that each exported name calls with its
+  kind (the door's checks once), so the per-door bytes are a call.
+- **Expected.** Linux about 7 KB; Windows x64 about 9 KB.
+- **Confirmation.** Windows: the row, at both widths.
+
+### 3.8 e2e-supervision (Linux 6,208; budget 8,000 / 8,000)
+
+- **Cause.** Fourteen doors and four interface doors, most of 60 to 120 bytes; on Windows each body
+  carries its unwind data, so the row reads 8,836 (x64) and 9,568 (x86) where Linux reads 6,208.
+  `poll_state` 1,071, `zext_stream_supervisor_new` 717, `start_task` 620 with its thread body 370.
+- **Fix.** The small accessors of the supervisor's state through one body (as 3.7); then read again.
+- **Expected.** Windows x64 and x86 under 8,000, by about 1 to 2 KB.
+- **Confirmation.** Windows: the row, at both widths.
+
+### 3.9 app-transport (Linux 84,152; budget 24,000 / 23,000)
+
+- **Cause A, the second instance of each link driver.** The program's sockets are types of their
+  own, so the stream and datagram drivers, the group's link driver and the dial are compiled a
+  second time for them (`wz_runtime_coop::stream_link` 6,641, `udp_link` 3,215,
+  `wz_session_mcu::group_drive` 1,637, `dial` 1,689, `faces` 2,466, the drop glue of each,
+  `core::ptr` 3,365): about 19 KB.
+- **Cause B, the table's calls through a closure each.** `AppTransport::with` hands each table
+  method to `TableLock::lock_with` as a `&mut dyn FnMut`, so each of its 40 call sites is a closure
+  body, a vtable and a `call_once` shim (`core::ops` 4,257 and `.data.rel.ro` 4,248).
+- **Cause C, the feature's own code.** The table (`wz_session_core::app_link_table` 13,355), the
+  transport (`app_transport` 10,963 with the closures), the links over it
+  (`wz_runtime_coop::app_link` 10,154), the address text read by `core::net`'s parser (2,035) where
+  the host's links use the host's `inet_pton`.
+- **Cause D, the second stack around the engine.** `EitherLinks` (`either_links.rs`): the engine's
+  bodies renamed and a match at each call into the links: `engine` +1,744, `transport` +1,348,
+  `either_links` 624. Smaller than `arch-win-ext.md` section 7.1 assumed.
+- **Fix A (AT1).** The program's sockets one kind of the host's sockets: the drivers instantiated
+  once over a socket that is the host's or the program's, the difference a match inside the socket's
+  few calls.
+- **Fix B.** The table's lock taken and let go around a direct call (a guard), not a closure handed
+  through `dyn`.
+- **Fix C.** The address read by the reader the host links already use; the table's and the
+  links' waits through the runtime's link waits (AT3).
+- **Expected.** A: about -15 KB; B: about -6 KB; C: about -5 KB: Linux about 58 KB. That is not
+  24 KB: the feature's own table, transport and links (about 34 KB on Linux) are more than the
+  budget's 15 KB for them (`arch-win-ext.md` 7.2), and closing that needs a design of the table and
+  the links as one machine, which is written after A to C are read.
+- **Confirmation.** Linux: one `StreamDriver` and one `UdpDriver` body each in the door's library,
+  no `call_once` shims of `with`; Windows: the row.
+
+## 4. Order
+
+1. shared-key-ids A (a self-contained body), then time-base, remote-declaration-watch,
+   config-policy A and B, device-requires, the door bodies of switch-doors and e2e-supervision, then
+   app-transport A to C and config-document.
+2. After each fix: the Linux delta of its door (section 5), recorded in section 6, and the commit
+   named to the main session for its pc3-win reading.
+3. The pc3-win reading of config-policy and config-document from one commit, to settle which of the
+   two readings of int-dll-1202 is not its row's build (section 2).
+
+## 5. The Linux reading
+
+The build `--size-features` makes, on Linux: the C library's crate with host-peer's features as
+`pico_windows_package.py` resolves them (`library_features`), with the door added, in the
+`capi-nostd` profile and its configuration, with line tables for the attribution:
+
+```
+bx --local -- cargo build --manifest-path crates/Cargo.toml -p wz-capi-pico-lib \
+    --profile capi-nostd --config crates/.cargo/capi-nostd.toml \
+    --config 'profile.capi-nostd.debug="line-tables-only"' \
+    --target x86_64-unknown-linux-gnu --no-default-features \
+    --features abi/os-host,abi/link-udp,abi/scout,abi/peer,abi/multicast-transport,abi/query,\
+abi/queryable,abi/liveliness,abi/liveliness-get,abi/advanced,abi/unstable-api,abi/connectivity,\
+abi/multi-thread[,abi/DOOR]
+```
+
+The door's bytes are the sections' differences (`size -A`: `.text`, every `.rodata*`,
+`.data.rel.ro`); its bodies are `nm -S -C` of the two libraries with every generic argument below
+the outermost folded, so a body renamed by a type the door brings pairs with its base twin and only
+the bytes that changed remain. A body new to the door is placed by its line table
+(`objdump -d -l`).
+
+## 6. Linux readings, before and after
+
+| door | before (`bbee609a95`) | after | commit |
+|---|---:|---:|---|
+| app-transport | 84,152 | | |
+| config-policy | 42,512 | | |
+| config-document | 72,236 | | |
+| shared-key-ids | 25,040 | | |
+| time-base | 15,776 | | |
+| remote-declaration-watch | 10,784 | | |
+| device-requires | 9,960 | | |
+| switch-doors | 8,464 | | |
+| e2e-supervision | 6,208 | | |
