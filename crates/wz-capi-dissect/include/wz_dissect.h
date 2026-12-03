@@ -1886,7 +1886,7 @@
  *
  * Every family in `value_families` now carries a `carries` axis:
  *
- *     {"name":"fields","revision":92,"key":"kind","values":[...],
+ *     {"name":"fields","revision":93,"key":"kind","values":[...],
  *      "carries":[{"word":"bits",
  *                  "shapes":[["end","name","selector_path","start","value"]]},
  *                 {"word":"opaque",
@@ -3580,7 +3580,7 @@ int wz_dissect_pcap_census_where_limited(const unsigned char *bytes, size_t len,
  *                                               "packet":15,"at_ns":T}]},
  *                     "ack_gap_ns":{"samples":1,"median":40000000,
  *                                   "max":40000000},"more":0,
- *                     "folded_copies":0,
+ *                     "folded_copies":0,"copies_given_up":0,
  *                     "send_bursts":{"bursts":[{"packet":5,"at_ns":T,
  *                                               "idle_ns":300000000,
  *                                               "flights":[{"segments":10,
@@ -3656,6 +3656,15 @@ int wz_dissect_pcap_census_where_limited(const unsigned char *bytes, size_t len,
  * a retransmission, and a SYN read again there a retried SYN, as before. Each
  * direction remembers its last 64 distinct segments, so a copy that trails
  * the segment it repeats by more is counted as a retransmission.
+ *
+ * (field-document revision 93, row_facts 33) Each direction also carries,
+ * after `folded_copies`, `copies_given_up`: the segments it gave up
+ * remembering, to stay within those 64, while a copy of them could still be
+ * read off another interface (an interface the direction was read off had
+ * seen the segment fewer times than another had). A copy of one of them read
+ * later is counted as a transmission, so `folded_copies` may be short by as
+ * many and the retransmissions and retried SYNs long. Always 0 on a capture
+ * of one interface.
  *
  * @values fields answer
  * @values fields retransmit
@@ -7146,7 +7155,7 @@ int wz_dissect_transport_layout_e2e(const unsigned char *bytes, size_t len,
  *
  * R2175 -- the document is at REVISION 3, and the fourth key is `value_families`:
  *
- *     "value_families":[{"name":"fields","revision":92,"key":"state",
+ *     "value_families":[{"name":"fields","revision":93,"key":"state",
  *                        "values":["decoded","encoding_mismatch",…]}, …]
  *
  * every key in every document whose VALUE this build draws from a closed set,
