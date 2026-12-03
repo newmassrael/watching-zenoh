@@ -437,6 +437,14 @@ alone.
   body (`door::declare_on`, with `DeclareInto` and the querier's kind handed the door's set) is the
   next step of this cell; it changes the declaration rows of other files and is left for a
   decision of the main session.
+- **Done (one door body).** Decided by the main session: every door that declares an entity on
+  a set goes through `door::declare_on`. `a51c63469a`: `DeclareInto` is handed the door's set,
+  the publisher's kind passes it to its write filter and the querier's kind is one that writes
+  its place (`declare_querier_into`, which refuses a refused set once its encoding is let go of);
+  `declare_publisher_on`, `declare_querier_on` and the querier's row of places are gone. 8,136 ->
+  8,088 (-48 on Linux, the two prologues having had one caller each); the publisher's and the
+  querier's doors 89 bytes each, so (4) holds for all six declaring doors. The Windows row, two
+  exported doors with smaller frames, is the main session's to read.
 
 ### 3.8 e2e-supervision (Linux 6,208; budget 8,000 / 8,000)
 
@@ -578,5 +586,5 @@ the bytes that changed remain. A body new to the door is placed by its line tabl
 | time-base | 15,776 | 7,072 (TB1) | `13ab09437c` |
 | remote-declaration-watch | 10,784 | | |
 | device-requires | 9,960 | 9,696 (on `f6b3534813`); 6,312 (one reader); 5,776 (merged with `a10a47c394`) | `43c1d82592`; `6677d2b8e9` |
-| switch-doors | 8,464 | 8,888 (on `6677d2b8e9`); 8,136 (one admission) | `43f4235d03` |
+| switch-doors | 8,464 | 8,888 (on `6677d2b8e9`); 8,136 (one admission); 8,088 (one door body) | `43f4235d03`; `a51c63469a` |
 | e2e-supervision | 6,208 | | |
