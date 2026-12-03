@@ -847,13 +847,14 @@ const HANDED: u32 = u32::MAX;
 
 /// The most records the span holds at once: every one of them may be held for its host to hand on.
 #[cfg(feature = "engine-host")]
-const SPAN_RECORDS: usize =
+pub(super) const SPAN_RECORDS: usize =
     crate::advanced_cache::ring::most_records(caps::ADVANCED_SUBSCRIBER_PENDING_BYTES);
 
 /// The most outs the engine may leave to the machine at once: a record for each the span holds,
-/// and a hole and a get for each source.
+/// and for each row of sources a hole, a get, and the stop of its last source's job and the start
+/// of its new one's. What a walk stages past it does not go out ([`State::stage_ask`]).
 #[cfg(feature = "engine-host")]
-const KEPT_OUTS: usize = SPAN_RECORDS + 2 * caps::MAX_ADVANCED_SOURCES;
+const KEPT_OUTS: usize = SPAN_RECORDS + 4 * caps::MAX_ADVANCED_SOURCES;
 
 /// A record of a key alone: what the machine keeps of a token's own key for the get its host asks
 /// on it.
@@ -1072,16 +1073,18 @@ impl Outlet<'_> {
     /// Ask for the periodic job of the sequenced source `state` whose row `tag` names, where the
     /// machine runs one per source and none was asked for it yet: staged, so the engine starts it
     /// after its lock. A start the engine refuses leaves the source with no periodic gets and is
-    /// not asked again, as zenoh-pico ignores a refused spawn.
+    /// not asked again, as zenoh-pico ignores a refused spawn. A start the walk's staging could not
+    /// keep leaves the source with no job, asked again at the history's end, as zenoh-pico's
+    /// history end spawns the job of each source whose spawn left it none.
     #[cfg(feature = "engine-host")]
     fn start_job(&mut self, state: &mut SourceState, tag: SourceTag) {
         if !self.source_jobs || state.job {
             return;
         }
-        state.job = true;
-        if let Some(stage) = self.stage.as_mut() {
-            stage.out(ColumnOut::Job(JobOut::Start(tag.word())));
-        }
+        state.job = self
+            .stage
+            .as_mut()
+            .is_some_and(|stage| stage.out(ColumnOut::Job(JobOut::Start(tag.word()))));
     }
 
     /// Ask that the periodic job of the source `tag` named stops: the source was let go of.
@@ -1703,6 +1706,17 @@ impl State {
         self.staging.kept.pop()
     }
 
+    /// Fill what the machine keeps of what its engine refused, so a walk's staging keeps nothing
+    /// more until a hand-out takes it: with outs that start and stop no job.
+    #[cfg(all(test, feature = "engine-host"))]
+    pub(crate) fn fill_kept(&mut self) {
+        while self
+            .staging
+            .kept
+            .push(ColumnOut::Job(JobOut::Stop(u64::MAX)))
+        {}
+    }
+
     /// Let go of the record at `at` of the span.
     #[cfg(feature = "engine-host")]
     pub(crate) fn let_go_record(&mut self, at: usize) {
@@ -1712,12 +1726,42 @@ impl State {
         }
     }
 
-    /// Stage a get the host asks for the machine, as a hole is staged.
+    /// Stage a get the host asks for the machine, as a hole is staged: `false` when the walk's
+    /// staging could neither take nor keep it, a get that does not go out, whose mark is the
+    /// caller's to take back ([`Self::take_back_history`], [`Self::take_back_source`]).
     #[cfg(feature = "engine-host")]
-    pub(crate) fn stage_ask(&mut self, ask: wz_capi_port::column::Ask) {
+    #[must_use]
+    pub(crate) fn stage_ask(&mut self, ask: wz_capi_port::column::Ask) -> bool {
         let (_, mut out) = self.parts();
-        if let Some(stage) = out.stage.as_mut() {
-            stage.out(ColumnOut::Ask(ask));
+        out.stage
+            .as_mut()
+            .is_some_and(|stage| stage.out(ColumnOut::Ask(ask)))
+    }
+
+    /// Take back the mark of a history get that did not go out, as if it had not been asked: no
+    /// end of it ever comes to take it back, and the history would be out for good, holding every
+    /// sample back. Nothing is flushed: the walk that marked it held nothing back under it, and
+    /// zenoh-pico likewise takes back the mark of a get it could not issue
+    /// (`vendor/zenoh-pico/src/api/advanced_subscriber.c` @
+    /// `_Z_ERROR("Failed to query for timestamped samples");`).
+    #[cfg(feature = "engine-host")]
+    pub(crate) fn take_back_history(&mut self) {
+        self.global_pending_queries = self.global_pending_queries.saturating_sub(1);
+    }
+
+    /// Take back the mark of a get of the source `tag` names that did not go out, as
+    /// [`Self::take_back_history`] does the history's: the source is asked again on its next
+    /// trigger, which the mark left standing would refuse for good.
+    #[cfg(feature = "engine-host")]
+    pub(crate) fn take_back_source(&mut self, tag: SourceTag) {
+        match self.sources.tagged_mut(tag) {
+            Some((_, SourceRow::Sequenced(state))) => {
+                state.pending_queries = state.pending_queries.saturating_sub(1);
+            }
+            Some((_, SourceRow::Timestamped(state))) => {
+                state.pending_queries = state.pending_queries.saturating_sub(1);
+            }
+            None => {}
         }
     }
 

@@ -371,6 +371,14 @@ impl Finish {
         }
     }
 
+    /// Take back the mark of the get this finish ends, which did not go out: no end of it comes.
+    fn take_back(self, state: &mut State) {
+        match self {
+            Self::History => state.take_back_history(),
+            Self::Sequenced(tag) | Self::Timestamped(tag) => state.take_back_source(tag),
+        }
+    }
+
     /// The finish as the tag a get's row keeps and its end hands back: its kind in the low bits,
     /// its source's tag above them.
     fn tag(self) -> u64 {
@@ -1497,14 +1505,21 @@ fn walk_late_publisher(
         }
         _ => state.keep_key(token.keyexpr).map(AskOn::Key),
     };
-    match on {
-        Some(on) => state.stage_ask(Ask {
-            tag: finish.tag(),
-            on,
-            range: None,
-        }),
+    let Some(on) = on else {
         // A get no key could be kept for is over before it starts.
-        None => finish.run(state),
+        finish.run(state);
+        return;
+    };
+    let asked = state.stage_ask(Ask {
+        tag: finish.tag(),
+        on,
+        range: None,
+    });
+    if !asked {
+        if let AskOn::Key(at) = on {
+            state.let_go_record(at);
+        }
+        finish.take_back(state);
     }
 }
 
@@ -1517,9 +1532,12 @@ fn mark_alive(state: &mut State, zid: &[u8], eid: Option<u32>) {
     let _ = (state, zid, eid);
 }
 
-/// Stage the recovery get `request` asks for.
+/// Stage the recovery get `request` asks for, its mark taken back when it does not go out.
 fn stage_recovery(state: &mut State, request: RecoveryRequest) {
-    state.stage_ask(ask_of_recovery(request));
+    let finish = Finish::Sequenced(request.tag);
+    if !state.stage_ask(ask_of_recovery(request)) {
+        finish.take_back(state);
+    }
 }
 
 /// The engine's ask of the recovery get `request` names.

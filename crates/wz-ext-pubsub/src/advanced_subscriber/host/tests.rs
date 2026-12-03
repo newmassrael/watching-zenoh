@@ -2654,6 +2654,166 @@ fn a_get_the_engine_refuses_ends_at_once() {
     );
 }
 
+/// Fill what `subscriber`'s machine keeps of what its engine refused, so its next walk's staging
+/// takes nothing: the walk's own hand-out empties it.
+fn fill_staging(subscriber: &EngineSubscriber) {
+    let place = subscriber.rows.gets.expect("the part's place");
+    // SAFETY: the part stands while the subscriber does, and no walk or hand-out of its column
+    // runs: this test's thread makes them all, and none is under way.
+    let shared = unsafe { &*(place as *const super::Shared<Arc<dyn SessionEngine>>) };
+    // SAFETY: as above: the machine is this call's alone.
+    unsafe { (*shared.state.get()).fill_kept() };
+}
+
+/// The uhlc token of the test's publisher.
+fn timestamped_token() -> String {
+    format!("demo/data/@adv/pub/{}/uhlc/_", publisher_hex())
+}
+
+/// A recovery get the walk's staging can neither take nor keep does not go out, and its source's
+/// mark is taken back, so the source's next sample asks again. Turned red by a refused ask that
+/// leaves the mark standing (`stage_recovery`), which asks the source nothing again.
+#[test]
+fn a_recovery_ask_the_staging_cannot_keep_is_asked_again_by_the_next_sample() {
+    let script = Script::new(1);
+    let options = AdvancedSubscriberOptions::new().with_recovery(RecoveryConfig::new());
+    let (subscriber, delivered, _misses) = recording(&script, options);
+    let mut live = script.callback(0);
+    live(&sample(0, 10));
+    fill_staging(&subscriber);
+    live(&sample(2, 12));
+    assert_eq!(script.get_count(), 0, "the full staging sent no get");
+    live(&sample(3, 13));
+    assert_eq!(script.get_count(), 1, "the next sample asks again");
+    assert_eq!(script.gets.lock().unwrap()[0].parameters, "_sn=1..;_anyke");
+    assert_eq!(*delivered.lock().unwrap(), [10], "the gap holds 12 and 13");
+}
+
+/// A late publisher's history get the walk's staging cannot keep does not go out, and its source's
+/// mark is taken back, so the publisher's next token asks again. Turned red by a refused ask that
+/// leaves the mark standing (`walk_late_publisher`).
+#[test]
+fn a_late_publishers_ask_the_staging_cannot_keep_is_asked_again_by_its_next_token() {
+    let script = Script::new(1);
+    let options = AdvancedSubscriberOptions::new()
+        .with_recovery(RecoveryConfig::new())
+        .with_history(HistoryConfig::new().detect_late_publishers());
+    let (subscriber, _delivered, _misses) = recording(&script, options);
+    script.end_leg(0, 0);
+    let token = format!("demo/data/@adv/pub/{}/7/_", publisher_hex());
+    let mut sink = script.token_callback(0);
+    let put = LivelinessSample {
+        kind: LivelinessSampleKind::Put,
+        keyexpr: &token,
+        token_id: 1,
+    };
+    fill_staging(&subscriber);
+    sink(put);
+    assert_eq!(script.get_count(), 1, "the startup get alone");
+    sink(put);
+    assert_eq!(script.get_count(), 2, "the next token asks again");
+    assert_eq!(
+        script.gets.lock().unwrap()[1].keyexpr,
+        crate::advanced_ke::recovery_get_ke("demo/data", &publisher_hex(), 7)
+    );
+}
+
+/// A timestamped publisher's history get, asked on the key the machine keeps of its token, lets the
+/// key go and takes its source's mark back when the walk's staging cannot keep it: refused more
+/// times than the span holds records, the next token still keeps its key and asks on it. Turned red
+/// by a refused ask that keeps the key (the span runs out of room) or leaves the mark standing.
+#[test]
+fn a_timestamped_ask_the_staging_cannot_keep_lets_its_key_go_and_is_asked_again() {
+    let script = Script::new(1);
+    let options = AdvancedSubscriberOptions::new()
+        .with_recovery(RecoveryConfig::new())
+        .with_history(HistoryConfig::new().detect_late_publishers());
+    let (subscriber, _delivered, _misses) = recording(&script, options);
+    script.end_leg(0, 0);
+    let token = timestamped_token();
+    let mut sink = script.token_callback(0);
+    let put = LivelinessSample {
+        kind: LivelinessSampleKind::Put,
+        keyexpr: &token,
+        token_id: 1,
+    };
+    for _ in 0..=super::super::state::SPAN_RECORDS {
+        fill_staging(&subscriber);
+        sink(put);
+    }
+    assert_eq!(script.get_count(), 1, "no refused get went out");
+    sink(put);
+    assert_eq!(script.get_count(), 2, "the next token asks on its key");
+    assert_eq!(script.gets.lock().unwrap()[1].keyexpr, token);
+}
+
+/// A history get of a publisher whose id the key does not spell, refused by the walk's staging,
+/// takes the history's mark back: the history is not out, and a live sample is delivered at once.
+/// Turned red by a refused ask that leaves the history out, which holds every sample back.
+#[test]
+fn an_unidentified_publishers_ask_the_staging_cannot_keep_leaves_the_history_in() {
+    let script = Script::new(1);
+    let options = AdvancedSubscriberOptions::new()
+        .with_recovery(RecoveryConfig::new())
+        .with_history(HistoryConfig::new().detect_late_publishers());
+    let (subscriber, delivered, _misses) = recording(&script, options);
+    script.end_leg(0, 0);
+    let mut sink = script.token_callback(0);
+    fill_staging(&subscriber);
+    sink(LivelinessSample {
+        kind: LivelinessSampleKind::Put,
+        keyexpr: "demo/data/@adv/pub/zz/7/_",
+        token_id: 1,
+    });
+    assert_eq!(script.get_count(), 1, "the startup get alone");
+    let mut live = script.callback(0);
+    live(&sample(0, 10));
+    assert_eq!(*delivered.lock().unwrap(), [10], "no history holds it");
+}
+
+/// A source's job whose start the walk's staging cannot keep is not taken as started: the next
+/// history end starts it, as zenoh-pico's history end spawns the job of each source that has
+/// none. Turned red by a refused start that marks the source's job as running (`start_job`).
+#[test]
+fn a_source_job_the_staging_cannot_keep_is_started_at_the_next_history_end() {
+    let script = Script::new(1);
+    let options = jobs_per_source().with_history(HistoryConfig::new().detect_late_publishers());
+    let (subscriber, _delivered, _misses) = recording(&script, options);
+    script.end_leg(0, 0);
+    let token = format!("demo/data/@adv/pub/{}/7/_", publisher_hex());
+    let mut sink = script.token_callback(0);
+    fill_staging(&subscriber);
+    sink(LivelinessSample {
+        kind: LivelinessSampleKind::Put,
+        keyexpr: &token,
+        token_id: 1,
+    });
+    assert!(
+        script.tickers.lock().unwrap().is_empty(),
+        "the refused start started nothing"
+    );
+    sink(LivelinessSample {
+        kind: LivelinessSampleKind::Put,
+        keyexpr: "demo/data/@adv/pub/zz/7/_",
+        token_id: 2,
+    });
+    assert_eq!(
+        script.get_count(),
+        2,
+        "a history get of the unidentified one"
+    );
+    assert!(
+        script.tickers.lock().unwrap().is_empty(),
+        "not while it is out"
+    );
+    script.end_leg(1, 0);
+    assert_eq!(
+        script.tickers.lock().unwrap().len(),
+        1,
+        "its end starts the source's job"
+    );
+}
+
 /// The parameters of a history get are written where the caller keeps them and lent to the get's
 /// options with the reply-keyexpr-any flag, which the get writes after them: nothing is allocated,
 /// and the get sends the selector the owned spelling builds.
