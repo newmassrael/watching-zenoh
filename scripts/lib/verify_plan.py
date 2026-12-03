@@ -157,10 +157,11 @@ UNITS: tuple[Unit, ...] = (
     Unit("lane-arena-round", "wz-capi-coop", "args", ("--features", "threads"), lanes=MIRI,
          filters=("tests::arena::",), env=("WZ_COOP_VALUE_LOCKS=off",)),
     # A link's one outbound region: the bodies that read a slot's bytes by stride and count, and the
-    # claim of a pool's slot, read by the interpreter in each form the region holds.
+    # claim of a pool's slot, read by the interpreter in each form the region holds; and a
+    # platform socket held by value in a link's words, moved and dropped through its type's table.
     Unit("link-region", "wz-runtime-coop", "args",
          ("--features", "session-unicast,alloc,session-unicast-accept"), lanes=MIRI,
-         filters=("link_region::",)),
+         filters=("link_region::", "erased_socket::")),
     Unit("host-os", "wz-platform", "args", (), lanes=MIRI, filters=("os::",)),
     # The reader's seat: what the reader owns stays in its place (an `UnsafeCell`) and sitting
     # only marks it taken, under a lock and condition in a build of threads and a flag in one of
