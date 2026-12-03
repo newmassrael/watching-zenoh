@@ -111,6 +111,75 @@ the sessions and driver lines in these bodies are 4,829 and 3,070. What the step
 Order: U4-1, U4-2, U4-3 as written on the lane; U4-4; U4-5, U4-6; U4-7; U4-8, U4-9; U4-10; U4-11 after
 U6-1; U4-12 with U1; U4-13 last.
 
+### 1.4 Read on main at `027519cb22` (2026-12-03): what is code, the contract, what is left
+
+The advanced pub/sub of the zenoh-pico C ABI (`wz-capi-pico`, the pico preset) is held to zenoh-pico
+1.10.2's advanced publisher and subscriber, read in `vendor/zenoh-pico/src/api/advanced_publisher.c` and
+`advanced_subscriber.c` (cited below as `pub.c` and `sub.c`, by line at the pin). A guarantee stronger
+than zenoh-pico's is a switch, off in the pico preset. The Rust and zenoh-c hosts keep zenoh's contract;
+where the two contracts differ the difference is data the door hands to the one body (as
+`ReplyKeyDialect` in `wz-session-core/src/reply_acceptance.rs` is), not a second body.
+
+**Landed.** The steps of 1.3 that are the code at `027519cb22`, each by the anchor that says so and the
+test that holds it:
+
+| step | anchor | test |
+|---|---|---|
+| U4-1 | `advanced_cache/ring.rs` @ `// Out of line: the cache's put and the subscriber's hold-back keep through this one body.` | `a_bounded_keep_lets_its_own_oldest_go_then_the_rings_oldest_of_any_owner`, `a_spare_keep_lets_no_live_record_go` |
+| U4-2 | `advanced_cache.rs` reads the three parameters by `each_param`; `param_value` is gone, `selector_u32` stays as the `_sn` bound's reader | `a_cache_read_with_zenoh_picos_reader_answers_its_ranges` |
+| U4-3 | `advanced_subscriber/host.rs` `Declarer::entity`, `EntityRole` | `the_detection_token_is_last_and_the_entities_retract_in_order` |
+| U4-4 | closed by S5b: the machine is the subscription row's column (`column.rs` @ `so the machine keeps no lock of its own`) | `a_subscriber_lodged_in_a_lent_core_gives_it_back_once_after_its_last_holder` |
+| U4-5 | `advanced_publisher.rs` @ `keep.keep(body, opts.source_info.as_ref(), timestamp)` | `a_puts_kept_record_carries_the_stamps_the_wire_carried` |
+| U4-6 | `wz-capi-pico/src/advanced.rs` @ `// Out of line: one sequence over the options, apart from the door's checks of its arguments.`; the beacon holds `keep_entity::<AdvPubState, AdvPubKept>` | `a_beacon_that_runs_after_its_publisher_went_sends_nothing_and_ends` |
+| U4-7 | the subscriber's declaration over the plain declares | `a_declaration_refused_at_its_third_entity_retracts_the_two_before_it` |
+| U4-8 | `state.rs` @ `self.ring.as_ref()?.chain_find(chain, order, key)` | `recovery_buffers_forward_gap_and_drains_when_filled` |
+| U4-9 | `ring.rs` `Chain` | `two_sources_interleaved_in_the_ring_are_handed_each_in_its_order`, `a_source_let_go_of_frees_its_chains_records_once` |
+| U4-10 | the late-publisher and heartbeat arms both read the key by `plans.rs` `parse_heartbeat_source` | `parse_heartbeat_source_round_trips_and_rejects_malformed`; the per-arm test is U4-17's |
+| U4-11 | `host.rs` `issue_get` is `engine.get(..)` with a `Finish` tag on `ReplyCallback::of_owner`; the host's get rows are gone | `an_in_flight_recovery_get_at_the_undeclare_ends_once_and_hands_nothing_after` |
+
+**The contract.** Each row is zenoh-pico's behaviour, what the pico door does at `027519cb22`, and the
+verdict:
+
+| row | zenoh-pico 1.10.2 | pico door now | verdict |
+|---|---|---|---|
+| publisher options' defaults | `pub.c` 101-125 | `advanced.rs` 300-381 | same |
+| a heartbeat mode with period 0 | refused, `pub.c` 234-240 | `ze_declare_advanced_publisher` gives `Z_ERR_INVALID` | same |
+| the publisher's key | `<ke>/@adv/pub/<zid>/<eid or uhlc>/<meta or _>`, `pub.c` 135-167 | `write_entity_adv_ke` | same but the zid's text (U4-17) |
+| the zid's text in every `@adv` key | 32 lowercase hex digits, the bytes reversed, leading zeros written (`z_id_to_string`; `src/utils/uuid.c` 38-40), in the publisher's key (`pub.c` 142-150), the subscriber's per-source query key (`sub.c` 102-120) and its token (`sub.c` 1657-1659) | `write_zenoh_hex` (`wz-session-core/src/zid_hex.rs` 93), which drops leading zeros as zenoh does | **differs**: U4-17 |
+| the sporadic beacon's publisher | declared with `Z_CONGESTION_CONTROL_BLOCK`, `pub.c` 318-320 | declared with `PublisherQos::pico_default()` (drop) in both modes, `advanced_block.rs` `declare_rest` | **differs**: U4-14 |
+| what a periodic beat sends | every tick, `_z_seqnumber_prev(next)`, so `0xFFFFFFFF` before the first put, `pub.c` 169-213 and 202 | `heartbeat_due` sends nothing before the first put (zenoh's rule) | **differs**: U4-15 |
+| what a sporadic beat sends | only when `next > last`, `pub.c` 169-213 | `heartbeat_due` | same |
+| the beacon's job refused | the declaration gives `_Z_ERR_FAILED_TO_SPAWN_TASK` (-121) with every entity retracted, `pub.c` 344-353 | `self.ticker = ...start_ticker(..).ok()`: declared with no beacon | **differs**: U4-16 |
+| a put's number and time | the number is taken before the time, so a refused time spends a number, `pub.c` 363-388 | a refused time takes no number | stronger: D-c |
+| undeclare order | publisher, token, state, cache, `pub.c` 74-95 | `Block::retract`: publisher, token, job, cache | same |
+| subscriber options' defaults | `sub.c` 1956-1987 | `advanced.rs` 805-904 | same |
+| a zero query timeout | `Z_GET_TIMEOUT_DEFAULT` (10,000 ms), `sub.c` 174-211 | kept at 10 s | same |
+| periodic queries on | whenever the period is not 0, whatever the recovery and miss-detection flags, `sub.c` 185 | only with recovery and miss detection on | differs: D-a |
+| the periodic job | one per source, spawned when the source is first seen; a refused spawn is ignored, `sub.c` 1000-1132 | one job at the declaration; a refused ticker refuses the declaration | differs: D-b |
+| the late publisher's and the heartbeat's key reader | five chunks from the BACK: the last is the meta (one chunk), then the eid (decimal, under 11 digits, 0 refused) or `uhlc`, then the zid (`_z_id_from_string`: exactly 32 lowercase hex, `uuid.c` 43-70; not all zero, `_z_id_check`), then one chunk unchecked, then `@adv`; anything else is dropped, `sub.c` 1239-1331 | `parse_heartbeat_source`: forward from the first `@adv`, `pub` checked, a zid in zenoh's text, an unidentified arm for a zid it cannot read, eid 0 accepted | **differs**: U4-17 |
+| the heartbeat subscriber | declared iff recovery, miss detection and period 0, `sub.c` 1681-1841 | `advanced_subscriber_options` | same |
+
+**Steps left**, with what accepts each. A test named "red if" turns red when the named line goes back.
+
+| step | change | accepted when | tests |
+|---|---|---|---|
+| **U4-14** | the sporadic beacon's publisher is declared with congestion control block, the periodic one with the default | the beacon's declared QoS for a sporadic publisher is block, for a periodic one drop | a sporadic beacon is declared blocking and a periodic one dropping (red if `declare_rest` declares both with the default) |
+| **U4-15** | the pico door's periodic beat sends `prev(next)` on every tick, wrapping; the Rust and zenoh-c hosts keep `heartbeat_due`; the rule is data the door hands the beat | a periodic beat before any put sends `[0xFF; 4]`; a sporadic one before any put sends nothing | per rule: periodic before a put, after puts 0..n, sporadic unchanged (red if the pico door's beat calls zenoh's rule) |
+| **U4-16** | a refused beacon job refuses the declaration with `Z_ERR_FAILED_TO_SPAWN_TASK` (-121, a new constant in `result.rs`), every entity declared before it retracted and the place given back | an engine that runs no jobs: a heartbeat publisher is refused with -121 and its publisher, token and queryable are gone; one with no heartbeat is declared | both cases (red if `.ok()` comes back) |
+| **U4-17** | one `@adv` key dialect as data, zenoh's (the Rust and zenoh-c hosts) and zenoh-pico's (the pico door): it writes the zid (zenoh's trimmed text, or 32 wide) in each key the subscriber and publisher write, and reads the late publisher's and the heartbeat's keys (forward, as now, or zenoh-pico's five chunks from the back) | the pico door writes and reads only zenoh-pico's form; the others are unchanged | per dialect and per arm (late-publisher token, heartbeat): a zid with leading zeros, uppercase, 31 or 33 digits, all zero; eid 0, eid of 11 digits, `uhlc`; a meta of two chunks; a key with no `@adv` (red if an arm accepts what its dialect's reader refuses, or a key is written in the other dialect's zid text) |
+| **U4-13** | as 1.3 | as 1.3; after D3-4 lands the queryable port, since it rewrites the heap cache's answer | as 1.3 |
+| **U4-12** | as 1.3 | as 1.3 | as 1.3 |
+
+**Decisions asked of main** (each the pico preset's behaviour against a guarantee wz gives today):
+
+- D-a: periodic queries with the flags off. Recommended: zenoh-pico's rule (period alone) in the pico
+  door's options mapping.
+- D-b: the periodic job per source, a refused spawn ignored. Recommended: zenoh-pico's rule, the refusal
+  at declaration kept as a switch off in the pico preset.
+- D-c: a refused time spends a number. Recommended: zenoh-pico's rule in the pico preset, wz's as a switch.
+
+Order: U4-14, U4-15, U4-16 (the pico door alone); U4-17; U4-13 after D3-4; U4-12 with U1 P2.
+
 ## 2. U5: the multicast group at its end state
 
 The group as a face of the one session is plan row A, stepped by `group-face.md` (G0 to G6) and
