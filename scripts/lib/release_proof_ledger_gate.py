@@ -26,8 +26,14 @@ than the tree does:
   with the C++ programs of `tests/cpp`). The door rows
   claim every `zext_*` function `zext.h` declares, every `#if` arm kept.
 * LANES. Every source file and workflow job a lane names exists, every program pattern matches a
-  file, and `release form` is `yes` exactly when the host is Windows, the form `nostd` and the
-  profile `host-peer-ext-admin`.
+  file, and `release form` is `yes` exactly when the host is Windows, the form `nostd`, the
+  profile `host-peer-ext-admin`, the library `single` and the build `whole` (`RELEASE`). The
+  library is what the lane's programs run against: `single`, the one library a release ships;
+  `split`, the core and the additional library built apart; `crate`, the Rust crate linked into a
+  Rust program (its tests, a fuzz target), which is no C library. The build is how the profile
+  reaches it: `whole`, its features with its limits and policies, as `wz_config.py
+  --resolve-build` resolves them; `features`, its features alone over the build's default limits
+  and policies. Each is a column of its own, so the profile cell names a profile and nothing else.
 * STATUSES. `proven`, `observed`, `unproven` and `none` are derived from the cited lanes (a gated
   lane of the release form, one that is not gated, lanes of other forms only, no lane) and a row
   stating another is refused. A lane cited on an API row names one of the row's names in its
@@ -79,7 +85,8 @@ SEPARATOR = re.compile(r":?-{3,}:?")
 NOTHING = "—"
 
 TABLES = {
-    "lanes": ("lane", "what runs", "programs", "source", "host", "form", "profile", "gated", "release form"),
+    "lanes": ("lane", "what runs", "programs", "source", "host", "form", "profile", "library", "build", "gated",
+              "release form"),
     "api": ("row", "feature", "names", "lanes", "status", "gap"),
     "switches": ("switch", "pico default", "pico on Windows", "wz", "lanes", "status", "gap"),
     "examples": ("program", "lanes", "status", "gap"),
@@ -93,8 +100,12 @@ ROW_SHAPE = {"api": r"A\d{2}", "criteria": r"C\d{2}", "ext": r"E\d{2}", "work": 
 
 HOSTS = ("linux", "windows", "macos")
 FORMS = ("std", "nostd")
+LIBRARIES = ("single", "split", "crate")
+BUILDS = ("whole", "features")
 GATED = ("gate", "observed", "manual")
-RELEASE = ("windows", "nostd", "host-peer-ext-admin")
+# The lane columns that make the release form, each with the one value it reads there.
+RELEASE = {"host": "windows", "form": "nostd", "profile": "host-peer-ext-admin", "library": "single",
+           "build": "whole"}
 DERIVED = ("proven", "observed", "unproven", "none")
 STATED = ("absent", "n/a")
 TEST_KINDS = ("api", "program", "internal", "script")
@@ -181,13 +192,15 @@ def read_lanes(rows: list[dict[str, str]], root: pathlib.Path, findings: list[st
     for row in rows:
         lid = row["lane"]
         where = f"lane {lid}"
-        for column, allowed in (("host", HOSTS), ("form", FORMS), ("gated", GATED), ("release form", ("yes", "no"))):
+        for column, allowed in (("host", HOSTS), ("form", FORMS), ("library", LIBRARIES), ("build", BUILDS),
+                                ("gated", GATED), ("release form", ("yes", "no"))):
             if row[column] not in allowed:
                 findings.append(f"{where}: {column} '{row[column]}' is not one of {', '.join(allowed)}")
-        release = (row["host"], row["form"], row["profile"]) == RELEASE
+        release = all(row[column] == value for column, value in RELEASE.items())
         if (row["release form"] == "yes") != release:
-            findings.append(f"{where}: release form '{row['release form']}', but host {row['host']}, form "
-                            f"{row['form']} and profile {row['profile']} make it {'yes' if release else 'no'}")
+            stated = ", ".join(f"{column} {row[column]}" for column in RELEASE)
+            findings.append(f"{where}: release form '{row['release form']}', but {stated} make it "
+                            f"{'yes' if release else 'no'}")
         sources = ticks(row["source"])
         if not sources:
             findings.append(f"{where}: names no source")
@@ -506,10 +519,12 @@ def cmd_check() -> int:
 def fixture_tables() -> dict[str, list[list[str]]]:
     return {
         "lanes": [
-            ["L01", "a lane of another form", "\x60t/a.c\x60", "\x60src/x.rs\x60", "linux", "std", "p", "gate", "no"],
+            ["L01", "a lane of another form", "\x60t/a.c\x60", "\x60src/x.rs\x60", "linux", "std", "p", "single",
+             "features", "gate", "no"],
             ["L02", "the release form", "\x60t/a.c\x60 \x60ex/*.c\x60", "\x60wf.yml#job1\x60", "windows", "nostd",
-             "host-peer-ext-admin", "gate", "yes"],
-            ["L03", "a lane of other names", "\x60t/b.c\x60", "\x60src/x.rs\x60", "linux", "std", "p", "observed", "no"],
+             "host-peer-ext-admin", "single", "whole", "gate", "yes"],
+            ["L03", "a lane of other names", "\x60t/b.c\x60", "\x60src/x.rs\x60", "linux", "std", "p", "crate",
+             "features", "observed", "no"],
         ],
         "api": [
             ["A01", "put", "\x60z_put\x60 \x60z_put_*\x60", "L01, L02", "proven", NOTHING],
@@ -629,8 +644,24 @@ def cmd_selftest() -> int:
                has(run(set_cell("api", 1, "status", "observed")), "its lanes make it unproven"))
         expect("a release lane that is not gated makes a row observed, not proven",
                has(run(set_cell("lanes", 1, "gated", "observed")), "but its lanes make it observed"))
-        expect("a release form the host, form and profile do not make",
+        expect("a release form the lane's columns do not make",
                has(run(set_cell("lanes", 0, "release form", "yes")), "make it no"))
+        expect("the split form is not the release form, whatever else it shares with it",
+               has(run(set_cell("lanes", 1, "library", "split")),
+                   "L02: release form 'yes', but host windows, form nostd, profile host-peer-ext-admin, "
+                   "library split, build whole make it no"))
+        expect("the crate linked into a Rust program is not the release form either",
+               has(run(set_cell("lanes", 1, "library", "crate")), "library crate, build whole make it no"))
+        expect("the profile's features over the build's default limits and policies are not the release form",
+               has(run(set_cell("lanes", 1, "build", "features")), "library single, build features make it no"))
+        expect("the release form's own columns make it yes, and a lane of them stating no is refused",
+               has(run(set_cell("lanes", 1, "release form", "no")),
+                   "L02: release form 'no', but host windows, form nostd, profile host-peer-ext-admin, "
+                   "library single, build whole make it yes"))
+        expect("a library outside the vocabulary",
+               has(run(set_cell("lanes", 1, "library", "dll")), "library 'dll' is not one of single, split, crate"))
+        expect("a build outside the vocabulary",
+               has(run(set_cell("lanes", 1, "build", "partial")), "build 'partial' is not one of whole, features"))
         expect("a lane whose programs name none of a row's names (comments do not count)",
                has(run(set_cell("api", 1, "lanes", "L01, L03")), "cites L03, whose programs name none"))
         expect("a source that does not exist",
@@ -679,7 +710,8 @@ def cmd_selftest() -> int:
         expect("a lane cited that does not exist",
                has(run(set_cell("criteria", 0, "lanes", "L09")), "cites L09, which is not a lane"))
         expect("a lane no row cites",
-               has(run(add_row("lanes", ["L04", "idle", NOTHING, "\x60src/x.rs\x60", "linux", "std", "p", "gate", "no"])),
+               has(run(add_row("lanes", ["L04", "idle", NOTHING, "\x60src/x.rs\x60", "linux", "std", "p", "crate",
+                                         "features", "gate", "no"])),
                    "lane L04 is cited by no row"))
         expect("a door no row claims",
                has(run(pops_change=lambda p: p["ext"].add("zext_c")), "zext_c is claimed by no row"))
