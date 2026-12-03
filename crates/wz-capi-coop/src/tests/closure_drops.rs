@@ -181,7 +181,7 @@ fn the_close_lets_go_of_each_kind_the_build_keeps() {
     #[cfg(feature = "queryable")]
     {
         let guard = Dropped(counts.callbacks_dropped.clone());
-        let sink = QueryableSink::shared(move |_query, _out, _holder| {
+        let sink = QueryableSink::shared(move |_query, _row| {
             let _held = &guard;
         });
         assert!(engine
@@ -344,19 +344,17 @@ fn a_liveliness_subscribers_callback_is_dropped_once_on_each_end() {
 #[cfg(feature = "queryable")]
 #[test]
 fn a_queryables_callback_is_dropped_once_on_each_end() {
-    use wz_capi_port::{QueryHolder, QueryableSink};
-    use wz_session_core::query_sink::{QueryView, ReplyOut};
+    use wz_capi_port::{QueryRow, QueryableSink};
+    use wz_session_core::query_sink::QueryView;
 
     let limits = lowered(|l| l.select_max_queryables(Quota::at_most(1)));
     let router = Router::start(CatchAll::None);
     let engine = open_under(&router, limits);
     let sink = |counts: &Counts| -> QueryableSink {
         let guard = Dropped(counts.callbacks_dropped.clone());
-        QueryableSink::shared(
-            move |_query: &dyn QueryView, _out: &mut dyn ReplyOut, _holder: &dyn QueryHolder| {
-                let _held = &guard;
-            },
-        )
+        QueryableSink::shared(move |_query: &dyn QueryView, _row: QueryRow| {
+            let _held = &guard;
+        })
     };
     let declare = |key: &str, counts: &Counts| {
         engine
@@ -406,8 +404,8 @@ fn a_queryables_callback_is_dropped_once_on_each_end() {
 #[test]
 fn a_queryable_undeclared_while_a_query_owes_it_a_call_is_let_go_of_after_it() {
     use std::sync::Mutex;
-    use wz_capi_port::{EntityRow, QueryHolder, QueryableSink};
-    use wz_session_core::query_sink::{QueryView, ReplyOut};
+    use wz_capi_port::{EntityRow, QueryRow, QueryableSink};
+    use wz_session_core::query_sink::{QueryAnswer, QueryView, ReplyMeta};
 
     let router = Router::start(CatchAll::None);
     let engine = open(&router);
@@ -422,18 +420,18 @@ fn a_queryable_undeclared_while_a_query_owes_it_a_call_is_let_go_of_after_it() {
         );
         let undeclaring = engine.clone();
         let guard = Dropped(dropped);
-        QueryableSink::shared(
-            move |query: &dyn QueryView, out: &mut dyn ReplyOut, _holder: &dyn QueryHolder| {
-                let _held = &guard;
-                called.fetch_add(1, Ordering::SeqCst);
-                let both = ids.lock().unwrap().take();
-                if let Some(both) = both {
-                    undeclaring.undeclare_entity(both[1 - me]);
-                }
-                out.reply_keyed(query.keyexpr(), b"one")
-                    .expect("a reply on the query's own key");
-            },
-        )
+        QueryableSink::shared(move |query: &dyn QueryView, row: QueryRow| {
+            let _held = &guard;
+            called.fetch_add(1, Ordering::SeqCst);
+            let both = ids.lock().unwrap().take();
+            if let Some(both) = both {
+                undeclaring.undeclare_entity(both[1 - me]);
+            }
+            let key = query.keyexpr();
+            undeclaring
+                .reply_query(row, key, &QueryAnswer::put(key, b"one", ReplyMeta::new()))
+                .expect("a reply on the query's own key");
+        })
     };
     let declare = |me: usize| {
         engine

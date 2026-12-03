@@ -272,7 +272,7 @@ use wz_session_core::wire_id::{EntityId, ExprId};
 use wz_session_core::WhatAmI;
 #[cfg(feature = "queryable")]
 use {
-    query::{CoopHolder, Onward, QueryPlane, QueryableRow},
+    query::{QueryPlane, QueryableRow},
     wz_capi_port::QueryableSink,
     wz_session_core::query::QueryResponder,
     wz_session_core::query_sink::ReplyError,
@@ -13446,26 +13446,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     #[cfg(feature = "queryable")]
     fn run_queryable(&self, call: &QueryableCall, query: &dyn QueryView, generation: u64) {
         // The record of the answer lies in this frame for the call, so every reply the callback
-        // makes, by its row or through the responder, is built from it and joins one turn.
+        // makes by its row is built from it and joins one turn.
         let raised = !call.retired() && {
             let answer = self.answer_of(query, generation);
-            query::answering::HEADS.answering(&answer, || {
-                let mut onward = Onward::to(self, generation, &answer.raised);
-                let mut responder = QueryResponder::of_facts(
-                    answer.rid,
-                    query.keyexpr(),
-                    answer.facts,
-                    answer.accept,
-                    answer.qos,
-                    &mut onward,
-                );
-                // The queries the callback keeps are held through the session, as the face's
-                // holder.
-                let holder = CoopHolder::<L, C> {
-                    engine: EngineHandle::reaching(self.reach),
-                };
-                call.ask(query, &mut responder, &holder);
-            });
+            let row = wz_capi_port::QueryRow {
+                generation,
+                rid: answer.rid,
+            };
+            query::answering::HEADS.answering(&answer, || call.ask(query, row));
             answer.raised.get()
         };
         self.answer(generation, query.rid(), query::Release::Hold, raised);
@@ -18628,16 +18616,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
     }
 
     #[cfg(feature = "queryable")]
-    fn reply_query(
+    fn answer_query(
         &self,
         row: wz_capi_port::QueryRow,
         query_key: &str,
-        answer: &wz_session_core::query_sink::QueryAnswer<'_>,
+        write: &mut dyn FnMut(&mut dyn wz_session_core::query_sink::ReplyOut),
     ) -> Result<(), ReplyError> {
-        match self.reply_row(row, query_key, |out| answer.write_to(out)) {
-            Ok(written) => written,
+        match self.reply_row(row, query_key, write) {
             // A closed session answers nothing and refuses nothing.
-            Err(None) => Ok(()),
+            Ok(()) | Err(None) => Ok(()),
             Err(Some(refused)) => Err(refused),
         }
     }

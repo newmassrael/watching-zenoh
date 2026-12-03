@@ -113,6 +113,41 @@ const ADVANCED_PUBLISHER_KEY: &str = "demo/data/@adv/pub/2/7/_";
 
 type Engine = CoopEngine<PosixLinks, PosixClock>;
 
+/// A queryable's callback that answers each query it is handed with what `answer` writes into a
+/// responder of it, through the engine `engine` holds, reached without holding it, by the query's
+/// row: how a test's queryable that answers inside its callback is declared.
+#[cfg(feature = "queryable")]
+pub(crate) fn answering<H>(
+    engine: &H,
+    answer: impl Fn(
+            &dyn wz_session_core::query_sink::QueryView,
+            &mut dyn wz_session_core::query_sink::ReplyOut,
+        ) + Send
+        + Sync
+        + 'static,
+) -> wz_capi_port::QueryableSink
+where
+    H: wz_capi_port::EngineHolder,
+    H::Handle: 'static,
+{
+    let session = H::downgrade(engine);
+    wz_capi_port::QueryableSink::shared(move |query, row| {
+        if let Some(engine) = H::upgrade(&session) {
+            let answered = wz_capi_port::SessionEngine::answer_query(
+                &*engine,
+                row,
+                query.keyexpr(),
+                &mut |out| answer(query, out),
+            );
+            assert_eq!(
+                answered,
+                Ok(()),
+                "the query a callback is handed has a route"
+            );
+        }
+    })
+}
+
 pub(crate) fn params(whatami: WhatAmI, zid: u8) -> SessionInitParams {
     SessionInitParams {
         whatami,

@@ -103,6 +103,9 @@ pub mod face_record;
 pub mod face_rows;
 pub mod group;
 pub mod held_key;
+// The calls of a host engine's queryable callbacks, found through a thread-local head.
+#[cfg(feature = "std")]
+pub mod answering;
 mod held_slab;
 mod held_tick;
 pub mod listeners;
@@ -152,7 +155,7 @@ pub use engine::{
 };
 pub use entity_place::{CacheBytes, EntityKind, EntityPlace, PlaceLender, ENTITY_KINDS};
 pub use held_key::{HeldKey, KeyAsk, KeyNotHeld, SessionKeys};
-pub use held_slab::HeldSlab;
+pub use held_slab::{HeldSlab, CALL_ROWS};
 pub use held_tick::HeldTick;
 pub use peers::{
     each_group_member, each_known_node, each_peer, KnownNode, PeerIdentity, PeerLists,

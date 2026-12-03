@@ -7418,13 +7418,24 @@ mod multicast_face_tests {
         })
     }
 
-    /// A queryable that answers `pong`: what the port's one declaration is handed for it.
+    /// A queryable of `session` that answers `pong` through its port by the row of each call:
+    /// what the port's one declaration is handed for it.
     #[cfg(feature = "queryable")]
-    fn answering_queryable() -> wz_capi_port::QueryableSink {
+    fn answering_queryable(session: &Arc<SharedSession>) -> wz_capi_port::QueryableSink {
+        let session = Arc::downgrade(session);
         wz_capi_port::QueryableSink::shared(
-            |_query: &dyn QueryView,
-             out: &mut dyn ReplyOut,
-             _holder: &dyn wz_capi_port::QueryHolder| { out.reply(b"pong") },
+            move |query: &dyn QueryView, row: wz_capi_port::QueryRow| {
+                let session = session
+                    .upgrade()
+                    .expect("the session outlives the calls of its queryables");
+                wz_capi_port::SessionEngine::answer_query(
+                    &*session,
+                    row,
+                    query.keyexpr(),
+                    &mut |out: &mut dyn ReplyOut| out.reply(b"pong"),
+                )
+                .expect("the row of a call answers its query");
+            },
         )
     }
 
@@ -7507,7 +7518,7 @@ mod multicast_face_tests {
                     wz_capi_port::EntityOrder::Queryable {
                         complete: true,
                         allowed_origin: Locality::Any,
-                        sink: answering_queryable(),
+                        sink: answering_queryable(&b),
                     },
                 );
                 // Each admits the other from its beacon; a put before B admits A is dropped

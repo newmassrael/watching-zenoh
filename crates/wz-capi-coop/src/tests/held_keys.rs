@@ -566,8 +566,8 @@ fn a_liveliness_subscribers_row_holds_the_declaration_its_interest_names() {
 #[cfg(feature = "queryable")]
 #[test]
 fn a_queryables_row_is_the_one_holder_of_the_declaration_its_key_is_named_by() {
-    use wz_capi_port::{QueryHolder, QueryableSink};
-    use wz_session_core::query_sink::{QueryView, ReplyOut};
+    use wz_capi_port::QueryableSink;
+    use wz_session_core::query_sink::QueryView;
 
     let limits = lowered(|l| l.select_max_queryables(Quota::at_most(1)));
     each_seed(|seed| {
@@ -582,9 +582,7 @@ fn a_queryables_row_is_the_one_holder_of_the_declaration_its_key_is_named_by() {
         let sink = || -> QueryableSink {
             let guard = Dropped(dropped.clone());
             QueryableSink::shared(
-                move |_query: &dyn QueryView,
-                      _out: &mut dyn ReplyOut,
-                      _holder: &dyn QueryHolder| {
+                move |_query: &dyn QueryView, _row: wz_capi_port::QueryRow| {
                     let _held = &guard;
                 },
             )
@@ -1148,8 +1146,8 @@ fn a_tokens_and_a_liveliness_subscribers_requests_declare_their_whole_keys() {
 #[cfg(feature = "queryable")]
 #[test]
 fn a_queryables_request_declares_its_non_wild_prefix() {
-    use wz_capi_port::{QueryHolder, QueryableSink};
-    use wz_session_core::query_sink::{QueryView, ReplyOut};
+    use wz_capi_port::QueryableSink;
+    use wz_session_core::query_sink::QueryView;
 
     each_seed(|seed| {
         let sim = Sim::new(seed);
@@ -1167,9 +1165,7 @@ fn a_queryables_request_declares_its_non_wild_prefix() {
                     complete: false,
                     allowed_origin: Locality::Any,
                     sink: QueryableSink::shared(
-                        |_query: &dyn QueryView,
-                         _out: &mut dyn ReplyOut,
-                         _holder: &dyn QueryHolder| {},
+                        |_query: &dyn QueryView, _row: wz_capi_port::QueryRow| {},
                     ),
                 },
             })

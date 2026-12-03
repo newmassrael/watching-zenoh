@@ -21,8 +21,8 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use wz_capi_port::{
-    EntityRow, QueryHolder, QueryableSink, ReplyCallback, SessionEngine, SubscriberSink, Tick,
-    Ticker, WireKey,
+    EntityRow, QueryRow, QueryableSink, ReplyCallback, SessionEngine, SubscriberSink, Tick, Ticker,
+    WireKey,
 };
 use wz_session_core::group_membership::{
     decode_member, decode_net_event, encode_member, encode_net_event, GroupNetEvent, Member,
@@ -202,13 +202,20 @@ impl NodeGroup {
         let record = encode_member(&member);
         let record_key = member_keyexpr(&gid, &member.mid);
         let served = record_key.clone();
-        let answer: QueryableSink = QueryableSink::shared(
-            move |_view: &dyn QueryView, out: &mut dyn ReplyOut, _holder: &dyn QueryHolder| {
+        let answerer = Arc::downgrade(&engine);
+        let answer: QueryableSink =
+            QueryableSink::shared(move |view: &dyn QueryView, row: QueryRow| {
+                // A call runs while the engine does: it hosts the queryable and retracts it
+                // before it goes.
+                let Some(engine) = answerer.upgrade() else {
+                    return;
+                };
                 // Declared on the very key it answers under, so every query that reaches it
                 // intersects it and the reply cannot be refused.
-                let _ = out.reply_keyed(&served, &record);
-            },
-        );
+                let _ = engine.answer_query(row, view.keyexpr(), &mut |out: &mut dyn ReplyOut| {
+                    let _ = out.reply_keyed(&served, &record);
+                });
+            });
         let Ok(wz_capi_port::Declared { id: queryable, .. }) = engine.declare_entity_on_wire(
             &record_key,
             WireKey::literal(),

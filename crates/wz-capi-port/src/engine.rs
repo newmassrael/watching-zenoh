@@ -860,22 +860,40 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
         let _ = id;
     }
 
-    /// Answer the query `row` names with `answer`, on the route it came in on: inside the
-    /// query's callback on the calling thread, or after a program kept it ([`Self::keep_query`]),
-    /// which one call serves alike. `query_key` is the query's own key, which the caller holds:
-    /// a reply keyed outside it is refused ([`ReplyError::KeyExprNotMatch`]) unless the query
-    /// accepts any. Refused with [`ReplyError::NoQuery`] when no callback of the query runs on the
-    /// calling thread and no keep of it is held, which is the provided answer, of an engine that
-    /// answers no query by its row. A closed session, and a query whose link has since been lost,
-    /// send nothing and refuse nothing.
+    /// Answer the query `row` names with what `write` writes into a responder of it, built as
+    /// its callback's is (the replies its parameters accept, its QoS, and `query_key`, the query's
+    /// own key, which the caller holds), on the route it came in on: inside the query's callback on
+    /// the calling thread, or after a program kept it ([`Self::keep_query`]), which one call
+    /// serves alike. The engine's one way to a query's responder: a program's answer goes by
+    /// [`Self::reply_query`], and a handler that writes several replies writes them here.
+    /// Refused with [`ReplyError::NoQuery`], `write` not called, when no callback of the query
+    /// runs on the calling thread and no keep of it is held, which is the provided answer, of an
+    /// engine that answers no query by its row. A closed session, and a query whose link has since
+    /// been lost, send nothing and refuse nothing.
+    fn answer_query(
+        &self,
+        row: QueryRow,
+        query_key: &str,
+        write: &mut dyn FnMut(&mut dyn ReplyOut),
+    ) -> Result<(), ReplyError> {
+        let _ = (row, query_key, write);
+        Err(ReplyError::NoQuery)
+    }
+
+    /// Answer the query `row` names with `answer`, written by its one body
+    /// ([`QueryAnswer::write_to`]) through [`Self::answer_query`], whose refusal it answers, and
+    /// else the responder's verdict on the reply: a reply keyed outside the query's key is refused
+    /// ([`ReplyError::KeyExprNotMatch`]) unless the query accepts any. Not overridden: every
+    /// engine answers a row through `answer_query` alone.
     fn reply_query(
         &self,
         row: QueryRow,
         query_key: &str,
         answer: &QueryAnswer<'_>,
     ) -> Result<(), ReplyError> {
-        let _ = (row, query_key, answer);
-        Err(ReplyError::NoQuery)
+        let mut staged = Ok(());
+        self.answer_query(row, query_key, &mut |out| staged = answer.write_to(out))?;
+        staged
     }
 
     /// Keep the query `row` names past its callback, which runs on the calling thread: one hold

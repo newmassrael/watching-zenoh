@@ -22,11 +22,11 @@
 //!   a querier that sees the final considers the query answered and stops
 //!   listening, so an early one silently truncates the replies.
 //!
-//! The engine's keep of the query carries both (R2953): it is taken through the holder of the
-//! face the query came in on ([`QueryHolder::keep_query`]), answered on the query's own route —
-//! the wire for a query a peer asked, this session's own pending GET for one it asked of itself —
-//! through [`SessionEngine::reply_held`], and released by [`SessionEngine::release_held`], whose
-//! last release sends the Final. The keep is taken inside the escape, i.e. inside the callback,
+//! The engine's keep of the query carries both (R2953): it is taken by the row the engine handed
+//! the callback ([`SessionEngine::keep_query`]), answered on the query's own route — the wire for
+//! a query a peer asked, this session's own pending GET for one it asked of itself — by the row
+//! of the keep ([`SessionEngine::answer_query`]), and released by
+//! [`SessionEngine::release_query`], whose last release sends the Final. The keep is taken inside the escape, i.e. inside the callback,
 //! which runs in the handler job the dispatch's terminator job runs after; that is what makes it
 //! visible to the job it must suppress. Each escape is its own keep: a callback that pushes the
 //! same query into two channels keeps it open until both copies are dropped.
@@ -37,10 +37,9 @@
 
 use std::cell::UnsafeCell;
 use std::ffi::{c_int, c_void};
-use std::ptr::NonNull;
 use std::sync::{Arc, Weak};
 
-use wz_runtime_tokio::query_sink::{QueryView, ReplyMeta, ReplyOut};
+use wz_runtime_tokio::query_sink::{QueryAnswer, QueryView, ReplyMeta, ReplyOut};
 
 use crate::abi::{
     z_closure_drop_callback_t, z_closure_query_callback_t, z_loaned_bytes_t, z_loaned_keyexpr_t,
@@ -57,9 +56,7 @@ use crate::session::{session_handle, SessionHandle};
 use crate::string::view_string_over;
 
 use wz_capi_core::faces::WireKey;
-use wz_capi_port::{
-    EntityOrder, EntityRow, HeldQueryId, QueryHolder, QueryableSink, Refusal, SessionEngine,
-};
+use wz_capi_port::{EntityOrder, EntityRow, QueryRow, QueryableSink, Refusal, SessionEngine};
 use wz_session_core::link_restriction::LinkRestriction;
 
 /// The Rust-side wrapper a queryable's per-face callbacks share.
@@ -188,21 +185,22 @@ enum PendingReply {
     },
 }
 
-/// A query kept past its callback: the engine's keep of it ([`QueryHolder::keep_query`]), on
+/// A query kept past its callback: the engine's keep of it ([`SessionEngine::keep_query`]), on
 /// the session it came in on, held weakly so a copy kept past its session keeps none of the
 /// session's memory. Released once, at its drop, which is what lets the query's `ResponseFinal`
 /// go out once every keep is let go of.
 struct KeptQuery {
     engine: Weak<dyn SessionEngine>,
-    id: HeldQueryId,
+    row: QueryRow,
 }
 
 impl KeptQuery {
-    /// Answer the query, whose key is `key`, now, on its own route
-    /// ([`SessionEngine::reply_held`]); a session gone answers nothing.
+    /// Answer the query, whose key is `key`, now, on its own route, by the row of the keep
+    /// ([`SessionEngine::answer_query`]); a session gone answers nothing.
     fn reply(&self, key: &str, answer: &mut dyn FnMut(&mut dyn ReplyOut)) {
         if let Some(engine) = self.engine.upgrade() {
-            engine.reply_held(self.id, key, answer);
+            // The keep holds its row until the drop, so the engine finds the query.
+            let _ = engine.answer_query(self.row, key, answer);
         }
     }
 }
@@ -211,7 +209,7 @@ impl Drop for KeptQuery {
     fn drop(&mut self) {
         // A session gone took its keep of the query with its memory.
         if let Some(engine) = self.engine.upgrade() {
-            engine.release_held(self.id);
+            engine.release_query(self.row);
         }
     }
 }
@@ -332,7 +330,9 @@ fn flush_one(
                 not(feature = "zenoh-c-no-unstable-api")
             ))]
             let meta = meta.with_shared(shared.as_ref());
-            admitted_at_the_abi(out.reply_keyed_meta(&keyexpr, payload.bytes(), meta))
+            admitted_at_the_abi(
+                QueryAnswer::put(&keyexpr, payload.bytes(), meta).write_to(&mut **out),
+            )
         }
         // The SAME `ReplyMeta` seam, minus the payload and the encoding — so a
         // Del reply and a Put reply cannot drift on how a timestamp or a
@@ -344,33 +344,26 @@ fn flush_one(
             source_info,
             express,
         } => admitted_at_the_abi(
-            out.reply_keyed_del_meta(
+            QueryAnswer::del(
                 &keyexpr,
                 ReplyMeta::new()
                     .with_timestamp(timestamp.as_ref())
                     .with_source_info(source_info.as_ref())
                     .with_attachment(attachment.as_deref())
                     .with_qos(express_over(express)),
-            ),
+            )
+            .write_to(&mut **out),
         ),
-        // R311y568 — the ERROR arm. A separate seam method rather than a
-        // `ReplyMeta` variant because the wire body differs in KIND, not in
-        // metadata: `reply_err` emits `ResponseBody::Err`, which carries neither
-        // a keyexpr nor a timestamp nor an attachment. The `(id, schema)` split
-        // is what [`ReplyOut::reply_err`] takes, so the hint is projected here
-        // rather than at the call site.
+        // R311y568 — the ERROR arm: `reply_err` emits `ResponseBody::Err`, which carries neither
+        // a keyexpr nor a timestamp nor an attachment, so only the encoding is read of its
+        // metadata, unpacked by the one writer (`QueryAnswer::write_to`).
         PendingReply::Err { payload, encoding } => {
-            let (id, schema) = match encoding.as_ref() {
-                // UNPACKED. `EncodingHint::packed_id` is the wire word
-                // `(id << 1) | has_schema` (`hint_from_parts`), while
-                // `ReplyOut::reply_err` documents its `encoding_id` as the
-                // content-type PREFIX and re-packs it itself
-                // (`response_build.rs::encoding`). Passing the packed word would
-                // double-shift and put a different content type on the wire.
-                Some(hint) => (Some(hint.packed_id >> 1), hint.schema.as_deref()),
-                None => (None, None),
-            };
-            out.reply_err(id, schema, &payload);
+            let meta = ReplyMeta::new().with_encoding(
+                encoding
+                    .as_ref()
+                    .map(wz_runtime_tokio::sample::EncodingHint::view),
+            );
+            admitted_at_the_abi(QueryAnswer::err(&payload, meta).write_to(&mut **out));
         }
     }
 }
@@ -463,11 +456,11 @@ pub(crate) struct QueryMarshal {
     /// R2953 — whether the session asked this query of itself: the half of
     /// the query's route the rid alone does not name ([`KeptQuery`]).
     is_local: bool,
-    /// What the FACE's queries are kept through ([`QueryHolder`]), lent by the dispatch for the
-    /// length of the callback this marshal is handed to ([`Self::with_holder`]), as the responder
-    /// is. `None` on an escaped copy, which answers through its kept query instead, and on one
-    /// built outside a dispatch, which is exactly the case that cannot be escaped.
-    holder: Option<NonNull<dyn QueryHolder>>,
+    /// The row the engine handed the callback this marshal is handed to, by which its replies are
+    /// written and an escape keeps the query ([`Self::with_call`]). `None` on an escaped copy,
+    /// which answers through its kept query instead, and on one built outside a dispatch, which is
+    /// exactly the case that cannot be escaped.
+    row: Option<QueryRow>,
     /// The session the queryable was declared on, held weakly: what an escape keeps the query on.
     /// `None` on one built outside a dispatch.
     engine: Option<Weak<dyn SessionEngine>>,
@@ -526,7 +519,7 @@ impl QueryMarshal {
             rid: view.rid(),
             qos: view.qos(),
             is_local: view.is_local(),
-            holder: None,
+            row: None,
             engine: None,
             deferred: None,
             promotion: None,
@@ -564,32 +557,13 @@ impl QueryMarshal {
         }
     }
 
-    /// Lend what the FACE's queries are kept through, and the session they are kept on, so this
-    /// marshal can be escaped. Called only by the dispatch; a marshal without them is
+    /// Bind the row the engine handed the call, and the session the query is kept on, so this
+    /// marshal can answer and be escaped. Called only by the dispatch; a marshal without them is
     /// un-escapable by construction.
-    ///
-    /// # Safety
-    /// The marshal is dropped before the borrow of `holder` ends, as it is before the borrow of
-    /// the view it was built from ([`Self::new`]).
-    unsafe fn with_holder(
-        mut self,
-        holder: &dyn QueryHolder,
-        engine: Weak<dyn SessionEngine>,
-    ) -> Self {
-        let lent = NonNull::from(holder);
-        // SAFETY: only the lifetime is erased; the caller's contract keeps the pointer inside the
-        // borrow, and an escaped copy does not take it (`Self::deep_copy_deferred`).
-        self.holder = Some(unsafe {
-            std::mem::transmute::<NonNull<dyn QueryHolder + '_>, NonNull<dyn QueryHolder>>(lent)
-        });
+    fn with_call(mut self, row: QueryRow, engine: Weak<dyn SessionEngine>) -> Self {
+        self.row = Some(row);
         self.engine = Some(engine);
         self
-    }
-
-    /// What the face's queries are kept through, while the dispatch lends it.
-    fn holder(&self) -> Option<&dyn QueryHolder> {
-        // SAFETY: `Self::with_holder`'s contract: the pointer is live for as long as this marshal.
-        self.holder.map(|holder| unsafe { &*holder.as_ptr() })
     }
 
     /// An INDEPENDENT copy bound to a DEFERRED responder — what an escape hands
@@ -628,9 +602,9 @@ impl QueryMarshal {
             qos: self.qos,
             is_local: self.is_local,
             // The COPY is the escaped end of the chain: it carries the kept
-            // query rather than the face's holder, so it can never be escaped
+            // query rather than the call's row, so it can never be escaped
             // again.
-            holder: None,
+            row: None,
             engine: None,
             deferred: Some(held),
             // A reply to the escaped copy is copied as one made in the callback is.
@@ -677,8 +651,7 @@ impl QueryMarshal {
     }
 }
 
-/// R2953 — the marshal IS the query the dispatch handed the callback, so it is
-/// what an escape keeps ([`QueryHolder::keep_query`]).
+/// R2953 — the marshal IS the query the dispatch handed the callback.
 impl QueryView for QueryMarshal {
     fn keyexpr(&self) -> &str {
         &self.keyexpr
@@ -720,48 +693,50 @@ unsafe fn query_marshal<'a>(query: *const z_loaned_query_t) -> Option<&'a QueryM
 }
 
 /// The row's callback of a C queryable: the closure, called for each query with a marshal of it
-/// built over the face's holder and the session the queryable was declared on (`engine`, held
-/// weakly, so the row keeps no session open), whose replies are flushed into the responder once
-/// the closure returns. One callback serves every face, which hands its own holder with each
-/// query.
+/// built over the row the engine handed the call and the session the queryable was declared on
+/// (`engine`, held weakly, so the row keeps no session open), whose replies are written by that
+/// row once the closure returns, while the call is still the engine's, so they leave before the
+/// query's Final. One callback serves every face.
 fn queryable_sink(
     closure: CQueryClosure,
     engine: Weak<dyn SessionEngine>,
     promotion: Option<ReplyPromotion>,
 ) -> QueryableSink {
-    QueryableSink::shared(
-        move |view: &dyn QueryView, out: &mut dyn ReplyOut, holder: &dyn QueryHolder| {
-            let Some(call) = closure.callback() else {
-                return;
-            };
-            // SAFETY: the marshal is dropped at the end of this call, before the borrows of
-            // `view` and `holder` end.
-            let mut marshal =
-                unsafe { QueryMarshal::new(view).with_holder(holder, engine.clone()) }
-                    .with_promotion(promotion.clone());
-            // Bind AFTER the move out of `new` — final address only here.
-            marshal.bind();
-            let query_ptr = marshal.as_loaned();
-            let ctx = closure.context();
-            // SAFETY: `call` is the C callback and `marshal` outlives it. A panic
-            // unwinding OUT of the C callback across this `extern "C"` boundary is
-            // UB and would tear down the drive thread, so it is caught here.
-            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
-                call(query_ptr, ctx);
-            }));
-            marshal.flush(out);
-        },
-    )
+    QueryableSink::shared(move |view: &dyn QueryView, row: QueryRow| {
+        let Some(call) = closure.callback() else {
+            return;
+        };
+        let mut marshal = QueryMarshal::new(view)
+            .with_call(row, engine.clone())
+            .with_promotion(promotion.clone());
+        // Bind AFTER the move out of `new` — final address only here.
+        marshal.bind();
+        let query_ptr = marshal.as_loaned();
+        let ctx = closure.context();
+        // SAFETY: `call` is the C callback and `marshal` outlives it. A panic
+        // unwinding OUT of the C callback across this `extern "C"` boundary is
+        // UB and would tear down the drive thread, so it is caught here.
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+            call(query_ptr, ctx);
+        }));
+        if marshal.replies.get_mut().is_empty() {
+            return;
+        }
+        // A session gone answers nothing, as a kept query's does.
+        if let Some(session) = engine.upgrade() {
+            let _ = session.answer_query(row, view.keyexpr(), &mut |out| marshal.flush(out));
+        }
+    })
 }
 
 /// Escape a borrowed query onto the heap, bound to a deferred responder — what
 /// a query CHANNEL does when the callback hands it a query.
 ///
 /// Returns a null handle when the marshal cannot be escaped: a marshal with no
-/// holder was built outside a dispatch (or is an escaped copy already) and would
+/// row was built outside a dispatch (or is an escaped copy already) and would
 /// produce an owned query with no way to answer, and a query the engine does not
-/// keep (its session closed, or not the query this thread's handler answers)
-/// cannot be answered later either.
+/// keep (its session closed or gone, or not the query this thread's handler
+/// answers) cannot be answered later either.
 ///
 /// # Safety
 /// `src` must be null or a pointer this crate handed to a query callback.
@@ -770,19 +745,33 @@ pub(crate) unsafe fn escape_query(src: *const z_loaned_query_t) -> Handle {
     let Some(marshal) = (unsafe { query_marshal(src) }) else {
         return std::ptr::null_mut();
     };
-    let (Some(holder), Some(engine)) = (marshal.holder(), marshal.engine.as_ref()) else {
+    let (Some(row), Some(engine)) = (marshal.row, marshal.engine.as_ref()) else {
         return std::ptr::null_mut();
     };
     // The keep is taken HERE, inside the callback — the handler job the
     // dispatch's terminator job runs after — which is what makes it visible to
     // that job. One keep per escape: a query escaped twice stays open until
     // both copies are dropped.
-    let Ok(Some(id)) = holder.keep_query(marshal) else {
+    let kept = engine
+        .upgrade()
+        .map_or(Err(Refusal::Closed), |session| session.keep_query(row));
+    escaped(marshal, engine, kept)
+}
+
+/// The copy of `marshal` an escape hands back for `kept`, what the engine answered the keep
+/// with: a copy answering by the row of the keep on `engine`, or a null handle for a keep the
+/// engine refused or found no query for.
+fn escaped(
+    marshal: &QueryMarshal,
+    engine: &Weak<dyn SessionEngine>,
+    kept: Result<Option<QueryRow>, Refusal>,
+) -> Handle {
+    let Ok(Some(row)) = kept else {
         return std::ptr::null_mut();
     };
     let held = KeptQuery {
         engine: engine.clone(),
-        id,
+        row,
     };
     let mut boxed = Box::new(marshal.deep_copy_deferred(held));
     boxed.bind();
@@ -1958,87 +1947,65 @@ mod tests {
     fn detached_keep() -> KeptQuery {
         KeptQuery {
             engine: detached_engine(),
-            id: HeldQueryId {
+            row: QueryRow {
                 generation: 0,
                 rid: 0,
             },
         }
     }
 
-    /// A face's holder that keeps a query as `answer` says, counting the keeps asked of it.
-    #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
-    struct Keeping {
-        answer: Result<Option<HeldQueryId>, Refusal>,
-        asked: std::sync::atomic::AtomicUsize,
-    }
-
-    #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
-    impl QueryHolder for Keeping {
-        fn keep_query(&self, _view: &dyn QueryView) -> Result<Option<HeldQueryId>, Refusal> {
-            self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            self.answer
-        }
-
-        fn session_closed(&self) -> bool {
-            false
-        }
-    }
-
-    /// A query is escaped by the keep the holder of the face it came in on takes, once per
-    /// escape, and the copy answers through that keep; a query the engine does not keep (not the
-    /// handler's own, or its session closed) is not escaped. An escaped copy lends no holder and
-    /// is not escaped again. CONTROL: a marshal built outside a dispatch lends none and is not
-    /// escaped. Turned red by an escape that holds the query by anything but the engine's keep,
-    /// or that hands back a copy the engine did not keep.
+    /// A query is escaped by the keep the engine answers for the call's row, and the copy
+    /// answers by the row of that keep; a keep the engine finds no query for, or refuses, escapes
+    /// nothing, and neither does a call whose session is gone. An escaped copy carries no call's
+    /// row and is not escaped again. CONTROL: a marshal built outside a dispatch carries none and
+    /// is not escaped. Turned red by an escape that holds the query by anything but the engine's
+    /// keep, or that hands back a copy the engine did not keep.
     #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
     #[test]
-    fn a_query_is_escaped_by_the_keep_of_the_face_it_came_in_on_and_only_then() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        let kept = HeldQueryId {
+    fn a_query_is_escaped_by_the_keep_of_its_calls_row_and_only_then() {
+        let call = QueryRow {
+            generation: wz_capi_port::CALL_ROWS | 1,
+            rid: 3,
+        };
+        let kept = QueryRow {
             generation: 7,
             rid: 3,
         };
         let view = SourcedQuery { source_info: None };
+        let mut marshal = QueryMarshal::new(&view).with_call(call, detached_engine());
+        marshal.bind();
         for (answer, escapes) in [
             (Ok(Some(kept)), true),
             (Ok(None), false),
             (Err(Refusal::Closed), false),
+            (Err(Refusal::TableFull), false),
         ] {
-            let holder = Keeping {
-                answer,
-                asked: AtomicUsize::new(0),
-            };
-            // SAFETY: the marshal is dropped at the end of this turn, before `holder` and `view`.
-            let mut marshal =
-                unsafe { QueryMarshal::new(&view).with_holder(&holder, detached_engine()) };
-            marshal.bind();
-            // SAFETY: a bound marshal on this frame, as a dispatch hands one to its callback.
-            let handle = unsafe { escape_query(marshal.as_loaned()) };
+            let handle = escaped(&marshal, &detached_engine(), answer);
             assert_eq!(!handle.is_null(), escapes, "{answer:?}");
-            assert_eq!(holder.asked.load(Ordering::SeqCst), 1, "one keep asked");
             if escapes {
                 // SAFETY: the live `Box<QueryMarshal>` the escape leaked.
                 let mut copy = unsafe { Box::from_raw(handle as *mut QueryMarshal) };
                 assert!(
-                    copy.deferred.as_ref().is_some_and(|held| held.id == kept),
-                    "the copy answers through the keep the face's holder took"
+                    copy.deferred.as_ref().is_some_and(|held| held.row == kept),
+                    "the copy answers by the row of the keep"
                 );
+                assert_eq!(copy.row, None, "the copy carries no call's row");
                 copy.bind();
                 // SAFETY: as above, for the copy.
                 assert!(unsafe { escape_query(copy.as_loaned()) }.is_null());
-                assert_eq!(
-                    holder.asked.load(Ordering::SeqCst),
-                    1,
-                    "an escaped copy asks no keep"
-                );
             }
         }
+        // SAFETY: a bound marshal on this frame, as a dispatch hands one to its callback.
+        assert!(
+            unsafe { escape_query(marshal.as_loaned()) }.is_null(),
+            "the call's session is gone"
+        );
         let mut bare = QueryMarshal::new(&view);
         bare.bind();
         // SAFETY: as above.
         assert!(
             unsafe { escape_query(bare.as_loaned()) }.is_null(),
-            "CONTROL: a marshal no dispatch lent a holder is not escaped"
+            "CONTROL: a marshal no dispatch bound a row to is not escaped"
         );
     }
 

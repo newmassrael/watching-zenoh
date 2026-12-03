@@ -1072,12 +1072,11 @@ mod asked {
     use std::sync::{Arc, Mutex};
 
     use wz_capi_port::{
-        HeldQueryId, QueryHolder, QueryableSink, Refusal, ReplyCallback, SessionDrive,
-        SessionEngine, WireKey,
+        QueryRow, QueryableSink, Refusal, ReplyCallback, SessionDrive, SessionEngine, WireKey,
     };
     use wz_session_core::locality::Locality;
     use wz_session_core::query_options::QueryOptions;
-    use wz_session_core::query_sink::{QueryView, ReplyOut};
+    use wz_session_core::query_sink::QueryView;
     use wz_session_core::reply_sink::{ReplyKind, ReplyView};
 
     use super::{
@@ -1134,7 +1133,7 @@ mod asked {
     }
 
     /// Declare a queryable on `keyexpr` of `engine` that answers each query with `payload`.
-    fn serve(engine: &Engine, keyexpr: &str, payload: &'static [u8]) {
+    fn serve(engine: &crate::EngineHold<Engine>, keyexpr: &str, payload: &'static [u8]) {
         engine
             .declare_entity_on_wire(
                 keyexpr,
@@ -1143,14 +1142,10 @@ mod asked {
                 wz_capi_port::EntityOrder::Queryable {
                     complete: false,
                     allowed_origin: Locality::Remote,
-                    sink: QueryableSink::shared(
-                        move |query: &dyn QueryView,
-                              out: &mut dyn ReplyOut,
-                              _holder: &dyn QueryHolder| {
-                            out.reply_keyed(query.keyexpr(), payload)
-                                .expect("a reply on the query's own key");
-                        },
-                    ),
+                    sink: crate::tests::answering(engine, move |query, out| {
+                        out.reply_keyed(query.keyexpr(), payload)
+                            .expect("a reply on the query's own key");
+                    }),
                 },
             )
             .expect("the engine has queryables in this build");
@@ -1308,8 +1303,9 @@ mod asked {
         SessionDrive::start_read_task(&*first).expect("the first's read task starts");
         let second = open_member(&network, 2, member_config(2, GROUP)).expect("the second joins");
         SessionDrive::start_read_task(&*second).expect("the second's read task starts");
-        let kept: Arc<Mutex<Option<HeldQueryId>>> = Arc::new(Mutex::new(None));
+        let kept: Arc<Mutex<Option<QueryRow>>> = Arc::new(Mutex::new(None));
         let slot = Arc::clone(&kept);
+        let reach = crate::EngineHold::downgrade(&second);
         second
             .declare_entity_on_wire(
                 "demo/group/**",
@@ -1318,14 +1314,11 @@ mod asked {
                 wz_capi_port::EntityOrder::Queryable {
                     complete: false,
                     allowed_origin: Locality::Remote,
-                    sink: QueryableSink::shared(
-                        move |query: &dyn QueryView,
-                              _out: &mut dyn ReplyOut,
-                              holder: &dyn QueryHolder| {
-                            *slot.lock().unwrap() =
-                                holder.keep_query(query).expect("room to keep the query");
-                        },
-                    ),
+                    sink: QueryableSink::shared(move |_query: &dyn QueryView, row: QueryRow| {
+                        let engine = reach.upgrade().expect("the session answering its query");
+                        *slot.lock().unwrap() =
+                            engine.keep_query(row).expect("room to keep the query");
+                    }),
                 },
             )
             .expect("the engine has queryables in this build");
@@ -1360,10 +1353,12 @@ mod asked {
         );
 
         let held = kept.lock().unwrap().take().expect("the kept query");
-        second.reply_held(held, "demo/group/kept", &mut |out| {
-            out.reply_keyed("demo/group/kept", b"kept-answer")
-                .expect("a reply on the query's own key");
-        });
+        second
+            .answer_query(held, "demo/group/kept", &mut |out| {
+                out.reply_keyed("demo/group/kept", b"kept-answer")
+                    .expect("a reply on the query's own key");
+            })
+            .expect("the kept query has a route");
         let after_reply = sent_by_second();
         assert!(
             after_reply
@@ -1371,7 +1366,7 @@ mod asked {
                 .any(|datagram| carries(datagram, b"kept-answer")),
             "the reply is on the group before the answering call returns"
         );
-        second.release_held(held);
+        second.release_query(held);
         assert_eq!(
             sent_by_second().len(),
             after_reply.len() + 1,

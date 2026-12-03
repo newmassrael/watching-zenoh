@@ -17,7 +17,8 @@
 //! `z_result_t _z_trigger_queryables(`), and zenoh keeps by sending the Final when the last `Query` is
 //! dropped (`zenoh/src/api/queryable.rs` @ `impl Drop for QueryInner {`).
 //!
-//! A query the callback keeps ([`QueryHolder::keep_query`]) is one hold more, released when the C
+//! A query the callback keeps ([`wz_capi_port::SessionEngine::keep_query`]) is one hold more,
+//! released when the C
 //! program lets it go; until then it answers on its own link. Its row keeps what a reply is built
 //! from beside the key (the replies its parameters accept and its QoS); the program's copy keeps
 //! the key and the parameters and hands the key to each reply, so a keep takes no memory of the
@@ -48,7 +49,7 @@ use crate::prelude::*;
 
 use core::cell::Cell;
 
-use wz_capi_port::{HeldQueryId, QueryHolder, QueryRow, QueryableSink, Refusal};
+use wz_capi_port::{QueryRow, QueryableSink, Refusal};
 
 use super::CoopLinks;
 use wz_runtime_coop::ClockSource;
@@ -82,14 +83,14 @@ pub(super) mod answering;
 pub(crate) type QueryableRow = super::LatchedRow<QueryableSink>;
 
 impl QueryableRow {
-    /// Hand `query` to the callback, its replies made through `responder` and its holds taken
-    /// through `holder`, unless the queryable was undeclared since the call was begun: the one
-    /// place a query is handed to a queryable's callback.
-    fn ask(&self, query: &dyn QueryView, responder: &mut dyn ReplyOut, holder: &dyn QueryHolder) {
+    /// Hand `query` to the callback with `row`, which it answers and keeps the query by, unless
+    /// the queryable was undeclared since the call was begun: the one place a query is handed to a
+    /// queryable's callback.
+    fn ask(&self, query: &dyn QueryView, row: QueryRow) {
         if self.latch.retired() {
             return;
         }
-        self.sink.call(query, responder, holder);
+        self.sink.call(query, row);
     }
 }
 
@@ -129,15 +130,9 @@ impl QueryableCall {
         self.row().latch.retired()
     }
 
-    /// Hand `query` to the queryable's callback, its replies made through `responder` and its
-    /// holds taken through `holder`.
-    pub(super) fn ask(
-        &self,
-        query: &dyn QueryView,
-        responder: &mut dyn ReplyOut,
-        holder: &dyn QueryHolder,
-    ) {
-        self.row().ask(query, responder, holder);
+    /// Hand `query` to the queryable's callback with `row`, its name.
+    pub(super) fn ask(&self, query: &dyn QueryView, row: QueryRow) {
+        self.row().ask(query, row);
     }
 
     /// End the call: `true` when it was the last call of an undeclared queryable, whose row the
@@ -391,37 +386,6 @@ fn leaked_holds(rows: usize) -> PlaneHolds {
         BoundedVec::counted(rows),
         Kept::over(BoundedVec::counted(rows)),
     )
-}
-
-/// The session as a queryable's callbacks hold queries through ([`QueryHolder`]).
-pub(super) struct CoopHolder<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> {
-    pub(super) engine: super::EngineHandle<CoopEngine<L, C>>,
-}
-
-impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> QueryHolder for CoopHolder<L, C> {
-    fn keep_query(&self, view: &dyn QueryView) -> Result<Option<HeldQueryId>, Refusal> {
-        let engine = self.engine.upgrade().ok_or(Refusal::Closed)?;
-        let at = super::EngineHold::as_ptr(&engine) as usize;
-        let row = answering::HEADS
-            .with_innermost(|answer| {
-                (answer.engine == at && answer.rid == view.rid()).then_some(QueryRow {
-                    generation: answer.generation,
-                    rid: answer.rid,
-                })
-            })
-            .flatten();
-        let Some(row) = row else {
-            return Ok(None);
-        };
-        Ok(engine.keep_row(row)?.map(|kept| HeldQueryId {
-            generation: kept.generation,
-            rid: kept.rid,
-        }))
-    }
-
-    fn session_closed(&self) -> bool {
-        !self.engine.is_open()
-    }
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> {

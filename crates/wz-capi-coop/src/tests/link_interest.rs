@@ -150,8 +150,8 @@ fn a_listener_answers_the_interest_of_a_pico_clients_write_filter() {
 #[cfg(all(feature = "interest-answer", feature = "queryable"))]
 #[test]
 fn a_listener_answers_the_interest_of_a_pico_clients_querier() {
-    use wz_capi_port::{QueryHolder, QueryableSink};
-    use wz_session_core::query_sink::{QueryView, ReplyOut};
+    use wz_capi_port::QueryableSink;
+    use wz_session_core::query_sink::QueryView;
     const QUERIER_INTEREST: u64 = 3;
     each_seed(|seed| {
         let sim = Sim::new(seed);
@@ -165,9 +165,7 @@ fn a_listener_answers_the_interest_of_a_pico_clients_querier() {
                         complete: false,
                         allowed_origin: Locality::Any,
                         sink: QueryableSink::shared(
-                            |_query: &dyn QueryView,
-                             _out: &mut dyn ReplyOut,
-                             _holder: &dyn QueryHolder| {},
+                            |_query: &dyn QueryView, _row: wz_capi_port::QueryRow| {},
                         ),
                     },
                 )
@@ -210,9 +208,9 @@ fn a_listener_answers_the_interest_of_a_pico_clients_querier() {
 #[cfg(all(feature = "interest-answer", feature = "queryable"))]
 #[test]
 fn a_coop_clients_queriers_match_a_coop_listeners_queryable_as_its_completeness_says() {
-    use wz_capi_port::{FilterPlane, QueryHolder, QueryableSink};
+    use wz_capi_port::{FilterPlane, QueryableSink};
     use wz_session_core::declare_form::InterestAsk;
-    use wz_session_core::query_sink::{QueryView, ReplyOut};
+    use wz_session_core::query_sink::QueryView;
     const CLIENT_KEY: &str = "demo/listener/a";
     each_seed(|seed| {
         let sim = Sim::new(seed);
@@ -226,9 +224,7 @@ fn a_coop_clients_queriers_match_a_coop_listeners_queryable_as_its_completeness_
                         complete: false,
                         allowed_origin: Locality::Any,
                         sink: QueryableSink::shared(
-                            |_query: &dyn QueryView,
-                             _out: &mut dyn ReplyOut,
-                             _holder: &dyn QueryHolder| {},
+                            |_query: &dyn QueryView, _row: wz_capi_port::QueryRow| {},
                         ),
                     },
                 )

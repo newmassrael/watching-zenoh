@@ -21,11 +21,9 @@ use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 // The cooperative engine is its own type, so its periodic jobs are the trait's methods in scope;
 // the tokio engine is a trait object, whose methods need no import.
-#[cfg(feature = "engine-tokio")]
-use wz_capi_port::QueryHolder;
 #[cfg(not(feature = "engine-tokio"))]
 use wz_capi_port::Tickers as _;
-use wz_capi_port::{EntityRow, QueryableSink, Tick, TickerId};
+use wz_capi_port::{EntityRow, QueryRow, QueryableSink, Tick, TickerId};
 #[cfg(not(feature = "engine-tokio"))]
 use wz_ext_pubsub::advanced_cache::CacheRows;
 #[cfg(feature = "engine-tokio")]
@@ -37,7 +35,7 @@ use wz_ext_pubsub::advanced_publisher::{
 };
 use wz_node_time::node_clock::NodeHlc;
 use wz_session_core::publish_options::{PublishError, PublishOptions};
-use wz_session_core::query_sink::{QueryView, ReplyOut};
+use wz_session_core::query_sink::QueryView;
 use wz_session_core::reliability::Reliability;
 use wz_session_core::sample::{EncodingRef, SampleKind, SourceInfo, TimestampHint};
 
@@ -381,11 +379,15 @@ unsafe fn declare_cache_queryable(
         wz_node_time::timestamp_source::wall_clock_ntp64,
         time_number,
     );
-    let sink = QueryableSink::shared(
-        move |query: &dyn QueryView, out: &mut dyn ReplyOut, _face: &dyn QueryHolder| {
-            answer(query, out)
-        },
-    );
+    // Weak: the queryable lives in the session, which a strong hold would keep standing through
+    // its own declaration.
+    let engine = crate::session::EngineHold::downgrade(session.engine);
+    let sink = QueryableSink::shared(move |query: &dyn QueryView, row: QueryRow| {
+        // A session that is gone answers nothing.
+        if let Some(engine) = engine.upgrade() {
+            let _ = engine.answer_query(row, query.keyexpr(), &mut |out| answer(query, out));
+        }
+    });
     PlainQueryable::declare(session, keyexpr, None, false, sink).map_err(|_| Z_ERR_GENERIC)
 }
 
@@ -397,12 +399,7 @@ unsafe fn declare_cache_queryable(
 /// `context` is the object of an advanced publisher's place a keep of which the queryable holds
 /// (`declare_cache_queryable`): the place, its kept part and its lender stand.
 #[cfg(not(feature = "engine-tokio"))]
-unsafe fn answer_cache(
-    context: *mut c_void,
-    view: &dyn QueryView,
-    out: &mut dyn ReplyOut,
-    _holder: &dyn wz_capi_port::QueryHolder,
-) {
+unsafe fn answer_cache(context: *mut c_void, view: &dyn QueryView, row: QueryRow) {
     let place = context.cast::<AdvPubState>();
     // SAFETY: the caller's: the kept part is read through a shared borrow, and the engine is the
     // one the place's lender holds, which stands with the place.
@@ -425,7 +422,9 @@ unsafe fn answer_cache(
     let filter = wz_ext_pubsub::advanced_cache::TimeGrammar(time_number);
     #[cfg(not(feature = "advanced-time-grammar"))]
     let filter = wz_ext_pubsub::advanced_cache::PicoTimeReader(time_head);
-    ring.with_cache_bytes(&mut |span| cache.answer(span, view, &mut *out, now, &filter));
+    let _ = wz_capi_port::SessionEngine::answer_query(&**engine, row, view.keyexpr(), &mut |out| {
+        ring.with_cache_bytes(&mut |span| cache.answer(span, view, &mut *out, now, &filter));
+    });
 }
 
 /// The queryable of an advanced publisher's cache let go of its callback: the keep of the place it

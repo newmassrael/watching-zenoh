@@ -31,8 +31,8 @@ use libfuzzer_sys::fuzz_target;
 use wz_capi_coop::arena::{admitted_faces, admitted_handshakes};
 use wz_capi_coop::{CoopConfig, CoopEngine};
 use wz_capi_port::{
-    EntityOrder, PeerLists, QueryHolder, QueryableSink, SessionDrive, SessionEngine,
-    SubscriberSink, WireKey,
+    EntityOrder, PeerLists, QueryRow, QueryableSink, SessionDrive, SessionEngine, SubscriberSink,
+    WireKey,
 };
 use wz_fuzz_ingress_common::{
     advance_ms, handshake_replies, now_us, reset_clock, units, CountingAlloc, Window, BATCH,
@@ -47,7 +47,7 @@ use wz_session_core::limits::SessionLimits;
 use wz_session_core::link::{BoxedLinkDriver, LinkSendOutcome, RxFrame};
 use wz_session_core::locality::Locality;
 use wz_session_core::policy::{SessionPolicy, SnResolution};
-use wz_session_core::query_sink::{QueryView, ReplyOut};
+use wz_session_core::query_sink::QueryView;
 use wz_session_core::reliability::Reliability;
 use wz_session_core::session_init_params::{KeepAliveConf, LinkRxConf, SessionZid, TxQueueConf};
 use wz_session_core::session_timeouts::SessionTimeouts;
@@ -221,9 +221,7 @@ fuzz_target!(|data: &[u8]| {
         EntityOrder::Queryable {
             complete: false,
             allowed_origin: Locality::Any,
-            sink: QueryableSink::shared(
-                |_query: &dyn QueryView, _out: &mut dyn ReplyOut, _holder: &dyn QueryHolder| {},
-            ),
+            sink: QueryableSink::shared(|_query: &dyn QueryView, _row: QueryRow| {}),
         },
     );
 
