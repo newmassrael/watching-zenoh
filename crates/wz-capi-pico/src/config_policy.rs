@@ -66,7 +66,7 @@ use wz_session_core::policy::POLICIES;
 use wz_session_core::policy::PROFILES;
 #[cfg(all(feature = "config-policy", any(test, feature = "config-document")))]
 use wz_session_core::policy_document::Overrides;
-#[cfg(any(test, feature = "config-document"))]
+#[cfg(test)]
 use wz_session_core::policy_document::Resolved;
 #[cfg(feature = "config-policy")]
 use wz_session_core::policy_document::{self, PolicySet, Profile, Stated, Statement};
@@ -175,13 +175,13 @@ impl PolicyStatements {
     /// snapshot of a session's, or `Z_ERR_CONFIG_INVALID_VALUE` when `Self::compose` refuses them:
     /// what an open hands its engine, without the record of where each value came from, which this
     /// ABI reports nowhere. On a refusal what was written is no resolution, and the caller drops it.
+    // Each door and the open compose through this one body; inlined, it is copied into each.
+    #[inline(never)]
     pub(crate) fn compose_into(
         &self,
         policy: &mut SessionPolicy,
         limits: &mut SessionLimits,
     ) -> Result<(), ZResult> {
-        // The layers of a document resolve into a record of where each value came from; the two
-        // snapshots are taken from it.
         #[cfg(feature = "config-document")]
         if !self.document.states_nothing() {
             let overrides = Overrides {
@@ -189,15 +189,7 @@ impl PolicyStatements {
                 statements: Stated::Set(&self.api),
                 ..Overrides::default()
             };
-            let base = policy_document::Base {
-                policy: *policy,
-                session_limits: *limits,
-                runtime_limits: None,
-            };
-            let resolved = self.document.resolve_under(base, overrides)?;
-            *policy = resolved.policy;
-            *limits = resolved.limits.session;
-            return Ok(());
+            return self.document.resolve_into(overrides, policy, limits);
         }
         // Only a document states a limit, so without one the policies alone are written, and a
         // build with no document door links none of the limits' resolution.
@@ -211,9 +203,32 @@ impl PolicyStatements {
     /// opens under (`crate::session::opening_limits`), or `Z_ERR_CONFIG_INVALID_VALUE`
     /// when any statement of any layer is refused, a document whose shape is refused, a profile
     /// the build does not have and a limit of a runtime among them. Where each value came from is
-    /// read by the tests alone: the open and the doors resolve through [`Self::compose_into`].
+    /// read by the tests alone: the open and the doors resolve through [`Self::compose_into`],
+    /// which is held here to write the same snapshots and answer the same refusal, so every test
+    /// that reads the record reads what the open writes too.
     #[cfg(test)]
     pub(crate) fn compose(&self, base: SessionPolicy) -> Result<Resolved, ZResult> {
+        let recorded = self.compose_recorded(base);
+        let mut policy = base;
+        let mut limits = crate::session::opening_limits();
+        let written = self.compose_into(&mut policy, &mut limits);
+        match &recorded {
+            Ok(resolved) => {
+                assert_eq!(written, Ok(()), "the open accepts what the record resolves");
+                assert_eq!(
+                    policy, resolved.policy,
+                    "the open writes the record's policies"
+                );
+                assert_eq!(limits, resolved.limits.session, "and the record's limits");
+            }
+            Err(refused) => assert_eq!(written, Err(*refused), "the open refuses it too"),
+        }
+        recorded
+    }
+
+    /// [`Self::compose`] as the record resolves it alone.
+    #[cfg(test)]
+    fn compose_recorded(&self, base: SessionPolicy) -> Result<Resolved, ZResult> {
         let base = policy_document::Base {
             policy: base,
             session_limits: crate::session::opening_limits(),
@@ -418,20 +433,27 @@ impl RuntimeRows {
     }
 
     /// The runtime's limits the rows state over the build's, as a node resolves a document that
-    /// states them and nothing else ([`policy_document::resolve_layers_under`]), or
+    /// states them and nothing else ([`policy_document::resolve_layers_into`]), or
     /// `Z_ERR_CONFIG_INVALID_VALUE`.
     fn resolve(&self) -> Result<RuntimeLimits, ZResult> {
         let layers = DocumentLayers {
             limits: StatedLimits::Read(self.stated()),
             ..DocumentLayers::default()
         };
-        policy_document::resolve_layers_under(
-            policy_document::Base::node(SessionPolicy::defaults()),
+        // A node's snapshots: the session's two are written and dropped, as the rows state only
+        // the runtime's.
+        let mut policy = SessionPolicy::defaults();
+        let mut session = SessionLimits::defaults();
+        let mut runtime = RuntimeLimits::defaults();
+        policy_document::resolve_layers_into(
             layers,
             Overrides::default(),
+            &mut policy,
+            &mut session,
+            Some(&mut runtime),
         )
-        .map(|resolved| resolved.limits.runtime)
-        .map_err(|_| Z_ERR_CONFIG_INVALID_VALUE)
+        .map_err(|_| Z_ERR_CONFIG_INVALID_VALUE)?;
+        Ok(runtime)
     }
 }
 
@@ -565,20 +587,43 @@ impl DocumentRows {
         !stated
     }
 
-    /// `base` with the document's layers and `overrides` over them
-    /// ([`policy_document::resolve_layers_under`]), and the key ids it states counted against the
-    /// limits that resolves, or `Z_ERR_CONFIG_INVALID_VALUE`.
+    /// The layers the rows state, as a resolution reads a document's.
+    fn layers(&self) -> DocumentLayers<'_, 'static> {
+        DocumentLayers {
+            profile: self.profile,
+            statements: Stated::Set(&self.statements),
+            limits: StatedLimits::Set(&self.limits),
+        }
+    }
+
+    /// The document's layers and `overrides` over them written over `policy` and `limits`, the
+    /// snapshots of a session's ([`policy_document::resolve_layers_into`]), and the key ids it
+    /// states counted against the limits that writes, or `Z_ERR_CONFIG_INVALID_VALUE`; on a
+    /// refusal what was written is no resolution, and the caller drops it.
+    fn resolve_into(
+        &self,
+        overrides: Overrides<'_, 'static>,
+        policy: &mut SessionPolicy,
+        limits: &mut SessionLimits,
+    ) -> Result<(), ZResult> {
+        policy_document::resolve_layers_into(self.layers(), overrides, policy, limits, None)
+            .map_err(|_| Z_ERR_CONFIG_INVALID_VALUE)?;
+        #[cfg(feature = "shared-key-ids")]
+        self.key_ids
+            .check_limits(limits)
+            .map_err(|_| Z_ERR_CONFIG_INVALID_VALUE)?;
+        Ok(())
+    }
+
+    /// [`Self::resolve_into`] over `base` with where each value came from
+    /// ([`policy_document::resolve_layers_under`]), which the tests read.
+    #[cfg(test)]
     fn resolve_under(
         &self,
         base: policy_document::Base,
         overrides: Overrides<'_, 'static>,
     ) -> Result<Resolved, ZResult> {
-        let layers = DocumentLayers {
-            profile: self.profile,
-            statements: Stated::Set(&self.statements),
-            limits: StatedLimits::Set(&self.limits),
-        };
-        let resolved = policy_document::resolve_layers_under(base, layers, overrides)
+        let resolved = policy_document::resolve_layers_under(base, self.layers(), overrides)
             .map_err(|_| Z_ERR_CONFIG_INVALID_VALUE)?;
         #[cfg(feature = "shared-key-ids")]
         self.key_ids

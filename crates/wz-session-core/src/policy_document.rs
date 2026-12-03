@@ -1679,8 +1679,87 @@ pub fn resolve_under_into<'a>(
     limits: &mut SessionLimits,
 ) -> Result<(), Refusal<'a>> {
     resolve_policy_into(overrides.profile, overrides.statements, policy)?;
+    write_limits(limits, None, Origin::Api, overrides.limits)
+}
+
+/// [`resolve_layers_under`] for a creator that keeps no record of where each value came from,
+/// written where its snapshots lie: the profile `overrides` names, else the document's, then the
+/// document's statements and the caller's over `policy`, then the document's limits and the
+/// caller's over `session`, and over `runtime` for a limit of a runtime when the creator holds
+/// one (`Some`). Over the same snapshots it accepts what `resolve_layers_under` accepts, writes
+/// the snapshots that resolves and answers the first refusal that would list, as
+/// [`resolve_under_into`] answers for `resolve_under`; what was written by then is no
+/// resolution, and the caller drops it.
+// The refusal is held inline because the core has no heap to box it in.
+#[allow(clippy::result_large_err)]
+pub fn resolve_layers_into<'a>(
+    document: DocumentLayers<'_, 'a>,
+    overrides: Overrides<'_, 'a>,
+    policy: &mut SessionPolicy,
+    session: &mut SessionLimits,
+    mut runtime: Option<&mut RuntimeLimits>,
+) -> Result<(), Refusal<'a>> {
+    // Both are looked for, the document's first, as `compose_document` does: a profile either
+    // names that the build has not is refused, whichever is written.
+    let named = profile_named(document.profile, Origin::Document)?;
+    let stated = profile_named(overrides.profile, Origin::Api)?;
+    if let Some(profile) = stated.or(named) {
+        write_layer(&POLICIES, policy, &profile.layer())?;
+    }
+    for layer in [
+        Layer {
+            origin: Origin::Document,
+            statements: document.statements,
+        },
+        Layer {
+            origin: Origin::Api,
+            statements: overrides.statements,
+        },
+    ] {
+        write_layer(&POLICIES, policy, &layer)?;
+    }
+    write_limits(
+        session,
+        runtime.as_deref_mut(),
+        Origin::Document,
+        document.limits,
+    )?;
+    write_limits(session, runtime, Origin::Api, overrides.limits)
+}
+
+/// The profile of the build `id` names, `None` when it names none; an id the build has no
+/// profile for is refused in `layer`, the layer that named it.
+// The refusal is held inline because the core has no heap to box it in.
+#[allow(clippy::result_large_err)]
+fn profile_named<'a>(
+    id: Option<&'a str>,
+    layer: Origin,
+) -> Result<Option<&'static Profile>, Refusal<'a>> {
+    let Some(id) = id else {
+        return Ok(None);
+    };
+    match Profile::find(id) {
+        Some(profile) => Ok(Some(profile)),
+        None => Err(Refusal {
+            layer,
+            reason: Reason::UnknownProfile { profile: id },
+        }),
+    }
+}
+
+/// Each limit `stated` in `layer`, in its order, selected in `session`, or in `runtime` for a
+/// limit of a runtime when the creator holds one (`Some`), up to the first that is refused, which
+/// is answered.
+// The refusal is held inline because the core has no heap to box it in.
+#[allow(clippy::result_large_err)]
+fn write_limits<'a>(
+    session: &mut SessionLimits,
+    runtime: Option<&mut RuntimeLimits>,
+    layer: Origin,
+    stated: StatedLimits<'_, 'a>,
+) -> Result<(), Refusal<'a>> {
     let mut refused = None;
-    let _ = select_limit_each(limits, None, overrides.limits, |outcome| match outcome {
+    let _ = select_limit_each(session, runtime, stated, |outcome| match outcome {
         Ok(_) => ControlFlow::Continue(()),
         Err(reason) => {
             refused = Some(reason);
@@ -1688,10 +1767,7 @@ pub fn resolve_under_into<'a>(
         }
     });
     match refused {
-        Some(reason) => Err(Refusal {
-            layer: Origin::Api,
-            reason,
-        }),
+        Some(reason) => Err(Refusal { layer, reason }),
         None => Ok(()),
     }
 }
@@ -3469,6 +3545,142 @@ mod tests {
                 Ok(())
             );
             assert_ne!(policy, base, "the statement moved the snapshot");
+        }
+    }
+
+    /// A resolution of a document written in place writes what the recorded one resolves, and
+    /// answers its first refusal, for a session's creator and a node's alike: no layer, a
+    /// document's profile, the caller's over it, an unknown profile in either, statements in both
+    /// layers, a limit in both, a runtime's limit with and without a runtime held, and a limit
+    /// stated twice. Turned red by a layer written out of the order `compose_document` composes,
+    /// a refusal `resolve_layers_into` answers that the record does not hold first, or a runtime's
+    /// limit selected where the creator holds no runtime.
+    #[test]
+    fn a_document_resolved_in_place_writes_what_the_recorded_resolution_writes() {
+        let ring = another::<EventRingFull>().unwrap_or(EventRingFull::DEFAULT);
+        let stated = [Statement::new("event-ring-full", id_of(ring))];
+        let back = [Statement::new(
+            "event-ring-full",
+            id_of(EventRingFull::DEFAULT),
+        )];
+        let no_such_policy = [Statement::new("no-such-policy", "on")];
+        let limit = [LimitStatement::new(
+            "MAX_SUBSCRIPTIONS",
+            LimitValue::Integer(other_subscriptions()),
+        )];
+        let twice = [limit[0], limit[0]];
+        let tasks = [LimitStatement::new("MAX_TASKS", LimitValue::Integer(4))];
+        let no_such_limit = [LimitStatement::new("NO_SUCH_LIMIT", LimitValue::Integer(1))];
+        let layers = |profile, statements, limits| DocumentLayers {
+            profile,
+            statements: Stated::Read(statements),
+            limits: StatedLimits::Read(limits),
+        };
+        let over = |profile, statements, limits| Overrides {
+            profile,
+            statements: Stated::Read(statements),
+            limits: StatedLimits::Read(limits),
+        };
+        let cases = [
+            (DocumentLayers::default(), Overrides::default()),
+            (layers(Some("standard"), &[], &[]), Overrides::default()),
+            (
+                layers(Some("standard"), &stated, &[]),
+                over(None, &back, &[]),
+            ),
+            (
+                layers(Some("no-such-profile"), &[], &[]),
+                Overrides::default(),
+            ),
+            (
+                layers(Some("standard"), &[], &[]),
+                over(Some("no-such-profile"), &[], &[]),
+            ),
+            (layers(None, &no_such_policy, &[]), over(None, &stated, &[])),
+            (layers(None, &[], &limit), Overrides::default()),
+            (layers(None, &[], &limit), over(None, &[], &limit)),
+            (layers(None, &[], &twice), Overrides::default()),
+            (layers(None, &[], &tasks), Overrides::default()),
+            (layers(None, &[], &no_such_limit), over(None, &stated, &[])),
+        ];
+        let defaults = RuntimeLimits::defaults();
+        for base in [
+            Base::session(SessionPolicy::defaults()),
+            Base::node(SessionPolicy::defaults()),
+        ] {
+            for (document, overrides) in cases {
+                written_as_recorded(base, document, overrides);
+            }
+            for entry in RUNTIME_LIMITS.iter() {
+                let stated = [LimitStatement::new(entry.id(), entry.value_in(&defaults))];
+                let limits = StatedLimits::Read(&stated);
+                let document = DocumentLayers {
+                    limits,
+                    ..DocumentLayers::default()
+                };
+                let overrides = Overrides {
+                    limits,
+                    ..Overrides::default()
+                };
+                written_as_recorded(base, document, Overrides::default());
+                written_as_recorded(base, DocumentLayers::default(), overrides);
+            }
+        }
+        // CONTROL: the document's limit is written into the session's snapshot.
+        let mut policy = SessionPolicy::defaults();
+        let mut session = SessionLimits::defaults();
+        assert_eq!(
+            resolve_layers_into(
+                layers(None, &[], &limit),
+                Overrides::default(),
+                &mut policy,
+                &mut session,
+                None,
+            ),
+            Ok(())
+        );
+        assert_ne!(
+            session,
+            SessionLimits::defaults(),
+            "the limit moved the snapshot"
+        );
+    }
+
+    /// `resolve_layers_into` over `base`'s snapshots writes what `resolve_layers_under`
+    /// resolves, or answers the first refusal it lists.
+    fn written_as_recorded(
+        base: Base,
+        document: DocumentLayers<'_, '_>,
+        overrides: Overrides<'_, '_>,
+    ) {
+        let recorded = resolve_layers_under(base, document, overrides);
+        let mut policy = base.policy;
+        let mut session = base.session_limits;
+        let mut runtime = base.runtime_limits;
+        let written = resolve_layers_into(
+            document,
+            overrides,
+            &mut policy,
+            &mut session,
+            runtime.as_mut(),
+        );
+        match recorded {
+            Ok(resolved) => {
+                assert_eq!(written, Ok(()), "{document:?} {overrides:?}");
+                assert_eq!(policy, resolved.policy, "{document:?} {overrides:?}");
+                assert_eq!(
+                    session, resolved.limits.session,
+                    "{document:?} {overrides:?}"
+                );
+                if base.runtime_limits.is_some() {
+                    assert_eq!(runtime, Some(resolved.limits.runtime), "{document:?}");
+                }
+            }
+            Err(refusals) => assert_eq!(
+                written,
+                Err(*refusals.iter().next().expect("a refusal is held")),
+                "{document:?} {overrides:?}"
+            ),
         }
     }
 
