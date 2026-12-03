@@ -136,6 +136,19 @@
     },
     {
       "workflow": ".github/workflows/platform.yml",
+      "job": "package-windows-single-thread",
+      "step": null,
+      "kind": "continue-on-error",
+      "why_soft": "a new package: the release's single-threaded library, built and tested per width from its own zip, whose arm of zenoh-pico's headers has not been compiled with MSVC by a hosted run yet",
+      "gate_when": "both rows read green on two consecutive main runs; then the job loses continue-on-error like package-windows",
+      "promote_after_green": 2,
+      "allowed_consecutive_red": 1,
+      "declared": "2026-12-03",
+      "expires": "2027-02-01",
+      "note": "added before any hosted run of it; the release workflow's windows-packages rows of the same arm fail a release on a red"
+    },
+    {
+      "workflow": ".github/workflows/platform.yml",
       "job": "capi-examples",
       "step": "the package's check program, every check run (observed)",
       "kind": "continue-on-error",

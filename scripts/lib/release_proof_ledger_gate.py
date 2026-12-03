@@ -10,7 +10,8 @@ own surface and to the lanes it cites.
 ## What it holds
 
 The owner's release criteria of 2026-11-23 for the Windows DLL (no_std, no heap after open,
-os-host, the one library of the package profile host-peer-ext-admin) ask for a run of every zenoh-pico
+os-host, the one library of the package profile host-peer-ext-admin, and its single-threaded arm
+host-peer-ext-admin-st, the release's second library) ask for a run of every zenoh-pico
 feature on that DLL and production evidence for every door zenoh-pico does not have.
 `docs/release-proof-pico-windows.md` is the ledger of that evidence: for every public function,
 build switch, example and test of zenoh-pico at the pin, and every `zext_*` door, the lanes that
@@ -28,7 +29,8 @@ than the tree does:
   `#if` arm kept.
 * LANES. Every source file and workflow job a lane names exists, every program pattern matches a
   file, and `release form` is `yes` exactly when the host is Windows, the form `nostd`, the
-  profile `host-peer-ext-admin`, the library `single` and the build `whole` (`RELEASE`). The
+  profile a release library's (`host-peer-ext-admin` or `host-peer-ext-admin-st`), the library
+  `single` and the build `whole` (`RELEASE`). The
   library is what the lane's programs run against: `single`, the one library a release ships;
   `split`, the core and the additional library built apart; `crate`, the Rust crate linked into a
   Rust program (its tests, a fuzz target), which is no C library. The build is how the profile
@@ -105,8 +107,11 @@ LIBRARIES = ("single", "split", "crate")
 BUILDS = ("whole", "features")
 GATED = ("gate", "observed", "manual")
 # The lane columns that make the release form, each with the one value it reads there.
-RELEASE = {"host": "windows", "form": "nostd", "profile": "host-peer-ext-admin", "library": "single",
-           "build": "whole"}
+# A lane runs the release form when every column reads one of its values there: the profile is either
+# library a release ships, the release library of each of zenoh-pico's threading arms
+# (pico_windows_package.RELEASE_PROFILES, which the selftest holds this to).
+RELEASE = {"host": ("windows",), "form": ("nostd",), "profile": ("host-peer-ext-admin", "host-peer-ext-admin-st"),
+           "library": ("single",), "build": ("whole",)}
 DERIVED = ("proven", "observed", "unproven", "none")
 STATED = ("absent", "n/a")
 TEST_KINDS = ("api", "program", "internal", "script")
@@ -197,7 +202,7 @@ def read_lanes(rows: list[dict[str, str]], root: pathlib.Path, findings: list[st
                                 ("gated", GATED), ("release form", ("yes", "no"))):
             if row[column] not in allowed:
                 findings.append(f"{where}: {column} '{row[column]}' is not one of {', '.join(allowed)}")
-        release = all(row[column] == value for column, value in RELEASE.items())
+        release = all(row[column] in values for column, values in RELEASE.items())
         if (row["release form"] == "yes") != release:
             stated = ", ".join(f"{column} {row[column]}" for column in RELEASE)
             findings.append(f"{where}: release form '{row['release form']}', but {stated} make it "
@@ -623,6 +628,10 @@ def cmd_selftest() -> int:
 
         clean = run()
         expect("the fixture holds", clean == [], clean)
+        import pico_windows_package
+        expect("the release form's profiles are the libraries a release ships",
+               RELEASE["profile"] == pico_windows_package.RELEASE_PROFILES,
+               (RELEASE["profile"], pico_windows_package.RELEASE_PROFILES))
 
         def set_cell(table: str, index: int, column: str, value: str):
             def change(tabs):
@@ -645,6 +654,12 @@ def cmd_selftest() -> int:
                has(run(set_cell("api", 1, "status", "observed")), "its lanes make it unproven"))
         expect("a release lane that is not gated makes a row observed, not proven",
                has(run(set_cell("lanes", 1, "gated", "observed")), "but its lanes make it observed"))
+        expect("a lane of the release's single-threaded library is of the release form too",
+               not has(run(set_cell("lanes", 1, "profile", "host-peer-ext-admin-st")), "release form"))
+        expect("a lane of a profile no release ships is not of the release form",
+               has(run(set_cell("lanes", 1, "profile", "host-peer-ext")),
+                   "L02: release form 'yes', but host windows, form nostd, profile host-peer-ext, "
+                   "library single, build whole make it no"))
         expect("a release form the lane's columns do not make",
                has(run(set_cell("lanes", 0, "release form", "yes")), "make it no"))
         expect("the split form is not the release form, whatever else it shares with it",
