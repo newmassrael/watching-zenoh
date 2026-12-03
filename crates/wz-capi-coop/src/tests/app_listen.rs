@@ -74,7 +74,6 @@ fn a_listener_at_the_builds_limits_opens_over_the_programs_transport() {
 
 /// The ports of a transport an application drives, which only the direct form takes: the round
 /// form refuses the mode at the open.
-#[cfg(not(wz_round))]
 mod under_way {
     use wz_capi_port::{SessionDrive, StepRefused};
     use wz_session_core::app_link_table::ProgramEvent;

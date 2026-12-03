@@ -128,9 +128,7 @@ then Windows x64 by the same ratio as today.
   config-document's and config-limits' libraries still carry both. Windows: the row.
 - **Read after A and B.** 42,512 to 22,456 (text 15,808, `.rodata` 1,608, `.data.rel.ro` 5,040).
   A config that states no limit opens by the build's regions (`PlanFrom::Regions`), laid out when
-  the build is compiled under each value of `held-publish-drop` the build allows
-  (`arena::under_each_held_publish_drop`, two layouts of each shape where a shape reads the
-  policy); `runtime-plan` is turned on by `config-limits` and `config-document`, which state
+  the build is compiled, one for each shape, as no shape reads a policy; `runtime-plan` is turned on by `config-limits` and `config-document`, which state
   limits; the open resolves the policies alone (`policy_document::resolve_policy_into`), so no
   table of the limits is linked. What remains: the engine's bodies that read a policy the build
   now lets a config select (`look` +1,935, `leg_refused` 1,350, `get_on` +865,

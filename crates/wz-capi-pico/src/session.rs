@@ -401,10 +401,8 @@ pub(crate) fn resolve_snapshots(
 }
 
 /// The policies a session of this ABI opens under before its config states any: the build's, as
-/// no document reaches a build. The base a config's doors compose over ([`compose_snapshots`]) and
-/// the policy every region the build lays out when it is compiled is laid out under
-/// (`preset_shapes`), read in this one place so that a session whose config states no policy is
-/// of its region's shape.
+/// no document reaches a build. The base a config's doors compose over ([`compose_snapshots`]),
+/// read in this one place.
 const fn opening_policy() -> SessionPolicy {
     SessionPolicy::defaults()
 }
@@ -3673,18 +3671,16 @@ mod unicast_endpoint_tests {
 const REGION_DIALS: usize = wz_session_core::caps::MAX_STATIC_CONNECT;
 
 /// The shape of the dial role's session: one that dials at most the endpoints its region holds
-/// (`REGION_DIALS`), advertising the preset's batch and admitting no face besides its dial,
-/// under `policy`, as `open_on_coop` makes the config of a session that listens on nothing and
-/// joins no group, a client's and a peer's alike.
+/// (`REGION_DIALS`), advertising the preset's batch and admitting no face besides its dial, as
+/// `open_on_coop` makes the config of a session that listens on nothing and joins no group, a
+/// client's and a peer's alike.
 #[cfg(not(feature = "engine-tokio"))]
 const fn dial_role_shape(
     limits: &SessionLimits,
-    policy: &SessionPolicy,
 ) -> Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused> {
     Ok(wz_capi_coop::arena::PlanShape::dial_only(
         REGION_DIALS,
         pico_unicast_batch(limits),
-        policy,
     ))
 }
 
@@ -3697,12 +3693,11 @@ const DIALLED_PEER_SHAPES: usize = if REGION_DIALS > 1 { 1 } else { 0 };
 
 /// The shape of a peer's session that listens on nothing and dials several endpoints, each a peer
 /// of its own ([`dial_set`]): one that dials at most the endpoints its region holds, admitting a
-/// face for each besides the first that its limits admit ([`dialled_peer_faces`]), under `policy`.
+/// face for each besides the first that its limits admit ([`dialled_peer_faces`]).
 /// None where the build holds no such shape ([`DIALLED_PEER_SHAPES`]).
 #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
 const fn dialled_peer_shape(
     limits: &SessionLimits,
-    policy: &SessionPolicy,
 ) -> Option<Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused>> {
     if DIALLED_PEER_SHAPES == 0 {
         return None;
@@ -3715,7 +3710,6 @@ const fn dialled_peer_shape(
         REGION_DIALS,
         faces,
         pico_unicast_batch(limits),
-        policy,
     )))
 }
 
@@ -3763,15 +3757,11 @@ const fn listed_shapes<const N: usize>(
 
 #[cfg(all(test, not(feature = "engine-tokio"), feature = "peer"))]
 mod listed_shapes_tests {
-    use super::{listed_shapes, SessionPolicy};
+    use super::listed_shapes;
     use wz_capi_coop::arena::{ArenaRefused, PlanShape};
 
     fn dialling(endpoints: usize) -> Result<PlanShape, ArenaRefused> {
-        Ok(PlanShape::dial_only(
-            endpoints,
-            1024,
-            &SessionPolicy::defaults(),
-        ))
+        Ok(PlanShape::dial_only(endpoints, 1024))
     }
 
     /// The shapes a build holds are listed after the first in their order, and one the build does
@@ -3804,13 +3794,12 @@ mod listed_shapes_tests {
 
 /// The shape of a session that listens on one stream endpoint and, where `dials`, dials as well,
 /// as `open_on_coop` makes its config: the faces its limits admit, the one it dials among them
-/// (`faces_besides_dial`), and the handshakes they admit at once, under `policy`. Refused as the
+/// (`faces_besides_dial`), and the handshakes they admit at once. Refused as the
 /// open refuses limits that admit no face or handshake.
 #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
 const fn listener_shape(
     limits: &SessionLimits,
     dials: bool,
-    policy: &SessionPolicy,
 ) -> Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused> {
     let faces = match wz_capi_coop::arena::admitted_faces(limits) {
         Ok(faces) => faces,
@@ -3825,7 +3814,6 @@ const fn listener_shape(
         faces_besides_dial(Some(faces), dials),
         handshakes,
         pico_unicast_batch(limits),
-        policy,
     ))
 }
 
@@ -3834,9 +3822,8 @@ const fn listener_shape(
 const fn udp_listener_shape(
     limits: &SessionLimits,
     dials: bool,
-    policy: &SessionPolicy,
 ) -> Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused> {
-    match listener_shape(limits, dials, policy) {
+    match listener_shape(limits, dials) {
         Ok(shape) => Ok(shape.over_udp()),
         Err(refused) => Err(refused),
     }
@@ -3844,31 +3831,28 @@ const fn udp_listener_shape(
 
 /// The shape of a session that joins the group its listen endpoint names, as `open_on_coop` makes
 /// its config: no endpoint dialled or listened on, no face besides the group's, and the group's
-/// batch pico's Join advertises (`pico_multicast_batch`), under `policy`.
+/// batch pico's Join advertises (`pico_multicast_batch`).
 #[cfg(all(not(feature = "engine-tokio"), feature = "multicast-transport"))]
 const fn group_shape(
     limits: &SessionLimits,
-    policy: &SessionPolicy,
 ) -> Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused> {
     Ok(wz_capi_coop::arena::PlanShape::joining(
         pico_unicast_batch(limits),
         pico_multicast_batch(limits) as usize,
-        policy,
     ))
 }
 
-/// The shapes of every session this build opens on the cooperative engine under `limits` and
-/// `policy`, in the order an open asks their regions: the dial role's; with `peer`, a peer that
-/// dials several endpoints each a peer of its own where its region dials several
-/// ([`DIALLED_PEER_SHAPES`]), a stream listener that dials and one that does
-/// not; with `udp-listen`, the same two on `udp/`; with
-/// `multicast-transport`, a group's member. A client build opens the dial role's alone.
+/// The shapes of every session this build opens on the cooperative engine under `limits`, in the
+/// order an open asks their regions: the dial role's; with `peer`, a peer that dials several
+/// endpoints each a peer of its own where its region dials several ([`DIALLED_PEER_SHAPES`]), a
+/// stream listener that dials and one that does not; with `udp-listen`, the same two on `udp/`;
+/// with `multicast-transport`, a group's member. A client build opens the dial role's alone. A
+/// session's policy moves none of them, so a config that selects one opens by these regions too.
 #[cfg(all(not(feature = "engine-tokio"), not(feature = "peer")))]
 const fn preset_shapes(
     limits: &SessionLimits,
-    policy: &SessionPolicy,
 ) -> [Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused>; 1] {
-    [dial_role_shape(limits, policy)]
+    [dial_role_shape(limits)]
 }
 /// See the shapes of a client build.
 #[cfg(all(
@@ -3879,15 +3863,14 @@ const fn preset_shapes(
 ))]
 const fn preset_shapes(
     limits: &SessionLimits,
-    policy: &SessionPolicy,
 ) -> [Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused>;
        3 + DIALLED_PEER_SHAPES] {
     listed_shapes(
-        dial_role_shape(limits, policy),
+        dial_role_shape(limits),
         &[
-            dialled_peer_shape(limits, policy),
-            Some(listener_shape(limits, true, policy)),
-            Some(listener_shape(limits, false, policy)),
+            dialled_peer_shape(limits),
+            Some(listener_shape(limits, true)),
+            Some(listener_shape(limits, false)),
         ],
     )
 }
@@ -3899,17 +3882,16 @@ const fn preset_shapes(
 ))]
 const fn preset_shapes(
     limits: &SessionLimits,
-    policy: &SessionPolicy,
 ) -> [Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused>;
        5 + DIALLED_PEER_SHAPES] {
     listed_shapes(
-        dial_role_shape(limits, policy),
+        dial_role_shape(limits),
         &[
-            dialled_peer_shape(limits, policy),
-            Some(listener_shape(limits, true, policy)),
-            Some(listener_shape(limits, false, policy)),
-            Some(udp_listener_shape(limits, true, policy)),
-            Some(udp_listener_shape(limits, false, policy)),
+            dialled_peer_shape(limits),
+            Some(listener_shape(limits, true)),
+            Some(listener_shape(limits, false)),
+            Some(udp_listener_shape(limits, true)),
+            Some(udp_listener_shape(limits, false)),
         ],
     )
 }
@@ -3921,16 +3903,15 @@ const fn preset_shapes(
 ))]
 const fn preset_shapes(
     limits: &SessionLimits,
-    policy: &SessionPolicy,
 ) -> [Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused>;
        4 + DIALLED_PEER_SHAPES] {
     listed_shapes(
-        dial_role_shape(limits, policy),
+        dial_role_shape(limits),
         &[
-            dialled_peer_shape(limits, policy),
-            Some(listener_shape(limits, true, policy)),
-            Some(listener_shape(limits, false, policy)),
-            Some(group_shape(limits, policy)),
+            dialled_peer_shape(limits),
+            Some(listener_shape(limits, true)),
+            Some(listener_shape(limits, false)),
+            Some(group_shape(limits)),
         ],
     )
 }
@@ -3942,68 +3923,28 @@ const fn preset_shapes(
 ))]
 const fn preset_shapes(
     limits: &SessionLimits,
-    policy: &SessionPolicy,
 ) -> [Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused>;
        6 + DIALLED_PEER_SHAPES] {
     listed_shapes(
-        dial_role_shape(limits, policy),
+        dial_role_shape(limits),
         &[
-            dialled_peer_shape(limits, policy),
-            Some(listener_shape(limits, true, policy)),
-            Some(listener_shape(limits, false, policy)),
-            Some(udp_listener_shape(limits, true, policy)),
-            Some(udp_listener_shape(limits, false, policy)),
-            Some(group_shape(limits, policy)),
+            dialled_peer_shape(limits),
+            Some(listener_shape(limits, true)),
+            Some(listener_shape(limits, false)),
+            Some(udp_listener_shape(limits, true)),
+            Some(udp_listener_shape(limits, false)),
+            Some(group_shape(limits)),
         ],
     )
 }
 
-/// How many shapes of session the build opens ([`preset_shapes`]).
+/// How many shapes of session the build opens, each laid out in a region of its own
+/// ([`preset_shapes`]).
 #[cfg(not(feature = "engine-tokio"))]
-const BUILD_SHAPES: usize = preset_shapes(&opening_limits(), &opening_policy()).len();
-
-/// How many layouts of each shape the build's regions hold: one for each value of
-/// `held-publish-drop`, the one policy a session's shape reads, the build allows, where a config
-/// may select it and no config states a limit, so every session opens by a region
-/// (`wz_capi_coop::arena::HELD_PUBLISH_DROP_LAYOUTS`); one, the opening policy's, where none
-/// may, or where a config that selects another value is laid out at its open.
-#[cfg(all(
-    not(feature = "engine-tokio"),
-    feature = "config-policy",
-    not(any(feature = "config-limits", feature = "config-document"))
-))]
-const PRESET_LAYOUTS: usize = wz_capi_coop::arena::HELD_PUBLISH_DROP_LAYOUTS;
-/// See the twin of a build whose config may select a policy and states no limit.
-#[cfg(all(
-    not(feature = "engine-tokio"),
-    any(
-        not(feature = "config-policy"),
-        any(feature = "config-limits", feature = "config-document")
-    )
-))]
-const PRESET_LAYOUTS: usize = 1;
-
-/// How many regions the build lays out: each shape in each of its layouts ([`preset_layouts`]).
-#[cfg(not(feature = "engine-tokio"))]
-const PRESET_SHAPES: usize = BUILD_SHAPES.saturating_mul(PRESET_LAYOUTS);
-
-/// The shapes the build's regions are laid out for under `limits`: every shape the build opens
-/// under the opening policy first, then the same shapes under each other layout the build holds
-/// (`PRESET_LAYOUTS`).
-#[cfg(not(feature = "engine-tokio"))]
-const fn preset_layouts(
-    limits: &SessionLimits,
-) -> [Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused>; PRESET_SHAPES] {
-    let policy = opening_policy();
-    wz_capi_coop::arena::under_each_held_publish_drop(
-        preset_shapes(limits, &policy),
-        policy.held_publish_drop(),
-    )
-}
+const PRESET_SHAPES: usize = preset_shapes(&opening_limits()).len();
 
 /// The regions of every shape of session the build opens, laid out when it is compiled under the
-/// limits and the policies a config that states none opens under (`opening_limits`,
-/// `opening_policy`), held once for them all. An array of their number, which the open is made
+/// limits a config that states none opens under (`opening_limits`), held once for them all. An array of their number, which the open is made
 /// for (`wz_capi_coop::arena::RegionSet`): a client build's one shape is admitted by one
 /// comparison and no list is walked.
 #[cfg(not(feature = "engine-tokio"))]
@@ -4021,7 +3962,7 @@ const fn preset_over<S: wz_capi_coop::CoopLinks>() -> PresetRegions {
     let limits = opening_limits();
     Engine::open_regions_over::<S, PRESET_SHAPES>(
         limits,
-        preset_layouts(&limits),
+        preset_shapes(&limits),
         crate::object_slot::held_places(SessionPlace::LAYOUT),
     )
 }
@@ -4162,8 +4103,8 @@ pub(crate) const PRESET_MEMORY: &dyn wz_capi_coop::arena::ArenaMemory =
     &wz_capi_coop::arena::AllocatorMemory;
 
 /// Where the rows of an open over `regions` come from. A build whose config states no limit opens
-/// every session by the region of its shape, a policy it may select among the regions' layouts
-/// (`preset_layouts`), and its image carries no walk of the rows; one whose config may state a
+/// every session by the region of its shape, whatever policy it selects, and its image carries no
+/// walk of the rows; one whose config may state a
 /// limit opens by a region each session one admits, and lays out any other from its config at the
 /// open.
 #[cfg(not(feature = "engine-tokio"))]
@@ -4271,43 +4212,37 @@ mod preset_open_tests {
 
 #[cfg(all(test, not(feature = "engine-tokio")))]
 mod preset_region_tests {
-    use super::{
-        opening_limits, opening_policy, preset_layouts, preset_shapes, PRESET, PRESET_LAYOUTS,
-        PRESET_REGIONS,
-    };
+    use super::{opening_limits, preset_shapes, PRESET, PRESET_REGIONS};
 
     /// Every shape of session the build opens has its region, laid out under the limits a session
-    /// opens under when its config states none, in each layout the build holds, the opening
-    /// policy's first: a build whose config states no limit opens every session by them, and one
-    /// that may opens every session of those shapes and limits by them and walks no plan for it.
-    /// Turned red by a shape the build's limits refuse, which leaves every session of it to the
-    /// walk or refuses it, by regions laid out under other limits, which admit no session, or by
-    /// a layout missing or laid out twice.
+    /// opens under when its config states none, once: a build whose config states no limit opens
+    /// every session by them, and one that may opens every session of those shapes and limits by
+    /// them and walks no plan for it. Turned red by a shape the build's limits refuse, which leaves
+    /// every session of it to the walk or refuses it, by regions laid out under other limits, which
+    /// admit no session, or by a shape missing or laid out twice.
     #[test]
     fn every_shape_of_the_build_has_its_region_under_the_opening_limits() {
         assert_eq!(PRESET.refused(), None);
         let regions: &wz_capi_coop::arena::OpenRegions = &PRESET_REGIONS;
         assert_eq!(*regions.limits(), opening_limits());
-        let shapes = preset_shapes(&opening_limits(), &opening_policy());
-        assert_eq!(regions.regions().len(), shapes.len() * PRESET_LAYOUTS);
-        let layouts = preset_layouts(&opening_limits());
-        assert_eq!(&layouts[..shapes.len()], &shapes[..]);
-        for (region, shape) in regions.regions().iter().zip(layouts) {
+        let shapes = preset_shapes(&opening_limits());
+        assert_eq!(regions.regions().len(), shapes.len());
+        for (region, shape) in regions.regions().iter().zip(shapes) {
             let region = region.as_ref().expect("the shape's region lays out");
             assert_eq!(Ok(*region.shape()), shape);
         }
-        for (at, shape) in layouts.iter().enumerate() {
+        for (at, shape) in shapes.iter().enumerate() {
             assert!(
-                layouts.iter().skip(at + 1).all(|other| other != shape),
-                "layout {at} is laid out again"
+                shapes.iter().skip(at + 1).all(|other| other != shape),
+                "shape {at} is laid out again"
             );
         }
     }
 
     /// A listener whose config selects each value of `held-publish-drop` the build allows opens:
-    /// by a region laid out for that value where no config states a limit, and by its region or
-    /// its own rows where one may. Turned red by regions laid out under the opening policy alone
-    /// in a build whose opens walk no plan, which refuse a session that selects another value.
+    /// by the region of its shape where no config states a limit, and by its region or its own
+    /// rows where one may. Turned red by a shape that reads the policy, whose session of another
+    /// value than the opening one no region admits in a build whose opens walk no plan.
     #[cfg(all(feature = "peer", feature = "config-policy"))]
     #[test]
     fn a_listener_opens_under_each_held_publish_drop_the_build_allows() {
@@ -4398,7 +4333,7 @@ mod preset_region_tests {
     /// a shape listed twice or the dial role's moved after a listener's.
     #[test]
     fn the_builds_shapes_are_each_their_own_and_the_dial_roles_comes_first() {
-        let shapes = preset_shapes(&opening_limits(), &opening_policy());
+        let shapes = preset_shapes(&opening_limits());
         let shapes: Vec<_> = shapes
             .iter()
             .map(|shape| shape.expect("the build's limits admit each shape"))
@@ -4446,7 +4381,7 @@ mod preset_region_tests {
         let regions = |limits| {
             Engine::open_regions_over::<HostLinks, PRESET_SHAPES>(
                 limits,
-                preset_shapes(&limits, &opening_policy()),
+                preset_shapes(&limits),
                 crate::object_slot::held_places(SessionPlace::LAYOUT),
             )
         };
@@ -4491,11 +4426,7 @@ mod preset_region_tests {
 
         let limits = opening_limits();
         let regions: &wz_capi_coop::arena::OpenRegions = &PRESET_REGIONS;
-        for (region, shape) in regions
-            .regions()
-            .iter()
-            .zip(preset_shapes(&limits, &opening_policy()))
-        {
+        for (region, shape) in regions.regions().iter().zip(preset_shapes(&limits)) {
             let region = region.as_ref().expect("the shape's region lays out");
             let shape = shape.expect("the build's limits admit each shape");
             let tables = ArenaPlan::planned(shape, &limits).expect("the shape's tables lay out");
@@ -4524,8 +4455,7 @@ mod preset_region_tests {
         // SAFETY: the session is live and owned by this frame.
         let handle = unsafe { session_handle(z_session_loan(&session)) };
         let opened = engine_ref(handle.expect("an open session has its handle")).arena_bytes();
-        let listener = listener_shape(&limits, false, &opening_policy())
-            .expect("the build's limits admit a listener");
+        let listener = listener_shape(&limits, false).expect("the build's limits admit a listener");
         let laid = regions
             .region_of(listener, &limits)
             .ok()

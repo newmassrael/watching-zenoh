@@ -1323,16 +1323,16 @@ tests::arena::"
     "wz-session-core|lane|@env:WZ_POLICY_DECLARATION_SYNC_PACING_ALLOWS_ON=off|replay_pacing::"
     # The crate in the form of a `threads` image with no host lock: the environment withholds the
     # value locks a host would give (`WZ_COOP_VALUE_LOCKS=off`, the crate's build script), so the
-    # read task keeps the round (`wz_round`) and a link's values stay under the session's one lock.
-    # No feature reaches that form, since `std`, which the tests need, is what gives the locks;
-    # without these rows no host build compiles `crate::round`, the gate it holds each link
-    # behind, or the round's tests (`tests::round::`). The features are those the round's tests
-    # are written under: a group's buffers, the stacks of several links, tokens, a get's legs and
-    # the session's own subscribers, over the defaults, whose `threads` the form is made of (a
-    # build without it has no read task and no round): each row compiles every test the round's
-    # form with `threads` builds. The first row runs the round's tests before a push; the second
-    # the whole suite in that form, scope `lane`: its seconds are not measured on a build host yet.
-    "wz-capi-coop|hook|@env:WZ_COOP_VALUE_LOCKS=off,app-transport,group,listen,liveliness,local-subscriber,query,queryable|tests::round::"
+    # read task steps each link under the session's one lock (`wz_one_lock`) and a link's values
+    # stay under it. No feature reaches that form, since `std`, which the tests need, is what gives
+    # the locks; without these rows no host build compiles the one-lock form or its tests
+    # (`tests::one_lock::`). The features are those its tests are written under: a group's
+    # buffers, the stacks of several links, tokens, a get's legs and the session's own subscribers,
+    # over the defaults, whose `threads` the form is made of (a build without it has no read
+    # task): each row compiles every test the one-lock form with `threads` builds. The first row
+    # runs the one-lock tests before a push; the second the whole suite in that form, scope
+    # `lane`: its seconds are not measured on a build host yet.
+    "wz-capi-coop|hook|@env:WZ_COOP_VALUE_LOCKS=off,app-transport,group,listen,liveliness,local-subscriber,query,queryable|tests::one_lock::"
     "wz-capi-coop|lane|@env:WZ_COOP_VALUE_LOCKS=off,app-transport,group,listen,liveliness,local-subscriber,query,queryable|"
     # The engine in a build that keeps no process table of engines (`engine-rows` off, which the
     # defaults turn on): `tests/no_engine_rows.rs` is `#![cfg(not(feature = "engine-rows"))]`, so no

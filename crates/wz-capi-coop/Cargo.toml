@@ -364,10 +364,8 @@ publish-target = ["wz-session-core/publish-statements"]
 get-to-peer = ["query"]
 # `link-peer`: each sample, query and reply a face's link carried names the node at the link's far
 # end, as its handshake named it (`wz-session-core`'s `link-peer`), read off the face as the
-# message is handed out. The form that steps its faces as tasks of one set (`wz_round`) hands its
-# messages out of the session's round, which keeps no face, and states none
-# (`LINK_PEER_CARRIED`). Without it no message names one and the views keep no byte of it, as the
-# zenoh-pico preset builds it.
+# message is handed out, in every form (`LINK_PEER_CARRIED`). Without it no message names one and
+# the views keep no byte of it, as the zenoh-pico preset builds it.
 link-peer = ["wz-session-core/link-peer"]
 # The answering end of a peer's Interest on a link (`wz-session-core`'s `interest-answer`): what
 # the application registers after a peer asked is staged for that peer's face before each drain.
@@ -495,9 +493,14 @@ query-replies-with-final = ["wz-session-core/query-replies-with-final"]
 # socket within its own wait (`wz-session-mcu`'s `group_drive::GroupDriver`). A behaviour of a
 # group's sends that zenoh-pico's does not have. Off, a send waits on the socket until it takes the
 # datagram, as zenoh-pico's group send blocks on its socket, and the driver keeps no held slot. A
-# session's group holds only while its policy of the same name is on (`with_send_hold`). It
-# changes nothing in a build that joins no group.
-multicast-send-hold = ["wz-session-mcu/multicast-send-hold"]
+# session's group holds only while its policy of the same name is on (`with_send_hold`), whose
+# `on` this feature puts in the policy's domain (`wz-session-core`'s
+# `carries-multicast-send-hold`): the build carries the hold's code, so a session of it, a test's
+# among them, may turn it on. It changes nothing in a build that joins no group.
+multicast-send-hold = [
+    "wz-session-mcu/multicast-send-hold",
+    "wz-session-core/carries-multicast-send-hold",
+]
 # `accept-cookie`: the stateless acceptor, the session core's feature of the same name and the
 # runtime's draw it asks of the session's source for each accepted link: the InitAck carries what
 # the handshake negotiated, sealed under a key drawn for each attempt, and only an OpenSyn that
@@ -778,9 +781,6 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 # The tests run the engine against a router stand-in over the host's UDP sockets: a session that
 # accepts, which the engine itself never is, and holds a queryable a get asks.
 wz-runtime-posix = { path = "../wz-runtime-posix" }
-# The in-memory network, for a test of what one link gives the session that no socket's timing
-# decides (`admission_gate`).
-wz-session-mcu = { path = "../wz-session-mcu", default-features = false, features = ["test-support"] }
 # A test's stand-in peer is a session held over a link its test owns and read by key, which the
 # engine itself never holds, so only a test build carries the runtime's table of gates.
 wz-runtime-coop = { path = "../wz-runtime-coop", default-features = false, features = ["held-sessions"] }

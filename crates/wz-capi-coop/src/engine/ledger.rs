@@ -48,11 +48,7 @@ pub(super) struct Ledger {
     read: Option<core::task::Waker>,
     /// The changes of the ledger since it was made, a count that moves at every change of what it
     /// answers and only then reads equal: what the session's due is read off (`Core::due_inputs`).
-    #[cfg(all(
-        not(wz_round),
-        feature = "threads",
-        any(feature = "listen", feature = "group")
-    ))]
+    #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
     moves: u32,
 }
 
@@ -68,21 +64,13 @@ impl Ledger {
             owed: true,
             #[cfg(all(feature = "query", feature = "threads"))]
             read: None,
-            #[cfg(all(
-                not(wz_round),
-                feature = "threads",
-                any(feature = "listen", feature = "group")
-            ))]
+            #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
             moves: 0,
         }
     }
 
     /// The count of the ledger's changes (`Self::moves`'s field).
-    #[cfg(all(
-        not(wz_round),
-        feature = "threads",
-        any(feature = "listen", feature = "group")
-    ))]
+    #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
     #[inline]
     pub(super) fn moves(&self) -> u32 {
         self.moves
@@ -91,11 +79,7 @@ impl Ledger {
     /// What the ledger answers changes now: counted where the session's due is read off the count.
     #[inline]
     fn moved(&mut self) {
-        #[cfg(all(
-            not(wz_round),
-            feature = "threads",
-            any(feature = "listen", feature = "group")
-        ))]
+        #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
         {
             self.moves = self.moves.wrapping_add(1);
         }
@@ -155,11 +139,7 @@ impl Ledger {
 
     /// The earliest instant, in microseconds of the session's clock, at which something of the
     /// bookkeeping falls due by time: what a quiet read of a face ends by (`direct`).
-    #[cfg(all(
-        not(wz_round),
-        feature = "threads",
-        any(feature = "listen", feature = "group")
-    ))]
+    #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
     #[inline]
     pub(super) fn next_due_us(&self) -> u64 {
         self.next_due_us
@@ -168,11 +148,7 @@ impl Ledger {
     /// Whether the bookkeeping is owed whatever the time and the counts (`Self::owe`, or no
     /// service yet): what the session's due word reads beside the due time
     /// (`Core::quiet_due_ms`).
-    #[cfg(all(
-        not(wz_round),
-        feature = "threads",
-        any(feature = "listen", feature = "group")
-    ))]
+    #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
     #[inline]
     pub(super) fn owed(&self) -> bool {
         self.owed
@@ -422,11 +398,7 @@ mod tests {
     /// (`Ledger::moved` left out of one), whose due a hold would leave unread in the session's
     /// word, and by a reading or a leg that lowers nothing moving it, which costs every hold a
     /// reading of the due.
-    #[cfg(all(
-        not(wz_round),
-        feature = "threads",
-        any(feature = "listen", feature = "group")
-    ))]
+    #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
     #[test]
     fn every_change_of_the_ledger_moves_its_count() {
         let mut ledger = Ledger::new();

@@ -972,7 +972,7 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
     /// Hold `column` as the machine of the subscriber `row` names: from here every entry of the
     /// subscriber, its side subscriptions, its tokens, its gets (found by the column's place,
     /// their owner) and its jobs is walked through it under the lock the engine serializes the
-    /// row's deliveries by, and what a walk stages is made after that lock in the order staged
+    /// row's deliveries by, and what a walk keeps is handed on after that lock in the order kept
     /// ([`crate::column`]). The column stands until the row is retracted.
     ///
     /// The engine is the place's one owner from here ([`crate::column::ColumnLife`]): it holds
@@ -1341,13 +1341,6 @@ impl FilterWords {
 pub trait EngineHolder: Clone + Send + Sync + 'static + Deref<Target: SessionEngine> {
     /// What reaches the engine without keeping it standing.
     type Handle: Clone + Send + Sync;
-
-    /// Whether the engine takes a column walk's outs as the walk stages them, each in a round of
-    /// its deliveries ([`crate::column::Handed::Entry`], [`crate::column::Handed::Out`]);
-    /// otherwise it takes none, and hands the column what the walk kept once the walk is over
-    /// ([`crate::column::Handed::Kept`]). A host of a column leaves out what its engine's form
-    /// never reaches.
-    const COLUMN_ROUNDS: bool = false;
 
     /// A reach of the engine `this` holds.
     fn downgrade(this: &Self) -> Self::Handle;

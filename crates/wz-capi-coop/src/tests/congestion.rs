@@ -296,10 +296,10 @@ fn a_leg_held_alone_answers_for_its_own_face_behind_a_held_session() {
 /// on that face: under zenoh's profile it asks that face alone for room and is dropped on it when
 /// it took none, a place no face holds naming no wait; under pico's it is dropped on the face at
 /// once, with no face asked. Turned red by `LinkRooms::for_held_place` reading the held place as
-/// a holder other than a send on its own face, or asking past the leg's face. A build that keeps
-/// the round (`wz_round`) asks no held face place, as its faces are not read where they lie, nor
-/// does one whose faces share the session's lock as their one send place (`wz_one_send_place`).
-#[cfg(all(not(any(wz_round, wz_one_send_place)), feature = "tx-held-wait"))]
+/// a holder other than a send on its own face, or asking past the leg's face. A build whose faces
+/// share the session's lock as their one send place (`wz_one_send_place`) asks no held face place,
+/// nor does the one-lock form (`wz_one_lock`), whose sends are made under the session's lock.
+#[cfg(all(not(any(wz_one_send_place, wz_one_lock)), feature = "tx-held-wait"))]
 #[test]
 fn a_held_face_place_answers_as_a_send_on_that_face() {
     use wz_session_core::session_init_params::HeldDrop;
@@ -398,9 +398,12 @@ fn without_the_held_wait_every_profile_answers_as_pico() {
 /// on that face at once under either profile, with no face asked for room, as zenoh-pico's try of
 /// a transport's transmit lock fails while another send holds it. Turned red by
 /// `LinkRooms::for_held_place` asking the face's room in this build, or answering otherwise than
-/// a drop on the held face. A build that keeps the round (`wz_round`) asks no held face place, nor
-/// does one whose faces share the session's lock as their one send place (`wz_one_send_place`).
-#[cfg(all(not(any(wz_round, wz_one_send_place)), not(feature = "tx-held-wait")))]
+/// a drop on the held face. A build whose faces share the session's lock as their one send place
+/// (`wz_one_send_place`) asks no held face place, nor does the one-lock form (`wz_one_lock`).
+#[cfg(all(
+    not(any(wz_one_send_place, wz_one_lock)),
+    not(feature = "tx-held-wait")
+))]
 #[test]
 fn without_the_held_wait_a_held_face_place_drops_at_once() {
     use wz_session_core::session_init_params::HeldDrop;
@@ -517,44 +520,6 @@ fn an_on_use_rooms_place_is_made_at_its_faces_first_hold() {
     }
 }
 
-/// A face keeps its place while it is up, and a publish dropped on a set read at one mark is sent
-/// to the faces that held their places then and are not in it: one it was dropped on, and one
-/// that takes a freed place after the drop, are passed over, as a transport that opened after a
-/// publish is not sent it. A face that holds no place is named as every face, which drops the
-/// publish on all. Turned red by a place reused without its mark, or a face with no place the set
-/// leaves out.
-#[cfg(all(
-    wz_round,
-    feature = "tx-held-wait",
-    any(feature = "listen", feature = "group")
-))]
-#[test]
-fn a_face_that_takes_a_place_after_a_drop_is_not_sent_it() {
-    let answers = Answers::default();
-    let rooms = rooms(&answers);
-    rooms.hold(0, answers.face(10, false));
-    rooms.hold(1, answers.face(20, true));
-    let Room::Congested(dropped) = rooms.within(1_000) else {
-        panic!("the first face is congested");
-    };
-    assert!(rooms.skips(&dropped, 0), "the face it was dropped on");
-    assert!(!rooms.skips(&dropped, 1), "a face with room is sent it");
-    rooms.forget(0);
-    rooms.hold(0, answers.face(30, true));
-    assert!(
-        rooms.skips(&dropped, 0),
-        "the face that took the first face's place came after the drop"
-    );
-    assert!(
-        !rooms.skips(&rooms.dropped_on(1), 0),
-        "CONTROL: a set read now owes it"
-    );
-    assert!(
-        rooms.dropped_on(9).is_every(),
-        "a face with no place is every face"
-    );
-}
-
 /// The session's counters are its links': puts it sent on the link it holds are counted there and
 /// reported through the engine, and a session that dropped nothing reports no drop. Run in the
 /// simulated world under each seed of its list.
@@ -639,8 +604,8 @@ fn the_sessions_message_reading_counts_what_its_link_received() {
     feature = "threads",
     feature = "std",
     debug_assertions,
-    not(wz_round),
-    not(any(feature = "listen", feature = "group"))
+    not(any(feature = "listen", feature = "group")),
+    not(wz_one_lock)
 ))]
 #[test]
 fn a_droppable_publish_behind_the_one_faces_held_send_place_is_dropped_at_once() {
@@ -713,14 +678,17 @@ fn a_droppable_publish_behind_the_one_faces_held_send_place_is_dropped_at_once()
 // policy off, or a build without it) waits for its stream inside the write, as zenoh-pico's does,
 // and answers no question of its room with none, so a session held waiting for room within
 // `wait_before_close` is one whose links keep what their streams did not take: the sessions here
-// open with the policy on (`owing`), and run where the build selects it. Every build
-// with a read task beside the program's calls runs them: one that takes faces past the dial
-// role's (each face's send place apart), one that dials alone, and the round's (no lock of a
-// value's own, `WZ_COOP_VALUE_LOCKS=off`), whose session's lock is what a sender holds.
+// open with the policy on (`owing`), and run where the build selects it. Every build with a read
+// task beside the program's calls and the face's locks runs them: one that takes faces past the
+// dial role's (each face's send place apart) and one that dials alone. The one-lock form waits
+// for room under the session's lock, which a publish made inside that wait on the same thread
+// would take again, and which a publish on another thread finds held: none of these
+// interleavings is that form's.
 #[cfg(all(
     feature = "threads",
     feature = "tx-held-wait",
-    feature = "tx-stream-owed"
+    feature = "tx-stream-owed",
+    not(wz_one_lock)
 ))]
 mod stalled_link {
     use std::cell::RefCell;
@@ -1605,9 +1573,8 @@ mod stalled_link {
     }
 
     /// What every build answers a declared publisher's droppable bare put dropped on the held
-    /// face: its caller is told, at once, and the put is answered once, the engine handing a
-    /// later holder of the session (`wz_round` with faces of its own) the plain way its filter
-    /// keeps rather than asking its caller for options. It is the one drop the session counts.
+    /// face: its caller is told, at once, and the put is answered once. It is the one drop the
+    /// session counts.
     fn assert_dropped_at_once(held: &HeldPut<(FilteredPut, bool)>) {
         let dropped = &held.dropped;
         assert_eq!(
@@ -1883,10 +1850,7 @@ mod stalled_link {
                 declared,
                 (
                     FilteredPut::Sent(Err(FanoutError::HeldConduit)),
-                    cfg!(any(
-                        wz_face_places,
-                        all(wz_round, feature = "listen", feature = "tx-probe")
-                    ))
+                    cfg!(wz_face_places)
                 ),
                 "a declared publisher's bare put is told"
             );
