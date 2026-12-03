@@ -567,4 +567,40 @@ mod tests {
         carried!(ExtBodyRules, "carries-ext-body-rules");
         carried!(OutboundKeyCanon, "carries-outbound-key-canon");
     }
+
+    /// A build of the pico ABI on the tokio engine (`fixed-by-engine-tokio`) allows each policy
+    /// that engine runs one way (its `engine_fixed` in deploy/wz-config.toml) that value alone and
+    /// defaults to it, whatever it carries and selects, so a statement of the other is refused;
+    /// any other build defaults to upstream's `off`. Turned red by a generated domain that reads
+    /// no engine (the leg that turns the feature on beside every carrier and the selection) or
+    /// that fixes the value without it (the default build).
+    #[test]
+    fn a_policy_the_tokio_engine_runs_one_way_is_that_value_alone_in_its_builds() {
+        use crate::policy_binding::PolicyField;
+        macro_rules! fixed {
+            ($policy:ident, $runs:ident, $other:ident) => {{
+                let policy = <$policy as PolicyValue>::POLICY;
+                if cfg!(feature = "fixed-by-engine-tokio") {
+                    assert_eq!($policy::DOMAIN.only(), Some($policy::$runs), "{policy}");
+                    assert_eq!($policy::DEFAULT, $policy::$runs, "{policy}");
+                    let mut opened = SessionPolicy::defaults();
+                    assert!(
+                        $policy::select_in(&mut opened, $policy::$other).is_err(),
+                        "{policy}: the other value is refused"
+                    );
+                } else {
+                    assert_eq!(
+                        $policy::DEFAULT,
+                        $policy::Off,
+                        "{policy}: upstream's default"
+                    );
+                }
+            }};
+        }
+        fixed!(TxProbe, On, Off);
+        fixed!(TxStreamOwed, On, Off);
+        fixed!(DialInFlight, On, Off);
+        fixed!(DialAddressReader, On, Off);
+        fixed!(QueryRepliesWithFinal, Off, On);
+    }
 }

@@ -75,12 +75,10 @@ typedef size_t (ZEXT_CALL *zext_pfn_callbacks_get_refused_t)(void);
  * required for the closure to be called; drop and context may be NULL.
  *
  * The call takes the event first and the context last, as zenoh-pico's
- * closures do (`vendor/zenoh-pico/include/zenoh-pico/api/primitives.h` @
- * `z_result_t z_closure_sample(z_owned_closure_sample_t *closure,`),
- * and the closure has zenoh-pico's owned, loaned and moved forms
- * (`vendor/zenoh-pico/include/zenoh-pico/api/types.h` @
- * `_Z_OWNED_TYPE_VALUE(_z_closure_sample_t, closure_sample)`). The event is
- * lent for the call only: a program that keeps any of it copies it.
+ * closures do (z_closure_sample), and the closure has the owned, loaned and
+ * moved forms zenoh-pico's closures have (z_owned_closure_sample_t,
+ * z_loaned_closure_sample_t, z_moved_closure_sample_t). The event is lent
+ * for the call only: a program that keeps any of it copies it.
  *
  * zext_closure_<event> answers Z_OK, or ZEXT_ERR_NULL for a NULL closure;
  * it does not call drop on failure. Every closure type is declared in every
@@ -411,12 +409,8 @@ typedef struct zext_moved_time_base_t {
  *
  * zext_loan(x) lends an owned handle x, zext_move(x) moves it, and
  * zext_drop(m) ends the moved handle m, choosing the door by the handle's
- * type, as zenoh-pico's z_loan / z_move / z_drop do
- * (`vendor/zenoh-pico/include/zenoh-pico/api/macros.h` @
- * `#define z_loan(x) _Generic((x),`): with C11 _Generic in C, and with
- * overloads in C++
- * (`vendor/zenoh-pico/include/zenoh-pico/api/macros.h` @
- * `inline const z_loaned_keyexpr_t* z_loan(const z_owned_keyexpr_t& x)`).
+ * type, as zenoh-pico's z_loan / z_move / z_drop do: with C11 _Generic in C,
+ * and with overloads in C++.
  * zext_loan_mut(x) lends the mutable form of an owned handle x, which the
  * doors that change a handle take (rule L1): the segment sender, the e2e
  * sender, the stream supervisor, the instance keyer and the message payload

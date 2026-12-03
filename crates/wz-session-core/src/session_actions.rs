@@ -4838,20 +4838,16 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// `class` matched against this session's `stats/filters`: `keyexpr` is the key expression
     /// the message addresses, asked only for a payload class of a session that holds a filter,
     /// and never while the metrics are held, since resolving an alias takes the mapping table.
+    // Its callers: the in-place walk's record count, a reply's lent send and a Push's sends.
     #[cfg(all(
         feature = "transport-stats",
         any(
             all(feature = "alloc", feature = "codec-frame"),
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token",
+            all(feature = "codec-response", feature = "storage-profile"),
+            all(
+                feature = "codec-push",
+                any(feature = "alloc", feature = "tx-probe", feature = "tx-lend-only")
+            ),
         )
     ))]
     pub(crate) fn stats_keys_of<K: AsRef<str>>(
@@ -6456,7 +6452,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// Name how each send of the caller's own on this session asks its link for room from now on,
     /// and answer the way named before. A session asks as [`RoomAsk::Waits`] until its owner names
     /// another. A send that names its own way ([`Self::try_send_network_message_qos`],
-    /// [`Self::probe_push_qos`], [`Self::spent_push_qos`]) asks as it names.
+    /// `probe_push_qos`, `spent_push_qos`) asks as it names.
     ///
     /// The way is the session's and not the calling thread's: an owner that names another than
     /// [`RoomAsk::Waits`] makes each send of the session under one lock of its own, and names the
@@ -7164,10 +7160,15 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// [`crate::session_actions::SessionLinkActions::cookie_valid`] has already
     /// accepted these bytes and a failure here would be this code disagreeing
     /// with itself.
+    // Called by `Self::admit_open_syn` alone, in the builds it compiles in.
     #[cfg(all(
         feature = "codec-open-body",
         feature = "session-unicast-accept",
-        feature = "accept-cookie"
+        feature = "accept-cookie",
+        any(
+            wz_frame_admission,
+            all(test, feature = "alloc", not(feature = "session-slot"))
+        )
     ))]
     pub(crate) fn restore_accept_state_from_cookie(&self) -> bool {
         let echoed = match self.fact_inbound_opensyn_cookie(|s| s.clone()) {
@@ -7410,7 +7411,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         feature = "transport-multilink",
         feature = "codec-open-body",
         feature = "session-unicast-accept",
-        feature = "accept-cookie"
+        feature = "accept-cookie",
+        any(
+            wz_frame_admission,
+            all(test, feature = "alloc", not(feature = "session-slot"))
+        )
     ))]
     fn restore_multilink_accept_state(&self, carried: &crate::accept_cookie::MultilinkAcceptState) {
         self.fact_multilink(|slot| {
@@ -10160,7 +10165,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// `link-admission` policy). A peer's `MaxLinks` before the link is up then reads as the link
     /// refused; on a link with none, a client's among them, it is any Close, as upstream's open
     /// takes one.
+    // Read by the admission of a frame walk alone (`drive::decide_admitted`).
     #[cfg(all(
+        wz_frame_admission,
         feature = "link-admission",
         target_has_atomic = "ptr",
         feature = "codec-close"
@@ -18411,6 +18418,7 @@ impl<R: SessionRuntime, T: TimeSource> crate::namespace::LentIngress for Namespa
             .admit_namespace(false, |ing| crate::namespace::LentIngress::keyed(ing, key))
     }
 
+    #[cfg(feature = "codec-declare")]
     fn declare(&mut self, declare: &mut wz_codecs::declare::DeclareView<'_>) -> bool {
         self.0.admit_namespace(false, |ing| {
             crate::namespace::LentIngress::declare(ing, declare)

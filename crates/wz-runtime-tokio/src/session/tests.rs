@@ -15,6 +15,16 @@ use crate::runtime_impl::TokioTime;
 use crate::test_fixtures::{recording_actions, recording_actions_with_params, RecordingLinkDriver};
 use portable_atomic::{AtomicUsize, Ordering};
 use wz_runtime_tokio_test_support::fixture_session_init_params;
+// The answer a queryable's responder sends: read by the tests that register a queryable, each of
+// which also needs one of the three features named beside it.
+#[cfg(all(
+    feature = "query-queryable",
+    any(
+        feature = "query-get",
+        feature = "transport-unicast",
+        feature = "codec-response-final"
+    )
+))]
 use wz_session_core::query_sink::AnswerParts;
 
 /// R283 test helper — enter the session-FSM `Established` state without

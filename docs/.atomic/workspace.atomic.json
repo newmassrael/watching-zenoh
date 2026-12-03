@@ -12592,6 +12592,72 @@
       "carry_forward_bullets": [
         "Vasan's library configuration was not reproduced locally."
       ]
+    },
+    "Round 4894": {
+      "decision_summary": "- A policy the tokio engine runs one way is that value alone on an engine-tokio build.\n- A document stating another value is refused at open, Z_ERR_CONFIG_INVALID_VALUE.",
+      "changes_bullets": [
+        "wz-config.toml [policy.engine_fixed] tokio: five policies with the engine's value.",
+        "session-core fixed-by-engine-tokio; the generated domain admits that value alone.",
+        "Conformance statements apply the engine's value on pico tokio.",
+        "Feature model and three out/ machines regenerated."
+      ],
+      "verification_bullets": [
+        "capi-pico engine_fixed 5 pass; capi-pico lib 743 pass.",
+        "session-core lib 2150 pass; its engine-fixed test passes with the leg feature.",
+        "conformance-build 16 pass; every pre-push gate: PASS."
+      ],
+      "impact_refs": [
+        "watching-zenoh/what-it-does",
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "tokio scout, local-subscriber/queryable and interest policies to the policy."
+      ]
+    },
+    "Round 4895": {
+      "decision_summary": "- The reds of hosted run 47129797247 are repaid at their causes, group by group.\n- C1cn takes six shards and C1bf its measured costs, by the rules ci.yml states.",
+      "changes_bullets": [
+        "runtime-tokio, app-frame, capi-coop: an import, benches and a split arm repaired.",
+        "session-core: datagram, Declare and frame-walk reads gated by their codecs.",
+        "Tests: verdict reader overlap on Windows, plane lock before the heap refuses.",
+        "nondefault-tests-gate claims the capi tests the census left unclaimed.",
+        "c1cn_census_weights and allfeat_clippy_costs from the run's measured times."
+      ],
+      "verification_bullets": [
+        "Every pre-push gate, census_shard_plan and allfeat_clippy_plan selftests: PASS.",
+        "Per crate clippy and check of the touched crates through bx: clean.",
+        "Leg tests of capi-port and capi-coop pass; nondefault_feature_legs PASS."
+      ],
+      "impact_refs": [
+        "watching-zenoh/what-it-does",
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "macOS: other refused-heap tests may meet the lazily boxed mutex; untested.",
+        "C1cn and C1bf shard balance is judged by the next hosted run.",
+        "wz-capi-coop's census legs near the point no shard count helps."
+      ]
+    },
+    "Round 4896": {
+      "decision_summary": "- A shipped file names no internal name, source path or renamed header; the core refuses it.\n- A consumer of a built package reads its library names from the manifest.",
+      "changes_bullets": [
+        "pico_upstream_programs: packaged_library reads names and the ABI major.",
+        "zext headers cite zenoh-pico's public API; source citations moved to the conventions.",
+        "The packager renames the umbrella header in shipped prose and in the notices.",
+        "shipped_names text rules; the packager checks include/ and config/ with them."
+      ],
+      "verification_bullets": [
+        "pico_windows_package, pico_upstream_programs and shipped_names selftests: OK.",
+        "ABI gate PASS revision 13; drop-in header gate and every pre-push gate: PASS.",
+        "The delivery gate's names check over the shipped headers: 0 findings."
+      ],
+      "impact_refs": [
+        "watching-zenoh/what-it-does",
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "A Windows package build at the landed SHA confirms the renamed stage."
+      ]
     }
   },
   "inventory_entries": {

@@ -195,9 +195,14 @@ on a finding.
   symbols are named by file name, not by the build machine's path), and every crate of it is
   compiled with the ship rule of `build_normalization.py`: each source file of the library's graph
   maps to one neutral name, so no path of the build host, no crate and no file name is in a
-  shipped file. Each shipped file (every DLL and import library, and the headers) is held to
-  `shipped_names.py`, and one that holds a path of the build or an internal name refuses the
-  package. Whether two builds give the same bytes is not measured here.
+  shipped file. Each shipped file (every DLL and import library, the headers and the
+  configuration documents) is held to `shipped_names.py`, and one that holds a path of the build
+  or an internal name refuses the package. The headers and the configuration documents are read as
+  text too (`shipped_text_findings`): a name of the core in their prose, a directory of the source
+  tree, and wz's header by its default name in a package that ships it under another, refuse it.
+  wz's headers are written in wz's default names and shipped in the package's (`copy_text_named`),
+  so a header names wz's header by the name the package gives it. Whether two builds give the same
+  bytes is not measured here.
 * The notices are derived, never listed: the packages are the normal-dependency graph of the build
   (`cargo tree` with the profile's features for the target, procedural macros apart), each joined
   with its manifest (`cargo metadata`) for its licence expression, source, and the licence, copyright
@@ -530,6 +535,9 @@ FIXED_FILES = (
     ("config/message-catalog.schema.json", ROOT / "deploy" / "message-catalog.schema.json"),
     ("config/config.schema.json", ROOT / "deploy" / "wz-config.schema.json"),
 )
+# The directories of the files a program or a tool reads besides the binaries: the headers and the
+# configuration documents, read as text by `shipped_text_findings`.
+SHIPPED_TEXT_DIRS = ("include", "config")
 # The usage notes, rendered with the package's names (`named_text`), and wz's own header, copied
 # under the name the package gives it.
 README = PACKAGE_DOCS / "README.md"
@@ -979,10 +987,12 @@ def notice_table(rows: list[dict]) -> list[str]:
 
 def render_notices(built_as: str, target: str, linked: list[dict], compile_time: list[dict], rust: dict,
                    pico: dict, libraries: tuple[str, ...] = (LIBRARY,),
-                   crates: tuple[str, ...] = (CRATE,), major: int | None = None) -> str:
+                   crates: tuple[str, ...] = (CRATE,), major: int | None = None,
+                   ext_header: str = DEFAULT_EXT_HEADER) -> str:
     """THIRD-PARTY-NOTICES.md: what the libraries link and the texts that cover it, `built_as` the
     build whose features the graph is read with, in words (`resolve_build`'s `said`), each DLL
-    named as it ships (`dll_file` of `major`)."""
+    named as it ships (`dll_file` of `major`) and wz's header by the name `ext_header` it ships
+    under."""
     textless = [row for row in linked if not row["texts"]]
     one = len(libraries) == 1
     named = " and ".join(f"`release/bin/{dll_file(lib, major)}` and `debug/bin/{dll_file(lib, major)}`"
@@ -1029,7 +1039,8 @@ def render_notices(built_as: str, target: str, linked: list[dict], compile_time:
         "",
         "## The zenoh-pico headers",
         "",
-        "The headers under `include/`, except `include/zext.h`, `include/zext_spi.h` and `include/zext/`, are",
+        f"The headers under `include/`, except `include/{ext_header}`, `include/{SPI_HEADER.name}` and "
+        f"`include/{EXT_DIR.name}/`, are",
         "zenoh-pico's",
         f"(version {pico['version']}, commit {pico['commit']}), under Apache-2.0 OR EPL-2.0:",
         f"`{pico['dir']}/LICENSE` and `{pico['dir']}/NOTICE.md`. `include/zenoh-pico/config.h` is",
@@ -2012,6 +2023,36 @@ def copy_named(src: pathlib.Path, dst: pathlib.Path, header: str) -> None:
     dst.write_text(with_ext_header(src.read_text(encoding="utf-8"), header), encoding="utf-8", newline="")
 
 
+def copy_text_named(src: pathlib.Path, dst: pathlib.Path, naming: Naming) -> None:
+    """Copy a text of wz's own the package ships as a program reads it (a header), written in wz's
+    default names, with the package's names in it (`named_text`), so it names no file the package
+    does not carry; byte for byte under the default names."""
+    if (naming.library, naming.ext_header) == (LIBRARY, DEFAULT_EXT_HEADER):
+        copy(src, dst)
+        return
+    if not src.is_file():
+        raise Refusal(f"{src.name} is missing")
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    dst.write_text(named_text(src.read_text(encoding="utf-8"), naming), encoding="utf-8", newline="")
+
+
+def shipped_text_findings(stage: pathlib.Path, rule: shipped_names.Rule, naming: Naming) -> list[str]:
+    """What the headers and the configuration documents of the package staged in `stage`
+    (`SHIPPED_TEXT_DIRS`) hold that a shipped file must not: `rule`'s findings, which every
+    shipped file is held to, and, read as text (`shipped_names.text_findings`), a name of the core
+    in prose, a directory of the source tree, and wz's header by its default name when the package
+    ships it under another. The library's names and the header's name the package gives are its
+    own."""
+    absent = () if naming.ext_header == DEFAULT_EXT_HEADER else (DEFAULT_EXT_HEADER,)
+    own = tuple(rule.own) + (naming.library, naming.ext_header)
+    out: list[str] = []
+    for directory in SHIPPED_TEXT_DIRS:
+        if (stage / directory).is_dir():
+            out += shipped_names.path_findings(stage / directory, rule, stage)
+            out += shipped_names.text_path_findings(stage / directory, stage, own, absent)
+    return out
+
+
 def rust_notice(stage: pathlib.Path, release: str) -> dict:
     sysroot = pathlib.Path(run(["rustc", "--print", "sysroot"], CRATES).strip())
     docs = sysroot / "share" / "doc" / "rust"
@@ -2223,13 +2264,16 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
     for src in sorted(p for p in include.rglob("*") if p.is_file()):
         copy(src, stage / "include" / src.relative_to(include))
     (stage / "include" / "zenoh-pico" / "config.h").write_text(header, encoding="utf-8", newline="\n")
-    copy(EXT_HEADER, stage / "include" / naming.ext_header)
-    copy(SPI_HEADER, stage / "include" / SPI_HEADER.name)
+    copy_text_named(EXT_HEADER, stage / "include" / naming.ext_header, naming)
+    copy_text_named(SPI_HEADER, stage / "include" / SPI_HEADER.name, naming)
     for src in sorted(EXT_DIR.glob("*.h")):
-        copy(src, stage / "include" / EXT_DIR.name / src.name)
-    found = shipped_names.path_findings(stage / "include", ship_check, stage)
+        copy_text_named(src, stage / "include" / EXT_DIR.name / src.name, naming)
+    for rel, src in FIXED_FILES:
+        copy(src, stage / rel)
+    found = shipped_text_findings(stage, ship_check, naming)
     if found:
-        raise Refusal("the headers hold what a shipped file must not: " + "; ".join(found))
+        raise Refusal("the headers and the configuration documents hold what a shipped file must not: "
+                      + "; ".join(found))
 
     lib_args = library_args(features, dependency)
     try:
@@ -2304,8 +2348,6 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
             CRATES, build_env)
         packaged(reported_link(report, EXT_LIBRARY, f"{where} build"), EXT_LIBRARY, where)
 
-    for rel, src in FIXED_FILES:
-        copy(src, stage / rel)
     (stage / "README.md").write_text(named_text(arm_text(README.read_text(encoding="utf-8"), multi), naming),
                                      encoding="utf-8", newline="\n")
     for src in package_examples(multi):
@@ -2336,7 +2378,7 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
     pico = pico_notice(stage)
     (stage / "THIRD-PARTY-NOTICES.md").write_text(
         render_notices(plan["said"], target, linked, compile_time, rust, pico, libraries,
-                       tuple(crate_name for crate_name, _ in graphs), major),
+                       tuple(crate_name for crate_name, _ in graphs), major, naming.ext_header),
         encoding="utf-8", newline="\n")
 
     tree_clean = git("status", "--porcelain", "--untracked-files=no") == ""
@@ -3229,6 +3271,12 @@ def selftest() -> int:
                "`licenses/dual-1.2.3/LICENSE-MIT` |" in notices)
         expect("the notices name the target the graph was read for",
                "for `i686-pc-windows-msvc` (`cargo tree`)" in notices)
+        expect("the notices name wz's header by the name the package ships it under",
+               "except `include/zext.h`, `include/zext_spi.h` and `include/zext/`, are" in notices
+               and "except `include/pinned_ext.h`, `include/zext_spi.h`" in render_notices(
+                   "p", "i686-pc-windows-msvc", rows, [],
+                   {"release": "rustc 1.0.0", "dir": "licenses/rust-std-1.0.0", "notice": "COPYRIGHT-library.html"},
+                   {"version": "1.0", "commit": "abc", "dir": "licenses/zenoh-pico"}, ext_header="pinned_ext.h"))
         expect("a package with no text is listed under its own heading",
                "## Linked packages that ship no licence text (1)" in notices and "- bare 3.0.0: MIT" in notices)
         expect("the same rows give the same notices",
@@ -3404,6 +3452,43 @@ def selftest() -> int:
            named_text('`wz_capi_pico.dll` and `wz_capi_pico_ext.dll`, include/zext.h, #include "zext.h"', renamed)
            == '`pinned_pico.dll` and `wz_capi_pico_ext.dll`, include/pinned_ext.h, #include "pinned_ext.h"'
            and named_text("`wz_capi_pico.dll`, zext.h", Naming()) == "`wz_capi_pico.dll`, zext.h")
+    with tempfile.TemporaryDirectory() as tmp:
+        src = pathlib.Path(tmp) / "src" / "h.h"
+        src.parent.mkdir()
+        src.write_text('/* Part of zext.h; wz_capi_pico.dll */\n#include "zext/api.h"\n', encoding="utf-8")
+        kept, named = pathlib.Path(tmp) / "kept" / "h.h", pathlib.Path(tmp) / "named" / "h.h"
+        copy_text_named(src, kept, Naming())
+        copy_text_named(src, named, renamed)
+        expect("wz's headers ship byte for byte under the default names, and in the package's names under "
+               "its own, their includes of the zext/ headers kept",
+               kept.read_bytes() == src.read_bytes()
+               and named.read_text(encoding="utf-8")
+               == '/* Part of pinned_ext.h; pinned_pico.dll */\n#include "zext/api.h"\n')
+        stage = pathlib.Path(tmp) / "stage"
+        (stage / "include" / "zext").mkdir(parents=True)
+        (stage / "config").mkdir()
+        (stage / "include" / "pinned_ext.h").write_text("/* under WZ_FEATURE_* */\n", encoding="utf-8")
+        (stage / "include" / "zext" / "a.h").write_text("/* Part of pinned_ext.h. */\n", encoding="utf-8")
+        (stage / "config" / "s.json").write_text(
+            '{"$comment": "The keywords prefixed `x-wz-` are rules.", "x-wz-range": [0, 1]}\n', encoding="utf-8")
+        own_rule = shipped_names.Rule(own=("pinned_pico",))
+        expect("a package's headers and configuration documents in its own names hold nothing a shipped "
+               "file must not", shipped_text_findings(stage, own_rule, renamed) == [])
+        (stage / "include" / "zext" / "b.h").write_text(
+            " * Part of zext.h, with what wz adds\n * (`vendor/zenoh-pico/CMakeLists.txt` @\n", encoding="utf-8")
+        (stage / "config" / "t.json").write_text('{"$comment": "The `x-wz-*` keywords"}\n', encoding="utf-8")
+        found = [finding.split(": ")[:2] for finding in shipped_text_findings(stage, own_rule, renamed)]
+        expect(f"wz's header by its default name in a renamed package, the core's name in prose and a source "
+               f"directory, in a header or a configuration document, are findings ({found})",
+               found == [["include/zext/b.h", shipped_names.CORE_NAME_KIND],
+                         ["include/zext/b.h", shipped_names.ABSENT_KIND],
+                         ["include/zext/b.h", shipped_names.SOURCE_DIRECTORY_KIND],
+                         ["config/t.json", shipped_names.CORE_NAME_KIND]])
+        default = pathlib.Path(tmp) / "default"
+        (default / "include").mkdir(parents=True)
+        (default / "include" / "zext.h").write_text("/* zext.h, the library wz_capi_pico */\n", encoding="utf-8")
+        expect("a package of the default names ships wz's header and library by those names",
+               shipped_text_findings(default, shipped_names.Rule(own=(LIBRARY,)), Naming()) == [])
     arm_notes = "a\n<!-- arm: multi-threaded -->\nm\n<!-- arm: end -->\nb\n<!-- arm: single-threaded -->\ns\n<!-- arm: end -->\n"
     expect("the notes of a package keep its arm's passages, without their markers, and drop the other's",
            arm_text(arm_notes, True) == "a\nm\nb\n" and arm_text(arm_notes, False) == "a\nb\ns\n"

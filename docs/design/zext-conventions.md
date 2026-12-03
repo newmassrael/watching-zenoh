@@ -396,8 +396,11 @@ macros compiles in every build. A new handle is added to `zext/handles.h` in
 four places: its tags and doors declared again by tag, its forwarders, the
 C11 lists and the C++ overloads.
 
-**Precedent.** zenoh-pico's `z_loan` / `z_move` / `z_drop` (its
-`api/macros.h`).
+**Precedent.** zenoh-pico's `z_loan` / `z_move` / `z_drop`, with `_Generic`
+in C (`vendor/zenoh-pico/include/zenoh-pico/api/macros.h` @
+`#define z_loan(x) _Generic((x),`) and overloads in C++
+(`vendor/zenoh-pico/include/zenoh-pico/api/macros.h` @
+`inline const z_loaned_keyexpr_t* z_loan(const z_owned_keyexpr_t& x)`).
 
 ### L4. Drop, release, advance
 
@@ -463,8 +466,13 @@ mixes the two orders.
 which a bare pointer pair cannot. One order per kind lets a reader see which
 kind it is.
 
-**Precedent.** zenoh-pico's `z_closure_sample(&c, call, drop, ctx)`; COM
-vtables and Linux `file_operations` (the object first).
+**Precedent.** zenoh-pico's `z_closure_sample(&c, call, drop, ctx)`
+(`vendor/zenoh-pico/include/zenoh-pico/api/primitives.h` @
+`z_result_t z_closure_sample(z_owned_closure_sample_t *closure,`), whose
+closure has the owned, loaned and moved forms
+(`vendor/zenoh-pico/include/zenoh-pico/api/types.h` @
+`_Z_OWNED_TYPE_VALUE(_z_closure_sample_t, closure_sample)`); COM vtables and
+Linux `file_operations` (the object first).
 
 ### C2. One time abstraction
 
@@ -714,7 +722,10 @@ convention keeps an x86 program built with `/Gz` from calling the library
 wrongly.
 
 **Precedent.** Vulkan's `VKAPI_ATTR` / `VKAPI_CALL`; Win32's `WINAPI`;
-zlib's `ZEXPORT`.
+zlib's `ZEXPORT`. zenoh-pico marks none of its functions: its Windows DLL
+exports every symbol of its build
+(`vendor/zenoh-pico/CMakeLists.txt` @ `set(CMAKE_WINDOWS_EXPORT_ALL_SYMBOLS ON)`),
+and a program reaches them through the linker's stubs.
 
 ### G1. Every function is in the gate's population
 

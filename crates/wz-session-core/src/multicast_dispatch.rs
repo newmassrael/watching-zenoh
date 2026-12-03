@@ -341,7 +341,7 @@ pub struct JoinBaseline {
     pub lease_ms: u64,
     /// The announcer's node role, from the JOIN's whatami wire field: one the
     /// protocol defines, as the judge refuses a Join of any other
-    /// ([`crate::multicast_join::judge_join`]). Stored per slot, where the member view
+    /// (`crate::multicast_join::judge_join`). Stored per slot, where the member view
     /// ([`MulticastDispatcher::members`]) reports it and the Designated-Router
     /// election (`router_member_zids`, §5.21 I3b) filters on it.
     ///

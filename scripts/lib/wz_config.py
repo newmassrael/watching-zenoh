@@ -2227,7 +2227,7 @@ POLICY_KINDS = ("bool", "choice")
 POLICY_ID_RE = re.compile(r"[a-z][a-z0-9]*(-[a-z0-9]+)*")
 POLICY_KEYS = {"id", "kind", "kconfig", "choices", "default", "upstream", "since", "help",
                "scope", "binding", "mutability", "boundary", "wire", "wire_codes", "capability",
-               "pico_default"}
+               "pico_default", "engine_fixed"}
 
 
 def policy_binding_problems(pid: str, pol: dict) -> list[str]:
@@ -2304,6 +2304,15 @@ POLICY_RUN_TIME_SELECTION = "WZ_POLICY_RUN_TIME_SELECTION"
 # generated domain of the policy reads it, so a build without the code allows upstream's value
 # alone; a feature of its own, because the capability's code is the ABI's, not the session core's.
 CARRIER_FEATURE_PREFIX = "carries-"
+# The engines that run a policy's behaviour one way whatever is stated, each with the ABI whose
+# sessions it runs so and that ABI's feature that selects it. A bool policy states the value such
+# an engine runs (`engine_fixed`, a table of engine to value), and a build of that ABI on that
+# engine allows that value alone, so a statement of the other is refused rather than run as
+# something the engine does not do. The session core reads it through `fixed-by-engine-<engine>`,
+# which the selecting feature forwards. The zenoh-c ABI on the same engine carries none of the
+# capabilities these policies turn on, and its sessions read none of them.
+ENGINE_FIXED_SELECTORS = {"tokio": ("pico", "engine-tokio")}
+ENGINE_FIXED_FEATURE_PREFIX = "fixed-by-engine-"
 # The key of a policy that states an original's own value where it is not the policy's `default`:
 # a policy read by more than one ABI defaults to one original's behaviour, and the other original's
 # own build (its defconfig, its statement) has its own.
@@ -2315,6 +2324,20 @@ def carrier_feature(pol: dict) -> str | None:
     for a policy no capability carries."""
     cid = pol.get("capability")
     return f"{CARRIER_FEATURE_PREFIX}{cid}" if cid is not None else None
+
+
+def engine_fixed_feature(engine: str) -> str:
+    """The `wz-session-core` feature a build has when its sessions run on `engine`."""
+    return f"{ENGINE_FIXED_FEATURE_PREFIX}{engine}"
+
+
+def engine_fixed_value(pol: dict, abi: str, engine: str) -> str | None:
+    """The value a build of `abi` on `engine` runs `pol` at whatever is stated, or None where it
+    follows the policy (`ENGINE_FIXED_SELECTORS`)."""
+    selector = ENGINE_FIXED_SELECTORS.get(engine)
+    if selector is None or selector[0] != abi:
+        return None
+    return (pol.get("engine_fixed") or {}).get(engine)
 
 
 def original_policy_default(pol: dict, original: str) -> str:
@@ -2481,6 +2504,7 @@ def validate_policies(policies: list[dict], catalog_version: int) -> list[str]:
                     out.append(f"policy `{pid}`: default {pol.get('default')!r} is not one of "
                                f"its choices")
                 out += wire_code_problems(pid, pol, choices)
+        out += engine_fixed_problems(pid, pol)
         if not isinstance(pol.get("upstream"), str) or not pol["upstream"].strip():
             out.append(f"policy `{pid}`: it does not say what upstream does; a behaviour that "
                        "departs from no upstream behaviour is a capability or a defect, not a policy")
@@ -2516,6 +2540,28 @@ def wire_code_problems(pid: str, pol: dict, choices: list) -> list[str]:
     if len(set(values)) != len(values):
         return [f"{where}: two of its choices have the same wire code"]
     return []
+
+
+def engine_fixed_problems(pid: str, pol: dict) -> list[str]:
+    """What is wrong with a policy's `engine_fixed`: a table of engine (`ENGINE_FIXED_SELECTORS`)
+    to the value that engine runs whatever is stated. Only a bool policy has one: its value is the
+    behaviour's being on or off in the engine's code, which a choice has no single word for."""
+    if "engine_fixed" not in pol:
+        return []
+    where = f"policy `{pid}`"
+    fixed = pol["engine_fixed"]
+    if pol.get("kind") != "bool":
+        return [f"{where}: `engine_fixed` is stated only by a bool policy"]
+    if not isinstance(fixed, dict) or not fixed:
+        return [f"{where}: `engine_fixed` is a table of an engine to the value it runs"]
+    out: list[str] = []
+    for engine, value in sorted(fixed.items()):
+        if engine not in ENGINE_FIXED_SELECTORS:
+            out.append(f"{where}: `engine_fixed` names {engine!r}, which is no engine "
+                       f"({', '.join(sorted(ENGINE_FIXED_SELECTORS))})")
+        elif value not in ("off", "on"):
+            out.append(f"{where}: the {engine} engine's value {value!r} is neither `off` nor `on`")
+    return out
 
 
 PROFILE_KEYS = {"id", "help", "policies"}
@@ -4306,6 +4352,20 @@ def emit_rust_conformance_items(decl: dict) -> str:
         out += ["pub const CARRIED: &[(&str, &str)] = &["] + rust_tuple_rows(carried) + ["];"]
     else:
         out.append("pub const CARRIED: &[(&str, &str)] = &[];")
+    fixed = [[rust_word(pol["kconfig"]), rust_word(ENGINE_FIXED_SELECTORS[engine][0]),
+              rust_word(engine), rust_word(value)]
+             for pol in decl["policies"]
+             for engine, value in sorted((pol.get("engine_fixed") or {}).items())]
+    out += [
+        "",
+        "/// Each policy an engine runs one way whatever is stated: its environment name, the ABI and",
+        "/// the engine, and that value. A build of that ABI on that engine states the value, and",
+        "/// refuses another.",
+    ]
+    if fixed:
+        out += ["pub const ENGINE_FIXED: &[(&str, &str, &str, &str)] = &["] + rust_tuple_rows(fixed) + ["];"]
+    else:
+        out.append("pub const ENGINE_FIXED: &[(&str, &str, &str, &str)] = &[];")
     return "\n".join(out) + "\n"
 
 
@@ -4369,9 +4429,13 @@ def statement_vectors(decl: dict) -> list[dict]:
                                           if abi in decl["caps"][cid]["abis"]]
 
     every = sorted({name for abi in ABIS for name in names(abi)})
-    defaults = {**{lim["kconfig"]: str(lim["default"]) for lim in decl["limits"]},
-                **{pol["kconfig"]: pol["default"] for pol in decl["policies"]}}
     for abi in ABIS:
+        # The value each policy runs at in this build when nothing is stated: its engine's where
+        # the engine runs it one way (`engine_fixed`), else upstream's.
+        engine = statement_engine(abi, set())
+        defaults = {**{lim["kconfig"]: str(lim["default"]) for lim in decl["limits"]},
+                    **{pol["kconfig"]: engine_fixed_value(pol, abi, engine) or pol["default"]
+                       for pol in decl["policies"]}}
         add("nothing stated", abi, [], {})
         add("every name of the ABI on", abi, names(abi), {})
         add("every name of every ABI on", abi, every, {})
@@ -4395,10 +4459,31 @@ def statement_vectors(decl: dict) -> list[dict]:
     add(f"{first['id']} at the largest value read", "pico", [], {first["kconfig"]: str((1 << 64) - 1)})
     turn = 0
     for pol in decl["policies"]:
+        fixed = sorted((pol.get("engine_fixed") or {}).items())
+        # An engine that runs the policy one way states that value and refuses the other; the
+        # other values are read on the cooperative engine, which follows the policy.
+        # A statement of the engine's own value is the build that states nothing, whose digest it
+        # has (`every limit and policy stated at its default` states it).
+        for engine, runs in fixed:
+            on_abi, selector = ENGINE_FIXED_SELECTORS[engine]
+            for value in policy_values(pol):
+                if value != runs:
+                    refuse(f"{pol['id']} {value} on the {engine} engine", on_abi, [selector],
+                           {pol["kconfig"]: value}, f"the {engine} engine runs policy")
         for value in policy_values(pol):
             if value == pol["default"]:
                 continue
             cid = pol.get("capability")
+            if fixed:
+                coop = [STATEMENT_COOP_FEATURES[0]]
+                if cid is None:
+                    add(f"{pol['id']} {value} on the cooperative engine", "pico", coop,
+                        {pol["kconfig"]: value})
+                    continue
+                add(f"{pol['id']} {value} with {cid}", "pico", [cid] + coop, {pol["kconfig"]: value})
+                refuse(f"{pol['id']} {value} without {cid}", "pico", coop, {pol["kconfig"]: value},
+                       f"turns on what capability {cid} carries")
+                continue
             if cid is None:
                 add(f"{pol['id']} {value}", ABIS[turn % len(ABIS)], [], {pol["kconfig"]: value})
                 turn += 1
@@ -4422,11 +4507,15 @@ def statement_vectors(decl: dict) -> list[dict]:
                     else:
                         value = next(draw) % (1 << 32)
                     env[lim["kconfig"]] = str(value)
+            engine = statement_engine(abi, set(features))
             for pol in decl["policies"]:
                 if next(draw) % 2:
                     values = policy_values(pol)
                     cid = pol.get("capability")
-                    if cid is not None and cid not in features:
+                    runs = engine_fixed_value(pol, abi, engine)
+                    if runs is not None:
+                        values = [runs]
+                    elif cid is not None and cid not in features:
                         values = values[:1]
                     env[pol["kconfig"]] = values[next(draw) % len(values)]
             add(f"random {n}", abi, features, env)
@@ -5052,12 +5141,29 @@ def policy_value_rust(pol: dict) -> list[str]:
             "        DEFAULTS_ONLY,"]
     if carrier is not None:
         out.append(f"        cfg!(feature = {rust_word(carrier)}),")
-    out += ["    );",
-            "    const DEFAULT: Self = match Self::stated() {",
-            f"        {stated_arm}",
-            f"        None => Self::{camel(upstream)},",
-            "    };",
-            f"    const SCOPE: Scope = Scope::{camel(pol['scope'])};",
+    # An engine that runs the behaviour one way whatever is stated (`engine_fixed`): its builds
+    # allow that value alone and default to it, and refuse a statement of the other.
+    fixed = sorted((pol.get("engine_fixed") or {}).items())
+    if fixed:
+        out.append("    )")
+        out += [f"    .engine_fixed(cfg!(feature = {rust_word(engine_fixed_feature(engine))}), "
+                f"Self::{camel(value)} {index})" for engine, value in fixed]
+        out[-1] += ";"
+        out.append(f"    const DEFAULT: Self = match option_env!({rust_word(pol['kconfig'])}) {{")
+        out += [f"        None if cfg!(feature = {rust_word(engine_fixed_feature(engine))}) => "
+                f"Self::{camel(value)}," for engine, value in fixed]
+        out += ["        _ => match Self::stated() {",
+                f"            {stated_arm}",
+                f"            None => Self::{camel(upstream)},",
+                "        },",
+                "    };"]
+    else:
+        out += ["    );",
+                "    const DEFAULT: Self = match Self::stated() {",
+                f"        {stated_arm}",
+                f"        None => Self::{camel(upstream)},",
+                "    };"]
+    out += [f"    const SCOPE: Scope = Scope::{camel(pol['scope'])};",
             f"    const BINDING: Binding = Binding::{camel(pol['binding'])};",
             f"    const MUTABILITY: Mutability = Mutability::{camel(pol['mutability'])};",
             f"    const WIRE: Wire = Wire::{camel(pol['wire'])};"]
@@ -5084,7 +5190,21 @@ def policy_value_rust(pol: dict) -> list[str]:
                 "}",
                 ""]
     return (out + rust_stated_assert(pol) + [""] + rust_default_assert(name, pol["id"], index)
-            + policy_field_rust(pol))
+            + rust_engine_fixed_asserts(pol) + policy_field_rust(pol))
+
+
+def rust_engine_fixed_asserts(pol: dict) -> list[str]:
+    """The constants that refuse a build of an engine that runs `pol` one way (`engine_fixed`)
+    whose `WZ_POLICY_<NAME>` states the other: each preceded by a blank line."""
+    name = camel(pol["id"])
+    out: list[str] = []
+    for engine, value in sorted((pol.get("engine_fixed") or {}).items()):
+        held = f"{name}::DEFAULT.is_on()" if value == "on" else f"!{name}::DEFAULT.is_on()"
+        out += ["", "const _: () = assert!(",
+                f"    !cfg!(feature = {rust_word(engine_fixed_feature(engine))}) || {held},",
+                f'    "{pol["kconfig"]} states a value the {engine} engine does not run"',
+                ");"]
+    return out
 
 
 def rust_value_index(pol: dict) -> str:
@@ -5523,6 +5643,33 @@ def check_policy_carriers(decl: dict, core_feats: dict, abi_feats: dict[str, dic
     return out
 
 
+def check_engine_fixed_features(decl: dict, core_feats: dict,
+                                abi_feats: dict[str, dict]) -> list[str]:
+    """The features that say a build runs its sessions on an engine that runs a policy one way
+    (`engine_fixed`), against the manifests: `core_feats`, the session core's `[features]`, and
+    `abi_feats`, each ABI crate's by its ABI. The generated domain reads `engine_fixed_feature`,
+    so the session core has it and the feature of the ABI that selects the engine
+    (`ENGINE_FIXED_SELECTORS`) forwards it, in every build of that ABI on that engine; a feature
+    no policy names would fix nothing and is refused as dead."""
+    crate = LIMIT_SNAPSHOTS_MANIFEST.relative_to(ROOT)
+    named = sorted({engine for pol in decl["policies"] for engine in (pol.get("engine_fixed") or {})})
+    out: list[str] = []
+    for engine in named:
+        feature = engine_fixed_feature(engine)
+        if feature not in core_feats:
+            out.append(f"the {engine} engine runs a policy one way, and `{feature}` is no feature "
+                       f"of {crate}")
+        abi, selector = ENGINE_FIXED_SELECTORS[engine]
+        if f"wz-session-core/{feature}" not in abi_feats.get(abi, {}).get(selector, []):
+            out.append(f"{abi}: `{selector}` does not forward wz-session-core/{feature}, so its "
+                       f"builds would allow what the {engine} engine does not run")
+    for feature in sorted(core_feats):
+        if (feature.startswith(ENGINE_FIXED_FEATURE_PREFIX)
+                and feature[len(ENGINE_FIXED_FEATURE_PREFIX):] not in named):
+            out.append(f"{crate}: `{feature}` names an engine no policy states a value of")
+    return out
+
+
 def check_limit_reader_features(decl: dict, feats: dict) -> list[str]:
     """Each capability a limit is read by (`read_by`) against `feats`, the `[features]` of the crate
     the limit snapshots are generated into: the generated `READ_FROM_SNAPSHOT` reads the
@@ -5904,7 +6051,8 @@ def env_statement(decl: dict, abi: str, features: list[str], env: dict[str, str]
     `wz-conformance-build` states from inside the build script, and it refuses what that refuses:
     a limit that is not decimal digits or exceeds 64 bits and a policy value outside its choices;
     and, as the session core's build refuses it, a value other than upstream's of a policy whose
-    capability the build does not have.
+    capability the build does not have, and a value other than the one the build's engine runs a
+    policy at whatever is stated (`engine_fixed`), which is also the value it states unstated.
     It also refuses a name the declaration does not read. Both sides would ignore such a name, so
     a case built to state it would state nothing."""
     limits = {lim["kconfig"]: lim for lim in decl["limits"]}
@@ -5912,12 +6060,19 @@ def env_statement(decl: dict, abi: str, features: list[str], env: dict[str, str]
     unknown = sorted(set(env) - limits.keys() - policies.keys())
     if unknown:
         raise ValueError(f"{', '.join(unknown)}: not a limit or policy the declaration reads")
+    engine = statement_engine(abi, set(features))
     for name, text in env.items():
         if name in limits and not (text.isascii() and text.isdigit() and int(text) < 1 << 64):
             raise ValueError(f"a WZ_LIMIT_* value is not a 64-bit decimal number ({name}={text})")
         if name in policies and text not in policy_values(policies[name]):
             raise ValueError(f"a WZ_POLICY_* value is not one of its policy's choices ({name}={text}; "
                              f"{policy_values(policies[name])})")
+        fixed = engine_fixed_value(policies[name], abi, engine) if name in policies else None
+        if fixed is not None:
+            if text != fixed:
+                raise ValueError(f"{name}={text}: the {engine} engine runs policy "
+                                 f"{policies[name]['id']} {fixed} whatever is stated")
+            continue
         carried = policies.get(name, {}).get("capability")
         if carried is not None and carried not in features and text != policy_values(policies[name])[0]:
             raise ValueError(f"{name}={text} turns on what capability {carried} carries, which the "
@@ -5925,7 +6080,8 @@ def env_statement(decl: dict, abi: str, features: list[str], env: dict[str, str]
     return conformance_statement(
         decl, abi, features,
         {lim["id"]: int(env.get(lim["kconfig"], lim["default"])) for lim in decl["limits"]},
-        {pol["id"]: env.get(pol["kconfig"], pol["default"]) for pol in decl["policies"]},
+        {pol["id"]: env.get(pol["kconfig"], engine_fixed_value(pol, abi, engine) or pol["default"])
+         for pol in decl["policies"]},
         derived_from)
 
 
@@ -6203,6 +6359,8 @@ def cmd_check() -> int:
         findings += check_policy_carriers(
             decl, core_feats,
             {abi: manifest_features(path) for abi, path in MANIFESTS.items() if abi != "core"})
+        findings += check_engine_fixed_features(
+            decl, core_feats, {abi: manifest_features(path) for abi, path in MANIFESTS.items()})
     except (KeyError, OSError) as exc:
         findings.append(f"{LIMIT_SNAPSHOTS_MANIFEST.relative_to(ROOT)}: {exc}")
     # The platform rows against the compiler that builds for them. A compiler that is absent is a
@@ -7192,13 +7350,20 @@ def cmd_selftest() -> int:
            "without it a refused vector",
            all("digest" in vector_cases[f"{pol['id']} on with {pol['capability']}"]
                and vector_cases[f"{pol['id']} on with {pol['capability']}"]["features"]
-               == [pol["capability"]]
+               == [pol["capability"]] + ([STATEMENT_COOP_FEATURES[0]] if "engine_fixed" in pol else [])
                and vector_cases[f"{pol['id']} on without {pol['capability']}"].get("refused")
                for pol in carried_pols))
-    expect("no stated vector turns a carried policy on without its capability",
+    expect("no stated vector turns a carried policy on without its capability, but on an engine "
+           "that runs it whatever is stated",
            not any(v["env"].get(pol["kconfig"], pol["default"]) != policy_values(pol)[0]
                    and pol["capability"] not in v["features"]
-                   for v in vectors if not v.get("refused") for pol in carried_pols))
+                   and engine_fixed_value(pol, v["abi"],
+                                          statement_engine(v["abi"], set(v["features"]))) is None
+                   for v in vectors if not v.get("refused") for pol in carried_pols)
+           and all(vector_cases[f"{pol['id']} {value} on the {engine} engine"].get("refused")
+                   for pol in carried_pols
+                   for engine, runs in (pol.get("engine_fixed") or {}).items()
+                   for value in policy_values(pol) if value != runs))
     vectors = [v for v in vectors if not v.get("refused")]
     by_case = {(v["abi"], v["case"]): v["digest"] for v in vectors}
     twins = [(abi, case, twin) for (abi, case) in by_case for c, twin in same_as.items()
@@ -7522,6 +7687,66 @@ Close early.
            _refuses_env_of(cpdecl, [], {"WZ_POLICY_EAGER_FLUSH": "on"})
            and not _refuses_env_of(cpdecl, [], {"WZ_POLICY_EAGER_FLUSH": "off"})
            and not _refuses_env_of(cpdecl, ["a"], {"WZ_POLICY_EAGER_FLUSH": "on"}))
+    # A policy an engine runs one way whatever is stated (`engine_fixed`).
+    # The last policy of the sample is eager-flush, which the table after the profiles belongs to.
+    fixed_text = carried_text + '\n[policy.engine_fixed]\ntokio = "on"\n'
+    expect("a bool policy that states the value an engine runs validates",
+           validate_decl(read_decl_toml(fixed_text)) == [])
+    expect("an engine's value of an engine that is not one is refused",
+           any("`engine_fixed` names 'warp', which is no engine" in p
+               for p in validate_decl(read_decl_toml(fixed_text.replace("tokio =", "warp =")))))
+    expect("an engine's value that is neither off nor on is refused",
+           any("the tokio engine's value 'loud' is neither" in p
+               for p in validate_decl(read_decl_toml(fixed_text.replace('tokio = "on"',
+                                                                        'tokio = "loud"')))))
+    choice_fixed = read_decl_toml(carried_text)
+    next(p for p in choice_fixed["policy"] if p["id"] == "wire-mode")["engine_fixed"] = {"tokio": "on"}
+    expect("a choice that states an engine's value is refused",
+           any("`engine_fixed` is stated only by a bool policy" in p
+               for p in validate_decl(choice_fixed)))
+    fdecl = decl_of(read_decl_toml(fixed_text))
+    frust = emit_rust_policies(fdecl)
+    expect("an engine's value fixes the generated domain and default under the engine's feature",
+           '    )\n    .engine_fixed(cfg!(feature = "fixed-by-engine-tokio"), Self::On as usize);\n'
+           in frust
+           and '    const DEFAULT: Self = match option_env!("WZ_POLICY_EAGER_FLUSH") {\n'
+               '        None if cfg!(feature = "fixed-by-engine-tokio") => Self::On,\n' in frust
+           and '    !cfg!(feature = "fixed-by-engine-tokio") || EagerFlush::DEFAULT.is_on(),\n' in frust
+           and ".engine_fixed(" not in crust and "fixed-by-engine" not in crust)
+
+    def stated_value(decl: dict, features: list[str], env: dict[str, str]) -> str:
+        statement = env_statement(decl, "pico", features, env, {})
+        return next(p["value"] for p in statement["policies"] if p["id"] == "eager-flush")
+
+    expect("a build of the engine states the engine's value unstated and refuses the other",
+           stated_value(fdecl, ["engine-tokio"], {}) == "on"
+           and stated_value(fdecl, ["engine-tokio"], {"WZ_POLICY_EAGER_FLUSH": "on"}) == "on"
+           and _refuses_env_of(fdecl, ["engine-tokio"], {"WZ_POLICY_EAGER_FLUSH": "off"})
+           and not _refuses_env_of(fdecl, ["engine-tokio"], {"WZ_POLICY_EAGER_FLUSH": "on"}))
+    expect("a cooperative build follows the policy as one that states no engine's value",
+           stated_value(fdecl, ["os-host"], {}) == "off"
+           and stated_value(fdecl, ["os-host", "a"], {"WZ_POLICY_EAGER_FLUSH": "on"}) == "on"
+           and _refuses_env_of(fdecl, ["os-host"], {"WZ_POLICY_EAGER_FLUSH": "on"}))
+    expect("the conformance items list each engine's value, and none where no policy states one",
+           '    ("WZ_POLICY_EAGER_FLUSH", "pico", "tokio", "on"),\n'
+           in emit_rust_conformance_items(fdecl)
+           and "pub const ENGINE_FIXED: &[(&str, &str, &str, &str)] = &[];\n"
+               in emit_rust_conformance_items(cpdecl))
+    feager = next(p for p in fdecl["policies"] if p["id"] == "eager-flush")
+    expect("the engine's value is the selecting ABI's alone: the zenoh-c ABI follows the policy",
+           engine_fixed_value(feager, "c", "tokio") is None
+           and engine_fixed_value(feager, "pico", "tokio") == "on"
+           and engine_fixed_value(feager, "pico", "coop") is None)
+    forwards = {"pico": {"engine-tokio": ["wz-session-core/fixed-by-engine-tokio"]}}
+    expect("an engine's value needs the session core's feature, forwarded by the ABI's selector",
+           check_engine_fixed_features(fdecl, {"fixed-by-engine-tokio": []}, forwards) == []
+           and any("`fixed-by-engine-tokio` is no feature" in p
+                   for p in check_engine_fixed_features(fdecl, {}, forwards))
+           and any("pico: `engine-tokio` does not forward wz-session-core/fixed-by-engine-tokio" in p
+                   for p in check_engine_fixed_features(fdecl, {"fixed-by-engine-tokio": []},
+                                                        {"pico": {"engine-tokio": []}}))
+           and any("names an engine no policy states a value of" in p
+                   for p in check_engine_fixed_features(cpdecl, {"fixed-by-engine-tokio": []}, {})))
     # An original's own value of a policy where it is not the policy's default (`pico_default`).
     own_text = with_policy.replace('default = "os-default"\n', 'default = "os-default"\npico_default = "off"\n')
     expect("a choice that states zenoh-pico's own value validates",

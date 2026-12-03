@@ -1298,6 +1298,7 @@ fn a_verdict_read_while_its_rows_slot_is_taken_again_is_its_own_or_none() {
     });
     let verdicts = FilterVerdicts::new();
     let turns = AtomicU32::new(0);
+    let read = AtomicBool::new(false);
     let done = AtomicBool::new(false);
     let first = tables
         .declare_write_filter(Plane::Subscribers, "held", false)
@@ -1307,7 +1308,10 @@ fn a_verdict_read_while_its_rows_slot_is_taken_again_is_its_own_or_none() {
     std::thread::scope(|scope| {
         let reader = scope.spawn(|| {
             let (mut own, mut none) = (0u32, 0u32);
-            while !done.load(Ordering::Acquire) {
+            loop {
+                // One read more once the last walk is published: a reader scheduled late still
+                // reads past every turn.
+                let last = done.load(Ordering::Acquire);
                 match verdicts.holds_back(first) {
                     Some(true) => own += 1,
                     Some(false) => panic!("a later row's verdict was read through the first"),
@@ -1319,9 +1323,17 @@ fn a_verdict_read_while_its_rows_slot_is_taken_again_is_its_own_or_none() {
                         none += 1;
                     }
                 }
+                read.store(true, Ordering::Release);
+                if last {
+                    break;
+                }
             }
             (own, none)
         });
+        // The turns begin once the reader has read the row, so its reads overlap them.
+        while !read.load(Ordering::Acquire) {
+            std::thread::yield_now();
+        }
         let mut row = first;
         for turn in 1..=2_000u32 {
             assert!(tables.undeclare_write_filter_quietly(row).is_some());
@@ -1333,9 +1345,13 @@ fn a_verdict_read_while_its_rows_slot_is_taken_again_is_its_own_or_none() {
             verdicts.publish(tables.kept_write_filters(), |_| false);
         }
         done.store(true, Ordering::Release);
-        let (_, none) = reader
+        let (own, none) = reader
             .join()
             .expect("the reader read every verdict it was owed");
+        assert!(
+            own > 0,
+            "CONTROL: the reader read the row's own verdict first"
+        );
         assert!(none > 0, "CONTROL: the reader read the row gone at last");
     });
     assert_eq!(verdicts.holds_back(first), None);

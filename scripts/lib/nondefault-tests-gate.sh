@@ -843,12 +843,18 @@ files::decl_watch_doors::"
     "wz-capi-port|hook|column-sides|tests::"
     # A key that keeps an object of the ABI's alive past its declaration (`key-anchors`), which the
     # advanced subscriber's host and the Rust API make and a build without them never does: the
-    # rest lent from what the key keeps, and the anchor that outlives the key (`tests::a_kept_`).
+    # rest lent from what the key keeps, the anchor that outlives the key, and what the key keeps
+    # let go once with it (`tests::a_kept_`, the prefix each such test's name opens with).
     "wz-capi-port|hook|key-anchors|tests::a_kept_"
     # A key whose rest past its declaration is a copy of its own (`owned-key-rests`), which the
     # Rust API and the advanced subscriber's host make and a C library never does: the rest is
-    # named as it was given, moved in and not copied again (`tests::an_owned_rest_`).
+    # named as it was given, moved in and not copied again, and let go with its key
+    # (`tests::an_owned_rest_`, the prefix each such test's name opens with).
     "wz-capi-port|hook|owned-key-rests|tests::an_owned_rest_"
+    # The liveliness token and subscriber as kinds a declaration orders (`liveliness`), which the
+    # crates whose door or engine serves them turn on: a token's key admitted in the token's role
+    # (`declare_request::tests::`, the module path, so a test added there is covered).
+    "wz-capi-port|hook|liveliness|declare_request::tests::"
     # The listener rows a session holds for an extension (`ext-listeners`), which only an engine
     # whose ABI hosts the advanced plane holds: the walk per owner, the bound, the growth, and the
     # walk holding the table's lock across its calls as zenoh-pico's does (`ext_listeners::tests::`).
@@ -1048,6 +1054,9 @@ files::decl_watch_doors::"
     # `liveliness-get` join so that the Interests of a liveliness subscriber and of a liveliness
     # get are held to the link's key-wire form too (one test each, compiled only with them).
     "wz-capi-coop|hook|listen,liveliness,liveliness-get,query,queryable,shared-key-ids|tests::shared_key_ids::"
+    # The same build's write filter under the `fixed-keys` profile, whose deployments share a key
+    # dictionary (`tests::filter_scope::`, the module path; the module asks `listen`).
+    "wz-capi-coop|hook|listen,liveliness,liveliness-get,query,queryable,shared-key-ids|tests::filter_scope::"
     # An entity's set of links (`link-sets`, policy `entity-link-restriction`): the faces numbered
     # by how they came to be, the dial role's and each port's, and every put, declaration, replay,
     # retraction and get held to the set (`engine::link_sets::`, `tests::link_sets::`), compiled with
@@ -1142,6 +1151,12 @@ tests::group::watched::every_reader_reads_the_members_in_the_order_they_came"
         carries-link-admission,carries-handshake-regions,carries-ext-body-rules,\
         carries-outbound-key-canon|\
 policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it"
+    # Each policy the tokio engine runs one way is that value alone in a build of the pico ABI on
+    # that engine, whatever the build carries and selects; the default build defaults upstream's.
+    "wz-session-core|hook|\
+        fixed-by-engine-tokio,policy-selection,carries-tx-probe,carries-tx-stream-owed,\
+        carries-dial-in-flight,carries-dial-address-reader,carries-query-replies-with-final|\
+policy::tests::a_policy_the_tokio_engine_runs_one_way_is_that_value_alone_in_its_builds"
     # The process's one snapshot of its runtime limits (`process-runtime`): stated before its first
     # machine, refused after, and agreed with by an open (`process_limits::snapshot::`).
     "wz-session-core|hook|process-runtime|process_limits::snapshot::"

@@ -6862,7 +6862,7 @@ impl SharedSession {
     ///
     /// pico has ONE transport, so its batch control is a single call; wz holds N
     /// faces, so the window is opened on each, and on each face admitted until the window
-    /// stops ([`Inner::batching`]). Returns the number of faces that
+    /// stops (`Inner::batching`). Returns the number of faces that
     /// accepted it — a session with no peer batches nothing and reports 0. Whether
     /// that is an error is the C ABI's to say, from `has_transport`: a listening
     /// peer with no peer yet has a transport and answers `Z_OK`, a client whose

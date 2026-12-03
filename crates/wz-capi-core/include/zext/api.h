@@ -6,8 +6,7 @@
  * ZEXT_API <ret> ZEXT_CALL zext_X(...), and every function type that crosses
  * the ABI with ZEXT_CALL: each zext_pfn_X_t, and each function the program
  * hands the library (a closure's call, a vtable member such as
- * zext_transport_t's, a zext_*_fn, a function parameter) (rule H7 of
- * docs/design/zext-conventions.md).
+ * zext_transport_t's, a zext_*_fn, a function parameter) (rule H7).
  *
  * ZEXT_API is __declspec(dllimport) on Windows, where a program reaches the
  * library in its DLL: the compiler calls a door through the import address
@@ -17,9 +16,8 @@
  * own build needs no mark: its doors are Rust functions, which the Rust
  * compiler exports, and no C file of the library defines one. zenoh-pico
  * marks none of its functions, since its Windows DLL exports every symbol of
- * its build (`vendor/zenoh-pico/CMakeLists.txt` @
- * `set(CMAKE_WINDOWS_EXPORT_ALL_SYMBOLS ON)`) and a program reaches them
- * through the linker's stubs. A program that links the library statically
+ * its build (its CMake build sets CMAKE_WINDOWS_EXPORT_ALL_SYMBOLS) and a
+ * program reaches them through the linker's stubs. A program that links the library statically
  * defines ZEXT_API empty before it includes zext.h.
  *
  * ZEXT_CALL is __cdecl on 32-bit x86 Windows, the convention the doors are
