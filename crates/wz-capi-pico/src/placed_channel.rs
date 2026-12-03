@@ -1226,9 +1226,9 @@ mod tests {
         );
     }
 
-    /// A place refused for its options, a `full` this library does not have or a capacity of 0,
-    /// writes nothing at the storage and leaves the callback and the handle null, as a place
-    /// refused for its storage does: the storage is never the library's, and no answer of whether
+    /// A `new_in` refused for its options, a `full` this library does not have or a capacity of 0,
+    /// writes nothing at the storage and leaves the callback and the handle null, as one refused
+    /// for its storage does: the storage is never the library's, and no answer of whether
     /// it is held is written there. Turned red by options read after the state is written.
     #[test]
     fn a_place_refused_for_its_options_writes_nothing() {
@@ -1245,7 +1245,7 @@ mod tests {
                 callback.context = base;
                 let mut handle = zext_owned_channel_sample_t { channel: base };
                 assert_eq!(
-                    zext_channel_sample_place(base, len, &shape, &mut callback, &mut handle),
+                    zext_channel_sample_new_in(&mut callback, &mut handle, base, len, &shape),
                     Z_EINVAL
                 );
                 assert!(callback.call.is_none() && callback.context.is_null());
@@ -1254,7 +1254,7 @@ mod tests {
         }
         assert!(
             storage.0.iter().all(|byte| *byte == 0xA5),
-            "a refused place writes nothing at the storage"
+            "a new_in refused for its options writes nothing at the storage"
         );
     }
 

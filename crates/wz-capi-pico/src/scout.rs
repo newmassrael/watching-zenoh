@@ -1489,7 +1489,7 @@ mod tests {
         assert!(config._this.handle.is_null(), "the config was consumed");
     }
 
-    /// `z_scout` with a group no UDP window can scout on answers `Z_ERR_INVALID` before it scouts:
+    /// `z_scout` with a group no UDP window can scout on answers `Z_EINVAL` before it scouts:
     /// the closure is never called and its drop runs once. Turned red by a refusal that skips the
     /// closure's drop, or that scouts the default group instead of refusing.
     #[test]
@@ -1534,7 +1534,7 @@ mod tests {
         };
         // SAFETY: both values are live locals, and `z_scout` consumes them.
         let rc = unsafe { z_scout(&mut config, &mut closure, core::ptr::null()) };
-        assert_eq!(rc, crate::result::Z_ERR_INVALID);
+        assert_eq!(rc, crate::result::Z_EINVAL);
         assert_eq!(
             seen.calls.load(Ordering::SeqCst),
             0,

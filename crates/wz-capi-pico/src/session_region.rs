@@ -466,7 +466,7 @@ mod tests {
                 memory.0[set] = 0x5A;
                 let base = core::ptr::from_mut(memory).cast::<c_void>();
                 assert_eq!(
-                    zext_config_session_region(config, base, len),
+                    zext_config_set_session_region(config, base, len),
                     Z_EINVAL,
                     "a head with byte {set} set"
                 );
@@ -481,7 +481,7 @@ mod tests {
                 assert_eq!(state(base.cast_const()), Err(Z_EINVAL));
                 memory.0[set] = 0;
                 assert_eq!(
-                    zext_config_session_region(config, base, len),
+                    zext_config_set_session_region(config, base, len),
                     Z_OK,
                     "CONTROL: the same head zero is taken"
                 );

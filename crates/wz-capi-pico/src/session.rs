@@ -4296,7 +4296,7 @@ mod preset_region_tests {
             let mut session = super::listening_on_loopback_with(|config| {
                 // SAFETY: the config is live and loaned for the call; both texts end in a NUL.
                 let stated = unsafe {
-                    crate::config_policy::zext_config_policy(
+                    crate::config_policy::zext_config_set_policy(
                         config,
                         c"held-publish-drop".as_ptr(),
                         id.as_ptr(),

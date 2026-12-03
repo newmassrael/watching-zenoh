@@ -24,22 +24,26 @@ use std::sync::mpsc::{channel, RecvTimeoutError};
 use std::time::Duration;
 
 use wz_capi_pico::app_transport::{
-    zext_config_transport, zext_link_kind_t, zext_link_result_t, zext_link_t,
+    zext_config_set_transport, zext_link_kind_t, zext_link_result_t, zext_link_t,
     zext_owned_transport_t, zext_transport_drop, zext_transport_loan, zext_transport_move,
     zext_transport_new, zext_transport_t, ZEXT_LINK_OK,
 };
-use wz_capi_pico::config_policy::zext_config_policy;
-use wz_capi_pico::drive_mode::{zext_config_drive, ZEXT_DRIVE_APPLICATION};
+use wz_capi_pico::closures::{
+    zext_closure_replay_sample, zext_closure_replay_sample_move, zext_owned_closure_replay_sample_t,
+};
+use wz_capi_pico::config_policy::zext_config_set_policy;
+use wz_capi_pico::drive_mode::{zext_config_set_drive, ZEXT_DRIVE_APPLICATION};
 use wz_capi_pico::e2e_receiver::{
     zext_e2e_receiver_move, zext_e2e_receiver_new, zext_e2e_receiver_options_default,
     zext_e2e_receiver_options_t, zext_owned_e2e_receiver_t,
 };
 use wz_capi_pico::replay_subscriber::*;
 use wz_capi_pico::result::{Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_SESSION_CLOSED};
-use wz_capi_pico::session_step::{zext_session_step_report, zext_session_step_report_t};
+use wz_capi_pico::session_step::{zext_session_step, zext_session_step_report_t};
 use wz_capi_pico::time_base::{
-    zext_config_time_base, zext_owned_time_base_t, zext_time_base_advanced, zext_time_base_drop,
-    zext_time_base_loan, zext_time_base_move, zext_time_base_new, zext_time_base_t,
+    zext_config_set_time_base, zext_owned_time_base_t, zext_time_base_advanced,
+    zext_time_base_drop, zext_time_base_loan, zext_time_base_move, zext_time_base_new,
+    zext_time_base_t,
 };
 use wz_capi_pico::{
     z_close, z_config_default, z_config_loan_mut, z_config_move, z_open, z_open_options_default,
@@ -70,15 +74,6 @@ const PROFILE: &core::ffi::CStr = cr#"{
 unsafe extern "C" fn now_ns(context: *mut c_void) -> u64 {
     // SAFETY: the test's time, which outlives the session and the subscriber.
     unsafe { &*context.cast_const().cast::<AtomicU64>() }.load(Ordering::SeqCst)
-}
-
-/// The same time, as the subscriber's clock reads it.
-unsafe extern "C" fn now_ms(context: *mut c_void, now_ms: *mut u32) -> i8 {
-    // SAFETY: as `now_ns`'s; `now_ms` is the subscriber's out-parameter.
-    unsafe {
-        *now_ms = u32::try_from(now_ns(context) / 1_000_000).unwrap_or(u32::MAX);
-    }
-    0
 }
 
 /// The program's transport: every link it is asked to open is up at once.
@@ -120,7 +115,7 @@ unsafe extern "C" fn closed(_context: *mut c_void, _link: zext_link_t) {}
 fn a_subscriber_dropped_after_a_step_ended_its_session_returns() {
     let _program = crate::programs::admit();
     static DROPS: AtomicUsize = AtomicUsize::new(0);
-    unsafe extern "C" fn on_sample(_: *mut c_void, _: *const zext_replay_sample_t) {}
+    unsafe extern "C" fn on_sample(_: *const zext_replay_sample_t, _: *mut c_void) {}
     unsafe extern "C" fn on_drop(_: *mut c_void) {
         DROPS.fetch_add(1, Ordering::SeqCst);
     }
@@ -159,12 +154,12 @@ fn a_subscriber_dropped_after_a_step_ended_its_session_returns() {
             Z_OK
         );
         assert_eq!(
-            zext_config_transport(loaned, zext_transport_loan(&transport)),
+            zext_config_set_transport(loaned, zext_transport_loan(&transport)),
             Z_OK
         );
-        assert_eq!(zext_config_drive(loaned, ZEXT_DRIVE_APPLICATION), Z_OK);
+        assert_eq!(zext_config_set_drive(loaned, ZEXT_DRIVE_APPLICATION), Z_OK);
         assert_eq!(
-            zext_config_time_base(loaned, zext_time_base_loan(&time_base)),
+            zext_config_set_time_base(loaned, zext_time_base_loan(&time_base)),
             Z_OK
         );
         for (policy, value) in [
@@ -172,7 +167,7 @@ fn a_subscriber_dropped_after_a_step_ended_its_session_returns() {
             (c"replay-reply-shape", c"frame-per-sample"),
             (c"replay-live-before-answer", c"hold-back"),
         ] {
-            let stated = zext_config_policy(loaned, policy.as_ptr(), value.as_ptr());
+            let stated = zext_config_set_policy(loaned, policy.as_ptr(), value.as_ptr());
             assert!(
                 stated == Z_OK || stated == Z_ERR_CONFIG_INVALID_VALUE,
                 "{policy:?}: {stated}"
@@ -189,7 +184,7 @@ fn a_subscriber_dropped_after_a_step_ended_its_session_returns() {
         let session = z_session_loan(&owned);
 
         let mut report = zext_session_step_report_t::default();
-        assert_eq!(zext_session_step_report(session, 0, &mut report), Z_OK);
+        assert_eq!(zext_session_step(session, 0, &mut report), Z_OK);
         assert_eq!(
             report.faces_up, 0,
             "CONTROL: the open only began the dial, which nobody answers"
@@ -198,19 +193,18 @@ fn a_subscriber_dropped_after_a_step_ended_its_session_returns() {
         // SAFETY: a slot is plain words the subscriber writes before it reads them.
         let mut slots: [zext_replay_publisher_slot_t; 2] = core::mem::zeroed();
         let mut held = [0u8; 2 * (4 + 16)];
-        let subscriber_options = zext_replay_subscriber_options_t {
-            slots: slots.as_mut_ptr(),
-            slot_count: slots.len(),
-            held: held.as_mut_ptr(),
-            held_len: held.len(),
-            held_cell: 16,
-            depth: 4,
-            progress_ms: 100,
-            round_ms: 1000,
-            clock: Some(now_ms),
-            clock_context: time_context,
-            ..zext_replay_subscriber_options_t::default()
-        };
+        let mut subscriber_options: zext_replay_subscriber_options_t = core::mem::zeroed();
+        subscriber_options.struct_size = core::mem::size_of::<zext_replay_subscriber_options_t>();
+        zext_replay_subscriber_options_default(&mut subscriber_options);
+        subscriber_options.slots = slots.as_mut_ptr();
+        subscriber_options.slot_count = slots.len();
+        subscriber_options.held = held.as_mut_ptr();
+        subscriber_options.held_len = held.len();
+        subscriber_options.held_cell = 16;
+        subscriber_options.depth = 4;
+        subscriber_options.progress_ms = 100;
+        subscriber_options.round_ms = 1000;
+        subscriber_options.time_base = zext_time_base_loan(&time_base).cast();
         let mut receiver_options: zext_e2e_receiver_options_t = core::mem::zeroed();
         receiver_options.struct_size = core::mem::size_of::<zext_e2e_receiver_options_t>();
         zext_e2e_receiver_options_default(&mut receiver_options);
@@ -231,6 +225,20 @@ fn a_subscriber_dropped_after_a_step_ended_its_session_returns() {
             z_view_keyexpr_from_str(&mut key, c"demo/replay/lease".as_ptr()),
             Z_OK
         );
+        let mut callback = zext_owned_closure_replay_sample_t {
+            context: core::ptr::null_mut(),
+            call: None,
+            drop: None,
+        };
+        assert_eq!(
+            zext_closure_replay_sample(
+                &mut callback,
+                Some(on_sample),
+                Some(on_drop),
+                core::ptr::null_mut(),
+            ),
+            Z_OK
+        );
         let mut this: zext_owned_replay_subscriber_t = core::mem::zeroed();
         assert_eq!(
             zext_replay_subscriber_new(
@@ -239,10 +247,8 @@ fn a_subscriber_dropped_after_a_step_ended_its_session_returns() {
                 z_view_keyexpr_loan(&key),
                 c"/ask".as_ptr(),
                 zext_e2e_receiver_move(&mut receiver),
+                zext_closure_replay_sample_move(&mut callback),
                 &subscriber_options,
-                Some(on_sample),
-                Some(on_drop),
-                core::ptr::null_mut(),
             ),
             Z_OK
         );
@@ -258,7 +264,7 @@ fn a_subscriber_dropped_after_a_step_ended_its_session_returns() {
             Z_OK
         );
         assert_eq!(
-            zext_session_step_report(session, 0, &mut report),
+            zext_session_step(session, 0, &mut report),
             Z_ERR_SESSION_CLOSED,
             "CONTROL: the step past the handshake's deadline ended the session"
         );
@@ -279,7 +285,7 @@ fn a_subscriber_dropped_after_a_step_ended_its_session_returns() {
             "the drop ran the program's drop(context) once"
         );
         assert_eq!(
-            zext_replay_subscriber_phase(zext_replay_subscriber_loan(&this)),
+            zext_replay_subscriber_get_phase(zext_replay_subscriber_loan(&this)),
             ZEXT_REPLAY_NO_SUBSCRIBER,
             "the drop left the gravestone"
         );
