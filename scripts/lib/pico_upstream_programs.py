@@ -1327,10 +1327,10 @@ def restore_cases() -> list[ScriptCase]:
 # zenoh-pico's test scripts not played, each with its reason.
 SCRIPTS_NOT_PLAYED = {
     "tests/api.sh": "the runner of the routed API tests; the scenarios of the `tests` set play it, each test beside "
-                    "a router with its locator as `argv[1]`",
+                    "a router with its locator as its first argument",
     "tests/multicast.sh": "no CMake target or CI job of zenoh-pico runs it at the pin, so it names no program to run; "
-                          "the multicast peer test it was written for is played alone, as upstream's "
-                          "`multicast_peer_test` job runs it",
+                          "the multicast peer test it was written for is played alone, as the multicast_peer_test "
+                          "job of zenoh-pico's CI workflow runs it",
     "tests/raweth.py": "a program of the raw Ethernet link, which the library run here does not carry",
 }
 
@@ -2863,7 +2863,7 @@ class RestorePlay:
     def router_down(self) -> None:
         self.routers[-1].terminate()
 
-    def start(self, role: str) -> None:
+    def start_role(self, role: str) -> None:
         proc = self.procs[role]
         self.runs[role] = ScriptRun(proc, self.exes[role], proc.args, (), self.work)
 
@@ -2894,7 +2894,7 @@ class RestorePlay:
 
     def connection_drop(self, timeout: float) -> None:
         self.router_up()
-        self.start("client")
+        self.start_role("client")
         self.opened(1, "the client opened no session through the proxy")
         # Twice, as the script loops: its second wait for a connection is met by the first reconnection.
         for _ in range(2):
@@ -2909,7 +2909,7 @@ class RestorePlay:
 
     def router_restart(self, timeout: float) -> None:
         self.router_up()
-        self.start("client")
+        self.start_role("client")
         self.opened(1, "the client opened no session with the first router")
         self.router_down()
         time.sleep(timeout)
@@ -2920,9 +2920,9 @@ class RestorePlay:
 
     def pub_sub_survive_router_restart(self, timeout: float) -> None:
         self.router_up()
-        self.start("sub")
+        self.start_role("sub")
         self.opened(1, "the subscriber opened no session")
-        self.start("pub")
+        self.start_role("pub")
         self.opened(2, "the publisher opened no session")
         self.wait(self.printed("sub", self.received, 0), "before the restart, the subscriber received no sample")
         self.router_down()
@@ -2937,22 +2937,22 @@ class RestorePlay:
 
     def pub_before_restart_then_new_sub(self, timeout: float) -> None:
         self.router_up()
-        self.start("pub")
+        self.start_role("pub")
         self.opened(1, "the publisher opened no session")
         self.router_down()
         time.sleep(timeout)
         self.alive_check()
         self.router_up()
         self.opened(1, "after the restart, the publisher opened no session")
-        self.start("sub")
+        self.start_role("sub")
         self.opened(2, "the subscriber started after the restart opened no session")
         self.wait(self.printed("sub", self.received, 0),
                   "a subscriber started after the restart received no sample of the publisher started before it")
 
     def liveliness_drop(self) -> None:
         self.router_up()
-        self.start("watcher")
-        self.start("token")
+        self.start_role("watcher")
+        self.start_role("token")
         self.wait(self.printed("watcher", self.alive, 0), "the watcher saw no token alive")
         since = len(self.runs["watcher"].text())
         self.proxy.block()
