@@ -1514,22 +1514,22 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
         };
         let join = GroupJoinPart { reads, records };
         let send = parts.send;
-        match column.pump.as_mut() {
-            Some(pump) => pump.rejoin(PendingJoin {
+        if *column.written {
+            // SAFETY: the column's handles are written while its flag holds (`GroupColumn::over`).
+            unsafe { column.place.assume_init_mut() }.rejoin(PendingJoin {
                 seed,
                 join: Some(join),
                 send,
-            }),
-            None => {
-                let row =
-                    GroupRowPart::new(runtime.clone(), clock.clone(), column.row_due, face.slot);
-                let pending = PendingJoin {
-                    seed,
-                    join: None,
-                    send,
-                };
-                *column.pump = Some(GroupPump::new(row, join, pending));
-            }
+            });
+        } else {
+            let row = GroupRowPart::new(runtime.clone(), clock.clone(), column.row_due, face.slot);
+            let pending = PendingJoin {
+                seed,
+                join: None,
+                send,
+            };
+            column.place.write(GroupPump::new(row, join, pending));
+            *column.written = true;
         }
         Some(face)
     }
@@ -2546,11 +2546,43 @@ struct GroupSessionSeed<T> {
 pub(super) type GroupRecords<K, C, G> = FaceRecords<GroupReplies<K, C, G>>;
 
 /// Where a join of a group is given its row (`GroupFace::join`), lent by the holder of the
-/// group row's read slot: the row's pump column, which holds the group's handles from its first
-/// join on, and the word of that row its session holds its due in.
+/// group row's read slot: the place of the group's handles in the row's read column, whether they
+/// are written there, and the word of that row its session holds its due in.
 pub(super) struct GroupColumn<'a, K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup> {
-    pub(super) pump: &'a mut Option<GroupPump<K, C, G>>,
-    pub(super) row_due: core::ptr::NonNull<LinkWord>,
+    place: &'a mut core::mem::MaybeUninit<GroupPump<K, C, G>>,
+    written: &'a mut bool,
+    row_due: core::ptr::NonNull<LinkWord>,
+}
+
+impl<'a, K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup> GroupColumn<'a, K, C, G> {
+    /// The column whose group's handles lie in `place`, written while `written` holds, and whose
+    /// row holds its due in `row_due`.
+    ///
+    /// # Safety
+    ///
+    /// `place` holds a written `GroupPump` exactly while `*written` is `true`.
+    pub(super) unsafe fn over(
+        place: &'a mut core::mem::MaybeUninit<GroupPump<K, C, G>>,
+        written: &'a mut bool,
+        row_due: core::ptr::NonNull<LinkWord>,
+    ) -> Self {
+        Self {
+            place,
+            written,
+            row_due,
+        }
+    }
+
+    /// Whether the group's handles are written in the column: a join after the group's first.
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "app-transport",
+        not(feature = "threads")
+    ))]
+    pub(super) fn written(&self) -> bool {
+        *self.written
+    }
 }
 
 /// A join the group row's pump column holds until the stack said whether it joined the group

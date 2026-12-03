@@ -432,7 +432,8 @@ G5's steps, each one commit that deletes the old path and keeps every test:
   nothing. Its send part is placed in the row's send place then; no join leaves anything owed to
   the row. The first commit gives the join its row and deletes `JoinSeat`, `GroupSeat`,
   `GroupFace::seat` and `take_seat` and the `LinkRx` seat; the second sums the column and
-  deletes `LinkRx::group`. Tests:
+  deletes `LinkRx::group` (`a_rows_read_column_holds_a_link_or_a_group_in_one_place`, red if the
+  column holds the group's handles beside the link's pump). Tests:
   `a_join_is_built_in_its_row_and_owes_the_row_nothing` (the open's join leaves the row's column
   written and the group's JOIN the first datagram it sends; red if a frame precedes the JOIN, or the
   row is built by a later turn), `a_groups_row_replaces_a_join_in_place_and_closes_a_refused_joins_transport`

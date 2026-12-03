@@ -8125,7 +8125,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             feature = "app-transport",
             not(feature = "threads")
         ))]
-        let first = column.pump.is_none();
+        let first = !column.written();
         let joining = self.group_joining(face, row)?;
         // SAFETY: the plane is read by the group's session in its row of the read slots' table,
         // which the session's close leaves (`CoopEngine::leave_group_rows`), a read that holds the
