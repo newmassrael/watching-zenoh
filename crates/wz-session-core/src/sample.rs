@@ -351,6 +351,12 @@ impl EncodingHint {
         }
     }
 
+    /// The owned hint of an encoding read where it lies, as a record holds it: its packed id and
+    /// its schema's bytes, the schema copied ([`EncodingRef::to_hint`]).
+    pub fn of((packed_id, schema): (u32, Option<&[u8]>)) -> Self {
+        EncodingRef { packed_id, schema }.to_hint()
+    }
+
     /// The schema as text, when it is UTF-8; `None` when there is none or it
     /// is not UTF-8. For a reader that can only show text and says so when it
     /// cannot (a capture row writes `schema_hex` then).
@@ -1018,10 +1024,7 @@ impl Sample {
         sample.timestamp = record
             .timestamp
             .and_then(|(time, zid)| TimestampHint::new(time, zid));
-        sample.encoding = record.encoding.map(|(packed_id, schema)| EncodingHint {
-            packed_id,
-            schema: schema.map(<[u8]>::to_vec),
-        });
+        sample.encoding = record.encoding.map(EncodingHint::of);
         sample.qos = record.qos;
         sample.attachment = record
             .attachment_shared
@@ -2073,6 +2076,25 @@ mod tests {
             Some(&b"att"[..])
         );
         assert_eq!(kept.source_info, Some(source));
+    }
+
+    /// An owned encoding made of its parts holds the packed id and a copy of the schema, and no
+    /// schema when the parts name none.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn an_owned_encoding_made_of_its_parts_holds_them() {
+        let schema = b"utf8".to_vec();
+        let hint = EncodingHint::of((9, Some(&schema)));
+        assert_eq!(hint.packed_id, 9);
+        assert_eq!(hint.schema.as_deref(), Some(&b"utf8"[..]));
+        assert_ne!(hint.schema.as_ref().map(Vec::as_ptr), Some(schema.as_ptr()));
+        assert_eq!(
+            EncodingHint::of((8, None)),
+            EncodingHint {
+                packed_id: 8,
+                schema: None,
+            }
+        );
     }
 
     /// A Del record is kept as a Del, its payload not read. Turned red by a Del kept as a Put.
