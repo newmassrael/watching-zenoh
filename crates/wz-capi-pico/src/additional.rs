@@ -39,20 +39,20 @@ pub unsafe extern "C" fn zext_additional_interface(out: *mut zext_interface_vers
             return Z_ERR_NULL;
         }
         let size = size_of::<zext_interface_version_t>();
-        if !usize::try_from((*out).struct_size).is_ok_and(|stated| stated >= size) {
+        if (*out).struct_size < size {
             return Z_EINVAL;
         }
-        // The struct is 8 bytes.
-        let written = size as u32;
         *out = zext_interface_version_t {
-            struct_size: written,
+            struct_size: size,
             major: ZEXT_INTERFACE_MAJOR,
             minor: ZEXT_INTERFACE_MINOR,
+            reserved: 0,
         };
         let mut answered = zext_interface_version_t {
-            struct_size: written,
+            struct_size: size,
             major: 0,
             minor: 0,
+            reserved: 0,
         };
         let code = zext_interface_version(&mut answered);
         if code != Z_OK {
@@ -77,8 +77,7 @@ pub(crate) fn runtime_facts() -> Result<crate::ext_interface::zext_runtime_facts
 
     // SAFETY: the struct is integers alone, for which every byte pattern is a value.
     let mut facts: zext_runtime_facts_t = unsafe { core::mem::zeroed() };
-    // The struct is a few dozen bytes.
-    facts.struct_size = size_of::<zext_runtime_facts_t>() as u32;
+    facts.struct_size = size_of::<zext_runtime_facts_t>();
     // SAFETY: a local the door may write, its size stated.
     match unsafe { zext_interface_runtime_facts(&mut facts) } {
         Z_OK => Ok(facts),
@@ -99,18 +98,20 @@ mod tests {
     #[test]
     fn the_doors_run_over_the_core_they_were_built_with() {
         let mut needed = zext_interface_version_t {
-            struct_size: 8,
+            struct_size: size_of::<zext_interface_version_t>(),
             major: 9,
             minor: 9,
+            reserved: 9,
         };
         // SAFETY: a local the door may write.
         assert_eq!(unsafe { zext_additional_interface(&mut needed) }, Z_OK);
         assert_eq!(
             needed,
             zext_interface_version_t {
-                struct_size: 8,
+                struct_size: size_of::<zext_interface_version_t>(),
                 major: ZEXT_INTERFACE_MAJOR,
                 minor: ZEXT_INTERFACE_MINOR,
+                reserved: 0,
             }
         );
     }
@@ -133,9 +134,10 @@ mod tests {
     #[test]
     fn no_struct_and_a_struct_too_small_are_refused_and_nothing_is_written() {
         let stale = zext_interface_version_t {
-            struct_size: 7,
+            struct_size: size_of::<zext_interface_version_t>() - 1,
             major: 9,
             minor: 9,
+            reserved: 9,
         };
         let mut needed = stale;
         // SAFETY: a local the door may write, and a null pointer.
@@ -155,9 +157,10 @@ mod tests {
         }
         let mut later = Later {
             version: zext_interface_version_t {
-                struct_size: size_of::<Later>() as u32,
+                struct_size: size_of::<Later>(),
                 major: 0,
                 minor: 0,
+                reserved: 0,
             },
             added: 0x5eed_5eed,
         };
@@ -166,7 +169,10 @@ mod tests {
             unsafe { zext_additional_interface(&mut later.version) },
             Z_OK
         );
-        assert_eq!(later.version.struct_size, 8);
+        assert_eq!(
+            later.version.struct_size,
+            size_of::<zext_interface_version_t>()
+        );
         assert_eq!(
             later.added, 0x5eed_5eed,
             "a field this version has not is untouched"

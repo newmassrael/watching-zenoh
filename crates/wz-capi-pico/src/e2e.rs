@@ -156,8 +156,7 @@ pub(crate) unsafe fn session_facts(
     use crate::ext_interface::{zext_interface_session_facts, zext_session_facts_t};
 
     let mut facts: zext_session_facts_t = core::mem::zeroed();
-    // The struct is a few dozen bytes.
-    facts.struct_size = core::mem::size_of::<zext_session_facts_t>() as u32;
+    facts.struct_size = core::mem::size_of::<zext_session_facts_t>();
     match zext_interface_session_facts(session, &mut facts) {
         crate::result::Z_OK => Ok(facts),
         code => Err(code),
@@ -189,11 +188,7 @@ impl ReplayPolicies {
             ZEXT_REPLAY_SHAPE_SEGMENTED => ReplayReplyShape::Segmented,
             _ => return None,
         };
-        let serve_holds_sends = match facts.replay_serve_holds_sends {
-            0 => false,
-            1 => true,
-            _ => return None,
-        };
+        let serve_holds_sends = facts.replay_serve_holds_sends;
         let live_before_answer = match facts.replay_live_before_answer {
             ZEXT_REPLAY_LIVE_DELIVER => ReplayLiveBeforeAnswer::Deliver,
             ZEXT_REPLAY_LIVE_HOLD_BACK => ReplayLiveBeforeAnswer::HoldBack,
@@ -242,15 +237,15 @@ mod tests {
     }
 
     #[cfg(feature = "replay-cache")]
-    fn facts(shape: u8, holds: u8, live: u8) -> crate::ext_interface::zext_session_facts_t {
+    fn facts(shape: u8, holds: bool, live: u8) -> crate::ext_interface::zext_session_facts_t {
         crate::ext_interface::zext_session_facts_t {
-            struct_size: core::mem::size_of::<crate::ext_interface::zext_session_facts_t>() as u32,
-            closed: 0,
+            struct_size: core::mem::size_of::<crate::ext_interface::zext_session_facts_t>(),
+            closed: false,
             replay_reply_shape: shape,
             replay_serve_holds_sends: holds,
             replay_live_before_answer: live,
-            targeted_query: 0,
-            reserved: [0; 7],
+            targeted_query: false,
+            reserved: [0; 3],
             querier_max_pending_queries: 0,
             replay_depth_max: 0,
         }
@@ -268,7 +263,7 @@ mod tests {
         assert_eq!(
             ReplayPolicies::of(&facts(
                 ZEXT_REPLAY_SHAPE_SEGMENTED,
-                1,
+                true,
                 ZEXT_REPLAY_LIVE_HOLD_BACK
             )),
             Some(ReplayPolicies {
@@ -280,7 +275,7 @@ mod tests {
         assert_eq!(
             ReplayPolicies::of(&facts(
                 ZEXT_REPLAY_SHAPE_FRAME_PER_SAMPLE,
-                0,
+                false,
                 ZEXT_REPLAY_LIVE_DELIVER
             )),
             Some(ReplayPolicies {
@@ -294,7 +289,7 @@ mod tests {
     #[cfg(feature = "replay-cache")]
     #[test]
     fn a_code_these_doors_do_not_know_is_refused() {
-        for unknown in [facts(2, 0, 0), facts(0, 2, 0), facts(0, 0, 2)] {
+        for unknown in [facts(2, false, 0), facts(0, false, 2)] {
             assert_eq!(ReplayPolicies::of(&unknown), None);
         }
     }

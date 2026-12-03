@@ -684,7 +684,7 @@ unsafe fn ask(shared: &Arc<Shared>, ask: Ask) {
     options.target = Z_QUERY_TARGET_ALL;
     options.consolidation.mode = Z_CONSOLIDATION_MODE_NONE;
     options.timeout_ms = shared.get_timeout_ms;
-    let targeted = session_facts(&shared.session).is_ok_and(|facts| facts.targeted_query != 0);
+    let targeted = session_facts(&shared.session).is_ok_and(|facts| facts.targeted_query);
     // The callback is consumed on every path: a get refused or never sent runs its drop, which
     // ends the query.
     let _ = if targeted {
@@ -945,7 +945,7 @@ pub unsafe extern "C" fn zext_replay_subscriber_new(
             Ok(facts) => facts,
             Err(code) => return refuse(code),
         };
-        if facts.closed != 0 {
+        if facts.closed {
             return refuse(Z_ERR_SESSION_CLOSED);
         }
         let Some(policy) = ReplayPolicies::of(&facts) else {

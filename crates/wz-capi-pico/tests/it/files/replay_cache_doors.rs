@@ -624,13 +624,13 @@ fn the_core_reports_a_session_s_facts_through_the_extension_interface() {
     unsafe {
         let mut session = open(Z_CONFIG_LISTEN_KEY, &endpoint);
         let mut facts: zext_session_facts_t = std::mem::zeroed();
-        facts.struct_size = size as u32;
+        facts.struct_size = size;
         assert_eq!(
             zext_interface_session_facts(z_session_loan(&session), &mut facts),
             Z_OK
         );
-        assert_eq!(facts.struct_size as usize, size);
-        assert_eq!(facts.closed, 0);
+        assert_eq!(facts.struct_size, size);
+        assert!(!facts.closed);
         let shape = match policy.replay_reply_shape() {
             ReplayReplyShape::FramePerSample => ZEXT_REPLAY_SHAPE_FRAME_PER_SAMPLE,
             ReplayReplyShape::Segmented => ZEXT_REPLAY_SHAPE_SEGMENTED,
@@ -638,14 +638,14 @@ fn the_core_reports_a_session_s_facts_through_the_extension_interface() {
         assert_eq!(facts.replay_reply_shape, shape);
         assert_eq!(
             facts.replay_serve_holds_sends,
-            u8::from(policy.replay_serve_holds_sends())
+            policy.replay_serve_holds_sends()
         );
         let live = match policy.replay_live_before_answer() {
             ReplayLiveBeforeAnswer::Deliver => ZEXT_REPLAY_LIVE_DELIVER,
             ReplayLiveBeforeAnswer::HoldBack => ZEXT_REPLAY_LIVE_HOLD_BACK,
         };
         assert_eq!(facts.replay_live_before_answer, live);
-        assert_eq!(facts.targeted_query, u8::from(policy.targeted_query()));
+        assert_eq!(facts.targeted_query, policy.targeted_query());
         assert_eq!(
             facts.querier_max_pending_queries,
             wz_session_core::caps::QUERIER_MAX_PENDING_QUERIES
@@ -660,7 +660,7 @@ fn the_core_reports_a_session_s_facts_through_the_extension_interface() {
             zext_interface_session_facts(z_session_loan(&session), &mut facts),
             Z_OK
         );
-        assert_eq!(facts.closed, 1, "a closed session is answered too");
+        assert!(facts.closed, "a closed session is answered too");
         z_session_drop(z_session_move(&mut session));
     }
 }

@@ -612,7 +612,7 @@ pub unsafe extern "C" fn zext_replay_publisher_new(
             Ok(facts) => facts,
             Err(code) => return code,
         };
-        if facts.closed != 0 {
+        if facts.closed {
             return Z_ERR_SESSION_CLOSED;
         }
         let Some(policy) = ReplayPolicies::of(&facts) else {

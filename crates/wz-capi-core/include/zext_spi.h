@@ -8,12 +8,53 @@
  * header after zenoh-pico.h; a program does not, and zext.h does not include
  * it (rule H3 of docs/design/zext-conventions.md), since a program is party to
  * the ABI major and the revision of zext/version.h alone (rule V2).
+ *
+ * What the doors of the additional features (end-to-end protection,
+ * reception supervision, instance keys, the replay cache, the message
+ * catalog) ask of the library beyond the drop-in API: those doors reach a
+ * session through the drop-in API and these functions only, so a library of
+ * those features built apart from this one calls the same. Requires: any of
+ * those capabilities; zext_interface_session_facts also the query plane,
+ * which every door that reads it has, and
+ * zext_interface_declare_history_queryable the replay cache.
+ *
+ * Each struct is sized (zext.h, SIZED STRUCTS): the caller sets struct_size
+ * to the size of the struct it was compiled with; the library refuses a
+ * struct smaller than its own version's with Z_EINVAL and writes nothing, and
+ * otherwise writes the fields of its version and sets struct_size to the
+ * bytes it wrote. Nothing one side allocates is freed by the other.
+ *
+ * ONE LIBRARY OR TWO. The doors of the additional features are in this
+ * library (the default build) or in a library of their own beside it, built
+ * from the same sources and the same feature list: the core and the
+ * additional library, which reaches the core through the drop-in API and this
+ * interface only. A program is written the same for both: it links the one
+ * library, or the two. Across the two, a handle is opaque to the side that
+ * did not make it; what a library allocates, that library frees (a refusal
+ * string an additional door writes is made by the core's z_string_* and
+ * dropped by the program with the core's z_string_drop; storage the program
+ * hands a door stays the program's); no object of a language runtime (a
+ * FILE, a heap block of one C runtime to be freed by another, a Rust value)
+ * crosses; and the version of the interface is asked, by the loader through
+ * zext_interface_major_1 and at run time through zext_additional_interface.
  */
 
 #ifndef ZEXT_SPI_H
 #define ZEXT_SPI_H
 
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "zext/api.h"
+#include "zext/errors.h"
 #include "zext/version.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* ================================================ constants */
 
 /* The version of the extension interface (zext_interface_version,
  * zext_interface_major_1, zext_additional_interface). The major moves when a
@@ -22,5 +63,166 @@
  * and minor N runs over a library of major M and minor N or later. */
 #define ZEXT_INTERFACE_MAJOR 1
 #define ZEXT_INTERFACE_MINOR 4
+
+/* ================================================ types */
+
+/* The version of the interface. 16 bytes on a 64-bit target, 12 on a 32-bit
+ * one. */
+typedef struct zext_interface_version_t {
+    size_t struct_size;
+    uint16_t major;
+    uint16_t minor;
+    uint32_t reserved; /* zero */
+} zext_interface_version_t;
+
+/* What the library says of a session, a closed one included (closed is then
+ * true): its replay policies (replay-reply-shape, replay-serve-holds-sends,
+ * replay-live-before-answer), whether a get it asks may be addressed to one
+ * node (targeted-query on, in a build whose domain of it holds on), how many
+ * queries one querier of it may have in flight (0 for no bound), and how many
+ * frames one instance's ring of a replay cache made on it may keep
+ * (REPLAY_DEPTH_MAX, 0 for no bound; added in minor version 1). 32 bytes on a
+ * 64-bit target, 20 on a 32-bit one. */
+typedef struct zext_session_facts_t {
+    size_t struct_size;
+    bool closed;
+    uint8_t replay_reply_shape;        /* a ZEXT_REPLAY_SHAPE_* (replay.h) */
+    bool replay_serve_holds_sends;
+    uint8_t replay_live_before_answer; /* a ZEXT_REPLAY_LIVE_* (replay.h) */
+    bool targeted_query;
+    uint8_t reserved[3]; /* zero */
+    size_t querier_max_pending_queries;
+    size_t replay_depth_max;
+} zext_session_facts_t;
+
+/* What the library says of the process's runtime: the rows its limits lend
+ * each machine a door of the additional features makes, how many messages
+ * one message catalog may declare (MESSAGE_CATALOG_ENTRIES) and how many
+ * streams one reception supervisor may hold (E2E_SUPERVISED_STREAMS). Added
+ * in minor version 2. 24 bytes on a 64-bit target, 12 on a 32-bit one. */
+typedef struct zext_runtime_facts_t {
+    size_t struct_size;
+    size_t message_catalog_entries;
+    size_t e2e_supervised_streams;
+} zext_runtime_facts_t;
+
+/* ================================================ doors */
+
+#if (defined(WZ_FEATURE_E2E_SENDER) && WZ_FEATURE_E2E_SENDER == 1) || \
+    (defined(WZ_FEATURE_E2E_RECEIVER) && WZ_FEATURE_E2E_RECEIVER == 1) || \
+    (defined(WZ_FEATURE_E2E_SUPERVISION) && \
+    WZ_FEATURE_E2E_SUPERVISION == 1) || (defined(WZ_FEATURE_INSTANCE_KEY) && \
+    WZ_FEATURE_INSTANCE_KEY == 1) || (defined(WZ_FEATURE_MESSAGE_CATALOG) && \
+    WZ_FEATURE_MESSAGE_CATALOG == 1) || (defined(WZ_FEATURE_REPLAY_CACHE) && \
+    WZ_FEATURE_REPLAY_CACHE == 1)
+/* The version of the interface this library's core answers. Z_OK;
+ * ZEXT_ERR_NULL for a NULL out; Z_EINVAL as above. */
+ZEXT_API z_result_t ZEXT_CALL
+zext_interface_version(zext_interface_version_t *out);
+
+/* What the library says of the process's runtime. A door asks it when it
+ * makes a machine, so the process's limits are taken from then on
+ * (zext_runtime_limits_apply_document). Z_OK; ZEXT_ERR_NULL for a NULL out;
+ * Z_EINVAL as above, nothing taken. */
+ZEXT_API z_result_t ZEXT_CALL
+zext_interface_runtime_facts(zext_runtime_facts_t *out);
+
+/* Where the bytes of a payload are, in place: the library keeps a payload in
+ * one buffer, so the view is the whole payload, copied from nothing and
+ * valid while the loan is; an empty payload is a length of 0.
+ *
+ * Z_OK; ZEXT_ERR_NULL for a NULL data or len, and for a NULL payload or the
+ * gravestone, with *data NULL and *len 0. */
+ZEXT_API z_result_t ZEXT_CALL
+zext_interface_bytes_view(const z_loaned_bytes_t *bytes, const uint8_t **data,
+                          size_t *len);
+
+/* Run body(context) on the calling thread as one of the program's callbacks:
+ * a call of this library that waits for the program's callbacks to finish
+ * (an undeclare, a close) and is made from inside body returns without
+ * waiting, as it does from a callback the library runs itself, since the
+ * wait would be for the callback that is waiting.
+ *
+ * Z_OK once body returned; ZEXT_ERR_NULL for a NULL body, which runs nothing;
+ * ZEXT_ERR_SYSTEM_OUT_OF_MEMORY, running nothing, when the library marks the
+ * threads in callbacks in a table of fixed room (a build without std) and
+ * other threads fill it (zext_callbacks_get_refused). */
+ZEXT_API z_result_t ZEXT_CALL
+zext_interface_run_in_callback(void (ZEXT_CALL *body)(void *context),
+                               void *context);
+
+/* The major version, as the name of a function that answers it: a library of
+ * the additional features built apart from this one calls it, so the system's
+ * loader does not load that library over a library of another major version,
+ * whose function has another name. */
+ZEXT_API uint16_t ZEXT_CALL zext_interface_major_1(void);
+
+/* The version of the extension interface the doors of the additional features
+ * were built against, written into out (struct_size set as above), compared
+ * with the version this library's core answers. Present in whichever library
+ * holds the doors.
+ *
+ * Z_OK when the core answers the same major version and the same or a later
+ * minor one; ZEXT_ERR_UNSUPPORTED when it does not, out written all the same
+ * with the version the doors need; ZEXT_ERR_NULL for a NULL out; Z_EINVAL for
+ * a struct_size smaller than the struct, nothing written. */
+ZEXT_API z_result_t ZEXT_CALL
+zext_additional_interface(zext_interface_version_t *out);
+#endif
+
+/* What the library says of a session. Z_OK; ZEXT_ERR_NULL for a NULL out, a
+ * NULL session or the gravestone; Z_EINVAL as above. */
+#if ((defined(WZ_FEATURE_E2E_SENDER) && WZ_FEATURE_E2E_SENDER == 1) || \
+    (defined(WZ_FEATURE_E2E_RECEIVER) && WZ_FEATURE_E2E_RECEIVER == 1) || \
+    (defined(WZ_FEATURE_E2E_SUPERVISION) && \
+    WZ_FEATURE_E2E_SUPERVISION == 1) || (defined(WZ_FEATURE_INSTANCE_KEY) && \
+    WZ_FEATURE_INSTANCE_KEY == 1) || (defined(WZ_FEATURE_MESSAGE_CATALOG) && \
+    WZ_FEATURE_MESSAGE_CATALOG == 1) || (defined(WZ_FEATURE_REPLAY_CACHE) && \
+    WZ_FEATURE_REPLAY_CACHE == 1)) && defined(Z_FEATURE_QUERY) && \
+    Z_FEATURE_QUERY == 1
+ZEXT_API z_result_t ZEXT_CALL
+zext_interface_session_facts(const z_loaned_session_t *session,
+                             zext_session_facts_t *out);
+#endif
+
+/* z_declare_queryable, but as a history cache's (a replay publisher's): the
+ * queryable's row is one the session's open kept for caches
+ * (MAX_HISTORY_QUERYABLES) while the session's share of them has one, and
+ * otherwise one of MAX_QUERYABLES, as an application's queryable takes.
+ * Answers, and consumes callback, as z_declare_queryable does. Added in minor
+ * version 4. */
+#if defined(WZ_FEATURE_REPLAY_CACHE) && WZ_FEATURE_REPLAY_CACHE == 1
+ZEXT_API z_result_t ZEXT_CALL zext_interface_declare_history_queryable(
+    const z_loaned_session_t *session, z_owned_queryable_t *queryable,
+    const z_loaned_keyexpr_t *keyexpr, z_moved_closure_query_t *callback,
+    const z_queryable_options_t *options);
+#endif
+
+/* ================================================ door types
+ *
+ * The type of each door above, for a library that looks the door up in the
+ * core it loads itself (GetProcAddress, dlsym): declared in every build, as a
+ * type is. Since revision 11. */
+typedef z_result_t (ZEXT_CALL *zext_pfn_interface_version_t)(
+    zext_interface_version_t *out);
+typedef z_result_t (ZEXT_CALL *zext_pfn_interface_session_facts_t)(
+    const z_loaned_session_t *session, zext_session_facts_t *out);
+typedef z_result_t (ZEXT_CALL *zext_pfn_interface_runtime_facts_t)(
+    zext_runtime_facts_t *out);
+typedef z_result_t (ZEXT_CALL *zext_pfn_interface_bytes_view_t)(
+    const z_loaned_bytes_t *bytes, const uint8_t **data, size_t *len);
+typedef z_result_t (ZEXT_CALL *zext_pfn_interface_run_in_callback_t)(
+    void (ZEXT_CALL *body)(void *context), void *context);
+typedef z_result_t (ZEXT_CALL *zext_pfn_interface_declare_history_queryable_t)(
+    const z_loaned_session_t *session, z_owned_queryable_t *queryable,
+    const z_loaned_keyexpr_t *keyexpr, z_moved_closure_query_t *callback,
+    const z_queryable_options_t *options);
+typedef uint16_t (ZEXT_CALL *zext_pfn_interface_major_1_t)(void);
+typedef z_result_t (ZEXT_CALL *zext_pfn_additional_interface_t)(
+    zext_interface_version_t *out);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* ZEXT_SPI_H */
