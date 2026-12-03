@@ -53,7 +53,7 @@
 //!
 //! An inbound `T_MID_FRAME` from a live peer is decoded
 //! (`parse_inbound`), admitted against that peer's per-channel SN gate
-//! ([`ingest_frame_by_src`](MulticastDispatcher::ingest_frame_by_src) — the
+//! ([`admit_member_head`](MulticastDispatcher::admit_member_head) — the
 //! §2.3 half-window rule, zenoh-pico `_z_multicast_handle_frame`), and its
 //! NetworkMessage batch (`parse_frame_payload`) is fanned to the caller's
 //! `on_event` observer callback as an

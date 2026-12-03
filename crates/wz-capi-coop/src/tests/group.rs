@@ -294,6 +294,7 @@ fn walking_a_groups_members_a_row_at_a_time_allocates_nothing() {
 /// spawn would be, whether a face set is left for the group or not: `max_faces` of none leaves
 /// none past the groups the cells hold, one leaves a set and the spawn refuses. The CONTROL is the
 /// session told to join as many groups as the cells hold, which opens.
+#[cfg(feature = "multicast-beside-unicast")]
 #[test]
 fn a_group_past_the_task_cells_is_refused_for_want_of_a_task() {
     use wz_runtime_coop::executor::SpawnRefusal;
@@ -318,20 +319,92 @@ fn a_group_past_the_task_cells_is_refused_for_want_of_a_task() {
     }
 }
 
+/// A member's stack that joins [`GROUP`] as [`MemberStack`] does and, once it has joined, has the
+/// heap refuse the join's table of gates (`wz_runtime_coop::gates::new_gates`): the session's join
+/// is refused after the stack joined the group and before the group's face is made. The first
+/// allocation of the table's layout after the stack joined is the table's: the transport's record
+/// of the link the stack answered (the `Rc` of the link's hold that
+/// `AppGroupTransport::join_bounded` makes) is of another layout. Were the two to meet, that
+/// infallible `Rc` would be refused and the test would abort rather than pass.
+struct GatesRefusedAtJoin(MemberStack);
+
+impl AppPort for GatesRefusedAtJoin {
+    fn open(&self, link: LinkHandle, kind: AppLinkKind, locator: &str) -> ProgramOpen {
+        let opened = self.0.open(link, kind, locator);
+        if opened == ProgramOpen::Up {
+            super::redial_heap::refuse_after(wz_runtime_coop::gates::GatesRef::layout(), 0);
+        }
+        opened
+    }
+
+    fn send(&self, link: LinkHandle, bytes: &[u8]) -> ProgramSend {
+        self.0.send(link, bytes)
+    }
+
+    fn close(&self, link: LinkHandle) {
+        self.0.close(link);
+    }
+}
+
+/// A join the heap refuses after the member's stack joined the group and before the group's face
+/// is made refuses the open by the heap and lets the stack's join go: the stack holds no link of
+/// the group and was told once to leave it. The CONTROL is the same member's open over the same
+/// network with the heap's room, which joins. Turned red by a refused join that keeps the stack's
+/// link (the group's transport not let go with the refused join, `Core::group_joining`), and made
+/// moot, which its own assertion tells, by a join that takes its gates before the stack joins.
+#[test]
+fn a_join_refused_after_the_stack_joined_lets_the_stacks_join_go() {
+    let network = Arc::new(Network::default());
+    let config = member_config(1, GROUP);
+    let own = Arc::new(Mutex::new(Weak::new()));
+    let transport = Arc::new(AppTransport::new(
+        Box::new(Table(Mutex::new(AppLinkTable::new()))),
+        Box::new(GatesRefusedAtJoin(MemberStack {
+            network: Arc::clone(&network),
+            member: 1,
+            transport: Arc::clone(&own),
+        })),
+    ));
+    *own.lock().unwrap() = Arc::downgrade(&transport);
+    let links = app_links(SessionTransport::new(transport, &config.limits));
+    let refused = Engine::open(links, PosixClock, PosixEntropy, config).err();
+    let owed = super::redial_heap::refusal_owed();
+    assert_eq!(refused, Some(OpenError::HeapRefused), "refused by the heap");
+    assert!(!owed, "the heap refused the join's table of gates");
+    assert_eq!(
+        network.joins_of(1),
+        1,
+        "the stack joined the group before the refusal"
+    );
+    assert!(
+        network.joined.lock().unwrap().is_empty(),
+        "the refused join holds no link of the stack's"
+    );
+    assert_eq!(
+        network.leaves.load(Ordering::SeqCst),
+        1,
+        "the stack was told once to leave the group"
+    );
+    let held = open_member(&network, 1, member_config(1, GROUP))
+        .expect("CONTROL: the member joins with the heap's room");
+    assert_eq!(network.joins_of(1), 2);
+    SessionDrive::close(&*held);
+}
+
 /// The endpoint a [`LateDialStack`] answers late; any other unicast endpoint it refuses.
-#[cfg(wz_round)]
+#[cfg(all(wz_round, feature = "multicast-beside-unicast"))]
 const LATE: &str = "tcp/192.0.2.50:7447";
 
 /// A member's stack that also dials: it joins [`GROUP`] as [`MemberStack`] does, answers a dial
 /// of [`LATE`] up only once the session has asked it and gone on, and refuses any other; each
 /// unicast endpoint it is asked to open is recorded.
-#[cfg(wz_round)]
+#[cfg(all(wz_round, feature = "multicast-beside-unicast"))]
 struct LateDialStack {
     member: MemberStack,
     dialled: Arc<Mutex<Vec<String>>>,
 }
 
-#[cfg(wz_round)]
+#[cfg(all(wz_round, feature = "multicast-beside-unicast"))]
 impl AppPort for LateDialStack {
     fn open(&self, link: LinkHandle, kind: AppLinkKind, locator: &str) -> ProgramOpen {
         if kind == AppLinkKind::Group {
@@ -367,7 +440,7 @@ impl AppPort for LateDialStack {
 /// to the next endpoint after a late answer whose task was refused, which dials the second
 /// endpoint and ends with that endpoint's refusal. Only where a group's session is a task (the
 /// round's form) do the groups hold the cells.
-#[cfg(wz_round)]
+#[cfg(all(wz_round, feature = "multicast-beside-unicast"))]
 #[test]
 fn a_late_answer_refused_a_task_dials_no_further_endpoint() {
     use wz_runtime_coop::executor::SpawnRefusal;
@@ -591,6 +664,132 @@ fn a_put_on_a_group_holds_the_group_rows_send_place() {
         member.takes.group_places_held.load(Ordering::Relaxed),
         held + 1,
         "the group's leg held its row's send place once"
+    );
+    SessionDrive::close(&*member);
+}
+
+/// A put on a group session is one write in every form, the round's included: the session taken
+/// once to decide it, the group's row's send place held once where the form holds one, no face's
+/// send place tried where each face's leg is sent apart, and one datagram of the member's on the
+/// group. The first put, the CONTROL, takes the group's first JOIN
+/// out ahead of it. Turned red by a put that takes the session again after its decision, by a
+/// group's leg written beside a face's leg (`CoopEngine::put_on_faces`), or by a face's place tried
+/// on a session that holds no link (`CoopEngine::on_face_legs`).
+#[test]
+fn a_put_on_a_group_session_is_one_write() {
+    use wz_session_core::wire_const::T_MID_JOIN;
+
+    let network = Arc::new(Network::default());
+    let member = open_member(&network, 1, member_config(1, GROUP)).expect("the member joins");
+    put(&member, "demo/group/first", b"control");
+    let frames = || {
+        network
+            .datagrams
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(from, datagram)| {
+                *from == 1
+                    && datagram
+                        .first()
+                        .is_some_and(|head| head & 0x1f != T_MID_JOIN)
+            })
+            .count()
+    };
+    let takes = member.takes.core.load(Ordering::SeqCst);
+    #[cfg(not(wz_round))]
+    let held = member.takes.group_places_held.load(Ordering::Relaxed);
+    #[cfg(wz_face_places)]
+    let tried = member.takes.place_tries.load(Ordering::Relaxed);
+    let sent = frames();
+    put(&member, "demo/group/a", b"one-write");
+    assert_eq!(
+        member.takes.core.load(Ordering::SeqCst),
+        takes + 1,
+        "the session was taken once"
+    );
+    #[cfg(not(wz_round))]
+    assert_eq!(
+        member.takes.group_places_held.load(Ordering::Relaxed),
+        held + 1,
+        "the group's row's send place was held once"
+    );
+    #[cfg(wz_face_places)]
+    assert_eq!(
+        member.takes.place_tries.load(Ordering::Relaxed),
+        tried,
+        "no face's send place was tried"
+    );
+    assert_eq!(
+        frames(),
+        sent + 1,
+        "one datagram of the member's carries the put"
+    );
+    SessionDrive::close(&*member);
+}
+
+/// A publisher's plain put on a group session is one write in every form, the round's included:
+/// answered `Sent` by the one take that decides it, with no `NotPlain` left to the general
+/// publish, and carried by one datagram of the member's. The first put, the CONTROL, takes the
+/// group's first JOIN out ahead of it. Turned red by a plain put a session that holds a group
+/// answers `NotPlain` (`CoopEngine::decide_put`), or by one written on the group and again by a
+/// second leg.
+#[test]
+fn a_plain_put_on_a_group_session_is_one_write() {
+    use wz_capi_port::{FilterPlane, FilteredPut};
+    use wz_session_core::wire_const::T_MID_JOIN;
+
+    let network = Arc::new(Network::default());
+    let member = open_member(&network, 1, member_config(1, GROUP)).expect("the member joins");
+    let filter = member
+        .declare_write_filter(
+            FilterPlane::Subscribers,
+            "demo/group/plain",
+            &WireKey::literal(),
+            None,
+            false,
+            None,
+        )
+        .expect("a session with ids left declares")
+        .id;
+    let params = PublishOptions::put()
+        .plain_put_params()
+        .expect("a plain put");
+    assert_eq!(
+        member.put_plain_filtered(filter, b"control", &params),
+        FilteredPut::Sent(Ok(0)),
+        "CONTROL: the first plain put is sent"
+    );
+    let frames = || {
+        network
+            .datagrams
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(from, datagram)| {
+                *from == 1
+                    && datagram
+                        .first()
+                        .is_some_and(|head| head & 0x1f != T_MID_JOIN)
+            })
+            .count()
+    };
+    let takes = member.takes.core.load(Ordering::SeqCst);
+    let sent = frames();
+    assert_eq!(
+        member.put_plain_filtered(filter, b"plain", &params),
+        FilteredPut::Sent(Ok(0)),
+        "the plain put is sent by its own leg, not left to the general publish"
+    );
+    assert_eq!(
+        member.takes.core.load(Ordering::SeqCst),
+        takes + 1,
+        "the session was taken once"
+    );
+    assert_eq!(
+        frames(),
+        sent + 1,
+        "one datagram of the member's carries the put"
     );
     SessionDrive::close(&*member);
 }
@@ -4147,7 +4346,7 @@ mod member_keyexprs {
 /// group and not the second. The program's stack keeps what the session sends on each group, by the
 /// group's locator; no member answers, as a group's sends wait for none. The unicast slots are the
 /// subject of `tests::link_sets`.
-#[cfg(feature = "link-sets")]
+#[cfg(all(feature = "link-sets", feature = "multicast-beside-unicast"))]
 mod link_slots {
     use std::sync::{Arc, Mutex};
 

@@ -165,6 +165,7 @@ default = [
     "accept-cookie",
     "face-send-places",
     "engine-rows",
+    "multicast-beside-unicast",
 ]
 std = [
     "wz-capi-port/std",
@@ -451,12 +452,14 @@ face-send-places = []
 # A transport the program supplies: the session shell's links over the program's own network
 # stack (`wz_runtime_coop::app_link`), re-exported for the ABI that opens the engine over them.
 app-transport = ["wz-runtime-coop/app-link"]
-# The multicast groups a session joins (`CoopConfig::groups`), each a face of the session beside
-# its links: the session shell's group session (`wz-session-mcu`'s `group_drive`, the one an MCU
+# The multicast groups a session joins (`CoopConfig::groups`), each a face of the session: the
+# session shell's group session (`wz-session-mcu`'s `group_drive`, the one an MCU
 # image runs) hosted as a task of the session's local set, over the group the stack joins
 # (`SessionLinks::open_group`). Its JOIN, its members and the framing of what it sends are the
 # session core's; the Push items the session puts on the group share the queue its replies take
 # (`codec-push`). Off, a config that names a group is refused by name and the text has none of it.
+# A session holds one group and no unicast link beside it unless `multicast-beside-unicast` is
+# named too.
 group = [
     "wz-runtime-coop/group",
     "wz-session-mcu/transport-multicast",
@@ -470,6 +473,14 @@ group = [
 # link are one decision for both engines. It needs no `std`: a host library without it joins a
 # group as one with it does.
 group-host = ["group", "dep:wz-runtime-posix"]
+# `multicast-beside-unicast`: a session's groups held beside its unicast links, and more than one
+# group (wz-own). Off, as zenoh-pico's session holds one transport, a unicast one or a group
+# (`vendor/zenoh-pico/include/zenoh-pico/transport/transport.h` @ `} _z_transport_t;`), an open
+# that names a group beside an endpoint to dial or listen on, or two groups, is refused by name
+# before anything is built, and a face attached to a session that joined a group is refused the
+# same. It changes nothing in a build that joins no group. The zenoh-pico ABI's door never asks for
+# either, so its library leaves it off.
+multicast-beside-unicast = []
 # The `reth/` groups of `group` joined on the host's raw packet sockets: the runtime's joiner of
 # them (`raweth_group`), re-exported for the ABI that wraps the host's groups in it beside
 # `wz_runtime_posix::raweth`'s sockets. Linux only, where zenoh-pico has its raweth transport.
