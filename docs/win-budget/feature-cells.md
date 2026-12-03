@@ -428,6 +428,15 @@ alone.
   (4) Linux: each of the six declaring doors under 100 bytes. Expected about -1 KB on Linux; the
   Windows row, read by the main session at both widths, loses each door's inlined admission and
   the `.pdata` and `.xdata` that its larger frame needed.
+- **Done (admission).** `43f4235d03`: 8,888 -> 8,136 (-752). `admitted_on` is one body of 129
+  bytes; the doors lost 87 to 179 each: subscriber, queryable and liveliness subscriber 94, token
+  80, put 84, publisher 112, get 119, querier 262. (1) to (3) hold. (4) holds for four of the six
+  declaring doors: the publisher's and the querier's each inline the prologue of the body only
+  that door calls (`declare_publisher_on`, `declare_querier_on`), a null check and the nulling of
+  their block, so no byte of it is a copy. Folding those two bodies into the entity door's one
+  body (`door::declare_on`, with `DeclareInto` and the querier's kind handed the door's set) is the
+  next step of this cell; it changes the declaration rows of other files and is left for a
+  decision of the main session.
 
 ### 3.8 e2e-supervision (Linux 6,208; budget 8,000 / 8,000)
 
@@ -569,5 +578,5 @@ the bytes that changed remain. A body new to the door is placed by its line tabl
 | time-base | 15,776 | 7,072 (TB1) | `13ab09437c` |
 | remote-declaration-watch | 10,784 | | |
 | device-requires | 9,960 | 9,696 (on `f6b3534813`); 6,312 (one reader); 5,776 (merged with `a10a47c394`) | `43c1d82592`; `6677d2b8e9` |
-| switch-doors | 8,464 | | |
+| switch-doors | 8,464 | 8,888 (on `6677d2b8e9`); 8,136 (one admission) | `43f4235d03` |
 | e2e-supervision | 6,208 | | |
