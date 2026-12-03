@@ -254,7 +254,8 @@ fn a_segment_read_again_off_the_same_interface_is_a_retransmission() {
     );
 }
 
-/// The field document says how many copies each direction folded.
+/// The field document says how many copies each direction folded, and how
+/// many segments it gave up remembering while a copy could still come.
 #[cfg(feature = "dissect")]
 #[test]
 fn the_field_document_counts_the_folded_copies() {
@@ -265,7 +266,9 @@ fn the_field_document_counts_the_folded_copies() {
     let once: Vec<(usize, u32)> = (0..CONNECTION.len()).map(|k| (k, 0)).collect();
     let doc = field_document(&capture(1, &once));
     assert_eq!(doc.matches("\"folded_copies\":0").count(), 2, "{doc}");
+    assert_eq!(doc.matches("\"copies_given_up\":0").count(), 2, "{doc}");
     let doc = field_document(&capture(2, &on_two(&[])));
+    assert_eq!(doc.matches("\"copies_given_up\":0").count(), 2, "{doc}");
     for key in ["\"folded_copies\":4", "\"folded_copies\":3", "\"syns\":1"] {
         assert_eq!(doc.matches(key).count(), 1, "{key}: {doc}");
     }
