@@ -16,10 +16,7 @@ use wz_capi_port::{
     BatchStep, FilterPlane, PeerLists, SessionDrive, SessionEngine, SubscriberSink, WireKey,
 };
 use wz_runtime_posix::{PosixClock, PosixEntropy};
-#[cfg(any(
-    all(wz_round, feature = "multicast-beside-unicast"),
-    all(feature = "multicast-send-hold", feature = "tx-fragment-credit")
-))]
+#[cfg(all(wz_round, feature = "multicast-beside-unicast"))]
 use wz_session_core::app_link_table::ProgramEvent;
 use wz_session_core::app_link_table::{
     AppLinkKind, AppLinkTable, LinkHandle, ProgramOpen, ProgramSend,
@@ -2744,7 +2741,6 @@ mod cut {
     use super::super::client_config;
     use super::super::group_stack::MemberStack;
     use super::*;
-    use crate::tests::client_config;
 
     /// A payload whose put is a chain of several more fragments than a lane of one batch holds.
     const LARGE: [u8; 12_000] = [0x6c; 12_000];
