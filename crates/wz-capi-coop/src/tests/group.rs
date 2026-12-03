@@ -994,12 +994,13 @@ fn a_subscriber_of_the_session_alone_is_announced_on_no_group() {
     SessionDrive::close(&*member);
 }
 
-/// An entity a member undeclares is retracted from the group from its row, read before the row
-/// goes, by the key the group was told it on: one datagram leaves at the undeclaration, naming the
-/// subscriber's key, with no list of what the group was told kept beside the session's tables. No
-/// read task runs, so each datagram is written on this thread before the call returns. The CONTROL
-/// is the announcement's datagram. Turned red by an undeclaration that tells the groups nothing
-/// (`replay::retract_from_group` left out of `CoopEngine::undeclare_row`).
+/// An entity a member undeclares is retracted from the group after its row went, from the facts
+/// the row handed as it went, by the key the group was told it on: one datagram leaves at the
+/// undeclaration, naming the subscriber's key, with no list of what the group was told kept beside
+/// the session's tables. No read task runs, so each datagram is written on this thread before the
+/// call returns. The CONTROL is the announcement's datagram. Turned red by an undeclaration that
+/// tells the groups nothing (the `EntityGone` arm of `GroupFace::tell`, or the group's facts
+/// left out of `retraction_of`).
 #[test]
 fn an_entity_is_retracted_from_the_group_from_its_row_as_it_goes() {
     let network = Arc::new(Network::default());
@@ -1050,6 +1051,45 @@ fn an_entity_is_retracted_from_the_group_from_its_row_as_it_goes() {
         retracted.last().is_some_and(names_key),
         "the retraction names the key the row held"
     );
+    SessionDrive::close(&*member);
+}
+
+/// A group told zenoh's declarations (`GroupDeclarations::Subscribers`) is told no retraction,
+/// as zenoh retracts nothing on a group: its announcement is a subscriber the group keeps. No read
+/// task runs, so each datagram is written on this thread before the call returns. The CONTROL is
+/// the announcement's datagram. Turned red by the `EntityGone` arm of `GroupFace::tell` telling
+/// a group whose declarations do not retract (`retracts`).
+#[test]
+fn a_group_told_zenohs_declarations_is_told_no_retraction() {
+    let network = Arc::new(Network::default());
+    let mut config: CoopConfig = member_config(1, GROUP);
+    config.groups[0].declarations = wz_capi_port::group::GroupDeclarations::Subscribers;
+    let member = open_member(&network, 1, config).expect("the member joins");
+    let sent = || {
+        network
+            .datagrams
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(from, _)| *from == 1)
+            .count()
+    };
+    let before = sent();
+    let subscriber = member
+        .declare_entity_on_wire(
+            "demo/group/zenoh",
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: SubscriberSink::shared(|_: &dyn SampleView| {}),
+            },
+        )
+        .expect("a session with ids left declares")
+        .id;
+    assert_eq!(sent() - before, 1, "CONTROL: the announcement left");
+    member.undeclare_entity(subscriber);
+    assert_eq!(sent() - before, 1, "and no retraction at the undeclaration");
     SessionDrive::close(&*member);
 }
 
@@ -1775,6 +1815,83 @@ mod mapped {
             sent().len() - before,
             2,
             "and the retraction left once the last hold went"
+        );
+        SessionDrive::close(&*member);
+    }
+
+    /// An entity named on the wire by a declaration and retracted by its id alone is retracted
+    /// from the group by that declaration and the rest of its key, though the program let go of
+    /// the declaration first and it goes with the entity's row: the form the key was named by is
+    /// read off the facts the row handed as it went. No read task runs, so each datagram is
+    /// written on this thread before the call returns. CONTROL: the announcement names the key by
+    /// the declaration too. Turned red by a retraction that reads the key's form off the tables
+    /// once the row and the declaration went (the whole key), or by `Retracting::wire_form`
+    /// dropping the rest's length.
+    #[test]
+    fn an_entity_named_by_a_declaration_is_retracted_by_it_after_the_declaration_went() {
+        use wz_capi_port::SubscriberSink;
+        use wz_session_core::locality::Locality;
+        use wz_session_core::sink::SampleView;
+
+        let network = Arc::new(Network::default());
+        let member = open_mapped(&network, 1).expect("the member joins");
+        let sent = || -> Vec<Vec<u8>> {
+            network
+                .datagrams
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(from, _)| *from == 1)
+                .map(|(_, datagram)| datagram.clone())
+                .collect()
+        };
+        let carries =
+            |datagram: &Vec<u8>, bytes: &[u8]| datagram.windows(bytes.len()).any(|at| at == bytes);
+        let held = member
+            .acquire_keyexpr("demo/mapped/k")
+            .expect("a row is free");
+        let before = sent().len();
+        let subscriber = member
+            .declare_entity_on_wire(
+                "demo/mapped/k/tail",
+                WireKey::aliased_tail(held.mapping_id(), "/tail".len()),
+                None,
+                wz_capi_port::EntityOrder::Subscriber {
+                    allowed_origin: Locality::Any,
+                    sink: SubscriberSink::shared(|_: &dyn SampleView| {}),
+                },
+            )
+            .expect("a session with ids left declares")
+            .id;
+        let announced = sent();
+        assert_eq!(
+            announced.len() - before,
+            1,
+            "CONTROL: the announcement left"
+        );
+        assert!(
+            announced[before..]
+                .iter()
+                .all(|datagram| !carries(datagram, b"mapped/k/tail")),
+            "CONTROL: the announcement names the key by the declaration"
+        );
+        held.release(&*member);
+        assert_eq!(
+            sent().len(),
+            announced.len(),
+            "the subscriber still holds the declaration"
+        );
+        member.undeclare_entity(subscriber);
+        let retracted = sent();
+        let told = &retracted[announced.len()..];
+        assert!(
+            told.iter().any(|datagram| carries(datagram, b"/tail")),
+            "the retraction names the rest of the key"
+        );
+        assert!(
+            told.iter()
+                .all(|datagram| !carries(datagram, b"mapped/k/tail")),
+            "and the key by the declaration, not whole"
         );
         SessionDrive::close(&*member);
     }

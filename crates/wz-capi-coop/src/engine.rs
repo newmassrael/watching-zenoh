@@ -91,9 +91,9 @@ use wz_runtime_coop::kept::SharedClaim;
 use wz_session_core::bounded::Arena;
 #[cfg(not(wz_on_use))]
 use wz_session_core::bounded::KeyUnkept;
-use wz_session_core::bounded::LendRefused;
 #[cfg(not(wz_on_use))]
 use wz_session_core::bounded::TableLender;
+use wz_session_core::bounded::{KeyBacking, LendRefused};
 use wz_session_core::caps;
 use wz_session_core::face_table::FaceKind;
 #[cfg(all(feature = "liveliness", wz_round))]
@@ -120,8 +120,8 @@ use wz_session_core::session_state::LocalRequests;
 use wz_session_core::session_state::{MatchingRead, SessionParts};
 use wz_session_core::session_tables::{
     kind, DeclaredRow, DeclaredTable, EntityAsk, FilterInterest, InterestKind, InterestName,
-    KeyexprHandle, KeyexprRef, MatchingListenerHandle, Plane, Refused, Retraction, RowCallbacks,
-    RowKey, SessionTables, WatchedRow, Watching, WriteFilterHandle,
+    KeyexprHandle, KeyexprRef, MatchingListenerHandle, Plane, Refused, Retracting, Retraction,
+    RowCallbacks, RowKey, SessionTables, WatchedRow, Watching, WriteFilterHandle,
 };
 // A subscriber's handle is named here only by the round's delivery of a sample.
 #[cfg(wz_round)]
@@ -4377,14 +4377,14 @@ fn row_id_of(row: EntityRow) -> FilterId {
     DeclaredRow::from_bits(row.bits()).map_or(0, |row| row.row.get())
 }
 
-/// What the links are told when the entity `id` of a row of `table` is undeclared, its key named
-/// as `names` says: its kind's retraction, a liveliness subscriber's being its Interest's Final,
-/// which ends its ask of the groups too.
-/// Nothing for a table that keeps no entity.
-fn retraction_of(
+/// What the links and the groups are told when the entity `id` of a row of `table` is undeclared,
+/// from the facts its row handed as it went (`facts`): its kind's retraction, naming its key as
+/// the facts say, a liveliness subscriber's being its Interest's Final, which ends its ask of the
+/// groups too. Nothing for a table that keeps no entity.
+fn retraction_of<K: KeyBacking>(
     table: DeclaredTable,
     id: EntityId,
-    names: Option<(ExprId, &str)>,
+    facts: Option<&Retracting<K>>,
 ) -> Option<Delta<'_>> {
     if table == DeclaredTable::LivelinessSubscribers {
         return Some(Delta::InterestEnds {
@@ -4395,7 +4395,13 @@ fn retraction_of(
             groups: Some(group::Asked::Liveliness),
         });
     }
-    replay::entity_kind(table).map(|kind| Delta::EntityGone { kind, id, names })
+    replay::entity_kind(table).map(|kind| Delta::EntityGone {
+        kind,
+        id,
+        names: facts.and_then(Retracting::names),
+        #[cfg(feature = "group")]
+        groups: facts.and_then(group::Gone::of),
+    })
 }
 
 /// Whether an entity of `table` is one a matching listener may count as the session's own: a
@@ -9321,30 +9327,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         let named_place = self.prefix_retraction(named);
         // The faces and groups told it are those its links admit.
         let links = tables(&self.session.app).links_of(row);
-        // An entity is retracted from the groups from its row, read before the row goes: a group
-        // keeps no list of what it was told (`replay::retract_from_group`). A liveliness
-        // subscriber's ask of them ends with its retraction, after the row went.
-        #[cfg(feature = "group")]
-        if tell {
-            let tables = tables(&self.session.app);
-            let groups = self.transport.groups();
-            for group in groups.filter(|group| link_sets::reaches_group(links, group.row())) {
-                through_group::<L, C>(group, tx, |push| {
-                    replay::retract_from_group(tables, group, push, row);
-                });
-            }
-        }
         let undeclared = tables_mut(&mut self.session.app).undeclare_row(row)?;
-        // The rows went before the links are told: a send never finds the tables borrowed. The
-        // retraction names the key as the row named it, holding the key past the row.
+        // The rows went before the links and the groups are told: a send never finds the tables
+        // borrowed. The retraction names the key as the row named it, from the facts the row
+        // handed as it went, which hold its key past the row.
         let gone = tell
-            .then(|| {
-                let names = undeclared
-                    .retraction
-                    .as_ref()
-                    .and_then(|retraction| retraction.names());
-                retraction_of(row.table, id, names)
-            })
+            .then(|| retraction_of(row.table, id, undeclared.retraction.as_ref()))
             .flatten();
         self.retract(place, gone, links, tx);
         self.retract_keyexpr(keyexpr_place, undeclared.keyexpr, tx);

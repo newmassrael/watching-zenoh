@@ -42,9 +42,9 @@ use wz_runtime_coop::ClockSource;
 use wz_runtime_coop::CoopRuntime;
 #[cfg(wz_round)]
 use wz_runtime_coop::{CoopLocalJoinHandle, CoopLocalSet};
-use wz_session_core::bounded::BoundedVec;
 #[cfg(not(wz_on_use))]
 use wz_session_core::bounded::{Arena, LendRefused, Lent};
+use wz_session_core::bounded::{BoundedVec, KeyBacking};
 use wz_session_core::caps;
 use wz_session_core::declare_form::{GroupDeclaration, GroupKey, RetractionKey};
 use wz_session_core::driver_loop::IterationEvent;
@@ -71,13 +71,13 @@ use wz_session_core::policy::SessionPolicy;
 use wz_session_core::qos::Priority;
 #[cfg(feature = "queryable")]
 use wz_session_core::response_sink::ResponseSink;
+use wz_session_core::row_callback::ListenerKind;
 use wz_session_core::sample::SampleKind;
-use wz_session_core::session_tables::WireForm;
+use wz_session_core::session_tables::{Retracting, WireForm};
 use wz_session_core::transport_tx::OutboundMessage;
 #[cfg(not(wz_round))]
 use wz_session_core::transport_tx::{Outbound, TxCount};
 use wz_session_core::tx_deadline::PushOutcome;
-use wz_session_core::wire_id::EntityId;
 #[cfg(not(wz_round))]
 use {
     super::direct::LinkWord,
@@ -2108,8 +2108,9 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     /// (`vendor/zenoh-pico/src/net/filtering.c` @
     /// `uint8_t flags = interest_flag | _Z_INTEREST_FLAG_RESTRICTED | _Z_INTEREST_FLAG_CURRENT;`);
     /// the end of either is its `Interest(Final)` where the group was asked it. An entity's
-    /// retraction is told from its row before the row goes ([`Self::retract`]); the rest of a
-    /// change is the links' alone. Best effort, as a put on the group is: a key past the codec's
+    /// retraction is told where the group's declarations retract (`retracts`), from the facts its
+    /// row handed as it went ([`Gone`]), by the id it was announced under and the key its
+    /// retraction names (`retraction_key`); the rest of a change is the links' alone. Best effort, as a put on the group is: a key past the codec's
     /// bound is told nowhere, and a group whose session ended is told nothing. The group keeps no
     /// list of what it was asked: a member told the end of an Interest it was not asked (one asked
     /// before this join of the group) has nothing to end.
@@ -2195,28 +2196,28 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
             } if asked.asked_on(told) => {
                 multicast_tx_interest(&interest_final(id), |message| push.push(message));
             }
+            // A member told the retraction of an entity it was not announced (one declared before
+            // this join of the group) has nothing to retract, as a zenoh-pico peer that hears an
+            // undeclaration of an id it never heard does not: the group keeps no list of what it
+            // was told.
+            Delta::EntityGone {
+                id,
+                names,
+                groups: Some(gone),
+                ..
+            } if told.retracts() => {
+                let Some(announced) = told.announced_id(gone.what, id, gone.origin) else {
+                    return;
+                };
+                let wire = wire_key_of(gone.wire);
+                let own = names.map(|(mapping, rest)| RetractionKey::declared(mapping, rest));
+                let key = told.retraction_key(gone.key, &wire, own.as_ref());
+                let _ = multicast_tx_group_retraction(gone.what, announced, key, |message| {
+                    push.push(message)
+                });
+            }
             _ => {}
         }
-    }
-
-    /// Tell the group that `entity`, read off its row before the row goes, is retracted
-    /// (`multicast_tx_group_retraction`), by the id it is announced under and the key its
-    /// retraction names, as the group's declarations say: what the group was told is read off
-    /// the session's tables, which the group keeps no list of. An entity the group is not
-    /// announced (one of the session alone), a group told no retraction, or one whose session
-    /// ended, is told nothing. A member told the retraction of an entity it was not announced
-    /// (one declared before this join of the group) has nothing to retract, as a zenoh-pico peer
-    /// that hears an undeclaration of an id it never heard does not.
-    pub(super) fn retract<P: GroupPush + ?Sized>(&self, push: &P, entity: GroupEntity<'_>) {
-        let told = self.declarations;
-        if self.has_ended() || !told.retracts() {
-            return;
-        }
-        let Some(id) = told.announced_id(entity.what, entity.entity, entity.allowed_origin) else {
-            return;
-        };
-        let key = told.retraction_key(entity.keyexpr, entity.wire, entity.retraction);
-        let _ = multicast_tx_group_retraction(entity.what, id, key, |message| push.push(message));
     }
 
     /// Whether this join is still to ask the group for its members' keyexprs, which it is once,
@@ -3651,17 +3652,39 @@ impl Asked {
     }
 }
 
-/// One entity the session declared, as a group is told of it: its kind, its entity id, the key
-/// it is declared on and how that key is named to the peers, the key its retraction names, and
-/// the traffic it takes.
+/// What a group is told of an entity retracted, read off the facts its row handed as it went
+/// ([`Retracting`]), so it is told after the row and the declarations it held went: its kind as a
+/// group names it, the traffic it took, its key whole and the form the peers were told that key
+/// by, which the row's declaration may have gone with.
 #[derive(Clone, Copy)]
-pub(super) struct GroupEntity<'a> {
+pub(super) struct Gone<'t> {
     pub(super) what: GroupDeclaration,
-    pub(super) entity: EntityId,
-    pub(super) keyexpr: &'a str,
-    pub(super) wire: &'a WireKey,
-    pub(super) retraction: Option<&'a RetractionKey>,
-    pub(super) allowed_origin: Locality,
+    pub(super) origin: Locality,
+    pub(super) key: &'t str,
+    pub(super) wire: WireForm<'t>,
+}
+
+impl<'t> Gone<'t> {
+    /// What a group is told of the entity `facts` hands, `None` for a kind no group is told of
+    /// by an entity's retraction (a liveliness subscriber's is its Interest's Final) or one this
+    /// build keeps no row of.
+    pub(super) fn of<K: KeyBacking>(facts: &'t Retracting<K>) -> Option<Self> {
+        let what = match facts.kind() {
+            ListenerKind::Samples => GroupDeclaration::Subscriber,
+            #[cfg(feature = "liveliness")]
+            ListenerKind::Token => GroupDeclaration::Token,
+            // A retraction's writer reads no `complete` (`multicast_tx_group_retraction`).
+            #[cfg(feature = "queryable")]
+            ListenerKind::Queries => GroupDeclaration::Queryable { complete: false },
+            _ => return None,
+        };
+        Some(Self {
+            what,
+            origin: facts.origin(),
+            key: facts.key(),
+            wire: facts.wire_form(),
+        })
+    }
 }
 
 /// One publication the session puts on its groups.

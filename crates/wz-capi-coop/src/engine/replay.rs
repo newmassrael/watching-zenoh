@@ -756,11 +756,14 @@ pub(super) enum Delta<'t> {
     },
     /// A subscriber, a queryable or a token is retracted, its kind as data, with the declaration
     /// and the rest of the key its retraction names, for an entity whose declaration asked to be
-    /// retracted by its key.
+    /// retracted by its key; and what a group is told it by (`groups`), read off the facts its row
+    /// handed as it went, `None` for an entity no group is told of.
     EntityGone {
         kind: DeclaredKind,
         id: EntityId,
         names: Option<(ExprId, &'t str)>,
+        #[cfg(feature = "group")]
+        groups: Option<super::group::Gone<'t>>,
     },
 }
 
@@ -809,7 +812,9 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for Delta<'_> {
                 actions.send_interest_final(id);
                 true
             }
-            Self::EntityGone { kind, id, names } => {
+            Self::EntityGone {
+                kind, id, names, ..
+            } => {
                 actions.send_undeclare_entity(kind, u64::from(id), names);
                 true
             }
@@ -936,54 +941,6 @@ pub(super) fn entity_kind(table: DeclaredTable) -> Option<DeclaredKind> {
         DeclaredTable::Tokens => Some(DeclaredKind::Token),
         _ => None,
     }
-}
-
-/// Tell `group` the retraction of the entity `declared` names, read off its row in `tables`
-/// before the row goes, as the group's declarations tell it (`GroupFace::retract`). A row of no
-/// entity a group is told of tells it nothing.
-#[cfg(feature = "group")]
-pub(super) fn retract_from_group<K, C, G, P>(
-    tables: &super::CoopTables,
-    group: &super::group::GroupFace<K, C, G>,
-    push: &P,
-    declared: DeclaredRow,
-) where
-    P: super::group::GroupPush + ?Sized,
-    K: ?Sized + DynSink,
-    C: ClockSource + 'static,
-    G: wz_runtime_coop::group_transport::SplitGroup + 'static,
-{
-    if matches!(
-        declared.table,
-        DeclaredTable::Keyexprs | DeclaredTable::LivelinessSubscribers
-    ) {
-        return;
-    }
-    with_group_entity(tables, declared, |entity| group.retract(push, entity));
-}
-
-/// Hand `tell` the entity `declared` names as a group is told of it, read off its row in
-/// `tables`: its kind, its id, its key and how the peers were told it, the key its retraction
-/// names and the traffic it takes. A row that names no entity hands nothing.
-#[cfg(feature = "group")]
-fn with_group_entity(
-    tables: &super::CoopTables,
-    declared: DeclaredRow,
-    tell: impl FnOnce(super::group::GroupEntity<'_>),
-) {
-    let Some(declaration) = tables.declaration_of(declared) else {
-        return;
-    };
-    let wire = super::group::wire_key_of(tables.wire_of(declaration.key));
-    let retraction = tables.retraction_of(declaration.key);
-    tell(super::group::GroupEntity {
-        what: declaration.what,
-        entity: declaration.id,
-        keyexpr: declaration.key.as_str(),
-        wire: &wire,
-        retraction: retraction.as_ref(),
-        allowed_origin: declaration.origin,
-    });
 }
 
 /// What a group member's Interest asks of the session's declarations (`answer_member`): the kinds
@@ -1290,16 +1247,19 @@ fn exclude_refusing<W: FaceWire + ?Sized>(replay: &mut Replay, wire: &W) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use wz_session_core::session_tables::Retracting;
 
     /// Each table of entities names the kind its rows are told and retracted as, through the
     /// session's one send of an entity's declaration and retraction, and a table whose rows are
-    /// key expressions or Interests names none; a retraction carries the kind, the id and the key
-    /// it names, and a liveliness subscriber's is its Interest's Final. The CONTROL is the
-    /// subscribers' table, which every build keeps. Turned red by an arm of `entity_kind` that
-    /// names another kind or names one for a table of no entities, and by `retraction_of`
-    /// dropping the kind or the names.
+    /// key expressions or Interests names none; a retraction carries the kind and the id, a
+    /// liveliness subscriber's is its Interest's Final, and an entity whose row handed no facts is
+    /// told to no group. The CONTROL is the subscribers' table, which every build keeps. Turned
+    /// red by an arm of `entity_kind` that names another kind or names one for a table of no
+    /// entities, and by `retraction_of` dropping the kind or ending no ask of the groups.
     #[test]
     fn each_table_of_entities_is_told_and_retracted_by_its_kind_alone() {
+        // No facts: a row whose key no retraction was handed for.
+        let none: Option<&Retracting<alloc::string::String>> = None;
         assert_eq!(
             entity_kind(DeclaredTable::Subscribers),
             Some(DeclaredKind::Subscriber),
@@ -1331,28 +1291,98 @@ mod tests {
             );
         }
         assert!(matches!(
-            super::super::retraction_of(DeclaredTable::Subscribers, 7, Some((3, "x"))),
+            super::super::retraction_of(DeclaredTable::Subscribers, 7, none),
             Some(Delta::EntityGone {
                 kind: DeclaredKind::Subscriber,
                 id: 7,
-                names: Some((3, "x")),
+                names: None,
+                ..
             })
         ));
+        #[cfg(feature = "group")]
         assert!(matches!(
-            super::super::retraction_of(DeclaredTable::LivelinessSubscribers, 9, None),
+            super::super::retraction_of(DeclaredTable::Subscribers, 7, none),
+            Some(Delta::EntityGone { groups: None, .. })
+        ));
+        assert!(matches!(
+            super::super::retraction_of(DeclaredTable::LivelinessSubscribers, 9, none),
             Some(Delta::InterestEnds { id: 9, .. })
         ));
         // It ends on the links, which it asked, and on the groups, as their tokens' ask.
         #[cfg(feature = "group")]
         assert!(matches!(
-            super::super::retraction_of(DeclaredTable::LivelinessSubscribers, 9, None),
+            super::super::retraction_of(DeclaredTable::LivelinessSubscribers, 9, none),
             Some(Delta::InterestEnds {
                 links: true,
                 groups: Some(super::super::group::Asked::Liveliness),
                 ..
             })
         ));
-        assert!(super::super::retraction_of(DeclaredTable::Keyexprs, 1, None).is_none());
+        assert!(super::super::retraction_of(DeclaredTable::Keyexprs, 1, none).is_none());
+    }
+
+    /// An undeclared entity's retraction names its key from the facts its row handed as it went,
+    /// though the declaration that named the key went with the row: the links are told its kind,
+    /// its id and the declaration and the rest of the key its retraction names. A build that
+    /// joins a group lends its tables, so a group's half is read through the group
+    /// (`tests::group`). The CONTROL is the kind and the id. Turned red by `retraction_of`
+    /// dropping the names, or by `read_row` reading them after the declaration went.
+    #[cfg(not(any(wz_lent, wz_on_use)))]
+    #[test]
+    fn a_retraction_is_told_from_the_facts_its_row_handed_as_it_went() {
+        use wz_capi_port::{SubscriberSink, WireKey};
+        use wz_session_core::locality::Locality;
+        use wz_session_core::session_tables::{KeyForm, Retraction};
+
+        with_placed_tables(|tables| {
+            let declared = tables
+                .declare_keyexpr("demo/g")
+                .expect("the keyexpr is declared");
+            let form = KeyForm {
+                prefix: Some(declared.handle),
+                own: None,
+                retraction: Retraction::AsAnnounced,
+            };
+            // SAFETY: `hears_nothing` reads nothing, and no context or drop is given.
+            let sink = unsafe { SubscriberSink::raw(hears_nothing, core::ptr::null_mut(), None) };
+            let subscriber = tables
+                .declare_subscriber(
+                    "demo/g/x",
+                    Locality::Remote,
+                    form,
+                    super::super::SubscriberRow::new(WireKey::literal().into_anchor(), sink, false),
+                )
+                .map_err(|refused| refused.why)
+                .expect("the subscriber is declared");
+            assert_eq!(
+                tables.undeclare_keyexpr(declared.handle),
+                None,
+                "the subscriber holds the declaration"
+            );
+            let undeclared = tables
+                .undeclare_subscriber(subscriber.handle)
+                .expect("the subscriber stood");
+            assert_eq!(
+                undeclared.keyexpr,
+                Some(declared.id),
+                "the declaration went with the row"
+            );
+            let facts = undeclared.retraction.as_ref();
+            let gone =
+                super::super::retraction_of(DeclaredTable::Subscribers, subscriber.id, facts);
+            match gone {
+                Some(Delta::EntityGone {
+                    kind: DeclaredKind::Subscriber,
+                    id,
+                    names,
+                    ..
+                }) => {
+                    assert_eq!(id, subscriber.id, "CONTROL: the row's own id");
+                    assert_eq!(names, Some((declared.id, "/x")), "the key it names");
+                }
+                _ => panic!("CONTROL: a subscriber's row is retracted as a subscriber"),
+            }
+        });
     }
 
     /// A write filter's ask made of the groups alone, and the end of one, tell the links nothing,
