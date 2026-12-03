@@ -1871,7 +1871,7 @@ default = "off"
 os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
-implies = ["e2e-receiver"]
+implies = ["unstable-api", "e2e-receiver"]
 help = "The receiving side of a transfer: protected segments judged, joined per stream into lent storage and handed back whole, a transfer let go told (zext_transfer_receiver_*, wz-own doors)."
 
 # Reception supervision per stream: a receiver gives each periodic stream a deadline of its period
