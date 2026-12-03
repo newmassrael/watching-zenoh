@@ -2470,9 +2470,12 @@ z_result_t zext_session_step(const z_loaned_session_t *session,
  *                send the transport cannot take now is held up to the link's
  *                bound and refused past it, and the close offers its Close
  *                once.
- *   before the   link is up, a declaration is kept and declared once the
- *   link         link comes up; a put, a delete or a get is refused with
- *                Z_ERR_TRANSPORT_NOT_AVAILABLE, and nothing of it is sent.
+ *   before the   session holds a transport (a link up, a listener that
+ *   transport    listens, or a group joined), a declaration is kept and
+ *                declared once a link comes up; a put, a delete or a get is
+ *                refused with Z_ERR_TRANSPORT_NOT_AVAILABLE, and nothing of
+ *                it is sent. A session that only joins a group takes writes
+ *                from the step that sent the group its first JOIN.
  *   unstepped,   the session reads nothing and sends no keep-alive: a peer
  *                ends it when its lease runs out, and the next step dials
  *                again. Step it at least once per keep-alive interval.
@@ -2510,8 +2513,9 @@ z_result_t zext_config_drive(z_loaned_config_t *config, zext_drive_t drive);
  * its own work or its transport's input, and steps again. sends_not_made counts the datagrams not sent since
  * the last report because another thread than the drive thread made them;
  * writes_not_sent the puts, deletes and gets refused since the last report
- * for want of a link up; faces_up the links up after the step, above 0 once
- * an application-driven open is done. */
+ * for want of a transport; faces_up the links up after the step, each link
+ * whose handshake completed and each group joined, above 0 once an
+ * application-driven open that dials or joins is done. */
 typedef struct zext_session_step_report_t {
     size_t struct_size;
     uint32_t next_due_ms;
