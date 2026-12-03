@@ -129,6 +129,15 @@ check is: runtime `revision >= ZEXT_ABI_REVISION`, the majors equal, and the
 layout bits equal. The DLL carries a PE `VERSIONINFO` resource with the same
 numbers.
 
+**As built.** `zext/version.h` states `ZEXT_ABI_MAJOR`, `ZEXT_ABI_REVISION`
+(held equal to `crates/wz-capi-pico/src/revision.rs` by a unit test of the
+ABI crate), the layout bits `ZEXT_LAYOUT_*` in the stamp's order with the
+pointer width last, `ZEXT_LAYOUT` (the bits of the switches the program
+compiled with), and the check written out in `zext_version_info`'s note. The
+build script of a pico library (`wz_cdylib_build::emit_pico_library`) links a
+compiled resource file into the DLL on an MSVC target: file and product
+version `major.revision`, `OriginalFilename` `<name>-<major>.dll`.
+
 **Rationale.** A compile-time macro tells what the program was built
 against; only a call can tell what it is running on. A program that checks
 both turns a mismatched library into an error at start-up, not a crash at
@@ -148,7 +157,30 @@ both can be installed side by side.
 incompatible one. Windows has no SONAME, so the name itself carries the major.
 
 **Precedent.** OpenSSL 3 (`libcrypto-3-x64.dll`, `libssl.so.3`); libcurl
-(`libcurl.so.4`, `libcurl-4.dll`).
+(`libcurl.so.4`, `libcurl-4.dll`). Both name the DLL with the major and
+keep the import library and the development link without it
+(`libcrypto.lib`, `libcurl.lib`, `libcurl.so`).
+
+**As built.** The import library keeps `<name>.lib`, which a program links
+whatever the major; it records `<name>-<major>.dll`, the file the program
+loads. Cargo names a `cdylib` by its target, which holds no `-`, so the
+package links the one library twice
+(`scripts/lib/pico_windows_package.py`, `named_link`): the second link
+reads a module-definition file of the first link's exports, each data export
+marked `DATA`, whose `LIBRARY` is `<name>-<major>.dll`. The packaging
+refuses a second link whose export table differs from the first's, and its
+package check refuses a DLL whose export directory, or whose import
+library's entries, name another file than the one it ships as. The symbols
+keep the name the link wrote (`<name>.pdb`). The split form, which no
+release carries and whose additional library imports the core by its link
+name, keeps `<name>.dll`.
+
+On ELF the norm is: SONAME `lib<name>.so.<major>`, the file itself
+`lib<name>.so.<major>.<revision>`, and the development link `lib<name>.so`
+pointing at it. The in-tree build keeps the SONAME `lib<name>.so`
+(`wz_cdylib_build::emit_soname`): a Linux `.so` is no release artifact
+today, and the link that makes the first Linux package sets the SONAME, as
+the package's link sets the DLL's name.
 
 ### D1. Capability discovery
 

@@ -5,7 +5,7 @@ SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 # pico C ABI library for Windows
 
-This package holds `wz_capi_pico.dll`, a library that exports zenoh-pico's C API (`z_*`, `zp_*`)
+This package holds `wz_capi_pico-1.dll`, a library that exports zenoh-pico's C API (`z_*`, `zp_*`)
 with a session engine of its own behind it, and extension doors of its own (`zext_*`). A program
 written for zenoh-pico compiles against the headers of this package and links this library in
 place of zenoh-pico's.
@@ -16,16 +16,24 @@ The library is made for one width of Windows, which the package's name (`windows
 the x86 one; a program cannot load a library of the other width. The two packages are made from
 the same commit and profile and carry the same headers.
 
+The `-1` in the DLL's file name is the major version of the library's ABI. A program built
+against this package runs with any library of the same major whose revision is the package's or
+later; a library of another major has another file name, so the two install side by side and a
+program never loads the wrong one. The import library keeps the name without the major
+(`wz_capi_pico.lib`) and records the DLL's full name, so a program links it the same whatever the
+major. `zext_version_info` tells a running program which library it is on (`zext/version.h`).
+
 ## What is in the package
 
 | Path | What it is |
 |---|---|
-| `release/bin/wz_capi_pico.dll` | the optimised library |
+| `release/bin/wz_capi_pico-1.dll` | the optimised library |
 | `release/lib/wz_capi_pico.lib` | its import library, which a program links |
 | `debug/bin/`, `debug/lib/` | the same two files of the debug build |
 | `include/zenoh-pico.h`, `include/zenoh-pico/` | zenoh-pico's own headers, with the `config.h` of this library's build |
 | `include/zext.h` | the declarations of the library's own doors |
 | `include/zext/` | the headers `zext.h` includes, one per domain of those doors |
+| `include/zext_spi.h` | the interface between the library and an extension library, which `zext.h` does not include |
 | `examples/` | C programs that use the library, each a complete exchange that checks itself |
 | `config/` | a message catalog sample and the schemas of the catalog and of the run-time configuration |
 | `build-statement.json` | what this build is: every capability with whether it is in, every limit and policy value |
@@ -64,10 +72,10 @@ cl /std:c11 /DZENOH_WINDOWS /I include my_program.c release\lib\wz_capi_pico.lib
 A package is in one of two forms, which its name and the `form` of its `manifest.json` state. Both
 are built from the same sources and the same profile, and a program is written the same for both.
 
-* The one library (`form` `single`): `wz_capi_pico.dll` holds everything above, zenoh-pico's API,
+* The one library (`form` `single`): `wz_capi_pico-1.dll` holds everything above, zenoh-pico's API,
   the session engine and every `zext_*` door.
 * Two libraries (`form` `split`, `-split` in the package's name): `wz_capi_pico.dll` is the core
-  (zenoh-pico's API, the engine, the doors of the core and the extension interface
+  under the name of its link, with no major (zenoh-pico's API, the engine, the doors of the core and the extension interface
   `zext_interface_*`), and `wz_capi_pico_ext.dll` holds the doors of the additional features
   (`zext_e2e_*`, `zext_stream_supervisor_*`, the instance keys, the replay cache, the message
   catalog and payloads, and `zext_additional_interface`). The additional library needs the core
@@ -100,7 +108,7 @@ does not unwind, so a panic inside it ends the process.
 
 ## Running a program
 
-Put `wz_capi_pico.dll` beside the program's executable or on its `PATH`. The symbols of each
+Put `wz_capi_pico-1.dll` beside the program's executable or on its `PATH`. The symbols of each
 build (`.pdb`) are not in the package: they are kept with the build that made it, and a crash dump
 is read against them there. The one library imports the system's own DLLs and the Universal C
 runtime's API sets alone, which Windows carries since Windows 10, and no DLL of Visual Studio's
@@ -167,10 +175,12 @@ this build are listed in `RELEASE-NOTES.md` and `build-statement.json`. Its exte
 | key-set-closed | `zext_config_key_set` | the closed key set a program lays out for the sessions a config opens: a session whose `key-set` policy resolves `closed` takes a peer's message, a key a peer declares, a reply and a local declaration only as the set admits them, a declaration outside it refused with `ZEXT_ERR_KEY_OUTSIDE_SET` and one in a role the set does not declare with `ZEXT_ERR_KEY_ROLE_UNDECLARED` |
 | token-state | `zext_liveliness_token_state` | where a liveliness token stands with the peers of the links it may use: pending, opening, active or closed, and the links that hold it, named by the slots of a `zext_link_set_t` |
 | conformance-digest | `zext_conformance_digest` | the digest of this build's configuration, equal to `build-statement.json`'s `digest` |
+| capability-query | `zext_capability_present` | whether this build has a capability, asked by its stable id (`ZEXT_CAP_*`, declared in every build) |
 | config-policy | `zext_config_policy`, `zext_config_profile` | one policy, or the profile, of the sessions a config opens, stated from code |
 | device-requires | `zext_config_device_requires` | what an open of a config would ask of the operating system |
 | time-base | `zext_time_base_*`, `zext_config_time_base` | a time the program supplies in place of the system's clock, which the timers of a session opened from a config naming it run on, for a session run in a simulation |
 | (every build) | `zext_redeclare`, `zext_get_to_peer` | declarations re-sent; a get addressed to one node |
+| (every build) | `zext_version_info` | which library a program runs on: its ABI major and revision, the switches that decide its types' layout, and its engine, to compare with what the program was compiled against (`ZEXT_ABI_MAJOR`, `ZEXT_ABI_REVISION`, `ZEXT_LAYOUT`) |
 | (multi-threaded arm) | `zext_session_step`, `zext_session_step_report` | one step of a session opened without its read task, made on the program's own cycle, and what it left: when the session is next due, the links up, what was not sent |
 | (multi-threaded arm) | `zext_config_drive` | a session the application drives: no read task, every call into the program's transport on the thread that opened it, an open that waits for nothing |
 
@@ -298,7 +308,7 @@ a line of its output, and the package's test holds its run to them. Every exampl
 ## Checking the package
 
 `manifest.json` lists every other file with its size and SHA-256. In PowerShell,
-`Get-FileHash -Algorithm SHA256 release\bin\wz_capi_pico.dll` prints the hash to compare. The
+`Get-FileHash -Algorithm SHA256 release\bin\wz_capi_pico-1.dll` prints the hash to compare. The
 packaging script's `--verify` checks every file of an extracted package at once, and reports a
 file that differs, one that is missing and one the manifest does not list.
 
