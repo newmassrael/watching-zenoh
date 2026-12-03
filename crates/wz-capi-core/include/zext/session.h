@@ -3,7 +3,7 @@
  * SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
  *
  * zext/session.h -- the drive of a session: the periodic run API, its tasks,
- * and a session opened with its declarations.
+ * and a session opened and closed with its declarations.
  *
  * Part of zext.h, whose opening comment states the rules every declaration
  * here follows; a program includes zext.h after zenoh-pico.h.
@@ -18,6 +18,21 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+/* ================================================ constants */
+
+/* How a session is driven (zext_config_set_drive). */
+typedef uint8_t zext_drive_t;
+#define ZEXT_DRIVE_LIBRARY ((zext_drive_t)0)     /* the read task drives it (default) */
+#define ZEXT_DRIVE_APPLICATION ((zext_drive_t)1) /* the application steps it */
+
+/* The kinds of entity a zext_declaration_t names, each with the member of
+ * its data union that kind reads. */
+typedef uint8_t zext_declaration_kind_t;
+#define ZEXT_DECLARE_SUBSCRIBER ((zext_declaration_kind_t)0) /* data.subscriber */
+#define ZEXT_DECLARE_QUERYABLE ((zext_declaration_kind_t)1)  /* data.queryable */
+#define ZEXT_DECLARE_PUBLISHER ((zext_declaration_kind_t)2)  /* data.publisher */
+#define ZEXT_DECLARE_TOKEN ((zext_declaration_kind_t)3)      /* data.token */
 
 /* ================================================ the periodic run API
  *
@@ -60,8 +75,30 @@ extern "C" {
  * task does the rest. The cooperative engine has one, zext_session_step: a
  * library carries both ways, and the program picks one at each open. */
 
-/* The step answers ZEXT_ERR_READ_TASK_RUNS (errors.h) when the read task
- * runs and steps the session itself. */
+/* The codes of THE DRIVE OF A SESSION below, ZEXT_ERR_APP_DRIVEN,
+ * ZEXT_ERR_NOT_DRIVE_THREAD and ZEXT_ERR_STEP_REENTERED, and the step's
+ * ZEXT_ERR_READ_TASK_RUNS, are in errors.h. */
+
+/* What a step did and left, sized by the program (SIZED STRUCTS, in
+ * zext.h): 24 bytes on a 64-bit target, 20 on a 32-bit one. next_due_ms
+ * is how long the session can go unstepped, in milliseconds of its clock (its
+ * time base's when the config names one): 0 with input held for the next
+ * step, UINT32_MAX with nothing due; a program sleeps until then, or until
+ * its own work or its transport's input, and steps again. sends_not_made
+ * counts the datagrams not sent since the last report because another thread
+ * than the drive thread made them; writes_not_sent the puts, deletes and gets
+ * refused since the last report for want of a transport; faces_up the links
+ * up after the step, each link whose handshake completed and each group
+ * joined, above 0 once an application-driven open that dials or joins is
+ * done. */
+typedef struct zext_session_step_report_t {
+  size_t struct_size;
+  uint32_t next_due_ms;
+  uint32_t sends_not_made;
+  uint32_t writes_not_sent;
+  uint16_t faces_up;
+  uint16_t reserved; /* zero */
+} zext_session_step_report_t;
 
 /* One step of a session the program runs on its own cycle, on the calling
  * thread: the session reads what its links hold, waiting for input at most
@@ -71,18 +108,24 @@ extern "C" {
  * call returns. The program picks it at the open: z_open with
  * auto_start_read_task false in its z_open_options_t, then a step each cycle
  * where the read task would run. Steps made from two threads at once each
- * step the session, and each sample is handed out once. Declared in the
- * multi-threaded arm only, whose read task it stands in for.
+ * step the session, and each sample is handed out once. report, when it is
+ * not NULL, is written what the step did and left, only with Z_OK and no
+ * further than its struct_size: set struct_size first, e.g.
+ * zext_session_step_report_t r = {.struct_size = sizeof r};.
  *
  * Z_OK once the step ran; ZEXT_ERR_READ_TASK_RUNS while the session's read
  * task runs (the open started it, or zp_start_read_task did since), nothing
  * read; ZEXT_ERR_SESSION_CLOSED for a closed session; ZEXT_ERR_UNSUPPORTED on
- * the tokio engine, which runs the session on a thread of its own; ZEXT_ERR_NULL
- * for a NULL session. */
+ * the tokio engine, which runs the session on a thread of its own;
+ * ZEXT_ERR_NULL for a NULL session; Z_EINVAL for a report whose struct_size is
+ * short of the struct, the session not stepped then.
+ * Requires: session-step, Z_FEATURE_MULTI_THREAD, whose read task it stands
+ * in for. Stable. */
 #if defined(Z_FEATURE_MULTI_THREAD) && Z_FEATURE_MULTI_THREAD == 1 && \
     defined(WZ_FEATURE_SESSION_STEP) && WZ_FEATURE_SESSION_STEP == 1
 ZEXT_API z_result_t ZEXT_CALL
-zext_session_step(const z_loaned_session_t *session, uint32_t timeout_ms);
+zext_session_step(const z_loaned_session_t *session, uint32_t timeout_ms,
+                  zext_session_step_report_t *report);
 #endif
 
 /* THE DRIVE OF A SESSION, chosen at the open.
@@ -161,55 +204,20 @@ zext_session_step(const z_loaned_session_t *session, uint32_t timeout_ms);
  * the library drives is refused (ZEXT_ERR_NOT_DRIVE_THREAD) a transport that
  * an application-driven session holds bound to its drive thread. */
 
-/* The codes of THE DRIVE OF A SESSION, ZEXT_ERR_APP_DRIVEN,
- * ZEXT_ERR_NOT_DRIVE_THREAD and ZEXT_ERR_STEP_REENTERED, are in errors.h. */
-
+/* The session opened from config is driven as drive says. Z_OK;
+ * ZEXT_ERR_NULL for a NULL config; Z_EINVAL for a value that is neither;
+ * ZEXT_ERR_UNSUPPORTED for ZEXT_DRIVE_APPLICATION on the tokio engine. A
+ * second call replaces the first.
+ * Requires: config-drive, Z_FEATURE_MULTI_THREAD. Stable. */
 #if defined(Z_FEATURE_MULTI_THREAD) && Z_FEATURE_MULTI_THREAD == 1 && \
     defined(WZ_FEATURE_CONFIG_DRIVE) && WZ_FEATURE_CONFIG_DRIVE == 1
-typedef uint8_t zext_drive_t;
-#define ZEXT_DRIVE_LIBRARY 0     /* the read task drives it (default) */
-#define ZEXT_DRIVE_APPLICATION 1 /* the application steps it */
-
-/* Z_OK; ZEXT_ERR_NULL for a NULL config; Z_EINVAL for a value that is neither;
- * ZEXT_ERR_UNSUPPORTED for ZEXT_DRIVE_APPLICATION on the tokio engine. A
- * second call replaces the first. */
-ZEXT_API z_result_t ZEXT_CALL zext_config_drive(z_loaned_config_t *config,
-                                                zext_drive_t drive);
+ZEXT_API z_result_t ZEXT_CALL zext_config_set_drive(z_loaned_config_t *config,
+                                                    zext_drive_t drive);
 #endif
 
-#if defined(Z_FEATURE_MULTI_THREAD) && Z_FEATURE_MULTI_THREAD == 1 && \
-    defined(WZ_FEATURE_SESSION_STEP) && WZ_FEATURE_SESSION_STEP == 1
-
-/* What a step did and left, sized by the program (SIZED STRUCTS, in
- * zext.h): 24 bytes on a 64-bit target, 20 on a 32-bit one. next_due_ms
- * is how long the session can go unstepped, in milliseconds of its clock (its
- * time base's when the config names one): 0 with input held for the next
- * step, UINT32_MAX with nothing due; a program sleeps until then, or until
- * its own work or its transport's input, and steps again. sends_not_made counts the datagrams not sent since
- * the last report because another thread than the drive thread made them;
- * writes_not_sent the puts, deletes and gets refused since the last report
- * for want of a transport; faces_up the links up after the step, each link
- * whose handshake completed and each group joined, above 0 once an
- * application-driven open that dials or joins is done. */
-typedef struct zext_session_step_report_t {
-    size_t struct_size;
-    uint32_t next_due_ms;
-    uint32_t sends_not_made;
-    uint32_t writes_not_sent;
-    uint16_t faces_up;
-    uint16_t reserved; /* zero */
-} zext_session_step_report_t;
-
-/* zext_session_step, and what the step did and left written to report (only
- * with Z_OK, no further than its struct_size): set struct_size first,
- * e.g. zext_session_step_report_t r = {.struct_size = sizeof r};. Its answers
- * are zext_session_step's, ZEXT_ERR_NULL for a NULL report, and Z_EINVAL for a
- * struct_size short of the struct, the session not stepped then. */
-ZEXT_API z_result_t ZEXT_CALL
-zext_session_step_report(const z_loaned_session_t *session, uint32_t timeout_ms,
-                         zext_session_step_report_t *report);
-
-/* The tasks of a session, run on threads the program makes. The cooperative
+/* ================================================ the tasks of a session
+ *
+ * The tasks of a session, run on threads the program makes. The cooperative
  * engine runs one task per session, its read task ("read"), which reads
  * every link of the session, keeps each lease, dials a lost link again and
  * runs what is due; a session the application drives runs none. A program
@@ -219,17 +227,20 @@ zext_session_step_report(const z_loaned_session_t *session, uint32_t timeout_ms,
  * that could not make its thread withdraws the arm. Once run has returned the
  * library holds nothing of the thread. Every door answers ZEXT_ERR_NULL for a
  * NULL session or out, Z_EINVAL for an index past the count, and
- * ZEXT_ERR_UNSUPPORTED on the tokio engine. */
+ * ZEXT_ERR_UNSUPPORTED on the tokio engine.
+ * Requires (each door): session-step, Z_FEATURE_MULTI_THREAD. Stable. */
+#if defined(Z_FEATURE_MULTI_THREAD) && Z_FEATURE_MULTI_THREAD == 1 && \
+    defined(WZ_FEATURE_SESSION_STEP) && WZ_FEATURE_SESSION_STEP == 1
 
 /* How many tasks session runs, in out: 1, or 0 when the application drives
  * it. */
-ZEXT_API z_result_t ZEXT_CALL
-zext_session_task_count(const z_loaned_session_t *session, size_t *out);
+ZEXT_API z_result_t ZEXT_CALL zext_session_get_task_count(
+    const z_loaned_session_t *session, size_t *out);
 
 /* The name of task index, a static string of the library, in out. */
 ZEXT_API z_result_t ZEXT_CALL
-zext_session_task_name(const z_loaned_session_t *session, size_t index,
-                       const char **out);
+zext_session_get_task_name(const z_loaned_session_t *session, size_t index,
+                           const char **out);
 
 /* Arm task index for a thread the program makes. Z_OK; ZEXT_ERR_APP_DRIVEN
  * for a session the application drives; ZEXT_ERR_READ_TASK_RUNS while the
@@ -251,7 +262,9 @@ ZEXT_API z_result_t ZEXT_CALL
 zext_session_task_cancel(const z_loaned_session_t *session, size_t index);
 #endif
 
-/* The rows of a session's queryables kept for history caches (an advanced
+/* ================================================ the rows kept for history caches
+ *
+ * The rows of a session's queryables kept for history caches (an advanced
  * publisher's cache, a replay publisher's). A build that states
  * MAX_HISTORY_QUERYABLES keeps that many rows at each open, beside
  * MAX_QUERYABLES: a cache's queryable takes one while the session's share of
@@ -262,89 +275,153 @@ zext_session_task_cancel(const z_loaned_session_t *session, size_t index);
  * stay out of an application's reach. Z_OK; ZEXT_ERR_NULL for a NULL session;
  * Z_EINVAL for a share past the rows kept, nothing changed;
  * ZEXT_ERR_SESSION_CLOSED for a closed session; ZEXT_ERR_UNSUPPORTED on the
- * tokio engine, which keeps no row for caches. */
+ * tokio engine, which keeps no row for caches.
+ * Requires: Z_FEATURE_QUERYABLE. Stable. */
 #if defined(Z_FEATURE_QUERYABLE) && Z_FEATURE_QUERYABLE == 1
-ZEXT_API z_result_t ZEXT_CALL
-zext_session_history_queryables(const z_loaned_session_t *session,
-                                size_t share);
+ZEXT_API z_result_t ZEXT_CALL zext_session_set_history_queryables(
+    const z_loaned_session_t *session, size_t share);
 #endif
 
-#if defined(Z_FEATURE_MULTI_THREAD) && Z_FEATURE_MULTI_THREAD == 1 && \
-    defined(WZ_FEATURE_TRANSMIT_HOLD) && WZ_FEATURE_TRANSMIT_HOLD == 1
-/* For a test: with hold true, take the transmit admission of every link of
- * the session up now (the place each send on the link holds), on the calling
- * thread, waiting at most timeout_ms in all for one another send holds (0: one
- * try of each); a put of another thread then finds its links held, as one
- * behind a slow writer does, and answers as its congestion control says. With
- * hold false, let go of it, from the thread that took it. A link that comes up
- * after the take is not held. The holding thread makes no send of its own on
- * the session meanwhile (a blocking put, a declaration would wait for its own
- * hold); its close of the session lets go of the hold first. Z_OK;
- * ZEXT_ERR_GENERIC when a link was not taken in time, none then held;
- * Z_EINVAL for a take while a hold is held, a let go with none held or
- * from another thread; ZEXT_ERR_SESSION_CLOSED; ZEXT_ERR_UNSUPPORTED where the
- * engine keeps no such hold (the tokio engine, the single-threaded arm);
- * ZEXT_ERR_NULL for a NULL session. */
-ZEXT_API z_result_t ZEXT_CALL
-zext_session_hold_transmit(const z_loaned_session_t *session, bool hold,
-                           uint32_t timeout_ms);
-#endif
+/* ================================================ open and close with declarations
+ *
+ * One entity of a session opened with its declarations: kind names which
+ * member of data it reads, each that kind's moved closure, options (NULL for
+ * the kind's defaults) and owned handle as its declare door takes them. A
+ * publisher and a token take no closure. Sized by the program as the structs
+ * above are: every element of an array states sizeof the struct it was
+ * compiled with, the same in every element. */
+typedef struct zext_declaration_subscriber_t {
+  z_moved_closure_sample_t *callback;
+  const z_subscriber_options_t *options;
+  z_owned_subscriber_t *entity;
+} zext_declaration_subscriber_t;
 
-#if defined(WZ_FEATURE_OPEN_DECLARED) && WZ_FEATURE_OPEN_DECLARED == 1
-/* The kinds of entity a zext_declaration_t names: each element's callback,
- * options and entity point at that kind's moved closure, options and owned
- * handle, as its declare door takes them: a subscriber's
- * z_moved_closure_sample_t, z_subscriber_options_t and z_owned_subscriber_t;
- * a queryable's z_moved_closure_query_t, z_queryable_options_t and
- * z_owned_queryable_t; a publisher's z_publisher_options_t and
- * z_owned_publisher_t; a token's z_liveliness_token_options_t and
- * z_owned_liveliness_token_t. A publisher and a token take no callback. */
-#define ZEXT_DECLARE_SUBSCRIBER 0
-#define ZEXT_DECLARE_QUERYABLE 1
-#define ZEXT_DECLARE_PUBLISHER 2
-#define ZEXT_DECLARE_TOKEN 3
+typedef struct zext_declaration_queryable_t {
+  z_moved_closure_query_t *callback;
+  const z_queryable_options_t *options;
+  z_owned_queryable_t *entity;
+} zext_declaration_queryable_t;
 
-/* One entity of a session opened with its declarations. Sized by the program
- * as the structs above are: every element states sizeof the struct it was
- * compiled with, the same in every element. options NULL takes the kind's
- * defaults. */
+typedef struct zext_declaration_publisher_t {
+  const z_publisher_options_t *options;
+  z_owned_publisher_t *entity;
+} zext_declaration_publisher_t;
+
+typedef struct zext_declaration_token_t {
+  const z_liveliness_token_options_t *options;
+  z_owned_liveliness_token_t *entity;
+} zext_declaration_token_t;
+
+typedef union zext_declaration_data_t {
+  zext_declaration_subscriber_t subscriber;
+  zext_declaration_queryable_t queryable;
+  zext_declaration_publisher_t publisher;
+  zext_declaration_token_t token;
+} zext_declaration_data_t;
+
 typedef struct zext_declaration_t {
-    size_t struct_size;
-    uint8_t kind; /* ZEXT_DECLARE_* */
-    const z_loaned_keyexpr_t *keyexpr;
-    void *callback;
-    void *options;
-    void *entity;
+  size_t struct_size;
+#if SIZE_MAX == 0xFFFFFFFFu
+  uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
+#endif
+  zext_declaration_kind_t kind; /* ZEXT_DECLARE_* */
+  uint8_t reserved_kind[7];     /* zero */
+  const z_loaned_keyexpr_t *keyexpr;
+  zext_declaration_data_t data;
 } zext_declaration_t;
 
-/* z_open, with every entity of the count elements of declarations declared
- * into the session before any of its links is opened, so each link's first
- * telling of the session's declarations carries the whole set; each element's
- * entity is written when the open succeeds. A step that fails undoes every
- * step before it, the last first, and the session is not opened: every entity
- * is left null, every callback dropped, the config consumed, and the answer is
- * the failed step's (z_open's, or the kind's declare door's). Before anything
- * is taken: ZEXT_ERR_NULL for a NULL session, a NULL array of a count, a NULL
- * keyexpr or entity, or no callback for a subscriber or a queryable; Z_EINVAL
- * for a struct_size short of the struct or not the same in every element, a
- * kind no ZEXT_DECLARE_* names, or a callback given to a publisher or a token;
- * ZEXT_ERR_UNSUPPORTED for a kind this build does not declare, and on the
- * tokio engine. */
-ZEXT_API z_result_t ZEXT_CALL
-zext_open_declared(z_owned_session_t *session, z_moved_config_t *config,
-                   const z_open_options_t *options,
-                   zext_declaration_t *declarations, size_t count);
+/* What zext_open adds to z_open (rule N1), sized by the program:
+ * declarations, an array of count elements, are declared into the session
+ * before any of its links is opened. */
+typedef struct zext_open_options_t {
+  size_t struct_size;
+  zext_declaration_t *declarations;
+  size_t count;
+} zext_open_options_t;
 
-/* Undeclare the entities of the count elements of declarations, the last
+/* What zext_close adds to z_close, sized by the program: the entities of
+ * declarations, an array of count elements, are undeclared before the
+ * session is closed. */
+typedef struct zext_close_options_t {
+  size_t struct_size;
+  zext_declaration_t *declarations;
+  size_t count;
+} zext_close_options_t;
+
+#if defined(WZ_FEATURE_OPEN_DECLARED) && WZ_FEATURE_OPEN_DECLARED == 1
+/* Fill options with the defaults: no declaration. Written no further than
+ * its struct_size, which is kept; nothing for NULL or a struct_size short of
+ * the struct.
+ * Requires: open-declared. Stable. */
+ZEXT_API void ZEXT_CALL zext_open_options_default(zext_open_options_t *options);
+ZEXT_API void ZEXT_CALL
+zext_close_options_default(zext_close_options_t *options);
+
+/* z_open, with every entity of ext's declarations declared into the session
+ * before any of its links is opened, so each link's first telling of the
+ * session's declarations carries the whole set; each element's entity is
+ * written when the open succeeds. ext NULL, or a count of 0, is z_open. A step
+ * that fails undoes every step before it, the last first, and the session is
+ * not opened: every entity is left null, every callback dropped, the config
+ * consumed, and the answer is the failed step's (z_open's, or the kind's
+ * declare door's). Before anything is taken, the config consumed:
+ * Z_EINVAL for an ext whose struct_size is short of the struct;
+ * ZEXT_ERR_UNSUPPORTED for a longer one with a byte set past this library's;
+ * ZEXT_ERR_NULL for a NULL session, a NULL array of a count, a NULL keyexpr or
+ * entity, or no callback for a subscriber or a queryable; Z_EINVAL for an
+ * element's struct_size short of the struct or not the same in every element,
+ * a reserved byte set, or a kind no ZEXT_DECLARE_* names; ZEXT_ERR_UNSUPPORTED
+ * for a kind this build does not declare, and for declarations on the tokio
+ * engine. An array refused for its sizes is left as it was.
+ * Requires: open-declared. Stable. */
+ZEXT_API z_result_t ZEXT_CALL zext_open(z_owned_session_t *session,
+                                        z_moved_config_t *config,
+                                        const z_open_options_t *options,
+                                        const zext_open_options_t *ext);
+
+/* z_close, after the entities of ext's declarations are undeclared, the last
  * first, each through its kind's undeclare door (its entity left null; a null
- * entity is passed over), then z_close the session. Every step is made; the
- * answer is the first step's that was not Z_OK. ZEXT_ERR_NULL for a NULL session
- * or a NULL array of a count; Z_EINVAL for an array whose sizes
- * zext_open_declared refuses, nothing undeclared then. */
-ZEXT_API z_result_t ZEXT_CALL
-zext_close_declared(z_loaned_session_t *session,
-                    zext_declaration_t *declarations, size_t count);
+ * entity is passed over). Every step is made; the answer is the first step's
+ * that was not Z_OK. ext NULL, or a count of 0, is z_close. ZEXT_ERR_NULL for a
+ * NULL session or a NULL array of a count; Z_EINVAL for an ext whose
+ * struct_size is short of the struct, or an array whose sizes zext_open
+ * refuses; ZEXT_ERR_UNSUPPORTED for an ext longer than this library's with a
+ * byte set past it; nothing undeclared or closed on these.
+ * Requires: open-declared. Stable. */
+ZEXT_API z_result_t ZEXT_CALL zext_close(z_loaned_session_t *session,
+                                         const z_close_options_t *options,
+                                         const zext_close_options_t *ext);
 #endif
+
+/* ================================================ pointer types of the doors (rule D1) */
+
+typedef z_result_t (ZEXT_CALL *zext_pfn_session_step_t)(
+    const z_loaned_session_t *session, uint32_t timeout_ms,
+    zext_session_step_report_t *report);
+typedef z_result_t (ZEXT_CALL *zext_pfn_config_set_drive_t)(
+    z_loaned_config_t *config, zext_drive_t drive);
+typedef z_result_t (ZEXT_CALL *zext_pfn_session_get_task_count_t)(
+    const z_loaned_session_t *session, size_t *out);
+typedef z_result_t (ZEXT_CALL *zext_pfn_session_get_task_name_t)(
+    const z_loaned_session_t *session, size_t index, const char **out);
+typedef z_result_t (ZEXT_CALL *zext_pfn_session_task_arm_t)(
+    const z_loaned_session_t *session, size_t index);
+typedef z_result_t (ZEXT_CALL *zext_pfn_session_task_run_t)(
+    const z_loaned_session_t *session, size_t index);
+typedef z_result_t (ZEXT_CALL *zext_pfn_session_task_cancel_t)(
+    const z_loaned_session_t *session, size_t index);
+typedef z_result_t (ZEXT_CALL *zext_pfn_session_set_history_queryables_t)(
+    const z_loaned_session_t *session, size_t share);
+typedef void (ZEXT_CALL *zext_pfn_open_options_default_t)(
+    zext_open_options_t *options);
+typedef void (ZEXT_CALL *zext_pfn_close_options_default_t)(
+    zext_close_options_t *options);
+typedef z_result_t (ZEXT_CALL *zext_pfn_open_t)(
+    z_owned_session_t *session, z_moved_config_t *config,
+    const z_open_options_t *options, const zext_open_options_t *ext);
+typedef z_result_t (ZEXT_CALL *zext_pfn_close_t)(
+    z_loaned_session_t *session, const z_close_options_t *options,
+    const zext_close_options_t *ext);
 
 #ifdef __cplusplus
 }

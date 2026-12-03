@@ -643,7 +643,7 @@ connectivity = ["unstable-api"]
 # wz's link events listener, whose events tell why a link left: ABI surface the pico crate exports
 # or not, over a model that keeps each link's cause either way.
 link-event-cause = ["connectivity"]
-# wz's facts of each link beside its row (`zext_link_facts`, `zext_session_links`): the end that
+# wz's facts of each link beside its row (`zext_link_get_facts`, `zext_session_get_links`): the end that
 # opened it, whether both ends told each other their declarations, read off its session, and the
 # frames the link did not write, which its transmit half counts (`wz-session-core`'s
 # `link-loss-count`).

@@ -373,7 +373,7 @@ struct DocumentRows {
     #[cfg(feature = "shared-key-ids")]
     key_ids: wz_session_core::shared_key_ids::KeyIdsAtOpen,
     owned_address: Option<[u8; 4]>,
-    /// The rows `zext/entity-links` states, in its order: what `zext_config_entity_links` lends.
+    /// The rows `zext/entity-links` states, in its order: what `zext_config_set_entity_links` lends.
     #[cfg(feature = "entity-link-table")]
     entity_links: alloc::vec::Vec<crate::link_table::ReadRow>,
 }
@@ -778,7 +778,7 @@ impl DocumentRows {
     }
 
     /// `zext/entity-links`: a list of rows, each `{ key, links }`, a canonical key expression and
-    /// the slots of its set as a list of whole numbers, the rows `zext_config_entity_links` is
+    /// the slots of its set as a list of whole numbers, the rows `zext_config_set_entity_links` is
     /// lent written as text. A row is judged as the door judges a row it is lent
     /// (`crate::link_table::ReadRow::judged`); a slot past the last a set names, a slot named
     /// twice, a member a row does not have or states twice, a row without either member, and a
@@ -1037,7 +1037,7 @@ pub unsafe extern "C" fn zext_config_profile(
 /// its `zext/policies`, its `zext/limits`, the limits of a session it states, and, in a build with
 /// the `shared-key-ids` capability, its `zext/key-ids`, the key ids every node shares, under what
 /// `zext_config_key_ids` and `zext_config_key_wire_form_for` state, and, in a build with the
-/// `entity-link-table` capability, its `zext/entity-links`, the rows `zext_config_entity_links` is
+/// `entity-link-table` capability, its `zext/entity-links`, the rows `zext_config_set_entity_links` is
 /// lent, which rows the program lends replace. The rest of the document is not read, so the document a zenoh-c program opens with configures these sessions alike. A
 /// second call replaces the first. Text that is no JSON5 object, a `zext` member whose shape is
 /// refused (one that is not an object, a value that is not a string, a limit's value that is
@@ -1050,7 +1050,7 @@ pub unsafe extern "C" fn zext_config_profile(
 /// other than the one this build reads, and a `zext/transport` that is neither `system` nor, in a
 /// build with the `app-transport` capability, `application` are refused with
 /// `Z_ERR_CONFIG_INVALID_VALUE`, and the config is left as it was. A document that states
-/// `application` opens only a config handed the program's transport (`zext_config_transport`).
+/// `application` opens only a config handed the program's transport (`zext_config_set_transport`).
 ///
 /// The door walks the document once and keeps no tree: what the `zext` member states is kept as
 /// the build's own ids, and a document nested deeper than `CONFIG_DOCUMENT_DEPTH` (the outermost
@@ -1917,7 +1917,7 @@ mod tests {
         );
     }
 
-    /// The door reads `zext/entity-links` into the rows `zext_config_entity_links` is lent, in
+    /// The door reads `zext/entity-links` into the rows `zext_config_set_entity_links` is lent, in
     /// the document's order, judged as that door judges them; the rows state no policy, a list of
     /// no row states none, and each refused shape or row refuses the document with the config left
     /// as it was. A runtime's document states no row, which is a session's. Turned red by a door

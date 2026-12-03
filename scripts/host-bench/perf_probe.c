@@ -870,7 +870,7 @@ static int pt_attach(z_owned_config_t *config, const char *name) {
     calls.close = pt_close;
     calls.drained = pt_drained;
     if (zext_transport_new(&pt.transport, &calls) != Z_OK) return -1;
-    return zext_config_transport(z_config_loan_mut(config), pt_loan()) == Z_OK ? 0 : -1;
+    return zext_config_set_transport(z_config_loan_mut(config), pt_loan()) == Z_OK ? 0 : -1;
 }
 
 #endif

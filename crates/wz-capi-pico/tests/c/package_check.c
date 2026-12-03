@@ -493,11 +493,11 @@ int main(int argc, char **argv) {
 #if defined(WZ_FEATURE_SWITCH_DOORS) && WZ_FEATURE_SWITCH_DOORS == 1
     zext_link_set_t links = {0};
     const uint8_t named[] = {0, 32};
-    CHECK(zext_link_set_from_slots(named, sizeof named, &links) == Z_OK &&
+    CHECK(zext_link_set_from_slots(&links, named, sizeof named) == Z_OK &&
               links.slots == ((uint64_t)1 | ((uint64_t)1 << 32)),
           "the set of slots 0 and 32 is 0x%llx", (unsigned long long)links.slots);
     const uint8_t past[] = {64};
-    CHECK(zext_link_set_from_slots(past, sizeof past, &links) != Z_OK &&
+    CHECK(zext_link_set_from_slots(&links, past, sizeof past) != Z_OK &&
               links.slots == ((uint64_t)1 | ((uint64_t)1 << 32)),
           "slot 64 was taken, or the refusal wrote the set");
 #else

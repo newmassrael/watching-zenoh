@@ -536,7 +536,7 @@ pub(crate) struct ConfigState {
     /// (`zext_config_policy`, `zext_config_profile`, `zext_config_document`); nothing in a
     /// build without `config-policy`.
     pub(crate) policies: crate::config_policy::PolicyStatements,
-    /// The transport the program supplies (`zext_config_transport`), which the session opened
+    /// The transport the program supplies (`zext_config_set_transport`), which the session opened
     /// from this config uses for every link in place of the system's sockets.
     #[cfg(feature = "app-transport")]
     pub(crate) transport: Option<alloc::sync::Arc<wz_session_core::app_transport::AppTransport>>,
@@ -546,18 +546,18 @@ pub(crate) struct ConfigState {
     #[cfg(feature = "shared-key-ids")]
     pub(crate) key_ids: wz_session_core::shared_key_ids::KeyIdsAtOpen,
     /// What each link the session opens states apart from the session's, by its endpoint
-    /// (`zext_config_link_settings`), which the open hands the engine.
+    /// (`zext_config_set_link_settings`), which the open hands the engine.
     #[cfg(feature = "link-settings")]
     pub(crate) link_settings: wz_session_core::link_settings::LinkStatements,
     /// The time base the program supplies (`zext_config_time_base`), which the session opened
     /// from this config times its deadlines by in place of the system's clock.
     #[cfg(feature = "time-base")]
     pub(crate) time_base: Option<wz_node_time::time_base::TimeBaseHold>,
-    /// How the session opened from this config is driven (`zext_config_drive`).
+    /// How the session opened from this config is driven (`zext_config_set_drive`).
     #[cfg(all(feature = "multi-thread", not(feature = "engine-tokio")))]
     pub(crate) drive: crate::drive_mode::Drive,
     /// The rows that give an entity declared with no set of links its set
-    /// (`zext_config_entity_links`), borrowed from the program; they replace the rows the
+    /// (`zext_config_set_entity_links`), borrowed from the program; they replace the rows the
     /// config's document states (`crate::link_table::LinkTable::of_config`).
     #[cfg(feature = "entity-link-table")]
     pub(crate) entity_links: crate::link_table::LinkTable,

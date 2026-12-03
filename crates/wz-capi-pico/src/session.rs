@@ -845,7 +845,7 @@ pub(crate) struct PicoSessionHandle {
     /// What the session's report of its memory is computed from, as its open decided it.
     #[cfg(feature = "session-memory")]
     pub(crate) memory: crate::session_memory::MemoryBasis,
-    /// The drive thread of a session the application drives (`zext_config_drive`); `None` for
+    /// The drive thread of a session the application drives (`zext_config_set_drive`); `None` for
     /// one the library drives. After `drive`, so the session is closed before the transport's
     /// binding goes.
     #[cfg(all(feature = "multi-thread", not(feature = "engine-tokio")))]
@@ -1240,7 +1240,7 @@ pub unsafe extern "C" fn z_open(
 }
 
 /// What an open does with its session between the session's making and the opening of its links
-/// (`zext_open_declared`): the declarations each link's first replay then carries, and their
+/// (`zext_open`): the declarations each link's first replay then carries, and their
 /// undoing when the open fails after them. The cooperative engine's alone: the tokio engine opens
 /// no session held back (`docs/c-abi-engine-and-memory.md`, P5: its path of the C library goes).
 #[cfg(not(feature = "engine-tokio"))]
@@ -1324,7 +1324,7 @@ unsafe fn taken_config(
 }
 
 /// The code [`z_open`] refuses `cfg` with when its document asks for the program's transport
-/// (`zext/transport` = `application`) and the config is handed none (`zext_config_transport`):
+/// (`zext/transport` = `application`) and the config is handed none (`zext_config_set_transport`):
 /// the open would otherwise open its links on the system's sockets, which the document refused.
 /// `None` when the config may open.
 #[cfg(feature = "app-transport")]
@@ -1434,7 +1434,7 @@ pub(crate) enum OpenRefused {
     /// pico's reading refuses ([`open_persistence`]).
     #[cfg(not(feature = "engine-tokio"))]
     Persistence(ZResult),
-    /// A table of entity link sets (`zext_config_entity_links`, or `zext/entity-links` of the
+    /// A table of entity link sets (`zext_config_set_entity_links`, or `zext/entity-links` of the
     /// config's document) on a session whose `entity-link-restriction` is off, which would limit
     /// no entity.
     #[cfg(feature = "entity-link-table")]
@@ -2986,7 +2986,7 @@ pub(crate) struct OpenRequest {
         allow(dead_code)
     )]
     start_read_task: bool,
-    /// How the session is driven (`zext_config_drive`).
+    /// How the session is driven (`zext_config_set_drive`).
     #[cfg(all(feature = "multi-thread", not(feature = "engine-tokio")))]
     drive: crate::drive_mode::Drive,
     #[cfg(feature = "admin-space")]

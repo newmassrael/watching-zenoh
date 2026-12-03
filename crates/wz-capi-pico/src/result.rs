@@ -215,7 +215,7 @@ pub const ZEXT_ERR_SCOUT_REENTERED: ZResult = -17;
 pub const ZEXT_ERR_READ_TASK_RUNS: ZResult = -18;
 
 /// A start of the read task (`zp_start_read_task`) was asked of a session the application drives
-/// (`zext_config_drive`), which no thread of the library drives: nothing was started.
+/// (`zext_config_set_drive`), which no thread of the library drives: nothing was started.
 pub const ZEXT_ERR_APP_DRIVEN: ZResult = -19;
 
 /// A call whose work is the drive's own (a step, the close) was made on a thread other than the

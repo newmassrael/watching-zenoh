@@ -3388,7 +3388,7 @@ mod tests {
     fn an_advanced_publisher_and_every_part_of_it_take_the_set_of_its_key() {
         use crate::link_sets::tests::sessions::{close, config_for, key, listen_locator};
         use crate::link_sets::zext_link_set_t;
-        use crate::link_table::{zext_config_entity_links, zext_entity_links_row_t};
+        use crate::link_table::{zext_config_set_entity_links, zext_entity_links_row_t};
         use crate::session::{engine_held, session_handle};
         use crate::{
             z_config_loan_mut, z_config_move, z_open, z_owned_session_t, z_session_loan,
@@ -3396,17 +3396,21 @@ mod tests {
         };
         use wz_session_core::link_restriction::LinkRestriction;
 
-        let rows = [zext_entity_links_row_t {
-            keyexpr: c"demo/adv/table/**".as_ptr(),
-            links: zext_link_set_t { slots: 1 << 1 },
-        }];
+        let rows = [zext_entity_links_row_t::new(
+            c"demo/adv/table/**".as_ptr(),
+            zext_link_set_t { slots: 1 << 1 },
+        )];
         let one = LinkRestriction::only([1]).expect("one slot");
         // SAFETY: every pointer is to a live value of this frame, the rows outliving the session;
         // each owned block starts null and is let go of once below.
         unsafe {
             let mut config = config_for(Z_CONFIG_LISTEN_KEY, &listen_locator(), c"on");
             assert_eq!(
-                zext_config_entity_links(z_config_loan_mut(&mut config), rows.as_ptr(), rows.len()),
+                zext_config_set_entity_links(
+                    z_config_loan_mut(&mut config),
+                    rows.as_ptr(),
+                    rows.len()
+                ),
                 Z_OK
             );
             let mut session: z_owned_session_t = core::mem::zeroed();

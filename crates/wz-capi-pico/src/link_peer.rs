@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! `zext_sample_link_peer`, `zext_query_link_peer`, `zext_reply_link_peer`: the node at the far
+//! `zext_sample_get_link_peer`, `zext_query_get_link_peer`, `zext_reply_get_link_peer`: the node at the far
 //! end of the link a message came over, as the link's handshake named it.
 //!
 //! Doors wz has and zenoh-pico does not, declared in `zext.h`. zenoh-pico's sample carries the
@@ -61,7 +61,7 @@ fn answer(carried: Option<Option<SessionZid>>, out: *mut z_id_t, engine_names: b
 /// # Safety
 /// `sample` is null or a loaned sample of this library; `out` is null or writable.
 #[no_mangle]
-pub unsafe extern "C" fn zext_sample_link_peer(
+pub unsafe extern "C" fn zext_sample_get_link_peer(
     sample: *const z_loaned_sample_t,
     out: *mut z_id_t,
 ) -> ZResult {
@@ -71,14 +71,14 @@ pub unsafe extern "C" fn zext_sample_link_peer(
     })
 }
 
-/// [`zext_sample_link_peer`] for a query a queryable was handed, or kept: `ZEXT_ERR_NOT_FOUND` for
+/// [`zext_sample_get_link_peer`] for a query a queryable was handed, or kept: `ZEXT_ERR_NOT_FOUND` for
 /// a query of the session's own.
 ///
 /// # Safety
 /// `query` is null or a loaned query of this library; `out` is null or writable.
 #[cfg(feature = "queryable")]
 #[no_mangle]
-pub unsafe extern "C" fn zext_query_link_peer(
+pub unsafe extern "C" fn zext_query_get_link_peer(
     query: *const crate::query::z_loaned_query_t,
     out: *mut z_id_t,
 ) -> ZResult {
@@ -88,14 +88,14 @@ pub unsafe extern "C" fn zext_query_link_peer(
     })
 }
 
-/// [`zext_sample_link_peer`] for a reply a get was handed, or kept, on either arm:
+/// [`zext_sample_get_link_peer`] for a reply a get was handed, or kept, on either arm:
 /// `ZEXT_ERR_NOT_FOUND` for a reply of the session's own queryable.
 ///
 /// # Safety
 /// `reply` is null or a loaned reply of this library; `out` is null or writable.
 #[cfg(feature = "query")]
 #[no_mangle]
-pub unsafe extern "C" fn zext_reply_link_peer(
+pub unsafe extern "C" fn zext_reply_get_link_peer(
     reply: *const crate::get::z_loaned_reply_t,
     out: *mut z_id_t,
 ) -> ZResult {
@@ -153,19 +153,19 @@ mod tests {
         let mut out = z_id_t { id: [0; 16] };
         // SAFETY: a null sample, and an `out` of this frame.
         assert_eq!(
-            unsafe { zext_sample_link_peer(core::ptr::null(), &mut out) },
+            unsafe { zext_sample_get_link_peer(core::ptr::null(), &mut out) },
             Z_ERR_NULL
         );
         #[cfg(feature = "queryable")]
         // SAFETY: as above, for a query.
         assert_eq!(
-            unsafe { zext_query_link_peer(core::ptr::null(), &mut out) },
+            unsafe { zext_query_get_link_peer(core::ptr::null(), &mut out) },
             Z_ERR_NULL
         );
         #[cfg(feature = "query")]
         // SAFETY: as above, for a reply.
         assert_eq!(
-            unsafe { zext_reply_link_peer(core::ptr::null(), &mut out) },
+            unsafe { zext_reply_get_link_peer(core::ptr::null(), &mut out) },
             Z_ERR_NULL
         );
     }

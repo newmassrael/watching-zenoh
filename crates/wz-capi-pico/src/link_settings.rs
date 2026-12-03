@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! What one link is opened with apart from the session's, from C: `zext_config_link_settings`
+//! What one link is opened with apart from the session's, from C: `zext_config_set_link_settings`
 //! states, for an endpoint the config dials, listens on or joins, the width of the sequence numbers
 //! the link offers, its first sequence number and the stack that carries it, and the open hands the
 //! statements to the engine (`docs/design/zext-link-settings.md`).
@@ -53,7 +53,7 @@ pub type zext_link_carrier_t = u8;
 pub const ZEXT_LINK_CARRIER_CONFIG: zext_link_carrier_t = 0;
 /// The system's sockets.
 pub const ZEXT_LINK_CARRIER_SYSTEM: zext_link_carrier_t = 1;
-/// The program's transport (`zext_config_transport`).
+/// The program's transport (`zext_config_set_transport`).
 pub const ZEXT_LINK_CARRIER_PROGRAM: zext_link_carrier_t = 2;
 
 /// What one link is opened with apart from the session's, sized by the program
@@ -64,11 +64,14 @@ pub const ZEXT_LINK_CARRIER_PROGRAM: zext_link_carrier_t = 2;
 pub struct zext_link_settings_t {
     /// The bytes of the struct the program was compiled with.
     pub struct_size: usize,
+    /// Zero: with it `struct_size` takes 8 bytes on every target; no byte on a 64-bit one.
+    pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
     /// The width the link offers (`ZEXT_SN_RESOLUTION_*`).
     pub sn_resolution: zext_sn_resolution_t,
     /// The stack the link rides (`ZEXT_LINK_CARRIER_*`).
     pub carrier: zext_link_carrier_t,
-    /// 1: `initial_sn` is the link's first sequence number; 0: the session derives it.
+    /// The C `bool`: 1, `initial_sn` is the link's first sequence number; 0, the session
+    /// derives it. Read as a byte, since the program may hand any other, which is refused.
     pub initial_sn_stated: u8,
     /// Zero.
     pub reserved: [u8; 5],
@@ -80,6 +83,7 @@ impl zext_link_settings_t {
     /// Every member at its default, in a struct of this build's size.
     const DEFAULT: Self = Self {
         struct_size: size_of::<Self>(),
+        reserved_size: [0; 8 - core::mem::size_of::<usize>()],
         sn_resolution: ZEXT_SN_RESOLUTION_SESSION,
         carrier: ZEXT_LINK_CARRIER_CONFIG,
         initial_sn_stated: 0,
@@ -87,6 +91,16 @@ impl zext_link_settings_t {
         initial_sn: 0,
     };
 }
+
+// The layout `zext.h` declares, the same on every target.
+const _: () = {
+    assert!(core::mem::offset_of!(zext_link_settings_t, sn_resolution) == 8);
+    assert!(core::mem::offset_of!(zext_link_settings_t, carrier) == 9);
+    assert!(core::mem::offset_of!(zext_link_settings_t, initial_sn_stated) == 10);
+    assert!(core::mem::offset_of!(zext_link_settings_t, reserved) == 11);
+    assert!(core::mem::offset_of!(zext_link_settings_t, initial_sn) == 16);
+    assert!(size_of::<zext_link_settings_t>() == 24);
+};
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are the default of every member.
 unsafe impl crate::sized_in::SizedIn for zext_link_settings_t {
@@ -124,7 +138,7 @@ fn carrier_of(code: zext_link_carrier_t) -> Result<LinkCarrier, ZResult> {
 /// domain, the ring) is judged as the config keeps it ([`LinkStatements::state`]).
 fn settings_of(raw: &zext_link_settings_t) -> Result<LinkSettings, ZResult> {
     let sn_resolution = width_of(raw.sn_resolution)?;
-    if raw.reserved != [0; 5] {
+    if raw.reserved != [0; 5] || raw.reserved_size.iter().any(|byte| *byte != 0) {
         return Err(Z_EINVAL);
     }
     let initial_sn = match raw.initial_sn_stated {
@@ -177,7 +191,7 @@ pub unsafe extern "C" fn zext_link_settings_default(settings: *mut zext_link_set
 /// `config` is null or a live loaned config; `locator` is null or a NUL-terminated string;
 /// `settings` is null or holds `struct_size` readable bytes.
 #[no_mangle]
-pub unsafe extern "C" fn zext_config_link_settings(
+pub unsafe extern "C" fn zext_config_set_link_settings(
     config: *mut z_loaned_config_t,
     locator: *const c_char,
     settings: *const zext_link_settings_t,
@@ -342,7 +356,7 @@ mod tests {
     fn state(cfg: &mut ConfigState, locator: &CStr, raw: &zext_link_settings_t) -> ZResult {
         let mut config = loaned(cfg);
         // SAFETY: a live config, a NUL-terminated locator and a whole statement.
-        unsafe { zext_config_link_settings(&mut config, locator.as_ptr(), raw) }
+        unsafe { zext_config_set_link_settings(&mut config, locator.as_ptr(), raw) }
     }
 
     fn held(cfg: &ConfigState, locator: &CStr) -> Option<LinkSettings> {
@@ -394,7 +408,7 @@ mod tests {
             let mut cfg = config(false);
             let mut config = loaned(&mut cfg);
             // SAFETY: a live config; the rule's buffers hold their `struct_size` bytes.
-            let code = unsafe { zext_config_link_settings(&mut config, DIAL.as_ptr(), at) };
+            let code = unsafe { zext_config_set_link_settings(&mut config, DIAL.as_ptr(), at) };
             assert_eq!(held(&cfg, DIAL).is_some(), code == Z_OK);
             code
         });
@@ -464,15 +478,15 @@ mod tests {
         // SAFETY: each pointer is null, or live and whole.
         unsafe {
             assert_eq!(
-                zext_config_link_settings(core::ptr::null_mut(), DIAL.as_ptr(), &good),
+                zext_config_set_link_settings(core::ptr::null_mut(), DIAL.as_ptr(), &good),
                 Z_ERR_NULL
             );
             assert_eq!(
-                zext_config_link_settings(&mut config, core::ptr::null(), &good),
+                zext_config_set_link_settings(&mut config, core::ptr::null(), &good),
                 Z_ERR_NULL
             );
             assert_eq!(
-                zext_config_link_settings(&mut config, DIAL.as_ptr(), core::ptr::null()),
+                zext_config_set_link_settings(&mut config, DIAL.as_ptr(), core::ptr::null()),
                 Z_ERR_NULL
             );
             let short = zext_link_settings_t {
@@ -480,16 +494,16 @@ mod tests {
                 ..good
             };
             assert_eq!(
-                zext_config_link_settings(&mut config, DIAL.as_ptr(), &short),
+                zext_config_set_link_settings(&mut config, DIAL.as_ptr(), &short),
                 Z_EINVAL
             );
             assert_eq!(
-                zext_config_link_settings(&mut config, c"".as_ptr(), &good),
+                zext_config_set_link_settings(&mut config, c"".as_ptr(), &good),
                 Z_EINVAL
             );
             let not_utf8 = c"tcp/\xff:7447";
             assert_eq!(
-                zext_config_link_settings(&mut config, not_utf8.as_ptr(), &good),
+                zext_config_set_link_settings(&mut config, not_utf8.as_ptr(), &good),
                 Z_EINVAL
             );
         }
@@ -527,6 +541,14 @@ mod tests {
                 kept,
                 "a refused {raw:?} leaves the earlier"
             );
+        }
+        // Only a 32-bit target has a reserved byte beside `struct_size`.
+        #[cfg(target_pointer_width = "32")]
+        {
+            let mut reserved_size_set = good;
+            reserved_size_set.reserved_size[0] = 1;
+            assert_eq!(state(&mut cfg, DIAL, &reserved_size_set), Z_EINVAL);
+            assert_eq!(held(&cfg, DIAL), kept);
         }
         let edge = statement(
             ZEXT_SN_RESOLUTION_BITS_8,
@@ -683,7 +705,7 @@ mod tests {
     #[test]
     fn each_link_rides_the_stack_stated_for_it() {
         use crate::app_transport::{
-            zext_config_transport, zext_link_kind_t, zext_link_result_t, zext_link_t,
+            zext_config_set_transport, zext_link_kind_t, zext_link_result_t, zext_link_t,
             zext_owned_transport_t, zext_transport_drop, zext_transport_loan, zext_transport_move,
             zext_transport_new, zext_transport_t, ZEXT_LINK_FAILED,
         };
@@ -728,7 +750,7 @@ mod tests {
             unsafe {
                 assert_eq!(zext_transport_new(&mut owned, &calls), Z_OK);
                 assert_eq!(
-                    zext_config_transport(&mut config, zext_transport_loan(&owned)),
+                    zext_config_set_transport(&mut config, zext_transport_loan(&owned)),
                     Z_OK
                 );
                 zext_transport_drop(zext_transport_move(&mut owned));

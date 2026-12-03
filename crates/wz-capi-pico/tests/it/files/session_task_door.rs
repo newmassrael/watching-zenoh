@@ -25,14 +25,14 @@ use std::sync::{Arc, Mutex};
 use std::thread::ThreadId;
 use std::time::{Duration, Instant};
 
-use wz_capi_pico::drive_mode::{zext_config_drive, ZEXT_DRIVE_APPLICATION};
+use wz_capi_pico::drive_mode::{zext_config_set_drive, ZEXT_DRIVE_APPLICATION};
 use wz_capi_pico::result::{
     ZEXT_ERR_APP_DRIVEN, ZEXT_ERR_READ_TASK_RUNS, Z_EINVAL, Z_ERR_SESSION_CLOSED,
 };
 use wz_capi_pico::session_step::zext_session_step;
 use wz_capi_pico::session_task::{
-    zext_session_task_arm, zext_session_task_cancel, zext_session_task_count,
-    zext_session_task_name, zext_session_task_run,
+    zext_session_get_task_count, zext_session_get_task_name, zext_session_task_arm,
+    zext_session_task_cancel, zext_session_task_run,
 };
 use wz_capi_pico::{
     z_bytes_copy_from_str, z_close, z_closure_sample, z_config_default, z_config_loan_mut,
@@ -125,12 +125,15 @@ fn a_task_the_program_runs_reads_the_session_and_a_close_waits_for_it() {
         let loaned = Loaned(z_session_loan(&dialer));
 
         let mut count = 0usize;
-        assert_eq!(zext_session_task_count(loaned.get(), &mut count), Z_OK);
+        assert_eq!(zext_session_get_task_count(loaned.get(), &mut count), Z_OK);
         assert_eq!(count, 1, "the read task");
         let mut name: *const c_char = std::ptr::null();
-        assert_eq!(zext_session_task_name(loaned.get(), 0, &mut name), Z_OK);
+        assert_eq!(zext_session_get_task_name(loaned.get(), 0, &mut name), Z_OK);
         assert_eq!(CStr::from_ptr(name), c"read");
-        assert_eq!(zext_session_task_name(loaned.get(), 1, &mut name), Z_EINVAL);
+        assert_eq!(
+            zext_session_get_task_name(loaned.get(), 1, &mut name),
+            Z_EINVAL
+        );
         assert_eq!(zext_session_task_arm(loaned.get(), 1), Z_EINVAL);
 
         // Not armed: neither run nor withdrawn.
@@ -172,7 +175,10 @@ fn a_task_the_program_runs_reads_the_session_and_a_close_waits_for_it() {
             zext_session_task_arm(loaned.get(), 0),
             ZEXT_ERR_READ_TASK_RUNS
         );
-        assert_eq!(zext_session_step(loaned.get(), 0), ZEXT_ERR_READ_TASK_RUNS);
+        assert_eq!(
+            zext_session_step(loaned.get(), 0, core::ptr::null_mut()),
+            ZEXT_ERR_READ_TASK_RUNS
+        );
 
         let runner = std::thread::spawn(move || {
             let code = zext_session_task_run(loaned.get(), 0);
@@ -276,7 +282,7 @@ fn a_session_the_application_drives_runs_no_task() {
     unsafe {
         let cfg = &mut config_of(Z_CONFIG_LISTEN_KEY, &locator);
         assert_eq!(
-            zext_config_drive(z_config_loan_mut(cfg), ZEXT_DRIVE_APPLICATION),
+            zext_config_set_drive(z_config_loan_mut(cfg), ZEXT_DRIVE_APPLICATION),
             Z_OK
         );
         let mut session: z_owned_session_t = std::mem::zeroed();
@@ -286,10 +292,10 @@ fn a_session_the_application_drives_runs_no_task() {
         );
         let loaned = z_session_loan(&session);
         let mut count = 7usize;
-        assert_eq!(zext_session_task_count(loaned, &mut count), Z_OK);
+        assert_eq!(zext_session_get_task_count(loaned, &mut count), Z_OK);
         assert_eq!(count, 0);
         let mut name: *const c_char = std::ptr::null();
-        assert_eq!(zext_session_task_name(loaned, 0, &mut name), Z_EINVAL);
+        assert_eq!(zext_session_get_task_name(loaned, 0, &mut name), Z_EINVAL);
         assert_eq!(zext_session_task_arm(loaned, 0), ZEXT_ERR_APP_DRIVEN);
         assert_eq!(zext_session_task_run(loaned, 0), Z_EINVAL);
         z_close(z_session_loan_mut(&mut session), std::ptr::null());

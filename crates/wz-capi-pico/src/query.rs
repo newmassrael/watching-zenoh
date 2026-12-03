@@ -402,7 +402,7 @@ pub(crate) struct QueryMarshal {
     /// the query's route the rid alone does not name.
     is_local: bool,
     /// The node at the far end of the link the query came over, when its engine named one
-    /// ([`zext_query_link_peer`](crate::link_peer::zext_query_link_peer)).
+    /// ([`zext_query_get_link_peer`](crate::link_peer::zext_query_get_link_peer)).
     #[cfg(feature = "link-peer")]
     link_peer: Option<wz_session_core::session_zid::SessionZid>,
     /// Present only on an ESCAPED marshal: the query held past its dispatch,
@@ -3126,7 +3126,7 @@ mod tests {
             let mut out = crate::zid::z_id_t { id: [0; 16] };
             let loaned = marshal as *const QueryMarshal as *const z_loaned_query_t;
             // SAFETY: a query this crate marshalled, and an out of this frame.
-            let code = unsafe { crate::link_peer::zext_query_link_peer(loaned, &mut out) };
+            let code = unsafe { crate::link_peer::zext_query_get_link_peer(loaned, &mut out) };
             (code, out.id)
         };
         let mut id = [0u8; 16];
