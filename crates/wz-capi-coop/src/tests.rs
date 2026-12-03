@@ -2903,11 +2903,9 @@ fn a_listener_declared_on_a_matching_filter_is_told_as_it_is_declared() {
 }
 
 /// A listener's verdict is called by the read whose bookkeeping read the peer's declaration that
-/// moved it, once that read let the session's lock go, and through no delivery: the verdict finds
-/// the session free, and the deliveries entered between the peer's declaration and the call are
-/// none. The CONTROL is the verdict itself, `true`. Turned red by a verdict left to a delivery after
-/// the read (an owed word a hand-out pass reads, which the deliveries entered count), or called
-/// under the session's lock.
+/// moved it, once that read let the session's lock go: the verdict finds the session free. The
+/// CONTROL is the verdict itself, `true`. Turned red by a verdict called under the session's lock,
+/// or left to a hand-out after the read, which no form without the round has: it is never called.
 #[cfg(not(wz_round))]
 #[test]
 fn a_matching_verdict_is_called_by_its_reader_with_no_lock() {
@@ -2928,18 +2926,16 @@ fn a_matching_verdict_is_called_by_its_reader_with_no_lock() {
         )
         .expect("a session with ids left declares")
         .id;
-    // What each call saw from inside it: the verdict, whether the session was free, and how many
-    // deliveries had been entered by then.
-    let seen: Arc<Mutex<Vec<(bool, bool, usize)>>> = Arc::default();
+    // What each call saw from inside it: the verdict, and whether the session was free.
+    let seen: Arc<Mutex<Vec<(bool, bool)>>> = Arc::default();
     let sink = {
         let seen = seen.clone();
         let session = EngineHold::downgrade(&engine);
         wz_capi_port::MatchingSink::shared(move |matching| {
             if let Some(engine) = session.upgrade() {
-                let entered = engine.takes.deliveries_entered.load(Ordering::SeqCst);
                 seen.lock()
                     .unwrap()
-                    .push((matching, engine.session_is_free(), entered));
+                    .push((matching, engine.session_is_free()));
             }
         })
     };
@@ -2949,22 +2945,17 @@ fn a_matching_verdict_is_called_by_its_reader_with_no_lock() {
     until(&engine, "the router to see the Interest", || {
         router.seen(|s| s.interests) >= 1
     });
-    let entered = engine.takes.deliveries_entered.load(Ordering::SeqCst);
     router.send(Command::DeclareSubscriber(1, "demo/v"));
     until(&engine, "the listener to be told", || {
         !seen.lock().unwrap().is_empty()
     });
     let seen = seen.lock().unwrap().clone();
     assert_eq!(seen.len(), 1, "one call: {seen:?}");
-    let (matching, free, entered_then) = seen[0];
+    let (matching, free) = seen[0];
     assert!(matching, "CONTROL: told it matches");
     assert!(
         free,
         "the verdict is called with the session's lock let go of"
-    );
-    assert_eq!(
-        entered_then, entered,
-        "no delivery was entered to hand the verdict out: the read that read it called it"
     );
 }
 

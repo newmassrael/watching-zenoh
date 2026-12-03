@@ -2209,13 +2209,6 @@ pub(crate) struct Takes {
     /// none.
     #[cfg(wz_plans)]
     pub(crate) refuse_own_at: core::sync::atomic::AtomicUsize,
-    /// The deliveries entered (`CoopEngine::deliver`): a read enters one, after every face and
-    /// group it stepped (`direct`).
-    #[cfg(not(wz_round))]
-    pub(crate) delivers: core::sync::atomic::AtomicUsize,
-    /// Of those, the deliveries that found something owed and entered (`CoopEngine::deliver`).
-    #[cfg(not(wz_round))]
-    pub(crate) deliveries_entered: core::sync::atomic::AtomicUsize,
     /// The records the read handed, by kind (`RecordKind`, at its place among the kinds), each
     /// through its kind's one entry (`direct`).
     #[cfg(not(wz_round))]
@@ -13368,145 +13361,97 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     #[cfg(not(feature = "ticker"))]
     fn run_due_tickers(&self, _started_ms: u64) {}
 
-    /// Hand out what the session delivered, with no lock held.
+    /// Hand out what the round holds, with no lock held: the form that keeps the round queues
+    /// what the session owes the program there and in the owed words its planes set, and this
+    /// is the one hand-out of all of it. Every other form has each call made by its producer.
     ///
     /// A callback may step its session again (`zp_read` from inside a subscriber), and that step
     /// delivers nothing itself: the delivery this thread is already making goes on to hand out
     /// what the inner step queued, in order. Delivering from the inner call would run a callback
     /// inside itself, waiting on its own lock.
     /// Whether this call handed anything out: none inside the delivery it is already making.
+    #[cfg(wz_round)]
     fn deliver(&self) -> bool {
-        #[cfg(all(test, not(wz_round)))]
-        self.takes.delivers.fetch_add(1, Ordering::Relaxed);
-        #[cfg(not(wz_round))]
-        if !self.owes_delivery() {
-            return false;
-        }
-        #[cfg(all(test, not(wz_round)))]
-        self.takes
-            .deliveries_entered
-            .fetch_add(1, Ordering::Relaxed);
-        self.deliveries
-            .within(|entered| entered && self.hand_out_entered())
-    }
-
-    /// Whether a delivery has anything to hand out, read off the word each plane that queues for
-    /// it sets under the session's lock before the queuer's own delivery: a change of the faces, a
-    /// declaration watch's event. A read whose records
-    /// were handed in its walk (a Push to its subscribers) sets none, and enters no delivery: the
-    /// entry reads the thread's word and takes the owner's place, which a read paid for nothing
-    /// at each message. A word set by another thread after this read is handed out by that
-    /// thread's own delivery, or by the next.
-    #[cfg(not(wz_round))]
-    #[inline(always)]
-    fn owes_delivery(&self) -> bool {
-        #[allow(unused_mut)]
-        let mut owes = false;
-        #[cfg(feature = "connectivity")]
-        {
-            owes |= self.faces.owed();
-        }
-        #[cfg(any(
-            feature = "remote-declaration-watch",
-            feature = "declarations-synced-event"
-        ))]
-        {
-            owes |= self.decl_watches.owes();
-        }
-        owes
-    }
-
-    /// Everything [`Self::deliver`] hands out, inside the delivery it entered: whether its passes
-    /// handed anything out.
-    fn hand_out_entered(&self) -> bool {
-        // A callback can queue more for this delivery than the pass that ran it has already passed
-        // over (a queryable's answer to the session's own get lies in the next round): the passes
-        // go on until one hands nothing, so a get its own queryables answer inside the call ends
-        // there.
-        let mut handed = false;
-        while self.hand_out() {
-            handed = true;
-        }
-        // The subscribers undeclared while a call of theirs ran, whose last call has ended now.
-        #[cfg(wz_round)]
-        self.let_go_of_released();
-        // What the declaration watches are owed and the round had no room for when it came (the
-        // catch-up of a watch declared while a round was handed out, the events a watch lost),
-        // held now the round is handed out, each round sealed as the session is let go of and
-        // handed out in turn.
-        #[cfg(all(
-            any(
+        self.deliveries.within(|entered| {
+            if !entered {
+                return false;
+            }
+            // A callback can queue more for this delivery than the pass that ran it has already
+            // passed over (a queryable's answer to the session's own get lies in the next round):
+            // the passes go on until one hands nothing, so a get its own queryables answer inside
+            // the call ends there.
+            let mut handed = false;
+            while self.hand_out() {
+                handed = true;
+            }
+            // The subscribers undeclared while a call of theirs ran, whose last call has ended
+            // now.
+            self.let_go_of_released();
+            // What the declaration watches are owed and the round had no room for when it came
+            // (the catch-up of a watch declared while a round was handed out, the events a watch
+            // lost), held now the round is handed out, each round sealed as the session is let go
+            // of and handed out in turn.
+            #[cfg(any(
                 feature = "remote-declaration-watch",
                 feature = "declarations-synced-event"
-            ),
-            wz_round
-        ))]
-        while self.decl_watches.owes() {
-            let Some(core) = self.live() else {
-                break;
-            };
-            core.0.tell_decl_watches_owed();
-            drop(core);
-            if !self.hand_out() {
-                break;
+            ))]
+            while self.decl_watches.owes() {
+                let Some(core) = self.live() else {
+                    break;
+                };
+                core.0.tell_decl_watches_owed();
+                drop(core);
+                if !self.hand_out() {
+                    break;
+                }
             }
-        }
-        // What a read that steps its one link itself held for the declaration watches as it
-        // dispatched the record, and the catch-up a watch is owed, a call at a time; what their
-        // sinks queue is handed out after them.
-        #[cfg(all(
-            any(
-                feature = "remote-declaration-watch",
-                feature = "declarations-synced-event"
-            ),
-            not(wz_round)
-        ))]
-        if self.hand_decl_watches() {
-            handed = true;
-            while self.hand_out() {}
-        }
-        // What the subscribers' machines kept of walks the round had no room for, moved into it
-        // now the round is handed out, each round sealed as the session is let go of and handed out
-        // in turn.
-        #[cfg(all(feature = "advanced", wz_round))]
-        while self.samples.owes() {
-            let Some(mut core) = self.live() else {
-                break;
-            };
-            core.0.move_columns_owed();
-            drop(core);
-            if !self.hand_out() {
-                break;
+            // What the subscribers' machines kept of walks the round had no room for, moved into
+            // it now the round is handed out, each round sealed as the session is let go of and
+            // handed out in turn.
+            #[cfg(feature = "advanced")]
+            while self.samples.owes() {
+                let Some(mut core) = self.live() else {
+                    break;
+                };
+                core.0.move_columns_owed();
+                drop(core);
+                if !self.hand_out() {
+                    break;
+                }
             }
-        }
-        // The tokens of a lost link the round had no room for, retracted now the round is handed
-        // out, each round sealed as the session is let go of and handed out in turn.
-        #[cfg(all(feature = "liveliness", wz_round))]
-        while self.samples.owes() {
-            let Some(mut core) = self.live() else {
-                break;
-            };
-            let held = &mut core.0;
-            held.engine.retract_owed(&mut held.session);
-            drop(core);
-            if !self.hand_out() {
-                break;
+            // The tokens of a lost link the round had no room for, retracted now the round is
+            // handed out, each round sealed as the session is let go of and handed out in turn.
+            #[cfg(feature = "liveliness")]
+            while self.samples.owes() {
+                let Some(mut core) = self.live() else {
+                    break;
+                };
+                let held = &mut core.0;
+                held.engine.retract_owed(&mut held.session);
+                drop(core);
+                if !self.hand_out() {
+                    break;
+                }
             }
-        }
-        // The legs that are over, after every reply queued before their ends: each callback is
-        // dropped here, with no lock held, which is how the C program learns it (the reply
-        // closure's `drop(context)`). A round another delivery still hands out may hold a reply
-        // of one of them: that delivery tells the ends once it is through.
-        #[cfg(all(feature = "query", wz_round))]
-        if self.round_owes_no_reply() && self.gets_ended.swap(false, Ordering::AcqRel) {
-            handed |= self.hand_out_ended_gets();
-        }
-        handed
+            // The legs that are over, after every reply queued before their ends: each callback
+            // is dropped here, with no lock held, which is how the C program learns it (the reply
+            // closure's `drop(context)`). A round another delivery still hands out may hold a
+            // reply of one of them: that delivery tells the ends once it is through.
+            #[cfg(feature = "query")]
+            if self.round_owes_no_reply() && self.gets_ended.swap(false, Ordering::AcqRel) {
+                handed |= self.hand_out_ended_gets();
+            }
+            handed
+        })
     }
 
-    /// Hand each declaration watch what it is owed (`DeclWatches::next_call`), a call at a time:
-    /// the row pinned under the session's lock and its sink called with no lock held, so a sink may
-    /// reach back into the session. Whether any was handed.
+    /// Hand each declaration watch what a hold of this thread left it owed (the events a record's
+    /// dispatch held, the catch-up of a watch just declared), a call at a time, once that hold let
+    /// the session's lock go: the row pinned under the session's lock and its sink called with no
+    /// lock held, so a sink may reach back into the session. One caller hands them out at a time
+    /// (`DeclWatches::tell`), so no event is handed to a sink out for another call: a caller that
+    /// finds the hand-out taken, on another thread or below on its own stack, leaves what is owed
+    /// to it, and that caller looks again once it lets go.
     #[cfg(all(
         any(
             feature = "remote-declaration-watch",
@@ -13514,25 +13459,38 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         ),
         not(wz_round)
     ))]
-    fn hand_decl_watches(&self) -> bool {
+    #[inline(never)]
+    fn tell_decl_watches(&self) {
         let mut told = decl_watch::Told::default();
-        let mut handed = false;
         while self.decl_watches.owes() {
-            let call = {
-                let Some(core) = self.live() else {
-                    break;
+            let Some(_telling) = self.decl_watches.tell() else {
+                return;
+            };
+            let closed = self.deliveries.within(|_| loop {
+                let call = match self.live() {
+                    Some(core) => core.0.next_decl_watch_call(&mut told),
+                    None => break true,
                 };
-                core.0.next_decl_watch_call(&mut told)
-            };
-            let Some(call) = call else {
-                break;
-            };
-            call.hand(told.event());
-            call.end();
-            handed = true;
+                let Some(call) = call else {
+                    break false;
+                };
+                call.hand(told.event());
+                call.end();
+            });
+            if closed {
+                return;
+            }
         }
-        handed
     }
+
+    /// See the build with declaration watches: one without holds none to tell.
+    #[cfg(not(any(
+        feature = "remote-declaration-watch",
+        feature = "declarations-synced-event",
+        wz_round
+    )))]
+    #[inline(always)]
+    fn tell_decl_watches(&self) {}
 
     /// Hand out every get its answer or its deadline ended, one call at a time: under the
     /// session's lock the first such get is found (`SessionTables::next_ended_get`) and either a
@@ -13674,23 +13632,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// [`Self::deliver`] entered. Whether anything was handed out. The round, the matching changes
     /// and the queries each say without their locks whether they hold anything, so a pass that
     /// finds nothing, which every delivery's last pass is, takes none of their locks.
+    #[cfg(wz_round)]
     fn hand_out(&self) -> bool {
-        // The round the session wrote under its lock, in the order it was written. A build that
-        // puts nothing in the round hands none out (`wz_round`, the crate's build script).
-        #[cfg(wz_round)]
-        let handed = self.samples.deliver();
-        #[cfg(not(wz_round))]
-        let handed = false;
+        // The round the session wrote under its lock, in the order it was written.
+        let mut handed = self.samples.deliver();
         // A face that came up or went down, a change at a time in the order the face table made
         // them, taken out of its place under the session's lock and told to each watcher after
         // it, each taken out of its lock alone, so a sink that undeclares a watcher does not wait
         // on it. One thread hands them out at a time, so the order holds across threads.
         #[cfg(feature = "connectivity")]
-        let handed = self.faces.hand_out(|| self.next_face_change()) | handed;
-        // Each listener owed its verdict: without the round, the producer that read it hands it
-        // out (`Self::tell_matching`).
-        #[cfg(wz_round)]
-        let handed = (self.matching_owed.load(Ordering::Acquire) && self.hand_matching()) | handed;
+        {
+            handed |= self.faces.hand_out(|| self.next_face_change());
+        }
+        // Each listener owed its verdict.
+        handed |= self.matching_owed.load(Ordering::Acquire) && self.hand_matching();
         handed
     }
 
@@ -13730,6 +13685,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     #[cfg(wz_round)]
     #[inline(always)]
     fn tell_matching(&self, _owed: bool) {}
+
+    /// Tell the faces' watchers the changes a hold of this thread made (a link a look brought up
+    /// or lost, a group's member that came or went, the end of a history that held them back),
+    /// with no lock held, once that hold let the session's lock go and before anything read after
+    /// the change is handed out. The producer of a change tells it itself; one thread tells at a
+    /// time (`FacePlane::hand_out`), so a change held while another thread tells is told by that
+    /// thread, in the order the face table made the changes.
+    #[cfg(all(feature = "connectivity", not(wz_round)))]
+    #[inline(never)]
+    fn tell_faces(&self) {
+        if self.faces.owed() {
+            self.deliveries
+                .within(|_| self.faces.hand_out(|| self.next_face_change()));
+        }
+    }
+
+    /// See the build that watches the faces: one without holds no change to tell.
+    #[cfg(not(any(feature = "connectivity", wz_round)))]
+    #[inline(always)]
+    fn tell_faces(&self) {}
 
     /// The first change of the session's faces its places hold untold, taken out of its place
     /// under the session's lock, in the order the face table made them; `None` when none is
@@ -16172,18 +16147,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// Return once a row of the session's tables undeclared while a call of it ran is let go of:
     /// `held` reads whether its table still holds it. At once on a thread that delivers now (see
     /// [`Self::undeclare_row`]).
-    // Inlined whole: where every call runs on the caller's thread this is one delivery, and `held`
-    // is read by nothing.
+    // Inlined whole: where every call runs on the caller's thread this is nothing, and `held` is
+    // read by nothing.
     #[inline(always)]
     fn wait_until_let_go(&self, held: &dyn Fn(&CoopTables) -> bool) {
-        // Every call runs on this thread: one that runs now is below on this stack and lets the
-        // row go as the delivery it is inside of ends (the delivery here is then none), and with
-        // none running the delivery here ends every call the round owes and lets the rows go.
+        // Every call runs on this thread and is ended by the producer that made it: one that runs
+        // now is below on this stack and lets the row go as it ends, and with none running no
+        // call holds the row.
         #[cfg(not(feature = "threads"))]
-        {
-            let _ = held;
-            self.deliver();
-        }
+        let _ = held;
         #[cfg(feature = "threads")]
         self.wait_for_let_go(held);
     }
@@ -16199,11 +16171,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         if self.deliveries.delivers_here() {
             return;
         }
-        // A round sealed and handed out by no delivery yet, or a query queued, may owe the row a
-        // call: handed out here, the call hands nothing to an undeclared entity and is ended, and
-        // the rows whose last call ended are let go of. A call that runs on another thread ends
-        // in that thread's delivery, whose let-go of the row tells this wait
+        // Where the round is kept, a round sealed and handed out by no delivery yet, or a query
+        // queued, may owe the row a call: handed out here, the call hands nothing to an
+        // undeclared entity and is ended, and the rows whose last call ended are let go of. A call
+        // that runs on another thread ends there, and its let-go of the row tells this wait
         // ([`Self::let_go_of_drained`]).
+        #[cfg(wz_round)]
         self.deliver();
         self.deliveries.wait_let_go(|| {
             let still_held = {
@@ -17068,6 +17041,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 // A callback that steps the session from inside the reply hands out nothing
                 // itself, as one inside a delivery does.
                 self.make_get_call(call, &reply);
+                // Where the round is kept, what the call queued in it is handed out after it.
+                #[cfg(wz_round)]
                 self.deliver();
             }
             return Ok(());
@@ -17170,6 +17145,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             };
             drop(core);
             self.end_gets(ended);
+            #[cfg(wz_round)]
             self.deliver();
             return;
         }
@@ -17694,9 +17670,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 self.end_own_call(call);
             }
         });
-        // What they answered is handed out with no lock held, and, in a build of threads, a row
+        // Where the round is kept, what they answered is handed out with no lock held, and a row
         // whose last call one of these was, its queryable undeclared meanwhile, is let go of by
-        // the delivery's walk, its drop perhaps the program's own.
+        // the delivery's walk, its drop perhaps the program's own. Elsewhere each answer was
+        // handed by the reply that made it, and each row let go of as its call ended.
+        #[cfg(wz_round)]
         self.deliver();
     }
 
@@ -17960,6 +17938,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 .get(handle)
                 .map(|row| lent_key(tables, row.key().lent()))
         });
+        #[cfg(wz_round)]
         self.deliver();
         Ok(Declared {
             id: declared.id,
@@ -18200,7 +18179,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
         // read inside a delivery does, and leaves the JOIN to the next read.
         #[cfg(not(wz_round))]
         let _ = self.read_direct(0);
-        // What the step took from a group is handed out outside the lock, as a read's is.
+        // Where the round is kept, what the step took from a group is handed out outside the lock,
+        // as a read's is; the read above hands out its own.
+        #[cfg(wz_round)]
         self.deliver();
         Ok(asked)
     }
@@ -18239,7 +18220,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
     #[cfg(feature = "connectivity")]
     fn end_face_history(&self) {
         self.faces.end_history();
+        // What the faces changed while the history held the hand-out back.
+        #[cfg(wz_round)]
         self.deliver();
+        #[cfg(not(wz_round))]
+        self.tell_faces();
     }
 
     // The faces are told a row at a time, as they are written in place: a watcher of snapshots is
@@ -18311,11 +18296,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
         #[cfg(wz_round)]
         core.tell_decl_watches_owed();
         // The catch-up is handed now, before the link is read again; a declare from inside a
-        // callback has it handed by the delivery the callback runs in, as the call returns.
+        // watch's own call has it handed by the hand-out that call runs in, as the call returns.
         #[cfg(not(wz_round))]
         {
             drop(guard);
-            self.deliver();
+            self.tell_decl_watches();
         }
         Ok(id)
     }

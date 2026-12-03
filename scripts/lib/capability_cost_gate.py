@@ -475,6 +475,11 @@ ONE_FACE = r"wz_runtime_coop::faces::OneFace\b"
 # until the reader in it ended a pass, served by that pass. The follower now waits for the seat and
 # leads, so no build links it, and none can be required.
 HAND_BACK = r"wz_capi_coop::engine::HandBack\b"
+# The hand-out passes a call not made by a record waited in for a delivery after its producer
+# (docs/design/receive-one-reader.md 4.4, step D1.3): a face's change, a declaration watch's event.
+# Each producer now calls them itself once it lets the session's lock go, and the form that keeps
+# the round hands its round out in one body of its own, which no case builds.
+HAND_OUT_ENTERED = r"wz_capi_coop::engine::.*::hand_out_entered\b"
 
 
 @dataclass(frozen=True)
@@ -494,6 +499,7 @@ REMOVED: Mapping[str, Removed] = types.MappingProxyType({
     LINK_TURN: Removed("pico-client-coop-nostd", r"\bfn\s+link_turn\b"),
     ONE_FACE: Removed("pico-client-coop-nostd", r"\bstruct\s+OneFace\b"),
     HAND_BACK: Removed("pico-default", r"\bstruct\s+HandBack\b"),
+    HAND_OUT_ENTERED: Removed("pico-api-coop-nostd", r"\bfn\s+hand_out_entered\b"),
     HELD_OPERATION: Removed("pico-peer-coop", r"\b(?:struct|enum|trait|type|union)\s+"
                                               r"(?:HeldOperation|UnderHeldFaces)\b"),
 })
@@ -4037,6 +4043,8 @@ def cmd_selftest() -> int:
                (CONCURRENT_READS, "wz_capi_coop::engine::direct::<impl wz_capi_coop::engine::"
                                   "CoopEngine<L,C>>::step_lent"),
                (HAND_BACK, "wz_capi_coop::engine::HandBack::wake_behind"),
+               (HAND_OUT_ENTERED, "wz_capi_coop::engine::<impl wz_capi_coop::engine::"
+                                  "CoopEngine<L,C>>::hand_out_entered"),
                (POOL_COUNTS, "wz_capi_pico::process_pool::Pools::counted"),
                (LOG_FACADE, "<log::__private_api::GlobalLogger as log::Log>::log"),
                (LOG_FACADE, "log::__private_api::log_impl"),
@@ -4055,7 +4063,9 @@ def cmd_selftest() -> int:
                           "wz_runtime_coop::link_cells::CountKind>::count"),
                (ONE_FACE, "<wz_runtime_coop::faces::FaceRows<wz_runtime_coop::faces::OneRow<F,D>> "
                           "as wz_runtime_coop::faces::FacePlaces<F>>::get"),
-               (HELD_OPERATION, "wz_capi_coop::engine::direct::FacesHeld::parts"))))
+               (HELD_OPERATION, "wz_capi_coop::engine::direct::FacesHeld::parts"),
+               (HAND_OUT_ENTERED, "wz_capi_coop::engine::<impl wz_capi_coop::engine::"
+                                  "CoopEngine<L,C>>::hand_out_ended_gets"))))
     expect("the one reader's read and the session's turns are not the reads that lead others",
            not any(re.search(CONCURRENT_READS, s) for s in (
                "wz_capi_coop::engine::direct::<impl wz_capi_coop::engine::CoopEngine<L,C>>::"

@@ -481,10 +481,10 @@ fn a_get_nobody_answers_ends_at_its_deadline() {
 }
 
 /// A get's end at its deadline is called by the read whose look swept the deadline, once that look
-/// let the session's lock go: the timeout reply finds the session free, and no delivery was
-/// entered to hand it out. The CONTROL is the get halfway, open and handed nothing. Turned red by a
-/// sweep that leaves the end to a delivery after the read (an owed word read by a hand-out pass,
-/// which the deliveries entered count), or that calls the end under the session's lock.
+/// let the session's lock go: the timeout reply finds the session free. The CONTROL is the get
+/// halfway, open and handed nothing. Turned red by a sweep that calls the end under the session's
+/// lock, or leaves it to a hand-out after the read, which no form without the round has: the get
+/// never ends.
 #[cfg(not(wz_round))]
 #[test]
 fn a_get_end_is_called_by_its_timer_with_no_lock() {
@@ -494,18 +494,14 @@ fn a_get_end_is_called_by_its_timer_with_no_lock() {
         let mut opts = remote_get();
         opts.timeout_ms = 300;
         let asked = sim.clock().now_us();
-        // What each call of the get saw from inside it: whether the session was free, and how
-        // many deliveries had been entered by then.
-        let seen: Arc<Mutex<Vec<(bool, usize)>>> = Arc::default();
+        // What each call of the get saw from inside it: whether the session was free.
+        let seen: Arc<Mutex<Vec<bool>>> = Arc::default();
         let inside: Inside = {
             let seen = seen.clone();
             let session = EngineHold::downgrade(&engine);
             Arc::new(move || {
                 if let Some(engine) = session.upgrade() {
-                    let entered = engine.takes.deliveries_entered.load(Ordering::SeqCst);
-                    seen.lock()
-                        .unwrap()
-                        .push((engine.session_is_free(), entered));
+                    seen.lock().unwrap().push(engine.session_is_free());
                 }
             })
         };
@@ -518,18 +514,12 @@ fn a_get_end_is_called_by_its_timer_with_no_lock() {
             !ended(&leg) && seen.lock().unwrap().is_empty(),
             "CONTROL: open and handed nothing before its deadline"
         );
-        let entered = engine.takes.deliveries_entered.load(Ordering::SeqCst);
         sim.steps_with_time(&engine, 10, "the deadline", || ended(&leg));
         let seen = seen.lock().unwrap().clone();
-        assert_eq!(seen.len(), 1, "one call, the timeout: {seen:?}");
-        let (free, entered_then) = seen[0];
-        assert!(
-            free,
-            "the timeout is called with the session's lock let go of"
-        );
         assert_eq!(
-            entered_then, entered,
-            "no delivery was entered to hand the timeout out: the read that swept it called it"
+            seen,
+            [true],
+            "one call, the timeout, with the session's lock let go of"
         );
         assert_eq!(leg.lock().unwrap().replies[0].0, ReplyKind::Err);
     });
