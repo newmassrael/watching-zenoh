@@ -64,10 +64,12 @@ use wz_session_core::policy::SessionPolicy;
 use wz_session_core::policy::POLICIES;
 #[cfg(feature = "config-document")]
 use wz_session_core::policy::PROFILES;
+#[cfg(all(feature = "config-policy", any(test, feature = "config-document")))]
+use wz_session_core::policy_document::Overrides;
 #[cfg(any(test, feature = "config-document"))]
 use wz_session_core::policy_document::Resolved;
 #[cfg(feature = "config-policy")]
-use wz_session_core::policy_document::{self, Overrides, PolicySet, Profile, Stated, Statement};
+use wz_session_core::policy_document::{self, PolicySet, Profile, Stated, Statement};
 #[cfg(feature = "config-document")]
 use wz_session_core::policy_document::{DocumentLayers, LimitSet, LimitStatement, StatedLimits};
 #[cfg(feature = "config-document")]
@@ -170,24 +172,23 @@ impl PolicyStatements {
     }
 
     /// The layers written over `policy` and the limits the document states over `limits`, the
-    /// snapshot of a session's ([`policy_document::resolve_under_into`]), or
-    /// `Z_ERR_CONFIG_INVALID_VALUE` when `Self::compose` refuses them: what an open hands its
-    /// engine, without the record of where each value came from, which this ABI reports nowhere.
-    /// On a refusal what was written is no resolution, and the caller drops it.
+    /// snapshot of a session's, or `Z_ERR_CONFIG_INVALID_VALUE` when `Self::compose` refuses them:
+    /// what an open hands its engine, without the record of where each value came from, which this
+    /// ABI reports nowhere. On a refusal what was written is no resolution, and the caller drops it.
     pub(crate) fn compose_into(
         &self,
         policy: &mut SessionPolicy,
         limits: &mut SessionLimits,
     ) -> Result<(), ZResult> {
-        let overrides = Overrides {
-            profile: self.profile,
-            statements: Stated::Set(&self.api),
-            ..Overrides::default()
-        };
         // The layers of a document resolve into a record of where each value came from; the two
         // snapshots are taken from it.
         #[cfg(feature = "config-document")]
         if !self.document.states_nothing() {
+            let overrides = Overrides {
+                profile: self.profile,
+                statements: Stated::Set(&self.api),
+                ..Overrides::default()
+            };
             let base = policy_document::Base {
                 policy: *policy,
                 session_limits: *limits,
@@ -198,7 +199,11 @@ impl PolicyStatements {
             *limits = resolved.limits.session;
             return Ok(());
         }
-        policy_document::resolve_under_into(overrides, policy, limits)
+        // Only a document states a limit, so without one the policies alone are written, and a
+        // build with no document door links none of the limits' resolution.
+        #[cfg(not(feature = "config-document"))]
+        let _ = limits;
+        policy_document::resolve_policy_into(self.profile, Stated::Set(&self.api), policy)
             .map_err(|_| Z_ERR_CONFIG_INVALID_VALUE)
     }
 

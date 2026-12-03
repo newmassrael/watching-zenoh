@@ -1678,20 +1678,7 @@ pub fn resolve_under_into<'a>(
     policy: &mut SessionPolicy,
     limits: &mut SessionLimits,
 ) -> Result<(), Refusal<'a>> {
-    if let Some(id) = overrides.profile {
-        let Some(profile) = Profile::find(id) else {
-            return Err(Refusal {
-                layer: Origin::Api,
-                reason: Reason::UnknownProfile { profile: id },
-            });
-        };
-        write_layer(&POLICIES, policy, &profile.layer())?;
-    }
-    let api = Layer {
-        origin: Origin::Api,
-        statements: overrides.statements,
-    };
-    write_layer(&POLICIES, policy, &api)?;
+    resolve_policy_into(overrides.profile, overrides.statements, policy)?;
     let mut refused = None;
     let _ = select_limit_each(limits, None, overrides.limits, |outcome| match outcome {
         Ok(_) => ControlFlow::Continue(()),
@@ -1707,6 +1694,32 @@ pub fn resolve_under_into<'a>(
         }),
         None => Ok(()),
     }
+}
+
+/// [`resolve_under_into`] for a creator that states no limit: the profile `profile` names and then
+/// `statements`, written over `policy`. No limit is read, so a build whose creators state none
+/// links neither the tables of the limits nor their selection.
+// The refusal is held inline because the core has no heap to box it in.
+#[allow(clippy::result_large_err)]
+pub fn resolve_policy_into<'a>(
+    profile: Option<&'a str>,
+    statements: Stated<'_, 'a>,
+    policy: &mut SessionPolicy,
+) -> Result<(), Refusal<'a>> {
+    if let Some(id) = profile {
+        let Some(profile) = Profile::find(id) else {
+            return Err(Refusal {
+                layer: Origin::Api,
+                reason: Reason::UnknownProfile { profile: id },
+            });
+        };
+        write_layer(&POLICIES, policy, &profile.layer())?;
+    }
+    let api = Layer {
+        origin: Origin::Api,
+        statements,
+    };
+    write_layer(&POLICIES, policy, &api)
 }
 
 /// Each statement of `layer` selected in `snapshot` by the policies of `table`, in its order, up
@@ -3398,6 +3411,61 @@ mod tests {
             };
             assert_eq!(
                 resolve_under_into(overrides, &mut policy, &mut limits),
+                Ok(())
+            );
+            assert_ne!(policy, base, "the statement moved the snapshot");
+        }
+    }
+
+    /// A resolution of the policies alone writes what the whole resolution writes of the same
+    /// profile and statements, and refuses what it refuses, and leaves no limit to read. Turned
+    /// red by a layer `resolve_policy_into` skips, writes in another order, or refuses apart from
+    /// `resolve_under_into`.
+    #[test]
+    fn a_resolution_of_the_policies_alone_writes_what_the_whole_one_writes() {
+        let base = SessionPolicy::defaults();
+        let ring = another::<EventRingFull>().unwrap_or(EventRingFull::DEFAULT);
+        let stated = [Statement::new("event-ring-full", id_of(ring))];
+        let twice = [
+            Statement::new("event-ring-full", id_of(ring)),
+            Statement::new("event-ring-full", id_of(EventRingFull::DEFAULT)),
+        ];
+        let no_such_policy = [Statement::new("no-such-policy", "on")];
+        let cases: [(Option<&str>, Stated<'_, '_>); 6] = [
+            (None, Stated::default()),
+            (None, Stated::Read(&stated)),
+            (Some("standard"), Stated::Read(&[])),
+            (Some("no-such-profile"), Stated::Read(&stated)),
+            (None, Stated::Read(&twice)),
+            (None, Stated::Read(&no_such_policy)),
+        ];
+        for (profile, statements) in cases {
+            let mut whole = base;
+            let mut limits = SessionLimits::defaults();
+            let answered = resolve_under_into(
+                Overrides {
+                    profile,
+                    statements,
+                    limits: StatedLimits::Read(&[]),
+                },
+                &mut whole,
+                &mut limits,
+            );
+            let mut alone = base;
+            assert_eq!(
+                resolve_policy_into(profile, statements, &mut alone),
+                answered,
+                "{profile:?} {statements:?}"
+            );
+            if answered.is_ok() {
+                assert_eq!(alone, whole, "{profile:?} {statements:?}");
+            }
+        }
+        // CONTROL: a value stated over the build default is written into the snapshot.
+        if ring != EventRingFull::DEFAULT {
+            let mut policy = base;
+            assert_eq!(
+                resolve_policy_into(None, Stated::Read(&stated), &mut policy),
                 Ok(())
             );
             assert_ne!(policy, base, "the statement moved the snapshot");
