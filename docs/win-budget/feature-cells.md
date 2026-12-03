@@ -414,6 +414,20 @@ alone.
   kind (the door's checks once), so the per-door bytes are a call.
 - **Expected.** Linux about 7 KB; Windows x64 about 9 KB.
 - **Confirmation.** Windows: the row, at both widths.
+- **Read again at `6677d2b8e9`.** 8,888: the doors 1,820 (`zext_declare_querier_on_links` 441 with
+  the querier's declaration inlined, `zext_get_on_links` 250, the other six 171 to 203, each with
+  the set's admission inlined: the mask walked slot by slot into a set again, the session read,
+  the policy asked); the engine's declaration on a set (`declare_on` +273 over `declare_entity`,
+  `get_on` 916, `declare_row` 371, `put_on_faces` 344, `declare_filtered` 324); the pico bodies
+  that take a set (`declare_entity` +149, `declare_querier_at` +119, `declare_publisher_with` +89).
+- **Accepted when** (1) a door's checks are one body out of line (`admitted_on`), which every
+  `*_on_links` door calls once, so a door is that call and its body's; (2) a set's value is read
+  as the mask it is (`LinkRestriction::of_mask`), not walked slot by slot and gathered again;
+  (3) the refusals keep their order and codes (no slot `Z_ERR_INVALID` before the session, a
+  missing session `Z_ERR_NULL`, the policy off `ZEXT_ERR_POLICY_OFF`), which the door tests hold;
+  (4) Linux: each of the six declaring doors under 100 bytes. Expected about -1 KB on Linux; the
+  Windows row, read by the main session at both widths, loses each door's inlined admission and
+  the `.pdata` and `.xdata` that its larger frame needed.
 
 ### 3.8 e2e-supervision (Linux 6,208; budget 8,000 / 8,000)
 
