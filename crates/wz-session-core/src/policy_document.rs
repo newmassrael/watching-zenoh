@@ -111,7 +111,7 @@ pub const DOCUMENT_VERSION: u64 = 1;
 pub enum DocumentTransport {
     /// The system's sockets, which a session opens its links on when nothing else is stated.
     System,
-    /// The transport the program hands the open (`zext_config_transport`), on which every link
+    /// The transport the program hands the open (`zext_config_set_transport`), on which every link
     /// of the session opens: the document asks for one, and the open is refused without it
     /// ([`Reason::TransportMissing`]).
     Application,

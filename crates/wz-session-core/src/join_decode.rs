@@ -63,7 +63,10 @@ pub(crate) fn join_at<'a>(
     let hook = match hook {
         Some(hook) => hook,
         None => {
-            made = crate::ext_admit::transport_read_hook(wire_const::T_MID_JOIN);
+            made = crate::ext_admit::transport_read_hook(
+                crate::ext_admit::ChainRules::BUILD,
+                wire_const::T_MID_JOIN,
+            );
             &mut made
         }
     };

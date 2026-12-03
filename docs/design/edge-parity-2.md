@@ -122,7 +122,7 @@ facts row and a jump into the family's body (12 to 17 B an export, measured on t
 
 | family | bodies at the target (twin) | twin, low / high | client, low / high | step |
 |---|---|---:|---:|---|
-| query and get: the get | one body over `GetFacts` for `z_get`, `_with_parameters_substr`, `zext_get_to_peer`, `z_querier_get` and its substring form, `z_liveliness_get`; the options read where they lie, the moved parts taken once | 800 / 1,200 | 0 | DR1 |
+| query and get: the get | one body over `GetFacts` for `z_get`, `_with_parameters_substr`, `zext_get` (a destination), `z_querier_get` and its substring form, `z_liveliness_get`; the options read where they lie, the moved parts taken once | 800 / 1,200 | 0 | DR1 |
 | query and get: a reply handed to the C closure, a query answered | the reply's call reads the reply row (no marshal); one reply body over the reply's kind for `z_query_reply`, `_err`, `_del`; a kept query and a kept reply a count of the row | 1,000 / 1,550 | 0 | DR2 |
 | query and get: declare | the queryable a D1 facts row; the querier a DR3 facts row | 300 / 500 | 0 | U2 D1, DR3 |
 | query and get: accessors, ids, defaults, undeclares | rows of the accessor, retire and options families | 900 / 1,250 | 0 | U2 A1, R1, O1 |
@@ -133,7 +133,7 @@ facts row and a jump into the family's body (12 to 17 B an export, measured on t
 | session | `z_open` a plan's door, `z_close`, the read task's doors | 1,100 / 1,600 | 1,100 / 1,550 | U2 S1, U1 R1 |
 | liveliness | D1 rows for the token and the liveliness subscriber | 850 / 1,180 | 0 | U2 D1 |
 | ownership | the ownership rows; the kept sample (DS1) | 400 / 551 | 550 / 700 | DS1 |
-| other | the result-code table, `zext_redeclare` (a wz door, kept), the recovery rows; the callback table gone (U2 X1) | 1,300 / 1,500 | 900 / 1,200 | U2 X1 |
+| other | the result-code table, `zext_session_redeclare` (a wz door, kept), the recovery rows; the callback table gone (U2 X1) | 1,300 / 1,500 | 900 / 1,200 | U2 X1 |
 | advanced lines and serde | serde as it is; U4's door lines at U4's own worst | 2,900 / 3,200 | 1,680 / 1,680 | U4 |
 | payload values | as edge D-P left them | 7,627 / 8,190 | 7,106 / 7,671 | edge D-P |
 | connectivity | edge C | 181 / 246 | 0 | edge C |
@@ -159,11 +159,11 @@ in place at its ends; the get family's zenoh-pico shells are 1,459 B. The shape 
   options where they lie (`GetFacts`: each option's `offset_of!` or absent, and which are moved), take the
   moved parts once on every path, one core call (U6-1's inherent get), the code through
   `refusal::refusal_code`;
-- rows: `z_get`, `z_get_with_parameters_substr`, `zext_get_to_peer` (session, its target),
+- rows: `z_get`, `z_get_with_parameters_substr`, `zext_get` (session, its options' destination),
   `z_querier_get`, `z_querier_get_with_parameters_substr` (querier), `z_liveliness_get` (the liveliness
   plane);
 - deleted: `get_door`, `get_options`, `GetMoved::take`, `GetMoved::adopt`, `asked_on_session`, the body of
-  `zext_get_to_peer`, and the get halves of `take_recovery_row` and `give_back_recovery_row` (the
+  the get to one node, and the get halves of `take_recovery_row` and `give_back_recovery_row` (the
   recovery row is the core's get row after U6-1).
 
 Ceiling: 800 / 1,200 doors lines for the body and its rows. Prerequisites: U1 P1, U6-1.

@@ -3,7 +3,7 @@
 
 //! The doors whose answers are the replies a session's one peer sends: a get told how it ended
 //! (`zext_get`, `zext_liveliness_get`, with `zext_get_options_t`), a get addressed to one node
-//! (`zext_get_to_peer`), the node each reply came from (`zext_reply_link_peer`), and a replay
+//! (`zext_get` with a destination), the node each reply came from (`zext_reply_get_link_peer`), and a replay
 //! subscriber that asks each publisher that appears for what it last sent and hands on the replies
 //! and the live samples it judged (`zext_replay_subscriber_*`). The session is
 //! `wz_fuzz_pico_ext::far_end`'s, with its `targeted-query` policy stated on, and every byte the
@@ -42,14 +42,17 @@ use std::cell::Cell;
 use std::ffi::{c_void, CStr};
 
 use libfuzzer_sys::fuzz_target;
+use wz_capi_pico::closures::{
+    zext_closure_replay_sample, zext_closure_replay_sample_move,
+    zext_owned_closure_replay_sample_t, zext_replay_sample_t as Lent,
+};
 use wz_capi_pico::e2e_receiver::*;
 use wz_capi_pico::get_end::*;
-use wz_capi_pico::get_to_peer::zext_get_to_peer;
-use wz_capi_pico::link_peer::zext_reply_link_peer;
+use wz_capi_pico::link_peer::zext_reply_get_link_peer;
 use wz_capi_pico::liveliness::{z_liveliness_get_options_default, z_liveliness_get_options_t};
 use wz_capi_pico::replay_subscriber::*;
 use wz_capi_pico::result::{
-    ZResult, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_INVALID, Z_ERR_NULL,
+    ZResult, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL,
     Z_ERR_SESSION_CLOSED, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK,
 };
 use wz_capi_pico::zid::z_id_t;
@@ -117,11 +120,11 @@ unsafe extern "C" fn on_reply(reply: *mut z_loaned_reply_t, context: *mut c_void
         );
     }
     let mut id = z_id_t { id: [0xEE; 16] };
-    let rc = zext_reply_link_peer(reply, &mut id);
+    let rc = zext_reply_get_link_peer(reply, &mut id);
     stated(
-        "reply_link_peer",
+        "reply_get_link_peer",
         rc,
-        &[Z_OK, Z_ERR_INVALID, ZEXT_ERR_UNSUPPORTED],
+        &[Z_OK, Z_EINVAL, ZEXT_ERR_UNSUPPORTED],
     );
     if rc == Z_OK {
         assert_eq!(
@@ -135,7 +138,7 @@ unsafe extern "C" fn on_reply(reply: *mut z_loaned_reply_t, context: *mut c_void
     asked.replies.set(asked.replies.get() + 1);
 }
 
-unsafe extern "C" fn on_end(context: *mut c_void, end: u8) {
+unsafe extern "C" fn on_end(end: zext_get_end_t, context: *mut c_void) {
     let asked = &*(context as *const Asked);
     assert_eq!(asked.drops.get(), 0, "a get's end was told after its drop");
     assert!(end <= ZEXT_GET_REFUSED, "a get's end of {end}");
@@ -204,8 +207,10 @@ fn ended(door: &str, asked: &Asked, rc: ZResult, told: bool) {
 
 /// The wz options of a get, as the fuzzer's bytes state them, and whether its end is told.
 struct GetOptions {
-    options: zext_get_options_t,
-    destination: Box<z_id_t>,
+    ended: Option<zext_get_end_fn>,
+    /// The node the get is addressed to; boxed, so the options' pointer to it stays put.
+    destination: Option<Box<z_id_t>>,
+    fallback: u8,
     /// The end is asked for in a struct the door reads.
     told: bool,
     /// The struct is cut short of its own.
@@ -215,41 +220,64 @@ struct GetOptions {
 impl GetOptions {
     fn read(a: &mut Reader) -> Self {
         let how = a.u8();
+        let ended = (how & 1 != 0).then_some(on_end as zext_get_end_fn);
+        let destination = match (how >> 1) & 3 {
+            0 => None,
+            1 => Some(Box::new(far_zid())),
+            2 => {
+                let mut named = Box::new(far_zid());
+                for byte in named.id.iter_mut() {
+                    *byte = a.u8();
+                }
+                Some(named)
+            }
+            _ => Some(Box::new(z_id_t { id: [0; 16] })),
+        };
+        let fallback = if how & 8 != 0 { a.u8() } else { 0 };
+        let cut = how & 16 != 0;
+        Self {
+            told: ended.is_some() && !cut,
+            ended,
+            destination,
+            fallback,
+            cut,
+        }
+    }
+
+    fn destination(&self) -> *const z_id_t {
+        self.destination
+            .as_deref()
+            .map_or(core::ptr::null(), |id| id as *const z_id_t)
+    }
+
+    /// The options of `zext_get`, made by its default door.
+    fn get(&self) -> zext_get_options_t {
         let mut options: zext_get_options_t = unsafe { core::mem::zeroed() };
         options.struct_size = core::mem::size_of::<zext_get_options_t>();
         // SAFETY: `options` is writable for its size.
         unsafe { zext_get_options_default(&mut options) };
-        if how & 1 != 0 {
-            options.ended = Some(on_end);
-        }
-        let mut destination = Box::new(far_zid());
-        match (how >> 1) & 3 {
-            0 => {}
-            1 => options.destination = &*destination,
-            2 => {
-                for byte in destination.id.iter_mut() {
-                    *byte = a.u8();
-                }
-                options.destination = &*destination;
-            }
-            _ => {
-                destination.id = [0; 16];
-                options.destination = &*destination;
-            }
-        }
-        if how & 8 != 0 {
-            options.fallback = a.u8();
-        }
-        let cut = how & 16 != 0;
-        if cut {
+        options.ended = self.ended;
+        options.destination = self.destination();
+        options.fallback = self.fallback;
+        if self.cut {
             options.struct_size -= 1;
         }
-        Self {
-            told: options.ended.is_some() && !cut,
-            options,
-            destination,
-            cut,
+        options
+    }
+
+    /// The options of `zext_liveliness_get`, made by its default door.
+    fn liveliness(&self) -> zext_liveliness_get_options_t {
+        let mut options: zext_liveliness_get_options_t = unsafe { core::mem::zeroed() };
+        options.struct_size = core::mem::size_of::<zext_liveliness_get_options_t>();
+        // SAFETY: `options` is writable for its size.
+        unsafe { zext_liveliness_get_options_default(&mut options) };
+        options.ended = self.ended;
+        options.destination = self.destination();
+        options.fallback = self.fallback;
+        if self.cut {
+            options.struct_size -= 1;
         }
+        options
     }
 }
 
@@ -279,6 +307,7 @@ fn get(far: &FarEnd, asked: &Asked, a: &mut Reader) {
     let key = view(KEYS[usize::from(a.u8()) % KEYS.len()]);
     let mut options = get_options(a);
     let ext = GetOptions::read(a);
+    let wz = ext.get();
     let parameters = a.c_field();
     let mut closure = closure(asked);
     // SAFETY: a live session; every pointer is live for the call; the closure is moved in.
@@ -289,13 +318,13 @@ fn get(far: &FarEnd, asked: &Asked, a: &mut Reader) {
             parameters.as_ptr(),
             z_closure_reply_move(&mut closure),
             &mut options,
-            &ext.options,
+            &wz,
         )
     };
     if ext.cut {
         assert_eq!(rc, Z_EINVAL, "zext_get with options short of their struct");
     }
-    if !ext.cut && ext.options.fallback != 0 {
+    if !ext.cut && ext.fallback != 0 {
         assert_ne!(rc, Z_OK, "zext_get took a fallback it does not have");
     }
     ended("zext_get", asked, rc, ext.told);
@@ -312,6 +341,7 @@ fn liveliness_get(far: &FarEnd, asked: &Asked, a: &mut Reader) {
     );
     options.timeout_ms = u64::from(a.u16());
     let ext = GetOptions::read(a);
+    let wz = ext.liveliness();
     let mut closure = closure(asked);
     // SAFETY: a live session; every pointer is live for the call; the closure is moved in.
     let rc = unsafe {
@@ -320,7 +350,7 @@ fn liveliness_get(far: &FarEnd, asked: &Asked, a: &mut Reader) {
             z_view_keyexpr_loan(&key),
             z_closure_reply_move(&mut closure),
             &mut options,
-            &ext.options,
+            &wz,
         )
     };
     if ext.cut {
@@ -328,7 +358,7 @@ fn liveliness_get(far: &FarEnd, asked: &Asked, a: &mut Reader) {
             rc, Z_EINVAL,
             "zext_liveliness_get with options short of their struct"
         );
-    } else if !ext.options.destination.is_null() {
+    } else if ext.destination.is_some() {
         assert_ne!(rc, Z_OK, "zext_liveliness_get took a destination");
     }
     ended("zext_liveliness_get", asked, rc, ext.told);
@@ -348,26 +378,28 @@ fn get_to_peer(far: &FarEnd, asked: &Asked, a: &mut Reader) {
         }
         _ => peer.id = [0; 16],
     }
+    let mut wz = zext_get_options_t::default();
+    wz.destination = &peer;
     let mut closure = closure(asked);
     // SAFETY: a live session; every pointer is live for the call; the closure is moved in.
     let rc = unsafe {
-        zext_get_to_peer(
+        zext_get(
             far.session(),
             z_view_keyexpr_loan(&key),
             core::ptr::null(),
             z_closure_reply_move(&mut closure),
             &mut options,
-            &peer,
+            &wz,
         )
     };
     if peer.id == [0; 16] {
-        assert_ne!(rc, Z_OK, "zext_get_to_peer of no node");
+        assert_ne!(rc, Z_OK, "zext_get to no node");
     }
     if rc != Z_OK {
         assert_eq!(
             asked.drops.get(),
             1,
-            "zext_get_to_peer refused with {rc} and its drop did not run"
+            "zext_get to a node refused with {rc} and its drop did not run"
         );
     }
 }
@@ -387,7 +419,7 @@ struct ReplaySeen {
     drops: Cell<usize>,
 }
 
-unsafe extern "C" fn on_replayed(context: *mut c_void, sample: *const zext_replay_sample_t) {
+unsafe extern "C" fn on_replayed(sample: *const Lent, context: *mut c_void) {
     let seen = &*(context as *const ReplaySeen);
     assert_eq!(
         seen.drops.get(),
@@ -398,22 +430,21 @@ unsafe extern "C" fn on_replayed(context: *mut c_void, sample: *const zext_repla
         !sample.is_null(),
         "a replay subscriber handed on a null sample"
     );
-    let sample = &*sample;
+    let sample = &*sample.cast::<zext_replay_sample_t>();
     assert_eq!(
         sample.struct_size,
         core::mem::size_of::<zext_replay_sample_t>(),
         "a replayed sample states a size other than its struct's"
     );
+    // The flags are read as the bytes the library wrote, so a byte past a bool's two is found
+    // before it is read as one.
+    let from_replay = core::ptr::addr_of!(sample.from_replay).cast::<u8>().read();
     assert!(
-        sample.from_replay <= 1,
-        "a replayed sample's from_replay of {}",
-        sample.from_replay
+        from_replay <= 1,
+        "a replayed sample's from_replay of {from_replay}"
     );
-    assert!(
-        sample.judged <= 1,
-        "a replayed sample's judged of {}",
-        sample.judged
-    );
+    let judged = core::ptr::addr_of!(sample.judged).cast::<u8>().read();
+    assert!(judged <= 1, "a replayed sample's judged of {judged}");
     assert!(
         sample.len == 0 || !sample.frame.is_null(),
         "a replayed sample of {} bytes at null",
@@ -424,7 +455,7 @@ unsafe extern "C" fn on_replayed(context: *mut c_void, sample: *const zext_repla
         len <= sample.zid.len(),
         "a replayed sample's node of {len} bytes"
     );
-    if sample.from_replay == 1 {
+    if sample.from_replay {
         assert_eq!(
             &sample.zid[..len],
             &FAR_ZID[..],
@@ -443,14 +474,6 @@ unsafe extern "C" fn on_replayed(context: *mut c_void, sample: *const zext_repla
 unsafe extern "C" fn on_replay_drop(context: *mut c_void) {
     let seen = &*(context as *const ReplaySeen);
     seen.drops.set(seen.drops.get() + 1);
-}
-
-/// The program's clock for the replay's deadlines: the time the far end's session is timed by.
-unsafe extern "C" fn replay_clock(context: *mut c_void, now_ms: *mut u32) -> i8 {
-    let ns = (*(context as *const std::sync::atomic::AtomicU64))
-        .load(std::sync::atomic::Ordering::SeqCst);
-    *now_ms = (ns / 1_000_000) as u32;
-    0
 }
 
 /// A receiver of [`PROFILE`]'s frames, in one stream.
@@ -514,10 +537,25 @@ fn replay_new(far: &FarEnd, a: &mut Reader) -> Option<Replay> {
     options.max_in_flight = max_in_flight;
     options.progress_ms = progress_ms;
     options.round_ms = round_ms;
-    options.clock = Some(replay_clock);
-    options.clock_context = far.time() as *const std::sync::atomic::AtomicU64 as *mut c_void;
+    // The replay's deadlines are read on the time the far end's session is timed by.
+    options.time_base = far.time_base().cast();
     let key = view(REPLAY_KEY);
     let mut rx = receiver();
+    let mut callback = zext_owned_closure_replay_sample_t {
+        context: core::ptr::null_mut(),
+        call: None,
+        drop: None,
+    };
+    // SAFETY: a local closure the constructor fills, over `seen`, which outlives the subscriber.
+    let made = unsafe {
+        zext_closure_replay_sample(
+            &mut callback,
+            Some(on_replayed),
+            Some(on_replay_drop),
+            &*seen as *const ReplaySeen as *mut c_void,
+        )
+    };
+    assert_eq!(made, Z_OK, "closure_replay_sample");
     let mut owned: zext_owned_replay_subscriber_t = unsafe { core::mem::zeroed() };
     // SAFETY: a live session; the storage is kept in the `Replay` until the subscriber is
     // dropped; the receiver is moved in; `seen` outlives the subscriber.
@@ -528,10 +566,8 @@ fn replay_new(far: &FarEnd, a: &mut Reader) -> Option<Replay> {
             z_view_keyexpr_loan(&key),
             REPLAY_SUFFIX.as_ptr(),
             zext_e2e_receiver_move(&mut rx),
+            zext_closure_replay_sample_move(&mut callback),
             &options,
-            Some(on_replayed),
-            Some(on_replay_drop),
-            &*seen as *const ReplaySeen as *mut c_void,
         )
     };
     stated(
@@ -541,7 +577,6 @@ fn replay_new(far: &FarEnd, a: &mut Reader) -> Option<Replay> {
             Z_OK,
             Z_ERR_NULL,
             Z_EINVAL,
-            Z_ERR_INVALID,
             Z_ERR_SESSION_CLOSED,
             Z_ERR_CONFIG_INVALID_VALUE,
             ZEXT_ERR_UNSUPPORTED,
@@ -590,7 +625,7 @@ fn replay_read(replay: &Replay) {
             Z_OK,
             "replay_subscriber_poll"
         );
-        let phase = zext_replay_subscriber_phase(loaned);
+        let phase = zext_replay_subscriber_get_phase(loaned);
         assert!(
             phase <= ZEXT_REPLAY_ROUND_LIVE,
             "a replay subscriber in phase {phase}"
@@ -598,9 +633,9 @@ fn replay_read(replay: &Replay) {
         let mut counts: zext_replay_subscriber_counts_t = core::mem::zeroed();
         counts.struct_size = core::mem::size_of::<zext_replay_subscriber_counts_t>();
         assert_eq!(
-            zext_replay_subscriber_counts(loaned, &mut counts),
+            zext_replay_subscriber_get_counts(loaned, &mut counts),
             Z_OK,
-            "replay_subscriber_counts"
+            "replay_subscriber_get_counts"
         );
     }
 }
@@ -616,7 +651,7 @@ fn replay_drop(mut replay: Replay) {
         );
         let loaned = zext_replay_subscriber_loan(&replay.owned);
         assert_eq!(
-            zext_replay_subscriber_phase(loaned),
+            zext_replay_subscriber_get_phase(loaned),
             ZEXT_REPLAY_NO_SUBSCRIBER,
             "a dropped replay subscriber has a phase"
         );

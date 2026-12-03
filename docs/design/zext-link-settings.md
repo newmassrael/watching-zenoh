@@ -7,7 +7,7 @@ their tests before the code.
 
 What the debt names, read in the tree:
 
-1. **The sequence-number resolution is one value per session.** `zext_config_policy(config,
+1. **The sequence-number resolution is one value per session.** `zext_config_set_policy(config,
    "sn-resolution", ..)` composes into the session's policy snapshot, and every link and the group
    take it (`crates/wz-capi-pico/src/session.rs`, `pico_link_policy` and `pico_group`; the
    cooperative engine's `CoopConfig::sn_resolution`, read by `Core::link_params`).
@@ -15,7 +15,7 @@ What the debt names, read in the tree:
    derives from the two zids (`crates/wz-session-core/src/initial_sn.rs`, called by
    `SessionLinkActions::derive_open_initial_sn`); a group's conduits start at 0
    (`MulticastTxConduits::new`, `GroupTxCore`).
-3. **The program's transport is all or nothing.** `zext_config_transport` makes every link of the
+3. **The program's transport is all or nothing.** `zext_config_set_transport` makes every link of the
    session ride the program's stack and none the system's sockets (`ConfigState::transport`, the
    open choosing `PicoLinks::Right` or `::Left` for the whole session).
 4. **A group link's `open` is handed no local binding.** The program's `open(context, link,
@@ -85,7 +85,7 @@ typedef struct zext_link_settings_t {
 } zext_link_settings_t;
 
 void zext_link_settings_default(zext_link_settings_t *settings);
-z_result_t zext_config_link_settings(z_loaned_config_t *config, const char *locator,
+z_result_t zext_config_set_link_settings(z_loaned_config_t *config, const char *locator,
                                        const zext_link_settings_t *settings);
 ```
 
@@ -93,7 +93,7 @@ Feature `link-settings` (capability `link-settings`, `WZ_CAP_LINK_SETTINGS`): wz
 zenoh-pico preset, part of the unstable surface (it implies `unstable-api`).
 
 **A link is named by its endpoint**, the locator text as the config writes it under
-`Z_CONFIG_CONNECT_KEY` or `Z_CONFIG_LISTEN_KEY`, as `zext_config_key_wire_form_for` names one: the
+`Z_CONFIG_CONNECT_KEY` or `Z_CONFIG_LISTEN_KEY`, as `zext_config_set_key_wire_form` names one: the
 peer's zid is not known before the handshake, and the endpoint is what the program wrote. A link
 accepted on a listener is opened with its listener's statement; a group's with its endpoint's.
 
@@ -115,11 +115,11 @@ needs no string and the struct no pointer.
 
 **The door's answers.** `Z_ERR_NULL` for a NULL config, locator or settings; `Z_EINVAL` for a
 `struct_size` under the struct; `ZEXT_ERR_UNSUPPORTED` for a longer one with a byte set past this
-library's; `Z_ERR_INVALID` for a locator that is empty or not UTF-8, a width or carrier code no
+library's; `Z_EINVAL` for a locator that is empty or not UTF-8, a width or carrier code no
 constant names, an `initial_sn_stated` other than 0 or 1, a reserved byte set, and a stated origin
 past the ring of the width the same statement states (`0x7F`, `0x3FFF`, `0x0FFFFFFF`,
 `2^63 - 1`, zenoh's rings); `ZEXT_ERR_POLICY_OFF` for a width the build's `sn-resolution` domain
-leaves out, as `zext_config_key_wire_form_for` answers a form the domain leaves out;
+leaves out, as `zext_config_set_key_wire_form` answers a form the domain leaves out;
 `ZEXT_ERR_UNSUPPORTED` for `ZEXT_LINK_CARRIER_PROGRAM` in a build without `app-transport`, which
 has no program's transport to carry it; `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when the heap has no room to
 keep a statement for a new endpoint (taken fallibly: a door of a C library answers a full heap).
@@ -253,7 +253,7 @@ typedef struct zext_group_binding_t {
   size_t iface_len;
 } zext_group_binding_t;
 
-z_result_t zext_group_binding(const char *locator, zext_group_binding_t *out);
+z_result_t zext_group_binding_from_locator(const char *locator, zext_group_binding_t *out);
 ```
 
 In the `app-transport` capability, beside the transport's other doors. The program calls it from
@@ -267,7 +267,7 @@ states it and family 0 otherwise, where the system's sockets bind the interface'
 the system picks.
 
 Answers: `Z_ERR_NULL` for a NULL locator or out; `Z_EINVAL` for a `struct_size` under the struct,
-nothing written; `Z_ERR_INVALID` for a locator that is not UTF-8 or not a group's (the reading's
+nothing written; `Z_EINVAL` for a locator that is not UTF-8 or not a group's (the reading's
 refusal), and `ZEXT_ERR_UNSUPPORTED` for a key the build does not read (`bind=` without
 `multicast-locator-keys`), as `z_open` refuses the same locator, and for a group of another kind
 than UDP (`reth/`), which has no address to bind. Nothing is written on a refusal. Its struct is
@@ -308,7 +308,7 @@ Through the C ABI, each failing without its door:
   dial the one link and to listen on nothing; the arena plan of an open over both reading a region
   of its own that reserves no less than an open over either stack alone; the one wait over both
   ending for the program's input and for the system's wake;
-- `zext_group_binding` over each key, and from inside the program's `open` of a group.
+- `zext_group_binding_from_locator` over each key, and from inside the program's `open` of a group.
 
 Unit tests in the session core for the origin (stated, projected, kept across a re-handshake) and
 the group's start, and in each engine for the resolution of a link's statement.

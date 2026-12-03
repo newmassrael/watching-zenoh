@@ -24,9 +24,9 @@
 //!
 //! # Time
 //!
-//! Milliseconds in 32 bits that wrap: a clock the program gives at creation (for a device whose
-//! tick is not yet running, which answers that it cannot say), or the library's monotonic clock
-//! from the creation when it gives none.
+//! Milliseconds in 32 bits that wrap, derived from the program's time base given at creation,
+//! which the supervisor holds while it lives, or the library's monotonic clock from the creation
+//! when it gives none (`crate::additional::Clock`).
 //!
 //! # The poll
 //!
@@ -36,10 +36,10 @@
 //!
 //! # Threads
 //!
-//! One supervisor may be called from several threads: each door runs under its lock. The clock and
-//! the loss callback run inside that lock, on the thread that polls (the task's, when one runs), so
-//! neither may call a door of its own supervisor; the payload a loss hands back is valid only
-//! during the call.
+//! One supervisor may be called from several threads: each door runs under its lock. The time
+//! base and the loss closure run inside that lock, on the thread that polls (the task's, when one
+//! runs), so neither may call a door of its own supervisor; the payload a loss hands back is valid
+//! only during the call.
 
 use alloc::boxed::Box;
 use alloc::sync::Arc;
@@ -48,7 +48,7 @@ use core::ffi::c_void;
 // libraries that compile the doors link), with `std` or without.
 #[cfg(feature = "multi-thread")]
 use wz_host_sync::Condvar;
-use wz_host_sync::{Instant, Mutex, MutexGuard};
+use wz_host_sync::{Mutex, MutexGuard};
 
 use wz_session_core::policy::SessionPolicy;
 use wz_session_core::stream_supervisor::{
@@ -56,10 +56,17 @@ use wz_session_core::stream_supervisor::{
     UnknownSender,
 };
 
-use crate::ffi::{guard_val, guarded, SendPtr};
+use crate::additional::{Clock, TimeBaseLoan};
+use crate::closures::{
+    zext_closure_stream_loss_call, zext_closure_stream_loss_drop, zext_closure_stream_loss_loan,
+    zext_closure_stream_loss_move, zext_internal_closure_stream_loss_check,
+    zext_internal_closure_stream_loss_null, zext_moved_closure_stream_loss_t,
+    zext_owned_closure_stream_loss_t,
+};
+use crate::ffi::{guard_val, guarded};
 #[cfg(feature = "multi-thread")]
 use crate::result::Z_ERR_GENERIC;
-use crate::result::{ZResult, Z_ERR_INVALID, Z_ERR_NULL, Z_ERR_OVERFLOW, Z_OK};
+use crate::result::{ZResult, Z_EINVAL, Z_ERR_NULL, Z_ERR_OVERFLOW, Z_OK};
 
 /// One row of the program's stream table: five 32-bit words the supervisor owns.
 #[repr(C)]
@@ -73,10 +80,6 @@ const _: () = assert!(
     core::mem::size_of::<zext_stream_slot_t>() == core::mem::size_of::<StreamSlot>()
         && core::mem::align_of::<zext_stream_slot_t>() == core::mem::align_of::<StreamSlot>()
 );
-
-/// The program's clock: writes the milliseconds of a monotonic source, in 32 bits that wrap, and
-/// returns 0, or returns anything else when it cannot say what time it is.
-pub type zext_stream_clock_fn = unsafe extern "C" fn(context: *mut c_void, now_ms: *mut u32) -> i8;
 
 /// One loss, as the callback reads it: 40 bytes on a 64-bit target, 24 on a 32-bit one. Sized by
 /// its first field: `struct_size` states the bytes the library filled, and a later build appends
@@ -95,14 +98,35 @@ pub struct zext_stream_loss_t {
     pub errors: u8,
     /// The node's error count, this loss included; it stops at 255.
     pub node_errors: u8,
-    /// Zero.
-    pub reserved: u16,
+    /// Zero: `value` lies at a whole word on every target.
+    pub reserved: [u8; core::mem::size_of::<usize>() - 2],
     /// Under `last-value`, the payload the stream last carried, valid only during the call; null
     /// under `status-only` and when no payload was kept.
     pub value: *const u8,
     /// The length of `value`; 0 when it is null.
     pub value_len: usize,
 }
+
+// The C header's layout, with no padding, on every target: a word of W bytes.
+const _: () = {
+    use core::mem::{offset_of, size_of};
+    const W: usize = size_of::<usize>();
+    assert!(offset_of!(zext_stream_loss_t, stream) == W);
+    assert!(offset_of!(zext_stream_loss_t, sender) == W + 4);
+    assert!(offset_of!(zext_stream_loss_t, errors) == W + 8);
+    assert!(offset_of!(zext_stream_loss_t, node_errors) == W + 9);
+    assert!(offset_of!(zext_stream_loss_t, reserved) == W + 10);
+    assert!(offset_of!(zext_stream_loss_t, value) == 2 * W + 8);
+    assert!(offset_of!(zext_stream_loss_t, value_len) == 3 * W + 8);
+    assert!(size_of::<zext_stream_loss_t>() == 4 * W + 8);
+};
+
+// The size and alignment the core states for the doors' library, whose view holds a loss as
+// storage of that size: a loss of another layout fails here, in either library's build.
+const _: () = assert!(
+    core::mem::size_of::<zext_stream_loss_t>() == crate::closures::STREAM_LOSS_BYTES
+        && core::mem::align_of::<zext_stream_loss_t>() == crate::closures::STREAM_LOSS_ALIGN
+);
 
 impl zext_stream_loss_t {
     fn of(loss: &Loss<'_>) -> Self {
@@ -117,32 +141,34 @@ impl zext_stream_loss_t {
             sender: loss.sender,
             errors: loss.errors,
             node_errors: loss.node_errors,
-            reserved: 0,
+            reserved: [0; core::mem::size_of::<usize>() - 2],
             value,
             value_len,
         }
     }
 }
 
-/// What the supervisor calls for each loss, with the program's context.
-pub type zext_stream_loss_fn =
-    unsafe extern "C" fn(context: *mut c_void, loss: *const zext_stream_loss_t);
-
+/// Where a supervisor's two gates stand.
+pub type zext_stream_phase_t = u8;
 /// No poll has had a clock yet.
-pub const ZEXT_STREAM_UNCLOCKED: u8 = 0;
+pub const ZEXT_STREAM_UNCLOCKED: zext_stream_phase_t = 0;
 /// The start delay runs.
-pub const ZEXT_STREAM_DELAYING: u8 = 1;
+pub const ZEXT_STREAM_DELAYING: zext_stream_phase_t = 1;
 /// The delay has passed and the condition does not hold: nothing is judged.
-pub const ZEXT_STREAM_INACTIVE: u8 = 2;
+pub const ZEXT_STREAM_INACTIVE: zext_stream_phase_t = 2;
 /// The delay has passed and the condition holds: every poll judges the streams.
-pub const ZEXT_STREAM_ACTIVE: u8 = 3;
-/// What `zext_stream_supervisor_phase` answers for a null supervisor or the gravestone.
-pub const ZEXT_STREAM_NO_SUPERVISOR: u8 = 255;
+pub const ZEXT_STREAM_ACTIVE: zext_stream_phase_t = 3;
+/// What `zext_stream_supervisor_get_phase` answers for a null supervisor or the gravestone.
+pub const ZEXT_STREAM_NO_SUPERVISOR: zext_stream_phase_t = 255;
 
+/// What a loss carries: the build's `e2e-supervision-notify` policy.
+pub type zext_stream_notify_t = u8;
 /// A loss tells the stream and its counts.
-pub const ZEXT_STREAM_NOTIFY_STATUS_ONLY: u8 = 0;
+pub const ZEXT_STREAM_NOTIFY_STATUS_ONLY: zext_stream_notify_t = 0;
 /// A loss also hands back the stream's last payload.
-pub const ZEXT_STREAM_NOTIFY_LAST_VALUE: u8 = 1;
+pub const ZEXT_STREAM_NOTIFY_LAST_VALUE: zext_stream_notify_t = 1;
+/// What `zext_stream_supervisor_get_notify` answers for a null supervisor or the gravestone.
+pub const ZEXT_STREAM_NOTIFY_NO_SUPERVISOR: zext_stream_notify_t = 255;
 
 /// An owned supervisor: the handle in its one word, null for the gravestone.
 #[repr(C)]
@@ -170,36 +196,47 @@ impl zext_owned_stream_supervisor_t {
     }
 }
 
-struct Clock {
-    read: Option<zext_stream_clock_fn>,
-    context: SendPtr,
-    origin: Instant,
-}
+/// The program's loss closure, held while it is set: its drop runs once, when it is replaced or
+/// cleared, or when the supervisor goes.
+struct LossClosure(zext_owned_closure_stream_loss_t);
 
-impl Clock {
-    fn now(&self) -> Option<u32> {
-        match self.read {
-            // Milliseconds since the creation, in the 32 bits the supervisor compares: the
-            // truncation is the wrap it is written to survive.
-            None => Some(self.origin.elapsed().as_millis() as u32),
-            Some(read) => {
-                let mut now = 0u32;
-                // SAFETY: the program gave this clock and its context for the supervisor's life.
-                (unsafe { read(self.context.0, &mut now) } == 0).then_some(now)
-            }
+// SAFETY: the program hands the closure over to be called, and dropped, on the thread that polls.
+unsafe impl Send for LossClosure {}
+
+impl LossClosure {
+    /// Take the program's moved closure and leave it null: `None` for a null pointer or a closure
+    /// of no call, whose drop, when it has one, has run by then.
+    ///
+    /// # Safety
+    /// `moved` is null or a moved closure of the program's.
+    unsafe fn take(moved: *mut zext_moved_closure_stream_loss_t) -> Option<Self> {
+        if moved.is_null() {
+            return None;
         }
+        let taken = Self(core::ptr::addr_of!((*moved)._this).read());
+        zext_internal_closure_stream_loss_null(core::ptr::addr_of_mut!((*moved)._this));
+        zext_internal_closure_stream_loss_check(&taken.0).then_some(taken)
+    }
+
+    /// Tell the program of `loss`.
+    fn call(&self, loss: &zext_stream_loss_t) {
+        let event = core::ptr::from_ref(loss).cast();
+        // SAFETY: the closure the program handed over, and a loss that outlives the call.
+        unsafe { zext_closure_stream_loss_call(zext_closure_stream_loss_loan(&self.0), event) };
     }
 }
 
-struct Callback {
-    call: zext_stream_loss_fn,
-    context: SendPtr,
+impl Drop for LossClosure {
+    fn drop(&mut self) {
+        // SAFETY: the closure this supervisor holds, ended once.
+        unsafe { zext_closure_stream_loss_drop(zext_closure_stream_loss_move(&mut self.0)) };
+    }
 }
 
 struct State {
     supervisor: StreamSupervisor<'static>,
     clock: Clock,
-    callback: Option<Callback>,
+    callback: Option<LossClosure>,
 }
 
 /// The polling task's thread: the host's own, its body in a record of `wz-host-sync`'s pool.
@@ -266,9 +303,7 @@ fn poll_state(state: &Mutex<State>) -> usize {
     } = &mut *state;
     supervisor.poll(now, |loss| {
         if let Some(callback) = callback.as_ref() {
-            let told = zext_stream_loss_t::of(&loss);
-            // SAFETY: the program gave the callback and its context for as long as it is set.
-            unsafe { (callback.call)(callback.context.0, &told) };
+            callback.call(&zext_stream_loss_t::of(&loss));
         }
     })
 }
@@ -294,27 +329,28 @@ fn create_code(refusal: CreateRefused) -> ZResult {
         CreateRefused::DelayOutOfRange
         | CreateRefused::NoValueCell
         | CreateRefused::ValueCellTooLarge
-        | CreateRefused::ValueStorageShort => Z_ERR_INVALID,
+        | CreateRefused::ValueStorageShort => Z_EINVAL,
     }
 }
 
 /// Make a supervisor of no stream yet over the program's storage: `slot_count` rows at `slots`,
 /// and, under the build's `last-value` policy, `slot_count` cells of `value_cell` bytes at
 /// `values` (under `status-only` `values` is not read and may be null). It judges nothing until
-/// `start_delay_ms` after the first poll that has a clock, and the condition holds until the
-/// program says otherwise. `clock` may be null for the library's monotonic clock.
+/// `start_delay_ms` after its first poll, and the condition holds until the program says
+/// otherwise. It reads the time of `time_base`, which it holds until it is dropped, or the
+/// library's monotonic clock when `time_base` is null.
 ///
 /// `this_` holds the gravestone on every error. Returns `Z_ERR_NULL` for a null `this_` or
-/// `slots`, or a null `values` under `last-value`; `Z_ERR_INVALID` for a `slot_count` of 0 or past
-/// 2^32 - 1, a value area whose length overflows, a start delay past 2147483647, or under
-/// `last-value` a `value_cell` of 0 or past 2^32 - 1; `Z_OK` otherwise.
+/// `slots`, a null `values` under `last-value`, or the gravestone of a time base;
+/// `ZEXT_ERR_UNSUPPORTED` for a time base in a build without the time base's doors; `Z_EINVAL`
+/// for a `slot_count` of 0 or past 2^32 - 1, a value area whose length overflows, a start delay
+/// past 2147483647, or under `last-value` a `value_cell` of 0 or past 2^32 - 1; `Z_OK` otherwise.
 ///
 /// # Safety
 /// `this_` is writable; `slots` is writable for `slot_count` rows and `values`, under
 /// `last-value`, for `slot_count * value_cell` bytes, both left to the supervisor until it is
-/// dropped; `clock` is safe to call with `clock_context` from any thread that polls, for as long.
+/// dropped; `time_base` is null or a loan of a live time base.
 #[no_mangle]
-#[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn zext_stream_supervisor_new(
     this_: *mut zext_owned_stream_supervisor_t,
     slots: *mut zext_stream_slot_t,
@@ -322,8 +358,7 @@ pub unsafe extern "C" fn zext_stream_supervisor_new(
     values: *mut u8,
     value_cell: usize,
     start_delay_ms: u32,
-    clock: Option<zext_stream_clock_fn>,
-    clock_context: *mut c_void,
+    time_base: TimeBaseLoan,
 ) -> ZResult {
     guarded(|| {
         if this_.is_null() {
@@ -334,8 +369,12 @@ pub unsafe extern "C" fn zext_stream_supervisor_new(
             return Z_ERR_NULL;
         }
         if slot_count == 0 || u32::try_from(slot_count).is_err() {
-            return Z_ERR_INVALID;
+            return Z_EINVAL;
         }
+        let clock = match Clock::of(time_base) {
+            Ok(clock) => clock,
+            Err(code) => return code,
+        };
         let streams = match crate::additional::runtime_facts() {
             Ok(facts) => facts.e2e_supervised_streams,
             Err(code) => return code,
@@ -348,7 +387,7 @@ pub unsafe extern "C" fn zext_stream_supervisor_new(
                     return Z_ERR_NULL;
                 }
                 let Some(len) = slot_count.checked_mul(value_cell) else {
-                    return Z_ERR_INVALID;
+                    return Z_EINVAL;
                 };
                 core::ptr::write_bytes(values, 0, len);
                 core::slice::from_raw_parts_mut(values, len)
@@ -372,11 +411,7 @@ pub unsafe extern "C" fn zext_stream_supervisor_new(
         };
         let state = State {
             supervisor,
-            clock: Clock {
-                read: clock,
-                context: SendPtr(clock_context),
-                origin: Instant::now(),
-            },
+            clock,
             callback: None,
         };
         let handle = Handle {
@@ -395,15 +430,15 @@ pub unsafe extern "C" fn zext_stream_supervisor_new(
 /// first reception; one that is not is supervised from its first. A stream of a sender marked
 /// absent is absent with it.
 ///
-/// Returns `Z_ERR_NULL` for a null supervisor or the gravestone; `Z_ERR_INVALID` for a period or a
+/// Returns `Z_ERR_NULL` for a null supervisor or the gravestone; `Z_EINVAL` for a period or a
 /// factor of 0, or a deadline past 2147483646 ms; `Z_ERR_OVERFLOW` when the table holds as many
 /// streams as its storage or as the process's `E2E_SUPERVISED_STREAMS` lends it; `Z_OK` otherwise.
 ///
 /// # Safety
-/// `this_` is null or a loaned supervisor; `out_stream` is null or writable.
+/// `this_` is null or a mutably loaned supervisor; `out_stream` is null or writable.
 #[no_mangle]
 pub unsafe extern "C" fn zext_stream_supervisor_add(
-    this_: *const zext_loaned_stream_supervisor_t,
+    this_: *mut zext_loaned_stream_supervisor_t,
     period_ms: u32,
     factor: u16,
     sender: u32,
@@ -425,7 +460,7 @@ pub unsafe extern "C" fn zext_stream_supervisor_add(
                 }
                 Z_OK
             }
-            Err(AddRefused::DeadlineOutOfRange) => Z_ERR_INVALID,
+            Err(AddRefused::DeadlineOutOfRange) => Z_EINVAL,
             Err(AddRefused::Full) => Z_ERR_OVERFLOW,
         }
     })
@@ -435,7 +470,7 @@ pub unsafe extern "C" fn zext_stream_supervisor_add(
 /// is kept under `last-value` and not read otherwise. A loss the stream was in is over.
 ///
 /// Returns `Z_ERR_NULL` for a null supervisor, the gravestone or a null payload with a length;
-/// `Z_ERR_INVALID` for a stream there is none of; `Z_ERR_OVERFLOW` under `last-value` for a
+/// `Z_EINVAL` for a stream there is none of; `Z_ERR_OVERFLOW` under `last-value` for a
 /// payload longer than the value cell, the reception recorded and no value kept; `Z_OK` otherwise.
 ///
 /// # Safety
@@ -463,7 +498,7 @@ pub unsafe extern "C" fn zext_stream_supervisor_received(
         let now = state.clock.now();
         match state.supervisor.received(stream as usize, now, payload) {
             Ok(()) => Z_OK,
-            Err(ReceiveRefused::NoSuchStream) => Z_ERR_INVALID,
+            Err(ReceiveRefused::NoSuchStream) => Z_EINVAL,
             Err(ReceiveRefused::ValueTooLong) => Z_ERR_OVERFLOW,
         }
     })
@@ -474,10 +509,10 @@ pub unsafe extern "C" fn zext_stream_supervisor_received(
 /// the program says otherwise. Returns `Z_ERR_NULL` for a null supervisor or the gravestone.
 ///
 /// # Safety
-/// `this_` is null or a loaned supervisor.
+/// `this_` is null or a mutably loaned supervisor.
 #[no_mangle]
 pub unsafe extern "C" fn zext_stream_supervisor_set_condition(
-    this_: *const zext_loaned_stream_supervisor_t,
+    this_: *mut zext_loaned_stream_supervisor_t,
     holds: bool,
 ) -> ZResult {
     guarded(|| {
@@ -493,14 +528,14 @@ pub unsafe extern "C" fn zext_stream_supervisor_set_condition(
 /// of them was in is withdrawn without being told; once present again, their deadlines count from
 /// now. The error counts are left as they are.
 ///
-/// Returns `Z_ERR_NULL` for a null supervisor or the gravestone; `Z_ERR_INVALID` when no stream was
+/// Returns `Z_ERR_NULL` for a null supervisor or the gravestone; `Z_EINVAL` when no stream was
 /// added with that sender; `Z_OK` otherwise, also when the sender already was what it is marked.
 ///
 /// # Safety
-/// `this_` is null or a loaned supervisor.
+/// `this_` is null or a mutably loaned supervisor.
 #[no_mangle]
 pub unsafe extern "C" fn zext_stream_supervisor_set_sender_present(
-    this_: *const zext_loaned_stream_supervisor_t,
+    this_: *mut zext_loaned_stream_supervisor_t,
     sender: u32,
     present: bool,
 ) -> ZResult {
@@ -512,31 +547,32 @@ pub unsafe extern "C" fn zext_stream_supervisor_set_sender_present(
         let now = state.clock.now();
         match state.supervisor.set_sender_present(sender, present, now) {
             Ok(()) => Z_OK,
-            Err(UnknownSender) => Z_ERR_INVALID,
+            Err(UnknownSender) => Z_EINVAL,
         }
     })
 }
 
-/// Set the callback each loss is told to, with `context`, or clear it with a null `call`. With
-/// none set a loss is still counted. Returns `Z_ERR_NULL` for a null supervisor or the gravestone.
+/// Set the closure each loss is told to, or clear it with a null one (a null `callback`, or a
+/// closure of no call). With none set a loss is still counted. The closure is taken on every path
+/// and left null: the one it replaces is dropped once this door has let go of the supervisor's
+/// lock, and on a refusal the closure handed over is dropped before this returns. Returns
+/// `Z_ERR_NULL` for a null supervisor or the gravestone.
 ///
 /// # Safety
-/// `this_` is null or a loaned supervisor; `call` is safe to call with `context` from any thread
-/// that polls, for as long as it is set.
+/// `this_` is null or a mutably loaned supervisor; `callback` is null or a moved closure, safe to
+/// call from any thread that polls for as long as it is set.
 #[no_mangle]
 pub unsafe extern "C" fn zext_stream_supervisor_set_callback(
-    this_: *const zext_loaned_stream_supervisor_t,
-    call: Option<zext_stream_loss_fn>,
-    context: *mut c_void,
+    this_: *mut zext_loaned_stream_supervisor_t,
+    callback: *mut zext_moved_closure_stream_loss_t,
 ) -> ZResult {
     guarded(|| {
+        let callback = LossClosure::take(callback);
         let Some(handle) = handle_of(this_) else {
             return Z_ERR_NULL;
         };
-        locked(&handle.state).callback = call.map(|call| Callback {
-            call,
-            context: SendPtr(context),
-        });
+        let replaced = core::mem::replace(&mut locked(&handle.state).callback, callback);
+        drop(replaced);
         Z_OK
     })
 }
@@ -565,13 +601,13 @@ pub unsafe extern "C" fn zext_stream_supervisor_poll(
 }
 
 /// Write the error count of stream `stream` to `out`. Returns `Z_ERR_NULL` for a null supervisor,
-/// the gravestone or a null `out`; `Z_ERR_INVALID` for a stream there is none of; `Z_OK`
+/// the gravestone or a null `out`; `Z_EINVAL` for a stream there is none of; `Z_OK`
 /// otherwise.
 ///
 /// # Safety
 /// `this_` is null or a loaned supervisor; `out` is null or writable.
 #[no_mangle]
-pub unsafe extern "C" fn zext_stream_supervisor_stream_errors(
+pub unsafe extern "C" fn zext_stream_supervisor_get_stream_errors(
     this_: *const zext_loaned_stream_supervisor_t,
     stream: u32,
     out: *mut u8,
@@ -591,7 +627,7 @@ pub unsafe extern "C" fn zext_stream_supervisor_stream_errors(
                 *out = errors;
                 Z_OK
             }
-            None => Z_ERR_INVALID,
+            None => Z_EINVAL,
         }
     })
 }
@@ -602,7 +638,7 @@ pub unsafe extern "C" fn zext_stream_supervisor_stream_errors(
 /// # Safety
 /// `this_` is null or a loaned supervisor.
 #[no_mangle]
-pub unsafe extern "C" fn zext_stream_supervisor_node_errors(
+pub unsafe extern "C" fn zext_stream_supervisor_get_node_errors(
     this_: *const zext_loaned_stream_supervisor_t,
 ) -> u8 {
     guard_val(|| match handle_of(this_) {
@@ -617,9 +653,9 @@ pub unsafe extern "C" fn zext_stream_supervisor_node_errors(
 /// # Safety
 /// `this_` is null or a loaned supervisor.
 #[no_mangle]
-pub unsafe extern "C" fn zext_stream_supervisor_phase(
+pub unsafe extern "C" fn zext_stream_supervisor_get_phase(
     this_: *const zext_loaned_stream_supervisor_t,
-) -> u8 {
+) -> zext_stream_phase_t {
     guard_val(|| {
         let Some(handle) = handle_of(this_) else {
             return ZEXT_STREAM_NO_SUPERVISOR;
@@ -635,17 +671,17 @@ pub unsafe extern "C" fn zext_stream_supervisor_phase(
 
 /// What a loss of this supervisor carries: `ZEXT_STREAM_NOTIFY_STATUS_ONLY` or
 /// `_LAST_VALUE`, the build's `e2e-supervision-notify` policy when it was made, or
-/// `ZEXT_STREAM_NO_SUPERVISOR`.
+/// `ZEXT_STREAM_NOTIFY_NO_SUPERVISOR`.
 ///
 /// # Safety
 /// `this_` is null or a loaned supervisor.
 #[no_mangle]
-pub unsafe extern "C" fn zext_stream_supervisor_notify(
+pub unsafe extern "C" fn zext_stream_supervisor_get_notify(
     this_: *const zext_loaned_stream_supervisor_t,
-) -> u8 {
+) -> zext_stream_notify_t {
     guard_val(|| {
         let Some(handle) = handle_of(this_) else {
-            return ZEXT_STREAM_NO_SUPERVISOR;
+            return ZEXT_STREAM_NOTIFY_NO_SUPERVISOR;
         };
         match locked(&handle.state).supervisor.notify() {
             Notify::StatusOnly => ZEXT_STREAM_NOTIFY_STATUS_ONLY,
@@ -658,7 +694,7 @@ pub unsafe extern "C" fn zext_stream_supervisor_notify(
 /// on its own cadence. The callback then runs on that task. It runs until
 /// `zext_stream_supervisor_stop_task` or the drop.
 ///
-/// Returns `Z_ERR_NULL` for a null supervisor or the gravestone; `Z_ERR_INVALID` for a period of 0
+/// Returns `Z_ERR_NULL` for a null supervisor or the gravestone; `Z_EINVAL` for a period of 0
 /// or when a task already polls this supervisor; `Z_ERR_GENERIC` when the host gave no thread;
 /// `Z_OK` otherwise.
 ///
@@ -675,11 +711,11 @@ pub unsafe extern "C" fn zext_stream_supervisor_start_task(
             return Z_ERR_NULL;
         };
         if period_ms == 0 {
-            return Z_ERR_INVALID;
+            return Z_EINVAL;
         }
         let mut task = locked(&handle.task);
         if task.is_some() {
-            return Z_ERR_INVALID;
+            return Z_EINVAL;
         }
         let stop = Arc::new((Mutex::new(false), Condvar::new()));
         let stop_of_task = Arc::clone(&stop);
@@ -753,6 +789,18 @@ pub unsafe extern "C" fn zext_stream_supervisor_loan(
     this_.cast::<zext_loaned_stream_supervisor_t>()
 }
 
+/// Borrow a supervisor mutably, for a door that changes what the program set (an add, a setter).
+/// A pointer cast, as the loan is.
+///
+/// # Safety
+/// `this_` is null or an owned supervisor.
+#[no_mangle]
+pub unsafe extern "C" fn zext_stream_supervisor_loan_mut(
+    this_: *mut zext_owned_stream_supervisor_t,
+) -> *mut zext_loaned_stream_supervisor_t {
+    this_.cast::<zext_loaned_stream_supervisor_t>()
+}
+
 /// The moved form of a supervisor, for `zext_stream_supervisor_drop`: a cast, which nulls
 /// nothing.
 ///
@@ -766,8 +814,9 @@ pub unsafe extern "C" fn zext_stream_supervisor_move(
 }
 
 /// Release a supervisor and leave the gravestone: its task, when one runs, is stopped first, and
-/// the program's storage is its own again once this returns. A second drop, and a drop of the
-/// gravestone, do nothing. Not from the callback or the clock.
+/// the program's storage is its own again once this returns, as is the time base's hold, and the
+/// loss closure's drop has run. A second drop, and a drop of the gravestone, do nothing. Not from
+/// the loss closure or the time base.
 ///
 /// # Safety
 /// `this_` is null or a moved supervisor.
@@ -860,7 +909,10 @@ mod tests {
             offset_of!(zext_stream_loss_t, value_len) + size_of::<usize>() <= told.struct_size,
             "every member is filled"
         );
-        assert_eq!((told.stream, told.value_len, told.reserved), (2, 3, 0));
+        assert_eq!(
+            (told.stream, told.value_len, told.reserved),
+            (2, 3, [0; core::mem::size_of::<usize>() - 2])
+        );
     }
 
     /// A row's size is the header's, and a loss is sized by its first field, a `size_t`, its last
@@ -897,8 +949,7 @@ mod tests {
                     core::ptr::null_mut(),
                     0,
                     0,
-                    None,
-                    core::ptr::null_mut(),
+                    core::ptr::null(),
                 ),
                 Z_ERR_NULL
             );
@@ -911,8 +962,7 @@ mod tests {
                     core::ptr::null_mut(),
                     0,
                     0,
-                    None,
-                    core::ptr::null_mut(),
+                    core::ptr::null(),
                 ),
                 Z_ERR_NULL
             );
@@ -924,10 +974,9 @@ mod tests {
                     core::ptr::null_mut(),
                     0,
                     0,
-                    None,
-                    core::ptr::null_mut(),
+                    core::ptr::null(),
                 ),
-                Z_ERR_INVALID
+                Z_EINVAL
             );
             assert!(!zext_internal_stream_supervisor_check(&owned));
             let loaned = zext_stream_supervisor_loan(&owned);
@@ -936,64 +985,261 @@ mod tests {
                 Z_ERR_NULL
             );
             assert_eq!(
-                zext_stream_supervisor_phase(core::ptr::null()),
+                zext_stream_supervisor_get_phase(core::ptr::null()),
                 ZEXT_STREAM_NO_SUPERVISOR
             );
-            assert_eq!(zext_stream_supervisor_node_errors(loaned), 0);
+            assert_eq!(
+                zext_stream_supervisor_get_notify(core::ptr::null()),
+                ZEXT_STREAM_NOTIFY_NO_SUPERVISOR
+            );
+            assert_eq!(zext_stream_supervisor_get_node_errors(loaned), 0);
             zext_stream_supervisor_drop(zext_stream_supervisor_move(&mut owned));
         }
     }
 
-    /// Every door of a supervisor's state answers a null supervisor and the gravestone as its
-    /// header says: `Z_ERR_NULL`, 0 for the node's count, `ZEXT_STREAM_NO_SUPERVISOR` for the two
-    /// codes, and writes nothing through its out-parameter. Turned red by a door that reads past a
-    /// handle there is none of, or that answers another code for it.
-    #[test]
-    fn every_door_answers_a_null_supervisor_and_the_gravestone() {
-        unsafe {
-            let gravestone = zext_owned_stream_supervisor_t::null_value();
-            for this_ in [core::ptr::null(), zext_stream_supervisor_loan(&gravestone)] {
-                let mut stream = 7u32;
-                assert_eq!(
-                    zext_stream_supervisor_add(this_, 10, 2, 1, false, &mut stream),
-                    Z_ERR_NULL
-                );
-                assert_eq!(stream, 7, "a refused add writes no number");
-                assert_eq!(
-                    zext_stream_supervisor_received(this_, 0, core::ptr::null(), 0),
-                    Z_ERR_NULL
-                );
-                assert_eq!(
-                    zext_stream_supervisor_set_condition(this_, true),
-                    Z_ERR_NULL
-                );
-                assert_eq!(
-                    zext_stream_supervisor_set_sender_present(this_, 1, true),
-                    Z_ERR_NULL
-                );
-                assert_eq!(
-                    zext_stream_supervisor_set_callback(this_, None, core::ptr::null_mut()),
-                    Z_ERR_NULL
-                );
-                let mut told = 7usize;
-                assert_eq!(zext_stream_supervisor_poll(this_, &mut told), Z_ERR_NULL);
-                assert_eq!(told, 7, "a refused poll writes no count");
-                let mut errors = 7u8;
-                assert_eq!(
-                    zext_stream_supervisor_stream_errors(this_, 0, &mut errors),
-                    Z_ERR_NULL
-                );
-                assert_eq!(errors, 7, "a refused read writes no count");
-                assert_eq!(zext_stream_supervisor_node_errors(this_), 0);
-                assert_eq!(
-                    zext_stream_supervisor_phase(this_),
-                    ZEXT_STREAM_NO_SUPERVISOR
-                );
-                assert_eq!(
-                    zext_stream_supervisor_notify(this_),
-                    ZEXT_STREAM_NO_SUPERVISOR
-                );
-            }
+    /// How often one closure was called and dropped.
+    #[derive(Default)]
+    struct Tally {
+        calls: core::sync::atomic::AtomicUsize,
+        drops: core::sync::atomic::AtomicUsize,
+    }
+
+    impl Tally {
+        fn read(&self) -> (usize, usize) {
+            use core::sync::atomic::Ordering::SeqCst;
+            (self.calls.load(SeqCst), self.drops.load(SeqCst))
         }
+    }
+
+    unsafe extern "C" fn tally_call(
+        _loss: *const crate::closures::zext_stream_loss_t,
+        context: *mut c_void,
+    ) {
+        let tally = &*context.cast_const().cast::<Tally>();
+        tally
+            .calls
+            .fetch_add(1, core::sync::atomic::Ordering::SeqCst);
+    }
+
+    unsafe extern "C" fn tally_drop(context: *mut c_void) {
+        let tally = &*context.cast_const().cast::<Tally>();
+        tally
+            .drops
+            .fetch_add(1, core::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// A loss closure that tells `tally`.
+    fn closure_of(tally: &Tally) -> zext_owned_closure_stream_loss_t {
+        // SAFETY: all-zero bytes are the null closure, which the door then writes.
+        let mut closure: zext_owned_closure_stream_loss_t = unsafe { core::mem::zeroed() };
+        let context = core::ptr::from_ref(tally).cast_mut().cast::<c_void>();
+        // SAFETY: a local closure, and a tally that outlives every use of it in the test.
+        let made = unsafe {
+            crate::closures::zext_closure_stream_loss(
+                &mut closure,
+                Some(tally_call),
+                Some(tally_drop),
+                context,
+            )
+        };
+        assert_eq!(made, Z_OK);
+        closure
+    }
+
+    /// A supervisor of two rows on the library's clock, over `storage`.
+    fn made(
+        slots: &mut [zext_stream_slot_t; 2],
+        values: &mut [u8; 16],
+        time_base: TimeBaseLoan,
+    ) -> zext_owned_stream_supervisor_t {
+        let mut owned = zext_owned_stream_supervisor_t::null_value();
+        // SAFETY: storage the test keeps for the supervisor's life.
+        let code = unsafe {
+            zext_stream_supervisor_new(
+                &mut owned,
+                slots.as_mut_ptr(),
+                slots.len(),
+                values.as_mut_ptr(),
+                8,
+                0,
+                time_base,
+            )
+        };
+        assert_eq!(code, Z_OK);
+        owned
+    }
+
+    /// The loss closure is taken on every path and dropped once: on a refusal before the door
+    /// returns, when another replaces it or a null one clears it, and with the supervisor; the
+    /// program's closure is left null each time. Turned red by a door that leaves the program's
+    /// closure set, drops the replaced one twice or never, or keeps a cleared one.
+    #[test]
+    fn the_loss_closure_is_taken_on_every_path_and_dropped_once() {
+        let (first, second, third) = (Tally::default(), Tally::default(), Tally::default());
+        let mut slots = [zext_stream_slot_t { _opaque: [0; 5] }; 2];
+        let mut values = [0u8; 16];
+        unsafe {
+            let mut refused = closure_of(&first);
+            assert_eq!(
+                zext_stream_supervisor_set_callback(
+                    core::ptr::null_mut(),
+                    zext_closure_stream_loss_move(&mut refused)
+                ),
+                Z_ERR_NULL
+            );
+            assert_eq!(first.read(), (0, 1), "a refusal drops the closure");
+            assert!(!zext_internal_closure_stream_loss_check(&refused));
+
+            let mut owned = made(&mut slots, &mut values, core::ptr::null());
+            let this = zext_stream_supervisor_loan_mut(&mut owned);
+            assert_eq!(
+                this.cast_const(),
+                zext_stream_supervisor_loan(&owned),
+                "the mutable loan is the loan"
+            );
+            let mut set = closure_of(&second);
+            assert_eq!(
+                zext_stream_supervisor_set_callback(this, zext_closure_stream_loss_move(&mut set)),
+                Z_OK
+            );
+            assert!(!zext_internal_closure_stream_loss_check(&set), "taken");
+            assert_eq!(second.read(), (0, 0), "held, not dropped");
+            let mut next = closure_of(&third);
+            assert_eq!(
+                zext_stream_supervisor_set_callback(this, zext_closure_stream_loss_move(&mut next)),
+                Z_OK
+            );
+            assert_eq!(second.read(), (0, 1), "the replaced closure is dropped");
+            assert_eq!(
+                zext_stream_supervisor_set_callback(this, core::ptr::null_mut()),
+                Z_OK
+            );
+            assert_eq!(third.read(), (0, 1), "a null closure clears the set one");
+            let mut last = closure_of(&first);
+            assert_eq!(
+                zext_stream_supervisor_set_callback(this, zext_closure_stream_loss_move(&mut last)),
+                Z_OK
+            );
+            zext_stream_supervisor_drop(zext_stream_supervisor_move(&mut owned));
+            assert_eq!(
+                first.read(),
+                (0, 2),
+                "the supervisor's drop drops its closure"
+            );
+        }
+    }
+
+    /// A supervisor reads the program's time base, which it holds until it is dropped: a loss is
+    /// told when the program's time passes the deadline, though the program dropped its own
+    /// reference first, and the program's drop of the time base runs with the supervisor's.
+    /// Turned red by a supervisor that reads another clock, or one that does not hold the time
+    /// base it reads.
+    #[cfg(feature = "time-base")]
+    #[test]
+    fn a_supervisor_judges_by_the_time_base_it_holds() {
+        use crate::time_base::{
+            zext_owned_time_base_t, zext_time_base_drop, zext_time_base_loan, zext_time_base_move,
+            zext_time_base_new, zext_time_base_t,
+        };
+        use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering::SeqCst};
+
+        struct Program {
+            now_ns: AtomicU64,
+            dropped: AtomicUsize,
+        }
+        unsafe extern "C" fn now_ns(context: *mut c_void) -> u64 {
+            (*context.cast_const().cast::<Program>())
+                .now_ns
+                .load(SeqCst)
+        }
+        unsafe extern "C" fn dropped(context: *mut c_void) {
+            (*context.cast_const().cast::<Program>())
+                .dropped
+                .fetch_add(1, SeqCst);
+        }
+
+        let program = Program {
+            now_ns: AtomicU64::new(1_000_000_000),
+            dropped: AtomicUsize::new(0),
+        };
+        let calls = zext_time_base_t {
+            struct_size: core::mem::size_of::<zext_time_base_t>(),
+            context: core::ptr::from_ref(&program).cast_mut().cast::<c_void>(),
+            now_ns: Some(now_ns),
+            drop: Some(dropped),
+        };
+        let tally = Tally::default();
+        let mut slots = [zext_stream_slot_t { _opaque: [0; 5] }; 2];
+        let mut values = [0u8; 16];
+        unsafe {
+            let mut time_base: zext_owned_time_base_t = core::mem::zeroed();
+            assert_eq!(zext_time_base_new(&mut time_base, &calls), Z_OK);
+            let mut owned = made(&mut slots, &mut values, zext_time_base_loan(&time_base));
+            zext_time_base_drop(zext_time_base_move(&mut time_base));
+            assert_eq!(program.dropped.load(SeqCst), 0, "the supervisor holds it");
+            let this = zext_stream_supervisor_loan_mut(&mut owned);
+            let mut closure = closure_of(&tally);
+            assert_eq!(
+                zext_stream_supervisor_set_callback(
+                    this,
+                    zext_closure_stream_loss_move(&mut closure)
+                ),
+                Z_OK
+            );
+            // A deadline of 10 ms, from the activation at the program's 1000 ms.
+            assert_eq!(
+                zext_stream_supervisor_add(this, 10, 1, 4, true, core::ptr::null_mut()),
+                Z_OK
+            );
+            let mut told = usize::MAX;
+            assert_eq!(zext_stream_supervisor_poll(this, &mut told), Z_OK);
+            assert_eq!(
+                (told, zext_stream_supervisor_get_phase(this)),
+                (0, ZEXT_STREAM_ACTIVE)
+            );
+            program.now_ns.store(1_010_000_000, SeqCst);
+            assert_eq!(zext_stream_supervisor_poll(this, &mut told), Z_OK);
+            assert_eq!(told, 0, "at the deadline, not past it");
+            program.now_ns.store(1_011_000_000, SeqCst);
+            assert_eq!(zext_stream_supervisor_poll(this, &mut told), Z_OK);
+            assert_eq!((told, tally.read()), (1, (1, 0)));
+            zext_stream_supervisor_drop(zext_stream_supervisor_move(&mut owned));
+            assert_eq!(
+                program.dropped.load(SeqCst),
+                1,
+                "the last hold went with it"
+            );
+            assert_eq!(tally.read(), (1, 1));
+        }
+    }
+
+    /// In a build without the time base's doors no program can make a time base, so any pointer
+    /// to one is refused by name and the supervisor is not made. Turned red by a door that reads
+    /// the pointer, or one that makes a supervisor on another clock in its place.
+    #[cfg(not(feature = "time-base"))]
+    #[test]
+    fn a_time_base_in_a_build_without_one_is_refused() {
+        let mut slots = [zext_stream_slot_t { _opaque: [0; 5] }; 2];
+        let mut values = [0u8; 16];
+        let mut owned = zext_owned_stream_supervisor_t::null_value();
+        let foreign: TimeBaseLoan = core::ptr::NonNull::<u8>::dangling()
+            .as_ptr()
+            .cast_const()
+            .cast();
+        // SAFETY: storage the test keeps; the pointer is refused before it is read.
+        let code = unsafe {
+            zext_stream_supervisor_new(
+                &mut owned,
+                slots.as_mut_ptr(),
+                slots.len(),
+                values.as_mut_ptr(),
+                8,
+                0,
+                foreign,
+            )
+        };
+        assert_eq!(code, crate::result::ZEXT_ERR_UNSUPPORTED);
+        // SAFETY: a local owned supervisor.
+        assert!(!unsafe { zext_internal_stream_supervisor_check(&owned) });
     }
 }

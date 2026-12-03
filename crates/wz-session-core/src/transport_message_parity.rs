@@ -96,6 +96,7 @@ fn init_params(whatami: WhatAmI, zid: &[u8], lease_ms: u64) -> SessionInitParams
         policy: crate::policy::SessionPolicy::defaults(),
         limits: crate::limits::SessionLimits::BUILD,
         region: None,
+        key_gate: crate::session_init_params::OutboundKeyGate::Canon,
     }
 }
 
@@ -169,8 +170,16 @@ macro_rules! read_whole {
 fn assert_chain_read_alike<C: ChainHeaders + ?Sized>(mid: u8, chain: &C, view_headers: &[u8]) {
     use crate::ext_admit::{judge_ext_chain, ExtCarrier};
     assert_eq!(
-        judge_ext_chain(ExtCarrier::Transport(mid), chain.chain_headers()),
-        judge_ext_chain(ExtCarrier::Transport(mid), view_headers.iter().copied()),
+        judge_ext_chain(
+            crate::ext_admit::ChainRules::BUILD,
+            ExtCarrier::Transport(mid),
+            chain.chain_headers()
+        ),
+        judge_ext_chain(
+            crate::ext_admit::ChainRules::BUILD,
+            ExtCarrier::Transport(mid),
+            view_headers.iter().copied()
+        ),
         "the two readers judge the chain alike"
     );
     #[cfg(not(feature = "session-slot"))]

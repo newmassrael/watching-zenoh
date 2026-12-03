@@ -33,6 +33,7 @@
 #include <zenoh-pico.h>
 
 #include "zext.h"
+#include "zext_spi.h"
 
 #define NAME "additional-split-scenario"
 #define KEY "test/additional/reading"
@@ -91,7 +92,7 @@ static struct {
 
 static int payload_of(unsigned long long n, char *out, size_t cap) { return snprintf(out, cap, "value-%llu", n); }
 
-static void on_frame(void *context, const zext_replay_sample_t *sample) {
+static void on_frame(const zext_replay_sample_t *sample, void *context) {
     (void)context;
     z_mutex_lock(z_mutex_loan_mut(&handed.lock));
     if (handed.count < HANDED) {
@@ -145,7 +146,7 @@ static z_result_t open_session(z_owned_session_t *session, int dial, const char 
             zp_config_insert(z_config_loan_mut(&config), Z_CONFIG_LISTEN_KEY, locator);
         }
         z_result_t stated =
-            zext_config_policy(z_config_loan_mut(&config), "replay-reply-shape", "frame-per-sample");
+            zext_config_set_policy(z_config_loan_mut(&config), "replay-reply-shape", "frame-per-sample");
         if (stated != Z_OK) {
             z_config_drop(z_config_move(&config));
             return stated;
@@ -167,7 +168,7 @@ static int publish(const zext_loaned_replay_publisher_t *cache, const zext_loane
                                               &written, &counter, &refusal);
     drop_refusal(&refusal);
     if (rc != Z_OK || counter != n) return 0;
-    uint8_t dispatch = 0xFF;
+    zext_replay_dispatch_t dispatch = 0xFF;
     /* The frame's number as its time, so the cache orders the same frames the same in every run. */
     rc = zext_replay_publisher_put(cache, 0, (uint64_t)n, frame, written, ZEXT_REPLAY_SEND_PERIODIC, &dispatch);
     return rc == Z_OK && dispatch == ZEXT_REPLAY_SENT;
@@ -176,7 +177,7 @@ static int publish(const zext_loaned_replay_publisher_t *cache, const zext_loane
 static int poll_until(const zext_loaned_replay_subscriber_t *subscriber, int phase, int count) {
     for (int i = 0; i < 1000; i++) {
         zext_replay_subscriber_poll(subscriber);
-        if ((phase < 0 || zext_replay_subscriber_phase(subscriber) == phase) && handed_count() >= count) return 1;
+        if ((phase < 0 || zext_replay_subscriber_get_phase(subscriber) == phase) && handed_count() >= count) return 1;
         z_sleep_ms(10);
     }
     return 0;
@@ -230,8 +231,9 @@ int main(int argc, char **argv) {
     shape.frame_max = FRAME_MAX;
     shape.depth = DEPTH;
     shape.instances = 1;
-    size_t storage_len = zext_replay_publisher_storage_size(&shape);
-    CHECK(storage_len > 0, "no storage size for the cache's shape");
+    size_t storage_len = 0;
+    CHECK(zext_replay_publisher_storage_size(&shape, &storage_len) == Z_OK && storage_len > 0,
+          "no storage size for the cache's shape");
     /* The program's storage: allocated and freed here, never by either library. */
     uint8_t *storage = storage_len > 0 ? (uint8_t *)malloc(storage_len) : NULL;
     zext_owned_replay_publisher_t cache;
@@ -279,16 +281,19 @@ int main(int argc, char **argv) {
             options.depth = DEPTH;
             options.progress_ms = 3000;
             options.round_ms = 9000;
+            zext_owned_closure_replay_sample_t on_frames;
+            CHECK(zext_closure_replay_sample(&on_frames, on_frame, on_context_drop, NULL) == Z_OK,
+                  "zext_closure_replay_sample");
             zext_owned_replay_subscriber_t subscriber;
             rc = zext_replay_subscriber_new(&subscriber, z_session_loan(&sub_session), z_view_keyexpr_loan(&ke),
-                                              SUFFIX, zext_e2e_receiver_move(&receiver), &options, on_frame,
-                                              on_context_drop, NULL);
+                                              SUFFIX, zext_e2e_receiver_move(&receiver),
+                                              zext_closure_replay_sample_move(&on_frames), &options);
             CHECK(rc == Z_OK, "the replay subscriber was refused (rc %d)", (int)rc);
             if (rc == Z_OK) {
                 const zext_loaned_replay_subscriber_t *sub = zext_replay_subscriber_loan(&subscriber);
                 CHECK(poll_until(sub, ZEXT_REPLAY_ROUND_LIVE, DEPTH),
                       "the round did not end with the history handed on (phase %u, %d frames)",
-                      (unsigned)zext_replay_subscriber_phase(sub), handed_count());
+                      (unsigned)zext_replay_subscriber_get_phase(sub), handed_count());
                 for (unsigned n = SENT_BEFORE; n < SENT_BEFORE + LIVE; n++) {
                     CHECK(publish(pub_cache, tx, n), "frame %u was not put", n);
                 }

@@ -918,14 +918,14 @@ fn the_two_agree_on_the_scouting_namespaces_extensions() {
     // above: the SAME chain judged in the TRANSPORT namespace comes out
     // differently, because `0x01` is INIT there. Without this the scouting
     // arm would pass on a judge that ignored the carrier entirely.
-    use wz_session_core::ext_admit::{judge_ext_chain, ExtAdmission, ExtCarrier};
+    use wz_session_core::ext_admit::{judge_ext_chain, ChainRules, ExtAdmission, ExtCarrier};
     assert_eq!(
-        judge_ext_chain(ExtCarrier::Scouting(0x01), [0x27u8]),
+        judge_ext_chain(ChainRules::BUILD, ExtCarrier::Scouting(0x01), [0x27u8]),
         ExtAdmission::Admissible,
         "0x27 is not mandatory, so scouting skips it"
     );
     assert_eq!(
-        judge_ext_chain(ExtCarrier::Transport(0x01), [0x27u8]),
+        judge_ext_chain(ChainRules::BUILD, ExtCarrier::Transport(0x01), [0x27u8]),
         ExtAdmission::Admissible,
         "and INIT knows it as Patch"
     );
@@ -933,12 +933,12 @@ fn the_two_agree_on_the_scouting_namespaces_extensions() {
     // define, so both refuse — and a scouting chain can never be admissible on
     // a mandatory entry, whatever the transport table says.
     assert_eq!(
-        judge_ext_chain(ExtCarrier::Scouting(0x01), [0x31u8]),
+        judge_ext_chain(ChainRules::BUILD, ExtCarrier::Scouting(0x01), [0x31u8]),
         ExtAdmission::UnknownMandatory { eid: 0x31 },
         "the scouting space is EMPTY, so the data plane's QoS is unknown here"
     );
     assert_eq!(
-        judge_ext_chain(ExtCarrier::Transport(0x05), [0x31u8]),
+        judge_ext_chain(ChainRules::BUILD, ExtCarrier::Transport(0x05), [0x31u8]),
         ExtAdmission::Admissible,
         "while the same identity on a FRAME is the extension the spec defines \
          — one byte, two answers, and the carrier is what tells them apart"

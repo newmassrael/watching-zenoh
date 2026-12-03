@@ -27,7 +27,7 @@ use wz_capi_pico::clock_source::{
     zext_clock_source_unregister, ZEXT_CLOCK_SYNC_ACQUIRED,
 };
 use wz_capi_pico::pubsub::{z_timestamp_new, z_timestamp_ntp64_time, z_timestamp_t};
-use wz_capi_pico::result::{Z_ERR_GENERIC, Z_ERR_INVALID, Z_ERR_OVERFLOW, Z_OK};
+use wz_capi_pico::result::{Z_EINVAL, Z_ERR_GENERIC, Z_ERR_OVERFLOW, Z_OK};
 use wz_capi_pico::{
     z_config_default, z_config_loan_mut, z_config_move, z_open, z_owned_config_t,
     z_owned_session_t, z_session_drop, z_session_loan, z_session_move, zp_config_insert,
@@ -41,7 +41,7 @@ use wz_session_core::caps::CLOCK_SOURCES;
 /// stamped over, not followed.
 static CLOCK_SECS: AtomicU64 = AtomicU64::new(0);
 
-unsafe extern "C" fn read_clock(_context: *mut c_void, secs: *mut u64, nanos: *mut u32) -> i8 {
+unsafe extern "C" fn read_clock(secs: *mut u64, nanos: *mut u32, _context: *mut c_void) -> i8 {
     let at = CLOCK_SECS.load(Ordering::SeqCst);
     if at == 0 {
         return -1;
@@ -101,7 +101,7 @@ fn a_registered_clock_is_the_clock_z_timestamp_new_stamps_with() {
         let read: zext_clock_read_fn = read_clock;
         let mut handle = 0u32;
         assert_eq!(
-            zext_clock_source_register(Some(read), std::ptr::null_mut(), &mut handle),
+            zext_clock_source_register(&mut handle, Some(read), std::ptr::null_mut()),
             Z_OK
         );
         let first = stamp(&session).expect("the registered clock stamps");
@@ -120,7 +120,7 @@ fn a_registered_clock_is_the_clock_z_timestamp_new_stamps_with() {
 
         // ARM 4
         assert_eq!(zext_clock_source_unregister(handle), Z_OK);
-        assert_eq!(zext_clock_source_unregister(handle), Z_ERR_INVALID);
+        assert_eq!(zext_clock_source_unregister(handle), Z_EINVAL);
         let back = stamp(&session).expect("the system clock again");
         assert_eq!(
             back,
@@ -133,14 +133,14 @@ fn a_registered_clock_is_the_clock_z_timestamp_new_stamps_with() {
         for _ in 0..CLOCK_SOURCES {
             let mut handle = u32::MAX;
             assert_eq!(
-                zext_clock_source_register(Some(read), std::ptr::null_mut(), &mut handle),
+                zext_clock_source_register(&mut handle, Some(read), std::ptr::null_mut()),
                 Z_OK
             );
             handles.push(handle);
         }
         let mut refused = u32::MAX;
         assert_eq!(
-            zext_clock_source_register(Some(read), std::ptr::null_mut(), &mut refused),
+            zext_clock_source_register(&mut refused, Some(read), std::ptr::null_mut()),
             Z_ERR_OVERFLOW,
             "every place is taken"
         );
@@ -150,7 +150,7 @@ fn a_registered_clock_is_the_clock_z_timestamp_new_stamps_with() {
             .expect("CONTROL: the build keeps a clock place");
         assert_eq!(zext_clock_source_unregister(freed), Z_OK);
         assert_eq!(
-            zext_clock_source_register(Some(read), std::ptr::null_mut(), std::ptr::null_mut()),
+            zext_clock_source_register(std::ptr::null_mut(), Some(read), std::ptr::null_mut()),
             Z_OK,
             "the place freed, taken with no handle asked for"
         );

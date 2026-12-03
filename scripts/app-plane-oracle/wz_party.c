@@ -43,10 +43,10 @@
 
 /* The key-id doors are in a build with shared-key-ids only. Weak, so the party links against
  * every build and refuses a dictionary by name where the library has none. */
-#pragma weak zext_config_key_ids
-#pragma weak zext_config_key_wire_form_for
+#pragma weak zext_config_set_key_ids
+#pragma weak zext_config_set_key_wire_form
 /* The document door is in a build with config-document only, weak for the same reason. */
-#pragma weak zext_config_document
+#pragma weak zext_config_apply_document
 
 #define MAX_FRAMES 256
 /* The entity counts every role opens with, each within the bound of every build of the library. */
@@ -294,19 +294,19 @@ static int configure_keys(z_owned_config_t *config, const char *how, const char 
     snprintf(form_param, sizeof form_param, "key_form_%s", how);
     const char *form = param(form_param);
     if (key_count > 0) {
-        if (zext_config_key_ids == NULL) {
+        if (zext_config_set_key_ids == NULL) {
             printf("refused key ids: the library was built without shared-key-ids\n");
             return 2;
         }
-        z_result_t rc = zext_config_key_ids(z_config_loan_mut(config), key_ids, key_names, key_count);
+        z_result_t rc = zext_config_set_key_ids(z_config_loan_mut(config), key_ids, key_names, key_count);
         if (rc != Z_OK) return refused("key ids", rc, NULL);
     }
     if (form != NULL) {
-        if (zext_config_key_wire_form_for == NULL) {
+        if (zext_config_set_key_wire_form == NULL) {
             printf("refused key wire form: the library was built without shared-key-ids\n");
             return 2;
         }
-        z_result_t rc = zext_config_key_wire_form_for(z_config_loan_mut(config), locator, form);
+        z_result_t rc = zext_config_set_key_wire_form(z_config_loan_mut(config), locator, form);
         if (rc != Z_OK) return refused("key wire form", rc, NULL);
     }
     return 0;
@@ -318,7 +318,7 @@ static int configure_document(z_owned_config_t *config) {
     const char *owned = param("owned_address");
     const char *profile = param("profile");
     if (owned == NULL && profile == NULL) return 0;
-    if (zext_config_document == NULL) {
+    if (zext_config_apply_document == NULL) {
         printf("refused document: the library was built without config-document\n");
         return 2;
     }
@@ -329,7 +329,7 @@ static int configure_document(z_owned_config_t *config) {
                            owned != NULL ? "\"owned-address\": \"" : "", owned != NULL ? owned : "",
                            owned != NULL ? "\"" : "");
     if (written < 0 || (size_t)written >= sizeof document) return refused("document", _Z_ERR_GENERIC, NULL);
-    z_result_t rc = zext_config_document(z_config_loan_mut(config), document);
+    z_result_t rc = zext_config_apply_document(z_config_loan_mut(config), document);
     return rc == Z_OK ? 0 : refused("document", rc, NULL);
 }
 
@@ -377,7 +377,7 @@ static int protect_plan(const zext_loaned_e2e_sender_t *tx, size_t *longest) {
     *longest = 0;
     for (size_t i = 0; i < plan_count; i++) {
         size_t size = 0;
-        z_result_t rc = zext_e2e_sender_frame_size(tx, plan_len[i], &size);
+        z_result_t rc = zext_e2e_sender_get_frame_size(tx, plan_len[i], &size);
         if (rc != Z_OK) return refused("frame size", rc, NULL);
         frames[i] = malloc(size == 0 ? 1 : size);
         if (frames[i] == NULL) return refused("frame storage", _Z_ERR_GENERIC, NULL);
@@ -435,7 +435,7 @@ typedef struct {
     size_t piece;
 } live_piece_t;
 
-static z_result_t put_piece(void *context, const uint8_t *piece, size_t len) {
+static z_result_t put_piece(const uint8_t *piece, size_t len, void *context) {
     live_piece_t *at = context;
     printf("piece %zu %zu ", at->put, at->piece);
     print_hex(piece, len);
@@ -593,7 +593,7 @@ static int probe_seen(void) {
  * from their pieces under segmented) for a receiver of pieces. */
 static int record_live;
 
-static void on_replay(void *context, const zext_replay_sample_t *sample) {
+static void on_replay(const zext_replay_sample_t *sample, void *context) {
     (void)context;
     int wanted = record_live ? sample->from_replay == 0 : sample->from_replay == 1;
     if (!wanted) return;
@@ -604,8 +604,6 @@ static void on_replay(void *context, const zext_replay_sample_t *sample) {
         seen_add("other", sample->frame, 0);
     }
 }
-
-static void on_replay_drop(void *context) { (void)context; }
 
 static zext_replay_publisher_slot_t replay_slots[4];
 static uint8_t *held_store;
@@ -637,9 +635,11 @@ static int make_replay_subscriber(const z_loaned_session_t *session, const z_loa
     options.round_ms = 20000;
     options.segment_profile = segment_profile;
     record_live = live;
-    z_result_t rc = zext_replay_subscriber_new(subscriber, session, keyexpr, suffix,
-                                                 zext_e2e_receiver_move(&receiver), &options, on_replay,
-                                                 on_replay_drop, NULL);
+    zext_owned_closure_replay_sample_t on_samples;
+    z_result_t rc = zext_closure_replay_sample(&on_samples, on_replay, NULL, NULL);
+    if (rc != Z_OK) return refused("replay closure", rc, NULL);
+    rc = zext_replay_subscriber_new(subscriber, session, keyexpr, suffix, zext_e2e_receiver_move(&receiver),
+                                    zext_closure_replay_sample_move(&on_samples), &options);
     free(segment_profile);
     if (rc != Z_OK) return refused("replay subscriber", rc, NULL);
     return 0;
@@ -704,7 +704,7 @@ static int role_receive(const z_loaned_session_t *session, const char *key) {
         zext_replay_subscriber_counts_t counts;
         memset(&counts, 0, sizeof counts);
         counts.struct_size = sizeof counts;
-        zext_replay_subscriber_counts(zext_replay_subscriber_loan(&joiner), &counts);
+        zext_replay_subscriber_get_counts(zext_replay_subscriber_loan(&joiner), &counts);
         zext_replay_subscriber_drop(zext_replay_subscriber_move(&joiner));
         free(held_store);
         printf("counts given_up=%llu unjoined=%llu\n", (unsigned long long)counts.frames_given_up,
@@ -729,7 +729,7 @@ typedef struct {
     size_t piece;
 } piece_place_t;
 
-static z_result_t print_piece(void *context, const uint8_t *piece, size_t len) {
+static z_result_t print_piece(const uint8_t *piece, size_t len, void *context) {
     piece_place_t *place = context;
     printf("piece %zu %zu ", place->frame, place->piece);
     print_hex(piece, len);
@@ -797,8 +797,9 @@ static int role_serve(const z_loaned_session_t *session, const char *key) {
     shape.frame_max = longest == 0 ? 1 : longest;
     shape.depth = (uint32_t)param_u64("depth", plan_count);
     shape.instances = 1;
-    size_t storage_len = zext_replay_publisher_storage_size(&shape);
-    uint8_t *storage = storage_len == 0 ? NULL : malloc(storage_len);
+    size_t storage_len = 0;
+    uint8_t *storage = NULL;
+    if (zext_replay_publisher_storage_size(&shape, &storage_len) == Z_OK) storage = malloc(storage_len);
     if (storage == NULL) {
         z_undeclare_publisher(z_publisher_move(&publisher));
         return refused("replay storage", _Z_ERR_GENERIC, NULL);
@@ -834,7 +835,7 @@ static int role_serve(const z_loaned_session_t *session, const char *key) {
         zext_replay_publisher_counts_t counts;
         memset(&counts, 0, sizeof counts);
         counts.struct_size = sizeof counts;
-        zext_replay_publisher_counts(loaned, &counts);
+        zext_replay_publisher_get_counts(loaned, &counts);
         printf("answers %llu\n", (unsigned long long)counts.answers);
         printf(stopped ? "done\n" : "timeout stop\n");
         status = stopped ? 0 : 1;
@@ -877,17 +878,17 @@ static int role_ask(const z_loaned_session_t *session, const char *key) {
     printf("ready\n");
 
     const zext_loaned_replay_subscriber_t *loaned = zext_replay_subscriber_loan(&subscriber);
-    uint8_t phase = ZEXT_REPLAY_ROUND_IDLE;
+    zext_replay_phase_t phase = ZEXT_REPLAY_ROUND_IDLE;
     for (int waited = 0; waited < WAIT_MS; waited += STEP_MS) {
         zext_replay_subscriber_poll(loaned);
-        phase = zext_replay_subscriber_phase(loaned);
+        phase = zext_replay_subscriber_get_phase(loaned);
         if (phase == ZEXT_REPLAY_ROUND_LIVE || phase == ZEXT_REPLAY_ROUND_ABANDONED) break;
         z_sleep_ms(STEP_MS);
     }
     zext_replay_subscriber_counts_t counts;
     memset(&counts, 0, sizeof counts);
     counts.struct_size = sizeof counts;
-    zext_replay_subscriber_counts(loaned, &counts);
+    zext_replay_subscriber_get_counts(loaned, &counts);
     zext_replay_subscriber_drop(zext_replay_subscriber_move(&subscriber));
     print_seen();
     printf("round %s\n", round_name(phase));

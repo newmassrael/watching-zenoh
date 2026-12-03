@@ -12270,6 +12270,142 @@
       "carry_forward_bullets": [
         "Read the hosted jobs of this landing; the pico tls-mbedtls check stalled twice after wz-session-mcu with no CPU, which is unexplained and is a lane of its own."
       ]
+    },
+    "Round 4879": {
+      "decision_summary": "A pico session's outbound key gate is its policy's (`outbound-key-canon`, off by default, as zenoh-pico declares and sends a key as the program holds it). The gate is a value of the session (`OutboundKeyGate` in `SessionInitParams`), not of the build: the zenoh and zenoh-c ABIs state `Canon`, the pico ABI takes it from the policy on both engines, and the session core's per-face gate and every pico door read the session's value only, so a door and the session never disagree about a key.\n\nThe extension's replay doors live outside the core and learn the gate from the session facts. A frozen ABI may only grow a sized struct at its end, so `zext_session_facts_t` appends `outbound_key_canon`, the core writes the facts as far as the caller's `struct_size` holds them, and an older caller reads no gate, which is off. The pico ABI moves to revision 11 and the interface minor to 5; every baseline records the change as an addition.",
+      "changes_bullets": [
+        "wz-session-core: OutboundKeyGate in SessionInitParams; faces read it.",
+        "wz-capi-pico, wz-capi-core, wz-capi-coop: the pico gate is the policy's.",
+        "zext_spi.h: session facts append outbound_key_canon; minor 5.",
+        "wz-capi-pico-ext: replay doors judge a key by the session's gate.",
+        "docs/abi/capi-pico: 30 baselines at revision 11.",
+        "nondefault-tests-gate: legs with and without the gate."
+      ],
+      "verification_bullets": [
+        "capi_abi_baseline_gate --check: PASS revision 11, 30 baselines.",
+        "session-core gate tests with and without outbound-key-canon.",
+        "pico tokio and coop lib and it tests; facts short-struct test.",
+        "clippy of 15 crates; integration tests and two fuzz targets check.",
+        "Pre-push gates: wz_config, legs, citation, ledger, prose: PASS."
+      ],
+      "impact_refs": [
+        "watching-zenoh/what-it-does",
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "Behaviour policies left: ext-body-rules, the tokio remainder, the MCU 0 B check and the release doors ratchet.",
+        "zext final form (R0) on zext-w3-1203: layer, ledger and prose gate reds in repair, then one ABI re-baseline."
+      ]
+    },
+    "Round 4880": {
+      "decision_summary": "The extension chain rules become a value a reader is handed instead of a type the build picks: `ChainRules` (Pico, and Body where the build carries ext-body-rules; of no size without it) is the first argument of every judging function and a field of a chain admission, so one library can judge a chain by zenoh-pico's rules on one session and by zenoh's on another. This step hands every reader `ChainRules::BUILD`, so no behaviour changes; the next step carries the session's value in its link configuration and takes the pico ABI's from its policy.",
+      "changes_bullets": [
+        "wz-session-core: ChainRules handed to every chain judge.",
+        "Callers in session-core, capture and the tests hand BUILD."
+      ],
+      "verification_bullets": [
+        "session-core tests with and without ext-body-rules: 40, 31, 105.",
+        "clippy of session-core both forms, capi-coop, integration tests.",
+        "Pre-push gates: citation, census, legs, wz_config, ABI: PASS."
+      ],
+      "impact_refs": [
+        "watching-zenoh/what-it-does",
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "ext-body-rules step B: the session's link configuration carries ChainRules; the pico ABI takes it from its policy.",
+        "zext final form (R0) on zext-w3-1203: merge of main at revision 11, then revision 12 and one ABI re-baseline."
+      ]
+    },
+    "Round 4881": {
+      "decision_summary": "The capture analyzer measured the flagged row-facts door on a live TCP capture at about 1,173 bytes a row, and both the door's writing and its own reading cost per byte. Measured here on a long TCP session of 24-byte pushes (20,005 rows): 1,122 bytes a row, 79% of them key text, `carried` alone 59%.\n\nA new opt-in flag, `WZ_DISSECT_ROW_FACTS_NUMBERED_KEYS` (ABI 70, row_facts 38), writes every key under an array as an unsigned integer and the document's last top-level member `keys` maps each number used to its text; the top-level map and maps reached only through maps keep text keys, so `document.revision` reads before the table. The numbers come from a table fixed in the build (the revision's keys, most used first), so the handle's row and head digests stay stable across documents; a key the table lacks (a name the capture gave) stays text. The numbering is done by the CBOR writer itself (`NumberedCborOut` in wz-session-core's doc_out), in one pass: a first version that renumbered a written document made the door 3 us a row slower and was replaced. Flags 0 and the existing bit are unchanged byte for byte; an oracle expands every numbered document back to the text one over eight capture kinds and both head modes.\n\nMeasured in release, five runs on one capture: 1,124 to 358 bytes a row, door 5.43-7.28 to 4.57-6.24 us a row, a plain Rust CBOR decode 4.21-5.53 to 1.88-2.52 us a row. A handle that switches between the two forms starts its memory again, as for another declaration text. The consumer's question whether the door starts threads was withdrawn by it (the threads were its own); no library path of the door creates one.",
+      "changes_bullets": [
+        "wz-session-core doc_out: `KeyTable`, `NumberedCborOut`, `DocOut::document` / `finish_document`.",
+        "wz-capture: fixed row-facts key table (`numbered_keys`), numbered since writer, measurement test of a row's bytes; row_facts 38.",
+        "wz-capi-dissect: flag `WZ_DISSECT_ROW_FACTS_NUMBERED_KEYS`, ABI 70, header rule and consumer algorithm, C consumer and fuzz target follow; capi_abi_pin expects 70."
+      ],
+      "verification_bullets": [
+        "wz-session-core lib tests with alloc (2144) and clippy; wz-capture lib tests with dissect (2028) and clippy in three feature sets; wz-capi-dissect lib tests (300) and clippy; wz-fuzz bins check.",
+        "Layer C1bo (C consumer, release ABI pin) pass; Layer C1cap pass; discard_site_lint pass."
+      ],
+      "impact_refs": [
+        "watching-zenoh/what-it-does"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 4882": {
+      "decision_summary": "The extension API takes its final form before the first release, and the pico ABI re-baselines once to hold it (the owner's ruling R0, 2026-12-03). docs/design/zext-conventions.md is the arbiter, and every door, handle and struct of the zext/ headers now follows it: only functions sit under a capability's guard, and a type zenoh-pico declares only under its own feature follows that feature (H1a); a sized struct opens with size_t struct_size and holds no hidden padding, with a reserved_size where a 32-bit target would have one; flags are bool and every constant family has its type; doors read as get_ and set_; a callback is a closure whose context comes last; and every handle is listed in the four generic macros.\n\nWrites and gets take one options struct each in place of the _with_retry and _on_links doors. A merged door is built when any member's capability is, and refuses a member its build lacks with ZEXT_ERR_UNSUPPORTED. The payload doors each return their own refusal. Every door has a pointer type in its own header.\n\nThese are breaks, not additions. No release had been recorded, so the frozen baselines were rewritten once (--rebase-before-first-release): the pico ABI is revision 12 and the extension interface minor is 6.",
+      "changes_bullets": [
+        "zext/ headers: the final form of every door, handle and struct.",
+        "wz-capi-pico, wz-capi-pico-ext, wz-capi-core: doors to match.",
+        "Tests, examples, fuzz targets, docs, Kconfig help renamed together.",
+        "docs/design/zext-conventions.md: H1a, N1 guard rule, final table.",
+        "release-proof rows claim every final door; ledger reads zext_spi.h.",
+        "st release arm states capability-query as its twin.",
+        "docs/abi/capi-pico: 30 baselines re-written once at revision 12.",
+        "Merges of origin/main up to 36a220ea1f."
+      ],
+      "verification_bullets": [
+        "capi_abi_baseline_gate --check: PASS revision 12, 30 baselines.",
+        "Every pre-push gate: PASS, layer direction included.",
+        "capi-pico lib 723 and it 136 in the full set; 821 and 81 default.",
+        "capi-pico it with outbound-key-canon on: 139.",
+        "Header matrix on, off and min at c99, c11, c++17: 186 cells.",
+        "Every door's pointer type assigned from the door, 431 doors.",
+        "i686 check of capi-pico; clippy of capi-pico, -ext, -core, -c."
+      ],
+      "impact_refs": [
+        "watching-zenoh/what-it-does",
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "32-bit layouts are held by Rust const asserts and an i686 check, not a 32-bit C compile on this host.",
+        "zext_testing.h: decide whether its doors leave the release export set.",
+        "fuzz pico_statements with tls-mbedtls was not checked: the build stalled.",
+        "Release proof on the landed SHA on pc3-win: 4 packages, 1800 s stability, 152 mock cells, value switch sizes."
+      ]
+    },
+    "Round 4883": {
+      "decision_summary": "The session parameters gained the outbound key gate (the key gate lane: the parameter, the pico session's gate, the session fact), and the C ABI, runtime and test initializers were updated with it, but eight firmware initializers under deploy/ were not: mcu-admin-node (heap, fixed-memory and fixed-memory tcp images) and zephyr-admin-node / zephyr-admin-loopback. None of them is built by a lane that runs before a push, so main stopped building them, and the consumer's offline build entry for mcu-admin-node failed on the missing field.\n\nEach initializer now states the gate its own session policy reads, `OutboundKeyGate::of_policy`, rather than a fixed value: the firmware already hands its session a policy snapshot, and the gate is a reading of that snapshot, so the two cannot disagree.",
+      "changes_bullets": [
+        "deploy/mcu-admin-node (main.rs, fixed.rs, fixed_tcp.rs), deploy/zephyr-admin-node/rust (lib.rs, fixed_admin.rs, fixed_node.rs, fixed_tcp.rs), deploy/zephyr-admin-loopback/rust (lib.rs): `key_gate` from the session policy."
+      ],
+      "verification_bullets": [
+        "The offline build entry's three mcu-admin-node images (default, fixed-memory, fixed-memory-tcp) build for thumbv7m-none-eabi with --locked --offline and the entry's WZ_LWIP_PORT.",
+        "zephyr-admin-node checked for thumbv7m-none-eabi in its heap/sockets, fixed-admin, fixed-memory/lwIP and fixed-tcp profiles, and zephyr-admin-loopback, with the build values the board's west build passes supplied by hand."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "No lane before a push builds the deploy firmwares, so a field added to the session parameters can break them unseen again; the Qa/Qz lanes that build them run only where their toolchains are."
+      ]
+    },
+    "Round 4884": {
+      "decision_summary": "- The three static gate reds R0 left on main are repaid at their cause.\n- The surface census reads a C door macro's body and flags a leak in it.",
+      "changes_bullets": [
+        "feature_public_surface_census: macro-invocation arm with five selftests.",
+        "capability-query and time-base classified; a Rust-only row ctor removed.",
+        "link_cause re-export made private; its users import from closures.",
+        "S7.md rows 196 and 197; files.md places the four new pico C ABI files.",
+        "time_base reads gated by the interface that calls them."
+      ],
+      "verification_bullets": [
+        "surface census --check and --selftest, logic coverage, completeness: PASS.",
+        "Every pre-push gate: PASS; ABI revision 12, 30 baselines.",
+        "capi-pico clippy default and with the five new features: clean.",
+        "capi-pico link_table, link_cause and link set tests: 5 pass."
+      ],
+      "impact_refs": [
+        "watching-zenoh/what-it-does",
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "The pico-ext fuzz package was not checked here; hosted fuzz builds it.",
+        "Its feature set holds tls-mbedtls with multi-thread, the open DLL break."
+      ]
     }
   },
   "inventory_entries": {

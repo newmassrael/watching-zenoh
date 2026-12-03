@@ -37,8 +37,8 @@ pub(crate) enum Door {
         all(feature = "multicast-transport", not(feature = "multi-thread"))
     ))]
     Session,
-    /// A watch of what the peers declare (`zext_decl_watch_declare`), wz's own door, which a
-    /// build without the declaration watch has none of.
+    /// A listener of what the peers declare (`zext_declare_declaration_listener`), wz's own door,
+    /// which a build without the declaration listener has none of.
     #[cfg(any(
         feature = "remote-declaration-watch",
         feature = "declarations-synced-event"

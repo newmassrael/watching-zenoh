@@ -156,12 +156,35 @@ pub(crate) unsafe fn session_facts(
     use crate::ext_interface::{zext_interface_session_facts, zext_session_facts_t};
 
     let mut facts: zext_session_facts_t = core::mem::zeroed();
-    // The struct is a few dozen bytes.
-    facts.struct_size = core::mem::size_of::<zext_session_facts_t>() as u32;
+    facts.struct_size = core::mem::size_of::<zext_session_facts_t>();
     match zext_interface_session_facts(session, &mut facts) {
         crate::result::Z_OK => Ok(facts),
         code => Err(code),
     }
+}
+
+/// Whether the session `facts` describe holds its keys to the outbound key gate: their
+/// `outbound_key_canon`, read only where the core wrote it. A core of a minor version before the
+/// fact writes a struct that ends ahead of it, and its `struct_size` says so: its sessions hold no
+/// key to the gate a door could read, so the doors read the gate as off.
+#[cfg(feature = "replay-cache")]
+pub(crate) fn holds_keys_to_the_gate(facts: &crate::ext_interface::zext_session_facts_t) -> bool {
+    // The fact is one byte, so a struct written past its offset holds it.
+    let at = core::mem::offset_of!(
+        crate::ext_interface::zext_session_facts_t,
+        outbound_key_canon
+    );
+    facts.struct_size > at && facts.outbound_key_canon
+}
+
+/// Whether the outbound key gate of a session refuses `key`, a key a door names before it reaches
+/// the session: `canon` is the session's fact ([`holds_keys_to_the_gate`]), and
+/// only a session that holds its keys to the gate refuses one, with the judgement its own session
+/// makes per face. A door refuses such a key up front, with the code it would answer whichever
+/// layer met it first.
+#[cfg(feature = "replay-cache")]
+pub(crate) fn refused_by_the_key_gate(canon: bool, key: &str) -> bool {
+    canon && wz_session_core::keyexpr_canon::check_outbound_keyexpr_pico_safe(key).is_err()
 }
 
 /// The replay policies of a session, as the core reports them.
@@ -189,11 +212,7 @@ impl ReplayPolicies {
             ZEXT_REPLAY_SHAPE_SEGMENTED => ReplayReplyShape::Segmented,
             _ => return None,
         };
-        let serve_holds_sends = match facts.replay_serve_holds_sends {
-            0 => false,
-            1 => true,
-            _ => return None,
-        };
+        let serve_holds_sends = facts.replay_serve_holds_sends;
         let live_before_answer = match facts.replay_live_before_answer {
             ZEXT_REPLAY_LIVE_DELIVER => ReplayLiveBeforeAnswer::Deliver,
             ZEXT_REPLAY_LIVE_HOLD_BACK => ReplayLiveBeforeAnswer::HoldBack,
@@ -241,18 +260,59 @@ mod tests {
         }
     }
 
+    /// A door refuses a key up front only for a session that holds its keys to the gate, and then
+    /// as the gate judges it: a key a zenoh-pico peer's canonizer aborts on and one not in canon
+    /// form refused, one in canon form taken; a session that holds its keys to none takes every
+    /// key. Turned red by a door that judges by the build and not by the session's fact.
     #[cfg(feature = "replay-cache")]
-    fn facts(shape: u8, holds: u8, live: u8) -> crate::ext_interface::zext_session_facts_t {
+    #[test]
+    fn a_door_refuses_a_key_only_for_a_session_that_holds_keys_to_the_gate() {
+        for key in ["**/a/*", "home//temp"] {
+            assert!(super::refused_by_the_key_gate(true, key), "{key}");
+            assert!(!super::refused_by_the_key_gate(false, key), "{key}");
+        }
+        assert!(!super::refused_by_the_key_gate(true, "home/temp"));
+        assert!(!super::refused_by_the_key_gate(false, "home/temp"));
+    }
+
+    /// The gate's fact is read only where the core's `struct_size` covers it: a core of minor
+    /// version 5 wrote a struct that ends at `replay_depth_max`, and the bytes past it are the
+    /// caller's own, whatever they hold. Turned red by a door that reads `outbound_key_canon`
+    /// without asking the size written.
+    #[cfg(feature = "replay-cache")]
+    #[test]
+    fn the_gate_is_read_only_where_the_core_wrote_it() {
+        let mut facts = facts(0, false, 0);
+        facts.outbound_key_canon = true;
+        assert!(super::holds_keys_to_the_gate(&facts));
+        facts.struct_size = 8 + 3 * core::mem::size_of::<usize>();
+        assert!(
+            !super::holds_keys_to_the_gate(&facts),
+            "a core of minor version 5 wrote no gate"
+        );
+        facts.struct_size = core::mem::size_of::<crate::ext_interface::zext_session_facts_t>();
+        facts.outbound_key_canon = false;
+        assert!(!super::holds_keys_to_the_gate(&facts));
+    }
+
+    #[cfg(feature = "replay-cache")]
+    fn facts(
+        shape: crate::ext_interface::zext_replay_shape_kind_t,
+        holds: bool,
+        live: crate::ext_interface::zext_replay_live_t,
+    ) -> crate::ext_interface::zext_session_facts_t {
         crate::ext_interface::zext_session_facts_t {
-            struct_size: core::mem::size_of::<crate::ext_interface::zext_session_facts_t>() as u32,
-            closed: 0,
+            struct_size: core::mem::size_of::<crate::ext_interface::zext_session_facts_t>(),
+            closed: false,
             replay_reply_shape: shape,
             replay_serve_holds_sends: holds,
             replay_live_before_answer: live,
-            targeted_query: 0,
-            reserved: [0; 7],
+            targeted_query: false,
+            reserved: [0; 3],
             querier_max_pending_queries: 0,
             replay_depth_max: 0,
+            outbound_key_canon: false,
+            reserved_tail: [0; 7],
         }
     }
 
@@ -268,7 +328,7 @@ mod tests {
         assert_eq!(
             ReplayPolicies::of(&facts(
                 ZEXT_REPLAY_SHAPE_SEGMENTED,
-                1,
+                true,
                 ZEXT_REPLAY_LIVE_HOLD_BACK
             )),
             Some(ReplayPolicies {
@@ -280,7 +340,7 @@ mod tests {
         assert_eq!(
             ReplayPolicies::of(&facts(
                 ZEXT_REPLAY_SHAPE_FRAME_PER_SAMPLE,
-                0,
+                false,
                 ZEXT_REPLAY_LIVE_DELIVER
             )),
             Some(ReplayPolicies {
@@ -294,7 +354,7 @@ mod tests {
     #[cfg(feature = "replay-cache")]
     #[test]
     fn a_code_these_doors_do_not_know_is_refused() {
-        for unknown in [facts(2, 0, 0), facts(0, 2, 0), facts(0, 0, 2)] {
+        for unknown in [facts(2, false, 0), facts(0, false, 2)] {
             assert_eq!(ReplayPolicies::of(&unknown), None);
         }
     }

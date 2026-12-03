@@ -260,7 +260,7 @@ fuzz_target!(|data: &[u8]| {
             Z_OK
         );
         assert_eq!(
-            zext_config_transport(
+            zext_config_set_transport(
                 z_config_loan_mut(&mut config),
                 zext_transport_loan(&*transport)
             ),

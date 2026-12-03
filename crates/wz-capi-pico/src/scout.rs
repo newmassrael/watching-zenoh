@@ -774,11 +774,11 @@ pub unsafe extern "C" fn z_hello_clone(
     hello: *const z_loaned_hello_t,
 ) -> ZResult {
     if dst.is_null() {
-        return crate::result::Z_ERR_INVALID;
+        return crate::result::Z_EINVAL;
     }
     *dst = z_owned_hello_t::null_value();
     let Some(state) = hello_state(hello) else {
-        return crate::result::Z_ERR_INVALID;
+        return crate::result::Z_EINVAL;
     };
     let Some(kept) = keep(state) else {
         return crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
@@ -1073,7 +1073,7 @@ struct ScoutConfig<'a> {
 }
 
 impl<'a> ScoutConfig<'a> {
-    /// The config's scouting keys, or `Z_ERR_INVALID` when it states an id `z_open` refuses: a
+    /// The config's scouting keys, or `Z_EINVAL` when it states an id `z_open` refuses: a
     /// caller that named an identity and scouted as another, or as nobody, would not know it.
     /// pico reads whatever its fixed indexes land on there (`vendor/zenoh-pico/src/api/api.c` @
     /// `_z_uuid_to_bytes(zid.id, zid_str);`), which is no id the caller named.
@@ -1115,7 +1115,7 @@ fn config_number(text: Option<&str>) -> Option<u64> {
 /// (`vendor/zenoh-pico/src/net/session.c` @
 /// `ret = _z_locators_by_scout(config, zid, &connect_locators);`). Nobody answering, or a
 /// node that answered with no locator, is `Z_ERR_SCOUT_NO_RESULTS`, as there; a group this
-/// crate cannot scout on is `Z_ERR_INVALID`, as `z_scout` answers it.
+/// crate cannot scout on is `Z_EINVAL`, as `z_scout` answers it.
 ///
 /// pico's lookup names the session's zid, which it minted when the config stated none; the
 /// engine mints this session's later, so a config that states none asks with a fresh one.
@@ -1129,7 +1129,7 @@ pub(crate) fn locators_by_scout(
 ) -> Result<ScoutedNode, ZResult> {
     let read = ScoutConfig::read(Some(cfg))?;
     let Some((group, port)) = parse_multicast_locator(read.locator) else {
-        return Err(crate::result::Z_ERR_INVALID);
+        return Err(crate::result::Z_EINVAL);
     };
     let zid = read.zid.or_else(fresh_scout_zid);
     // On the time base the config names, which `cfg` holds for the window, as the session opened
@@ -1205,7 +1205,7 @@ fn node_of(hello: FirstHello) -> Option<ScoutedNode> {
 ///
 /// The Scout names the id `Z_CONFIG_SESSION_ZID_KEY` states, and no asker when
 /// it states none, as upstream's starts from `_z_id_empty()`; an id `z_open`
-/// would refuse is refused here with the same `Z_ERR_INVALID`.
+/// would refuse is refused here with the same `Z_EINVAL`.
 ///
 /// # Safety
 /// `config` and `callback` must be live moved values; both are consumed.
@@ -1216,7 +1216,7 @@ pub unsafe extern "C" fn z_scout(
     options: *const z_scout_options_t,
 ) -> ZResult {
     if config.is_null() || callback.is_null() {
-        return crate::result::Z_ERR_INVALID;
+        return crate::result::Z_EINVAL;
     }
     // Take the closure APART first, exactly as upstream does: the context is
     // lifted out and the slot nulled, so the `drop` this function runs at the
@@ -1293,7 +1293,7 @@ unsafe fn scout_for(
     };
     let ScoutConfig { locator, zid, .. } = read;
     let Some((group, port)) = parse_multicast_locator(locator) else {
-        return crate::result::Z_ERR_INVALID;
+        return crate::result::Z_EINVAL;
     };
     let ask = scout_ask((group, port), what, zid, budget_ms, &policy);
     match run_scout(&clock, ask, &policy, &limits, on_hello) {
@@ -1428,7 +1428,7 @@ mod tests {
         ] {
             assert_eq!(
                 stated(Some(refused)),
-                Err(crate::result::Z_ERR_INVALID),
+                Err(crate::result::Z_EINVAL),
                 "the stated id `{refused}`"
             );
         }
@@ -1578,7 +1578,7 @@ mod tests {
         );
     }
 
-    /// `z_scout` with a stated id the open refuses answers `Z_ERR_INVALID` before it scouts: the
+    /// `z_scout` with a stated id the open refuses answers `Z_EINVAL` before it scouts: the
     /// closure is never called and its drop runs once, as on every other exit.
     #[test]
     fn a_scout_refuses_a_stated_id_the_open_refuses() {
@@ -1609,12 +1609,12 @@ mod tests {
         };
         // SAFETY: both values are live locals, and `z_scout` consumes them.
         let rc = unsafe { z_scout(&mut config, &mut closure, core::ptr::null()) };
-        assert_eq!(rc, crate::result::Z_ERR_INVALID);
+        assert_eq!(rc, crate::result::Z_EINVAL);
         assert_eq!(drops.load(Ordering::SeqCst), 1, "the drop ran once");
         assert!(config._this.handle.is_null(), "the config was consumed");
     }
 
-    /// `z_scout` with a group no UDP window can scout on answers `Z_ERR_INVALID` before it scouts:
+    /// `z_scout` with a group no UDP window can scout on answers `Z_EINVAL` before it scouts:
     /// the closure is never called and its drop runs once. Turned red by a refusal that skips the
     /// closure's drop, or that scouts the default group instead of refusing.
     #[test]
@@ -1659,7 +1659,7 @@ mod tests {
         };
         // SAFETY: both values are live locals, and `z_scout` consumes them.
         let rc = unsafe { z_scout(&mut config, &mut closure, core::ptr::null()) };
-        assert_eq!(rc, crate::result::Z_ERR_INVALID);
+        assert_eq!(rc, crate::result::Z_EINVAL);
         assert_eq!(
             seen.calls.load(Ordering::SeqCst),
             0,
@@ -1841,6 +1841,10 @@ mod tests {
 
     /// A Hello with more locators than the table of views holds is handed whole, through copies,
     /// and a clone of a delivered hello, lent or not, owns copies that outlive the scouted Hello.
+    /// A build with the process pools keeps a clone in a slot of `SCOUT_HELLO_LOCATORS` rows, so
+    /// there the clone of the longer Hello is refused with `Z_ERR_SYSTEM_OUT_OF_MEMORY` and the
+    /// destination stays the gravestone. Turned red by a clone that keeps fewer locators than it
+    /// was lent, or by a pooled clone that writes past its slot instead of refusing.
     #[cfg(feature = "engine-tokio")]
     #[test]
     fn a_long_hello_is_handed_whole_and_a_clone_outlives_the_scouted_one() {
@@ -1848,6 +1852,7 @@ mod tests {
             caps::SCOUT_HELLO_LOCATORS.min(2),
             caps::SCOUT_HELLO_LOCATORS + 1,
         ] {
+            let kept = cfg!(not(wz_process_pools)) || count <= caps::SCOUT_HELLO_LOCATORS;
             let hello = scouted(count);
             let mut cloned = z_owned_hello_t::null_value();
             lend_hello(&hello, &mut |state: &mut HelloState| {
@@ -1855,12 +1860,20 @@ mod tests {
                 // SAFETY: a live hello, lent for this call, and a writable destination.
                 unsafe {
                     assert_eq!(z_string_array_len(zp_hello_locators(&loaned)), count);
-                    assert_eq!(z_hello_clone(&mut cloned, &loaned), crate::result::Z_OK);
+                    let rc = z_hello_clone(&mut cloned, &loaned);
+                    if kept {
+                        assert_eq!(rc, crate::result::Z_OK);
+                    } else {
+                        assert_eq!(rc, crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY);
+                        assert!(!z_internal_hello_check(&cloned), "nothing was kept");
+                    }
                 }
             });
             drop(hello);
-            // SAFETY: the clone is a live owned hello, dropped once.
-            unsafe { assert_the_clone_holds(&mut cloned, count) };
+            if kept {
+                // SAFETY: the clone is a live owned hello, dropped once.
+                unsafe { assert_the_clone_holds(&mut cloned, count) };
+            }
         }
     }
 

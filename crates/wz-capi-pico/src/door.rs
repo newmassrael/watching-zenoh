@@ -104,8 +104,8 @@ pub(crate) enum Declare {
     #[cfg(any(feature = "query", feature = "connectivity", test))]
     Place(DeclareKind, Option<unsafe fn(*mut c_void)>),
     /// A handle of the kind's own, which the kind writes whole into the owned block once declared
-    /// (a publisher's: its session's engine and its write filter; a querier's: its place,
-    /// [`DeclareInto`]). Not for a background door, which is handed no block.
+    /// (a publisher's: its session's engine and its write filter, [`DeclareInto`]). Not for a
+    /// background door, which is handed no block.
     Written(DeclareInto),
     /// An entity whose handle is its row, declared from its facts; the handle, its session's
     /// engine and its row ([`crate::entity_handle::EntityHandle`]), is written whole as the
@@ -114,16 +114,13 @@ pub(crate) enum Declare {
 }
 
 /// A kind's declaration that writes its own handle: the session and the key the door was handed,
-/// the options read where they lie (null for pico's defaults), the block it writes the handle
-/// into, which it leaves as it found it when it refuses, and the set of links its door admitted
-/// (none from an upstream door), or the code that admission answered, which the kind refuses with
-/// once it has let go of what the options moved in.
+/// the options read where they lie (null for pico's defaults), and the block it writes the handle
+/// into, which it leaves as it found it when it refuses.
 pub(crate) type DeclareInto = unsafe fn(
     *const z_loaned_session_t,
     *const z_loaned_keyexpr_t,
     *const c_void,
     *mut c_void,
-    DoorLinks,
 ) -> Result<(), ZResult>;
 
 /// One door that declares an entity: its row of the one body [`declare`].
@@ -200,7 +197,7 @@ pub(crate) unsafe fn declare(
         Declare::Written(kind) => {
             // SAFETY: the caller's, which the row's kind relies on: `out` is a writable block of
             // the kind's.
-            if let Err(code) = unsafe { kind(zs, keyexpr, options, out, DoorLinks::NONE) } {
+            if let Err(code) = unsafe { kind(zs, keyexpr, options, out) } {
                 return code;
             }
         }
@@ -232,11 +229,10 @@ pub(crate) unsafe fn declare(
     Z_OK
 }
 
-/// [`declare`] of a `*_on_links` door, the entity limited to the set of links the door admitted
-/// (`links`), or refused with the code that admission answered: what the call moved in let go of
-/// by the row's kind and the owned block left null, as on every refusal. Every door that declares
-/// an entity on a set comes here, whatever its kind writes as its handle; a kind whose handle is
-/// a place of the session's arena declares nothing on a set.
+/// [`declare`] of a door of a kind whose handle is its row (`row`'s [`Declare::Entity`]), the
+/// entity limited to the set of links a zext door's `links` admitted (`links`), or refused with the
+/// code that door's admission answered: the moved closure consumed and the owned block left null,
+/// as on every refusal. A row of another kind declares nothing on a set.
 ///
 /// # Safety
 /// As [`declare`]'s.
@@ -251,6 +247,9 @@ pub(crate) unsafe fn declare_on(
     options: *const c_void,
     links: DoorLinks,
 ) -> ZResult {
+    let Declare::Entity(facts) = row.declare else {
+        return Z_ERR_GENERIC;
+    };
     if !row.background && out.is_null() {
         return Z_ERR_NULL;
     }
@@ -261,17 +260,9 @@ pub(crate) unsafe fn declare_on(
         // SAFETY: the caller's: `out` is a writable block of `out_bytes`.
         unsafe { core::ptr::write_bytes(out.cast::<u8>(), 0, usize::from(row.out_bytes)) };
     }
-    let declared = match row.declare {
-        #[cfg(any(feature = "query", feature = "connectivity", test))]
-        Declare::Place(..) => return Z_ERR_GENERIC,
-        // SAFETY: the caller's, which the row's kind relies on: `out` is a writable block of the
-        // kind's.
-        Declare::Written(kind) => unsafe { kind(zs, keyexpr, options, out, links) }.map(|()| None),
-        // SAFETY: the caller's, for the facts' kind.
-        Declare::Entity(facts) => unsafe {
-            declare_entity(facts, zs, keyexpr, callback, options, row.background, links)
-        },
-    };
+    // SAFETY: the caller's, for the facts' kind.
+    let declared =
+        unsafe { declare_entity(facts, zs, keyexpr, callback, options, row.background, links) };
     match declared {
         // SAFETY: the caller's: `out` is a writable block at least as large as a handle.
         Ok(Some(handle)) => unsafe {
@@ -451,105 +442,6 @@ mod tests {
         declare: Declare::Place(placing_kind, None),
         background: false,
     };
-
-    /// What the set a kind that writes its own handle was handed read: every link, the mask of a
-    /// set, or none for a refused admission.
-    static HANDED: AtomicUsize = AtomicUsize::new(1);
-
-    /// A kind that writes its own handle: notes the set its door handed it, refuses with the code
-    /// of a refused one, and writes `PLACE` as its handle.
-    unsafe fn writing_kind(
-        _zs: *const z_loaned_session_t,
-        _keyexpr: *const z_loaned_keyexpr_t,
-        _options: *const c_void,
-        out: *mut c_void,
-        links: DoorLinks,
-    ) -> Result<(), ZResult> {
-        let admitted = links.admitted();
-        let handed = match admitted {
-            Ok(LinkRestriction::Any) => usize::MAX,
-            Ok(LinkRestriction::Only(mask)) => mask as usize,
-            Err(_) => 0,
-        };
-        HANDED.store(handed, Ordering::SeqCst);
-        admitted?;
-        // SAFETY: the caller's: `out` is a writable block of at least a word.
-        unsafe { out.cast::<usize>().write(PLACE) };
-        Ok(())
-    }
-
-    const WRITTEN: DeclareRow = DeclareRow {
-        takes_closure: false,
-        out_bytes: out_bytes::<[usize; 2]>(),
-        declare: Declare::Written(writing_kind),
-        background: false,
-    };
-
-    /// A kind that writes its own handle is handed no set by its upstream door and, by a door on a
-    /// set, the set that door admitted, or the code its admission answered, which it refuses
-    /// with, its block left null; a kind whose handle is a place declares nothing on a set. Turned
-    /// red by a body on a set that hands its kind no set, that writes over a refused block, or
-    /// that asks a kind of places to declare on a set.
-    #[test]
-    fn a_kind_that_writes_its_handle_is_handed_its_doors_set() {
-        let mut out = [0xAAusize; 3];
-        // SAFETY: a live block of this frame; the kind reads no pointer but `out`.
-        let rc = unsafe {
-            declare(
-                &WRITTEN,
-                SESSION,
-                out.as_mut_ptr().cast(),
-                core::ptr::null(),
-                core::ptr::null_mut(),
-                core::ptr::null(),
-            )
-        };
-        assert_eq!(rc, Z_OK);
-        assert_eq!(
-            HANDED.load(Ordering::SeqCst),
-            usize::MAX,
-            "no set: every link"
-        );
-        assert_eq!(out, [PLACE, 0, 0xAA]);
-        #[cfg(feature = "switch-doors")]
-        {
-            /// `declare_on` of `row` on `links`, into a fresh block of four words.
-            fn on(row: &DeclareRow, links: DoorLinks) -> (ZResult, [usize; 4]) {
-                let mut out = [0xAAusize; 4];
-                // SAFETY: a live block of this frame; the kinds read no pointer but `out`.
-                let rc = unsafe {
-                    declare_on(
-                        row,
-                        SESSION,
-                        out.as_mut_ptr().cast(),
-                        core::ptr::null(),
-                        0x20 as *mut c_void,
-                        core::ptr::null(),
-                        links,
-                    )
-                };
-                (rc, out)
-            }
-            let set = DoorLinks::of(Ok(LinkRestriction::Only(0b10)));
-            assert_eq!(on(&WRITTEN, set), (Z_OK, [PLACE, 0, 0xAA, 0xAA]));
-            assert_eq!(
-                HANDED.load(Ordering::SeqCst),
-                0b10,
-                "the set the door admitted"
-            );
-            let off = crate::result::ZEXT_ERR_POLICY_OFF;
-            assert_eq!(
-                on(&WRITTEN, DoorLinks::of(Err(off))),
-                (off, [0, 0, 0xAA, 0xAA])
-            );
-            assert_eq!(HANDED.load(Ordering::SeqCst), 0, "the refusal handed on");
-            assert_eq!(
-                on(&OWNED, set),
-                (crate::result::Z_ERR_GENERIC, [0, 0, 0, 0xAA]),
-                "a kind of places declares nothing on a set"
-            );
-        }
-    }
 
     /// An owned door with no out-parameter, and a door that moves a closure in with none, are
     /// refused before the kind is asked. Turned red by a body that asks the kind first.

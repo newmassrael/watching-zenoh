@@ -5,7 +5,7 @@ SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 # pico C ABI library for Windows
 
-This package holds `wz_capi_pico.dll`, a library that exports zenoh-pico's C API (`z_*`, `zp_*`)
+This package holds `wz_capi_pico-1.dll`, a library that exports zenoh-pico's C API (`z_*`, `zp_*`)
 with a session engine of its own behind it, and extension doors of its own (`zext_*`). A program
 written for zenoh-pico compiles against the headers of this package and links this library in
 place of zenoh-pico's.
@@ -32,16 +32,24 @@ This package is the multi-threaded arm (`host-peer-ext-admin`).
 This package is the single-threaded arm (`host-peer-ext-admin-st`).
 <!-- arm: end -->
 
+The `-1` in the DLL's file name is the major version of the library's ABI. A program built
+against this package runs with any library of the same major whose revision is the package's or
+later; a library of another major has another file name, so the two install side by side and a
+program never loads the wrong one. The import library keeps the name without the major
+(`wz_capi_pico.lib`) and records the DLL's full name, so a program links it the same whatever the
+major. `zext_version_info` tells a running program which library it is on (`zext/version.h`).
+
 ## What is in the package
 
 | Path | What it is |
 |---|---|
-| `release/bin/wz_capi_pico.dll` | the optimised library |
+| `release/bin/wz_capi_pico-1.dll` | the optimised library |
 | `release/lib/wz_capi_pico.lib` | its import library, which a program links |
 | `debug/bin/`, `debug/lib/` | the same two files of the debug build |
 | `include/zenoh-pico.h`, `include/zenoh-pico/` | zenoh-pico's own headers, with the `config.h` of this library's build |
 | `include/zext.h` | the declarations of the library's own doors |
 | `include/zext/` | the headers `zext.h` includes, one per domain of those doors |
+| `include/zext_spi.h` | the interface between the library and an extension library, which `zext.h` does not include |
 | `examples/` | C programs that use the library, each a complete exchange that checks itself |
 | `config/` | a message catalog sample and the schemas of the catalog and of the run-time configuration |
 | `build-statement.json` | what this build is: every capability with whether it is in, every limit and policy value |
@@ -80,10 +88,10 @@ cl /std:c11 /DZENOH_WINDOWS /I include my_program.c release\lib\wz_capi_pico.lib
 A package is in one of two forms, which its name and the `form` of its `manifest.json` state. Both
 are built from the same sources and the same profile, and a program is written the same for both.
 
-* The one library (`form` `single`): `wz_capi_pico.dll` holds everything above, zenoh-pico's API,
+* The one library (`form` `single`): `wz_capi_pico-1.dll` holds everything above, zenoh-pico's API,
   the session engine and every `zext_*` door.
 * Two libraries (`form` `split`, `-split` in the package's name): `wz_capi_pico.dll` is the core
-  (zenoh-pico's API, the engine, the doors of the core and the extension interface
+  under the name of its link, with no major (zenoh-pico's API, the engine, the doors of the core and the extension interface
   `zext_interface_*`), and `wz_capi_pico_ext.dll` holds the doors of the additional features
   (`zext_e2e_*`, `zext_stream_supervisor_*`, the instance keys, the replay cache, the message
   catalog and payloads, and `zext_additional_interface`). The additional library needs the core
@@ -98,8 +106,8 @@ are built from the same sources and the same profile, and a program is written t
   library that did not make it; each library frees what it allocated (a refusal string a door of
   the additional library writes is the core's, dropped with `z_string_drop`; storage the program
   hands a door stays the program's); no object of a C runtime crosses between them; and
-  `zext_additional_interface` says which version of the extension interface the additional
-  library needs and whether the core answers it. The additional library is not loaded at all over
+  `zext_additional_interface` (declared in `include/zext_spi.h`, beside `include/zext.h`) says which
+  version of the extension interface the additional library needs and whether the core answers it. The additional library is not loaded at all over
   a core of another major version of the interface, whose `zext_interface_major_<n>` it does not
   find.
 
@@ -116,7 +124,7 @@ does not unwind, so a panic inside it ends the process.
 
 ## Running a program
 
-Put `wz_capi_pico.dll` beside the program's executable or on its `PATH`. The symbols of each
+Put `wz_capi_pico-1.dll` beside the program's executable or on its `PATH`. The symbols of each
 build (`.pdb`) are not in the package: they are kept with the build that made it, and a crash dump
 is read against them there. The one library imports the system's own DLLs and the Universal C
 runtime's API sets alone, which Windows carries since Windows 10, and no DLL of Visual Studio's
@@ -156,7 +164,7 @@ session that dials waits in `z_open` for the far end's answer, so a second sessi
 thread can never give it: two sessions that talk to each other are two processes, or two threads
 each stepping its own session. zenoh-pico's mutex, condition variable and task doors and the read
 and lease task doors are declared in the multi-threaded arm alone, and so are the library's own
-doors that step a session in place of the read task (`zext_session_step`, `zext_config_drive`),
+doors that step a session in place of the read task (`zext_session_step`, `zext_config_set_drive`),
 which this build does not have: here the program steps every session itself.
 <!-- arm: end -->
 
@@ -179,8 +187,8 @@ this build are listed in `RELEASE-NOTES.md` and `build-statement.json`. Its exte
 
 | Capability | Doors | What they do |
 |---|---|---|
-| app-transport | `zext_transport_*`, `zext_config_transport` | a network stack the program supplies, in place of the system's sockets |
-| config-document | `zext_config_document` | a configuration document handed to a config: the profile, policies and limits a session opens under, chosen at run time |
+| app-transport | `zext_transport_*`, `zext_config_set_transport` | a network stack the program supplies, in place of the system's sockets |
+| config-document | `zext_config_apply_document` | a configuration document handed to a config: the profile, policies and limits a session opens under, chosen at run time |
 | e2e-sender | `zext_e2e_sender_*` | end-to-end protection of a message: a frame built under a profile, a counter per stream |
 | e2e-receiver | `zext_e2e_receiver_*` | the receiving judge of protected frames: a verdict per frame, the payload always handed on |
 | e2e-sender-demux | options of `zext_e2e_receiver_new` | the judge kept one per sender, keyed by the frame's sender identity |
@@ -189,38 +197,47 @@ this build are listed in `RELEASE-NOTES.md` and `build-statement.json`. Its exte
 | message-catalog | `zext_message_catalog_*` | a deployment's messages declared once as JSON5, and the senders, receivers and supervision rows made from it |
 | message-payload | `zext_payload_schema_*`, `zext_message_payload_*` | a catalog message's payload set and read by field path under `.proto` files read at run time, its protobuf bytes encoded and decoded |
 | replay-cache | `zext_replay_publisher_*`, `zext_replay_subscriber_*` | what each publisher last sent, replayed to a subscriber that arrives later |
-| replay-cache | `zext_decl_watch_*` | the declarations a session's peers make and retract, told to the program |
-| shared-key-ids | `zext_config_key_ids`, `zext_config_key_wire_form_for` | key ids every node of a deployment shares, used with no declaration first |
-| switch-doors | `zext_link_set_from_slots`, `zext_declare_publisher_on_links`, `zext_declare_subscriber_on_links`, `zext_declare_queryable_on_links`, `zext_liveliness_declare_token_on_links`, `zext_liveliness_declare_subscriber_on_links`, `zext_declare_querier_on_links`, `zext_get_on_links`, `zext_put_on_links` | an entity, a get or a put limited to a set of the session's links, each the upstream call with one more argument, refused with `ZEXT_ERR_POLICY_OFF` until a config states `entity-link-restriction` on (`zext_config_policy`) |
-| keyexpr-on-links | `zext_declare_keyexpr_on_links`, `zext_keyexpr_link_set` | a key expression declared to the nodes behind a set of links only, and the set a declared key was told to, read back; with switch-doors |
+| replay-cache | `zext_declare_declaration_listener`, `zext_declaration_listener_*` | the declarations a session's peers make and retract, told to the program |
+| shared-key-ids | `zext_config_set_key_ids`, `zext_config_set_key_wire_form` | key ids every node of a deployment shares, used with no declaration first |
+| switch-doors | `zext_link_set_from_slots`; the `links` member of the options of `zext_declare_publisher`, `zext_declare_subscriber`, `zext_declare_queryable`, `zext_liveliness_declare_token`, `zext_liveliness_declare_subscriber`, `zext_declare_querier`, `zext_get` and `zext_put` | an entity, a get or a put limited to a set of the session's links, each the upstream call with its options struct as one more argument, refused with `ZEXT_ERR_POLICY_OFF` until a config states `entity-link-restriction` on (`zext_config_set_policy`) |
+| keyexpr-on-links | `zext_declare_keyexpr`, `zext_keyexpr_get_link_set` | a key expression declared to the nodes behind a set of links only, and the set a declared key was told to, read back; with switch-doors |
 | matching-links | `zext_publisher_get_matching_links`, `zext_querier_get_matching_links` | where a publisher's or a querier's key is matched and routed, link by link |
-| link-set-reads | `zext_publisher_link_set`, `zext_subscriber_link_set`, `zext_queryable_link_set`, `zext_querier_link_set`, `zext_liveliness_token_link_set` | the set each entity was declared on, read back; with switch-doors |
-| entity-link-table | `zext_config_entity_links` | a config's table of rows that gives an entity declared with no set the set of the first row whose key includes its key, lent by the program or stated by the config's document (`zext/entity-links`); with switch-doors |
-| publish-retry | `zext_put_with_retry`, `zext_delete_with_retry`, `zext_publisher_put_with_retry`, `zext_publisher_delete_with_retry` | a put or a delete, on a session or through a declared publisher, with a bounded retry for links that have no room, each the upstream call with one more argument; refused with `ZEXT_ERR_POLICY_OFF` until a config states `publisher-admission-retry` on (`zext_config_policy`), and with `ZEXT_ERR_UNSUPPORTED` on a link where the put is a chain of fragments longer than its queue |
-| key-set-closed | `zext_config_key_set` | the closed key set a program lays out for the sessions a config opens: a session whose `key-set` policy resolves `closed` takes a peer's message, a key a peer declares, a reply and a local declaration only as the set admits them, a declaration outside it refused with `ZEXT_ERR_KEY_OUTSIDE_SET` and one in a role the set does not declare with `ZEXT_ERR_KEY_ROLE_UNDECLARED` |
-| token-state | `zext_liveliness_token_state` | where a liveliness token stands with the peers of the links it may use: pending, opening, active or closed, and the links that hold it, named by the slots of a `zext_link_set_t` |
+| link-set-reads | `zext_publisher_get_link_set`, `zext_subscriber_get_link_set`, `zext_queryable_get_link_set`, `zext_querier_get_link_set`, `zext_liveliness_token_get_link_set` | the set each entity was declared on, read back; with switch-doors |
+| entity-link-table | `zext_config_set_entity_links` | a config's table of rows that gives an entity declared with no set the set of the first row whose key includes its key, lent by the program or stated by the config's document (`zext/entity-links`); with switch-doors |
+| publish-retry | the `retry` member of the options of `zext_put`, `zext_delete`, `zext_publisher_put` and `zext_publisher_delete` | a put or a delete, on a session or through a declared publisher, with a bounded retry for links that have no room; refused with `ZEXT_ERR_POLICY_OFF` until a config states `publisher-admission-retry` on (`zext_config_set_policy`), and with `ZEXT_ERR_UNSUPPORTED` on a link where the put is a chain of fragments longer than its queue |
+| key-set-closed | `zext_config_set_key_set` | the closed key set a program lays out for the sessions a config opens: a session whose `key-set` policy resolves `closed` takes a peer's message, a key a peer declares, a reply and a local declaration only as the set admits them, a declaration outside it refused with `ZEXT_ERR_KEY_OUTSIDE_SET` and one in a role the set does not declare with `ZEXT_ERR_KEY_ROLE_UNDECLARED` |
+| token-state | `zext_liveliness_token_get_state` | where a liveliness token stands with the peers of the links it may use: pending, opening, active or closed, and the links that hold it, named by the slots of a `zext_link_set_t` |
 | conformance-digest | `zext_conformance_digest` | the digest of this build's configuration, equal to `build-statement.json`'s `digest` |
-| config-policy | `zext_config_policy`, `zext_config_profile` | one policy, or the profile, of the sessions a config opens, stated from code |
-| device-requires | `zext_config_device_requires` | what an open of a config would ask of the operating system |
-| time-base | `zext_time_base_*`, `zext_config_time_base` | a time the program supplies in place of the system's clock, which the timers of a session opened from a config naming it run on, for a session run in a simulation |
-| (every build) | `zext_redeclare`, `zext_get_to_peer` | declarations re-sent; a get addressed to one node |
-| (multi-threaded arm) | `zext_session_step`, `zext_session_step_report` | one step of a session opened without its read task, made on the program's own cycle, and what it left: when the session is next due, the links up, what was not sent |
-| (multi-threaded arm) | `zext_config_drive` | a session the application drives: no read task, every call into the program's transport on the thread that opened it, an open that waits for nothing |
+| capability-query | `zext_capability_present` | whether this build has a capability, asked by its stable id (`ZEXT_CAP_*`, declared in every build) |
+| config-policy | `zext_config_set_policy`, `zext_config_set_profile` | one policy, or the profile, of the sessions a config opens, stated from code |
+| device-requires | `zext_config_get_device_requires` | what an open of a config would ask of the operating system |
+| time-base | `zext_time_base_*`, `zext_config_set_time_base` | a time the program supplies in place of the system's clock, which the timers of a session opened from a config naming it run on, for a session run in a simulation |
+| (every build) | `zext_session_redeclare` | declarations re-sent |
+| get-to-peer | the `destination` member of `zext_get`'s options | a get addressed to one node |
+| (every build) | `zext_version_info` | which library a program runs on: its ABI major and revision, the switches that decide its types' layout, and its engine, to compare with what the program was compiled against (`ZEXT_ABI_MAJOR`, `ZEXT_ABI_REVISION`, `ZEXT_LAYOUT`) |
+| (multi-threaded arm) | `zext_session_step` | one step of a session opened without its read task, made on the program's own cycle, and what it left: when the session is next due, the links up, what was not sent |
+| (multi-threaded arm) | `zext_config_set_drive` | a session the application drives: no read task, every call into the program's transport on the thread that opened it, an open that waits for nothing |
 
-Each door returns zenoh-pico's result codes, and two of the library's own outside their range:
-`ZEXT_ERR_POLICY_OFF` (-2), a call the build's policy does not allow, and
-`ZEXT_ERR_UNSUPPORTED` (-3), a call this engine or build does not do; `zext_session_step`
-answers `ZEXT_ERR_READ_TASK_RUNS` (-26) while the session's read task runs, and a session the
-application drives answers `ZEXT_ERR_APP_DRIVEN` (-27) to a start of the read task,
-`ZEXT_ERR_NOT_DRIVE_THREAD` (-28) to a step or a close off its drive thread and
-`ZEXT_ERR_STEP_REENTERED` (-29) to a step from inside a step or a transport call; `z_open` answers
-`ZEXT_ERR_NO_OWNED_ADDRESS` (-30) for a zid to derive from the node's own address with none
-stated (below); a declaration a closed key set refuses answers `ZEXT_ERR_KEY_OUTSIDE_SET` (-31)
-or `ZEXT_ERR_KEY_ROLE_UNDECLARED` (-32). A door that refuses a text
+A door whose options hold members of several capabilities (`zext_put`, `zext_delete`,
+`zext_publisher_put`, `zext_publisher_delete`, `zext_declare_publisher`, `zext_get`) is in a build
+with any one of them, and answers `ZEXT_ERR_UNSUPPORTED` for a member, set, of one this build
+does not have.
+
+Each door returns zenoh-pico's result codes, and the library's own, which lie outside their range
+and are each named in `zext/errors.h`: `ZEXT_ERR_POLICY_OFF` (-9), a call the build's policy does
+not allow, `ZEXT_ERR_UNSUPPORTED` (-10), a call this engine or build does not do, and
+`ZEXT_ERR_NOT_FOUND` (-11), a look-up that found nothing; `zext_session_step`
+answers `ZEXT_ERR_READ_TASK_RUNS` (-18) while the session's read task runs, and a session the
+application drives answers `ZEXT_ERR_APP_DRIVEN` (-19) to a start of the read task,
+`ZEXT_ERR_NOT_DRIVE_THREAD` (-20) to a step or a close off its drive thread and
+`ZEXT_ERR_STEP_REENTERED` (-21) to a step from inside a step or a transport call; `z_open` answers
+`ZEXT_ERR_NO_OWNED_ADDRESS` (-22) for a zid to derive from the node's own address with none
+stated (below); a declaration a closed key set refuses answers `ZEXT_ERR_KEY_OUTSIDE_SET` (-33)
+or `ZEXT_ERR_KEY_ROLE_UNDECLARED` (-34). A door that refuses a text
 it reads (a profile, a catalog) writes why into the `z_owned_string_t` it is handed, which the
 program drops. The message payload's doors answer a refused call with `ZEXT_ERR_PAYLOAD_PATH`
-(-20), `_TYPE` (-21), `_RANGE` (-22), `_ABSENT` (-23) or `_WIRE` (-24), and
-`zext_message_payload_refusal` gives the sentence of the last one.
+(-41), `_TYPE` (-42), `_RANGE` (-43), `_ABSENT` (-44) or `_WIRE` (-45), and write its sentence
+into the `z_owned_string_t *refusal` each takes last (NULL asks for none).
 
 ## Configuration
 
@@ -248,7 +265,7 @@ z_owned_session_t session;
 z_owned_config_t config;
 z_config_default(&config);
 zp_config_insert(z_config_loan_mut(&config), Z_CONFIG_CONNECT_KEY, "tcp/192.0.2.1:7447");
-z_result_t rc = zext_config_document(z_config_loan_mut(&config),
+z_result_t rc = zext_config_apply_document(z_config_loan_mut(&config),
     "{ zext: { profile: \"standard\", policies: { \"entity-timestamp-opt-in\": \"on\" } } }");
 if (rc != Z_OK) { /* refused: the config is as it was */ }
 z_open(&session, z_config_move(&config), NULL);
@@ -256,7 +273,7 @@ z_open(&session, z_config_move(&config), NULL);
 
 The document is the zenoh JSON5 document a zenoh-c program opens with; this library reads only
 its `zext` member, so one file configures both. A program reads the file and hands its text to
-`zext_config_document`; a second call replaces the first. The members of `zext`, whose every
+`zext_config_apply_document`; a second call replaces the first. The members of `zext`, whose every
 name and value `config\config.schema.json` lists:
 
 * `profile`: a named set of policy values the session starts from. `standard` states every
@@ -276,7 +293,7 @@ name and value `config\config.schema.json` lists:
   refused.
 * `transport`: what the links of the session open on, `"system"` (the system's sockets, as when
   nothing is stated) or `"application"`, the transport the program hands the config
-  (`zext_config_transport`); `z_open` refuses a config whose document states `"application"` and
+  (`zext_config_set_transport`); `z_open` refuses a config whose document states `"application"` and
   that was handed none, and a library without that door refuses the document.
 
 A dialling node of a fixed-keys deployment, in a library with the shared-key-ids and
@@ -284,23 +301,23 @@ config-document capabilities (the address and the keys are made up):
 
 ```c
 zp_config_insert(z_config_loan_mut(&config), Z_CONFIG_CONNECT_KEY, "tcp/192.0.2.1:7447");
-z_result_t rc = zext_config_document(z_config_loan_mut(&config),
+z_result_t rc = zext_config_apply_document(z_config_loan_mut(&config),
     "{ zext: { profile: \"fixed-keys\", \"owned-address\": \"192.0.2.7\","
     "  \"key-ids\": { dictionary: [ { id: 7, key: \"lab/rig/speed\" } ] } } }");
 ```
 
 A session's policies are composed lowest first: this build's defaults, the profile
-(`zext_config_profile`'s, else the document's), the document's `policies`, then each
-`zext_config_policy` statement. A config handed no document opens under this build's defaults.
+(`zext_config_set_profile`'s, else the document's), the document's `policies`, then each
+`zext_config_set_policy` statement. A config handed no document opens under this build's defaults.
 
 The door checks the document when it is handed, as the open will compose it, and answers
-`_Z_ERR_CONFIG_INVALID_VALUE` (-89), leaving the config with what it held before, for: text
+`ZEXT_ERR_CONFIG_INVALID_VALUE` (-89), leaving the config with what it held before, for: text
 that is no JSON5 object; a `zext` member that is not an object, that names a member other than
 these four, or that names one twice; a profile, a policy, a value or a limit this build does
 not have; a value of a policy that this build's domain leaves out; a policy or a limit only the
 build decides; a limit of a runtime rather than of a session; a limit's value that is neither a
 whole number nor `"unbounded"`; a refused part of `key-ids`. A NULL config or text answers
-`_Z_ERR_NULL`. The code is the whole answer: the door names no reason. `examples\profiles.c`
+`ZEXT_ERR_NULL`. The code is the whole answer: the door names no reason. `examples\profiles.c`
 hands it four refused documents and checks that each leaves the config as it was.
 
 ## Examples
@@ -316,7 +333,7 @@ a line of its output, and the package's test holds its run to them. Every exampl
 
 | File | What it shows |
 |---|---|
-| `profiles.c` | publication, subscription and a query under the build's defaults, then under two profiles chosen when the sessions open (`zext_config_document`), and the documents the library refuses |
+| `profiles.c` | publication, subscription and a query under the build's defaults, then under two profiles chosen when the sessions open (`zext_config_apply_document`), and the documents the library refuses |
 | `transports.c` | tcp, udp and a multicast group over the system's sockets; the group is joined only when `WZ_EXAMPLE_GROUP_IFACE` names an interface in `#iface=` form (on Windows, an adapter's interface GUID) |
 | `own_transport.c` | the same three over a network stack of the program's own, registered with `zext_transport_*`: the guide to plugging in a TCP/IP stack that is not the system's, with partial sends, would-blocks, an asynchronous connect and a refused one |
 | `pico_app_transport.c` | the same three over a transport the program supplies, with partial sends and would-blocks injected |
@@ -345,7 +362,7 @@ then run `pico_coop_single_thread listen <port>` and, beside it, `pico_coop_sing
 ## Checking the package
 
 `manifest.json` lists every other file with its size and SHA-256. In PowerShell,
-`Get-FileHash -Algorithm SHA256 release\bin\wz_capi_pico.dll` prints the hash to compare. The
+`Get-FileHash -Algorithm SHA256 release\bin\wz_capi_pico-1.dll` prints the hash to compare. The
 packaging script's `--verify` checks every file of an extracted package at once, and reports a
 file that differs, one that is missing and one the manifest does not list.
 
