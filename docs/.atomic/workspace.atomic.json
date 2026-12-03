@@ -12158,6 +12158,74 @@
         "Linux package SONAME at its first link.",
         "Layer S stability and allocation_faults lanes: control run due."
       ]
+    },
+    "Round 4874": {
+      "decision_summary": "The capture analyzer steps a live handle about 20,000 rows a second, and its cost per step grew with the number of flows and sessions rather than with the new rows: every row-facts call wrote every flow object with its whole head (all of `ended_chains`, `context`, network, tcp, ...), and every session-table call wrote every session. Three additions on the live handle, all opt-in, the existing doors unchanged byte for byte:\n\n1. `wz_dissect_live_row_facts_since_flagged` with `WZ_DISSECT_ROW_FACTS_CHANGED_HEADS`: a flow whose head is the one this door last handed the consumer is written as its `list_id`, `\"head_unchanged\":true` and its new rows. The heads held are the ones the consumer was GIVEN: a document left untaken, a failed call, another declaration text, a cursor below the last ceiling, a stopped call or a move to the next container lets them go. Flags 0 is the old door, which is now a thin call of the shared body. Measured in release, two new rows a step: 512 flows 1,317,042 B / 5.27 ms per call without the flag, 34,442 B / 2.93 ms with it; 64 flows 166,561 B / 1.76 ms against 10,309 B / 1.51 ms.\n2. A flow's identity across documents is its `list_id`; the order rule (first sight, survivors keep their order when a ceiling drops flows, new flows at the end) is written into the header. A replaced list whose counter had caught up with the old one is now told apart by its birth stamp.\n3. `wz_dissect_live_session_table_since(handle, after_seq, out)`: the rows moved after a cursor, each with `row_id` and `change_seq`, the rows a ceiling or a released container took under `gone`, and the new cursor; cursor 0 writes the full door's rows in its order.\n\nRevisions: fields 97, row_facts 37, session_table 18, ABI 69. A failed row-facts call now also drops the document the handle held, as the door's documentation always said.",
+      "changes_bullets": [
+        "wz-capture: changed-heads walk (`Heads`, per-flow revision and birth stamps), session table since writer with change sequence and `gone`; fields 97, row_facts 37, session_table 18.",
+        "wz-capi-dissect: `wz_dissect_live_row_facts_since_flagged`, `wz_dissect_live_session_table_since`, ABI 69; header and C consumer follow; a failed row-facts call drops the held document.",
+        "wz-fuzz live target, capi_abi_pin and analysis_surface_parity list the new doors."
+      ],
+      "verification_bullets": [
+        "wz-capture tests and clippy with `dissect`; wz-capi-dissect tests (298 lib, 4 memory gate) and clippy; wz-fuzz bins check.",
+        "Layer C1bo (C consumer against the header, release ABI pin) pass; Layer C1cap pass.",
+        "doc_revision_consumer_pin, capi_unknown_value_policy, analysis_surface_parity: pass."
+      ],
+      "impact_refs": [
+        "watching-zenoh/what-it-does"
+      ],
+      "carry_forward_bullets": [
+        "The heads map and the session-table memory are not counted in the handle's `memory` document, so its figures stay a floor.",
+        "A decryption pass or a reopened list restamps every flow, so the next flagged call writes every head (correct, not minimal)."
+      ]
+    },
+    "Round 4875": {
+      "decision_summary": "Round 4874 landed the live-handle doors for unchanged flow heads and moved session rows, and with them five removal sites in wz-capture that discard_site_lint had not seen: the flow table's revision stamps leaving with their row, the session-table since-memory moving its held rows and letting go of gone rows a consumer was told of, and two test consumers applying a since document. None drops evidence read from a capture; each is now registered in the lint's ALLOWED list with the reason it owes nothing. The other static-gate reds measured on the same main belong to other landings and are repaid in another lane.",
+      "changes_bullets": [
+        "scripts/lib/discard_site_lint.py: five ALLOWED entries for the round-4874 sites, each with its reason."
+      ],
+      "verification_bullets": [
+        "discard_site_lint: OK (150 sites, 111 registered); its selftest passes."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 4876": {
+      "decision_summary": "Behaviour capabilities become session policies: a build carries a capability's code (the session core's `carries-<capability>`), and the session turns it on or off by its policy, so one release library serves both upstream presets without a rebuild. The pico ABI runs each such policy off by default, as zenoh-pico behaves; zenoh, zenoh-c and the MCU builds keep their behaviour. The declaration in `deploy/wz-config.toml` is the one source: the generator emits each carried policy's domain and its stated domain, and the session core reads them only from `policy_generated.rs`.\n\nTwenty-four capabilities move: own-subscriber and own-queryable delivery, multicast declarations, the advanced sources' periodic jobs and grammars, the scout group socket and datagram verdicts, the Hello chain read-past, the transmit probe, fragment credit, held-conduit wait and stream owing, the dial's in-flight hold and address reader, the Interest future and answer, query replies held for their Final, the group's send hold, link admission, the handshake's regions and the extension body rules.\n\nA step of the cooperative engine that moves its links reads the clock once and measures what it does by that reading, as its contract says; two round-form tests read the behaviour the merges made.",
+      "changes_bullets": [
+        "wz-session-core: carried behaviour policies, their domains generated.",
+        "wz-capi-coop, wz-runtime-coop, wz-session-mcu: gates read the policy.",
+        "wz-capi-pico: each carried policy off by default, as zenoh-pico.",
+        "wz-capi-coop: a step that moves the links reads the clock once.",
+        "wz-runtime-coop: link tests read the sockets as they lie now.",
+        "scripts/lib/wz_config.py: stated domain per carried policy.",
+        "nondefault-tests-gate: one leg holds every carried policy.",
+        "Generated config, Kconfig, schema and statement vectors.",
+        "Merge of origin/main at 62f0c70d7a."
+      ],
+      "verification_bullets": [
+        "wz_config --check current; selftest 605/605.",
+        "nondefault legs, citation, ABI, drop-in, pinned lint: PASS.",
+        "ledger, census, prose-name, layer, capi library build: PASS.",
+        "changed gate selftests: 0 failed.",
+        "session-core lib 2143 passed; capi-pico lib 726; capi-coop 427.",
+        "runtime-coop lib 444 with unicast accept; clippy of each crate.",
+        "capi-coop round form: the clock test passes; one get test red."
+      ],
+      "impact_refs": [
+        "watching-zenoh/what-it-does",
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "capi-coop: a refused get leg excludes its link only in the plan form; one rule for every form is lane coop-cap-1203.",
+        "Behaviour policies left: MaxLinks under link admission, ext-body-rules, outbound-key-canon, the tokio remainder, the MCU 0 B check and the release doors ratchet.",
+        "zext final form (R0): lanes W3-a, W3-b and W3-c integrate on zext-w3-1203, then revision 11 and one ABI re-baseline.",
+        "Release proof on the landed SHA on pc3-win: 4 packages, 1800 s stability, 152 mock cells, value switch sizes."
+      ]
     }
   },
   "inventory_entries": {
