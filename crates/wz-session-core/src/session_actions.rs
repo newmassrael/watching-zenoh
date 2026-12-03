@@ -9647,25 +9647,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         parsed
     }
 
-    /// [`Self::handle_inbound_consuming`] that writes the frame into `out` and returns how many
-    /// bytes it occupied: the session's receive keeps the frame (712 bytes on the fixed profile)
-    /// in one slot of its own frame, and each step that reads it is lent that slot. Returned by
-    /// value instead, the frame is a copy in every frame it passes through, and the handshake's
-    /// parse is the deepest path of the fixed-memory client's stack.
-    ///
-    /// `out` is whatever it was when this returns `Err`; the handler records nothing then.
-    /// The message is stamped as received as `receipt` says ([`Receipt`]).
-    pub fn handle_inbound_consuming_into<X: Receipt>(
-        &self,
-        bytes: &[u8],
-        out: &mut InboundFrame,
-        receipt: X,
-    ) -> Result<usize, InboundParseError> {
-        let used = crate::inbound::parse_inbound_consuming_into(self.chain_rules(), bytes, out)?;
-        self.observe_inbound(out, receipt);
-        Ok(used)
-    }
-
     /// [`Self::observe_control`] for a decoded message. It reads the frame where it lies: an
     /// `InboundFrame` is 712 bytes on the fixed profile, and a by-value pass (a parameter, a
     /// destructuring, a returned tuple) is one more such slot in the frame of the dispatch that
