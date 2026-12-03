@@ -5,7 +5,7 @@
 //!
 //! [`PosixTcpSocket`] is the socket `wz_runtime_coop::stream_link` is written against
 //! ([`StreamSocket`]), and [`PosixTcpDial`] the dial a stack opens it with ([`StreamDial`]); the
-//! session's link over it is that module's `StreamDriver`. [`PosixTcpListener`] is the other
+//! session's link over it is that module's `StreamFlow`. [`PosixTcpListener`] is the other
 //! direction ([`StreamListen`]): the port a node accepts connections on, yielding the same
 //! socket. Nothing here allocates: the socket is a file descriptor and its two ends.
 //!
@@ -824,13 +824,13 @@ mod tests {
             use std::time::{Duration, Instant};
             use wz_runtime_coop::link_storage::TxRegion;
             use wz_runtime_coop::session_drive::{LinkWait, LinkWaits, SessionDatagramLink};
-            use wz_runtime_coop::stream_link::StreamDriver;
+            use wz_runtime_coop::stream_link::StreamFlow;
             use wz_session_core::link::{BoxedLinkDriver, LinkSendOutcome};
             use wz_session_core::reliability::Reliability;
 
             let (near, mut far) = pair();
             let link =
-                StreamDriver::with_buffers(near, 4096, TxRegion::heap(2, 2048)).waited_by_owner();
+                StreamFlow::with_buffers(near, 4096, TxRegion::heap(2, 2048)).waited_by_owner();
             let on = link.input_wait().expect("the owner's wait");
             let waits = crate::net::PosixWaits;
 

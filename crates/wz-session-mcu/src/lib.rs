@@ -113,6 +113,7 @@ pub(crate) fn lend_frame(
         })
         .collect();
     wz_session_core::driver_loop::lend_batch(
+        wz_session_core::ext_admit::ChainRules::BUILD,
         &batch,
         true,
         0,

@@ -10,7 +10,7 @@
 //! of the open's persistence past one (`CoopConfig::persistence`) and of a port held elsewhere
 //! run over the host's loopback, whose refused connect and held port are the host's own.
 
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 
 use super::sim::{each_seed, Sim, STAND_IN_AT};
 use super::{config, open_with, open_with_result, CatchAll, Router, LOOPBACK};
@@ -115,7 +115,7 @@ fn an_endpoint_that_refuses_its_dial_is_passed_over_and_the_open_goes_on() {
     let refused = refused_port();
     let router = Router::start(CatchAll::None);
     let engine = open_with(CoopConfig {
-        endpoints: vec![format!("tcp/127.0.0.1:{refused}"), router.endpoint()],
+        endpoints: vec![format!("tcp/127.0.0.1:{}", refused.port), router.endpoint()],
         dial_set: DialSet::Every,
         whatami: WhatAmI::Peer,
         ..config(&router)
@@ -123,12 +123,45 @@ fn an_endpoint_that_refuses_its_dial_is_passed_over_and_the_open_goes_on() {
     assert_eq!(engine.faces_up(), 1);
 }
 
-/// A loopback port nothing listens on: a TCP dial to it is refused by the host at once.
-fn refused_port() -> u16 {
-    std::net::TcpListener::bind(SocketAddr::from((LOOPBACK, 0)))
-        .and_then(|taken| taken.local_addr())
-        .expect("a free loopback port")
-        .port()
+/// A loopback port nothing listens on while it is held: a TCP dial to it is refused by the host at
+/// once. The number is the near end of a connection the guard holds open, the listener it was made
+/// to let go, so the host answers a dial of it with a reset and hands it to no `bind(:0)`. A number
+/// bound and let go would be the next `bind(:0)`'s, the engine's own listener among them, and the
+/// dial meant to be refused would be answered.
+struct RefusedPort {
+    /// The near end, whose number is the port.
+    _near: TcpStream,
+    /// The far end, held so the connection stays open.
+    _far: TcpStream,
+    port: u16,
+}
+
+/// A port that refuses a dial for as long as the guard is held ([`RefusedPort`]).
+fn refused_port() -> RefusedPort {
+    let listener = TcpListener::bind(SocketAddr::from((LOOPBACK, 0))).expect("a loopback listener");
+    let near = TcpStream::connect(listener.local_addr().expect("the listener's address"))
+        .expect("a connection to hold");
+    let (far, _) = listener
+        .accept()
+        .expect("the far end of the held connection");
+    let port = near.local_addr().expect("the held end's address").port();
+    RefusedPort {
+        _near: near,
+        _far: far,
+        port,
+    }
+}
+
+/// A TCP listener on a port below the ports the host gives a bind of port 0, and its number, handed
+/// once in the process as a router stand-in's is: a test that lets it go for a session to listen on
+/// has no socket another test binds on port 0 given the number in between.
+fn held_below_ephemeral() -> (TcpListener, u16) {
+    loop {
+        let port = super::router_port();
+        if let Ok(held) = TcpListener::bind(SocketAddr::from((LOOPBACK, port))) {
+            return (held, port);
+        }
+    }
 }
 
 /// A peer that listens and dials `endpoint`, under `persistence`.
@@ -153,7 +186,8 @@ fn listening_peer(router: &Router, endpoint: String, persistence: OpenPersistenc
 #[test]
 fn a_listening_peer_whose_endpoints_all_refuse_opens_unless_told_to_fail() {
     let router = Router::start(CatchAll::None);
-    let refused = format!("tcp/127.0.0.1:{}", refused_port());
+    let held = refused_port();
+    let refused = format!("tcp/127.0.0.1:{}", held.port);
     let engine = open_with(listening_peer(
         &router,
         refused.clone(),
@@ -195,7 +229,7 @@ fn a_required_endpoint_dialled_beside_the_dial_role_that_refuses_fails_the_open(
     let refused = refused_port();
     assert_eq!(
         open_with_result(CoopConfig {
-            endpoints: vec![format!("tcp/127.0.0.1:{refused}"), router.endpoint()],
+            endpoints: vec![format!("tcp/127.0.0.1:{}", refused.port), router.endpoint()],
             dial_set: DialSet::Every,
             persistence: OpenPersistence {
                 connect_required: true,
@@ -258,9 +292,7 @@ fn an_endpoint_dialled_beside_is_dialled_again_while_the_retry_lasts() {
 /// stand-in answers one session.
 #[test]
 fn a_port_held_elsewhere_is_listened_on_again_while_the_retry_lasts() {
-    let held =
-        std::net::TcpListener::bind(SocketAddr::from((LOOPBACK, 0))).expect("a free loopback port");
-    let port = held.local_addr().expect("its address").port();
+    let (held, port) = held_below_ephemeral();
     let config = |router: &Router, listen, listen_required| CoopConfig {
         listen: vec![format!("tcp/127.0.0.1:{port}")],
         persistence: OpenPersistence {

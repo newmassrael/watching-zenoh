@@ -22,10 +22,11 @@
 use std::ffi::{CStr, CString};
 use std::io::{Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use libfuzzer_sys::fuzz_target;
-use wz_capi_pico::link_facts::{zext_session_links, zext_session_links_t};
+use wz_capi_pico::link_facts::{zext_session_get_links, zext_session_links_t};
 use wz_capi_pico::{
     z_close, z_config_default, z_config_loan_mut, z_config_move, z_open, z_owned_config_t,
     z_owned_session_t, z_session_drop, z_session_loan, z_session_loan_mut, z_session_move,
@@ -43,10 +44,31 @@ const PRIVATE_KEY: &CStr = c"LS0tLS1CRUdJTiBQUklWQVRFIEtFWS0tLS0tCk1JR0hBZ0VBTUJ
 /// How long the far end waits for what it reads, and a connection for its end.
 const PATIENCE: Duration = Duration::from_secs(2);
 
-/// A free loopback port: bound, read and let go, which the session then binds.
-fn free_port() -> u16 {
-    let probe = TcpListener::bind(("127.0.0.1", 0)).expect("a loopback port");
-    probe.local_addr().expect("its address").port()
+/// How many numbers the listener is offered before the harness gives up on the host.
+const LISTEN_ATTEMPTS: u32 = 64;
+
+/// The draws of [`unautoselected_port`] made in this process.
+static DRAWS: AtomicU32 = AtomicU32::new(0);
+
+/// The first number the host's kernel hands a `bind(:0)`: Linux states its range in
+/// `/proc/sys/net/ipv4/ip_local_port_range`, and the other kernels take the IANA dynamic range.
+fn autoselect_first() -> u16 {
+    std::fs::read_to_string("/proc/sys/net/ipv4/ip_local_port_range")
+        .ok()
+        .and_then(|range| range.split_whitespace().next()?.parse().ok())
+        .unwrap_or(49_152)
+}
+
+/// A number for the listener the kernel never hands a `bind(:0)` (above the privileged numbers and
+/// below [`autoselect_first`]), drawn afresh each call. Nothing binds it here: a number bound and
+/// let go is the next `bind(:0)`'s if the kernel picks from there, so the listener's own bind is
+/// the claim, and one something else holds fails it and is drawn again ([`listener`]).
+fn unautoselected_port() -> u16 {
+    let first = 1_024u32;
+    let last = u32::from(autoselect_first()).saturating_sub(1).max(first);
+    let draw = DRAWS.fetch_add(1, Ordering::Relaxed);
+    let mixed = draw.wrapping_mul(2_654_435_761) ^ std::process::id().wrapping_mul(40_503);
+    u16::try_from(first + mixed % (last - first + 1)).expect("a number below the autoselect range")
 }
 
 /// Insert `value` under `key` into `config`.
@@ -61,11 +83,28 @@ unsafe fn insert(config: &mut z_owned_config_t, key: u8, value: &CStr) {
     );
 }
 
-/// A session that listens with the target's identity on a free loopback port, and the port.
+/// A session that listens with the target's identity on a loopback port no `bind(:0)` is handed,
+/// and the port: each number drawn is offered to the session's own bind, and one it cannot listen
+/// on is drawn again.
 fn listener() -> (z_owned_session_t, u16) {
-    let port = free_port();
+    for _ in 0..LISTEN_ATTEMPTS {
+        let port = unautoselected_port();
+        if let Some(session) = listening_on(port) {
+            return (session, port);
+        }
+    }
+    panic!(
+        "the listener opened on none of {LISTEN_ATTEMPTS} numbers below the kernel's autoselect \
+         range: the harness is wrong"
+    );
+}
+
+/// A session that listens with the target's identity on `port` of the loopback; `None` where it
+/// does not open, its session let go.
+fn listening_on(port: u16) -> Option<z_owned_session_t> {
     let endpoint = CString::new(format!("tls/127.0.0.1:{port}")).expect("no NUL");
-    // SAFETY: a fresh config and session, which the caller closes and drops.
+    // SAFETY: a fresh config and session; one that opened the caller closes and drops, one that
+    // did not is dropped here.
     unsafe {
         let mut config: z_owned_config_t = core::mem::zeroed();
         assert_eq!(z_config_default(&mut config), Z_OK);
@@ -81,12 +120,11 @@ fn listener() -> (z_owned_session_t, u16) {
             PRIVATE_KEY,
         );
         let mut session: z_owned_session_t = core::mem::zeroed();
-        let rc = z_open(&mut session, z_config_move(&mut config), core::ptr::null());
-        assert_eq!(
-            rc, Z_OK,
-            "the listener opens on {endpoint:?}: the harness is wrong"
-        );
-        (session, port)
+        if z_open(&mut session, z_config_move(&mut config), core::ptr::null()) == Z_OK {
+            return Some(session);
+        }
+        z_session_drop(z_session_move(&mut session));
+        None
     }
 }
 
@@ -119,6 +157,7 @@ fn client(bytes: &[u8]) {
     send_and_drain(stream, bytes);
     let mut links = zext_session_links_t {
         struct_size: core::mem::size_of::<zext_session_links_t>(),
+        reserved_size: [0; 8 - core::mem::size_of::<usize>()],
         dialled: usize::MAX,
         accepted: usize::MAX,
         dialled_synced: usize::MAX,
@@ -126,7 +165,7 @@ fn client(bytes: &[u8]) {
         lost_frames: u64::MAX,
     };
     // SAFETY: the listening session is live until it is dropped below; `links` is writable.
-    let rc = unsafe { zext_session_links(z_session_loan(&session), &mut links) };
+    let rc = unsafe { zext_session_get_links(z_session_loan(&session), &mut links) };
     // SAFETY: the session this input opened, closed and dropped once.
     unsafe {
         z_close(z_session_loan_mut(&mut session), core::ptr::null());

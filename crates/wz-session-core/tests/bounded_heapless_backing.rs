@@ -94,7 +94,7 @@ struct NoopQuerySink;
 impl wz_session_core::query_sink::QuerySink for NoopQuerySink {
     fn handle(
         &mut self,
-        _query: &dyn wz_session_core::query_sink::QueryView,
+        _query: &wz_session_core::query_sink::QueryRef<'_>,
         _out: &mut dyn wz_session_core::query_sink::ReplyOut,
     ) {
     }

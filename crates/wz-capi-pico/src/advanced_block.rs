@@ -39,7 +39,7 @@ use wz_ext_pubsub::advanced_publisher::{
 use wz_node_time::node_clock::NodeHlc;
 use wz_session_core::link_restriction::LinkRestriction;
 use wz_session_core::publish_options::{PublishError, PublishOptions};
-use wz_session_core::query_sink::{QueryView, ReplyOut};
+use wz_session_core::query_sink::{QueryRef, ReplyOut};
 use wz_session_core::reliability::Reliability;
 use wz_session_core::sample::{EncodingRef, SampleKind, SourceInfo, TimestampHint};
 
@@ -57,8 +57,7 @@ use crate::query::PlainQueryable;
 #[cfg(not(feature = "engine-tokio"))]
 use crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
 use crate::result::{
-    ZResult, Z_EINVAL, Z_ERR_FAILED_TO_SPAWN_TASK, Z_ERR_GENERIC, Z_ERR_INVALID,
-    Z_ERR_TRANSPORT_TX_FAILED, Z_OK,
+    ZResult, Z_EINVAL, Z_ERR_FAILED_TO_SPAWN_TASK, Z_ERR_GENERIC, Z_ERR_TRANSPORT_TX_FAILED, Z_OK,
 };
 use crate::session::EngineHold;
 use crate::write_filter::PicoSession;
@@ -712,10 +711,10 @@ unsafe fn declare_cache_queryable(
 /// The sink of a cache's queryable over the heap, answering each query by `answer`.
 #[cfg(feature = "engine-tokio")]
 fn cache_sink(
-    answer: impl Fn(&dyn QueryView, &mut dyn ReplyOut) + Send + Sync + 'static,
+    answer: impl Fn(&QueryRef<'_>, &mut dyn ReplyOut) + Send + Sync + 'static,
 ) -> QueryableSink {
     QueryableSink::shared(
-        move |query: &dyn QueryView, out: &mut dyn ReplyOut, _face: &dyn QueryHolder| {
+        move |query: &QueryRef<'_>, out: &mut dyn ReplyOut, _face: &dyn QueryHolder| {
             answer(query, out)
         },
     )
@@ -731,7 +730,7 @@ fn cache_sink(
 #[cfg(not(feature = "engine-tokio"))]
 unsafe fn answer_cache(
     context: *mut c_void,
-    view: &dyn QueryView,
+    view: &QueryRef<'_>,
     out: &mut dyn ReplyOut,
     _holder: &dyn wz_capi_port::QueryHolder,
 ) {
@@ -760,7 +759,7 @@ unsafe fn answer_cache(
 #[cfg(not(feature = "engine-tokio"))]
 unsafe fn answer_cache_with<F: wz_ext_pubsub::advanced_cache::TimeFilter>(
     place: *mut AdvPubState,
-    view: &dyn QueryView,
+    view: &QueryRef<'_>,
     out: &mut dyn ReplyOut,
     filter: &F,
 ) {
@@ -814,7 +813,7 @@ unsafe fn let_go_cache_answer(context: *mut c_void) {
 
 impl Block {
     /// Begin an advanced publisher on `keyexpr`: what can be refused without a declaration is
-    /// refused first (an `@adv` key no peer could take, `Z_ERR_INVALID`; a ring with no room for a
+    /// refused first (an `@adv` key no peer could take, `Z_EINVAL`; a ring with no room for a
     /// cache, `Z_ERR_SYSTEM_OUT_OF_MEMORY`; lent bytes that hold no record, `Z_EINVAL`), then its
     /// plain publisher is declared with `declared` (`Z_ERR_GENERIC` refused). The bytes `storage`
     /// lends the cache are given back on every refusal, after the cache let them go. Answers the publisher, the block with nothing declared beside it,
@@ -851,7 +850,7 @@ impl Block {
         // A key longer than a session stores is one no session would declare.
         let widest = adv_keyexpr.finish().map_err(|_| Z_ERR_GENERIC)?;
         wz_session_core::keyexpr_canon::check_outbound_keyexpr_pico_safe(widest)
-            .map_err(|_| Z_ERR_INVALID)?;
+            .map_err(|_| Z_EINVAL)?;
         let cache = match options.cache {
             Some(config) => Some(cache_of(session.engine, config, storage)?),
             // Lent bytes and no cache to lend them to: the declaration's own refusal.
@@ -1844,7 +1843,7 @@ mod engine_tests {
     /// What a test storage's release counted.
     struct Released(core::sync::atomic::AtomicUsize);
 
-    unsafe extern "C" fn count_release(context: *mut c_void, _bytes: *mut c_void) {
+    unsafe extern "C" fn count_release(_bytes: *mut c_void, context: *mut c_void) {
         // SAFETY: the tests hand a live `Released`.
         unsafe {
             (*context.cast::<Released>())
@@ -1857,15 +1856,17 @@ mod engine_tests {
     /// `released`.
     fn lent(words: &mut [u64], overflow: u8, released: &Released) -> HistoryStorage {
         let storage = crate::history_storage::zext_history_storage_t {
-            struct_size: core::mem::size_of::<crate::history_storage::zext_history_storage_t>(),
             bytes: words.as_mut_ptr().cast(),
             len: words.len() * 8,
             release: Some(count_release),
             release_context: core::ptr::from_ref(released).cast_mut().cast(),
             overflow,
+            reserved: [0; 7],
         };
-        // SAFETY: the struct and its bytes are live, and the bytes outlive the publisher.
-        unsafe { crate::history_storage::take(&storage) }.expect("storage the door takes")
+        // SAFETY: the bundle and its bytes are live, and the bytes outlive the publisher.
+        unsafe { crate::history_storage::take(&storage) }
+            .expect("storage the door takes")
+            .expect("bytes lent")
     }
 
     /// A publisher whose cache lies in lent bytes that refuse a new sample keeps its depth and
@@ -1974,7 +1975,7 @@ mod engine_tests {
     /// Turned red by a put that proposes from the node clock with a history clock set.
     #[test]
     fn a_history_clock_stamps_the_sessions_samples_under_trusted_only() {
-        unsafe extern "C" fn at_ten(_: *mut c_void, secs: *mut u64, nanos: *mut u32) -> i8 {
+        unsafe extern "C" fn at_ten(secs: *mut u64, nanos: *mut u32, _: *mut c_void) -> i8 {
             // SAFETY: the library hands writable places.
             unsafe {
                 *secs = 10;

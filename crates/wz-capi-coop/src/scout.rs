@@ -122,7 +122,7 @@ fn window_hellos<S: MulticastSocket + ReadableAmong, C: ClockSource>(
     };
     // The table reads each Hello's chain, and the window each datagram it does not take, as the
     // session's policies ask.
-    table.read_chains_by(ask.chains);
+    table.read_chains_by(ask.chains, ask.chain_rules);
     let mut window = ScoutWindow::new(params);
     window.read_verdicts(ask.rx_verdicts);
     window.run(&mut HostIo { members, clock }, table, buffer);

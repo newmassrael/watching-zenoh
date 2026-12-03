@@ -8363,7 +8363,9 @@ mod tests {
     // R3042 -- the doubles the acknowledgement tests read through live in
     // `extshm::test_support`, shared with the reply registry's tests.
     #[cfg(all(feature = "transport-shm", feature = "pubsub-put"))]
-    use crate::extshm::test_support::{AlwaysResolves, CountingResolver, RecordingHandoff};
+    use crate::extshm::test_support::{
+        publication::AlwaysResolves, CountingResolver, RecordingHandoff,
+    };
 
     /// A negotiated registry with a recording handoff, a subscriber, and the
     /// recorded bands to read.
@@ -8594,9 +8596,11 @@ mod tests {
             })
             .expect("no quota is stated on this table");
         registry.set_shm_negotiated(true);
-        registry.set_shm_resolver(Box::new(crate::extshm::test_support::LendsEach(
-            std::sync::Mutex::new([first.clone(), second.clone()].into()),
-        )));
+        registry.set_shm_resolver(Box::new(
+            crate::extshm::test_support::publication::LendsEach(std::sync::Mutex::new(
+                [first.clone(), second.clone()].into(),
+            )),
+        ));
 
         registry.dispatch(
             &NetworkMessage::Push(Box::new(shm_push_of_two_buffers())),

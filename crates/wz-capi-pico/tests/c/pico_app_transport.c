@@ -378,7 +378,7 @@ static int open_over(z_owned_session_t *session, uint8_t key, const char *locato
     z_owned_config_t config;
     z_config_default(&config);
     zp_config_insert(z_config_loan_mut(&config), key, locator);
-    CHECK(zext_config_transport(z_config_loan_mut(&config), loan_of(side)) == Z_OK, "zext_config_transport");
+    CHECK(zext_config_set_transport(z_config_loan_mut(&config), loan_of(side)) == Z_OK, "zext_config_set_transport");
     int rc = z_open(session, z_config_move(&config), NULL);
     CHECK(rc == Z_OK, "%s did not open over the program's transport (rc %d)", locator, rc);
     return rc == Z_OK;

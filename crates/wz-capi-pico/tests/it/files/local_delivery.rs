@@ -70,7 +70,7 @@ unsafe fn open_alone() -> z_owned_session_t {
     #[cfg(feature = "config-policy")]
     for policy in [c"local-subscriber", c"local-queryable"] {
         assert_eq!(
-            wz_capi_pico::config_policy::zext_config_policy(
+            wz_capi_pico::config_policy::zext_config_set_policy(
                 z_config_loan_mut(&mut cfg),
                 policy.as_ptr(),
                 c"on".as_ptr()

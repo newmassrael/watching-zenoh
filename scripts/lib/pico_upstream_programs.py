@@ -887,7 +887,7 @@ class ScriptCase:
 
     `kind` is how it plays: `alone` (its one program to its end), `pair` (the first program, a pause
     of `delay_s`, the second; then the one `waits_for` names to its end, a pause of `after_s`, and
-    the other stopped as `stop` says: `sigint`, `q` written to its standard input, or `none`, waited
+    the other stopped as `stopped_as` says: `sigint`, `q` written to its standard input, or `none`, waited
     for to end by itself), or `restore` (the link and router faults of `connection_restore.py`, the
     test function `test` with its `timeout_s`). `quotes` are texts that must occur in a file of
     zenoh-pico's tree (path, text): the command lines and the CI arguments the case copies, so a case
@@ -908,7 +908,7 @@ class ScriptCase:
     delay_s: float = 0.0
     waits_for: str | None = None
     after_s: float = 0.0
-    stop: str = "sigint"
+    stopped_as: str = "sigint"
     test: str | None = None
     timeout_s: float = 0.0
     tool: tuple[str, ...] = ()
@@ -988,7 +988,7 @@ def single_thread_cases() -> list[ScriptCase]:
                        (t("z_sub_expected_output"),)),
             ScriptProc("pub", ex("z_pub_st"), ("-n", "10"), t("z_pub_expected_status"),
                        (t("z_pub_expected_output"),))),
-            router=SCOUTED, own_network=SCOUTING_OWN_NETWORK, delay_s=2.0, waits_for="pub", stop="none",
+            router=SCOUTED, own_network=SCOUTING_OWN_NETWORK, delay_s=2.0, waits_for="pub", stopped_as="none",
             quotes=((SINGLE_THREAD, '/z_sub_st -n 10"'), (SINGLE_THREAD, '/z_pub_st -n 10"'),
                     (PICO_CI, "Z_FEATURE_MULTI_THREAD: 0"), (PICO_CI, "python3 ./build/tests/single_thread.py")),
             arms=(False,)),
@@ -1203,7 +1203,7 @@ VALGRIND = ("valgrind", "--leak-check=full")
 def memory_leak_cases() -> list[ScriptCase]:
     """Each call of the script's main, under valgrind. The script ignores SIGINT before it starts
     anything, and its programs inherit that, so the SIGINT it sends ends nothing: each program is
-    waited for to end by itself (`stop` `none`), and only its leak report is read.
+    waited for to end by itself (`stopped_as` `none`), and only its leak report is read.
 
     Linux alone: what the script holds a program to is valgrind's own report that every block of the
     whole process's heap was freed at its exit (`NO_LEAK_OUTPUT`). No tool of a Windows host reports
@@ -1219,7 +1219,7 @@ def memory_leak_cases() -> list[ScriptCase]:
     out = []
     for i, (function, args) in enumerate(MEMORY_LEAK_CALLS, 1):
         common = {"router": SCOUTED, "own_network": SCOUTING_OWN_NETWORK, "hosts": ("linux",), "bound_s": 180.0,
-                  "tool": VALGRIND, "stop": "none",
+                  "tool": VALGRIND, "stopped_as": "none",
                   "quotes": ((MEMORY_LEAK, 'VALGRIND_CMD = f"stdbuf -oL -eL valgrind --leak-check=full'),
                              (MEMORY_LEAK, "signal.signal(signal.SIGINT, signal.SIG_IGN)"))}
         name = f"{i:02d}_{function}"
@@ -1246,7 +1246,7 @@ def fragment_cases() -> list[ScriptCase]:
 
     # The pair sends a message of 10,000 bytes, past zenoh-pico's CMake default FRAG_MAX_SIZE and
     # within its host value, which its CI's `make` builds the pair at and the release profile states.
-    common = {"delay_s": 2.0, "waits_for": "tx", "after_s": 1.0, "stop": "q",
+    common = {"delay_s": 2.0, "waits_for": "tx", "after_s": 1.0, "stopped_as": "q",
               "quotes": ((FRAGMENT, 'z_rx_process.stdin.write("q\\n")'),
                          (PICO_CI, "CMAKE_GENERATOR=Ninja make\n          python3 ./build/tests/fragment.py"))}
     return [
@@ -1327,10 +1327,10 @@ def restore_cases() -> list[ScriptCase]:
 # zenoh-pico's test scripts not played, each with its reason.
 SCRIPTS_NOT_PLAYED = {
     "tests/api.sh": "the runner of the routed API tests; the scenarios of the `tests` set play it, each test beside "
-                    "a router with its locator as `argv[1]`",
+                    "a router with its locator as its first argument",
     "tests/multicast.sh": "no CMake target or CI job of zenoh-pico runs it at the pin, so it names no program to run; "
-                          "the multicast peer test it was written for is played alone, as upstream's "
-                          "`multicast_peer_test` job runs it",
+                          "the multicast peer test it was written for is played alone, as the multicast_peer_test "
+                          "job of zenoh-pico's CI workflow runs it",
     "tests/raweth.py": "a program of the raw Ethernet link, which the library run here does not carry",
 }
 
@@ -1527,7 +1527,7 @@ def script_findings(pico: pathlib.Path) -> list[str]:
         if case.kind == "alone" and len(case.procs) != 1:
             findings.append(f"{case.id}: alone with {len(case.procs)} processes")
         if case.kind == "pair" and (len(case.procs) != 2 or case.waits_for not in roles
-                                    or case.stop not in ("sigint", "q", "none")):
+                                    or case.stopped_as not in ("sigint", "q", "none")):
             findings.append(f"{case.id}: a pair is two processes, one it waits for and a stop of sigint, q or none")
         if case.kind == "restore" and (case.test not in RESTORE_ROLES or case.router is None):
             findings.append(f"{case.id}: a restore case names a test of the script and has its router")
@@ -2057,20 +2057,30 @@ def package_library(archive: pathlib.Path, scratch: pathlib.Path) -> tuple[Libra
     if findings:
         raise Refusal(f"{archive.name} does not match its manifest: {'; '.join(findings)}")
     manifest = json.loads((top / pwp.MANIFEST).read_text(encoding="utf-8"))
+    return packaged_library(top, manifest, archive.name)
+
+
+def packaged_library(top: pathlib.Path, manifest: dict, name: str) -> tuple[Library, list[str], str]:
+    """The release build of the library of the package `name` extracted to `top`, by the names its
+    manifest states (a package built under another library's name carries that name's files): each
+    library's import library `<library>.lib` and its DLL under the ABI major (`pwp.shipped_dll`),
+    the features it was built with and its width. A file of them missing, or a manifest that lists
+    no features, is refused."""
     arch = pwp.arch_of_target(manifest.get("target", ""))
-    libraries = pwp.FORMS[pwp.form_of(manifest)]
+    libraries = pwp.manifest_libraries(manifest)
+    major = pwp.manifest_major(manifest)
     features = manifest.get("features")
     if not isinstance(features, list) or not features:
-        raise Refusal(f"{archive.name}'s manifest lists no features of the build")
+        raise Refusal(f"{name}'s manifest lists no features of the build")
     lib = Library(LIBRARY, f"{top.name} (release)", [top / "include"],
-                  [str(top / "release" / "lib" / f"{name}.lib") for name in libraries],
-                  [top / "release" / "bin" / f"{name}.dll" for name in libraries])
+                  [str(top / "release" / "lib" / f"{library}.lib") for library in libraries],
+                  [top / pwp.shipped_dll("release", library, major) for library in libraries])
     header = top / "include" / "zenoh-pico" / "config.h"
     for path in [pathlib.Path(x) for x in lib.link] + lib.runtime + [header]:
         if not path.is_file():
-            raise Refusal(f"{archive.name} has no {path.relative_to(top).as_posix()}")
+            raise Refusal(f"{name} has no {path.relative_to(top).as_posix()}")
     lib.tls = header_tls(header.read_text(encoding="utf-8"))
-    lib.multi = header_multi_thread(header.read_text(encoding="utf-8"), f"{archive.name}'s config.h")
+    lib.multi = header_multi_thread(header.read_text(encoding="utf-8"), f"{name}'s config.h")
     return lib, features, arch
 
 
@@ -2863,7 +2873,7 @@ class RestorePlay:
     def router_down(self) -> None:
         self.routers[-1].terminate()
 
-    def start(self, role: str) -> None:
+    def start_role(self, role: str) -> None:
         proc = self.procs[role]
         self.runs[role] = ScriptRun(proc, self.exes[role], proc.args, (), self.work)
 
@@ -2894,7 +2904,7 @@ class RestorePlay:
 
     def connection_drop(self, timeout: float) -> None:
         self.router_up()
-        self.start("client")
+        self.start_role("client")
         self.opened(1, "the client opened no session through the proxy")
         # Twice, as the script loops: its second wait for a connection is met by the first reconnection.
         for _ in range(2):
@@ -2909,7 +2919,7 @@ class RestorePlay:
 
     def router_restart(self, timeout: float) -> None:
         self.router_up()
-        self.start("client")
+        self.start_role("client")
         self.opened(1, "the client opened no session with the first router")
         self.router_down()
         time.sleep(timeout)
@@ -2920,9 +2930,9 @@ class RestorePlay:
 
     def pub_sub_survive_router_restart(self, timeout: float) -> None:
         self.router_up()
-        self.start("sub")
+        self.start_role("sub")
         self.opened(1, "the subscriber opened no session")
-        self.start("pub")
+        self.start_role("pub")
         self.opened(2, "the publisher opened no session")
         self.wait(self.printed("sub", self.received, 0), "before the restart, the subscriber received no sample")
         self.router_down()
@@ -2937,22 +2947,22 @@ class RestorePlay:
 
     def pub_before_restart_then_new_sub(self, timeout: float) -> None:
         self.router_up()
-        self.start("pub")
+        self.start_role("pub")
         self.opened(1, "the publisher opened no session")
         self.router_down()
         time.sleep(timeout)
         self.alive_check()
         self.router_up()
         self.opened(1, "after the restart, the publisher opened no session")
-        self.start("sub")
+        self.start_role("sub")
         self.opened(2, "the subscriber started after the restart opened no session")
         self.wait(self.printed("sub", self.received, 0),
                   "a subscriber started after the restart received no sample of the publisher started before it")
 
     def liveliness_drop(self) -> None:
         self.router_up()
-        self.start("watcher")
-        self.start("token")
+        self.start_role("watcher")
+        self.start_role("token")
         self.wait(self.printed("watcher", self.alive, 0), "the watcher saw no token alive")
         since = len(self.runs["watcher"].text())
         self.proxy.block()
@@ -3061,11 +3071,11 @@ def play_script(case: ScriptCase, exes: dict[str, pathlib.Path], zenohd: pathlib
             if not runs[case.waits_for].end(deadline):
                 late.append(case.waits_for)
             time.sleep(case.after_s)
-            if case.stop == "none":
+            if case.stopped_as == "none":
                 if not runs[other.role].end(deadline):
                     late.append(other.role)
             else:
-                runs[other.role].stop(case.stop)
+                runs[other.role].stop(case.stopped_as)
     finally:
         for run in runs.values():
             run.close()
@@ -3515,6 +3525,34 @@ def selftest() -> int:
     expect("dumpbin's imports by name", dumpbin_imports(listing) == {"z_open", "z_open_options_default", "Sleep"},
            dumpbin_imports(listing))
     expect("a longer name is not z_open", "z_open" not in dumpbin_imports("                  2B z_open_x\n"))
+    with tempfile.TemporaryDirectory() as tmp:
+        top = pathlib.Path(tmp) / "pinned"
+        (top / "include" / "zenoh-pico").mkdir(parents=True)
+        (top / "include" / "zenoh-pico" / "config.h").write_text(
+            "#define Z_FEATURE_MULTI_THREAD 1\n#define Z_FEATURE_LINK_TLS 0\n", encoding="utf-8")
+        (top / "release" / "lib").mkdir(parents=True)
+        (top / "release" / "bin").mkdir(parents=True)
+        (top / "release" / "lib" / "pinned_pico.lib").write_bytes(b"lib")
+        (top / "release" / "bin" / "pinned_pico-2.dll").write_bytes(b"dll")
+        named = {"target": pwp.ARCHES["x64"][0], "form": "single", "libraries": ["pinned_pico"],
+                 "wz": {"abi_major": 2}, "features": ["f"]}
+        lib, features, arch = packaged_library(top, named, "pinned.zip")
+        expect("a package built under another library's name is read by the names its manifest states, "
+               "the import library as `<library>.lib` and the DLL under the ABI major",
+               lib.link == [str(top / "release" / "lib" / "pinned_pico.lib")]
+               and lib.runtime == [top / "release" / "bin" / "pinned_pico-2.dll"]
+               and features == ["f"] and arch == "x64" and lib.multi and not lib.tls, (lib, features, arch))
+        for manifest, missing in (({k: v for k, v in named.items() if k != "libraries"},
+                                   f"release/lib/{pwp.LIBRARY}.lib"),
+                                  ({**named, "wz": {"abi_major": 3}}, "release/bin/pinned_pico-3.dll")):
+            try:
+                packaged_library(top, manifest, "pinned.zip")
+                expect(f"a package that has no {missing} is refused", False)
+            except Refusal as err:
+                expect(f"a package that has no {missing} is refused by that file ({err})",
+                       str(err) == f"pinned.zip has no {missing}")
+        expect("a manifest that lists no features is refused",
+               refused(lambda: packaged_library(top, {**named, "features": []}, "pinned.zip")))
     expect("the reference's switches in name order",
            reference_flags({"Z_FEATURE_B": 0, "Z_FEATURE_A": 1}) == ["-DZ_FEATURE_A=1", "-DZ_FEATURE_B=0"])
     header = "#define Z_FEATURE_A 1\n#define Z_FEATURE_B 0\n"

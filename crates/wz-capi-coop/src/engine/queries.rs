@@ -206,16 +206,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             // Pinned in the table's order, and taken in it.
             let mut drained = false;
             while let Some(call) = calls.take() {
-                query.hand(|view| {
-                    #[cfg(feature = "link-peer")]
-                    let linked = wz_session_core::link_peer::LinkedQuery {
-                        inner: view,
-                        link_peer,
-                    };
-                    #[cfg(feature = "link-peer")]
-                    let view: &dyn QueryView = &linked;
-                    self.run_queryable(&call, view, generation)
-                });
+                let record = query.record();
+                #[cfg(feature = "link-peer")]
+                let record = QueryRef {
+                    link_peer,
+                    ..record
+                };
+                self.run_queryable(&call, &record, generation);
                 #[cfg(test)]
                 self.takes.pinned_queries.fetch_add(1, Ordering::Relaxed);
                 drained |= call.end();

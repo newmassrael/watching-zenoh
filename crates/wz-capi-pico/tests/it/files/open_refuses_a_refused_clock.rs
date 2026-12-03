@@ -50,7 +50,7 @@ fn open_alone() -> (i8, bool) {
             feature = "config-policy"
         ))]
         assert_eq!(
-            wz_capi_pico::config_policy::zext_config_policy(
+            wz_capi_pico::config_policy::zext_config_set_policy(
                 z_config_loan_mut(&mut cfg),
                 c"advanced-node-clock".as_ptr(),
                 c"on".as_ptr()

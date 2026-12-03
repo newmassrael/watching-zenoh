@@ -75,7 +75,7 @@ use wz_session_core::locality::Locality;
 use wz_session_core::pubsub::SubscriberRegistry;
 use wz_session_core::query::QueryableRegistry;
 use wz_session_core::query_sink::{
-    AnswerParts, BorrowedQuery, ErrParts, QuerySink, QueryView, ReplyError, ReplyOut,
+    AnswerParts, ErrParts, QueryRef, QuerySink, ReplyError, ReplyOut,
 };
 use wz_session_core::reliability::Reliability;
 use wz_session_core::reply::ReplyRegistry;
@@ -187,7 +187,7 @@ impl SampleSink for SampleCounter {
 
 struct QueryCounter(&'static AtomicU32);
 impl QuerySink for QueryCounter {
-    fn handle(&mut self, _query: &dyn QueryView, out: &mut dyn ReplyOut) {
+    fn handle(&mut self, _query: &QueryRef<'_>, out: &mut dyn ReplyOut) {
         self.0.fetch_add(1, Ordering::SeqCst);
         // Emit a reply through the seam's output contract — the borrowed
         // payload is consumed by `NoopReplyOut` with no allocation.
@@ -307,19 +307,18 @@ fn main() -> ! {
         );
         let mut out = NoopReplyOut;
         let query_fired = qs.dispatch_borrowed(
-            &BorrowedQuery {
+            // Every field this no-alloc build has: the source info, the QoS and the shared
+            // stores are the storage profile's and the heap's, which this probe leaves out.
+            &QueryRef {
+                rid: 1,
                 keyexpr: "svc/a",
                 parameters: None,
-                attachment: None,
-                // R311y248 — the query VALUE ext payload. Un-gated (the
-                // `encoding` sibling is alloc-gated and absent on this no-alloc
-                // probe, like `source_info`), so it must be set even here.
                 payload: None,
-                rid: 1,
-                // `false` for wire dispatch (this is a remote query — `is_remote
-                // = true` below); the query-source-info round added this field
-                // to BorrowedQuery after this probe last named the struct.
+                encoding: None,
+                attachment: None,
+                // A wire query (`is_remote = true` below).
                 is_local: false,
+                requester: None,
             },
             &mut out,
             /* is_remote = */ true,

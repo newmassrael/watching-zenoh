@@ -104,6 +104,14 @@
 // stream connected to it. Each link has one thread that reads it and hands the bytes in, and reports a link
 // whose send would block writable again; a send never blocks.
 //
+// Built against a library of zenoh-pico's single-threaded arm (Z_FEATURE_MULTI_THREAD 0: the release's
+// single-threaded library, or zenoh-pico built in that arm), the program has no task of the library that
+// reads the links, keeps the lease or runs a callback: it steps its session with zp_spin_once, as zenoh-pico's
+// own single-threaded examples do in their loops, and every callback runs inside that call on the main thread.
+// The roles and the lines they print are the same. Every wait of a role steps the session where the
+// multi-threaded build sleeps, ping steps it while it waits for its answer, and pub, which reads nothing,
+// steps it once every PUB_STEP_NS of its loop (`step_session`, `idle_ms`, `pub_step`).
+//
 // On Windows (_WIN32) the same source is built with MSVC against either library by
 // scripts/host-bench/windows/perf_matrix.ps1, which runs the matrix there. What differs is only what the
 // host gives: the clocks are QueryPerformanceCounter (one clock every process of the host reads alike, as
@@ -191,7 +199,14 @@
 #include "zext.h"
 #endif
 
-#if Z_FEATURE_PUBLICATION == 1 && Z_FEATURE_SUBSCRIPTION == 1 && Z_FEATURE_MULTI_THREAD == 1
+#if Z_FEATURE_PUBLICATION == 1 && Z_FEATURE_SUBSCRIPTION == 1
+
+// Whether the program steps its session: zenoh-pico's single-threaded arm starts no task of its own.
+#if Z_FEATURE_MULTI_THREAD == 0
+#define PROGRAM_STEPS 1
+#else
+#define PROGRAM_STEPS 0
+#endif
 
 #define KEY_PING "perf/ping"
 #define KEY_PONG "perf/pong"
@@ -206,6 +221,9 @@
 #define BATCH_CYCLE_NS 1000000ULL
 // The end of a paced slot's wait that is spun rather than slept (-r): what a sleep may overrun by.
 #define PACE_SPIN_NS 50000ULL
+// How often a single-threaded pub steps its session in its loop (`pub_step`): well inside the lease, and
+// rarely, since a step may wait on a quiet link for input (zenoh-pico's up to its socket timeout).
+#define PUB_STEP_NS 1000000000ULL
 // The most one role declares on its session at once, stated to wz's library before the open (PERF_WZ_ARM):
 // pong and sub hold two subscribers, ping and pub two publishers, and pong and ping three keys, one for each
 // of their entities. Each count is a power of two at most the pico preset's value, the bound the library
@@ -516,6 +534,54 @@ static void print_smaps(void) {
 }
 
 #endif
+
+// ---------------------------------------------------------------------------------------------------------
+// The drive of the session.
+// ---------------------------------------------------------------------------------------------------------
+
+#if PROGRAM_STEPS
+// The session the roles step, from its open until its close.
+static const z_loaned_session_t *stepped_session = NULL;
+#endif
+
+// One step of the session in zenoh-pico's single-threaded arm: zp_spin_once runs one of its tasks (a read,
+// the lease, a keep-alive, an accept) and the callbacks of what it read, as upstream's single-threaded
+// examples step theirs (`vendor/zenoh-pico/examples/unix/c11/z_sub_st.c` @ `zp_spin_once(z_loan(s));`).
+// A runtime that answers it is idle until its next task is due is left alone for a millisecond. Nothing
+// in the multi-threaded arm, whose tasks run on their own.
+static void step_session(void) {
+#if PROGRAM_STEPS
+    if (stepped_session != NULL && !zp_spin_once(stepped_session)) sleep_ms(1);
+#endif
+}
+
+// A wait of about `ms` milliseconds a role makes while its session works: a sleep in the multi-threaded arm,
+// and in the single-threaded one steps of the session, at least one, until the time is up or the role is
+// stopped.
+static void idle_ms(unsigned ms) {
+#if PROGRAM_STEPS
+    const uint64_t until = now_ns() + (uint64_t)ms * 1000000ULL;
+    do {
+        step_session();
+    } while (!terminated && now_ns() < until);
+#else
+    sleep_ms(ms);
+#endif
+}
+
+// pub's step in its loop: once `*next` is past, one step, and the next PUB_STEP_NS later. pub puts and reads
+// nothing, so it steps only to read its peer's keep-alives and keep the lease. Nothing in the multi-threaded
+// arm.
+static void pub_step(uint64_t *next) {
+#if PROGRAM_STEPS
+    const uint64_t now = now_ns();
+    if (now < *next) return;
+    step_session();
+    *next = now + PUB_STEP_NS;
+#else
+    (void)next;
+#endif
+}
 
 // PERF_PROBE_TRACE=1 asks for one stderr line before and after each step of the teardown, on the clock the
 // round trips are timed by, so a role that stops between its result line and its last line says which call
@@ -870,7 +936,7 @@ static int pt_attach(z_owned_config_t *config, const char *name) {
     calls.close = pt_close;
     calls.drained = pt_drained;
     if (zext_transport_new(&pt.transport, &calls) != Z_OK) return -1;
-    return zext_config_transport(z_config_loan_mut(config), pt_loan()) == Z_OK ? 0 : -1;
+    return zext_config_set_transport(z_config_loan_mut(config), pt_loan()) == Z_OK ? 0 : -1;
 }
 
 #endif
@@ -939,7 +1005,7 @@ static int peer_count(const z_loaned_session_t *session) {
 static int wait_for_peer(const z_loaned_session_t *session) {
     for (unsigned waited = 0; waited < PEER_WAIT_MS && !terminated; waited += 10) {
         if (peer_count(session) > 0) return 1;
-        sleep_ms(10);
+        idle_ms(10);
     }
     return 0;
 }
@@ -981,7 +1047,7 @@ static int matched_now(const z_loaned_publisher_t *pub) {
 static int wait_for_match(const z_loaned_publisher_t *pub) {
     for (unsigned waited = 0; waited < PEER_WAIT_MS && !terminated; waited += 10) {
         if (matched_now(pub) == 1) return 1;
-        sleep_ms(10);
+        idle_ms(10);
     }
     return 0;
 }
@@ -994,7 +1060,7 @@ static int wait_for_match(const z_loaned_publisher_t *pub) {
 // that went nowhere. NULL, with the reason printed, when the publisher is not ready.
 static const z_loaned_publisher_t *client_publisher(const z_loaned_session_t *session, const struct options *o,
                                                     const char *key) {
-    sleep_ms(SUB_PREPARE_MS);
+    idle_ms(SUB_PREPARE_MS);
     const z_loaned_publisher_t *pub = declare_publisher(session, key, o->drop);
     if (pub == NULL) {
         printf("perf_probe %s: unable to declare the publisher\n", o->role);
@@ -1089,7 +1155,7 @@ static int run_pong(const z_loaned_session_t *session, const struct options *o) 
         printf("perf_probe pong: unable to declare the subscribers\n");
         return 1;
     }
-    while (!terminated && !atomic_load(&pong_state.stopped)) sleep_ms(5);
+    while (!terminated && !atomic_load(&pong_state.stopped)) idle_ms(5);
     int by_stop = atomic_load(&pong_state.stopped);
     uint64_t end = by_stop ? atomic_load(&pong_state.stop_cpu_ns) : cpu_ns();
     int taken = atomic_load(&pong_state.first_taken);
@@ -1152,7 +1218,9 @@ static uint64_t round_trip(const z_loaned_session_t *session, const z_loaned_pub
     if (rc != Z_OK) return 0;
     for (unsigned spin = 0;; spin++) {
         if (atomic_load_explicit(&last_answer, memory_order_acquire) == seq) return now_ns() - t0;
-        if ((spin & 255U) == 0 && now_ns() - t0 > timeout_ns) return 0;
+        // A step may wait for input, so a stepped session's clock is read after every step.
+        if ((PROGRAM_STEPS || (spin & 255U) == 0) && now_ns() - t0 > timeout_ns) return 0;
+        step_session();
     }
 }
 
@@ -1228,7 +1296,7 @@ static int run_ping(const z_loaned_session_t *session, const struct options *o) 
         trace("stop put begin");
         z_result_t put = z_publisher_put(stop, z_bytes_move(&payload), NULL);
         trace_rc("stop put end", (int)put);
-        sleep_ms(20);
+        idle_ms(20);
     }
     free(at);
     free(rtt);
@@ -1290,7 +1358,7 @@ static void watch_for(unsigned ms) {
         }
         const uint64_t now = now_ns();
         if (now >= until) return;
-        sleep_ms(until - now < 10000000ULL ? (unsigned)((until - now + 999999ULL) / 1000000ULL) : 10U);
+        idle_ms(until - now < 10000000ULL ? (unsigned)((until - now + 999999ULL) / 1000000ULL) : 10U);
     }
 }
 
@@ -1302,7 +1370,7 @@ static int run_sub(const z_loaned_session_t *session, const struct options *o) {
         return 1;
     }
     // The first sample starts the clock; a publisher that never came leaves no window to print.
-    while (!terminated && atomic_load_explicit(&received_count, memory_order_relaxed) == 0) sleep_ms(1);
+    while (!terminated && atomic_load_explicit(&received_count, memory_order_relaxed) == 0) idle_ms(1);
     const uint64_t first_ns = now_ns();
     if (!terminated) watch_for(o->warmup_ms);
     if (!terminated) {
@@ -1349,7 +1417,7 @@ static int put_end_marks(const z_loaned_publisher_t *marker, unsigned long long 
             z_publisher_put(marker, z_bytes_move(&payload), NULL) == Z_OK) {
             put++;
         }
-        sleep_ms(END_GAP_MS);
+        idle_ms(END_GAP_MS);
     }
     return put;
 }
@@ -1390,6 +1458,7 @@ static int run_pub(const z_loaned_session_t *session, const struct options *o) {
     // receiver that stopped reading. Without -M (a group, which carries no declarations) there is no
     // match to lose, and the line says 0 and -1.
     uint64_t next_look = t0, lost_match_ns = 0;
+    uint64_t next_step = t0;
     const int paced = o->rate > 0.0;
     if (paced) {
         // The slots of the offered rate are the batch cycles: a slot's puts are its one window.
@@ -1398,6 +1467,7 @@ static int run_pub(const z_loaned_session_t *session, const struct options *o) {
         for (uint64_t slot = 0; !terminated; slot++) {
             const uint64_t target = t0 + slot * BATCH_CYCLE_NS;
             if (target >= end) break;
+            pub_step(&next_step);
             pace_until(target);
             t1 = now_ns();
             if (t1 - target >= BATCH_CYCLE_NS) late++;
@@ -1429,6 +1499,7 @@ static int run_pub(const z_loaned_session_t *session, const struct options *o) {
     for (unsigned i = 0; !paced && !terminated; i++) {
         if ((i & 63U) == 0) {
             if ((t1 = now_ns()) >= end) break;
+            pub_step(&next_step);
             if (o->match && t1 >= next_look) {
                 next_look = t1 + 100000000ULL;
                 if (lost_match_ns == 0 && matched_now(loaned) == 0) lost_match_ns = t1;
@@ -1465,7 +1536,7 @@ static int run_pub(const z_loaned_session_t *session, const struct options *o) {
     free(buf);
     // The session is kept until the runner stops it, once the subscriber said what reached it: a close now
     // could drop what the library still holds for a reader that is behind.
-    while (!terminated) sleep_ms(10);
+    while (!terminated) idle_ms(10);
     return 0;
 }
 
@@ -1598,12 +1669,18 @@ int main(int argc, char **argv) {
         return 1;
     }
     const z_loaned_session_t *loaned = z_session_loan(&session);
+#if PROGRAM_STEPS
+    stepped_session = loaned;
+#endif
     int rc = ping ? run_ping(loaned, &o) : pong ? run_pong(loaned, &o) : pub ? run_pub(loaned, &o) : run_sub(loaned, &o);
     trace("role done");
 #ifndef _WIN32
     print_smaps();
 #endif
     // Closed first, so no callback runs while its publisher is dropped.
+#if PROGRAM_STEPS
+    stepped_session = NULL;
+#endif
     trace("z_close begin");
     z_result_t closed = z_close(z_session_loan_mut(&session), NULL);
     trace_rc("z_close end", (int)closed);
@@ -1624,7 +1701,7 @@ int main(int argc, char **argv) {
 
 #else
 int main(void) {
-    printf("perf_probe: this zenoh-pico is built without publication, subscription or the multi-thread arm\n");
+    printf("perf_probe: this zenoh-pico is built without publication or subscription\n");
     return 2;
 }
 #endif

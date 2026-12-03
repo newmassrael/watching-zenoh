@@ -890,6 +890,41 @@ pub fn fields_cbor_since_with_heads(
     )
 }
 
+/// [`fields_cbor_since_with_heads`]'s document with its keys numbered by
+/// [`crate::numbered_keys::RowFactsKeys`]
+/// ([`wz_session_core::doc_out::NumberedCborOut`]): written in one pass, and
+/// the text-key document once each number is read back as its text. A memory
+/// holds one encoding, so asking `memory` for the other form begins it again.
+#[allow(clippy::too_many_arguments)]
+pub fn fields_numbered_cbor_since_with_heads(
+    d: &crate::Dissection,
+    capture: &[u8],
+    map: Option<&crate::payload::formats::FormatMap<'_>>,
+    judged: Option<&crate::e2e_plane::E2eTable>,
+    key: &str,
+    coordinates: &dyn RowCoordinates,
+    since: Since,
+    memory: &mut FieldsMemory,
+    progress: Option<&crate::Progress<'_>>,
+    heads: Heads,
+) -> Option<alloc::vec::Vec<u8>> {
+    document_since_judged::<
+        wz_session_core::doc_out::NumberedCborOut<crate::numbered_keys::RowFactsKeys>,
+    >(
+        d,
+        capture,
+        map,
+        judged,
+        key,
+        coordinates,
+        since,
+        memory,
+        progress,
+        heads,
+    )
+    .map(wz_session_core::doc_out::Numbered::into_bytes)
+}
+
 /// The since-document of [`fields_json_since_judged`] in `W`'s encoding.
 #[allow(clippy::too_many_arguments)]
 fn document_since_judged<W: DocOut>(
@@ -2335,7 +2370,7 @@ fn document_selected<W: DocOut>(
     }
     // R2100 (open-debt item 509) — the document's own revision, first key. See
     // `doc_revision`; the census document opens the same way.
-    let mut document = W::default();
+    let mut document = W::document();
     let out = &mut document;
     out.open_map();
     // A document whose rows leave their trees out is a document of its own, with
@@ -2613,7 +2648,7 @@ fn document_selected<W: DocOut>(
     // nothing, so the key is structural rather than conditional.
     crate::payload_decode::write_misbindings(declarations, out);
     out.close_map();
-    document.finish()
+    document.finish_document()
 }
 
 /// R2458 (open-debt item 703) — the `Dissection::message_lists` index of every
@@ -9186,7 +9221,7 @@ impl<'a> Reread<'a> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::datagram_tests::{tcp_packet, udp_packet};
     use crate::link::LINKTYPE_ETHERNET;
@@ -13285,6 +13320,69 @@ mod tests {
     #[test]
     fn the_field_documents_payload_plane_is_pinned_over_every_arm() {
         use crate::doc_revision as rev;
+        let rendered = pinned_documents();
+
+        let mut seen: Vec<&str> = Vec::new();
+        for doc in &rendered {
+            seen.extend(rev::key_set(doc));
+        }
+        seen.sort_unstable();
+        seen.dedup();
+        let expected: Vec<&str> = rev::newest(rev::FIELDS)
+            .expect("the field document has a revision")
+            .keys
+            .to_vec();
+        assert_eq!(
+            seen, expected,
+            "the field document's key set moved once the payload plane is counted; \
+             if that is deliberate, APPEND a revision to \
+             `doc_revision::DOCUMENT_HISTORY` carrying the new set"
+        );
+
+        // The row-facts document over the same population, as its door writes
+        // each state: the field document's keys without the ones only a tree
+        // carries, which is the set its revision lists.
+        let mut facts: Vec<String> = rendered
+            .iter()
+            .map(|doc| crate::row_facts_tests::as_row_facts(doc))
+            .collect();
+        // Revision 38 — `keys`, which only a document written with numbered
+        // keys carries: the every-plane capture in that form, read back with
+        // its table kept.
+        let (d, file) =
+            crate::census_json::fed_tests::every_plane_capture_with_file("demo/temp", None, false);
+        let numbered = crate::numbered_keys::tests::row_facts(
+            &d,
+            &file,
+            None,
+            "",
+            crate::numbered_keys::Keys::Numbered,
+        );
+        facts.push(
+            crate::cbor_of_json::json_of_cbor(
+                &crate::numbered_keys::tests::expand(&numbered, true).document,
+            )
+            .expect("one item"),
+        );
+        let mut seen_facts: Vec<&str> = facts.iter().flat_map(|doc| rev::key_set(doc)).collect();
+        seen_facts.sort_unstable();
+        seen_facts.dedup();
+        let expected_facts: Vec<&str> = rev::newest(rev::ROW_FACTS)
+            .expect("the row-facts document has a revision")
+            .keys
+            .to_vec();
+        assert_eq!(
+            seen_facts, expected_facts,
+            "the row-facts document's key set is not the one its rows write; \
+             APPEND a revision to `doc_revision::DOCUMENT_HISTORY` carrying the new set"
+        );
+    }
+
+    /// THE PIN POPULATION of the field document: the every-plane capture through
+    /// each door that writes it, and every arm a row can take rendered from its
+    /// type. `the_field_documents_payload_plane_is_pinned_over_every_arm` says
+    /// why each is in it.
+    pub(crate) fn pinned_documents() -> Vec<String> {
         use crate::payload::formats::FormatMap;
         use crate::payload_decode::{
             push_decoding, push_misbinding, push_refusal, Declarations, Misbinding, Misbound,
@@ -13458,43 +13556,7 @@ mod tests {
         // Revision 97 — `head_unchanged`, which only a since-door that leaves
         // out the heads its consumer holds brings.
         rendered.extend(crate::heads_tests::pin_documents());
-
-        let mut seen: Vec<&str> = Vec::new();
-        for doc in &rendered {
-            seen.extend(rev::key_set(doc));
-        }
-        seen.sort_unstable();
-        seen.dedup();
-        let expected: Vec<&str> = rev::newest(rev::FIELDS)
-            .expect("the field document has a revision")
-            .keys
-            .to_vec();
-        assert_eq!(
-            seen, expected,
-            "the field document's key set moved once the payload plane is counted; \
-             if that is deliberate, APPEND a revision to \
-             `doc_revision::DOCUMENT_HISTORY` carrying the new set"
-        );
-
-        // The row-facts document over the same population, as its door writes
-        // each state: the field document's keys without the ones only a tree
-        // carries, which is the set its revision lists.
-        let facts: Vec<String> = rendered
-            .iter()
-            .map(|doc| crate::row_facts_tests::as_row_facts(doc))
-            .collect();
-        let mut seen_facts: Vec<&str> = facts.iter().flat_map(|doc| rev::key_set(doc)).collect();
-        seen_facts.sort_unstable();
-        seen_facts.dedup();
-        let expected_facts: Vec<&str> = rev::newest(rev::ROW_FACTS)
-            .expect("the row-facts document has a revision")
-            .keys
-            .to_vec();
-        assert_eq!(
-            seen_facts, expected_facts,
-            "the row-facts document's key set is not the one its rows write; \
-             APPEND a revision to `doc_revision::DOCUMENT_HISTORY` carrying the new set"
-        );
+        rendered
     }
 
     /// R2175 (open-debt item 552) — A DECLARED VOCABULARY IS THE LIBRARY'S OWN,

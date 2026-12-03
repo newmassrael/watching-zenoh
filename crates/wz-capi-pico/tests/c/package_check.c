@@ -14,7 +14,8 @@
  *    answers another digest.
  * 2. The configuration sample the package ships is one the library accepts: the message catalog
  *    is read by zext_message_catalog_new and declares at least one message. A catalog the
- *    library refuses prints the refusal.
+ *    library refuses prints the refusal. The catalog is lent, moved and dropped through the
+ *    generic zext_loan, zext_move and zext_drop, which pick its doors by its type.
  * 3. The doors of the additional features run over the core they were built with: the version of
  *    the extension interface they need (zext_additional_interface) is the core's
  *    (zext_interface_version). In a package of one library both are that library's; in a package
@@ -38,7 +39,7 @@
  *    payload halfway between the build's Z_BATCH_UNICAST_SIZE and Z_FRAG_MAX_SIZE, and the
  *    listener's subscriber is handed it once, every byte as sent. A put of one frame, heard first,
  *    is the control that the path delivers at all.
- * 8. The library ran every callback the checks above handed it: zext_callbacks_refused(), the
+ * 8. The library ran every callback the checks above handed it: zext_callbacks_get_refused(), the
  *    count of callbacks a library without std leaves unrun when the threads inside callbacks fill
  *    its table, reads 0 through the DLL.
  *
@@ -60,6 +61,9 @@
 #include <zenoh-pico.h>
 
 #include "zext.h"
+/* The extension interface the additional library reaches the core by, checked here through the
+ * DLL as that library would: a program has no need of it. */
+#include "zext_spi.h"
 
 #if (defined(WZ_FEATURE_E2E_SENDER) && WZ_FEATURE_E2E_SENDER == 1) ||               \
     (defined(WZ_FEATURE_E2E_RECEIVER) && WZ_FEATURE_E2E_RECEIVER == 1) ||             \
@@ -465,9 +469,9 @@ int main(int argc, char **argv) {
         }
         CHECK(rc == Z_OK, "zext_message_catalog_new refused the sample (rc %d)", (int)rc);
         if (rc == Z_OK) {
-            size_t messages = zext_message_catalog_len(zext_message_catalog_loan(&catalog));
+            size_t messages = zext_message_catalog_len(zext_loan(catalog));
             CHECK(messages > 0, "the sample catalog declares no message");
-            zext_message_catalog_drop(zext_message_catalog_move(&catalog));
+            zext_drop(zext_move(catalog));
         }
         free(text);
     }
@@ -492,11 +496,11 @@ int main(int argc, char **argv) {
 #if defined(WZ_FEATURE_SWITCH_DOORS) && WZ_FEATURE_SWITCH_DOORS == 1
     zext_link_set_t links = {0};
     const uint8_t named[] = {0, 32};
-    CHECK(zext_link_set_from_slots(named, sizeof named, &links) == Z_OK &&
+    CHECK(zext_link_set_from_slots(&links, named, sizeof named) == Z_OK &&
               links.slots == ((uint64_t)1 | ((uint64_t)1 << 32)),
           "the set of slots 0 and 32 is 0x%llx", (unsigned long long)links.slots);
     const uint8_t past[] = {64};
-    CHECK(zext_link_set_from_slots(past, sizeof past, &links) != Z_OK &&
+    CHECK(zext_link_set_from_slots(&links, past, sizeof past) != Z_OK &&
               links.slots == ((uint64_t)1 | ((uint64_t)1 << 32)),
           "slot 64 was taken, or the refusal wrote the set");
 #else
@@ -520,7 +524,7 @@ int main(int argc, char **argv) {
 
 #if defined(WZ_FEATURE_CALLBACKS_REFUSED) && WZ_FEATURE_CALLBACKS_REFUSED == 1
     /* Read after the sessions above ran their callbacks, two threads at most inside one at once. */
-    size_t refused = zext_callbacks_refused();
+    size_t refused = zext_callbacks_get_refused();
     CHECK(refused == 0, "the library left %u callback(s) unrun, its table of threads inside callbacks full",
           (unsigned)refused);
 #else

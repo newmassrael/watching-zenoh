@@ -317,8 +317,13 @@ udp-listen = ["listen", "wz-runtime-coop/udp-listen"]
 # holds no admission, no book of its links' nodes and no row of the arena for them. A session asks
 # its admission only while its policy of the same name is on: off, upstream's, every link that ends
 # its handshake is a face, as in a build without it. Nothing the receive does for a message
-# changes, only which links become faces.
-link-admission = ["listen", "wz-runtime-coop/link-admission"]
+# changes, only which links become faces. The feature puts `on` in the policy's domain
+# (`wz-session-core`'s `carries-link-admission`).
+link-admission = [
+    "listen",
+    "wz-runtime-coop/link-admission",
+    "wz-session-core/carries-link-admission",
+]
 # `link-sets`: an entity limited to a set of links (policy `entity-link-restriction`), as the tokio
 # engine honours one: each face keeps the slot it is numbered by from its making (the dial role's 0,
 # a port's faces 1 and the port's row in the list the session listens on, a group's face 32 and the
@@ -383,8 +388,13 @@ link-peer = ["wz-session-core/link-peer"]
 # Interest, whose answer resolves through the kept row, and a link carries no declaration to a
 # peer that did not ask for it. A link answers only while the session's policy of the same name is
 # on, which keeps what it is asked whatever `interest-future`'s policy says; off, the default, it
-# drops its peer's Interest unread, as a build without the feature does.
-interest-answer = ["interest-future", "wz-session-core/interest-answer"]
+# drops its peer's Interest unread, as a build without the feature does. The feature puts `on` in
+# the policy's domain (`wz-session-core`'s `carries-interest-answer`).
+interest-answer = [
+    "interest-future",
+    "wz-session-core/interest-answer",
+    "wz-session-core/carries-interest-answer",
+]
 # What the answer keeps of a peer's subscriber Interest (`wz-session-core`'s `interest-future`): a
 # row of it, through which a subscription declared after a FUTURE Interest is announced to that
 # peer as its answer and an AGGREGATE Interest is answered under its own key. `interest-answer`
@@ -454,10 +464,15 @@ ext-body-rules = ["wz-session-core/ext-body-rules"]
 # reads past where its ask says (the session's policy of that name). Without it such a message is
 # refused, as zenoh-pico's scouting decode refuses it.
 scouting-ext-read-past = ["wz-session-core/scouting-ext-read-past"]
-# `outbound-key-canon`: the outbound key gate, the session core's feature of the same name: a key
-# a face is told a declaration of is refused when it is not in canon form or when a zenoh-pico
-# peer's canonizer aborts on it. Without it every key is sent as the program holds it.
-outbound-key-canon = ["wz-session-core/outbound-key-canon"]
+# `outbound-key-canon`: the outbound key gate, the session core's feature of the same name: in a
+# session whose `outbound-key-canon` policy is on, a key a face is told a declaration of is
+# refused when it is not in canon form or when a zenoh-pico peer's canonizer aborts on it. The
+# feature puts `on` in the policy's domain (`wz-session-core`'s `carries-outbound-key-canon`).
+# Without it, or with the policy off, every key is sent as the program holds it.
+outbound-key-canon = [
+    "wz-session-core/outbound-key-canon",
+    "wz-session-core/carries-outbound-key-canon",
+]
 # `declaration-refusal-excludes`: a destination whose link refuses a change of the session's
 # declarations leaves the view, its link ended, so no later change reaches it and its return is a
 # join whose transfer repairs what it missed (`engine::replay::exclude_refusing`). Without it a

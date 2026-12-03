@@ -25,8 +25,9 @@ than the tree does:
   `Z_FEATURE_*` switches of zenoh-pico's CMake (`upstream_switch_map.pico_switches`), each with its
   default. The example and test rows are exactly the programs of those directories (the tests'
   with the C++ programs of `tests/cpp`). The door rows
-  claim every `zext_*` function `zext.h` declares through the `zext/` headers it includes, every
-  `#if` arm kept.
+  claim every `zext_*` function `zext.h` declares through the `zext/` headers it includes, and
+  `zext_spi.h` beside it (`EXT_APART`), every `#if` arm kept. The test doors of `zext_testing.h`
+  are no door of a release (rule H4 of docs/design/zext-conventions.md) and claim no row.
 * LANES. Every source file and workflow job a lane names exists, every program pattern matches a
   file, and `release form` is `yes` exactly when the host is Windows, the form `nostd`, the
   profile a release library's (`host-peer-ext-admin` or `host-peer-ext-admin-st`), the library
@@ -68,6 +69,12 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 LEDGER = ROOT / "docs" / "release-proof-pico-windows.md"
 PICO = ROOT / "vendor" / "zenoh-pico"
 EXT = ROOT / "crates" / "wz-capi-core" / "include" / "zext.h"
+# The headers beside zext.h that declare doors a release library exports too, which zext.h does not
+# include: the interface the additional doors read the core through (rule H3 of
+# docs/design/zext-conventions.md). `zext_testing.h` is not one: its doors are wz's test hooks, which
+# no release profile builds and no package ships (rule H4), so the ledger of a release has no row of
+# them.
+EXT_APART = ("zext_spi.h",)
 
 PUBLIC = re.compile(r"(?:z|zp|ze)_\w+")
 MACRO = re.compile(r"^\s*#\s*define\s+((?:z|zp|ze)_\w+)", re.M)
@@ -440,6 +447,16 @@ def check(text: str, pops: dict, root: pathlib.Path) -> list[str]:
     return findings
 
 
+def ext_headers(ext: pathlib.Path, findings: list[str]) -> list[pathlib.Path]:
+    """The headers whose doors the door rows claim: `ext` (`zext.h`) with the `zext/` headers it
+    includes, and each header of `EXT_APART` beside it; one of those missing is a finding, not a
+    header with no doors."""
+    apart = [ext.parent / name for name in EXT_APART]
+    findings += [f"{path}: a header of doors a release library exports is missing"
+                 for path in apart if not path.is_file()]
+    return [*dig.ext_headers(ext), *(path for path in apart if path.is_file())]
+
+
 def ext_doors(header: str) -> set[str]:
     """The `zext_*` functions a header declares in any of its `#if` arms: its text with the
     comments removed, read by the drop-in gate's declaration reader."""
@@ -482,7 +499,7 @@ def populations(root: pathlib.Path, pico: pathlib.Path, ext: pathlib.Path) -> tu
                            and set(row.get("upstream_absent_on", [])) & windows},
         "examples": examples,
         "tests": tests,
-        "ext": ext_doors("\n".join(p.read_text(encoding="utf-8") for p in dig.ext_headers(ext))),
+        "ext": ext_doors("\n".join(p.read_text(encoding="utf-8") for p in ext_headers(ext, findings))),
     }, findings
 
 

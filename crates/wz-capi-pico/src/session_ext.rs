@@ -33,6 +33,7 @@ use wz_node_time::node_clock::{NodeHlc, TimestampingEnabled};
 use wz_session_core::face::{FaceEventKind, FaceRowSink, NumberedRow};
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::policy::SessionPolicy;
+use wz_session_core::session_init_params::OutboundKeyGate;
 use wz_session_core::WhatAmI;
 
 #[cfg(feature = "connectivity")]
@@ -62,7 +63,7 @@ pub(crate) struct PicoSessionExt {
     #[cfg(feature = "admin-space")]
     pub(crate) admin_space: crate::admin_space::AdminSpaceSlot,
     /// The policies the session runs under, as its open resolved them: what a door that takes a
-    /// statement a policy governs admits it by (`zext_get_to_peer`, a write's or a publisher's
+    /// statement a policy governs admits it by (a get's destination, a write's or a publisher's
     /// stated destination, a set of links, a retry), and what the door that reports the session's
     /// facts states of them. Kept in the builds whose doors read it, and no other.
     #[cfg(any(
@@ -111,6 +112,12 @@ pub(crate) struct PicoSessionExt {
     /// ([`crate::advanced_block::reads_time_grammar`]).
     #[cfg(feature = "advanced")]
     pub(crate) time_grammar: bool,
+    /// What the session holds a key a door declares, asks or sends to, as its
+    /// `outbound-key-canon` policy says ([`OutboundKeyGate::of_policy`]); the open states the
+    /// same gate in the session's parameters, so a door and the session's per face judge a key
+    /// alike. A build without the gate holds none.
+    #[cfg(feature = "outbound-key-canon")]
+    key_gate: OutboundKeyGate,
 }
 
 /// Whether a session under `policy` holds a node clock. A registrable clock (`clock-source`) is
@@ -168,6 +175,7 @@ impl PicoSessionExt {
         #[cfg(not(any(
             feature = "advanced",
             feature = "clock-source",
+            feature = "outbound-key-canon",
             feature = "get-to-peer",
             feature = "publish-retry",
             feature = "publication-options",
@@ -272,7 +280,23 @@ impl PicoSessionExt {
             sweeps_sources,
             #[cfg(feature = "advanced")]
             time_grammar,
+            #[cfg(feature = "outbound-key-canon")]
+            key_gate: OutboundKeyGate::of_policy(&policy),
         })
+    }
+
+    /// The gate the session holds a key a door declares, asks or sends to: its policy's where the
+    /// build has the gate, and [`OutboundKeyGate::AsHeld`], every key as it is held, where it has
+    /// not.
+    pub(crate) fn key_gate(&self) -> OutboundKeyGate {
+        #[cfg(feature = "outbound-key-canon")]
+        {
+            self.key_gate
+        }
+        #[cfg(not(feature = "outbound-key-canon"))]
+        {
+            OutboundKeyGate::AsHeld
+        }
     }
 
     /// The same session, whose entities declared with no set of links take the set of the first
@@ -445,6 +469,36 @@ mod tests {
         {
             PicoSessionExt::new(WhatAmI::Peer, &ZID, policy, SessionLimits::defaults())
                 .expect("the test's heap")
+        }
+    }
+
+    /// The session holds the keys its doors judge to the gate of the `outbound-key-canon` value
+    /// of the snapshot its open resolved: the canon gate where it is on, none where it is off, and
+    /// none in a build without the gate, whose domain holds off alone. Turned red by a gate read
+    /// from the build alone.
+    #[test]
+    fn the_session_holds_its_keys_to_the_gate_its_snapshot_states() {
+        use wz_session_core::policy::OutboundKeyCanon;
+        for value in [OutboundKeyCanon::Off, OutboundKeyCanon::On] {
+            let mut policy = SessionPolicy::defaults();
+            if policy.select_outbound_key_canon(value).is_err() {
+                assert_eq!(
+                    (value, cfg!(feature = "outbound-key-canon")),
+                    (OutboundKeyCanon::On, false),
+                    "only a build without the capability refuses, and only on"
+                );
+                continue;
+            }
+            let gate = ext_under(policy).key_gate();
+            assert_eq!(
+                gate,
+                if value == OutboundKeyCanon::On {
+                    OutboundKeyGate::Canon
+                } else {
+                    OutboundKeyGate::AsHeld
+                }
+            );
+            assert_eq!(gate.judges(), value == OutboundKeyCanon::On);
         }
     }
 

@@ -226,6 +226,8 @@ pub use crate::runtime_impl::OsEntropy;
 pub use wz_session_core::link::QueueAllocation;
 /// The type of [`TxQueueConf::held_drop`], named where the configuration is.
 pub use wz_session_core::session_init_params::HeldDrop;
+/// The type of [`SessionInitParams::key_gate`], named where the bundle is.
+pub use wz_session_core::session_init_params::OutboundKeyGate;
 pub use wz_session_core::session_init_params::SessionInitParams;
 /// Why [`TxQueueConf::validate`] refuses a queue, named where the configuration is, for a
 /// caller that fills one from its own input and reports the refusal in its own words.
@@ -1616,6 +1618,7 @@ pub(crate) fn deliver_frame_at_for_test(
         })
         .collect();
     wz_session_core::driver_loop::lend_batch(
+        wz_session_core::ext_admit::ChainRules::BUILD,
         &batch,
         reliable,
         sn,
@@ -2410,6 +2413,7 @@ mod turn_tests {
         for &records in frames {
             let batch = push.repeat(records);
             wz_session_core::driver_loop::lend_batch(
+                wz_session_core::ext_admit::ChainRules::BUILD,
                 &batch,
                 true,
                 0,

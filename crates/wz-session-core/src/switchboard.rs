@@ -802,6 +802,7 @@ mod tests {
         let wire = push.try_as_borrowed().expect("a view").encode_to_vec();
         let mut fired = 0usize;
         crate::driver_loop::lend_batch(
+            crate::ext_admit::ChainRules::BUILD,
             &wire,
             true,
             0,

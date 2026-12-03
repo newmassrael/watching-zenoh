@@ -634,7 +634,7 @@ storage-replication = [
 # StorageState the StorageService captures into — plus the digest service the
 # on_diff ask-loop seam wires to in a later atom). Adds `query-attachment`: the
 # inbound AlignmentQuery rides the query attachment, read via
-# `QueryView::attachment` (without it the answer always sees `None` and replies
+# the query record's `attachment` (without it the answer always sees `None` and replies
 # to nothing). Adds `pubsub-attachment`: the AlignmentReply rides the reply
 # attachment (the inner MsgPut body ext), emitted via
 # `AnswerParts::keyed_attached` (without it the reply carries no
@@ -1837,7 +1837,7 @@ keyexpr-includes = ["wz-session-core/keyexpr-includes"]
 #                                 None (R311y316: this line said "callback
 #                                 observes None" — the gate is on the
 #                                 dispatcher's projection, not on what a
-#                                 QueryView impl may return; its sibling
+#                                 query record may carry; its sibling
 #                                 below already named the mechanism).
 #   query-selector-parameters   — Query.parameters slice projection in
 #                                 dispatch. cfg-off: parameters_view = None.

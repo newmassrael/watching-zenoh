@@ -57,15 +57,28 @@
 //!
 //! [`emit_pico_library`] is the whole build script of a pico C library, wz's own and a pinning
 //! repository's alike.
+//!
+//! # The version resource of a Windows DLL
+//!
+//! [`emit_version_resource`] hands the link of a DLL on an MSVC target its `VERSIONINFO`: the ABI
+//! major and revision, and the file name the library ships under.
 
 mod import_library;
 mod pico;
+mod version_resource;
 
 pub use import_library::{
     emit_link_without_sdk, import_library, links_without_sdk, Convention, Import, Machine,
     SystemLibrary,
 };
-pub use pico::{emit_pico_library, PICO_LINK_SCRIPTS, PICO_NAMED_SYSTEM_LIBRARIES};
+pub use pico::{
+    emit_pico_library, pico_library_version, PICO_LINK_SCRIPTS, PICO_NAMED_SYSTEM_LIBRARIES,
+    PICO_REVISION_SOURCE,
+};
+pub use version_resource::{
+    emit_version_resource, stated_u32, takes_version_resource, version_info, version_resource,
+    LibraryVersion,
+};
 
 /// The target operating systems whose linker takes `-Wl,-soname` — i.e. the
 /// ones whose shared objects are ELF.

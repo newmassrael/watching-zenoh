@@ -423,7 +423,15 @@ multicast-transport,scout,query,queryable,liveliness,liveliness-get,advanced,mul
 unstable-api,connectivity,shared-key-ids,object-pool|files::key_ids::"
     "wz-capi-pico|lane|-default,engine-tokio,serial-drive-own-thread,rx-busy-poll,link-udp,peer,\
 multicast-transport,scout,query,queryable,liveliness,liveliness-get,advanced,multi-thread,\
-unstable-api,connectivity,replay-cache,object-pool|files::replay_cache_doors::"
+unstable-api,connectivity,replay-cache,config-policy,outbound-key-canon,object-pool|\
+files::replay_cache_doors::"
+    # A session's outbound key policy at its door and at its faces on the tokio engine
+    # (`files::outbound_key_policy_faces::`): the whole-crate legs above name neither the gate nor,
+    # beside it, the policy's selection, so the file is named here with both. NOT YET MEASURED.
+    "wz-capi-pico|lane|-default,engine-tokio,serial-drive-own-thread,rx-busy-poll,link-udp,peer,\
+multicast-transport,scout,query,queryable,liveliness,liveliness-get,advanced,multi-thread,\
+unstable-api,connectivity,config-policy,outbound-key-canon,object-pool|\
+files::outbound_key_policy_faces::"
     "wz-capi-pico|lane|-default,engine-tokio,serial-drive-own-thread,rx-busy-poll,link-udp,peer,\
 multicast-transport,scout,query,queryable,liveliness,liveliness-get,advanced,multi-thread,\
 unstable-api,connectivity,placed-channels,object-pool|placed_channel"
@@ -488,6 +496,11 @@ object-pool|files::ext_handles_across_threads::"
     # session over a registered clock (`clock_source_stamps`, which `Cargo.toml` requires the feature
     # for). Off by default, as the pico oracle's build has no such door.
     "wz-capi-pico|hook|clock-source|"
+    # Whether the library was built with a capability, asked by its stable id
+    # (`zext_capability_present`): the unit tests of the module, which hold its table to the ids
+    # `zext/version.h` declares and each id to its own feature. Off by default, as the MCU presets
+    # leave the door out.
+    "wz-capi-pico|hook|capability-query|capability::"
     # The node's event log written and read from C (`zext_event_emit` and its three siblings):
     # the unit tests of the module's types and the target that writes, reads, wraps and releases
     # through the doors (`event_log_doors`, which `Cargo.toml` requires the feature for).
@@ -514,7 +527,7 @@ object-pool|files::ext_handles_across_threads::"
     "wz-capi-pico|hook|segment-sender,peer,object-pool|--test=segment_sender_doors"
     "wz-capi-pico|hook|segment-sender,peer,object-pool|segment_sender::tests::"
     # An entity, a get or a put limited to a set of the session's links
-    # (`zext_link_set_from_slots`, the `zext_*_on_links` doors): the module's unit tests, its
+    # (`zext_link_set_from_slots`, the `links` of a door's options): the module's unit tests, its
     # sessions over loopback on the cooperative engine, the default one (a door refused while the
     # policy is off, and the dialled link's slot that reaches the peer where another slot does
     # not), and the set a door hands the body it shares with its upstream twin (`door_links`),
@@ -692,9 +705,9 @@ object-pool|files::ext_handles_across_threads::"
     # default build does not name), an arena the memory cannot give pico's out of memory and a
     # session limit over the build's value an invalid value; the limits key recorded unread
     # (`config::tests::`, gated `not(feature = "config-limits")`); and the doors without the
-    # outbound key gate (`outbound-key-canon`), which read the session core's switch, so a key not
-    # in canon form or one a zenoh-pico peer's canonizer aborts on is declared, asked and sent as it
-    # is held
+    # outbound key gate (`outbound-key-canon`), whose sessions hold no key to it whatever their
+    # policy states, so a key not in canon form or one a zenoh-pico peer's canonizer aborts on is
+    # declared, asked and sent as it is held
     # (`keyexpr::door_reading_tests::`), and a view past the key bound is read as it is held while
     # a stored key is still refused past it (`keyexpr::bound_tests::`). The pools' door is left out,
     # as the whole-crate legs leave it, so the library is tested in the form that ships.
@@ -791,8 +804,9 @@ object-pool|files::ext_handles_across_threads::"
     # of its own: the judging one behind `e2e-receiver` and the protecting one behind `e2e-sender`,
     # so over the build of the row above, whose sender slots select the receiver.
     "wz-capi-pico|hook|instance-key,e2e-sender,e2e-sender-demux,event-ring,object-pool|instance_key::tests::"
-    # The declaration watch driven from C (`zext_decl_watch_*`): the unit tests of the module and
-    # the target that watches a peer's subscriber, queryable and token come and go over loopback
+    # The declaration listener driven from C (`zext_declare_declaration_listener`): the unit tests
+    # of the module and the target that watches a peer's subscriber, queryable and token come and
+    # go over loopback
     # (`decl_watch_doors`, compiled with either capability). Both capabilities, where each event
     # names its peer and the sync is told; and the first alone, where the sync never is, which is
     # what the target asserts of a build without `declarations-synced-event`. The target is the
@@ -803,8 +817,8 @@ object-pool|files::ext_handles_across_threads::"
 multicast-transport,scout,query,queryable,liveliness,liveliness-get,advanced,multi-thread,\
 unstable-api,connectivity,remote-declaration-watch,declarations-synced-event,object-pool|\
 files::decl_watch_doors::"
-    # The most memory a session holds (`zext_session_memory`, `_row`): the unit tests of the rows
-    # this ABI adds and of how a row is handed over (`session_memory::`), and the doors over a
+    # The most memory a session holds (`zext_session_get_memory`, `_row`): the unit tests of the
+    # rows this ABI adds and of how a row is handed over (`session_memory::`), and the doors over a
     # listener and a session that dials it (`files::session_memory_door::`), on each engine: the
     # filter names both, and a listener's links are bounded as its engine bounds them. With the
     # document door, a session whose document lowers the batch size reports the lowered size.
@@ -829,12 +843,18 @@ files::decl_watch_doors::"
     "wz-capi-port|hook|column-sides|tests::"
     # A key that keeps an object of the ABI's alive past its declaration (`key-anchors`), which the
     # advanced subscriber's host and the Rust API make and a build without them never does: the
-    # rest lent from what the key keeps, and the anchor that outlives the key (`tests::a_kept_`).
+    # rest lent from what the key keeps, the anchor that outlives the key, and what the key keeps
+    # let go once with it (`tests::a_kept_`, the prefix each such test's name opens with).
     "wz-capi-port|hook|key-anchors|tests::a_kept_"
     # A key whose rest past its declaration is a copy of its own (`owned-key-rests`), which the
     # Rust API and the advanced subscriber's host make and a C library never does: the rest is
-    # named as it was given, moved in and not copied again (`tests::an_owned_rest_`).
+    # named as it was given, moved in and not copied again, and let go with its key
+    # (`tests::an_owned_rest_`, the prefix each such test's name opens with).
     "wz-capi-port|hook|owned-key-rests|tests::an_owned_rest_"
+    # The liveliness token and subscriber as kinds a declaration orders (`liveliness`), which the
+    # crates whose door or engine serves them turn on: a token's key admitted in the token's role
+    # (`declare_request::tests::`, the module path, so a test added there is covered).
+    "wz-capi-port|hook|liveliness|declare_request::tests::"
     # The listener rows a session holds for an extension (`ext-listeners`), which only an engine
     # whose ABI hosts the advanced plane holds: the walk per owner, the bound, the growth, and the
     # walk holding the table's lock across its calls as zenoh-pico's does (`ext_listeners::tests::`).
@@ -1034,6 +1054,9 @@ files::decl_watch_doors::"
     # `liveliness-get` join so that the Interests of a liveliness subscriber and of a liveliness
     # get are held to the link's key-wire form too (one test each, compiled only with them).
     "wz-capi-coop|hook|listen,liveliness,liveliness-get,query,queryable,shared-key-ids|tests::shared_key_ids::"
+    # The same build's write filter under the `fixed-keys` profile, whose deployments share a key
+    # dictionary (`tests::filter_scope::`, the module path; the module asks `listen`).
+    "wz-capi-coop|hook|listen,liveliness,liveliness-get,query,queryable,shared-key-ids|tests::filter_scope::"
     # An entity's set of links (`link-sets`, policy `entity-link-restriction`): the faces numbered
     # by how they came to be, the dial role's and each port's, and every put, declaration, replay,
     # retraction and get held to the set (`engine::link_sets::`, `tests::link_sets::`), compiled with
@@ -1128,6 +1151,12 @@ tests::group::watched::every_reader_reads_the_members_in_the_order_they_came"
         carries-link-admission,carries-handshake-regions,carries-ext-body-rules,\
         carries-outbound-key-canon|\
 policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it"
+    # Each policy the tokio engine runs one way is that value alone in a build of the pico ABI on
+    # that engine, whatever the build carries and selects; the default build defaults upstream's.
+    "wz-session-core|hook|\
+        fixed-by-engine-tokio,policy-selection,carries-tx-probe,carries-tx-stream-owed,\
+        carries-dial-in-flight,carries-dial-address-reader,carries-query-replies-with-final|\
+policy::tests::a_policy_the_tokio_engine_runs_one_way_is_that_value_alone_in_its_builds"
     # The process's one snapshot of its runtime limits (`process-runtime`): stated before its first
     # machine, refused after, and agreed with by an open (`process_limits::snapshot::`).
     "wz-session-core|hook|process-runtime|process_limits::snapshot::"
@@ -1385,7 +1414,8 @@ tests::arena::"
     # predicates of a locality, `locality::`), `open-declared` (a session opened and closed with
     # its declarations), `publication-options` (what one write states beside upstream's options,
     # `publication::`), `publisher-settings` (a live publisher's settings, read and changed) and
-    # `transmit-hold` (the hold of every link's transmit admission).
+    # `transmit-hold` (the hold of every link's transmit admission). `testing-doors`, wz's test
+    # doors (`zext_testing.h`) without the engine's hold: the door there, answering unsupported.
     "wz-capi-pico|hook|encoding-parts|encoding_parts::"
     "wz-capi-pico|hook|get-options|get_end::"
     "wz-capi-pico|hook|key-set-closed|key_set::"
@@ -1394,6 +1424,7 @@ tests::arena::"
     "wz-capi-pico|hook|open-declared|open_declared::"
     "wz-capi-pico|hook|publication-options|publication::"
     "wz-capi-pico|hook|publisher-settings|publisher_settings::"
+    "wz-capi-pico|hook|testing-doors|transmit_hold::"
     "wz-capi-pico|hook|transmit-hold|transmit_hold::"
     # Where a liveliness token stands with the peers of its links (`token-state`): with
     # `switch-doors`, the sets the sessions of `token_state::tests::sessions` declare on.
@@ -2602,6 +2633,55 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
         transport-keepalive,\
         tx-lend-only\
         |session_actions::bundle_tests::unicast_transport::a_peers_max_links_close_is_a_refused_link_only_where_links_are_admitted"
+    # A session's outbound key gate as it states it (`SessionInitParams::key_gate`), over the bundle
+    # with the token declaration (`declare-token`): a key refused only under `Canon`. NOT YET
+    # MEASURED.
+    "wz-session-core|hook|\
+        session-unicast,\
+        codec-init-body,\
+        codec-open-body,\
+        codec-close,\
+        rx-in-place,\
+        declare-token\
+        |session_actions::bundle_tests::a_session_judges_the_keys_it_declares_only_under_its_canon_gate"
+    # The same without the gate (`outbound-key-canon`), every other default spelled out: no key is
+    # refused under either value. NOT YET MEASURED.
+    "wz-session-core|hook|\
+        -default,\
+        alloc,\
+        keyexpr-wildcard-single,\
+        keyexpr-wildcard-double,\
+        keyexpr-dollar-star,\
+        keyexpr-includes,\
+        request-put-del,\
+        log,\
+        south-subregions,\
+        handshake-regions,\
+        interest-answer,\
+        interest-future,\
+        accept-cookie,\
+        policy-selection,\
+        tx-probe,\
+        tx-expiry-run,\
+        tx-fragment-credit,\
+        tx-held-wait,\
+        multicast-locator-keys,\
+        link-wire-reports,\
+        query-replies-with-final,\
+        declaration-sync-watch,\
+        link-admission,\
+        publish-statements,\
+        ext-body-rules,\
+        scouting-ext-read-past,\
+        key-matching-listener,\
+        shared-application-half,\
+        session-unicast,\
+        codec-init-body,\
+        codec-open-body,\
+        codec-close,\
+        rx-in-place,\
+        declare-token\
+        |session_actions::bundle_tests::a_session_judges_the_keys_it_declares_only_under_its_canon_gate"
     # The COMPACT initial-sequence-number derivation, a row of its own because
     # `initial-sn-compact` is a selector, not an addition: it swaps the SHAKE
     # derivation for the FNV-1a and SplitMix64 one and compiles the tests of the

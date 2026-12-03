@@ -60,7 +60,7 @@ through it.
   thread, every callback inside those calls, and no thread the library starts. zenoh-pico's
   multi-threaded arm, stepped by its read task, is a build of its own, the release's packages of
   `host-peer-ext-admin`; so are the library's own doors that step a session in place of that task
-  (`zext_session_step`, `zext_config_drive`): `README.md`, "Threads and callbacks".
+  (`zext_session_step`, `zext_config_set_drive`): `README.md`, "Threads and callbacks".
 <!-- arm: end -->
 - Gossip, which a session told of a node by a peer uses to dial it, is not in this build: the pico
   C API never starts it, and zenoh-pico has no such plane. Its peers are found by scouting and the

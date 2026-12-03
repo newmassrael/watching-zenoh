@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The key ids every node of a deployment shares, from C: `zext_config_key_ids` hands a config
-//! the dictionary, `zext_config_key_wire_form_for` states the key-wire form of one endpoint apart
+//! The key ids every node of a deployment shares, from C: `zext_config_set_key_ids` hands a config
+//! the dictionary, `zext_config_set_key_wire_form` states the key-wire form of one endpoint apart
 //! from the session's, and the open hands both to the engine.
 //!
 //! Doors wz has and zenoh-pico does not, so they are `zext_*`, declared in `zext.h`, and part
@@ -10,7 +10,7 @@
 //! and its rules are `wz_session_core::shared_key_ids`'s; both engines hold it, and each link of a
 //! session names its keys as the form stated for its endpoint, or the session's, says.
 //!
-//! A config handed a document (`zext_config_document`, the `config-document` capability) may
+//! A config handed a document (`zext_config_apply_document`, the `config-document` capability) may
 //! state the same in the document's `zext/key-ids`; what these doors state goes over it, as the
 //! policy doors go over the document's policies.
 //!
@@ -43,7 +43,7 @@ use crate::result::ZResult;
 #[cfg(not(feature = "shared-key-ids"))]
 use crate::result::ZEXT_ERR_UNSUPPORTED;
 #[cfg(feature = "shared-key-ids")]
-use crate::result::{ZEXT_ERR_POLICY_OFF, Z_ERR_INVALID, Z_ERR_NULL, Z_ERR_OVERFLOW, Z_OK};
+use crate::result::{ZEXT_ERR_POLICY_OFF, Z_EINVAL, Z_ERR_NULL, Z_ERR_OVERFLOW, Z_OK};
 
 /// The config behind a loaned handle, or `None` for a null one.
 ///
@@ -62,11 +62,11 @@ unsafe fn state_of<'c>(config: *mut z_loaned_config_t) -> Option<&'c mut ConfigS
 /// `z_open` makes of the config holds the dictionary: it reads an id only the dictionary names,
 /// declares no key expression under one of its ids, and names a key by one as its key-wire form
 /// says. A `count` of 0 takes back a dictionary handed before. A dictionary handed here replaces
-/// the one the config's document states (`zext_config_document`, `zext/key-ids`); with none
+/// the one the config's document states (`zext_config_apply_document`, `zext/key-ids`); with none
 /// handed here, the document's stands.
 ///
 /// `Z_OK`; `Z_ERR_NULL` for a NULL config, a NULL array with entries, or a NULL key;
-/// `Z_ERR_INVALID` for a key that is not UTF-8 or not a canonical key expression, an id of 0, and
+/// `Z_EINVAL` for a key that is not UTF-8 or not a canonical key expression, an id of 0, and
 /// an id or a key named twice. A refused call leaves the config as it was. How many entries the
 /// session may hold is its `MAX_SHARED_KEY_IDS`, which the config's document may state, so
 /// `z_open` judges it (`admit_at_open`).
@@ -76,7 +76,7 @@ unsafe fn state_of<'c>(config: *mut z_loaned_config_t) -> Option<&'c mut ConfigS
 /// each point to `count` readable elements, and every non-null key to a NUL-terminated string.
 #[cfg(feature = "shared-key-ids")]
 #[no_mangle]
-pub unsafe extern "C" fn zext_config_key_ids(
+pub unsafe extern "C" fn zext_config_set_key_ids(
     config: *mut z_loaned_config_t,
     ids: *const u16,
     keys: *const *const c_char,
@@ -101,7 +101,7 @@ pub unsafe extern "C" fn zext_config_key_ids(
                 return Z_ERR_NULL;
             }
             let Ok(text) = CStr::from_ptr(*key).to_str() else {
-                return Z_ERR_INVALID;
+                return Z_EINVAL;
             };
             entries.push((*id, text));
         }
@@ -110,7 +110,7 @@ pub unsafe extern "C" fn zext_config_key_ids(
                 state.key_ids.ids = Some(alloc::sync::Arc::new(dictionary));
                 Z_OK
             }
-            Err(_) => Z_ERR_INVALID,
+            Err(_) => Z_EINVAL,
         }
     })
 }
@@ -122,18 +122,18 @@ pub unsafe extern "C" fn zext_config_key_ids(
 /// replaces the first. The peer's zid is not known before the handshake, so a link is named by
 /// its endpoint.
 ///
-/// `Z_OK`; `Z_ERR_NULL` for a NULL config, locator or form; `Z_ERR_INVALID` for text that is not
+/// `Z_OK`; `Z_ERR_NULL` for a NULL config, locator or form; `Z_EINVAL` for text that is not
 /// UTF-8, an empty locator, or a form the policy has no value of; `ZEXT_ERR_POLICY_OFF` for a
 /// form the build's domain of `key-wire-form` leaves out. A `shared` form needs the dictionary,
 /// which `z_open` checks: a config that states one with no dictionary is refused there with
-/// `Z_ERR_INVALID`. A refused call leaves the config as it was.
+/// `Z_EINVAL`. A refused call leaves the config as it was.
 ///
 /// # Safety
 /// `config` must be null or a live loaned config; `locator` and `form` must be null or
 /// NUL-terminated strings.
 #[cfg(feature = "shared-key-ids")]
 #[no_mangle]
-pub unsafe extern "C" fn zext_config_key_wire_form_for(
+pub unsafe extern "C" fn zext_config_set_key_wire_form(
     config: *mut z_loaned_config_t,
     locator: *const c_char,
     form: *const c_char,
@@ -149,13 +149,13 @@ pub unsafe extern "C" fn zext_config_key_wire_form_for(
             CStr::from_ptr(locator).to_str(),
             CStr::from_ptr(form).to_str(),
         ) else {
-            return Z_ERR_INVALID;
+            return Z_EINVAL;
         };
         if locator.is_empty() {
-            return Z_ERR_INVALID;
+            return Z_EINVAL;
         }
         let Some(form) = key_wire_form_named(form) else {
-            return Z_ERR_INVALID;
+            return Z_EINVAL;
         };
         if !form_in_domain(form) {
             return ZEXT_ERR_POLICY_OFF;
@@ -166,13 +166,13 @@ pub unsafe extern "C" fn zext_config_key_wire_form_for(
 }
 
 /// The key ids a session opened from `cfg` holds, or the code `z_open` answers. What the doors
-/// state (`zext_config_key_ids`, `zext_config_key_wire_form_for`) goes over what the
-/// `zext/key-ids` of the config's document states (`zext_config_document`), the order the config's
+/// state (`zext_config_set_key_ids`, `zext_config_set_key_wire_form`) goes over what the
+/// `zext/key-ids` of the config's document states (`zext_config_apply_document`), the order the config's
 /// policies are composed in: a dictionary handed through the door replaces the document's, and a
 /// form stated for an endpoint replaces the document's for that endpoint. A `count` of 0 at the
 /// door states no dictionary, so the document's stands.
 ///
-/// `Z_ERR_INVALID` when the session's form, `policy`'s, or an endpoint's is `shared` and neither
+/// `Z_EINVAL` when the session's form, `policy`'s, or an endpoint's is `shared` and neither
 /// states a dictionary; `Z_ERR_OVERFLOW` when the dictionary has more entries than the session's
 /// `MAX_SHARED_KEY_IDS` in `limits` admits.
 #[cfg(feature = "shared-key-ids")]
@@ -184,7 +184,7 @@ pub(crate) fn admit_at_open(
     let at_open = cfg.key_ids.over(cfg.policies.document_key_ids()?);
     at_open
         .forms(policy.key_wire_form())
-        .map_err(|_| Z_ERR_INVALID)?;
+        .map_err(|_| Z_EINVAL)?;
     if let Err(KeyIdsRefused::TooMany { .. }) = at_open.check_limits(limits) {
         return Err(Z_ERR_OVERFLOW);
     }
@@ -254,7 +254,7 @@ mod tests {
         let ids = [40u16, 41];
         let keys = [c"lab/rig".as_ptr(), c"lab/rig/alpha".as_ptr()];
         assert_eq!(
-            unsafe { zext_config_key_ids(&mut config, ids.as_ptr(), keys.as_ptr(), 2) },
+            unsafe { zext_config_set_key_ids(&mut config, ids.as_ptr(), keys.as_ptr(), 2) },
             Z_OK
         );
         let held = state
@@ -267,7 +267,9 @@ mod tests {
 
         let mut config = loaned(&mut state);
         assert_eq!(
-            unsafe { zext_config_key_ids(&mut config, core::ptr::null(), core::ptr::null(), 0) },
+            unsafe {
+                zext_config_set_key_ids(&mut config, core::ptr::null(), core::ptr::null(), 0)
+            },
             Z_OK
         );
         assert!(state.key_ids.ids.is_none(), "a count of 0 takes it back");
@@ -280,21 +282,21 @@ mod tests {
         let good = [c"lab/rig".as_ptr(), c"lab/rig/alpha".as_ptr()];
         let mut config = loaned(&mut state);
         assert_eq!(
-            unsafe { zext_config_key_ids(&mut config, ids.as_ptr(), good.as_ptr(), 2) },
+            unsafe { zext_config_set_key_ids(&mut config, ids.as_ptr(), good.as_ptr(), 2) },
             Z_OK
         );
         let call = |state: &mut ConfigState, ids: &[u16], keys: &[*const c_char]| {
             let mut config = loaned(state);
-            unsafe { zext_config_key_ids(&mut config, ids.as_ptr(), keys.as_ptr(), ids.len()) }
+            unsafe { zext_config_set_key_ids(&mut config, ids.as_ptr(), keys.as_ptr(), ids.len()) }
         };
         assert_eq!(
             call(&mut state, &[0, 41], &good),
-            Z_ERR_INVALID,
+            Z_EINVAL,
             "id 0 is the literal's"
         );
         assert_eq!(
             call(&mut state, &[40, 40], &good),
-            Z_ERR_INVALID,
+            Z_EINVAL,
             "an id named twice"
         );
         assert_eq!(
@@ -303,7 +305,7 @@ mod tests {
                 &[40, 41],
                 &[c"lab//rig".as_ptr(), c"lab/x".as_ptr()]
             ),
-            Z_ERR_INVALID,
+            Z_EINVAL,
             "not a canonical key expression"
         );
         assert_eq!(
@@ -316,11 +318,13 @@ mod tests {
         );
         let mut config = loaned(&mut state);
         assert_eq!(
-            unsafe { zext_config_key_ids(&mut config, ids.as_ptr(), core::ptr::null(), 2) },
+            unsafe { zext_config_set_key_ids(&mut config, ids.as_ptr(), core::ptr::null(), 2) },
             Z_ERR_NULL
         );
         assert_eq!(
-            unsafe { zext_config_key_ids(core::ptr::null_mut(), ids.as_ptr(), good.as_ptr(), 2) },
+            unsafe {
+                zext_config_set_key_ids(core::ptr::null_mut(), ids.as_ptr(), good.as_ptr(), 2)
+            },
             Z_ERR_NULL
         );
         assert_eq!(
@@ -339,7 +343,7 @@ mod tests {
         let mut state = ConfigState::default();
         let state_for = |state: &mut ConfigState, locator: *const c_char, form: *const c_char| {
             let mut config = loaned(state);
-            unsafe { zext_config_key_wire_form_for(&mut config, locator, form) }
+            unsafe { zext_config_set_key_wire_form(&mut config, locator, form) }
         };
         let endpoint = c"tcp/192.0.2.7:7447".as_ptr();
         assert_eq!(state_for(&mut state, endpoint, c"literal".as_ptr()), Z_OK);
@@ -351,12 +355,12 @@ mod tests {
         );
         assert_eq!(
             state_for(&mut state, endpoint, c"Literal".as_ptr()),
-            Z_ERR_INVALID,
+            Z_EINVAL,
             "a form the policy has no value of"
         );
         assert_eq!(
             state_for(&mut state, c"".as_ptr(), c"literal".as_ptr()),
-            Z_ERR_INVALID,
+            Z_EINVAL,
             "an empty locator"
         );
         assert_eq!(
@@ -369,7 +373,7 @@ mod tests {
         );
         assert_eq!(
             unsafe {
-                zext_config_key_wire_form_for(core::ptr::null_mut(), endpoint, c"literal".as_ptr())
+                zext_config_set_key_wire_form(core::ptr::null_mut(), endpoint, c"literal".as_ptr())
             },
             Z_ERR_NULL
         );
@@ -388,7 +392,7 @@ mod tests {
     #[test]
     fn the_open_needs_a_dictionary_for_a_shared_form_only() {
         let mut state = ConfigState::default();
-        assert_eq!(admits(&state, KeyWireForm::Shared), Err(Z_ERR_INVALID));
+        assert_eq!(admits(&state, KeyWireForm::Shared), Err(Z_EINVAL));
         for form in [KeyWireForm::Declared, KeyWireForm::Literal] {
             assert_eq!(admits(&state, form), Ok(()));
         }
@@ -397,7 +401,7 @@ mod tests {
             .set_link("tcp/192.0.2.7:7447", KeyWireForm::Shared);
         assert_eq!(
             admits(&state, KeyWireForm::Declared),
-            Err(Z_ERR_INVALID),
+            Err(Z_EINVAL),
             "an endpoint stated shared needs the dictionary too"
         );
         state.key_ids.ids = Some(alloc::sync::Arc::new(
@@ -464,7 +468,7 @@ mod tests {
     fn hand_document(state: &mut ConfigState, text: &CStr) -> ZResult {
         let mut config = loaned(state);
         // SAFETY: a live config and a live string.
-        unsafe { crate::config_policy::zext_config_document(&mut config, text.as_ptr()) }
+        unsafe { crate::config_policy::zext_config_apply_document(&mut config, text.as_ptr()) }
     }
 
     #[cfg(feature = "config-document")]
@@ -491,7 +495,7 @@ mod tests {
         let mut config = loaned(&mut state);
         assert_eq!(
             unsafe {
-                zext_config_key_wire_form_for(
+                zext_config_set_key_wire_form(
                     &mut config,
                     c"tcp/192.0.2.7:7447".as_ptr(),
                     c"declared".as_ptr(),
@@ -520,7 +524,7 @@ mod tests {
         let keys = [c"lab/other".as_ptr()];
         let mut config = loaned(&mut state);
         assert_eq!(
-            unsafe { zext_config_key_ids(&mut config, ids.as_ptr(), keys.as_ptr(), 1) },
+            unsafe { zext_config_set_key_ids(&mut config, ids.as_ptr(), keys.as_ptr(), 1) },
             Z_OK
         );
         let at_open = admit_at_open(
@@ -539,7 +543,9 @@ mod tests {
 
         let mut config = loaned(&mut state);
         assert_eq!(
-            unsafe { zext_config_key_ids(&mut config, core::ptr::null(), core::ptr::null(), 0) },
+            unsafe {
+                zext_config_set_key_ids(&mut config, core::ptr::null(), core::ptr::null(), 0)
+            },
             Z_OK
         );
         assert_eq!(

@@ -107,11 +107,12 @@ fuzz_target!(|data: &[u8]| {
     }
     let mut instances = usize::MAX;
     // SAFETY: `probe` is a live owned keyer; `instances` is writable.
-    let rc =
-        unsafe { zext_instance_keyer_instances(zext_instance_keyer_loan(&probe), &mut instances) };
+    let rc = unsafe {
+        zext_instance_keyer_get_instances(zext_instance_keyer_loan(&probe), &mut instances)
+    };
     assert_eq!(
         rc, Z_OK,
-        "instance_keyer_instances: a live keyer answered {rc}"
+        "instance_keyer_get_instances: a live keyer answered {rc}"
     );
 
     let mut storage: Vec<u8> = Vec::new();
@@ -153,7 +154,7 @@ fuzz_target!(|data: &[u8]| {
         match op % 6 {
             0 => index(&keyer, &mut model, rest, now_ms),
             1 => flush(&keyer, &mut model, now_ms),
-            2 => set_last(&keyer, &mut model, instance, rest),
+            2 => set_last(&mut keyer, &mut model, instance, rest),
             3 => last(
                 &keyer,
                 &model,
@@ -166,24 +167,23 @@ fuzz_target!(|data: &[u8]| {
     }
     drop_ends(&mut tx, &mut rx);
 
-    let (mut undecodable, mut absent, mut not_listed) = (u64::MAX, u64::MAX, u64::MAX);
-    // SAFETY: `keyer` is a live owned keyer; the outs are writable.
-    let rc = unsafe {
-        zext_instance_keyer_counts(
-            zext_instance_keyer_loan(&keyer),
-            &mut undecodable,
-            &mut absent,
-            &mut not_listed,
-        )
+    let mut counts = zext_instance_keyer_counts_t {
+        undecodable: u64::MAX,
+        absent: u64::MAX,
+        not_listed: u64::MAX,
+        ..zext_instance_keyer_counts_t::default()
     };
+    // SAFETY: `keyer` is a live owned keyer; `counts` is writable.
+    let rc =
+        unsafe { zext_instance_keyer_get_counts(zext_instance_keyer_loan(&keyer), &mut counts) };
     assert_eq!(
         rc, Z_OK,
-        "instance_keyer_counts: a live keyer answered {rc}"
+        "instance_keyer_get_counts: a live keyer answered {rc}"
     );
     assert_eq!(
-        [undecodable, absent, not_listed],
+        [counts.undecodable, counts.absent, counts.not_listed],
         model.drops,
-        "instance_keyer_counts: the counts are not the drops made"
+        "instance_keyer_get_counts: the counts are not the drops made"
     );
     assert!(
         model.reported <= model.drops.iter().sum::<u64>(),
@@ -279,11 +279,10 @@ fn index(keyer: &zext_owned_instance_keyer_t, model: &mut Model, payload: &[u8],
 /// and \`intact\` (the receiver passed the frame it came in); a dropped one names none and is
 /// counted, with the report it carries.
 fn keyed(door: &str, model: &mut Model, out: &zext_instance_key_t, payload: &[u8], intact: bool) {
-    assert!(
-        out.reported <= 1,
-        "{door}: a report flag of {}",
-        out.reported
-    );
+    // The door writes the flag as a byte: anything but 0 or 1 is no `bool` a C program can read.
+    // SAFETY: `out.reported` is one byte of a live struct.
+    let flag = unsafe { core::ptr::addr_of!(out.reported).cast::<u8>().read() };
+    assert!(flag <= 1, "{door}: a report flag of {flag}");
     match out.status {
         ZEXT_INSTANCE_KEY_INDEXED => {
             assert!(
@@ -292,10 +291,7 @@ fn keyed(door: &str, model: &mut Model, out: &zext_instance_key_t, payload: &[u8
                 out.instance,
                 model.instances
             );
-            assert_eq!(
-                out.reported, 0,
-                "{door}: an indexed payload carries a report"
-            );
+            assert!(!out.reported, "{door}: an indexed payload carries a report");
             match &mut model.last {
                 None => assert_eq!(
                     out.last, ZEXT_INSTANCE_KEY_LAST_NOT_KEPT,
@@ -340,7 +336,7 @@ fn keyed(door: &str, model: &mut Model, out: &zext_instance_key_t, payload: &[u8
                 "{door}: a dropped payload's last value is {}",
                 out.last
             );
-            if out.reported == 1 {
+            if out.reported {
                 assert!(out.dropped >= 1, "{door}: a report of no drop");
                 model.reported += out.dropped;
             } else {
@@ -567,7 +563,7 @@ fn flush(keyer: &zext_owned_instance_keyer_t, model: &mut Model, now_ms: u64) {
         );
         return;
     }
-    assert_eq!(out.reported, 1, "a flushed report not marked as one");
+    assert!(out.reported, "a flushed report not marked as one");
     assert!(out.dropped >= 1, "a flushed report of no drop");
     assert!(
         matches!(
@@ -580,11 +576,16 @@ fn flush(keyer: &zext_owned_instance_keyer_t, model: &mut Model, now_ms: u64) {
     model.reported += out.dropped;
 }
 
-fn set_last(keyer: &zext_owned_instance_keyer_t, model: &mut Model, instance: usize, value: &[u8]) {
+fn set_last(
+    keyer: &mut zext_owned_instance_keyer_t,
+    model: &mut Model,
+    instance: usize,
+    value: &[u8],
+) {
     // SAFETY: `keyer` is a live owned keyer; `value` is readable.
     let rc = unsafe {
         zext_instance_keyer_set_last(
-            zext_instance_keyer_loan(keyer),
+            zext_instance_keyer_loan_mut(keyer),
             instance,
             value.as_ptr(),
             value.len(),
@@ -628,7 +629,7 @@ fn last(keyer: &zext_owned_instance_keyer_t, model: &Model, instance: usize, cap
     let mut len = usize::MAX;
     // SAFETY: `keyer` is a live owned keyer; `out` is writable for `capacity` bytes.
     let rc = unsafe {
-        zext_instance_keyer_last(
+        zext_instance_keyer_get_last(
             zext_instance_keyer_loan(keyer),
             instance,
             out.as_mut_ptr(),
@@ -637,21 +638,21 @@ fn last(keyer: &zext_owned_instance_keyer_t, model: &Model, instance: usize, cap
         )
     };
     stated(
-        "instance_keyer_last",
+        "instance_keyer_get_last",
         rc,
         &[Z_OK, Z_RES_CHANNEL_NODATA, Z_ERR_OVERFLOW, Z_EINVAL],
     );
     let Some(kept) = &model.last else {
         assert_eq!(
             rc, Z_EINVAL,
-            "instance_keyer_last: a keyer that keeps no last values answered {rc}"
+            "instance_keyer_get_last: a keyer that keeps no last values answered {rc}"
         );
         return;
     };
     if instance >= model.instances {
         assert_eq!(
             rc, Z_EINVAL,
-            "instance_keyer_last: instance {instance} of {} answered {rc}",
+            "instance_keyer_get_last: instance {instance} of {} answered {rc}",
             model.instances
         );
         return;
@@ -660,24 +661,24 @@ fn last(keyer: &zext_owned_instance_keyer_t, model: &Model, instance: usize, cap
         None => {
             assert_eq!(
                 rc, Z_RES_CHANNEL_NODATA,
-                "instance_keyer_last: an instance with no value answered {rc}"
+                "instance_keyer_get_last: an instance with no value answered {rc}"
             );
             assert_eq!(
                 len, 0,
-                "instance_keyer_last: no value, and a length of {len}"
+                "instance_keyer_get_last: no value, and a length of {len}"
             );
         }
         Some(value) if value.len() > capacity => {
             assert_eq!(
                 rc,
                 Z_ERR_OVERFLOW,
-                "instance_keyer_last: {} bytes into {capacity} answered {rc}",
+                "instance_keyer_get_last: {} bytes into {capacity} answered {rc}",
                 value.len()
             );
             assert_eq!(
                 len,
                 value.len(),
-                "instance_keyer_last: a buffer too small is told {len}, not {}",
+                "instance_keyer_get_last: a buffer too small is told {len}, not {}",
                 value.len()
             );
         }
@@ -685,13 +686,13 @@ fn last(keyer: &zext_owned_instance_keyer_t, model: &Model, instance: usize, cap
             assert_eq!(
                 rc,
                 Z_OK,
-                "instance_keyer_last: {} bytes into {capacity} answered {rc}",
+                "instance_keyer_get_last: {} bytes into {capacity} answered {rc}",
                 value.len()
             );
             assert_eq!(
                 &out[..len],
                 value.as_slice(),
-                "instance_keyer_last: not the value last recorded or set"
+                "instance_keyer_get_last: not the value last recorded or set"
             );
         }
     }

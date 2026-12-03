@@ -706,7 +706,7 @@ mod world {
     use wz_session_core::link_restriction::LinkRestriction;
     use wz_session_core::locality::Locality;
     use wz_session_core::publish_options::PublishOptions;
-    use wz_session_core::query_sink::{QueryView, ReplyOut};
+    use wz_session_core::query_sink::{QueryRef, ReplyOut};
     use wz_session_core::reply_sink::ReplyView;
     use wz_session_core::sink::SampleView;
     use wz_session_core::WhatAmI;
@@ -868,7 +868,7 @@ mod world {
                         complete: false,
                         allowed_origin: Locality::Any,
                         sink: QueryableSink::shared(
-                            move |_query: &dyn QueryView,
+                            move |_query: &QueryRef<'_>,
                                   out: &mut dyn ReplyOut,
                                   _holder: &dyn QueryHolder| {
                                 out.send(wz_session_core::query_sink::AnswerParts::keyed(

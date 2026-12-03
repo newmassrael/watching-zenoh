@@ -2962,7 +2962,7 @@ impl<K: AdminBuffer, B: AdminBuffer> LegRun<'_, K, B> {
 pub(crate) fn serve_one_leg<K: AdminBuffer, B: AdminBuffer>(
     key: &mut K,
     body: &mut B,
-    view: &dyn wz_session_core::query_sink::QueryView,
+    view: &wz_session_core::query_sink::QueryRef<'_>,
     out: &mut dyn wz_session_core::query_sink::ReplyOut,
     zid_hex: &str,
     whatami: &str,
@@ -2991,7 +2991,7 @@ pub(crate) fn serve_one_leg<K: AdminBuffer, B: AdminBuffer>(
 pub(crate) fn serve_one_leg_sent<K: AdminBuffer, B: AdminBuffer>(
     key: &mut K,
     body: &mut B,
-    view: &dyn wz_session_core::query_sink::QueryView,
+    view: &wz_session_core::query_sink::QueryRef<'_>,
     out: &mut dyn wz_session_core::query_sink::ReplyOut,
     zid_hex: &str,
     whatami: &str,
@@ -3007,7 +3007,7 @@ pub(crate) fn serve_one_leg_sent<K: AdminBuffer, B: AdminBuffer>(
         key,
         body,
         out,
-        query: PreparedQuery::new(view.keyexpr()),
+        query: PreparedQuery::new(view.keyexpr),
         report: AdminAnswer::served(),
     };
     run.serve_sent(
@@ -3040,7 +3040,7 @@ pub(crate) fn serve_one_leg_sent<K: AdminBuffer, B: AdminBuffer>(
 pub fn answer_admin_query_in<'a, K, B, S, M, L>(
     key: &mut K,
     body: &mut B,
-    view: &dyn wz_session_core::query_sink::QueryView,
+    view: &wz_session_core::query_sink::QueryRef<'_>,
     out: &mut dyn wz_session_core::query_sink::ReplyOut,
     node: AdminNodeFacts<'a, S, M, L>,
     declarations: &[AdminDeclaration],
@@ -3058,7 +3058,7 @@ where
         key,
         body,
         out,
-        query: PreparedQuery::new(view.keyexpr()),
+        query: PreparedQuery::new(view.keyexpr),
         report: AdminAnswer::served(),
     };
     if !node.read {
@@ -3116,7 +3116,7 @@ where
         // so this leg builds that `String` and copies it into the buffer. It is an
         // AP leg (a registry is a heap structure the host owns, and a node without
         // an allocator holds none); it is the only leg here that allocates.
-        let parameters = view.parameters();
+        let parameters = view.parameters;
         run.serve(
             AdminLegEncoding::Metrics,
             |k| write_admin_leg_key(k, zid_hex, whatami, "metrics"),
@@ -3301,7 +3301,7 @@ where
 /// owned context, so the AP and a node with no allocator write one set of legs.
 #[cfg(feature = "alloc")]
 pub fn answer_admin_query(
-    view: &dyn wz_session_core::query_sink::QueryView,
+    view: &wz_session_core::query_sink::QueryRef<'_>,
     out: &mut dyn wz_session_core::query_sink::ReplyOut,
     ctx: &AdminAnswerCtx,
     sessions: &[AdminSession],
@@ -3431,7 +3431,7 @@ pub struct AdminRouterCtx<'a> {
 /// S9b — this is [`answer_router_admin_query_in`] over `String` buffers it makes.
 #[cfg(feature = "alloc")]
 pub fn answer_router_admin_query(
-    view: &dyn wz_session_core::query_sink::QueryView,
+    view: &wz_session_core::query_sink::QueryRef<'_>,
     out: &mut dyn wz_session_core::query_sink::ReplyOut,
     ctx: &AdminRouterCtx,
 ) -> AdminAnswerOutcome {
@@ -3454,7 +3454,7 @@ pub use wz_session_core::wz_root::{capacity_report_key, snapshot_key, WZ_EXTENSI
 /// A GET that does not intersect the key is served nothing and is not a denial.
 #[cfg(feature = "alloc")]
 pub fn answer_capacity_query(
-    view: &dyn wz_session_core::query_sink::QueryView,
+    view: &wz_session_core::query_sink::QueryRef<'_>,
     out: &mut dyn wz_session_core::query_sink::ReplyOut,
     zid_hex: &str,
     read: bool,
@@ -3478,7 +3478,7 @@ pub fn answer_capacity_query(
 /// host that holds the sampler.
 #[cfg(feature = "alloc")]
 pub fn answer_snapshot_query(
-    view: &dyn wz_session_core::query_sink::QueryView,
+    view: &wz_session_core::query_sink::QueryRef<'_>,
     out: &mut dyn wz_session_core::query_sink::ReplyOut,
     zid_hex: &str,
     read: bool,
@@ -3492,13 +3492,13 @@ pub fn answer_snapshot_query(
 /// to one that does when `read` is false.
 #[cfg(feature = "alloc")]
 fn answer_wz_json(
-    view: &dyn wz_session_core::query_sink::QueryView,
+    view: &wz_session_core::query_sink::QueryRef<'_>,
     out: &mut dyn wz_session_core::query_sink::ReplyOut,
     key: &str,
     read: bool,
     body: impl FnOnce() -> Option<String>,
 ) -> AdminAnswerOutcome {
-    if !key_intersects_query(view.keyexpr(), key) {
+    if !key_intersects_query(view.keyexpr, key) {
         return AdminAnswerOutcome::Served;
     }
     if !read {
@@ -3526,7 +3526,7 @@ fn answer_wz_json(
 pub fn answer_router_admin_query_in<K: AdminBuffer, B: AdminBuffer>(
     key: &mut K,
     body: &mut B,
-    view: &dyn wz_session_core::query_sink::QueryView,
+    view: &wz_session_core::query_sink::QueryRef<'_>,
     out: &mut dyn wz_session_core::query_sink::ReplyOut,
     ctx: &AdminRouterCtx,
 ) -> AdminAnswer {
@@ -3534,7 +3534,7 @@ pub fn answer_router_admin_query_in<K: AdminBuffer, B: AdminBuffer>(
         key,
         body,
         out,
-        query: PreparedQuery::new(view.keyexpr()),
+        query: PreparedQuery::new(view.keyexpr),
         report: AdminAnswer::served(),
     };
     if !ctx.read {
@@ -7506,24 +7506,18 @@ mod tests {
             .expect("the metrics leg replied")
     }
 
-    fn admin_view(keyexpr: &str) -> wz_session_core::query_sink::BorrowedQuery<'_> {
-        wz_session_core::query_sink::BorrowedQuery {
+    fn admin_view(keyexpr: &str) -> wz_session_core::query_sink::QueryRef<'_> {
+        wz_session_core::query_sink::QueryRef::new(
+            1,
             keyexpr,
-            parameters: None,
-            attachment: None,
-            source_info: None,
-            payload: None,
-            encoding: None,
-            rid: 1,
-            is_local: false,
-            qos: wz_session_core::sample::QosLevel::DEFAULT,
-        }
+            wz_session_core::sample::QosLevel::DEFAULT,
+        )
     }
 
     /// R2494 (open-debt item 677) — the same view WITH a selector parameter
     /// string, which `admin_view` above pins to `None`. Upstream reads six
     /// parameters on the metrics leg; wz read none, and the channel was already
-    /// there (`QueryView::parameters`), so what was missing was a READ SITE and
+    /// there (`QueryRef::parameters`), so what was missing was a READ SITE and
     /// a test that could see one.
     ///
     /// ⚠ GATED AT THE DEFINITION because its only caller is, exactly as
@@ -7536,8 +7530,8 @@ mod tests {
     fn admin_view_with_params<'a>(
         keyexpr: &'a str,
         parameters: &'a str,
-    ) -> wz_session_core::query_sink::BorrowedQuery<'a> {
-        wz_session_core::query_sink::BorrowedQuery {
+    ) -> wz_session_core::query_sink::QueryRef<'a> {
+        wz_session_core::query_sink::QueryRef {
             parameters: Some(parameters.as_bytes()),
             ..admin_view(keyexpr)
         }

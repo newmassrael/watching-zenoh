@@ -534,9 +534,9 @@ impl<R: SessionRuntime> TransportTx<R> {
                 // this itself, before a write; a driver that can take a write
                 // only into a buffer of its own may report it here.)
                 crate::link::LinkDropCause::NoTxSlot => {}
-                // NOT terminal either: a datagram the link had no room for now is lost, as a
-                // datagram is, and the link takes the next one once it has room; closing the gate
-                // would turn one full buffer into a dead session.
+                // NOT terminal either: a datagram the link has no room for at this moment is
+                // lost, as a datagram is, and the link takes the next one once it has room;
+                // closing the gate would turn one full buffer into a dead session.
                 crate::link::LinkDropCause::NoRoom => {}
             }
         };

@@ -183,7 +183,7 @@ async fn wz_reply_source_info_decoded_by_pico_z_get() {
             move |query, responder| {
                 responder
                     .send(wz_session_core::query_sink::AnswerParts::keyed_sourced(
-                        query.keyexpr(),
+                        query.keyexpr,
                         REPLY_PAYLOAD.as_bytes(),
                         None,
                         (&reply_timestamp).into(),

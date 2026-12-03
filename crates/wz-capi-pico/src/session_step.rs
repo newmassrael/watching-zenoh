@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! `zext_session_step`: one step of a session the program runs on its own cycle.
+//! `zext_session_step`: one step of a session the program runs on its own cycle, and what it did
+//! and left when the program asks for a report.
 //!
 //! A door wz has and zenoh-pico does not, so it is `zext_*`, declared in `zext.h` with the
 //! periodic run API. zenoh-pico's multi-threaded arm has no call that steps a session on the
@@ -30,40 +31,8 @@ pub(crate) fn result_of(stepped: Result<(), StepRefused>) -> ZResult {
     }
 }
 
-/// Step `session` once on the calling thread, waiting for input at most `timeout_ms`
-/// milliseconds (0: only what is ready now; the session's own wait of a quiet link bounds it as
-/// well). `Z_OK` once the step ran, `ZEXT_ERR_READ_TASK_RUNS` while the session's read task
-/// runs, `Z_ERR_SESSION_CLOSED` for a closed session, `ZEXT_ERR_UNSUPPORTED` for a session
-/// whose engine runs it on a thread of its own, and `Z_ERR_NULL` for a null session. A session has
-/// one reader at a time: a step made while another thread's step reads it reads nothing and answers
-/// `Z_OK`, having waited for that step for at most `timeout_ms` and the session's wait for input.
-///
-/// # Safety
-/// `session` is a loaned session of this library, or null.
-#[no_mangle]
-pub unsafe extern "C" fn zext_session_step(
-    session: *const z_loaned_session_t,
-    timeout_ms: u32,
-) -> ZResult {
-    crate::ffi::guarded(|| {
-        let Some(handle) = session_handle(session) else {
-            return Z_ERR_NULL;
-        };
-        // A session the application drives is stepped on its drive thread alone, and never from
-        // inside its own step or a call into its transport.
-        #[cfg(not(feature = "engine-tokio"))]
-        if let Some(drive_thread) = handle.drive_thread.as_ref() {
-            if let Some(code) = drive_thread.refuses_step() {
-                return code;
-            }
-            return result_of(drive_thread.step(|| handle.drive.step_once(timeout_ms)));
-        }
-        result_of(handle.drive.step_once(timeout_ms))
-    })
-}
-
 /// What a step of a session the program runs on its own cycle did and left
-/// (`zext_session_step_report`). Sized by the program (`crate::sized`): a later build appends its
+/// (`zext_session_step`). Sized by the program (`crate::sized`): a later build appends its
 /// fields at the end, and the door writes no further than `struct_size`. 24 bytes on a 64-bit
 /// target, 20 on a 32-bit one.
 #[repr(C)]
@@ -108,75 +77,112 @@ unsafe impl SizedOut for zext_session_step_report_t {
     const BASE: usize = core::mem::size_of::<Self>();
 }
 
-/// [`zext_session_step`], and what the step did and left written to `report`: when the session
+/// Step `session` once on the calling thread, waiting for input at most `timeout_ms`
+/// milliseconds (0: only what is ready now; the session's own wait of a quiet link bounds it as
+/// well), and write what the step did and left to `report` when it is not NULL: when the session
 /// is next due, so the program can sleep until then, how many links are up, and what was not sent.
-/// The answers are `zext_session_step`'s, and `Z_ERR_NULL` for a NULL report and `Z_EINVAL`
-/// for a `struct_size` short of the struct, the session not stepped then; `report` is written,
-/// no further than its `struct_size`, only with `Z_OK`.
+///
+/// `Z_OK` once the step ran, `report` then written no further than its `struct_size`;
+/// `ZEXT_ERR_READ_TASK_RUNS` while the session's read task runs; `Z_ERR_SESSION_CLOSED` for a
+/// closed session; `ZEXT_ERR_UNSUPPORTED` for a session whose engine runs it on a thread of its
+/// own; `Z_ERR_NULL` for a null session; `Z_EINVAL` for a report whose `struct_size` is short
+/// of the struct, the session not stepped then. `report` is written only with `Z_OK`. A session
+/// has one reader at a time: a step made while another thread's step reads it reads nothing and
+/// answers `Z_OK`, having waited for that step for at most `timeout_ms` and the session's wait
+/// for input.
 ///
 /// # Safety
 /// `session` is a loaned session of this library, or null; `report` is null or a struct of
 /// `struct_size` writable bytes.
 #[no_mangle]
-pub unsafe extern "C" fn zext_session_step_report(
+pub unsafe extern "C" fn zext_session_step(
     session: *const z_loaned_session_t,
     timeout_ms: u32,
     report: *mut zext_session_step_report_t,
 ) -> ZResult {
     crate::ffi::guarded(|| {
-        let out = match Out::of(report) {
-            Ok(out) => out,
-            Err(code) => return code,
+        let out = if report.is_null() {
+            None
+        } else {
+            match Out::of(report) {
+                Ok(out) => Some(out),
+                Err(code) => return code,
+            }
         };
         let Some(handle) = session_handle(session) else {
             return Z_ERR_NULL;
         };
-        #[cfg(feature = "engine-tokio")]
-        let reported = {
-            let _ = timeout_ms;
-            Err(if handle.is_closed() {
-                StepRefused::Closed
-            } else {
-                StepRefused::Unsupported
-            })
-        };
-        #[cfg(not(feature = "engine-tokio"))]
-        let reported = {
-            let engine = crate::session::engine_held(handle);
-            let step = || engine.step_reported(timeout_ms);
-            let (stepped, sends_not_made) = match handle.drive_thread.as_ref() {
-                Some(drive_thread) => {
-                    if let Some(code) = drive_thread.refuses_step() {
-                        return code;
-                    }
-                    (drive_thread.step(step), drive_thread.take_sends_not_made())
+        match out {
+            None => step_unreported(handle, timeout_ms),
+            Some(out) => match step_reported(handle, timeout_ms) {
+                Ok(report) => {
+                    out.put(&report);
+                    Z_OK
                 }
-                None => (step(), 0),
-            };
-            stepped.map(|done| zext_session_step_report_t {
-                next_due_ms: done.next_due_ms,
-                sends_not_made,
-                writes_not_sent: done.writes_not_sent,
-                faces_up: u16::try_from(done.faces_up).unwrap_or(u16::MAX),
-                ..Default::default()
-            })
-        };
-        match reported {
-            Ok(report) => {
-                out.put(&report);
-                Z_OK
-            }
-            Err(refused) => result_of(Err(refused)),
+                Err(code) => code,
+            },
         }
     })
+}
+
+/// One step of `handle`'s session with no report: its answer.
+fn step_unreported(handle: &crate::session::PicoSessionHandle, timeout_ms: u32) -> ZResult {
+    // A session the application drives is stepped on its drive thread alone, and never from
+    // inside its own step or a call into its transport.
+    #[cfg(not(feature = "engine-tokio"))]
+    if let Some(drive_thread) = handle.drive_thread.as_ref() {
+        if let Some(code) = drive_thread.refuses_step() {
+            return code;
+        }
+        return result_of(drive_thread.step(|| handle.drive.step_once(timeout_ms)));
+    }
+    result_of(handle.drive.step_once(timeout_ms))
+}
+
+/// One step of `handle`'s session and what it did and left, or the code it was refused with.
+fn step_reported(
+    handle: &crate::session::PicoSessionHandle,
+    timeout_ms: u32,
+) -> Result<zext_session_step_report_t, ZResult> {
+    #[cfg(feature = "engine-tokio")]
+    let reported = {
+        let _ = timeout_ms;
+        Err(if handle.is_closed() {
+            StepRefused::Closed
+        } else {
+            StepRefused::Unsupported
+        })
+    };
+    #[cfg(not(feature = "engine-tokio"))]
+    let reported = {
+        let engine = crate::session::engine_held(handle);
+        let step = || engine.step_reported(timeout_ms);
+        let (stepped, sends_not_made) = match handle.drive_thread.as_ref() {
+            Some(drive_thread) => {
+                if let Some(code) = drive_thread.refuses_step() {
+                    return Err(code);
+                }
+                (drive_thread.step(step), drive_thread.take_sends_not_made())
+            }
+            None => (step(), 0),
+        };
+        stepped.map(|done| zext_session_step_report_t {
+            next_due_ms: done.next_due_ms,
+            sends_not_made,
+            writes_not_sent: done.writes_not_sent,
+            faces_up: u16::try_from(done.faces_up).unwrap_or(u16::MAX),
+            ..Default::default()
+        })
+    };
+    reported.map_err(|refused| result_of(Err(refused)))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// A null session or a null report is refused before anything is stepped, the report left as
-    /// it was. Turned red by a report written for a refused step.
+    /// A null session is refused before anything is stepped, the report left as it was, and a
+    /// NULL report asks for none. Turned red by a report written for a refused step.
     #[test]
     fn a_null_session_or_report_is_refused() {
         let mut report = zext_session_step_report_t {
@@ -186,11 +192,11 @@ mod tests {
         // SAFETY: null is the case the door handles itself, and the report is this frame's.
         unsafe {
             assert_eq!(
-                zext_session_step_report(core::ptr::null(), 0, &mut report),
+                zext_session_step(core::ptr::null(), 0, &mut report),
                 Z_ERR_NULL
             );
             assert_eq!(
-                zext_session_step_report(core::ptr::null(), 0, core::ptr::null_mut()),
+                zext_session_step(core::ptr::null(), 0, core::ptr::null_mut()),
                 Z_ERR_NULL
             );
         }
@@ -208,7 +214,7 @@ mod tests {
         crate::sized::a_short_struct_is_refused_untouched::<zext_session_step_report_t, _>(
             |report| {
                 // SAFETY: `report` is a live struct of this build's size; no session is named.
-                unsafe { zext_session_step_report(core::ptr::null(), 0, report) }
+                unsafe { zext_session_step(core::ptr::null(), 0, report) }
             },
             crate::result::Z_EINVAL,
         );
@@ -240,12 +246,12 @@ mod tests {
         );
     }
 
-    /// A null session is refused before anything is read.
+    /// A null session is refused before anything is read, with or without a report.
     #[test]
     fn a_null_session_is_refused() {
         // SAFETY: null is the case the door handles itself.
         assert_eq!(
-            unsafe { zext_session_step(core::ptr::null(), 0) },
+            unsafe { zext_session_step(core::ptr::null(), 0, core::ptr::null_mut()) },
             Z_ERR_NULL
         );
     }

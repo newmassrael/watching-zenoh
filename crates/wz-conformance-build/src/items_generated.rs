@@ -65,6 +65,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("session-step", &["core", "pico"]),
     ("config-drive", &["core", "pico"]),
     ("redeclare", &["core", "pico"]),
+    ("testing-doors", &["core", "pico"]),
     ("transmit-hold", &["core", "pico"]),
     ("open-declared", &["core", "pico"]),
     ("link-peer", &["core", "pico"]),
@@ -115,6 +116,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("key-set-closed", &["core", "pico"]),
     ("config-policy", &["core", "pico"]),
     ("conformance-digest", &["core", "pico"]),
+    ("capability-query", &["core", "pico"]),
     ("config-document", &["core", "pico"]),
     ("device-requires", &["core", "pico"]),
     ("tx-probe", &["core", "pico"]),
@@ -897,4 +899,15 @@ pub const CARRIED: &[(&str, &str)] = &[
     ("WZ_POLICY_HANDSHAKE_REGIONS", "handshake-regions"),
     ("WZ_POLICY_EXT_BODY_RULES", "ext-body-rules"),
     ("WZ_POLICY_OUTBOUND_KEY_CANON", "outbound-key-canon"),
+];
+
+/// Each policy an engine runs one way whatever is stated: its environment name, the ABI and
+/// the engine, and that value. A build of that ABI on that engine states the value, and
+/// refuses another.
+pub const ENGINE_FIXED: &[(&str, &str, &str, &str)] = &[
+    ("WZ_POLICY_TX_PROBE", "pico", "tokio", "on"),
+    ("WZ_POLICY_TX_STREAM_OWED", "pico", "tokio", "on"),
+    ("WZ_POLICY_DIAL_IN_FLIGHT", "pico", "tokio", "on"),
+    ("WZ_POLICY_DIAL_ADDRESS_READER", "pico", "tokio", "on"),
+    ("WZ_POLICY_QUERY_REPLIES_WITH_FINAL", "pico", "tokio", "off"),
 ];

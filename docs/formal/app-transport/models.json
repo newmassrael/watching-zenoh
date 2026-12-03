@@ -219,7 +219,7 @@
           "invariant": "EndToldAsDecided",
           "without": "EndByEvent",
           "promise": "kept",
-          "why": "the service promise states no cause; the cause is the clause of zext.h's link event (zext_link_event_cause, the cause the session was told), which EndToldAsDecided states"
+          "why": "the service promise states no cause; the cause is the clause of zext.h's link event (zext_link_event_get_cause, the cause the session was told), which EndToldAsDecided states"
         }
       ]
     }

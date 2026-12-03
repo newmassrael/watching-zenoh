@@ -271,6 +271,7 @@ fn session_init_params(
         )?
         .into(),
         region: None,
+        key_gate: wz_session_core::session_init_params::OutboundKeyGate::Canon,
     })
 }
 

@@ -487,7 +487,7 @@ pub trait LinkWaits: Send + Sync {
         false
     }
 
-    /// Whether an entry of `on` that names a link of this stack's has what it waits for now,
+    /// Whether an entry of `on` that names a link of this stack's already has what it waits for,
     /// without waiting; each asked that has not keeps this stack's wake, so what comes for it later
     /// wakes it (and whatever [`Self::wake_beside`] named). An entry of another stack's is not
     /// asked. The provided form answers `true`: a stack that cannot tell is looked at again.
@@ -1416,8 +1416,8 @@ impl DynSink for dyn BoxedLinkDriver {
 /// A sink type that holds a link no stack opened, `X`, beside the stack's links: what a composer
 /// that makes a link of its own (a group's send socket) hands the session's actions, so they send
 /// through it as the stack's links' sessions send through theirs. A closed set holds it as the
-/// variant it adds for it (`crate::ip_link::IpLink::Added`), so the walk a session sends with is one
-/// instance for both; the driver's trait holds any driver behind its table.
+/// variant it adds for it (`crate::link_body::LinkBody::Added`), so the walk a session sends with
+/// is one instance for both; the driver's trait holds any driver behind its table.
 #[cfg(not(feature = "session-slot"))]
 pub trait HoldsLink<X, N: crate::link_cells::CountKind>: DynSink {
     /// `link` in a cell of the heap, held by its one owner, the sink the session's actions send
@@ -1609,7 +1609,7 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
     /// Whether every stream link the stack opens from now on keeps the part of a frame its stream
     /// did not take, owed for a later step, or writes each frame whole, waiting for its stream as
     /// zenoh-pico's link write does: the `tx-stream-owed` policy of the session the links serve
-    /// (`StreamDriver::owe_stream`), told before the session dials or listens. A stack told
+    /// (`StreamFlow::owe_stream`), told before the session dials or listens. A stack told
     /// nothing keeps what its links owe. The default ignores it, as a stack that opens no stream
     /// link does.
     #[cfg(feature = "tx-stream-owed")]
@@ -3860,6 +3860,7 @@ mod wake_budget_tests {
                 .expect(">=32-byte key")
                 .into(),
             region: None,
+            key_gate: wz_session_core::session_init_params::OutboundKeyGate::Canon,
         }
     }
 

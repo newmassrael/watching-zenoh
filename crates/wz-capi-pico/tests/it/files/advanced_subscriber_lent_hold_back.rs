@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 //
 //! An advanced subscriber that holds the samples its history waits for in bytes the program lends
-//! it (`zext_declare_advanced_subscriber_in`), across two sessions on loopback: a listener whose
+//! it (`zext_declare_advanced_subscriber`), across two sessions on loopback: a listener whose
 //! advanced publisher keeps four samples in its cache, and a dialler whose subscriber asks for
 //! them.
 //!
@@ -15,7 +15,7 @@
 //!   past the hole the refused ones left.
 //! - The same bytes under `ZEXT_HISTORY_REFUSE_NEW`, for a publisher that stamps its samples with
 //!   a time and no sequence number, hold the first and count the three refused in the
-//!   subscriber's losses (`zext_advanced_subscriber_losses`), which no miss listener is told of.
+//!   subscriber's losses (`zext_advanced_subscriber_get_losses`), which no miss listener is told of.
 //! - The bytes are released once per declaration, at its undeclare, and not before.
 //!
 //! ## What keeps it non-vacuous
@@ -37,12 +37,13 @@ use wz_capi_pico::advanced::{
     ze_advanced_subscriber_move, ze_advanced_subscriber_options_default,
     ze_advanced_subscriber_options_t, ze_declare_advanced_publisher, ze_owned_advanced_publisher_t,
     ze_owned_advanced_subscriber_t, ze_undeclare_advanced_publisher,
-    ze_undeclare_advanced_subscriber, zext_advanced_subscriber_losses,
+    ze_undeclare_advanced_subscriber, zext_advanced_subscriber_get_losses,
     zext_advanced_subscriber_losses_t,
 };
 use wz_capi_pico::history_storage::{
-    zext_advanced_subscriber_storage_size, zext_declare_advanced_subscriber_in,
-    zext_history_storage_t, ZEXT_HISTORY_EVICT_OLDEST, ZEXT_HISTORY_REFUSE_NEW,
+    zext_advanced_subscriber_options_t, zext_advanced_subscriber_storage_size,
+    zext_declare_advanced_subscriber, zext_history_overflow_t, zext_history_storage_t,
+    ZEXT_HISTORY_EVICT_OLDEST, ZEXT_HISTORY_REFUSE_NEW,
 };
 use wz_capi_pico::{
     z_bytes_copy_from_str, z_bytes_move, z_bytes_to_slice, z_close, z_closure_sample,
@@ -86,7 +87,7 @@ unsafe extern "C" fn on_drop(ctx: *mut c_void) {
 }
 
 /// Counts the releases of lent bytes whose context is an `AtomicUsize`.
-unsafe extern "C" fn count_release(context: *mut c_void, _bytes: *mut c_void) {
+unsafe extern "C" fn count_release(_bytes: *mut c_void, context: *mut c_void) {
     (*(context as *const AtomicUsize)).fetch_add(1, Ordering::SeqCst);
 }
 
@@ -182,18 +183,21 @@ unsafe fn subscribed_with_history(
     session: &z_owned_session_t,
     key: &z_view_keyexpr_t,
     words: &mut [u64],
-    overflow: u8,
+    overflow: zext_history_overflow_t,
     released: &AtomicUsize,
     first: usize,
 ) -> (ze_owned_advanced_subscriber_t, Delivered, usize) {
     for declarations in 1..=20 {
-        let storage = zext_history_storage_t {
-            struct_size: std::mem::size_of::<zext_history_storage_t>(),
-            bytes: words.as_mut_ptr().cast(),
-            len: std::mem::size_of_val(words),
-            release: Some(count_release),
-            release_context: released as *const AtomicUsize as *mut c_void,
-            overflow,
+        let ext = zext_advanced_subscriber_options_t {
+            storage: zext_history_storage_t {
+                bytes: words.as_mut_ptr().cast(),
+                len: std::mem::size_of_val(words),
+                release: Some(count_release),
+                release_context: released as *const AtomicUsize as *mut c_void,
+                overflow,
+                reserved: [0; 7],
+            },
+            ..zext_advanced_subscriber_options_t::DEFAULT
         };
         let mut options: ze_advanced_subscriber_options_t = std::mem::zeroed();
         ze_advanced_subscriber_options_default(&mut options);
@@ -213,13 +217,13 @@ unsafe fn subscribed_with_history(
         );
         let mut subscriber: ze_owned_advanced_subscriber_t = std::mem::zeroed();
         assert_eq!(
-            zext_declare_advanced_subscriber_in(
+            zext_declare_advanced_subscriber(
                 z_session_loan(session),
                 &mut subscriber,
                 z_view_keyexpr_loan(key),
                 z_closure_sample_move(&mut closure),
                 &mut options,
-                &storage,
+                &ext,
             ),
             Z_OK
         );
@@ -242,8 +246,11 @@ unsafe fn subscribed_with_history(
 
 /// Lent bytes sized for `samples` samples of [`SAMPLE_BYTES`], as words.
 fn lent_words(samples: usize) -> Vec<u64> {
-    let bytes = zext_advanced_subscriber_storage_size(samples, SAMPLE_BYTES);
-    assert!(bytes > 0, "a hold-back of {samples} samples fits");
+    let mut bytes = 0;
+    // SAFETY: `bytes` is a live local.
+    let sized = unsafe { zext_advanced_subscriber_storage_size(samples, SAMPLE_BYTES, &mut bytes) };
+    assert_eq!(sized, Z_OK, "a hold-back of {samples} samples fits");
+    assert!(bytes > 0);
     vec![0; bytes.div_ceil(8)]
 }
 
@@ -372,11 +379,15 @@ fn lent_bytes_that_refuse_a_timestamped_sample_count_it_lost() {
             "the bytes held the first sample and refused the rest"
         );
         let mut losses = zext_advanced_subscriber_losses_t {
+            reserved_size: [0; 8 - core::mem::size_of::<usize>()],
             struct_size: std::mem::size_of::<zext_advanced_subscriber_losses_t>(),
             unattributed: u64::MAX,
         };
         assert_eq!(
-            zext_advanced_subscriber_losses(ze_advanced_subscriber_loan(&subscriber), &mut losses),
+            zext_advanced_subscriber_get_losses(
+                ze_advanced_subscriber_loan(&subscriber),
+                &mut losses
+            ),
             Z_OK
         );
         assert_eq!(

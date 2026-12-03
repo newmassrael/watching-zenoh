@@ -76,7 +76,7 @@ then Windows x64 by the same ratio as today.
   paths call.
 - **Where the sort runs.** Four times each time a dictionary is handed over: twice in
   `dictionary_faults` (by id, by key) and twice in `KeyIds::from_given` (the rows by id, the index
-  by key), from `zext_config_key_ids` and from the document's `key-ids` member, at a door or an
+  by key), from `zext_config_set_key_ids` and from the document's `key-ids` member, at a door or an
   open and never on a message's path. `n` is the entries the program hands, checked against
   `MAX_SHARED_KEY_IDS` (default 256) after the checks, so a dictionary of the limit's size is
   sorted in at most about 2 n log2 n = 4,100 comparisons a sort; a larger one handed in is sorted

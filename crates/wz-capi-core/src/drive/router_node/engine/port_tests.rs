@@ -36,7 +36,7 @@ use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSa
 use wz_session_core::face::FaceEventKind;
 use wz_session_core::query_mode::ConsolidationMode;
 use wz_session_core::query_options::QueryOptions;
-use wz_session_core::query_sink::{QueryView, ReplyOut};
+use wz_session_core::query_sink::{QueryRef, ReplyOut};
 use wz_session_core::reply_sink::{ReplyKind, ReplyView};
 
 use super::*;
@@ -237,11 +237,11 @@ fn a_queryable_declared_through_the_port_answers_a_get_through_the_port() {
                 complete: false,
                 allowed_origin: Locality::Any,
                 sink: QueryableSink::shared(
-                    move |query: &dyn QueryView,
+                    move |query: &QueryRef<'_>,
                           out: &mut dyn ReplyOut,
                           _holder: &dyn QueryHolder| {
                         counted.fetch_add(1, Ordering::SeqCst);
-                        out.send(AnswerParts::keyed(query.keyexpr(), b"from the router"))
+                        out.send(AnswerParts::keyed(query.keyexpr, b"from the router"))
                             .expect("a reply on the query's own key");
                     },
                 ),
@@ -320,7 +320,7 @@ fn a_node_with_no_entity_id_left_refuses_a_queryable_and_a_token() {
         .next_entity_id
         .store(u64::from(u32::MAX), Ordering::Relaxed);
     let answer = || -> QueryableSink {
-        QueryableSink::shared(|_: &dyn QueryView, _: &mut dyn ReplyOut, _: &dyn QueryHolder| {})
+        QueryableSink::shared(|_: &QueryRef<'_>, _: &mut dyn ReplyOut, _: &dyn QueryHolder| {})
     };
     let queryables = |key: &str| {
         engine.matching_status(
@@ -431,7 +431,7 @@ fn a_nodes_one_undeclaration_takes_the_entity_of_any_kind() {
                 complete: false,
                 allowed_origin: Locality::Any,
                 sink: QueryableSink::shared(
-                    |_: &dyn QueryView, _: &mut dyn ReplyOut, _: &dyn QueryHolder| {},
+                    |_: &QueryRef<'_>, _: &mut dyn ReplyOut, _: &dyn QueryHolder| {},
                 ),
             },
         )
@@ -1385,16 +1385,14 @@ fn a_kept_query_answers_and_ends_through_the_port(
                 complete: false,
                 allowed_origin: Locality::Any,
                 sink: QueryableSink::shared(
-                    move |query: &dyn QueryView,
+                    move |query: &QueryRef<'_>,
                           _out: &mut dyn ReplyOut,
                           holder: &dyn QueryHolder| {
                         let held = holder
                             .keep_query(query)
                             .expect("room to keep the query")
                             .expect("the query this handler answers");
-                        into.lock()
-                            .unwrap()
-                            .push((query.keyexpr().to_owned(), held));
+                        into.lock().unwrap().push((query.keyexpr.to_owned(), held));
                     },
                 ),
             },
@@ -1563,25 +1561,11 @@ fn a_latest_query_of_the_node_the_registry_keeps_is_answered_at_its_end() {
 }
 
 /// A query as a holder is handed one outside any handler.
-struct Unasked;
-
-impl QueryView for Unasked {
-    fn keyexpr(&self) -> &str {
-        "wz/port/kept/none"
-    }
-    fn parameters(&self) -> Option<&[u8]> {
-        None
-    }
-    fn attachment(&self) -> Option<&[u8]> {
-        None
-    }
-    fn rid(&self) -> wz_session_core::wire_id::RequestId {
-        1
-    }
-    fn qos(&self) -> wz_session_core::sample::QosLevel {
-        wz_session_core::sample::QosLevel::DEFAULT
-    }
-}
+const UNASKED: QueryRef<'static> = QueryRef::new(
+    1,
+    "wz/port/kept/none",
+    wz_session_core::sample::QosLevel::DEFAULT,
+);
 
 /// A node's holder keeps nothing outside a handler of its queryables, and refuses a keep once the
 /// node is closed.
@@ -1590,13 +1574,13 @@ fn a_nodes_holder_keeps_nothing_outside_a_handler_and_refuses_once_closed() {
     let router = open_node();
     let holder = router.node_query_holder();
     assert_eq!(
-        holder.keep_query(&Unasked),
+        holder.keep_query(&UNASKED),
         Ok(None),
         "outside a handler there is no query to keep"
     );
     router.close();
     assert_eq!(
-        holder.keep_query(&Unasked),
+        holder.keep_query(&UNASKED),
         Err(Refusal::Closed),
         "a closed node keeps nothing"
     );
@@ -1760,7 +1744,7 @@ mod shared_memory {
                 None,
                 wz_capi_port::EntityOrder::Queryable { history: false, complete: // Not complete, so that a query of best matching is routed to every one.
                 false, allowed_origin: Locality::Any, sink: QueryableSink::shared(
-                    move |query: &dyn QueryView,
+                    move |query: &QueryRef<'_>,
                           _out: &mut dyn ReplyOut,
                           _holder: &dyn QueryHolder| {
                         let shared = query
@@ -1934,7 +1918,7 @@ mod shared_memory {
                     complete: false,
                     allowed_origin: Locality::Any,
                     sink: QueryableSink::shared(
-                        move |_query: &dyn QueryView,
+                        move |_query: &QueryRef<'_>,
                               out: &mut dyn ReplyOut,
                               _holder: &dyn QueryHolder| {
                             let handle = replied.send_handle();
@@ -2038,7 +2022,7 @@ mod shared_memory {
                     complete: false,
                     allowed_origin: Locality::Any,
                     sink: QueryableSink::shared(
-                        move |_query: &dyn QueryView,
+                        move |_query: &QueryRef<'_>,
                               out: &mut dyn ReplyOut,
                               _holder: &dyn QueryHolder| {
                             let handle = replied.send_handle();
