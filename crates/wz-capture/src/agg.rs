@@ -2879,7 +2879,7 @@ impl AggFold {
     ) -> Self {
         // A `zid` prefix in the selector is read against THIS capture's zids before
         // any record is judged: the grouping already holds the node census.
-        let resolved = filter.resolved_against(grouping.named_zids());
+        let resolved = grouping.resolve(filter);
         let mut table = ThroughputTable::new();
         // R311y638 (§1.1r) — the origin comes from the DISSECTION, which is the
         // only thing that has seen every packet. Set before the first fold, so no
@@ -2899,8 +2899,8 @@ impl AggFold {
 }
 
 impl crate::ordered_fold::OrderedFold for AggFold {
-    fn reads_flow_word(&self) -> bool {
-        self.filter.reads_flow_word()
+    fn moving_facts(&self) -> crate::filter::MovingFacts {
+        self.filter.moving_facts()
     }
 
     fn reads_tree(&self) -> bool {

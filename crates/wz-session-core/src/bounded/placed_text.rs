@@ -136,6 +136,26 @@ impl<const N: usize> PlacedText<N> {
         self.bytes.push(s.as_bytes())
     }
 
+    /// Append `s` as [`Self::push_str`] does, counting its bytes into `asked` whether they fit or
+    /// not. `asked` starts at the text's length; once it is past the room nothing more is appended,
+    /// so the text stays a prefix of everything asked for and `asked` the length the whole needs.
+    /// A shell over one body for every capacity.
+    #[inline(always)]
+    pub(crate) fn push_counted(
+        &mut self,
+        asked: &mut usize,
+        s: &str,
+    ) -> Result<(), CapacityFull<()>> {
+        push_counted(
+            asked,
+            s.as_bytes(),
+            &mut self.bytes.len,
+            self.bytes.bytes.as_mut_ptr().cast::<u8>(),
+            room::<N>(),
+        )
+        .map_err(|()| CapacityFull(()))
+    }
+
     /// Append one `char`, or refuse it as [`Self::push_str`] does.
     pub fn push(&mut self, c: char) -> Result<(), CapacityFull<char>> {
         let mut utf8 = [0u8; 4];
@@ -167,6 +187,28 @@ fn push_bytes(len: &mut usize, bytes: *mut u8, room: usize, add: &[u8]) -> Resul
         }
         _ => Err(()),
     }
+}
+
+/// `add` counted into `*asked` and appended to the `*len` bytes at `bytes`, a storage of `room`
+/// bytes, when the count stays within the room; refused, `Err` with nothing written, when it does
+/// not, and every append after it refused as well, since the count only grows. `bytes` is the
+/// storage of a `PlacedBytes` of `room` bytes, of which the first `*len` are held.
+// Out of line and generic over nothing: the counted append of every capacity is this one body, and
+// each capacity's caller keeps a shell that hands it the room.
+#[inline(never)]
+fn push_counted(
+    asked: &mut usize,
+    add: &[u8],
+    len: &mut usize,
+    bytes: *mut u8,
+    room: usize,
+) -> Result<(), ()> {
+    let wanted = asked.saturating_add(add.len());
+    *asked = wanted;
+    if wanted > room {
+        return Err(());
+    }
+    push_bytes(len, bytes, room, add)
 }
 
 impl<const N: usize> Default for PlacedText<N> {
@@ -285,6 +327,43 @@ mod tests {
             core::mem::size_of::<usize>()
         );
         assert_eq!(core::mem::offset_of!(PlacedBytes<256>, len), 0);
+    }
+
+    /// A counted append counts every byte asked for, and once the count is past the room it
+    /// appends nothing, not even a piece that would fit, so the text stays a prefix of what was
+    /// asked. The same at two capacities. Turned red by a count of the bytes held only, or by an
+    /// append after a refusal.
+    #[test]
+    fn a_counted_append_counts_past_the_room_and_appends_nothing_after_a_refusal() {
+        let mut four = PlacedText::<4>::new();
+        let mut asked = 0usize;
+        assert!(four.push_counted(&mut asked, "ab").is_ok());
+        assert_eq!((four.as_str(), asked), ("ab", 2));
+        assert!(four.push_counted(&mut asked, "cde").is_err());
+        assert_eq!((four.as_str(), asked), ("ab", 5), "refused, counted");
+        assert!(
+            four.push_counted(&mut asked, "c").is_err(),
+            "fits, but after a refusal"
+        );
+        assert_eq!((four.as_str(), asked), ("ab", 6));
+
+        let mut eight = PlacedText::<8>::new();
+        let mut asked = 0usize;
+        for piece in ["abcd", "efgh"] {
+            assert!(eight.push_counted(&mut asked, piece).is_ok());
+        }
+        assert_eq!((eight.as_str(), asked), ("abcdefgh", 8), "exactly the room");
+        assert!(
+            eight.push_counted(&mut asked, "").is_ok(),
+            "nothing more at the room"
+        );
+        assert!(eight.push_counted(&mut asked, "i").is_err());
+        assert_eq!((eight.as_str(), asked), ("abcdefgh", 9));
+
+        // The count saturates and stays a refusal.
+        let mut asked = usize::MAX - 1;
+        assert!(eight.push_counted(&mut asked, "xy").is_err());
+        assert_eq!(asked, usize::MAX);
     }
 
     /// A clone holds the text and a char is appended whole, as UTF-8.

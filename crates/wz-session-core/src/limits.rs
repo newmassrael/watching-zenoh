@@ -919,7 +919,7 @@ mod enforcement {
             sn: 0,
             messages,
             has_ext: false,
-            extensions: std::vec::Vec::new(),
+            extensions: crate::driver_loop::FrameExtensions::new(),
             priority: crate::qos::Priority::DEFAULT,
         }
     }
@@ -1808,7 +1808,7 @@ mod enforcement {
             sn: 0,
             messages,
             has_ext: false,
-            extensions: std::vec::Vec::new(),
+            extensions: crate::driver_loop::FrameExtensions::new(),
             priority: crate::qos::Priority::DEFAULT,
         }
     }

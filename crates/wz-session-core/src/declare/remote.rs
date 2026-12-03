@@ -488,6 +488,8 @@ impl<P: Storage> RemoteDeclPeer<P> {
     /// Drop everything the peer declared of `kind`, in place; the refusal count is kept. Returns
     /// how many declarations were dropped.
     #[cfg(feature = "storage-profile")]
+    // Out of line: each end of a peer inlined the drop of every kind it declared.
+    #[inline(never)]
     pub fn forget(&mut self, kind: DeclKind) -> usize {
         let dropped = {
             let mut declared = Self::declared_mut(&mut self.declared, &self.keys, kind);

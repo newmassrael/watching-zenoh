@@ -2696,7 +2696,7 @@ mod tests {
             sn: 0,
             messages,
             has_ext: false,
-            extensions: Vec::new(),
+            extensions: crate::driver_loop::FrameExtensions::new(),
         }
     }
 

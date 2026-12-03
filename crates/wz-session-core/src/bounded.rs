@@ -1265,6 +1265,8 @@ pub fn push_bytes<const N: usize>(
 /// answers, where `Vec::extend_from_slice` would end the program; every heap text and byte buffer
 /// of the crate that a door appends to appends through this.
 #[cfg(feature = "alloc")]
+// Out of line: each heap text and buffer a door appends to inlined the reserve and the copy.
+#[inline(never)]
 pub fn push_heap_bytes(bytes: &mut Vec<u8>, s: &[u8]) -> Result<(), CapacityFull<()>> {
     bytes.try_reserve(s.len()).map_err(|_| CapacityFull(()))?;
     let len = bytes.len();
@@ -5315,7 +5317,7 @@ mod tests {
 /// # Safety
 /// Each line names a [`LentSeq`] at `base` that a plan lent its rows, which nothing writes during
 /// the call.
-#[cfg(test)]
+#[cfg(all(test, feature = "storage-profile"))]
 pub(crate) unsafe fn assert_lent_as_described(
     base: NonNull<u8>,
     size: usize,

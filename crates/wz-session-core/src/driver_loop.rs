@@ -64,7 +64,7 @@ pub enum DriverLoopOutcome {
         /// The frame's records, owned: none, every record being lent ([`FrameRecords`]).
         messages: FrameRecords,
         has_ext: bool,
-        extensions: Vec<ExtEntryOwned>,
+        extensions: FrameExtensions,
         /// R311y221 — the DELIVERED-frame priority band (the decoded ext_qos),
         /// surfaced on the delivery outcome so a consumer of this `FramePayload`
         /// can read the band the frame arrived on. `Priority::DEFAULT` under a
@@ -700,10 +700,10 @@ pub(crate) fn deliver_frame(
 ))]
 mod lent_delivery {
     use super::{
-        report_lent_record, DriverLoopOutcome, EventSink, FrameRecords, IterationEvent, RecordPlace,
+        report_lent_record, DriverLoopOutcome, EventSink, FrameExtensions, FrameRecords,
+        IterationEvent, RecordPlace,
     };
     use crate::network_message::try_for_each_record;
-    use alloc::vec::Vec;
 
     /// Walk the batch `outcome` carries where it lies and hand each record to `on_event` lent, a
     /// batch with no record as the empty frame the walk reports; `false`, with nothing handed,
@@ -750,7 +750,7 @@ mod lent_delivery {
                 sn,
                 messages: FrameRecords::new(),
                 has_ext: false,
-                extensions: Vec::new(),
+                extensions: FrameExtensions::new(),
                 priority,
             }));
         }
@@ -812,6 +812,54 @@ pub(crate) fn test_batch(
                 .expect("a message a test writes encodes")
         })
         .collect()
+}
+
+/// The extension entries a [`DriverLoopOutcome::FramePayload`] carries, owned, read as a slice.
+/// Let go of in one body: an outcome is made and dropped at each step of a receive that reports a
+/// frame, and each wrote out the walk that lets the entries go.
+#[cfg(feature = "alloc")]
+#[derive(Clone, Default)]
+pub struct FrameExtensions(core::mem::ManuallyDrop<Vec<ExtEntryOwned>>);
+
+#[cfg(feature = "alloc")]
+impl FrameExtensions {
+    /// No entries.
+    pub const fn new() -> Self {
+        Self(core::mem::ManuallyDrop::new(Vec::new()))
+    }
+}
+
+#[cfg(feature = "alloc")]
+impl From<Vec<ExtEntryOwned>> for FrameExtensions {
+    fn from(entries: Vec<ExtEntryOwned>) -> Self {
+        Self(core::mem::ManuallyDrop::new(entries))
+    }
+}
+
+#[cfg(feature = "alloc")]
+impl core::ops::Deref for FrameExtensions {
+    type Target = [ExtEntryOwned];
+
+    fn deref(&self) -> &[ExtEntryOwned] {
+        &self.0
+    }
+}
+
+#[cfg(feature = "alloc")]
+impl core::fmt::Debug for FrameExtensions {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        core::fmt::Debug::fmt(&**self, f)
+    }
+}
+
+#[cfg(feature = "alloc")]
+impl Drop for FrameExtensions {
+    #[inline(never)]
+    fn drop(&mut self) {
+        // SAFETY: the entries are held in no other place and let go of here alone, once, as the
+        // list is; nothing reads them after.
+        unsafe { core::mem::ManuallyDrop::drop(&mut self.0) }
+    }
 }
 
 /// The records a [`DriverLoopOutcome::FramePayload`] carries: none, since every receive lends a
@@ -2082,7 +2130,7 @@ pub fn lend_batch<S: EventSink + ?Sized>(
             sn,
             messages: FrameRecords::new(),
             has_ext: false,
-            extensions: alloc::vec::Vec::new(),
+            extensions: FrameExtensions::new(),
             priority,
         }));
         #[cfg(not(feature = "alloc"))]
@@ -2307,7 +2355,7 @@ pub(crate) fn walk_lent_payload<F: EventSink + ?Sized>(
             sn,
             messages: FrameRecords::new(),
             has_ext,
-            extensions: alloc::vec::Vec::new(),
+            extensions: FrameExtensions::new(),
             priority,
         }));
         #[cfg(not(feature = "alloc"))]
@@ -2733,6 +2781,7 @@ impl<'a> ChainFace<'a> {
 pub(crate) fn rejoin_fragment<const SLOTS: usize, const CAP: usize, S, P, F>(
     reasm: &mut crate::reassembly_dispatch::ReassemblyDispatcher<SLOTS, CAP, S, P>,
     fragment: crate::reassembly_dispatch::Fragment<'_>,
+    plan: crate::reassembly_dispatch::IngestPlan,
     sn_mask: crate::sn::Sn,
     now_ms: u64,
     face: ChainFace<'_>,
@@ -2772,107 +2821,108 @@ pub(crate) fn rejoin_fragment<const SLOTS: usize, const CAP: usize, S, P, F>(
         ..
     } = face;
     let mut dropped_by_decode = None;
-    let ingested = reasm.ingest_keeping(fragment, sn_mask, now_ms, |chain: ChainBytes<'_>| {
-        if let Some(sender) = source {
-            sink.event(IterationEvent::MulticastSource(sender));
-        }
-        if let ChainBytes::Kept(kept) = &chain {
-            sink.lend_rejoined(kept);
-        }
-        // A chain the session names no namespace for is admitted by `()`, which keeps every
-        // record: the one ingress either walk below is handed.
-        #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
-        let mut admit_all = ();
-        #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
-        let admit: &mut dyn crate::lent_ingress::LentIngress = match admit {
-            Some(admit) => admit,
-            None => &mut admit_all,
-        };
-        // Every face's records go through the walk of the session's sink where the build has it.
-        #[cfg(any(
-            all(
-                feature = "codec-frame",
-                feature = "session-multicast",
-                feature = "codec-join",
-                feature = "codec-close",
-                feature = "storage-profile",
-                any(
-                    all(feature = "session-slot", not(feature = "alloc")),
-                    feature = "alloc"
+    let ingested =
+        reasm.ingest_keeping_planned(fragment, plan, sn_mask, now_ms, |chain: ChainBytes<'_>| {
+            if let Some(sender) = source {
+                sink.event(IterationEvent::MulticastSource(sender));
+            }
+            if let ChainBytes::Kept(kept) = &chain {
+                sink.lend_rejoined(kept);
+            }
+            // A chain the session names no namespace for is admitted by `()`, which keeps every
+            // record: the one ingress either walk below is handed.
+            #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
+            let mut admit_all = ();
+            #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
+            let admit: &mut dyn crate::lent_ingress::LentIngress = match admit {
+                Some(admit) => admit,
+                None => &mut admit_all,
+            };
+            // Every face's records go through the walk of the session's sink where the build has it.
+            #[cfg(any(
+                all(
+                    feature = "codec-frame",
+                    feature = "session-multicast",
+                    feature = "codec-join",
+                    feature = "codec-close",
+                    feature = "storage-profile",
+                    any(
+                        all(feature = "session-slot", not(feature = "alloc")),
+                        feature = "alloc"
+                    )
+                ),
+                all(
+                    feature = "codec-frame",
+                    feature = "session-unicast",
+                    feature = "storage-profile"
                 )
-            ),
-            all(
-                feature = "codec-frame",
-                feature = "session-unicast",
-                feature = "storage-profile"
-            )
-        ))]
-        let walked = {
-            let walk = LentWalk::new(
+            ))]
+            let walked = {
+                let walk = LentWalk::new(
+                    chain.as_slice(),
+                    reliable,
+                    sn,
+                    priority,
+                    false,
+                    #[cfg(all(feature = "transport-stats", feature = "alloc"))]
+                    count,
+                );
+                #[cfg(all(
+                    feature = "codec-frame",
+                    feature = "session-multicast",
+                    feature = "alloc",
+                    feature = "codec-declare",
+                    feature = "codec-join",
+                    feature = "codec-close",
+                    feature = "storage-profile"
+                ))]
+                let walk = walk.with_member(member);
+                #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
+                let walk = walk.with_admission(admit);
+                #[cfg(all(
+                    feature = "multicast-declarations",
+                    feature = "codec-frame",
+                    feature = "codec-join",
+                    feature = "codec-close",
+                    feature = "storage-profile"
+                ))]
+                let walk = walk.with_aliases(aliases);
+                sink.walk_lent(walk)
+            };
+            // A build without it stages a link's fragments alone, walked as a `Frame`'s records are.
+            #[cfg(not(any(
+                all(
+                    feature = "codec-frame",
+                    feature = "session-multicast",
+                    feature = "codec-join",
+                    feature = "codec-close",
+                    feature = "storage-profile",
+                    any(
+                        all(feature = "session-slot", not(feature = "alloc")),
+                        feature = "alloc"
+                    )
+                ),
+                all(
+                    feature = "codec-frame",
+                    feature = "session-unicast",
+                    feature = "storage-profile"
+                )
+            )))]
+            let walked = crate::drive::walk_records_in_place(
                 chain.as_slice(),
-                reliable,
-                sn,
-                priority,
-                false,
+                crate::drive::RecordCarrier::rejoined(reliable, sn, priority),
+                crate::drive::UnitFrame::default(),
                 #[cfg(all(feature = "transport-stats", feature = "alloc"))]
                 count,
+                #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
+                admit,
+                &mut *sink,
             );
-            #[cfg(all(
-                feature = "codec-frame",
-                feature = "session-multicast",
-                feature = "alloc",
-                feature = "codec-declare",
-                feature = "codec-join",
-                feature = "codec-close",
-                feature = "storage-profile"
-            ))]
-            let walk = walk.with_member(member);
-            #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
-            let walk = walk.with_admission(admit);
-            #[cfg(all(
-                feature = "multicast-declarations",
-                feature = "codec-frame",
-                feature = "codec-join",
-                feature = "codec-close",
-                feature = "storage-profile"
-            ))]
-            let walk = walk.with_aliases(aliases);
-            sink.walk_lent(walk)
-        };
-        // A build without it stages a link's fragments alone, walked as a `Frame`'s records are.
-        #[cfg(not(any(
-            all(
-                feature = "codec-frame",
-                feature = "session-multicast",
-                feature = "codec-join",
-                feature = "codec-close",
-                feature = "storage-profile",
-                any(
-                    all(feature = "session-slot", not(feature = "alloc")),
-                    feature = "alloc"
-                )
-            ),
-            all(
-                feature = "codec-frame",
-                feature = "session-unicast",
-                feature = "storage-profile"
-            )
-        )))]
-        let walked = crate::drive::walk_records_in_place(
-            chain.as_slice(),
-            crate::drive::RecordCarrier::rejoined(reliable, sn, priority),
-            crate::drive::UnitFrame::default(),
-            #[cfg(all(feature = "transport-stats", feature = "alloc"))]
-            count,
-            #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
-            admit,
-            &mut *sink,
-        );
-        dropped_by_decode = walked.err();
-        if let ChainBytes::Kept(kept) = chain {
-            sink.end_rejoined(kept);
-        }
-    });
+            dropped_by_decode = walked.err();
+            if let ChainBytes::Kept(kept) = chain {
+                sink.end_rejoined(kept);
+            }
+        });
     if let Some(displaced) = reasm.displaced_by_last_ingest() {
         sink.event(IterationEvent::ReassemblyDropped(
             ReassemblyDropReason::from_displaced(displaced),
@@ -3398,6 +3448,41 @@ mod lend_batch_tests {
             lent(&[]),
             (Vec::new(), 1),
             "CONTROL: no record, one empty frame"
+        );
+    }
+}
+
+#[cfg(all(test, feature = "alloc"))]
+mod frame_extensions_tests {
+    use super::FrameExtensions;
+    use alloc::vec::Vec;
+    use wz_codecs::ext_entry::{ExtEntryOwned, ExtEntryOwnedVariant};
+    use wz_codecs::ext_unit::ExtUnit;
+
+    fn unit(header: u8) -> ExtEntryOwned {
+        ExtEntryOwned {
+            header,
+            body: ExtEntryOwnedVariant::CodecZenohExtUnit(ExtUnit::default()),
+        }
+    }
+
+    /// A frame's extensions read as the entries they were made of, none for a new list, and a copy
+    /// holds its entries apart from the list it was copied from, which lets go of its own once.
+    /// Turned red by a list that reads other entries, or a drop that lets a copy's entries go too.
+    #[test]
+    fn a_frames_extensions_read_as_their_entries_and_copy_apart() {
+        assert!(FrameExtensions::new().is_empty());
+        let made = FrameExtensions::from(alloc::vec![unit(0x01), unit(0x02)]);
+        let copy = made.clone();
+        drop(made);
+        assert_eq!(
+            copy.iter().map(|entry| entry.header).collect::<Vec<_>>(),
+            [0x01, 0x02]
+        );
+        assert_eq!(
+            alloc::format!("{copy:?}"),
+            alloc::format!("{:?}", [unit(0x01), unit(0x02)]),
+            "read as the list of its entries"
         );
     }
 }

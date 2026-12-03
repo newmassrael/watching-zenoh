@@ -437,6 +437,9 @@ struct RowPlace {
     /// The flow's word for whether its bytes are zenoh, as the walk's census
     /// held it, kept with the place for the same reason the place is.
     zenoh: Option<crate::session_table::ZenohVerdict>,
+    /// The capture interfaces the row's direction was read off, kept with the
+    /// place for the same reason.
+    interfaces: Option<crate::filter::DirectionInterfaces>,
 }
 
 impl RowPlace {
@@ -452,20 +455,24 @@ impl RowPlace {
             list: ctx.list(),
             direction: frame.direction,
             zenoh: ctx.zenoh(),
+            interfaces: ctx.interfaces(frame.direction),
         }
     }
 
     fn facts(&self) -> Option<crate::filter::RowFacts<'_>> {
         let (flow, packet) = self.place?;
-        Some(crate::filter::RowFacts::of(
-            self.names.as_slice(),
-            packet,
-            self.produced,
-            self.list,
-            &flow,
-            self.direction,
-            self.zenoh,
-        ))
+        Some(
+            crate::filter::RowFacts::of(
+                self.names.as_slice(),
+                packet,
+                self.produced,
+                self.list,
+                &flow,
+                self.direction,
+                self.zenoh,
+            )
+            .with_interfaces(self.interfaces),
+        )
     }
 }
 
@@ -552,6 +559,12 @@ pub struct OpenExchange {
 /// A two-state enum and not `Option<Option<u64>>`, because the two `None`s
 /// there mean different things — "no close" and "no clock on the close" — and a
 /// caller reading the signature would have to guess which nesting was which.
+///
+/// The close's variant is far larger than the empty one (it carries the
+/// close's row place). An ending is a value handed to [`ExchangeTable::finish`]
+/// once and never stored, so the bytes the empty variant leaves unused stand
+/// on one stack frame, where boxing the place would allocate on every close.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone)]
 enum Ending {
     /// A `ResponseFinal` closed it, at this capture instant in nanoseconds, and
@@ -1511,7 +1524,7 @@ impl ExchangeFold {
     ) -> Self {
         // The selector's `zid` terms are read against THIS capture's zids first;
         // see `crate::agg::aggregate_grouped`.
-        let resolved = filter.resolved_against(grouping.named_zids());
+        let resolved = grouping.resolve(filter);
         let mut table = ExchangeTable::new();
         table.capture_origin_ms = dissection.capture_origin_ms();
         Self {
@@ -1599,8 +1612,8 @@ impl ExchangeFold {
 }
 
 impl crate::ordered_fold::OrderedFold for ExchangeFold {
-    fn reads_flow_word(&self) -> bool {
-        self.filter.reads_flow_word()
+    fn moving_facts(&self) -> crate::filter::MovingFacts {
+        self.filter.moving_facts()
     }
 
     fn reads_tree(&self) -> bool {

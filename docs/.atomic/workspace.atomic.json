@@ -11889,6 +11889,43 @@
       "carry_forward_bullets": [
         "Miri units lane-arena-round, arena-cells and answer-heads were still running when this landed; their result is read when they end, and a failure is paid as its own item. The first non-default shard was rerunning on ff482b5efa; it is read the same way. The snapshot race in the router stand-in was not reproduced and is held to the next full shard. Lanes waiting on this core now merge main: U3 link steps, D6.3 to D6.5, S11 consumers, D8 listeners, PO and D2."
       ]
+    },
+    "Round 4860": {
+      "decision_summary": "Two consumer claims from the capture analyzer land together, with one red found on the way.\n\n1. A TCP segment read twice, once on each of two capture interfaces of one file, is one segment. The reassembly folds the second read instead of counting it as a duplicate, a retransmission or a SYN retry, and states how many it folded in a new key `folded_copies` of each `tcp.halves[]` entry. Copies are held in a bounded set (64 copies, 4 interfaces), so the fold costs no heap growth.\n2. The selector gains an `iface` term (`==`, `!=`, `in`). Plain `iface` holds when any interface the row was read off matches; `iface.all` holds only when every one does; `!=` is the negation of `==`; `iface.all in` is refused at parse. A row whose interface cannot be named (an unnamed IDB, sections naming an id differently, more interfaces than the row holds, classic pcap) evaluates to \"cannot evaluate\", never to false. The soundness oracle gains property I1 for this term.\n3. Layer C1bn redded on `assert_lent_as_described` (bounded.rs): its only caller, peer_tables, exists under `storage-profile`, so a test build without that feature found it dead. The function is now gated on that feature as well as test.",
+      "changes_bullets": [
+        "wz-capture: cross-interface fold in the TCP reassembly, `folded_copies` row fact; doc revisions fields 91 to 92, row_facts 31 to 32.",
+        "wz-capture selector: `iface` / `iface.all` terms, soundness oracle property I1; doc revisions selector_diagnose 13 to 14, selector_fields 9 to 10; 15 tests in selector_iface_tests.",
+        "wz-capi-dissect: header and C consumer carry the new key; ABI version unchanged.",
+        "wz-session-core: `assert_lent_as_described` gated on `all(test, feature = \"storage-profile\")`."
+      ],
+      "verification_bullets": [
+        "Touched crates: build, tests and clippy per crate (wz-capture, wz-capi-dissect, wz-analyze), all green.",
+        "Layer C1bo pass, Layer C1cap pass.",
+        "Layer C1bn red on the base (dead `assert_lent_as_described`), then pass after the gate fix (bx, exit 0 in 1765 s)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "watching-zenoh/what-it-does"
+      ],
+      "carry_forward_bullets": [
+        "None from this round."
+      ]
+    },
+    "Round 4861": {
+      "decision_summary": "A helper inlined into many bodies, and a drop the language repeats at every site, is written once and called: the session lock is taken and let go in one body, a group's reply, member lookup and receive half each have one body, a record of any kind is lent by one walk, and a frame's extensions are let go by one drop. A copy is moved out of line only where a reading of both the api and the client image shows it pays; a measured loss was taken back. A ratchet in deploy/one_body.json holds each case's duplicate instantiation bytes so the copies do not return. Copies the lane cannot remove in code are named with their owner: the per-crate growth routine goes to identical-code folding at link time, and the generated extension codec copies are SCE's.",
+      "changes_bullets": [
+        "crates/wz-session-core, wz-capi-coop, wz-capi-pico, wz-capi-port, wz-runtime-coop, wz-runtime-posix, wz-runtime-tokio, wz-session-mcu, wz-ext-pubsub, wz-host-sync, wz-ap-demo: helpers and drops in one body each (lock, member lookup, group reply and receive half, record lending, wire key rest, extensions). deploy/one_body.json: the duplicate instantiation ratchet; deploy/wz-config.toml and Kconfig.axes: its rows. scripts/lib: the one-body gate and its wiring. docs/design/d7-one-body-helpers.md: what paid, what did not, and what is left outside the lane."
+      ],
+      "verification_bullets": [
+        "Gated tip 35f1059a4e (after merging main 2eb9be5d0f): the round-fed gate bundle and the upstream citation anchors, each run alone, all passed. Sizes on the same host against main 2eb9be5d0f: pico-api-coop-nostd 584,620 to 538,453 B, pico-client-coop-nostd 186,272 to 180,740 B. Per crate on the lane: clippy -D warnings of wz-session-core in its default, no-default, alloc, capi-nostd client and twin, and group-without-unicast feature sets, of wz-capi-coop default and group,listen, and of wz-runtime-coop with its faces tests."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session"
+      ],
+      "carry_forward_bullets": [
+        "The non-default legs ran on 48bd5893ef, before the last three fixes; their result is read when they end, and a red there is paid as its own item. The per-crate growth routine copies go to identical-code folding at link time, and the generated extension codec copies are SCE's (docs/design/d7-one-body-helpers.md section 8)."
+      ]
     }
   },
   "inventory_entries": {

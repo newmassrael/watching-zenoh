@@ -617,6 +617,17 @@ impl<W: WordCell> RxSnWords<W> {
         }
     }
 
+    /// Whether the channel would admit `sn` now, read off its word and written nowhere: the gate's
+    /// verdict before it is taken ([`Self::admit_judged`] takes it).
+    fn admits(&self, mask: Sn, reliable: bool, sn: Sn) -> bool {
+        let channel = if reliable {
+            &self.reliable
+        } else {
+            &self.best_effort
+        };
+        judge_rx(mask, word_rx(channel.load(Ordering::Acquire)), sn).0 != RxAdmit::Stale
+    }
+
     /// [`RxSn::admit_judged`] on the channel's word: the baseline moves by a compare-and-swap of
     /// the word judged, so of two judges of one channel at once one moves it and the other judges
     /// again against what it moved. A stale frame writes nothing.
@@ -747,6 +758,12 @@ impl<W: WordCell> RxConduitWords<W> {
     /// Every channel back to having admitted nothing; the ring stays.
     pub fn clear(&self) {
         self.hold(None);
+    }
+
+    /// Whether the `(priority, reliable)` channel would admit `sn` now, on the gates' ring: the
+    /// verdict of [`Self::admit_judged`] read and not taken, its baseline left where it is.
+    pub fn admits(&self, priority: crate::qos::Priority, reliable: bool, sn: Sn) -> bool {
+        self.select(priority).admits(self.ring(), reliable, sn)
     }
 
     /// [`RxConduits::admit_judged`] on the gates' ring, under no lock.
@@ -1276,6 +1293,40 @@ mod tests {
             words.admit_judged(Priority::DEFAULT, true, 64),
             RxAdmit::Gap { missing: 63 },
             "within half the 28-bit ring"
+        );
+    }
+
+    /// The gates' verdict read and not taken (`admits`) is the one the admission then takes, and
+    /// reading it moves no baseline: a number read as admitted is admitted after, a stale one is
+    /// read as stale, and the read alone leaves the channel where it was. Turned red by a read
+    /// that moves the baseline, which would leave a fragment held for a buffer stale when it is
+    /// read again.
+    #[test]
+    fn reading_the_gates_verdict_moves_no_baseline() {
+        use crate::qos::Priority;
+        let words = RxConduitWords::<core::cell::Cell<u64>>::new(mask_from_res(0x02));
+        assert!(words.admits(Priority::DEFAULT, true, 7), "the first number");
+        assert!(
+            words.admits(Priority::DEFAULT, true, 7),
+            "read twice, still admitted: the read moved nothing"
+        );
+        assert_eq!(words.row(), RxConduits::default(), "no baseline written");
+        assert_eq!(
+            words.admit_judged(Priority::DEFAULT, true, 7),
+            RxAdmit::Accept,
+            "CONTROL: the admission takes what the read read"
+        );
+        assert!(
+            !words.admits(Priority::DEFAULT, true, 7),
+            "its repeat is stale"
+        );
+        assert!(
+            words.admits(Priority::DEFAULT, false, 7),
+            "the other channel is judged apart"
+        );
+        assert!(
+            words.admits(Priority::DEFAULT, true, 8),
+            "the next one passes"
         );
     }
 
