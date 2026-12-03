@@ -83,7 +83,6 @@ mod placed_rows;
 pub use placed_rows::PlacedRows;
 mod placed_text;
 pub use placed_text::{PlacedBytes, PlacedText};
-pub mod slot;
 
 /// `N`, read as data: the room of a table whose storage the build sized `N`, loaded from memory
 /// where the code that reads it runs, so that code is one body whatever `N` is (R4800: a

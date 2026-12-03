@@ -102,7 +102,7 @@ and a row is named by a word that carries its table as data (`DeclaredRow`). Wha
   names nothing (the slot map today, `slot_map::Handle`).
 - Branded indices: a place proved in range once per scope and read with no test after
   (Yanovski, Dang, Jung and Dreyer, "GhostCell: Separating Permissions from Data in Rust", ICFP 2021;
-  lane D8's `bounded::slot`, `Places<'id>`, `Branded<'id>`).
+  lane D8's branded scope, its note's 2.1, `Places<'id>`, `Branded<'id>`).
 - The zero-overhead principle: a kind a build does not use costs it nothing; what it uses could not
   be written smaller by hand (Stroustrup, "Foundations of C++", ESOP 2012).
 
@@ -277,7 +277,7 @@ asked for (P10). `K: Kind` (sealed) states the kind (`const KIND`) and the paylo
 (`type Payload`), so a payload read through `Handle<K>` has its one type by construction, and
 `DeclaredRow` becomes `RawHandle` (the handle with its marker erased, its kind its slot's byte).
 
-**One test per operation (D8).** With lane D8's `bounded::slot`, an operation opens one `Places<'id>`
+**One test per operation (D8).** With lane D8's branded scope, an operation opens one `Places<'id>`
 scope over the relation; `admit(handle)` makes `find`'s test once (kind, generation, state) and hands
 back `Branded<'id, K>`. Every read of a common column, and of `K`'s payload column at the row's place in
 it (2.2), is then made with no test: the brand proves the slot holds a live row of `K`, and the
@@ -324,7 +324,7 @@ operation admits it.
 
 | lane | where D9 meets it | order |
 |---|---|---|
-| D8 (`bounded::slot`, brands) | the door's one test per operation (2.4) is D8's `Places<'id>` and `Branded<'id>` over the relation's columns; D8.3's rule that columns one place reads are of one table is what 2.2 lays out | D8.1 first. D9.1 may land on checked reads and take the brand when D8.1 lands; D8.2's scans of the entity tables are dropped where D9 removes the table (`ExtListenerRows` is not D9's) |
+| D8 (the branded scope) | the door's one test per operation (2.4) is D8's `Places<'id>` and `Branded<'id>` over the relation's columns; D8.3's rule that columns one place reads are of one table is what 2.2 lays out | D8.1 first. D9.1 may land on checked reads and take the brand when D8.1 lands; D8.2's scans of the entity tables are dropped where D9 removes the table (`ExtListenerRows` is not D9's) |
 | D1 (one reader, one dispatch) | D1.2's arms call each kind's pin (`self.subscribers.pin`, `self.queryables.pin`); after D9.5 each arm calls `pin_fan` with its kinds. D1's `Pins` holds (row handle, call kind), which is the relation's `RawHandle`, its kind its slot's byte. The slot observer's dispatch and drains (`SlotObserverOf`, 9,513 B api) are D1's to delete, not D9's | D1.2 before D9.5, so the dispatch is rewritten once; D9.1 to D9.4 do not touch the dispatch |
 | D5 (the session laid out by the build) | D5.1 makes every stored count the difference from its `caps` bound: the kind directory's counts follow it. D5.2 puts a table's rows inline in the region: with D9 that is one relation's columns, not five tables' | D5.1 before or with D9.1; D9.1 to D9.4 before D5.2, so D5.2 lays one relation out once. On use (`tables-on-use`), each column is taken at the first row of a kind it covers (`on_use::take_rows` per column) |
 | D3 (one call path) | D3-2's key step and entity row under one lock is `insert` and `undo` (2.3); D3-2 as a separate step did not dominate | `insert` lands with D9.1 for the four kinds of the one table, takes the filters at D9.2 and the gets at D9.3; D3-2's tests move onto it, and D3's removals (`OwnDeclaration::take`, `settle`, `has_router_peer`) are counted to the step that lands them |

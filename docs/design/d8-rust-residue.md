@@ -318,6 +318,11 @@ Each step lands alone, keeps every row of section 3 at or under M0, and names it
 
 The estimates sum above A2's floors: each floor is about two thirds of its estimate.
 
+D8.1's module was removed in lane D9 (2026-12-03): main moved a get's legs into a column of the
+get's row (`get_legs.rs`), so the legs' table D8.1 walked is gone and nothing read the module. The
+scope of 2.1 comes back with the first step that has a table for it (D8.2's scans, D8.3's face
+columns), with its tests and `compile_fail` doc tests (A5).
+
 ## 5. Overlaps
 
 D8 changes a file another lane owns only after telling that lane's owner, and in the order that
