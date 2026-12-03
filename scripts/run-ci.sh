@@ -11317,7 +11317,34 @@ layer_c1pc_capi_pico_engines() {
         a_refused_statement_fails_the_open_and_opens_nothing \
         a_config_whose_policies_the_open_refuses_is_refused \
         a_scout_refuses_a_config_whose_policies_the_open_refuses || return 1
-    _runci_lane_did C1pc 5 "test run(s) of wz-capi-pico, the crate and its it target per engine, each clippy-gated, and what a build refuses"
+    # The library of each profile a release ships (`RELEASE_PROFILES` of
+    # scripts/lib/pico_windows_package.py), on this host, with the cargo arguments, limits and
+    # policies the packager builds it with (`wz_config.py --resolve-build`): the multi-threaded arm,
+    # whose links cross threads and so ask every socket they hold to, and the single-threaded one.
+    # The packager's own build is the Windows host's, after a change lands; this one runs on every
+    # change. Clippy is a check, and a check sees both ways that build has broken: a socket a
+    # threaded link cannot hold, and a `tls/` link's stream that outgrows the place a link holds
+    # its socket in, which the host's links state where they are composed (`stream_fits_a_link`).
+    bash scripts/provision-kconfiglib.sh || return 1
+    local releases release resolved
+    local -a release_lines=() release_args=()
+    releases="$(python3 -c 'import sys; sys.path.insert(0, "scripts/lib"); import pico_windows_package; print(" ".join(pico_windows_package.RELEASE_PROFILES))')" || return 1
+    for release in $releases; do
+        if ! resolved="$(python3 scripts/lib/wz_config.py --resolve-build pico \
+            "configs/profiles/$release.conf")"; then
+            echo "  C1pc FAIL: release profile $release did not resolve" >&2
+            return 1
+        fi
+        mapfile -t release_lines <<<"$resolved"
+        read -r -a release_args <<<"${release_lines[0]}"
+        (cd crates && env "${release_lines[@]:1}" cargo clippy -p wz-capi-pico \
+            "${release_args[@]}" --lib --target-dir "$WZ_ARTIFACTS/crates/target/release-profiles" \
+            --quiet -- -D warnings) || {
+            echo "  C1pc FAIL: the library of release profile $release does not pass clippy" >&2
+            return 1
+        }
+    done
+    _runci_lane_did C1pc 5 "test run(s) of wz-capi-pico, the crate and its it target per engine, each clippy-gated, and what a build refuses; the library of each release profile clippy-gated"
 }
 
 # ─── Layer C1x — routing-routes: the route cache the forwarders compute through ─
