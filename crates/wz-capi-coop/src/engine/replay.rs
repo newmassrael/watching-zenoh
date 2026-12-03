@@ -617,6 +617,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         false
     }
 
+    /// The link of the face at `at` refused the operation's own message as it was sent, under the
+    /// session's lock (`Legs::own`): the face leaves the view and its link is ended, as one whose
+    /// link refused it at a plan's write does (`CoopEngine::leg_refused`), where a refusal excludes
+    /// (`declaration-refusal-excludes`). How the session takes its locks does not decide what a
+    /// later operation finds: the excluded face is told nothing more and its next link everything.
+    /// Without the feature a refusal is the refusing face's miss alone, and nothing leaves.
+    #[cfg(feature = "query")]
+    pub(super) fn exclude_refused_now(&mut self, at: usize) {
+        #[cfg(feature = "declaration-refusal-excludes")]
+        if let Some(face) = self
+            .engine
+            .transport
+            .links
+            .face_mut(&mut self.session.faces, at)
+        {
+            if let Some(wire) = face.link.wire() {
+                exclude_refusing(&mut face.replay, wire);
+            }
+        }
+        #[cfg(not(feature = "declaration-refusal-excludes"))]
+        let _ = at;
+    }
+
     /// How many declarations the replay of each face [`fan_out`] walks (its link up and holding a
     /// wire) counts in its sequence, and how many the session holds (`CoopEngine::replay_totals`).
     #[cfg(all(test, feature = "std"))]
