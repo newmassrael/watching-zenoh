@@ -12382,6 +12382,30 @@
       "carry_forward_bullets": [
         "No lane before a push builds the deploy firmwares, so a field added to the session parameters can break them unseen again; the Qa/Qz lanes that build them run only where their toolchains are."
       ]
+    },
+    "Round 4884": {
+      "decision_summary": "- The three static gate reds R0 left on main are repaid at their cause.\n- The surface census reads a C door macro's body and flags a leak in it.",
+      "changes_bullets": [
+        "feature_public_surface_census: macro-invocation arm with five selftests.",
+        "capability-query and time-base classified; a Rust-only row ctor removed.",
+        "link_cause re-export made private; its users import from closures.",
+        "S7.md rows 196 and 197; files.md places the four new pico C ABI files.",
+        "time_base reads gated by the interface that calls them."
+      ],
+      "verification_bullets": [
+        "surface census --check and --selftest, logic coverage, completeness: PASS.",
+        "Every pre-push gate: PASS; ABI revision 12, 30 baselines.",
+        "capi-pico clippy default and with the five new features: clean.",
+        "capi-pico link_table, link_cause and link set tests: 5 pass."
+      ],
+      "impact_refs": [
+        "watching-zenoh/what-it-does",
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "The pico-ext fuzz package was not checked here; hosted fuzz builds it.",
+        "Its feature set holds tls-mbedtls with multi-thread, the open DLL break."
+      ]
     }
   },
   "inventory_entries": {
