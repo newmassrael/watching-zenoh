@@ -428,7 +428,7 @@ same accepted segments, counts never moving backwards.
    field, the segment sender's `split_into`, the protection's `frames_left`,
    and the sender's core (`transfer_sender.rs`).
 3. The doors, `zext/transfer.h`, the four places of `zext/handles.h`, the
-   capabilities (section 7), the loopback test and the receiver's fuzz target.
+   capabilities (section 7), the loopback test and the fuzz target of both sides.
 
 ## 11. Decisions and open items
 

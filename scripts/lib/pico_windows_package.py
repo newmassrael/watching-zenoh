@@ -377,7 +377,7 @@ RELEASE_DOORS = (
     "proto-text", "publication-options", "publish-retry", "publisher-settings", "redeclare",
     "remote-declaration-watch", "replay-cache", "resource-snapshot", "segment-sender",
     "session-memory", "session-step", "shared-key-ids", "supervision", "switch-doors", "time-base",
-    "tls-mbedtls", "token-state",
+    "tls-mbedtls", "token-state", "transfer-receiver", "transfer-sender",
 )
 RELEASE_BEHAVIOURS = (
     "config-limits", "multicast-locator-keys", "tx-expiry-run", "udp-listen",

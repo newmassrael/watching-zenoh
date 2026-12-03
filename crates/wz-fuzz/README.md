@@ -43,15 +43,7 @@ build the release package makes of the library:
 | `pico_replies` | the replies a session's one peer sends: gets told how they ended, a get addressed to one node, and a replay subscriber's rounds, replies and live samples |
 | `pico_tls` | the records a peer sends over a `tls/` link: a client of a listening session, and the server a session dials, at the far end of a loopback socket |
 | `pico_links` | entities, keys, puts and gets limited to a set of a session's links and their sets read back, writes retried, a config's table of links, a link that fails for a cause told to a link events listener, channels and history caches in the program's own memory, the history clock and the share of rows kept for caches |
-
-One target of the package needs a capability the release build does not name, so
-`scripts/fuzz.sh` does not list it and it is built only by hand, with the
-release build's features and that capability (`required-features` in its
-`[[bin]]`):
-
-| target | capability | what it drives |
-|--------|------------|----------------|
-| `pico_transfer` | `transfer-receiver` | the transfer receiver over storage the target lends: frames the fuzzer writes and payloads a sender of the same protection protects, joined, polled and reset, every receipt's message held to the storage and every count to its last |
+| `pico_transfer` | the transfer receiver over storage the target lends and the transfer sender of the same profiles: frames the fuzzer writes, payloads a sender of the same protection protects and messages the transfer sender cuts, joined, polled and reset, every receipt's message held to the storage, every count to its last and every frame cut to the sender's largest |
 
 **The network ingress, the bytes a peer sends into a session.** Each target
 reads its input as the units of a link, each behind its two-byte

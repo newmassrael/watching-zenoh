@@ -180,6 +180,16 @@
       "branches": null,
       "functions": null
     },
+    "crates/wz-capi-pico/src/transfer_sender.rs": {
+      "lines": null,
+      "branches": null,
+      "functions": null
+    },
+    "crates/wz-capi-pico/src/transfer_receiver.rs": {
+      "lines": null,
+      "branches": null,
+      "functions": null
+    },
     "crates/wz-capi-pico/src/object_pool.rs": {
       "lines": null,
       "branches": null,

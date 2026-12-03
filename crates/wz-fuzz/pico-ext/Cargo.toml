@@ -59,6 +59,7 @@ message-payload = ["wz-capi-pico/message-payload"]
 proto-text = ["wz-capi-pico/proto-text"]
 replay-cache = ["wz-capi-pico/replay-cache"]
 transfer-receiver = ["wz-capi-pico/transfer-receiver"]
+transfer-sender = ["wz-capi-pico/transfer-sender"]
 time-base = ["wz-capi-pico/time-base"]
 tx-probe = ["wz-capi-pico/tx-probe"]
 tx-expiry-run = ["wz-capi-pico/tx-expiry-run"]
@@ -220,13 +221,9 @@ test = false
 doc = false
 bench = false
 
-# The transfer receiver's doors, built only with its capability, which the release profile does
-# not name: by hand, with the release build's features (`fuzz_seeds.py --features-of`) and
-# `transfer-receiver`; `scripts/fuzz.sh` does not list it (../README.md).
 [[bin]]
 name = "pico_transfer"
 path = "fuzz_targets/pico_transfer.rs"
-required-features = ["transfer-receiver"]
 test = false
 doc = false
 bench = false
