@@ -64,38 +64,58 @@ typedef struct zext_send_report_t {
   uint8_t reserved[7];         /* written zero */
 } zext_send_report_t;
 
-typedef struct zext_publication_options_t {
-  size_t struct_size;                        /* set by the program */
-  uint32_t qos_stated;                       /* ZEXT_QOS_* of the members below the call states */
-  uint8_t congestion_control;                /* a z_congestion_control_t value */
-  uint8_t priority;                          /* a z_priority_t value, 1 to 7 */
-  uint8_t reliability;                       /* a z_reliability_t value */
+typedef struct zext_qos_t {     /* a bundle: no struct_size of its own */
+  uint32_t stated;              /* ZEXT_QOS_* of the members below the call states */
+  uint8_t congestion_control;   /* a z_congestion_control_t value */
+  uint8_t priority;             /* a z_priority_t value, 1 to 7 */
+  uint8_t reliability;          /* a z_reliability_t value */
   bool is_express;
-  z_moved_bytes_t *attachment;               /* spent whenever the struct is read */
-  const z_id_t *destination;                 /* the one node it is sent to; NULL every node */
-  zext_send_report_t *report;                /* written before the door returns; NULL none */
-} zext_publication_options_t;
+} zext_qos_t;
 
-void zext_publication_options_default(zext_publication_options_t *options);
+typedef struct zext_retry_t {   /* a bundle (docs/design/publish-retry-and-group-gap.md) */
+  uint32_t attempts;
+  uint32_t delay_ms;
+} zext_retry_t;
+
+typedef struct zext_put_options_t {
+  size_t struct_size;           /* set by the program */
+  /* uint32_t reserved_size on a 32-bit target */
+  zext_qos_t qos;
+  zext_link_set_t links;        /* switch-doors; no slot for every link */
+  zext_retry_t retry;           /* publish-retry; all zero for none */
+  const z_id_t *destination;    /* the one node it is sent to; NULL every node */
+  z_moved_bytes_t *attachment;  /* spent whenever the struct is read */
+  zext_send_report_t *report;   /* written before the door returns; NULL none */
+  /* uint32_t reserved_tail on a 32-bit target */
+} zext_put_options_t;
+
+/* zext_delete_options_t, zext_publisher_put_options_t and
+ * zext_publisher_delete_options_t: struct_size, qos, retry, destination,
+ * attachment and report, in that order. */
+
+void zext_put_options_default(zext_put_options_t *options);
+void zext_delete_options_default(zext_delete_options_t *options);
+void zext_publisher_put_options_default(zext_publisher_put_options_t *options);
+void zext_publisher_delete_options_default(zext_publisher_delete_options_t *options);
 z_result_t zext_put(const z_loaned_session_t *session, const z_loaned_keyexpr_t *keyexpr,
                     z_moved_bytes_t *payload, const z_put_options_t *options,
-                    const zext_publication_options_t *publication);
+                    const zext_put_options_t *ext);
 z_result_t zext_delete(const z_loaned_session_t *session, const z_loaned_keyexpr_t *keyexpr,
-                       const z_delete_options_t *options,
-                       const zext_publication_options_t *publication);
+                       const z_delete_options_t *options, const zext_delete_options_t *ext);
 z_result_t zext_publisher_put(const z_loaned_publisher_t *publisher, z_moved_bytes_t *payload,
                               const z_publisher_put_options_t *options,
-                              const zext_publication_options_t *publication);
+                              const zext_publisher_put_options_t *ext);
 z_result_t zext_publisher_delete(const z_loaned_publisher_t *publisher,
                                  const z_publisher_delete_options_t *options,
-                                 const zext_publication_options_t *publication);
+                                 const zext_publisher_delete_options_t *ext);
 ```
 
-Each door is its upstream twin when `publication` is NULL, and otherwise:
+Each door is its upstream twin when `ext` is NULL or states nothing (every member's zero is its
+absent value), and otherwise:
 
-- **QoS.** The members `qos_stated` names are laid over what the write is sent with: over the
+- **QoS.** The members `qos.stated` names are laid over what the write is sent with: over the
   options' own on a session's write, over the publisher's declared ones on a publisher's, for this
-  write only; the publisher keeps its own. A bit of `qos_stated` this library does not name is a
+  write only; the publisher keeps its own. A bit of `qos.stated` this library does not name is a
   member it does not have: `ZEXT_ERR_UNSUPPORTED`, nothing sent. A stated value the member's
   zenoh-pico enum does not name is `Z_EINVAL`, nothing sent; a member not stated is not read.
 - **Attachment.** A delete's attachment, on either kind of delete; on a put, the put's when its
@@ -105,7 +125,7 @@ Each door is its upstream twin when `publication` is NULL, and otherwise:
   that reaches it, not to a multicast group, not to the session's own subscribers. A node no
   established link reaches is sent nothing and the door answers `Z_OK` with outcome
   `ZEXT_SEND_NO_ROUTE`, read when the write is made; the write is never widened to the others, as
-  `zext_get_to_peer` never widens a get. An all-zero id is `Z_EINVAL`. The session's
+  a get's destination never widens a get (`zext_get`). An all-zero id is `Z_EINVAL`. The session's
   `targeted-publication` policy admits it (`ZEXT_ERR_POLICY_OFF` while it is off; section 6). A
   publisher's write is refused a destination with `ZEXT_ERR_UNSUPPORTED`: a publisher's reach is
   what its write filter counts and its matching listeners report, fixed when it is declared (below,
@@ -114,18 +134,26 @@ Each door is its upstream twin when `publication` is NULL, and otherwise:
 - **Report.** Written last, before the door returns, on every path that reads the options: the code
   says whether the call succeeded, the outcome what became of the write. A `struct_size` of the
   report under its base refuses the call with `Z_EINVAL` before anything is sent.
-- **Order of the answers.** `publication` is read first under the sized-struct rule (`Z_EINVAL`
+- **Links and retry.** `links` (switch-doors) limits a put to those links and `retry`
+  (publish-retry) bounds a retry for links with no room, as `docs/design/entity-link-sets.md` and
+  `docs/design/publish-retry-and-group-gap.md` say.
+- **Capabilities.** A door is in a build with any capability one of its members needs
+  (`docs/design/zext-conventions.md` N1): `zext_put` with publication-options, publish-retry or
+  switch-doors, the other three with publication-options or publish-retry. A member whose
+  capability the build lacks, set, is `ZEXT_ERR_UNSUPPORTED`, nothing sent, and so is a reserved
+  member set.
+- **Order of the answers.** `ext` is read first under the sized-struct rule (`Z_EINVAL`
   short of its base, `ZEXT_ERR_UNSUPPORTED` for a longer struct that sets a byte past this
   library's), and its attachment is spent whenever it is read, a refused struct included; a struct
   short of its base is not read, and its attachment stays the program's. What the upstream twin
   moves in (the payload, the options' moved encoding and attachment) is spent on every path, as the
   twin spends it. The call is then answered in the twin's order up to the session (a null session is
-  `Z_ERR_NULL`), then by what `publication` states (its reading, the report's size, the QoS bits
+  `Z_ERR_NULL`), then by what `ext` states (its reading, the report's size, the QoS bits
   and values, the destination's id), the two attachments, the destination's policy, then by the
   twin's own checks of the key and the session, then the route and the write. Each refusal sends
   nothing and writes `ZEXT_SEND_REFUSED` where the report could be read.
 
-`zext_publication_options_default` writes zero to every member past `struct_size` up to this
+Each verb's `*_options_default` writes zero to every member past `struct_size` up to this
 library's struct (nothing stated, no attachment, no destination, no report), keeping `struct_size`,
 as every zext `*_default` does.
 
@@ -147,20 +175,25 @@ every statement of a publish. Whether an established link reaches the node is re
 **A publisher declared for one node.**
 
 ```c
-typedef struct zext_publisher_declare_options_t {
+typedef struct zext_publisher_options_t {
   size_t struct_size;              /* set by the program */
+  /* uint32_t reserved_size on a 32-bit target */
+  zext_link_set_t links;           /* switch-doors; no slot for every link */
   const z_id_t *destination;       /* borrowed; NULL for every node */
-} zext_publisher_declare_options_t;
+  /* uint32_t reserved_tail on a 32-bit target */
+} zext_publisher_options_t;
 
-void zext_publisher_declare_options_default(zext_publisher_declare_options_t *options);
+void zext_publisher_options_default(zext_publisher_options_t *options);
 z_result_t zext_declare_publisher(const z_loaned_session_t *session, z_owned_publisher_t *publisher,
                                   const z_loaned_keyexpr_t *keyexpr,
                                   const z_publisher_options_t *options,
-                                  const zext_publisher_declare_options_t *declaration);
+                                  const zext_publisher_options_t *ext);
 ```
 
-`zext_declare_publisher` is `z_declare_publisher` when `declaration` is NULL or states no
-destination. A destination is a property of the publisher, fixed when it is declared, as upstream's
+`zext_declare_publisher` is `z_declare_publisher` when `ext` is NULL or states nothing; it is in a
+build with publication-options or switch-doors, and a member of the one the build lacks, set, is
+`ZEXT_ERR_UNSUPPORTED`. `links` limits every write of the publisher to those links, as
+`docs/design/entity-link-sets.md` says. A destination is a property of the publisher, fixed when it is declared, as upstream's
 `allowed_destination` locality is: every put and delete of it goes to that node as a session's write
 addressed to it goes, and its write filter and its matching listeners count that node's subscribers
 alone, so its matching status says whether the node it writes to wants the key. Its locality is
@@ -183,8 +216,9 @@ the door.
 in place, the zid held by value in the options and in the filter's row.
 
 **Why this shape.** zenoh-pico's options structs are upstream's layout, which cannot grow; what wz
-adds to a write rides beside them in one sized struct, so a statement added later (a set of links, a
-deadline) is a member past the base and the four doors keep their signatures. `qos_stated` is a
+adds to a write rides beside them in one sized struct per verb (`docs/design/zext-conventions.md`
+N1), so a statement added later (a deadline) is a member past the base and the doors keep their
+signatures. `qos.stated` is a
 mask because zenoh-pico's enums give meaning to their zeros (`Z_CONGESTION_CONTROL_DROP`,
 `Z_RELIABILITY_RELIABLE`), so a zeroed member cannot mean "unstated", while a zeroed mask can. The
 QoS members are one byte each, not zenoh-pico's enum types, whose width is the target's C ABI's
@@ -392,7 +426,7 @@ grows names more ids through the same member.
   `zext_declare_publisher` answer `ZEXT_ERR_POLICY_OFF` while it is off.
 - **A publisher's destination is a property of the declared publisher.** Fixed when it is
   declared, as upstream's `allowed_destination` locality is, and stated in the publisher's own
-  sized declaration struct (`zext_publisher_declare_options_t`, section 1), since zenoh-pico's
+  sized declaration struct (`zext_publisher_options_t`, section 1), since zenoh-pico's
   `z_publisher_options_t` is upstream's layout and cannot grow. It is admitted by
   `targeted-publication`; the publisher's write filter and its matching listeners then count only
   that node, so its matching status stays truthful.

@@ -1492,10 +1492,10 @@ abis = ["core", "pico"]
 implies = []
 help = "The node at the far end of each message's link (zext_sample_get_link_peer, zext_query_get_link_peer, zext_reply_get_link_peer, wz-own doors)."
 
-# A get addressed to one node by its zenoh id (zext_get_to_peer), admitted by the session's
-# targeted-query policy; without it no door names a target and the policy's refusal of one stays in
-# the get's one body. On in a build that names nothing and off in the zenoh-pico preset, which has
-# no such door.
+# A get addressed to one node by its zenoh id (the destination of zext_get's options), admitted by
+# the session's targeted-query policy; without it a destination is ZEXT_ERR_UNSUPPORTED and the
+# policy's refusal of one stays in the get's one body. On in a build that names nothing and off in
+# the zenoh-pico preset, which has no such door.
 [[capability]]
 id = "get-to-peer"
 kconfig = "WZ_CAP_GET_TO_PEER"
@@ -1503,11 +1503,12 @@ os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = ["query"]
-help = "A get addressed to one node by its zenoh id (zext_get_to_peer, wz-own door)."
+help = "A get addressed to one node by its zenoh id (the destination of zext_get's options, wz-own door)."
 
 # A get whose program is told how it ended: answered, timed out, cancelled, closed or refused
-# (zext_get, zext_liveliness_get). Off by default: zenoh-pico ends a get with the drop of its
-# closure alone. The pico ABI's doors are zext_* and part of its unstable surface.
+# (the ended member of zext_get's options, and zext_liveliness_get). Off by default: zenoh-pico
+# ends a get with the drop of its closure alone. The pico ABI's doors are zext_* and part of its
+# unstable surface.
 [[capability]]
 id = "get-options"
 kconfig = "WZ_CAP_GET_OPTIONS"
@@ -1516,7 +1517,7 @@ os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = ["unstable-api", "query"]
-help = "A get told how it ended (zext_get, zext_liveliness_get, zext_get_options_default, wz-own doors)."
+help = "A get told how it ended (the ended member of zext_get's options, and zext_liveliness_get, wz-own doors)."
 
 # How many of the program's callbacks the library did not run because the threads inside callbacks
 # filled its table (zext_callbacks_get_refused). On in a build that names nothing and off in the
@@ -1559,8 +1560,10 @@ help = "An encoding read as its id, its text and its schema in place, with no he
 
 # What one write states beside upstream's options: a QoS of its own for this write, an attachment
 # on a delete, the one node it goes to (admitted by the session's targeted-publication policy) and a
-# report of what became of it (zext_put, zext_delete, zext_publisher_put, zext_publisher_delete),
-# and a publisher declared for one node (zext_declare_publisher). Off by default
+# report of what became of it (members of the options of zext_put, zext_delete, zext_publisher_put
+# and zext_publisher_delete), and a publisher declared for one node (zext_declare_publisher's).
+# A door of several members is in a build with any capability one of them needs, and refuses a
+# member of one it lacks with ZEXT_ERR_UNSUPPORTED. Off by default
 # (docs/design/zext-publication-options.md, sections 1 and 6).
 [[capability]]
 id = "publication-options"
@@ -1570,7 +1573,7 @@ os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = ["unstable-api"]
-help = "A write's own QoS, an attachment on a delete, one destination node and a send report, and a publisher declared for one node (zext_put, zext_delete, zext_publisher_put, zext_publisher_delete, zext_declare_publisher, wz-own doors)."
+help = "A write's own QoS, an attachment on a delete, one destination node and a send report, and a publisher declared for one node (the qos, destination, attachment and report members of the options of zext_put, zext_delete, zext_publisher_put and zext_publisher_delete, and the destination of zext_declare_publisher's, wz-own doors)."
 
 # A live publisher's settings, read back and changed for its next writes (its destination read and
 # never changed), and the encoding it was declared with read as its parts
@@ -2030,8 +2033,8 @@ kconfig = "WZ_CAP_SWITCH_DOORS"
 # that states the links an entity may use, a publish's retry or all-or-none form, or a query's
 # target node. The policies they read (entity-link-restriction, publisher-admission-retry,
 # multi-route-atomic-tx, targeted-query) are off in a build made as upstream is, and a stated value
-# is refused while its policy is off. The pico ABI's doors state the links alone (a zext_link_set_t
-# handed to the zext_*_on_links twins of its declaring doors, of z_get and of z_put), part of its
+# is refused while its policy is off. The pico ABI's doors state the links alone (a zext_link_set_t,
+# the links member of the options of its declaring doors, of zext_get and of zext_put), part of its
 # unstable surface as its other wz-own doors are; on the cooperative engine they select its
 # link-sets, which numbers its links. The pico ABI's other doors over the same links (a key
 # declared on a set, a write filter answered link by link, an entity's set read back, a config's
@@ -2042,14 +2045,14 @@ os_needs = []
 upstream_off = ["zenoh", "zenoh-c", "zenoh-pico"]
 abis = ["core", "pico", "c"]
 implies = ["query", "queryable", "liveliness", "unstable-api"]
-help = "The statements of a call beyond the upstream options: the links an entity may use, a publish's retry and all-or-none form, a query's target node (the zenoh-c ABI's wz_capi_c_*_ext doors, and the pico ABI's zext_link_set_t and zext_*_on_links doors, wz-own, refused while the policy that admits the statement is off)."
+help = "The statements of a call beyond the upstream options: the links an entity may use, a publish's retry and all-or-none form, a query's target node (the zenoh-c ABI's wz_capi_c_*_ext doors, and the pico ABI's zext_link_set_t, the links member of its declaring doors', zext_get's and zext_put's options, wz-own, refused while the policy that admits the statement is off)."
 
 [[capability]]
 id = "publish-retry"
 kconfig = "WZ_CAP_PUBLISH_RETRY"
 # Off by default: zenoh-pico has no retry of a publish. The pico ABI's put and delete, on a
-# session or through a publisher, with a bounded retry for links that have no room
-# (zext_admission_retry_t), refused while publisher-admission-retry is off; on the cooperative
+# session or through a publisher, with a bounded retry for links that have no room (the
+# zext_retry_t of their options), refused while publisher-admission-retry is off; on the cooperative
 # engine it selects its admission-retry. Apart from switch-doors, so a program that retries a
 # publish states no set of links to have it. The zenoh-c ABI's retry stays a statement of
 # switch-doors.
@@ -2058,7 +2061,7 @@ os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = ["unstable-api"]
-help = "A put or a delete, on a session or through a publisher, with a bounded retry for links that have no room (zext_put_with_retry, zext_delete_with_retry, zext_publisher_put_with_retry, zext_publisher_delete_with_retry, wz-own doors, refused while publisher-admission-retry is off)."
+help = "A put or a delete, on a session or through a publisher, with a bounded retry for links that have no room (the retry member of the options of zext_put, zext_delete, zext_publisher_put and zext_publisher_delete, wz-own doors, refused while publisher-admission-retry is off)."
 
 [[capability]]
 id = "keyexpr-on-links"
@@ -2072,7 +2075,7 @@ os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = ["switch-doors"]
-help = "A key expression declared to the nodes behind a set of links only, and the set a declared key was told to, read back (zext_declare_keyexpr_on_links, zext_keyexpr_get_link_set, wz-own doors)."
+help = "A key expression declared to the nodes behind a set of links only, and the set a declared key was told to, read back (zext_declare_keyexpr, zext_keyexpr_get_link_set, wz-own doors)."
 
 [[capability]]
 id = "matching-links"

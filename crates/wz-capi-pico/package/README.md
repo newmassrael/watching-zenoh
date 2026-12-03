@@ -199,12 +199,12 @@ this build are listed in `RELEASE-NOTES.md` and `build-statement.json`. Its exte
 | replay-cache | `zext_replay_publisher_*`, `zext_replay_subscriber_*` | what each publisher last sent, replayed to a subscriber that arrives later |
 | replay-cache | `zext_declare_declaration_listener`, `zext_declaration_listener_*` | the declarations a session's peers make and retract, told to the program |
 | shared-key-ids | `zext_config_key_ids`, `zext_config_key_wire_form_for` | key ids every node of a deployment shares, used with no declaration first |
-| switch-doors | `zext_link_set_from_slots`, `zext_declare_publisher_on_links`, `zext_declare_subscriber_on_links`, `zext_declare_queryable_on_links`, `zext_liveliness_declare_token_on_links`, `zext_liveliness_declare_subscriber_on_links`, `zext_declare_querier_on_links`, `zext_get_on_links`, `zext_put_on_links` | an entity, a get or a put limited to a set of the session's links, each the upstream call with one more argument, refused with `ZEXT_ERR_POLICY_OFF` until a config states `entity-link-restriction` on (`zext_config_set_policy`) |
-| keyexpr-on-links | `zext_declare_keyexpr_on_links`, `zext_keyexpr_get_link_set` | a key expression declared to the nodes behind a set of links only, and the set a declared key was told to, read back; with switch-doors |
+| switch-doors | `zext_link_set_from_slots`; the `links` member of the options of `zext_declare_publisher`, `zext_declare_subscriber`, `zext_declare_queryable`, `zext_liveliness_declare_token`, `zext_liveliness_declare_subscriber`, `zext_declare_querier`, `zext_get` and `zext_put` | an entity, a get or a put limited to a set of the session's links, each the upstream call with its options struct as one more argument, refused with `ZEXT_ERR_POLICY_OFF` until a config states `entity-link-restriction` on (`zext_config_set_policy`) |
+| keyexpr-on-links | `zext_declare_keyexpr`, `zext_keyexpr_get_link_set` | a key expression declared to the nodes behind a set of links only, and the set a declared key was told to, read back; with switch-doors |
 | matching-links | `zext_publisher_get_matching_links`, `zext_querier_get_matching_links` | where a publisher's or a querier's key is matched and routed, link by link |
 | link-set-reads | `zext_publisher_get_link_set`, `zext_subscriber_get_link_set`, `zext_queryable_get_link_set`, `zext_querier_get_link_set`, `zext_liveliness_token_get_link_set` | the set each entity was declared on, read back; with switch-doors |
 | entity-link-table | `zext_config_set_entity_links` | a config's table of rows that gives an entity declared with no set the set of the first row whose key includes its key, lent by the program or stated by the config's document (`zext/entity-links`); with switch-doors |
-| publish-retry | `zext_put_with_retry`, `zext_delete_with_retry`, `zext_publisher_put_with_retry`, `zext_publisher_delete_with_retry` | a put or a delete, on a session or through a declared publisher, with a bounded retry for links that have no room, each the upstream call with one more argument; refused with `ZEXT_ERR_POLICY_OFF` until a config states `publisher-admission-retry` on (`zext_config_set_policy`), and with `ZEXT_ERR_UNSUPPORTED` on a link where the put is a chain of fragments longer than its queue |
+| publish-retry | the `retry` member of the options of `zext_put`, `zext_delete`, `zext_publisher_put` and `zext_publisher_delete` | a put or a delete, on a session or through a declared publisher, with a bounded retry for links that have no room; refused with `ZEXT_ERR_POLICY_OFF` until a config states `publisher-admission-retry` on (`zext_config_set_policy`), and with `ZEXT_ERR_UNSUPPORTED` on a link where the put is a chain of fragments longer than its queue |
 | key-set-closed | `zext_config_key_set` | the closed key set a program lays out for the sessions a config opens: a session whose `key-set` policy resolves `closed` takes a peer's message, a key a peer declares, a reply and a local declaration only as the set admits them, a declaration outside it refused with `ZEXT_ERR_KEY_OUTSIDE_SET` and one in a role the set does not declare with `ZEXT_ERR_KEY_ROLE_UNDECLARED` |
 | token-state | `zext_liveliness_token_state` | where a liveliness token stands with the peers of the links it may use: pending, opening, active or closed, and the links that hold it, named by the slots of a `zext_link_set_t` |
 | conformance-digest | `zext_conformance_digest` | the digest of this build's configuration, equal to `build-statement.json`'s `digest` |
@@ -212,10 +212,16 @@ this build are listed in `RELEASE-NOTES.md` and `build-statement.json`. Its exte
 | config-policy | `zext_config_set_policy`, `zext_config_set_profile` | one policy, or the profile, of the sessions a config opens, stated from code |
 | device-requires | `zext_config_get_device_requires` | what an open of a config would ask of the operating system |
 | time-base | `zext_time_base_*`, `zext_config_set_time_base` | a time the program supplies in place of the system's clock, which the timers of a session opened from a config naming it run on, for a session run in a simulation |
-| (every build) | `zext_redeclare`, `zext_get_to_peer` | declarations re-sent; a get addressed to one node |
+| (every build) | `zext_redeclare` | declarations re-sent |
+| get-to-peer | the `destination` member of `zext_get`'s options | a get addressed to one node |
 | (every build) | `zext_version_info` | which library a program runs on: its ABI major and revision, the switches that decide its types' layout, and its engine, to compare with what the program was compiled against (`ZEXT_ABI_MAJOR`, `ZEXT_ABI_REVISION`, `ZEXT_LAYOUT`) |
 | (multi-threaded arm) | `zext_session_step` | one step of a session opened without its read task, made on the program's own cycle, and what it left: when the session is next due, the links up, what was not sent |
 | (multi-threaded arm) | `zext_config_set_drive` | a session the application drives: no read task, every call into the program's transport on the thread that opened it, an open that waits for nothing |
+
+A door whose options hold members of several capabilities (`zext_put`, `zext_delete`,
+`zext_publisher_put`, `zext_publisher_delete`, `zext_declare_publisher`, `zext_get`) is in a build
+with any one of them, and answers `ZEXT_ERR_UNSUPPORTED` for a member, set, of one this build
+does not have.
 
 Each door returns zenoh-pico's result codes, and the library's own, which lie outside their range
 and are each named in `zext/errors.h`: `ZEXT_ERR_POLICY_OFF` (-9), a call the build's policy does

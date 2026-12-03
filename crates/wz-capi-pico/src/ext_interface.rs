@@ -87,7 +87,7 @@ pub struct zext_session_facts_t {
     pub replay_serve_holds_sends: bool,
     /// The session's `replay-live-before-answer`: `ZEXT_REPLAY_LIVE_DELIVER` or `_HOLD_BACK`.
     pub replay_live_before_answer: u8,
-    /// Whether a get the session asks may be addressed to one node (`zext_get_to_peer`): the
+    /// Whether a get the session asks may be addressed to one node (`zext_get`'s destination): the
     /// session's `targeted-query` is on, in a build whose domain of it holds on.
     pub targeted_query: bool,
     /// Zero.

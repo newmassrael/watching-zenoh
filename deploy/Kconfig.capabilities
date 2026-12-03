@@ -363,7 +363,7 @@ config WZ_CAP_GET_TO_PEER
 	default y
 	select WZ_CAP_QUERY
 	help
-	  A get addressed to one node by its zenoh id (zext_get_to_peer, wz-own door).
+	  A get addressed to one node by its zenoh id (the destination of zext_get's options, wz-own door).
 	  Exported by: pico.
 
 config WZ_CAP_GET_OPTIONS
@@ -372,7 +372,7 @@ config WZ_CAP_GET_OPTIONS
 	select WZ_CAP_UNSTABLE_API
 	select WZ_CAP_QUERY
 	help
-	  A get told how it ended (zext_get, zext_liveliness_get, zext_get_options_default, wz-own doors).
+	  A get told how it ended (the ended member of zext_get's options, and zext_liveliness_get, wz-own doors).
 	  Exported by: pico.
 
 config WZ_CAP_CALLBACKS_REFUSED
@@ -403,7 +403,7 @@ config WZ_CAP_PUBLICATION_OPTIONS
 	default n
 	select WZ_CAP_UNSTABLE_API
 	help
-	  A write's own QoS, an attachment on a delete, one destination node and a send report, and a publisher declared for one node (zext_put, zext_delete, zext_publisher_put, zext_publisher_delete, zext_declare_publisher, wz-own doors).
+	  A write's own QoS, an attachment on a delete, one destination node and a send report, and a publisher declared for one node (the qos, destination, attachment and report members of the options of zext_put, zext_delete, zext_publisher_put and zext_publisher_delete, and the destination of zext_declare_publisher's, wz-own doors).
 	  Exported by: pico.
 
 config WZ_CAP_PUBLISHER_SETTINGS
@@ -661,7 +661,7 @@ config WZ_CAP_SWITCH_DOORS
 	select WZ_CAP_LIVELINESS
 	select WZ_CAP_UNSTABLE_API
 	help
-	  The statements of a call beyond the upstream options: the links an entity may use, a publish's retry and all-or-none form, a query's target node (the zenoh-c ABI's wz_capi_c_*_ext doors, and the pico ABI's zext_link_set_t and zext_*_on_links doors, wz-own, refused while the policy that admits the statement is off).
+	  The statements of a call beyond the upstream options: the links an entity may use, a publish's retry and all-or-none form, a query's target node (the zenoh-c ABI's wz_capi_c_*_ext doors, and the pico ABI's zext_link_set_t, the links member of its declaring doors', zext_get's and zext_put's options, wz-own, refused while the policy that admits the statement is off).
 	  Exported by: pico, c.
 
 config WZ_CAP_PUBLISH_RETRY
@@ -669,7 +669,7 @@ config WZ_CAP_PUBLISH_RETRY
 	default n
 	select WZ_CAP_UNSTABLE_API
 	help
-	  A put or a delete, on a session or through a publisher, with a bounded retry for links that have no room (zext_put_with_retry, zext_delete_with_retry, zext_publisher_put_with_retry, zext_publisher_delete_with_retry, wz-own doors, refused while publisher-admission-retry is off).
+	  A put or a delete, on a session or through a publisher, with a bounded retry for links that have no room (the retry member of the options of zext_put, zext_delete, zext_publisher_put and zext_publisher_delete, wz-own doors, refused while publisher-admission-retry is off).
 	  Exported by: pico.
 
 config WZ_CAP_KEYEXPR_ON_LINKS
@@ -677,7 +677,7 @@ config WZ_CAP_KEYEXPR_ON_LINKS
 	default n
 	select WZ_CAP_SWITCH_DOORS
 	help
-	  A key expression declared to the nodes behind a set of links only, and the set a declared key was told to, read back (zext_declare_keyexpr_on_links, zext_keyexpr_get_link_set, wz-own doors).
+	  A key expression declared to the nodes behind a set of links only, and the set a declared key was told to, read back (zext_declare_keyexpr, zext_keyexpr_get_link_set, wz-own doors).
 	  Exported by: pico.
 
 config WZ_CAP_MATCHING_LINKS

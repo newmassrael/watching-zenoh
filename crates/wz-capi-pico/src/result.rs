@@ -186,7 +186,7 @@ pub const Z_ERR_ENTITY_UNKNOWN: ZResult = -110;
 // -9 to -16: what any door answers.
 
 /// A wz door (`zext.h`) was asked for something this build's policy does not
-/// allow: a get addressed to one node (`zext_get_to_peer`) while the
+/// allow: a get addressed to one node (`zext_get`'s destination) while the
 /// `targeted-query` policy is off. Nothing was sent. Not `Z_EINVAL`, which says
 /// the value is wrong: the same call is right in a build whose policy is on.
 pub const ZEXT_ERR_POLICY_OFF: ZResult = -9;

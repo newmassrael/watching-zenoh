@@ -379,7 +379,10 @@ mod tests {
             zext_querier_get_link_set, zext_queryable_get_link_set, zext_subscriber_get_link_set,
         };
         use crate::link_sets::tests::sessions::{close, config_for, key, listen_locator};
-        use crate::link_sets::{zext_declare_querier_on_links, zext_declare_subscriber_on_links};
+        use crate::link_sets::{
+            zext_declare_querier, zext_declare_subscriber, zext_querier_options_t,
+            zext_subscriber_options_t, DeclareOptions,
+        };
         use crate::liveliness::{
             z_liveliness_declare_subscriber, z_liveliness_declare_token, z_liveliness_token_loan,
             z_liveliness_token_move, z_liveliness_undeclare_token, z_owned_liveliness_token_t,
@@ -435,8 +438,8 @@ mod tests {
         }
 
         /// Each kind of entity declared by its upstream call takes the set of the first row that
-        /// includes its key, an entity on a key no row includes keeps none, a `*_on_links` door
-        /// handed NULL takes the table's set and one handed a set keeps its own. Turned red by a
+        /// includes its key, an entity on a key no row includes keeps none, a zext door handed NULL
+        /// options takes the table's set and one handed a set keeps its own. Turned red by a
         /// declaration path that does not read the table (`declare_entity`,
         /// `declare_publisher_with`, `declare_querier_row`), or a querier door whose NULL set
         /// writes over the table's (`declare_querier_on`).
@@ -476,20 +479,18 @@ mod tests {
                     z_subscriber_drop(z_subscriber_move(&mut subscriber));
                 }
                 let one_link = zext_link_set_t { slots: 1 };
-                for (links, expected) in [
-                    (core::ptr::null(), (true, 1 << 1)),
-                    (core::ptr::from_ref(&one_link), (true, 1)),
-                ] {
+                for (links, expected) in [(None, (true, 1 << 1)), (Some(one_link), (true, 1))] {
+                    let ext = links.map(zext_subscriber_options_t::on);
                     let mut closure = quiet_samples();
                     let mut subscriber: z_owned_subscriber_t = core::mem::zeroed();
                     assert_eq!(
-                        zext_declare_subscriber_on_links(
+                        zext_declare_subscriber(
                             zs,
                             &mut subscriber,
                             &a,
                             z_closure_sample_move(&mut closure),
                             core::ptr::null(),
-                            links,
+                            ext.as_ref().map_or(core::ptr::null(), core::ptr::from_ref),
                         ),
                         Z_OK
                     );
@@ -573,18 +574,16 @@ mod tests {
                 assert_eq!(read, (true, 1), "a querier");
                 z_querier_drop(z_querier_move(&mut querier));
                 let both = zext_link_set_t { slots: 0b11 };
-                for (links, expected) in [
-                    (core::ptr::null(), (true, 1 << 1)),
-                    (core::ptr::from_ref(&both), (true, 0b11)),
-                ] {
+                for (links, expected) in [(None, (true, 1 << 1)), (Some(both), (true, 0b11))] {
+                    let ext = links.map(zext_querier_options_t::on);
                     let mut querier: z_owned_querier_t = core::mem::zeroed();
                     assert_eq!(
-                        zext_declare_querier_on_links(
+                        zext_declare_querier(
                             zs,
                             &mut querier,
                             &a,
                             core::ptr::null_mut(),
-                            links,
+                            ext.as_ref().map_or(core::ptr::null(), core::ptr::from_ref),
                         ),
                         Z_OK
                     );

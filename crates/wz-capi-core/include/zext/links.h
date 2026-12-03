@@ -89,75 +89,19 @@ ZEXT_API z_result_t ZEXT_CALL zext_link_set_from_slots(zext_link_set_t *out,
                                                        size_t count);
 #endif
 
-/* The upstream calls, each limited to the links of the set links names: an
- * entity is declared to the nodes behind those links only and hears and
- * answers nothing that arrives over the others; a querier's gets, a get and a
- * put go out on those links only. A NULL links states no set, and the call is
- * its upstream twin's. The session's entity-link-restriction policy, as its
- * open resolved it, decides whether a set is allowed.
- *
- * What the call moves in (a closure, a payload, the options' moved values) is
- * consumed on every path, as the upstream call consumes it, and a refused
- * declaration leaves its owned object NULL; each refusal declares and sends
- * nothing. Z_EINVAL for a set that names no slot; ZEXT_ERR_NULL for a NULL
- * session; ZEXT_ERR_POLICY_OFF while entity-link-restriction is off;
- * ZEXT_ERR_UNSUPPORTED when the session's engine cannot limit a call to some
- * of its links. Otherwise what the upstream call answers. A publisher's set is
- * kept by the session with the publisher, and every put and delete of it that
- * states no set of its own goes by it. */
-#if defined(WZ_FEATURE_SWITCH_DOORS) && WZ_FEATURE_SWITCH_DOORS == 1 && \
-    defined(Z_FEATURE_QUERY) && Z_FEATURE_QUERY == 1 && \
-    defined(Z_FEATURE_QUERYABLE) && Z_FEATURE_QUERYABLE == 1 && \
-    defined(Z_FEATURE_LIVELINESS) && Z_FEATURE_LIVELINESS == 1
-ZEXT_API z_result_t ZEXT_CALL zext_declare_publisher_on_links(
-    const z_loaned_session_t *session, z_owned_publisher_t *publisher,
-    const z_loaned_keyexpr_t *keyexpr, const z_publisher_options_t *options,
-    const zext_link_set_t *links);
-ZEXT_API z_result_t ZEXT_CALL zext_declare_subscriber_on_links(
-    const z_loaned_session_t *session, z_owned_subscriber_t *subscriber,
-    const z_loaned_keyexpr_t *keyexpr, z_moved_closure_sample_t *callback,
-    const z_subscriber_options_t *options, const zext_link_set_t *links);
-ZEXT_API z_result_t ZEXT_CALL zext_declare_queryable_on_links(
-    const z_loaned_session_t *session, z_owned_queryable_t *queryable,
-    const z_loaned_keyexpr_t *keyexpr, z_moved_closure_query_t *callback,
-    const z_queryable_options_t *options, const zext_link_set_t *links);
-ZEXT_API z_result_t ZEXT_CALL zext_liveliness_declare_token_on_links(
-    const z_loaned_session_t *session, z_owned_liveliness_token_t *token,
-    const z_loaned_keyexpr_t *keyexpr,
-    const z_liveliness_token_options_t *options, const zext_link_set_t *links);
-ZEXT_API z_result_t ZEXT_CALL zext_liveliness_declare_subscriber_on_links(
-    const z_loaned_session_t *session, z_owned_subscriber_t *subscriber,
-    const z_loaned_keyexpr_t *keyexpr, z_moved_closure_sample_t *callback,
-    z_liveliness_subscriber_options_t *options, const zext_link_set_t *links);
-ZEXT_API z_result_t ZEXT_CALL zext_declare_querier_on_links(
-    const z_loaned_session_t *session, z_owned_querier_t *querier,
-    const z_loaned_keyexpr_t *keyexpr, z_querier_options_t *options,
-    const zext_link_set_t *links);
-ZEXT_API z_result_t ZEXT_CALL
-zext_get_on_links(const z_loaned_session_t *session,
-                  const z_loaned_keyexpr_t *keyexpr, const char *parameters,
-                  z_moved_closure_reply_t *callback, z_get_options_t *options,
-                  const zext_link_set_t *links);
-ZEXT_API z_result_t ZEXT_CALL
-zext_put_on_links(const z_loaned_session_t *session,
-                  const z_loaned_keyexpr_t *keyexpr, z_moved_bytes_t *payload,
-                  const z_put_options_t *options, const zext_link_set_t *links);
-#endif
-
-/* ---- A key declared on a set of links (keyexpr-on-links) ---------------- */
-
-#if defined(WZ_FEATURE_KEYEXPR_ON_LINKS) && WZ_FEATURE_KEYEXPR_ON_LINKS == 1
-/* z_declare_keyexpr, the declaration told to the nodes behind the links of the
- * set only: a declaration apart from one of the same key on other links or on
- * none, shared by a later declaration of the key on the same set alone. An
- * entity declared on the key names it by the declaration only where the
- * entity's own set lies within this one; a put or a get, which may go to any
- * link, names the key whole. declared is written on Z_OK alone. The refusals
- * are the ones above. */
-ZEXT_API z_result_t ZEXT_CALL zext_declare_keyexpr_on_links(
-    const z_loaned_session_t *session, z_owned_keyexpr_t *declared,
-    const z_loaned_keyexpr_t *keyexpr, const zext_link_set_t *links);
-#endif
+/* A set is stated as the links member of the options of the door that takes
+ * one (rule N1): zext_get, zext_put, zext_declare_publisher and the
+ * declaring doors of zext/routing.h, each the upstream call limited to the
+ * links of the set. A set of no slot, the member's zero, states none, and the
+ * call is its upstream twin's. The session's entity-link-restriction policy,
+ * as its open resolved it, decides whether a set is allowed: ZEXT_ERR_NULL
+ * for a NULL session; ZEXT_ERR_POLICY_OFF while entity-link-restriction is
+ * off; ZEXT_ERR_UNSUPPORTED when the session's engine cannot limit a call to
+ * some of its links. What the call moves in is consumed on every path, as the
+ * upstream call consumes it, and a refused declaration leaves its owned
+ * object NULL; each refusal declares and sends nothing. A publisher's set is
+ * kept by the session with the publisher, and every put and delete of it
+ * goes by it. */
 
 /* ================================================ a write filter answered link by link
  *
@@ -247,8 +191,8 @@ zext_liveliness_token_get_link_set(const z_loaned_liveliness_token_t *token,
                                    zext_entity_links_t *out);
 #endif
 
-/* The set of links a key's declaration was told to
- * (zext_declare_keyexpr_on_links), read off the key itself, so a copy reads
+/* The set of links a key's declaration was told to (zext_declare_keyexpr),
+ * read off the key itself, so a copy reads
  * the same and so does a key of a closed session: restricted is false for one
  * declared with no set. Z_OK; ZEXT_ERR_NULL for a NULL key or out; Z_EINVAL for a
  * struct_size short of the struct; Z_EINVAL for a key that holds no
@@ -264,8 +208,8 @@ zext_keyexpr_get_link_set(const z_loaned_keyexpr_t *keyexpr,
 /* ================================================ a config's table of sets
  *
  * A table of a config that gives an entity its set when the call that
- * declares it states none (its upstream call, or a *_on_links door handed a
- * NULL set): the set of the FIRST row whose key expression includes the
+ * declares it states none (its upstream call, or a door whose options state
+ * no set): the set of the FIRST row whose key expression includes the
  * entity's key; no such row leaves it with none. A publisher, a subscriber, a
  * queryable, a querier, a liveliness token and a liveliness subscriber; a put,
  * a get and a key expression declaration state their own sets.
@@ -595,33 +539,6 @@ typedef bool (ZEXT_CALL *zext_pfn_internal_link_event_with_cause_check_t)(
     const zext_owned_link_event_with_cause_t *this_);
 typedef z_result_t (ZEXT_CALL *zext_pfn_session_get_links_t)(
     const z_loaned_session_t *session, zext_session_links_t *out);
-typedef z_result_t (ZEXT_CALL *zext_pfn_declare_publisher_on_links_t)(
-    const z_loaned_session_t *session, z_owned_publisher_t *publisher,
-    const z_loaned_keyexpr_t *keyexpr, const z_publisher_options_t *options,
-    const zext_link_set_t *links);
-typedef z_result_t (ZEXT_CALL *zext_pfn_declare_subscriber_on_links_t)(
-    const z_loaned_session_t *session, z_owned_subscriber_t *subscriber,
-    const z_loaned_keyexpr_t *keyexpr, z_moved_closure_sample_t *callback,
-    const z_subscriber_options_t *options, const zext_link_set_t *links);
-typedef z_result_t (ZEXT_CALL *zext_pfn_declare_queryable_on_links_t)(
-    const z_loaned_session_t *session, z_owned_queryable_t *queryable,
-    const z_loaned_keyexpr_t *keyexpr, z_moved_closure_query_t *callback,
-    const z_queryable_options_t *options, const zext_link_set_t *links);
-typedef z_result_t (ZEXT_CALL *zext_pfn_declare_querier_on_links_t)(
-    const z_loaned_session_t *session, z_owned_querier_t *querier,
-    const z_loaned_keyexpr_t *keyexpr, z_querier_options_t *options,
-    const zext_link_set_t *links);
-typedef z_result_t (ZEXT_CALL *zext_pfn_get_on_links_t)(
-    const z_loaned_session_t *session, const z_loaned_keyexpr_t *keyexpr,
-    const char *parameters, z_moved_closure_reply_t *callback,
-    z_get_options_t *options, const zext_link_set_t *links);
-typedef z_result_t (ZEXT_CALL *zext_pfn_put_on_links_t)(
-    const z_loaned_session_t *session, const z_loaned_keyexpr_t *keyexpr,
-    z_moved_bytes_t *payload, const z_put_options_t *options,
-    const zext_link_set_t *links);
-typedef z_result_t (ZEXT_CALL *zext_pfn_declare_keyexpr_on_links_t)(
-    const z_loaned_session_t *session, z_owned_keyexpr_t *declared,
-    const z_loaned_keyexpr_t *keyexpr, const zext_link_set_t *links);
 
 /* The doors that name zenoh-pico's connectivity types. */
 #if defined(Z_FEATURE_CONNECTIVITY) && Z_FEATURE_CONNECTIVITY == 1
@@ -636,18 +553,6 @@ typedef z_result_t (ZEXT_CALL *zext_pfn_link_get_facts_t)(
     zext_link_facts_t *out);
 #endif
 
-/* The doors that name zenoh-pico's liveliness types. */
-#if defined(Z_FEATURE_LIVELINESS) && Z_FEATURE_LIVELINESS == 1
-typedef z_result_t (ZEXT_CALL *zext_pfn_liveliness_declare_token_on_links_t)(
-    const z_loaned_session_t *session, z_owned_liveliness_token_t *token,
-    const z_loaned_keyexpr_t *keyexpr,
-    const z_liveliness_token_options_t *options, const zext_link_set_t *links);
-typedef z_result_t (
-    ZEXT_CALL *zext_pfn_liveliness_declare_subscriber_on_links_t)(
-    const z_loaned_session_t *session, z_owned_subscriber_t *subscriber,
-    const z_loaned_keyexpr_t *keyexpr, z_moved_closure_sample_t *callback,
-    z_liveliness_subscriber_options_t *options, const zext_link_set_t *links);
-#endif
 
 #ifdef __cplusplus
 }

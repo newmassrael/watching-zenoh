@@ -273,7 +273,7 @@ fn put_links(out: &Out<zext_entity_links_t>, links: LinkRestriction) -> ZResult 
     Z_OK
 }
 
-/// The set of links a key's declaration was told to (`zext_declare_keyexpr_on_links`), which an
+/// The set of links a key's declaration was told to (`zext_declare_keyexpr`'s `links`), which an
 /// entity names the key by only where its own set lies within: `restricted` false for one
 /// declared with no set (`z_declare_keyexpr`). Read off the key itself, which keeps its set as it
 /// keeps its declaration, so a copy of the key reads the same and a closed session's key still
@@ -320,7 +320,7 @@ unsafe fn row_holder<'a>(block: *const core::ffi::c_void) -> Option<SetHolder<'a
     unsafe { entity_of(block) }.map(SetHolder::Row)
 }
 
-/// The set of links a publisher was declared on (`zext_declare_publisher_on_links`), which every
+/// The set of links a publisher was declared on (`zext_declare_publisher`'s `links`), which every
 /// put and delete of it that states none of its own is sent on: `restricted` false for one
 /// declared with no set. zenoh-pico reads an entity's key (`z_publisher_keyexpr`) and has no set
 /// to read.
@@ -350,7 +350,7 @@ pub unsafe extern "C" fn zext_publisher_get_link_set(
 }
 
 /// The set of links a subscriber, or a liveliness subscriber, was declared on
-/// (`zext_declare_subscriber_on_links`, `zext_liveliness_declare_subscriber_on_links`). The
+/// (`zext_declare_subscriber`, `zext_liveliness_declare_subscriber`). The
 /// answers and refusals are `zext_publisher_get_link_set`'s.
 ///
 /// # Safety
@@ -368,7 +368,7 @@ pub unsafe extern "C" fn zext_subscriber_get_link_set(
     })
 }
 
-/// The set of links a queryable was declared on (`zext_declare_queryable_on_links`). The answers
+/// The set of links a queryable was declared on (`zext_declare_queryable`). The answers
 /// and refusals are `zext_publisher_get_link_set`'s.
 ///
 /// # Safety
@@ -386,7 +386,7 @@ pub unsafe extern "C" fn zext_queryable_get_link_set(
     })
 }
 
-/// The set of links every get of a querier is asked on (`zext_declare_querier_on_links`). The
+/// The set of links every get of a querier is asked on (`zext_declare_querier`). The
 /// answers and refusals are `zext_publisher_get_link_set`'s.
 ///
 /// # Safety
@@ -409,7 +409,7 @@ pub unsafe extern "C" fn zext_querier_get_link_set(
     })
 }
 
-/// The set of links a liveliness token is announced on (`zext_liveliness_declare_token_on_links`).
+/// The set of links a liveliness token is announced on (`zext_liveliness_declare_token`).
 /// The answers and refusals are `zext_publisher_get_link_set`'s.
 ///
 /// # Safety
@@ -526,14 +526,17 @@ mod tests {
             close, count_sample, key, listen_locator, open, until,
         };
         use crate::link_sets::{
-            zext_declare_publisher_on_links, zext_declare_querier_on_links,
-            zext_declare_queryable_on_links, zext_declare_subscriber_on_links,
-            zext_liveliness_declare_subscriber_on_links, zext_liveliness_declare_token_on_links,
+            zext_declare_querier, zext_declare_queryable, zext_declare_subscriber,
+            zext_liveliness_declare_subscriber, zext_liveliness_declare_token,
+            zext_liveliness_subscriber_options_t, zext_liveliness_token_options_t,
+            zext_querier_options_t, zext_queryable_options_t, zext_subscriber_options_t,
+            DeclareOptions,
         };
         use crate::liveliness::{
             z_liveliness_token_loan, z_liveliness_token_move, z_liveliness_undeclare_token,
             z_owned_liveliness_token_t,
         };
+        use crate::publication::zext_declare_publisher;
         use crate::{
             z_closure_query, z_closure_query_move, z_closure_sample, z_closure_sample_move,
             z_declare_publisher, z_declare_querier, z_declare_queryable, z_declare_subscriber,
@@ -587,12 +590,15 @@ mod tests {
         ) -> z_owned_publisher_t {
             let mut publisher: z_owned_publisher_t = core::mem::zeroed();
             let declared = match links {
-                Some(links) => zext_declare_publisher_on_links(
+                Some(links) => crate::publication::zext_declare_publisher(
                     z_session_loan(session),
                     &mut publisher,
                     keyexpr,
                     core::ptr::null(),
-                    links,
+                    &crate::publication::zext_publisher_options_t {
+                        links: *links,
+                        ..crate::publication::zext_publisher_options_t::default()
+                    },
                 ),
                 None => z_declare_publisher(
                     z_session_loan(session),
@@ -802,8 +808,8 @@ mod tests {
         /// declaration names the key for an entity of a set within its own and never for a put,
         /// which may go to any link, nor for an entity of a wider set; the same key on the same set
         /// shares one declaration, and on another set or on none is one apart. On a session whose
-        /// policy is off the door refuses the set by name and a value of no slot is refused before
-        /// the session is read, writing nothing. The CONTROL is the key declared on no set, named
+        /// policy is off the door refuses the set by name and options short of their base are
+        /// refused before the session is read, writing nothing. The CONTROL is the key declared on no set, named
         /// for every write. Turned red by a key that keeps no set (`WireDeclaration::links`), a
         /// declaration named outside its set (`Covering::wire`, `held_on`), or a set taken for
         /// another by the key alone (`declare_up_to`).
@@ -812,7 +818,7 @@ mod tests {
             use crate::keyexpr::{
                 z_declare_keyexpr, z_keyexpr_clone, z_keyexpr_drop, z_keyexpr_loan, z_keyexpr_move,
             };
-            use crate::link_sets::zext_declare_keyexpr_on_links;
+            use crate::link_sets::{zext_declare_keyexpr, zext_keyexpr_options_t};
             // SAFETY: every pointer is to a live value of this frame; each owned block starts
             // null and is dropped once below.
             unsafe {
@@ -824,7 +830,12 @@ mod tests {
                 let both = LinkRestriction::only([0, 1]).expect("two slots");
                 let mut on_set: crate::abi::z_owned_keyexpr_t = core::mem::zeroed();
                 assert_eq!(
-                    zext_declare_keyexpr_on_links(zs, &mut on_set, &text, &slot_1),
+                    zext_declare_keyexpr(
+                        zs,
+                        &mut on_set,
+                        &text,
+                        &zext_keyexpr_options_t::on(slot_1)
+                    ),
                     Z_OK
                 );
                 let set_key = z_keyexpr_loan(&on_set);
@@ -848,7 +859,12 @@ mod tests {
                 );
                 let mut again: crate::abi::z_owned_keyexpr_t = core::mem::zeroed();
                 assert_eq!(
-                    zext_declare_keyexpr_on_links(zs, &mut again, &text, &slot_1),
+                    zext_declare_keyexpr(
+                        zs,
+                        &mut again,
+                        &text,
+                        &zext_keyexpr_options_t::on(slot_1)
+                    ),
                     Z_OK
                 );
 
@@ -884,13 +900,13 @@ mod tests {
                 );
                 let mut subscriber: z_owned_subscriber_t = core::mem::zeroed();
                 assert_eq!(
-                    zext_declare_subscriber_on_links(
+                    zext_declare_subscriber(
                         zs,
                         &mut subscriber,
                         set_key,
                         z_closure_sample_move(&mut closure),
                         core::ptr::null(),
-                        &slot_1,
+                        &zext_subscriber_options_t::on(slot_1),
                     ),
                     Z_OK,
                     "an entity of the set declares on the key"
@@ -906,9 +922,12 @@ mod tests {
                     "a view holds no declaration and is written nothing"
                 );
                 let mut refused: crate::abi::z_owned_keyexpr_t = core::mem::zeroed();
-                let empty = zext_link_set_t { slots: 0 };
+                let short = zext_keyexpr_options_t {
+                    struct_size: core::mem::size_of::<usize>(),
+                    ..zext_keyexpr_options_t::on(slot_1)
+                };
                 assert_eq!(
-                    zext_declare_keyexpr_on_links(zs, &mut refused, &text, &empty),
+                    zext_declare_keyexpr(zs, &mut refused, &text, &short),
                     Z_EINVAL
                 );
                 assert!(crate::link_sets::tests::sessions::is_null(&refused));
@@ -919,11 +938,11 @@ mod tests {
 
                 let off = open(Z_CONFIG_LISTEN_KEY, &listen_locator(), c"off");
                 assert_eq!(
-                    zext_declare_keyexpr_on_links(
+                    zext_declare_keyexpr(
                         z_session_loan(&off),
                         &mut refused,
                         &text,
-                        &slot_1
+                        &zext_keyexpr_options_t::on(slot_1)
                     ),
                     crate::result::ZEXT_ERR_POLICY_OFF
                 );
@@ -959,23 +978,21 @@ mod tests {
                 let slot_0 = zext_link_set_t { slots: 1 };
                 let slot_1 = zext_link_set_t { slots: 1 << 1 };
                 let both = zext_link_set_t { slots: 0b11 };
+                let none = zext_link_set_t { slots: 0 };
                 let stated = |links: Option<&zext_link_set_t>, slots: u64| {
-                    (
-                        links.map_or(core::ptr::null(), core::ptr::from_ref),
-                        (links.is_some(), slots),
-                    )
+                    (*links.unwrap_or(&none), (links.is_some(), slots))
                 };
                 for (links, expected) in [stated(Some(&slot_1), 1 << 1), stated(None, 0)] {
                     let mut closure = quiet_samples();
                     let mut subscriber: z_owned_subscriber_t = core::mem::zeroed();
                     assert_eq!(
-                        zext_declare_subscriber_on_links(
+                        zext_declare_subscriber(
                             zs,
                             &mut subscriber,
                             &on,
                             z_closure_sample_move(&mut closure),
                             core::ptr::null(),
-                            links,
+                            &zext_subscriber_options_t::on(links),
                         ),
                         Z_OK
                     );
@@ -989,13 +1006,13 @@ mod tests {
                     let mut closure = quiet_samples();
                     let mut subscriber: z_owned_subscriber_t = core::mem::zeroed();
                     assert_eq!(
-                        zext_liveliness_declare_subscriber_on_links(
+                        zext_liveliness_declare_subscriber(
                             zs,
                             &mut subscriber,
                             &on,
                             z_closure_sample_move(&mut closure),
                             core::ptr::null_mut(),
-                            links,
+                            &zext_liveliness_subscriber_options_t::on(links),
                         ),
                         Z_OK
                     );
@@ -1013,13 +1030,13 @@ mod tests {
                     );
                     let mut queryable: z_owned_queryable_t = core::mem::zeroed();
                     assert_eq!(
-                        zext_declare_queryable_on_links(
+                        zext_declare_queryable(
                             zs,
                             &mut queryable,
                             &on,
                             z_closure_query_move(&mut closure),
                             core::ptr::null(),
-                            links,
+                            &zext_queryable_options_t::on(links),
                         ),
                         Z_OK
                     );
@@ -1032,12 +1049,12 @@ mod tests {
                 for (links, expected) in [stated(Some(&slot_1), 1 << 1), stated(None, 0)] {
                     let mut token: z_owned_liveliness_token_t = core::mem::zeroed();
                     assert_eq!(
-                        zext_liveliness_declare_token_on_links(
+                        zext_liveliness_declare_token(
                             zs,
                             &mut token,
                             &on,
                             core::ptr::null(),
-                            links,
+                            &zext_liveliness_token_options_t::on(links),
                         ),
                         Z_OK
                     );
@@ -1053,12 +1070,15 @@ mod tests {
                 for (links, expected) in [stated(Some(&slot_1), 1 << 1), stated(None, 0)] {
                     let mut publisher: z_owned_publisher_t = core::mem::zeroed();
                     assert_eq!(
-                        zext_declare_publisher_on_links(
+                        zext_declare_publisher(
                             zs,
                             &mut publisher,
                             &on,
                             core::ptr::null(),
-                            links,
+                            &crate::publication::zext_publisher_options_t {
+                                links,
+                                ..crate::publication::zext_publisher_options_t::default()
+                            },
                         ),
                         Z_OK
                     );
@@ -1071,12 +1091,12 @@ mod tests {
                 for (links, expected) in [stated(Some(&slot_0), 1), stated(None, 0)] {
                     let mut querier: z_owned_querier_t = core::mem::zeroed();
                     assert_eq!(
-                        zext_declare_querier_on_links(
+                        zext_declare_querier(
                             zs,
                             &mut querier,
                             &on,
                             core::ptr::null_mut(),
-                            links,
+                            &zext_querier_options_t::on(links),
                         ),
                         Z_OK
                     );
@@ -1100,13 +1120,13 @@ mod tests {
                 let mut closure = quiet_samples();
                 let mut subscriber: z_owned_subscriber_t = core::mem::zeroed();
                 assert_eq!(
-                    zext_declare_subscriber_on_links(
+                    zext_declare_subscriber(
                         z_session_loan(&session),
                         &mut subscriber,
                         &key("demo/sets/closed"),
                         z_closure_sample_move(&mut closure),
                         core::ptr::null(),
-                        &zext_link_set_t { slots: 1 },
+                        &zext_subscriber_options_t::on(zext_link_set_t { slots: 1 }),
                     ),
                     Z_OK
                 );

@@ -21,7 +21,7 @@ header's SIZED STRUCTS rule (`docs/design/zext-abi-extensibility.md` section 1,
 
 | Item | Door | Capability |
 |---|---|---|
-| 1. A key expression declared on some links | `zext_declare_keyexpr_on_links`, `zext_keyexpr_get_link_set` | `keyexpr-on-links` |
+| 1. A key expression declared on some links | `zext_declare_keyexpr`, `zext_keyexpr_get_link_set` | `keyexpr-on-links` |
 | 2a. An entity's set read back | `zext_{publisher,subscriber,queryable,querier,liveliness_token}_link_set` | `link-set-reads` |
 | 2b. A set given by a table of the config | `zext_config_set_entity_links` | `entity-link-table` |
 | 3. Whether a key is routed, per link | `zext_publisher_get_matching_links`, `zext_querier_get_matching_links` | `matching-links` |
@@ -48,18 +48,19 @@ later. zenoh-pico does the same: `_z_declare_resource` builds one declaration an
 (`vendor/zenoh-pico/src/net/primitives.c` @ `z_result_t _z_declare_resource(_z_session_t *zn,`).
 A program that limits its entities to some links still announces their keys on all of them.
 
-**The door**, the twin of `z_declare_keyexpr` with the one argument every `*_on_links` door adds:
+**The door**, the twin of `z_declare_keyexpr` with the options struct every declaring door adds
+(`docs/design/zext-conventions.md` N1), whose one member is the set:
 
 ```c
-z_result_t zext_declare_keyexpr_on_links(const z_loaned_session_t *session,
-                                           z_owned_keyexpr_t *declared,
-                                           const z_loaned_keyexpr_t *keyexpr,
-                                           const zext_link_set_t *links);
+z_result_t zext_declare_keyexpr(const z_loaned_session_t *session,
+                                z_owned_keyexpr_t *declared,
+                                const z_loaned_keyexpr_t *keyexpr,
+                                const zext_keyexpr_options_t *ext);
 ```
 
 - The declaration is told to the nodes behind the links of the set only; a link that comes up
   later is told it only when its slot is in the set; a group is told it only when its slot is.
-  Its retraction goes where it went. A NULL `links` is `z_declare_keyexpr`.
+  Its retraction goes where it went. NULL options, or a set of no slot, is `z_declare_keyexpr`.
 - A key that carries a declaration on this session with the same set shares it, as
   `z_declare_keyexpr` shares a whole-key declaration; a declaration under another set, or under
   none, is a declaration of its own, under an id of its own. So the session's table of key
@@ -87,8 +88,8 @@ z_result_t zext_declare_keyexpr_on_links(const z_loaned_session_t *session,
   the same declaration and keeps the same set; `zext_keyexpr_get_link_set` reads it off the key, so a
   key of a closed session still reads it, and a key that holds no declaration (a view, a key made
   with no session, an entity's key) is `Z_EINVAL`, as `z_undeclare_keyexpr` refuses one.
-- Refusals, in order: those of the `*_on_links` doors (a value of no slot `Z_EINVAL`, a NULL
-  session `Z_ERR_NULL`, `ZEXT_ERR_POLICY_OFF` while `entity-link-restriction` is off,
+- Refusals, in order: those of the declaring doors' options (the size rule's code for options it
+  refuses, `ZEXT_ERR_UNSUPPORTED` for a reserved member set, a NULL session `Z_ERR_NULL`, `ZEXT_ERR_POLICY_OFF` while `entity-link-restriction` is off,
   `ZEXT_ERR_UNSUPPORTED` for an engine that cannot limit a declaration), then
   `z_declare_keyexpr`'s. `z_undeclare_keyexpr` retracts either.
 
@@ -171,7 +172,7 @@ z_result_t zext_config_set_entity_links(z_loaned_config_t *config,
 ```
 
 - An entity declared on a session opened from the config by a call that states no set (the
-  upstream twin, or a `*_on_links` door handed NULL) takes the set of the FIRST row whose key
+  upstream twin, or a declaring door whose options state none) takes the set of the FIRST row whose key
   expression includes the entity's key; no such row leaves it with no set. Entities only: a
   publisher, a subscriber, a queryable, a querier, a token and a liveliness subscriber. A session
   put and get, and a key expression declaration, state their own sets: they are no declaration
@@ -200,7 +201,7 @@ z_result_t zext_config_set_entity_links(z_loaned_config_t *config,
 **Both engines.** The table is read by the C ABI, before the declaration reaches an engine: the
 engine is handed a set as if the door had stated it (`DeclareRequest::links`), so neither engine
 reads the table. A querier's set from the table is limited onto its write filter as it is
-declared, which the set a `*_on_links` door states then replaces.
+declared, which the set a declaring door's options state then replaces.
 
 **Why this shape.** A row is the pair the configuration names (`{ key, links }`) and the set is
 the value every door takes; a program that later states sets by configured ids builds the same

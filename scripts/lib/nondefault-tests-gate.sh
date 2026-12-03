@@ -519,7 +519,7 @@ object-pool|files::ext_handles_across_threads::"
     "wz-capi-pico|hook|segment-sender,peer,object-pool|--test=segment_sender_doors"
     "wz-capi-pico|hook|segment-sender,peer,object-pool|segment_sender::tests::"
     # An entity, a get or a put limited to a set of the session's links
-    # (`zext_link_set_from_slots`, the `zext_*_on_links` doors): the module's unit tests, its
+    # (`zext_link_set_from_slots`, the `links` of a door's options): the module's unit tests, its
     # sessions over loopback on the cooperative engine, the default one (a door refused while the
     # policy is off, and the dialled link's slot that reaches the peer where another slot does
     # not), and the set a door hands the body it shares with its upstream twin (`door_links`),

@@ -14,52 +14,35 @@ group path does not read the policy). Both are measured in `docs/link-policy-eff
   other than `off`, ends that member's session with this node, and the member is admitted again
   at its next JOIN, as a unicast link that ends this way is opened again.
 
-## 2. The door: `zext_admission_retry_t` (pico ABI, `publish-retry`)
+## 2. The member: `zext_retry_t` (pico ABI, `publish-retry`)
 
-The ABI is frozen at revision 7; this is an addition: one struct and four doors, no change to an
-existing door, member, value or macro, and no new revision.
+A retry is the `retry` member of each write's options (`docs/design/zext-conventions.md` N1,
+`crates/wz-capi-pico/src/publication.rs`), a bundle every write's options struct carries:
 
 ```c
-/* A bounded retry of a put that no link has room for (policy
- * publisher-admission-retry). Sized as every zext struct the library reads:
- * struct_size first, set by the program to sizeof(zext_admission_retry_t). */
-typedef struct zext_admission_retry_t {
-  size_t struct_size;
+/* A bounded retry of a write that no link has room for (policy
+ * publisher-admission-retry): a bundle, with no struct_size of its own. */
+typedef struct zext_retry_t {
   uint32_t attempts;  /* further passes after the first, 1..255 */
   uint32_t delay_ms;  /* wait before each further pass, 1..65535 */
-} zext_admission_retry_t;
+} zext_retry_t;
 
-z_result_t zext_put_with_retry(const z_loaned_session_t *session,
-                               const z_loaned_keyexpr_t *keyexpr,
-                               z_moved_bytes_t *payload,
-                               const z_put_options_t *options,
-                               const zext_admission_retry_t *retry);
-z_result_t zext_delete_with_retry(const z_loaned_session_t *session,
-                                  const z_loaned_keyexpr_t *keyexpr,
-                                  const z_delete_options_t *options,
-                                  const zext_admission_retry_t *retry);
-z_result_t zext_publisher_put_with_retry(const z_loaned_publisher_t *publisher,
-                                         z_moved_bytes_t *payload,
-                                         const z_publisher_put_options_t *options,
-                                         const zext_admission_retry_t *retry);
-z_result_t zext_publisher_delete_with_retry(
-    const z_loaned_publisher_t *publisher,
-    const z_publisher_delete_options_t *options,
-    const zext_admission_retry_t *retry);
+/* in zext_put_options_t, zext_delete_options_t, zext_publisher_put_options_t
+ * and zext_publisher_delete_options_t: */
+  zext_retry_t retry;  /* all zero for none */
 ```
 
-- **The struct** follows `docs/design/zext-abi-extensibility.md` section 1, the reading side
-  (`crates/wz-capi-pico/src/sized_in.rs`): its base is the whole struct; a `struct_size` under it
-  is `Z_EINVAL`; a longer one is taken when every byte past this build's struct is zero, else
-  `ZEXT_ERR_UNSUPPORTED`. A member added later reads as zero for a program built before it, so
-  such a member makes zero its absent value. Every member of this base is required and none has a
-  default, so the struct has no `*_default` door: a program writes
-  `{.struct_size = sizeof r, .attempts = 3, .delay_ms = 5}`. No padding: two `uint32_t` after a
-  `size_t` on a 32-bit and a 64-bit target alike.
-- **A NULL `retry` states no retry**, and the call is its upstream twin's (`z_put`, `z_delete`),
-  as a NULL `links` is for the link-set doors.
-- **The order of the refusals** is the link-set doors' (`crates/wz-capi-pico/src/link_sets.rs`):
-  the value first, whatever the session (the size rule above; `attempts` or `delay_ms` 0 or past
+- **The bundle** has no `struct_size`: the options struct that carries it is the sized one
+  (`crates/wz-capi-pico/src/sized_in.rs`), and a member added later is a member of that struct.
+  No padding: two `uint32_t` on every target.
+- **An all-zero `retry` states no retry**, and so do NULL options; the call is then its upstream
+  twin's (`z_put`, `z_delete`), as a set of no slot is for the links. A half-set retry (one
+  member zero) is `Z_EINVAL`.
+- **The doors** are `zext_put`, `zext_delete`, `zext_publisher_put` and `zext_publisher_delete`,
+  in a build with publish-retry or publication-options (and switch-doors for `zext_put`); a
+  retry stated in a build without publish-retry is `ZEXT_ERR_UNSUPPORTED`, nothing sent.
+- **The order of the refusals** is the links' (`crates/wz-capi-pico/src/link_sets.rs`): the
+  value first, whatever the session (the options' size rule; `attempts` or `delay_ms` 0 or past
   its range `Z_EINVAL`); then a NULL session `Z_ERR_NULL`; then the session's own
   `publisher-admission-retry`, as its open resolved it, off `ZEXT_ERR_POLICY_OFF`; then an engine
   that cannot carry the retry out `ZEXT_ERR_UNSUPPORTED`. The payload and the options' moved
@@ -67,8 +50,8 @@ z_result_t zext_publisher_delete_with_retry(
 - **The answer** of a retry that found no room on any pass is `Z_OK`, as the tokio engine's
   publish answers `Ok(0)` and as zenoh answers a congestion drop: the retry bounds the wait, it
   does not turn a drop into an error.
-- **A declared publisher** states a retry per put, as a session's put does, through its own two
-  doors: the publisher in the session's place in the order above (`Z_ERR_NULL` for a NULL
+- **A declared publisher** states a retry per put, as a session's put does, in the options of
+  its own two doors: the publisher in the session's place in the order above (`Z_ERR_NULL` for a NULL
   publisher). Its block holds the engine and not the session, so the publisher keeps, from its
   declaration, whether its session's `publisher-admission-retry` is on: one bit of the word it
   keeps its QoS and its encoding in (`PublisherBits`, the encoding's id narrowed from 22 bits
@@ -194,7 +177,7 @@ cooperative engine redials a link it dialled. TCP does not jump, so the measured
   `WZ_COOP_VALUE_LOCKS=off`).
 - `wz-session-core`: the id a filter asks the groups by (none for a filter that asks nothing or a
   matching listener's own) and its key on the wire by the declaration its row holds.
-- `wz-capi-pico`: each door's refusals in their order (the size rule over the struct, a zero
-  and an out-of-range member, a NULL session or publisher, the policy off), a NULL `retry` as
-  the upstream twin, a publisher's retried put heard by a peer, and the publisher's policy bit
+- `wz-capi-pico`: each door's refusals in their order (the size rule over the options, a zero
+  and an out-of-range member, a NULL session or publisher, the policy off), NULL options or an
+  all-zero `retry` as the upstream twin, a retry refused in a build without `publish-retry`, a publisher's retried put heard by a peer, and the publisher's policy bit
   kept apart from its encoding.
