@@ -12226,6 +12226,32 @@
         "zext final form (R0): lanes W3-a, W3-b and W3-c integrate on zext-w3-1203, then revision 11 and one ABI re-baseline.",
         "Release proof on the landed SHA on pc3-win: 4 packages, 1800 s stability, 152 mock cells, value switch sizes."
       ]
+    },
+    "Round 4877": {
+      "decision_summary": "How the cooperative engine takes its locks must not change what a program sees, so every form of it follows one rule for a get leg a link refuses: the link is excluded at the write (declaration-refusal-excludes), in the path that sends under the lock exactly as in the plan path. The face is then not up, a key declared after it has no link to go to and is held for the next link, while a link that is up and refuses the key itself still fails a client's hold whole. A test runs the scenario in whichever form the build is, so the forms cannot drift apart again.\n\nA peer's Close for MaxLinks before establishment reads as a refused link only on a link the session admits (a node admission lease); elsewhere it is a Close like any other, as upstream's open returns it as an error.",
+      "changes_bullets": [
+        "wz-capi-coop: a get leg refused as it is sent excludes its link.",
+        "wz-capi-coop: host tests stage their answers through AnswerParts.",
+        "wz-session-core: MaxLinks Close is refused only on admitted links.",
+        "wz-session-core: the build's refusal reader compiled where read.",
+        "nondefault-tests-gate: a leg with link-admission on."
+      ],
+      "verification_bullets": [
+        "capi-coop round form lib 688 passed; plan form 617; default 424.",
+        "capi-coop clippy of the three forms; get_target with get-to-peer.",
+        "session-core MaxLinks test with and without link-admission.",
+        "capi-core MaxLinks dial test; capi-coop lib 427.",
+        "Pre-push gates: wz_config, legs, citation, ABI, ledger: PASS."
+      ],
+      "impact_refs": [
+        "watching-zenoh/what-it-does",
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "capi-coop: a build without declaration-refusal-excludes keeps a refused get's link; the get test's client case is not run there.",
+        "Behaviour policies left: outbound-key-canon, ext-body-rules, the tokio remainder, the MCU 0 B check and the release doors ratchet.",
+        "zext final form (R0) integrates on zext-w3-1203, then revision 11 and one ABI re-baseline."
+      ]
     }
   },
   "inventory_entries": {
