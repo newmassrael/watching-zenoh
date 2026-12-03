@@ -1471,8 +1471,10 @@ def pe_export_table(image: bytes) -> tuple[str, list[tuple[str, bool]]]:
 
 def module_definition(dll: str, exports: list[tuple[str, bool]]) -> str:
     """A module-definition file that names the DLL `dll` and exports `exports`, a data export
-    marked `DATA`: what the linker reads by `/DEF`, and writes into the DLL's export directory and
-    its import library."""
+    marked `DATA`, which the linker reads by `/DEF`: the exports go into the DLL's export
+    directory and its import library, a data export with no call thunk in the import library. Its
+    `LIBRARY` name does not name the DLL a link writes; the output file does (`named_link`), and
+    the name is given equal to it."""
     lines = [f'LIBRARY "{dll}"', "EXPORTS"] + [f"    {name}{' DATA' if data else ''}" for name, data in exports]
     return "\n".join(lines) + "\n"
 
@@ -2012,57 +2014,76 @@ def copy_texts(stage: pathlib.Path, rows: list[dict]) -> None:
             copy(row["dir"] / text, stage / text_dir(row) / text)
 
 
-def copy_library(report: str, library: str, where: str, stage: pathlib.Path,
-                 symbols: pathlib.Path, major: int | None = None) -> pathlib.Path:
-    """Copy the DLL of `library` cargo's `report` names, under its file name in the package
-    (`dll_file` of `major`), and its import library into the `where` build of the package
-    `stage`, and its symbols into the same build of the kept symbols `symbols`, and say where the
-    DLL was."""
+@dataclass(frozen=True)
+class LinkedLibrary:
+    """The files one link of a library wrote: its DLL, its import library and its symbols."""
+    dll: pathlib.Path
+    implib: pathlib.Path
+    pdb: pathlib.Path
+
+
+def reported_link(report: str, library: str, which: str) -> LinkedLibrary:
+    """The files of the link of `library` cargo's `report` names, `which` saying which link. The
+    linker writes the import library and the symbols beside the DLL, by its name, whether or not
+    cargo lists them; `copy_library` refuses one that is not there."""
     files = artifact_files(report, library)
     dll = pick(files, ".dll")
     if dll is None:
-        raise Refusal(f"cargo reported no single DLL of {library} for the {where} build: {files}")
-    # The linker writes the import library and the symbols beside the DLL, by its name, whether
-    # or not cargo lists them; `copy` refuses one that is not there.
-    implib = pick(files, ".dll.lib") or dll.parent / f"{dll.name}.lib"
-    pdb = pick(files, ".pdb") or dll.with_suffix(".pdb")
-    copy(dll, stage / shipped_dll(where, library, major))
-    copy(pdb, symbols / where / "bin" / f"{library}.pdb")
-    copy(implib, stage / where / "lib" / f"{library}.lib")
-    return dll
+        raise Refusal(f"cargo reported no single DLL of {library} for the {which}: {files}")
+    return LinkedLibrary(dll, pick(files, ".dll.lib") or dll.parent / f"{dll.name}.lib",
+                         pick(files, ".pdb") or dll.with_suffix(".pdb"))
 
 
-def named_link(first: str, link_again, library: str, major: int, scratch: pathlib.Path) -> str:
-    """The one library linked under the file name it ships as (`dll_file`), and cargo's report of
-    that link. Cargo names a cdylib by its target, which holds no `-`, so the first link (`first`,
-    cargo's report) writes `<library>.dll`. Its export table, each data export marked, is written
-    as a module-definition file whose `LIBRARY` is `<library>-<major>.dll` into `scratch`, and
-    the same build is linked again with it (`link_again`, called with the compiler's arguments that
-    hand the file to the linker): the linker reads the last `/DEF` it is given and records that name
-    in the DLL's export directory and in its import library, as it records the name of a DLL it
-    writes under it. A second link that exports otherwise than the first, or that records another
-    name, is refused."""
-    dll = pick(artifact_files(first, library), ".dll")
-    if dll is None:
-        raise Refusal(f"cargo reported no single DLL of {library}")
-    _, exports = pe_export_table(dll.read_bytes())
+def copy_library(linked: LinkedLibrary, library: str, where: str, stage: pathlib.Path,
+                 symbols: pathlib.Path, major: int | None = None) -> None:
+    """Copy the DLL of `library`'s link `linked`, under its file name in the package (`dll_file`
+    of `major`), and its import library into the `where` build of the package `stage`, and its
+    symbols into the same build of the kept symbols `symbols`."""
+    copy(linked.dll, stage / shipped_dll(where, library, major))
+    copy(linked.pdb, symbols / where / "bin" / f"{library}.pdb")
+    copy(linked.implib, stage / where / "lib" / f"{library}.lib")
+
+
+def named_link(first: str, link_again, library: str, major: int, scratch: pathlib.Path) -> LinkedLibrary:
+    """The one library linked under the file name it ships as (`dll_file`), and the files that
+    link wrote. Cargo names a cdylib by its target, which holds no `-`, so the first link
+    (`first`, cargo's report) writes `<library>.dll`. The same build is linked again
+    (`link_again`, called with the compiler's arguments that reach the linker after rustc's own)
+    with `/OUT:<scratch>/<library>-<major>.dll`. Both linkers take the last `/OUT` given and record
+    the output file's name in the export directory: lld-link takes it from `/OUT` alone, and
+    MSVC's link.exe ignores a `LIBRARY` name that differs from it (warning LNK4070). A `LIBRARY`
+    name names only the import library's entries, under lld-link, so it is given equal to the
+    output file's. `/IMPLIB:<scratch>/<library>.lib` and `/PDB:<scratch>/<library>.pdb` keep the
+    import library and the symbols under the library's name, the symbols' name being the one the
+    DLL records (`/PDBALTPATH:%_PDB%`). The first link's export table, each data export marked, is
+    handed over as the module-definition file `<scratch>/<library>.def` (the last `/DEF` given is
+    the one read). The files are read from `scratch`, never from cargo's report, which names the
+    first link's; those a previous link left there are removed first, so a link that writes
+    nothing is refused. A second link that exports otherwise than the first, or whose export
+    directory records another name, is refused."""
+    first_dll = reported_link(first, library, "first link").dll
+    _, exports = pe_export_table(first_dll.read_bytes())
     if not exports:
-        raise Refusal(f"{dll.name} exports nothing")
+        raise Refusal(f"{first_dll.name} exports nothing")
     name = dll_file(library, major)
     scratch.mkdir(parents=True, exist_ok=True)
+    linked = LinkedLibrary(scratch / name, scratch / f"{library}.lib", scratch / f"{library}.pdb")
+    for path in (linked.dll, linked.implib, linked.pdb):
+        path.unlink(missing_ok=True)
     definition = scratch / f"{library}.def"
     definition.write_text(module_definition(name, exports), encoding="utf-8", newline="\n")
-    report = link_again(("-C", f"link-arg=/DEF:{definition}"))
-    again = pick(artifact_files(report, library), ".dll")
-    if again is None:
-        raise Refusal(f"cargo reported no single DLL of {library} for its link as {name}")
-    recorded, exported = pe_export_table(again.read_bytes())
+    link_again(("-C", f"link-arg=/DEF:{definition}", "-C", f"link-arg=/OUT:{linked.dll}",
+                "-C", f"link-arg=/IMPLIB:{linked.implib}", "-C", f"link-arg=/PDB:{linked.pdb}"))
+    missing = [path.name for path in (linked.dll, linked.implib, linked.pdb) if not path.is_file()]
+    if missing:
+        raise Refusal(f"the link of {name} wrote no {', '.join(missing)} into {scratch}")
+    recorded, exported = pe_export_table(linked.dll.read_bytes())
     if exported != exports:
         raise Refusal(f"the link of {name} exports otherwise than the link it was made from: "
                       f"{sorted(set(exported) ^ set(exports))[:8]}")
     if recorded != name:
         raise Refusal(f"the link of {name} records the DLL as {recorded or 'nothing'}")
-    return report
+    return linked
 
 
 def ship_rule(metadata: dict, target: str, crates: tuple[str, ...], directory: pathlib.Path,
@@ -2196,11 +2217,13 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
     # own builds keep theirs.
     nostd_dir = pathlib.Path(metadata["target_directory"]) / "pico-nostd"
 
-    def packaged(report: str, library: str, where: str) -> None:
-        """The library into the package, and the sizes of the release build's DLL printed. The C
-        library's DLL that would not load without Visual Studio's C runtime is refused, and so is
-        one whose export directory or import library names another file than the one it ships as."""
-        dll = copy_library(report, library, where, stage, symbols, major)
+    def packaged(linked: LinkedLibrary, library: str, where: str) -> None:
+        """The library of the link `linked` into the package, and the sizes of the release build's
+        DLL printed. The C library's DLL that would not load without Visual Studio's C runtime is
+        refused, and so is one whose export directory or import library names another file than
+        the one it ships as."""
+        copy_library(linked, library, where, stage, symbols, major)
+        dll = linked.dll
         file = dll_file(library, major)
         if library != EXT_LIBRARY:
             findings = library_findings(dll.read_bytes())
@@ -2232,15 +2255,15 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
                     tool="rustc", target_dir=nostd_dir, message_format="json-render-diagnostics",
                     rustc_args=tuple(LINK_ARGS) + extra), workspace, build_env)
             # Linked once as cargo names it, and again under the name it ships as (`named_link`).
-            report = named_link(single(()), single, naming.library, abi, nostd_dir / "named-link" / where)
-            packaged(report, naming.library, where)
+            linked = named_link(single(()), single, naming.library, abi, nostd_dir / "named-link" / where)
+            packaged(linked, naming.library, where)
             continue
         configs.append(APART_CONFIG)
         report = run(capi_library_build.cargo_command(
             CRATES / "Cargo.toml", LIB_CRATE, target, configs, lib_args, profile=profile, tool="rustc",
             target_dir=split_dir, message_format="json-render-diagnostics", rustc_args=tuple(LINK_ARGS)),
             CRATES, build_env)
-        packaged(report, LIBRARY, where)
+        packaged(reported_link(report, LIBRARY, f"{where} build"), LIBRARY, where)
         # The additional library's imports name the core's DLL themselves (`raw-dylib`), so its link
         # needs no import library of the core. It takes the core's flags, so the crates both link are
         # compiled once.
@@ -2248,7 +2271,7 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
             CRATES / "Cargo.toml", EXT_CRATE, target, configs, ext_args, profile=profile, tool="rustc",
             target_dir=split_dir, message_format="json-render-diagnostics", rustc_args=tuple(LINK_ARGS)),
             CRATES, build_env)
-        packaged(report, EXT_LIBRARY, where)
+        packaged(reported_link(report, EXT_LIBRARY, f"{where} build"), EXT_LIBRARY, where)
 
     for rel, src in FIXED_FILES:
         copy(src, stage / rel)
@@ -3270,13 +3293,13 @@ def selftest() -> int:
             (built / f"{LIBRARY}{suffix}").write_bytes(suffix.encode("ascii"))
         local = report.replace("/t/", built.as_posix() + "/")
         staged, kept = pathlib.Path(tmp) / "stage", pathlib.Path(tmp) / "kept"
-        copy_library(local, LIBRARY, "release", staged, kept)
+        copy_library(reported_link(local, LIBRARY, "release build"), LIBRARY, "release", staged, kept)
         expect("a package's build carries its DLL and its import library, and its symbols are kept apart",
                (staged / "release" / "bin" / f"{LIBRARY}.dll").read_bytes() == b".dll"
                and (staged / "release" / "lib" / f"{LIBRARY}.lib").read_bytes() == b".dll.lib"
                and not any(staged.rglob("*.pdb"))
                and (kept / "release" / "bin" / f"{LIBRARY}.pdb").read_bytes() == b".pdb")
-        copy_library(local, LIBRARY, "debug", staged, kept, 1)
+        copy_library(reported_link(local, LIBRARY, "debug build"), LIBRARY, "debug", staged, kept, 1)
         expect("the one library's DLL ships under its ABI major, its import library and its symbols "
                "under the library's name",
                (staged / "debug" / "bin" / f"{LIBRARY}-1.dll").read_bytes() == b".dll"
@@ -3865,29 +3888,49 @@ def selftest() -> int:
                                     "filenames": [dll_path.as_posix()]})
         given: list[tuple[str, ...]] = []
 
-        def relinked(recorded: str, exports: list[tuple[str, bool]]):
+        def lld_link(exports: list[tuple[str, bool]], recorded: str | None = None, writes: bool = True):
+            """A second link as lld-link makes it: the DLL written to the last `/OUT` given, its
+            export directory recording that file's name (or `recorded`), the import library and
+            the symbols to theirs; cargo's report still names the first link's DLL."""
             def link_again(extra: tuple[str, ...]) -> str:
                 given.append(extra)
-                dll_path.write_bytes(pe_with_export(recorded, exports))
+                paths = {arg.split(":", 1)[0]: pathlib.Path(arg.split(":", 1)[1])
+                         for arg in (a.removeprefix("link-arg=") for a in extra if a != "-C")}
+                if writes:
+                    out = paths["/OUT"]
+                    out.write_bytes(pe_with_export(recorded or out.name, exports))
+                    paths["/IMPLIB"].write_bytes(b"!<arch>\n")
+                    paths["/PDB"].write_bytes(b"pdb")
                 return linked_report
             return link_again
 
         dll_path.write_bytes(pe_with_export(f"{LIBRARY}.dll", export_rows))
-        scratch = pathlib.Path(tmp) / "def"
-        named_report = named_link(linked_report, relinked(shipped_as, export_rows), LIBRARY, 1, scratch)
+        scratch = pathlib.Path(tmp) / "named"
+        linked = named_link(linked_report, lld_link(export_rows), LIBRARY, 1, scratch)
         definition = scratch / f"{LIBRARY}.def"
-        expect("the one library is linked again with a module definition of the first link's exports "
-               "under the name it ships as",
-               named_report == linked_report and given == [("-C", f"link-arg=/DEF:{definition}")]
+        expect("the one library is linked again under the file it ships as, its import library and "
+               "its symbols under the library's name, with a module definition of the first link's "
+               "exports naming that file",
+               given == [("-C", f"link-arg=/DEF:{definition}", "-C", f"link-arg=/OUT:{scratch / shipped_as}",
+                          "-C", f"link-arg=/IMPLIB:{scratch / LIBRARY}.lib",
+                          "-C", f"link-arg=/PDB:{scratch / LIBRARY}.pdb")]
                and definition.read_text(encoding="utf-8") == module_definition(shipped_as, export_rows))
-        for second_name, second_exports, why in ((shipped_as, export_rows[:2], "exports otherwise"),
-                                                 (f"{LIBRARY}.dll", export_rows, "records the DLL as")):
-            dll_path.write_bytes(pe_with_export(f"{LIBRARY}.dll", export_rows))
+        expect("the files of the link as it ships are read from where it wrote them, not from cargo's "
+               "report of the first link",
+               linked == LinkedLibrary(scratch / shipped_as, scratch / f"{LIBRARY}.lib", scratch / f"{LIBRARY}.pdb")
+               and pe_export_table(linked.dll.read_bytes()) == (shipped_as, export_rows)
+               and pe_export_table(dll_path.read_bytes())[0] == f"{LIBRARY}.dll")
+        for second, why in ((lld_link(export_rows[:2]), "exports otherwise"),
+                            (lld_link(export_rows, f"{LIBRARY}.dll"), "records the DLL as"),
+                            (lld_link(export_rows, writes=False), f"wrote no {shipped_as}, {LIBRARY}.lib")):
             try:
-                named_link(linked_report, relinked(second_name, second_exports), LIBRARY, 1, scratch)
+                named_link(linked_report, second, LIBRARY, 1, scratch)
                 expect(f"a second link that {why} is refused", False)
             except Refusal as err:
                 expect(f"a second link that {why} is refused, saying so ({err})", why in str(err))
+        expect("a link that writes nothing leaves none of a previous link's files to be read as its own",
+               not any(path.exists() for path in (scratch / shipped_as, scratch / f"{LIBRARY}.lib",
+                                                  scratch / f"{LIBRARY}.pdb")))
 
     # The size ceiling of the release DLL: its cases, the headers it reads, the derivation of the
     # reference, and what keeps a reading from being a figure.
