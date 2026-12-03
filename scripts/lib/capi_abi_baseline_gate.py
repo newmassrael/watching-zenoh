@@ -94,7 +94,9 @@ baseline only grows, by the rules above.
 ## Header rules (design section 9)
 
 --check also holds the shipped headers to four rules, on every arm and target, and fails on each
-finding, which names the arms and targets it holds on:
+finding, which names the header and line or the type, and the arms and targets it holds on.
+"zext's headers" are zext.h and every zext/ header it includes, each as the probe's line markers
+name it:
   1. a struct with a struct_size member has it first, at offset 0, as a size_t;
   2. a zext_ struct or union has no implicit padding, between members, between bit-fields, inside
      an anonymous member or at its end: every bit is a member;
@@ -1808,12 +1810,15 @@ SELFTEST_LINKED = (SELFTEST_INCLUDES + '#ifdef __cplusplus\nextern "C" {\n#endif
                    + "#ifdef __cplusplus\n}\n#endif\n")
 
 
-def selftest_facts(header: str, outside: str | None = None) -> dict:
+def selftest_facts(header: str, outside: str | None = None,
+                   included: dict[str, str] | None = None) -> dict:
     """The facts of a fixture header; 'outside', when given, is outside.h in an include directory
-    the probe does not hold as shipped."""
+    the probe does not hold as shipped, and 'included' the shipped headers it includes, by their
+    path beside it."""
     with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as other:
         work = pathlib.Path(tmp)
         (work / "probe_head.c").write_text(header, encoding="utf-8")
+        write_tree(work, included or {})
         flags = []
         if outside is not None:
             (pathlib.Path(other) / "outside.h").write_text(outside, encoding="utf-8")
@@ -2027,6 +2032,20 @@ def cmd_selftest() -> int:
                    for place in ("<built-in>", "<command line>", "<scratch space>", ""))
                and shipped_file("shipped.h", work, tree) == str((work / "shipped.h").resolve())
                and shipped_file(str(pathlib.Path(other) / "outside.h"), work, tree) is None)
+    sub = {"zext/sub.h": "#ifndef SUB_H\n#define SUB_H\n#include <stdint.h>\n"
+                         "/* zext_sub returns ZEXT_ERR_SUB_ABSENT. */\n"
+                         "#if defined(WZ_FEATURE_SUB) && WZ_FEATURE_SUB == 1\n"
+                         "typedef struct zext_sub_t { uint8_t a; uint32_t b; } zext_sub_t;\n"
+                         "#endif\n#endif\n"}
+    sub_rules = selftest_facts('#define WZ_FEATURE_SUB 1\n#include "zext/sub.h"\n', included=sub)[RULES]
+    sub_guard = "#if defined(WZ_FEATURE_SUB) && WZ_FEATURE_SUB == 1; only a function may"
+    expect("the header rules read a header the umbrella includes, by its own lines",
+           set(sub_rules) == {
+               "padding: struct <zext_sub_t>: 3 byte(s) at offset 1 before b",
+               f"feature guard: sub.h:6: typedef zext_sub_t stands under {sub_guard}",
+               f"feature guard: sub.h:6: struct zext_sub_t stands under {sub_guard}",
+               "error name: sub.h:4: a comment names ZEXT_ERR_SUB_ABSENT, which no shipped header "
+               "defines as an integer constant (1 mention(s))"})
     expect("a type key is public by the name inside its keyword and brackets",
            public_type("struct <z_held_t>") and public_type("zext_t") and public_type("enum zp_e")
            and not public_type("struct <_z_held_t>") and not public_type("double"))

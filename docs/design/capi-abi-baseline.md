@@ -271,7 +271,9 @@ records each array's length as a break.
 
 The baseline holds what may change; four rules hold what the headers must be, and `--check` fails
 on each finding, on every arm and target, naming the arms and targets it holds on. A finding is the
-headers' to fix, not the rule's to relax.
+headers' to fix, not the rule's to relax. "zext's headers" below are the extension headers the
+probe includes: `zext.h` and every `zext/` header it includes, each read by its own lines (the
+probe's line markers name them), and a finding names the header and line it stands at.
 
 1. **A sized struct's size is a `size_t` at offset 0.** Section 4 lets a struct grow only when its
    first member is `size_t struct_size`; a `struct_size` that is narrower or elsewhere makes a
