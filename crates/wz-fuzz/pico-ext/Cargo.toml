@@ -219,3 +219,14 @@ path = "fuzz_targets/pico_links.rs"
 test = false
 doc = false
 bench = false
+
+# The transfer receiver's doors, built only with its capability, which the release profile does
+# not name: by hand, with the release build's features (`fuzz_seeds.py --features-of`) and
+# `transfer-receiver`; `scripts/fuzz.sh` does not list it (../README.md).
+[[bin]]
+name = "pico_transfer"
+path = "fuzz_targets/pico_transfer.rs"
+required-features = ["transfer-receiver"]
+test = false
+doc = false
+bench = false
