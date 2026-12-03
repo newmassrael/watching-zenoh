@@ -152,9 +152,10 @@ mod tests {
     }
 
     /// The single-threaded arm stated (`single-thread`) builds the host's locks in their form of
-    /// one thread: a thread the library would start is refused, its body dropped unrun, and a lock
-    /// is still held and let go. Turned red by a `single-thread` that leaves `wz-host-sync` in its
-    /// form of many threads (the spawn starts a thread).
+    /// one thread: a thread the library would start is refused, its body dropped unrun, and the
+    /// host's lock is the flag, still held and let go. Turned red by a `single-thread` that leaves
+    /// `wz-host-sync` in its form of many threads (the spawn starts a thread, and the host's lock
+    /// is the word, which fails the build here).
     #[cfg(all(feature = "single-thread", feature = "os-host"))]
     #[test]
     fn the_single_threaded_arm_starts_no_thread_of_the_host() {
@@ -169,7 +170,7 @@ mod tests {
             1,
             "the refused body is dropped"
         );
-        let lock = wz_host_sync::RawLock::new();
+        let lock: wz_host_sync::Flag = wz_host_sync::HostLock::new();
         lock.lock();
         assert!(!lock.try_lock(), "a held lock refuses a try");
         // SAFETY: this thread holds it.

@@ -836,6 +836,7 @@ dependencies = [
  "portable-atomic",
  "sce-forge-runtime",
  "wz-capi-port",
+ "wz-host-sync",
  "wz-platform",
  "wz-runtime-coop",
  "wz-session-core",

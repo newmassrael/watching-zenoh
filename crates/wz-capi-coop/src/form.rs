@@ -7,12 +7,11 @@
 //! A build with `threads` runs a read task beside the program's calls, so the session's state is
 //! behind the host's or the kernel's lock and its rows count their calls on an atomic latch. A
 //! build without it makes every call from one thread at a time: the state is behind a flag
-//! (`one_thread_lock`) and the latches count with no read-modify-write. Everything that differs
+//! (`wz_host_sync::Flag`, under the one typed lock `wz_host_sync::in_place::Mutex`) and the latches
+//! count with no read-modify-write. Everything that differs
 //! between the two is a type of [`LockForm`], so a lock the engine adds (a face's, a link's send
 //! half) is the form's lock and not a choice of its own; both forms are compiled in every build
 //! and only [`CoopForm`] names the one in force.
-
-mod one_thread_lock;
 
 #[cfg(any(
     not(wz_round),
@@ -22,11 +21,10 @@ use core::ops::Deref;
 use core::ops::DerefMut;
 use core::ptr::NonNull;
 
+use wz_host_sync::{in_place, Flag};
 use wz_platform::os::{Mutex, MutexGuard};
 use wz_runtime_coop::sync::{Confined, ConfinedOwner, HoldRank, LockKind, RankHeld};
 use wz_session_core::row_callback::{OneThread, ThreadForm, Threads};
-
-use one_thread_lock::{OneThreadGuard, OneThreadLock};
 
 /// How the engine's calls stand to its threads: a read task may deliver beside the program's calls
 /// (`threads`), or every call runs on the thread that steps the session.
@@ -153,30 +151,32 @@ impl LockForm for Threads {
 
 /// One thread at a time: a flag, as zenoh-pico's lock is nothing without its threads.
 impl LockForm for OneThread {
-    type Lock<T> = OneThreadLock<T>;
-    type Guard<'a, T: 'a> = OneThreadGuard<'a, T>;
+    type Lock<T> = in_place::Mutex<T, Flag>;
+    type Guard<'a, T: 'a> = in_place::MutexGuard<'a, T, Flag>;
     type SessionLock = Confined<UnderCoreLock>;
 
     #[inline]
-    unsafe fn init_lock_at<T>(place: NonNull<OneThreadLock<T>>) -> NonNull<T> {
+    unsafe fn init_lock_at<T>(place: NonNull<in_place::Mutex<T, Flag>>) -> NonNull<T> {
         // SAFETY: the caller's contract is the lock's.
-        unsafe { OneThreadLock::init_lock_at(place) }
+        unsafe { in_place::Mutex::init_lock_at(place) }
     }
 
     #[cfg(any(not(wz_round), all(test, feature = "std")))]
     #[inline]
-    fn lock<'a, T: 'a>(lock: &'a OneThreadLock<T>) -> OneThreadGuard<'a, T> {
+    fn lock<'a, T: 'a>(lock: &'a in_place::Mutex<T, Flag>) -> in_place::MutexGuard<'a, T, Flag> {
         lock.lock()
     }
 
     #[cfg(any(not(wz_round), all(test, feature = "std")))]
     #[inline]
-    fn try_lock<'a, T: 'a>(lock: &'a OneThreadLock<T>) -> Option<OneThreadGuard<'a, T>> {
+    fn try_lock<'a, T: 'a>(
+        lock: &'a in_place::Mutex<T, Flag>,
+    ) -> Option<in_place::MutexGuard<'a, T, Flag>> {
         lock.try_lock()
     }
 
     #[inline]
-    fn get_mut<T>(lock: &mut OneThreadLock<T>) -> &mut T {
+    fn get_mut<T>(lock: &mut in_place::Mutex<T, Flag>) -> &mut T {
         lock.get_mut()
     }
 }
