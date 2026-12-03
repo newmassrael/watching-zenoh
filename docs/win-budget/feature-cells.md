@@ -306,6 +306,33 @@ then Windows x64 by the same ratio as today.
   `PicoSessionExt::new` out of line (560). TB2 as written (the word through one slot of a room)
   is how the code already was. 5,000 needs about 2.1 KB more from the time base's own wake paths.
 
+#### 3.4.1 Acceptance: one wake path over a batch of unwritten slots, and a pool that is a list
+
+- **Read on `0fce5e4029`.** 6,662. The word (`zext_time_base_advanced` 1,207) and the last
+  hold's drop (`TimeBaseHold::drop` 1,014) each inline the same take-and-wake loop with a batch of
+  its own: the batch's sixteen `None`s written (207 and 216 by line), each push dropping the slot
+  it fills (104 and 89), and the batch's drop (310) a walk of sixteen slots that finds none, since
+  each loop wakes all it keeps. The pool of time bases is a `Vec` reserved ahead of each return,
+  so its growth paths (`grow_one` 102, the reserve in `zext_time_base_new`) are linked for a push
+  that never grows.
+- **Design.**
+  - The batch is the fixed vector of the textbook: sixteen unwritten slots and a length. A push
+    writes the next slot, the wake reads each written slot once, and nothing is written at the
+    batch's making.
+  - One out-of-line loop (`TimeBase::wake`) takes from the tables under their lock and wakes
+    after it, for the word (the waits due and every watch) and for the retirement (all): the two
+    callers name what is taken.
+  - The pool is a list threaded through the time bases: each holds the link to the next free
+    one, written under the pool's lock, so a return takes no memory by its shape, not by a
+    reservation made when the time base was.
+- **Behaviour held.** The time base's tests unchanged (a word wakes more than one batch, each
+  once; waits end earliest first; the last holds go back to the pool with no memory taken), and
+  new: a batch dropped before its wake lets its wakers go; a time base given back is the next one
+  taken.
+- **Expected.** About 900 from the batch and the one loop, about 250 from the pool: 6,662 to
+  about 5,500.
+- **Confirmation.** Linux: the row, and the word's and the drop's bodies by line.
+
 ### 3.5 remote-declaration-watch (Linux 10,784; budget 7,000 / 7,000)
 
 - **Cause.** `CoopEngine::hand_out` becomes a body of its own of 5,454 bytes (in the base build it
