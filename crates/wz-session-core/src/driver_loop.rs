@@ -64,7 +64,7 @@ pub enum DriverLoopOutcome {
         /// The frame's records, owned: none, every record being lent ([`FrameRecords`]).
         messages: FrameRecords,
         has_ext: bool,
-        extensions: Vec<ExtEntryOwned>,
+        extensions: FrameExtensions,
         /// R311y221 — the DELIVERED-frame priority band (the decoded ext_qos),
         /// surfaced on the delivery outcome so a consumer of this `FramePayload`
         /// can read the band the frame arrived on. `Priority::DEFAULT` under a
@@ -750,7 +750,7 @@ mod lent_delivery {
                 sn,
                 messages: FrameRecords::new(),
                 has_ext: false,
-                extensions: Vec::new(),
+                extensions: FrameExtensions::new(),
                 priority,
             }));
         }
@@ -812,6 +812,54 @@ pub(crate) fn test_batch(
                 .expect("a message a test writes encodes")
         })
         .collect()
+}
+
+/// The extension entries a [`DriverLoopOutcome::FramePayload`] carries, owned, read as a slice.
+/// Let go of in one body: an outcome is made and dropped at each step of a receive that reports a
+/// frame, and each wrote out the walk that lets the entries go.
+#[cfg(feature = "alloc")]
+#[derive(Clone, Default)]
+pub struct FrameExtensions(core::mem::ManuallyDrop<Vec<ExtEntryOwned>>);
+
+#[cfg(feature = "alloc")]
+impl FrameExtensions {
+    /// No entries.
+    pub const fn new() -> Self {
+        Self(core::mem::ManuallyDrop::new(Vec::new()))
+    }
+}
+
+#[cfg(feature = "alloc")]
+impl From<Vec<ExtEntryOwned>> for FrameExtensions {
+    fn from(entries: Vec<ExtEntryOwned>) -> Self {
+        Self(core::mem::ManuallyDrop::new(entries))
+    }
+}
+
+#[cfg(feature = "alloc")]
+impl core::ops::Deref for FrameExtensions {
+    type Target = [ExtEntryOwned];
+
+    fn deref(&self) -> &[ExtEntryOwned] {
+        &self.0
+    }
+}
+
+#[cfg(feature = "alloc")]
+impl core::fmt::Debug for FrameExtensions {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        core::fmt::Debug::fmt(&**self, f)
+    }
+}
+
+#[cfg(feature = "alloc")]
+impl Drop for FrameExtensions {
+    #[inline(never)]
+    fn drop(&mut self) {
+        // SAFETY: the entries are held in no other place and let go of here alone, once, as the
+        // list is; nothing reads them after.
+        unsafe { core::mem::ManuallyDrop::drop(&mut self.0) }
+    }
 }
 
 /// The records a [`DriverLoopOutcome::FramePayload`] carries: none, since every receive lends a
@@ -2010,7 +2058,7 @@ pub fn lend_batch<S: EventSink + ?Sized>(
             sn,
             messages: FrameRecords::new(),
             has_ext: false,
-            extensions: alloc::vec::Vec::new(),
+            extensions: FrameExtensions::new(),
             priority,
         }));
         #[cfg(not(feature = "alloc"))]
@@ -2235,7 +2283,7 @@ pub(crate) fn walk_lent_payload<F: EventSink + ?Sized>(
             sn,
             messages: FrameRecords::new(),
             has_ext,
-            extensions: alloc::vec::Vec::new(),
+            extensions: FrameExtensions::new(),
             priority,
         }));
         #[cfg(not(feature = "alloc"))]
@@ -3326,6 +3374,41 @@ mod lend_batch_tests {
             lent(&[]),
             (Vec::new(), 1),
             "CONTROL: no record, one empty frame"
+        );
+    }
+}
+
+#[cfg(all(test, feature = "alloc"))]
+mod frame_extensions_tests {
+    use super::FrameExtensions;
+    use alloc::vec::Vec;
+    use wz_codecs::ext_entry::{ExtEntryOwned, ExtEntryOwnedVariant};
+    use wz_codecs::ext_unit::ExtUnit;
+
+    fn unit(header: u8) -> ExtEntryOwned {
+        ExtEntryOwned {
+            header,
+            body: ExtEntryOwnedVariant::CodecZenohExtUnit(ExtUnit::default()),
+        }
+    }
+
+    /// A frame's extensions read as the entries they were made of, none for a new list, and a copy
+    /// holds its entries apart from the list it was copied from, which lets go of its own once.
+    /// Turned red by a list that reads other entries, or a drop that lets a copy's entries go too.
+    #[test]
+    fn a_frames_extensions_read_as_their_entries_and_copy_apart() {
+        assert!(FrameExtensions::new().is_empty());
+        let made = FrameExtensions::from(alloc::vec![unit(0x01), unit(0x02)]);
+        let copy = made.clone();
+        drop(made);
+        assert_eq!(
+            copy.iter().map(|entry| entry.header).collect::<Vec<_>>(),
+            [0x01, 0x02]
+        );
+        assert_eq!(
+            alloc::format!("{copy:?}"),
+            alloc::format!("{:?}", [unit(0x01), unit(0x02)]),
+            "read as the list of its entries"
         );
     }
 }
