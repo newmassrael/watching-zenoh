@@ -61,6 +61,7 @@ impl SampleCall for Call {
             ColumnOut::Held(at) => format!("held {at}"),
             ColumnOut::Miss { nb, .. } => format!("miss {nb}"),
             ColumnOut::Ask(ask) => format!("ask {}", ask.tag),
+            ColumnOut::Job(job) => format!("job {job:?}"),
         };
         self.log.note(format!("{} {out}", self.row));
     }

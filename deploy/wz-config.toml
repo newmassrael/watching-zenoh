@@ -1101,6 +1101,40 @@ abis = ["core", "pico"]
 implies = []
 help = "A sample-miss listener may be undeclared from inside a callback, its own included: each row's calls are counted and a retracted row's closure is let go of by its last call. Off, the listener rows are called with their lock held and count no call, as zenoh-pico calls its miss handlers, so an undeclare made inside a miss callback of the same session waits on that lock, as zenoh-pico's does."
 
+# An advanced publisher's sample takes its sequence number after its time. On in a build that names
+# nothing, which has had it with `advanced`, and off in the zenoh-pico preset: zenoh-pico's
+# publisher takes the number first and then the time
+# (`vendor/zenoh-pico/src/api/advanced_publisher.c` @ `_ze_advanced_publisher_sequencing_options`),
+# so a sample refused its time spends a number. A behaviour of the put, not a door, so it implies
+# nothing.
+[[capability]]
+id = "advanced-number-after-time"
+kconfig = "WZ_CAP_ADVANCED_NUMBER_AFTER_TIME"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = []
+help = "An advanced publisher takes a sample's sequence number after its time, so a sample refused its time takes no number and no subscriber reads a miss for it. Off, the number is taken first, as zenoh-pico's publisher takes it, and a sample refused its time spends one, which a subscriber reads as a miss."
+
+# An advanced subscriber given a period runs one periodic job from its declaration, over every
+# source it has met. On in a build that names nothing, which has had it with `advanced`, and off in
+# the three presets: both upstreams' subscribers run one job for each sequenced source, started
+# when a live sample or its publisher's token first names it, zenoh-pico's at the end of the
+# history get for a source met while it was out
+# (`vendor/zenoh-pico/src/api/advanced_subscriber.c` @
+# `static z_result_t __unsafe_ze_advanced_subscriber_spawn_periodic_query(`), zenoh's the history
+# get out or not and again at its end, each period asking whatever is out
+# (`zenoh-ext/src/advanced_subscriber.rs` @ `fn spawn_periodic_queries(`). A behaviour of the
+# subscriber, not a door, so it implies nothing.
+[[capability]]
+id = "advanced-periodic-at-declare"
+kconfig = "WZ_CAP_ADVANCED_PERIODIC_AT_DECLARE"
+os_needs = []
+upstream_off = ["zenoh", "zenoh-c", "zenoh-pico"]
+abis = ["core", "pico", "c"]
+implies = []
+help = "An advanced subscriber given a period runs one periodic job from its declaration, which asks every source it has met each period, a source met by a recovered sample or a beacon included, and is refused when the engine runs no periodic job. Off, it runs one job for each sequenced source, started when a live sample or its publisher's token first names it, under its upstream's rules: zenoh-pico's starts none while the history get is out and asks nothing while a get is out, zenoh's starts it at once, again at the history get's end, and asks every period; a job the engine refuses leaves that source unasked and the subscriber standing."
+
 # A scouting window's socket joined to the scouting group, beside its ask sockets. On in a build
 # that names nothing and off in the zenoh-pico preset: zenoh-pico's scout opens a unicast link per
 # interface and reads on those alone, failing with none
@@ -2435,6 +2469,21 @@ implies = []
 help = "A group's send socket with no room for a datagram holds it in its slot and the send returns; the next send offers it first, waits for the socket within its own wait and is a congestion drop when the wait ends (wz-own). Off, a send waits on the socket until it takes the datagram, as zenoh-pico's group send blocks on its socket."
 
 [[capability]]
+id = "multicast-beside-unicast"
+kconfig = "WZ_CAP_MULTICAST_BESIDE_UNICAST"
+# On in a build that names nothing and off in the zenoh-pico preset: zenoh-pico's session holds one
+# transport, a unicast one or a group (`vendor/zenoh-pico/include/zenoh-pico/transport/transport.h`
+# @ `} _z_transport_t;`). A behaviour of the cooperative engine (wz-capi-coop's feature of the same
+# name), not a door; the pico door never asks for a group beside unicast links. The tokio engine
+# holds its groups beside its links whatever is named, which is core with the capability on
+# (docs/design/d2-multicast-one-transport.md).
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = []
+help = "A session's groups held beside its unicast links, and more than one group (wz-own). Off, a session's transport is its unicast links or one group, as zenoh-pico's session holds one transport: an open that names a group beside an endpoint to dial or listen on, or a second group, is refused by name before anything is built."
+
+[[capability]]
 id = "udp-listen"
 kconfig = "WZ_CAP_UDP_LISTEN"
 # On in a build that names nothing and off in the zenoh-pico preset: zenoh-pico's POSIX link
@@ -2569,6 +2618,28 @@ upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = []
 help = "A Scout or a Hello whose extension chain carries a mandatory extension, which neither message declares, is read past, as zenoh's reader does (wz-own). Off, such a message is refused, as zenoh-pico's scouting decode refuses it: a scouting window does not take the Hello and a responder does not answer the Scout."
+
+[[capability]]
+id = "declaration-refusal-excludes"
+kconfig = "WZ_CAP_DECLARATION_REFUSAL_EXCLUDES"
+# On in a build that names nothing and off in the zenoh-pico preset: zenoh-pico's peer sends a
+# declaration to each of its peers and drops each peer's send result
+# (`vendor/zenoh-pico/src/transport/common/tx.c` @
+# `static z_result_t _z_transport_tx_flush_buffer(`), so a peer that refused it
+# misses it. On, the refusing destination leaves the view (fail-stop exclusion): its link is ended
+# and its return is a join whose transfer repairs what it missed. In neither form is a change taken
+# back from the destinations that took it, and a client's one link refusing a declaration fails it
+# whole in both, as zenoh-pico's client does. A behaviour of the cooperative engine's fan-out of a
+# change (`crates/wz-capi-coop/src/engine/replay.rs` @ `fn exclude_refusing`), not a door. The
+# tokio engine's feature carries the name alone: a link that refuses an announcement there goes
+# untold and is not ended (`crates/wz-capi-core/src/faces.rs` @
+# `if let Some(sub) = announce_subscriber_on(&face.session, row, &keyexpr, &wire) {`), the form
+# with the capability off.
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = []
+help = "A peer whose link refuses a change of the session's declarations leaves the view (wz-own): its link is ended, no later change reaches it, and its return is a join whose transfer repairs what it missed. Off, the refusing peer misses the change and keeps a stale or missing row until its link ends, as zenoh-pico's peer reads no peer's refusal. In neither form is a change taken back from the peers that took it."
 
 # ## The upstream switches (a complete map: every upstream switch is classified)
 #
@@ -2761,7 +2832,7 @@ original = "zenoh-pico"
 switch = "Z_FEATURE_MULTICAST_TRANSPORT"
 class = "maps"
 anchor = "wz-capi-pico/multicast-transport"
-note = "z_open joins a group as the session's one transport, held as a group face beside the unicast ones"
+note = "z_open joins a group as the session's one transport, with no unicast link beside it; the cooperative engine holds a group beside unicast links only with its multicast-beside-unicast, which this preset leaves off"
 
 [[upstream_switch]]
 original = "zenoh-pico"

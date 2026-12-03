@@ -182,7 +182,8 @@ pub type HandleOn<T, X> = CellRef<X, CountOf<T>>;
 
 /// What a session's transport is made of: the session's clock, the network its links are opened
 /// on, and the engine's records of the session's half of a link, of a face and of a group it
-/// joined (`group`), each group's face record holding its key in the engine's table of groups.
+/// joined (`group`), each group at a place of the face table whose kind is a group's, holding no
+/// face record.
 pub trait TransportFaces {
     /// The clock the session's links run on.
     type Clock: ClockSource + 'static;
@@ -222,9 +223,6 @@ pub trait TransportFaces {
     /// and is handed the groups to read by its caller, which keeps them in a table of its own.
     #[cfg(feature = "group")]
     type Group: GroupRecord + 'static;
-    /// Whether `face` is a group's face, which holds no link of the faces' (`group`).
-    #[cfg(feature = "group")]
-    fn is_group(face: &Self::Face) -> bool;
     /// Whose chains a reassembly Router of the session holds: the peers of the several links that
     /// share one Router, each chain keyed by its peer, or the one peer of the one link a Router
     /// serves, each chain keyed by its channel alone. The engine composes the links with their
@@ -1007,15 +1005,6 @@ impl<T: TransportFaces> TransportState<T> {
         answer: &mut AnswerOf<T>,
         dialled: &mut Option<DialEndpoint>,
     ) -> FaceStep {
-        // A group's row holds no link of the faces': its life is never given an input, and its
-        // session is moved by the group's own step.
-        #[cfg(feature = "group")]
-        if rows.face(at).is_some_and(T::is_group) {
-            return FaceStep {
-                role: LinkRole::Taken,
-                effects: Effects::default(),
-            };
-        }
         let FaceRead { role, input } = self.links.read_face(rows, at, id, now_us, answer, dialled);
         // The face is read out of line, so its role is a value here; a table of the dial role's
         // face alone holds no other role, which this step then knows when compiled.

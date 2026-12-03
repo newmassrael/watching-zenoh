@@ -99,7 +99,14 @@ impl NodeStamp {
         }
         let stamp = wz_session_core::sample::TimestampHint::new(time, &self.zid)
             .expect("a session's zid is at most sixteen bytes");
-        Ok(out.reply_keyed_stamped(query.keyexpr(), payload, None, &stamp)?)
+        Ok(
+            out.send(wz_session_core::query_sink::AnswerParts::keyed_stamped(
+                query.keyexpr(),
+                payload,
+                None,
+                (&stamp).into(),
+            ))?,
+        )
     }
 }
 
@@ -339,26 +346,27 @@ impl OwnedQueryEvent {
     /// when it only borrows them.
     fn from_view(view: &dyn QueryView) -> Self {
         use wz_session_core::link::RxBytes;
+        let query = wz_session_core::value_records::QueryRef::of(view);
         let hold = |shared: Option<&RxBytes>, borrowed: Option<&[u8]>| match shared {
             Some(shared) => (Some(shared.clone()), true),
             None => (borrowed.map(|bytes| RxBytes::from(bytes.to_vec())), false),
         };
-        let (attachment, attachment_lent) = hold(view.attachment_shared(), view.attachment());
-        let (payload, payload_lent) = hold(view.payload_shared(), view.payload());
+        let (attachment, attachment_lent) = hold(query.attachment_shared, query.attachment);
+        let (payload, payload_lent) = hold(query.payload_shared, query.payload);
         Self {
-            keyexpr: view.keyexpr().to_string(),
-            parameters: view.parameters().map(<[u8]>::to_vec),
+            keyexpr: query.keyexpr.to_string(),
+            parameters: query.parameters.map(<[u8]>::to_vec),
             attachment,
             attachment_lent,
             payload,
             payload_lent,
-            source_info: view.source_info().cloned(),
-            encoding: view.encoding().cloned(),
-            rid: view.rid(),
-            is_local: view.is_local(),
-            qos: view.qos(),
+            source_info: query.source_info.cloned(),
+            encoding: query.encoding.map(EncodingHint::of),
+            rid: query.rid,
+            is_local: query.is_local,
+            qos: query.qos,
             #[cfg(feature = "pubsub-ts-stack")]
-            ts_stack: view.ts_stack().cloned(),
+            ts_stack: query.ts_stack.cloned(),
         }
     }
 
@@ -1167,6 +1175,42 @@ mod tests {
             kept.attachment.map(<[u8]>::as_ptr),
             Some(attachment.as_ptr())
         );
+    }
+
+    /// A staged query keeps every part a proven view hands, and the encoding as the parts the
+    /// dispatcher read in the frame, even when the view under it holds no hint of it.
+    #[test]
+    fn a_staged_query_keeps_every_part_and_the_encoding_read_in_the_frame() {
+        let value = b"the value".to_vec();
+        let attachment = b"the attachment".to_vec();
+        let source = SourceInfo::new(&[0x44; 8], 2, 9);
+        let mut view = borrowed(&value, &attachment);
+        view.source_info = Some(&source);
+        view.is_local = true;
+        let proven = wz_session_core::query_sink::ProvenQuery {
+            inner: &view,
+            peer: None,
+            encoding: Some((11, Some(&b"schema"[..]))),
+        };
+
+        let event = OwnedQueryEvent::from_view(&proven);
+
+        assert_eq!(event.keyexpr, "demo/q");
+        assert_eq!(event.parameters.as_deref(), Some(&b"a=1"[..]));
+        assert_eq!(event.rid, 3);
+        assert!(event.is_local);
+        assert_eq!(event.qos, wz_session_core::sample::QosLevel::DEFAULT);
+        assert_eq!(event.source_info.as_ref(), Some(&source));
+        assert_eq!(
+            event.encoding,
+            Some(EncodingHint {
+                packed_id: 11,
+                schema: Some(b"schema".to_vec()),
+            })
+        );
+        let kept = event.borrowed();
+        assert_eq!(kept.payload, Some(&value[..]));
+        assert_eq!(kept.attachment, Some(&attachment[..]));
     }
 
     /// The clock reaches a queryable only when the policy is on AND the queryable stamps: the

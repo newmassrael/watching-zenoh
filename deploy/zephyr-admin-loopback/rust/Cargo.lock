@@ -908,6 +908,7 @@ version = "0.1.0"
 dependencies = [
  "critical-section",
  "portable-atomic",
+ "wz-host-sync",
  "wz-runtime-core",
  "wz-session-core",
 ]

@@ -36,6 +36,13 @@ build the release package makes of the library:
 | `pico_instance_key` | the instance keyer over a schema and a description, its last values held to what was recorded or set |
 | `pico_catalog` | the message catalog reader, every entry read back and found again, and the sender, receiver and supervision rows it makes |
 | `pico_payload` | the payload schema reader and a catalog message's payload: bytes decoded, values set and read at paths, and what it encodes decoded into the same bytes |
+| `pico_stream_supervisor` | the reception supervisor of periodic streams, stepped on a model clock: streams added, received, their senders absent and present, polls, and the losses it tells |
+| `pico_node` | the node's own instruments: the clocks a program registers, the event ring written and read, and the checkpoint supervisor whose hook calls back into its doors |
+| `pico_statements` | what a program states before a session reads it: a segment sender's splits, the object pools, a session's region, a link's settings, an encoding's parts, a closed key set and the TLS library's memory |
+| `pico_session` | a session opened with its declarations over a transport the program supplies, driven and timed by the program, fed what its one peer sends, and asked to redeclare, its token's state, its links and memory, what its peers declare, its writes with their statements, its publisher's settings, its resource snapshot and its tasks |
+| `pico_replies` | the replies a session's one peer sends: gets told how they ended, a get addressed to one node, and a replay subscriber's rounds, replies and live samples |
+| `pico_tls` | the records a peer sends over a `tls/` link: a client of a listening session, and the server a session dials, at the far end of a loopback socket |
+| `pico_links` | entities, keys, puts and gets limited to a set of a session's links and their sets read back, writes retried, a config's table of links, a link that fails for a cause told to a link events listener, channels and history caches in the program's own memory, the history clock and the share of rows kept for caches |
 
 **The network ingress, the bytes a peer sends into a session.** Each target
 reads its input as the units of a link, each behind its two-byte

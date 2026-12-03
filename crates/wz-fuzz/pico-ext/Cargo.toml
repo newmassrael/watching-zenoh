@@ -70,14 +70,18 @@ handshake-regions = ["wz-capi-pico/handshake-regions"]
 ext-body-rules = ["wz-capi-pico/ext-body-rules"]
 scouting-ext-read-past = ["wz-capi-pico/scouting-ext-read-past"]
 outbound-key-canon = ["wz-capi-pico/outbound-key-canon"]
+declaration-refusal-excludes = ["wz-capi-pico/declaration-refusal-excludes"]
 config-limits = ["wz-capi-pico/config-limits"]
 multicast-locator-keys = ["wz-capi-pico/multicast-locator-keys"]
 query-replies-with-final = ["wz-capi-pico/query-replies-with-final"]
 multicast-send-hold = ["wz-capi-pico/multicast-send-hold"]
+multicast-beside-unicast = ["wz-capi-pico/multicast-beside-unicast"]
 advanced-source-retention = ["wz-capi-pico/advanced-source-retention"]
 advanced-node-clock = ["wz-capi-pico/advanced-node-clock"]
 advanced-time-grammar = ["wz-capi-pico/advanced-time-grammar"]
 advanced-miss-self-retract = ["wz-capi-pico/advanced-miss-self-retract"]
+advanced-number-after-time = ["wz-capi-pico/advanced-number-after-time"]
+advanced-periodic-at-declare = ["wz-capi-pico/advanced-periodic-at-declare"]
 udp-listen = ["wz-capi-pico/udp-listen"]
 interest-answer = ["wz-capi-pico/interest-answer"]
 interest-future = ["wz-capi-pico/interest-future"]
@@ -162,6 +166,55 @@ bench = false
 [[bin]]
 name = "pico_payload"
 path = "fuzz_targets/pico_payload.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pico_stream_supervisor"
+path = "fuzz_targets/pico_stream_supervisor.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pico_node"
+path = "fuzz_targets/pico_node.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pico_statements"
+path = "fuzz_targets/pico_statements.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pico_session"
+path = "fuzz_targets/pico_session.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pico_replies"
+path = "fuzz_targets/pico_replies.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pico_tls"
+path = "fuzz_targets/pico_tls.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pico_links"
+path = "fuzz_targets/pico_links.rs"
 test = false
 doc = false
 bench = false

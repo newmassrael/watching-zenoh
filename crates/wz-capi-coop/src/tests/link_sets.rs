@@ -93,8 +93,8 @@ fn open_on_sets(router: &Router) -> crate::EngineHold<super::Engine> {
 /// so is it in the replay the face is told when its link comes up again; its retraction is told
 /// only where its declaration was. The CONTROL is the subscriber on every link, declared, replayed
 /// and retracted on the face. Turned red by a declaration or a replay that reads no set
-/// (`announce_on`, `Core::emit`), or a retraction told to a face its set does not admit
-/// (`Core::retract_at`).
+/// (`fan_out`, `replay::transfer_rows`), or a retraction told to a face its set does not admit
+/// (`fan_out`'s link factor).
 #[cfg(feature = "link-sets")]
 #[test]
 fn a_subscriber_on_a_set_is_declared_replayed_and_retracted_on_the_faces_of_its_set() {
@@ -883,8 +883,10 @@ mod world {
                             move |_query: &dyn QueryView,
                                   out: &mut dyn ReplyOut,
                                   _holder: &dyn QueryHolder| {
-                                out.reply_keyed(key, text)
-                                    .expect("a reply on a key under the query's");
+                                out.send(wz_session_core::query_sink::AnswerParts::keyed(
+                                    key, text,
+                                ))
+                                .expect("a reply on a key under the query's");
                             },
                         ),
                     },

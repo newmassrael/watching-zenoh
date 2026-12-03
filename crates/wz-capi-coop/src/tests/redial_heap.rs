@@ -41,6 +41,9 @@ thread_local! {
     static ALLOCATIONS: Cell<u64> = const { Cell::new(0) };
     /// The bytes the thread's allocations took while it counted, less those it gave back.
     static HELD_BYTES: Cell<i64> = const { Cell::new(0) };
+    /// The layout of an allocation the heap refuses on the thread, once, and how many allocations
+    /// of that layout it lets through first (`refuse_after`).
+    static REFUSED: Cell<Option<(Layout, usize)>> = const { Cell::new(None) };
 }
 
 /// The system's allocator, which counts the allocations of a thread that asks it to
@@ -71,12 +74,33 @@ impl Counting {
     fn bytes(size: usize) -> i64 {
         i64::try_from(size).unwrap_or(i64::MAX)
     }
+
+    /// Whether the heap refuses an allocation of `layout` on this thread now: the one
+    /// `refuse_after` named, refused once.
+    fn refuses(layout: Layout) -> bool {
+        REFUSED
+            .try_with(|refused| match refused.get() {
+                Some((named, 0)) if named == layout => {
+                    refused.set(None);
+                    true
+                }
+                Some((named, first)) if named == layout => {
+                    refused.set(Some((named, first.saturating_sub(1))));
+                    false
+                }
+                _ => false,
+            })
+            .unwrap_or(false)
+    }
 }
 
 // SAFETY: every call is the system allocator's, with the caller's arguments; counting touches a
 // thread's own cells and allocates nothing.
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        if Self::refuses(layout) {
+            return core::ptr::null_mut();
+        }
         Self::note();
         // SAFETY: the caller's contract of `GlobalAlloc::alloc`, handed on.
         let place = unsafe { System.alloc(layout) };
@@ -87,6 +111,9 @@ unsafe impl GlobalAlloc for Counting {
     }
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        if Self::refuses(layout) {
+            return core::ptr::null_mut();
+        }
         Self::note();
         // SAFETY: the caller's contract of `GlobalAlloc::alloc_zeroed`, handed on.
         let place = unsafe { System.alloc_zeroed(layout) };
@@ -136,6 +163,21 @@ pub(crate) fn held_after(f: impl FnOnce()) -> i64 {
     f();
     COUNTING.with(|on| on.set(false));
     HELD_BYTES.with(Cell::get)
+}
+
+/// Have the heap refuse an allocation of `layout` this thread makes, once, as a heap with no room
+/// for it would, the `first` of that layout let through before it: how a test reaches a refusal
+/// the session answers by name. An infallible allocation refused so aborts the test, so `first`
+/// counts what the test's subject allocates of the layout before the fallible one it means.
+#[cfg(all(feature = "group", feature = "app-transport", feature = "threads"))]
+pub(crate) fn refuse_after(layout: Layout, first: usize) {
+    REFUSED.with(|refused| refused.set(Some((layout, first))));
+}
+
+/// Whether a refusal [`refuse_after`] named is still owed on this thread, none owed from now.
+#[cfg(all(feature = "group", feature = "app-transport", feature = "threads"))]
+pub(crate) fn refusal_owed() -> bool {
+    REFUSED.with(|refused| refused.take().is_some())
 }
 
 /// What `f` returns, with what it allocates on this thread left out of the count of a

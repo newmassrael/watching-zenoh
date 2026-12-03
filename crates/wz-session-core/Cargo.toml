@@ -1040,7 +1040,10 @@ transport-multilink = ["session-extauth"]
 # agnostic FSM + Router core, host-testable with no I/O. The
 # wz-runtime-tokio side forwards a `transport-multicast` foundational
 # feature here when the glue lands.
-session-multicast = ["dep:sce-rust-runtime", "rx-push", "rx-response", "rx-control", "interest-answer"]
+#
+# The transport alone: whether a member's Interest is answered is the engine's, which names
+# `interest-answer` beside this where its group is answered by this crate's observer.
+session-multicast = ["dep:sce-rust-runtime", "rx-push", "rx-response", "rx-control"]
 
 # R311gi gc-2c — statechart switchboard (the AP dynamic
 # keyexpr -> SCXML-domain-event inbound adapter). Gates the
@@ -1145,7 +1148,7 @@ query-value = []
 # query replies stay byte-unchanged regardless of the gate choice, since no
 # such PRODUCTION queryable calls `.source_info()` (a test queryable does:
 # reply source_info is foreign-proven wz->pico by R311y245,
-# wz_reply_source_info_to_pico_zget, via ReplyOut::reply_keyed_sourced) --
+# wz_reply_source_info_to_pico_zget, via AnswerParts::keyed_sourced) --
 # exactly as reply-attachment safely
 # reuses pubsub-attachment.
 reply-source-info = []
@@ -1196,7 +1199,8 @@ declare-subscriber = ["codec-declare", "declare-final", "rx-push", "rx-control"]
 # answers on a multicast transport (`vendor/zenoh-pico/src/session/interest.c` @
 # `if (_Z_HAS_FLAG(flags, _Z_INTEREST_FLAG_CURRENT)) {`). A node a peer asks is one that takes the
 # sessions others open (`session-unicast-accept`, beside which each crate whose node answers names
-# it) or joins a group (`session-multicast`, which turns it on), and so does `default`. A node that
+# it) or joins a group whose engine answers its members through this crate's observer (the tokio
+# and lwIP engines name it beside `session-multicast`), and so does `default`. A node that
 # only dials leaves it out, and so does the zenoh-pico preset's peer that joins no group, as
 # zenoh-pico's unicast session does (`vendor/zenoh-pico/src/session/interest.c` @
 # `// Nothing to do on unicast`): it stages no answer and owes no `DeclareFinal`. Alone it keeps
@@ -1210,8 +1214,8 @@ interest-answer = []
 # answer reads neither the FUTURE nor the AGGREGATE flag (`vendor/zenoh-pico/src/session/interest.c`
 # @ `z_result_t _z_interest_process_interest(`), and a later declaration reaches its group as every
 # declaration does. Every crate that names `interest-answer` for a node's links names this beside
-# it; a group's `session-multicast` does not, so the zenoh-pico preset's group answers what is
-# declared now and keeps no row. Gate-only.
+# it; an engine that answers a group's members names `interest-answer` alone, so the zenoh-pico
+# preset's group answers what is declared now and keeps no row. Gate-only.
 interest-future = ["interest-answer"]
 declare-queryable = ["codec-declare"]
 # R311jf — keyexpr matching composition toggles (§5.6). Gate-only (no

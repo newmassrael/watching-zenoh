@@ -123,6 +123,7 @@ mod cooperative {
     const MID_KEEP_ALIVE: u8 = 0x04;
     const MID_FRAME: u8 = 0x05;
     const MID_FRAGMENT: u8 = 0x06;
+    #[cfg(all(feature = "app-transport", feature = "multicast-transport"))]
     const MID_JOIN: u8 = 0x07;
     /// An INIT's or an OPEN's `A` flag: the answer, not the opening message.
     const FLAG_ACK: u8 = 0x20;

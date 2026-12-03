@@ -512,6 +512,18 @@ ONLY_CAPI = {
         "consumer watching a running link keeps one reader and one schema.",
         (),
     ),
+    # (ABI 69) -- the rows of that table that moved after a cursor. Filed in
+    # the round that added the symbol.
+    "the session table rows of an OPEN handle that moved AFTER a cursor": (
+        "wz_dissect_live_session_table_since",
+        "DELIBERATE, for the reason the row above gives and the cursor rows of "
+        "the field document give: a consumer that LINKS this library redraws its "
+        "sessions list at every step and needs the rows that moved and the rows "
+        "that went, from the same writer. The command line prints a capture's "
+        "table once, so there is no earlier answer for a later one to be "
+        "relative to.",
+        (),
+    ),
     # (ABI 57) — keys for a handle already open. Filed in the round that added
     # the symbol.
     "keys handed to an OPEN handle, opening what it kept and what follows": (
@@ -1037,6 +1049,17 @@ ONLY_CAPI = {
         "without a text pass. The command line prints a capture once, with each "
         "message's fields on its listing, so there is no step to keep up with and no "
         "earlier answer for a later one to be relative to.",
+        (),
+    ),
+    # (ABI 69) -- the same rows with flags, the first leaving out the flow
+    # heads the caller holds. Filed in the round that added the symbol.
+    "the rows AFTER a cursor without their field trees, leaving out the flow heads the caller holds": (
+        "wz_dissect_live_row_facts_since_flagged",
+        "DELIBERATE, for the reasons the row above gives. A consumer that LINKS "
+        "this library and steps through a live capture of many flows holds every "
+        "flow's head from the step before, and most of them have not moved; the "
+        "flag writes those as their list id and their new rows. The command line "
+        "prints a capture once and holds no earlier head to leave one out against.",
         (),
     ),
     "the row-facts document a handle kept because the caller's buffer was short": (

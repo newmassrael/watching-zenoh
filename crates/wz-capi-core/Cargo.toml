@@ -107,6 +107,9 @@ default = [
     "scouting-ext-read-past",
     # The outbound key gate zenoh-pico does not have (`outbound-key-canon`).
     "outbound-key-canon",
+    # A refusing destination's exclusion (`declaration-refusal-excludes`), a name this engine
+    # carries without the behaviour.
+    "declaration-refusal-excludes",
     # The numbered key that states a session's limits (`config-limits`), read by the pico ABI.
     "config-limits",
     "multicast-locator-keys",
@@ -114,6 +117,9 @@ default = [
     # A group's send socket that holds the datagram it had no room for (deploy/wz-config.toml,
     # `multicast-send-hold`).
     "multicast-send-hold",
+    # A session's groups held beside its unicast links (deploy/wz-config.toml,
+    # `multicast-beside-unicast`).
+    "multicast-beside-unicast",
     # The advanced subscriber's sweep of the sources that went away (deploy/wz-config.toml,
     # `advanced-source-retention`).
     "advanced-source-retention",
@@ -123,6 +129,11 @@ default = [
     "advanced-time-grammar",
     # A miss listener undeclared from inside a callback (`advanced-miss-self-retract`).
     "advanced-miss-self-retract",
+    # A sample's number taken after its time (`advanced-number-after-time`).
+    "advanced-number-after-time",
+    # A subscriber's periodic gets run as one job from its declaration
+    # (`advanced-periodic-at-declare`).
+    "advanced-periodic-at-declare",
     # A scouting window's socket joined to the group (deploy/wz-config.toml, `scout-group-socket`).
     "scout-group-socket",
     # A scouting window's verdicts on what it does not take (`scout-rx-verdicts`).
@@ -426,6 +437,13 @@ scouting-ext-read-past = []
 # session core with its defaults, which hold the gate, so the feature only carries the
 # capability's name.
 outbound-key-canon = []
+# A refusing destination leaves the view (`wz-capi-pico/declaration-refusal-excludes`): the feature
+# only carries the capability's name, and this engine does not keep that contract. A link that
+# refuses a declaration's announcement goes untold, its row stays, and the link is not ended
+# (`src/faces.rs` @ `if let Some(sub) = announce_subscriber_on(&face.session, row, &keyexpr, &wire) {`;
+# `wz-runtime-tokio/src/session/mod.rs` @ `/// announces a subscriber it registers. A refusal sends nothing and leaves the row as it was.`),
+# which is the form with the capability off.
+declaration-refusal-excludes = []
 # The numbered key a pico config states its session's limits by (`wz-capi-pico/config-limits`):
 # the pico ABI's own crate reads it on either engine, so the feature only carries the name.
 config-limits = []
@@ -441,6 +459,10 @@ query-replies-with-final = []
 # (`wz-capi-pico/multicast-send-hold`): this engine's group writes from a task of its own whatever
 # is named, so the feature only carries the capability's name.
 multicast-send-hold = []
+# A session's groups held beside its unicast links (`wz-capi-pico/multicast-beside-unicast`):
+# this engine holds its groups beside its links whatever is named, so the feature only carries the
+# capability's name.
+multicast-beside-unicast = []
 # The advanced subscriber's sweep of the sources that went away
 # (`wz-capi-pico/advanced-source-retention`): this engine's runtime runs it with `advanced`
 # whatever is named, so the feature only carries the capability's name.
@@ -457,6 +479,14 @@ advanced-time-grammar = []
 # listener rows are the port's, whose form the pico ABI's feature chooses
 # (`wz-capi-port/ext-listeners-reentrant`), so the feature only carries the capability's name.
 advanced-miss-self-retract = []
+# A sample's number taken after its time (`wz-capi-pico/advanced-number-after-time`): the pico
+# ABI's door hands the order to the put on either engine, so the feature only carries the
+# capability's name.
+advanced-number-after-time = []
+# A subscriber's periodic gets run as one job from its declaration
+# (`wz-capi-pico/advanced-periodic-at-declare`, `wz-capi-c/advanced-periodic-at-declare`): each
+# ABI's door hands the choice to the subscriber, so the feature only carries the capability's name.
+advanced-periodic-at-declare = []
 # A scouting window's socket joined to the scouting group (`wz-capi-pico/scout-group-socket`):
 # this engine's runtime scouts on the group whatever is named, so the feature only carries the
 # capability's name.

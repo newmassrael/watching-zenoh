@@ -861,6 +861,13 @@ pub mod token_state;
 // starts: wz doors (`zext.h`) of the unstable surface, over `wz-capi-coop`'s `tls`.
 #[cfg(feature = "tls-mbedtls")]
 pub mod tls_memory;
+// zenoh-pico's TLS keys, of the session and of a `tls/` locator, read into a session's material.
+#[cfg(any(
+    feature = "engine-tokio",
+    feature = "tls-mbedtls",
+    feature = "device-requires"
+))]
+mod tls_config;
 pub mod whatami;
 mod write_filter;
 pub mod zid;

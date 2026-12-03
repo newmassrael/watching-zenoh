@@ -24,6 +24,7 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use wz_capi_pico::app_transport::{
@@ -117,17 +118,47 @@ struct Pipe {
     drained: AtomicUsize,
     /// What a side's transport answered each hand-over it did not take (`zext_transport_received`).
     refusals: Mutex<Vec<ZResult>>,
+    /// The threads that tell a transport of a link a moment after the call that began it (a dial
+    /// up, a stream writable again), which reach the transport through its slot.
+    later_threads: Mutex<Vec<JoinHandle<()>>>,
 }
 
 impl Pipe {
+    /// The loan of `side`'s transport, or null once the program dropped it, which every call
+    /// refuses by name.
     fn loan(&self, side: Side) -> *const zext_loaned_transport_t {
-        let raw = *self
-            .transports
-            .lock()
-            .unwrap()
-            .get(&side)
-            .expect("both transports are made before any session opens");
-        unsafe { zext_transport_loan(raw as *const zext_owned_transport_t) }
+        match self.transports.lock().unwrap().get(&side) {
+            Some(&raw) => unsafe { zext_transport_loan(raw as *const zext_owned_transport_t) },
+            None => std::ptr::null(),
+        }
+    }
+
+    /// Run `tell` on a thread of its own a moment from now, as a program's own thread reports a
+    /// link's state after the call that asked has answered.
+    fn later(self: &Arc<Self>, tell: impl FnOnce(&Pipe) + Send + 'static) {
+        let pipe = Arc::clone(self);
+        let thread = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(2));
+            tell(&pipe);
+        });
+        self.later_threads.lock().unwrap().push(thread);
+    }
+
+    /// Wait for every thread [`Self::later`] started: one still running when a transport's slot
+    /// is freed would loan the freed slot. An event such a thread tells can make the session send
+    /// again, and that send can start another thread, so the set is taken until it stays empty.
+    fn settle(&self) {
+        loop {
+            let threads = std::mem::take(&mut *self.later_threads.lock().unwrap());
+            if threads.is_empty() {
+                return;
+            }
+            for thread in threads {
+                thread
+                    .join()
+                    .expect("a thread that tells a transport later ends");
+            }
+        }
     }
 
     fn peer_of(&self, side: Side, link: u64) -> Option<u64> {
@@ -201,9 +232,7 @@ unsafe extern "C" fn on_open(
                 return ZEXT_LINK_CLOSED;
             }
             // Reported up from the program's own thread, after open has answered.
-            let pipe = Arc::clone(pipe);
-            std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(2));
+            pipe.later(move |pipe| {
                 let _ = zext_transport_event(
                     pipe.loan(Side::Dialling),
                     link,
@@ -308,9 +337,7 @@ unsafe extern "C" fn on_send(
         let n = pipe.dialler_sends.fetch_add(1, Ordering::SeqCst);
         if n % 7 == 3 {
             pipe.blocks.fetch_add(1, Ordering::SeqCst);
-            let pipe = Arc::clone(pipe);
-            std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(2));
+            pipe.later(move |pipe| {
                 let _ =
                     zext_transport_event(pipe.loan(Side::Dialling), link, ZEXT_LINK_EVENT_WRITABLE);
             });
@@ -391,8 +418,14 @@ fn make_transport(pipe: &Arc<Pipe>, side: Side) -> *mut zext_owned_transport_t {
     owned
 }
 
-/// Release the program's reference to a transport and free its slot.
-fn drop_transport(owned: *mut zext_owned_transport_t) {
+/// Release the program's reference to a transport and free its slot, once no thread the pipe
+/// started can reach it, and take the slot out of the pipe so that no later loan finds it.
+fn drop_transport(pipe: &Pipe, owned: *mut zext_owned_transport_t) {
+    pipe.settle();
+    pipe.transports
+        .lock()
+        .unwrap()
+        .retain(|_, slot| *slot != owned as usize);
     unsafe {
         zext_transport_drop(zext_transport_move(owned));
         assert!(!zext_internal_transport_check(owned));
@@ -830,8 +863,8 @@ fn two_sessions_joined_by_the_programs_transport_carry_a_put_a_sequence_and_a_qu
         z_close(z_session_loan_mut(&mut listener), std::ptr::null());
         z_session_drop(z_session_move(&mut listener));
     }
-    drop_transport(dialling);
-    drop_transport(listening);
+    drop_transport(&pipe, dialling);
+    drop_transport(&pipe, listening);
     wait_until("both transports to drop", Duration::from_secs(10), || {
         pipe.drops.load(Ordering::SeqCst) == 2
     });
@@ -883,7 +916,7 @@ fn an_open_over_the_transport_refuses_what_it_does_not_carry_by_name() {
         );
     }
     assert_eq!(pipe.dials.load(Ordering::SeqCst), 0, "nothing was opened");
-    drop_transport(transport);
+    drop_transport(&pipe, transport);
     assert_eq!(
         pipe.drops.load(Ordering::SeqCst),
         1,
@@ -906,7 +939,43 @@ fn a_dial_the_program_refuses_fails_the_open_and_leaves_no_link() {
         0,
         "a refused link is not closed again"
     );
-    drop_transport(transport);
+    drop_transport(&pipe, transport);
+    wait_until("the transport to drop", Duration::from_secs(10), || {
+        pipe.drops.load(Ordering::SeqCst) == 1
+    });
+}
+
+/// The program drops its transport while one of its own threads is about to tell an event
+/// through it: the drop waits for that thread, whose event is refused by name, and a loan taken
+/// after the drop is null rather than the freed slot.
+#[test]
+fn a_transport_the_program_drops_waits_for_the_events_its_threads_still_tell() {
+    let _program = crate::programs::admit();
+    let pipe = Arc::new(Pipe::default());
+    let transport = make_transport(&pipe, Side::Dialling);
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let teller = Arc::clone(&told);
+    pipe.later(move |pipe| {
+        // A link closed since is refused by name; the event is then moot.
+        let code = unsafe {
+            zext_transport_event(pipe.loan(Side::Dialling), 42, ZEXT_LINK_EVENT_CONNECTED)
+        };
+        teller.lock().unwrap().push(code);
+    });
+    drop_transport(&pipe, transport);
+    assert_eq!(
+        told.lock().unwrap().as_slice(),
+        [ZEXT_ERR_LINK_UNKNOWN],
+        "the thread told its event before the transport went"
+    );
+    assert!(
+        pipe.later_threads.lock().unwrap().is_empty(),
+        "no thread is left"
+    );
+    assert!(
+        pipe.loan(Side::Dialling).is_null(),
+        "a dropped transport lends nothing"
+    );
     wait_until("the transport to drop", Duration::from_secs(10), || {
         pipe.drops.load(Ordering::SeqCst) == 1
     });
@@ -966,7 +1035,7 @@ fn the_programs_calls_are_refused_by_name() {
             zext_config_set_transport(z_config_loan_mut(&mut cfg), loan),
             Z_OK
         );
-        drop_transport(transport);
+        drop_transport(&pipe, transport);
         assert_eq!(
             pipe.drops.load(Ordering::SeqCst),
             0,
@@ -1170,8 +1239,8 @@ fn a_client_session_opens_over_the_programs_transport_on_the_builds_engine() {
         close(dialler);
         close(listener);
     }
-    drop_transport(dialling);
-    drop_transport(listening);
+    drop_transport(&pipe, dialling);
+    drop_transport(&pipe, listening);
     wait_until("both transports to drop", Duration::from_secs(10), || {
         pipe.drops.load(Ordering::SeqCst) == 2
     });
@@ -1262,8 +1331,8 @@ fn a_get_between_two_open_sessions_over_the_programs_transport_ends_at_once() {
         close(dialler);
         close(listener);
     }
-    drop_transport(dialling);
-    drop_transport(listening);
+    drop_transport(&pipe, dialling);
+    drop_transport(&pipe, listening);
     wait_until("both transports to drop", Duration::from_secs(10), || {
         pipe.drops.load(Ordering::SeqCst) == 2
     });
@@ -1292,8 +1361,8 @@ fn a_datagram_pair_carries_a_put_and_a_get() {
         close(dialler);
         close(listener);
     }
-    drop_transport(dialling);
-    drop_transport(listening);
+    drop_transport(&pipe, dialling);
+    drop_transport(&pipe, listening);
     wait_until("both transports to drop", Duration::from_secs(10), || {
         pipe.drops.load(Ordering::SeqCst) == 2
     });
@@ -1322,8 +1391,8 @@ fn a_two_member_group_carries_a_put_and_a_get() {
         );
         close(one);
     }
-    drop_transport(second);
-    drop_transport(first);
+    drop_transport(&pipe, second);
+    drop_transport(&pipe, first);
     wait_until("both transports to drop", Duration::from_secs(10), || {
         pipe.drops.load(Ordering::SeqCst) == 2
     });
@@ -1335,7 +1404,15 @@ fn a_two_member_group_carries_a_put_and_a_get() {
 /// question is answered with none. The listener reads the answer from the tokens its tables hold,
 /// with no second record of them, so a session that answered from an empty record turns the first
 /// assertion red.
-#[cfg(feature = "liveliness-get")]
+///
+/// Only a session that answers a peer's Interest on a unicast face has the case: the tokio engine,
+/// and the cooperative one built with `interest-answer`. Without it the cooperative engine answers
+/// none, as zenoh-pico's unicast session answers none, which the library's facts name
+/// (`BEYOND_PRESET_INTEREST_ANSWER`, `src/revision.rs`).
+#[cfg(all(
+    feature = "liveliness-get",
+    any(feature = "interest-answer", feature = "engine-tokio")
+))]
 mod living {
     use super::*;
     use wz_capi_pico::liveliness::{
@@ -1461,8 +1538,8 @@ mod living {
             close(dialler);
             close(listener);
         }
-        drop_transport(dialling);
-        drop_transport(listening);
+        drop_transport(&pipe, dialling);
+        drop_transport(&pipe, listening);
         wait_until("both transports to drop", Duration::from_secs(10), || {
             pipe.drops.load(Ordering::SeqCst) == 2
         });
@@ -1645,8 +1722,8 @@ mod link_cause {
             close(dialler);
             close(listener);
         }
-        drop_transport(dialling);
-        drop_transport(listening);
+        drop_transport(&pipe, dialling);
+        drop_transport(&pipe, listening);
         wait_until("both transports to drop", Duration::from_secs(10), || {
             pipe.drops.load(Ordering::SeqCst) == 2
         });

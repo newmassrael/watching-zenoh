@@ -331,7 +331,7 @@ fn operate(p: &mut Payload, op: u8, rest: &[u8]) {
             "message_payload_reset: a live payload answered {rc}"
         );
     }
-    if op % 8 == 0 {
+    if op.is_multiple_of(8) {
         decode(p, r.rest());
         return;
     }

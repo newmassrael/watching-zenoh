@@ -457,7 +457,7 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "the plan of a session's arena read row by row, `PlanFrom::Config` and `CoopEngine::open` "
         "with the opens beside it, the plan laid out from the config at the open, which the "
         "crate's own tests run whatever it says (`tests::arena` and every engine test) and the "
-        "pico ABI's `peer` and `config-policy` builds open through; `raweth` gates the "
+        "pico ABI's `config-limits` and `config-document` builds open through; `raweth` gates the "
         "`raweth_group` re-export of the runtime's joiner of `reth/` groups, which the pico "
         "ABI's `raweth-transport` wraps the host's groups in and the runtime's own "
         "`raweth_group` unit tests run; `advanced-cache` gates `SessionRows::cache_bytes`, the "
@@ -1029,14 +1029,10 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         # and the session-drive modules) is present without the heap, so it sits
         # behind its own name and `alloc` adds the heap forms; the sites are `pub
         # mod`s and re-exports, the shape the sites above have.
-        # Step L4 of `docs/capi-pico-on-coop-engine.md` -- `host-lock` joins: the
-        # host's critical section and the lock of each value the runtime lends the
-        # session. It gates `cs::HostMutex`, a `pub use` inside `pub mod cs` and so
-        # not at the crate root, the shape `reassembly-slots`'s sites have.
         # `app-link` joins: the cooperative engine's links over a transport the program supplies
         # (`pub mod app_link`: the stream, datagram and group sockets and `AppLinks`), selected
         # by the pico ABI's `app-transport` through `wz-capi-coop`, which is where a consumer
-        # reaches it; the shape `host-lock`'s site has.
+        # reaches it; a site inside a `pub mod`, the shape `reassembly-slots`'s sites have.
         # `udp-listen` joins: the heap profile's `udp/` listener (`udp_link::UdpPort`,
         # `PortPeer`, `PortPeerError`, `PORT_PEER_BACKLOG` in `pub mod udp_link`), selected by
         # `wz-capi-coop`'s `listen`, which is where a consumer reaches it; sites inside a `pub mod`,
@@ -1087,7 +1083,6 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 "app-link",
                 "group",
                 "held-sessions",
-                "host-lock",
                 "link-loss-count",
                 "link-settings",
                 "listen",
@@ -1779,7 +1774,6 @@ AXIS_REACHABLE: dict[str, frozenset[str]] = {
             "app-link",
             "group",
             "held-sessions",
-            "host-lock",
             "link-loss-count",
             "link-settings",
             "listen",

@@ -176,8 +176,8 @@ use wz_session_core::limits::SessionLimits;
 #[cfg(not(wz_on_use))]
 use wz_session_core::locator_directory::LocatorText;
 use wz_session_core::peer_tables::{PeerPoolRows, PeerRows, KEEPS_INTEREST_ROWS, SHARES_ROWS};
-#[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
 use wz_session_core::policy::HeldPublishDrop;
+use wz_session_core::policy_binding::PolicyValue;
 use wz_session_core::row_pool::MAX_POOL_ROWS;
 use wz_session_core::session_tables::TableRows;
 use wz_session_core::slot_observer::RequesterRows;
@@ -1202,7 +1202,7 @@ const TX_BASIS: &str = "PICO_UNICAST_BATCH_BYTES";
 /// (`StreamDriver::tx_slot_acquire` in `wz-runtime-coop`).
 pub const LINK_TX_SLOTS: usize = 1;
 
-// A link of a pool holds one slot at a time (`wz_runtime_coop::link_storage::PooledTx`).
+// A link of a pool holds one slot at a time (`wz_runtime_coop::link_region::TxRegion`).
 const _: () = assert!(LINK_TX_SLOTS == 1);
 
 /// A limit an arena is sized by, as a refusal names it ([`ArenaRefused::Limit`]): a byte, so
@@ -2382,7 +2382,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         // group has no table of them in its plan.
         #[cfg(feature = "group")]
         if shape.groups > 0 {
-            let buffers = least(shape.groups, caps::MAX_TASKS);
+            let buffers = group_rows(shape.groups);
             let bytes = least(shape.group_batch, limits.pico_multicast_batch_bytes());
             self.transport.group_rx = (buffers, bytes);
             // A row of the face table's peers for each member each group may hold, lent apart
@@ -3218,9 +3218,9 @@ const fn reassembly_pool(limits: &SessionLimits) -> Result<usize, ArenaRefused> 
 
 /// The receive buffers and the outbound slots of `links` links under `limits`. A build that
 /// listens lends pools the links share, each holding a buffer only while it holds part of a batch
-/// or something it was asked to keep (`wz_runtime_coop::link_storage::PooledRx`) and a slot from
-/// its grant to its send, or until a frame its stream took in part is written
-/// (`wz_runtime_coop::link_storage::PooledTx`): the pool's limit, and no more than the links, as a
+/// or something it was asked to keep (`wz_runtime_coop::link_region::RxRegion::pooled`) and a
+/// slot from its grant to its send, or until a frame its stream took in part is written
+/// (`wz_runtime_coop::link_region::TxRegion`): the pool's limit, and no more than the links, as a
 /// buffer no link can take is memory nothing uses. A build that only dials holds its dial and the
 /// faces it attaches, and lends each link a buffer and a slot of its own.
 const fn pooled_buffers(
@@ -3502,7 +3502,7 @@ pub(crate) const GROUP_FACE_ALIASES: usize =
 /// and none in another.
 const fn member_alias_groups(groups: usize) -> usize {
     if cfg!(feature = "multicast-declarations") {
-        least(groups, caps::MAX_TASKS)
+        group_rows(groups)
     } else {
         0
     }
@@ -3690,7 +3690,7 @@ pub(crate) const fn dials_of(endpoints: usize, listens: usize, groups: usize) ->
 
 /// The most faces a session's plan counts ([`PlanShape::faces`]), and so the most sets of face tables
 /// its arena lends: the dial role's, each face the build admits besides it (`MAX_FACES`), and in
-/// a build that joins groups one for each group the session's task cells hold (`MAX_TASKS`). A
+/// a build that joins groups one for each group it counts (`GROUP_FACES`). A
 /// session that dials nothing counts no dial face but is lent a set of no rows for it
 /// ([`FacePeers::sets`]), so the bound is the same.
 pub(crate) const MAX_FACE_SETS: usize = 1 + caps::MAX_FACES + GROUP_FACES;
@@ -3712,13 +3712,40 @@ pub(crate) type HandedTable =
 #[cfg(all(wz_round, any(feature = "listen", feature = "group"), not(wz_on_use)))]
 pub(crate) type Handed = wz_session_core::handed::HandedLeg<FACE_SLOT_WORDS>;
 
-/// The groups a session's plan counts at most: as many as its task cells hold in a build that
-/// joins groups, none in one that does not.
-pub(crate) const GROUP_FACES: usize = if cfg!(feature = "group") {
+/// The groups a session's plan counts at most: none in a build that joins no group; one, the
+/// session's transport, in a build whose session holds one group or its links, as zenoh-pico's
+/// holds one transport (docs/design/d2-multicast-one-transport.md); and as many as its task cells
+/// hold with `multicast-beside-unicast`. A group past them is refused at its join
+/// (`OpenError::NoTask`), so none is counted.
+pub(crate) const GROUP_FACES: usize = if !cfg!(feature = "group") {
+    0
+} else if cfg!(feature = "multicast-beside-unicast") {
     caps::MAX_TASKS
 } else {
-    0
+    least(1, caps::MAX_TASKS)
 };
+
+/// The groups of a session that names `groups` its plan counts and its open makes a place for
+/// (`GROUP_FACES`).
+pub(crate) const fn group_rows(groups: usize) -> usize {
+    least(groups, GROUP_FACES)
+}
+
+/// The faces a session admits beside its dial role's and its groups': the `max_faces` it states,
+/// or none in a session whose transport is a group, which a build without
+/// `multicast-beside-unicast` holds no link beside (`engine::admit_carrier`), so no face is
+/// accepted or attached there and no link's place, buffer or task cell is laid out for one.
+pub(crate) const fn faces_beside(max_faces: usize, groups: usize) -> usize {
+    if cfg!(all(
+        feature = "group",
+        not(feature = "multicast-beside-unicast")
+    )) && groups > 0
+    {
+        0
+    } else {
+        max_faces
+    }
+}
 
 /// The links a session `config` opens may hold at once, whose buffers its open reserves: the dial
 /// role's when it dials (the endpoints it lists, or none with neither a port nor a group), as many
@@ -3730,7 +3757,7 @@ pub(crate) const GROUP_FACES: usize = if cfg!(feature = "group") {
 pub fn links_of(config: &CoopConfig<impl EndpointList>) -> Option<usize> {
     links_for(
         dials(config),
-        config.max_faces,
+        faces_beside(config.max_faces, config.groups.len()),
         config.listen.count(),
         config.accept_pending,
     )
@@ -3804,7 +3831,7 @@ impl PlanShape {
                 .max()
                 .unwrap_or(0),
             #[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
-            keeps_handed: keeps_handed(&crate::engine::resolve_policy(config)),
+            keeps_handed: keeps_handed(crate::engine::resolve_policy(config).held_publish_drop()),
         }
     }
 
@@ -3831,7 +3858,23 @@ impl PlanShape {
             #[cfg(feature = "group")]
             group_batch: 0,
             #[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
-            keeps_handed: keeps_handed(policy),
+            keeps_handed: keeps_handed(policy.held_publish_drop()),
+        }
+    }
+
+    /// This shape under a policy whose `held-publish-drop` is `value`, the one policy a session's
+    /// shape reads ([`Self::of`]); a build whose sessions keep no publish for the faces it was not
+    /// dropped on reads none, and the shape is this one.
+    pub const fn under_held_publish_drop(self, value: HeldPublishDrop) -> Self {
+        #[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
+        return Self {
+            keeps_handed: keeps_handed(value),
+            ..self
+        };
+        #[cfg(not(all(wz_round, any(feature = "listen", feature = "group"))))]
+        {
+            let _ = value;
+            self
         }
     }
 
@@ -3902,17 +3945,13 @@ impl PlanShape {
     }
 
     /// The faces the session may hold at once: the dial role's when it dials, as many besides as
-    /// `max_faces` admits, a link still in its handshake among them, and one for each group it
-    /// joins. A group past the task cells has no task to join it on, and the open refuses it at
-    /// its join (`OpenError::NoTask`), as a build without `group` refuses any by name, so neither
-    /// is counted. `None` past the address space.
+    /// `max_faces` admits where a link may lie beside its groups ([`faces_beside`]), a link still
+    /// in its handshake among them, and one for each group it joins up to [`GROUP_FACES`]. A
+    /// group past them is refused at its join (`OpenError::NoTask`), as a build without `group`
+    /// refuses any by name, so neither is counted. `None` past the address space.
     const fn faces(&self) -> Option<usize> {
-        let groups = if cfg!(feature = "group") {
-            least(self.groups, caps::MAX_TASKS)
-        } else {
-            0
-        };
-        match (self.dial_role() as usize).checked_add(self.max_faces) {
+        let groups = group_rows(self.groups);
+        match (self.dial_role() as usize).checked_add(faces_beside(self.max_faces, self.groups)) {
             Some(faces) => faces.checked_add(groups),
             None => None,
         }
@@ -3922,18 +3961,71 @@ impl PlanShape {
     const fn links(&self) -> Option<usize> {
         links_for(
             self.dial_role(),
-            self.max_faces,
+            faces_beside(self.max_faces, self.groups),
             self.listens,
             self.accept_pending,
         )
     }
 }
 
-/// Whether `policy` keeps a publish that found the session held for the faces it was not dropped
-/// on.
+/// Whether `held-publish-drop` at `value` keeps a publish that found the session held for the
+/// faces it was not dropped on.
 #[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
-const fn keeps_handed(policy: &wz_session_core::policy::SessionPolicy) -> bool {
-    matches!(policy.held_publish_drop(), HeldPublishDrop::HeldFaces)
+const fn keeps_handed(value: HeldPublishDrop) -> bool {
+    matches!(value, HeldPublishDrop::HeldFaces)
+}
+
+/// How many layouts of each shape a build lays its regions out in when its config may select
+/// `held-publish-drop` and its opens walk no plan of their own: one for each value the build
+/// allows where a shape reads the policy ([`PlanShape::under_held_publish_drop`]), else one
+/// ([`under_each_held_publish_drop`]).
+pub const HELD_PUBLISH_DROP_LAYOUTS: usize =
+    if cfg!(all(wz_round, any(feature = "listen", feature = "group"))) {
+        <HeldPublishDrop as PolicyValue>::DOMAIN.len()
+    } else {
+        1
+    };
+
+/// `shapes`, made under a policy whose `held-publish-drop` is `laid_under`, and after them the same
+/// shapes under each other value of it the build allows, in the policy's order: the shapes of the
+/// regions of a build whose config may select the policy and whose opens walk no plan, so a session
+/// of any value it may select opens by a region. A shape refused is handed on refused. `M` is the
+/// shapes times [`HELD_PUBLISH_DROP_LAYOUTS`]; a place past the values left is refused as past the
+/// address space, and a value past the places is laid out in none.
+pub const fn under_each_held_publish_drop<const N: usize, const M: usize>(
+    shapes: [Result<PlanShape, ArenaRefused>; N],
+    laid_under: HeldPublishDrop,
+) -> [Result<PlanShape, ArenaRefused>; M] {
+    let mut laid = [const { Err(ArenaRefused::TooLarge) }; M];
+    let mut at = 0;
+    let mut under = Some(laid_under);
+    let mut next = 0;
+    while let Some(value) = under {
+        let mut shape_at = 0;
+        while let (Some((_, [stated, ..])), Some((_, [place, ..]))) = (
+            shapes.split_at_checked(shape_at),
+            laid.split_at_mut_checked(at),
+        ) {
+            *place = match *stated {
+                Ok(shape) => Ok(shape.under_held_publish_drop(value)),
+                Err(refused) => Err(refused),
+            };
+            shape_at = shape_at.saturating_add(1);
+            at = at.saturating_add(1);
+        }
+        under = None;
+        while let Some((_, [value, ..])) =
+            <HeldPublishDrop as PolicyValue>::ALL.split_at_checked(next)
+        {
+            let allowed = <HeldPublishDrop as PolicyValue>::DOMAIN.contains_index(next);
+            next = next.saturating_add(1);
+            if allowed && *value as usize != laid_under as usize {
+                under = Some(*value);
+                break;
+            }
+        }
+    }
+    laid
 }
 
 /// A row of a plan not laid out: what a plan holds past the rows it laid out.
@@ -4598,6 +4690,55 @@ mod tests {
 
     fn empty_plan() -> ArenaPlan {
         ArenaPlan::vacant()
+    }
+
+    /// A build's shapes laid out under each value of `held-publish-drop` its domain allows: the
+    /// shapes as made first, then each under every other value, a refused shape handed on
+    /// refused, every place filled; a value moves a shape only where the shape reads the policy.
+    /// Turned red by a value laid out twice, the made value not first, a value the domain refuses
+    /// laid out, or a place left unfilled.
+    #[test]
+    fn each_shape_is_laid_out_under_each_held_publish_drop_the_build_allows() {
+        let policy = wz_session_core::policy::SessionPolicy::defaults();
+        let made = PlanShape::dial_only(1, 2048, &policy);
+        let refused = ArenaRefused::NoMemory { bytes: 7 };
+        let shapes = [Ok(made), Err(refused)];
+        let laid: [_; 2 * HELD_PUBLISH_DROP_LAYOUTS] =
+            under_each_held_publish_drop(shapes, policy.held_publish_drop());
+        let domain = <HeldPublishDrop as PolicyValue>::DOMAIN;
+        let reads = cfg!(all(wz_round, any(feature = "listen", feature = "group")));
+        assert_eq!(
+            HELD_PUBLISH_DROP_LAYOUTS,
+            if reads { domain.len() } else { 1 }
+        );
+        let values = core::iter::once(policy.held_publish_drop())
+            .chain(
+                <HeldPublishDrop as PolicyValue>::ALL
+                    .iter()
+                    .copied()
+                    .filter(move |value| domain.contains(*value))
+                    .filter(move |value| *value != policy.held_publish_drop()),
+            )
+            .take(HELD_PUBLISH_DROP_LAYOUTS);
+        assert_eq!(values.clone().count(), HELD_PUBLISH_DROP_LAYOUTS);
+        assert_eq!(laid[..2], shapes, "the shapes as made come first");
+        for (pair, value) in laid.chunks(2).zip(values) {
+            assert_eq!(
+                pair,
+                [Ok(made.under_held_publish_drop(value)), Err(refused)]
+            );
+        }
+        #[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
+        for value in <HeldPublishDrop as PolicyValue>::ALL {
+            assert_eq!(
+                made.under_held_publish_drop(*value).keeps_handed,
+                *value == HeldPublishDrop::HeldFaces
+            );
+        }
+        #[cfg(not(all(wz_round, any(feature = "listen", feature = "group"))))]
+        for value in <HeldPublishDrop as PolicyValue>::ALL {
+            assert_eq!(made.under_held_publish_drop(*value), made);
+        }
     }
 
     /// The allocator, its reservations written over with a byte that is not zero.

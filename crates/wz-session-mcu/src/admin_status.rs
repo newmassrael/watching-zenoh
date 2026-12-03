@@ -349,11 +349,11 @@ pub fn host_admin_queryable(
                     // A reply that cannot be sent is what upstream logs and
                     // moves past; this crate has no log channel, and there is
                     // nothing else to do with it, so it is dropped here.
-                    let _ = out.reply_keyed_encoded(
+                    let _ = out.send(wz_session_core::query_sink::AnswerParts::keyed_encoded(
                         &status_key,
                         body.as_bytes(),
-                        Some(&wz_session_core::sample::EncodingHint::APPLICATION_JSON),
-                    );
+                        Some((&wz_session_core::sample::EncodingHint::APPLICATION_JSON).into()),
+                    ));
                 }
             }
         }

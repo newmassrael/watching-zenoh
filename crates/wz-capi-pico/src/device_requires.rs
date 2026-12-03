@@ -22,7 +22,8 @@ use crate::abi::{z_loaned_config_t, z_owned_string_t};
 use crate::config::ConfigState;
 use crate::prelude::*;
 use crate::result::{ZResult, Z_ERR_NULL, Z_OK};
-use crate::session::{read_open, tls_files_named, OpenConfig, OpenRefused};
+use crate::session::{read_open, OpenConfig, OpenRefused};
+use crate::tls_config::tls_files_named;
 
 /// What an open of `config` would ask of the operating system, as one JSON object:
 /// `{"requires": [...], "may_require": [...] or null, "unknown": [...]}`, the keys and the
@@ -136,6 +137,9 @@ fn refused(why: OpenRefused) -> Refused {
             "the open refuses this config: it gives entities sets of links and its session's \
              entity-link-restriction is off"
         }
+        OpenRefused::UnpinnedGroup => {
+            "the open refuses this config: a group to listen on names no interface (#iface=)"
+        }
     };
     (why.code(), reason)
 }
@@ -157,10 +161,10 @@ fn requirement_of(cfg: &ConfigState) -> Result<String, Refused> {
     // refuses it, is refused here with its code, and what it admitted is described.
     let mut stated = crate::config_limits::Stated::OPENING;
     let reading = read_open(cfg, &mut stated).map_err(refused)?;
+    let files = tls_files_named(cfg, &reading.open);
     let OpenConfig {
         connect, listen, ..
     } = reading.open;
-    let files = tls_files_named(cfg);
     // The locator pico opens its one transport on, the listen locator or else the connect one, is
     // that transport when it names a group, and a connect locator beside a listened group opens
     // nothing (pico adds a peer to a unicast transport only). Both engines read it with
@@ -776,7 +780,7 @@ mod against_the_open {
     /// before any TLS material is read, by the door and by `z_open` alike: its root certificate
     /// names a file that is not there, which the same config over the system's transport is
     /// refused for. Turned red by a reading that resolves the TLS material before it judges the
-    /// transport. Only a build with a TLS backend reads that material (`resolve_tls_config` of a
+    /// transport. Only a build with a TLS backend reads that material (`resolve_session_tls` of a
     /// `tls/` or `quic/` link, or of Mbed TLS on the cooperative engine); one without resolves it
     /// to none and opens the system's config, so there is no order to hold.
     #[cfg(all(

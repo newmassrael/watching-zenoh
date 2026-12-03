@@ -1061,8 +1061,11 @@ pub struct SessionCore<R: SessionRuntime, T: TimeSource> {
     /// row's own instant and lease are left unread here.
     peer: crate::peer_rx::PeerRx<R::Word>,
     /// Every fact the session keeps under a lock, under ONE lock: [`SessionFacts`]. Reached
-    /// through a door (`Self::fact_*`, [`Self::with_facts`]), never named by a caller.
-    facts: R::Mutex<SessionFacts>,
+    /// through a door (`Self::fact_*`, [`Self::with_facts`]), never named by a caller. A lock of
+    /// its own ([`crate::link::OwnLocked`]): the read's step judges a handshake and a frame by
+    /// them, a publish's leg names its key by them, and the session's calls write them, each
+    /// under the locks of its own path alone.
+    facts: R::OwnLock<SessionFacts>,
     /// The largest message this profile can REASSEMBLE, in bytes — the TX
     /// twin of the RX reassembly slot `CAP`. A fragment chain longer than
     /// this is refused at
@@ -1767,7 +1770,7 @@ macro_rules! fact_doors {
                 #[doc = concat!("The session's `", stringify!($($path).+), "`, lent to `f` under its lock.")]
                 #[inline]
                 pub fn $door<U>(&self, f: impl FnOnce(&mut $ty) -> U) -> U {
-                    R::with_mutex_mut(&self.facts, |facts| f(&mut facts.$($path).+))
+                    R::with_own_lock(&self.facts, |facts| f(&mut facts.$($path).+))
                 }
             )*
 
@@ -1775,7 +1778,7 @@ macro_rules! fact_doors {
             /// of several facts at once, which then takes the lock once.
             #[inline]
             pub fn with_facts<U>(&self, f: impl FnOnce(&mut SessionFacts) -> U) -> U {
-                R::with_mutex_mut(&self.facts, f)
+                R::with_own_lock(&self.facts, f)
             }
         }
     };
@@ -4160,8 +4163,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 peer_open_lease_ms: <R::Word as crate::runtime_cell::WordCell>::new(NO_STAMP),
                 // No Open admitted, no rule: the gates' seed writes it.
                 peer: crate::peer_rx::PeerRx::new(own_sn_mask),
-                // Every fact under the session's one lock (`SessionFacts`).
-                facts: R::new_mutex(SessionFacts {
+                // Every fact under one lock of its own (`SessionFacts`).
+                facts: R::own_lock(SessionFacts {
                     handshake: HandshakeFacts {
                         remote_peer_zid: None::<SessionZid>,
                         peer_whatami: None::<u8>,
@@ -10307,7 +10310,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// pico's dbuf-clear (rx.c:112-113).
     pub fn admit_rx_frame_sn(&self, priority: Priority, reliable: bool, sn: u64) -> bool {
         !matches!(
-            self.admit_rx_frame_sn_judged(priority, reliable, sn),
+            self.admit_rx_head(crate::peer_rx::RxHead {
+                priority,
+                reliable,
+                sn
+            }),
             crate::sn::RxAdmit::Stale
         )
     }
@@ -10315,19 +10322,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// [`Self::admit_rx_frame_sn`] with the gate's whole verdict: the same
     /// conduit and the same baseline move, and a forward jump of the sequence
     /// number reported as [`crate::sn::RxAdmit::Gap`] instead of folded into a
-    /// pass.
-    pub fn admit_rx_frame_sn_judged(
-        &self,
-        priority: Priority,
-        reliable: bool,
-        sn: u64,
-    ) -> crate::sn::RxAdmit {
+    /// pass. The head is judged by the session's one peer row, as a group's
+    /// member's is by its own ([`crate::peer_rx::PeerRx::admit_head`]).
+    pub fn admit_rx_head(&self, head: crate::peer_rx::RxHead) -> crate::sn::RxAdmit {
         // R311y215 — the SN gate is per-(priority, reliable) conduit; a non-QoS
         // session passes `Priority::DEFAULT` and gates on the single conduit. The conduit's
         // baseline and the ring the peer's capabilities give are words of the gates', so a frame
         // is judged under no lock.
-        self.peer
-            .admit_frame(priority, reliable, crate::sn::from_wire(sn))
+        self.peer.admit_head(head)
     }
 
     /// Whether [`Self::admit_rx_frame_sn`] would admit `sn` on its conduit now: the gate's verdict
@@ -14666,7 +14668,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// without the key ids ([`KeyWire::Declared`](crate::shared_key_ids::KeyWire::Declared)), as
     /// the literal, or by an id of the dictionary. A peer that announced itself a router is told
     /// the declared form under `shared`.
+    ///
+    /// Out of line: every send that names a key on a link asks it, so a build with the key ids
+    /// holds the choice once rather than at each send path.
     #[cfg(feature = "shared-key-ids")]
+    #[inline(never)]
     pub fn key_wire_on_link<'k>(&self, keyexpr: &'k str) -> crate::shared_key_ids::KeyWire<'k> {
         let to_router = self.peer_whatami_wire() == Some(0);
         self.with_facts(|facts| {
@@ -14678,7 +14684,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// Keep the key form of each query of `event` that arrived by an id of the dictionary, so a
     /// reply on its key mirrors it (`try_send_response`): a Request the receive lends
     /// (`IterationEvent::InPlace`), read where its frame lies.
+    ///
+    /// Out of line, as `mirror_reply_key` is: each read that hands a Request on calls it.
     #[cfg(all(feature = "shared-key-ids", feature = "codec-request"))]
+    #[inline(never)]
     pub fn note_requests(&self, event: &crate::driver_loop::IterationEvent<'_, '_>) {
         let from_router = self.peer_whatami_wire() == Some(0);
         if let crate::driver_loop::IterationEvent::InPlace(record) = event {
@@ -14696,7 +14705,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// `response` with its key as the link's key ids say a reply names it: the request's id and
     /// rest with the mapping bit turned, when it answers a query kept by `note_requests`
     /// on the key that query named; unchanged otherwise.
+    ///
+    /// Out of line: each reply's send path calls it, so the mirror is held once.
     #[cfg(all(feature = "shared-key-ids", feature = "codec-response"))]
+    #[inline(never)]
     fn mirror_reply_key(&self, mut response: ResponseOwned) -> ResponseOwned {
         let (id, suffix) = crate::wireexpr_resolve::id_and_suffix(&response.keyexpr.body);
         let (0, Some(reply)) = (id, suffix) else {

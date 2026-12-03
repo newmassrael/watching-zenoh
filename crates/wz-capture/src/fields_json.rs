@@ -458,6 +458,16 @@ pub struct FieldsMemory {
     /// What the walker left: the keyexpr table, and for each list where it
     /// stopped and the folds it held. Meaningful only beside `saved`.
     walk: WalkState,
+    /// The flow heads the last document wrote, which the consumer holds: what
+    /// [`Heads::Changed`] leaves a head out against. Emptied whenever the
+    /// consumer may not hold them: a document that wrote every head, a cursor
+    /// below the last document's ceiling (a consumer that asks again from
+    /// earlier may have begun again), a stopped call, another container and
+    /// another declaration text or encoding. NOT when the walk begins again
+    /// because the capture is not a prefix-extension of the last one: a head is
+    /// held against its own flow's revision and its own digest, never against
+    /// the walk, so a ceiling that drops one flow costs the other flows nothing.
+    heads: HeldHeads,
     /// The pieces the last walk left joined, for a walk that goes on from where it
     /// stopped to join the pieces that arrived against. Meaningful only beside
     /// `saved` and `walk`, and `None` for a walk that joined nothing. The
@@ -498,6 +508,83 @@ pub struct FieldsStats {
     /// Messages the walk visited (a message passed over by a cursor without being
     /// visited is not counted), summed over every call.
     pub messages_walked: u64,
+    /// Flow heads a document that leaves unchanged heads out ([`Heads::Changed`])
+    /// left out without writing them, because nothing they read had moved,
+    /// summed over every call.
+    pub heads_proven: u64,
+    /// Flow heads such a document wrote into a scratch, found as they were and
+    /// left out, summed over every call.
+    pub heads_compared: u64,
+    /// Flow heads such a document wrote, summed over every call.
+    pub heads_written: u64,
+}
+
+/// WHICH FLOW HEADS a since-document writes.
+///
+/// A flow object is its HEAD — every member but the rows and their counts
+/// (`messages`, `shown`, `omitted` and a datagram flow's `disagreements`):
+/// the flow, its `list_id`, what its packets said (`network`, `tcp`,
+/// `handshake`, `context`, `halves` and the rest) and, after the rows, its
+/// `ended_chains` and `unrowed_comments` — and its rows. A consumer stepping
+/// through a live capture holds every head it was given, and most of them read
+/// the same at the next step: only the flows packets arrived on have moved.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Heads {
+    /// Every flow object whole: the document every since-door has written.
+    #[default]
+    Every,
+    /// A flow whose head reads, byte for byte, as the head this memory last
+    /// wrote for the flow with the same `list_id` is written as that `list_id`,
+    /// `"head_unchanged":true` and its rows and their counts; every other flow
+    /// whole, as [`Self::Every`] writes it.
+    Changed,
+}
+
+/// The heads a memory last wrote, by the `list_id` of their flow: what the
+/// consumer holds, and what [`Heads::Changed`] holds a head against.
+#[derive(Debug, Default)]
+struct HeldHeads {
+    by_list: alloc::collections::BTreeMap<u64, HeldHead>,
+}
+
+/// One head a memory wrote: the state it was written from, and its digest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct HeldHead {
+    state: HeadState,
+    digest: u64,
+}
+
+/// What a flow's head is written from, beside the flow itself: the flow's
+/// revision in its table (`crate::Dissection::flow_revision`), which table, and
+/// whether the container could be read again (a head's `unrowed_comments` is
+/// `null` when it could not).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct HeadState {
+    datagram: bool,
+    revision: u64,
+    reread: bool,
+    /// The head reads something besides the flow and the above: a keyexpr an
+    /// ended chain names, resolved against the capture's tables, or a comment
+    /// on one of the flow's packets. Such a head is compared, never taken as
+    /// unchanged for its state alone.
+    outside: bool,
+}
+
+/// How a since-document writes one flow's head under [`Heads::Changed`].
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct HeadPlan {
+    list_id: u64,
+    /// The head this memory last wrote for the flow, if it holds one.
+    held: Option<HeldHead>,
+    now: HeadState,
+}
+
+/// What [`push_planned`] did with a head.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HeadOutcome {
+    Proven,
+    Compared,
+    Written,
 }
 
 impl FieldsMemory {
@@ -569,6 +656,14 @@ impl FieldsMemory {
     /// from its first packet whatever its bytes are.
     pub fn forget_container(&mut self) {
         self.walk.reread = None;
+        self.forget_heads();
+    }
+
+    /// Hold no flow head: the next document under [`Heads::Changed`] writes every
+    /// head whole. For a caller whose consumer did not receive the last
+    /// document (a live handle whose document was never taken).
+    pub fn forget_heads(&mut self) {
+        self.heads.by_list.clear();
     }
 
     /// Whether the exchange pairing this memory keeps across front trims has
@@ -686,6 +781,47 @@ pub fn fields_json_since_judged(
         since,
         memory,
         progress,
+        Heads::Every,
+    )
+}
+
+/// [`fields_json_since_judged`], writing the flow heads `heads` says. Under
+/// [`Heads::Every`] it is that function's document, byte for byte.
+///
+/// Under [`Heads::Changed`] a flow whose head reads as the one this memory last
+/// wrote for its `list_id` is written short, and `memory` holds the heads this
+/// document wrote for the next one. A head is left out without being written
+/// when the flow has not been changed since that head was written (its revision
+/// in its table, `crate::Dissection::flow_revision`) and the head reads nothing
+/// besides the flow (no ended chain that names a keyexpr, no comment on one of
+/// its packets) and the container could be read again then as now; any other
+/// head is written into a scratch and its digest held against the one kept.
+/// Only a caller that numbers lists names a flow (`list_id`), so under any
+/// other every head is written.
+#[allow(clippy::too_many_arguments)]
+pub fn fields_json_since_with_heads(
+    d: &crate::Dissection,
+    capture: &[u8],
+    map: Option<&crate::payload::formats::FormatMap<'_>>,
+    judged: Option<&crate::e2e_plane::E2eTable>,
+    key: &str,
+    coordinates: &dyn RowCoordinates,
+    since: Since,
+    memory: &mut FieldsMemory,
+    progress: Option<&crate::Progress<'_>>,
+    heads: Heads,
+) -> Option<String> {
+    document_since_judged::<JsonOut>(
+        d,
+        capture,
+        map,
+        judged,
+        key,
+        coordinates,
+        since,
+        memory,
+        progress,
+        heads,
     )
 }
 
@@ -721,6 +857,36 @@ pub fn fields_cbor_since_judged(
         since,
         memory,
         progress,
+        Heads::Every,
+    )
+}
+
+/// [`fields_cbor_since_judged`], writing the flow heads `heads` says: the CBOR
+/// form of [`fields_json_since_with_heads`]'s document.
+#[allow(clippy::too_many_arguments)]
+pub fn fields_cbor_since_with_heads(
+    d: &crate::Dissection,
+    capture: &[u8],
+    map: Option<&crate::payload::formats::FormatMap<'_>>,
+    judged: Option<&crate::e2e_plane::E2eTable>,
+    key: &str,
+    coordinates: &dyn RowCoordinates,
+    since: Since,
+    memory: &mut FieldsMemory,
+    progress: Option<&crate::Progress<'_>>,
+    heads: Heads,
+) -> Option<alloc::vec::Vec<u8>> {
+    document_since_judged::<CborOut>(
+        d,
+        capture,
+        map,
+        judged,
+        key,
+        coordinates,
+        since,
+        memory,
+        progress,
+        heads,
     )
 }
 
@@ -736,6 +902,7 @@ fn document_since_judged<W: DocOut>(
     since: Since,
     memory: &mut FieldsMemory,
     progress: Option<&crate::Progress<'_>>,
+    heads: Heads,
 ) -> Option<W::Done> {
     if memory.key.as_deref() != Some(key) || memory.encoding != Some(W::ENCODING) {
         let nodes = core::mem::take(&mut memory.nodes);
@@ -768,6 +935,15 @@ fn document_since_judged<W: DocOut>(
         .filter(|saved| saved.grouping == grouping && saved.origin_ms == origin_ms)
         .and_then(|saved| d.capture_order_since_across_trims(Some(&saved.marks)));
     let continues = advance.is_some();
+    // The heads the last document wrote are what the consumer holds only while
+    // it goes on from that document: from a cursor at or past its ceiling.
+    if memory
+        .saved
+        .as_ref()
+        .is_some_and(|saved| since.after_seq < saved.through_seq)
+    {
+        memory.forget_heads();
+    }
     // Whether a rule binds a key to a segment profile, which makes the pieces
     // joined before a row part of what the walk's result depends on.
     let joins_pieces = map.is_some_and(|m| m.has_segment_rules());
@@ -1090,16 +1266,23 @@ fn document_since_judged<W: DocOut>(
                 plans: resume_plans.unwrap_or_default(),
                 new_frames,
                 absorbed: absorbed_anew,
+                heads: HeadsRun {
+                    held: &mut memory.heads,
+                    stats: &mut memory.stats,
+                    leave_unchanged: heads == Heads::Changed,
+                },
             }),
             trees: memory.trees,
         },
     );
     // A document that was stopped is half built and the walk it advanced is half
-    // advanced: keep none of it, and let the next call begin the walk again.
+    // advanced: keep none of it, and let the next call begin the walk again. The
+    // heads it wrote were never delivered.
     if crate::progress::cancelled(progress) {
         memory.saved = None;
         memory.walk = WalkState::default();
         memory.pieces = None;
+        memory.forget_heads();
         return None;
     }
     // What this call visited, which each list's producer recorded. Summed after
@@ -1188,7 +1371,7 @@ fn container_fingerprint(capture: &[u8], consumed: usize) -> u64 {
 
 /// FNV-1a over `bytes`, from `seed`: a change detector and not a security digest,
 /// the same on every build.
-fn fnv1a(seed: u64, bytes: &[u8]) -> u64 {
+pub(crate) fn fnv1a(seed: u64, bytes: &[u8]) -> u64 {
     let mut hash = seed;
     for byte in bytes {
         hash ^= u64::from(*byte);
@@ -1821,6 +2004,155 @@ pub(crate) struct WalkRun<'a> {
     /// another walk of the same call filled them, so this one does not walk the
     /// capture again to fill them.
     absorbed: Option<CaptureTables>,
+    /// The heads the memory holds, and whether this document leaves the
+    /// unchanged ones out.
+    heads: HeadsRun<'a>,
+}
+
+/// A since-document's share of a memory's [`HeldHeads`].
+pub(crate) struct HeadsRun<'a> {
+    held: &'a mut HeldHeads,
+    stats: &'a mut FieldsStats,
+    /// [`Heads::Changed`]. Under [`Heads::Every`] every head is written and the
+    /// memory is left holding none.
+    leave_unchanged: bool,
+}
+
+/// What every flow's head reads beside the flow, read once for a document.
+struct HeadInputs {
+    /// The container could be read again: a head's `unrowed_comments` is `[]`
+    /// or a list then, and `null` otherwise.
+    reread: bool,
+    /// The flows a commented packet of the container belongs to.
+    commented: alloc::collections::BTreeSet<crate::link::FlowKey>,
+}
+
+impl HeadInputs {
+    fn of(reread: Option<&Reread<'_>>) -> Self {
+        Self {
+            reread: reread.is_some(),
+            commented: reread
+                .map(|r| r.commented.iter().filter_map(|p| p.flow).collect())
+                .unwrap_or_default(),
+        }
+    }
+}
+
+impl HeadsRun<'_> {
+    /// How the head of the flow `flow`, whose list is `list` and whose
+    /// `list_id` is `list_id`, is written: `table` is whether it is a datagram
+    /// flow, and its revision in that table.
+    fn plan(
+        &self,
+        inputs: &HeadInputs,
+        list_id: u64,
+        flow: &crate::link::FlowKey,
+        list: &crate::messages::MessageList,
+        table: (bool, u64),
+    ) -> HeadPlan {
+        let (datagram, revision) = table;
+        HeadPlan {
+            list_id,
+            held: self.held.by_list.get(&list_id).copied(),
+            now: HeadState {
+                datagram,
+                revision,
+                reread: inputs.reread,
+                outside: inputs.commented.contains(flow) || ended_chain_names_a_key(list),
+            },
+        }
+    }
+
+    /// Count what was done with one head, and keep the head the consumer now
+    /// holds for it.
+    fn note(
+        &mut self,
+        written: Option<(u64, HeadOutcome, HeldHead)>,
+        into: &mut alloc::collections::BTreeMap<u64, HeldHead>,
+    ) {
+        let Some((list_id, outcome, held)) = written else {
+            return;
+        };
+        match outcome {
+            HeadOutcome::Proven => self.stats.heads_proven += 1,
+            HeadOutcome::Compared => self.stats.heads_compared += 1,
+            HeadOutcome::Written => self.stats.heads_written += 1,
+        }
+        into.insert(list_id, held);
+    }
+}
+
+/// Whether an ended chain of `list` names a keyexpr, which its `ended_chains`
+/// entry resolves against the capture's tables and not off the flow.
+fn ended_chain_names_a_key(list: &crate::messages::MessageList) -> bool {
+    list.ended_chains()
+        .any(|ended| ended.head.as_ref().is_some_and(|h| h.keyexpr.is_some()))
+}
+
+/// The digest a head is held by: FNV-1a over its members before the rows and
+/// then over its members after them, as [`RowSink`] digests a row.
+const HEAD_SEED: u64 = 0xcbf2_9ce4_8422_2325;
+
+/// ONE FLOW OBJECT under [`Heads::Changed`]: `head` writes the members before
+/// the rows, `rows` is the `messages` array the walk wrote, `counts` writes
+/// the members that count those rows and `foot` the members after them.
+///
+/// A flow whose head is the one the memory holds is written short:
+/// `list_id`, `"head_unchanged":true`, `messages` and the counts. It is the
+/// one held without being written when its state says nothing it reads has
+/// moved; otherwise it is written whole into a scratch, and either its digest
+/// is the one held and it is written short, or the scratch is the flow object,
+/// byte for byte the one [`Heads::Every`] writes. Returns the flow's
+/// `list_id`, what was done, and the head the consumer now holds.
+fn push_planned<W: DocOut>(
+    plan: HeadPlan,
+    out: &mut W,
+    head: impl Fn(&mut W),
+    rows: &W::Done,
+    counts: impl Fn(&mut W),
+    foot: impl Fn(&mut W),
+) -> (u64, HeadOutcome, HeldHead) {
+    let short = |out: &mut W| {
+        out.open_map();
+        out.key("list_id");
+        out.uint(plan.list_id);
+        out.key("head_unchanged");
+        out.bool(true);
+        out.key("messages");
+        out.splice(rows);
+        counts(out);
+        out.close_map();
+    };
+    if let Some(held) = plan
+        .held
+        .filter(|held| !plan.now.outside && held.state == plan.now)
+    {
+        short(out);
+        return (plan.list_id, HeadOutcome::Proven, held);
+    }
+    let mut whole = W::default();
+    whole.open_map();
+    let at = whole.written_since(0).len();
+    head(&mut whole);
+    let digest = fnv1a(HEAD_SEED, whole.written_since(at));
+    whole.key("messages");
+    whole.splice(rows);
+    counts(&mut whole);
+    let at = whole.written_since(0).len();
+    foot(&mut whole);
+    let digest = fnv1a(digest, whole.written_since(at));
+    whole.close_map();
+    let held = HeldHead {
+        state: plan.now,
+        digest,
+    };
+    if plan.held.is_some_and(|was| was.digest == digest) {
+        short(out);
+        (plan.list_id, HeadOutcome::Compared, held)
+    } else {
+        out.splice(&whole.finish());
+        (plan.list_id, HeadOutcome::Written, held)
+    }
 }
 
 /// The order in which a stream flow's new messages are written, the running
@@ -1832,6 +2164,9 @@ pub(crate) struct FlowRun<'a> {
     walk: &'a mut ListWalk,
     resume: bool,
     plan: Option<CaptureOrderPlan>,
+    /// How the flow's head is written, under [`Heads::Changed`]; `None` writes
+    /// it whole into the document as every door does.
+    head: Option<HeadPlan>,
 }
 
 /// R2765 (open debt 788) — ONE implementation under both doors.
@@ -1923,7 +2258,7 @@ fn document_selected<W: DocOut>(
     // does not gets a throwaway one and every producer is told to keep nothing,
     // so the document it writes is the document it always wrote.
     let tracking = walk.is_some();
-    let (resume, keep_table, mut plans, new_frames, absorbed, kept) = match walk {
+    let (resume, keep_table, mut plans, new_frames, absorbed, kept, mut heads) = match walk {
         Some(w) => (
             w.resume,
             w.resume || w.keep_table,
@@ -1931,8 +2266,9 @@ fn document_selected<W: DocOut>(
             w.new_frames,
             w.absorbed,
             Some(w.state),
+            Some(w.heads),
         ),
-        None => (false, false, Vec::new(), None, None, None),
+        None => (false, false, Vec::new(), None, None, None, None),
     };
     let mut throwaway = WalkState::default();
     let state: &mut WalkState = match kept {
@@ -2059,6 +2395,15 @@ fn document_selected<W: DocOut>(
     } else {
         Reread::of(capture, first_packet)
     };
+    // Under `Heads::Changed`, what every head is written from beside its flow,
+    // read once for the document; and the heads this document writes, which the
+    // memory holds in place of the last document's once it is written.
+    let head_inputs = heads
+        .as_ref()
+        .filter(|h| h.leave_unchanged)
+        .map(|_| HeadInputs::of(reread.as_ref()));
+    let mut heads_written: alloc::collections::BTreeMap<u64, HeldHead> =
+        alloc::collections::BTreeMap::new();
     for (i, flow) in d.flows().iter().enumerate() {
         let mut own = None;
         let spaces = enter(
@@ -2067,12 +2412,22 @@ fn document_selected<W: DocOut>(
             grouping,
             lists.stream.get(i).copied(),
         );
+        let head = heads.as_ref().and_then(|h| {
+            Some(h.plan(
+                head_inputs.as_ref()?,
+                coordinates.and_then(|c| c.list_id(*lists.stream.get(i)?))?,
+                &flow.flow,
+                &flow.frames,
+                (false, d.flow_revision(i)),
+            ))
+        });
         let run = tracking.then(|| FlowRun {
             walk: &mut stream_walks[i],
             resume,
             plan: plans.get_mut(i).and_then(Option::take),
+            head,
         });
-        push_stream_flow(
+        let written = push_stream_flow(
             flow,
             spaces,
             reread.as_ref(),
@@ -2110,6 +2465,9 @@ fn document_selected<W: DocOut>(
             run,
             out,
         );
+        if let Some(h) = heads.as_mut() {
+            h.note(written, &mut heads_written);
+        }
     }
     out.close_array();
     out.key("datagram_flows");
@@ -2122,12 +2480,22 @@ fn document_selected<W: DocOut>(
             grouping,
             lists.datagram.get(i).copied(),
         );
+        let head = heads.as_ref().and_then(|h| {
+            Some(h.plan(
+                head_inputs.as_ref()?,
+                coordinates.and_then(|c| c.list_id(*lists.datagram.get(i)?))?,
+                &flow.flow,
+                &flow.frames,
+                (true, d.datagram_flow_revision(i)),
+            ))
+        });
         let run = tracking.then(|| FlowRun {
             walk: &mut datagram_walks[i],
             resume,
             plan: None,
+            head,
         });
-        push_datagram_flow(
+        let written = push_datagram_flow(
             flow,
             spaces,
             reread.as_ref(),
@@ -2162,6 +2530,9 @@ fn document_selected<W: DocOut>(
             run,
             out,
         );
+        if let Some(h) = heads.as_mut() {
+            h.note(written, &mut heads_written);
+        }
         // R2460 (open-debt item 705) — the flow's QUIC sub-lists, folded after
         // its cleartext one and before the next flow, which is where the census
         // folds them. This document renders no recovered QUIC row (see
@@ -2171,6 +2542,11 @@ fn document_selected<W: DocOut>(
         if let Some(row) = lists.sub.get(i) {
             crate::node::absorb_datagram_sublists(flow, row, grouping, spaces);
         }
+    }
+    // The memory holds the heads this document wrote, and no others: a flow no
+    // longer in the document has no head the consumer needs to be told is unchanged.
+    if let Some(h) = heads {
+        h.held.by_list = heads_written;
     }
     // Said rather than left to be inferred from empty datagram listings: a
     // capture this reader cannot parse a second time yields no datagram rows
@@ -2462,29 +2838,43 @@ fn push_stream_flow<W: DocOut>(
     tags: RowTags<'_, W::Done>,
     mut run: Option<FlowRun<'_>>,
     out: &mut W,
-) {
-    out.open_map();
-    out.key("flow");
-    write_flow(&flow.flow, out);
-    push_flow_number(tags.flow_id, out);
-    write_zenoh(flow.ingest.versions(), &flow.zenoh_evidence(), out);
-    write_foreign_zenoh(flow.ingest.foreign_zenoh(), out);
-    write_icmp_errors(flow.ingest.control_errors(), out);
-    write_network(flow.ingest.ip_facts(), out);
-    write_tcp(
-        (flow.flow.link() == crate::link::LinkKind::Tcp).then(|| flow.ingest.tcp_facts()),
-        out,
-    );
-    write_handshake(Handshakes::of_stream(flow), out);
-    write_unit_readings(flow.ingest.readings(), out);
-    write_context(
-        &flow.session.context(),
-        &ParameterGrounds::of(&flow.session),
-        out,
-    );
-    push_halves(&flow.half(Direction::A), &flow.half(Direction::B), out);
-    out.key("messages");
-    out.open_array();
+) -> Option<(u64, HeadOutcome, HeldHead)> {
+    // The HEAD: every member before the rows (see `Heads`).
+    let head = |w: &mut W| {
+        w.key("flow");
+        write_flow(&flow.flow, w);
+        push_flow_number(tags.flow_id, w);
+        write_zenoh(flow.ingest.versions(), &flow.zenoh_evidence(), w);
+        write_foreign_zenoh(flow.ingest.foreign_zenoh(), w);
+        write_icmp_errors(flow.ingest.control_errors(), w);
+        write_network(flow.ingest.ip_facts(), w);
+        write_tcp(
+            (flow.flow.link() == crate::link::LinkKind::Tcp).then(|| flow.ingest.tcp_facts()),
+            w,
+        );
+        write_handshake(Handshakes::of_stream(flow), w);
+        write_unit_readings(flow.ingest.readings(), w);
+        write_context(
+            &flow.session.context(),
+            &ParameterGrounds::of(&flow.session),
+            w,
+        );
+        push_halves(&flow.half(Direction::A), &flow.half(Direction::B), w);
+    };
+    // A flow whose head is planned has its rows written apart, for
+    // `push_planned` to put them in whichever object it writes; every other flow
+    // is written straight into the document, as it always was.
+    let planned = run.as_mut().and_then(|r| r.head.take());
+    let mut own_rows = W::default();
+    let rows: &mut W = if planned.is_some() {
+        &mut own_rows
+    } else {
+        out.open_map();
+        head(out);
+        out.key("messages");
+        &mut *out
+    };
+    rows.open_array();
     let (mut shown, mut omitted) = (0usize, 0usize);
     tags.enter_list(declarations);
     // The produced-index of the OLDEST message still held, so a row's
@@ -2733,7 +3123,7 @@ fn push_stream_flow<W: DocOut>(
             &mut again
         } else {
             shown += 1;
-            &mut *out
+            &mut *rows
         };
         let row_start = w.begin_item();
         let mut declined = false;
@@ -2831,14 +3221,34 @@ fn push_stream_flow<W: DocOut>(
             },
         );
     }
-    out.close_array();
-    out.key("shown");
-    out.uint(shown as u64);
-    out.key("omitted");
-    out.uint(omitted as u64);
-    push_ended_chains(&flow.frames, spaces, out);
-    write_unrowed_comments(&flow.flow, reread, || stream_rowed_packets(flow), out);
-    out.close_map();
+    rows.close_array();
+    let counts = |w: &mut W| {
+        w.key("shown");
+        w.uint(shown as u64);
+        w.key("omitted");
+        w.uint(omitted as u64);
+    };
+    let spaces: &crate::agg::KeyexprSpaces = spaces;
+    let foot = |w: &mut W| {
+        push_ended_chains(&flow.frames, spaces, w);
+        write_unrowed_comments(&flow.flow, reread, || stream_rowed_packets(flow), w);
+    };
+    match planned {
+        None => {
+            counts(out);
+            foot(out);
+            out.close_map();
+            None
+        }
+        Some(plan) => Some(push_planned(
+            plan,
+            out,
+            head,
+            &own_rows.finish(),
+            counts,
+            foot,
+        )),
+    }
 }
 
 // Eight: see `push_stream_flow`.
@@ -2852,29 +3262,41 @@ fn push_datagram_flow<W: DocOut>(
     tags: RowTags<'_, W::Done>,
     mut run: Option<FlowRun<'_>>,
     out: &mut W,
-) {
-    out.open_map();
-    out.key("flow");
-    write_flow(&flow.flow, out);
-    push_flow_number(tags.flow_id, out);
-    write_zenoh(flow.ingest.versions(), &flow.zenoh_evidence(), out);
-    write_foreign_zenoh(flow.ingest.foreign_zenoh(), out);
-    write_icmp_errors(flow.ingest.control_errors(), out);
-    write_network(flow.ingest.ip_facts(), out);
-    write_tcp(
-        (flow.flow.link() == crate::link::LinkKind::Tcp).then(|| flow.ingest.tcp_facts()),
-        out,
-    );
-    write_handshake(Handshakes::of_datagram(flow), out);
-    write_unit_readings(flow.ingest.readings(), out);
-    write_context(
-        &flow.session.context(),
-        &ParameterGrounds::of(&flow.session),
-        out,
-    );
-    push_halves(&flow.half(Direction::A), &flow.half(Direction::B), out);
-    out.key("messages");
-    out.open_array();
+) -> Option<(u64, HeadOutcome, HeldHead)> {
+    // The HEAD, as the stream producer has it.
+    let head = |w: &mut W| {
+        w.key("flow");
+        write_flow(&flow.flow, w);
+        push_flow_number(tags.flow_id, w);
+        write_zenoh(flow.ingest.versions(), &flow.zenoh_evidence(), w);
+        write_foreign_zenoh(flow.ingest.foreign_zenoh(), w);
+        write_icmp_errors(flow.ingest.control_errors(), w);
+        write_network(flow.ingest.ip_facts(), w);
+        write_tcp(
+            (flow.flow.link() == crate::link::LinkKind::Tcp).then(|| flow.ingest.tcp_facts()),
+            w,
+        );
+        write_handshake(Handshakes::of_datagram(flow), w);
+        write_unit_readings(flow.ingest.readings(), w);
+        write_context(
+            &flow.session.context(),
+            &ParameterGrounds::of(&flow.session),
+            w,
+        );
+        push_halves(&flow.half(Direction::A), &flow.half(Direction::B), w);
+    };
+    // See the stream producer: a planned head's rows are written apart.
+    let planned = run.as_mut().and_then(|r| r.head.take());
+    let mut own_rows = W::default();
+    let rows: &mut W = if planned.is_some() {
+        &mut own_rows
+    } else {
+        out.open_map();
+        head(out);
+        out.key("messages");
+        &mut *out
+    };
+    rows.open_array();
     let (mut shown, mut omitted) = (0usize, 0usize);
     tags.enter_list(declarations);
     // See the stream producer: a resumed walk starts where the last stopped, and
@@ -3021,7 +3443,7 @@ fn push_datagram_flow<W: DocOut>(
             &mut again
         } else {
             shown += 1;
-            &mut *out
+            &mut *rows
         };
         let row_start = w.begin_item();
         // R2206 (open-debt item 561) — off the FRAME, on the argument the
@@ -3122,13 +3544,13 @@ fn push_datagram_flow<W: DocOut>(
             continue;
         }
         shown += 1;
-        out.open_map();
-        out.key("direction");
-        out.text(dir_name(datagram.direction));
-        out.key("offset_space");
-        out.text(crate::AnchorSpace::PacketIndex.name());
-        out.key("packet");
-        out.uint(index as u64);
+        rows.open_map();
+        rows.key("direction");
+        rows.text(dir_name(datagram.direction));
+        rows.key("offset_space");
+        rows.text(crate::AnchorSpace::PacketIndex.name());
+        rows.key("packet");
+        rows.uint(index as u64);
         // R2765 (open debt 788) — a SCOUTING row is unjudged BY CONSTRUCTION,
         // and it says so directly rather than through a lookup. The payload
         // plane never sees these: the comment above this loop's cap says a
@@ -3139,9 +3561,9 @@ fn push_datagram_flow<W: DocOut>(
         // The scouting list's own id: this row joins a record the
         // record door drains with ORIGIN_SCOUTING, whose batch index is 0
         // because a scouting message is never batched.
-        push_coordinates(tags.scouting_list_id, index as u64, 0, seq, out);
+        push_coordinates(tags.scouting_list_id, index as u64, 0, seq, rows);
         if tags.selection.is_some() {
-            RowVerdict::Unjudged.push(out);
+            RowVerdict::Unjudged.push(rows);
         }
         push_walk(
             RowWalk {
@@ -3161,7 +3583,7 @@ fn push_datagram_flow<W: DocOut>(
                 closes: None,
                 trees: tags.trees,
             },
-            out,
+            rows,
         );
         // No SN and no chain on a scouting message, said as `null`
         // like `above_transport` above; the datagram IS the message, so its
@@ -3171,7 +3593,7 @@ fn push_datagram_flow<W: DocOut>(
                 sn: None,
                 chain: None,
             },
-            out,
+            rows,
         );
         push_first_byte(
             Some(FirstByte {
@@ -3179,29 +3601,11 @@ fn push_datagram_flow<W: DocOut>(
                 payload_offset: 0,
             }),
             reread,
-            out,
+            rows,
         );
-        out.close_map();
+        rows.close_map();
     }
-    out.close_array();
-    out.key("shown");
-    out.uint(shown as u64);
-    out.key("omitted");
-    out.uint(omitted as u64);
-    out.key("disagreements");
-    out.open_map();
-    out.key("count");
-    out.uint(disagreed as u64);
-    out.key("named");
-    out.open_array();
-    for (at, why) in &named {
-        out.open_map();
-        out.key("at");
-        out.uint(*at as u64);
-        out.key("why");
-        out.text(why);
-        out.close_map();
-    }
+    rows.close_array();
     if let Some(r) = run.as_mut() {
         // Where this walk stopped, for the next one to start from: the first message of
         // each list it did not visit.
@@ -3219,11 +3623,49 @@ fn push_datagram_flow<W: DocOut>(
             },
         );
     }
-    out.close_array();
-    out.close_map();
-    push_ended_chains(&flow.frames, spaces, out);
-    write_unrowed_comments(&flow.flow, reread, || datagram_rowed_packets(flow), out);
-    out.close_map();
+    let counts = |w: &mut W| {
+        w.key("shown");
+        w.uint(shown as u64);
+        w.key("omitted");
+        w.uint(omitted as u64);
+        w.key("disagreements");
+        w.open_map();
+        w.key("count");
+        w.uint(disagreed as u64);
+        w.key("named");
+        w.open_array();
+        for (at, why) in &named {
+            w.open_map();
+            w.key("at");
+            w.uint(*at as u64);
+            w.key("why");
+            w.text(why);
+            w.close_map();
+        }
+        w.close_array();
+        w.close_map();
+    };
+    let spaces: &crate::agg::KeyexprSpaces = spaces;
+    let foot = |w: &mut W| {
+        push_ended_chains(&flow.frames, spaces, w);
+        write_unrowed_comments(&flow.flow, reread, || datagram_rowed_packets(flow), w);
+    };
+    match planned {
+        None => {
+            counts(out);
+            foot(out);
+            out.close_map();
+            None
+        }
+        Some(plan) => Some(push_planned(
+            plan,
+            out,
+            head,
+            &own_rows.finish(),
+            counts,
+            foot,
+        )),
+    }
 }
 
 /// Revision 63: the flow's `ended_chains`, every fragment chain of its list that
@@ -5965,7 +6407,7 @@ pub(crate) fn write_icmp_errors<W: DocOut>(errors: &crate::control::FlowErrors, 
 /// ```text
 /// "network":[{"direction":"a","packets":40,"ttl":{"min":64,"max":64},
 ///             "rst_ttl":null,"vlan_ids":[10],"interface_ids":[0],
-///             "ids_more":false,
+///             "vlan_ids_more":false,"interface_ids_more":false,
 ///             "ip_checksum":{"valid":40,"invalid":0,"absent":0},
 ///             "transport_checksum":{"valid":40,"invalid":0,"absent":0,
 ///                                   "partial":0},
@@ -5978,8 +6420,10 @@ pub(crate) fn write_icmp_errors<W: DocOut>(errors: &crate::control::FlowErrors, 
 /// TTL is not the peer's came from something between the two. Each is `null`
 /// with no such packet. `vlan_ids` are the outermost tags' VLAN ids and
 /// `interface_ids` the capture interfaces the packets were read off (the
-/// document's `capture_interfaces` names them), four of each at most, and
-/// `ids_more` is `true` when either list left an id out. The two checksum
+/// document's `capture_interfaces` names them), four of each at most.
+/// `vlan_ids_more` and `interface_ids_more` (revision 94) are `true` when
+/// their own list left an id out; a fifth VLAN does not move
+/// `interface_ids_more`. Their union, `ids_more`, was dropped at revision 96. The two checksum
 /// objects count each packet's verdict. `reassembled` counts the datagrams
 /// that arrived as IP fragments, `over_mtu` the packets whose IP header
 /// stated more than 1500 bytes, which a capture taken on the sending host
@@ -6018,8 +6462,11 @@ fn write_network<W: DocOut>(facts: &crate::ip_facts::FlowFacts, out: &mut W) {
             }
             out.close_array();
         }
-        out.key("ids_more");
-        out.bool(half.vlans.more || half.interfaces.more);
+        // Revision 94: each list's own; their union went at 96.
+        out.key("vlan_ids_more");
+        out.bool(half.vlans.more);
+        out.key("interface_ids_more");
+        out.bool(half.interfaces.more);
         out.key("ip_checksum");
         out.open_map();
         for (key, n) in ["valid", "invalid", "absent"].iter().zip(half.ip_checksum) {
@@ -6062,7 +6509,7 @@ fn write_network<W: DocOut>(facts: &crate::ip_facts::FlowFacts, out: &mut W) {
 ///                   "retransmits":{"timeout":0,"fast":0,"spurious":0,
 ///                                  "events":[]},
 ///                   "ack_gap_ns":{"samples":0,"median":null,"max":null},
-///                   "more":0,"folded_copies":0,
+///                   "more":0,"folded_copies":0,"copies_given_up":0,
 ///                   "send_bursts":{"bursts":[{"packet":5,"at_ns":...,
 ///                                             "idle_ns":300000000,
 ///                                             "flights":[{"segments":10,
@@ -6108,6 +6555,13 @@ fn write_network<W: DocOut>(facts: &crate::ip_facts::FlowFacts, out: &mut W) {
 /// retransmissions and SYNs it had and not one per interface. A segment read
 /// again off the same interface is a retransmission. Counted for the
 /// connection, as the other members are.
+///
+/// `copies_given_up` (revision 93) counts the segments the direction gave up
+/// remembering, to stay within its last 64 distinct ones, while a copy of them
+/// could still be read off another interface: one it was read off had seen
+/// the segment fewer times than another had. Such a copy read later counts as
+/// a transmission, so `folded_copies` may be short by as many and the
+/// retransmissions and retried SYNs long. Always 0 on one interface.
 fn write_tcp<W: DocOut>(facts: Option<&crate::tcp_facts::TcpFacts>, out: &mut W) {
     use crate::tcp_facts::Moment;
     out.key("tcp");
@@ -6235,6 +6689,9 @@ fn write_tcp<W: DocOut>(facts: Option<&crate::tcp_facts::TcpFacts>, out: &mut W)
         // Revision 92.
         out.key("folded_copies");
         out.uint(h.folded_copies);
+        // Revision 93.
+        out.key("copies_given_up");
+        out.uint(h.copies_given_up);
         out.key("send_bursts");
         out.open_map();
         out.key("bursts");
@@ -12998,6 +13455,9 @@ mod tests {
         // Revision 67 — `schema_hex`, which only a schema that is not UTF-8
         // brings.
         rendered.push(schema_document());
+        // Revision 97 — `head_unchanged`, which only a since-door that leaves
+        // out the heads its consumer holds brings.
+        rendered.extend(crate::heads_tests::pin_documents());
 
         let mut seen: Vec<&str> = Vec::new();
         for doc in &rendered {

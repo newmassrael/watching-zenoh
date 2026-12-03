@@ -109,7 +109,7 @@ async fn query_reply_round_trips_under_shared_namespace() {
             KEYEXPR,
             QueryableOptions::default(),
             |_view: &dyn QueryView, out: &mut dyn ReplyOut| {
-                out.reply(REPLY_PAYLOAD);
+                let _ = out.send(wz_session_core::query_sink::AnswerParts::put(REPLY_PAYLOAD));
             },
         )
         .expect("acceptor declares the answering queryable");

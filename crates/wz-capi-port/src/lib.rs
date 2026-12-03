@@ -521,6 +521,9 @@ pub type TickerId = u64;
 pub enum Tick {
     /// A job given as a plain function over one context, with no heap ([`Self::raw`]).
     Raw(RawTick),
+    /// A job of an owner's about one of its parts, named by a word, with no heap
+    /// ([`Self::of_owner_word`]).
+    Owned(OwnedTick),
     /// A Rust program's closure, shared ([`Self::shared`]), only with `shared-sinks`, as a
     /// subscriber's: a C library over the cooperative engine hands its jobs as plain functions
     /// alone, so its table's run and drop of a job carry no shared arm.
@@ -531,6 +534,14 @@ pub enum Tick {
 /// A Rust program's periodic job, as an engine that runs it in a task of its own shares it
 /// ([`Tick::into_shared`]).
 pub type SharedTickFn = dyn Fn() -> bool + Send + Sync;
+
+/// The parts of a job of an owner's about one of its parts ([`Tick::Owned`]).
+#[derive(Clone, Copy)]
+pub struct OwnedTick {
+    call: unsafe fn(owner: *mut core::ffi::c_void, word: u64) -> bool,
+    owner: *mut core::ffi::c_void,
+    word: u64,
+}
 
 /// The parts of a job given as a plain function ([`Tick::Raw`]).
 #[derive(Clone, Copy)]
@@ -589,10 +600,26 @@ impl Tick {
         })
     }
 
-    /// The owner a job was made for ([`Self::of_owner`]); none for any other job.
+    /// A job of `owner`'s about the part of it `word` names: `call` with `owner` and `word` each
+    /// time it is due, and nothing as it is let go of. An engine that holds a column at `owner`
+    /// holds the column's place for the job until it lets the job go, as for [`Self::of_owner`].
+    ///
+    /// # Safety
+    /// As [`Self::of_owner`]'s.
+    pub unsafe fn of_owner_word(
+        call: unsafe fn(owner: *mut core::ffi::c_void, word: u64) -> bool,
+        owner: *mut core::ffi::c_void,
+        word: u64,
+    ) -> Self {
+        Self::Owned(OwnedTick { call, owner, word })
+    }
+
+    /// The owner a job was made for ([`Self::of_owner`], [`Self::of_owner_word`]); none for any
+    /// other job.
     pub fn owner(&self) -> Option<*const core::ffi::c_void> {
         match self {
             Self::Raw(raw) if raw.owned => Some(raw.context.cast_const()),
+            Self::Owned(owned) => Some(owned.owner.cast_const()),
             _ => None,
         }
     }
@@ -609,6 +636,8 @@ impl Tick {
             // SAFETY: `Self::raw`'s contract: the call may be made from here, now, and the engine
             // makes one at a time.
             Self::Raw(raw) => unsafe { (raw.call)(raw.context) },
+            // SAFETY: `Self::of_owner_word`'s contract, as the raw form's.
+            Self::Owned(owned) => unsafe { (owned.call)(owned.owner, owned.word) },
             #[cfg(feature = "shared-sinks")]
             Self::Shared(call) => call(),
         }
@@ -3488,5 +3517,37 @@ mod tests {
         drop(second);
         assert_eq!(counted.drops.load(Ordering::SeqCst), 1);
         assert_eq!(counted.runs.load(Ordering::SeqCst), 1);
+    }
+
+    /// A word job's run: counts its runs into the context and goes on while the word is odd.
+    unsafe fn word_run(owner: *mut core::ffi::c_void, word: u64) -> bool {
+        // SAFETY: the owner is a `RawRuns` the test keeps past the job.
+        let runs = unsafe { &*owner.cast_const().cast::<RawRuns>() };
+        runs.runs.fetch_add(1, core::sync::atomic::Ordering::SeqCst);
+        word % 2 == 1
+    }
+
+    /// A job of an owner's about one of its parts names its owner as an owned job does and runs
+    /// with the word it was made with. Turned red by a word job read as no owner's (the engine
+    /// would then hold no column for it) or run with another word.
+    #[test]
+    fn a_word_job_names_its_owner_and_runs_with_its_word() {
+        use core::sync::atomic::Ordering;
+        let counted = RawRuns::default();
+        let owner = core::ptr::from_ref(&counted)
+            .cast_mut()
+            .cast::<core::ffi::c_void>();
+        for (word, goes_on) in [(3, true), (4, false)] {
+            // SAFETY: `counted` stands past the job, which reads it shared.
+            let tick = unsafe { Tick::of_owner_word(word_run, owner, word) };
+            assert_eq!(tick.owner(), Some(owner.cast_const()));
+            assert_eq!(tick.call(), goes_on, "word {word}");
+        }
+        assert_eq!(counted.runs.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            counted.drops.load(Ordering::SeqCst),
+            0,
+            "nothing to let go of"
+        );
     }
 }

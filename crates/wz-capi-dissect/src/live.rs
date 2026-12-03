@@ -291,6 +291,11 @@ struct Mark {
     /// a drain into a small buffer leaves `drained` behind while the rows of
     /// those messages are already being issued by the field document.
     numbered: u64,
+    /// Which instance of its flow the list belongs to
+    /// ([`wz_capture::Dissection::list_birth`]): a flow dropped and opened again
+    /// under the same key between two walks is another list even when its
+    /// counter has caught up with the one it replaced.
+    born: Option<u64>,
     /// The sequence numbers given to the messages still held, as runs. See
     /// [`SeqRun`].
     runs: VecDeque<SeqRun>,
@@ -351,8 +356,8 @@ fn window_through(issued: u64, after_seq: u64, max_rows: u64) -> u64 {
 }
 
 /// A since-door of the field writer in one encoding
-/// ([`wz_capture::fields_json::fields_json_since_judged`] or
-/// [`wz_capture::fields_json::fields_cbor_since_judged`]): what a
+/// ([`wz_capture::fields_json::fields_json_since_with_heads`] or
+/// [`wz_capture::fields_json::fields_cbor_since_with_heads`]): what a
 /// since-document door of the handle hands its walk to.
 type SinceWriter<D> = fn(
     &wz_capture::Dissection,
@@ -364,6 +369,7 @@ type SinceWriter<D> = fn(
     wz_capture::fields_json::Since,
     &mut wz_capture::fields_json::FieldsMemory,
     Option<&wz_capture::Progress<'_>>,
+    wz_capture::fields_json::Heads,
 ) -> Option<D>;
 
 /// What a [`LiveDissection`] holds on the heap that follows its row count, by
@@ -529,6 +535,9 @@ pub struct LiveDissection {
     /// The row-facts document the last call wrote and nobody has taken yet: the
     /// answer of one call, held only until [`Self::take_row_facts`] copies it out.
     facts_held: Vec<u8>,
+    /// The rows [`Self::session_table_since`] has written, by what names each,
+    /// and the rows that went: what lets it write only the rows that moved.
+    session_memory: wz_capture::session_table_json::SessionTableMemory,
     /// The payloads [`Self::field_values_since`] holds for the selector it was
     /// last asked under, past the cursor it was last asked at.
     values_memory: wz_capture::field_values::ValuesMemory,
@@ -877,6 +886,7 @@ impl LiveDissection {
                 wz_capture::fields_json::Trees::Left,
             ),
             facts_held: Vec::new(),
+            session_memory: wz_capture::session_table_json::SessionTableMemory::new(),
             values_memory: wz_capture::field_values::ValuesMemory::new(),
             e2e_memory: wz_capture::E2eMemory::new(),
             progress: None,
@@ -1014,8 +1024,19 @@ impl LiveDissection {
             present.insert(key);
 
             let produced = list.produced();
-            let mark = marks.entry(key).or_insert_with(|| fresh_mark(next_id));
-            let first_held = advance(mark, produced, list.len() as u64, next_id, next_seq, lost);
+            let born = dissection.list_birth(&flow, origin);
+            let mark = marks
+                .entry(key)
+                .or_insert_with(|| fresh_mark(next_id, born));
+            let first_held = advance(
+                mark,
+                produced,
+                list.len() as u64,
+                born,
+                next_id,
+                next_seq,
+                lost,
+            );
 
             let list_id = mark.list_id;
             let flow_id = *flow_ids
@@ -1067,10 +1088,19 @@ impl LiveDissection {
                 continue;
             }
             scouting_present.insert(flow.flow);
+            let born = dissection.list_birth(&flow.flow, MessageListOrigin::Datagram);
             let mark = scouting_marks
                 .entry(flow.flow)
-                .or_insert_with(|| fresh_mark(next_id));
-            let first_held = advance(mark, produced, list.len() as u64, next_id, next_seq, lost);
+                .or_insert_with(|| fresh_mark(next_id, born));
+            let first_held = advance(
+                mark,
+                produced,
+                list.len() as u64,
+                born,
+                next_id,
+                next_seq,
+                lost,
+            );
             let list_id = mark.list_id;
             // The datagram table's flow id: a scouting list is one more list
             // of the same UDP conversation, as the QUIC lists are.
@@ -1487,6 +1517,23 @@ impl LiveDissection {
         wz_capture::session_table_json::session_table_json(&self.dissection)
     }
 
+    /// THE ROWS OF THE SESSION TABLE THAT MOVED AFTER `after_seq`:
+    /// [`wz_capture::session_table_json::session_table_since_json`] over the
+    /// handle's dissection, from the memory the handle keeps for it. Each row is
+    /// the one [`Self::session_table`] writes, behind its `row_id` and
+    /// `change_seq`; `window.through_seq` is the cursor to ask from next, and
+    /// `gone` the rows that left the table after the cursor. At a cursor of 0
+    /// it writes every row [`Self::session_table`] does, in its order.
+    ///
+    /// `&mut`, unlike the full door: the memory moves with every call.
+    pub fn session_table_since(&mut self, after_seq: u64) -> String {
+        wz_capture::session_table_json::session_table_since_json(
+            &self.dissection,
+            &mut self.session_memory,
+            after_seq,
+        )
+    }
+
     /// WHAT THIS HANDLE HAS LOST OR DOUBTED: the summary's `health` object and
     /// the count of flows its stream counters are over.
     ///
@@ -1645,7 +1692,8 @@ impl LiveDissection {
     ) -> Option<String> {
         self.since_window(
             wz_capture::fields_json::Trees::Written,
-            wz_capture::fields_json::fields_json_since_judged,
+            wz_capture::fields_json::fields_json_since_with_heads,
+            wz_capture::fields_json::Heads::Every,
             capture,
             map,
             declarations_text,
@@ -1691,10 +1739,43 @@ impl LiveDissection {
         after_seq: u64,
         max_rows: u64,
     ) -> Option<usize> {
+        self.row_facts_since_heads(
+            capture,
+            map,
+            declarations_text,
+            after_seq,
+            max_rows,
+            wz_capture::fields_json::Heads::Every,
+        )
+    }
+
+    /// [`Self::row_facts_since`], writing the flow heads `heads` says
+    /// ([`wz_capture::fields_json::Heads`]). Under `Heads::Every` it is that
+    /// door's document, byte for byte; under `Heads::Changed` a flow whose head
+    /// reads as the one this door last wrote for its `list_id` is written as
+    /// that `list_id`, `"head_unchanged":true`, its rows and their counts.
+    ///
+    /// The heads held are the ones the consumer was GIVEN: a document left in
+    /// the handle and never taken was not, so the next call writes every head.
+    /// A stopped call, another declaration text, a cursor below the last
+    /// document's ceiling and a move to the next container let them go too.
+    pub fn row_facts_since_heads(
+        &mut self,
+        capture: &[u8],
+        map: Option<&wz_capture::payload::formats::FormatMap<'_>>,
+        declarations_text: &str,
+        after_seq: u64,
+        max_rows: u64,
+        heads: wz_capture::fields_json::Heads,
+    ) -> Option<usize> {
+        if !self.facts_held.is_empty() {
+            self.facts_memory.forget_heads();
+        }
         self.facts_held = Vec::new();
         self.facts_held = self.since_window(
             wz_capture::fields_json::Trees::Left,
-            wz_capture::fields_json::fields_cbor_since_judged,
+            wz_capture::fields_json::fields_cbor_since_with_heads,
+            heads,
             capture,
             map,
             declarations_text,
@@ -1702,6 +1783,17 @@ impl LiveDissection {
             max_rows,
         )?;
         Some(self.facts_held.len())
+    }
+
+    /// Let go of the row-facts document the handle holds, for a call that failed
+    /// before it wrote one: a door's error leaves the handle holding none. A
+    /// document dropped untaken was never given to the consumer, so the heads it
+    /// carried are forgotten as well, as the next call would have.
+    pub fn discard_row_facts(&mut self) {
+        if !self.facts_held.is_empty() {
+            self.facts_memory.forget_heads();
+        }
+        self.facts_held = Vec::new();
     }
 
     /// The row-facts document [`Self::row_facts_since`] left in the handle, if
@@ -1720,14 +1812,15 @@ impl LiveDissection {
 
     /// The since-document of `trees`' shape for the numbers after `after_seq`, at
     /// most `max_rows` of them, from the memory that shape keeps, in the
-    /// encoding `write` writes.
-    // Eight: the window's seven and the encoding, which is the door's own
-    // choice and not part of the window it asks for.
+    /// encoding `write` writes, with the flow heads `heads` says.
+    // Nine: the window's seven, the encoding and the heads, which are the
+    // door's own choices and not part of the window it asks for.
     #[allow(clippy::too_many_arguments)]
     fn since_window<D>(
         &mut self,
         trees: wz_capture::fields_json::Trees,
         write: SinceWriter<D>,
+        heads: wz_capture::fields_json::Heads,
         capture: &[u8],
         map: Option<&wz_capture::payload::formats::FormatMap<'_>>,
         declarations_text: &str,
@@ -1772,6 +1865,7 @@ impl LiveDissection {
             },
             memory,
             progress.as_ref(),
+            heads,
         )
     }
 
@@ -2306,7 +2400,7 @@ impl wz_capture::fields_json::RowCoordinates for HandleIds {
 
 /// A watermark for a list this handle has not tracked before, on the shared
 /// id counter.
-fn fresh_mark(next_id: &mut u64) -> Mark {
+fn fresh_mark(next_id: &mut u64, born: Option<u64>) -> Mark {
     let id = *next_id;
     *next_id += 1;
     Mark {
@@ -2314,6 +2408,7 @@ fn fresh_mark(next_id: &mut u64) -> Mark {
         seen: 0,
         list_id: id,
         numbered: 0,
+        born,
         runs: VecDeque::new(),
     }
 }
@@ -2381,6 +2476,7 @@ fn advance(
     mark: &mut Mark,
     produced: u64,
     held: u64,
+    born: Option<u64>,
     next_id: &mut u64,
     next_seq: &mut u64,
     lost: &mut u64,
@@ -2391,14 +2487,16 @@ fn advance(
     // A `produced` that went BACKWARDS is not this list any more: the flow was
     // evicted and another opened under the same key, so the successor's
     // counter starts again. What the predecessor still owed is owed by nobody
-    // now.
+    // now. A successor whose counter had already passed the predecessor's by
+    // the time this walk came is told by its birth instead.
     //
     // The COORDINATE SPACE restarts with it, so the successor gets a fresh
     // `list_id`. Inheriting the predecessor's would tell a consumer that byte 0
     // of a new stream is comparable with byte 0 of one that has gone, which is
     // the merge this field exists to stop.
-    if produced < mark.seen {
+    if produced < mark.seen || born != mark.born {
         *lost += mark.seen - mark.drained;
+        mark.born = born;
         mark.drained = 0;
         mark.seen = 0;
         mark.list_id = *next_id;
@@ -2469,7 +2567,7 @@ mod numbering_tests {
     use super::*;
 
     fn a_mark() -> Mark {
-        fresh_mark(&mut 0)
+        fresh_mark(&mut 0, None)
     }
 
     fn runs_of(mark: &Mark) -> Vec<SeqRun> {
@@ -2585,18 +2683,83 @@ mod numbering_tests {
         assert_eq!(next, 3);
     }
 
+    /// A list replaced under the same key whose counter had already passed its
+    /// predecessor's when the walk came is told by its birth: a new id, its
+    /// messages new rows, and what the predecessor still owed counted lost. The
+    /// same birth at the next walk is the same list.
+    #[test]
+    fn a_replaced_list_is_told_by_its_birth_when_its_counter_caught_up() {
+        let (mut next_id, mut next_seq, mut lost) = (0, 1, 0);
+        let mut mark = fresh_mark(&mut next_id, Some(1));
+        advance(
+            &mut mark,
+            2,
+            2,
+            Some(1),
+            &mut next_id,
+            &mut next_seq,
+            &mut lost,
+        );
+        mark.drained = 1;
+        let first_id = mark.list_id;
+        advance(
+            &mut mark,
+            3,
+            3,
+            Some(7),
+            &mut next_id,
+            &mut next_seq,
+            &mut lost,
+        );
+        assert_ne!(mark.list_id, first_id, "another instance is another list");
+        assert_eq!(lost, 1, "the predecessor still owed one record");
+        assert_eq!(
+            numbers(&mark, 0..3),
+            vec![Some(3), Some(4), Some(5)],
+            "every message of the successor is a new row"
+        );
+        let second_id = mark.list_id;
+        advance(
+            &mut mark,
+            4,
+            4,
+            Some(7),
+            &mut next_id,
+            &mut next_seq,
+            &mut lost,
+        );
+        assert_eq!(mark.list_id, second_id, "the same instance keeps its id");
+        assert_eq!(lost, 1);
+    }
+
     /// A list replaced under the same key restarts its produced counter, and its
     /// messages are new rows. The numbers already issued are not reused.
     #[test]
     fn a_replaced_list_is_numbered_afresh_and_no_number_is_reused() {
         let (mut next_id, mut next_seq, mut lost) = (0, 1, 0);
-        let mut mark = fresh_mark(&mut next_id);
-        advance(&mut mark, 5, 5, &mut next_id, &mut next_seq, &mut lost);
+        let mut mark = fresh_mark(&mut next_id, None);
+        advance(
+            &mut mark,
+            5,
+            5,
+            None,
+            &mut next_id,
+            &mut next_seq,
+            &mut lost,
+        );
         let first_id = mark.list_id;
         assert_eq!(numbers(&mark, 0..5), (1..=5).map(Some).collect::<Vec<_>>());
 
         // The counter went BACKWARDS: another list opened under the same key.
-        advance(&mut mark, 2, 2, &mut next_id, &mut next_seq, &mut lost);
+        advance(
+            &mut mark,
+            2,
+            2,
+            None,
+            &mut next_id,
+            &mut next_seq,
+            &mut lost,
+        );
         assert_ne!(mark.list_id, first_id, "a new coordinate space");
         assert_eq!(
             numbers(&mark, 0..2),

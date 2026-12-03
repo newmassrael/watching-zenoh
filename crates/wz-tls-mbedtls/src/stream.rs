@@ -103,7 +103,7 @@ impl Sealing {
 /// thread, where a call made inside another is a re-entrant use, refused.
 struct SessionCell<T> {
     #[cfg(feature = "host-lock")]
-    lock: wz_runtime_coop::cs::HostMutex<T>,
+    lock: wz_host_sync::in_place::Mutex<T>,
     #[cfg(not(feature = "host-lock"))]
     cell: RefCell<T>,
 }
@@ -112,7 +112,7 @@ impl<T> SessionCell<T> {
     fn new(state: T) -> Self {
         Self {
             #[cfg(feature = "host-lock")]
-            lock: wz_runtime_coop::cs::HostMutex::new(state),
+            lock: wz_host_sync::in_place::Mutex::new(state),
             #[cfg(not(feature = "host-lock"))]
             cell: RefCell::new(state),
         }
@@ -122,7 +122,9 @@ impl<T> SessionCell<T> {
     fn with<U>(&self, f: impl FnOnce(&mut T) -> U) -> Result<U, TlsError> {
         #[cfg(feature = "host-lock")]
         {
-            Ok(self.lock.with(f))
+            // A call that panicked leaves the state as the C side left it, so the lock is taken as
+            // the panic left it.
+            Ok(f(&mut self.lock.lock()))
         }
         #[cfg(not(feature = "host-lock"))]
         {
@@ -345,21 +347,6 @@ impl<S: StreamSocket + 'static> StreamSocket for TlsStream<S> {
         }
     }
 
-    type Link<
-        B: wz_runtime_coop::link_storage::RxStore + 'static,
-        X: wz_runtime_coop::link_storage::TxStore + 'static,
-        W: wz_runtime_coop::session_drive::InputWaiter,
-    >
-        = wz_runtime_coop::stream_link::StreamDriver<
-        Self,
-        B,
-        X,
-        wz_runtime_coop::stream_link::LengthPrefix,
-        W,
-    >
-    where
-        Self: 'static;
-
     // The channel takes what the stream below takes: over one that writes without waiting, a
     // record it has no room for waits in the out-ring and in the session, and the write answers
     // what reached the stream below before it.
@@ -518,7 +505,7 @@ pub struct ChainTrust {
     pub mutual: bool,
     /// Whether a dialer checks the server's name. The name a stream dial has is the address it
     /// connects to, so the certificate must cover that address as an IP address (a SAN), as zenoh
-    /// does for a locator that is an address; pico leaves the check off by default.
+    /// does for a locator that is an address; pico checks it unless its key turns it off.
     pub verify_name: bool,
 }
 
@@ -1296,21 +1283,6 @@ mod over_memory {
 
     impl StreamSocket for End {
         type Error = Stalled;
-
-        type Link<
-            B: wz_runtime_coop::link_storage::RxStore + 'static,
-            X: wz_runtime_coop::link_storage::TxStore + 'static,
-            W: wz_runtime_coop::session_drive::InputWaiter,
-        >
-            = wz_runtime_coop::stream_link::StreamDriver<
-            Self,
-            B,
-            X,
-            wz_runtime_coop::stream_link::LengthPrefix,
-            W,
-        >
-        where
-            Self: 'static;
 
         const WRITES_NOW: bool = true;
 

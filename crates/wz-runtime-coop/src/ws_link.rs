@@ -23,7 +23,8 @@ use wz_session_core::ws_link::{
     MAX_HEAD_LEN, OP_BINARY, OP_CLOSE, OP_CONTINUATION, OP_PING, OP_PONG,
 };
 
-use crate::stream_link::{Front, StreamEnds, StreamFraming, StreamSocket};
+use crate::erased_socket::SocketFault;
+use crate::stream_link::{Front, StreamEnds};
 
 /// What a stack's `ws/` links draw on besides their connections, on either profile: the clock an
 /// opening handshake is timed on and the entropy of a client's key and mask keys. A value the
@@ -192,11 +193,12 @@ fn partial(held: &[u8], capacity: usize) -> Front {
     }
 }
 
-impl StreamFraming for WsFraming {
-    const HEADROOM: usize = WS_HEADROOM;
-    const LENGTH_PREFIXED: bool = false;
+// What the link's framing (`crate::stream_link::StreamFraming::Ws`) asks of a WebSocket's.
+impl WsFraming {
+    /// The room in front of a batch.
+    pub(crate) const HEADROOM: usize = WS_HEADROOM;
 
-    fn front(&self, held: &mut [u8], capacity: usize, consume: bool) -> Front {
+    pub(crate) fn front(&self, held: &mut [u8], capacity: usize, consume: bool) -> Front {
         if let Some(kept) = self.kept.get() {
             return kept;
         }
@@ -283,13 +285,13 @@ impl StreamFraming for WsFraming {
         front
     }
 
-    fn passed(&self) {
+    pub(crate) fn passed(&self) {
         self.kept.set(None);
     }
 
     // The batch is one BINARY message: its head in front of it and, from a client, its bytes
     // masked where they lie. The head is checked against the room before a byte is masked.
-    fn seal(&self, bytes: &mut [u8], start: usize) -> Option<usize> {
+    pub(crate) fn seal(&self, bytes: &mut [u8], start: usize) -> Option<usize> {
         if start > bytes.len() {
             return None;
         }
@@ -309,7 +311,7 @@ impl StreamFraming for WsFraming {
     }
 
     // A WebSocket's ends are those of the TCP connection it runs over, under its own scheme.
-    fn link_ends(ends: StreamEnds<'_>) -> LinkEnds<'_> {
+    pub(crate) fn link_ends(ends: StreamEnds<'_>) -> LinkEnds<'_> {
         match ends.ip() {
             Some((local, peer)) => LinkEnds::ip(LinkKind::Ws, local, peer),
             None => ends.link_ends(),
@@ -317,7 +319,7 @@ impl StreamFraming for WsFraming {
     }
 
     #[cfg(feature = "alloc")]
-    fn subject(_ends: StreamEnds<'_>) -> &'static wz_session_core::link::LinkSubject {
+    pub(crate) fn subject() -> &'static wz_session_core::link::LinkSubject {
         use wz_session_core::link::LinkSubject;
         static WS: LinkSubject = LinkSubject {
             kind: Some(LinkKind::Ws),
@@ -326,27 +328,30 @@ impl StreamFraming for WsFraming {
         &WS
     }
 
-    fn mtu(slot_len: usize) -> usize {
+    pub(crate) fn mtu(slot_len: usize) -> usize {
         slot_len.saturating_sub(WS_HEADROOM).min(WS_MTU)
     }
 
-    fn rx_capacity(rx_len: usize) -> usize {
+    pub(crate) fn rx_capacity(rx_len: usize) -> usize {
         rx_len.saturating_sub(MAX_HEAD_LEN)
     }
 
-    fn owes_control(&self) -> bool {
+    pub(crate) fn owes_control(&self) -> bool {
         let control = self.control.borrow();
         control.from < control.len
     }
 
-    fn write_control<S: StreamSocket>(&self, socket: &S) -> Result<bool, S::Error> {
+    pub(crate) fn write_control(
+        &self,
+        write: &mut dyn FnMut(&[u8]) -> Result<usize, SocketFault>,
+    ) -> Result<bool, SocketFault> {
         let mut control = self.control.borrow_mut();
         while control.from < control.len {
             let rest = control
                 .bytes
                 .get(control.from..control.len)
                 .unwrap_or_default();
-            let taken = socket.write(rest)?;
+            let taken = write(rest)?;
             if taken == 0 {
                 return Ok(false);
             }
@@ -359,7 +364,7 @@ impl StreamFraming for WsFraming {
 
     // zenoh's link closes the WebSocket with a Close frame before the connection ends
     // (`io/zenoh-links/zenoh-link-ws/src/unicast.rs` @ `guard.close().await`).
-    fn closing(&self) {
+    pub(crate) fn closing(&self) {
         self.answer(OP_CLOSE, &CLOSE_NORMAL.to_be_bytes());
     }
 }

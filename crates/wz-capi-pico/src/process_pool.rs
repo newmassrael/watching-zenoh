@@ -3001,34 +3001,93 @@ mod tests {
         assert_eq!(pools.held(), 0);
     }
 
-    /// The limits a session opens under are read where they bound an entity.
+    /// The bound an entity takes of `value`, the limit a session opens under, where `build` is
+    /// the build's value of it: the build's value for a limit left open, the limit for one closed
+    /// at or under the build's value, and none for one over it or a build that states no bound.
+    fn bound_within(value: Quota, build: usize) -> Option<usize> {
+        let build = Quota::at_most(build).most();
+        match (value.most(), build) {
+            (_, None) => None,
+            (None, Some(build)) => Some(build),
+            (Some(value), Some(build)) => (value <= build).then_some(value),
+        }
+    }
+
+    /// The limits a session opens under are read where they bound an entity, each within the
+    /// build's value of it: an open limit takes the build's value, a closed one itself, and one
+    /// over the build's value none. Turned red by a bound read off the limit alone, which leaves an
+    /// open limit unbounded, or by one that takes the build's value over a closed limit.
     #[test]
     fn the_bounds_are_the_limits_of_the_session() {
+        assert_eq!(
+            each::<16>(Quota::UNBOUNDED),
+            Some(16),
+            "open: the build's value"
+        );
+        assert_eq!(each::<16>(Quota::at_most(3)), Some(3), "closed: the limit");
+        assert_eq!(
+            each::<16>(Quota::at_most(16)),
+            Some(16),
+            "closed at the build's value"
+        );
+        assert_eq!(
+            each::<16>(Quota::at_most(17)),
+            None,
+            "over the build's value"
+        );
+
         let limits = session_limits();
         let bounds = Bounds::of(&limits);
-        assert_eq!(bounds.queriers, limits.max_queriers().most());
-        assert_eq!(bounds.keyexprs, limits.max_declared_keyexprs().most());
-        assert_eq!(bounds.gets, limits.max_pending_queries().most());
+        assert_eq!(
+            bounds.queriers,
+            bound_within(limits.max_queriers(), caps::MAX_QUERIERS)
+        );
+        assert_eq!(
+            bounds.keyexprs,
+            bound_within(limits.max_declared_keyexprs(), caps::MAX_DECLARED_KEYEXPRS)
+        );
+        assert_eq!(
+            bounds.gets,
+            bound_within(limits.max_pending_queries(), caps::MAX_PENDING_QUERIES)
+        );
         assert_eq!(
             bounds.liveliness_gets,
-            limits.max_pending_liveliness_gets().most()
+            bound_within(
+                limits.max_pending_liveliness_gets(),
+                caps::MAX_PENDING_LIVELINESS_GETS
+            )
         );
-        assert_eq!(bounds.decl_watches, limits.max_decl_watches().most());
+        assert_eq!(
+            bounds.decl_watches,
+            bound_within(limits.max_decl_watches(), caps::MAX_DECL_WATCHES)
+        );
         assert_eq!(
             bounds.transport_events_listeners,
-            limits.max_transport_events_listeners().most()
+            bound_within(
+                limits.max_transport_events_listeners(),
+                caps::MAX_TRANSPORT_EVENTS_LISTENERS
+            )
         );
         assert_eq!(
             bounds.advanced_publishers,
-            limits.max_advanced_publishers().most()
+            bound_within(
+                limits.max_advanced_publishers(),
+                caps::MAX_ADVANCED_PUBLISHERS
+            )
         );
         assert_eq!(
             bounds.advanced_subscribers,
-            limits.max_advanced_subscribers().most()
+            bound_within(
+                limits.max_advanced_subscribers(),
+                caps::MAX_ADVANCED_SUBSCRIBERS
+            )
         );
         assert_eq!(
             bounds.link_events_listeners,
-            limits.max_link_events_listeners().most()
+            bound_within(
+                limits.max_link_events_listeners(),
+                caps::MAX_LINK_EVENTS_LISTENERS
+            )
         );
     }
 

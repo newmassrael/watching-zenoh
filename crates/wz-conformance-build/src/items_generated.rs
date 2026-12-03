@@ -39,6 +39,8 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("advanced-node-clock", &["core", "pico"]),
     ("advanced-time-grammar", &["core", "pico"]),
     ("advanced-miss-self-retract", &["core", "pico"]),
+    ("advanced-number-after-time", &["core", "pico"]),
+    ("advanced-periodic-at-declare", &["core", "pico", "c"]),
     ("scout-group-socket", &["core", "pico"]),
     ("scout-rx-verdicts", &["core", "pico"]),
     ("clock-source", &["core", "pico", "c"]),
@@ -132,6 +134,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("multicast-locator-keys", &["core", "pico"]),
     ("query-replies-with-final", &["core", "pico"]),
     ("multicast-send-hold", &["core", "pico"]),
+    ("multicast-beside-unicast", &["core", "pico"]),
     ("udp-listen", &["core", "pico"]),
     ("link-admission", &["core", "pico"]),
     ("accept-cookie", &["core", "pico"]),
@@ -140,6 +143,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("ext-body-rules", &["core", "pico"]),
     ("outbound-key-canon", &["core", "pico"]),
     ("scouting-ext-read-past", &["core", "pico"]),
+    ("declaration-refusal-excludes", &["core", "pico"]),
 ];
 
 /// Each layout switch that is not a capability (`wz_config.arm_switches`) and the ABIs whose

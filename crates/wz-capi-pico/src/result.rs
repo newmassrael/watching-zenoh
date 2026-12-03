@@ -165,6 +165,12 @@ pub const Z_ERR_CONFIG_INVALID_VALUE: ZResult = -89;
 /// a new key past the config's rows or a value past its text.
 pub const Z_ERR_CONFIG_FAILED_INSERT: ZResult = -95;
 
+/// A periodic job the declaration needs was not started. Matches pico `_Z_ERR_FAILED_TO_SPAWN_TASK`
+/// (`vendor/zenoh-pico/include/zenoh-pico/utils/result.h` @ `_Z_ERR_FAILED_TO_SPAWN_TASK = -121,`),
+/// which an advanced publisher whose heartbeat's task is refused answers
+/// (`vendor/zenoh-pico/src/api/advanced_publisher.c` @ `return _Z_ERR_FAILED_TO_SPAWN_TASK;`).
+pub const Z_ERR_FAILED_TO_SPAWN_TASK: ZResult = -121;
+
 /// The entity a call acts on is no longer declared: its declaration was retracted, or its
 /// session let it go. Matches pico `_Z_ERR_ENTITY_UNKNOWN`
 /// (`vendor/zenoh-pico/include/zenoh-pico/utils/result.h` @ `_Z_ERR_ENTITY_UNKNOWN = -110,`),

@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: 29974b7c8bdf760c4b9e7152ddb7232be7079ebd65b32a3007ee62cade89bd87
+// source-hash: 8b85e876bebeceb8ca562568fa84caed2657a7d4637f3695adf02d19aa3c5b4f
 // source: clock_quality.scxml
 
 
@@ -1337,8 +1337,6 @@ compile_error!("feature `session-extshm` requires `transport-shm`, which this bu
 compile_error!("feature `session-matching` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "session-matching", not(feature = "keyexpr-includes")))]
 compile_error!("feature `session-matching` requires `keyexpr-includes`, which this build leaves out (feature model `wz-session-core`)");
-#[cfg(all(feature = "session-multicast", not(feature = "interest-answer")))]
-compile_error!("feature `session-multicast` requires `interest-answer`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "session-multicast", not(feature = "rx-control")))]
 compile_error!("feature `session-multicast` requires `rx-control`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "session-multicast", not(feature = "rx-push")))]

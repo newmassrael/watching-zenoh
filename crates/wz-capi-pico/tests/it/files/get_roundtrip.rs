@@ -123,7 +123,7 @@ unsafe extern "C" fn on_reply(reply: *mut z_loaned_reply_t, ctx: *mut c_void) {
         return;
     }
     if z_sample_kind(sample) != Z_SAMPLE_KIND_PUT {
-        fail("z_sample_kind must report PUT for a reply_keyed answer");
+        fail("z_sample_kind must report PUT for a keyed answer");
         return;
     }
     let payload: *const z_loaned_bytes_t = z_sample_payload(sample);
@@ -388,7 +388,11 @@ fn native_peer(endpoint: String, behaviour: PeerBehaviour, ready_tx: mpsc::Sende
                 KEYEXPR.to_owned(),
                 QueryableOptions::new().with_complete(true),
                 move |view: &dyn QueryView, out: &mut dyn ReplyOut| {
-                    out.reply_keyed(view.keyexpr(), &reply_bytes).unwrap();
+                    out.send(wz_capi_core::runtime::query_sink::AnswerParts::keyed(
+                        view.keyexpr(),
+                        &reply_bytes,
+                    ))
+                    .unwrap();
                 },
             )
             .expect("declare the native queryable");

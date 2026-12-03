@@ -489,6 +489,11 @@ pub mod query_sink;
 // land in the apply sub-round.
 pub mod reply_sink;
 
+// A reply and a query as one record each, read by field (docs/design/s11-value-records.md). Under
+// the session machinery, where the parts' types live, as `sink::SampleRef`.
+#[cfg(feature = "storage-profile")]
+pub mod value_records;
+
 // R311gb-3d — declare-event delivery seam (`DeclView` accessor contract
 // + `DeclSink` / `UndeclSink` DIP traits + the `alloc`-only
 // `BoxedDeclSink` / `BoxedUndeclSink` closure adapters). The
@@ -669,8 +674,8 @@ pub mod action_trace;
 
 // R311ep — scouting script-action dispatch trace counters (`ScoutTrace`,
 // four `u32` counters). Pure no_std + no_alloc; unconditional. The
-// scouting-side sibling of `action_trace`; the live
-// `R::Mutex<ScoutTrace>` slot stays in `wz-runtime-tokio::scouting_glue`.
+// scouting-side sibling of `action_trace`; the live counts are the
+// scouting window's (`scouting_host::window`).
 pub mod scout_trace;
 
 // R311ep — per-deploy active-scouting parameters (`ScoutParams`:
@@ -720,6 +725,9 @@ pub mod locator;
 // The part of the locator grammar that needs no heap: the span split every leaf shares and the
 // serial leaf, read and written, for the heap profile's leaf above and an engine without a heap.
 pub mod locator_grammar;
+// An endpoint's text read once into views of it and the tag of its scheme, for every reader of an
+// endpoint.
+pub mod endpoint;
 // The endpoint a session joins a multicast group by, read once into fields of fixed size, for
 // every engine that opens group sockets.
 pub mod group_locator;

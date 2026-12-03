@@ -309,8 +309,11 @@ fn a_get_by_a_shared_id_and_the_rest_is_answered_where_the_dictionary_is_held() 
                               out: &mut dyn ReplyOut,
                               _holder: &dyn QueryHolder| {
                             into.lock().unwrap().push(query.keyexpr().to_owned());
-                            out.reply_keyed(query.keyexpr(), b"answer")
-                                .expect("a reply on the query's own key");
+                            out.send(wz_session_core::query_sink::AnswerParts::keyed(
+                                query.keyexpr(),
+                                b"answer",
+                            ))
+                            .expect("a reply on the query's own key");
                         },
                     ),
                 },
@@ -378,8 +381,8 @@ mod shared_get_allocations {
     /// (`wz_session_core::on_use::HeapKey`, the reply registry's `keys`), so there the get takes
     /// that one allocation and no other: the rest copied would be a second.
     ///
-    /// Turned red by a key on the link that copies the rest (`WireKey::aliased` over `String::from`
-    /// in `wz_capi_port::wire_on_link`).
+    /// Turned red by a key on the link that copies the rest (a `String` made of the choice's rest in
+    /// the engine's `get_names_on_link`).
     #[test]
     fn a_get_by_a_shared_id_and_the_rest_allocates_nothing() {
         each_seed(|seed| {
@@ -692,8 +695,11 @@ fn reply_key_under(
                     move |query: &dyn QueryView,
                           out: &mut dyn ReplyOut,
                           _holder: &dyn QueryHolder| {
-                        out.reply_keyed(query.keyexpr(), b"answer")
-                            .expect("a reply on the query's own key");
+                        out.send(wz_session_core::query_sink::AnswerParts::keyed(
+                            query.keyexpr(),
+                            b"answer",
+                        ))
+                        .expect("a reply on the query's own key");
                     },
                 ),
             },

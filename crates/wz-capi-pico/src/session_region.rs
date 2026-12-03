@@ -71,6 +71,21 @@ const _: () = assert!(
     "the record lies in the head"
 );
 
+/// Whether every byte of the head at `base` is zero, read a word at a time through atomics, as
+/// the record's own words are read, so a record another open is writing is never read torn.
+///
+/// # Safety
+/// `base` is aligned to [`ZEXT_SESSION_REGION_ALIGN`] and starts at least
+/// [`ZEXT_SESSION_REGION_HEAD_BYTES`] readable bytes.
+unsafe fn head_is_zero(base: *const c_void) -> bool {
+    const WORDS: usize = ZEXT_SESSION_REGION_HEAD_BYTES / size_of::<usize>();
+    let words = base.cast::<AtomicUsize>();
+    (0..WORDS).all(|at| {
+        // SAFETY: the caller's: word `at` lies in the head, aligned for a word.
+        unsafe { &*words.add(at) }.load(Ordering::Acquire) == 0
+    })
+}
+
 /// Why a region is not one the library may use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NotARegion {
@@ -92,8 +107,10 @@ impl NotARegion {
 }
 
 impl RegionHead {
-    /// The record at `base`, which holds one of the library's; a head of zero bytes is taken as
-    /// a free record when `adopt`, and as none otherwise.
+    /// The record at `base`, which holds one of the library's; a head whose every byte is zero is
+    /// taken as a free record when `adopt`, and as none otherwise. A head of the program's whose
+    /// mark word alone is zero is not adopted: the record's other words would be the program's
+    /// bytes read as what an open asked and what an arena holds.
     ///
     /// # Safety
     /// `base` is null or the start of a region of at least [`ZEXT_SESSION_REGION_HEAD_BYTES`]
@@ -108,7 +125,8 @@ impl RegionHead {
         }
         // SAFETY: the caller's: the head is the library's, aligned as the record is.
         let head = unsafe { &*base.cast::<Self>() };
-        if adopt {
+        // SAFETY: as above, the head's bytes are readable and aligned for a word.
+        if adopt && unsafe { head_is_zero(base) } {
             // A head that is still zero is taken as a free record; a record is left as it is.
             let _ = head
                 .tag
@@ -418,6 +436,54 @@ mod tests {
                     zext_config_set_session_region(config, base, len),
                     Z_OK,
                     "a second call over the record replaces the first"
+                );
+            }
+            crate::z_config_drop(crate::z_config_move(&mut cfg));
+        }
+    }
+
+    /// A head whose mark word is zero and whose other bytes are not is the program's and not a
+    /// zero head: the config door refuses it and leaves it as it was, and the state door finds no
+    /// record in it, whether the byte that is set lies in the record's words or past them in the
+    /// head. The CONTROL is the same region with that byte zero, which the door takes. Turned red
+    /// by an adoption that reads the mark word alone, which took the program's bytes as the
+    /// record's.
+    #[cfg(not(feature = "engine-tokio"))]
+    #[test]
+    fn a_head_zero_in_its_mark_word_alone_is_not_taken() {
+        let mut cfg: crate::abi::z_owned_config_t = unsafe { core::mem::zeroed() };
+        // SAFETY: `cfg` is writable; each region is live, aligned and longer than the head.
+        unsafe {
+            assert_eq!(crate::z_config_default(&mut cfg), Z_OK);
+            let config = crate::z_config_loan_mut(&mut cfg);
+            let len = size_of::<Region>();
+            for set in [
+                size_of::<usize>(),
+                2 * size_of::<usize>(),
+                ZEXT_SESSION_REGION_HEAD_BYTES - 1,
+            ] {
+                let memory = region();
+                memory.0[set] = 0x5A;
+                let base = core::ptr::from_mut(memory).cast::<c_void>();
+                assert_eq!(
+                    zext_config_session_region(config, base, len),
+                    Z_EINVAL,
+                    "a head with byte {set} set"
+                );
+                assert_eq!(
+                    memory.0[set], 0x5A,
+                    "a head of the program's is left as it was"
+                );
+                assert!(
+                    memory.0[..size_of::<usize>()].iter().all(|&b| b == 0),
+                    "no mark was written over byte {set}'s head"
+                );
+                assert_eq!(state(base.cast_const()), Err(Z_EINVAL));
+                memory.0[set] = 0;
+                assert_eq!(
+                    zext_config_session_region(config, base, len),
+                    Z_OK,
+                    "CONTROL: the same head zero is taken"
                 );
             }
             crate::z_config_drop(crate::z_config_move(&mut cfg));

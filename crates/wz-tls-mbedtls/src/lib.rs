@@ -45,8 +45,8 @@ compile_error!(
 #[cfg(feature = "alloc")]
 extern crate alloc;
 
-// The tests alone link `std`. `host-lock`'s lock is the runtime's (`wz-runtime-coop`'s
-// `HostMutex`, over the host's own calls), so the host's `tls/` link of the pico C library, whose
+// The tests alone link `std`. `host-lock`'s lock is the host's (`wz-host-sync`'s lock in place,
+// over the host's own calls), so the host's `tls/` link of the pico C library, whose
 // cooperative engine links no `std` (`docs/win-budget/std-heap.md`, S1), takes none from here.
 #[cfg(test)]
 extern crate std;

@@ -637,7 +637,7 @@ storage-replication = [
 # `QueryView::attachment` (without it the answer always sees `None` and replies
 # to nothing). Adds `pubsub-attachment`: the AlignmentReply rides the reply
 # attachment (the inner MsgPut body ext), emitted via
-# `ReplyOut::reply_keyed_attached` (without it the reply carries no
+# `AnswerParts::keyed_attached` (without it the reply carries no
 # AlignmentReply and the asker cannot align). Implies storage-replication.
 storage-aligner = [
     "wz-storage/storage-aligner",
@@ -1550,7 +1550,9 @@ transport-unicast = [
 # multicast entry point that did not, so the resolver was unreachable from a
 # multicast-only build. Same shape as `transport-link-tcp`/`-udp`/`-ws`, which
 # each carry `link-interfaces` for the same reason.
-transport-multicast = ["wz-session-core/session-multicast", "codec-join", "codec-frame", "codec-close", "dep:socket2", "link-interfaces"]
+# The loop answers a member's Interest through the observer's staging, so it names the core's
+# `interest-answer` itself: `session-multicast` is the transport alone.
+transport-multicast = ["wz-session-core/session-multicast", "wz-session-core/interest-answer", "codec-join", "codec-frame", "codec-close", "dep:socket2", "link-interfaces"]
 # chunk-5 — forward to the wz-session-core same-named gate so the migrated
 # start/stop_keepalive_worker action bodies compile under the keepalive axis.
 transport-keepalive = ["wz-session-core/transport-keepalive"]
@@ -1923,7 +1925,7 @@ scouting-active = [
     "wz-session-core/codec-scout",
     "wz-session-core/codec-hello",
     # The window's verdicts on what it does not take, which this runtime lists and reads
-    # (`ScoutingActions::ignored_datagrams`) whatever an ABI names.
+    # (`HelloList::ignored`) whatever an ABI names.
     "wz-session-core/scout-rx-verdicts",
     "dep:socket2",
 ]

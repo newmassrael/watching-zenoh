@@ -33,6 +33,7 @@ use std::sync::Arc;
 use wz_runtime_tokio::reply_sink::{ReplyKind, ReplyView};
 use wz_runtime_tokio::sample::SampleKind;
 use wz_runtime_tokio::session::QueryOptions;
+use wz_session_core::value_records::ReplyRef;
 
 use crate::abi::{
     z_closure_drop_callback_t, z_closure_reply_callback_t, z_loaned_bytes_t, z_loaned_encoding_t,
@@ -328,7 +329,8 @@ pub(crate) struct ReplyMarshal {
 impl ReplyMarshal {
     /// Build the marshal for one inbound reply, cached views still UNBOUND.
     fn new(view: &dyn ReplyView) -> Self {
-        let kind = view.kind();
+        let reply = ReplyRef::of(view);
+        let kind = reply.kind;
         let is_ok = !matches!(kind, ReplyKind::Err);
         // A Del reply carries no payload bytes; an Err's payload is the error
         // blob and belongs on the err arm, not the sample.
@@ -341,14 +343,20 @@ impl ReplyMarshal {
         // reply the real library answers with a buffer.
         let (sample_payload, err_payload): (Payload, Vec<u8>) = match kind {
             ReplyKind::Put => (
-                match view.payload_shared() {
+                match reply.payload_shared {
                     Some(shared) => Payload::Shared(shared.clone()),
-                    None => Payload::Owned(view.payload().to_vec()),
+                    None => Payload::Owned(reply.payload.to_vec()),
                 },
                 Vec::new(),
             ),
             ReplyKind::Del => (Payload::Owned(Vec::new()), Vec::new()),
-            ReplyKind::Err => (Payload::Owned(Vec::new()), view.payload().to_vec()),
+            ReplyKind::Err => (Payload::Owned(Vec::new()), reply.payload.to_vec()),
+        };
+        // The record holds the encoding of the arm the reply is: the value's rides the sample,
+        // the error's the err arm.
+        let (put_encoding, err_encoding) = match kind {
+            ReplyKind::Err => (None, reply.encoding),
+            ReplyKind::Put | ReplyKind::Del => (reply.encoding, None),
         };
         let sample_kind = match kind {
             ReplyKind::Del => sample_kind_of(SampleKind::Del),
@@ -360,38 +368,32 @@ impl ReplyMarshal {
             me: 0,
             is_ok,
             sample: SampleMarshal::new(
-                view.keyexpr().to_owned(),
+                reply.keyexpr.to_owned(),
                 sample_payload,
                 sample_kind,
                 // R311y568 — [`SampleMeta`] rather than eight positional
-                // arguments. `ReplyView` is NOT `SampleView`, so `from_view` is
-                // unavailable here and each field is still named — but there is
-                // now one place per field rather than one place per plane, and
-                // the encoding this round adds joins the same list.
+                // arguments. A reply is not a sample, so each field of its record
+                // is named here.
                 crate::sample::SampleMeta::default()
                     // The reply's attachment rides its sample: it is carried on
                     // the Put reply's inner body, and dropping it here would
                     // make a foreign queryable's metadata invisible.
-                    .with_attachment(view.attachment().map(<[u8]>::to_vec))
+                    .with_attachment(reply.attachment.map(<[u8]>::to_vec))
                     // R311y557 — a reply's sample carries its timestamp too,
                     // read through the same `z_sample_timestamp` accessor.
-                    .with_timestamp(
-                        view.timestamp()
-                            .map(crate::timestamp::z_timestamp_t::from_hint),
-                    )
+                    .with_timestamp(reply.timestamp.map(|stamp| {
+                        crate::timestamp::z_timestamp_t::from_parts(stamp.time, stamp.zid)
+                    }))
                     // R311y563 — a REPLY carries a source identity too
                     // (`has_source_info` precedes the `_is_put` split), so the
                     // sample built from one must surface it.
-                    .with_source_info(view.source_info().cloned())
+                    .with_source_info(reply.source_info.cloned())
                     // R311y568 — the Put arm's E-flag, so `z_sample_encoding` on
                     // `z_reply_ok(reply)` reports what the queryable stamped.
-                    // `put_encoding` and not `err_encoding`: this is the sample
-                    // half, and the error's own encoding lives on the err arm
-                    // below.
-                    .with_encoding(encoding_hint_from_wire(view.put_encoding())),
+                    .with_encoding(encoding_hint_from_wire(put_encoding)),
             ),
             err_payload: BytesState::whole(err_payload),
-            err_encoding: match encoding_hint_from_wire(view.err_encoding()) {
+            err_encoding: match encoding_hint_from_wire(err_encoding) {
                 Some(hint) => crate::encoding::EncodingState::from_hint(&hint),
                 None => crate::encoding::EncodingState::default_encoding(),
             },
@@ -2087,6 +2089,97 @@ mod tests {
             replier_answer(&marshal),
             (false, [0xa5; 16], 0xa5a5),
             "no replier, and the id left as it was"
+        );
+    }
+
+    /// A reply whose timestamp lies only as parts, carrying `encoding` on the arm its kind is.
+    struct PartsReply {
+        kind: ReplyKind,
+        encoding: Option<(u32, Option<&'static [u8]>)>,
+    }
+
+    impl ReplyView for PartsReply {
+        fn rid(&self) -> wz_session_core::wire_id::RequestId {
+            1
+        }
+        fn keyexpr(&self) -> &str {
+            "demo/r"
+        }
+        fn kind(&self) -> ReplyKind {
+            self.kind
+        }
+        fn payload(&self) -> &[u8] {
+            b"body"
+        }
+        fn err_encoding(&self) -> Option<(u32, Option<&[u8]>)> {
+            self.encoding.filter(|_| self.kind == ReplyKind::Err)
+        }
+        fn put_encoding(&self) -> Option<(u32, Option<&[u8]>)> {
+            self.encoding.filter(|_| self.kind == ReplyKind::Put)
+        }
+        fn timestamp_parts(&self) -> Option<wz_session_core::reply_stage::TimestampParts<'_>> {
+            Some(wz_session_core::reply_stage::TimestampParts {
+                time: 0x99,
+                zid: &[0x05, 0x06],
+            })
+        }
+    }
+
+    /// The wire id of `text/plain`, what a reply's encoding names.
+    fn text_plain() -> u32 {
+        wz_capi_core::encoding_ids::lookup_id("text/plain")
+            .map(|id| id as u32)
+            .expect("text/plain is in the table")
+    }
+
+    /// A Put reply's encoding and its timestamp, held only as parts, ride its sample, and its
+    /// error arm reads the default encoding.
+    #[test]
+    fn a_put_replys_encoding_and_timestamp_ride_its_sample() {
+        let view = PartsReply {
+            kind: ReplyKind::Put,
+            encoding: Some((text_plain(), Some(&b"utf8"[..]))),
+        };
+        let mut marshal = ReplyMarshal::new(&view);
+        marshal.bind();
+        let reply = &marshal as *const ReplyMarshal as *const z_loaned_reply_t;
+        // SAFETY: `reply` aims at a live, bound marshal on this frame.
+        unsafe {
+            let sample = z_reply_ok(reply);
+            assert!(!sample.is_null());
+            let label = crate::encoding::encoding_label(crate::sample::z_sample_encoding(sample));
+            assert_eq!(label, Some("text/plain;utf8"));
+            let stamp = crate::sample::z_sample_timestamp(sample);
+            assert!(!stamp.is_null(), "the timestamp it holds as parts");
+            let stamp = *stamp;
+            assert_eq!(stamp._time, 0x99);
+            assert_eq!(stamp._id[..3], [0x05, 0x06, 0]);
+        }
+        assert!(marshal.err_encoding.is_default());
+    }
+
+    /// An Err reply's encoding is its error's, and its sample reads the default.
+    #[test]
+    fn an_err_replys_encoding_is_its_errors() {
+        let view = PartsReply {
+            kind: ReplyKind::Err,
+            encoding: Some((text_plain(), Some(&b"utf8"[..]))),
+        };
+        let mut marshal = ReplyMarshal::new(&view);
+        marshal.bind();
+        assert_eq!(marshal.err_encoding.label, "text/plain;utf8");
+        let reply = &marshal as *const ReplyMarshal as *const z_loaned_reply_t;
+        // SAFETY: as above; the sample half is there for an Err, inert.
+        let label = unsafe {
+            crate::encoding::encoding_label(crate::sample::z_sample_encoding(
+                marshal.sample.as_loaned(),
+            ))
+        };
+        assert_eq!(label, Some("zenoh/bytes"));
+        // SAFETY: as above.
+        assert!(
+            unsafe { z_reply_ok(reply) }.is_null(),
+            "an Err has no sample"
         );
     }
 

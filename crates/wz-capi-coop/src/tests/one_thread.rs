@@ -685,10 +685,111 @@ mod group {
         assert_eq!(carried, 1, "one datagram of the member's carries the put");
     }
 
+    /// A put of a member of one thread is one write: the session taken once to decide it, the
+    /// group's row's send place held once, and no face's send place tried where each face's leg is
+    /// sent apart. Counted inside one call on the member's thread, which no read steps meanwhile.
+    /// The first put, the CONTROL, takes the group's first JOIN out ahead of it. Turned red by a put
+    /// that takes the session again after its decision, by a group's leg written beside a face's
+    /// (`CoopEngine::put_on_faces`, `CoopEngine::fan_out_leg`), or by a face's place tried on a
+    /// session that holds no link. Twin of `group::a_put_on_a_group_session_is_one_write`.
+    #[test]
+    fn a_put_of_a_member_of_one_thread_is_one_write() {
+        let network = Arc::new(Network::default());
+        let member = {
+            let network = Arc::clone(&network);
+            OwnThread::open(move || {
+                open_member(&network, 1, member_config(1, GROUP)).expect("the member joins")
+            })
+        };
+        put(&member, "demo/group/first", b"control");
+        let (took, held, tried) = member.call(|engine| {
+            let counts = || {
+                #[cfg(wz_face_places)]
+                let tried = engine.takes.place_tries.load(Ordering::Relaxed);
+                #[cfg(not(wz_face_places))]
+                let tried = 0usize;
+                (
+                    engine.takes.core.load(Ordering::SeqCst),
+                    engine.takes.group_places_held.load(Ordering::Relaxed),
+                    tried,
+                )
+            };
+            let before = counts();
+            engine
+                .publish_on_wire_all(
+                    "demo/group/a",
+                    &WireKey::literal(),
+                    b"one-write",
+                    &PublishOptions::put().with_locality(Locality::Remote),
+                )
+                .expect("a put the group carries");
+            let after = counts();
+            (
+                after.0.saturating_sub(before.0),
+                after.1.saturating_sub(before.1),
+                after.2.saturating_sub(before.2),
+            )
+        });
+        assert_eq!(took, 1, "the session was taken once");
+        assert_eq!(held, 1, "the group's row's send place was held once");
+        assert_eq!(tried, 0, "no face's send place was tried");
+    }
+
+    /// A publisher's plain put of a member of one thread is one write: answered `Sent` by the one
+    /// take that decides it, with no `NotPlain` left to the general publish. Counted inside one call
+    /// on the member's thread, which no read steps meanwhile. Twin of
+    /// `group::a_plain_put_on_a_group_session_is_one_write`.
+    #[test]
+    fn a_plain_put_of_a_member_of_one_thread_is_one_write() {
+        let network = Arc::new(Network::default());
+        let member = {
+            let network = Arc::clone(&network);
+            OwnThread::open(move || {
+                open_member(&network, 1, member_config(1, GROUP)).expect("the member joins")
+            })
+        };
+        let (control, answered, took) = member.call(|engine| {
+            use wz_capi_port::{FilterPlane, FilteredPut};
+            let filter = engine
+                .declare_write_filter(
+                    FilterPlane::Subscribers,
+                    "demo/group/plain",
+                    &WireKey::literal(),
+                    None,
+                    false,
+                    None,
+                )
+                .expect("a session with ids left declares")
+                .id;
+            let params = PublishOptions::put()
+                .plain_put_params()
+                .expect("a plain put");
+            let control = engine.put_plain_filtered(filter, b"control", &params);
+            let before = engine.takes.core.load(Ordering::SeqCst);
+            let answered = engine.put_plain_filtered(filter, b"plain", &params);
+            let took = engine
+                .takes
+                .core
+                .load(Ordering::SeqCst)
+                .saturating_sub(before);
+            (
+                control == FilteredPut::Sent(Ok(0)),
+                answered == FilteredPut::Sent(Ok(0)),
+                took,
+            )
+        });
+        assert!(control, "CONTROL: the first plain put is sent");
+        assert!(
+            answered,
+            "the plain put is sent by its own leg, not left to the general publish"
+        );
+        assert_eq!(took, 1, "the session was taken once");
+    }
+
     /// A member of one thread that joins a group after another declared a keyexpr on it asks the
     /// group for its members' keyexprs as it comes up, from its own reads, and so takes a put named
     /// by that declaration, which it never heard declared. Turned red by a read that leaves a
-    /// join's ask owed (`Core::ask_group_for_keyexprs` in `CoopEngine::group_turn`). Twin of
+    /// join's ask owed (`Core::ask_group_for_keyexprs` in `CoopEngine::group_look`). Twin of
     /// `group::mapped::a_put_by_a_declared_keyexpr_reaches_a_member_that_asked_for_it`.
     #[test]
     fn a_member_of_one_thread_that_joins_late_asks_the_group_for_its_keyexprs() {
@@ -792,11 +893,130 @@ mod group {
         );
     }
 
+    /// A build that holds a group or unicast links, not both (no `multicast-beside-unicast`), opens
+    /// a session whose transport is one group and refuses, by the group's row and before its stack
+    /// is asked to join anything, one that names an endpoint to dial or to listen on beside it.
+    /// The CONTROL is the same member with the group alone, which joins. Turned red by an open that
+    /// joins the group and dials beside it, or one that asks the stack before it refuses.
+    #[cfg(not(feature = "multicast-beside-unicast"))]
+    #[test]
+    fn a_group_beside_a_unicast_endpoint_is_refused_before_it_is_joined() {
+        use crate::{EndpointAt, EndpointRefusal, OpenError, Refusal};
+
+        let network = Arc::new(Network::default());
+        let alone = Arc::clone(&network);
+        let held = OwnThread::open(move || {
+            open_member(&alone, 1, member_config(1, GROUP)).expect("CONTROL: the group alone")
+        });
+        assert_eq!(network.joins_of(1), 1, "CONTROL: the group alone is joined");
+        drop(held);
+        let beside = |tune: fn(&mut CoopConfig)| {
+            let mut config = member_config(2, GROUP);
+            tune(&mut config);
+            open_member(&network, 2, config).err()
+        };
+        let refused = Some(OpenError::Group(EndpointRefusal::new(
+            EndpointAt::Group(0),
+            Refusal::GroupBesideLinks,
+        )));
+        assert_eq!(
+            beside(|config| config.endpoints = vec!["tcp/127.0.0.1:7447".to_owned()]),
+            refused,
+            "a group beside an endpoint to dial"
+        );
+        assert_eq!(
+            beside(|config| config.listen = vec!["tcp/127.0.0.1:0".to_owned()]),
+            refused,
+            "a group beside an endpoint to listen on"
+        );
+        assert_eq!(
+            network.joins_of(2),
+            0,
+            "no refused member's stack was asked"
+        );
+    }
+
+    /// Without `multicast-beside-unicast` a session joins one group: one that names a second is
+    /// refused by the second's row before the stack is asked to join either. Turned red by an open
+    /// that joins the first and then refuses, or joins both.
+    #[cfg(not(feature = "multicast-beside-unicast"))]
+    #[test]
+    fn a_second_group_is_refused_before_either_is_joined() {
+        use crate::{EndpointAt, EndpointRefusal, OpenError, Refusal};
+
+        let network = Arc::new(Network::default());
+        let mut config = member_config(1, GROUP);
+        let second = config.groups[0].clone();
+        config.groups.push(second);
+        assert_eq!(
+            open_member(&network, 1, config).err(),
+            Some(OpenError::Group(EndpointRefusal::new(
+                EndpointAt::Group(1),
+                Refusal::SecondGroup,
+            )))
+        );
+        assert_eq!(network.joins_of(1), 0, "neither group was asked for");
+    }
+
+    /// A session whose one group its stack will not join is refused by the group's row, and the
+    /// refused join leaves the stack holding no link of it, so the same member opens again over
+    /// the same stack and joins. The CONTROL is that open. Turned red by an open that answers
+    /// with the session up and no group, or by a refused join that leaves its link with the stack
+    /// (`Core::join_groups`).
+    #[cfg(not(feature = "multicast-beside-unicast"))]
+    #[test]
+    fn a_refused_join_leaves_no_carrier() {
+        use crate::{EndpointAt, OpenError};
+
+        let network = Arc::new(Network::default());
+        let refused = open_member(&network, 1, member_config(1, "udp/239.0.0.9:7447")).err();
+        assert!(
+            matches!(
+                &refused,
+                Some(OpenError::Group(refusal)) if refusal.endpoint == EndpointAt::Group(0)
+            ),
+            "refused by the group's row: {refused:?}"
+        );
+        assert!(
+            network.joined.lock().unwrap().is_empty(),
+            "the refused join holds no link of the stack's"
+        );
+        let held = open_member(&network, 1, member_config(1, GROUP))
+            .expect("CONTROL: the same member joins the group the stack serves");
+        assert_eq!(network.joins_of(1), 1);
+        drop(held);
+    }
+
+    /// Without `multicast-beside-unicast` a face attached to a session whose transport is its group
+    /// is refused, naming the endpoint as one named apart, and the group stays the session's one
+    /// face. Turned red by an attach that dials beside the group.
+    #[cfg(all(feature = "listen", not(feature = "multicast-beside-unicast")))]
+    #[test]
+    fn a_face_attached_beside_a_sessions_group_is_refused() {
+        use crate::{EndpointAt, EndpointRefusal, OpenError, Refusal};
+
+        let network = Arc::new(Network::default());
+        let opened = Arc::clone(&network);
+        let member = OwnThread::open(move || {
+            open_member(&opened, 1, member_config(1, GROUP)).expect("the member joins")
+        });
+        assert_eq!(
+            member.call(|engine| engine.attach_face("tcp/127.0.0.1:7447").err()),
+            Some(OpenError::Unreachable(EndpointRefusal::new(
+                EndpointAt::Named,
+                Refusal::GroupBesideLinks,
+            )))
+        );
+        assert_eq!(network.joins_of(1), 1, "the group is joined once");
+    }
+
     /// A group's session lies in the row of the group's place in the read slots' table, the place
     /// its tables hold in the registry, and a join again builds the session in that same row:
     /// the member steps the group from there, so the members learn each other before and after
-    /// the loss. Turned red by a session kept apart from the face table's rows (no row holds it),
-    /// by one built in another row than its place's, or by a join again that moves it.
+    /// the loss. Without `multicast-beside-unicast` the group is the session's transport and its
+    /// place is the first past the dial role's. Turned red by a session kept apart from the face
+    /// table's rows (no row holds it), by one built in another row than its place's, by a join
+    /// again that moves it, or by the transport's group placed elsewhere (`GROUP_PLACE`).
     #[test]
     fn a_groups_session_lies_in_the_row_of_its_place() {
         let network = Arc::new(Network::default());
@@ -823,6 +1043,9 @@ mod group {
             "CONTROL: the dial role's place is not the group's"
         );
         assert_eq!(rows, places, "the group's session lies in its place's row");
+        // The group is the session's transport, its face at the first place past the dial role's.
+        #[cfg(not(feature = "multicast-beside-unicast"))]
+        assert_eq!(places, [1], "the transport's group at its fixed place");
 
         network.cut(2);
         eventually(

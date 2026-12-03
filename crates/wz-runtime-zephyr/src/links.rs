@@ -25,7 +25,7 @@ use wz_runtime_coop::session_drive::{LinkOpenError, LinkProto, Locator, OpenedLi
 use wz_runtime_coop::stream_link::NoDial;
 use wz_runtime_coop::udp_link::{bind_refused, dial_bind};
 
-use crate::net::{HeapTx, ZephyrUdpDriver, ZephyrUdpSocket, UDP_RX_CAPACITY};
+use crate::net::{TxRegion, ZephyrUdpDriver, ZephyrUdpSocket, UDP_RX_CAPACITY};
 use crate::stream::ZephyrTcpDial;
 
 /// Zephyr's sockets as the session shell's links on the heap profile, `udp/` and `tcp/` alike:
@@ -75,7 +75,7 @@ impl ZephyrLinks {
     /// allocated once with the link: a frame then costs no allocation, and the link states the
     /// largest frame it carries (these `bytes`) and the largest batch it receives (its receive
     /// buffer). `bytes` is the batch the sessions negotiate; a link holds at least the slots its
-    /// session needs whatever `slots` says (`HeapTx::for_link`).
+    /// session needs whatever `slots` says (`TxRegion::for_link`).
     pub fn with_tx_buffers(mut self, slots: usize, bytes: usize) -> Self {
         self.tx_slots = slots;
         self.tx_capacity = bytes;
@@ -136,7 +136,7 @@ impl SessionLinks for ZephyrLinks {
         Self::opened(CellRc::try_boxed(ZephyrUdpDriver::acceptor_with_buffers(
             socket,
             self.rx_capacity,
-            HeapTx::for_link(self.tx_slots, self.tx_capacity, self.rx_capacity),
+            TxRegion::for_link(self.tx_slots, self.tx_capacity, self.rx_capacity),
         )))
     }
 
@@ -156,7 +156,7 @@ impl SessionLinks for ZephyrLinks {
             socket,
             ip.at,
             self.rx_capacity,
-            HeapTx::for_link(self.tx_slots, self.tx_capacity, self.rx_capacity),
+            TxRegion::for_link(self.tx_slots, self.tx_capacity, self.rx_capacity),
         )))
     }
 }

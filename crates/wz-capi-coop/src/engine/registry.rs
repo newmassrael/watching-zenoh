@@ -657,10 +657,15 @@ pub(super) type FaceTable<Rec> = wz_session_core::face_table::FaceTable<
 /// from the session's arena after its head at the open where faces come and go, taken at the first
 /// member where the tables take their memory on use. Inline, at the build's bound of every group's
 /// members, they made the table a value of tens of kilobytes that each frame of the open held
-/// while writing it.
+/// while writing it. Their chains are one for each group the plan counts (`GROUP_FACES`), held
+/// by a group's face while it has members, not one for each of the table's places: at a chain for
+/// each place, a build that admits a thousand faces carried eight kilobytes of them.
 #[cfg(feature = "group")]
-pub(super) type FacePeerRows =
-    wz_session_core::face_table::PeerRows<GROUP_PEERS, FACE_PLACES, crate::FacePolicy>;
+pub(super) type FacePeerRows = wz_session_core::face_table::PeerRows<
+    GROUP_PEERS,
+    { crate::arena::GROUP_FACES },
+    crate::FacePolicy,
+>;
 
 /// The bytes of one row of [`FacePeerRows`], which the plan counts for each it lends
 /// (`crate::arena::ArenaPart::FacePeers`).
@@ -1392,8 +1397,13 @@ impl Departed {
     /// its place after (`SessionTables::forget_face_legs`); what its set holds is read by no walk
     /// of the faces from here, and goes with the face's record, which its caller drops or keeps
     /// with its place while it still owes its departure or its lost link's tokens. The dial role's
-    /// face never goes.
-    #[cfg(any(feature = "listen", feature = "group"))]
+    /// face never goes. A group's face goes only where its join's first step can end it, a task's
+    /// (`wz_round`): elsewhere the join is refused before its face is made.
+    #[cfg(any(
+        feature = "listen",
+        all(feature = "group", wz_round),
+        all(test, feature = "group", any(wz_face_spans, wz_on_use))
+    ))]
     pub(super) fn remove_face(
         &mut self,
         #[cfg(feature = "query")] tables: &mut super::CoopTables,
@@ -2225,6 +2235,75 @@ impl<Rec: 'static> Dispatch<'_, Rec> {
         set.peer.queries.pin_request(request, spaces, room, finals)
     }
 
+    /// A member's Interest of the group whose face is `face`, lent where its frame lies
+    /// (`record`), answered on the group as `answering` says from the session's tables
+    /// (`replay::answer_member`) and handed to no plane: the group keeps nothing of it, as
+    /// zenoh-pico's multicast answer keeps nothing (`vendor/zenoh-pico/src/session/interest.c` @
+    /// `z_result_t _z_interest_process_interest(_z_session_t *zn, const _z_wireexpr_t *wireexpr,`), and what is declared later reaches the group as
+    /// every declaration does. Only its CURRENT half is read. Its key is resolved through the
+    /// declarations of the member that sent it and the session's own; a key that names a
+    /// declaration of neither is answered with nothing, as the session core's planes drop one, and
+    /// a key past the bound with the `DeclareFinal` alone, as no row's key is longer. A face the
+    /// face table no longer holds answers nothing.
+    #[cfg(feature = "group")]
+    pub(super) fn answer_member<Q: wz_session_core::multicast_reply_sink::MulticastReplyEnqueue>(
+        &mut self,
+        face: HeldFace,
+        record: &InPlaceRecord<'_, '_>,
+        answering: super::group::Answering,
+        replies: &wz_session_core::multicast_reply_sink::MulticastReplySink<Q>,
+    ) {
+        if !answering.told.answers_interests() {
+            return;
+        }
+        let Some(interest) = record.interest().filter(|interest| interest.c()) else {
+            return;
+        };
+        let Some(body) = wz_session_core::interest_build::interest_body(&interest.header_c_or_f)
+        else {
+            return;
+        };
+        let looked = face_set(
+            #[cfg(all(test, feature = "std"))]
+            &mut self.state.delivery.counts,
+            &self.state.matching,
+            &mut self.state.faces,
+            face,
+            false,
+        );
+        let Some(set) = looked else {
+            return;
+        };
+        let tables = &self.state.app.tables;
+        let mut composed = wz_session_core::wireexpr_resolve::KeyexprBuf::new();
+        let mut asked = super::replay::MemberAsk {
+            id: interest.interest_id,
+            keyexprs: body.ke(),
+            subscribers: body.su(),
+            queryables: body.qu(),
+            tokens: body.to(),
+            key: None,
+        };
+        if let Some(wire) = &body.keyexpr {
+            let own = wz_session_core::pubsub::LocalSubscribers::own_space(tables);
+            let spaces = set
+                .peer
+                .subscribers
+                .mapping_spaces_over(own)
+                .from_sender(record.sender());
+            match wz_session_core::wireexpr_resolve::resolve_wireexpr_viewed(
+                &wire.body,
+                spaces,
+                &mut composed,
+            ) {
+                Ok(Some(key)) => asked.key = Some(key),
+                Ok(None) => return,
+                Err(_) => asked = asked.reaching_nothing(),
+            }
+        }
+        super::replay::answer_member(tables, &asked, answering, replies);
+    }
+
     /// Admit `reply`, the alive token claimed for the snapshot `interest_id` names on face `face`
     /// (`Self::claim_token`), to that snapshot's row, as [`Self::admit_reply`] admits a peer's
     /// reply: the call begun for it, to make once the session is let go of, or to offer the round.
@@ -2753,9 +2832,8 @@ pub(super) mod test_faces {
             &MatchingRead::default(),
             face,
         );
-        if face.at() != 0 {
-            state.faces.let_go(face.at());
-        }
+        // The dial role's place is kept by the table itself (`FaceTable::let_go`).
+        state.faces.let_go(face.at());
     }
 
     /// The face `face` names goes from `state`'s table of faces as the engine takes out a face
@@ -3241,18 +3319,31 @@ mod tests {
     /// The table of faces holds its members' rows by a handle to them and not inline: the open
     /// writes the table in a frame, and rows inline at the build's bound of every group's members
     /// carried tens of kilobytes through the frames of the open, on the stack of the program that
-    /// opens the session. Turned red by member rows held inline in the table.
+    /// opens the session. Held as the table's size not moving with that bound: the same table over
+    /// twice the members is no larger, whatever the rest of the table holds in this form. Turned
+    /// red by member rows held inline in the table.
     #[cfg(feature = "group")]
     #[test]
     fn the_face_table_holds_its_members_rows_apart() {
-        let inline = FacePeerRows::ROW_BYTES * GROUP_PEERS;
-        assert!(
-            core::mem::size_of::<FaceTable<()>>() < inline,
-            "a table of {} bytes holds the {inline} of its members' rows",
-            core::mem::size_of::<FaceTable<()>>()
+        type TwiceTheMembers = wz_session_core::face_table::FaceTable<
+            FacePlace<()>,
+            FacePlaceStore<()>,
+            FACE_PLACES,
+            Sets,
+            wz_session_core::face_table::PeerRows<
+                { GROUP_PEERS * 2 },
+                { crate::arena::GROUP_FACES },
+                crate::FacePolicy,
+            >,
+        >;
+        assert_eq!(
+            core::mem::size_of::<FaceTable<()>>(),
+            core::mem::size_of::<TwiceTheMembers>(),
+            "the table grows with its members' bound ({GROUP_PEERS} rows of {} bytes): it holds \
+             them inline",
+            FacePeerRows::ROW_BYTES
         );
     }
-
     /// Hold what a walk lent through `lines` at `base`, a value of `size` bytes, to the lines:
     /// each sequence lies inside the value and no two share a place, each table holds its line's
     /// count, its rows lie at the offset the count of the lines before it says from the first

@@ -80,6 +80,63 @@ pub trait RecordHand {
     fn owes(&self) -> bool {
         false
     }
+
+    /// Whether this hand judges the records it is handed ([`Self::admit`]), as a host's sink
+    /// does ([`EventSink::judges`]): a hand that states an ingress answers `true`. Defaults to
+    /// `false`, so a hand with no policy has no record's facts read.
+    #[cfg(feature = "alloc")]
+    fn judges(&self) -> bool {
+        false
+    }
+
+    /// Whether the record whose facts are `facts` is handed at all, asked once for each record
+    /// before it is handed and only of a hand that judges ([`EventSink::admit`]). Defaults to
+    /// handing it as it was read.
+    #[cfg(feature = "alloc")]
+    fn admit(&mut self, _facts: &crate::judged::JudgedFacts<'_>) -> crate::driver_loop::Admission {
+        crate::driver_loop::Admission::Deliver
+    }
+}
+
+/// A hand lent as a reference, or as an object a host hands its read, is the hand it lends.
+impl<H: RecordHand + ?Sized> RecordHand for &mut H {
+    fn record(&mut self, record: InPlaceRecord<'_, '_>) {
+        (**self).record(record);
+    }
+
+    fn event(&mut self, event: IterationEvent<'_, '_>) {
+        (**self).event(event);
+    }
+
+    fn fragment(&mut self, fragment: InPlaceFragment<'_>) {
+        (**self).fragment(fragment);
+    }
+
+    fn end_records(&mut self) {
+        (**self).end_records();
+    }
+
+    fn takes_another(&mut self) -> bool {
+        (**self).takes_another()
+    }
+
+    fn reads_on(&self) -> bool {
+        (**self).reads_on()
+    }
+
+    fn owes(&self) -> bool {
+        (**self).owes()
+    }
+
+    #[cfg(feature = "alloc")]
+    fn judges(&self) -> bool {
+        (**self).judges()
+    }
+
+    #[cfg(feature = "alloc")]
+    fn admit(&mut self, facts: &crate::judged::JudgedFacts<'_>) -> crate::driver_loop::Admission {
+        (**self).admit(facts)
+    }
 }
 
 /// The receive of one face as its walk drives it: the face's link, its link session and the
@@ -362,6 +419,16 @@ impl<H: RecordHand + ?Sized> EventSink for HandSink<'_, H> {
 
     fn end_records(&mut self) {
         self.hand.end_records();
+    }
+
+    #[cfg(feature = "alloc")]
+    fn judges(&self) -> bool {
+        self.hand.judges()
+    }
+
+    #[cfg(feature = "alloc")]
+    fn admit(&mut self, facts: &crate::judged::JudgedFacts<'_>) -> crate::driver_loop::Admission {
+        self.hand.admit(facts)
     }
 }
 
@@ -869,6 +936,154 @@ mod tests {
             Some(Walked::Done)
         );
         assert_eq!(read.rx().served, 1, "a walk that took nothing served");
+    }
+
+    /// A receive whose every datagram is one record lent, a declaration, handed through the walk's
+    /// sink as the one receive walk hands a record it read (`report_lent_record`).
+    #[cfg(all(
+        feature = "alloc",
+        feature = "codec-frame",
+        feature = "codec-declare",
+        feature = "rx-control"
+    ))]
+    struct Declares;
+
+    #[cfg(all(
+        feature = "alloc",
+        feature = "codec-frame",
+        feature = "codec-declare",
+        feature = "rx-control"
+    ))]
+    impl FaceRx for Declares {
+        fn walk_datagram<F: EventSink>(
+            &mut self,
+            _datagram: LentDatagram<'_>,
+            _now_ms: u64,
+            sink: &mut F,
+        ) {
+            use sce_forge_runtime::codec::SceCursor;
+            let wire = crate::declare_build::build_declare_subscriber(9, 0, Some("home/sub"))
+                .expect("build")
+                .try_as_borrowed()
+                .expect("a borrowed view")
+                .encode_to_vec();
+            let declare = wz_codecs::declare::DeclareView::decode(&mut SceCursor::new(&wire))
+                .expect("it decodes");
+            crate::driver_loop::report_lent_record(
+                crate::network_message::WalkedRecord::Lent(
+                    crate::driver_loop::RecordView::Declare(&declare),
+                ),
+                crate::driver_loop::RecordPlace::of_frame(true, 0, crate::qos::Priority::DEFAULT),
+                sink,
+            );
+        }
+
+        fn take_held<F: EventSink>(&mut self, _now_ms: u64, _sink: &mut F) -> bool {
+            false
+        }
+
+        fn serve<F: EventSink>(&mut self, _now_ms: u64, _sink: &mut F) -> bool {
+            false
+        }
+
+        fn time_now(&mut self) -> (u64, bool) {
+            (0, false)
+        }
+
+        fn holds_input(&self) -> bool {
+            false
+        }
+
+        fn established(&self) -> bool {
+            true
+        }
+    }
+
+    /// A hand that judges every record, refusing each where `refuses`, and counts what it is
+    /// handed.
+    #[cfg(all(
+        feature = "alloc",
+        feature = "codec-frame",
+        feature = "codec-declare",
+        feature = "rx-control"
+    ))]
+    struct Judges {
+        judges: bool,
+        refuses: bool,
+        asked: usize,
+        handed: usize,
+    }
+
+    #[cfg(all(
+        feature = "alloc",
+        feature = "codec-frame",
+        feature = "codec-declare",
+        feature = "rx-control"
+    ))]
+    impl RecordHand for Judges {
+        fn record(&mut self, _record: InPlaceRecord<'_, '_>) {
+            self.handed += 1;
+        }
+
+        fn event(&mut self, _event: IterationEvent<'_, '_>) {}
+
+        fn judges(&self) -> bool {
+            self.judges
+        }
+
+        fn admit(
+            &mut self,
+            _facts: &crate::judged::JudgedFacts<'_>,
+        ) -> crate::driver_loop::Admission {
+            self.asked += 1;
+            if self.refuses {
+                crate::driver_loop::Admission::Drop
+            } else {
+                crate::driver_loop::Admission::Deliver
+            }
+        }
+    }
+
+    /// A hand's judgement is asked through the walk, the hand lent as an object as a host lends
+    /// its read: a hand that refuses every record is handed none of a batch, one that admits it is
+    /// handed it after it was asked, and one that judges nothing is handed it unasked (CONTROL).
+    /// Turned red by a walk's sink that does not hand the hand's `judges` or `admit` on
+    /// (`HandSink`), which hands the refused record too, or a lent hand that answers its own
+    /// defaults rather than the hand's (`RecordHand for &mut H`).
+    #[cfg(all(
+        feature = "alloc",
+        feature = "codec-frame",
+        feature = "codec-declare",
+        feature = "rx-control"
+    ))]
+    #[test]
+    fn a_hosts_judgement_is_asked_through_the_walk() {
+        for (judges, refuses, asked, handed) in [
+            (false, false, 0, 1),
+            (true, false, 1, 1),
+            (true, true, 1, 0),
+        ] {
+            let mut hand = Judges {
+                judges,
+                refuses,
+                asked: 0,
+                handed: 0,
+            };
+            let lent: &mut dyn RecordHand = &mut hand;
+            let mut rx = Declares;
+            let mut read = FaceRead::over(&mut rx);
+            let walked = read.walk(
+                ReadInput::Batch(LentDatagram::bytes(&[0])),
+                0,
+                &mut &mut *lent,
+            );
+            assert_eq!(walked, Walked::Done);
+            assert_eq!(
+                (hand.asked, hand.handed),
+                (asked, handed),
+                "judges: {judges}, refuses: {refuses}"
+            );
+        }
     }
 
     /// Turned red by a sink that hands the receive another record of a frame after one that owes.

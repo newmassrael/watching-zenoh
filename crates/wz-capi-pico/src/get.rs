@@ -136,6 +136,7 @@ use wz_session_core::locality::Locality;
 use wz_session_core::query_mode::{ConsolidationMode, QueryTarget};
 use wz_session_core::query_options::QueryOptionsOf;
 use wz_session_core::reply_sink::{ReplyKind, ReplyView};
+use wz_session_core::value_records::ReplyRef;
 
 use crate::abi::{z_loaned_bytes_t, z_loaned_keyexpr_t, z_moved_bytes_t};
 use crate::door_links::DoorLinks;
@@ -257,14 +258,15 @@ impl ReplyMarshal {
     /// # Safety
     /// The marshal is dropped before the borrow of `view` ends.
     unsafe fn new(view: &dyn ReplyView) -> Self {
-        let kind = view.kind();
+        let view = ReplyRef::of(view);
+        let kind = view.kind;
         let is_ok = !matches!(kind, ReplyKind::Err);
         // A Del reply carries no payload bytes; an Err's payload is the error
         // blob and belongs on the err arm, not the sample.
         let (sample_payload, err_payload) = match kind {
-            ReplyKind::Put => (view.payload(), crate::bytes::ByteBuf::new()),
+            ReplyKind::Put => (view.payload, crate::bytes::ByteBuf::new()),
             ReplyKind::Del => (&[][..], crate::bytes::ByteBuf::new()),
-            ReplyKind::Err => (&[][..], crate::bytes::ByteBuf::lent(view.payload())),
+            ReplyKind::Err => (&[][..], crate::bytes::ByteBuf::lent(view.payload)),
         };
         let sample_kind = match kind {
             // Only Put/Del reach a sample; the Err arm's value is inert (the C
@@ -273,7 +275,7 @@ impl ReplyMarshal {
             _ => wz_session_core::sample::SampleKind::Put,
         };
         let mut sample = wz_session_core::sink::SampleRef::new(
-            view.keyexpr(),
+            view.keyexpr,
             sample_payload,
             sample_kind,
             wz_session_core::reliability::Reliability::default(),
@@ -284,26 +286,21 @@ impl ReplyMarshal {
         // attachment invisible to upstream's own `z_get_attachment.c`.
         //
         // An ERROR's encoding is the one exception to "rides the inner body":
-        // it rides the error itself, and `ReplyView::err_encoding` is the only
-        // reader of it. `z_reply_err_encoding` answers from this sample, so
-        // reading `put_encoding` for an error answered the default encoding
-        // whatever the peer sent (pico's answers what the error carried:
-        // `vendor/zenoh-pico/src/api/api.c` @ `z_reply_err_encoding`).
-        sample.attachment = view.attachment();
-        sample.encoding = if is_ok {
-            view.put_encoding()
-        } else {
-            view.err_encoding()
-        };
-        // Read where the view holds them: every view states its stamp as parts.
-        sample.timestamp = view.timestamp_parts().map(|stamp| (stamp.time, stamp.zid));
+        // it rides the error itself, and the record holds the error's for an Err.
+        // `z_reply_err_encoding` answers from this sample, so reading the value's
+        // encoding for an error answered the default encoding whatever the peer sent
+        // (pico's answers what the error carried: `vendor/zenoh-pico/src/api/api.c` @
+        // `z_reply_err_encoding`).
+        sample.attachment = view.attachment;
+        sample.encoding = view.encoding;
+        sample.timestamp = view.timestamp.map(|stamp| (stamp.time, stamp.zid));
         // A reply carries a source identity: `has_source_info` is computed off the shared
         // push-body `_commons` before the `_is_put` split
         // (`vendor/zenoh-pico/src/protocol/codec/message.c:259-261`).
-        sample.source_info = view.source_info();
+        sample.source_info = view.source_info;
         #[cfg(feature = "link-peer")]
         {
-            sample.link_peer = view.link_peer();
+            sample.link_peer = view.link_peer;
         }
         Self {
             is_ok,
@@ -315,7 +312,7 @@ impl ReplyMarshal {
                 _pad: [core::ptr::null_mut(); 3],
             },
             #[cfg(feature = "unstable-api")]
-            replier: replier_of(view.responder()),
+            replier: replier_of(view.responder),
         }
     }
 

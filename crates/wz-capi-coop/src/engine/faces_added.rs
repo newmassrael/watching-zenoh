@@ -536,6 +536,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let Some(mut guard) = self.live() else {
             return Err(refused(Refusal::SessionClosed));
         };
+        // A session whose transport is its group holds no unicast link beside it where the build
+        // holds a group or links, not both.
+        #[cfg(all(feature = "group", not(feature = "multicast-beside-unicast")))]
+        if !guard.0.engine.config.groups.is_empty() {
+            return Err(refused(Refusal::GroupBesideLinks));
+        }
         // The dial keeps the endpoint's text as its own, in a row's length, as the open keeps the
         // config's: no memory of the heap after the open.
         let Ok(named) = LocatorText::try_from(endpoint) else {
@@ -574,5 +580,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             |core, at| self.make_row(core, at),
             |at| self.direct.hold_face(at, true),
         );
+    }
+
+    /// Whether the session would refuse a face now for holding as many as `max_faces` admits
+    /// (`Core::faces_full`), as a link taken off a port asks. Compiled where its readers are, the
+    /// tests of members stepped by their read tasks (`tests::group`).
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "group",
+        feature = "app-transport",
+        feature = "threads"
+    ))]
+    pub(crate) fn faces_full_now(&self) -> bool {
+        self.live().is_some_and(|mut core| core.0.faces_full())
     }
 }

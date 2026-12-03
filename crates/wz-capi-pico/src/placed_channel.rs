@@ -1226,6 +1226,38 @@ mod tests {
         );
     }
 
+    /// A place refused for its options, a `full` this library does not have or a capacity of 0,
+    /// writes nothing at the storage and leaves the callback and the handle null, as a place
+    /// refused for its storage does: the storage is never the library's, and no answer of whether
+    /// it is held is written there. Turned red by options read after the state is written.
+    #[test]
+    fn a_place_refused_for_its_options_writes_nothing() {
+        let mut storage = Storage::boxed();
+        let base = storage.at();
+        let len = storage.0.len();
+        for shape in [
+            options(11, ZEXT_CHANNEL_FULL_DROP_OLDEST + 1),
+            options(0, ZEXT_CHANNEL_FULL_REFUSE),
+        ] {
+            // SAFETY: every pointer is a live local or the boxed storage, writable for `len`.
+            unsafe {
+                let mut callback: crate::pubsub::z_owned_closure_sample_t = core::mem::zeroed();
+                callback.context = base;
+                let mut handle = zext_owned_channel_sample_t { channel: base };
+                assert_eq!(
+                    zext_channel_sample_place(base, len, &shape, &mut callback, &mut handle),
+                    Z_EINVAL
+                );
+                assert!(callback.call.is_none() && callback.context.is_null());
+                assert!(!zext_internal_channel_sample_check(&handle));
+            }
+        }
+        assert!(
+            storage.0.iter().all(|byte| *byte == 0xA5),
+            "a refused place writes nothing at the storage"
+        );
+    }
+
     /// A placed channel's handle and callback each hold the storage, and it is the program's once
     /// both are dropped, whichever goes first. Turned red by a release on the first drop, or none.
     #[test]

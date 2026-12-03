@@ -50,7 +50,7 @@ use crate::session_drive::{
 };
 #[cfg(feature = "listen")]
 use crate::session_drive::{LinkListener, Locator, PortOpen};
-use crate::sync::{FacePlace, HoldKind, Lend, LockKind, PlaceHold};
+use crate::sync::{FacePlace, Lend, LockKind, PlaceHold};
 use crate::transport::Refusal;
 use crate::CoopLocalJoinHandle;
 use core::sync::atomic::{fence, AtomicU32, Ordering};
@@ -855,7 +855,7 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
     }
 
     /// What is owed, the debt word left owing nothing: a read, and only for a word that owes a
-    /// swap, or where no other thread reaches the site's values ([`LockKind::WAITS`] false, the
+    /// swap, or where no other thread reaches the site's values ([`FacePlace::WAITS`] false, the
     /// kind's own contract) a write, so a lend that finds nothing owed writes nothing and takes
     /// no read-modify-write.
     // The read may miss a debt another thread owes as it is made: that debt came after this pay,
@@ -869,7 +869,7 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
         if owed == 0 {
             return 0;
         }
-        if K::WAITS {
+        if FacePlace::<K, FaceHeld<P>>::WAITS {
             return self.owed.swap(0, Ordering::SeqCst);
         }
         self.owed.store(0, Ordering::Relaxed);
@@ -884,7 +884,7 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
         // of the two sees the other's write, so a debt is never left with neither to pay it. A
         // kind whose values no other thread reaches has its one thread's order for both, and no
         // fence.
-        let owed = if K::WAITS {
+        let owed = if FacePlace::<K, FaceHeld<P>>::WAITS {
             fence(Ordering::SeqCst);
             self.owed.load(Ordering::SeqCst)
         } else {
@@ -905,7 +905,7 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
     }
 }
 
-impl<K: HoldKind, P: SendParts> FaceSite<K, P> {
+impl<K: LockKind, P: SendParts> FaceSite<K, P> {
     /// A send on the link as a value ([`SiteSend`]): a hold of the parts that waits for whatever
     /// holds the place now and pays what is owed as it drops, as a lend of them does. `None`
     /// while the place holds no parts.
@@ -954,7 +954,7 @@ impl<K: HoldKind, P: SendParts> FaceSite<K, P> {
 
 /// A send on a face's link held as a value ([`FaceSite::hold_send`]): the parts, held until the
 /// send drops and then paid what was owed meanwhile, as a lend of them is.
-pub struct SiteSend<'a, K: HoldKind, P: SendParts> {
+pub struct SiteSend<'a, K: LockKind, P: SendParts> {
     site: &'a FaceSite<K, P>,
     /// Let go of in the send's drop, once the debts owed are paid.
     held: ManuallyDrop<PlaceHold<'a, K, FaceHeld<P>>>,
@@ -962,7 +962,7 @@ pub struct SiteSend<'a, K: HoldKind, P: SendParts> {
     mark: WriteMark,
 }
 
-impl<K: HoldKind, P: SendParts> SiteSend<'_, K, P> {
+impl<K: LockKind, P: SendParts> SiteSend<'_, K, P> {
     /// The send part; `None` only for parts the place no longer holds, which a hold never finds.
     pub fn tx(&mut self) -> Option<&mut P::Tx> {
         let place: &mut Option<FaceHeld<P>> = &mut self.held;
@@ -974,7 +974,7 @@ impl<K: HoldKind, P: SendParts> SiteSend<'_, K, P> {
     }
 }
 
-impl<K: HoldKind, P: SendParts> Drop for SiteSend<'_, K, P> {
+impl<K: LockKind, P: SendParts> Drop for SiteSend<'_, K, P> {
     // Out of line: every send held as a value lets the place go through this one body.
     #[inline(never)]
     fn drop(&mut self) {
@@ -2267,6 +2267,10 @@ pub trait FacePlaces<F: FaceRecord<N>, N: CountKind = OneTask> {
     /// How many places the table has, held or free.
     fn places(&self) -> usize;
 
+    /// The kind of face place `at` holds, `None` for a free place or one past the places: what
+    /// says a place is a group's, which holds no face record.
+    fn kind(&self, at: usize) -> Option<face_table::FaceKind>;
+
     /// The face at place `at`, while one holds it.
     fn face(&self, at: usize) -> Option<&F>;
 
@@ -2312,8 +2316,8 @@ pub trait FacePlaces<F: FaceRecord<N>, N: CountKind = OneTask> {
         Self::Dial: 'a;
 
     /// The place `at`, held by the session and free of a face, to put a face in or build one in
-    /// where it lies; `None` at the dial role's place, at a place a face holds, at a place the
-    /// session holds no row at, and past the table.
+    /// where it lies; `None` at the dial role's place, at a place a face holds, at a group's place,
+    /// at a place the session holds no row at, and past the table.
     fn vacant(&mut self, at: usize) -> Option<VacantPlace<'_, F>>;
 
     /// Drop the face at `at` where it lies, and its dial, the place's row staying the session's:
@@ -2555,6 +2559,10 @@ where
         FaceTable::places(self)
     }
 
+    fn kind(&self, at: usize) -> Option<face_table::FaceKind> {
+        FaceTable::kind(self, at)
+    }
+
     fn face(&self, at: usize) -> Option<&F> {
         FaceTable::get(self, at)?.record.get()
     }
@@ -2590,7 +2598,8 @@ where
     }
 
     fn vacant(&mut self, at: usize) -> Option<VacantPlace<'_, F>> {
-        if at == 0 {
+        // A group's place holds no face record, and no face is put where a group lies.
+        if at == 0 || FaceTable::kind(self, at) == Some(face_table::FaceKind::Group) {
             return None;
         }
         FaceTable::get_mut(self, at)?.record.vacant()
@@ -5321,7 +5330,10 @@ mod tests {
 
     // SAFETY: every value of a `Confined<TestOwner>` kind is made and reached by the one thread
     // of the test that made it.
-    unsafe impl crate::sync::ConfinedOwner for TestOwner {}
+    unsafe impl crate::sync::ConfinedOwner for TestOwner {
+        type PlaceLock = wz_host_sync::Flag;
+        type Holders = crate::sync::HeldByOneTask;
+    }
 
     /// The parts of a face's link in a face's place: its wire, while it holds one, and the sum of
     /// the debts it was paid.
@@ -5542,7 +5554,7 @@ mod tests {
     #[test]
     fn a_debt_owed_after_the_holder_paid_is_paid_as_it_lets_go() {
         a_late_debt_is_paid_once::<crate::sync::Confined<TestOwner>>();
-        #[cfg(feature = "host-lock")]
+        #[cfg(any(unix, windows))]
         a_late_debt_is_paid_once::<crate::sync::Shared>();
     }
 
@@ -5573,7 +5585,7 @@ mod tests {
     #[test]
     fn a_site_changed_by_a_try_finds_a_held_place_and_hands_the_parts_back() {
         a_site_is_changed_by_a_try::<crate::sync::Confined<TestOwner>>();
-        #[cfg(feature = "host-lock")]
+        #[cfg(any(unix, windows))]
         a_site_is_changed_by_a_try::<crate::sync::Shared>();
     }
 
@@ -6279,7 +6291,7 @@ mod tests {
     /// when the last drain began before the last write left owed. Turned red by a count of the
     /// writes moved by a load and a store (a lost write), or a drain that stores what it reads as
     /// it ends.
-    #[cfg(feature = "host-lock")]
+    #[cfg(any(unix, windows))]
     #[test]
     fn two_writers_of_a_link_end_with_its_last_owed_write_kept() {
         extern crate std;
@@ -6321,7 +6333,7 @@ mod tests {
     /// while another thread reads the link over and over never finds it held: a droppable send is
     /// dropped behind a send alone. Turned red by a fact read through a lend of the place, whose
     /// lends the tries then meet.
-    #[cfg(feature = "host-lock")]
+    #[cfg(any(unix, windows))]
     #[test]
     fn a_read_of_a_links_facts_never_holds_its_place_against_a_send() {
         extern crate std;
@@ -6354,7 +6366,7 @@ mod tests {
     /// A link whose place another thread holds reads the facts its read told at once, waiting for
     /// nothing, as it does once that thread lets go of the place. Turned red by a read that waits
     /// for the place (the test then never ends), or one that reads a held place as quiet.
-    #[cfg(feature = "host-lock")]
+    #[cfg(any(unix, windows))]
     #[test]
     fn a_link_another_thread_holds_reads_its_told_facts_and_waits_for_nothing() {
         extern crate std;
@@ -6450,14 +6462,14 @@ mod tests {
     }
 
     /// A face whose link lies in a face's place, kept by the supervisor.
-    #[cfg(feature = "host-lock")]
+    #[cfg(any(unix, windows))]
     struct SiteFace {
         id: FaceId,
         link: Link<FaceAt<crate::sync::Shared, ApartParts, Rc<HeldEnd>>, Answer>,
         life: UnicastLink,
     }
 
-    #[cfg(feature = "host-lock")]
+    #[cfg(any(unix, windows))]
     impl FaceRecord for SiteFace {
         type Wire = FaceAt<crate::sync::Shared, ApartParts, Rc<HeldEnd>>;
         type Pump = OwnedHeapLink;
@@ -6490,7 +6502,7 @@ mod tests {
     /// its close owed, told exactly once as the read lets go of the place, and not again at a
     /// later lend. Turned red by a debt not paid (`FaceSite::pay`), paid twice, or a close told
     /// through a wait on the held place (the test then never ends).
-    #[cfg(feature = "host-lock")]
+    #[cfg(any(unix, windows))]
     #[test]
     fn a_close_owed_while_a_read_holds_the_face_is_told_once_as_it_lets_go() {
         extern crate std;
@@ -8196,11 +8208,12 @@ mod tests {
         assert_eq!(asks_of_a_port(false), 7, "CONTROL: asked at every look");
     }
 
-    /// The ports are held in the rows the open counted for them: a port past them is refused for
-    /// want of a row, and the ports listened on before it stay; a count asked once the session
-    /// listens leaves the rows it holds. CONTROL: each port the rows hold is listened on. Turned
-    /// red by a column that grows past its count (`LinkSupervisor::listen` pushing with no row
-    /// checked), or a count that is not kept or is taken anew under the ports
+    /// The ports are held in the rows the open counted for them: a port in a row past them is
+    /// refused for want of a row, and the ports listened on before it stay; a count asked once the
+    /// session listens leaves the rows it holds. Each port names a row of its own, since a port
+    /// listened on again in its row takes that row's place. CONTROL: each port the rows hold is
+    /// listened on. Turned red by a column that grows past its count (`LinkSupervisor::listen`
+    /// pushing with no row checked), or a count that is not kept or is taken anew under the ports
     /// (`LinkSupervisor::count_ports`).
     #[cfg(feature = "listen")]
     #[test]
@@ -8218,11 +8231,19 @@ mod tests {
         .expect("the heap holds two waits");
         let at = || Locator::tcp(core::net::SocketAddr::from(([127, 0, 0, 1], 7447)));
         faces.links.count_ports(2);
-        assert_eq!(faces.listen(at(), None), Ok(()), "CONTROL: the first port");
-        faces.links.count_ports(1);
-        assert_eq!(faces.listen(at(), None), Ok(()), "CONTROL: the second port");
         assert_eq!(
-            faces.listen(at(), None),
+            faces.links.listen(at(), 0, None),
+            Ok(()),
+            "CONTROL: the first port"
+        );
+        faces.links.count_ports(1);
+        assert_eq!(
+            faces.links.listen(at(), 1, None),
+            Ok(()),
+            "CONTROL: the second port"
+        );
+        assert_eq!(
+            faces.links.listen(at(), 2, None),
             Err(LinkOpenError::Exhausted),
             "a third port has no row"
         );
@@ -8765,6 +8786,49 @@ mod tests {
             "and takes the next"
         );
         assert_eq!(FacePlaces::face(&table, 0).map(|face| face.id), Some(100));
+    }
+
+    /// A group's place is read as a group's by its kind, holds no face record and lends no place to
+    /// put a face in, while a free place of a taken face beside it does.
+    ///
+    /// # Control
+    ///
+    /// The taken face's free place beside it is lent. A `vacant` that read no kind reds the
+    /// group's `None`; a `kind` read off anything but the table's column reds the group's kind.
+    #[test]
+    fn a_groups_place_is_read_as_a_group_and_lent_to_no_face() {
+        let mut table: TestTable<TestFace, Answer> = table(face_numbered(10), 3);
+        assert!(table.let_go(2), "the taken place goes");
+        // SAFETY: the maker writes the place whole: its row, its told mark and a free record.
+        let made = unsafe {
+            table.take(2, face_table::FaceKind::Group, |place, _| {
+                let place = place.as_mut_ptr();
+                core::ptr::addr_of_mut!((*place).row).write(());
+                core::ptr::addr_of_mut!((*place).told).write(());
+                core::ptr::addr_of_mut!((*place).record).write(TablePlace::free());
+            })
+        };
+        assert!(made.is_some(), "the group takes the place");
+        assert_eq!(
+            FacePlaces::kind(&table, 2),
+            Some(face_table::FaceKind::Group)
+        );
+        assert!(
+            FacePlaces::face(&table, 2).is_none(),
+            "a group's place holds no face record"
+        );
+        assert!(
+            FacePlaces::vacant(&mut table, 2).is_none(),
+            "no face is put where a group lies"
+        );
+        assert_eq!(
+            FacePlaces::kind(&table, 1),
+            Some(face_table::FaceKind::Taken)
+        );
+        assert!(
+            FacePlaces::vacant(&mut table, 1).is_some(),
+            "CONTROL: a taken face's free place is lent"
+        );
     }
 
     /// A face is changed while the faces beside it are read, in the order of their places; a free

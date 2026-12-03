@@ -1879,7 +1879,7 @@ fn upstream_z_pub_thr_on_wz_capi_c_carries_its_publisher_qos_to_a_real_pico() {
 ///
 /// `wz-capi-c`'s `z_query_reply` took the options struct, TOOK its attachment,
 /// and dropped its encoding on the floor — `flush_one` passed a literal `None`
-/// into `ReplyOut::reply_keyed_attached`'s encoding slot. That slot has carried
+/// into the encoding slot of the keyed attached reply. That slot has carried
 /// a real value since the storage per-version reply landed, so the wire path
 /// was there the whole time and nothing fed it. A queryable that set
 /// `text/plain` answered with `zenoh/bytes`.

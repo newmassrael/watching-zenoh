@@ -3682,8 +3682,15 @@ def limit_snapshot_rust(snapshot: str, lims: list[dict], what: str) -> list[str]
         out.append("}")
         previous = name
     out += ["", f"/// How many limits [`{snapshot}`] holds: the length of [`{table}`].",
-            f"pub const {count}: usize = {len(lims)};", "",
-            f"/// Every limit of [`{snapshot}`] as a reader that names it by its id sees it, in the order of",
+            f"pub const {count}: usize = {len(lims)};", ""]
+    # The ids as a constant, not a static: the text a row of the table finds its id in is joined
+    # from them when the build is compiled, so the table's rows hold no pointer.
+    out += rust_doc(f"The id of every limit of [`{snapshot}`], in the order of [`{table}`]: the text "
+                    "each row of the table finds its id in is joined from them when the build is "
+                    "compiled, so no row holds a pointer to its id.", "")
+    out += rust_static_array(f"pub const {prefix}LIMIT_IDS: [&str; {count}] =",
+                             [rust_word(lim["id"]) for lim in lims])
+    out += ["", f"/// Every limit of [`{snapshot}`] as a reader that names it by its id sees it, in the order of",
             "/// its words."]
     rows = [f"LimitEntry::of::<{camel_limit(lim['id'])}>()" for lim in lims]
     return out + rust_static_array(f"pub static {table}: [LimitEntry<{snapshot}>; {count}] =", rows)
@@ -7777,6 +7784,11 @@ def cmd_selftest() -> int:
     rsnap = emit_rust_limit_snapshots(decl_of(read_decl_toml(limit_text(scope='"runtime"'))))
     expect("a runtime-scope limit is a field of RuntimeLimits",
            "pub const RUNTIME_LIMIT_COUNT: usize = 1;" in rsnap)
+    expect("each snapshot's ids are a constant in the order of its table, the rows' text joined from",
+           'pub const SESSION_LIMIT_IDS: [&str; SESSION_LIMIT_COUNT] = ["MAX_A"];\n' in bsnap
+           and "pub const RUNTIME_LIMIT_IDS: [&str; RUNTIME_LIMIT_COUNT] = [];\n" in bsnap
+           and 'pub const RUNTIME_LIMIT_IDS: [&str; RUNTIME_LIMIT_COUNT] = ["MAX_A"];\n' in rsnap
+           and "pub static SESSION_LIMIT_IDS" not in bsnap)
     expect("a limit's entry reaches its word by the index its LimitField states, not by a function",
            "unsafe impl LimitField<SessionLimits> for MaxA {\n    const WORD: usize = 0;\n}\n" in bsnap
            and "unsafe impl LimitField<RuntimeLimits> for MaxA {\n    const WORD: usize = 0;\n}\n"
