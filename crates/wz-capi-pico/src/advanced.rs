@@ -3443,9 +3443,10 @@ mod tests {
         unsafe { z_session_drop(z_session_move(&mut session)) };
     }
 
-    /// The heartbeat's job sends nothing before the first sample; periodic, it sends every run
-    /// after; sporadic, only when a sample was published since its last beacon. Turned red by the
-    /// mode's test in the job's run, or a beacon before the first sample.
+    /// The heartbeat's job, periodic, sends every run, before the first sample too, as zenoh-pico's
+    /// (`vendor/zenoh-pico/src/api/advanced_publisher.c` @ `publish = true;`); sporadic, only when a
+    /// sample was published since its last beacon, so none before the first. Turned red by the
+    /// mode's test in the job's run, or by a periodic beacon held back until the first sample.
     #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
     #[test]
     fn a_sporadic_beacon_sends_only_when_the_counter_moved() {
@@ -3493,7 +3494,7 @@ mod tests {
                     wz_session_core::sample::SampleKind::Put,
                 )
             };
-            assert!(!beat(), "nothing published (sporadic: {sporadic})");
+            assert_eq!(beat(), !sporadic, "nothing published yet");
             assert_eq!(put(), Ok(()));
             assert!(beat(), "a sample was published (sporadic: {sporadic})");
             assert_eq!(beat(), !sporadic, "nothing published since the last beacon");
