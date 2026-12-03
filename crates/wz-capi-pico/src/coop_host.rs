@@ -77,11 +77,6 @@ mod posix_host {
     #[cfg(feature = "transport-link-ws")]
     pub(crate) type WithWs<S> = wz_runtime_posix::ws::PosixWsLinks<S, wz_capi_coop::LinkCount>;
 
-    /// The `ws/` link [`WithWs`] makes, which the closed set of the links it wraps places as one
-    /// of its own.
-    #[cfg(feature = "transport-link-ws")]
-    pub(crate) type WsLink = wz_runtime_posix::ws::PosixWsLink<wz_capi_coop::LinkCount>;
-
     /// `links`, and WebSocket links over the host's TCP beside them, whose listeners answer as
     /// many opening requests at once as `handshakes`, the session's `accept_pending`.
     #[cfg(feature = "transport-link-ws")]
@@ -103,15 +98,6 @@ mod posix_host {
     ))]
     pub(crate) type WithUnixpipe<S> =
         wz_runtime_posix::unixpipe::PosixUnixpipeLinks<S, wz_capi_coop::LinkCount>;
-
-    /// The link [`WithUnixpipe`] makes over a FIFO pair, which the closed set of the links it
-    /// wraps places as one of its own.
-    #[cfg(all(
-        feature = "transport-link-unixpipe",
-        any(target_os = "linux", target_os = "android")
-    ))]
-    pub(crate) type UnixpipeLink =
-        wz_runtime_posix::unixpipe::PosixUnixpipeLink<wz_capi_coop::LinkCount>;
 
     /// `links`, and links over the host's named FIFOs beside them, made and locked as zenoh's
     /// unixpipe link makes and locks its own.
@@ -205,11 +191,6 @@ mod windows_host {
     #[cfg(feature = "transport-link-ws")]
     pub(crate) type WithWs<S> =
         wz_runtime_posix::windows::ws::WindowsWsLinks<S, wz_capi_coop::LinkCount>;
-
-    /// The `ws/` link [`WithWs`] makes, which the closed set of the links it wraps places as one
-    /// of its own.
-    #[cfg(feature = "transport-link-ws")]
-    pub(crate) type WsLink = wz_runtime_posix::windows::ws::WindowsWsLink<wz_capi_coop::LinkCount>;
 
     /// `links`, and WebSocket links over Winsock's TCP beside them, whose listeners answer as
     /// many opening requests at once as `handshakes`, the session's `accept_pending`.

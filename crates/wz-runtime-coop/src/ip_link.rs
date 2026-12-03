@@ -12,18 +12,20 @@
 //! by one owner, the session's sink, and what a face keeps to wait on the link reads it behind a
 //! table.
 //!
-//! A closed set may add links the stack does not open (`ClosedSet<X, K>`, the variant
-//! [`LinkBody::Added`], an [`AddedLink`]): the one kind its composer makes and places itself
-//! ([`HoldsLink`]), and the kinds the stacks wrapping it make (`ws/`, `serial/`, `unixpipe/`,
-//! [`PlacesLink`]), whose sends then go through the stack's one type as the stack's links' do, so a
-//! build holds one instance of the walk a session sends with. A set that adds none names [`NoLink`]
-//! and [`NoKinds`], which no link can be, and the variant costs such a build nothing.
+//! The stream links the stacks wrapping it make (`ws/`, `unixpipe/`) are the stack's own body's
+//! stream variant, placed in its cells ([`PlacesStream`]). A closed set may add links the stack
+//! does not open (`ClosedSet<X, K>`, the variant [`LinkBody::Added`], an [`AddedLink`]): the one
+//! kind its composer makes and places itself ([`HoldsLink`]), and the `serial/` kind a stack
+//! wrapping it makes ([`PlacesLink`]), whose sends then go through the stack's one type as the
+//! stack's links' do, so a build holds one instance of the walk a session sends with. A set that
+//! adds none names [`NoLink`] and [`NoKinds`], which no link can be, and the variant costs such a
+//! build nothing.
 
 use core::marker::PhantomData;
 use core::mem::MaybeUninit;
 use core::ptr::NonNull;
 
-#[cfg(any(feature = "ws", feature = "serial", feature = "unixpipe"))]
+#[cfg(feature = "serial")]
 use wz_session_core::byte_cells::CellFlag;
 use wz_session_core::credential_identity::CREDENTIAL_ZID_BYTES;
 use wz_session_core::link::{
@@ -41,6 +43,7 @@ use crate::session_drive::{
     DynLink, HeldLink, HoldsLink, LinkOpenError, OpenedLink, SessionDatagramLink, SessionLinks,
     SharedPump, WaitOn,
 };
+use crate::stream_link::StreamFlow;
 
 /// A link the stack opens, of [`IpLink`]: a `udp/` link (a dial's, an acceptor's, or, in a build
 /// that listens on `udp/`, a port's peer's over its share of the port), a `tcp/` link over a plain
@@ -95,7 +98,7 @@ unsafe fn field_of<E, V>(whole: NonNull<E>) -> NonNull<V> {
 /// A link of the kind its composer adds is held as the added variant's held kind, in a cell of the
 /// heap, written where it lies as a stack's link is in its cell, and handed back as the whole link
 /// the session sends through and as a handle on the held link, which the composer reads it by.
-#[cfg(any(feature = "ws", feature = "serial", feature = "unixpipe"))]
+#[cfg(feature = "serial")]
 impl<N, X, K> HoldsLink<X, N> for LinkBody<N::Flag, AddedLink<X, K>>
 where
     N: CountKind,
@@ -133,7 +136,7 @@ where
 /// wrapping stack's kind ([`ClosedSet`]), in a cell of the heap, written where it lies as a
 /// stack's link is in its cell, and handed back as the whole link the session sends through and as
 /// a handle on the variant's field, which the composer reads it by.
-#[cfg(not(any(feature = "ws", feature = "serial", feature = "unixpipe")))]
+#[cfg(not(feature = "serial"))]
 impl<N, X> HoldsLink<X, N> for LinkBody<N::Flag, X>
 where
     N: CountKind,
@@ -157,76 +160,53 @@ where
 
 /// The discriminant of [`AddedLink::Held`].
 const HELD: u8 = 0;
-/// The discriminant of [`AddedLink::Ws`].
-#[cfg(feature = "ws")]
-pub(crate) const WS: u8 = 1;
 /// The discriminant of [`AddedLink::Serial`].
 #[cfg(feature = "serial")]
 pub(crate) const SERIAL: u8 = 2;
-/// The discriminant of [`AddedLink::Pipe`].
-#[cfg(feature = "unixpipe")]
-pub(crate) const PIPE: u8 = 3;
 /// The discriminant of [`AddedLink::Unmade`].
 const UNMADE: u8 = 4;
 
-/// The kinds of link that the stacks wrapping an IP stack add beside its own, each the build's
-/// one type of its kind: a `ws/` link, a serial line's, a named FIFO pair's. A kind the build has
-/// no feature for is no type at all, and a closed set over [`NoKinds`] adds none.
+/// The kinds of link that the stacks wrapping an IP stack add beside its own and that are not its
+/// body's stream (`ws/` and `unixpipe/` links are, [`PlacesStream`]), each the build's one type
+/// of its kind: a serial line's. A kind the build has no feature for is no type at all, and a
+/// closed set over [`NoKinds`] adds none.
 pub trait AddedKinds: 'static {
-    /// The `ws/` link the build's WebSocket links make (`crate::ws_link`).
-    #[cfg(feature = "ws")]
-    type Ws: SessionDatagramLink + BoxedLinkDriver + 'static;
     /// The `serial/` link the build's serial links make (`crate::serial_link`).
     #[cfg(feature = "serial")]
     type Serial: SessionDatagramLink + BoxedLinkDriver + 'static;
-    /// The `unixpipe/` link the build's unixpipe links make (`crate::unixpipe_link`).
-    #[cfg(feature = "unixpipe")]
-    type Pipe: SessionDatagramLink + BoxedLinkDriver + 'static;
 }
 
-/// What a set of kinds names its three kinds by, holding none of them: a function that would make
-/// them, so the set is `Send`, `Sync` and covariant whatever the kinds are.
-type NamesKinds<Ws, Serial, Pipe> = PhantomData<fn() -> (Ws, Serial, Pipe)>;
+/// What a set of kinds names its kind by, holding none: a function that would make one, so the
+/// set is `Send`, `Sync` and covariant whatever the kind is.
+type NamesKinds<Serial> = PhantomData<fn() -> Serial>;
 
-/// The kinds a closed set adds: `Ws`, `Serial` and `Pipe`, each [`NoLink`] where the build's
-/// wrapping stacks add no link of that kind.
+/// The kinds a closed set adds: `Serial`, [`NoLink`] where the build's wrapping stacks add no
+/// serial link.
 #[derive(Debug, Clone, Copy, Default)]
-pub struct Kinds<Ws = NoLink, Serial = NoLink, Pipe = NoLink>(NamesKinds<Ws, Serial, Pipe>);
+pub struct Kinds<Serial = NoLink>(NamesKinds<Serial>);
 
-impl<Ws, Serial, Pipe> AddedKinds for Kinds<Ws, Serial, Pipe>
+impl<Serial> AddedKinds for Kinds<Serial>
 where
-    Ws: SessionDatagramLink + BoxedLinkDriver + 'static,
     Serial: SessionDatagramLink + BoxedLinkDriver + 'static,
-    Pipe: SessionDatagramLink + BoxedLinkDriver + 'static,
 {
-    #[cfg(feature = "ws")]
-    type Ws = Ws;
     #[cfg(feature = "serial")]
     type Serial = Serial;
-    #[cfg(feature = "unixpipe")]
-    type Pipe = Pipe;
 }
 
 /// The kinds a closed set adds where no stack wraps the IP stack's.
 pub type NoKinds = Kinds;
 
 /// A link of a closed set that its stack does not open ([`LinkBody::Added`]): the one kind its
-/// composer makes and places itself (`Held`, a group's driver, [`HoldsLink`]), or a link one of the
-/// stacks wrapping it makes (`Ws`, `Serial`, `Pipe`, [`PlacesLink`]). Laid out as [`IpLink`] is,
+/// composer makes and places itself (`Held`, a group's driver, [`HoldsLink`]), or a serial link a
+/// stack wrapping it makes (`Serial`, [`PlacesLink`]). Laid out as [`IpLink`] is,
 /// so it is written where its cell holds it. Over [`NoLink`] and [`NoKinds`] it is no link at all.
 #[repr(u8)]
 pub enum AddedLink<X, K: AddedKinds> {
     /// The kind the set's composer holds.
     Held(X) = HELD,
-    /// A `ws/` link.
-    #[cfg(feature = "ws")]
-    Ws(K::Ws) = WS,
     /// A `serial/` link.
     #[cfg(feature = "serial")]
     Serial(K::Serial) = SERIAL,
-    /// A `unixpipe/` link.
-    #[cfg(feature = "unixpipe")]
-    Pipe(K::Pipe) = PIPE,
     /// No link: what names the kinds where the build makes none of them, which no value is.
     Unmade(core::convert::Infallible, PhantomData<fn() -> K>) = UNMADE,
 }
@@ -236,12 +216,8 @@ macro_rules! on_added {
     ($self:ident, $link:ident => $body:expr) => {
         match $self {
             AddedLink::Held($link) => $body,
-            #[cfg(feature = "ws")]
-            AddedLink::Ws($link) => $body,
             #[cfg(feature = "serial")]
             AddedLink::Serial($link) => $body,
-            #[cfg(feature = "unixpipe")]
-            AddedLink::Pipe($link) => $body,
             AddedLink::Unmade(never, _) => match *never {},
         }
     };
@@ -413,30 +389,12 @@ pub trait AddedKind {
     type Driver: SessionDatagramLink + BoxedLinkDriver + 'static;
 }
 
-/// The `ws/` kind, its driver `V`.
-#[cfg(feature = "ws")]
-pub struct WsKind<V>(PhantomData<fn() -> V>);
-
-#[cfg(feature = "ws")]
-impl<V: SessionDatagramLink + BoxedLinkDriver + 'static> AddedKind for WsKind<V> {
-    type Driver = V;
-}
-
 /// The `serial/` kind, its driver `V`.
 #[cfg(feature = "serial")]
 pub struct SerialKind<V>(PhantomData<fn() -> V>);
 
 #[cfg(feature = "serial")]
 impl<V: SessionDatagramLink + BoxedLinkDriver + 'static> AddedKind for SerialKind<V> {
-    type Driver = V;
-}
-
-/// The `unixpipe/` kind, its driver `V`.
-#[cfg(feature = "unixpipe")]
-pub struct PipeKind<V>(PhantomData<fn() -> V>);
-
-#[cfg(feature = "unixpipe")]
-impl<V: SessionDatagramLink + BoxedLinkDriver + 'static> AddedKind for PipeKind<V> {
     type Driver = V;
 }
 
@@ -466,9 +424,32 @@ pub trait PlacesLink<K: AddedKind, N: CountKind>: SessionLinks<N> {
     fn opened(placed: Self::Placed) -> OpenedLink<Self::Pump, N>;
 }
 
+/// A stack that places a stream link a stack wrapping it makes (a `ws/` link, a `unixpipe/` one),
+/// in a cell of the session's table, as one of its own links: its body's stream variant
+/// ([`LinkBody::Stream`]), read as the stack's set reads every link of the stack, so such a link
+/// is no kind of its own. The wrapping stack makes the link where the cell holds it and hands it
+/// to the session as [`Self::opened`] hands it.
+pub trait PlacesStream<N: CountKind>: SessionLinks<N> {
+    /// The link as the wrapping stack holds it until it is the session's: a handle on its cell.
+    type Placed;
+
+    /// The stream link `make` writes in a cell of `cells`: refused [`LinkOpenError::Unsupported`]
+    /// when `fits` says the rows of the build do not name both its ends,
+    /// [`LinkOpenError::Exhausted`] past the cells.
+    fn place(
+        cells: &N::Cells,
+        fits: bool,
+        make: impl FnOnce(&mut MaybeUninit<StreamFlow<N::Flag>>) -> &mut StreamFlow<N::Flag>,
+    ) -> Result<Self::Placed, LinkOpenError>;
+
+    /// The placed link, as the session holds it.
+    fn opened(placed: Self::Placed) -> OpenedLink<Self::Pump, N>;
+}
+
 /// A stack of the tests whose links are read behind their tables places a wrapping stack's link
-/// so too, held by its sink, as an owned open set does: `places_behind_tables!(Stack)` for a stack
-/// of `OneTask`'s sessions. Only the wrapping stacks' tests name it.
+/// so too, a kind's ([`PlacesLink`]) and a stream ([`PlacesStream`]), each in a cell of its own
+/// type, held by its sink, as an owned open set does: `places_behind_tables!(Stack)` for a stack of
+/// `OneTask`'s sessions. Only the wrapping stacks' tests name it.
 #[cfg(all(test, any(feature = "serial", feature = "ws", feature = "unixpipe")))]
 macro_rules! places_behind_tables {
     ($stack:ty) => {
@@ -489,6 +470,42 @@ macro_rules! places_behind_tables {
 
             fn driver(placed: &Self::Placed) -> Option<&K::Driver> {
                 Some(placed)
+            }
+
+            fn opened(
+                placed: Self::Placed,
+            ) -> $crate::session_drive::OpenedLink<
+                $crate::ip_stack::OwnedHeapLink,
+                $crate::link_cells::OneTask,
+            > {
+                // Placed just now, the cell has the one handle.
+                $crate::ip_link::owned_open_opened(placed)
+            }
+        }
+
+        impl $crate::ip_link::PlacesStream<$crate::link_cells::OneTask> for $stack {
+            type Placed = $crate::link_cells::CellRc<
+                $crate::stream_link::StreamFlow<
+                    <$crate::link_cells::OneTask as $crate::link_cells::CountKind>::Flag,
+                >,
+            >;
+
+            fn place(
+                cells: &<$crate::link_cells::OneTask as $crate::link_cells::CountKind>::Cells,
+                fits: bool,
+                make: impl FnOnce(
+                    &mut core::mem::MaybeUninit<
+                        $crate::stream_link::StreamFlow<
+                            <$crate::link_cells::OneTask as $crate::link_cells::CountKind>::Flag,
+                        >,
+                    >,
+                ) -> &mut $crate::stream_link::StreamFlow<
+                    <$crate::link_cells::OneTask as $crate::link_cells::CountKind>::Flag,
+                >,
+            ) -> Result<Self::Placed, $crate::session_drive::LinkOpenError> {
+                $crate::ip_link::placed_behind_tables::<_, $crate::link_cells::OneTask>(
+                    cells, fits, make,
+                )
             }
 
             fn opened(
@@ -522,7 +539,7 @@ where
 }
 
 /// The cell of a link of the closed set that adds the kinds `X` and `K` ([`place_added`]).
-#[cfg(any(feature = "ws", feature = "serial", feature = "unixpipe"))]
+#[cfg(feature = "serial")]
 pub(crate) type AddedCell<N, X, K> = CellRc<IpLink<N, AddedLink<X, K>>, N>;
 
 /// The added link of the kind `kind` names, a `V`, that `make` writes in a claimed cell of
@@ -531,7 +548,7 @@ pub(crate) type AddedCell<N, X, K> = CellRc<IpLink<N, AddedLink<X, K>>, N>;
 /// # Safety
 /// `kind` is the discriminant of the variant of [`AddedLink`] whose field is a `V`, and `make`
 /// leaves a whole `V` at the place it is handed.
-#[cfg(any(feature = "ws", feature = "serial", feature = "unixpipe"))]
+#[cfg(feature = "serial")]
 pub(crate) unsafe fn place_added<N, X, K, V>(
     cells: &N::Cells,
     fits: bool,
@@ -554,19 +571,6 @@ where
         })
 }
 
-/// The added link's `ws/` kind, when the link is one.
-#[cfg(feature = "ws")]
-pub(crate) fn ws_of<C, X, K>(link: &LinkBody<C, AddedLink<X, K>>) -> Option<&K::Ws>
-where
-    C: CellFlag,
-    K: AddedKinds,
-{
-    match link {
-        LinkBody::Added(AddedLink::Ws(ws)) => Some(ws),
-        _ => None,
-    }
-}
-
 /// The added link's `serial/` kind, when the link is one.
 #[cfg(feature = "serial")]
 pub(crate) fn serial_of<C, X, K>(link: &LinkBody<C, AddedLink<X, K>>) -> Option<&K::Serial>
@@ -576,19 +580,6 @@ where
 {
     match link {
         LinkBody::Added(AddedLink::Serial(serial)) => Some(serial),
-        _ => None,
-    }
-}
-
-/// The added link's `unixpipe/` kind, when the link is one.
-#[cfg(feature = "unixpipe")]
-pub(crate) fn pipe_of<C, X, K>(link: &LinkBody<C, AddedLink<X, K>>) -> Option<&K::Pipe>
-where
-    C: CellFlag,
-    K: AddedKinds,
-{
-    match link {
-        LinkBody::Added(AddedLink::Pipe(pipe)) => Some(pipe),
         _ => None,
     }
 }
@@ -687,9 +678,9 @@ where
 {
     // The held kind alone where the build has no wrapping stack's kind, so the added variant
     // carries no tag of its own to write and test.
-    #[cfg(any(feature = "ws", feature = "serial", feature = "unixpipe"))]
+    #[cfg(feature = "serial")]
     type Added = AddedLink<X, K>;
-    #[cfg(not(any(feature = "ws", feature = "serial", feature = "unixpipe")))]
+    #[cfg(not(feature = "serial"))]
     type Added = X;
     type Pump<E: SessionDatagramLink + BoxedLinkDriver + 'static> = OwnedLink<E, N>;
 

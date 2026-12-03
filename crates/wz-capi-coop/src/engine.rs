@@ -21885,9 +21885,10 @@ pub trait ComposedLinks {
     /// (`CoopLinks::hold_group`), so a group's stage sends through the links' own type.
     type Closed;
     /// The links `closed` makes where the build wraps them in stacks of its own that add the kinds
-    /// `K` (`wz_runtime_coop::ip_link::Kinds`, of WebSocket, serial and unixpipe links): each link
-    /// a wrapping stack makes is placed as a variant of the same one type, so the sessions read
-    /// every link of the build with no table between. [`Self::Closed`] is these over no kind.
+    /// `K` (`wz_runtime_coop::ip_link::Kinds`, of serial links; a WebSocket or unixpipe link is
+    /// the links' own stream variant): each link a wrapping stack makes is placed as a variant of
+    /// the same one type, so the sessions read every link of the build with no table between.
+    /// [`Self::Closed`] is these over no kind.
     type ClosedOver<K>;
 }
 

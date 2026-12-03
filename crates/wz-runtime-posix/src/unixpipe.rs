@@ -272,12 +272,6 @@ wz_runtime_coop::with_heap_link_seams! {
     /// (`PosixUnixpipeLinks::<S>::new(links, PosixFifoOpen)`).
     pub type PosixUnixpipeLinks<S, N = wz_runtime_coop::link_cells::OneTask> =
         wz_runtime_coop::unixpipe_link::UnixpipeLinks<S, PosixFifoOpen, N>;
-
-    /// The `unixpipe/` link [`PosixUnixpipeLinks`] make over a FIFO pair, for sessions that
-    /// count its handles as `N` does: the kind a closed set of links they wrap places as one of
-    /// its own.
-    pub type PosixUnixpipeLink<N = wz_runtime_coop::link_cells::OneTask> =
-        wz_runtime_coop::unixpipe_link::PipeDriver<N>;
 }
 
 #[cfg(test)]

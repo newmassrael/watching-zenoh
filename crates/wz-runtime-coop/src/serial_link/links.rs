@@ -43,7 +43,7 @@ use wz_session_core::serial_link::{
 };
 
 use super::{SerialDevice, SerialOpen};
-use crate::ip_link::{PlacesLink, SerialKind};
+use crate::ip_link::{PlacesLink, PlacesStream, SerialKind};
 use crate::link_cells::{CellRc, CellSource, CountKind, OneTask};
 use crate::link_storage::{
     BufferSource, RxOf, RxRegion, RxStore, TxLender, TxOf, TxRegion, TxStore,
@@ -52,6 +52,7 @@ use crate::session_drive::{
     LinkListener, LinkOpenError, ListenerBeside, Locator, OpenedLink, PendingDial, SerialLine,
     SerialLocator, SessionDatagramLink, SessionLinks, WaitOn,
 };
+use crate::stream_link::StreamFlow;
 use crate::udp_link::SERVICE_WAIT_MS;
 
 /// The header of a frame that carries a batch: no flag set. The receiver reads no header on the
@@ -1183,6 +1184,30 @@ where
 
     fn opened(placed: Self::Placed) -> OpenedLink<Self::Pump, N> {
         <S as PlacesLink<K, N>>::opened(placed)
+    }
+}
+
+/// The stream links a stack wrapping these makes are placed by the stack these wrap, as these
+/// place their own.
+impl<S, O, N> PlacesStream<N> for SerialLinks<S, O, N>
+where
+    S: PlacesStream<N> + PlacesLink<SerialKindOf<O::Device, N>, N> + 'static,
+    O: SerialOpen + Clone + 'static,
+    O::Device: 'static,
+    N: CountKind,
+{
+    type Placed = <S as PlacesStream<N>>::Placed;
+
+    fn place(
+        cells: &N::Cells,
+        fits: bool,
+        make: impl FnOnce(&mut core::mem::MaybeUninit<StreamFlow<N::Flag>>) -> &mut StreamFlow<N::Flag>,
+    ) -> Result<Self::Placed, LinkOpenError> {
+        <S as PlacesStream<N>>::place(cells, fits, make)
+    }
+
+    fn opened(placed: Self::Placed) -> OpenedLink<Self::Pump, N> {
+        <S as PlacesStream<N>>::opened(placed)
     }
 }
 

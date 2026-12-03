@@ -37,20 +37,12 @@ use wz_session_core::session_slot::SlotDriver;
 use crate::erased_socket::{ErasedSocket, HoldsSocket, SOCKET_WORDS};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::group_transport::{GroupJoiner, GroupSource, NoGroups};
-#[cfg(all(
-    any(feature = "ws", feature = "serial", feature = "unixpipe"),
-    feature = "alloc",
-    not(feature = "session-slot")
-))]
-use crate::ip_link::AddedLink;
-#[cfg(all(feature = "unixpipe", feature = "alloc", not(feature = "session-slot")))]
-use crate::ip_link::PipeKind;
-#[cfg(all(feature = "serial", feature = "alloc", not(feature = "session-slot")))]
-use crate::ip_link::SerialKind;
-#[cfg(all(feature = "ws", feature = "alloc", not(feature = "session-slot")))]
-use crate::ip_link::WsKind;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-use crate::ip_link::{AddedKind, AddedKinds, ClosedSet, IpLink, LinkSet, OwnedOpenSet, PlacesLink};
+use crate::ip_link::{
+    AddedKind, AddedKinds, ClosedSet, IpLink, LinkSet, OwnedOpenSet, PlacesLink, PlacesStream,
+};
+#[cfg(all(feature = "serial", feature = "alloc", not(feature = "session-slot")))]
+use crate::ip_link::{AddedLink, SerialKind};
 use crate::link_body::LinkBody;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::link_cells::{CellClaim, CellRc, CellSource, CountKind, OneTask};
@@ -591,9 +583,10 @@ where
     /// read makes on a link is the tag test and the variant's body, and no table is reached. `X` is
     /// the one kind of link the build's composer adds beside these, held as that type's
     /// [`LinkBody::Added`] ([`crate::session_drive::HoldsLink`]); [`crate::ip_link::NoLink`]
-    /// where it adds none. `K` are the kinds of link the stacks wrapping these add, each placed as an
-    /// added variant of the same type ([`PlacesLink`]); [`crate::ip_link::NoKinds`] where no
-    /// stack wraps them.
+    /// where it adds none. `K` are the kinds of link the stacks wrapping these add that are not
+    /// stream links (a serial line's), each placed as an added variant of the same type
+    /// ([`PlacesLink`]); [`crate::ip_link::NoKinds`] where no stack wraps them. A wrapping stack's
+    /// stream link (`ws/`, `unixpipe/`) is the type's stream variant ([`PlacesStream`]).
     #[must_use]
     pub fn closed<X: SessionDatagramLink + BoxedLinkDriver + 'static, K: AddedKinds>(
         self,
@@ -924,6 +917,36 @@ where
     }
 }
 
+/// A stack places a wrapping stack's stream link as its body's stream variant, in a cell of its
+/// own one type, handed on as its set hands every link of it: no table between a read and the
+/// link where the set is closed, behind the link's tables where it is open.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+impl<U, D, L, G, N: CountKind, F> PlacesStream<N> for IpLinks<U, D, L, G, N, F>
+where
+    U: DatagramSocket + 'static,
+    D: StreamDial,
+    D::Stream: 'static,
+    L: StreamDial,
+    L::Stream: 'static,
+    <N as CountKind>::Flag: HoldsSocket<D::Stream> + HoldsSocket<L::Stream> + HoldsDatagram<U, N>,
+    G: GroupJoiner,
+    F: LinkSet<N>,
+{
+    type Placed = CellRc<IpLinkOf<N, F>, N>;
+
+    fn place(
+        cells: &N::Cells,
+        fits: bool,
+        make: impl FnOnce(&mut core::mem::MaybeUninit<StreamFlow<N::Flag>>) -> &mut StreamFlow<N::Flag>,
+    ) -> Result<Self::Placed, LinkOpenError> {
+        heap_link::<IpLinkOf<N, F>, N>(cells, fits)?.made(|place| LinkBody::stream_in(place, make))
+    }
+
+    fn opened(placed: Self::Placed) -> OpenedLink<Self::Pump, N> {
+        F::opened(placed, crate::session_drive::DynLink::ref_into_dyn)
+    }
+}
+
 /// A stack whose set is open places a wrapping stack's link behind its tables, in a cell of the
 /// link's own type, held by its sink, the one owner, and read by its pump through a reference
 /// ([`OwnedOpenSet`]).
@@ -956,45 +979,6 @@ where
     fn opened(placed: Self::Placed) -> OpenedLink<Self::Pump, N> {
         // Placed just now, the cell has the one handle.
         crate::ip_link::owned_open_opened(placed)
-    }
-}
-
-/// A stack whose set is closed over the `ws/` kind places that kind's link as its one type's
-/// added variant, in a cell of the session's table, read and sent through with no table.
-#[cfg(all(feature = "ws", feature = "alloc", not(feature = "session-slot")))]
-impl<U, D, L, G, N: CountKind, X, K> PlacesLink<WsKind<K::Ws>, N>
-    for IpLinks<U, D, L, G, N, ClosedSet<X, K>>
-where
-    ClosedSet<X, K>: LinkSet<N, Added = AddedLink<X, K>>,
-    U: DatagramSocket + 'static,
-    D: StreamDial,
-    D::Stream: 'static,
-    L: StreamDial,
-    L::Stream: 'static,
-    <N as CountKind>::Flag: HoldsSocket<D::Stream> + HoldsSocket<L::Stream> + HoldsDatagram<U, N>,
-    G: GroupJoiner,
-    X: SessionDatagramLink + BoxedLinkDriver + 'static,
-    K: AddedKinds,
-{
-    type Placed = CellRc<IpLinkOf<N, ClosedSet<X, K>>, N>;
-
-    fn place(
-        cells: &N::Cells,
-        fits: bool,
-        make: impl FnOnce(&mut core::mem::MaybeUninit<K::Ws>) -> &mut K::Ws,
-    ) -> Result<Self::Placed, LinkOpenError> {
-        // SAFETY: `WS` is the discriminant of the added link's variant whose field is a
-        // `K::Ws`, which `make` leaves whole, as a maker of a driver in place does.
-        unsafe { crate::ip_link::place_added::<N, X, K, _>(cells, fits, crate::ip_link::WS, make) }
-    }
-
-    fn driver(placed: &Self::Placed) -> Option<&K::Ws> {
-        crate::ip_link::ws_of(placed)
-    }
-
-    fn opened(placed: Self::Placed) -> OpenedLink<Self::Pump, N> {
-        // A closed set hands its link on as its own type: the tables' form is never asked.
-        <ClosedSet<X, K> as LinkSet<N>>::opened(placed, crate::session_drive::DynLink::ref_into_dyn)
     }
 }
 
@@ -1031,47 +1015,6 @@ where
 
     fn driver(placed: &Self::Placed) -> Option<&K::Serial> {
         crate::ip_link::serial_of(placed)
-    }
-
-    fn opened(placed: Self::Placed) -> OpenedLink<Self::Pump, N> {
-        // A closed set hands its link on as its own type: the tables' form is never asked.
-        <ClosedSet<X, K> as LinkSet<N>>::opened(placed, crate::session_drive::DynLink::ref_into_dyn)
-    }
-}
-
-/// A stack whose set is closed over the `unixpipe/` kind places that kind's link as its one
-/// type's added variant, in a cell of the session's table, read and sent through with no table.
-#[cfg(all(feature = "unixpipe", feature = "alloc", not(feature = "session-slot")))]
-impl<U, D, L, G, N: CountKind, X, K> PlacesLink<PipeKind<K::Pipe>, N>
-    for IpLinks<U, D, L, G, N, ClosedSet<X, K>>
-where
-    ClosedSet<X, K>: LinkSet<N, Added = AddedLink<X, K>>,
-    U: DatagramSocket + 'static,
-    D: StreamDial,
-    D::Stream: 'static,
-    L: StreamDial,
-    L::Stream: 'static,
-    <N as CountKind>::Flag: HoldsSocket<D::Stream> + HoldsSocket<L::Stream> + HoldsDatagram<U, N>,
-    G: GroupJoiner,
-    X: SessionDatagramLink + BoxedLinkDriver + 'static,
-    K: AddedKinds,
-{
-    type Placed = CellRc<IpLinkOf<N, ClosedSet<X, K>>, N>;
-
-    fn place(
-        cells: &N::Cells,
-        fits: bool,
-        make: impl FnOnce(&mut core::mem::MaybeUninit<K::Pipe>) -> &mut K::Pipe,
-    ) -> Result<Self::Placed, LinkOpenError> {
-        // SAFETY: `PIPE` is the discriminant of the added link's variant whose field is a
-        // `K::Pipe`, which `make` leaves whole, as a maker of a driver in place does.
-        unsafe {
-            crate::ip_link::place_added::<N, X, K, _>(cells, fits, crate::ip_link::PIPE, make)
-        }
-    }
-
-    fn driver(placed: &Self::Placed) -> Option<&K::Pipe> {
-        crate::ip_link::pipe_of(placed)
     }
 
     fn opened(placed: Self::Placed) -> OpenedLink<Self::Pump, N> {
@@ -3399,9 +3342,9 @@ mod tests {
             unsafe { <Whole as HoldsLink<Added, OneTask>>::hold(added(&seen, &drops)) }
                 .expect("a heap cell");
         one_type(datagram.sink(), &whole);
-        // Where a wrapping stack's kind is built the held link is a variant of the added link,
-        // which carries a tag of its own; elsewhere it is the added variant's field itself.
-        #[cfg(any(feature = "ws", feature = "serial", feature = "unixpipe"))]
+        // Where a wrapping stack's serial kind is built the held link is a variant of the added
+        // link, which carries a tag of its own; elsewhere it is the added variant's field itself.
+        #[cfg(feature = "serial")]
         let (LinkBody::Added(crate::ip_link::AddedLink::Held(field)), offset) = (
             &*whole,
             core::mem::align_of::<crate::ip_link::AddedLink<Added, crate::ip_link::NoKinds>>()
@@ -3409,7 +3352,7 @@ mod tests {
         ) else {
             panic!("the added link is the stack's added variant, the held kind");
         };
-        #[cfg(not(any(feature = "ws", feature = "serial", feature = "unixpipe")))]
+        #[cfg(not(feature = "serial"))]
         let (LinkBody::Added(field), offset) = (&*whole, core::mem::align_of::<Added>()) else {
             panic!("the added link is the stack's added variant");
         };
@@ -3461,108 +3404,66 @@ mod tests {
         assert_eq!(drops.get(), 2);
     }
 
-    /// A closed set over a `ws/` kind places the link a wrapping stack makes as its added variant
-    /// of that kind, in the one cell the sink of the stack's one type owns and its pump reads, and
-    /// answers the kind's driver from it. Turned red by a placed link written under another tag
-    /// (the held kind's, say), whose driver the stack would not find, by a pump and a sink on two
-    /// cells, or by a placed link its owner does not drop once.
-    #[cfg(all(feature = "ws", feature = "alloc", not(feature = "session-slot")))]
+    /// A stack places a wrapping stack's stream link (a `ws/` or a `unixpipe/` link) as its body's
+    /// stream variant, in the one cell the sink of the stack's one type owns and its pump reads, and
+    /// its owner drops the link once. Turned red by a placed link written under another tag (the
+    /// added variant's, say), by a pump and a sink on two cells, or by a placed link its owner does
+    /// not drop once.
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     #[test]
-    fn a_closed_set_places_a_wrapping_stacks_link_as_its_kind() {
+    fn a_closed_set_places_a_wrapping_stacks_stream_as_its_stream_variant() {
         use alloc::rc::Rc;
         use core::cell::Cell;
 
-        use crate::ip_link::{Kinds, NoLink};
-        use crate::link_storage::{copied_send, TxLender, TxRegion};
+        use crate::ip_link::NoLink;
+        use crate::link_storage::{RxRegion, TxRegion};
+        use crate::stream_link::link_over_in;
 
-        /// A link a wrapping stack makes: it sends nothing anywhere, and counts its drops.
-        struct Wrapped {
-            tx: TxLender<TxRegion>,
-            drops: Rc<Cell<u32>>,
-        }
+        /// The stream a wrapping stack's link runs over, which counts its drops.
+        struct Counted(Stream, Rc<Cell<u32>>);
 
-        impl Drop for Wrapped {
+        impl Drop for Counted {
             fn drop(&mut self) {
-                self.drops.set(self.drops.get() + 1);
+                self.1.set(self.1.get() + 1);
             }
         }
 
-        impl SessionDatagramLink for Wrapped {
-            fn service(&self) {}
+        impl StreamSocket for Counted {
+            type Error = ();
 
-            fn try_recv(&self) -> Option<RxFrame> {
-                None
+            fn ends(&self) -> StreamEnds<'_> {
+                self.0.ends()
+            }
+            fn write(&self, bytes: &[u8]) -> Result<usize, ()> {
+                self.0.write(bytes)
+            }
+            fn wait_readable(&self, timeout_ms: c_int) {
+                self.0.wait_readable(timeout_ms);
+            }
+            fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, ()> {
+                self.0.try_read(buf)
+            }
+            fn shutdown(&self) {
+                self.0.shutdown();
             }
         }
 
-        impl BoxedLinkDriver for Wrapped {
-            fn send_blocking(&self, bytes: &[u8], reliability: Reliability) -> LinkSendOutcome {
-                copied_send(self, bytes, reliability, Priority::DEFAULT)
-            }
-
-            fn tx_slot_acquire(&self, _want: usize, _priority: Priority) -> Option<TxSlotGrant> {
-                self.tx.acquire(0)
-            }
-
-            fn tx_slot_storage(&self, slot: TxSlot) -> (*mut u8, usize) {
-                self.tx.storage(slot)
-            }
-
-            fn tx_slot_send(
-                &self,
-                slot: TxSlot,
-                _start: usize,
-                _len: usize,
-                _reliability: Reliability,
-                _priority: Priority,
-            ) -> LinkSendOutcome {
-                self.tx.release(slot);
-                LinkSendOutcome::Sent
-            }
-
-            fn tx_slot_abort(&self, slot: TxSlot) {
-                self.tx.release(slot);
-            }
-
-            fn open_blocking(&self) {}
-
-            fn close_blocking(&self) {}
-
-            fn link_mtu(&self) -> usize {
-                4_321
-            }
-        }
-
-        /// The stack's links, closed over `Wrapped` as the `ws/` kind a wrapping stack adds.
-        type Closed =
-            IpLinks<Datagrams, Dial, NoDial, NoGroups, OneTask, ClosedSet<NoLink, Kinds<Wrapped>>>;
-        /// How the stack places a link of that kind.
-        type Ws = WsKind<Wrapped>;
+        /// The stack's links, closed over no added kind.
+        type Closed = IpLinks<Datagrams, Dial, NoDial, NoGroups, OneTask, ClosedSet<NoLink>>;
 
         let drops = Rc::new(Cell::new(0));
-        let placed = <Closed as PlacesLink<Ws, OneTask>>::place(&None, true, |place| {
-            place.write(Wrapped {
-                tx: TxLender::new(TxRegion::heap(1, 64)),
-                drops: Rc::clone(&drops),
-            })
+        let placed = <Closed as PlacesStream<OneTask>>::place(&None, true, |place| {
+            let stream = Counted(Stream(ROUTER), Rc::clone(&drops));
+            let rx = RxRegion::try_heap(64).expect("room on the heap");
+            link_over_in(place, stream, rx, TxRegion::heap(1, 64))
         })
         .expect("a heap cell");
         assert!(
-            matches!(&*placed, LinkBody::Added(AddedLink::Ws(_))),
-            "the placed link is the stack's added variant of the ws/ kind"
-        );
-        assert_eq!(
-            <Closed as PlacesLink<Ws, OneTask>>::driver(&placed).map(BoxedLinkDriver::link_mtu),
-            Some(4_321),
-            "the stack answers the kind's driver from the placed link"
-        );
-        assert_eq!(
-            placed.link_mtu(),
-            4_321,
-            "a read through the whole link is the placed link's"
+            matches!(&*placed, LinkBody::Stream(_)),
+            "the placed link is the stack's stream variant"
         );
         let at = CellRc::as_ptr(&placed);
-        let opened = <Closed as PlacesLink<Ws, OneTask>>::opened(placed);
+        let opened = <Closed as PlacesStream<OneTask>>::opened(placed);
         assert!(
             core::ptr::eq(core::ptr::from_ref(&**opened.sink()), at),
             "the sink owns the placed cell"
