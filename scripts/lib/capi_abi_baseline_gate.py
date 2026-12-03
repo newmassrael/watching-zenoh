@@ -132,14 +132,13 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import tomllib
-import tempfile
 from collections.abc import Iterable, Iterator
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts" / "lib"))
 from artifact_root import artifact  # noqa: E402
 import drop_in_header_gate as dig  # noqa: E402  the one list of the extension headers
+from wz_config import read_decl_toml  # noqa: E402  the floor interpreter's one TOML reader
 
 PICO_INCLUDE = ROOT / "vendor" / "zenoh-pico" / "include"
 EXT_INCLUDE = ROOT / "crates" / "wz-capi-core" / "include"
@@ -1368,9 +1367,9 @@ def parse_ledger(text: str) -> list[dict]:
     nothing else, so a misspelt table is a refusal rather than no release."""
     where = RELEASES.relative_to(ROOT).as_posix()
     try:
-        data = tomllib.loads(text)
-    except tomllib.TOMLDecodeError as err:
-        raise Refusal(f"{where} is not TOML: {err}") from err
+        data = read_decl_toml(text)
+    except ValueError as err:
+        raise Refusal(f"{where} is not TOML this reader knows: {err}") from err
     other = sorted(set(data) - {"release"})
     if other:
         raise Refusal(f"{where} holds {other[0]}, and only [[release]] tables belong in it")
