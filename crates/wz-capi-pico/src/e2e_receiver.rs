@@ -304,6 +304,25 @@ pub(crate) fn adopt_receiver(this_: &mut zext_owned_e2e_receiver_t, receiver: Re
     this_.handle = adopt(receiver);
 }
 
+/// Take the receiver a moved handle holds and leave its gravestone, for a door that keeps the
+/// receiver it is handed; `None` for a null pointer or the gravestone.
+///
+/// # Safety
+/// `receiver` is null or a moved receiver of this library.
+#[cfg(any(feature = "replay-cache", feature = "transfer-receiver"))]
+pub(crate) unsafe fn take_receiver(receiver: *mut zext_moved_e2e_receiver_t) -> Option<Receiver> {
+    if receiver.is_null() {
+        return None;
+    }
+    let raw = core::mem::replace(&mut (*receiver)._this.handle, core::ptr::null_mut());
+    if raw.is_null() {
+        return None;
+    }
+    let held: crate::e2e::Mutex<Receiver> =
+        *alloc::boxed::Box::from_raw(raw.cast::<crate::e2e::Mutex<Receiver>>());
+    Some(crate::e2e::unlocked(held))
+}
+
 /// The sender keying the options state; `ZEXT_ERR_UNSUPPORTED` in a build without the
 /// receiver's sender slots.
 ///

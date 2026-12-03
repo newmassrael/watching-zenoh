@@ -36,6 +36,7 @@ extra `-I` (H2).
 | `zext/node.h` | clock sources, event ring, supervision, resource snapshot, time base |
 | `zext/e2e.h` | end-to-end sender, receiver and stream supervisor |
 | `zext/replay.h` | replay publisher and subscriber |
+| `zext/transfer.h` | the transfer receiver and sender: a message larger than one frame, protected per segment |
 | `zext/catalog.h` | the message catalog |
 | `zext/payload.h` | instance keyer, payload schema, message payload |
 | `zext_spi.h` | the core-to-extension interface (H3); shipped for extension libraries, not included by `zext.h` |
@@ -1071,7 +1072,7 @@ A parameter written as `zext_loaned_X_t *` without `const` is an L1 change.
 | `zext_version_info` | zext/version.h | `z_result_t zext_version_info(zext_version_info_t *out)` | V4 | always | L-version |
 | `zext_capability_present` | zext/version.h | `bool zext_capability_present(zext_capability_t cap)` | D1 | capability-query | L-version |
 | `zext_loan`, `zext_loan_mut`, `zext_move`, `zext_drop` | zext/handles.h | macros: C11 `_Generic` over every handle, C++ overloads | L3 | always | L-handles |
-| `zext_closure_<event>` with `zext_closure_<event>_loan` / `_move` / `_drop` / `_call` and `zext_internal_closure_<event>_null` / `_check`, for the events `declaration_event`, `link_event_with_cause`, `supervision`, `stream_loss`, `replay_sample` | zext/handles.h | `z_result_t zext_closure_<event>(zext_owned_closure_<event>_t *closure, void (*call)(const <T> *event, void *context), void (*drop)(void *context), void *context)` | C1 L2 | the door that takes it | L-handles |
+| `zext_closure_<event>` with `zext_closure_<event>_loan` / `_move` / `_drop` / `_call` and `zext_internal_closure_<event>_null` / `_check`, for the events `declaration_event`, `link_event_with_cause`, `supervision`, `stream_loss`, `replay_sample`, `transfer` | zext/handles.h | `z_result_t zext_closure_<event>(zext_owned_closure_<event>_t *closure, void (*call)(const <T> *event, void *context), void (*drop)(void *context), void *context)` | C1 L2 | the door that takes it | L-handles |
 | `zext_declare_subscriber` | zext/routing.h | `z_result_t zext_declare_subscriber(const z_loaned_session_t *session, z_owned_subscriber_t *subscriber, const z_loaned_keyexpr_t *keyexpr, z_moved_closure_sample_t *callback, const z_subscriber_options_t *options, const zext_subscriber_options_t *ext)` | N1 | switch-doors, Z_FEATURE_QUERY, Z_FEATURE_QUERYABLE, Z_FEATURE_LIVELINESS | W2-routing |
 | `zext_declare_queryable` | zext/routing.h | `z_result_t zext_declare_queryable(const z_loaned_session_t *session, z_owned_queryable_t *queryable, const z_loaned_keyexpr_t *keyexpr, z_moved_closure_query_t *callback, const z_queryable_options_t *options, const zext_queryable_options_t *ext)` | N1 | switch-doors, Z_FEATURE_QUERY, Z_FEATURE_QUERYABLE, Z_FEATURE_LIVELINESS | W2-routing |
 | `zext_declare_querier` | zext/routing.h | `z_result_t zext_declare_querier(const z_loaned_session_t *session, z_owned_querier_t *querier, const z_loaned_keyexpr_t *keyexpr, z_querier_options_t *options, const zext_querier_options_t *ext)` | N1 | switch-doors, Z_FEATURE_QUERY, Z_FEATURE_QUERYABLE, Z_FEATURE_LIVELINESS | W2-routing |
@@ -1083,6 +1084,7 @@ A parameter written as `zext_loaned_X_t *` without `const` is an L1 change.
 | `zext_declaration_listener_loan` / `_move` / `_drop`, `zext_internal_declaration_listener_null` / `_check` | zext/routing.h | the L2 set over `zext_owned_declaration_listener_t` | L2 | as the listener | W2-routing |
 | `zext_link_event_with_cause_loan` / `_move`, `zext_internal_link_event_with_cause_null` / `_check` | zext/links.h | the L2 set over `zext_owned_link_event_with_cause_t` | L2 | as the event | W2-session |
 | `zext_X_loan_mut` for X in `segment_sender`, `e2e_sender`, `stream_supervisor`, `instance_keyer`, `message_payload` | the X's header | `zext_loaned_X_t *zext_X_loan_mut(zext_owned_X_t *this_)` | L1 | as X | W2-features (`segment_sender`: W2-routing) |
+| `zext_transfer_receiver_storage_size`, `_options_default`, `_new_in`, `_receive`, `_poll`, `_reset`, `_get_phase`, `_get_counts`, `_loan`, `_loan_mut`, `_move`, `_drop`, `zext_internal_transfer_receiver_null` / `_check` | zext/transfer.h | as the header states them (`docs/design/zext-transfer.md` section 8): `new_in` takes the moved `zext_moved_e2e_receiver_t` and the moved `zext_moved_closure_transfer_t` on every path, the refusal last | L1 L2 L5 L6 L7 E5 C1 C2 V3 | transfer-receiver | W2-features |
 | `zext_pfn_<door>_t` for every door | the door's header | a pointer typedef of the door's final signature | D1 | none (types are unconditional, H1) | the lane of the door |
 
 ### 3.3 Callback types
@@ -1129,6 +1131,10 @@ belongs to two families.
 | `zext_replay_phase_t` | zext/replay.h | `ZEXT_REPLAY_SERVING_IDLE`, `ZEXT_REPLAY_SERVING_ANSWERING`, `ZEXT_REPLAY_SERVING_RELEASING`, `ZEXT_REPLAY_NO_CACHE`, `ZEXT_REPLAY_ROUND_IDLE`, `ZEXT_REPLAY_ROUND_ASKING`, `ZEXT_REPLAY_ROUND_ANSWERING`, `ZEXT_REPLAY_ROUND_ABANDONED`, `ZEXT_REPLAY_ROUND_LIVE`, `ZEXT_REPLAY_NO_SUBSCRIBER` | W3-b |
 | `zext_replay_shape_kind_t` | zext/replay.h | `ZEXT_REPLAY_SHAPE_FRAME_PER_SAMPLE`, `ZEXT_REPLAY_SHAPE_SEGMENTED` | W3-b |
 | `zext_replay_live_t` | zext/replay.h | `ZEXT_REPLAY_LIVE_DELIVER`, `ZEXT_REPLAY_LIVE_HOLD_BACK` | W3-b |
+| `zext_transfer_outcome_t` | zext/transfer.h | `ZEXT_TRANSFER_FIRST`, `ZEXT_TRANSFER_CONTINUING`, `ZEXT_TRANSFER_CLOSING`, `ZEXT_TRANSFER_WHOLE`, `ZEXT_TRANSFER_DUPLICATE`, `ZEXT_TRANSFER_DUPLICATE_DIFFERS`, `ZEXT_TRANSFER_LATE`, `ZEXT_TRANSFER_REFUSED`, `ZEXT_TRANSFER_NOT_INTACT`, `ZEXT_TRANSFER_NOT_SEGMENT`, `ZEXT_TRANSFER_UNSLOTTED` | W3-b |
+| `zext_transfer_refusal_t` | zext/transfer.h | `ZEXT_TRANSFER_REFUSAL_NONE`, `ZEXT_TRANSFER_REFUSAL_EMPTY_TOTAL`, `ZEXT_TRANSFER_REFUSAL_TOTAL_PAST_MAX`, `ZEXT_TRANSFER_REFUSAL_EMPTY_CHUNK`, `ZEXT_TRANSFER_REFUSAL_PAST_TOTAL`, `ZEXT_TRANSFER_REFUSAL_MISALIGNED`, `ZEXT_TRANSFER_REFUSAL_WRONG_LENGTH`, `ZEXT_TRANSFER_REFUSAL_END_MARKER_DISAGREES`, `ZEXT_TRANSFER_REFUSAL_TOTAL_DISAGREES` | W3-b |
+| `zext_transfer_ending_t` | zext/transfer.h | `ZEXT_TRANSFER_ENDING_NONE`, `ZEXT_TRANSFER_ENDING_SUPERSEDED`, `ZEXT_TRANSFER_ENDING_SILENCE`, `ZEXT_TRANSFER_ENDING_DEADLINE`, `ZEXT_TRANSFER_ENDING_RESET` | W3-b |
+| `zext_transfer_phase_t` | zext/transfer.h | `ZEXT_TRANSFER_IDLE`, `ZEXT_TRANSFER_RECEIVING`, `ZEXT_TRANSFER_COMPLETE`, `ZEXT_TRANSFER_NO_RECEIVER` | W3-b |
 | `zext_instance_key_status_t` | zext/payload.h | `ZEXT_INSTANCE_KEY_INDEXED`, `ZEXT_INSTANCE_KEY_UNDECODABLE`, `ZEXT_INSTANCE_KEY_ABSENT`, `ZEXT_INSTANCE_KEY_NOT_LISTED` | W3-b |
 | `zext_instance_key_last_t` | zext/payload.h | `ZEXT_INSTANCE_KEY_LAST_NOT_KEPT`, `ZEXT_INSTANCE_KEY_LAST_RECORDED`, `ZEXT_INSTANCE_KEY_LAST_NOT_INTACT`, `ZEXT_INSTANCE_KEY_LAST_TOO_LONG` | W3-b |
 
@@ -1148,7 +1154,7 @@ after it:
 | W2-session | 2 | E4, N2, L2, H4 | zext/session.h, zext/links.h (not its N1 rows), zext/transport.h, zext_testing.h |
 | W2-memory | 2 | S4, S5, L4 | zext/memory.h |
 | W2-node | 2 | C2 (its doors), L4 | zext/node.h |
-| W2-features | 2 | L1, L2, L5, L6, E5, H3 | zext/e2e.h, zext/replay.h, zext/catalog.h, zext/payload.h, zext_spi.h |
+| W2-features | 2 | L1, L2, L5, L6, E5, H3 | zext/e2e.h, zext/replay.h, zext/transfer.h, zext/catalog.h, zext/payload.h, zext_spi.h |
 
 In Wave 2, W2-routing and W2-session both edit `zext/links.h`: W2-routing
 deletes the N1 rows, and W2-session edits the rest. They merge with W2-routing

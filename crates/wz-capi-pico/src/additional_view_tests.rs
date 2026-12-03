@@ -209,6 +209,34 @@ mod replay_sample_types {
     };
 }
 
+#[cfg(feature = "transfer-receiver")]
+mod transfer_event_types {
+    use super::{view, InCore};
+
+    stands_for!(
+        view::closures::zext_transfer_event_t => crate::closures::zext_transfer_event_t,
+        view::closures::zext_owned_closure_transfer_t => crate::closures::zext_owned_closure_transfer_t,
+        view::closures::zext_loaned_closure_transfer_t => crate::closures::zext_loaned_closure_transfer_t,
+        view::closures::zext_moved_closure_transfer_t => crate::closures::zext_moved_closure_transfer_t,
+    );
+
+    // The view holds an event as storage of the size the core states, which the door that builds
+    // the event holds its struct to; the core's own closure type, only pointed at, states none.
+    const _: () = {
+        use core::mem::{align_of, size_of};
+        assert!(view::closures::TRANSFER_EVENT_BYTES == crate::closures::TRANSFER_EVENT_BYTES);
+        assert!(view::closures::TRANSFER_EVENT_ALIGN == crate::closures::TRANSFER_EVENT_ALIGN);
+        assert!(
+            size_of::<view::closures::zext_transfer_event_t>()
+                == crate::closures::TRANSFER_EVENT_BYTES
+        );
+        assert!(
+            align_of::<view::closures::zext_transfer_event_t>()
+                == crate::closures::TRANSFER_EVENT_ALIGN
+        );
+    };
+}
+
 #[cfg(feature = "time-base")]
 mod time_base_types {
     use super::{view, InCore};
@@ -400,6 +428,38 @@ fn every_function_and_value_of_the_sample_closure_is_the_core_s() {
     same_fields!(
         view::closures::zext_moved_closure_replay_sample_t,
         crate::closures::zext_moved_closure_replay_sample_t;
+        _this
+    );
+}
+
+#[cfg(feature = "transfer-receiver")]
+#[test]
+fn every_function_and_value_of_the_transfer_closure_is_the_core_s() {
+    same_fn!(closures::zext_closure_transfer(_, _, _, _));
+    same_fn!(closures::zext_closure_transfer_call(_, _));
+    same_fn!(closures::zext_closure_transfer_loan(_));
+    same_fn!(closures::zext_closure_transfer_move(_));
+    same_fn!(closures::zext_closure_transfer_drop(_));
+    same_fn!(closures::zext_internal_closure_transfer_null(_));
+    same_fn!(closures::zext_internal_closure_transfer_check(_));
+    same_size!(
+        view::closures::zext_owned_closure_transfer_t,
+        crate::closures::zext_owned_closure_transfer_t
+    );
+    same_fields!(
+        view::closures::zext_owned_closure_transfer_t,
+        crate::closures::zext_owned_closure_transfer_t;
+        context,
+        call,
+        drop
+    );
+    same_size!(
+        view::closures::zext_moved_closure_transfer_t,
+        crate::closures::zext_moved_closure_transfer_t
+    );
+    same_fields!(
+        view::closures::zext_moved_closure_transfer_t,
+        crate::closures::zext_moved_closure_transfer_t;
         _this
     );
 }

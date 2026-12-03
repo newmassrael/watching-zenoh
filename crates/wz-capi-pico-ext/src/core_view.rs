@@ -811,7 +811,11 @@ pub mod decl_watch {
 /// The closures the doors take from the program (`crate::closures`, `zext/handles.h`): each
 /// event of no size here, the closure's three words, and the core's doors around it, through which
 /// a door calls the program and ends the closure.
-#[cfg(any(feature = "e2e-supervision", feature = "replay-cache"))]
+#[cfg(any(
+    feature = "e2e-supervision",
+    feature = "replay-cache",
+    feature = "transfer-receiver"
+))]
 pub mod closures {
     use core::ffi::c_void;
 
@@ -919,6 +923,57 @@ pub mod closures {
         pub _this: zext_owned_closure_replay_sample_t,
     }
 
+    /// The bytes of a transfer the core states (`TRANSFER_EVENT_BYTES`).
+    #[cfg(feature = "transfer-receiver")]
+    pub const TRANSFER_EVENT_BYTES: usize = 4 * core::mem::size_of::<usize>() + 24;
+    /// The alignment of a transfer the core states (`TRANSFER_EVENT_ALIGN`).
+    #[cfg(feature = "transfer-receiver")]
+    pub const TRANSFER_EVENT_ALIGN: usize = core::mem::align_of::<u64>();
+
+    /// A transfer a transfer receiver tells (`zext_transfer_event_t`), storage of the core's size:
+    /// the door builds the event whole and hands the program a pointer to it. Words of 64 bits,
+    /// the alignment of its numbers on every target.
+    #[cfg(feature = "transfer-receiver")]
+    #[repr(C)]
+    pub struct zext_transfer_event_t {
+        _opaque: [u64; TRANSFER_EVENT_BYTES / 8],
+    }
+
+    #[cfg(feature = "transfer-receiver")]
+    const _: () = assert!(
+        core::mem::size_of::<zext_transfer_event_t>() == TRANSFER_EVENT_BYTES
+            && core::mem::align_of::<zext_transfer_event_t>() == TRANSFER_EVENT_ALIGN
+    );
+
+    /// The program's call: the event, then its context.
+    #[cfg(feature = "transfer-receiver")]
+    pub type zext_closure_transfer_callback_t =
+        Option<unsafe extern "C" fn(event: *const zext_transfer_event_t, context: *mut c_void)>;
+
+    /// An owned closure, the three words of every closure: as the program's storage, and as the
+    /// doors' tests build one.
+    #[cfg(feature = "transfer-receiver")]
+    #[repr(C)]
+    pub struct zext_owned_closure_transfer_t {
+        pub context: *mut c_void,
+        pub call: zext_closure_transfer_callback_t,
+        pub drop: DropCallback,
+    }
+
+    /// A loaned closure, only pointed at.
+    #[cfg(feature = "transfer-receiver")]
+    #[repr(C)]
+    pub struct zext_loaned_closure_transfer_t {
+        _opaque: [u8; 0],
+    }
+
+    /// A moved closure: the owned one it was moved from, which a door takes.
+    #[cfg(feature = "transfer-receiver")]
+    #[repr(C)]
+    pub struct zext_moved_closure_transfer_t {
+        pub _this: zext_owned_closure_transfer_t,
+    }
+
     #[cfg_attr(
         all(not(test), windows, target_arch = "x86"),
         link(
@@ -991,6 +1046,34 @@ pub mod closures {
         #[cfg(feature = "replay-cache")]
         pub fn zext_internal_closure_replay_sample_check(
             closure: *const zext_owned_closure_replay_sample_t,
+        ) -> bool;
+        #[cfg(feature = "transfer-receiver")]
+        pub fn zext_closure_transfer(
+            closure: *mut zext_owned_closure_transfer_t,
+            call: zext_closure_transfer_callback_t,
+            drop: DropCallback,
+            context: *mut c_void,
+        ) -> crate::result::ZResult;
+        #[cfg(feature = "transfer-receiver")]
+        pub fn zext_closure_transfer_call(
+            closure: *const zext_loaned_closure_transfer_t,
+            event: *const zext_transfer_event_t,
+        );
+        #[cfg(feature = "transfer-receiver")]
+        pub fn zext_closure_transfer_loan(
+            closure: *const zext_owned_closure_transfer_t,
+        ) -> *const zext_loaned_closure_transfer_t;
+        #[cfg(feature = "transfer-receiver")]
+        pub fn zext_closure_transfer_move(
+            closure: *mut zext_owned_closure_transfer_t,
+        ) -> *mut zext_moved_closure_transfer_t;
+        #[cfg(feature = "transfer-receiver")]
+        pub fn zext_closure_transfer_drop(closure: *mut zext_moved_closure_transfer_t);
+        #[cfg(feature = "transfer-receiver")]
+        pub fn zext_internal_closure_transfer_null(closure: *mut zext_owned_closure_transfer_t);
+        #[cfg(feature = "transfer-receiver")]
+        pub fn zext_internal_closure_transfer_check(
+            closure: *const zext_owned_closure_transfer_t,
         ) -> bool;
     }
 }

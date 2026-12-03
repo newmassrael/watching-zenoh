@@ -308,9 +308,9 @@ composes the segment sender's core, not its door.
 `deploy/wz-config.toml` declares each as a `[[capability]]` block, and
 `deploy/Kconfig.capabilities` follows from it (`python3
 scripts/lib/wz_config.py --write`). The Cargo features:
-`wz-capi-core/transfer-sender = []`, `wz-capi-core/transfer-receiver = []`,
-and in `wz-capi-pico` and `wz-capi-pico-ext` each implies its protection
-side. The header macros are `WZ_FEATURE_TRANSFER_SENDER` and
+in `wz-capi-core`, `wz-capi-pico` and `wz-capi-pico-ext` each implies its
+protection side (`transfer-receiver = ["e2e-receiver"]`), so a header with
+the receiver's doors declares the judge they take. The header macros are `WZ_FEATURE_TRANSFER_SENDER` and
 `WZ_FEATURE_TRANSFER_RECEIVER`. The doors belong to the additional layer, as
 the e2e doors they take handles of: in the split form they are
 `wz-capi-pico-ext`'s. The cores are `wz-app-frame`'s; the reassembly needs no

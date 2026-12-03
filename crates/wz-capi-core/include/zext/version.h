@@ -222,6 +222,7 @@ typedef uint32_t zext_capability_t;
 #define ZEXT_CAP_ADVANCED_PERIODIC_AT_DECLARE ((zext_capability_t)101)
 #define ZEXT_CAP_MULTICAST_BESIDE_UNICAST ((zext_capability_t)102)
 #define ZEXT_CAP_DECLARATION_REFUSAL_EXCLUDES ((zext_capability_t)103)
+#define ZEXT_CAP_TRANSFER_RECEIVER ((zext_capability_t)106)
 
 /* ================================================ types */
 
