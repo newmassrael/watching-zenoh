@@ -48,6 +48,17 @@ fn opened(sim: &Sim) -> (StandIn, EngineHold<SimEngine>) {
     (router, engine)
 }
 
+/// [`opened`] under the policy that delivers the session's own get to its own queryables
+/// (`super::delivering_locally`): what a get answered by a kept query of the session asks.
+#[cfg(feature = "local-queryable")]
+fn opened_delivering(sim: &Sim) -> (StandIn, EngineHold<SimEngine>) {
+    let router = sim.stand_in(CatchAll::None);
+    let config = sim.config();
+    let policy = super::delivering_locally(&config);
+    let engine = sim.open_under(config, policy);
+    (router, engine)
+}
+
 /// End `engine`'s session by a step: `router` ends the link and goes, and the session, which
 /// dials no router again, is ended by the read that reads the end.
 fn end_by_a_step(sim: &Sim, router: StandIn, engine: &SimEngine) {
@@ -351,7 +362,7 @@ fn a_get_cancelled_after_a_step_ended_the_session_is_let_go_of_then() {
 
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let (router, engine) = opened(&sim);
+        let (router, engine) = opened_delivering(&sim);
         super::get::settle(&sim, &router, &engine, Command::Silence);
         let kept = keeping(&engine, "demo/ended/q/**");
         let token = CancellationToken::new().expect("a token place is free");
@@ -421,7 +432,7 @@ unsafe fn owner_end(owner: *mut core::ffi::c_void, tag: u64) {
 fn an_owners_gets_cancelled_after_a_step_ended_the_session_are_ended_then() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let (router, engine) = opened(&sim);
+        let (router, engine) = opened_delivering(&sim);
         super::get::settle(&sim, &router, &engine, Command::Silence);
         let kept = keeping(&engine, "demo/ended/o/**");
         let owner: &'static Owner = Box::leak(Box::default());
@@ -514,7 +525,7 @@ fn a_kept_query_released_after_a_step_ended_the_session_lets_go_of_its_row() {
 fn a_kept_query_released_after_a_step_ended_the_session_ends_the_get_it_held_open() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let (router, engine) = opened(&sim);
+        let (router, engine) = opened_delivering(&sim);
         super::get::settle(&sim, &router, &engine, Command::Silence);
         let kept = keeping(&engine, "demo/ended/l/**");
         let (issued, leg) = super::get::ask(&engine, "demo/ended/l/a", &local_get(), None, None);
