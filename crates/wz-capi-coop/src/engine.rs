@@ -818,6 +818,18 @@ pub struct StepReport {
     pub writes_not_sent: u32,
 }
 
+/// What a judgment of whether the session goes on without a locator it could not open or let go
+/// of is made without (`Core::goes_on_without`).
+#[cfg(any(feature = "listen", feature = "group"))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Without {
+    /// A listen locator: a port, or a group, by its place where it holds one, which is not counted
+    /// as something left.
+    Listen(Option<usize>),
+    /// The endpoints the dial role's face dials.
+    Dial,
+}
+
 /// What a session opened with [`OpenUntil::DialBegun`] keeps of its writes made while no link is
 /// up: that such a write is refused, and how many were since the program last asked.
 struct UnlinkedWrites {
@@ -8838,7 +8850,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             }
             let opens_else = self.transport.endpoints.dials() > 0 || !self.config.groups.is_empty();
             match passed {
-                Some(why) if !self.goes_on_without(None, kept || opens_else) => Err(why.into()),
+                Some(why) if !self.goes_on_without(Without::Listen(None), kept || opens_else) => {
+                    Err(why.into())
+                }
                 _ => Ok(()),
             }
         }
@@ -8878,31 +8892,42 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         }
     }
 
-    /// Have the dial role's face rest where no endpoint answers its open, for a session that holds
-    /// a port the open kept and is not told to fail on its endpoints to dial
-    /// (`UnicastLink::rest_when_unreached`), and answer whether an end of its walk is then the
-    /// open's partial connectivity (`dial_refusal`): a port listens and the session is told to
-    /// fail. A port whose open is still under way does not listen yet, so it makes no partial
-    /// connectivity; the rest it gives the face holds while the port may still listen, and a
-    /// refusal of the port that leaves the session none ends the rest (`Self::judge_ports`).
+    /// Judge the dial role's face before its first dial (`Self::rest_dial`), and answer whether
+    /// an end of its walk is then the open's partial connectivity (`dial_refusal`): a port
+    /// listens and the session is told to fail on its endpoints to dial. A port whose open is
+    /// still under way does not listen yet, so it makes no partial connectivity.
     fn rest_or_require(&mut self) -> bool {
+        #[cfg(any(feature = "listen", feature = "group"))]
+        self.rest_dial();
         #[cfg(feature = "listen")]
         {
-            let links = &self.transport.links;
-            if !links.listens() {
-                return false;
-            }
-            if self.config.persistence.connect_required {
-                return links.ports_listening();
-            }
-            if let Some(place) = self.session.faces.get_mut(0) {
-                place.row.life.rest_when_unreached();
-            }
-            false
+            self.config.persistence.connect_required && self.transport.links.ports_listening()
         }
         #[cfg(not(feature = "listen"))]
         {
             false
+        }
+    }
+
+    /// Have the dial role's face rest where no endpoint answers its open, the open's connect retry
+    /// over, exactly while the session goes on without its endpoints to dial
+    /// (`Self::goes_on_without`), and end the session otherwise
+    /// (`UnicastLink::rest_when_unreached`, `UnicastLink::end_when_unreached`): the one rule
+    /// a listen locator is judged by, read for the connect locators. Asked before the first dial
+    /// and again whenever a listen locator is let go of, so the face rests on what the session
+    /// still holds; a face whose walk already ended at rest dials nothing more either way.
+    #[cfg(any(feature = "listen", feature = "group"))]
+    fn rest_dial(&mut self) {
+        if self.transport.endpoints.dials() == 0 {
+            return;
+        }
+        let rests = self.goes_on_without(Without::Dial, false);
+        if let Some(place) = self.session.faces.get_mut(0) {
+            if rests {
+                place.row.life.rest_when_unreached();
+            } else {
+                place.row.life.end_when_unreached();
+            }
         }
     }
 
@@ -9725,7 +9750,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                     // listen on: passed over where the session goes on without it.
                     let ahead = self.transport.endpoints.dials() > 0
                         || at.saturating_add(1) < self.config.groups.len();
-                    if matches!(refused, OpenError::Group(_)) && self.goes_on_without(None, ahead) {
+                    if matches!(refused, OpenError::Group(_))
+                        && self.goes_on_without(Without::Listen(None), ahead)
+                    {
                         continue;
                     }
                     return Err(refused);
@@ -10464,14 +10491,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// Judge the session after a port was let go of for `refused`: a port the open requires
     /// (`OpenPersistence::listen_required`) ends it with the refusal, and so does a loss that
     /// leaves it no port, endpoint to dial that still stands, or group. A port held is one that
-    /// listens, is under way or waits to be listened on again. The dial role's face rested only
-    /// while the session held a port (`Self::rest_or_require`), so with none left an end of its
-    /// walk ends the session again, and a face whose walk already ended at rest does not stand.
+    /// listens, is under way or waits to be listened on again. Where the session goes on, the
+    /// dial role's face is judged again on what is left (`Self::rest_dial`).
     #[cfg(feature = "listen")]
     fn judge_ports(&mut self, refused: TransportRefusal) -> Result<(), TransportRefusal> {
-        if !self.goes_on_without(None, false) {
+        if !self.goes_on_without(Without::Listen(None), false) {
             return Err(refused);
         }
+        self.rest_dial();
         Ok(())
     }
 
@@ -10488,50 +10515,57 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         Some((pace, now_us.saturating_add(wait_us)))
     }
 
-    /// Whether the session goes on without a listen locator, a port or a group, it could not
-    /// open or let go of: the one judgment of every listen locator, at the open and after it,
-    /// as zenoh-pico's peer open judges its listen locator, a multicast group among them
-    /// (`vendor/zenoh-pico/src/net/session.c` @ `if (listen_exit_on_failure) {`). Not where the
-    /// open requires its listen locators (`OpenPersistence::listen_required`), nor where nothing
-    /// is left to go on with (`vendor/zenoh-pico/src/net/session.c` @
+    /// Whether the session goes on without what `without` names, a listen locator (a port or a
+    /// group) or the endpoints to dial, which it could not open or let go of: the one judgment of
+    /// every locator, at the open and after it, as zenoh-pico's peer open judges its listen and its
+    /// connect locators (`vendor/zenoh-pico/src/net/session.c` @ `if (listen_exit_on_failure) {`).
+    /// Not where the open requires that kind of locator (`OpenPersistence::listen_required`,
+    /// `OpenPersistence::connect_required`), nor where nothing is left to go on with
+    /// (`vendor/zenoh-pico/src/net/session.c` @
     /// `_Z_ERROR("Failed to establish primary transport via listen or connect locators");`):
-    /// what the open still opens past it (`ahead`), or what the session holds besides the group
-    /// at place `besides` (`Self::holds_else`).
+    /// what the open still opens past it (`ahead`), or what the session holds besides it
+    /// (`Self::holds_else`).
     #[cfg(any(feature = "listen", feature = "group"))]
-    fn goes_on_without(&mut self, besides: Option<usize>, ahead: bool) -> bool {
-        !self.config.persistence.listen_required && (ahead || self.holds_else(besides))
+    fn goes_on_without(&self, without: Without, ahead: bool) -> bool {
+        let persistence = &self.config.persistence;
+        let required = match without {
+            Without::Listen(_) => persistence.listen_required,
+            Without::Dial => persistence.connect_required,
+        };
+        !required && (ahead || self.holds_else(without))
     }
 
-    /// Whether the session holds something to go on with besides the group at place `besides`:
-    /// a port (one that listens, is under way or waits to be listened on again), an endpoint to
-    /// dial whose face still stands, or a group that stands (`GroupFace::stands`). The dial
-    /// role's face rested only while the session held a port (`Self::rest_or_require`), so with
-    /// none left an end of its walk ends the session again, and a face whose walk already ended
-    /// at rest does not stand.
+    /// Whether the session holds something to go on with besides what `without` names: a port
+    /// (one that listens, is under way or waits to be listened on again), the endpoints to dial
+    /// while the dial role's face still stands (up, dialling, or waiting to dial again), or a
+    /// group that stands (`GroupFace::stands`). Read alone: what the face does once its walk
+    /// ends is `Self::rest_dial`'s.
     #[cfg(any(feature = "listen", feature = "group"))]
-    fn holds_else(&mut self, besides: Option<usize>) -> bool {
+    fn holds_else(&self, without: Without) -> bool {
         #[cfg(feature = "listen")]
         if self.transport.listens() {
             return true;
         }
-        let dial_stands = self.transport.endpoints.dials() > 0
-            && self
-                .session
-                .faces
-                .get_mut(0)
-                .is_some_and(|place| place.row.life.end_when_unreached());
+        let dial_stands = without != Without::Dial
+            && self.transport.endpoints.dials() > 0
+            && self.session.faces.get(0).is_some_and(|place| {
+                place.row.life.phase() != wz_session_core::link_life::LinkPhase::Closed
+            });
         if dial_stands {
             return true;
         }
         #[cfg(feature = "group")]
         {
+            let besides = match without {
+                Without::Listen(at) => at,
+                Without::Dial => None,
+            };
             self.transport
                 .placed_groups()
                 .any(|(at, group)| Some(at) != besides && group.stands())
         }
         #[cfg(not(feature = "group"))]
         {
-            let _ = besides;
             false
         }
     }
@@ -10576,7 +10610,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// joined again at the pace of the open's persistence (`Self::listen_again_pace`), counted
     /// from its first refusal; once the retry is over, and at once where the open tries nothing
     /// again, the session goes on without it (`Self::goes_on_without`), which passes it over
-    /// (`GroupFace::pass_over`), or ends (`false`).
+    /// (`GroupFace::pass_over`) and judges the dial role's face again on what is left
+    /// (`Self::rest_dial`), or ends (`false`).
     #[cfg(all(feature = "group", not(wz_round)))]
     fn group_refused(&mut self, at: usize, now_us: u64) -> bool {
         let kept = self.transport.group_at(at).and_then(GroupFace::open_pace);
@@ -10586,12 +10621,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             }
             return true;
         }
-        if !self.goes_on_without(Some(at), false) {
+        if !self.goes_on_without(Without::Listen(Some(at)), false) {
             return false;
         }
         if let Some(group) = self.transport.group_at_mut(at) {
             group.pass_over();
         }
+        self.rest_dial();
         true
     }
 

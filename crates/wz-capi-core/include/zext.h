@@ -2235,7 +2235,7 @@ z_result_t zext_session_step(const z_loaned_session_t *session,
  *                nothing is sent to the group, nor is it a transport, before
  *                the program reports it CONNECTED; the step after that sends
  *                its first JOIN.
- *   a refusal    of either is judged by one rule. A listener or a
+ *   a refusal    of any of them is judged by one rule. A listener or a
  *                group, both listen locators to zenoh-pico, that the program
  *                refuses at the open or after it is opened again at the pace
  *                of the open's listen persistence
@@ -2245,7 +2245,17 @@ z_result_t zext_session_step(const z_loaned_session_t *session,
  *                ends the session, where the open requires its listen
  *                locators (Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY, on by
  *                default) or nothing else is left to listen on, dial or join;
- *                otherwise it is passed over and never opened again. A group
+ *                otherwise it is passed over and never opened again. A dial
+ *                that never came up and that the program refuses, at the open
+ *                or after it, is judged by the same rule read for the connect
+ *                locators: it is dialled again at the pace of the open's
+ *                connect persistence (Z_CONFIG_CONNECT_TIMEOUT_KEY), counted
+ *                from the open; once that time is over, or at once where it
+ *                tries nothing again, the open fails, or the step that hears
+ *                it ends the session, where the open requires its connect
+ *                locators (Z_CONFIG_CONNECT_EXIT_ON_FAILURE_KEY, on by default
+ *                for a client) or nothing else is left to listen on or join;
+ *                otherwise it is passed over and never dialled again. A group
  *                reported CLOSED while the open is under way fails the open
  *                as a group whose link did not open. A step that ends the
  *                session so answers Z_ERR_SESSION_CLOSED, as every step after

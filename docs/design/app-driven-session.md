@@ -218,9 +218,10 @@ this mode no call of the library waits for a program event, on any thread:
   Once the retry is over the port is let go of and judged as the open judges a listener that
   failed (`Core::judge_ports`): a required one (`listen_required`, zenoh-pico's
   `Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY`, on by default), or one whose loss leaves no port, no dial
-  that still stands (the rest the port gave the dial ends with it, `end_when_unreached`) and no
-  group, ends the session as a lost dial does, and that step and every later one answer
-  `Z_ERR_SESSION_CLOSED`; any other is passed over. A session the library drives still waits for
+  that still stands and no group, ends the session as a lost dial does, and that step and every
+  later one answer
+  `Z_ERR_SESSION_CLOSED`; any other is passed over, and the dial is judged again on what is left
+  (`Core::rest_dial`). A session the library drives still waits for
   the report inside the open.
 - **The open does not wait for a group's join.** A join (`ZEXT_LINK_GROUP`) the program answers
   `ZEXT_LINK_WOULD_BLOCK` is kept under way the same way (`AppGroupTransport::join_bounded`); its
@@ -238,13 +239,24 @@ this mode no call of the library waits for a program event, on any thread:
   counted from its first refusal; once that time is over, or at once where it tries nothing again,
   the open fails, or the step that hears it ends the session, where the open requires its listen
   locators (`Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY`, on by default) or nothing else is left to
-  listen on, dial or join; otherwise it is passed over and never opened again. A group reported
-  `CLOSED` while the open is under way fails the open as a group whose link did not open. At the
+  listen on, dial or join; otherwise it is passed over and never opened again. A dial that never
+  came up and that the program refuses, at the open or after it, is judged by the same rule read
+  for the connect locators: it is dialled again at the pace of the open's connect persistence
+  (`Z_CONFIG_CONNECT_TIMEOUT_KEY`), counted from the open; once that time is over, or at once where
+  it tries nothing again, the open fails, or the step that hears it ends the session, where the
+  open requires its connect locators (`Z_CONFIG_CONNECT_EXIT_ON_FAILURE_KEY`, on by default for a
+  client) or nothing else is left to listen on or join; otherwise it is passed over and never
+  dialled again. A group reported `CLOSED` while the open is under way fails the open as a group
+  whose link did not open. At the
   open a refusal the program answers at once is tried again inside the open, which waits the pace
   as zenoh-pico's does (`Core::listen_retrying`), in a session the library drives as in one the
   application drives; after it, the step whose time it is opens it again (`Core::port_refused_at`,
   `Core::group_refused`). One pace (`Core::listen_again_pace`) and one judgment
-  (`Core::goes_on_without`) serve both locators and both drives. A join is joined once its
+  (`Core::goes_on_without`) serve both listen locators and both drives; the same judgment, read
+  for the connect locators (`OpenPersistence::connect_required`), says whether the dial role's
+  face rests or ends the session once its walk is over (`Core::rest_dial`, asked before the first
+  dial and whenever a listen locator is let go of), and its walk keeps the connect retry's pace
+  (`RetryPace` of `OpenPersistence::connect`). A join is joined once its
   session went past its first step (`GroupFace::went_on`): a join of a group none of whose joins
   was joined, whose link did not open at its first step, is judged the same way, the open's join
   and each join again alike (`Core::group_link_judged`). A group lost after it joined is joined
