@@ -25,7 +25,8 @@ model.
 ## The population
 
 Public names: functions and types whose name starts with z_, zp_ or zext_, and macros starting
-with Z_, ZP_ or ZEXT_, declared in the shipped include trees. Every type a public type or a
+with Z_, ZP_ or ZEXT_, declared in the shipped include trees; and the capability macros
+(WZ_FEATURE_*) the arm's config.h states, which a program's #if reads as it reads ZEXT_HAS_*. Every type a public type or a
 public prototype holds by value is frozen with it, whatever its name, because a program that
 allocates the public type allocates it too. A pointer freezes only its pointee's name.
 
@@ -166,7 +167,8 @@ OPEN_ENUMS = frozenset({
 DEBUG_FLAGS = ["-g", "-Xclang", "-dwarf-version=4", "-fno-eliminate-unused-debug-types"]
 
 FN_PREFIXES = ("z_", "zp_", "zext_")
-MACRO_PREFIXES = ("Z_", "ZP_", "ZEXT_")
+# WZ_FEATURE_* states a capability of the arm, which a program's #if reads.
+MACRO_PREFIXES = ("Z_", "ZP_", "ZEXT_", "WZ_FEATURE_")
 STRUCT_SIZE = "struct_size"
 KINDS = ("functions", "types", "macros")
 # A probe's facts carry their format 1 spelling under this key, beside the kinds (section Formats).
@@ -1351,8 +1353,10 @@ SELFTEST_OUTSIDE = """#include <stdbool.h>
 bool z_outside(void);
 """
 # A door under a capability guard, one under a switch that is no capability, and one under none,
-# for the erratum of a frozen baseline; GATED_ON is the arm's config.h that turns the first on (a
-# WZ_ macro, which no baseline records, so turning it off changes no recorded macro).
+# for the erratum of a frozen baseline. GATED_OFF and GATED_ON are the arm's config.h, turning the
+# first off and on. A program's #if reads that macro, so it is in the population; an erratum keeps
+# it, since its headers move a declaration under a guard and leave the arm as it was, and
+# unguarded() gives the headers before the move.
 SELFTEST_GUARDED = SELFTEST_INCLUDES + """int z_kept(int32_t a);
 #if defined(WZ_FEATURE_GATED) && WZ_FEATURE_GATED == 1
 int z_gated(int32_t a);
@@ -1362,6 +1366,18 @@ int z_other(int32_t a);
 #endif
 """
 GATED_ON = "#define WZ_FEATURE_GATED 1\n"
+GATED_OFF = "#define WZ_FEATURE_GATED 0\n"
+GATED_GUARD = "#if defined(WZ_FEATURE_GATED) && WZ_FEATURE_GATED == 1\n"
+
+
+def unguarded(header: str) -> str:
+    """'header' before its first WZ_FEATURE_GATED block was written: that block's #if and #endif
+    taken away, its declarations kept."""
+    head, rest = header.split(GATED_GUARD, 1)
+    body, tail = rest.split("#endif\n", 1)
+    return head + body + tail
+
+
 # A guarded door holding by value types that nothing else holds: in SELFTEST_HELD a struct of no
 # public name and a base type, which leave the population with it; in SELFTEST_HELD_PUBLIC a public
 # struct declared under the same guard, which leaves with it as a public type's removal.
@@ -1510,10 +1526,11 @@ def cmd_selftest() -> int:
                                      z_time_now_as_str="const char * z_time_now_as_str(void)"))
     expect("a format 1 baseline the headers break is refused as before",
            bool(judge_write(broken, spelled, 1, "fixture")[1]))
-    gated, why = judge_write(None, selftest_facts(GATED_ON + SELFTEST_GUARDED), 1, None)
+    guarded = GATED_OFF + SELFTEST_GUARDED
+    gated, why = judge_write(None, selftest_facts(GATED_OFF + unguarded(SELFTEST_GUARDED)), 1, None)
     gated["frozen"] = True
-    gated_off = selftest_facts(SELFTEST_GUARDED)
-    dropped, why = judge_write(gated, gated_off, 1, "fixture", selftest_prover(SELFTEST_GUARDED))
+    gated_off = selftest_facts(guarded)
+    dropped, why = judge_write(gated, gated_off, 1, "fixture", selftest_prover(guarded))
     expect("a frozen function declared under a guard the arm turns off is dropped as an erratum",
            not why and "z_gated" in gated["functions"] and "z_gated" not in dropped["functions"]
            and dropped["changes"] == [{"revision": 1, "reason": "fixture", "erratum": ERRATUM,
@@ -1521,13 +1538,13 @@ def cmd_selftest() -> int:
     expect("an erratum whose guard the arm turns on is refused",
            bool(judge_write(gated, gated_off, 1, "fixture",
                             selftest_prover(GATED_ON + SELFTEST_GUARDED))[1]))
-    resigned = selftest_facts(SELFTEST_GUARDED.replace("int z_kept(int32_t a);", "int z_kept(int64_t a);"))
+    resigned = selftest_facts(guarded.replace("int z_kept(int32_t a);", "int z_kept(int64_t a);"))
     expect("an erratum beside a changed prototype is refused",
-           bool(judge_write(gated, resigned, 1, "fixture", selftest_prover(SELFTEST_GUARDED))[1]))
+           bool(judge_write(gated, resigned, 1, "fixture", selftest_prover(guarded))[1]))
     expect("an erratum without a reason is refused",
-           bool(judge_write(gated, gated_off, 1, None, selftest_prover(SELFTEST_GUARDED))[1]))
+           bool(judge_write(gated, gated_off, 1, None, selftest_prover(guarded))[1]))
     expect("a committed erratum is judged by the same guards",
-           judge_history(gated, dropped, prove=selftest_prover(SELFTEST_GUARDED)) == []
+           judge_history(gated, dropped, prove=selftest_prover(guarded)) == []
            and judge_history(gated, dropped, prove=selftest_prover(GATED_ON + SELFTEST_GUARDED)) != [])
     split = {"zext/doors.h": "#ifndef INCLUDE_ZEXT_DOORS_H\n#define INCLUDE_ZEXT_DOORS_H\n"
                              + SELFTEST_GUARDED.removeprefix(SELFTEST_INCLUDES) + "#endif\n"}
@@ -1540,23 +1557,30 @@ def cmd_selftest() -> int:
                "z_none": "the headers declare no such function"}
            and selftest_prover(GATED_ON + umbrella, split)(["z_gated"])["z_gated"]
            == "the arm's config.h turns its guard on: defined(WZ_FEATURE_GATED) && WZ_FEATURE_GATED == 1")
-    held_on, why = judge_write(None, selftest_facts(GATED_ON + SELFTEST_HELD), 1, None)
-    held_on["frozen"] = True
-    held_off, why = judge_write(held_on, selftest_facts(SELFTEST_HELD), 1, "fixture",
-                                selftest_prover(SELFTEST_HELD))
+    turned = selftest_facts(GATED_ON + "#define ZEXT_HAS_GATED 1\n#define WZ_OTHER_GATED 1\n"
+                            + SELFTEST_GUARDED)["macros"]
+    expect("the capability macros a program's #if reads are in the population, another WZ_ is not",
+           gated["macros"].get("WZ_FEATURE_GATED") == "= 0"
+           and turned.get("WZ_FEATURE_GATED") == "= 1" and turned.get("ZEXT_HAS_GATED") == "= 1"
+           and "WZ_OTHER_GATED" not in turned)
+    held_before, why = judge_write(None, selftest_facts(GATED_OFF + unguarded(SELFTEST_HELD)), 1, None)
+    held_before["frozen"] = True
+    held_off, why = judge_write(held_before, selftest_facts(GATED_OFF + SELFTEST_HELD), 1, "fixture",
+                                selftest_prover(GATED_OFF + SELFTEST_HELD))
     left = held_off["changes"][-1].get("types", []) if held_off["changes"] else []
     expect("a frozen function's non-public types leave with it as part of its erratum",
-           not why and {"_wz_held_t", "double"} <= set(held_on["types"])
+           not why and {"_wz_held_t", "double"} <= set(held_before["types"])
            and not {"_wz_held_t", "double"} & set(held_off["types"])
            and {"_wz_held_t", "double"} <= set(left)
            and not any(public_type(t) for t in left)
            and held_off["changes"][-1].get("functions") == ["z_gated"])
-    public_on, why = judge_write(None, selftest_facts(GATED_ON + SELFTEST_HELD_PUBLIC), 1, None)
-    public_on["frozen"] = True
+    public_before, why = judge_write(None, selftest_facts(GATED_OFF + unguarded(SELFTEST_HELD_PUBLIC)),
+                                     1, None)
+    public_before["frozen"] = True
     expect("a public type that leaves with an erratum's function is refused",
-           "z_held_t" in public_on["types"]
-           and bool(judge_write(public_on, selftest_facts(SELFTEST_HELD_PUBLIC), 1, "fixture",
-                                selftest_prover(SELFTEST_HELD_PUBLIC))[1]))
+           "z_held_t" in public_before["types"]
+           and bool(judge_write(public_before, selftest_facts(GATED_OFF + SELFTEST_HELD_PUBLIC), 1,
+                                "fixture", selftest_prover(GATED_OFF + SELFTEST_HELD_PUBLIC))[1]))
     expect("a type key is public by the name inside its keyword and brackets",
            public_type("struct <z_held_t>") and public_type("zext_t") and public_type("enum zp_e")
            and not public_type("struct <_z_held_t>") and not public_type("double"))

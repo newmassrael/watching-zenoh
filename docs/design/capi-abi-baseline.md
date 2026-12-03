@@ -31,7 +31,7 @@ text for one target. So each fact is read from what a compiler or a linker produ
 | exported names | the built library: `nm -D --defined-only` (ELF), the export table (PE) |
 | the functions declared | the compiler's AST of the shipped headers (its own frontend command, `zig cc -###`, with the action changed to a JSON dump), kept to the declarations whose names are expanded in the shipped include trees |
 | prototypes, layouts, enumerators | DWARF of a probe object: the shipped headers compiled with `-g`, one translation unit holding a variable of each function's pointer type (clang leaves an unused declaration out of DWARF) |
-| integer macros | the same compiler's `-E -dD`, kept to the macros the shipped headers define, each evaluated as an enumerator by the probe |
+| integer macros | the same compiler's `-E -dD`, kept to the public macros the shipped headers define (`Z_`, `ZP_`, `ZEXT_`, and the arm's capability macros `WZ_FEATURE_*`), each evaluated as an enumerator by the probe |
 | the linkage a C++ program asks for | the undefined symbols (`readelf --syms`) of a C++ object of the same headers (section 7) |
 
 A declaration belongs to the header its name is expanded in. Neither the start of its source range
@@ -195,6 +195,9 @@ the host's compiler:
   one a macro of a header outside the shipped tree declares in a shipped header are read; one that
   outside header declares itself is not;
 - an array member is spelled with its length in each dimension;
+- the arm's capability macros (`WZ_FEATURE_*`) and `ZEXT_HAS_*` are in the population, another
+  `WZ_` macro is not. A program compiles by them (`#if WZ_FEATURE_X == 1`), so a capability that
+  goes or changes its value is a break of the arm, as any macro is;
 - a frozen function declared under a capability guard the arm turns off is dropped as an erratum;
   the same removal is refused when the arm's `config.h` turns the guard on, when a prototype
   changed beside it, and without a reason.
