@@ -12532,6 +12532,66 @@
       "carry_forward_bullets": [
         "None from this item."
       ]
+    },
+    "Round 4891": {
+      "decision_summary": "- The shipped DLL is linked under the name it ships as, by /OUT, on lld-link and link.exe.",
+      "changes_bullets": [
+        "named_link hands /DEF, /OUT, /IMPLIB and /PDB into scratch after rustc's own.",
+        "The packager reads the linked files from scratch, never cargo's stale first link.",
+        "A selftest arm drives a linker that names the DLL by its output file.",
+        "zext-conventions V5 states how the name is built."
+      ],
+      "verification_bullets": [
+        "Windows host: host-peer-ext-admin and its st arm package with rc 0, x64 and x86.",
+        "pico_windows_package --selftest OK; every pre-push gate PASS."
+      ],
+      "impact_refs": [
+        "watching-zenoh/what-it-does",
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "The release proof on the landed SHA: stability, mock cells and size reads."
+      ]
+    },
+    "Round 4892": {
+      "decision_summary": "- The single-threaded package is measured as the multi-threaded ones are: size and perf.",
+      "changes_bullets": [
+        "size_facts reads the arm from the package's build statement, st cases of their own.",
+        "Two st ceiling rows, empty ratchet rows the first Windows judge fills.",
+        "perf_probe steps a single-threaded session itself, zp_spin_once as pico's st examples.",
+        "capability_cost_gate and the release proof W04 follow the arms."
+      ],
+      "verification_bullets": [
+        "pico_windows_package, perf_matrix and capability_cost_gate selftests: OK.",
+        "perf_probe.c compiles warning-free against st and mt config.h.",
+        "Every pre-push gate, completeness and logic coverage: PASS."
+      ],
+      "impact_refs": [
+        "watching-zenoh/what-it-does",
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "The st size rows and the st perf matrix are measured on the Windows host."
+      ]
+    },
+    "Round 4893": {
+      "decision_summary": "- Vasan's heap-use-after-free was a test that freed the arena before a key it held.",
+      "changes_bullets": [
+        "session_tables test: the retracted key is dropped while its arena lives.",
+        "inbound test under session-fixed-storage hands ChainRules::BUILD to read_control."
+      ],
+      "verification_bullets": [
+        "ASan kit-pico 3681, kit-client 1584, default 2147 pass with no report.",
+        "session-core lib 2147 pass; check --tests with session-fixed-storage clean.",
+        "Every pre-push gate: PASS."
+      ],
+      "impact_refs": [
+        "watching-zenoh/what-it-does",
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "Vasan's library configuration was not reproduced locally."
+      ]
     }
   },
   "inventory_entries": {
