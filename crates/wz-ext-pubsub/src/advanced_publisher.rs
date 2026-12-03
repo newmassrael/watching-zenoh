@@ -602,8 +602,8 @@ pub struct OnePut<'a> {
     pub kind: SampleKind,
 }
 
-/// Who stamps a sample: the publisher's session's zid, its entity id, and the counter of sequence
-/// numbers when it numbers its samples.
+/// Who stamps a sample: the publisher's session's zid, its entity id, the counter of sequence
+/// numbers when it numbers its samples, and when a sample takes its number.
 pub struct SampleStamps<'a> {
     /// The session's zid, the timestamp's id and the source info's.
     pub zid: &'a [u8],
@@ -611,6 +611,24 @@ pub struct SampleStamps<'a> {
     pub eid: u32,
     /// The number the next sample takes; `None` for a publisher that numbers none.
     pub counter: Option<&'a AtomicU32>,
+    /// Whether the number is taken before the time or after it.
+    pub order: NumberOrder,
+}
+
+/// When a numbered sample takes its number, against its time.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum NumberOrder {
+    /// After its time: a sample refused for want of a time takes no number, so no subscriber is
+    /// told of a miss for a sample that was never sent. zenoh's time is never refused, so its
+    /// hosts read no difference.
+    #[default]
+    AfterTime,
+    /// Before its time, as zenoh-pico's publisher takes it
+    /// (`vendor/zenoh-pico/src/api/advanced_publisher.c` @
+    /// `(uint32_t)_z_atomic_size_fetch_add(&_Z_RC_IN_VAL(&pub->_state)->_seqnumber, 1, _z_memory_order_relaxed);`,
+    /// before its `z_timestamp_new`): a sample refused for want of a time spends a number, which
+    /// a subscriber reads as a miss.
+    BeforeTime,
 }
 
 /// Where a publisher's samples are kept, as the one put body asks it: whether a sample fits,
@@ -647,9 +665,8 @@ impl SampleKeep for CacheStore {
 
 /// The one body of every advanced put, a chunk's put and a Del, on every host: the sample is
 /// refused before it takes a time or a number when `keep` has no room for it; `time` gives its
-/// time word (the node clock's proposal, as the host's session orders it), and a sample refused
-/// for want of a time takes no number, so no subscriber is told of a miss for a sample that was
-/// never sent. It goes out through `send` with `wire`, the options every publish of the host
+/// time word (the node clock's proposal, as the host's session orders it), and the number is taken
+/// after the time or before it as `stamps` says ([`NumberOrder`]). It goes out through `send` with `wire`, the options every publish of the host
 /// carries, stamped and carrying the put's encoding and attachment, and is kept once it was sent,
 /// with the stamps those options carry after the send: the record takes the put's own and makes
 /// none, so a recovered sample carries the identity and the time the live one did. Options left
@@ -687,16 +704,23 @@ pub fn publish_sample<'a, K: SampleKeep + ?Sized>(
         }
         None => None,
     };
+    // The first sample carries 0 (zenoh advanced_publisher.rs:490-501).
+    let number = || {
+        stamps
+            .counter
+            .map(|counter| counter.fetch_add(1, Ordering::Relaxed))
+    };
+    let early = match stamps.order {
+        NumberOrder::BeforeTime => number(),
+        NumberOrder::AfterTime => None,
+    };
     // A session's zid is at most sixteen bytes, which is all a timestamp refuses.
     let timestamp = TimestampHint::new(time()?, stamps.zid).ok_or(PublishError::ExceedsCapacity)?;
-    // The first sample carries 0 (zenoh advanced_publisher.rs:490-501).
-    let source_info = stamps.counter.map(|counter| {
-        SourceInfo::new(
-            stamps.zid,
-            stamps.eid,
-            counter.fetch_add(1, Ordering::Relaxed),
-        )
-    });
+    let sn = match stamps.order {
+        NumberOrder::BeforeTime => early,
+        NumberOrder::AfterTime => number(),
+    };
+    let source_info = sn.map(|sn| SourceInfo::new(stamps.zid, stamps.eid, sn));
     // Set in place and lent for the put's own lifetime, which the send's publisher may lend into
     // too: the options are written once, where the send reads them and the keep after.
     let mut opts: PublishOptions<'a> = wire;
@@ -825,6 +849,7 @@ impl PublisherBlock {
                 zid: self.zid.as_slice(),
                 eid: self.eid,
                 counter: self.seqnum.as_deref(),
+                order: NumberOrder::AfterTime,
             },
             self.cache.as_ref(),
             || proposed_stamp(hlc),

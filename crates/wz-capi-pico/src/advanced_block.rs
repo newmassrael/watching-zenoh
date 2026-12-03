@@ -33,8 +33,8 @@ use wz_ext_pubsub::advanced_cache::CacheStore;
 use wz_ext_pubsub::advanced_cache::{CacheConfig, Retained, SampleBody};
 use wz_ext_pubsub::advanced_contract::AdvancedContract;
 use wz_ext_pubsub::advanced_publisher::{
-    heartbeat_due, proposed_stamp, publish_sample, AdvancedPutOptions, OnePut, SampleKeep,
-    SamplePayload, SampleStamps, Sequencing,
+    heartbeat_due, proposed_stamp, publish_sample, AdvancedPutOptions, NumberOrder, OnePut,
+    SampleKeep, SamplePayload, SampleStamps, Sequencing,
 };
 use wz_node_time::node_clock::NodeHlc;
 use wz_session_core::publish_options::{PublishError, PublishOptions};
@@ -230,6 +230,15 @@ fn beacon_qos(sporadic: bool) -> PublisherQos {
     // SAFETY: the options were written above and hold no moved encoding.
     unsafe { PublisherQos::declared_by(&options) }
 }
+
+/// When a numbered sample takes its number: before its time in the zenoh-pico preset, as
+/// zenoh-pico's publisher does, and after it, so a sample refused its time takes none, with
+/// `advanced-number-after-time`.
+const NUMBER_ORDER: NumberOrder = if cfg!(feature = "advanced-number-after-time") {
+    NumberOrder::AfterTime
+} else {
+    NumberOrder::BeforeTime
+};
 
 /// What a heartbeat beacon is sent with: a plain put of this ABI.
 fn beacon_options() -> PublishOptions<'static> {
@@ -663,6 +672,7 @@ impl Block {
                 zid: zid.as_slice(),
                 eid: publisher.entity_id(engine),
                 counter: self.next.as_ref().map(KeptCounter::get),
+                order: NUMBER_ORDER,
             },
             keep.as_ref(),
             || self.time.order_data_stamp(proposed_stamp(&self.hlc)?),
@@ -1144,6 +1154,7 @@ mod tests {
                     zid: &[0x01],
                     eid: 7,
                     counter: Some(&kept.next),
+                    order: NUMBER_ORDER,
                 },
                 None::<&KeepIn<'_>>,
                 || Ok(1),
@@ -1157,6 +1168,35 @@ mod tests {
         }
         assert_eq!(numbers, [Some(0), Some(1), Some(2)]);
         assert!(!kept.beat());
+    }
+
+    /// A put refused for want of a time spends a number in the zenoh-pico preset, as zenoh-pico's
+    /// publisher takes its number first, and none with `advanced-number-after-time`. Turned red by
+    /// the door handing the one order whatever its build names.
+    #[test]
+    fn a_put_refused_its_time_spends_a_number_as_the_build_says() {
+        let next = AtomicU32::new(0);
+        let refused = publish_sample(
+            &OnePut {
+                keyexpr: "demo/numbered",
+                payload: SamplePayload::Bytes(b"x"),
+                options: AdvancedPutOptions::default(),
+                kind: SampleKind::Put,
+            },
+            SampleStamps {
+                zid: &[0x01],
+                eid: 7,
+                counter: Some(&next),
+                order: NUMBER_ORDER,
+            },
+            None::<&KeepIn<'_>>,
+            || Err(PublishError::TimestampExhausted),
+            PublishOptions::put(),
+            |_| Ok(1),
+        );
+        assert_eq!(refused, Err(PublishError::TimestampExhausted));
+        let spent = u32::from(!cfg!(feature = "advanced-number-after-time"));
+        assert_eq!(next.load(Ordering::Relaxed), spent);
     }
 }
 

@@ -1101,6 +1101,21 @@ abis = ["core", "pico"]
 implies = []
 help = "A sample-miss listener may be undeclared from inside a callback, its own included: each row's calls are counted and a retracted row's closure is let go of by its last call. Off, the listener rows are called with their lock held and count no call, as zenoh-pico calls its miss handlers, so an undeclare made inside a miss callback of the same session waits on that lock, as zenoh-pico's does."
 
+# An advanced publisher's sample takes its sequence number after its time. On in a build that names
+# nothing, which has had it with `advanced`, and off in the zenoh-pico preset: zenoh-pico's
+# publisher takes the number first and then the time
+# (`vendor/zenoh-pico/src/api/advanced_publisher.c` @ `_ze_advanced_publisher_sequencing_options`),
+# so a sample refused its time spends a number. A behaviour of the put, not a door, so it implies
+# nothing.
+[[capability]]
+id = "advanced-number-after-time"
+kconfig = "WZ_CAP_ADVANCED_NUMBER_AFTER_TIME"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = []
+help = "An advanced publisher takes a sample's sequence number after its time, so a sample refused its time takes no number and no subscriber reads a miss for it. Off, the number is taken first, as zenoh-pico's publisher takes it, and a sample refused its time spends one, which a subscriber reads as a miss."
+
 # A scouting window's socket joined to the scouting group, beside its ask sockets. On in a build
 # that names nothing and off in the zenoh-pico preset: zenoh-pico's scout opens a unicast link per
 # interface and reads on those alone, failing with none

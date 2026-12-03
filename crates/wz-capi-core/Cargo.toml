@@ -123,6 +123,8 @@ default = [
     "advanced-time-grammar",
     # A miss listener undeclared from inside a callback (`advanced-miss-self-retract`).
     "advanced-miss-self-retract",
+    # A sample's number taken after its time (`advanced-number-after-time`).
+    "advanced-number-after-time",
     # A scouting window's socket joined to the group (deploy/wz-config.toml, `scout-group-socket`).
     "scout-group-socket",
     # A scouting window's verdicts on what it does not take (`scout-rx-verdicts`).
@@ -435,6 +437,10 @@ advanced-time-grammar = []
 # listener rows are the port's, whose form the pico ABI's feature chooses
 # (`wz-capi-port/ext-listeners-reentrant`), so the feature only carries the capability's name.
 advanced-miss-self-retract = []
+# A sample's number taken after its time (`wz-capi-pico/advanced-number-after-time`): the pico
+# ABI's door hands the order to the put on either engine, so the feature only carries the
+# capability's name.
+advanced-number-after-time = []
 # A scouting window's socket joined to the scouting group (`wz-capi-pico/scout-group-socket`):
 # this engine's runtime scouts on the group whatever is named, so the feature only carries the
 # capability's name.

@@ -274,11 +274,20 @@ fn with_the_policy_off_every_sample_carries_the_node_clocks_time() {
 }
 
 /// The one put body carries the time word its host's session orders, and a sample refused for
-/// want of a time sends nothing and takes no number, as zenoh-pico refuses the put whose
-/// `z_timestamp_new` failed. Turned red by a number taken before the time, or the proposal sent in
-/// place of the ordered word.
+/// want of a time sends nothing, as zenoh-pico refuses the put whose `z_timestamp_new` failed;
+/// taking the number after the time it takes none, before the time, as zenoh-pico does, it spends
+/// one. Turned red by `publish_sample` taking the number at the other place than `order` says, or
+/// the proposal sent in place of the ordered word.
 #[test]
-fn the_put_body_carries_the_hosts_time_and_a_refused_time_takes_no_number() {
+fn the_put_body_carries_the_hosts_time_and_a_refused_time_takes_a_number_as_ordered() {
+    for (order, after_refusal) in [(NumberOrder::AfterTime, 1), (NumberOrder::BeforeTime, 2)] {
+        refused_time_and_numbers(order, after_refusal);
+    }
+}
+
+/// Three puts numbered in `order`, the second refused its time: the third's number is
+/// `after_refusal`.
+fn refused_time_and_numbers(order: NumberOrder, after_refusal: u32) {
     let counter = AtomicU32::new(0);
     let sent = Sent::default();
     let put = |time: Result<u64, PublishError>| {
@@ -293,6 +302,7 @@ fn the_put_body_carries_the_hosts_time_and_a_refused_time_takes_no_number() {
                 zid: &[0x01],
                 eid: 7,
                 counter: Some(&counter),
+                order,
             },
             None::<&CacheStore>,
             || time,
@@ -311,7 +321,8 @@ fn the_put_body_carries_the_hosts_time_and_a_refused_time_takes_no_number() {
             .iter()
             .map(|sample| (sample.2, sample.3))
             .collect::<Vec<_>>(),
-        [(Some(42), Some(0)), (Some(43), Some(1))]
+        [(Some(42), Some(0)), (Some(43), Some(after_refusal))],
+        "{order:?}"
     );
 }
 
@@ -376,6 +387,7 @@ fn a_puts_kept_record_carries_the_stamps_the_wire_carried() {
                 zid: &[0x01],
                 eid: 7,
                 counter: Some(&counter),
+                order: NumberOrder::AfterTime,
             },
             Some(&keep),
             || Ok(42),

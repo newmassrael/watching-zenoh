@@ -134,6 +134,7 @@ default = [
     "advanced-node-clock",
     "advanced-time-grammar",
     "advanced-miss-self-retract",
+    "advanced-number-after-time",
     "udp-listen",
     "interest-answer",
     "interest-future",
@@ -863,6 +864,14 @@ advanced-miss-self-retract = [
     "wz-capi-core?/advanced-miss-self-retract",
     "wz-capi-port/ext-listeners-reentrant",
 ]
+# `advanced-number-after-time`: an advanced publisher takes a sample's sequence number after its
+# time, so a sample refused its time takes no number and no subscriber reads a miss for it, which
+# zenoh-pico's publisher does not (it takes the number first,
+# `vendor/zenoh-pico/src/api/advanced_publisher.c` @ `_ze_advanced_publisher_sequencing_options`).
+# On in a build that names nothing, which has had it with `advanced`, and off in the zenoh-pico
+# preset, whose publisher then spends a number on a refused time. The door hands the order to the
+# one put body as data (`wz-ext-pubsub`'s `NumberOrder`), on either engine.
+advanced-number-after-time = ["wz-capi-core?/advanced-number-after-time"]
 # `scout-group-socket`: a scouting window's socket joined to the scouting group beside its ask
 # sockets, which zenoh-pico's scout does not open (it reads on a link per interface alone): it hears
 # a Hello sent to the group rather than to the asker, and asks itself when no interface could be
