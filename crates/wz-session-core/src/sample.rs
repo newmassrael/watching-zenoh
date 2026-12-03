@@ -301,6 +301,8 @@ pub fn timestamp_order_key(ts: &TimestampHint) -> (u64, [u8; 16]) {
 /// `timestamp_order_key`). The single comparison the storage newer-wins
 /// gate keys off.
 #[cfg(feature = "alloc")]
+// Out of line: each newer-wins gate inlined both order keys and their comparison.
+#[inline(never)]
 pub fn timestamp_strictly_newer(a: &TimestampHint, b: &TimestampHint) -> bool {
     timestamp_order_key(a) > timestamp_order_key(b)
 }
@@ -1244,6 +1246,8 @@ pub fn extract_source_info_in<'c, T: crate::ext_view::ExtEntryBytes<'c>>(
 /// [`SourceInfo`]. Exposed `pub(crate)` so the dispatcher can call it
 /// directly when it already holds the slice; external callers route
 /// through [`extract_source_info`].
+// Out of line: each reader of a source info inlined the decode of its body.
+#[inline(never)]
 fn decode_source_info_payload(bytes: &[u8]) -> Option<SourceInfo> {
     let (&header, body) = bytes.split_first()?;
     // zidlen ranges 1..=16 because the header's high nibble is 4 bits.

@@ -37,7 +37,7 @@
 //! [`extauth_pubkey`](crate::extauth_pubkey) is the wire method: encode, encrypt,
 //! decide. This module is where a lock and a filesystem are allowed to be, so the
 //! method stays testable without either — the same split
-//! [`extauth_usrpwd_store`](crate::extauth_usrpwd_store) draws, for the same
+//! `extauth_usrpwd_store` draws, for the same
 //! reason.
 
 use std::path::Path;

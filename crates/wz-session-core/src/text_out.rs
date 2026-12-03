@@ -262,11 +262,15 @@ fn put_ipv6_groups(text: &mut [u8], groups: [u16; 8]) -> usize {
 /// Copy `bytes` into `text` at `len`: the length after them. Bytes past the end of `text` are
 /// not written, which the bounds of the address writers keep from happening.
 fn put_ascii(text: &mut [u8], len: usize, bytes: &[u8]) -> usize {
-    let end = len.saturating_add(bytes.len());
-    match text.get_mut(len..end) {
+    // The room is cut to the bytes' own length, so the copy's two lengths are one by
+    // construction and the copy holds no panic of a mismatch.
+    match text
+        .get_mut(len..)
+        .and_then(|rest| rest.get_mut(..bytes.len()))
+    {
         Some(room) => {
             room.copy_from_slice(bytes);
-            end
+            len.saturating_add(bytes.len())
         }
         None => len,
     }
@@ -521,21 +525,15 @@ impl<const N: usize> Default for FixedText<N> {
 }
 
 impl<const N: usize> fmt::Write for FixedText<N> {
-    // Out of line: every piece a writer pushes is a call of this, and a body inlined at each
-    // would be a copy of it per separator and per number of a document.
+    // Out of line, and a shell: every piece a writer pushes is a call of this, so a call site
+    // keeps the two arguments it hands, and the count and the append are one body for every `N`
+    // (`PlacedText::push_counted`), past a refusal appending nothing, so the text stays a prefix
+    // and `needed` the size the whole document needs.
     #[inline(never)]
     fn write_str(&mut self, s: &str) -> fmt::Result {
-        let wanted = self.demanded.saturating_add(s.len());
-        if wanted > crate::bounded::room::<N>() {
-            // Counted, and from here on nothing is written, so the text stays a
-            // prefix and `needed` stays the size the whole document needs.
-            self.demanded = wanted;
-            return Err(fmt::Error);
-        }
-        // `wanted <= N` and nothing was refused before, so this always fits.
-        let _ = self.text.push_str(s);
-        self.demanded = wanted;
-        Ok(())
+        self.text
+            .push_counted(&mut self.demanded, s)
+            .map_err(|_| fmt::Error)
     }
 }
 
@@ -576,11 +574,15 @@ impl fmt::Write for SliceText<'_> {
     #[inline(never)]
     fn write_str(&mut self, s: &str) -> fmt::Result {
         let at = self.demanded;
-        let wanted = at.saturating_add(s.len());
-        self.demanded = wanted;
+        self.demanded = at.saturating_add(s.len());
         // Past a refusal `at` is past the bytes, so nothing more is written and the text held
-        // stays a prefix.
-        let Some(into) = self.bytes.get_mut(at..wanted) else {
+        // stays a prefix. The room is cut to the text's own length, so the copy holds no panic
+        // of a mismatch.
+        let Some(into) = self
+            .bytes
+            .get_mut(at..)
+            .and_then(|rest| rest.get_mut(..s.len()))
+        else {
             return Err(fmt::Error);
         };
         into.copy_from_slice(s.as_bytes());

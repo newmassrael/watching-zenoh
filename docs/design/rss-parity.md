@@ -93,7 +93,7 @@ as a member comes). About -270 KiB a cell, W near
 
 | part | W - P a process, after R2 (estimate) | the structure | where |
 |---|---:|---|---|
-| library text | +124 | less code in the run's windows: the run's code together (L1, landed) and less of it (L2) | `base-rss.md` section 5, the size lane |
+| library text | +124 | less code in the run's windows: the run's code together (L1, landed, and why it did not hold: section 6) and less of it (L2) | `base-rss.md` section 5, section 6, the size lane |
 | session arena | +60 to +110 | rows written when first taken, not at the open (L3) | `base-rss.md` L3 |
 | `assemble`'s `SessionLent` | 0 to +4 | the lend written where the engine keeps it, as the parts already are (R3) | `crates/wz-capi-coop/src/engine.rs`, `assemble` |
 | read thread's stack | +4 | none planned | |
@@ -112,3 +112,123 @@ PERF_SMAPS=1 PICO_CMP_PERF_TRANSPORTS=tcp,multicast PICO_CMP_PERF_BATCHING=off \
 
 Read `rss_kib` and, per process, `smaps_client` and `smaps_server` of each cell in the run's
 `perf.json`: the `[stack]` region, the arena's anonymous region and the library's `r-xp`.
+
+## 6. The library's text: why the laid-out run did not hold
+
+Status: read and fixed in four steps, 2026-12-02, branch `rss-text-1202` on `2ba62534de`. The
+perf matrix reads W's library text resident whole: 480 KiB of a 480 KiB executable mapping in every
+role, where zenoh-pico's whole 272 KiB mapping is resident (the page maps of a `PERF_SMAPS=1` run:
+120 of 120 pages for W, 68 of 68 for P, every tcp and multicast cell). The run-text list (L1,
+`crates/wz-capi-pico/link/run-text.ld`) was meant to keep a process's faults inside the windows of
+the code it runs; this section reads why it kept none.
+
+### 6.1 Readings
+
+Of the library the matrix built on 2026-12-02 (arm W, `lib-W` of a perf build of `6c7c1fb1e1`,
+GNU ld 2.42, rustc 1.97.0), read with `readelf`, `nm` and callgrind profiles of its own probes
+(`perf_probe_W`, one process a role, run on the build host outside the matrix: tcp round trip
+`ping` and `pong`, tcp throughput `pub` and `sub`, multicast round trip `ping` and `pong`):
+
+| reading | value |
+|---|---|
+| the list applied to the matrix's build | yes: arm W is the size gate's release form (`perf_matrix.bench_case`, `NOSTD_RELEASE_FORM` with `capi-run-text.toml`), linked by GNU ld, and the library holds `.text.run` |
+| `.text.run` | 6,447 bytes: 32 of the list's 739 lines name a function of the build |
+| executable segment | 493,697 bytes, 1,791 functions; `.rodata` (10.9 KB) is a segment of its own |
+| relocations | none on the text (no `TEXTREL`; `.relr.dyn` and `.rela.dyn` write the RW segment) |
+| what a role runs, whole functions | 194,184 to 239,439 bytes (tcp `sub` to multicast `pong`) |
+| what all six roles run | 291,434 bytes; what every one of them runs, 124,660 |
+| what a role runs, instructions | tcp `ping`: 116,623 bytes of instructions in 222,261 bytes of the functions they lie in |
+
+A fault on the text maps the 64 KiB window around it from the page cache
+(`fault_around_bytes`), so a process holds every window that holds a byte it ran. A model of that
+(each role's functions at their addresses, every window phase of the mapping averaged, the
+segment's head and the C runtime's constructor run at the load) reads 488 KiB a process for the
+library as linked, against the 480 measured.
+
+### 6.2 Causes, largest first
+
+1. **The list named another build's functions.** The compiler mangles by v0 (RFC 2603), and a v0
+   name spells out what the build chose: each crate's disambiguator (a hash of cargo's metadata of
+   the crate, which moves with any dependency, feature or compiler change), an impl's place among
+   its module's impls, every generic argument (the engine's whole type stack, carried by each of
+   its functions), the crate a generic was instantiated in, and back-references by offset.
+   `run-text` matched by any characters only a legacy name's `17h<hash>E`, which a v0 name does
+   not have, so its lines were the names of the build it traced, and every crate hash moved since:
+   32 of 739 lines matched.
+2. **Function boundaries move.** Matched by path (step 1 below), the 2026-11-27 list still names a
+   function of today's build in 277 of its 639 lines, 127,355 bytes, 35 to 45% of what each role
+   runs: in five days of landings the compiler took functions inline and put others out of line
+   (`CoopEngine::pump`, `declare_row` and `put_on_faces` run now and no line names them;
+   `pin_link_egress` and `due_ms` are lines that name no function now), and `lend_session`
+   became generic. A list made from a trace holds for the
+   build it traced and decays with the code on the run's path.
+3. **The lines lay in name order.** Each role runs two thirds of what the six run together, and
+   by name its functions are spread over the whole of it: a fresh list in name order holds 322 KiB
+   a process.
+4. **The load-time code lay past the run.** crtbegin's constructor (`frame_dummy`, run through
+   `.init_array` at every load) stays in `.text`, after `.text.run`: one more window a process.
+
+What did not cause it: the list's link (it is applied and GNU ld honours it), `.rodata` and the
+relocations (neither touches a text page), lld (the release form names GNU ld).
+
+### 6.3 The structure
+
+- **S1, a line is a function's path** (`perf_matrix.V0Stem`, `section_patterns`). A v0 name is
+  read by its grammar and written back with the build's parts (crate and impl disambiguators,
+  generic arguments, instantiating crate, back-references) matched by any characters: what is left
+  is the path a legacy name keeps before its hash. One line places every instantiation of a
+  function; of the build's 1,175 v0 names, 1,089 distinct paths, the largest class the 21
+  `drop_glue` copies. A name the grammar does not take (a constant of a structured type) is placed
+  by itself as before. GNU ld and lld both take the wildcards (a link of the build's 1,791
+  functions by the 639 lines: 0.67 s against 0.06 s without the script, the same `.text.run` from
+  both linkers). The Windows order file reads the same paths (`order_names`).
+- **S2, the order** (`run_text_order`). The lines every transport and role ran come first, then
+  each transport and role's own, the one that adds the fewest bytes next, each block by name. A
+  process holds about the windows from the run's head to its own last function, and this order
+  (the shortest-processing-time rule) makes the sum of those spans least. `run-text` groups the
+  profiles by transport and role (`trace_group`) and prints each group's span.
+- **S3, the load-time code beside the head** (`.text.load`, `*crtbegin*.o(.text)`), in the
+  window the loader's call of `.init` faults anyway. Its own output section, written whatever the
+  list, so `.text.run` stays the list's alone and the size gate's finding for a list that placed
+  nothing still fires. Under lld `.init` itself lies past `.text` (lld's own order); the release
+  form is linked by GNU ld.
+- **S4, a stale list is said without a run** (`perf_matrix.py run-text-check`). The lines that
+  name a function of a build, by the same path; below 90% of the lines it exits 1 (STALE), and
+  `scripts/pico-compare.sh perf` prints it for arm W at every build, so a reading of the text names
+  the layout it read. The committed list reads STALE today (277 of 639) until it is made again.
+
+### 6.4 Expected, by the model of 6.1
+
+KiB of the library's text a process holds:
+
+| layout | tcp roles | multicast roles |
+|---|---:|---:|
+| the linker's own order (today) | 488 | 488 |
+| the 2026-11-27 list by path (S1, S3) | 481 to 487 | 483 |
+| a list made from a trace of the build, by name | 322 | 322 |
+| a list made from a trace of the build, ordered (S1 to S3) | 234 to 266 | 326 |
+| zenoh-pico, its whole text | 272 | 272 |
+
+The model's list was made from the six roles of 6.1; `scripts/pico-compare.sh run-text` traces
+every tcp, udp and multicast cell, both workloads, batching off and on, three sizes, so its union
+is larger and each role's span a little longer. The multicast roles come last in the order and
+span the whole run; a role holds the windows of every function it ran whole, half of whose bytes
+it never executes (6.1, tcp `ping`), so what is left past the layout is L2: the run's cold
+branches moved out of its functions, and less code.
+
+### 6.5 What the main session runs
+
+The list is made again from a trace of the current build and committed as `run-text` writes it,
+then the matrix reads the layout:
+
+```
+bx -- bash scripts/pico-compare.sh run-text
+# commit crates/wz-capi-pico/link/run-text.ld as written
+bx -- env PERF_SMAPS=1 PICO_CMP_PERF_TRANSPORTS=tcp,multicast PICO_CMP_PERF_BATCHING=off \
+  PICO_CMP_PERF_WORKLOADS=rtt bash scripts/pico-compare.sh perf 3 8
+python3 -I scripts/host-bench/perf_matrix.py resident-text <run>/perf.json <perf>/lib-W/libwz_capi_pico.so
+```
+
+`perf` prints `run-text-check` for arm W (0, every line but a tenth names a function of the build),
+`resident-text` exits 0 when no role held a page past the laid-out run, and the library's `r-xp`
+of `smaps_client` and `smaps_server` reads the figure of 6.4.

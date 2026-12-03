@@ -441,8 +441,8 @@ unsafe impl<T: Send + Sync, C: Counts> Sync for WeakRef<T, C> {}
 
 impl<T> Strong<T> {
     /// The value `make` writes in a box of its own ([`Lent::try_boxed`]), where it stays: what a
-    /// value holding a lock is made in, its locks made there ([`crate::os::mutex_in`]). [`NoPlace`]
-    /// when the heap refuses the box, with `make` not called.
+    /// value holding a lock is made in, its locks made there ([`wz_platform::os::mutex_in`]).
+    /// [`NoPlace`] when the heap refuses the box, with `make` not called.
     ///
     /// # Safety
     /// `make` leaves a valid `T` in the place it is handed, which is valid for writes of one,
@@ -501,7 +501,7 @@ impl<T> Strong<T> {
 
     /// The value `make` writes in the place at `place`, where it stays, as [`Self::lodge`] lodges
     /// one: what a value holding a lock is made in, its locks made there
-    /// ([`crate::os::mutex_in`]).
+    /// ([`wz_platform::os::mutex_in`]).
     ///
     /// # Safety
     /// As [`Self::lodge`]; and `make` leaves a valid `T` in the place it is handed, which is valid
@@ -666,7 +666,7 @@ impl<T, C: Counts> Drop for WeakRef<T, C> {
 /// holder that keeps another's value takes no memory for it when the value is lodged. A copy is one
 /// more count; a drop lets one go, and the last lets the value go as its own count says.
 #[derive(Clone)]
-pub struct Kept(KeptForm);
+pub struct Kept(core::mem::ManuallyDrop<KeptForm>);
 
 /// The count a [`Kept`] holds. Copying one is all it is read for: the copy is one more count of
 /// the same value, and dropping a form lets its count go.
@@ -700,26 +700,38 @@ unsafe impl Sync for LodgedCount {}
 impl Kept {
     /// One count of `value`, in a box of its own.
     pub fn shared(value: Arc<dyn Send + Sync>) -> Self {
-        Self(KeptForm::Shared(value))
+        Self(core::mem::ManuallyDrop::new(KeptForm::Shared(value)))
     }
 
     /// The count `count` is, of a value lodged where its maker put it.
     pub fn lodged<T: Send + Sync>(count: Strong<T>) -> Self {
-        Self(KeptForm::Lodged(LodgedCount {
-            // SAFETY: `into_raw` gives up a count of a lodging, which is never null.
-            raw: unsafe { NonNull::new_unchecked(Strong::into_raw(count)) },
-            retain: retain_raw::<T>,
-            release: release_raw::<T>,
-        }))
+        Self(core::mem::ManuallyDrop::new(KeptForm::Lodged(
+            LodgedCount {
+                // SAFETY: `into_raw` gives up a count of a lodging, which is never null.
+                raw: unsafe { NonNull::new_unchecked(Strong::into_raw(count)) },
+                retain: retain_raw::<T>,
+                release: release_raw::<T>,
+            },
+        )))
     }
 }
 
 impl core::fmt::Debug for Kept {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.write_str(match self.0 {
+        f.write_str(match *self.0 {
             KeptForm::Shared(_) => "Kept::Shared",
             KeptForm::Lodged(_) => "Kept::Lodged",
         })
+    }
+}
+
+// One body for every holder's drop: a key, a declaration's record and an entity's row each hold a
+// count, and the release of either form inlined into each was most of their drop glue.
+impl Drop for Kept {
+    #[inline(never)]
+    fn drop(&mut self) {
+        // SAFETY: the form is dropped once, here, and nothing reads it after.
+        unsafe { core::mem::ManuallyDrop::drop(&mut self.0) };
     }
 }
 
@@ -780,14 +792,14 @@ mod tests {
     #[test]
     fn a_value_made_in_its_place_is_shared_by_its_counts() {
         struct Held {
-            count: crate::os::Mutex<u32>,
+            count: wz_platform::os::Mutex<u32>,
         }
         let mut place = Lodging::<Held>::vacant();
         let given = AtomicUsize::new(0);
         let make = |at: NonNull<Held>| {
             // SAFETY: the place is the lodging's, valid for one `Held`, never moved while counted.
             unsafe {
-                crate::os::mutex_in(
+                wz_platform::os::mutex_in(
                     NonNull::new_unchecked(addr_of_mut!((*at.as_ptr()).count)),
                     |value| value.write(1),
                 );

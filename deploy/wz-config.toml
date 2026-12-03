@@ -357,6 +357,38 @@ os_provides = ["threads", "sockets-tcp", "sockets-udp", "multicast", "raw-ethern
 system_assumed = ["libgcc_s.so.1", "libm.so.6", "libc.so.6", "ld-linux-x86-64.so.2"]
 help = "The x86_64 Linux host the workspace is built and tested on; the one platform the entry has run on."
 
+# The platform the pico C library ships on as a DLL (scripts/lib/pico_windows_package.py builds and
+# tests the package; the entry does not package for it, so its lane is none and it is `built`).
+# `os_provides` is what the Windows paths of the host crates use: Winsock TCP, UDP and IP multicast
+# (wz-host-net multicast.rs), GetAdaptersAddresses (link_interfaces.rs), the system's random source,
+# files, the calendar clock and name resolution. `unix-sockets` is left out (the unixsock-stream
+# link is a Unix target's) and so is `raw-ethernet` (zenoh-pico's raweth transport is Linux
+# AF_PACKET). No `system_assumed`: the DLLs a package needs are read by the package script, not the
+# entry, so the entry's lanes do not list this row.
+[[platform]]
+id = "windows-x86_64-msvc"
+triple = "x86_64-pc-windows-msvc"
+os = "windows"
+libc = "msvc"
+std = "prebuilt"
+lane = "none"
+support = "built"
+os_provides = ["threads", "sockets-tcp", "sockets-udp", "multicast", "filesystem", "entropy", "wall-clock", "interface-list", "name-resolution"]
+help = "Windows on x86_64 with the MSVC C runtime, the platform of the shipped pico DLL. The Windows package script builds it and tests the package on a Windows host; the entry does not package for it."
+
+# The 32-bit width of the same package (pico_windows_package.py ARCHES x86, a release matrix row):
+# the same host code and so the same facilities as the x86_64 row above.
+[[platform]]
+id = "windows-x86-msvc"
+triple = "i686-pc-windows-msvc"
+os = "windows"
+libc = "msvc"
+std = "prebuilt"
+lane = "none"
+support = "built"
+os_provides = ["threads", "sockets-tcp", "sockets-udp", "multicast", "filesystem", "entropy", "wall-clock", "interface-list", "name-resolution"]
+help = "Windows on 32-bit x86 with the MSVC C runtime, the 32-bit width of the shipped pico DLL. The Windows package script builds it and tests the package on a Windows host; the entry does not package for it."
+
 # ─── Assessed packages and their features (docs/target-build-contract.md T9) ──────────────────
 #
 # The packages of an executable whose code asks the operating system for something, each with what
@@ -3179,6 +3211,33 @@ zenoh = "none"
 reason = "No key of upstream's configuration bounds it: the declaration watch is a door of wz, which no upstream library has; the default holds four, a watch of each kind of entity and one to spare."
 
 [[limit]]
+id = "PLAN_SLOTS"
+kconfig = "WZ_LIMIT_PLAN_SLOTS"
+kind = "bound"
+open_count = true
+driven = "local"
+on_heap = "advisory"
+default = 4
+storage = "both"
+scope = "session"
+binding_heap = "open"
+binding_fixed = "open"
+read = "snapshot"
+wire = "none"
+help = '''
+The operations of a session of the C ABI's cooperative engine that write to
+its faces at once: each decides what it sends under the session's lock into
+one of these slots, reserved when the session opens, and writes it to each
+face after the lock. The program's threads that call the session at once are
+what fills them, not its faces. One that finds every slot taken waits for one
+when it blocks, and is refused and counted when it may be dropped.
+'''
+
+[limit.upstream]
+zenoh = "none"
+reason = "No key of upstream's configuration bounds it: zenoh and zenoh-pico send each operation on the calling thread under the transport's locks, so as many operations write at once as threads call; the default holds four threads that declare, answer and ask at once."
+
+[[limit]]
 id = "MAX_TRANSPORT_EVENTS_LISTENERS"
 kconfig = "WZ_LIMIT_MAX_TRANSPORT_EVENTS_LISTENERS"
 kind = "bound"
@@ -5118,7 +5177,7 @@ scope = "runtime"
 binding_heap = "open"
 binding_fixed = "build"
 # The one supervisor of a C ABI's process is made by the first call of a supervision door, from
-# the process's runtime limits (wz-capi-port runtime_limits, ProcessRows of wz-session-core); the
+# the process's runtime limits (the snapshot of wz-session-core's process_limits, ProcessRows); the
 # build's value sizes its storage and a stated value is lent under it.
 read = "snapshot"
 wire = "none"
@@ -5144,7 +5203,7 @@ scope = "runtime"
 binding_heap = "open"
 binding_fixed = "open"
 # `zext_stream_supervisor_new` makes a reception supervisor with the rows the process's runtime
-# limits lend it (wz-capi-port runtime_limits, ProcessRows of wz-session-core), under the build's
+# limits lend it (the snapshot of wz-session-core's process_limits, ProcessRows), under the build's
 # value.
 read = "snapshot"
 wire = "none"
@@ -5337,7 +5396,7 @@ scope = "runtime"
 binding_heap = "open"
 binding_fixed = "build"
 # `zext_message_catalog_new` reads a catalog against the messages the process's runtime limits
-# lend it (wz-capi-port runtime_limits, ProcessRows of wz-session-core), under the build's value.
+# lend it (the snapshot of wz-session-core's process_limits, ProcessRows), under the build's value.
 read = "snapshot"
 wire = "none"
 help = '''
@@ -6743,9 +6802,11 @@ deployment whose peers declare nothing.
 # that build. Each is generated into `PROFILES` (crates/wz-session-core/src/policy_generated.rs)
 # and into the enum of `zext/profile` in the schema.
 #
-# `standard` states every policy a document may state at its `default`, upstream's behaviour, so a
-# document that names it behaves as the original even where the build states other defaults
-# (`WZ_POLICY_<NAME>`); `wz_config.py --check` holds it to every policy's default.
+# Every profile states every policy a document may state, so a document that names one opens the
+# same session even where the build states other defaults (`WZ_POLICY_<NAME>`), and a policy
+# declared later is stated in each profile in the change that declares it. `standard` states each
+# at its `default`, upstream's behaviour, so a document that names it behaves as the original;
+# `wz_config.py --check` holds every profile to every policy and `standard` to every default.
 [[profile]]
 id = "standard"
 help = '''
@@ -6790,6 +6851,56 @@ handshake-cookie = "stateless"
 key-wire-form = "declared"
 held-publish-drop = "held-faces"
 write-filter-scope = "session"
+
+# `fixed-keys` is `standard` but for the seven values a deployment whose nodes share fixed key ids
+# and send no declarations needs, each argued in docs/design/fixed-keys-profile.md.
+[[profile]]
+id = "fixed-keys"
+help = '''
+For a deployment whose nodes share one dictionary of key ids and send no
+declarations: keys go on the wire by their id, a peer that echoes no handshake
+cookie can open, a node's zid starts with its own address and decides crossing
+dials by it, the write filter asks no peer, a query on an id nobody declared is
+answered at once, and a reconnect replays this node's declarations in turns.
+Every other policy is at upstream's behaviour, as in standard. A document that
+names it also states the key ids and the node's own address.
+'''
+
+[profile.policies]
+multicast-loopback = "os-default"
+tx-no-progress-deadline = "off"
+tx-expiry-keeps-session = "off"
+declaration-sync-pacing = "on"
+datagram-fragment-pacing = "off"
+multicast-link-requires-iface = "off"
+reliable-gap-reconnect = "off"
+entity-link-restriction = "off"
+targeted-query = "off"
+publisher-admission-retry = "off"
+multi-route-atomic-tx = "off"
+entity-timestamp-opt-in = "off"
+reply-auto-timestamp = "off"
+subscriber-overload = "block"
+key-set = "open"
+sn-resolution = "bits-32"
+supervision-after-expiry = "latch"
+e2e-supervision-notify = "status-only"
+replay-reply-shape = "frame-per-sample"
+replay-serve-holds-sends = "off"
+replay-live-before-answer = "deliver"
+event-ring-full = "overwrite-oldest"
+clock-quality-stamping = "always"
+routing-face-drive = "task-per-face"
+routing-table-sharing = "rwlock"
+reassembly-pool-overflow = "reject"
+link-tie-order = "zid-bytes"
+query-unanswerable-final = "empty-final"
+zid-derivation = "address-ports"
+handshake-stray-message = "fail"
+handshake-cookie = "fixed"
+key-wire-form = "shared"
+held-publish-drop = "held-faces"
+write-filter-scope = "off"
 
 # ─── Protocol facts (part of the conformance statement a build gives of itself) ───────────────
 #
@@ -6960,6 +7071,54 @@ help = '''
 zenoh-pico's single-threaded arm, and by the read task the program starts in its multi-threaded
 arm, as zenoh-pico's are. It is the base's engine; a configuration that also turns on a
 capability only the tokio engine runs is refused when it is resolved, by the capability's name.
+'''
+
+# When a session of the cooperative engine takes the memory of its tables
+# (docs/c-abi-migration/heap-native.md, section 9). A form and not a capability: no door or plane
+# comes or goes with it, so it selects none and the option adds its cargo feature to the build the
+# configuration resolves to (`wz_config.py` `axis_option_features`), on the cooperative engine of
+# the pico ABI alone: the tokio engine's runtime and the other ABIs take their memory as their
+# tables grow whatever is named. Every original takes each object's memory when it first exists, so
+# each defconfig states `on-use`; a profile that keeps the no-heap contract of the release states
+# `at-open` over its base (configs/profiles/host-peer-ext.conf, host-peer.conf).
+[[axis]]
+id = "table-memory"
+kconfig = "WZ_TABLE_MEMORY"
+prompt = "When a session of the cooperative engine takes the memory of its tables"
+default = "at-open"
+help = '''
+At the open, from the session's limits, and nothing after (docs/upstream-parity.md, D12), or at
+each table's first row, as the originals allocate. Either way a table holds the build's bound
+of its limit and refuses the one past it; what moves is when its memory is taken, and so whether
+a full heap refuses at the open or at the declaration that needed the room.
+'''
+
+[[axis_option]]
+id = "at-open"
+axis = "table-memory"
+kconfig = "WZ_TABLE_MEMORY_AT_OPEN"
+prompt = "At the open, from the session's limits, and nothing after (D12)"
+help = '''
+The session's tables are laid out at its open (a region the build lays out, or lent from the
+arena the open reserves), and no allocation is made after it. The release's form.
+'''
+
+[[axis_option]]
+id = "on-use"
+axis = "table-memory"
+kconfig = "WZ_TABLE_MEMORY_ON_USE"
+prompt = "At each table's first row and each declaration's key, as the originals allocate"
+# zenoh-pico takes each object from the heap when it first exists
+# (`vendor/zenoh-pico/src/system/unix/system.c` @ `void *z_malloc(size_t size) { return malloc(size); }`),
+# and a zenoh session holds its entities in maps that grow with each declaration
+# (`zenoh/src/api/session.rs` @ `pub(crate) subscribers: HashMap<Id, Arc<SubscriberState>>,`),
+# which zenoh-c's session is.
+upstream_on = ["zenoh", "zenoh-c", "zenoh-pico"]
+features = ["tables-on-use"]
+help = '''
+`tables-on-use`: the open writes nothing for a table, and each table takes its rows from the
+allocator at its first row, up to the build's bound of its limit. A full heap refuses the
+declaration that needed the room, not the open.
 '''
 
 [[image]]

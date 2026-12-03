@@ -673,11 +673,11 @@ pub mod decl_watch {
     #[repr(C)]
     #[derive(Debug, Clone, Copy)]
     pub struct zext_decl_event_t {
+        pub struct_size: usize,
         pub kind: u8,
         pub entity: u8,
         pub zid_len: u8,
         pub reserved: u8,
-        pub struct_size: u32,
         pub id: u64,
         pub keyexpr: *const core::ffi::c_char,
         pub keyexpr_len: usize,

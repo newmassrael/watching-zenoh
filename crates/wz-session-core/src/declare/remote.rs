@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The subscribers, queryables and liveliness tokens a peer declares, as one row
-//! ([`PeerDeclaration`]), one peer
+//! (`PeerDeclaration`), one peer
 //! side ([`RemoteDeclPeer`]) and one application side ([`RemoteDeclTable`]), each step one body
 //! over a kind given as a value ([`DeclKind`]). The `RemoteSubscriber*` and `RemoteQueryable*`
 //! types wrap these and pass their kind, so a body has one instance per storage policy.
@@ -318,30 +318,6 @@ impl RemoteDeclPeer<Static> {
     }
 }
 
-#[cfg(all(feature = "storage-profile", feature = "peer-row-pools"))]
-impl RemoteDeclPeer<crate::bounded::Lent> {
-    /// The rows of the peer's declarations, as a table of their own that keeps them where they
-    /// lie in the session's pool and their keys in its key arena, held to the same quotas; this
-    /// table is left holding none and taking rows of the same pool, its refusals kept. What a face
-    /// that went still owes, apart from the tables it held.
-    pub fn split_off(&mut self) -> Self {
-        Self {
-            declared: self.declared.split_off(),
-            quota: self.quota,
-            key_quota: self.key_quota,
-            oversize: 0,
-            unknown_undeclares: 0,
-            keys: self.keys,
-            epoch: Default::default(),
-            #[cfg(feature = "alloc")]
-            aliases: crate::id_map::DeclaredAliases::default(),
-            #[cfg(all(feature = "shared-application-half", feature = "session-matching"))]
-            voter: crate::declare::matching::MatchingVoter::SOLE,
-            _policy: core::marker::PhantomData,
-        }
-    }
-}
-
 #[cfg(all(
     feature = "storage-profile",
     feature = "alloc",
@@ -512,6 +488,8 @@ impl<P: Storage> RemoteDeclPeer<P> {
     /// Drop everything the peer declared of `kind`, in place; the refusal count is kept. Returns
     /// how many declarations were dropped.
     #[cfg(feature = "storage-profile")]
+    // Out of line: each end of a peer inlined the drop of every kind it declared.
+    #[inline(never)]
     pub fn forget(&mut self, kind: DeclKind) -> usize {
         let dropped = {
             let mut declared = Self::declared_mut(&mut self.declared, &self.keys, kind);
@@ -932,7 +910,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
         self.apply_declared(kind, peer, id, resolved, complete, local_matching);
     }
 
-    /// [`Self::dispatch_declare_with_local`] for a `Declare` the in-place receive path lends
+    /// `Self::dispatch_declare_with_local` for a `Declare` the in-place receive path lends
     /// ([`IterationEvent::InPlace`](crate::driver_loop::IterationEvent::InPlace)): the same arms, refusals and fan-out over the declaration as
     /// it is decoded where its frame lies. Only the reading differs.
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]

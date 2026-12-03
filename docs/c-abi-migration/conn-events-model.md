@@ -129,7 +129,7 @@ weaken.
 - **D4, an undeclare from a listener's own callback (to be confirmed by a test).** `Delivery::call`
   holds the listener's `gate` across the C call (`connectivity.rs:823-836`), and an undeclare takes
   the same `gate` (`Delivery::retire`, `connectivity.rs:882-887`), a non-recursive kernel mutex
-  (`wz-capi-port/src/os.rs:267-271`). A callback that undeclares its own listener would wait on
+  (`wz-platform/src/os.rs:267-271`). A callback that undeclares its own listener would wait on
   itself. No test of the module undeclares from inside a call.
 
 D1 and D2 need two threads (the read task and a thread that declares) and a change held untold

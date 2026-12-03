@@ -15,7 +15,7 @@ supervisor) then allocates on its first take, on those hosts only, where no Linu
 
 `wz-host-sync`'s `Mutex`, `Condvar` and `RwLock` are the one name for a lock there: `std`'s where
 `std`'s lie in their own bytes, the in-place ones elsewhere (crates/wz-host-sync/src/lib.rs), and
-`wz_capi_port::os` names the same ones. This gate makes the rule a Linux verdict: the crates of the
+`wz_platform::os` names the same ones. This gate makes the rule a Linux verdict: the crates of the
 library name `std`'s lock in one file, the one that chooses it.
 
 ## The population
@@ -215,7 +215,7 @@ def grade(
             continue
         findings.append(
             f"{rel}:{line} names `std`'s lock ({text}); hold `wz_host_sync::{{Mutex, Condvar, "
-            f"RwLock}}` (or `wz_capi_port::os`'s), which takes no memory when first taken on "
+            f"RwLock}}` (or `wz_platform::os`'s), which takes no memory when first taken on "
             f"any host, where `std`'s boxes a pthread object on macOS"
         )
     for rel, (want, _) in sorted(allowed.items()):

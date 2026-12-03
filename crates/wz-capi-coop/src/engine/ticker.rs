@@ -39,7 +39,7 @@ const NO_RUNNER: usize = 0;
 pub(super) fn runner_word() -> usize {
     #[cfg(feature = "threads")]
     {
-        wz_capi_port::os::current_word()
+        wz_platform::os::current_word()
     }
     #[cfg(not(feature = "threads"))]
     {
@@ -227,6 +227,8 @@ impl Tickers {
     }
 
     /// When the earliest job is next due, if any is waiting. A job that is running has no time.
+    // One body: each wait that weighs the tickers' due inlined the scan of the rows.
+    #[inline(never)]
     pub(super) fn next_due_ms(&self) -> Option<u64> {
         self.entries
             .iter()

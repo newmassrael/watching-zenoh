@@ -17,7 +17,7 @@
 //!    callback fires from the read task, the `drop` from teardown — never
 //!    concurrently).
 
-use wz_capi_port::os::{Condvar, Mutex};
+use wz_platform::os::{Condvar, Mutex};
 
 // The guard and the thread-crossing pointer are compiled by every library of the ABI for itself.
 mod boundary;
@@ -272,7 +272,6 @@ impl<C> CClosure<C> {
     #[cfg(any(
         feature = "query",
         feature = "connectivity",
-        feature = "advanced",
         feature = "remote-declaration-watch",
         feature = "declarations-synced-event",
         test
@@ -359,16 +358,28 @@ impl OpenClosures {
     /// # Safety
     /// `at` is valid for writes of a `Self` and aligned for it, and what it held is overwritten
     /// without being dropped. The count is not moved from `at` until it is dropped there.
+    // Built where a caller is: the cooperative engine's session tail, the answering places of
+    // `object_slot` (`write_at`, `write_parts`) and this module's tests. A tokio-engine build
+    // with none of those features makes no count in place.
+    #[cfg(any(
+        test,
+        not(feature = "engine-tokio"),
+        feature = "query",
+        feature = "connectivity",
+        feature = "advanced",
+        feature = "remote-declaration-watch",
+        feature = "declarations-synced-event"
+    ))]
     pub(crate) unsafe fn init_at(at: core::ptr::NonNull<Self>) {
         let at = at.as_ptr();
         // SAFETY: `at` is valid for writes of a `Self` that stays there (the caller's contract),
         // so each field is too, and each is written once.
         unsafe {
-            wz_capi_port::os::mutex_in(
+            wz_platform::os::mutex_in(
                 core::ptr::NonNull::new_unchecked(core::ptr::addr_of_mut!((*at).state)),
                 |open| open.write(Open::default()),
             );
-            wz_capi_port::os::condvar_in(core::ptr::NonNull::new_unchecked(
+            wz_platform::os::condvar_in(core::ptr::NonNull::new_unchecked(
                 core::ptr::addr_of_mut!((*at).none_open),
             ));
         }
@@ -524,7 +535,7 @@ mod callback_depth {
 mod callback_table {
     use core::sync::atomic::{AtomicUsize, Ordering};
 
-    use wz_capi_port::os;
+    use wz_platform::os;
     #[cfg(feature = "multi-thread")]
     use wz_session_core::caps;
 

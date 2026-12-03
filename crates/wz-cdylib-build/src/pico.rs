@@ -76,16 +76,32 @@ mod tests {
     use super::*;
 
     /// A script named by a path that is not there would be no input cargo watches, and the
-    /// configuration that names it would stop the link.
+    /// configuration that names it would stop the link; a script the ABI crate keeps beside them
+    /// that the list leaves out would link the library by a copy cargo never sees change.
     #[test]
-    fn the_link_scripts_are_files_of_the_abi_crate() {
+    fn the_link_scripts_are_the_abi_crates_scripts() {
+        use std::path::Path;
+        let link = Path::new(env!("CARGO_MANIFEST_DIR")).join("../wz-capi-pico/link");
+        let mut kept: Vec<std::ffi::OsString> = std::fs::read_dir(&link)
+            .expect("the ABI crate keeps its linker scripts")
+            .map(|entry| entry.expect("a readable entry").path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "ld"))
+            .filter_map(|path| path.file_name().map(ToOwned::to_owned))
+            .collect();
+        let mut listed = Vec::new();
         for script in PICO_LINK_SCRIPTS {
-            assert!(
-                std::path::Path::new(script).is_file(),
-                "{script} is not a file"
+            let path = Path::new(script);
+            assert!(path.is_file(), "{script} is not a file");
+            assert_eq!(
+                path.parent().and_then(|dir| dir.canonicalize().ok()),
+                link.canonicalize().ok(),
+                "{script} is not in the ABI crate's link directory"
             );
+            listed.extend(path.file_name().map(ToOwned::to_owned));
         }
-        assert_eq!(PICO_LINK_SCRIPTS.len(), 2);
+        kept.sort();
+        listed.sort();
+        assert_eq!(listed, kept);
     }
 
     #[test]

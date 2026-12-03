@@ -843,10 +843,9 @@ fn run_periodic_tick<R, T>(
     T: TimeSource + 'static,
     SessionLinkActions<R, T>: Send + Sync + 'static,
 {
-    let requests = {
-        let mut state = lock_state(statesref);
-        state.periodic_requests()
-    };
+    // Kept here until the lock is let go, so each query is issued without the state held.
+    let mut requests = Vec::new();
+    lock_state(statesref).periodic_requests(|req| requests.push(req));
     for req in requests {
         issue_recovery_query(
             session,

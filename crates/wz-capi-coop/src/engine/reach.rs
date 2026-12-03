@@ -51,7 +51,7 @@ use core::sync::atomic::{AtomicU32, Ordering};
 use wz_capi_port::cancellation::EngineAt;
 #[cfg(feature = "query")]
 use wz_capi_port::cancellation::{Canceller, FanCanceller, FanEnd};
-use wz_capi_port::sync::Lock;
+use wz_platform::sync::Lock;
 use wz_runtime_coop::kept::Shared;
 use wz_session_core::bounded::{Heap, Profile, Static};
 use wz_session_core::caps;
@@ -424,6 +424,8 @@ impl<E> ReachEngine<E> {
 
     /// A holder of the engine, with a count of it taken for as long as the answer is held; `None`
     /// once its session closed, or its last holder let go.
+    // Out of line: each upgrade of a handle inlined the row's lock and the count's take.
+    #[inline(never)]
     pub(crate) fn reach(&self) -> Option<Shared<E>> {
         let row = self.row()?;
         ROWS_LOCK.with(|locked| {

@@ -58,7 +58,7 @@ use crate::connect_manager::{DialFailed, DialRefused};
 // growable profile's (`Rc` handles, a boxed sink per dial, links opened through
 // `SessionLinks`); the slot profile's is `wz_session_lwip::slot_node::SlotDialer`,
 // over the session host, whose tables the image declared (fixed-memory step S9c).
-#[cfg(not(feature = "session-slot"))]
+#[cfg(all(feature = "held-sessions", not(feature = "session-slot")))]
 pub use heap::*;
 
 /// The action bundle of one MCU session, sending through its link as `D`: the stack's own type
@@ -87,13 +87,13 @@ pub fn bundle_refused(_: HeapRefused) -> DialFailed {
     DialFailed::Exhausted
 }
 
-#[cfg(not(feature = "session-slot"))]
+#[cfg(all(feature = "held-sessions", not(feature = "session-slot")))]
 mod heap {
     use alloc::boxed::Box;
     use alloc::rc::Rc;
 
     use wz_runtime_coop::owned_session::{
-        owned_actions, spawn_owned_session, OwnedSetLinks, OwnedSinkOf,
+        owned_actions, spawn_owned_session, HeldKey, HeldRefused, OwnedSetLinks, OwnedSinkOf,
     };
     use wz_runtime_coop::session_drive::{SessionDriveConfig, SessionRole};
     use wz_runtime_coop::sync::Shared;
@@ -105,7 +105,7 @@ mod heap {
     use wz_session_core::session_timeouts::SessionTimeouts;
     use wz_session_core::sn::sn_resolution_admitted;
 
-    use super::{bundle_refused, dial_failed, parse_locator_for, DialRefused};
+    use super::{dial_failed, parse_locator_for, DialRefused};
     use crate::connect_manager::{DialFailed, Dialer, Ended};
     use wz_runtime_coop::session_runtime::{SessionEntropy, SessionHandle};
     use wz_session_core::locator_directory::DirectoryZid;
@@ -114,17 +114,26 @@ mod heap {
     /// `crate::app_layer::dispatch_to` over the node's observer.
     pub type EventSink = Box<dyn FnMut(IterationEvent<'_, '_>)>;
 
-    /// A session this dialer started, sending through its link as `D`.
+    /// What a dial refused for want of room means for it: a session the node cannot afford now,
+    /// for want of the heap or of a gate of its runtime, as a socket it has none of, so a failed
+    /// attempt of the outage that a later one may get past.
+    pub fn held_refused(_: HeldRefused) -> DialFailed {
+        DialFailed::Exhausted
+    }
+
+    /// A session this dialer started, sending through its link as `D`: its task, and the key the
+    /// node reads its actions through, while the task keeps them (`CoopRuntime::held`).
     pub struct UdpSession<C: ClockSource + 'static, D: ?Sized + BoxedLinkDriver + 'static> {
         handle: CoopLocalJoinHandle<DriverOutcome>,
-        actions: SessionHandle<C, D>,
+        key: HeldKey<C, D, Shared>,
         established: bool,
     }
 
     impl<C: ClockSource + 'static, D: ?Sized + BoxedLinkDriver + 'static> UdpSession<C, D> {
-        /// The session's action bundle, to publish or declare through.
-        pub fn actions(&self) -> &SessionHandle<C, D> {
-            &self.actions
+        /// The key the session's actions are read through, to publish or declare through them:
+        /// nothing is read once the session's task let them go.
+        pub fn key(&self) -> HeldKey<C, D, Shared> {
+            self.key
         }
 
         /// End the session's task now, without a Close on the wire. A test that
@@ -148,8 +157,11 @@ mod heap {
         /// `NodeStatus::set_sessions`, collecting this over
         /// `ConnectManager::sessions`.
         #[cfg(feature = "adminspace-core")]
-        pub fn admin_session(&self) -> Option<wz_admin::adminspace::AdminSession> {
-            admin_session_of(&self.actions)
+        pub fn admin_session<R: ?Sized, K: wz_runtime_coop::sync::LockKind>(
+            &self,
+            runtime: &wz_runtime_coop::CoopRuntime<C, R, K>,
+        ) -> Option<wz_admin::adminspace::AdminSession> {
+            runtime.held(self.key).with(admin_session_of).flatten()
         }
     }
 
@@ -241,6 +253,15 @@ mod heap {
             self
         }
 
+        /// Whether `session`'s actions, read while its task keeps them, say it is established.
+        fn is_established(&self, session: &UdpSession<C, OwnedSinkOf<L>>) -> bool {
+            self.local
+                .runtime()
+                .held(session.key)
+                .with(|actions| actions.is_established())
+                == Some(true)
+        }
+
         /// One dial, made for the node `expected_zid` or for no node. The expectation is set
         /// before the session is spawned, so the handshake reads it at the InitAck.
         fn dial_expecting(
@@ -259,20 +280,20 @@ mod heap {
             let opened = self.links.open_initiator(to).map_err(dial_failed)?;
             let runtime = self.local.runtime();
             // The session owns its link, and its actions send through a gate beside them.
-            let (actions, link) = owned_actions::<C, OwnedSinkOf<L>, Shared, _>(
+            let (key, link) = owned_actions::<C, OwnedSinkOf<L>, Shared, _>(
                 opened,
                 params,
                 CoopTime::new(runtime),
             )
-            .map_err(bundle_refused)?;
+            .map_err(held_refused)?;
             if let Some(zid) = expected_zid {
-                actions.expect_peer_zid(zid);
+                link.actions().expect_peer_zid(zid);
             }
-            let on_event = (self.on_event)(&actions);
+            // The sink is the session's own, run inside its task, which keeps the actions.
+            let on_event = (self.on_event)(link.actions());
             let handle = spawn_owned_session(
                 self.local,
                 link,
-                actions.clone(),
                 self.entropy.clone(),
                 CoopTime::new(runtime),
                 SessionDriveConfig {
@@ -284,7 +305,7 @@ mod heap {
             );
             Ok(UdpSession {
                 handle,
-                actions,
+                key,
                 established: false,
             })
         }
@@ -322,7 +343,7 @@ mod heap {
         }
 
         fn established(&mut self, session: &mut Self::Session) -> bool {
-            session.established |= session.actions.is_established();
+            session.established |= self.is_established(session);
             session.established
         }
 
@@ -330,11 +351,15 @@ mod heap {
             &self,
             session: &Self::Session,
         ) -> Option<[u8; wz_session_core::credential_identity::CREDENTIAL_ZID_BYTES]> {
-            session.actions.peer_zid_array()
+            self.local
+                .runtime()
+                .held(session.key)
+                .with(|actions| actions.peer_zid_array())
+                .flatten()
         }
 
         fn ended(&mut self, session: &mut Self::Session) -> Option<Ended> {
-            session.established |= session.actions.is_established();
+            session.established |= self.is_established(session);
             if !session.handle.is_finished() {
                 return None;
             }
@@ -347,9 +372,11 @@ mod heap {
 
         fn hang_up(&mut self, session: Self::Session) {
             // An established peer is told; a half-open one has nothing to close.
-            if session.actions.is_established() {
-                session.actions.send_close_with_reason(CloseReason::Generic);
-            }
+            self.local.runtime().held(session.key).with(|actions| {
+                if actions.is_established() {
+                    actions.send_close_with_reason(CloseReason::Generic);
+                }
+            });
             session.handle.abort();
         }
     }
@@ -383,7 +410,7 @@ mod parse_tests {
 
 // What these tests build is the heap dialler over the in-memory network, which the
 // slot profile does not have.
-#[cfg(all(test, not(feature = "session-slot")))]
+#[cfg(all(test, feature = "held-sessions", not(feature = "session-slot")))]
 mod tests {
     use super::*;
     use alloc::boxed::Box;
@@ -392,7 +419,7 @@ mod tests {
 
     use wz_runtime_coop::ip_link::OwnedLink;
     use wz_runtime_coop::link_cells::OneTask;
-    use wz_runtime_coop::owned_session::{owned_actions, spawn_owned_session};
+    use wz_runtime_coop::owned_session::{owned_actions, spawn_owned_session, HeldKey};
     use wz_runtime_coop::session_drive::{
         LinkOpenError, Locator, OpenedLink, SessionDriveConfig, SessionLinks, SessionRole,
     };
@@ -470,10 +497,10 @@ mod tests {
         port: u16,
         zid: u8,
     ) -> (
-        SessionHandle<FrozenClock, MemoryEnd>,
+        HeldKey<FrozenClock, MemoryEnd, Shared>,
         CoopLocalJoinHandle<DriverOutcome>,
     ) {
-        let (actions, link) = owned_actions::<FrozenClock, MemoryEnd, Shared, _>(
+        let (key, link) = owned_actions::<FrozenClock, MemoryEnd, Shared, _>(
             far.open_acceptor(port).expect("bind acceptor"),
             params(zid),
             CoopTime::new(local.runtime()),
@@ -482,7 +509,6 @@ mod tests {
         let task = spawn_owned_session(
             local,
             link,
-            actions.clone(),
             SessionEntropy::try_new(Counting(1)).expect("the heap has room"),
             CoopTime::new(local.runtime()),
             SessionDriveConfig {
@@ -492,7 +518,19 @@ mod tests {
             },
             |_| {},
         );
-        (actions, task)
+        (key, task)
+    }
+
+    /// What `f` reads of the actions `key` names, which the session's task keeps while it runs.
+    fn read<R>(
+        runtime: &CoopRuntime<FrozenClock>,
+        key: HeldKey<FrozenClock, MemoryEnd, Shared>,
+        f: impl FnOnce(&McuActions<FrozenClock, MemoryEnd>) -> R,
+    ) -> R {
+        runtime
+            .held(key)
+            .with(f)
+            .expect("the session's task keeps its actions")
     }
 
     /// A width of sequence numbers the build's `sn-resolution` domain leaves out is refused by
@@ -548,7 +586,7 @@ mod tests {
         let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
 
         // The acceptor the dial will reach.
-        let (acceptor_actions, _acceptor) = accepting(&local, &far, 7494, 0xa1);
+        let (acceptor, _acceptor_task) = accepting(&local, &far, 7494, 0xa1);
 
         let mut dialer = UdpDialer::new(
             &local,
@@ -561,24 +599,29 @@ mod tests {
         let mut session = dialer.dial("udp/10.0.0.1:7494").expect("dialable");
         for _ in 0..64 {
             local.run_until_idle();
-            if session.actions().is_established() {
+            if read(&runtime, session.key(), |actions| actions.is_established()) {
                 break;
             }
         }
         std::assert!(
-            session.actions().is_established(),
+            read(&runtime, session.key(), |actions| actions.is_established()),
             "the handshake completed\ninitiator: {:?}\nacceptor: {:?}",
-            session.actions().trace_snapshot(),
-            acceptor_actions.trace_snapshot()
+            read(&runtime, session.key(), |actions| actions.trace_snapshot()),
+            read(&runtime, acceptor, |actions| actions.trace_snapshot())
         );
-        std::assert!(acceptor_actions.is_established(), "on both ends");
+        std::assert!(
+            read(&runtime, acceptor, |actions| actions.is_established()),
+            "on both ends"
+        );
         std::assert_eq!(dialer.ended(&mut session), None, "still live");
 
         // R2834 — the established session reports the acceptor it reached,
         // as the admin GET's `sessions[]` entry.
         #[cfg(feature = "adminspace-core")]
         {
-            let entry = session.admin_session().expect("established, so reported");
+            let entry = session
+                .admin_session(&runtime)
+                .expect("established, so reported");
             std::assert_eq!(
                 entry.peer_zid_hex,
                 wz_session_core::zid_hex::zid_to_zenoh_hex(&[0xa1; 4])
@@ -596,7 +639,7 @@ mod tests {
                 entry.links[0].src
             );
             // ... and the accepting side names the same link from its end.
-            let accepted = admin_session_of(&acceptor_actions).expect("established");
+            let accepted = read(&runtime, acceptor, admin_session_of).expect("established");
             std::assert_eq!(accepted.links[0].src, "udp/10.0.0.1:7494");
             std::assert_eq!(accepted.links[0].dst, entry.links[0].src);
         }
@@ -617,7 +660,7 @@ mod tests {
         let mut lost = unanswered.dial("udp/10.0.0.1:7495").expect("dialable");
         // R2834 — CONTROL: a session nobody answered is not reported.
         #[cfg(feature = "adminspace-core")]
-        std::assert!(lost.admin_session().is_none());
+        std::assert!(lost.admin_session(&runtime).is_none());
         for _ in 0..16 {
             local.run_until_idle();
         }
@@ -680,32 +723,36 @@ mod tests {
             local.run_until_idle();
         }
 
-        std::assert!(right.actions().is_established(), "the node it was made for");
+        std::assert!(
+            read(&runtime, right.key(), |actions| actions.is_established()),
+            "the node it was made for"
+        );
         std::assert_eq!(dialer.ended(&mut right), None, "and stays up");
         std::assert!(
-            !wrong.actions().is_established(),
+            !read(&runtime, wrong.key(), |actions| actions.is_established()),
             "a session to another node than the one asked for is not a session to the zid"
         );
         // Closed at the InitAck, before any OpenSyn, with upstream's reason for it. The task is
         // not asked whether it has ended: it sleeps to its next deadline, which a clock that
         // never moves does not bring, so it ends on a clock that does.
         std::assert_eq!(
-            wrong.actions().close_reason(),
+            read(&runtime, wrong.key(), |actions| actions.close_reason()),
             Some(CloseReason::Invalid),
             "{:?}",
-            wrong.actions().trace_snapshot()
+            read(&runtime, wrong.key(), |actions| actions.trace_snapshot())
         );
         std::assert_eq!(
-            wrong.actions().trace_snapshot().send_open_syn,
+            read(&runtime, wrong.key(), |actions| actions.trace_snapshot()).send_open_syn,
             0,
             "no OpenSyn goes to a node that was not asked for"
         );
         std::assert!(
-            right.actions().close_reason().is_none() && unnamed.actions().close_reason().is_none(),
+            read(&runtime, right.key(), |actions| actions.close_reason()).is_none()
+                && read(&runtime, unnamed.key(), |actions| actions.close_reason()).is_none(),
             "the others were not closed"
         );
         std::assert!(
-            unnamed.actions().is_established(),
+            read(&runtime, unnamed.key(), |actions| actions.is_established()),
             "a configured endpoint names no node and admits the one that answers"
         );
         right.abort();

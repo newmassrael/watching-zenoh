@@ -1462,6 +1462,12 @@ pub(crate) struct PlainPublisher {
     /// What it sends every write with ([`PublisherBits`]): beside the filter's id, the two the
     /// 32 bits each of a handle's typed split.
     bits: PublisherBits,
+    /// The loan of its key, in the words of the filter's row, written at its declaration. A row
+    /// stays where it was put while it stands under every storage policy (`Storage::Rows`: a
+    /// fixed or lent buffer, an on-use column taken whole at its first row, a growable one's
+    /// chunks only ever added), and an engine that keeps its filters apart boxes their words, so
+    /// the address holds while the filter does, which is while the publisher does.
+    loan: core::ptr::NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>,
 }
 
 /// What a pico publisher is declared with, and sends with on every put and
@@ -1727,12 +1733,16 @@ impl PlainPublisher {
             encoding.and_then(|encoding| encoding.schema),
             links,
         )?;
-        if let Some(words) = filter.key_loan(engine) {
-            // SAFETY: the words lie in the filter's row, which stands until the publisher is
-            // retracted, and no one reads them before the publisher is handed out; its owner holds a
-            // count of the engine the loan names while the loan is lent.
-            unsafe { crate::keyexpr::write_row_loan(words, entity.key, engine) };
-        }
+        // The key is lent from the filter's row, and an engine whose row lends no words refuses
+        // the publisher, its filter undeclared.
+        let Some(loan) = filter.key_loan(engine) else {
+            filter.retract(engine);
+            return Err(crate::result::Z_ERR_GENERIC);
+        };
+        // SAFETY: the words lie in the filter's row, which stands until the publisher is
+        // retracted, and no one reads them before the publisher is handed out; its owner holds a
+        // count of the engine the loan names while the loan is lent.
+        unsafe { crate::keyexpr::write_row_loan(loan, entity.key, engine) };
         if let Some(words) = filter.facts(engine) {
             // SAFETY: as the loan's: the words are the row's, written here alone, once.
             unsafe { words.as_ptr().write([entity.entity as usize]) };
@@ -1751,7 +1761,7 @@ impl PlainPublisher {
                 .flatten()
                 .map(|params| (params, wire.declared())),
         );
-        Ok(Self { filter, bits })
+        Ok(Self { filter, bits, loan })
     }
 
     /// Make `opts` what this publisher sends, where they lie: its QoS on top of whatever the call
@@ -1828,6 +1838,8 @@ impl PlainPublisher {
     /// The `eid` half of the global id `z_publisher_id` reports, as the filter's row on `engine`
     /// keeps it; `0`, the null id's, once the publisher's session closed.
     #[cfg(any(feature = "advanced", feature = "unstable-api"))]
+    // Out of line: the publisher's and the advanced publisher's id doors read it by this one body.
+    #[inline(never)]
     pub(crate) fn entity_id(
         &self,
         engine: &crate::session::EngineHold,
@@ -1846,13 +1858,18 @@ impl PlainPublisher {
     /// publisher stands, which outlives the borrow its owner lends it by.
     #[cfg(feature = "advanced")]
     pub(crate) fn keyexpr<'a>(&'a self, engine: &crate::session::EngineHold) -> &'a str {
-        let key = self.filter.key(engine);
-        if key.is_absent() {
-            return "";
-        }
         // SAFETY: the row keeps the text, which was a `str` there, at one address until the
         // filter is undeclared, which is when the publisher goes.
-        unsafe { core::str::from_utf8_unchecked(core::slice::from_raw_parts(key.start, key.len)) }
+        unsafe { text_of(&self.key(engine)) }
+    }
+
+    /// The publisher's key as the filter's row on `engine` lends it, read through its loan;
+    /// absent once the filter is gone.
+    #[cfg(feature = "advanced")]
+    fn key(&self, engine: &crate::session::EngineHold) -> wz_capi_port::KeyView {
+        // SAFETY: the words are the standing filter's own, as the engine answered them at the
+        // declaration (`Self::loan`).
+        unsafe { engine.key_of_loan(self.loan) }
     }
 
     /// A key of its own made of the publisher's, holding the declaration the filter's row holds on
@@ -1863,19 +1880,20 @@ impl PlainPublisher {
         &self,
         engine: &crate::session::EngineHold,
     ) -> Result<DeclaredKeyexpr, ZResult> {
-        let own = self.filter.key(engine).own;
-        let key = self.keyexpr(engine);
-        DeclaredKeyexpr::of_record(engine, own, key, key)
+        let key = self.key(engine);
+        // SAFETY: as `Self::keyexpr`'s.
+        let text = unsafe { text_of(&key) };
+        DeclaredKeyexpr::of_record(engine, key.own, text, text)
     }
 
-    /// The loan of the publisher's key, in the words of the filter's row on `engine`, written as
-    /// it was declared; null once the filter is gone or its session closed.
+    /// The loan of the publisher's key, in the words of the filter's row, written as it was
+    /// declared; null once its session on `engine` is closed. Read where the publisher keeps
+    /// it, with no lock of the session taken.
     pub(crate) fn lend(&self, engine: &crate::session::EngineHold) -> *const z_loaned_keyexpr_t {
-        self.filter
-            .key_loan(engine)
-            .map_or(core::ptr::null(), |words| {
-                words.as_ptr().cast_const().cast()
-            })
+        if engine.is_closed() {
+            return core::ptr::null();
+        }
+        self.loan.as_ptr().cast_const().cast()
     }
 
     /// The publisher's write filter on `engine`, the publisher's session: its matching status is
@@ -1895,6 +1913,19 @@ impl PlainPublisher {
     pub(crate) fn retract(&self, engine: &crate::session::EngineHold) {
         self.filter.retract(engine);
     }
+}
+
+/// The text `key` lends, empty for an absent key.
+///
+/// # Safety
+/// The text `key` names stands, a `str`, for `'a`.
+#[cfg(feature = "advanced")]
+unsafe fn text_of<'a>(key: &wz_capi_port::KeyView) -> &'a str {
+    if key.is_absent() {
+        return "";
+    }
+    // SAFETY: the caller's.
+    unsafe { core::str::from_utf8_unchecked(core::slice::from_raw_parts(key.start, key.len)) }
 }
 
 /// What a publisher's owned C block holds: a count of its session's engine, first, so the block's
@@ -1996,7 +2027,7 @@ impl z_owned_publisher_t {
 // --- subscriber ------------------------------------------------------------
 
 /// Owned subscriber (pico `z_owned_subscriber_t`), a subscriber's or a liveliness subscriber's:
-/// the entity's handle, its session's engine and its row ([`crate::entity_handle::EntityHandle`]),
+/// the entity's handle, its session's engine and its row (`crate::entity_handle::EntityHandle`),
 /// in the block pico's layout pads to four words.
 #[repr(C)]
 pub struct z_owned_subscriber_t {
@@ -2094,6 +2125,8 @@ impl_handle_ownership7!(
 // The doors that keep what they are moved (a reply, a get's value, an advanced put) take it;
 // the rest read it where it lies.
 #[cfg(any(feature = "advanced", feature = "query", feature = "queryable"))]
+// Out of line: each door that keeps what it is moved inlined the read and the copy to the heap.
+#[inline(never)]
 pub(crate) unsafe fn take_moved_bytes(
     payload: *mut z_moved_bytes_t,
 ) -> Result<Option<ByteBuf>, NoRoom> {
@@ -3655,7 +3688,7 @@ pub unsafe extern "C" fn z_publisher_options_default(options: *mut z_publisher_o
 }
 
 /// Declare a publisher (pico `z_declare_publisher`): a row of the one declaration body
-/// ([`crate::door::declare`]). Consumes the options' moved encoding on every path once
+/// (`crate::door::declare`). Consumes the options' moved encoding on every path once
 /// `publisher` is a valid out-parameter, as pico's declare steals it before anything can fail; a
 /// closed session is met by the declaration.
 #[no_mangle]
@@ -3838,7 +3871,7 @@ unsafe fn subscriber_origin(options: *const crate::session::z_subscriber_options
 }
 
 /// Declare a subscriber (pico `z_declare_subscriber`). Consumes the moved
-/// closure. A row of the one declaration body ([`crate::door::declare`]).
+/// closure. A row of the one declaration body (`crate::door::declare`).
 #[no_mangle]
 pub unsafe extern "C" fn z_declare_subscriber(
     zs: *const z_loaned_session_t,

@@ -285,6 +285,12 @@ router-connect-reconcile,transport-link-tcp,transport-link-tls,transport-unicast
     # `unclaimed` by the census, which is the reminder to add its path here.
     "wz-runtime-tokio|hook|session-close-ingress,routing-peer,routing-router-hat,transport-link-tls|--test=session_close_query"
     "wz-runtime-tokio|hook|session-close-ingress,routing-peer,routing-router-hat,transport-link-tls|router_forward::tests::a_lifecycle_close_orders_every_link_to_the_peer_and_no_other"
+    # The heap node's grants, read from its declaration when it starts (`node_declaration::`), and
+    # the verifier of the sealed commands it is sent (`lifecycle_seal::`): both modules are
+    # `session-close-ingress`'s, and `transport-link-tls` rides along for the rule stated above the
+    # first row of this feature. One build for the two rows.
+    "wz-runtime-tokio|hook|session-close-ingress,transport-link-tls|lifecycle_seal::"
+    "wz-runtime-tokio|hook|session-close-ingress,transport-link-tls|node_declaration::"
     # R2743 — the storage MANAGER's lib unit tests, and this row exists for a
     # reason none of the rows above had: the census DID NOT ASK FOR IT.
     #
@@ -394,6 +400,10 @@ transport-link-ws,object-pool|--test-target=it"
     "wz-capi-pico|hook|session-memory,object-pool|--test=session_memory_door"
     # wz's link events listener, whose events tell why a link left: its delivery and its doors.
     "wz-capi-pico|hook|link-event-cause,app-transport|cause_tests::"
+    # The cause's own module in the same build (`link_cause::tests::`, compiled with
+    # `link-event-cause`): the kinds' numbers are the table's and the struct is laid out as the
+    # header states it.
+    "wz-capi-pico|hook|link-event-cause,app-transport|link_cause::tests::"
     # The tests of the tokio engine alone beside a door the two whole-crate legs above do not
     # name. The crate's default build is the cooperative engine's (`os-host`), so a leg of the
     # door over the default features builds none of them: each is named here over the tokio
@@ -418,6 +428,25 @@ unstable-api,connectivity,replay-cache,object-pool|files::replay_cache_doors::"
 multicast-transport,scout,query,queryable,liveliness,liveliness-get,advanced,multi-thread,\
 unstable-api,connectivity,config-document,shared-key-ids|\
 key_ids::tests::one_document_gives_the_key_ids_the_zenoh_reader_gives"
+    # A get addressed to one peer through its door (`files::get_to_peer_door::`, the file behind
+    # `get-to-peer` and the tokio engine), the door that answers none where the callbacks are
+    # refused (`ffi::tests::`, its test behind `callbacks-refused` and the tokio engine), and the
+    # door of what an open asks of the operating system held against the open of a document over
+    # the program's transport (`device_requires::`, its test behind `device-requires`,
+    # `app-transport`, `config-document` and a backend that reads TLS material, here the tokio
+    # engine's `transport-link-tls`: without one the material resolves to none and the test has
+    # no order to hold). 2, 5 and 9 passed in 26 s, 8 s and 77 s through bx on a 32-core
+    # host, the builds included (2026-12-03).
+    "wz-capi-pico|lane|-default,engine-tokio,serial-drive-own-thread,rx-busy-poll,link-udp,peer,\
+multicast-transport,scout,query,queryable,liveliness,liveliness-get,advanced,multi-thread,\
+unstable-api,connectivity,get-to-peer,object-pool|files::get_to_peer_door::"
+    "wz-capi-pico|lane|-default,engine-tokio,serial-drive-own-thread,rx-busy-poll,link-udp,peer,\
+multicast-transport,scout,query,queryable,liveliness,liveliness-get,advanced,multi-thread,\
+unstable-api,connectivity,callbacks-refused|ffi::tests::"
+    "wz-capi-pico|lane|-default,engine-tokio,serial-drive-own-thread,rx-busy-poll,link-udp,peer,\
+multicast-transport,scout,query,queryable,liveliness,liveliness-get,advanced,multi-thread,\
+unstable-api,connectivity,device-requires,app-transport,config-document,transport-link-tls|\
+device_requires::"
     # The extension handles shared by threads (`files::ext_handles_across_threads`), which needs
     # five doors at once, where each leg of one of them names it alone.
     "wz-capi-pico|lane|e2e-sender,e2e-receiver,instance-key,message-catalog,message-payload,\
@@ -492,8 +521,10 @@ object-pool|files::ext_handles_across_threads::"
     # file that round-trips frames through both doors and refuses what they cannot do
     # (`e2e_doors`, whose module needs both capabilities). With the receiver's sender slots, where
     # the slot tests run; and without them, where the file asserts that sender keying is refused
-    # by name. The doors have no unit tests of their own; the mechanism's are `wz-app-frame`'s.
+    # by name. The sender's door reads its options no further than their size (`e2e_sender::`,
+    # over the first row's build); the mechanism's tests are `wz-app-frame`'s.
     "wz-capi-pico|hook|e2e-sender,e2e-sender-demux,object-pool|--test=e2e_doors"
+    "wz-capi-pico|hook|e2e-sender,e2e-sender-demux,object-pool|e2e_sender::"
     "wz-capi-pico|hook|e2e-sender,e2e-receiver,object-pool|--test=e2e_doors"
     # The replay cache driven from C (`zext_replay_publisher_*`, `zext_replay_subscriber_*`):
     # the unit tests of the two modules and the file that answers a late subscriber's asking over
@@ -525,6 +556,16 @@ object-pool|files::ext_handles_across_threads::"
     # and the program's are one type of links, so the engine is built once
     # (`session::static_dispatch_tests::`, its transport test behind `app-transport`).
     "wz-capi-pico|hook|app-transport|session::static_dispatch_tests::"
+    # An open over the program's transport reading its own regions on the cooperative engine
+    # (`session::preset_open_tests::`, its test behind `app-transport`), in the same build.
+    "wz-capi-pico|hook|app-transport|session::preset_open_tests::"
+    # Sessions the application drives in the simulated world (`drive_mode::world_tests::`) and the
+    # world itself (`sim_world::`), both compiled with `app-transport`, `session-step`,
+    # `config-drive` and `connectivity` on the cooperative engine: no row above names the two
+    # drive features. One build for the two rows, the lane's: 3 and 1 passed in 20 s each through
+    # bx on a 32-core host (2026-12-03).
+    "wz-capi-pico|lane|app-transport,config-drive,connectivity,session-step|drive_mode::world_tests::"
+    "wz-capi-pico|lane|app-transport,config-drive,connectivity,session-step|sim_world::"
     # The matching listeners of the cooperative engine under a session whose document states their
     # limit (`matching::tests::`, its test of two listeners on one filter behind `config-document`).
     "wz-capi-pico|hook|config-document|matching::tests::"
@@ -536,10 +577,20 @@ object-pool|files::ext_handles_across_threads::"
     # other tests of the module, are compiled in no other build, so no row above runs them.
     "wz-capi-pico|hook|config-document,shared-key-ids|config_policy::tests::"
     "wz-capi-pico|hook|shared-key-ids|key_ids::"
+    # A key whose tables take their memory on use (`tables-on-use`, the engine's, which the library
+    # forwards): a share or a copy of a declared key is a text of its own rather than the arena's
+    # block, and its places are taken of the allocator (`keyexpr::arena_key_tests`), which only that
+    # feature compiles. The module path.
+    "wz-capi-pico|hook|tables-on-use|keyexpr::"
     # The same doors driven from C-shaped calls over loopback: sessions joined by the program's
     # transport (`app_transport_doors`), behind its feature on top of the default peer, query and
     # queryable.
     "wz-capi-pico|hook|app-transport,object-pool|--test=app_transport_doors"
+    # The file's module of wz's link events listener (`files::app_transport_doors::link_cause::`,
+    # behind `link-event-cause`): each end of a failed stream and of a failed datagram link told why
+    # it went. A build of its own, so the lane's: 2 passed in 35 s through bx on a 32-core host,
+    # the build included (2026-12-03).
+    "wz-capi-pico|lane|app-transport,link-event-cause,object-pool|files::app_transport_doors::link_cause::"
     # The puts and gets by a shared id through the C doors (`files::key_ids::`), whose file names no
     # engine: here on the cooperative engine of the default build, the one the library ships, with
     # the dictionary and the pools' door its target requires; the tokio engine's leg of the same
@@ -583,6 +634,15 @@ object-pool|files::ext_handles_across_threads::"
     # stack, here the host's: an open that names no locator scouts for the budget and finds nobody,
     # where a build that cannot scout answers at once. The C1co lane runs the same file with `scout`.
     "wz-capi-pico|hook|-default,os-host,link-udp,scout-mcu,object-pool|--test=open_scouts_for_a_locator"
+    # The cooperative engine without a read task (no `multi-thread`), as the row above builds it:
+    # the entry points of that arm answer a closed and an open session, a closed session refuses
+    # its entities with a listener the program steps on its own thread (`files::session_check::`,
+    # with `peer` and `query`), and its FIFO drops the newest and never blocks
+    # (`handlers::tests::`). Without `single-thread` the host's locks are the threaded ones, so the
+    # harness's threads may share the build. One build for the two rows, the lane's: 5 and 9
+    # passed in 3 s and 1 s through bx on a 32-core host (2026-12-03).
+    "wz-capi-pico|lane|-default,os-host,link-udp,peer,query,object-pool|files::session_check::"
+    "wz-capi-pico|lane|-default,os-host,link-udp,peer,query,object-pool|handlers::tests::"
     # A session's batch size stated by its config's document (`zext/limits`) through the document door:
     # three pairs of sessions open at once in one process, each held on the wire to its own size, and a
     # size past the build's ceiling refused by name (`batch_size_per_session`, behind `config-document`
@@ -666,6 +726,9 @@ object-pool|files::ext_handles_across_threads::"
     # below. Alone the schema is read from a compiled descriptor set; with `proto-text` the file
     # also reads it from text and holds that door's refusals.
     "wz-capi-pico|hook|message-payload,object-pool|--test=message_payload_doors"
+    # The payload door's options read no further than their size (`message_payload::`), over the
+    # build of the row above.
+    "wz-capi-pico|hook|message-payload,object-pool|message_payload::"
     "wz-capi-pico|hook|message-payload,proto-text,object-pool|--test=message_payload_doors"
     # The object pools (`zext_object_pool_*`): the unit tests of the doors, of the pools' plan and
     # layout, which the tokio engine has only with the doors, and of the place an object is taken
@@ -737,9 +800,7 @@ files::decl_watch_doors::"
     "wz-capi-pico|hook|session-memory,supervision,e2e-supervision,message-catalog|session_memory::tests::the_process_rows"
     # What those doors do, once, in the port both C ABIs and both engines share
     # (`wz-capi-port`'s `observation`): the unit tests of the clock callback and of the refusals.
-    # `time-base` joins: the time base made from a door's C calls (`time_base::`), its read and the
-    # program's drop with the last hold.
-    "wz-capi-port|hook|clock-source,event-ring,supervision,resource-snapshot,time-base|"
+    "wz-capi-port|hook|clock-source,event-ring,supervision,resource-snapshot|"
     # How an Interest names its key on a link of each key-wire form, the rule both engines take
     # from the port (`interest_on_link`): its unit tests compile only with `shared-key-ids`.
     "wz-capi-port|hook|shared-key-ids|link_form_tests::"
@@ -747,6 +808,10 @@ files::decl_watch_doors::"
     # engine with a Rust API hands the port and a C library never does (`shared-sinks`): the call
     # through each arm and the hold let go with the sink (`shared_sink_tests::`).
     "wz-capi-port|hook|shared-sinks|shared_sink_tests::"
+    # A side subscription's route (`column-sides`), which an engine hosting the advanced plane
+    # gives its subscribers' and liveliness subscribers' sinks and a C library's has beside its
+    # plain form alone: a sink takes no tag word beside its parts, and a raw sink is plain.
+    "wz-capi-port|hook|column-sides|tests::"
     # A key that keeps an object of the ABI's alive past its declaration (`key-anchors`), which the
     # advanced subscriber's host and the Rust API make and a build without them never does: the
     # rest lent from what the key keeps, and the anchor that outlives the key (`tests::a_kept_`).
@@ -762,11 +827,11 @@ files::decl_watch_doors::"
     # The same rows with a row's calls counted (`ext-listeners-reentrant`, which the pico ABI's
     # `advanced-miss-self-retract` names): the retraction inside and outside a call.
     "wz-capi-port|hook|ext-listeners,ext-listeners-reentrant|ext_listeners::tests::"
-    # The port's `os` made of the host's own calls (`os-sys`, `wz-host-sync`), which a host library
-    # without `std` runs its read task and holds its locks on: a test build with `std` compiles the
-    # module beside `std`'s for its own tests (`os::sys::tests::`), a spawned thread's identity and
-    # end, the condition variable's wake and the mutex's try.
-    "wz-capi-port|hook|os-sys|os::sys::tests::"
+    # The platform's `os` made of the host's own calls (`os-sys`, `wz-host-sync`), which a host
+    # library without `std` runs its read task and holds its locks on: a test build with `std`
+    # compiles the module beside `std`'s for its own tests (`os::sys::tests::`), a spawned thread's
+    # identity and end, the condition variable's wake and the mutex's try.
+    "wz-platform|hook|os-sys|os::sys::tests::"
     # The host's locks themselves with `std` (`wz-host-sync`'s `std`): the typed forms are
     # `std`'s where `std`'s lock lies in its own bytes and the in-place ones elsewhere, and either
     # way a lock whose holder panicked reads as poisoned (`tests::` and `in_place::tests::`, the
@@ -774,6 +839,10 @@ files::decl_watch_doors::"
     # tree with "wz-host-sync has 2 test(s) only a feature build reaches ... leaving 2 claimed by
     # NOTHING", the feature being new and no row naming it.
     "wz-host-sync|hook|std|"
+    # A link's cause read off an `io::Error` (`wz-link-cause`'s `std`): by the host's number it
+    # carries, and by its kind without one, the one test only that feature compiles. The whole
+    # crate.
+    "wz-link-cause|hook|std|"
     # The same four as the zenoh-c ABI's doors (`wz_capi_c_*`): the unit tests of each module, which
     # a build made as the reference is compiles none of.
     "wz-capi-c|hook|clock-source,event-ring,supervision,resource-snapshot,identity-make,lifecycle-doors,switch-doors,segment-sender,rx-callback-offload|"
@@ -835,6 +904,10 @@ files::decl_watch_doors::"
     # `router-node` too). The same module path, so the row's build adds one feature to the row
     # above and a test added there under the feature is claimed.
     "wz-capi-core|hook|router-node,scout,shared-key-ids|open_plan::"
+    # What an accepted face hears of a node that holds a dictionary, and the subscriptions it is
+    # told by their dictionary ids (`faces::face_reception_tests::`, those tests behind
+    # `shared-key-ids`), over the build of the row above.
+    "wz-capi-core|hook|router-node,scout,shared-key-ids|faces::face_reception_tests::"
     # The node that refuses a time base the program supplies by name (`open_plan::`, its test built
     # with `router-node` and `time-base`): the same module path, one feature added to the row above.
     "wz-capi-core|hook|router-node,scout,time-base|open_plan::"
@@ -900,6 +973,10 @@ files::decl_watch_doors::"
     # The window's verdicts in the core (`scouting_host::`), in the four features that build the
     # module; the core's other legs read the one count.
     "wz-session-core|hook|scouting-active,codec-scout,codec-hello,scout-rx-verdicts|scouting_host::"
+    # The initiator's half of the same window (`scout_initiator::`): why a datagram that reached it
+    # advanced nothing, each verdict its own (`scout-rx-verdicts`), in a module the two scouting
+    # codecs build. The features of the row above, so one build serves both.
+    "wz-session-core|hook|scouting-active,codec-scout,codec-hello,scout-rx-verdicts|scout_initiator::"
     # The declaration watch in the same form: a round of one thread tells a catch-up a declaration a
     # round with the links held, which the watch's tests prove only where they run in it.
     "wz-capi-coop|hook|-default,std,liveliness,query,queryable,remote-declaration-watch|"
@@ -947,6 +1024,14 @@ files::decl_watch_doors::"
     # retraction and get held to the set (`engine::link_sets::`, `tests::link_sets::`), compiled with
     # `listen`, `query` and `queryable`, which number a port's faces and walk a get's legs.
     "wz-capi-coop|hook|link-sets,listen,query,queryable|link_sets::"
+    # The same with the groups a session joins (`group`, over the program's transport): the groups
+    # numbered from slot 32 by their row and a set that reaches the groups whose slots it names
+    # (`engine::link_sets::`), and a publish and a subscriber on slot 32 sent on the first group
+    # alone (`tests::group::link_slots::`). The row above keeps the build without groups, whose
+    # numbering has no slot past the faces'. One build for the two rows, the lane's: 20 and 2
+    # passed in 32 s and 7 s through bx on a 32-core host, the build in the first (2026-12-03).
+    "wz-capi-coop|lane|app-transport,group,link-sets,listen,query,queryable|link_sets::"
+    "wz-capi-coop|lane|app-transport,group,link-sets,listen,query,queryable|tests::group::link_slots::"
     # The multicast groups a session joins (`tests::group::`), compiled with `group` beside
     # `app-transport`, whose links over a transport the program supplies are what the module's
     # members join their group over: two members learn each other by their JOINs, a put crosses
@@ -1015,23 +1100,47 @@ tests::group::watched::each_members_departure_is_told_once"
 tests::group::watched::every_reader_reads_the_members_in_the_order_they_came"
     "wz-capi-coop|hook|app-transport,group|tests::arena::a_session_that_joins_groups_is_lent_a_receive_buffer_for_each"
     "wz-session-core|hook|alloc|round::tests::a_given_back_group_buffer_is_kept_while_a_record_reads_in_it"
+    # The process's one snapshot of its runtime limits (`process-runtime`): stated before its first
+    # machine, refused after, and agreed with by an open (`process_limits::snapshot::`).
+    "wz-session-core|hook|process-runtime|process_limits::snapshot::"
     # Decision D17: a sealed lifecycle command judged at both profiles' in-band entry points,
     # through a link that proved only a router no grant names (the heap queries and the fixed
     # node's verbs), and the verifier's echo after a start.
     "wz-session-core|hook|sealed-commands,session-unicast,session-close-ingress,secure-channel|lifecycle_query::tests::sealed::"
+    # The entry points' own reading of a sealed command (`sealed_command::`): a sealed write held to
+    # the value it carries before the monitor is asked, a test only `sealed-commands` compiles. The
+    # build of the row above, on the module path.
+    "wz-session-core|hook|sealed-commands,session-unicast,session-close-ingress,secure-channel|sealed_command::"
     "wz-session-mcu|hook|sealed-commands,alloc,adminspace-fixed,session-slot,lifecycle-close|admin_fixed::sealed_tests::"
+    # The fixed verifier's slots, one for each commander an image's lists name, however many lists
+    # name it (`admin_fixed::distinct_commander_tests`, `sealed-commands`). The build of the row
+    # above, on that module.
+    "wz-session-mcu|hook|sealed-commands,alloc,adminspace-fixed,session-slot,lifecycle-close|\
+admin_fixed::distinct_commander_tests::"
     "wz-capi-coop|hook|app-transport,group,multicast-declarations,query,queryable|tests::arena::a_groups_face_counts_every_members_aliases_in_the_pool"
     "wz-capi-coop|hook|app-transport,group,multicast-declarations,query,queryable|engine::registry::tests::a_groups_face_holds_its_members_aliases_and_the_next_face_one_peers"
     # The tests of a group in the form whose read steps each face's link session itself
     # (`direct`), compiled where the build keeps no round (`not(wz_round)`, as every build of the
-    # tests on `std` is unless the environment withholds the value locks): the receive half split
-    # out of a group's transport and the read that waits in it to its deadline
-    # (`engine::group::side_tests::`) and the room a put behind a send on a group's row is judged
-    # by (`engine::sending_on_tests::`). Over the build of the `app-transport,group` rows above.
-    # NOT YET MEASURED.
-    "wz-capi-coop|hook|app-transport,group|engine::group::side_tests::"
+    # tests on `std` is unless the environment withholds the value locks): the engine's own module
+    # of a group (`engine::group::`: the receive half split out of a group's transport and the read
+    # that waits in it to its deadline, a group's place in the session and its row, the wake a wait
+    # on the group alone is answered in, and the replies queued behind a held place), the size of a
+    # group row's send part (`engine::direct::parts_size_tests::`), the runtime of a read that steps
+    # each group itself (`tests::direct_runtime::`), and the room a put behind a send on a group's
+    # row is judged by (`engine::sending_on_tests::`). Each filter but the last is its module path,
+    # so a test added there under `group` is claimed. Over the build of the `app-transport,group`
+    # rows above; the three new filters ran 26, 2 and 3 passed through bx (2026-12-03).
+    "wz-capi-coop|hook|app-transport,group|engine::group::"
+    "wz-capi-coop|hook|app-transport,group|engine::direct::parts_size_tests::"
+    "wz-capi-coop|hook|app-transport,group|tests::direct_runtime::"
     "wz-capi-coop|hook|app-transport,group|\
 engine::sending_on_tests::a_droppable_put_is_judged_on_each_group_row_alone"
+    # Each face's router keyed by its peer where a face may be a group's (`tests::face_routers::`,
+    # a module of the form with no round that `listen` builds, its test of a group's face compiled
+    # with `group` too): no row above builds `listen` beside `group` outside the round's form.
+    # A build of its own, so the lane's: 6 passed in 21 s through bx on a 32-core host, the
+    # build included (2026-12-03).
+    "wz-capi-coop|lane|app-transport,group,listen|tests::face_routers::"
     # The node's message reading (`resource-snapshot`): what a link received, and what a group
     # received, kept across a join again and the close. One build for both rows.
     "wz-capi-coop|hook|app-transport,group,resource-snapshot|tests::congestion::the_sessions_message_reading_counts_what_its_link_received"
@@ -1125,6 +1234,19 @@ engine::sending_on_tests::a_droppable_put_is_judged_on_each_group_row_alone"
     # crate's all-features build compiles and no other on-use leg does. Not measured on a build
     # host yet.
     "wz-capi-coop|hook|link-admission,tables-on-use|"
+    # The same tables on use beside the planes no on-use row above names: the ring of the advanced
+    # publishers' caches, taken zeroed at its first use (`engine::cache_ring::`, `advanced`), a
+    # group's face that counts every member's aliases (`engine::registry::counted::`,
+    # `multicast-declarations`), and the plans of a session that joins groups and of one that
+    # listens on a `udp/` port, each sized with no row laid out (`tests::arena::`, `group` and
+    # `udp-listen`). One build for the three rows, the lane's; each filter is its module path.
+    # 1, 4 and 49 passed in 19 s, 69 s and 20 s through bx on a 32-core host (2026-12-03).
+    "wz-capi-coop|lane|advanced,app-transport,group,multicast-declarations,tables-on-use,udp-listen|\
+engine::cache_ring::"
+    "wz-capi-coop|lane|advanced,app-transport,group,multicast-declarations,tables-on-use,udp-listen|\
+engine::registry::counted::"
+    "wz-capi-coop|lane|advanced,app-transport,group,multicast-declarations,tables-on-use,udp-listen|\
+tests::arena::"
     # The same tables on use in the form that keeps the round (`WZ_COOP_VALUE_LOCKS=off`, rows
     # below): the one build of a session that listens and keeps the publishes a held session
     # dropped for its other faces, whose table is then its own, counted at the open and taken as
@@ -1191,6 +1313,10 @@ engine::sending_on_tests::a_droppable_put_is_judged_on_each_group_row_alone"
     # bound and pinned as its keys say, the group transport's room and input over loopback, and a
     # scouting window's sockets asking, reading and waiting.
     "wz-runtime-posix|hook|host-multicast|"
+    # The same with the group socket that asks where no other member can (`scout-group-socket`):
+    # a scouting window's group plan and the group socket's ask (`multicast::tests`,
+    # `scouting::tests`), which only that feature compiles. The whole crate, as the row above.
+    "wz-runtime-posix|hook|host-multicast,scout-group-socket|"
     # The host's ttys as serial lines (`serial`): a pseudo-terminal set as zenoh-pico sets a tty,
     # bytes both ways without a blocking read, the queues discarded, and each refusal's kind.
     "wz-runtime-posix|hook|serial|"
@@ -1232,9 +1358,10 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
     # that stamps no data, the `trusted-only` policy not refusing one, a node with no identity).
     # `event-ring` joins: the node's event log and its seven tests (a record's fields, a clock that
     # stamps and one that does not, the two full-ring policies, producers on four threads).
-    # `time-base` joins: the time base a program supplies and its seven tests (a reading held
+    # `time-base` joins: the time base a program supplies and its tests (among them a reading held
     # monotonic, a wait woken on the program's word, a wait already due, a dropped wait, the read
-    # let go with the last hold, a thread let go by the word, a reference of an earlier lease).
+    # let go with the last hold, a thread let go by the word, a reference of an earlier lease, a
+    # time base made of a C program's calls whose drop runs with the last hold).
     "wz-node-time|hook|clock-source,codec-push,event-ring,pubsub-timestamp,pubsub-ts-stack,time-base,time-hlc|"
     # Open-debt item 913 -- the in-memory group every group test of the workspace runs over
     # (`multicast_bus`) holds a member's place while a send half of its link lives, as a socket
@@ -1318,6 +1445,7 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
         codec-init-body,\
         codec-keep-alive,\
         codec-open-body,\
+        held-sessions,\
         host-lock,\
         keyexpr-dollar-star,\
         keyexpr-includes,\
@@ -1356,6 +1484,7 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
         codec-init-body,\
         codec-keep-alive,\
         codec-open-body,\
+        held-sessions,\
         host-lock,\
         keyexpr-dollar-star,\
         keyexpr-includes,\
@@ -1414,6 +1543,11 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
         unixpipe,\
         ws\
         |faces::tests::a_dial_without_dials_in_flight_is_refused_by_the_address_it_was_under_way_to"
+    # The faces of a session where the departures of their links are held for watchers
+    # (`connectivity`): the dial role's face whose link was lost reads its departure told before
+    # it dials again (`faces::tests`), which only that feature compiles. The heap profile's faces,
+    # on their module path.
+    "wz-runtime-coop|hook|alloc,connectivity,session-unicast|faces::"
     "wz-runtime-coop|hook|\
         -default,\
         alloc,\
@@ -1588,6 +1722,11 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
     # identity of the same zid), which only this row compiles. The row above is the build the
     # kit's image is, which never sets `rsa`.
     "wz-tls-mbedtls|hook|host-lock,rsa,vendored|"
+    # ES256 over the library's PSA Crypto (`es256`, decision D17): a signature `ring` made verifies
+    # and any change does not, two echoes drawn differ, and an identity's signer signs under the key
+    # of its zid (`tests::es256::`), which only that feature compiles. The build of the first row
+    # of this crate, the kit's, with it.
+    "wz-tls-mbedtls|hook|es256,host-lock,vendored|tests::es256::"
     "wz-runtime-core|hook|alloc|"
     "wz-session-core|hook|\
         attachment-bytes,\
@@ -1751,8 +1890,9 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
     # the reply registry under a closed gate, and the proof files `key_catalogue_model`
     # (the table against the matcher over generated corpora) and `key_set_cost`. A build
     # without the feature compiles none of them, so no row above reaches them. The features
-    # are what those tests name, on the storage profile the in-place path needs; the filter
-    # is EMPTY so a test added later is claimed without touching this row.
+    # are what those tests name, on the storage profile the in-place path needs, with the
+    # receive of a Push (`rx-push`) the lent path's tests (`pubsub::in_place::tests`) are
+    # built with; the filter is EMPTY so a test added later is claimed without touching this row.
     "wz-session-core|hook|\
         codec-push,\
         codec-declare,\
@@ -1762,6 +1902,7 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
         pubsub-delete,\
         pubsub-put,\
         query-reply,\
+        rx-push,\
         storage-profile\
         |"
     # Fixed-memory step S4 — the LEND-ONLY send profile, a SEPARATE row for the
@@ -2822,6 +2963,10 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
     # the direct writer as the codec's owned reply names it. Its test is built with
     # `shared-key-ids`; the filter is the module path.
     "wz-session-core|hook|shared-key-ids,codec-response|lent_response::"
+    # A reply that mirrors its query's key, built and read back in either key space
+    # (`response_build`'s aliased response, `shared-key-ids` beside `codec-response`). The build
+    # of the row above, on the module path.
+    "wz-session-core|hook|shared-key-ids,codec-response|response_build::"
     # The unicast receive's per-path counts (`rx-in-place`, which the cooperative runtime forwards):
     # a receive built in place starts with none, and each path is counted under its own name. The
     # filter is the module path. The module is built with `storage-profile` and `session-unicast`.
@@ -2830,9 +2975,12 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
     # machine and actions: the application layer's deadline is raised before the datagram is read,
     # and the receive counts the path it took. The bundle's tests build with a handshake codec
     # (`codec-init-body`), and the kept datagram's test reads two KeepAlives over two lends, which
-    # a build without their codec (`codec-keep-alive`) takes for a framing error; the filter is
-    # the test module's path.
-    "wz-session-core|hook|storage-profile,session-unicast,rx-in-place,codec-init-body,codec-keep-alive|session_actions::bundle_tests::unicast_transport::"
+    # a build without their codec (`codec-keep-alive`) takes for a framing error. A lowlatency
+    # peer's lean unit of data keeps its lease only where the lean receive is built
+    # (`transport-lowlatency`), so that test needs the feature too; the filter is the test
+    # module's path.
+    "wz-session-core|hook|storage-profile,session-unicast,rx-in-place,codec-init-body,codec-keep-alive,\
+transport-lowlatency|session_actions::bundle_tests::unicast_transport::"
     # The one record view of the receive: the record fan that hands a lent record to the planes its
     # kind names (`slot_observer::tests::the_record_fan_*`), and a Declare read as its view, its two
     # chains judged by the one chain hook (`ext_admit::tests::the_chain_hook_*`). Both are tests of
@@ -2920,6 +3068,18 @@ session_actions::bundle_tests::reply_egress_gate::"
         session-multicast,\
         transport-stats\
         |observer::tests::cross_talk::"
+    # A group member's declarations scoped by the member (`multicast_member_scope::`), with the
+    # read whose sink a walk hands a lent payload through and stops where it says: that test is
+    # built only with the in-place receive (`rx-in-place`) beside the multicast session's codecs,
+    # which no row above names together. The filter is the module path.
+    "wz-session-core|hook|\
+        codec-close,\
+        codec-declare,\
+        codec-frame,\
+        codec-join,\
+        rx-in-place,\
+        session-multicast\
+        |multicast_member_scope::"
     # The storage plane is the wz-storage crate's (server-layer split, steps 2-4), and its
     # gated tests went with it: the plugins document reader's (step 3) and the history,
     # strip-prefix, replication, aligner, wildcard and garbage-collection subsets (step 4),
@@ -3308,11 +3468,15 @@ the pinned OpenMetrics text describes a build without transport-stats' four coun
     # engine's, which a library names alone: every build of this crate the table spells keeps the
     # tokio engine on (no leg of it is `-default`), beside which `tls-mbedtls` is refused. The
     # census lists them in the crate's cooperative feature set. The cooperative engine runs them
-    # in `run-ci.sh`, the lane `C1co tls os-host`, with 2 passed guarded.
+    # in `run-ci.sh`, the lane `C1co tls os-host`, with 4 passed guarded.
     "wz-capi-pico|files::tls_coop_roundtrip::a_dial_that_trusts_the_listeners_certificate_opens_a_session_that_carries_a_put_each_way|\
 the cooperative engine's test, run by lane C1co tls os-host; this table's builds keep the tokio engine, beside which tls-mbedtls is refused"
     "wz-capi-pico|files::tls_coop_roundtrip::a_dial_that_trusts_another_certificate_does_not_open|\
 the cooperative engine's test, run by lane C1co tls os-host; this table's builds keep the tokio engine, beside which tls-mbedtls is refused"
+    "wz-capi-pico|files::tls_coop_roundtrip::the_path_keys_open_the_session_the_base64_keys_open|\
+the cooperative engine's test, run by lane C1co tls os-host (4 passed guarded) in a build of Mbed TLS from the pinned submodules that no row here repeats"
+    "wz-capi-pico|files::tls_coop_roundtrip::a_path_that_names_an_empty_file_or_none_refuses_the_open|\
+the cooperative engine's test, run by lane C1co tls os-host (4 passed guarded) in a build of Mbed TLS from the pinned submodules that no row here repeats"
     # The listener's event for a dropped handshake (`tests/tls_handshake_drop_event.rs`, needs
     # `tls-mbedtls` and `event-ring`): the same cooperative engine, run by lane C1co tls handshake
     # drop event, with 2 passed guarded.
@@ -3371,6 +3535,13 @@ a memory leg of Layer S, run by it with --ignored on each engine (8 passed guard
     # --ignored; the leg of the target runs the test beside it.
     "wz-capi-pico|allocations_after_open_are_counted_per_operation_family|\
 Layer C1nh's measurement of a process's allocations, run by it with --ignored; this table never passes --ignored"
+    # A session that listens and joins a group on the host's sockets, read in one run of its read
+    # task (`tests::host_group::`, behind `group-host`, `listen`, `query` and `queryable`):
+    # `#[ignore]` because it needs a multicast route on its host. Layer M runs the ignored tests
+    # of `host_group::` with `group-host` alone, a build without the three, so no lane runs this
+    # one yet.
+    "wz-capi-coop|tests::host_group::a_quiet_read_reads_a_face_and_a_group_in_one_run|\
+an ignored test that needs a multicast route on its host; Layer M builds host_group without listen, query and queryable; this table never passes --ignored"
 )
 
 if [[ ${#LEGS[@]} -eq 0 ]]; then

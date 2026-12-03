@@ -42,7 +42,7 @@ use core::ffi::{c_char, c_void};
 use wz_session_core::sample::{BoundedEncoding, EncodingRef};
 
 use crate::abi::{handle_ref, impl_handle_ownership7, z_owned_string_t};
-use crate::bytes::{store_owned_string, Block, NoRoom};
+use crate::bytes::{store_owned_string, NoRoom};
 use crate::ffi::guarded;
 use crate::object_slot::{Kind, Placed, Slot};
 use crate::result::{ZResult, Z_ERR_NULL, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK};
@@ -88,7 +88,7 @@ const _: () = {
                 + STATE_FILL
                 + size_of::<*const u8>()
                 + size_of::<usize>()
-                + size_of::<Option<Block>>()
+                + size_of::<usize>()
     );
     assert!(size_of::<ConstantView>() == size_of::<z_loaned_encoding_t>());
     assert!(align_of::<ConstantView>() == align_of::<z_loaned_encoding_t>());
@@ -100,7 +100,8 @@ const _: () = {
 /// one its marshal holds.
 ///
 /// The schema is a start and a length whoever holds its bytes, so reading the encoding
-/// ([`Self::view`]) has no branch on where they lie; what holds them is `_block`, beside the read.
+/// ([`Self::view`]) has no branch on where they lie, and the state holds none of them: their
+/// lender's, or the block a value kept past its callback copied them into and holds beside it.
 ///
 /// The fields fill whole words, with no padding between them: a well-known constant's state lies
 /// in the four words of its loaned view the C side never reads ([`ConstantView`]), and a view is
@@ -113,21 +114,17 @@ pub(crate) struct EncodingState {
     /// Where the schema starts, null for an encoding that carries none. The bytes are another's:
     /// a received message's, read for as long as the marshal that holds this state does
     /// ([`Self::lent`]), or the room of the held encoding this state is part of, which never moves
-    /// while it lives; or they lie in `_block`.
+    /// while it lives; or the block of the value kept past its callback that holds this state.
     schema_start: *const u8,
     schema_len: usize,
-    /// Held for its drop alone, never read: the payload block a kept schema lies
-    /// in ([`Self::kept`]), let go with the state. It is what a sample, a reply or a query kept
-    /// past its callback holds, whose message's bytes it may outlive. It takes no encoding of the
-    /// pool, whose count is the program's own encodings. None for a schema another holds, for an
-    /// empty one and for none.
-    _block: Option<Block>,
+    /// Zero, never read: the word that makes a state the four words a constant's view lays it out
+    /// in ([`ConstantView`]).
+    _spare: usize,
 }
 
 // SAFETY: a lent schema is its holder's, valid and unchanged for as long as the state lives
 // (`EncodingState::lent`), and nothing writes through the pointer, so it is shared between threads
-// as the holder's own borrow would be; a kept one is a payload block this state alone
-// holds and nothing writes after the copy, and the pools are reached under the port's lock.
+// as the holder's own borrow would be.
 unsafe impl Send for EncodingState {}
 unsafe impl Sync for EncodingState {}
 
@@ -141,7 +138,7 @@ impl EncodingState {
             _fill: [0; STATE_FILL],
             schema_start: core::ptr::null(),
             schema_len: 0,
-            _block: None,
+            _spare: 0,
         }
     }
 
@@ -156,7 +153,7 @@ impl EncodingState {
             _fill: [0; STATE_FILL],
             schema_start: schema.map_or(core::ptr::null(), <[u8]>::as_ptr),
             schema_len: schema.map_or(0, <[u8]>::len),
-            _block: None,
+            _spare: 0,
         }
     }
 
@@ -166,40 +163,13 @@ impl EncodingState {
             None
         } else {
             // SAFETY: a non-null start reads `schema_len` bytes that outlive the state: its
-            // lender's (`Self::lent`) or its own block's (`Self::kept`).
+            // lender's (`Self::lent`).
             Some(unsafe { core::slice::from_raw_parts(self.schema_start, self.schema_len) })
         };
         EncodingRef {
             packed_id: self.packed_id,
             schema,
         }
-    }
-
-    /// A state of its own with the same encoding: what a sample, a reply or a query kept past its
-    /// callback holds. A schema is copied into a payload block, as the kept value's
-    /// payload and attachment are, refused with [`NoRoom`] when the area has none free; an
-    /// encoding of no schema, or of an empty one, takes none.
-    #[cfg(any(test, feature = "queryable"))]
-    pub(crate) fn kept(&self) -> Result<Self, NoRoom> {
-        let (schema_start, block) = match self.view().schema {
-            None => (core::ptr::null(), None),
-            // Present but empty: a start that reads nothing and outlives every lender.
-            Some([]) => (
-                core::ptr::NonNull::<u8>::dangling().as_ptr().cast_const(),
-                None,
-            ),
-            Some(schema) => {
-                let (block, start) = Block::kept_copy(schema).ok_or(NoRoom)?;
-                (start.as_ptr().cast_const(), Some(block))
-            }
-        };
-        Ok(Self {
-            packed_id: self.packed_id,
-            _fill: [0; STATE_FILL],
-            schema_start,
-            schema_len: self.schema_len,
-            _block: block,
-        })
     }
 }
 
@@ -1051,11 +1021,10 @@ mod tests {
         }
     }
 
-    /// A received encoding's schema is read where the message holds it, not copied; a kept copy
-    /// holds it in an encoding of its own and reads the same after the message is gone; one with
-    /// no schema reads as none and keeps nothing.
+    /// A received encoding's schema is read where the message holds it, not copied; one with no
+    /// schema reads as none.
     #[test]
-    fn a_received_schema_is_read_where_it_lies_and_kept_as_a_copy() {
+    fn a_received_schema_is_read_where_it_lies() {
         let message = b"utf8".to_vec();
         // SAFETY: the state is dropped before `message`.
         let received = unsafe { EncodingState::lent((4 << 1) | 1, Some(message.as_slice())) };
@@ -1071,66 +1040,31 @@ mod tests {
             b"text/plain;utf8".to_vec()
         );
 
-        let kept = received.kept().expect("room for the kept encoding");
-        let kept_schema = kept.view().schema.expect("kept");
-        assert_ne!(
-            kept_schema.as_ptr(),
-            message.as_ptr(),
-            "a kept copy holds its own bytes"
-        );
-        assert_eq!(kept_schema, b"utf8");
-        drop(received);
-        drop(message);
-        assert_eq!(kept.view().to_hint(), parsed("text/plain;utf8"));
-
         // SAFETY: a state of no schema borrows nothing.
         let bare = unsafe { EncodingState::lent(4 << 1, None) };
         assert_eq!(bare.view().schema, None);
-        let bare_kept = bare.kept().expect("an encoding of no schema keeps nothing");
-        assert_eq!(bare_kept.view().schema, None);
-        assert!(
-            bare_kept._block.is_none(),
-            "an encoding of no schema holds no block"
-        );
     }
 
     /// A state reads its schema by start and length whoever holds the bytes: none for a constant,
-    /// the lender's own for a received one, its own block's for a kept one, which an empty schema
-    /// does not take; and the state is four words, the read beside what holds the bytes.
+    /// the lender's own for a received one, present and empty for an empty one; and the state is
+    /// four words, its spare word zero.
     #[test]
     fn a_states_schema_is_one_start_and_length_whoever_holds_it() {
         let constant = EncodingState::constant(4);
         assert_eq!(constant.view().schema, None);
-        assert!(constant._block.is_none());
+        assert_eq!(constant._spare, 0);
 
         let message = b"utf8".to_vec();
         // SAFETY: the states that borrow `message` are dropped before it.
         let received = unsafe { EncodingState::lent((4 << 1) | 1, Some(message.as_slice())) };
-        assert!(
-            received._block.is_none(),
-            "a received schema is read where it lies"
-        );
         assert_eq!(received.schema_start, message.as_ptr());
-        let kept = received.kept().expect("room for the kept schema");
-        assert!(kept._block.is_some(), "a kept schema holds a block");
-        assert_ne!(kept.schema_start, message.as_ptr());
+        assert_eq!(received.view().schema, Some(&b"utf8"[..]));
+        assert_eq!(received.view().packed_id, (4 << 1) | 1);
 
         // SAFETY: as above.
         let empty = unsafe { EncodingState::lent((4 << 1) | 1, Some(&message[..0])) };
-        let empty_kept = empty.kept().expect("an empty schema takes no room");
-        assert!(
-            empty_kept._block.is_none(),
-            "an empty schema takes no block"
-        );
-        drop((received, empty));
+        assert_eq!(empty.view().schema, Some(&b""[..]), "present, and empty");
         drop(message);
-        assert_eq!(kept.view().schema, Some(&b"utf8"[..]));
-        assert_eq!(
-            empty_kept.view().schema,
-            Some(&b""[..]),
-            "present, and empty"
-        );
-        assert_eq!(kept.view().packed_id, (4 << 1) | 1);
 
         assert_eq!(
             core::mem::size_of::<EncodingState>(),

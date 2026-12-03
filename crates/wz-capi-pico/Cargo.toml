@@ -612,7 +612,6 @@ time-base = [
     "unstable-api",
     "dep:wz-node-time",
     "wz-node-time/time-base",
-    "wz-capi-port/time-base",
     "wz-capi-core?/time-base",
     "wz-capi-coop?/time-base",
 ]
@@ -699,9 +698,10 @@ config-policy = [
 # `tables-on-use`: the cooperative engine's sessions take their tables' memory at each table's
 # first row and reserve no arena, the state the one block an open takes (`wz-capi-coop`'s
 # `tables-on-use`). A form, not a capability: the library's doors are the same, and the moment
-# the memory is taken is what changes. Off in every build that names nothing and in every preset
-# until the configuration's axis of the moment names it; the tokio engine's runtime takes its
-# memory as its tables grow whatever is named, so it selects neither engine.
+# the memory is taken is what changes. Off in every build that names nothing; on where the
+# configuration's axis of the moment (`table-memory`, deploy/wz-config.toml) chooses `on-use`, as
+# the zenoh-pico defconfig does and the release profiles do not. The tokio engine's runtime takes
+# its memory as its tables grow whatever is named, so it selects neither engine.
 tables-on-use = ["wz-capi-coop?/tables-on-use"]
 # `conformance-digest`: `zext_conformance_digest`, the digest of the configuration the library
 # was built with (`src/conformance.rs`). wz's own: on in a build that names nothing and in a
@@ -1118,6 +1118,20 @@ required-features = ["os-host", "app-transport", "peer", "query", "queryable", "
 name = "open_heap"
 required-features = ["os-host", "peer", "multi-thread"]
 
+# The resident pages of a listening session's reservation as faces come and go: the measurement a
+# change of the open's layout (the region form against the lent one) is kept by. Its test is
+# `#[ignore]`d.
+[[test]]
+name = "region_pages"
+required-features = ["os-host", "peer", "multi-thread"]
+
+# A session that states no limit holds its build's bound of subscribers, and the one past it is
+# refused: a process of its own, as it fills the table the object pools would share with a
+# neighbour. A listening peer, so its session opens with no router to dial.
+[[test]]
+name = "subscriber_bound"
+required-features = ["peer"]
+
 # The node that `client_only_dials_a_listener` dials: a build that cannot listen needs one of
 # the full build to talk to. It asks queries and answers them, so the build has both ends of one.
 [[example]]
@@ -1167,8 +1181,12 @@ wz-runtime-zephyr = { path = "../wz-runtime-zephyr", optional = true, default-fe
 # sinks), named where they live and not through the tokio engine's re-exports of them: the ABI
 # layer knows no engine, and the engine this crate drives is a selection
 # (`docs/capi-pico-on-coop-engine.md`, decision D1). `alloc` is what those modules need; the
-# engine's own dependency on this crate unifies the rest.
-wz-session-core = { path = "../wz-session-core", default-features = false, features = ["alloc"] }
+# engine's own dependency on this crate unifies the rest. `process-runtime` for the limits of the
+# process's runtime, which the runtime document door states and the reports and facts read.
+wz-session-core = { path = "../wz-session-core", default-features = false, features = [
+    "alloc",
+    "process-runtime",
+] }
 # The wire vocabulary the ABI layer exports over: the encoding id table and the VLE codec of the
 # serialization format, named where they live for the reason above. Nothing named: both modules
 # are ungated, and a feature named here would become every dependent's (R311y614).
@@ -1190,6 +1208,10 @@ wz-app-frame = { path = "../wz-app-frame", optional = true }
 # layer is spelled in no engine's types (docs/capi-pico-on-coop-engine.md, D1). Without its
 # default features: its host half comes with `os-host` (or `std`'s with `engine-tokio`).
 wz-capi-port = { path = "../wz-capi-port", default-features = false }
+# The lock, the mutex, the condition variable and the threads the ABI's objects are held under,
+# and the TLS material an open carries: the platform's. Without its default features: the port's
+# `std` or `os-sys` names its host half, as `os-host` and `engine-tokio` ask.
+wz-platform = { path = "../wz-platform", default-features = false }
 # The tokio RUNTIME is not a dependency of this crate: it is the tokio engine's
 # (`wz-capi-core`), and the modules of the capabilities only that engine has reach
 # it through the engine, as `wz_capi_core::runtime`. An ABI depends on its engines,

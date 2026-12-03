@@ -1069,7 +1069,9 @@ struct CacheParams<'a> {
 /// `(None, Some(b))`, `".."` → `(None, None)`, a bare `"a"` →
 /// `(Some(a), Some(a))`; an unparseable side is unbounded (`None`).
 fn parse_sn_range(val: &str) -> (Option<u32>, Option<u32>) {
-    match val.split_once("..") {
+    const RANGE_SEPARATOR: wz_session_core::ascii_split::AsciiSep<2> =
+        wz_session_core::ascii_split::AsciiSep::new(*b"..");
+    match wz_session_core::ascii_split::split_once(val, RANGE_SEPARATOR) {
         Some((lo, hi)) => (selector_u32(lo), selector_u32(hi)),
         None => {
             let v = selector_u32(val);

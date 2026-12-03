@@ -1323,6 +1323,18 @@ jobs:
   # grades nothing, which is why the number is not tight. The next run that ends reads each
   # shard's length.
   #
+  # THE PRIOR KILLER FIRST (hosted runs 46568505412 to 46700106111). The four shards cost 98 to
+  # 149 job-minutes a run, a shard up to 52 minutes. Run 46700106111 read 202 to 263 s of building
+  # and 953 to 2293 s of running tests per shard: a mutant shares its build with the baseline
+  # already (one target, incremental), so building once more could save little. What costs is
+  # running every test of the leg's crates for each mutant: ten mutants took 313 to 455 s each,
+  # and a `wz-capture` library test was among the failures of every one of the ten. A
+  # mutant now asks the test that killed it last (`scripts/lib/verdict_leg_killers.tsv`) alone
+  # first: one failing test is a kill whichever it is, so the verdict is unchanged, and a mutant
+  # that test does not kill, or that has no row, runs its suite as before, so a survivor has always
+  # run the whole suite. PREDICTION: under 98 job-minutes, judged from the next run's jobs API;
+  # that run's kill lines refresh the table (`verdict_leg_mutation.py --killers-from`).
+  #
   # DROP-PROOF INVARIANT: `shard` MUST list exactly [0 .. WZ_MUTANTS_SHARDS-1];
   # `scripts/lib/shard_matrix_binding.py` holds the list to the count.
   verdict-legs:
@@ -7381,6 +7393,17 @@ jobs:
   # percent of the budget with the setup, and every other shard of those runs was cancelled at the
   # 1800 s limit, so it judged nothing. Ten shards carry some 123 configurations each, near 1,000 s
   # of docs at the rate the finished shards read. PREDICTION, for the next run to judge.
+  #
+  # DEALT BY CRATE (hosted runs 46568505412 to 46700106111). Dealt one configuration in turn to
+  # each shard, the ten read 1,078 to 1,604 s of docs where they finished, one or two of every
+  # run's ten were cancelled at the 1800 s limit, so settle never had a complete partition, and
+  # the lane cost 261 to 278 job-minutes a run. Every shard documented nearly every crate and so
+  # checked nearly every crate's dependencies again: in shard 0 of 46700106111, `wz` spent 91 s on
+  # 2 configurations. The gate now deals a crate's configurations to one shard together (a crate
+  # heavier than a shard's share in contiguous runs), heaviest first to the least loaded shard, by
+  # the seconds per configuration in `scripts/lib/c1bzr_crate_weights.tsv`. PREDICTION: under 261
+  # job-minutes and no shard cancelled, judged from the next run's jobs API; that run's shard
+  # logs refresh the weights (`reduced_docs_gate.py weights`).
   reduced-docs:
     name: reduced-configuration docs (Layer C1bzr, shard ${{ matrix.shard }}/10)
     runs-on: ubuntu-22.04

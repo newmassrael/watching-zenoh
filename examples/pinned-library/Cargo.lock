@@ -1697,6 +1697,7 @@ dependencies = [
  "sce-forge-runtime",
  "wz-capi-port",
  "wz-host-sync",
+ "wz-platform",
  "wz-runtime-coop",
  "wz-runtime-posix",
  "wz-session-core",
@@ -1712,6 +1713,7 @@ dependencies = [
  "tokio",
  "wz-capi-port",
  "wz-codecs",
+ "wz-platform",
  "wz-routing-graph",
  "wz-runtime-core",
  "wz-runtime-tokio",
@@ -1737,6 +1739,7 @@ dependencies = [
  "wz-host-sync",
  "wz-msvc-runtime",
  "wz-node-time",
+ "wz-platform",
  "wz-runtime-posix",
  "wz-runtime-zephyr",
  "wz-session-core",
@@ -1747,9 +1750,9 @@ dependencies = [
 name = "wz-capi-port"
 version = "0.1.0"
 dependencies = [
- "critical-section",
  "wz-host-sync",
  "wz-node-time",
+ "wz-platform",
  "wz-session-core",
 ]
 
@@ -1840,6 +1843,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "wz-platform"
+version = "0.1.0"
+dependencies = [
+ "critical-section",
+ "wz-host-sync",
+]
+
+[[package]]
 name = "wz-routing-graph"
 version = "0.1.0"
 dependencies = [
@@ -1905,6 +1916,7 @@ dependencies = [
  "wz-codecs",
  "wz-ext-pubsub",
  "wz-host-net",
+ "wz-link-cause",
  "wz-node-time",
  "wz-packet-socket",
  "wz-routing-graph",
@@ -1942,6 +1954,7 @@ dependencies = [
  "sha2",
  "wz-codecs",
  "wz-link-cause",
+ "wz-platform",
  "wz-runtime-core",
  "zeroize",
 ]

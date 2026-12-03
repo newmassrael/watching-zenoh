@@ -216,7 +216,7 @@ impl AppPort for ProgramPort {
 
 /// The lock a transport's table is held under: the port's, a host's mutex or an image's critical
 /// section, whichever the build has, so the same transport serves either engine.
-struct PortLock(wz_capi_port::sync::Lock<AppLinkTable>);
+struct PortLock(wz_platform::sync::Lock<AppLinkTable>);
 
 impl TableLock for PortLock {
     fn lock_with(&self, f: &mut dyn FnMut(&mut AppLinkTable) -> LockedCall) -> LockedCall {
@@ -316,13 +316,13 @@ pub unsafe extern "C" fn zext_transport_new(
             drop: calls.drop,
         };
         let transport = AppTransport::new(
-            Box::new(PortLock(wz_capi_port::sync::Lock::new(AppLinkTable::new()))),
+            Box::new(PortLock(wz_platform::sync::Lock::new(AppLinkTable::new()))),
             Box::new(port),
         );
         // A session the application drives binds the transport to its drive thread, which the
         // transport names by the calling thread's word: the cooperative engine's sessions alone.
         #[cfg(all(feature = "multi-thread", not(feature = "engine-tokio")))]
-        let transport = transport.with_thread_reader(wz_capi_port::os::current_word);
+        let transport = transport.with_thread_reader(wz_platform::os::current_word);
         let transport = Arc::new(transport);
         *this_ = zext_owned_transport_t {
             handle: Arc::into_raw(transport) as *mut c_void,

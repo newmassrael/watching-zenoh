@@ -384,7 +384,7 @@ impl_handle_ownership7!(
 // --- declare / get ---------------------------------------------------------
 
 /// Declare a querier (pico `z_declare_querier`): a row of the one declaration body
-/// ([`crate::door::declare`]). Consumes the options' moved encoding, which pico steals at declare,
+/// (`crate::door::declare`). Consumes the options' moved encoding, which pico steals at declare,
 /// on every path once `querier` is a valid out-parameter; a closed session is met by the
 /// declaration.
 ///
@@ -571,7 +571,7 @@ crate::abi::retire_doors! {
 }
 
 /// Issue a get through a querier (pico `z_querier_get`): a row of the one get body
-/// ([`crate::get::get_door`]).
+/// (`crate::get::get_door`).
 #[no_mangle]
 pub unsafe extern "C" fn z_querier_get(
     querier: *const z_loaned_querier_t,
@@ -722,7 +722,7 @@ pub unsafe extern "C" fn z_querier_declare_matching_listener(
     listener: *mut z_owned_matching_listener_t,
     callback: *mut z_moved_closure_matching_status_t,
 ) -> ZResult {
-    guarded(|| declare_on_filter(querier_filter(querier), Some(listener), callback))
+    guarded(|| declare_on_filter(querier_filter(querier), listener, callback))
 }
 
 /// Declare a session-lifetime querier matching listener with no handle (pico
@@ -732,8 +732,9 @@ pub unsafe extern "C" fn z_querier_declare_background_matching_listener(
     querier: *const z_loaned_querier_t,
     callback: *mut z_moved_closure_matching_status_t,
 ) -> ZResult {
-    // The listener has no handle; the querier's write filter retracts it with the querier.
-    guarded(|| declare_on_filter(querier_filter(querier), None, callback))
+    // The listener has no handle; the querier's write filter retracts it with the querier. pico's
+    // background door is its handle door with a null slot, one body for both.
+    z_querier_declare_matching_listener(querier, core::ptr::null_mut(), callback)
 }
 
 /// The write filter a querier's matching listener is declared on — its own, as pico

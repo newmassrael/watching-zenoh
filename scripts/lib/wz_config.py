@@ -565,8 +565,9 @@ def validate_images(data: dict) -> list[str]:
             out.append(f"option {option.get('id')!r} names axis {option.get('axis')!r}, which is not declared")
             continue
         options[option["axis"]].append(option)
-        # `features`: the cargo features a build that chooses the option names in the place of its
-        # ABI base's engine feature (the engine axis, `engine_features`).
+        # `features`: the cargo features a build that chooses the option names: on the engine axis
+        # in the place of its ABI base's engine feature (`engine_features`), on any other global
+        # axis beside its list (`axis_option_features`).
         named = option.get("features")
         if named is not None and (not isinstance(named, list)
                                   or not all(isinstance(f, str) and f for f in named)):
@@ -857,7 +858,7 @@ SUPPORTS = ("untried", "built", "blocked", "verified")
 # The strongest lane that is green for the platform, as the catalogue states it
 # (`docs/target-build-contract.md` T11): `none` until a lane exists and has passed.
 LANES = ("none", "build", "run", "interop")
-LIBCS = ("glibc", "bionic", "nto")
+LIBCS = ("glibc", "bionic", "nto", "msvc")
 STD_KINDS = ("prebuilt", "build-std")
 NETWORK_STACKS = ("io-sock", "io-pkt")
 PLATFORM_ID_RE = re.compile(r"^[a-z0-9]+([-_][a-z0-9]+)*$")
@@ -1246,6 +1247,8 @@ def libc_of(target_os: str, target_env: str) -> str | None:
         return "glibc"
     if target_os == "nto":
         return "nto"
+    if target_os == "windows" and target_env == "msvc":
+        return "msvc"
     return None
 
 
@@ -2245,8 +2248,10 @@ DOCUMENT_TRANSPORTS = ("system", "application")
 def validate_profiles(profiles: list[dict], policies: list[dict]) -> list[str]:
     """A profile is a named set of policy values a run-time document starts from (`zext/profile`):
     each value is one the declaration gives its policy, and no policy the build alone decides is
-    in it. Whether the build's domain allows a value is the open's question, not this one. The
-    profile `standard` states every policy a document may state, each at its `default`."""
+    in it. Whether the build's domain allows a value is the open's question, not this one. Every
+    profile states every policy a document may state, so a document that names one opens the same
+    session whatever defaults its build states, and a policy declared later reaches a profile only
+    as a value that profile states; `standard` states each at its `default`."""
     out: list[str] = []
     ids = [p.get("id") for p in profiles]
     if len(ids) != len(set(ids)):
@@ -2285,12 +2290,12 @@ def validate_profiles(profiles: list[dict], policies: list[dict]) -> list[str]:
                 continue
             if not isinstance(value, str) or value not in values:
                 out.append(f"{where}: {value!r} is not a value of `{pid}` ({', '.join(values)})")
+        missing = [p.get("id") for p in policies
+                   if p.get("binding") != "build" and p.get("id") not in stated]
+        if missing:
+            out.append(f"{where}: states every policy a document may state, and leaves out "
+                       f"{', '.join(str(m) for m in missing)}")
         if name == STANDARD_PROFILE:
-            missing = [p.get("id") for p in policies
-                       if p.get("binding") != "build" and p.get("id") not in stated]
-            if missing:
-                out.append(f"{where}: states every policy a document may state, and leaves out "
-                           f"{', '.join(str(m) for m in missing)}")
             for pid, value in stated.items():
                 pol = by_id.get(pid)
                 if pol is not None and value != pol.get("default"):
@@ -2536,21 +2541,45 @@ def engine_features(abi: str, base: list[str], feats: list[str], coop: bool,
     return out
 
 
+def axis_option_features(decl: dict, kconf) -> list[str]:
+    """The features the chosen option of each global axis but the engine's names (its `features`
+    key), in declared order, each once: a form the configuration chooses that no capability states,
+    such as the moment a session's tables take their memory (`table-memory`). An option `kconf`
+    does not choose, or whose symbol it lacks (a tree generated before its axis), names none. They
+    are the cooperative engine's features of the pico ABI, which the caller adds only there."""
+    out: list[str] = []
+    for axis in global_axes(decl):
+        if axis["id"] == ENGINE_AXIS:
+            continue
+        for option in decl["options"]:
+            if option["axis"] != axis["id"]:
+                continue
+            sym = kconf.syms.get(option["kconfig"])
+            if sym is None or sym.tri_value != 2:
+                continue
+            out += [f for f in option.get("features", []) if f not in out]
+    return out
+
+
 def resolved_features(decl: dict, abi: str, kconf) -> list[str]:
     """The `--features` list of `abi` a resolved configuration gives: its capabilities on the
     engine it chose. A tree generated before the engine axis was declared has no such symbol and
     takes the pico base's engine, the cooperative one. The axis is the pico ABI's: another ABI has
     one engine, so its configuration is refused only where it states the cooperative choice
-    itself, not where the axis's default makes it."""
+    itself, not where the axis's default makes it. A pico build on the cooperative engine also
+    names what the other global axes' chosen options do (`axis_option_features`)."""
     sym = kconf.syms.get(ENGINE_COOP_SYMBOL)
     coop = sym is None or sym.tri_value == 2
     if abi != "pico":
         coop = (sym is not None and coop and sym.choice is not None
                 and sym.choice.user_selection is sym)
     table = manifest_features(MANIFESTS["pico"]) if abi == "pico" and coop else {}
-    return engine_features(abi, decl["base"][abi],
-                           features_for(decl, abi, resolved_caps(decl, kconf)), coop, table,
-                           engine_option_features(decl, "tokio"))
+    feats = engine_features(abi, decl["base"][abi],
+                            features_for(decl, abi, resolved_caps(decl, kconf)), coop, table,
+                            engine_option_features(decl, "tokio"))
+    if abi == "pico" and coop:
+        feats += [f for f in axis_option_features(decl, kconf) if f not in feats]
+    return feats
 
 
 def coop_features(feats: list[str], table: dict) -> list[str]:
@@ -2767,6 +2796,9 @@ def preset_named_features(engine: str, asked: list[str], table: dict, stdlib: st
     abi = BASE_ABI[PICO_BENCH_ORIGINAL]
     named = engine_features(abi, decl["base"][abi], features_for(decl, abi, resolved_caps(decl, kconf)),
                             engine == "coop", table, engine_option_features(decl, "tokio"))
+    if engine == "coop":
+        # The preset's form on the cooperative engine, as its library is built (`resolved_features`).
+        named += [f for f in axis_option_features(decl, kconf) if f not in named]
     named += [f for f in asked if f not in named]
     if engine == "tokio":
         return named
@@ -5790,11 +5822,12 @@ wire-mode = "os-default"
 [[profile]]
 id = "quiet"
 help = '''
-Flush early, wire left alone.
+Flush early, wire off.
 '''
 
 [profile.policies]
 eager-flush = "on"
+wire-mode = "off"
 """
 
 
@@ -6038,6 +6071,25 @@ def cmd_selftest() -> int:
     expect("cargo args name the base then the closure",
            cargo_args(decl, "pico", {"peer"}).endswith("os-host,link-udp,scout,peer"))
     # The tokio engine is the base's list with its engine feature replaced where it stands.
+    # A global axis's chosen option but the engine's names its features beside the list: the
+    # moment a session's tables take their memory is a form no capability states (table-memory).
+    class ChosenSym:
+        def __init__(self, chosen: bool):
+            self.tri_value = 2 if chosen else 0
+
+    class Chosen:
+        def __init__(self, on: set[str]):
+            self.syms = {name: ChosenSym(name in on) for name in (
+                "WZ_TABLE_MEMORY_AT_OPEN", "WZ_TABLE_MEMORY_ON_USE", "WZ_ENGINE_TOKIO",
+                "WZ_ENGINE_COOP")}
+
+    expect("the chosen table-memory option names its features, the engine's options and an "
+           "unchosen one none, and a tree without the axis's symbols none",
+           axis_option_features(decl, Chosen({"WZ_TABLE_MEMORY_ON_USE", "WZ_ENGINE_TOKIO"}))
+           == ["tables-on-use"]
+           and axis_option_features(decl, Chosen({"WZ_TABLE_MEMORY_AT_OPEN", "WZ_ENGINE_TOKIO"})) == []
+           and axis_option_features(decl, Chosen({"WZ_ENGINE_COOP"})) == []
+           and axis_option_features(decl, type("NoAxis", (), {"syms": {}})()) == [])
     switches = engine_option_features(decl, "tokio")
     expect("the tokio option names the tokio engine and its drive",
            switches[:1] == ["engine-tokio"] and not engine_option_features(decl, "coop")
@@ -6217,6 +6269,14 @@ def cmd_selftest() -> int:
                    f"{PICO_ARTIFACT_DEP}/{f}" for f in preset_feature_list("coop", [], good, decl, preset).split(","))
                and preset_feature_list("coop", ["app-transport"], good, decl, preset).endswith(",app-transport")
                and "advanced" not in preset_feature_list("coop", [], good, decl, preset).split(","))
+        # The zenoh-pico preset's tables take their memory on use, as zenoh-pico allocates; the
+        # release library and its like-for-like twin keep the open's (D12).
+        expect("zenoh-pico's preset takes its tables' memory on use and the release profiles at the open",
+               "tables-on-use" in on_preset
+               and "tables-on-use" not in resolved_features(decl, "pico", resolve([PACKAGE_PICO_PROFILE]))
+               and "tables-on-use" not in resolved_features(
+                   decl, "pico", resolve([PROFILES / "host-peer.conf"]))
+               and "tables-on-use" not in preset_named_features("tokio", [], good, None, decl, preset))
         expect("a bench's form is the one its engine builds, and a standard library of the other is refused",
                preset_named_features("coop", [], good, "nostd", decl, preset)
                == preset_named_features("coop", [], good, None, decl, preset)
@@ -6891,6 +6951,10 @@ def cmd_selftest() -> int:
            profile_refused('wire-mode = "os-default"\n', "",
                            "profile `standard`: states every policy a document may state, and "
                            "leaves out wire-mode"))
+    expect("any other profile that leaves out a policy a document may state is refused",
+           profile_refused('wire-mode = "off"\n', "",
+                           "profile `quiet`: states every policy a document may state, and "
+                           "leaves out wire-mode"))
     expect("the standard profile that states a policy off its default is refused",
            profile_refused('wire-mode = "os-default"', 'wire-mode = "on"',
                            "profile `standard`: states `wire-mode` = 'on', and its default, "
@@ -6911,10 +6975,11 @@ def cmd_selftest() -> int:
     expect("a profile id that is not lowercase words is refused",
            profile_refused('id = "quiet"', 'id = "Quiet_One"', "an id is lowercase words"))
     expect("a profile with no help is refused",
-           profile_refused("help = '''\nFlush early, wire left alone.\n'''\n", "", "it has no help"))
+           profile_refused("help = '''\nFlush early, wire off.\n'''\n", "", "it has no help"))
     expect("the reader puts a profile's values in the last profile opened",
            [p["policies"] for p in read_decl_toml(PROFILE_SAMPLE)["profile"]]
-           == [{"eager-flush": "off", "wire-mode": "os-default"}, {"eager-flush": "on"}])
+           == [{"eager-flush": "off", "wire-mode": "os-default"},
+               {"eager-flush": "on", "wire-mode": "off"}])
     expect("a `[a.b]` table of a plain table is read as TOML reads it",
            read_decl_toml('[t]\nk = "v"\n[t.u]\nw = 1\n') == {"t": {"k": "v", "u": {"w": 1}}})
     expect("a `[a.b]` table before any `a` defines `a`, as TOML does, and one of a value is refused",
@@ -6942,9 +7007,10 @@ def cmd_selftest() -> int:
                "    statements: &[\n        Statement::new(\"wire-mode\", \"os-default\"),\n"
                "        Statement::new(\"eager-flush\", \"off\"),\n    ],\n};\n" in rprofiles
            and "const PROFILE_QUIET: Profile = Profile {\n    id: \"quiet\",\n    statements: &[\n"
+               "        Statement::new(\"wire-mode\", \"off\"),\n"
                "        Statement::new(\"eager-flush\", \"on\"),\n    ],\n};\n" in rprofiles)
     expect("a profile's doc is its help, and PROFILES holds every profile",
-           "/// The profile `quiet`: Flush early, wire left alone.\nconst PROFILE_QUIET" in rprofiles
+           "/// The profile `quiet`: Flush early, wire off.\nconst PROFILE_QUIET" in rprofiles
            and "pub static PROFILES: [Profile; 2] = [PROFILE_STANDARD, PROFILE_QUIET];\n" in rprofiles)
     expect("a statement past rustfmt's call width goes one argument a line",
            rust_statement("p" * 50, "v" * 20)

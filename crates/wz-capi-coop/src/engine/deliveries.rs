@@ -30,11 +30,11 @@ use core::ptr::addr_of_mut;
 
 #[cfg(feature = "threads")]
 use portable_atomic::AtomicUsize;
-#[cfg(feature = "threads")]
-use wz_capi_port::os;
-#[cfg(feature = "threads")]
-use wz_capi_port::sync::Lock;
 use wz_capi_port::{DeferredLetGo, EngineDeliveries};
+#[cfg(feature = "threads")]
+use wz_platform::os;
+#[cfg(feature = "threads")]
+use wz_platform::sync::Lock;
 
 #[allow(unused_imports)]
 use crate::prelude::*;
@@ -376,6 +376,8 @@ impl<'a> Active<'a> {
 
 #[cfg(feature = "threads")]
 impl Drop for Active<'_> {
+    // Out of line: each delivery site inlined the count and the deferred run.
+    #[inline(never)]
     fn drop(&mut self) {
         if self.0.active.fetch_sub(1, Ordering::SeqCst) != 1 {
             return;

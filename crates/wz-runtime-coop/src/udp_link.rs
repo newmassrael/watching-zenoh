@@ -68,7 +68,8 @@ use crate::session_drive::Locator;
 #[cfg(feature = "session-slot")]
 use crate::session_drive::{Bind, DriverPump, LinkOpenError, SlotStack};
 use crate::session_drive::{
-    InputWaiter, IpLocator, LinkProto, SessionDatagramLink, WaitsInLoop, LONGEST_IP_LOCATOR_LEN,
+    InputWaiter, IpLocator, LinkProto, PostedRead, SessionDatagramLink, WaitsInLoop,
+    LONGEST_IP_LOCATOR_LEN,
 };
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::session_drive::{LinkWaits, NoWaits, WaitOn};
@@ -155,6 +156,42 @@ pub trait DatagramSocket: Sized {
     /// Take one queued datagram into `buf` without blocking: `Ok(None)` when nothing is queued,
     /// else its length and source.
     fn try_recv(&self, buf: &mut [u8]) -> Result<Option<Received>, Self::Error>;
+
+    /// Whether a receive of this socket by its link is posted into the buffer it is given and
+    /// completes there after the call returns, as a socket on a completion port does
+    /// (docs/win-budget/win-io-structure.md section 4.1): the link then receives through
+    /// [`Self::recv_posted`], keeps its buffer where it is while a receive is posted
+    /// ([`Self::posted_read`]), takes a completed datagram as the one a wait kept for the next
+    /// receive, and makes no receive of its own while it waits. A constant, so a link over a socket
+    /// whose receives complete in the call compiles none of it; the provided answer is no.
+    ///
+    /// A stack whose sockets say so lends its links receive buffers that lie apart from the link
+    /// (a table's, the heap's), so that no move of the link moves the bytes a posted receive writes.
+    const COMPLETES_INTO_BUFFER: bool = false;
+
+    /// Take the datagram a receive posted into `buf` completed with, or post one: its length and
+    /// source, at the front of `buf` (a receive that completed, in the call that posted it or
+    /// since), or `Ok(None)` while a receive of `buf` is posted and has not completed. A call that
+    /// answers otherwise leaves no receive posted: the next call posts the next one. Asked only of
+    /// a socket that completes into the buffer ([`Self::COMPLETES_INTO_BUFFER`]); the provided form
+    /// is [`Self::try_recv`].
+    ///
+    /// # Safety
+    ///
+    /// After a call that answers `Ok(None)`, the socket may write `buf` until a later call
+    /// answers otherwise or the socket is dropped. Until then the caller hands the next call the
+    /// same `buf`, the same address and length, reads and writes none of its bytes, keeps them
+    /// where they lie and lets them go only after the socket is dropped; the socket's drop ends a
+    /// receive still posted before it returns.
+    unsafe fn recv_posted(&self, buf: &mut [u8]) -> Result<Option<Received>, Self::Error> {
+        self.try_recv(buf)
+    }
+
+    /// Where the receive the socket last posted ([`Self::recv_posted`]) stands. The provided
+    /// answer is that none is, which a socket whose receives complete in the call answers always.
+    fn posted_read(&self) -> PostedRead {
+        PostedRead::None
+    }
 
     /// The waits of this platform's sockets ([`LinkWaits`]), which a stack of them waits on its
     /// links with ([`crate::session_drive::SessionLinks::waits`]): one value, made when the stack
@@ -434,6 +471,8 @@ pub fn datagram_ends_fit<S: DatagramSocket>(socket: &S, peer: Option<SocketAddr>
 /// ([`DatagramSocket::NAMES_INPUT_WAIT`]), has no wait of its own, and its service reads what is
 /// queued and nothing else.
 pub struct UdpDriver<S: DatagramSocket, B: RxStore, T: TxStore, W = WaitsInLoop> {
+    /// Dropped before the receive buffer (`rx_buf`): a receive the socket posted into the buffer
+    /// ([`DatagramSocket::recv_posted`]) ends in the socket's drop, before its bytes go.
     socket: S,
     binding: PeerBinding<SocketAddr>,
     rx_buf: RefCell<B>,
@@ -694,13 +733,39 @@ impl<S: DatagramSocket, B: RxStore, T: TxStore, W: InputWaiter> UdpDriver<S, B, 
             return Ok(Some(len));
         }
         loop {
-            let Some((len, from)) = self.socket.try_recv(buf)? else {
+            let Some((len, from)) = self.recv_room(buf)? else {
                 return Ok(None);
             };
             if self.admit(from, datagram_of(buf, len)) {
                 return Ok(Some(len));
             }
         }
+    }
+
+    /// Receive one datagram into `buf`, the link's receive buffer, as its stack receives: one
+    /// queued now, or, for a socket whose receives complete into the buffer, one a receive posted
+    /// there completed with.
+    #[inline(always)]
+    fn recv_room(&self, buf: &mut [u8]) -> Result<Option<Received>, S::Error> {
+        if S::COMPLETES_INTO_BUFFER {
+            // SAFETY: a receive is posted only here, and the receive that made the call then ends
+            // with the buffer held and nothing in it (`Self::read_is_posted`), so the next receive
+            // comes back here with the same buffer whole: nothing is kept in it (a datagram is kept
+            // only once one was lent, which leaves none posted) and the wait reads nothing into it
+            // (`Self::wait_for_datagram`). The receive buffer is dropped after the socket (the
+            // field order of `UdpDriver`), and the stack that made the link lent a buffer that lies
+            // apart from it (`DatagramSocket::COMPLETES_INTO_BUFFER`).
+            unsafe { self.socket.recv_posted(buf) }
+        } else {
+            self.socket.try_recv(buf)
+        }
+    }
+
+    /// Whether the socket has a receive posted into the buffer, completed or not: what keeps a
+    /// pooled buffer the link's while it holds nothing else.
+    #[inline(always)]
+    fn read_is_posted(&self) -> bool {
+        S::COMPLETES_INTO_BUFFER && self.socket.posted_read() != PostedRead::None
     }
 
     /// The peer every send goes to, once one is known.
@@ -733,7 +798,9 @@ where
     /// a datagram crosses the stack once, as it does for zenoh-pico. Otherwise `poll` waits and
     /// the receive reads.
     fn wait_for_datagram(&self) {
-        if !self.socket.times_out() {
+        // A socket whose receives complete into the buffer is not read here: the buffer may hold a
+        // receive it posted, which the next receive takes.
+        if S::COMPLETES_INTO_BUFFER || !self.socket.times_out() {
             self.socket.wait_readable(SERVICE_WAIT_MS);
             return;
         }
@@ -1005,7 +1072,10 @@ where
     }
 
     fn holds_input(&self) -> bool {
-        self.stash.get().is_some() || self.kept.get().is_some() || self.socket.holds_datagram()
+        self.stash.get().is_some()
+            || self.kept.get().is_some()
+            || self.socket.holds_datagram()
+            || (S::COMPLETES_INTO_BUFFER && self.socket.posted_read() == PostedRead::Done)
     }
 
     #[cfg(feature = "session-unicast-accept")]
@@ -1056,13 +1126,18 @@ where
             Some(len) => len,
             None => match self.next_admitted(bytes) {
                 Ok(Some(len)) => len,
+                // A buffer a receive is posted into stays the link's: the stack may still write it.
                 Ok(None) => {
-                    buf.idle();
+                    if !self.read_is_posted() {
+                        buf.idle();
+                    }
                     return false;
                 }
                 Err(e) => {
                     self.rx_error.set(Some(e));
-                    buf.idle();
+                    if !self.read_is_posted() {
+                        buf.idle();
+                    }
                     return false;
                 }
             },
@@ -2814,6 +2889,158 @@ mod tests {
         fn try_recv(&self, buf: &mut [u8]) -> Result<Option<Received>, Refused> {
             Ok(self.take(buf))
         }
+    }
+
+    /// A socket whose receives are posted into the buffer they are given and complete there
+    /// later, as a socket's on a completion port do: a datagram the test queues lands in a receive
+    /// posted only when the test completes it ([`PostingUdp::complete`]), or in the call that
+    /// posts it when it is queued already. Its reads time out, so a wait of the link's loop would
+    /// receive in the wait (`recv_waiting`), which it counts.
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    #[derive(Default)]
+    struct PostingUdp {
+        inbound: core::cell::RefCell<VecDeque<Datagram>>,
+        /// The receive posted: where its buffer lies, its length, and what it completed with.
+        posted: Cell<Option<(*mut u8, usize, Option<Received>)>>,
+        /// The receives posted.
+        posts: Cell<u32>,
+        /// The calls handed a buffer other than the one a receive is posted into.
+        moved_under: Cell<u32>,
+        waiting_reads: Cell<u32>,
+    }
+
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    impl PostingUdp {
+        fn take(&self, buf: &mut [u8]) -> Option<Received> {
+            let (bytes, from) = self.inbound.borrow_mut().pop_front()?;
+            let n = bytes.len().min(buf.len());
+            buf[..n].copy_from_slice(&bytes[..n]);
+            Some((n, from))
+        }
+
+        /// Complete the receive posted with the datagram queued, as the stack does once one
+        /// arrives.
+        fn complete(&self) {
+            let Some((at, len, None)) = self.posted.get() else {
+                panic!("no receive is posted");
+            };
+            // SAFETY: the link handed this buffer to the receive posted, by the newest borrow of
+            // it, and touches none of it until the receive is taken; the test completes it between
+            // the link's receives.
+            let room = unsafe { core::slice::from_raw_parts_mut(at, len) };
+            let got = self.take(room).expect("a datagram to complete with");
+            self.posted.set(Some((at, len, Some(got))));
+        }
+    }
+
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    impl DatagramSocket for PostingUdp {
+        type Error = Refused;
+
+        type Waits = crate::session_drive::NoWaits;
+
+        const COMPLETES_INTO_BUFFER: bool = true;
+
+        fn bind(_at: SocketAddr) -> Result<Self, Refused> {
+            Ok(PostingUdp::default())
+        }
+
+        fn local(&self) -> SocketAddr {
+            LOCAL
+        }
+
+        fn send_to(&self, _to: SocketAddr, _bytes: &[u8]) -> Result<(), Refused> {
+            Ok(())
+        }
+
+        fn wait_readable(&self, _timeout_ms: c_int) {}
+
+        fn times_out(&self) -> bool {
+            true
+        }
+
+        fn recv_waiting(&self, buf: &mut [u8]) -> Result<Option<Received>, Refused> {
+            self.waiting_reads.set(self.waiting_reads.get() + 1);
+            Ok(self.take(buf))
+        }
+
+        fn try_recv(&self, _buf: &mut [u8]) -> Result<Option<Received>, Refused> {
+            unreachable!("a socket whose receives complete into the buffer is read by posting")
+        }
+
+        unsafe fn recv_posted(&self, buf: &mut [u8]) -> Result<Option<Received>, Refused> {
+            let (at, len) = (buf.as_mut_ptr(), buf.len());
+            if let Some((posted_at, posted_len, done)) = self.posted.get() {
+                if posted_at != at || posted_len != len {
+                    self.moved_under.set(self.moved_under.get() + 1);
+                }
+                let Some(got) = done else {
+                    // The completion writes through the newest borrow of the buffer.
+                    self.posted.set(Some((at, len, None)));
+                    return Ok(None);
+                };
+                self.posted.set(None);
+                return Ok(Some(got));
+            }
+            self.posts.set(self.posts.get() + 1);
+            if let Some(got) = self.take(buf) {
+                return Ok(Some(got));
+            }
+            self.posted.set(Some((at, len, None)));
+            Ok(None)
+        }
+
+        fn posted_read(&self) -> PostedRead {
+            match self.posted.get() {
+                None => PostedRead::None,
+                Some((_, _, None)) => PostedRead::Pending,
+                Some((_, _, Some(_))) => PostedRead::Done,
+            }
+        }
+    }
+
+    /// A receive posted into the buffer and completed later is the datagram the next receive
+    /// lends, as the one a wait kept is. While it is posted the link posts no second receive,
+    /// hands every receive the same buffer and holds no input, and the wait of its loop receives
+    /// nothing into the buffer; once it has completed the link holds input before any receive.
+    /// Turned red by `holds_input` not asking the socket, or by a wait that receives into the
+    /// buffer a receive is posted into (`wait_for_datagram` not asking
+    /// `COMPLETES_INTO_BUFFER`).
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    #[test]
+    fn a_completed_datagram_is_the_stash_the_next_receive_lends() {
+        let link: UdpDriver<PostingUdp, Vec<u8>, HeapTx> =
+            UdpDriver::initiator_with_buffers(PostingUdp::default(), PEER, 64, HeapTx::new(2, 32));
+        assert_eq!(received(&link), None, "nothing arrived");
+        assert_eq!(link.socket.posts.get(), 1, "the receive posted one");
+        assert_eq!(link.socket.posted_read(), PostedRead::Pending);
+        assert!(!SessionDatagramLink::holds_input(&link));
+        link.socket
+            .inbound
+            .borrow_mut()
+            .push_back((b"early".to_vec(), PEER));
+        link.wait_for_datagram();
+        assert_eq!(
+            link.socket.waiting_reads.get(),
+            0,
+            "the wait receives nothing into the buffer"
+        );
+        assert_eq!(received(&link), None, "the receive is posted still");
+        assert_eq!(link.socket.posts.get(), 1, "and not posted twice");
+
+        link.socket.complete();
+        assert!(
+            SessionDatagramLink::holds_input(&link),
+            "a completed receive is input the link holds"
+        );
+        assert_eq!(received(&link).as_deref(), Some(&b"early"[..]));
+        assert_eq!(link.socket.posted_read(), PostedRead::None);
+        assert!(!SessionDatagramLink::holds_input(&link));
+        assert_eq!(
+            link.socket.moved_under.get(),
+            0,
+            "every receive handed a posted receive its own buffer"
+        );
     }
 
     const fn v4(a: u8, b: u8, c: u8, d: u8, port: u16) -> SocketAddr {

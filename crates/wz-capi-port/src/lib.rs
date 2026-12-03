@@ -44,10 +44,11 @@
 //!
 //! `no_std` with `alloc`: an MCU image's pico ABI names the same port as the host's
 //! (`docs/upstream-parity.md` step M5; the C ABI is one definition, a driver trait the host
-//! runtime and the MCU slot host implement, and thin artefact crates binding the two). The `std`
-//! feature, on by default, gives the port's lock to the process ([`sync`]); without it the lock
-//! is a critical section the image links, or in a host library built without `std` the host's
-//! own lock (`os-sys`). The cancellation token waits on the port's condition variable ([`os`])
+//! runtime and the MCU slot host implement, and thin artefact crates binding the two). The lock,
+//! the mutex and the condition variable the port's state is held under are the platform's
+//! (`wz_platform`): the `std` feature, on by default, gives them to the process; without it the
+//! lock is a critical section the image links, or in a host library built without `std` the
+//! host's own lock (`os-sys`). The cancellation token waits on the platform's condition variable
 //! in every build.
 
 #![cfg_attr(not(feature = "std"), no_std)]
@@ -70,8 +71,10 @@
 
 extern crate alloc;
 
+#[cfg(feature = "shared-sinks")]
 use alloc::boxed::Box;
 use alloc::sync::Arc;
+use core::mem::ManuallyDrop;
 use core::ops::Deref;
 
 use wz_session_core::declare::liveliness_sample::LivelinessSample;
@@ -92,7 +95,7 @@ pub mod ext_listeners;
 // The faces of an engine that tells snapshots, as its watchers were last told them. Such an engine
 // tells them from tasks of a host's runtime, so the record is a host's: it is made as a value
 // under the host's lock, which may move, where an image's kernel lock is made where it stays
-// (`os::mutex_in`) and an image's engine numbers its changes in its own plane.
+// (`wz_platform::os::mutex_in`) and an image's engine numbers its changes in its own plane.
 #[cfg(any(feature = "std", feature = "os-sys"))]
 pub mod face_record;
 // A watcher of rows in a place of its maker's, and a watcher of the faces' snapshots told through
@@ -104,23 +107,21 @@ mod held_slab;
 mod held_tick;
 pub mod listeners;
 pub mod lodge;
-// The instruments of the observation plane and the time base keep process-wide state under the
-// host's lock and read its clocks (`wz-host-sync`): a host's, with `std` or its own calls
-// (`os-sys`). An image's kernel answers neither, so a build of one without a host is refused here
-// by name.
+// The instruments of the observation plane keep process-wide state under the host's lock and read
+// its clocks (`wz-host-sync`): a host's, with `std` or its own calls (`os-sys`). An image's kernel
+// answers neither, so a build of one without a host is refused here by name.
 #[cfg(all(
     any(
         feature = "clock-source",
         feature = "event-ring",
         feature = "supervision",
-        feature = "resource-snapshot",
-        feature = "time-base"
+        feature = "resource-snapshot"
     ),
     not(any(feature = "std", feature = "os-sys"))
 ))]
 compile_error!(
-    "wz-capi-port: the observation plane and the time base need a host's lock and clock: `std`, or \
-     `os-sys` for a host library without it"
+    "wz-capi-port: the observation plane needs a host's lock and clock: `std`, or `os-sys` for a \
+     host library without it"
 );
 
 // What the doors of the observation plane do, for every C ABI: one behaviour, named by each ABI
@@ -132,22 +133,10 @@ compile_error!(
     feature = "resource-snapshot"
 ))]
 pub mod observation;
-pub mod os;
-// The functions an image links for `os`, in a test build of neither host form: the kernel arm's
-// tests link as an image's code does.
-#[cfg(all(test, not(feature = "std"), not(feature = "os-sys")))]
-mod image_stand_in;
 mod peers;
 mod query;
 mod refusal;
-// The limits of the process's runtime, which the machines it makes apart from any session read.
-pub mod runtime_limits;
 pub mod scout_ask;
-pub mod sync;
-// A time base the program supplies, made from the calls each C ABI's door is handed.
-#[cfg(feature = "time-base")]
-pub mod time_base;
-pub mod tls_material;
 pub use decl_watch::{DeclPlane, DeclWatchEvent, DeclWatchId, DeclWatchSink};
 pub use declare_request::{
     non_wild_prefix, DeclareRefusal, DeclareRequest, DeclaredFiltered, EntityOrder,
@@ -205,6 +194,22 @@ pub enum SubscriberSink {
     /// without `shared-sinks` has no such form to call or drop.
     #[cfg(feature = "shared-sinks")]
     Shared(Arc<SharedSampleFn>),
+    /// A side subscription of a subscriber whose callbacks share a machine: each sample is walked
+    /// through the column of its route's row as its route's side ([`column::Entry::Side`]), by
+    /// the route its engine's form has, and no callback is called.
+    #[cfg(feature = "column-sides")]
+    Column(ColumnRoute),
+}
+
+/// Where a side subscription's deliveries go ([`SubscriberSink::Column`]): the subscriber row whose
+/// column walks them, and the side they are walked as.
+#[cfg(feature = "column-sides")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ColumnRoute {
+    /// The subscriber row whose column walks the deliveries.
+    pub row: EntityRow,
+    /// What they are walked as.
+    pub side: column::Side,
 }
 
 /// A Rust program's subscriber callback, as [`SubscriberSink::Shared`] shares it: upstream zenoh's
@@ -322,6 +327,7 @@ impl<M> Drop for PlainCallback<M> {
 ///
 /// # Safety
 /// As the constructor's that took the parts: called once, after the closure's last call.
+#[inline(never)]
 unsafe fn let_go_c(context: *mut core::ffi::c_void, drop: Option<CDrop>, then: Option<LetGo>) {
     if let Some(drop) = drop {
         // SAFETY: the caller's: the drop's one call, after the last call of the closure.
@@ -451,6 +457,9 @@ impl SubscriberSink {
             },
             #[cfg(feature = "shared-sinks")]
             Self::Shared(call) => call(sample),
+            // An engine walks a column's side row before any call; one without columns walks none.
+            #[cfg(feature = "column-sides")]
+            Self::Column(_) => {}
         }
     }
 
@@ -467,6 +476,23 @@ impl SubscriberSink {
             },
             #[cfg(feature = "shared-sinks")]
             Self::Shared(call) => shown(sample, shows_timestamp, |sample| call(sample)),
+            #[cfg(feature = "column-sides")]
+            Self::Column(_) => {}
+        }
+    }
+
+    /// A side subscription walked through the column of `row` as `side`.
+    #[cfg(feature = "column-sides")]
+    pub fn column(row: EntityRow, side: column::Side) -> Self {
+        Self::Column(ColumnRoute { row, side })
+    }
+
+    /// The route of a side subscription, none for a callback.
+    #[cfg(feature = "column-sides")]
+    pub fn column_route(&self) -> Option<ColumnRoute> {
+        match self {
+            Self::Column(route) => Some(*route),
+            _ => None,
         }
     }
 }
@@ -660,19 +686,28 @@ impl<H: Deref<Target: Tickers>> Drop for Ticker<H> {
 pub enum LivelinessSink {
     /// A closure given as plain functions over one context, with no heap, as a subscriber's
     /// ([`SubscriberSink::Plain`]).
-    Plain(PlainCallback<LivelinessMarshal>),
+    Plain(ManuallyDrop<PlainCallback<LivelinessMarshal>>),
     /// A Rust program's closure, shared ([`Self::shared`]), or minted for each leg
-    /// ([`Self::per_leg`]).
-    Shared(Arc<dyn SharedLiveliness>),
+    /// ([`Self::per_leg`]). A C library hands none, so a build without `shared-sinks` has no such
+    /// form, as a subscriber's sink has none ([`SubscriberSink::Shared`]).
+    #[cfg(feature = "shared-sinks")]
+    Shared(ManuallyDrop<Arc<dyn SharedLiveliness>>),
+    /// A side subscription of a subscriber whose callbacks share a machine: each change is walked
+    /// through the column of the row as a token ([`column::Entry::Token`]), by the route its
+    /// engine's form has, and no callback is called.
+    #[cfg(feature = "column-sides")]
+    Column(EntityRow),
 }
 
 /// A Rust program's liveliness callback, as [`LivelinessSink::shared`] takes it and as
 /// [`LivelinessSink::per_leg`] mints one for each leg.
+#[cfg(feature = "shared-sinks")]
 pub type SharedLivelinessFn = dyn for<'a> Fn(LivelinessSample<'a>) + Send + Sync;
 
 /// A Rust program's liveliness callback, as [`LivelinessSink::Shared`] shares it: called for
 /// each change, and, for one made per leg, minted again for each leg an engine tells the
 /// subscription through.
+#[cfg(feature = "shared-sinks")]
 pub trait SharedLiveliness: Send + Sync {
     /// Hand `sample` to the callback.
     fn call(&self, sample: LivelinessSample<'_>);
@@ -683,8 +718,10 @@ pub trait SharedLiveliness: Send + Sync {
 }
 
 /// A callback called the same way through every leg ([`LivelinessSink::shared`]).
+#[cfg(feature = "shared-sinks")]
 struct EveryLeg<F>(F);
 
+#[cfg(feature = "shared-sinks")]
 impl<F: for<'a> Fn(LivelinessSample<'a>) + Send + Sync> SharedLiveliness for EveryLeg<F> {
     fn call(&self, sample: LivelinessSample<'_>) {
         (self.0)(sample);
@@ -697,11 +734,13 @@ impl<F: for<'a> Fn(LivelinessSample<'a>) + Send + Sync> SharedLiveliness for Eve
 
 /// A callback minted for each leg ([`LivelinessSink::per_leg`]), with the leg minted when it was
 /// made, through which a call made through no leg of its own is told.
+#[cfg(feature = "shared-sinks")]
 struct PerLeg<M> {
     mint: M,
     first: Box<SharedLivelinessFn>,
 }
 
+#[cfg(feature = "shared-sinks")]
 impl<M: Fn() -> Box<SharedLivelinessFn> + Send + Sync> SharedLiveliness for PerLeg<M> {
     fn call(&self, sample: LivelinessSample<'_>) {
         (self.first)(sample);
@@ -764,13 +803,13 @@ impl LivelinessSink {
         // SAFETY: two function pointers of one size; `raw_liveliness_call` alone calls it, as the
         // type it is erased from here.
         let call = unsafe { core::mem::transmute::<RawLivelinessFn, CCall>(call) };
-        Self::Plain(PlainCallback::<LivelinessMarshal> {
+        Self::Plain(ManuallyDrop::new(PlainCallback::<LivelinessMarshal> {
             marshal: raw_liveliness_call,
             call,
             context,
             drop: None,
             then: drop.map(|run| LetGo { run, at: context }),
-        })
+        }))
     }
 
     /// A C program's closure as its ABI holds it, as a subscriber's ([`SubscriberSink::c`]).
@@ -784,19 +823,20 @@ impl LivelinessSink {
         drop: Option<CDrop>,
         then: Option<LetGo>,
     ) -> Self {
-        Self::Plain(PlainCallback::<LivelinessMarshal>::new(
+        Self::Plain(ManuallyDrop::new(PlainCallback::<LivelinessMarshal>::new(
             marshal,
             no_liveliness_call,
             call,
             context,
             drop,
             then,
-        ))
+        )))
     }
 
     /// A Rust program's closure, shared.
+    #[cfg(feature = "shared-sinks")]
     pub fn shared(call: impl for<'a> Fn(LivelinessSample<'a>) + Send + Sync + 'static) -> Self {
-        Self::Shared(Arc::new(EveryLeg(call)))
+        Self::Shared(ManuallyDrop::new(Arc::new(EveryLeg(call))))
     }
 
     /// A Rust program's closure minted by `mint` for each leg an engine tells the subscription
@@ -805,17 +845,21 @@ impl LivelinessSink {
     /// a session of a key once however many faces hold it; a leg's callback is let go of when the
     /// leg goes. One leg is minted here, which a call made through no leg of its own is told
     /// through ([`Self::call`]).
+    #[cfg(feature = "shared-sinks")]
     pub fn per_leg(mint: impl Fn() -> Box<SharedLivelinessFn> + Send + Sync + 'static) -> Self {
         let first = mint();
-        Self::Shared(Arc::new(PerLeg { mint, first }))
+        Self::Shared(ManuallyDrop::new(Arc::new(PerLeg { mint, first })))
     }
 
     /// The callback of one more leg of the subscription, for an engine that tells it through
     /// several: one for a callback minted per leg ([`Self::per_leg`]), none for one that is
     /// called the same way through every leg ([`Self::call`]).
+    #[cfg(feature = "shared-sinks")]
     pub fn mint_leg(&self) -> Option<Box<SharedLivelinessFn>> {
         match self {
             Self::Plain(_) => None,
+            #[cfg(feature = "column-sides")]
+            Self::Column(_) => None,
             Self::Shared(shared) => shared.mint_leg(),
         }
     }
@@ -825,7 +869,46 @@ impl LivelinessSink {
         match self {
             // SAFETY: the constructor's contract: the call may be made from here, now.
             Self::Plain(plain) => unsafe { (plain.marshal)(plain.call, plain.context, sample) },
+            #[cfg(feature = "shared-sinks")]
             Self::Shared(shared) => shared.call(sample),
+            // As a subscriber's side row's ([`SubscriberSink::Column`]).
+            #[cfg(feature = "column-sides")]
+            Self::Column(_) => {}
+        }
+    }
+
+    /// A side subscription walked through the column of `row`.
+    #[cfg(feature = "column-sides")]
+    pub fn column(row: EntityRow) -> Self {
+        Self::Column(row)
+    }
+
+    /// The subscriber row whose column walks this side subscription's changes, none for a
+    /// callback.
+    #[cfg(feature = "column-sides")]
+    pub fn column_route(&self) -> Option<EntityRow> {
+        match self {
+            Self::Column(row) => Some(*row),
+            _ => None,
+        }
+    }
+}
+
+impl Drop for LivelinessSink {
+    // Out of line, every form's parts let go of here and nowhere else: the sink is held in the
+    // rows of several tables, and the drop of each wrote the forms' drops out in line.
+    #[inline(never)]
+    fn drop(&mut self) {
+        match self {
+            // SAFETY: the parts are held in no other place and dropped here alone, once, as the
+            // sink is; nothing reads them after.
+            Self::Plain(plain) => unsafe { ManuallyDrop::drop(plain) },
+            // SAFETY: as the plain form's.
+            #[cfg(feature = "shared-sinks")]
+            Self::Shared(shared) => unsafe { ManuallyDrop::drop(shared) },
+            // A row of the column, which holds nothing to let go of here.
+            #[cfg(feature = "column-sides")]
+            Self::Column(_) => {}
         }
     }
 }
@@ -1183,9 +1266,9 @@ pub struct WireKey {
     /// The keyexpr declaration the wire names, `0` for none.
     pub mapping_id: wz_session_core::wire_id::ExprId,
     /// What follows the declared prefix ([`Self::names_in`]).
-    suffix: Suffix,
+    suffix: KeyPart<Suffix>,
     #[cfg(feature = "key-anchors")]
-    keeps: Keeps,
+    keeps: ManuallyDrop<Keeps>,
     /// The declaration of the key of the entity this key announces, when the declaring ABI made
     /// one besides the one the wire names, id `0` for none: the record of the entity holds it too
     /// ([`Self::with_own`], [`Self::handing_own`]). Named with the row its holder holds it at, so
@@ -1270,9 +1353,9 @@ impl core::fmt::Debug for WireKey {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         let mut key = f.debug_struct("WireKey");
         key.field("mapping_id", &self.mapping_id)
-            .field("suffix", &self.suffix);
+            .field("suffix", self.rest());
         #[cfg(feature = "key-anchors")]
-        key.field("keeps", &!matches!(self.keeps, Keeps::Nothing));
+        key.field("keeps", &!matches!(*self.keeps, Keeps::Nothing));
         key.field("own", &self.own)
             .field("own_handed", &self.own_handed)
             .field("row", &self.row)
@@ -1714,6 +1797,30 @@ pub struct KeyAnchor {
     _keeps: Keeps,
 }
 
+/// The rest of a key as the key holds it: for the key's own drop to let go of, in a build where
+/// a key owns rests ([`WireKey`]'s `Drop`), and as it is in one where it has nothing to let go of.
+#[cfg(feature = "owned-key-rests")]
+type KeyPart<T> = ManuallyDrop<T>;
+#[cfg(not(feature = "owned-key-rests"))]
+type KeyPart<T> = T;
+
+// Out of line, the rest and what the key keeps let go of here alone: a key is made and dropped
+// by every declaration, write and get, and each wrote out the drop of both. A build that owns no
+// rest (and so keeps nothing: `key-anchors` owns rests) has nothing to let go of, and no drop.
+#[cfg(feature = "owned-key-rests")]
+impl Drop for WireKey {
+    #[inline(never)]
+    fn drop(&mut self) {
+        // SAFETY: the rest and what the key keeps are held in no other place and dropped here
+        // alone, once, as the key is; nothing reads them after.
+        unsafe {
+            ManuallyDrop::drop(&mut self.suffix);
+            #[cfg(feature = "key-anchors")]
+            ManuallyDrop::drop(&mut self.keeps);
+        }
+    }
+}
+
 /// A key as one link names it: the ABI's own, lent, or one the link's own form made, which holds
 /// nothing of the session's.
 pub enum LinkKey<'w> {
@@ -1740,6 +1847,12 @@ impl WireKey {
         Self::default()
     }
 
+    /// What follows the declared prefix, however the build holds it ([`KeyPart`]).
+    #[inline(always)]
+    fn rest(&self) -> &Suffix {
+        &self.suffix
+    }
+
     /// Declaration `mapping_id` followed by `suffix`, a copy the key owns: the form of an ABI
     /// whose rest lies in no key the engine is handed beside it (the Rust API's publication), so
     /// only with `owned-key-rests`.
@@ -1750,9 +1863,9 @@ impl WireKey {
     ) -> Self {
         Self {
             mapping_id,
-            suffix: suffix.map_or(Suffix::None, Suffix::Owned),
+            suffix: ManuallyDrop::new(suffix.map_or(Suffix::None, Suffix::Owned)),
             #[cfg(feature = "key-anchors")]
-            keeps: Keeps::Nothing,
+            keeps: ManuallyDrop::new(Keeps::Nothing),
             own: wz_session_core::session_tables::KeyexprRef::by_id(0),
             own_handed: false,
             row: None,
@@ -1781,8 +1894,8 @@ impl WireKey {
         };
         Self {
             mapping_id,
-            suffix,
-            keeps: Keeps::Anchor { _held: kept },
+            suffix: ManuallyDrop::new(suffix),
+            keeps: ManuallyDrop::new(Keeps::Anchor { _held: kept }),
             own: wz_session_core::session_tables::KeyexprRef::by_id(0),
             own_handed: false,
             row: None,
@@ -1791,25 +1904,26 @@ impl WireKey {
 
     /// Declaration `mapping_id`, which names the whole key: nothing follows it on the wire.
     pub fn aliased_whole(mapping_id: wz_session_core::wire_id::ExprId) -> Self {
-        Self {
-            mapping_id,
-            ..Self::default()
-        }
+        Self::aliased_tail(mapping_id, 0)
     }
 
     /// Declaration `mapping_id` followed by the last `rest_len` bytes of the key the wire key is
     /// handed with (none when it is `0`): the key holds no text, and every engine call that takes
     /// it takes that key beside it ([`Self::names_in`]).
     pub fn aliased_tail(mapping_id: wz_session_core::wire_id::ExprId, rest_len: usize) -> Self {
+        let suffix = if rest_len == 0 {
+            Suffix::None
+        } else {
+            Suffix::Tail(rest_len)
+        };
         Self {
             mapping_id,
-            suffix: if rest_len == 0 {
-                Suffix::None
-            } else {
-                Suffix::Tail(rest_len)
-            },
+            #[cfg(feature = "owned-key-rests")]
+            suffix: ManuallyDrop::new(suffix),
+            #[cfg(not(feature = "owned-key-rests"))]
+            suffix,
             #[cfg(feature = "key-anchors")]
-            keeps: Keeps::Nothing,
+            keeps: ManuallyDrop::new(Keeps::Nothing),
             own: wz_session_core::session_tables::KeyexprRef::by_id(0),
             own_handed: false,
             row: None,
@@ -1820,6 +1934,8 @@ impl WireKey {
     /// declaration's id and what follows it (`None` when it covers the whole key), or `0` and the
     /// whole of `keyexpr`. A tail that `keyexpr` cannot give (longer than it, or cutting a
     /// character) was made for another key, so the key is named whole, which every peer reads.
+    // Out of line: each write of a key on the wire inlined the cut of its tail.
+    #[inline(never)]
     pub fn names_in<'a>(
         &'a self,
         keyexpr: &'a str,
@@ -1827,7 +1943,7 @@ impl WireKey {
         if self.mapping_id == 0 {
             return (0, Some(keyexpr));
         }
-        match self.suffix {
+        match *self.rest() {
             Suffix::Tail(len) => match keyexpr
                 .len()
                 .checked_sub(len)
@@ -1844,8 +1960,8 @@ impl WireKey {
     /// keep, so it stays as it is.
     #[cfg(feature = "key-anchors")]
     fn own_suffix(&mut self) {
-        if let Suffix::Lent { .. } = self.suffix {
-            self.suffix = self
+        if let Suffix::Lent { .. } = *self.suffix {
+            *self.suffix = self
                 .suffix
                 .held()
                 .map_or(Suffix::None, |rest| Suffix::Owned(rest.into()));
@@ -1856,7 +1972,7 @@ impl WireKey {
     #[cfg(feature = "key-anchors")]
     pub fn keeping(mut self, anchor: lodge::Kept) -> Self {
         self.own_suffix();
-        self.keeps = Keeps::Anchor { _held: anchor };
+        *self.keeps = Keeps::Anchor { _held: anchor };
         self
     }
 
@@ -1921,9 +2037,16 @@ impl WireKey {
     /// What the key kept alive, the key let go of: the one place an anchor leaves a key, so the
     /// row that records an entity keeps it, and lets it go with the row.
     pub fn into_anchor(self) -> KeyAnchor {
-        KeyAnchor {
-            #[cfg(feature = "key-anchors")]
-            _keeps: self.keeps,
+        #[cfg(feature = "key-anchors")]
+        {
+            let mut key = self;
+            KeyAnchor {
+                _keeps: core::mem::take(&mut *key.keeps),
+            }
+        }
+        #[cfg(not(feature = "key-anchors"))]
+        {
+            KeyAnchor::default()
         }
     }
 
@@ -2088,6 +2211,90 @@ mod shared_sink_tests {
     use core::sync::atomic::{AtomicUsize, Ordering};
     use wz_session_core::reliability::Reliability;
     use wz_session_core::sample::SampleKind;
+
+    /// A liveliness sink lets its closure go with it, once, whichever form holds it: the shared
+    /// one and the one minted per leg let their closures go, and the plain one runs its drop
+    /// once. Turned red by a drop that keeps a shared form's count (the closure never let go
+    /// of), lets it go while the sink is held, or runs the plain drop twice or not at all.
+    #[test]
+    fn a_liveliness_sink_lets_its_closure_go_once_with_it() {
+        let held = Arc::new(());
+        let kept = Arc::clone(&held);
+        let shared = LivelinessSink::shared(move |_sample: LivelinessSample<'_>| {
+            let _ = &kept;
+        });
+        let kept = Arc::clone(&held);
+        let per_leg = LivelinessSink::per_leg(move || -> Box<SharedLivelinessFn> {
+            let _ = &kept;
+            Box::new(|_sample: LivelinessSample<'_>| {})
+        });
+        assert_eq!(Arc::strong_count(&held), 3, "each closure holds its copy");
+        drop(shared);
+        assert_eq!(Arc::strong_count(&held), 2, "the shared closure let go");
+        drop(per_leg);
+        assert_eq!(Arc::strong_count(&held), 1, "the minting closure let go");
+
+        static DROPS: AtomicUsize = AtomicUsize::new(0);
+        unsafe fn told(_context: *mut core::ffi::c_void, _sample: LivelinessSample<'_>) {}
+        unsafe fn dropped(_context: *mut core::ffi::c_void) {
+            DROPS.fetch_add(1, Ordering::SeqCst);
+        }
+        // SAFETY: `told` reads nothing of its context, and `dropped` only counts.
+        let plain = unsafe { LivelinessSink::raw(told, core::ptr::null_mut(), Some(dropped)) };
+        assert_eq!(DROPS.load(Ordering::SeqCst), 0, "held, not dropped");
+        drop(plain);
+        assert_eq!(DROPS.load(Ordering::SeqCst), 1, "the plain drop, once");
+    }
+
+    /// A Rust callback minted per leg is minted anew for each leg an engine asks for, and a call
+    /// made through no leg of its own is told through the leg minted when the sink was made; one
+    /// shared the same way through every leg mints none. Turned red by a `mint_leg` that hands
+    /// back the first leg, or a `call` that mints a leg of its own.
+    #[test]
+    fn a_liveliness_sink_minted_per_leg_tells_its_legs_apart() {
+        use core::sync::atomic::{AtomicUsize, Ordering};
+        use wz_session_core::declare::liveliness_sample::LivelinessSampleKind;
+        static MINTED: AtomicUsize = AtomicUsize::new(0);
+        static TOLD: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)];
+        let sink = LivelinessSink::per_leg(|| -> Box<SharedLivelinessFn> {
+            let leg = MINTED.fetch_add(1, Ordering::SeqCst);
+            Box::new(move |_sample: LivelinessSample<'_>| {
+                if let Some(told) = TOLD.get(leg) {
+                    told.fetch_add(1, Ordering::SeqCst);
+                }
+            })
+        });
+        let sample = LivelinessSample {
+            kind: LivelinessSampleKind::Put,
+            keyexpr: "demo/legs",
+            token_id: 1,
+        };
+        assert_eq!(
+            MINTED.load(Ordering::SeqCst),
+            1,
+            "one leg minted with the sink"
+        );
+        sink.call(sample);
+        let second = sink.mint_leg().expect("a callback minted per leg mints");
+        second(sample);
+        second(sample);
+        assert_eq!(
+            MINTED.load(Ordering::SeqCst),
+            2,
+            "one more for the leg asked for"
+        );
+        assert_eq!(
+            TOLD.each_ref().map(|told| told.load(Ordering::SeqCst)),
+            [1, 2],
+            "each leg told what came through it"
+        );
+        assert!(
+            LivelinessSink::shared(|_sample: LivelinessSample<'_>| {})
+                .mint_leg()
+                .is_none(),
+            "a shared callback is one for every leg"
+        );
+    }
 
     /// A Rust closure, which reads the sample itself, is handed the session's sample when it is to
     /// see the timestamp and one with none when it is not, and the session's sample keeps its
@@ -2344,39 +2551,63 @@ mod tests {
         );
     }
 
-    /// A plain sink takes no word of its own beside its parts: the shared form fits around the
+    /// A plain sink takes no word of its own beside its parts: its one other form, a Rust
+    /// closure (`shared-sinks`) or a side subscription's route (`column-sides`), fits around the
     /// functions a plain one holds, so a row keeps a C program's callback in the bytes of its
-    /// parts. Turned red by a form that adds a tag word to either sink.
+    /// parts. A build with both, an engine with a Rust API that hosts the advanced plane, has one
+    /// null function to tell three forms apart by, and its subscribers' sinks take a tag word.
+    /// Turned red by a form that adds a tag word to either sink where one other form is built.
     #[test]
     fn a_plain_sink_is_as_large_as_its_parts() {
-        assert_eq!(
-            core::mem::size_of::<SubscriberSink>(),
-            core::mem::size_of::<PlainCallback<SampleMarshal>>()
-        );
-        assert_eq!(
-            core::mem::size_of::<LivelinessSink>(),
-            core::mem::size_of::<PlainCallback<LivelinessMarshal>>()
-        );
+        #[cfg(not(all(feature = "shared-sinks", feature = "column-sides")))]
+        {
+            assert_eq!(
+                core::mem::size_of::<SubscriberSink>(),
+                core::mem::size_of::<PlainCallback<SampleMarshal>>()
+            );
+            assert_eq!(
+                core::mem::size_of::<LivelinessSink>(),
+                core::mem::size_of::<PlainCallback<LivelinessMarshal>>()
+            );
+        }
         assert_eq!(
             core::mem::size_of::<MatchingSink>(),
             core::mem::size_of::<PlainCallback<MatchingMarshal>>()
         );
     }
 
-    /// Without `shared-sinks` a subscriber's and a matching listener's sinks have their plain form
-    /// alone: each binding below names every form its sink has, so the build that turns it red is
-    /// one that keeps a shared form without the feature (it no longer compiles).
+    /// Without `shared-sinks` a subscriber's, a liveliness subscriber's and a matching listener's
+    /// sinks have no shared form: each binding below names every form its sink has (a side
+    /// subscription's route with `column-sides`), so the build that turns it red is one that keeps
+    /// a shared form without the feature (it no longer compiles).
     #[cfg(not(feature = "shared-sinks"))]
     #[test]
     fn without_shared_sinks_a_sink_has_its_plain_form_alone() {
         unsafe fn note(_context: *mut core::ffi::c_void, _sample: &SampleRef<'_>) {}
         unsafe fn told(_context: *mut core::ffi::c_void, _matching: bool) {}
+        unsafe fn heard(_context: *mut core::ffi::c_void, _sample: LivelinessSample<'_>) {}
         let context = 0x2a_usize as *mut core::ffi::c_void;
-        // SAFETY: neither function is called, and neither sink is given a drop.
+        // SAFETY: no function is called, and no sink is given a drop.
         let subscriber = unsafe { SubscriberSink::raw(note, context, None) };
         // SAFETY: as above.
+        let tokens = unsafe { LivelinessSink::raw(heard, context, None) };
+        // SAFETY: as above.
         let matching = unsafe { MatchingSink::raw(told, context, None) };
+        #[cfg(not(feature = "column-sides"))]
         let SubscriberSink::Plain(plain) = &subscriber;
+        #[cfg(feature = "column-sides")]
+        let SubscriberSink::Plain(plain) = &subscriber
+        else {
+            panic!("a raw sink is plain")
+        };
+        assert_eq!(plain.context as usize, 0x2a, "the plain form's context");
+        #[cfg(not(feature = "column-sides"))]
+        let LivelinessSink::Plain(plain) = &tokens;
+        #[cfg(feature = "column-sides")]
+        let LivelinessSink::Plain(plain) = &tokens
+        else {
+            panic!("a raw sink is plain")
+        };
         assert_eq!(plain.context as usize, 0x2a, "the plain form's context");
         let MatchingSink::Plain(plain) = &matching;
         assert_eq!(plain.context as usize, 0x2a, "the plain form's context");
@@ -2561,56 +2792,6 @@ mod tests {
             MARSHALLED.load(Ordering::SeqCst),
             2,
             "no call with no function"
-        );
-    }
-
-    /// A Rust callback minted per leg is minted anew for each leg an engine asks for, and a call
-    /// made through no leg of its own is told through the leg minted when the sink was made; one
-    /// shared the same way through every leg mints none. Turned red by a `mint_leg` that hands
-    /// back the first leg, or a `call` that mints a leg of its own.
-    #[test]
-    fn a_liveliness_sink_minted_per_leg_tells_its_legs_apart() {
-        use core::sync::atomic::{AtomicUsize, Ordering};
-        use wz_session_core::declare::liveliness_sample::LivelinessSampleKind;
-        static MINTED: AtomicUsize = AtomicUsize::new(0);
-        static TOLD: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)];
-        let sink = LivelinessSink::per_leg(|| -> Box<SharedLivelinessFn> {
-            let leg = MINTED.fetch_add(1, Ordering::SeqCst);
-            Box::new(move |_sample: LivelinessSample<'_>| {
-                if let Some(told) = TOLD.get(leg) {
-                    told.fetch_add(1, Ordering::SeqCst);
-                }
-            })
-        });
-        let sample = LivelinessSample {
-            kind: LivelinessSampleKind::Put,
-            keyexpr: "demo/legs",
-            token_id: 1,
-        };
-        assert_eq!(
-            MINTED.load(Ordering::SeqCst),
-            1,
-            "one leg minted with the sink"
-        );
-        sink.call(sample);
-        let second = sink.mint_leg().expect("a callback minted per leg mints");
-        second(sample);
-        second(sample);
-        assert_eq!(
-            MINTED.load(Ordering::SeqCst),
-            2,
-            "one more for the leg asked for"
-        );
-        assert_eq!(
-            TOLD.each_ref().map(|told| told.load(Ordering::SeqCst)),
-            [1, 2],
-            "each leg told what came through it"
-        );
-        assert!(
-            LivelinessSink::shared(|_sample: LivelinessSample<'_>| {})
-                .mint_leg()
-                .is_none(),
-            "a shared callback is one for every leg"
         );
     }
 
@@ -2836,6 +3017,56 @@ mod tests {
         assert_eq!(Arc::strong_count(&anchor), 2, "what the key kept keeps it");
         drop(kept);
         assert_eq!(Arc::strong_count(&anchor), 1);
+    }
+
+    /// A key let go of lets go, once, of what it keeps and of the text its rest is lent from, and
+    /// a key whose anchor was taken from it lets go of nothing more.
+    ///
+    /// # Control
+    ///
+    /// A drop of the key that leaves its keep behind reds the first count; one that lets the keep
+    /// go twice, or a taken anchor go again, reds the counts after it.
+    #[cfg(feature = "key-anchors")]
+    #[test]
+    fn a_key_lets_what_it_keeps_go_once_with_it() {
+        let anchor: Arc<dyn Send + Sync> = Arc::new(());
+        let key = WireKey::aliased(7, Some(String::from("/rest")))
+            .keeping(crate::lodge::Kept::shared(anchor.clone()));
+        drop(key);
+        assert_eq!(Arc::strong_count(&anchor), 1, "the key let its keep go");
+
+        let text: Arc<String> = Arc::new(String::from("demo/data/rest"));
+        let rest = text.get("demo/data".len()..).expect("the rest of the key");
+        // SAFETY: `rest` lies in the string the keep counts, which nothing changes.
+        let key = unsafe { WireKey::aliased_in(9, rest, crate::lodge::Kept::shared(text.clone())) };
+        assert_eq!(Arc::strong_count(&text), 2);
+        drop(key);
+        assert_eq!(Arc::strong_count(&text), 1, "the text the rest lay in");
+
+        let key = WireKey::aliased_whole(3).keeping(crate::lodge::Kept::shared(anchor.clone()));
+        let kept = key.into_anchor();
+        assert_eq!(
+            Arc::strong_count(&anchor),
+            2,
+            "only what the key kept holds it"
+        );
+        drop(kept);
+        assert_eq!(Arc::strong_count(&anchor), 1);
+    }
+
+    /// A key with a rest of its own lets the rest go in its own drop; a build that owns no rest
+    /// has no drop (`a_key_holds_no_text_of_its_own_where_no_abi_makes_one`).
+    ///
+    /// # Control
+    ///
+    /// Taking the `Drop` of `WireKey` off a build with `owned-key-rests` reds the assertion.
+    #[cfg(feature = "owned-key-rests")]
+    #[test]
+    fn a_key_with_a_rest_of_its_own_lets_it_go() {
+        assert!(core::mem::needs_drop::<WireKey>());
+        let key = WireKey::aliased(7, Some(String::from("/rest")));
+        assert_eq!(key.names_in("demo/x"), (7, Some("/rest")));
+        drop(key);
     }
 
     /// A build in which no ABI keeps an anchor makes one of no size, so the row of every entity,

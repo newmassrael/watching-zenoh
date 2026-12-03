@@ -599,12 +599,17 @@ OPTIONS:
                         zid == cbf383be
                         value contains \"temp=\"    value == 0x00ff
                         node == \"front camera\"
+                        iface == eth0         iface.all != wlan0
                       joined with and / or / not and parentheses. `value` is
                       the payload as the publisher put it (a quoted text, with
                       \\\" \\\\ and \\xNN escapes, or 0x and whole bytes); a record
                       whose payload cannot be told is UNDECIDED, never a
                       non-match. A `node` is a name, resolved to the zid it
-                      stands for by --node-names. A zid is written as the
+                      stands for by --node-names. `iface` is any capture
+                      interface the record's direction was read off, by the
+                      name the capture gives it, and `iface.all` every one;
+                      an interface the capture does not name leaves it
+                      UNDECIDED. A zid is written as the
                       nodes plane prints it, whole or as a prefix of eight
                       digits or more; a prefix that begins two nodes of the
                       capture is named in the report and judges nothing. The
@@ -3709,7 +3714,7 @@ impl Reread {
             Self::Classic(file) => file
                 .packets
                 .get(index)
-                .map(|p| p.ts_millis(file.timestamp_unit)),
+                .map(|p| p.ts_millis(file.timestamp_unit_of(p))),
         }
     }
 
@@ -3722,10 +3727,9 @@ impl Reread {
                 data: &p.data,
             }),
             Self::Classic(file) => file.packets.get(index).map(|p| RereadPacket {
-                // One link type for the whole file, which is what a classic
-                // pcap's header says and the reason this is not a field on the
-                // packet.
-                link_type: file.link_type,
+                // Its own file header's: files joined end to end may each
+                // carry another.
+                link_type: file.link_type_of(p),
                 index: p.index,
                 data: &p.data,
             }),
@@ -6764,6 +6768,49 @@ mod tests {
             got.unreachable, 0,
             "`unreachable` counted this reader's own refusal, which is what \
              made the defect read as an honest floor"
+        );
+    }
+
+    /// Classic pcap files joined end to end are read again each under its own
+    /// file header: the second file's bare-IP datagram under its own link type
+    /// and its nanosecond clock in its own unit, not the first file's.
+    #[test]
+    fn joined_classic_files_yield_samples_each_under_its_own_header() {
+        let first = udp_from_publisher(
+            9,
+            &frame_carrying(&put_declaring("demo/first", 0, b"payload")),
+        );
+        let second = udp_from_publisher(
+            9,
+            &frame_carrying(&put_declaring("demo/second", 0, b"payload")),
+        );
+        let file = [
+            wz_capture::pcap::write(
+                wz_capture::link::LINKTYPE_ETHERNET,
+                &[(1, 500_000, first.as_slice())],
+            ),
+            wz_capture::pcap::write_as(
+                true,
+                wz_capture::pcap::TimestampUnit::Nanoseconds,
+                wz_capture::link::LINKTYPE_RAW,
+                &[(2, 250_000_000, &second[14..])],
+            ),
+        ]
+        .concat();
+        let got = samples(&file, None).expect("the joined files are a readable capture");
+        assert_eq!(got.unreachable, 0, "every datagram is read again");
+        let mut seen: Vec<(usize, &str, Option<u64>)> = got
+            .items
+            .iter()
+            .map(|s| (s.origin, s.keyexpr.as_str(), s.captured_at_millis))
+            .collect();
+        seen.sort_unstable();
+        assert_eq!(
+            seen,
+            [
+                (0, "demo/first", Some(1_500)),
+                (1, "demo/second", Some(2_250)),
+            ]
         );
     }
 
