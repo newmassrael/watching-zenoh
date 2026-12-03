@@ -8,7 +8,7 @@
 //! (`wz_session_core::scouting_host`: what a Scout says, which datagrams are answers and which are
 //! named and dropped, when it is over) and the sockets are the host's
 //! (`wz_runtime_posix::scouting`: an ask socket pinned to each interface that can carry multicast,
-//! and with `scout-group-socket` the group socket, over either host's sockets). What this module adds is the blocking host
+//! and under the `scout-group-socket` policy the group socket, over either host's sockets). What this module adds is the blocking host
 //! that pumps the one with the other: it opens the sockets, sends the Scout, reads what arrives
 //! and reads the clock, on the calling thread, which is what a C program that calls `z_scout`
 //! expects, and what zenoh-pico's own `__z_scout_loop` does. It needs no `std`: a host library
@@ -165,9 +165,11 @@ fn window_hellos<S: MulticastSocket + ReadableAmong, C: ClockSource + Clone + 's
     // multicast, walked where the host holds its list; a list that cannot be read is a window
     // asked by no interface.
     let members = wz_runtime_posix::interfaces::walk_multicast_interface_addresses(|locals| {
-        ScoutMembers::<S>::open(ask.group, ask.port, locals)
+        ScoutMembers::<S>::open(ask.group, ask.port, locals, ask.on_group)
     })
-    .unwrap_or_else(|| ScoutMembers::<S>::open(ask.group, ask.port, core::iter::empty()));
+    .unwrap_or_else(|| {
+        ScoutMembers::<S>::open(ask.group, ask.port, core::iter::empty(), ask.on_group)
+    });
     let params = ScoutParams {
         what: ask.what,
         zid: ask.zid,

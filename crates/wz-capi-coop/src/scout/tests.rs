@@ -68,6 +68,7 @@ fn ask(
         what: WHAT,
         zid,
         budget_ms,
+        on_group: false,
     }
 }
 

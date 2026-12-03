@@ -101,8 +101,8 @@ pub const Z_CONFIG_SCOUTING_WHAT_KEY: u8 = 0x48;
 /// engine's is the host that pumps the session's window rules over its sockets.
 ///
 /// Each window is handed the two snapshots of the scout's config. The tokio engine opens its
-/// sockets under its policies; the cooperative engine's sockets read no policy of it, and its
-/// windows read each datagram into a buffer of the multicast batch its limits hold
+/// sockets under its policies; the cooperative engine's sockets read the one its ask carries
+/// (`ScoutAsk::on_group`, the `scout-group-socket` policy), and its windows read each datagram into a buffer of the multicast batch its limits hold
 /// (`PICO_MULTICAST_BATCH_BYTES`), as zenoh-pico reads a scout.
 mod window {
     use wz_capi_port::ScoutAsk;
@@ -298,12 +298,15 @@ mod window {
         _limits: &SessionLimits,
         on_hello: impl FnMut(&ScoutedHello),
     ) -> Result<usize, ZResult> {
+        // This engine's runtime reads the group's socket whatever the policy says: the tokio
+        // engine is the reference the cooperative one is measured against until it leaves.
         let ScoutAsk {
             group,
             port,
             what,
             zid,
             budget_ms,
+            on_group: _,
         } = ask;
         Ok(wz_capi_core::scouting::run_scout(
             *clock, group, port, what, zid, budget_ms, policy, on_hello,
@@ -318,12 +321,15 @@ mod window {
         policy: &SessionPolicy,
         _limits: &SessionLimits,
     ) -> Result<Option<ScoutedHello>, ZResult> {
+        // This engine's runtime reads the group's socket whatever the policy says: the tokio
+        // engine is the reference the cooperative one is measured against until it leaves.
         let ScoutAsk {
             group,
             port,
             what,
             zid,
             budget_ms,
+            on_group: _,
         } = ask;
         Ok(wz_capi_core::scouting::scout_first(
             *clock, group, port, what, zid, budget_ms, policy,
@@ -1068,18 +1074,32 @@ pub(crate) fn locators_by_scout(
     let clock = window::clock_of(Some(cfg));
     window::first(
         &clock,
-        ScoutAsk {
-            group,
-            port,
-            what: read.what,
-            zid,
-            budget_ms: read.budget_ms,
-        },
+        scout_ask((group, port), read.what, zid, read.budget_ms, policy),
         policy,
         limits,
     )?
     .and_then(node_of)
     .ok_or(crate::result::Z_ERR_SCOUT_NO_RESULTS)
+}
+
+/// The window a scout of `what` naming `zid` asks of `at` for `budget_ms`, under `policy`: a
+/// window that reads the scouting group's own socket beside its ask sockets only under the
+/// session's `scout-group-socket` policy, which zenoh-pico's scout leaves off.
+fn scout_ask(
+    (group, port): (core::net::IpAddr, u16),
+    what: u8,
+    zid: Option<SessionZid>,
+    budget_ms: u64,
+    policy: &SessionPolicy,
+) -> ScoutAsk {
+    ScoutAsk {
+        group,
+        port,
+        what,
+        zid,
+        budget_ms,
+        on_group: policy.scout_group_socket(),
+    }
 }
 
 /// The node an open's lookup found, as the engine the build runs keeps it: the tokio engine dials
@@ -1180,13 +1200,7 @@ pub unsafe extern "C" fn z_scout(
 
     let scouted = run_scout(
         &clock,
-        ScoutAsk {
-            group,
-            port,
-            what,
-            zid,
-            budget_ms,
-        },
+        scout_ask((group, port), what, zid, budget_ms, &policy),
         &policy,
         &limits,
         |hello| {
@@ -1390,6 +1404,38 @@ mod tests {
         assert_eq!(what("256"), Ok(SCOUTING_WHAT_DEFAULT));
         assert_eq!(what("-1"), Ok(SCOUTING_WHAT_DEFAULT));
         assert_eq!(what(""), Ok(SCOUTING_WHAT_DEFAULT));
+    }
+
+    /// A scout reads the scouting group's own socket only under the session's
+    /// `scout-group-socket` policy: off, zenoh-pico's scout, its ask names no group socket; a
+    /// build carrying the capability turns it on, and one without it refuses on. Turned red by an
+    /// ask that reads the build rather than the policy (`scout_ask`).
+    #[test]
+    fn a_scout_reads_the_group_socket_only_under_its_policy() {
+        use wz_session_core::policy::ScoutGroupSocket;
+        let at = (core::net::IpAddr::from([224, 0, 0, 224]), 7446);
+        let mut policy = SessionPolicy::defaults();
+        policy
+            .select_scout_group_socket(ScoutGroupSocket::Off)
+            .expect("every build admits scout-group-socket off");
+        assert!(
+            !scout_ask(at, 3, None, 100, &policy).on_group,
+            "off, as zenoh-pico"
+        );
+        #[cfg(feature = "scout-group-socket")]
+        {
+            policy
+                .select_scout_group_socket(ScoutGroupSocket::On)
+                .expect("a build carrying scout-group-socket admits it on");
+            assert!(scout_ask(at, 3, None, 100, &policy).on_group);
+        }
+        #[cfg(not(feature = "scout-group-socket"))]
+        assert!(
+            policy
+                .select_scout_group_socket(ScoutGroupSocket::On)
+                .is_err(),
+            "a build without the capability refuses it on"
+        );
     }
 
     /// `z_scout` with a stated id the open refuses answers `Z_ERR_INVALID` before it scouts: the
