@@ -3867,17 +3867,19 @@ impl<W: LinkWaits> LinkRooms<W> {
 
 /// Whether a publish's first fan-out sends without waiting for an outbound slot: one that may not
 /// be dropped, on a session whose links share fewer outbound slots than they are
-/// (`tx_pool_short`), in a build with the probe stage (`tx-probe`).
+/// (`tx_pool_short`), under the session's `tx-probe` policy (`on`), in a build with the probe
+/// stage (`tx-probe`). Off, as by default, each face is sent by the caller's own send, which
+/// waits for its slot with the session held, as zenoh-pico's peer writes each of its sockets in
+/// turn under its one transmit lock.
 #[cfg(all(feature = "listen", feature = "tx-probe"))]
-const fn probes(droppable: bool, tx_pool_short: bool) -> bool {
-    !droppable && tx_pool_short
+const fn probes(droppable: bool, tx_pool_short: bool, on: bool) -> bool {
+    on && !droppable && tx_pool_short
 }
 
-/// `probes` in a build without the probe stage: no fan-out probes, and each face is sent by the
-/// caller's own send, which waits for its slot with the session held, as zenoh-pico's peer writes
-/// each of its sockets in turn under its one transmit lock.
+/// `probes` in a build without the probe stage, whose policy is off whatever is stated: no
+/// fan-out probes.
 #[cfg(all(feature = "listen", not(feature = "tx-probe")))]
-const fn probes(_droppable: bool, _tx_pool_short: bool) -> bool {
+const fn probes(_droppable: bool, _tx_pool_short: bool, _on: bool) -> bool {
     false
 }
 
@@ -3885,27 +3887,36 @@ const fn probes(_droppable: bool, _tx_pool_short: bool) -> bool {
 mod probe_tests {
     use super::probes;
 
-    /// With the probe stage a publish that may not be dropped probes the faces of a short pool;
-    /// one that may be, or one on a pool of a slot for each link, does not. Turned red by a
-    /// droppable publish that probes, or a blocking one on a short pool that does not.
+    /// With the probe stage and the session's `tx-probe` policy on, a publish that may not be
+    /// dropped probes the faces of a short pool; one that may be, or one on a pool of a slot for
+    /// each link, does not. Off, as zenoh-pico's peer, none probes. Turned red by a droppable
+    /// publish that probes, a blocking one on a short pool that does not, or a probe the policy
+    /// did not turn on.
     #[cfg(feature = "tx-probe")]
     #[test]
-    fn a_blocking_publish_probes_a_short_pool() {
-        assert!(probes(false, true));
-        assert!(!probes(true, true));
-        assert!(!probes(false, false));
-        assert!(!probes(true, false));
+    fn a_blocking_publish_probes_a_short_pool_only_under_its_policy() {
+        assert!(probes(false, true, true));
+        assert!(!probes(true, true, true));
+        assert!(!probes(false, false, true));
+        assert!(!probes(true, false, true));
+        for droppable in [false, true] {
+            for short in [false, true] {
+                assert!(!probes(droppable, short, false), "{droppable} {short}");
+            }
+        }
     }
 
-    /// Without the probe stage no fan-out probes, short pool or not: every face is sent by the
-    /// caller's own send, as zenoh-pico's peer sends each of its transports in turn. Turned red by
-    /// `probes` answering `true` in this build.
+    /// Without the probe stage no fan-out probes, short pool or not, whatever the policy: every
+    /// face is sent by the caller's own send, as zenoh-pico's peer sends each of its transports in
+    /// turn. Turned red by `probes` answering `true` in this build.
     #[cfg(not(feature = "tx-probe"))]
     #[test]
     fn without_the_probe_stage_no_fan_out_probes() {
         for droppable in [false, true] {
             for short in [false, true] {
-                assert!(!probes(droppable, short), "{droppable} {short}");
+                for on in [false, true] {
+                    assert!(!probes(droppable, short, on), "{droppable} {short} {on}");
+                }
             }
         }
     }
@@ -14986,7 +14997,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 if <CoopForm as ThreadForm>::OTHER_THREADS && !droppable {
                     if let Some(alone) = tx.alone_wire() {
                         #[cfg(feature = "listen")]
-                        let short = probes(false, core.0.transport.tx_pool_short);
+                        let short = probes(
+                            false,
+                            core.0.transport.tx_pool_short,
+                            core.0.policy.tx_probe(),
+                        );
                         #[cfg(not(feature = "listen"))]
                         let short = false;
                         let (up, run) = Self::alone_run(&core.0, tx, short, leg.reach);
@@ -15030,7 +15045,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         #[cfg(not(wz_round))]
         if !droppable && <CoopForm as ThreadForm>::OTHER_THREADS {
             #[cfg(feature = "listen")]
-            let short = probes(droppable, core.0.transport.tx_pool_short);
+            let short = probes(
+                droppable,
+                core.0.transport.tx_pool_short,
+                core.0.policy.tx_probe(),
+            );
             #[cfg(not(feature = "listen"))]
             let short = false;
             if let Some(alone) = tx.alone_wire() {
@@ -15054,6 +15073,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 meta.qos.unwrap_or(QosLevel::DEFAULT).congestion(),
             ),
             core.0.transport.tx_pool_short,
+            core.0.policy.tx_probe(),
         );
         #[cfg(not(feature = "listen"))]
         let probe = false;
@@ -15324,6 +15344,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 meta.qos.unwrap_or(QosLevel::DEFAULT).congestion(),
             ),
             core.0.transport.tx_pool_short,
+            core.0.policy.tx_probe(),
         );
         #[cfg(not(feature = "listen"))]
         let probe = false;

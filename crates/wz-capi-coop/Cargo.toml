@@ -375,8 +375,9 @@ interest-future = ["wz-session-core/interest-future"]
 #
 # `tx-probe`: a publish that may not be dropped, on a listening session whose links share fewer
 # outbound slots than they are, sends each face without waiting for a slot and waits for one with
-# nothing of the session held. Without it each face is sent by the caller's own send, which waits
-# with the session held, as zenoh-pico's peer writes each of its sockets under one transmit lock.
+# nothing of the session held, where the session's `tx-probe` policy is on. Without it, or off,
+# each face is sent by the caller's own send, which waits with the session held, as zenoh-pico's
+# peer writes each of its sockets under one transmit lock.
 tx-probe = ["wz-session-core/tx-probe"]
 # `tx-expiry-run`: the run of expiries that closes a session the expiry policy keeps.
 tx-expiry-run = ["wz-session-core/tx-expiry-run"]

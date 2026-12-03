@@ -775,6 +775,8 @@ device-requires = ["unstable-api", "wz-capi-core?/device-requires"]
 # `tx-probe`: a listening session whose links share fewer outbound slots than they are sends a
 # publish that may not be dropped to each face without waiting, and waits for a slot with nothing
 # of the session held. Off, each face is sent by the caller's own send, which waits for its slot.
+# The cooperative engine's session probes only under its policy of that name, off by default as
+# zenoh-pico's peer.
 tx-probe = ["wz-capi-core?/tx-probe", "wz-capi-coop?/tx-probe", "wz-session-core/carries-tx-probe"]
 # `tx-expiry-run`: the run of expiries that closes a session the `tx-expiry-keeps-session` policy
 # keeps. Off, a kept expiry never closes it, and a statement of `TX_EXPIRY_CLOSE_AFTER` is refused.
