@@ -356,7 +356,15 @@ generator treat each handle the same.
 
 **Rule.** `zext_loan`, `zext_loan_mut`, `zext_move` and `zext_drop` select
 the door by the handle's type: with C11 `_Generic` in C, and with overloads
-in C++. Each new handle type is added to all four.
+in C++. Every handle is listed in every build, as its type is (H1). The lists
+name the handle's forwarders, `zext_internal_generic_<handle>_loan` /
+`_move` / `_drop`: static inline functions of `zext/handles.h` that call the
+handle's door in a build with its capability and, in one without, do what the
+door does to a handle that holds nothing. So each door keeps its capability's
+guard, the library exports only the doors it has, and a program that uses the
+macros compiles in every build. A new handle is added to `zext/handles.h` in
+four places: its tags and doors declared again by tag, its forwarders, the
+C11 lists and the C++ overloads.
 
 **Precedent.** zenoh-pico's `z_loan` / `z_move` / `z_drop` (its
 `api/macros.h`).
