@@ -760,9 +760,9 @@ pub mod session_step;
 // multi-threaded arm, beside the step.
 #[cfg(feature = "session-step")]
 pub mod session_task;
-// A hold of every link's transmit admission kept across the program's calls, for a test: a wz door
-// (`zext.h`) of the multi-threaded arm.
-#[cfg(feature = "transmit-hold")]
+// A hold of every link's transmit admission kept across the program's calls: a test door of wz
+// (`zext_testing.h`), exported only by a build with the test doors, which no release has.
+#[cfg(feature = "testing-doors")]
 pub mod transmit_hold;
 // The simulated world behind this ABI: sessions over a transport the program supplies, stepped
 // from the test's thread, for the tests of a listener's faces (`connectivity::history_tests`).

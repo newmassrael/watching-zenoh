@@ -415,8 +415,10 @@ from another thread then finds every link held, as one behind a slow writer does
 congestion control says. `hold` false lets them go, from the thread that took them. `Z_OK`;
 `Z_ERR_GENERIC` (busy) when one was not taken in time, none then held; `Z_EINVAL` for a hold
 already held, a release with none, or a release from another thread; `Z_ERR_SESSION_CLOSED`. A link
-that comes up after is not held. A capability of its own, `transmit-hold`, which no release profile
-names.
+that comes up after is not held. A test door of `zext_testing.h` (rule H4 of
+`docs/design/zext-conventions.md`), exported by a build with `testing-doors`, wz's test hooks; the
+engine's hold is a capability of its own, `transmit-hold`, which implies `testing-doors`. No release
+profile names either.
 
 **Engines.** The cooperative engine keeps the hold where each link's send place is a lock of its own
 that a read task beside the program's calls waits on: the multi-threaded arm without the round

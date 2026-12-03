@@ -125,6 +125,7 @@ capabilities! {
     101 "advanced-periodic-at-declare"
     102 "multicast-beside-unicast"
     103 "declaration-refusal-excludes"
+    104 "testing-doors"
     106 "transfer-receiver"
 }
 

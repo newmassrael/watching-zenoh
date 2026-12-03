@@ -1556,7 +1556,7 @@ mod link_cause {
     use wz_capi_pico::app_transport::zext_transport_failed;
     use wz_capi_pico::closures::{
         zext_closure_link_event_with_cause, zext_closure_link_event_with_cause_move,
-        zext_owned_closure_link_event_with_cause_t,
+        zext_loaned_link_event_with_cause_t, zext_owned_closure_link_event_with_cause_t,
     };
     use wz_capi_pico::connectivity::{
         z_link_event_kind, z_link_events_listener_move, z_owned_link_events_listener_t,
@@ -1564,8 +1564,7 @@ mod link_cause {
     };
     use wz_capi_pico::link_cause::{
         zext_link_cause_t, zext_link_event_get_cause, zext_link_event_get_event,
-        zext_loaned_link_event_with_cause_t, ZEXT_LINK_CAUSE_CLOSED_BY_PEER, ZEXT_LINK_CAUSE_RESET,
-        ZEXT_LINK_CAUSE_UNSTATED,
+        ZEXT_LINK_CAUSE_CLOSED_BY_PEER, ZEXT_LINK_CAUSE_RESET, ZEXT_LINK_CAUSE_UNSTATED,
     };
     use wz_capi_pico::{z_sample_kind_t, Z_SAMPLE_KIND_DELETE, Z_SAMPLE_KIND_PUT};
 

@@ -1399,7 +1399,8 @@ tests::arena::"
     # predicates of a locality, `locality::`), `open-declared` (a session opened and closed with
     # its declarations), `publication-options` (what one write states beside upstream's options,
     # `publication::`), `publisher-settings` (a live publisher's settings, read and changed) and
-    # `transmit-hold` (the hold of every link's transmit admission).
+    # `transmit-hold` (the hold of every link's transmit admission). `testing-doors`, wz's test
+    # doors (`zext_testing.h`) without the engine's hold: the door there, answering unsupported.
     "wz-capi-pico|hook|encoding-parts|encoding_parts::"
     "wz-capi-pico|hook|get-options|get_end::"
     "wz-capi-pico|hook|key-set-closed|key_set::"
@@ -1408,6 +1409,7 @@ tests::arena::"
     "wz-capi-pico|hook|open-declared|open_declared::"
     "wz-capi-pico|hook|publication-options|publication::"
     "wz-capi-pico|hook|publisher-settings|publisher_settings::"
+    "wz-capi-pico|hook|testing-doors|transmit_hold::"
     "wz-capi-pico|hook|transmit-hold|transmit_hold::"
     # Where a liveliness token stands with the peers of its links (`token-state`): with
     # `switch-doors`, the sets the sessions of `token_state::tests::sessions` declare on.
