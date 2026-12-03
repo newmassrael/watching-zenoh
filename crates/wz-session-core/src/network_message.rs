@@ -1757,12 +1757,22 @@ pub(crate) struct RequestExts<'f> {
     pub(crate) value: Option<wz_codecs::query_ext_entry::QueryExtEntryView<'f>>,
 }
 
+// Built for the reader's tests (`request_read`, which a build without `alloc` compiles where its
+// sessions receive) and the dispatch's (`query::in_place`, tested with `alloc`).
 #[cfg(all(
     test,
     feature = "codec-request",
     feature = "storage-profile",
-    feature = "alloc",
-    any(feature = "codec-frame", feature = "query-queryable")
+    any(
+        all(
+            feature = "alloc",
+            any(feature = "codec-frame", feature = "query-queryable")
+        ),
+        all(
+            feature = "codec-frame",
+            any(feature = "session-unicast", wz_group_frames)
+        )
+    )
 ))]
 impl<'f> RequestExts<'f> {
     /// The extensions walks of `view`'s chains find after its reading, each the last entry of its
