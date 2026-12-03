@@ -4918,8 +4918,11 @@ int main(void) {
      * begins at. A key arrives; nothing retires.
      * 92: each TCP direction gains `folded_copies`, the segments read
      * again off another capture interface, counted there and as no
-     * retransmission. A key arrives; nothing retires. */
-    revisioned[2].revision = 92;
+     * retransmission. A key arrives; nothing retires.
+     * 93: each TCP direction gains `copies_given_up`, the segments it gave
+     * up remembering while a copy of them could still be read off another
+     * interface. A key arrives; nothing retires. */
+    revisioned[2].revision = 93;
     revisioned[2].doc = NULL;
     rc = wz_dissect_pcap_fields(pcap, sizeof pcap, 0, &revisioned[2].doc);
     CHECK(rc == WZ_DISSECT_OK, "fields rc=%d", rc);

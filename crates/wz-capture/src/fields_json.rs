@@ -6062,7 +6062,7 @@ fn write_network<W: DocOut>(facts: &crate::ip_facts::FlowFacts, out: &mut W) {
 ///                   "retransmits":{"timeout":0,"fast":0,"spurious":0,
 ///                                  "events":[]},
 ///                   "ack_gap_ns":{"samples":0,"median":null,"max":null},
-///                   "more":0,"folded_copies":0,
+///                   "more":0,"folded_copies":0,"copies_given_up":0,
 ///                   "send_bursts":{"bursts":[{"packet":5,"at_ns":...,
 ///                                             "idle_ns":300000000,
 ///                                             "flights":[{"segments":10,
@@ -6108,6 +6108,13 @@ fn write_network<W: DocOut>(facts: &crate::ip_facts::FlowFacts, out: &mut W) {
 /// retransmissions and SYNs it had and not one per interface. A segment read
 /// again off the same interface is a retransmission. Counted for the
 /// connection, as the other members are.
+///
+/// `copies_given_up` (revision 93) counts the segments the direction gave up
+/// remembering, to stay within its last 64 distinct ones, while a copy of them
+/// could still be read off another interface: one it was read off had seen
+/// the segment fewer times than another had. Such a copy read later counts as
+/// a transmission, so `folded_copies` may be short by as many and the
+/// retransmissions and retried SYNs long. Always 0 on one interface.
 fn write_tcp<W: DocOut>(facts: Option<&crate::tcp_facts::TcpFacts>, out: &mut W) {
     use crate::tcp_facts::Moment;
     out.key("tcp");
@@ -6235,6 +6242,9 @@ fn write_tcp<W: DocOut>(facts: Option<&crate::tcp_facts::TcpFacts>, out: &mut W)
         // Revision 92.
         out.key("folded_copies");
         out.uint(h.folded_copies);
+        // Revision 93.
+        out.key("copies_given_up");
+        out.uint(h.copies_given_up);
         out.key("send_bursts");
         out.open_map();
         out.key("bursts");

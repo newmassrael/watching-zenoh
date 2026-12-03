@@ -56,13 +56,12 @@
 //! `--scout` resolves ONE locator and returns, so it drives the FSM with
 //! `ScoutParams::exit_on_first` set. This one must see EVERY responder in the
 //! window, so it clears the flag and reads
-//! [`ScoutingActions::scouted_hellos`] after each cycle — the arm that records
+//! [`HelloList::hellos`] after each cycle — the arm that records
 //! all of them. Upstream's `autoconnect_all` has the same shape: its
 //! `Runtime::scout` callback returns `Loop::Continue` unconditionally, so the
 //! scout never stops at the first Hello.
 
 use std::collections::BTreeSet;
-use std::sync::Arc;
 
 use wz_routing_graph::{AutoConnect, Zid};
 
@@ -70,7 +69,7 @@ use wz_runtime_core::TimeSource;
 
 use crate::accept_loop::{DialIntent, DialIntentOrigin, DialIntentSender};
 use crate::scouting_glue::{
-    drive_scouting_until_resolved, ScoutOutcome, ScoutedHello, ScoutingActions,
+    drive_scouting_until_resolved, HelloList, ScoutOutcome, ScoutWindow, ScoutedHello,
 };
 use crate::LinkDriver;
 
@@ -167,7 +166,7 @@ pub enum AutoconnectStep {
 /// What [`serve_autoconnect`] decides with, as one value.
 ///
 /// The four fields that are not the scouting MACHINERY: the machinery (link
-/// driver, actions, engine, clock) is what a scouting cycle needs and is shared
+/// driver, window, record, clock) is what a scouting cycle needs and is shared
 /// with [`drive_scouting_until_resolved`]; this is what makes the cycle an
 /// AUTOCONNECT rather than a survey. Bundled because a caller sets it once and
 /// the loop reads it every cycle — and because nine positional arguments is a
@@ -195,7 +194,7 @@ pub struct AutoconnectPlan<'a> {
 ///
 /// # The dedup, and why it is HERE as well as in the loop
 ///
-/// A responder answers every cycle, and [`ScoutingActions`] accumulates its
+/// A responder answers every cycle, and the [`HelloList`] accumulates its
 /// Hellos across cycles, so without a dedup a peer would be re-intended once per
 /// cycle forever. The accept loop already refuses to open a second face to a zid
 /// it holds (`dial_decision`'s `AlreadyHeld`), so nothing would BREAK — but the
@@ -208,8 +207,8 @@ pub struct AutoconnectPlan<'a> {
 /// retry schedule is — and re-posting an intent would race it.
 pub async fn serve_autoconnect<D, T, F>(
     driver: &mut D,
-    actions: &Arc<ScoutingActions>,
-    engine: &mut wz_session_core::scouting_host::ScoutEngine<Arc<ScoutingActions>>,
+    window: &mut ScoutWindow,
+    hellos: &mut HelloList,
     clock: &T,
     plan: AutoconnectPlan<'_>,
     mut on_step: F,
@@ -229,8 +228,8 @@ pub async fn serve_autoconnect<D, T, F>(
         }
         let outcome = drive_scouting_until_resolved(
             driver,
-            actions,
-            engine,
+            window,
+            hellos,
             clock,
             None,
             plan.tick_interval_ms,
@@ -239,11 +238,11 @@ pub async fn serve_autoconnect<D, T, F>(
         // Every Hello the cycle recorded, in arrival order. `exit_on_first` is
         // clear for this loop's params (see the module doc), so this is the whole
         // window rather than its first entry.
-        for hello in actions.scouted_hellos() {
+        for hello in hellos.hellos() {
             if !seen.insert(hello.zid.to_vec()) {
                 continue;
             }
-            match autoconnect_verdict(plan.policy, &hello) {
+            match autoconnect_verdict(plan.policy, hello) {
                 AutoconnectVerdict::Dial(intent) => {
                     let (zid, locators) = (intent.zid.clone(), intent.locators.clone());
                     // An `Err` means the accept loop is gone (shutdown), so the

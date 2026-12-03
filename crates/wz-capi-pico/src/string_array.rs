@@ -126,7 +126,13 @@ impl StringArrayState {
     /// An array of copies of `items`, at most `count` of them, or [`NoRoom`] with nothing kept
     /// when the heap refuses an entry or the array: what a scouted hello too long for a table of
     /// views is handed through.
-    #[cfg(any(feature = "scout", feature = "scout-mcu", test))]
+    #[cfg(any(
+        test,
+        all(
+            feature = "engine-tokio",
+            any(feature = "scout", feature = "scout-mcu")
+        )
+    ))]
     pub(crate) fn of_copies<'a>(
         count: usize,
         items: impl Iterator<Item = &'a [u8]>,
