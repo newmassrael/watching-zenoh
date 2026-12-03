@@ -97,6 +97,7 @@ fn ask(
         on_group: false,
         rx_verdicts: false,
         chains: ScoutingExtRule::Refuse,
+        chain_rules: wz_session_core::ext_admit::ChainRules::Pico,
     }
 }
 

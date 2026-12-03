@@ -192,21 +192,37 @@ impl ScoutingFrame {
     /// `_z_scouting_message_decode_na` ends in
     /// `_z_msg_ext_skip_non_mandatories` (`src/protocol/codec/message.c:756`),
     /// which refuses every mandatory entry without exception.
-    pub fn ext_admission(&self) -> crate::ext_admit::ExtAdmission {
+    ///
+    /// Judged by `rules`: the reading session's, or the build's for a reader with no session
+    /// ([`ChainRules::BUILD`](crate::ext_admit::ChainRules::BUILD)).
+    pub fn ext_admission(
+        &self,
+        rules: crate::ext_admit::ChainRules,
+    ) -> crate::ext_admit::ExtAdmission {
         use crate::ext_admit::{judge_ext_chain, ExtAdmission, ExtCarrier};
         #[cfg(any(feature = "codec-scout", feature = "codec-hello"))]
-        fn judge(mid: u8, entries: &[ExtEntryOwned]) -> ExtAdmission {
+        fn judge(
+            rules: crate::ext_admit::ChainRules,
+            mid: u8,
+            entries: &[ExtEntryOwned],
+        ) -> ExtAdmission {
             judge_ext_chain(
-                crate::ext_admit::ChainRules::BUILD,
+                rules,
                 ExtCarrier::Scouting(mid),
                 entries.iter().map(|e| e.header),
             )
         }
+        #[cfg(not(any(feature = "codec-scout", feature = "codec-hello")))]
+        let _ = rules;
         match self {
             #[cfg(feature = "codec-scout")]
-            ScoutingFrame::Scout { extensions, .. } => judge(wire_const::S_MID_SCOUT, extensions),
+            ScoutingFrame::Scout { extensions, .. } => {
+                judge(rules, wire_const::S_MID_SCOUT, extensions)
+            }
             #[cfg(feature = "codec-hello")]
-            ScoutingFrame::Hello { extensions, .. } => judge(wire_const::S_MID_HELLO, extensions),
+            ScoutingFrame::Hello { extensions, .. } => {
+                judge(rules, wire_const::S_MID_HELLO, extensions)
+            }
             ScoutingFrame::Unknown { .. } => ExtAdmission::Unjudged,
         }
     }
