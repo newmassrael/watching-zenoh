@@ -4155,9 +4155,8 @@ impl EntityPlaces {
         if of.lent.get() >= of.count(kind) {
             return None;
         }
-        let layout = Self::layout(of.bytes)?;
-        // SAFETY: the layout's size is not zero, the owner's address before the place.
-        let block = NonNull::new(unsafe { alloc::alloc::alloc(layout) })?;
+        // The layout is of some bytes, the owner's address before the place.
+        let block = wz_session_core::on_use::take_block(Self::layout(of.bytes)?, false)?;
         // SAFETY: the block is aligned to `ARENA_ALIGN`, as a pointer's alignment divides, and
         // the place starts `ARENA_ALIGN` bytes in, inside the block and aligned as it is.
         let base = unsafe {
@@ -4187,9 +4186,9 @@ impl EntityPlaces {
         if owner != self.owner() || of.lent.get() == 0 {
             return Err(place);
         }
-        // SAFETY: the block was taken by `claim` for this kind's layout, and the place is
-        // consumed, so it goes back once; what the ABI kept there it let go of before.
-        unsafe { alloc::alloc::dealloc(block, layout) };
+        // SAFETY: the block is the one `claim` took for this kind's layout, so not null, and the
+        // place is consumed, so it goes back once; what the ABI kept there it let go of before.
+        unsafe { wz_session_core::on_use::give_block(NonNull::new_unchecked(block), layout) };
         of.lent.set(of.lent.get().saturating_sub(1));
         Ok(())
     }
@@ -4221,8 +4220,8 @@ impl OwnHandle {
         }
         let layout =
             Layout::from_size_align(bytes, ARENA_ALIGN).map_err(|_| ArenaRefused::TooLarge)?;
-        // SAFETY: the layout's size is not zero.
-        let base = NonNull::new(unsafe { alloc::alloc::alloc_zeroed(layout) })
+        // The layout's size is not zero, so the on-use policy's entry takes a block of it.
+        let base = wz_session_core::on_use::take_block(layout, true)
             .ok_or(ArenaRefused::NoMemory { bytes })?;
         Ok(Some(Self {
             place: HandlePlace { base, bytes },
@@ -4241,7 +4240,7 @@ impl Drop for OwnHandle {
         let HandlePlace { base, bytes } = self.place;
         if let Ok(layout) = Layout::from_size_align(bytes, ARENA_ALIGN) {
             // SAFETY: `taken` took the block for this layout, given back once, here.
-            unsafe { alloc::alloc::dealloc(base.as_ptr(), layout) };
+            unsafe { wz_session_core::on_use::give_block(base, layout) };
         }
     }
 }

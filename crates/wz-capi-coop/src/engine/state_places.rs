@@ -386,12 +386,12 @@ impl<T> OwnPlaced<T> {
             )
         };
         let layout = Layout::new::<T>();
-        // SAFETY: the layout's size is not zero (above).
-        let at = NonNull::new(unsafe { alloc::alloc::alloc(layout) }.cast::<T>()).ok_or(
-            ArenaRefused::NoMemory {
+        // The layout is of some bytes (above), so the on-use policy's entry takes a block of it.
+        let at = wz_session_core::on_use::take_block(layout, false)
+            .ok_or(ArenaRefused::NoMemory {
                 bytes: layout.size(),
-            },
-        )?;
+            })?
+            .cast::<T>();
         Ok(OwnVacant { at })
     }
 
@@ -423,7 +423,7 @@ impl<T> Drop for OwnPlaced<T> {
         // this layout and `OwnVacant::fill` handed on, given back once, after it.
         unsafe {
             ManuallyDrop::drop(&mut self.value);
-            alloc::alloc::dealloc(at.as_ptr(), Layout::new::<T>());
+            wz_session_core::on_use::give_block(at, Layout::new::<T>());
         }
     }
 }
@@ -463,7 +463,7 @@ impl<T> Drop for OwnVacant<T> {
     fn drop(&mut self) {
         // SAFETY: the allocation is the one `OwnPlaced::vacant` took with this layout, holding no
         // value (a filled one never reaches this drop), given back once, here.
-        unsafe { alloc::alloc::dealloc(self.at.as_ptr().cast::<u8>(), Layout::new::<T>()) }
+        unsafe { wz_session_core::on_use::give_block(self.at.cast::<u8>(), Layout::new::<T>()) }
     }
 }
 

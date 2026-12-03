@@ -65,28 +65,52 @@ fn rows_layout(size: usize, align: usize, rows: usize) -> Option<Layout> {
     Layout::from_size_align(size.checked_mul(rows)?, align).ok()
 }
 
-/// The memory of `rows` rows of `size` bytes each, aligned to `align`: one allocation, or `None`
-/// where the allocator refuses it, where it is past the address space, or where it is of no bytes
-/// (a column of no rows, or of rows of no bytes, takes no memory).
-fn take_rows(size: usize, align: usize, rows: usize) -> Option<NonNull<u8>> {
-    let layout = rows_layout(size, align, rows)?;
+/// A block of `layout` from the allocator, its bytes zero where `zeroed` says: `None` where the
+/// allocator refuses it, or where the layout is of no bytes, which takes nothing. The one body
+/// through which the on-use policy takes memory (a column's rows, a key, a place a session takes
+/// of its own), never inlined and generic over nothing, so each of them is a call of it and not a
+/// copy of the allocator's entry, and the policy's allocations are one site.
+#[inline(never)]
+pub fn take_block(layout: Layout, zeroed: bool) -> Option<NonNull<u8>> {
     if layout.size() == 0 {
         return None;
     }
     // SAFETY: the layout's size is not zero.
-    NonNull::new(unsafe { alloc::alloc::alloc(layout) })
+    NonNull::new(unsafe {
+        if zeroed {
+            alloc::alloc::alloc_zeroed(layout)
+        } else {
+            alloc::alloc::alloc(layout)
+        }
+    })
 }
 
-/// Give back the memory [`take_rows`] took for the same `size`, `align` and `rows`. One body for
-/// every row type.
+/// Give back a block [`take_block`] took for `layout`: the one body through which the on-use
+/// policy gives memory back.
+///
+/// # Safety
+/// `at` is a block `take_block` answered for `layout`, given back once and read by nothing after.
+#[inline(never)]
+pub unsafe fn give_block(at: NonNull<u8>, layout: Layout) {
+    // SAFETY: the caller's contract: the allocator gave `at` for this layout, which has bytes.
+    unsafe { alloc::alloc::dealloc(at.as_ptr(), layout) };
+}
+
+/// The memory of `rows` rows of `size` bytes each, aligned to `align`: one block
+/// ([`take_block`]), or `None` where the allocator refuses it, where it is past the address space,
+/// or where it is of no bytes (a column of no rows, or of rows of no bytes, takes no memory).
+fn take_rows(size: usize, align: usize, rows: usize) -> Option<NonNull<u8>> {
+    take_block(rows_layout(size, align, rows)?, false)
+}
+
+/// Give back the memory [`take_rows`] took for the same `size`, `align` and `rows`.
 ///
 /// # Safety
 /// `at` is what `take_rows` answered for these three, given back once and read by nothing after.
-#[inline(never)]
 unsafe fn give_rows(at: NonNull<u8>, size: usize, align: usize, rows: usize) {
     if let Some(layout) = rows_layout(size, align, rows) {
-        // SAFETY: the caller's contract: `take_rows` allocated `at` with this layout.
-        unsafe { alloc::alloc::dealloc(at.as_ptr(), layout) };
+        // SAFETY: the caller's contract: `take_rows` took `at` with this layout.
+        unsafe { give_block(at, layout) };
     }
 }
 
@@ -894,8 +918,8 @@ impl HeapBytes {
         if !budget.charge(cost) {
             return Err(budget.refuse());
         }
-        // SAFETY: the layout holds the header, so its size is not zero.
-        let Some(head) = NonNull::new(unsafe { alloc::alloc::alloc(layout) }) else {
+        // The layout holds the header, so it is of some bytes.
+        let Some(head) = take_block(layout, false) else {
             budget.refund(cost);
             return Err(budget.refuse());
         };
@@ -985,8 +1009,8 @@ impl Drop for HeapBytes {
         let len = len as usize;
         budget.refund(block_bytes(len).unwrap_or(0));
         if let Some(layout) = key_layout(len) {
-            // SAFETY: the last holder gives back the allocation `make` took with this layout, once.
-            unsafe { alloc::alloc::dealloc(at.cast::<u8>(), layout) };
+            // SAFETY: the last holder gives back the block `make` took with this layout, once.
+            unsafe { give_block(head.cast::<u8>(), layout) };
         }
     }
 }
@@ -1364,6 +1388,38 @@ mod tests {
         assert!(take_rows(usize::MAX, 8, 2).is_none());
         assert!(take_rows(1, 1, usize::MAX).is_none());
         assert!(take_rows(8, 8, 0).is_none());
+    }
+
+    /// The policy's one entry takes a block of the layout, its bytes zero where asked, takes no
+    /// block for a layout of no bytes though the allocator has room, and answers the allocator's
+    /// refusal as `None`. Turned red by a zeroed take that hands out what the allocator left
+    /// there, a block handed out for no bytes, or a refusal answered as a block.
+    #[test]
+    fn the_policys_entry_takes_a_block_zeroed_where_asked_and_answers_a_refusal() {
+        let layout = Layout::from_size_align(64, 16).expect("a layout");
+        let at = take_block(layout, false).expect("CONTROL: the allocator has room");
+        assert_eq!(at.as_ptr() as usize % 16, 0, "aligned for the layout");
+        // SAFETY: a block of 64 bytes, this test's alone, given back once.
+        unsafe {
+            at.as_ptr().write_bytes(0xa5, 64);
+            give_block(at, layout);
+        }
+        let zeroed = take_block(layout, true).expect("the allocator has room");
+        // SAFETY: as above.
+        unsafe {
+            let bytes = core::slice::from_raw_parts(zeroed.as_ptr(), 64);
+            assert!(
+                bytes.iter().all(|byte| *byte == 0),
+                "a zeroed block reads zero"
+            );
+            give_block(zeroed, layout);
+        }
+        let none = Layout::from_size_align(0, 8).expect("a layout");
+        assert!(take_block(none, true).is_none(), "no block for no bytes");
+        assert!(
+            crate::test_heap::refused(|| take_block(layout, false)).is_none(),
+            "a refusal is no block"
+        );
     }
 
     /// The one body that takes a column's rows marks rows of no bytes taken without asking the

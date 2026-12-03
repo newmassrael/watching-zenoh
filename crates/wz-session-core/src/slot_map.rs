@@ -1204,8 +1204,8 @@ impl<T> Drop for Chunked<T> {
             return;
         }
         for chunk in &self.chunks {
-            // SAFETY: the chunk was allocated with this layout and is given back once.
-            unsafe { alloc::alloc::dealloc(chunk.as_ptr().cast(), layout) };
+            // SAFETY: the chunk was taken with this layout and is given back once.
+            unsafe { crate::on_use::give_block(chunk.cast::<u8>(), layout) };
         }
     }
 }
@@ -1311,8 +1311,7 @@ impl<T> RowColumn<T> for Chunked<T> {
         let chunk = if layout.size() == 0 {
             NonNull::dangling()
         } else {
-            // SAFETY: the layout's size is not zero.
-            let Some(chunk) = NonNull::new(unsafe { alloc::alloc::alloc(layout) }) else {
+            let Some(chunk) = crate::on_use::take_block(layout, false) else {
                 return false;
             };
             chunk.cast()
