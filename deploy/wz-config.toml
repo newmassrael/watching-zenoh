@@ -2194,7 +2194,7 @@ os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = ["multi-thread"]
-help = "Reads of one session from several threads at once: a zp_read beside the read task, or beside another thread's, waits behind the read under way with nothing of the session held and is served by that read's pass (wz-own). Off, as zenoh-pico runs one read task a session, the session has one reader, the read task for its whole run or one program read at a time, and a read beside it reads nothing and answers at once; no read waits behind another."
+help = "Reads of one session from several threads at once, each leading in turn: the read that leads waits on every face no other read is reading, claims the faces with input, and reads them after the next read has taken the lead, so faces are read in parallel, each by one thread at a time (wz-own). Off, as zenoh-pico runs one read task a session, the session has one reader, the read task for its whole run or one program read at a time, and a read beside it reads nothing and answers at once."
 
 [[capability]]
 id = "handshake-regions"

@@ -1941,7 +1941,6 @@ fn a_read_step_reads_the_clock_once_and_takes_the_session_for_its_wait_and_its_s
     let end_takes = if cfg!(all(
         not(wz_round),
         feature = "threads",
-        not(feature = "concurrent-reads"),
         any(feature = "listen", feature = "group")
     )) {
         0

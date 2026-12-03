@@ -941,12 +941,13 @@ accept-cookie = ["peer", "wz-capi-core?/accept-cookie", "wz-capi-coop?/accept-co
 # engine's runtime sends whatever is named, so it selects neither engine.
 face-send-places = ["peer", "wz-capi-core?/face-send-places", "wz-capi-coop?/face-send-places"]
 # `concurrent-reads`: reads of one session from several threads at once (`wz-capi-coop`'s
-# `concurrent-reads`): a `zp_read` beside the read task, or beside another thread's, waits behind
-# the read under way and is served by its pass. Off, as zenoh-pico runs one read task a session and
+# `concurrent-reads`): a `zp_read` beside the read task, or beside another thread's, waits for the
+# reader's seat and leads the next read, while the read before it steps the faces it claimed, so
+# faces are read in parallel, each by one thread at a time. Off, as zenoh-pico runs one read task a session and
 # reads its transport's buffer under no lock (`vendor/zenoh-pico/src/transport/unicast/read.c` @
 # `z_result_t _zp_unicast_read(`), the session has one reader, the read task for its whole run or
 # one program read at a time, and a read beside it reads nothing and answers at once; the library
-# links no wait of one read behind another. Only the multi-threaded library has a read task, so it
+# links no read that leads others. Only the multi-threaded library has a read task, so it
 # implies `multi-thread`. The tokio engine's runtime reads its links on tasks of its own whatever
 # is named, so it selects neither engine.
 concurrent-reads = ["multi-thread", "wz-capi-core?/concurrent-reads", "wz-capi-coop?/concurrent-reads"]

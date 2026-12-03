@@ -153,7 +153,7 @@ use wz_runtime_coop::faces::OwingWaits;
 use wz_runtime_coop::faces::FaceWire;
 use wz_runtime_coop::faces::{
     DialEndpoint, EndpointTexts, FacePlaces, FaceRecord, FaceSession, IdleWait, LendsSession, Link,
-    LinkSupervisor, WaitRoom, DIAL_LOOK_MS,
+    LinkSupervisor, NoRowsLent, RowsLent, WaitRoom, WaitedFaces, DIAL_LOOK_MS,
 };
 // A link's gates and its actions lie in cells of the session's tables where the round holds the
 // links back; the direct read places neither.
@@ -333,6 +333,9 @@ use ledger::{Due, Ledger, Seen};
 mod direct;
 // The seat of the session's one reader, which holds the buffer its waits are gathered in.
 mod seat;
+// The reads of several threads that lead and follow each other on that seat.
+#[cfg(wz_leaders)]
+mod leader_seat;
 // An operation's sends decided under the session's lock and written after it.
 #[cfg(wz_plans)]
 mod plan;
@@ -1922,10 +1925,15 @@ pub struct CoopEngine<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> 
     /// does the stop of the read task.
     #[cfg(feature = "threads")]
     reader_wake: Option<core::task::Waker>,
-    /// Where a read that found the reader's seat taken waits behind the reader in it, where reads
-    /// run beside each other (`HandBack`).
-    #[cfg(feature = "concurrent-reads")]
-    hand_back: HandBack,
+    /// The rows the reads that stepped them gave back since the reader that leads the session's
+    /// reads last read them, where reads run beside each other (`leader_seat`).
+    #[cfg(wz_leaders)]
+    returned: leader_seat::ReturnedRows,
+    /// A clone of the session's clock, which shares its source: what a read that leads while the
+    /// dial role's row is lent reads its wait's end on with nothing of the session held
+    /// (`leader_seat`), where no due of the session's holds a clock to read.
+    #[cfg(all(wz_leaders, not(any(feature = "listen", feature = "group"))))]
+    lead_clock: C,
     /// How many handed legs of each priority are held at most: as many as the session's queue
     /// holds batches of that priority (`TxQueueConf::sizes`), which is as many as a face whose
     /// queue were its own would take before a droppable message found no room on it.
@@ -2264,14 +2272,19 @@ pub(crate) struct Takes {
         any(feature = "listen", feature = "group")
     ))]
     pub(crate) quiet_zero_waits: core::sync::atomic::AtomicUsize,
-    /// The reads made behind the read that led the session's reads, served by its passes
-    /// (`direct`'s `turn_rows`, `HandBack`): a form that keeps the round has no such read.
-    #[cfg(all(feature = "concurrent-reads", not(wz_round)))]
-    pub(crate) behind_reads: core::sync::atomic::AtomicUsize,
-    /// Of the waits behind another read, those a hand-back or a pass's end ended, not their
-    /// bound.
-    #[cfg(all(feature = "concurrent-reads", not(wz_round)))]
-    pub(crate) behind_woken: core::sync::atomic::AtomicUsize,
+    /// The rows whose faces a read steps now, a bit for each of the first 64, where reads lead
+    /// and follow each other (`direct`'s `step_lent`).
+    #[cfg(wz_leaders)]
+    pub(crate) rows_stepping: core::sync::atomic::AtomicU64,
+    /// The steps of a face begun while another thread stepped it.
+    #[cfg(wz_leaders)]
+    pub(crate) rows_stepped_twice: core::sync::atomic::AtomicUsize,
+    /// The faces stepped now, on every thread.
+    #[cfg(wz_leaders)]
+    pub(crate) steps_inside: core::sync::atomic::AtomicUsize,
+    /// The most faces [`Self::steps_inside`] ever counted at once.
+    #[cfg(wz_leaders)]
+    pub(crate) steps_most: core::sync::atomic::AtomicUsize,
     /// The readers inside a pass of the session's rows now (`direct`'s `pump`), which the reader's
     /// seat holds to one.
     #[cfg(all(feature = "threads", not(wz_round)))]
@@ -2279,9 +2292,9 @@ pub(crate) struct Takes {
     /// The most readers [`Self::readers_inside`] ever counted at once.
     #[cfg(all(feature = "threads", not(wz_round)))]
     pub(crate) readers_most: core::sync::atomic::AtomicUsize,
-    /// The reads that found the reader's seat taken and read nothing (`direct`): where reads run
-    /// beside each other such a read waits behind the reader instead (`behind_reads`).
-    #[cfg(all(feature = "threads", not(feature = "concurrent-reads"), not(wz_round)))]
+    /// The reads that found the reader's seat taken for their whole bound and read nothing
+    /// (`direct`): where reads lead and follow each other, a follower whose bound ended first.
+    #[cfg(all(feature = "threads", not(wz_round)))]
     pub(crate) seat_refusals: core::sync::atomic::AtomicUsize,
     /// The waits of a quiet pass that found an entry ready.
     #[cfg(all(
@@ -2718,102 +2731,6 @@ impl Takes {
     }
 }
 
-/// Where a read that found the reader's seat taken waits behind the reader in it, as a follower,
-/// where reads run beside each other (`concurrent-reads`): for each pass the reader ends, which
-/// served what the follower asked, or for the reader to stand up. Woken, the follower returns, its
-/// read made by the reader's pass. So no read gathers a second copy of the waits, and a read
-/// behind the read task does not sleep out its bound while what arrives meanwhile waits for it.
-/// Where reads do not run beside each other a read that finds the seat taken reads nothing.
-#[cfg(feature = "concurrent-reads")]
-struct HandBack {
-    /// The reads waiting here now: a hand-back with none takes no lock.
-    behind: core::sync::atomic::AtomicUsize,
-    /// How many times a pass's end was handed to the reads waiting here, under the lock their
-    /// waits are made with, so that a hand-back before a wait begins ends it at once.
-    handed: Mutex<u64>,
-    back: os::Condvar,
-    /// The longest a read waits here: the session's bound of a read's wait
-    /// (`CoopConfig::idle_wait_ms`), which a read of no bound of its own waits for.
-    bound_ms: u32,
-}
-
-#[cfg(feature = "concurrent-reads")]
-impl HandBack {
-    /// A hand-back no read waits at, a read waiting at most `bound_ms` milliseconds, made in
-    /// `at` with its lock and condition variable made where they stay: a kernel's objects are not
-    /// moved once made, so neither is built by value.
-    ///
-    /// # Safety
-    /// `at` is valid for writes of a `Self` and aligned for it, and what it held is overwritten
-    /// without being dropped. The hand-back is not moved from `at` until it is dropped there.
-    unsafe fn init_at(at: NonNull<Self>, bound_ms: u32) {
-        let at = at.as_ptr();
-        // SAFETY: `at` is valid for writes of a `Self` that stays there (the caller's contract),
-        // so each field is too, and each is written once.
-        unsafe {
-            addr_of_mut!((*at).behind).write(core::sync::atomic::AtomicUsize::new(0));
-            os::mutex_in(
-                NonNull::new_unchecked(addr_of_mut!((*at).handed)),
-                |handed| handed.write(0),
-            );
-            os::condvar_in(NonNull::new_unchecked(addr_of_mut!((*at).back)));
-            addr_of_mut!((*at).bound_ms).write(bound_ms);
-        }
-    }
-
-    /// Count in a read that may wait here, before it tries the seat: the count of hand-backs it
-    /// waits to see move. Counted in first, a read the seat refuses misses no pass that ended
-    /// after its try.
-    fn enter(&self) -> u64 {
-        self.behind.fetch_add(1, Ordering::SeqCst);
-        *lock(&self.handed)
-    }
-
-    /// Count out a read that took the seat after it counted itself in (`Self::enter`).
-    fn leave(&self) {
-        self.behind.fetch_sub(1, Ordering::SeqCst);
-    }
-
-    /// Wait, with nothing of the session held, for a hand-back after `seen`, for at most `ms`
-    /// milliseconds and the hand-back's bound. Whether a hand-back ended it, rather than its
-    /// bound. Out of line: a read waits behind another only where two read at once.
-    #[inline(never)]
-    fn wait(&self, seen: u64, ms: u32) -> bool {
-        let handed = lock(&self.handed);
-        let handed = if *handed == seen {
-            self.back
-                .wait_timeout_ms(handed, u64::from(ms.min(self.bound_ms)))
-                .0
-        } else {
-            handed
-        };
-        let woken = *handed != seen;
-        drop(handed);
-        self.behind.fetch_sub(1, Ordering::SeqCst);
-        woken
-    }
-
-    /// The reader in the seat ended a pass, or stood up: wake every read waiting behind it. A read
-    /// counted in as a pass ends is woken by the end of the next.
-    #[inline(always)]
-    fn handed_back(&self) {
-        if self.behind.load(Ordering::SeqCst) != 0 {
-            self.wake_behind();
-        }
-    }
-
-    /// Wake every read counted in behind (`Self::handed_back`): out of line, as a read waits
-    /// behind another only where two read at once.
-    #[cold]
-    #[inline(never)]
-    fn wake_behind(&self) {
-        let mut handed = lock(&self.handed);
-        *handed = handed.wrapping_add(1);
-        drop(handed);
-        self.back.notify_all();
-    }
-}
-
 /// The session state no other thread may touch while one does; see the module doc.
 struct Confined<T>(T);
 
@@ -2848,7 +2765,7 @@ const TURN_LOOK_MS: u64 = 10;
 #[cfg(feature = "threads")]
 impl SessionTurns {
     /// Turns no take waits in, made in `at` with its lock and condition variable made where they
-    /// stay, as [`HandBack::init_at`] makes its own.
+    /// stay, as the reader's seat makes its own (`seat::ReaderSeat::init_at`).
     ///
     /// # Safety
     /// `at` is valid for writes of a `Self` and aligned for it, and what it held is overwritten
@@ -4943,8 +4860,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> ReaderBody<L, C> 
     pub(crate) fn run(self) {
         // Where the read steps each face itself, the task sits in the reader's seat for its whole
         // run, once a program's read in it stood up: a read of the program's beside it reads
-        // nothing (`direct`).
-        #[cfg(not(wz_round))]
+        // nothing (`direct`). Where reads lead and follow each other, the task is one of them,
+        // sitting for each pass it leads and stepping what it claimed after it stood up.
+        #[cfg(all(not(wz_round), not(wz_leaders)))]
         let mut seat = loop {
             if self.engine.reader_run.load(Ordering::Acquire) != self.run {
                 return;
@@ -4958,7 +4876,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> ReaderBody<L, C> 
         while self.engine.reader_run.load(Ordering::Acquire) == self.run {
             #[cfg(wz_round)]
             let read = self.engine.read(false);
-            #[cfg(not(wz_round))]
+            #[cfg(wz_leaders)]
+            let read = self.engine.read_on_task();
+            #[cfg(all(not(wz_round), not(wz_leaders)))]
             let read = self.engine.read_on_task(&mut seat);
             if read.is_err() {
                 break;
@@ -9762,13 +9682,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// Bounded at nothing, the wait is a look of no time where a step reads only what a wait found
     /// ready, and none elsewhere. `faces_due_us`: when the faces a read steps itself are next due,
     /// on the session's clock in microseconds, `u64::MAX` for none, as their rows hold it
-    /// (`direct`): the session keeps no copy of it.
+    /// (`direct`): the session keeps no copy of it. A face whose row is `lent` to a step on another
+    /// thread is passed over (`direct`).
     fn idle_wait(
         &mut self,
         room: &mut WaitRoom,
         #[cfg(not(wz_round))] faces_due_us: u64,
+        #[cfg(not(wz_round))] lent: impl RowsLent,
         most_ms: u32,
     ) -> IdleWait {
+        #[cfg(wz_round)]
+        let lent = NoRowsLent;
         let Dues {
             due_ms,
             #[cfg(feature = "group")]
@@ -9795,6 +9719,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             clock_now,
             #[cfg(feature = "group")]
             group_took,
+            lent,
         )
     }
 
@@ -9918,13 +9843,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     }
 
     /// The rest of [`Self::idle_wait`], its bound `most` read off the session's dues, the clock
-    /// as `clock_now` read it if it did.
+    /// as `clock_now` read it if it did, a face whose row is `lent` passed over.
     fn idle_wait_after(
         &mut self,
         room: &mut WaitRoom,
         most: u32,
         mut clock_now: Option<u64>,
         #[cfg(feature = "group")] group_took: bool,
+        lent: impl RowsLent,
     ) -> IdleWait {
         // A group's burst waits for nothing: the move that ends it has each link read again
         // (`LinkSupervisor::links_moved`).
@@ -9977,7 +9903,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         let groups = core::iter::empty();
         self.engine.transport.idle_wait(
             room,
-            &self.session.faces,
+            WaitedFaces::beside(&self.session.faces, lent),
             groups,
             most,
             &mut now_us,
@@ -9988,11 +9914,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// Whether a link of the session holds input it has already taken from its stack, or a group
     /// took a datagram its next step reads: what makes a read's wait none ([`Self::idle_wait`]).
     fn holds_input(&self) -> bool {
+        self.holds_input_beside(NoRowsLent)
+    }
+
+    /// [`Self::holds_input`], a face whose row is `lent` to a step on another thread passed over:
+    /// what makes the wait of a read that leads others none (`direct`).
+    fn holds_input_beside(&self, lent: impl RowsLent) -> bool {
         #[cfg(feature = "group")]
         if TransportState::<L, C>::group_took_input(self.engine.groups.joins()) {
             return true;
         }
-        self.engine.transport.holds_input(&self.session.faces)
+        self.engine
+            .transport
+            .holds_input(WaitedFaces::beside(&self.session.faces, lent))
     }
 
     /// Let go of every group the session joined, then of its face, its place free from then
@@ -11798,6 +11732,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             .unwrap_or(usize::MAX);
         #[cfg(feature = "threads")]
         let reader_wake = core.engine.wake.as_ref().map(|wake| wake.waker.clone());
+        #[cfg(all(wz_leaders, not(any(feature = "listen", feature = "group"))))]
+        let lead_clock = core.engine.clock.clone();
         #[cfg(wz_round)]
         let reader_own = room;
         #[cfg(not(wz_round))]
@@ -11888,11 +11824,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             );
             #[cfg(feature = "threads")]
             addr_of_mut!((*at).reader_wake).write(reader_wake);
-            #[cfg(feature = "concurrent-reads")]
-            HandBack::init_at(
-                NonNull::new_unchecked(addr_of_mut!((*at).hand_back)),
-                idle_wait_ms,
-            );
+            #[cfg(wz_leaders)]
+            addr_of_mut!((*at).returned).write(leader_seat::ReturnedRows::new());
+            #[cfg(all(wz_leaders, not(any(feature = "listen", feature = "group"))))]
+            addr_of_mut!((*at).lead_clock).write(lead_clock);
             #[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
             addr_of_mut!((*at).handed_limits).write(handed_limits);
             #[cfg(feature = "transport-stats")]
@@ -11995,8 +11930,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     plans: _,
                 #[cfg(feature = "threads")]
                     reader_wake: _,
-                #[cfg(feature = "concurrent-reads")]
-                    hand_back: _,
+                #[cfg(wz_leaders)]
+                    returned: _,
+                #[cfg(all(wz_leaders, not(any(feature = "listen", feature = "group"))))]
+                    lead_clock: _,
                 #[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
                     handed_limits: _,
                 #[cfg(feature = "transport-stats")]
@@ -17052,7 +16989,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         #[cfg(not(feature = "group"))]
         let group_going_on = false;
         let going_on = was_idle
-            && (group_going_on || core.engine.transport.links.holds_input(&core.session.faces));
+            && (group_going_on
+                || core
+                    .engine
+                    .transport
+                    .links
+                    .holds_input(WaitedFaces::every(&core.session.faces)));
         // The one reading of a step whose tasks run first, which every bound after them shares.
         let read_us = (!going_on).then(|| core.now_us());
         // A subscriber's machine walked as the tasks dispatch is walked at the step's reading; one
@@ -17076,7 +17018,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // input goes on so up to `GROUP_READS_PER_MOVE` datagrams in a row, and the step that finds
         // none, or the one past that bound, moves the links.
         if was_idle && !self.samples.is_idle() {
-            if core.engine.transport.links.holds_input(&core.session.faces) {
+            if core
+                .engine
+                .transport
+                .links
+                .holds_input(WaitedFaces::every(&core.session.faces))
+            {
                 return Stepped::Read;
             }
             #[cfg(feature = "group")]
@@ -19078,41 +19025,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     }
 
     /// Sit in the reader's seat for a read of at most `most_ms` milliseconds
-    /// (`SessionDrive::read`). Where reads do not run beside each other, a seat another reader
-    /// sits in is waited for as the seat waits for it (`seat::ReaderSeat::sit`), and a read that
-    /// does not sit reads nothing. Where they do (`concurrent-reads`), a read that finds the seat
-    /// taken waits behind the reader in it for that reader's next pass to end (`HandBack`), which
-    /// served what the read asked, and reads nothing itself. `None` where the read does not sit.
+    /// (`SessionDrive::read`): a seat another reader sits in is waited for as the seat waits for it
+    /// (`seat::ReaderSeat::sit`), and a read that does not sit reads nothing. Where reads lead and
+    /// follow each other (`concurrent-reads`, `leader_seat`), the read waiting there is a follower,
+    /// which leads once the reader in the seat stands up. `None` where the read does not sit.
     #[inline(always)]
     fn sit_to_read(&self, most_ms: u32) -> Option<seat::Seated<'_, ReaderOwn>> {
-        #[cfg(feature = "concurrent-reads")]
-        {
-            // Counted in before the try, so a pass that ends after it is not missed.
-            let seen = self.hand_back.enter();
-            if let Some(seat) = self.seat.sit(0) {
-                self.hand_back.leave();
-                return Some(seat);
-            }
-            #[cfg(all(test, not(wz_round)))]
-            self.takes.behind_reads.fetch_add(1, Ordering::Relaxed);
-            let woken = self.hand_back.wait(seen, most_ms);
-            #[cfg(all(test, not(wz_round)))]
-            if woken {
-                self.takes.behind_woken.fetch_add(1, Ordering::Relaxed);
-            }
-            #[cfg(not(all(test, not(wz_round))))]
-            let _ = woken;
-            None
+        let seat = self.seat.sit(most_ms);
+        #[cfg(all(test, feature = "threads", not(wz_round)))]
+        if seat.is_none() {
+            self.takes.seat_refusals.fetch_add(1, Ordering::Relaxed);
         }
-        #[cfg(not(feature = "concurrent-reads"))]
-        {
-            let seat = self.seat.sit(most_ms);
-            #[cfg(all(test, feature = "threads", not(wz_round)))]
-            if seat.is_none() {
-                self.takes.seat_refusals.fetch_add(1, Ordering::Relaxed);
-            }
-            seat
-        }
+        seat
     }
 
     /// Whether the session holds input its next read takes at once, with no wait: input the last
@@ -19145,8 +19069,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// it hands out what the step delivered: a callback may step its session again here, under the
     /// session's lock as every step is. A read that finds the seat taken reads nothing: the reader
     /// in it waits on the links and steps what they bring.
-    /// Where reads run beside each other (`concurrent-reads`) a read that finds the seat taken
-    /// waits behind the reader in it for its step to end (`HandBack`), and reads nothing itself.
     #[cfg(wz_round)]
     fn read_within(&self, most_ms: u32) -> Result<(), SessionClosed> {
         let Some(mut seat) = self.sit_to_read(most_ms) else {
@@ -19179,9 +19101,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let (mut stepped, mut jobs_due_ms) = self.step_after(&wait);
         seat.put_back(wait);
         drop(seat);
-        // The reads waiting behind this one were served by its step.
-        #[cfg(feature = "concurrent-reads")]
-        self.hand_back.handed_back();
         let mut handed = self.deliver();
         // A step that read part of what a link took from its stack moved nothing (`Stepped::Read`):
         // the read goes on with the rest, each part read once the callbacks of the one before
@@ -19590,110 +19509,6 @@ mod leg_deadline_tests {
             leg_deadline_ms(u64::MAX, u32::MAX),
             18_446_744_073_709_552 + 4_294_967_295
         );
-    }
-}
-
-#[cfg(all(test, feature = "std", feature = "concurrent-reads"))]
-mod hand_back_tests {
-    use super::{lock, HandBack};
-    use core::ptr::NonNull;
-    use std::sync::Arc;
-    use std::time::{Duration, Instant};
-
-    /// A hand-back made where it stays, as the engine makes its own, a read waiting at it at most
-    /// `bound_ms`.
-    fn made(bound_ms: u32) -> Arc<HandBack> {
-        let mut place = Arc::<HandBack>::new_uninit();
-        let at =
-            NonNull::from(Arc::get_mut(&mut place).expect("the one holder")).cast::<HandBack>();
-        // SAFETY: `at` is the place the Arc holds, aligned for a `HandBack` and holding none,
-        // which the Arc does not move; every field is written before it is read as made.
-        unsafe {
-            HandBack::init_at(at, bound_ms);
-            place.assume_init()
-        }
-    }
-
-    /// A read waiting behind the reader wakes when the reader's pass ends, well before its bound,
-    /// and is counted out after. Turned red by a hand-back that wakes no one, which leaves a read
-    /// asleep for its whole bound behind the read task.
-    #[test]
-    fn a_read_waiting_behind_the_reader_wakes_when_its_pass_ends() {
-        let back = made(60_000);
-        let seen = back.enter();
-        let handing = {
-            let back = back.clone();
-            std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(100));
-                back.handed_back();
-            })
-        };
-        let started = Instant::now();
-        let woken = back.wait(seen, 5_000);
-        let took = started.elapsed();
-        handing.join().expect("the thread that ends the pass");
-        assert!(woken, "the pass's end woke the read");
-        assert!(
-            took < Duration::from_millis(2_500),
-            "the read slept out its bound ({took:?})"
-        );
-        assert_eq!(back.behind.load(core::sync::atomic::Ordering::SeqCst), 0);
-    }
-
-    /// A hand-back made after a read counted itself in and before its wait began ends that wait
-    /// at once. Turned red by a wait that looks for a notification alone, which this one missed.
-    #[test]
-    fn a_hand_back_before_the_wait_begins_ends_it_at_once() {
-        let back = made(60_000);
-        let seen = back.enter();
-        back.handed_back();
-        let started = Instant::now();
-        assert!(
-            back.wait(seen, 5_000),
-            "woken by the hand-back it counted in before"
-        );
-        assert!(started.elapsed() < Duration::from_millis(2_500));
-    }
-
-    /// A hand-back with no read waiting takes no lock and moves no count. Turned red by one
-    /// that counts a hand-back no read waits for.
-    #[test]
-    fn a_hand_back_with_no_read_waiting_counts_nothing() {
-        let back = made(60_000);
-        back.handed_back();
-        assert_eq!(*lock(&back.handed), 0);
-    }
-
-    /// A read counted in that took the seat after all is counted out, and a pass's end after it
-    /// wakes no one. Turned red by a leave that leaves the count standing, which has every pass's
-    /// end take the lock for a read that is not there.
-    #[test]
-    fn a_read_that_took_the_seat_is_counted_out() {
-        let back = made(60_000);
-        let _seen = back.enter();
-        back.leave();
-        assert_eq!(back.behind.load(core::sync::atomic::Ordering::SeqCst), 0);
-        back.handed_back();
-        assert_eq!(*lock(&back.handed), 0, "no read waited: nothing was handed");
-    }
-
-    /// A read of no bound of its own waits for the hand-back's bound, the session's, and no
-    /// longer, when no pass ends. Turned red by a wait that outlives the session's bound.
-    #[test]
-    fn a_read_behind_waits_no_longer_than_the_bound() {
-        let back = made(50);
-        let seen = back.enter();
-        let started = Instant::now();
-        assert!(
-            !back.wait(seen, u32::MAX),
-            "no pass ended: the bound ended the wait"
-        );
-        assert!(
-            started.elapsed() < Duration::from_secs(5),
-            "the wait kept the bound ({:?})",
-            started.elapsed()
-        );
-        assert_eq!(back.behind.load(core::sync::atomic::Ordering::SeqCst), 0);
     }
 }
 

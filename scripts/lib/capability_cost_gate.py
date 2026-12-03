@@ -441,12 +441,12 @@ LINK_INTEREST_ANSWER = r"wz_capi_coop::engine::Core\b.*::settle_links\b"
 # `#[inline(never)]`. Off, as in the zenoh-pico preset, a group's member is answered what is declared
 # now and nothing of its Interest is kept, so none of it is linked.
 KEPT_INTEREST_RECONCILE = r"wz_capi_coop::engine::registry::reconcile_face\b"
-# The cooperative engine's wait of one read behind another (`concurrent-reads`,
-# docs/design/receive-one-reader.md C1): a read that finds another read holding the session's buffer
-# of waits sleeps until that read hands it back, and the hand-back wakes it, each out of line by
-# `#[inline(never)]`. Off, as in the zenoh-pico preset, the session has one reader and a read beside
-# it reads nothing at once, so none of it is linked.
-CONCURRENT_READS = r"wz_capi_coop::engine::HandBack::(wait|wake_behind)\b"
+# The cooperative engine's reads that lead and follow each other (`concurrent-reads`,
+# docs/design/receive-one-reader.md C1, Leader/Followers): the read that leads a pass in the reader's
+# seat and claims the faces it owes a turn, and the turns of those faces once it stood up, each out
+# of line by `#[inline(never)]`. Off, as in the zenoh-pico preset, the session has one reader and a
+# read beside it reads nothing, so none of it is linked.
+CONCURRENT_READS = r"wz_capi_coop::engine::direct::.*::(lead_read|step_lent)\b"
 # Forbidden patterns whose control build (one that must link the pattern) is not yet a case, each
 # with why: the selftest holds every other forbidden pattern to a case that requires it, or to the
 # case it was removed from (`REMOVED`). A pattern leaves this table in the commit that adds its
@@ -470,6 +470,11 @@ HELD_OPERATION = r"HeldOperation|UnderHeldFaces"
 # its place inline. No build links either, so none can be required.
 LINK_TURN = r"wz_capi_coop::.*::link_turn\b"
 ONE_FACE = r"wz_runtime_coop::faces::OneFace\b"
+# The wait of one read behind another that `concurrent-reads` linked before the reads led and
+# followed each other (docs/design/receive-one-reader.md 8.4): a read that found the seat taken slept
+# until the reader in it ended a pass, served by that pass. The follower now waits for the seat and
+# leads, so no build links it, and none can be required.
+HAND_BACK = r"wz_capi_coop::engine::HandBack\b"
 
 
 @dataclass(frozen=True)
@@ -488,6 +493,7 @@ class Removed:
 REMOVED: Mapping[str, Removed] = types.MappingProxyType({
     LINK_TURN: Removed("pico-client-coop-nostd", r"\bfn\s+link_turn\b"),
     ONE_FACE: Removed("pico-client-coop-nostd", r"\bstruct\s+OneFace\b"),
+    HAND_BACK: Removed("pico-default", r"\bstruct\s+HandBack\b"),
     HELD_OPERATION: Removed("pico-peer-coop", r"\b(?:struct|enum|trait|type|union)\s+"
                                               r"(?:HeldOperation|UnderHeldFaces)\b"),
 })
@@ -1337,7 +1343,7 @@ CASES: tuple[Case, ...] = (
          # Nor `config-limits`, one of wz's doors: the twin holds the limits key unread, as
          # zenoh-pico's config holds a key it does not know, and opens each table at the bound.
          # Nor `concurrent-reads`: the session has one reader, as zenoh-pico's one read task a
-         # session, so no wait of one read behind another is linked.
+         # session, so no read that leads others is linked.
          forbid=(SINGLE_THREADED, ACCEPT, RESPONDER, SCOUTING, GOSSIP, TOKIO_ENGINE, KECCAK,
                  STD_RUNTIME, COOKIE_MAC, LINK_INTEREST_ANSWER, KEPT_INTEREST_RECONCILE, CONFIG_LIMITS,
                  CONCURRENT_READS, *COOP_REMOVED),
@@ -1437,8 +1443,8 @@ CASES: tuple[Case, ...] = (
                  *COOP_REMOVED),
          # The crate's defaults state a session's limits through the key (`config-limits`) and
          # read from several threads at once (`concurrent-reads`): the controls that hold every
-         # other case's absence of the key's reader and of a read's wait behind another to a symbol
-         # that exists.
+         # other case's absence of the key's reader and of the reads that lead and follow each
+         # other to a symbol that exists.
          require=(UDP, THREADED, CONNECTIVITY, COOP_ENGINE, COOP_SCOUT, COOP_LISTEN, CONFIG_LIMITS,
                   CONCURRENT_READS),
          profile="capi-nostd", cargo_configs=(NOSTD_CONFIG,),
@@ -4026,8 +4032,11 @@ def cmd_selftest() -> int:
                (CONFIG_VERDICT, "wz_capi_c_config_validate_topology_rows"),
                (CONFIG_VERDICT, "wz_capi_c_config_device_requires"),
                (CONFIG_LIMITS, "wz_capi_pico::config_limits::state_over"),
-               (CONCURRENT_READS, "wz_capi_coop::engine::HandBack::wake_behind"),
-               (CONCURRENT_READS, "wz_capi_coop::engine::HandBack::wait"),
+               (CONCURRENT_READS, "wz_capi_coop::engine::direct::<impl wz_capi_coop::engine::"
+                                  "CoopEngine<L,C>>::lead_read"),
+               (CONCURRENT_READS, "wz_capi_coop::engine::direct::<impl wz_capi_coop::engine::"
+                                  "CoopEngine<L,C>>::step_lent"),
+               (HAND_BACK, "wz_capi_coop::engine::HandBack::wake_behind"),
                (POOL_COUNTS, "wz_capi_pico::process_pool::Pools::counted"),
                (LOG_FACADE, "<log::__private_api::GlobalLogger as log::Log>::log"),
                (LOG_FACADE, "log::__private_api::log_impl"),
@@ -4047,11 +4056,12 @@ def cmd_selftest() -> int:
                (ONE_FACE, "<wz_runtime_coop::faces::FaceRows<wz_runtime_coop::faces::OneRow<F,D>> "
                           "as wz_runtime_coop::faces::FacePlaces<F>>::get"),
                (HELD_OPERATION, "wz_capi_coop::engine::direct::FacesHeld::parts"))))
-    expect("the one reader's claim and the session's turns are not a read's wait behind another",
+    expect("the one reader's read and the session's turns are not the reads that lead others",
            not any(re.search(CONCURRENT_READS, s) for s in (
-               "wz_capi_coop::engine::ReadClaim::take_for_run",
+               "wz_capi_coop::engine::direct::<impl wz_capi_coop::engine::CoopEngine<L,C>>::"
+               "read_direct",
                "wz_capi_coop::engine::SessionTurns::wait",
-               "wz_capi_coop::engine::HandBack::waiting")))
+               "wz_capi_coop::engine::HandBack::wait")))
     expect("a module whose name ends in log is not the log facade",
            not any(re.search(LOG_FACADE, s) for s in (
                "wz_capi_pico::event_log::zext_event_emit",

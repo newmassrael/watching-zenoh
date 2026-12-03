@@ -2081,13 +2081,12 @@ fn the_dial_roles_row_lies_where_the_faces_table_does() {
     });
 }
 
-/// Whether the session's one reader keeps its wait set across reads (`direct::KeptWaits`): a build
-/// with threads that takes faces, its reads not run beside each other.
+/// Whether the session's reader keeps its wait set across reads (`direct::KeptWaits`): a build
+/// with threads that takes faces.
 #[cfg(not(wz_round))]
 const KEPT_ACROSS_READS: bool = cfg!(all(
     feature = "threads",
-    any(feature = "listen", feature = "group"),
-    not(feature = "concurrent-reads")
+    any(feature = "listen", feature = "group")
 ));
 
 /// Whether a read steps a face with no look at its life, which it looks at only where its life's
