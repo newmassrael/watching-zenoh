@@ -28,6 +28,11 @@
  *    control of a put and of a request, the priority, express, the reliability and, in a build
  *    with session-local delivery, the locality), and, with the locality door, its reading of the
  *    default locality, each held to the value zenoh-pico's own header states.
+ * 6. zenoh-pico's session check (Z_FEATURE_SESSION_CHECK): a publisher and a querier that outlive
+ *    their session's z_close answer a put, a delete and a get with _Z_ERR_SESSION_CLOSED rather
+ *    than success into a session that sends nothing, and the refused get still drops its closure.
+ *    The session listens on a loopback port of its own, with no peer; the same put before the
+ *    close is the control, answering Z_OK.
  *
  * Each check calls the doors of one capability, and zext.h declares a door only in a build that
  * has its capability, so a check runs only where the build has it: one the build leaves out is
@@ -202,6 +207,78 @@ static void check_defaults(void) {
 #endif
 }
 
+#if Z_FEATURE_SESSION_CHECK == 1 && Z_FEATURE_PUBLICATION == 1 && Z_FEATURE_QUERY == 1
+static void on_reply(z_loaned_reply_t *reply, void *context) {
+    (void)reply;
+    (void)context;
+}
+
+static void on_reply_drop(void *context) { (*(int *)context)++; }
+
+static void check_session_check(void) {
+    z_owned_session_t session;
+    z_result_t opened = -1;
+    char locator[64];
+    /* A port from the library's random source, drawn again while one is taken: a fixed number
+     * would collide with another run on the same host. */
+    for (int attempt = 0; attempt < 10 && opened != Z_OK; attempt++) {
+        snprintf(locator, sizeof locator, "tcp/127.0.0.1:%u", 20000u + (unsigned)(z_random_u32() % 20000u));
+        z_owned_config_t config;
+        z_config_default(&config);
+        zp_config_insert(z_config_loan_mut(&config), Z_CONFIG_LISTEN_KEY, locator);
+        opened = z_open(&session, z_config_move(&config), NULL);
+    }
+    CHECK(opened == Z_OK, "a session listening on %s did not open (rc %d)", locator, (int)opened);
+    if (opened != Z_OK) return;
+
+    z_view_keyexpr_t ke;
+    z_view_keyexpr_from_str(&ke, "package/check/session");
+    z_owned_publisher_t pub;
+    z_result_t pub_rc = z_declare_publisher(z_session_loan(&session), &pub, z_view_keyexpr_loan(&ke), NULL);
+    CHECK(pub_rc == Z_OK, "the publisher was not declared (rc %d)", (int)pub_rc);
+    z_owned_querier_t querier;
+    z_result_t querier_rc = z_declare_querier(z_session_loan(&session), &querier, z_view_keyexpr_loan(&ke), NULL);
+    CHECK(querier_rc == Z_OK, "the querier was not declared (rc %d)", (int)querier_rc);
+
+    if (pub_rc == Z_OK) {
+        /* The control: the same put before the close succeeds, or the refusal after it proves
+         * nothing. */
+        z_owned_bytes_t payload;
+        z_bytes_copy_from_str(&payload, "before");
+        z_result_t before = z_publisher_put(z_publisher_loan(&pub), z_bytes_move(&payload), NULL);
+        CHECK(before == Z_OK, "a put on the open session answered %d", (int)before);
+    }
+
+    z_result_t closed = z_close(z_session_loan_mut(&session), NULL);
+    CHECK(closed == Z_OK, "the session did not close (rc %d)", (int)closed);
+
+    if (pub_rc == Z_OK) {
+        z_owned_bytes_t payload;
+        z_bytes_copy_from_str(&payload, "after");
+        z_result_t put = z_publisher_put(z_publisher_loan(&pub), z_bytes_move(&payload), NULL);
+        CHECK(put == _Z_ERR_SESSION_CLOSED, "a put through the closed session's publisher answered %d, zenoh-pico's %d",
+              (int)put, (int)_Z_ERR_SESSION_CLOSED);
+        z_result_t del = z_publisher_delete(z_publisher_loan(&pub), NULL);
+        CHECK(del == _Z_ERR_SESSION_CLOSED,
+              "a delete through the closed session's publisher answered %d, zenoh-pico's %d", (int)del,
+              (int)_Z_ERR_SESSION_CLOSED);
+        z_publisher_drop(z_publisher_move(&pub));
+    }
+    if (querier_rc == Z_OK) {
+        /* Refused, the get still drops its closure, as zenoh-pico's does. */
+        int drops = 0;
+        z_owned_closure_reply_t closure;
+        z_closure_reply(&closure, on_reply, on_reply_drop, &drops);
+        z_result_t get = z_querier_get(z_querier_loan(&querier), NULL, z_closure_reply_move(&closure), NULL);
+        CHECK(get == _Z_ERR_SESSION_CLOSED, "a get through the closed session's querier answered %d, zenoh-pico's %d",
+              (int)get, (int)_Z_ERR_SESSION_CLOSED);
+        CHECK(drops == 1, "the refused get dropped its closure %d time(s)", drops);
+        z_querier_drop(z_querier_move(&querier));
+    }
+    z_session_drop(z_session_move(&session));
+}
+#endif
+
 int main(int argc, char **argv) {
     if (argc != 3) {
         printf("usage: package_check <digest> <catalog>\n");
@@ -271,6 +348,12 @@ int main(int argc, char **argv) {
 #endif
 
     check_defaults();
+
+#if Z_FEATURE_SESSION_CHECK == 1 && Z_FEATURE_PUBLICATION == 1 && Z_FEATURE_QUERY == 1
+    check_session_check();
+#else
+    printf("package-check: the session check: not run, the build has no session check, publication or query\n");
+#endif
 
     printf("package-check: %d check(s), %d failure(s)\n", checks, failures);
     return failures == 0 ? 0 : 1;
