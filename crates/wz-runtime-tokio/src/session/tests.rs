@@ -1234,12 +1234,12 @@ fn query_shm_hands_a_same_session_queryable_the_chunk_and_only_when_it_listens()
             QueryableOptions::default(),
             move |query, _out| {
                 let is_chunk = query
-                    .payload_shared()
+                    .payload_shared
                     .is_some_and(|bytes| bytes.is_shared_memory());
                 seen_cb
                     .lock()
                     .unwrap()
-                    .push((is_chunk, query.payload().unwrap_or_default().to_vec()));
+                    .push((is_chunk, query.payload.unwrap_or_default().to_vec()));
             },
         )
         .expect("query-queryable is ON in this test build");
@@ -6049,7 +6049,7 @@ fn query_with_target_is_silent_noop_when_query_target_feature_disabled() {
 /// So the runtime layer is the LAST hop that knows this feature exists, and
 /// the wire is the consequence: this is the emit-path shape R311y315 closed
 /// for `QueryResponder::send_err`, not the read-surface shape R311y316 ruled
-/// benign for `BorrowedQuery`.
+/// benign for the query's record.
 // R311y326 — `not(query-timeout)`: bare-baseline comparison, valid only when a
 // default query emits no timeout ext (see the sibling silent-noop guard above).
 #[cfg(all(
@@ -8155,7 +8155,7 @@ fn a_queryable_of_a_session_stating_two_pending_replies_sends_all_ten_it_makes()
         .declare_queryable(
             "home/**",
             QueryableOptions::default(),
-            move |_query: &dyn QueryView, out: &mut dyn ReplyOut| {
+            move |_query: &QueryRef<'_>, out: &mut dyn ReplyOut| {
                 let mut told = told_in.lock().unwrap();
                 for index in 0..TEN_REPLIES {
                     told.push(out.send(AnswerParts::put(&nth_reply(index))));
@@ -8201,7 +8201,7 @@ fn a_local_get_of_a_session_stating_two_pending_replies_hears_all_ten() {
         .declare_queryable(
             "home/many",
             QueryableOptions::default(),
-            move |_query: &dyn QueryView, out: &mut dyn ReplyOut| {
+            move |_query: &QueryRef<'_>, out: &mut dyn ReplyOut| {
                 let mut told = told_in.lock().unwrap();
                 for index in 0..TEN_REPLIES {
                     told.push(out.send(AnswerParts::put(&nth_reply(index))));
@@ -10413,7 +10413,7 @@ fn a_shared_row_answers_a_query_on_the_link_it_came_over() {
         .register_queryable_row(
             "home/**",
             QueryableOptions::default(),
-            move |_query: &dyn QueryView, out: &mut dyn ReplyOut| {
+            move |_query: &QueryRef<'_>, out: &mut dyn ReplyOut| {
                 if TokioQueryHolder::arrived().is_some() {
                     seen.fetch_add(1, Ordering::SeqCst);
                 }
@@ -12364,16 +12364,16 @@ fn loopback_query_surfaces_body_metadata_to_queryable() {
         .declare_queryable(
             "home/temp",
             QueryableOptions::default(),
-            move |query: &dyn QueryView, responder: &mut dyn ReplyOut| {
+            move |query: &QueryRef<'_>, responder: &mut dyn ReplyOut| {
                 let si = query
-                    .source_info()
+                    .source_info
                     .map(|s| (s.zid_prefix().to_vec(), s.eid, s.sn));
                 *cap.lock().unwrap() = Some((
-                    query.parameters().map(<[u8]>::to_vec),
-                    query.attachment().map(<[u8]>::to_vec),
+                    query.parameters.map(<[u8]>::to_vec),
+                    query.attachment.map(<[u8]>::to_vec),
                     si,
-                    query.payload().map(<[u8]>::to_vec),
-                    query.encoding().map(|e| e.packed_id),
+                    query.payload.map(<[u8]>::to_vec),
+                    query.encoding.map(|(packed_id, _)| packed_id),
                 ));
                 let _ = responder.send(AnswerParts::put(b"ok"));
             },
@@ -17090,10 +17090,10 @@ fn queryable_handler_runs_deferred_replies_then_final_on_wire() {
         .declare_queryable(
             "home/**",
             QueryableOptions::default(),
-            move |query: &dyn QueryView, out: &mut dyn ReplyOut| {
+            move |query: &QueryRef<'_>, out: &mut dyn ReplyOut| {
                 fired_cb.fetch_add(1, Ordering::SeqCst);
-                assert_eq!(query.keyexpr(), "home/temp");
-                assert!(!query.is_local(), "wire-shaped dispatch");
+                assert_eq!(query.keyexpr, "home/temp");
+                assert!(!query.is_local, "wire-shaped dispatch");
                 // Re-enter an observer-locking session API from inside
                 // the handler (deadlocked pre-R311li). R311ou — SessionLocal so
                 // this re-entrancy probe locks the observer (the point) WITHOUT
@@ -17155,7 +17155,7 @@ fn unmatched_wire_query_still_sends_final() {
         .declare_queryable(
             "home/**",
             QueryableOptions::default(),
-            |_query: &dyn QueryView, _out: &mut dyn ReplyOut| {
+            |_query: &QueryRef<'_>, _out: &mut dyn ReplyOut| {
                 // never fires: the query below matches no registered pattern
             },
         )
@@ -17191,7 +17191,7 @@ fn queryable_matched_but_silent_handler_still_sends_final() {
         .declare_queryable(
             "home/**",
             QueryableOptions::default(),
-            |_query: &dyn QueryView, _out: &mut dyn ReplyOut| {
+            |_query: &QueryRef<'_>, _out: &mut dyn ReplyOut| {
                 // deliberately no reply
             },
         )
@@ -17227,8 +17227,8 @@ fn local_query_against_deferred_queryable_delivers_before_return() {
         .declare_queryable(
             "home/**",
             QueryableOptions::default(),
-            |query: &dyn QueryView, out: &mut dyn ReplyOut| {
-                assert!(query.is_local(), "loopback-shaped dispatch");
+            |query: &QueryRef<'_>, out: &mut dyn ReplyOut| {
+                assert!(query.is_local, "loopback-shaped dispatch");
                 let _ = out.send(AnswerParts::put(b"21.0"));
             },
         )
@@ -17273,7 +17273,7 @@ fn queryable_staged_before_undeclare_suppressed_but_final_still_sent() {
         .declare_queryable(
             "home/**",
             QueryableOptions::default(),
-            move |_query: &dyn QueryView, _out: &mut dyn ReplyOut| {
+            move |_query: &QueryRef<'_>, _out: &mut dyn ReplyOut| {
                 fired_cb.fetch_add(1, Ordering::SeqCst);
             },
         )

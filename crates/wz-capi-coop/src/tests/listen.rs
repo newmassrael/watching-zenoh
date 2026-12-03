@@ -23,7 +23,7 @@ use wz_runtime_coop::ClockSource;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::qos::CongestionControl;
-use wz_session_core::query_sink::{QueryView, ReplyOut};
+use wz_session_core::query_sink::{QueryRef, ReplyOut};
 use wz_session_core::reply_sink::ReplyView;
 use wz_session_core::session_init_params::SessionZid;
 use wz_session_core::sink::SampleView;
@@ -73,7 +73,10 @@ pub(super) fn world_listener_under(
 
 /// [`world_listening`] under the policies that deliver the session's own get to its own
 /// queryables (`super::delivering_locally`).
-#[cfg(feature = "local-queryable")]
+#[cfg(all(
+    feature = "local-queryable",
+    any(feature = "get-to-peer", all(feature = "link-peer", not(wz_round)))
+))]
 pub(super) fn world_listening_delivering(
     sim: &Sim,
     tune: impl FnOnce(&mut CoopConfig),
@@ -314,7 +317,7 @@ fn a_listener_hears_and_asks_every_client_it_has_taken() {
                     complete: false,
                     allowed_origin: Locality::Any,
                     sink: QueryableSink::shared(
-                        move |_query: &dyn QueryView,
+                        move |_query: &QueryRef<'_>,
                               out: &mut dyn ReplyOut,
                               _holder: &dyn QueryHolder| {
                             out.send(wz_session_core::query_sink::AnswerParts::keyed(key, text))
@@ -1590,7 +1593,7 @@ fn beside_a_keeping_client(
                 complete: false,
                 allowed_origin: Locality::Any,
                 sink: QueryableSink::shared(
-                    |query: &dyn QueryView, _out: &mut dyn ReplyOut, holder: &dyn QueryHolder| {
+                    |query: &QueryRef<'_>, _out: &mut dyn ReplyOut, holder: &dyn QueryHolder| {
                         let _kept = holder.keep_query(query).expect("room to keep the query");
                     },
                 ),

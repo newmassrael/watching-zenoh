@@ -102,7 +102,7 @@ use wz_runtime_core::TimeSource;
 use wz_session_core::link::SessionRuntime;
 use wz_session_core::locality::Locality;
 use wz_session_core::query_mode::ConsolidationMode;
-use wz_session_core::query_sink::{QueryView, ReplyOut};
+use wz_session_core::query_sink::{QueryRef, ReplyOut};
 use wz_session_core::reply_sink::ReplyView;
 use wz_session_core::sample::EncodingHint;
 use wz_storage::storage_aligner::wire::{
@@ -229,11 +229,11 @@ fn answer_alignment_into<B: StorageBackend>(
     state: &Arc<Mutex<StorageState<B>>>,
     config: &ReplicationConfig,
     local_zid: &[u8],
-    view: &dyn QueryView,
+    view: &QueryRef<'_>,
     out: &mut dyn ReplyOut,
     now: u64,
 ) {
-    let query_bytes = match view.attachment() {
+    let query_bytes = match view.attachment {
         Some(bytes) => bytes,
         // zenoh skips a query with an empty attachment
         // (`plugins/zenoh-plugin-storage-manager/src/replication/core.rs`
@@ -263,7 +263,7 @@ fn answer_alignment_into<B: StorageBackend>(
             // A Put Retrieval: the stored value rides the payload (+ encoding),
             // the AlignmentReply rides the attachment.
             Some(value) => out.send(AnswerParts::keyed_attached(
-                view.keyexpr(),
+                view.keyexpr,
                 &value.payload,
                 value.encoding.as_ref().map(Into::into),
                 &attachment,
@@ -272,7 +272,7 @@ fn answer_alignment_into<B: StorageBackend>(
             // EventsMetadata / a Delete Retrieval): an empty-payload Put
             // carrying only the AlignmentReply attachment.
             None => out.send(AnswerParts::keyed_attached(
-                view.keyexpr(),
+                view.keyexpr,
                 &[],
                 None,
                 &attachment,
@@ -328,7 +328,7 @@ where
         let queryable = session.declare_queryable(
             keyexpr,
             QueryableOptions::default().with_allowed_origin(Locality::Remote),
-            move |view: &dyn QueryView, out: &mut dyn ReplyOut| {
+            move |view: &QueryRef<'_>, out: &mut dyn ReplyOut| {
                 // `now` is read at answer time for the Hot-era upper bound a
                 // `Diff` answer needs; the pure core is tested with a fixed one.
                 answer_alignment_into(&state, &config, &local_zid, view, out, wall_clock_ntp64());
@@ -666,7 +666,6 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wz_session_core::query_sink::BorrowedQuery;
     use wz_session_core::reply_sink::{BorrowedReply, ReplyKind};
     use wz_session_core::sample::TimestampHint;
     use wz_storage::storage_backend::MemoryStorage;
@@ -718,17 +717,10 @@ mod tests {
         }
     }
 
-    fn query_view<'a>(keyexpr: &'a str, attachment: Option<&'a [u8]>) -> BorrowedQuery<'a> {
-        BorrowedQuery {
-            keyexpr,
-            parameters: None,
+    fn query_view<'a>(keyexpr: &'a str, attachment: Option<&'a [u8]>) -> QueryRef<'a> {
+        QueryRef {
             attachment,
-            source_info: None,
-            payload: None,
-            encoding: None,
-            rid: 1,
-            is_local: false,
-            qos: wz_session_core::sample::QosLevel::DEFAULT,
+            ..QueryRef::new(1, keyexpr, wz_session_core::sample::QosLevel::DEFAULT)
         }
     }
 

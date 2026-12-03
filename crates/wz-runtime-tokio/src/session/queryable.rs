@@ -89,7 +89,7 @@ impl NodeStamp {
     /// silently left off would read as a reply nobody stamped.
     pub fn reply_at(
         &self,
-        query: &dyn QueryView,
+        query: &QueryRef<'_>,
         out: &mut dyn ReplyOut,
         time: u64,
         payload: &[u8],
@@ -101,7 +101,7 @@ impl NodeStamp {
             .expect("a session's zid is at most sixteen bytes");
         Ok(
             out.send(wz_session_core::query_sink::AnswerParts::keyed_stamped(
-                query.keyexpr(),
+                query.keyexpr,
                 payload,
                 None,
                 (&stamp).into(),
@@ -296,7 +296,7 @@ pub(super) fn send_staged_reply<R: SessionRuntime, T: TimeSource>(
 /// convention).
 #[cfg(feature = "query-queryable")]
 pub(super) type BoxedQueryHandler =
-    Box<dyn FnMut(&dyn QueryView, &mut dyn ReplyOut) + Send + 'static>;
+    Box<dyn FnMut(&QueryRef<'_>, &mut dyn ReplyOut) + Send + 'static>;
 
 /// R311li — the per-queryable deferred-fire cell (take-call-restore
 /// with the lossless backlog; see [`wz_session_core::deferred_fire`]).
@@ -309,8 +309,8 @@ pub(super) type QueryHandlerCell<R> =
 
 /// R311li — owned copy of one matched inbound query, staged for the
 /// deferred handler job (a deferred fire outlives the dispatch
-/// borrow). The job rebuilds a [`crate::query_sink::BorrowedQuery`]
-/// over these fields when it runs the handler.
+/// borrow). The job rebuilds the query's record over these fields
+/// when it runs the handler.
 #[cfg(feature = "query-queryable")]
 struct OwnedQueryEvent {
     keyexpr: String,
@@ -329,6 +329,7 @@ struct OwnedQueryEvent {
     encoding: Option<EncodingHint>,
     rid: wz_session_core::wire_id::RequestId,
     is_local: bool,
+    requester: Option<[u8; 16]>,
     // R2594 — the query's QoS, copied out for the same reason as every field
     // above: the deferred job rebuilds the responder after the borrowed view
     // is gone, and every reply it stages inherits this value.
@@ -340,13 +341,12 @@ struct OwnedQueryEvent {
 
 #[cfg(feature = "query-queryable")]
 impl OwnedQueryEvent {
-    /// Keep what `view` holds past its borrow: the parameters and the key
+    /// Keep what `query` holds past its borrow: the parameters and the key
     /// expression are copied (selector text, a few dozen bytes), the value and the
-    /// attachment are taken as the shareable bytes the view holds them in, or copied
+    /// attachment are taken as the shareable bytes the record lends them in, or copied
     /// when it only borrows them.
-    fn from_view(view: &dyn QueryView) -> Self {
+    fn of(query: &QueryRef<'_>) -> Self {
         use wz_session_core::link::RxBytes;
-        let query = wz_session_core::value_records::QueryRef::of(view);
         let hold = |shared: Option<&RxBytes>, borrowed: Option<&[u8]>| match shared {
             Some(shared) => (Some(shared.clone()), true),
             None => (borrowed.map(|bytes| RxBytes::from(bytes.to_vec())), false),
@@ -364,46 +364,34 @@ impl OwnedQueryEvent {
             encoding: query.encoding.map(EncodingHint::of),
             rid: query.rid,
             is_local: query.is_local,
+            requester: query.requester,
             qos: query.qos,
             #[cfg(feature = "pubsub-ts-stack")]
             ts_stack: query.ts_stack.cloned(),
         }
     }
 
-    /// The event as a borrowed query, for the handler to read.
-    fn borrowed(&self) -> crate::query_sink::BorrowedQuery<'_> {
-        crate::query_sink::BorrowedQuery {
-            keyexpr: &self.keyexpr,
+    /// The event as the record the handler reads. The value and the attachment are lent as
+    /// the shareable bytes only when the query lent them so (R3061), as the handler would have
+    /// been told had it been called in the dispatcher's own borrow.
+    fn record(&self) -> QueryRef<'_> {
+        QueryRef {
             parameters: self.parameters.as_deref(),
+            payload: self.payload.as_deref(),
+            encoding: self
+                .encoding
+                .as_ref()
+                .map(|encoding| (encoding.packed_id, encoding.schema.as_deref())),
             attachment: self.attachment.as_deref(),
             source_info: self.source_info.as_ref(),
-            payload: self.payload.as_deref(),
-            encoding: self.encoding.as_ref(),
-            rid: self.rid,
             is_local: self.is_local,
-            qos: self.qos,
+            requester: self.requester,
+            payload_shared: self.payload.as_ref().filter(|_| self.payload_lent),
+            attachment_shared: self.attachment.as_ref().filter(|_| self.attachment_lent),
+            #[cfg(feature = "pubsub-ts-stack")]
+            ts_stack: self.ts_stack.as_ref(),
+            ..QueryRef::new(self.rid, &self.keyexpr, self.qos)
         }
-    }
-
-    /// The event as a query that LENDS the value and the attachment, when the view
-    /// it was taken from held either shareable (R3061): the handler is then told so
-    /// through [`QueryView::payload_shared`] and [`QueryView::attachment_shared`],
-    /// as it would be had it been called in the dispatcher's own borrow. `None` when
-    /// neither was, and the handler is given [`Self::borrowed`] as it always was.
-    fn lent(&self) -> Option<crate::query_sink::SharedQuery<'_>> {
-        #[cfg(feature = "pubsub-ts-stack")]
-        let carries_stack = self.ts_stack.is_some();
-        #[cfg(not(feature = "pubsub-ts-stack"))]
-        let carries_stack = false;
-        (self.payload_lent || self.attachment_lent || carries_stack).then(|| {
-            crate::query_sink::SharedQuery {
-                base: self.borrowed(),
-                value: self.payload.as_ref().filter(|_| self.payload_lent),
-                attachment: self.attachment.as_ref().filter(|_| self.attachment_lent),
-                #[cfg(feature = "pubsub-ts-stack")]
-                ts_stack: self.ts_stack.as_ref(),
-            }
-        })
     }
 }
 
@@ -454,10 +442,10 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
     pub(super) fn deferred_query_sink(
         &self,
         stamps: bool,
-        handler: impl FnMut(&dyn QueryView, &mut dyn ReplyOut) + Send + 'static,
+        handler: impl FnMut(&QueryRef<'_>, &mut dyn ReplyOut) + Send + 'static,
     ) -> (
         QueryHandlerCell<R>,
-        impl FnMut(&dyn QueryView, &mut dyn ReplyOut) + Send + 'static,
+        impl FnMut(&QueryRef<'_>, &mut dyn ReplyOut) + Send + 'static,
     )
     where
         Tp: 'static,
@@ -480,13 +468,13 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
         let reply_bounds = self.reply_bounds;
         // How the session reads which reply keys a query accepts, read as the bound is.
         let reply_keys = self.reply_keys;
-        let sink = move |view: &dyn QueryView, _out: &mut dyn ReplyOut| {
+        let sink = move |view: &QueryRef<'_>, _out: &mut dyn ReplyOut| {
             // The registry-provided responder (`_out`, bound to the
             // observer's pending_replies) is deliberately unused: the
             // deferred handler's replies leave from its job, each as it
             // is made, and the registry's Final trigger keys on the MATCH
             // count (R311li), not on staged replies.
-            let owned = OwnedQueryEvent::from_view(view);
+            let owned = OwnedQueryEvent::of(view);
             let cell = cell_for_sink.clone();
             let observer = observer.clone();
             // A query a face of a node whose faces share the half offers is answered on that face's
@@ -521,13 +509,7 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
                 // other way (unrun, or unwinding) drops it and releases it as a
                 // held query that is let go of is.
                 let job_hold = job_hold;
-                let borrowed = owned.borrowed();
-                // R3061 -- lent as the buffer when the query held it as one.
-                let shared_view = owned.lent();
-                let view: &dyn QueryView = match &shared_view {
-                    Some(shared) => shared,
-                    None => &borrowed,
-                };
+                let view = owned.record();
                 // Each reply leaves as the handler makes it. The job holds no lock of the
                 // session, so nothing has to wait for one to be let go, and a stage here would
                 // bound how many replies one query may have by rows that keep none of them past
@@ -575,9 +557,9 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
                     }
                     match arrived.as_ref().and_then(|face| face.upgrade()) {
                         Some(face) => {
-                            super::arrival::arriving(&face, || handler(view, &mut responder));
+                            super::arrival::arriving(&face, || handler(&view, &mut responder));
                         }
-                        None => super::arrival::apart(|| handler(view, &mut responder)),
+                        None => super::arrival::apart(|| handler(&view, &mut responder)),
                     }
                 }
                 // The Final this job owes is staged behind those replies, and taken by the
@@ -631,7 +613,7 @@ impl TokioQueryHolder {
     /// Keep the query `view` describes past its handler, on this session; see
     /// [`Session::hold_query`].
     #[cfg(feature = "query-queryable")]
-    pub fn hold_query(&self, view: &dyn QueryView) -> TokioHeldQuery {
+    pub fn hold_query(&self, view: &QueryRef<'_>) -> TokioHeldQuery {
         match self {
             Self::Unicast(session) => TokioHeldQuery::Unicast(session.hold_query(view)),
             #[cfg(feature = "transport-multicast")]
@@ -1103,25 +1085,19 @@ impl std::error::Error for QueryableError {}
 #[cfg(all(test, feature = "query-queryable"))]
 mod tests {
     use super::*;
-    use crate::query_sink::{BorrowedQuery, SharedQuery};
     use wz_session_core::link::RxBytes;
 
-    fn borrowed<'a>(value: &'a [u8], attachment: &'a [u8]) -> BorrowedQuery<'a> {
-        BorrowedQuery {
-            keyexpr: "demo/q",
+    fn borrowed<'a>(value: &'a [u8], attachment: &'a [u8]) -> QueryRef<'a> {
+        QueryRef {
             parameters: Some(b"a=1"),
             attachment: Some(attachment),
-            source_info: None,
             payload: Some(value),
-            encoding: None,
-            rid: 3,
-            is_local: false,
-            qos: wz_session_core::sample::QosLevel::DEFAULT,
+            ..QueryRef::new(3, "demo/q", wz_session_core::sample::QosLevel::DEFAULT)
         }
     }
 
-    /// A staged event keeps what a view holds shareable as a second reference to the
-    /// same storage and lends it again at drain time: the bytes are the view's own,
+    /// A staged event keeps what a record lends shareable as a second reference to the
+    /// same storage and lends it again at drain time: the bytes are the record's own,
     /// at the same address, and the handler is told they are lent. The value and
     /// the attachment are different buffers, so one answered in place of the other
     /// cannot pass.
@@ -1129,19 +1105,17 @@ mod tests {
     fn a_staged_query_keeps_the_value_and_the_attachment_the_view_lent() {
         let value = RxBytes::lend(b"the value".to_vec());
         let attachment = RxBytes::lend(b"the attachment".to_vec());
-        let view = SharedQuery {
-            base: borrowed(value.as_slice(), attachment.as_slice()),
-            value: Some(&value),
-            attachment: Some(&attachment),
-            #[cfg(feature = "pubsub-ts-stack")]
-            ts_stack: None,
+        let view = QueryRef {
+            payload_shared: Some(&value),
+            attachment_shared: Some(&attachment),
+            ..borrowed(value.as_slice(), attachment.as_slice())
         };
 
-        let event = OwnedQueryEvent::from_view(&view);
+        let event = OwnedQueryEvent::of(&view);
 
-        let lent = event.lent().expect("both were lent, so the event lends");
-        let kept_value = lent.payload_shared().expect("the value is lent");
-        let kept_attachment = lent.attachment_shared().expect("the attachment is lent");
+        let lent = event.record();
+        let kept_value = lent.payload_shared.expect("the value is lent");
+        let kept_attachment = lent.attachment_shared.expect("the attachment is lent");
         assert_eq!(
             kept_value.as_ptr(),
             value.as_ptr(),
@@ -1152,11 +1126,11 @@ mod tests {
             attachment.as_ptr(),
             "not a copy of the attachment"
         );
-        assert_eq!(lent.payload(), Some(&b"the value"[..]));
-        assert_eq!(lent.attachment(), Some(&b"the attachment"[..]));
+        assert_eq!(lent.payload, Some(&b"the value"[..]));
+        assert_eq!(lent.attachment, Some(&b"the attachment"[..]));
     }
 
-    /// A view that only borrows is copied once, as it always was, and the event
+    /// A record that only borrows is copied once, as it always was, and the event
     /// then lends nothing: it must not claim storage it does not share.
     #[test]
     fn a_staged_query_copies_what_the_view_only_borrows_and_lends_nothing() {
@@ -1164,10 +1138,14 @@ mod tests {
         let attachment = b"the attachment".to_vec();
         let view = borrowed(&value, &attachment);
 
-        let event = OwnedQueryEvent::from_view(&view);
+        let event = OwnedQueryEvent::of(&view);
 
-        assert!(event.lent().is_none(), "nothing was shared to lend");
-        let kept = event.borrowed();
+        let kept = event.record();
+        assert!(kept.payload_shared.is_none(), "nothing was shared to lend");
+        assert!(
+            kept.attachment_shared.is_none(),
+            "nothing was shared to lend"
+        );
         assert_eq!(kept.payload, Some(&value[..]));
         assert_eq!(kept.attachment, Some(&attachment[..]));
         assert_ne!(kept.payload.map(<[u8]>::as_ptr), Some(value.as_ptr()));
@@ -1177,28 +1155,29 @@ mod tests {
         );
     }
 
-    /// A staged query keeps every part a proven view hands, and the encoding as the parts the
-    /// dispatcher read in the frame, even when the view under it holds no hint of it.
+    /// A staged query keeps every part of the record, the encoding as the parts the
+    /// dispatcher read in the frame and the zid the link's key proved among them, and hands
+    /// the same parts back to the handler.
     #[test]
     fn a_staged_query_keeps_every_part_and_the_encoding_read_in_the_frame() {
         let value = b"the value".to_vec();
         let attachment = b"the attachment".to_vec();
         let source = SourceInfo::new(&[0x44; 8], 2, 9);
-        let mut view = borrowed(&value, &attachment);
-        view.source_info = Some(&source);
-        view.is_local = true;
-        let proven = wz_session_core::query_sink::ProvenQuery {
-            inner: &view,
-            peer: None,
+        let view = QueryRef {
+            source_info: Some(&source),
+            is_local: true,
+            requester: Some([0x5A; 16]),
             encoding: Some((11, Some(&b"schema"[..]))),
+            ..borrowed(&value, &attachment)
         };
 
-        let event = OwnedQueryEvent::from_view(&proven);
+        let event = OwnedQueryEvent::of(&view);
 
         assert_eq!(event.keyexpr, "demo/q");
         assert_eq!(event.parameters.as_deref(), Some(&b"a=1"[..]));
         assert_eq!(event.rid, 3);
         assert!(event.is_local);
+        assert_eq!(event.requester, Some([0x5A; 16]));
         assert_eq!(event.qos, wz_session_core::sample::QosLevel::DEFAULT);
         assert_eq!(event.source_info.as_ref(), Some(&source));
         assert_eq!(
@@ -1208,9 +1187,23 @@ mod tests {
                 schema: Some(b"schema".to_vec()),
             })
         );
-        let kept = event.borrowed();
+        let kept = event.record();
+        assert_eq!(kept.keyexpr, "demo/q");
+        assert_eq!(kept.rid, 3);
+        assert_eq!(kept.requester, Some([0x5A; 16]));
+        assert_eq!(kept.source_info, Some(&source));
+        assert_eq!(kept.encoding, Some((11, Some(&b"schema"[..]))));
         assert_eq!(kept.payload, Some(&value[..]));
         assert_eq!(kept.attachment, Some(&attachment[..]));
+    }
+
+    /// A query whose link proved nobody is staged as proving nobody: the deferred handler
+    /// cannot be handed a commander the dispatcher was not.
+    #[test]
+    fn a_staged_query_of_a_link_that_proved_nobody_names_no_requester() {
+        let event = OwnedQueryEvent::of(&borrowed(b"v", b"a"));
+
+        assert_eq!(event.record().requester, None);
     }
 
     /// The clock reaches a queryable only when the policy is on AND the queryable stamps: the
@@ -1238,24 +1231,21 @@ mod tests {
         assert!(reply_clock_for(&off, false, &clock).is_none());
     }
 
-    /// The two are independent: a view that lends only the attachment yields an
+    /// The two are independent: a record that lends only the attachment yields an
     /// event that lends only the attachment.
     #[test]
     fn a_staged_query_lends_only_what_the_view_lent() {
         let value = b"the value".to_vec();
         let attachment = RxBytes::lend(b"the attachment".to_vec());
-        let view = SharedQuery {
-            base: borrowed(&value, attachment.as_slice()),
-            value: None,
-            attachment: Some(&attachment),
-            #[cfg(feature = "pubsub-ts-stack")]
-            ts_stack: None,
+        let view = QueryRef {
+            attachment_shared: Some(&attachment),
+            ..borrowed(&value, attachment.as_slice())
         };
 
-        let event = OwnedQueryEvent::from_view(&view);
+        let event = OwnedQueryEvent::of(&view);
 
-        let lent = event.lent().expect("the attachment was lent");
-        assert!(lent.payload_shared().is_none(), "the value was not");
-        assert!(lent.attachment_shared().is_some());
+        let lent = event.record();
+        assert!(lent.payload_shared.is_none(), "the value was not");
+        assert!(lent.attachment_shared.is_some());
     }
 }

@@ -53,13 +53,13 @@ use wz_runtime_coop::ClockSource;
 use wz_session_core::query::QueryResponder;
 #[cfg(feature = "local-queryable")]
 use wz_session_core::query_options::QueryOptionsOf;
-use wz_session_core::query_sink::{QueryView, ReplyError, ReplyOut};
+use wz_session_core::query_sink::{QueryRef, ReplyError, ReplyOut};
 use wz_session_core::reply_acceptance::{ReplyKeyDialect, ReplyKeyExpr};
 use wz_session_core::reply_stage::{ReplyParts, StagesReplies};
 use wz_session_core::row_callback::RowCallback;
-use wz_session_core::sample::QosLevel;
 #[cfg(feature = "local-queryable")]
-use wz_session_core::sample::{EncodingHint, SourceInfo};
+use wz_session_core::sample::EncodingHint;
+use wz_session_core::sample::QosLevel;
 
 use crate::calls::CoopCalls;
 
@@ -81,7 +81,7 @@ impl QueryableRow {
     /// Hand `query` to the callback, its replies made through `responder` and its holds taken
     /// through `holder`, unless the queryable was undeclared since the call was begun: the one
     /// place a query is handed to a queryable's callback.
-    fn ask(&self, query: &dyn QueryView, responder: &mut dyn ReplyOut, holder: &dyn QueryHolder) {
+    fn ask(&self, query: &QueryRef<'_>, responder: &mut dyn ReplyOut, holder: &dyn QueryHolder) {
         if self.latch.retired() {
             return;
         }
@@ -129,7 +129,7 @@ impl QueryableCall {
     /// holds taken through `holder`.
     pub(super) fn ask(
         &self,
-        query: &dyn QueryView,
+        query: &QueryRef<'_>,
         responder: &mut dyn ReplyOut,
         holder: &dyn QueryHolder,
     ) {
@@ -311,39 +311,30 @@ impl<'a> OwnGet<'a> {
 }
 
 #[cfg(feature = "local-queryable")]
-impl QueryView for OwnGet<'_> {
-    fn keyexpr(&self) -> &str {
-        self.keyexpr
-    }
-    fn parameters(&self) -> Option<&[u8]> {
-        self.parameters
-            .as_deref()
-            .filter(|parameters| !parameters.is_empty())
-    }
-    fn attachment(&self) -> Option<&[u8]> {
-        self.opts
-            .attachment
-            .as_deref()
-            .filter(|attachment| !attachment.is_empty())
-    }
-    fn source_info(&self) -> Option<&SourceInfo> {
-        self.opts.source_info.as_ref()
-    }
-    fn payload(&self) -> Option<&[u8]> {
-        self.carries_value
-            .then(|| self.opts.payload.as_deref().unwrap_or_default())
-    }
-    fn encoding(&self) -> Option<&EncodingHint> {
-        self.encoding.as_ref()
-    }
-    fn rid(&self) -> wz_session_core::wire_id::RequestId {
-        self.rid
-    }
-    fn is_local(&self) -> bool {
-        true
-    }
-    fn qos(&self) -> QosLevel {
-        self.qos
+impl OwnGet<'_> {
+    /// The get as the record each of the session's own queryables is handed.
+    pub(super) fn record(&self) -> QueryRef<'_> {
+        QueryRef {
+            parameters: self
+                .parameters
+                .as_deref()
+                .filter(|parameters| !parameters.is_empty()),
+            attachment: self
+                .opts
+                .attachment
+                .as_deref()
+                .filter(|attachment| !attachment.is_empty()),
+            source_info: self.opts.source_info.as_ref(),
+            payload: self
+                .carries_value
+                .then(|| self.opts.payload.as_deref().unwrap_or_default()),
+            encoding: self
+                .encoding
+                .as_ref()
+                .map(|encoding| (encoding.packed_id, encoding.schema.as_deref())),
+            is_local: true,
+            ..QueryRef::new(self.rid, self.keyexpr, self.qos)
+        }
     }
 }
 
@@ -413,7 +404,7 @@ pub(super) struct CoopHolder<L: CoopLinks + 'static, C: ClockSource + Clone + 's
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> QueryHolder for CoopHolder<L, C> {
-    fn keep_query(&self, view: &dyn QueryView) -> Result<Option<HeldQueryId>, Refusal> {
+    fn keep_query(&self, view: &QueryRef<'_>) -> Result<Option<HeldQueryId>, Refusal> {
         let engine = self.engine.upgrade().ok_or(Refusal::Closed)?;
         let Some(answering::Answer {
             engine: at,
@@ -425,7 +416,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> QueryHolder for C
         };
         // Only the query this thread is answering, of this engine, can be kept: a hold taken
         // anywhere else would come after the Final it was meant to keep.
-        if at != super::EngineHold::as_ptr(&engine) as usize || rid != view.rid() {
+        if at != super::EngineHold::as_ptr(&engine) as usize || rid != view.rid {
             return Ok(None);
         }
         engine.keep(generation, view)
@@ -454,17 +445,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// `generation` and whose row its call holds: the row keeps what its replies are built from
     /// beside its key, which the caller keeps, and one hold more of its Final. A query kept already
     /// is kept once more. Refused, holding nothing, as [`QueryHolder::keep_query`] says.
-    fn keep(&self, generation: u64, view: &dyn QueryView) -> Result<Option<HeldQueryId>, Refusal> {
+    fn keep(&self, generation: u64, view: &QueryRef<'_>) -> Result<Option<HeldQueryId>, Refusal> {
         if super::SessionEngine::is_closed(self) {
             return Err(Refusal::Closed);
         }
         let id = HeldQueryId {
             generation,
-            rid: view.rid(),
+            rid: view.rid,
         };
         let answer = (
-            ReplyKeyExpr::from_parameter_bytes_in(self.reply_keys, view.parameters()),
-            view.qos(),
+            ReplyKeyExpr::from_parameter_bytes_in(self.reply_keys, view.parameters),
+            view.qos,
         );
         self.plane
             .with_holds(|holds| holds.keep(generation, id.rid, answer))
@@ -520,54 +511,21 @@ mod round_tests {
     struct Noting(Noted);
 
     impl AnswersQueries<CoopCalls> for Noting {
-        fn answer_query(&self, _call: &QueryableCall, query: &dyn QueryView, generation: u64) {
+        fn answer_query(&self, _call: &QueryableCall, query: &QueryRef<'_>, generation: u64) {
             self.0.lock().unwrap().push((
-                query.keyexpr().to_owned(),
-                query.parameters().map(<[u8]>::to_vec),
+                query.keyexpr.to_owned(),
+                query.parameters.map(<[u8]>::to_vec),
                 query
-                    .parameters()
+                    .parameters
                     .map_or(0, |parameters| parameters.as_ptr() as usize),
                 generation,
-                query.encoding_parts().map(|(packed_id, schema)| {
+                query.encoding.map(|(packed_id, schema)| {
                     (
                         packed_id,
                         schema.map_or(0, |schema| schema.as_ptr() as usize),
                     )
                 }),
             ));
-        }
-    }
-
-    /// A query whose key, parameters and encoding lie where the test lends them.
-    struct Asked<'d> {
-        key: &'d str,
-        parameters: &'d [u8],
-        encoding: Option<(u32, Option<&'d [u8]>)>,
-    }
-
-    impl QueryView for Asked<'_> {
-        fn keyexpr(&self) -> &str {
-            self.key
-        }
-
-        fn parameters(&self) -> Option<&[u8]> {
-            Some(self.parameters)
-        }
-
-        fn attachment(&self) -> Option<&[u8]> {
-            None
-        }
-
-        fn encoding_parts(&self) -> Option<(u32, Option<&[u8]>)> {
-            self.encoding
-        }
-
-        fn rid(&self) -> wz_session_core::wire_id::RequestId {
-            3
-        }
-
-        fn qos(&self) -> QosLevel {
-            QosLevel::DEFAULT
         }
     }
 
@@ -601,10 +559,10 @@ mod round_tests {
         // SAFETY (each call): this thread is the round's one writer, and the datagram outlives it.
         unsafe { round.set_lending(Some(&datagram[..])) };
         // The schema is a range of the datagram as a frame's would be: here, its key's first part.
-        let asked = Asked {
-            key,
-            parameters: &datagram[7..],
+        let asked = QueryRef {
+            parameters: Some(&datagram[7..]),
             encoding: Some((0x0B, Some(&datagram[..4]))),
+            ..QueryRef::new(3, key, QosLevel::DEFAULT)
         };
         assert!(unsafe { round.offer_query(QueryableCall::begun(&row), &asked, 7) });
         unsafe { round.set_lending(None) };
@@ -634,10 +592,10 @@ mod round_tests {
         let row = row();
         // SAFETY (each call): this thread is the round's one writer, and the datagram outlives it.
         unsafe { round.set_lending(Some(&datagram[..])) };
-        let asked = Asked {
-            key,
-            parameters: &datagram[7..],
+        let asked = QueryRef {
+            parameters: Some(&datagram[7..]),
             encoding: None,
+            ..QueryRef::new(3, key, QosLevel::DEFAULT)
         };
         assert!(unsafe { round.offer_query(QueryableCall::begun(&row), &asked, 7) });
         unsafe { round.set_lending(None) };

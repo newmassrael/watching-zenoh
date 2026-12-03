@@ -45,7 +45,7 @@
 //! [`ReadRoom`]: crate::round::ReadRoom
 //! [`RoundCounts`]: crate::round::RoundCounts
 
-use core::cell::{OnceCell, UnsafeCell};
+use core::cell::UnsafeCell;
 use core::convert::Infallible;
 use core::marker::PhantomData;
 use core::mem::MaybeUninit;
@@ -68,15 +68,15 @@ use crate::key_arena::{KeyRef, KeySpace, KeysLocked};
 use crate::placed::Placed;
 use crate::plane_lock::LockFamily;
 use crate::qos::CongestionControl;
-use crate::query_sink::QueryView;
+use crate::query_sink::QueryRef;
 use crate::reliability::Reliability;
 use crate::reply_sink::{ReplyKind, ReplyView};
 use crate::row_callback::ThreadForm;
-use crate::sample::{EncodingHint, QosLevel, SampleKind, SourceInfo};
+use crate::sample::{QosLevel, SampleKind, SourceInfo};
 use crate::session_tables::Presence;
 use crate::session_zid::ZID_MAX;
 use crate::sink::{SampleRef, SampleView};
-use crate::value_records::{QueryRef, ReplyRef};
+use crate::value_records::ReplyRef;
 
 /// A call a record of the round owes, begun on a row of the session's tables under its lock and
 /// ended once, with no lock held, after the record was handed to it or refused.
@@ -686,6 +686,24 @@ struct HeldQuery {
     source_info: Option<SourceInfo>,
 }
 
+impl HeldQuery {
+    /// The query as each queryable it reached is handed it, every part read where `table` holds
+    /// it.
+    fn record<'t, C: RoundCalls>(&'t self, table: &'t Table<C>) -> QueryRef<'t> {
+        let bytes = |span: Span| table.bytes(span);
+        QueryRef {
+            parameters: self.parameters.map(bytes),
+            payload: self.payload.map(bytes),
+            encoding: self
+                .encoding
+                .map(|(packed_id, schema)| (packed_id, schema.map(bytes))),
+            attachment: self.attachment.map(bytes),
+            source_info: self.source_info.as_ref(),
+            ..QueryRef::new(self.rid, table.text(self.key), self.qos)
+        }
+    }
+}
+
 /// A record of the round: what it is, and the callbacks it owes, `owed` of them from `first` on.
 /// Both count callbacks of a table of at most `DELIVERY_LANE_CALLBACKS`, which a `u32` holds.
 struct Entry<C: RoundCalls> {
@@ -1241,7 +1259,7 @@ pub type Captured<C> =
 pub trait AnswersQueries<C: RoundCalls> {
     /// Hand `query`, which arrived on the link of `generation`, to the callback `call` was
     /// begun for, and send what it answers. The call is ended by the round.
-    fn answer_query(&self, call: &C::Queryable, query: &dyn QueryView, generation: u64);
+    fn answer_query(&self, call: &C::Queryable, query: &QueryRef<'_>, generation: u64);
 }
 
 /// The datagram of a group a record of the round reads, its first byte and its length.
@@ -2437,7 +2455,7 @@ impl<C: RoundCalls> Round<C> {
             .is_some_and(|slot| <C::Locks as LockFamily>::with(&slot.0, |held| held.is_some()))
     }
 
-    /// Hold `view`, a query of the link of `generation`, for `call`, the call begun on the
+    /// Hold `query`, a query of the link of `generation`, for `call`, the call begun on the
     /// queryable's row it reached, each part read where it lies or written into the table: whether
     /// the round took it. A query not taken is refused and counted as a record that holds its
     /// sender, and its call is ended; the caller lets go of the hold it took on its Final.
@@ -2447,7 +2465,7 @@ impl<C: RoundCalls> Round<C> {
     pub unsafe fn offer_query(
         &self,
         call: C::Queryable,
-        view: &dyn QueryView,
+        query: &QueryRef<'_>,
         generation: u64,
     ) -> bool {
         // SAFETY: the caller's contract.
@@ -2462,11 +2480,11 @@ impl<C: RoundCalls> Round<C> {
         // do: a query is one record whatever the queryables it reaches.
         let joins = match table.entries.last() {
             Some(Entry {
-                what: Held::Query(query),
+                what: Held::Query(held),
                 ..
             }) => {
-                let query = <C::Queries as Presence>::read::<HeldQuery>(query);
-                query.rid == view.rid() && query.generation.get() == generation
+                let held = <C::Queries as Presence>::read::<HeldQuery>(held);
+                held.rid == query.rid && held.generation.get() == generation
             }
             _ => false,
         };
@@ -2490,7 +2508,7 @@ impl<C: RoundCalls> Round<C> {
         }
         // Rows the allocator refused are a place not found.
         let placed = if Self::take_rows(table) {
-            Self::place_query(table, &QueryRef::of(view), generation, lending)
+            Self::place_query(table, query, generation, lending)
         } else {
             None
         };
@@ -2845,13 +2863,9 @@ impl<C: RoundCalls> Round<C> {
                         // first in its drop, and no delivery runs past its drop's start
                         // (`Self::answer_queries_with`).
                         let answering = unsafe { answering.as_ref() };
-                        let view = RoundQuery {
-                            query,
-                            table,
-                            encoding: OnceCell::new(),
-                        };
+                        let record = query.record(table);
                         for call in owed.iter().filter_map(Owed::query) {
-                            answering.answer_query(call, &view, query.generation.get());
+                            answering.answer_query(call, &record, query.generation.get());
                         }
                     }
                 }
@@ -2903,59 +2917,6 @@ impl<C: RoundCalls> Round<C> {
             })
             .count();
         (samples, lent)
-    }
-}
-
-/// A query of the round, read where its parts lie: what each queryable it reached is handed.
-struct RoundQuery<'t, C: RoundCalls> {
-    query: &'t HeldQuery,
-    table: &'t Table<C>,
-    /// The encoding as the hint a queryable reads it by, made from the table's parts the first
-    /// time one asks for it.
-    encoding: OnceCell<EncodingHint>,
-}
-
-impl<C: RoundCalls> QueryView for RoundQuery<'_, C> {
-    fn keyexpr(&self) -> &str {
-        self.table.text(self.query.key)
-    }
-
-    fn parameters(&self) -> Option<&[u8]> {
-        self.query.parameters.map(|span| self.table.bytes(span))
-    }
-
-    fn attachment(&self) -> Option<&[u8]> {
-        self.query.attachment.map(|span| self.table.bytes(span))
-    }
-
-    fn source_info(&self) -> Option<&SourceInfo> {
-        self.query.source_info.as_ref()
-    }
-
-    fn payload(&self) -> Option<&[u8]> {
-        self.query.payload.map(|span| self.table.bytes(span))
-    }
-
-    fn encoding(&self) -> Option<&EncodingHint> {
-        let (packed_id, schema) = self.query.encoding?;
-        crate::once_built::get_or_build(&self.encoding, || EncodingHint {
-            packed_id,
-            schema: schema.map(|span| self.table.bytes(span).to_vec()),
-        })
-    }
-
-    fn encoding_parts(&self) -> Option<(u32, Option<&[u8]>)> {
-        self.query
-            .encoding
-            .map(|(packed_id, schema)| (packed_id, schema.map(|span| self.table.bytes(span))))
-    }
-
-    fn rid(&self) -> crate::wire_id::RequestId {
-        self.query.rid
-    }
-
-    fn qos(&self) -> QosLevel {
-        self.query.qos
     }
 }
 

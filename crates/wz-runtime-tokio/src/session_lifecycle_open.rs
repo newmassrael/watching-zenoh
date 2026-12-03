@@ -487,9 +487,7 @@ mod tests {
     fn an_open_query_reaches_the_loop_as_a_dial_request() {
         use wz_session_core::lifecycle_query::{Answered, LifecycleQueries, OpenVerdict};
         use wz_session_core::lifecycle_query::{CloseOrder, SessionDirectory, SessionLinks};
-        use wz_session_core::query_sink::{
-            AnswerParts, BorrowedQuery, ErrParts, QueryView, ReplyError, ReplyOut,
-        };
+        use wz_session_core::query_sink::{AnswerParts, ErrParts, QueryRef, ReplyError, ReplyOut};
         use wz_session_core::sample::QosLevel;
 
         struct NoSessions;
@@ -531,21 +529,9 @@ mod tests {
         let node = LifecycleQueries::new("0100", "router", grants, NoSessions, seed)
             .with_opener(LinkstateOpener::new(seeded(&[ADVERTISED]), tx));
         let key = format!("@/0100/router/session/open/{}", zid_to_zenoh_hex(PEER_ZID));
-        let view = BorrowedQuery {
-            keyexpr: &key,
-            parameters: None,
-            attachment: None,
-            source_info: None,
-            payload: None,
-            encoding: None,
-            rid: 1,
-            is_local: false,
-            qos: QosLevel::DEFAULT,
-        };
-        let proven = wz_session_core::query_sink::ProvenQuery {
-            inner: &view as &dyn QueryView,
-            peer: wz_session_core::credential_identity::zid_from_key_text(COMMANDER),
-            encoding: None,
+        let proven = QueryRef {
+            requester: wz_session_core::credential_identity::zid_from_key_text(COMMANDER),
+            ..QueryRef::new(1, &key, QosLevel::DEFAULT)
         };
         let mut out = Replies::default();
         assert_eq!(

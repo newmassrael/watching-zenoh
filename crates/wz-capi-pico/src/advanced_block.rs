@@ -39,7 +39,7 @@ use wz_ext_pubsub::advanced_publisher::{
 use wz_node_time::node_clock::NodeHlc;
 use wz_session_core::link_restriction::LinkRestriction;
 use wz_session_core::publish_options::{PublishError, PublishOptions};
-use wz_session_core::query_sink::{QueryView, ReplyOut};
+use wz_session_core::query_sink::{QueryRef, ReplyOut};
 use wz_session_core::reliability::Reliability;
 use wz_session_core::sample::{EncodingRef, SampleKind, SourceInfo, TimestampHint};
 
@@ -711,10 +711,10 @@ unsafe fn declare_cache_queryable(
 /// The sink of a cache's queryable over the heap, answering each query by `answer`.
 #[cfg(feature = "engine-tokio")]
 fn cache_sink(
-    answer: impl Fn(&dyn QueryView, &mut dyn ReplyOut) + Send + Sync + 'static,
+    answer: impl Fn(&QueryRef<'_>, &mut dyn ReplyOut) + Send + Sync + 'static,
 ) -> QueryableSink {
     QueryableSink::shared(
-        move |query: &dyn QueryView, out: &mut dyn ReplyOut, _face: &dyn QueryHolder| {
+        move |query: &QueryRef<'_>, out: &mut dyn ReplyOut, _face: &dyn QueryHolder| {
             answer(query, out)
         },
     )
@@ -730,7 +730,7 @@ fn cache_sink(
 #[cfg(not(feature = "engine-tokio"))]
 unsafe fn answer_cache(
     context: *mut c_void,
-    view: &dyn QueryView,
+    view: &QueryRef<'_>,
     out: &mut dyn ReplyOut,
     _holder: &dyn wz_capi_port::QueryHolder,
 ) {
@@ -759,7 +759,7 @@ unsafe fn answer_cache(
 #[cfg(not(feature = "engine-tokio"))]
 unsafe fn answer_cache_with<F: wz_ext_pubsub::advanced_cache::TimeFilter>(
     place: *mut AdvPubState,
-    view: &dyn QueryView,
+    view: &QueryRef<'_>,
     out: &mut dyn ReplyOut,
     filter: &F,
 ) {
