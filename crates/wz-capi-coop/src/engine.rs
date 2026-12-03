@@ -799,6 +799,11 @@ pub struct NodeClockAsk {
     pub enabled: wz_node_time::node_clock::TimestampingEnabled,
     /// The runtime limits the clock runs under.
     pub limits: &'static wz_session_core::limits::RuntimeLimits,
+    /// The bound of the clock the session's configuration states, in milliseconds, held to the
+    /// build's domain of `CLOCK_MAX_FORWARD_STEP_MS`: `None` states none, and the bound is then
+    /// `limits`' (upstream's 500 ms by default), which `UHLC_MAX_DELTA_MS` may move
+    /// (`PlacedNodeHlc::for_node_configured_by`).
+    pub max_delta_ms: Option<usize>,
 }
 
 /// What [`CoopConfig::node_clock`] holds in a build without `node-clock`: the session has no node
@@ -912,6 +917,11 @@ pub enum OpenError {
     NoEngineRow,
     /// The heap had no room for a link's shared handle. Nothing of the link stays.
     HeapRefused,
+    /// The session's node clock could not be built: the bound its configuration or the
+    /// environment states is one it does not honour (`CoopConfig::node_clock`). Nothing was
+    /// bound, joined or dialled.
+    #[cfg(feature = "node-clock")]
+    ClockRefused(wz_node_time::node_clock::MaxDeltaRefused),
 }
 
 /// Why the `key-wire-form` a session was opened under cannot be honoured.
@@ -1762,6 +1772,33 @@ fn session_zid(
             config.owned_address,
             entropy,
         ),
+    }
+}
+
+/// The node clock of the session opened with `config`, whose zid is `zid`, under `policy`: the one
+/// its config asks for, over the zid as the session's ABI reads it (`SessionEngine::zid`), or a
+/// disabled one where it asks for none. Refused where the clock's bound is one it does not honour,
+/// as the tokio engine refuses its open.
+#[cfg(feature = "node-clock")]
+fn node_clock_of(
+    config: &CoopConfig<Counted>,
+    zid: &SessionZid,
+    policy: &SessionPolicy,
+) -> Result<wz_node_time::node_clock::PlacedNodeHlc, OpenError> {
+    let Some(ask) = config.node_clock else {
+        return Ok(wz_node_time::node_clock::PlacedNodeHlc::disabled());
+    };
+    let clock = wz_node_time::node_clock::PlacedNodeHlc::for_node_configured_by(
+        &zid.to_padded(),
+        config.whatami,
+        ask.enabled,
+        policy,
+        ask.limits,
+        ask.max_delta_ms,
+    );
+    match clock.clock_refused() {
+        Some(refused) => Err(OpenError::ClockRefused(refused.clone())),
+        None => Ok(clock),
     }
 }
 
@@ -11018,6 +11055,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             let rooms_at = OwnPlaced::<LinkRooms<L::Waits>>::vacant()?;
             Ok((wire, entropy, rooms_at))
         })?;
+        #[cfg(feature = "node-clock")]
+        let node_clock = node_clock_of(&config, &wire, &policy)?;
         // The read slots and send places of the faces, the dial role's first, each with a Router
         // of its own over the session's chain buffers, lent to its pump in a cell of its own.
         #[cfg(all(
@@ -11638,6 +11677,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             claim,
             core_at,
             apart,
+            #[cfg(feature = "node-clock")]
+            node_clock,
             #[cfg(all(not(wz_round), any(feature = "listen", feature = "group")))]
             taken,
             #[cfg(any(feature = "engine-rows", test))]
@@ -11657,6 +11698,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         claim: SharedClaim<Self>,
         core: NonNull<Core<L, C>>,
         apart: LentApart,
+        #[cfg(feature = "node-clock")] node_clock: wz_node_time::node_clock::PlacedNodeHlc,
         #[cfg(all(not(wz_round), any(feature = "listen", feature = "group")))]
         taken: direct::FaceSlots<L, C>,
         #[cfg(any(feature = "engine-rows", test))] row: RowClaim,
@@ -11752,18 +11794,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let handed_limits = HandedLimits::new(core.engine.config.tx_queue.sizes);
         #[cfg(not(wz_on_use))]
         let arena_bytes = core.arena.bytes();
-        // The clock's identity is the zid as the session's ABI reads it (`SessionEngine::zid`).
-        #[cfg(feature = "node-clock")]
-        let node_clock = match core.engine.config.node_clock {
-            Some(ask) => wz_node_time::node_clock::PlacedNodeHlc::for_node_by(
-                &wire.to_padded(),
-                core.engine.config.whatami,
-                ask.enabled,
-                &core.engine.policy,
-                ask.limits,
-            ),
-            None => wz_node_time::node_clock::PlacedNodeHlc::disabled(),
-        };
         // SAFETY: `this` is where the `Shared` the open places lays the engine, which is
         // taken out of its row at its close and first in its drop, before its place is given
         // back.

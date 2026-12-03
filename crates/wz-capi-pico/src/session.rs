@@ -3337,6 +3337,8 @@ unsafe fn open_on_coop(zs: *mut z_owned_session_t, request: OpenRequest) -> ZRes
     let node_clock = Some(wz_capi_coop::NodeClockAsk {
         enabled: wz_node_time::node_clock::TimestampingEnabled::all(true),
         limits: &BUILD_RUNTIME_LIMITS,
+        // pico's config states no bound: the build's, which `UHLC_MAX_DELTA_MS` may move.
+        max_delta_ms: None,
     });
     #[cfg(not(any(feature = "advanced", feature = "clock-source")))]
     let node_clock: Option<wz_capi_coop::NodeClockAsk> = None;
@@ -3520,13 +3522,6 @@ unsafe fn open_on_coop(zs: *mut z_owned_session_t, request: OpenRequest) -> ZRes
     let Some(place) = drive.handle_place() else {
         return crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
     };
-    // A refused session clock fails the open as the tokio engine's does, the engine's session
-    // closed first.
-    #[cfg(any(feature = "advanced", feature = "clock-source"))]
-    if drive.engine_ref().node_clock().clock_refused().is_some() {
-        drive.close();
-        return crate::result::Z_ERR_CONFIG_INVALID_VALUE;
-    }
     let zid = drive.zid();
     #[cfg(feature = "connectivity")]
     let ext = crate::session_ext::PicoSessionExt::new(
@@ -3614,6 +3609,10 @@ fn coop_open_refusal(refused: &wz_capi_coop::OpenError) -> ZResult {
         OpenError::Arena(ArenaRefused::Limit { .. }) | OpenError::SnResolution(_) => {
             crate::result::Z_ERR_CONFIG_INVALID_VALUE
         }
+        // The session's clock could not be built over the bound stated for it: the tokio
+        // engine's open fails the same way.
+        #[cfg(any(feature = "advanced", feature = "clock-source"))]
+        OpenError::ClockRefused(_) => crate::result::Z_ERR_CONFIG_INVALID_VALUE,
         OpenError::Arena(
             ArenaRefused::TooLarge | ArenaRefused::NoMemory { .. } | ArenaRefused::Lend(_),
         )
@@ -3678,6 +3677,20 @@ mod coop_open_refusal_tests {
                 }
             ))),
             Z_ERR_SYSTEM_OUT_OF_MEMORY
+        );
+    }
+
+    /// An open whose node clock was refused answers pico's code for a setting it cannot honour, as
+    /// the tokio engine's open does. Turned red by the refusal answered as a failed transport.
+    #[cfg(any(feature = "advanced", feature = "clock-source"))]
+    #[test]
+    fn an_open_whose_clock_was_refused_answers_an_invalid_setting() {
+        let refused = wz_node_time::node_clock::MaxDeltaRefused::NotMilliseconds {
+            stated: alloc::string::String::from("soon"),
+        };
+        assert_eq!(
+            coop_open_refusal(&OpenError::ClockRefused(refused)),
+            Z_ERR_CONFIG_INVALID_VALUE
         );
     }
 

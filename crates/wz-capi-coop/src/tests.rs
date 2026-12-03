@@ -1803,6 +1803,7 @@ fn the_open_builds_the_node_clock_its_config_asks_for_over_the_sessions_zid() {
         node_clock: Some(crate::NodeClockAsk {
             enabled: wz_node_time::node_clock::TimestampingEnabled::all(true),
             limits: &LIMITS,
+            max_delta_ms: None,
         }),
         ..config(&router)
     });
@@ -1821,6 +1822,67 @@ fn the_open_builds_the_node_clock_its_config_asks_for_over_the_sessions_zid() {
     assert!(!none.is_stamping(), "CONTROL: a config that asks for none");
     assert_eq!(none.stamp_zid(), None);
     assert!(none.stamp().is_none());
+}
+
+/// An open whose node clock's configured bound the build does not allow opens nothing and says
+/// why, as the tokio engine refuses its open; the build's own bound opens the session with the
+/// clock held to it. Turned red by an open that goes on without the clock it was asked for.
+#[cfg(feature = "node-clock")]
+#[test]
+fn an_open_whose_clock_bound_is_refused_opens_nothing() {
+    use crate::OpenError;
+    use wz_node_time::node_clock::{MaxDeltaRefused, TimestampingEnabled};
+    use wz_session_core::limits::RuntimeLimits;
+    static LIMITS: RuntimeLimits = RuntimeLimits::BUILD;
+    let ask = |max_delta_ms| {
+        Some(crate::NodeClockAsk {
+            enabled: TimestampingEnabled::all(true),
+            limits: &LIMITS,
+            max_delta_ms: Some(max_delta_ms),
+        })
+    };
+    let build_ms = LIMITS.clock_max_forward_step_ms();
+    let router = Router::start(CatchAll::None);
+    let held = open_with(CoopConfig {
+        node_clock: ask(build_ms),
+        ..config(&router)
+    });
+    let clock = held.node_clock().view();
+    assert!(clock.is_stamping(), "CONTROL: the build's own bound");
+    let bound = clock.max_delta_word().expect("the clock is built");
+    let build_bound =
+        wz_session_core::ntp64::Ntp64::from_duration(Duration::from_millis(build_ms as u64));
+    assert_eq!(bound, build_bound.as_word(), "the clock is held to it");
+
+    // A build of the default alone refuses the next value; every build refuses a word past the
+    // domain's 32-bit ceiling.
+    let (refused_ms, outside) = [build_ms + 1, usize::MAX]
+        .into_iter()
+        .find_map(|ms| {
+            let mut probe = LIMITS;
+            probe
+                .select_clock_max_forward_step_ms(ms)
+                .err()
+                .map(|why| (ms, why))
+        })
+        .expect("a value the build's domain refuses");
+    let other = Router::start(CatchAll::None);
+    let refused = Engine::open(
+        host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
+        PosixClock,
+        PosixEntropy,
+        CoopConfig {
+            node_clock: ask(refused_ms),
+            ..config(&other)
+        },
+    )
+    .err();
+    assert_eq!(
+        refused,
+        Some(OpenError::ClockRefused(MaxDeltaRefused::Configured(
+            outside
+        )))
+    );
 }
 
 /// A publish that finds nothing handed to the session takes the session's lock once and the queue
