@@ -202,7 +202,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/engine/told.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/transport.rs` | S7 | |
 | `crates/wz-capi-coop/src/form.rs` | S7 | |
-| `crates/wz-capi-coop/src/form/one_thread_lock.rs` | S7 | |
 | `crates/wz-capi-coop/src/host_group.rs` | S7 | |
 | `crates/wz-capi-coop/src/lib.rs` | S7 | |
 | `crates/wz-capi-coop/src/open_source.rs` | S7 | |
@@ -486,6 +485,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-host-sync/src/lib.rs` | S9 | |
 | `crates/wz-host-sync/src/once.rs` | S9 | |
 | `crates/wz-host-sync/src/pages.rs` | S9 | |
+| `crates/wz-host-sync/src/raw.rs` | S9 | |
 | `crates/wz-host-sync/src/std_lock.rs` | S9 | |
 | `crates/wz-host-sync/src/unix.rs` | S9 | |
 | `crates/wz-host-sync/src/windows.rs` | S9 | |
@@ -543,6 +543,8 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-coop/src/cs.rs` | S5 | |
 | `crates/wz-runtime-coop/src/dial.rs` | S5 | |
 | `crates/wz-runtime-coop/src/either_links.rs` | S5 | |
+| `crates/wz-runtime-coop/src/erased_socket.rs` | S5 | |
+| `crates/wz-runtime-coop/src/erased_socket/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-runtime-coop/src/executor.rs` | S5 | |
 | `crates/wz-runtime-coop/src/faces.rs` | S5 | |
 | `crates/wz-runtime-coop/src/gates.rs` | S5 | |
@@ -554,9 +556,11 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-coop/src/kept.rs` | S5 | |
 | `crates/wz-runtime-coop/src/lib.rs` | S5, S10, S12 | |
 | `crates/wz-runtime-coop/src/link_cells.rs` | S5 | |
+| `crates/wz-runtime-coop/src/link_region.rs` | S5 | |
 | `crates/wz-runtime-coop/src/link_storage.rs` | S5 | |
 | `crates/wz-runtime-coop/src/local.rs` | S5 | |
 | `crates/wz-runtime-coop/src/locator_text.rs` | S5 | |
+| `crates/wz-runtime-coop/src/lockset.rs` | S5 | |
 | `crates/wz-runtime-coop/src/once_rows.rs` | S7 | |
 | `crates/wz-runtime-coop/src/owned_session.rs` | S5 | |
 | `crates/wz-runtime-coop/src/pump_rows.rs` | S5 | |
@@ -871,6 +875,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/encoded_push.rs` | S2 | |
 | `crates/wz-session-core/src/encoding.rs` | S2 | |
 | `crates/wz-session-core/src/encoding_hint.rs` | S2 | |
+| `crates/wz-session-core/src/endpoint.rs` | S1 | |
 | `crates/wz-session-core/src/entity_global_id.rs` | S10 | |
 | `crates/wz-session-core/src/entropy.rs` | S1 | |
 | `crates/wz-session-core/src/epoch.rs` | S1 | |

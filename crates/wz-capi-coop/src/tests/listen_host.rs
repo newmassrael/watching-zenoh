@@ -1391,15 +1391,15 @@ fn a_read_that_leads_while_a_face_is_lent_wakes_when_it_is_given_back() {
     drop(peer);
 }
 
-/// A program's read made while the read task sits in the reader's seat reads nothing and returns
-/// within its bound, the session's wait bound for a read of no bound of its own: it waits for the
-/// seat, not on the links, and is refused it. CONTROL: the read task waits in a quiet read, so it
-/// sits in the seat. Turned red by a read that waits on the links beside the task (`seat_refusals`
-/// unmoved, `readers_most` past one), or one that waits for the seat past its bound.
+/// A program's read made while the read task sits in the reader's seat reads nothing and answers
+/// at once: it waits neither on the links nor for the seat, however long the session's wait bound.
+/// CONTROL: the read task waits in a quiet read, so it sits in the seat. Turned red by a read that
+/// waits on the links beside the task (`seat_refusals` unmoved, `readers_most` past one), or one
+/// that waits for the seat (its bound, which is long).
 #[cfg(not(feature = "concurrent-reads"))]
 #[test]
-fn a_program_read_beside_the_read_task_reads_nothing_within_its_bound() {
-    const BOUND_MS: u32 = 300;
+fn a_program_read_beside_the_read_task_reads_nothing_and_answers_at_once() {
+    const BOUND_MS: u32 = 5_000;
     let (listener, endpoint) = listening(|config| {
         config.idle_wait_ms = BOUND_MS;
         config.lease_ms = 60_000;
@@ -1420,8 +1420,8 @@ fn a_program_read_beside_the_read_task_reads_nothing_within_its_bound() {
         "the program's read found the seat taken and read nothing"
     );
     assert!(
-        took < Duration::from_millis(u64::from(BOUND_MS) * 10),
-        "the program's read returned within its bound of {BOUND_MS} ms ({took:?})"
+        took < Duration::from_millis(u64::from(BOUND_MS) / 2),
+        "the program's read answered at once, not after the bound of {BOUND_MS} ms ({took:?})"
     );
     assert_eq!(
         listener.takes.readers_most.load(Ordering::SeqCst),
@@ -1652,14 +1652,14 @@ fn two_faces_are_processed_in_parallel() {
 
 /// A peer's write filter on `key`, which holds the peer's writes back until a subscriber of the
 /// other side's on the key is told to it: whether it was told.
-#[cfg(all(wz_plans, debug_assertions, not(feature = "host-sys")))]
+#[cfg(all(wz_plans, debug_assertions, feature = "std"))]
 fn told_of<'p>(peer: &'p Engine, key: &str) -> impl Fn() -> bool + 'p {
     let filter = filter_on(peer, key);
     move || !peer.write_filter_active(filter)
 }
 
 /// A subscriber of `session`'s on `key` that hears nothing it counts.
-#[cfg(all(wz_plans, debug_assertions, not(feature = "host-sys")))]
+#[cfg(all(wz_plans, debug_assertions, feature = "std"))]
 fn subscribe(session: &Engine, key: &str) {
     session
         .declare_entity_on_wire(
@@ -1677,7 +1677,7 @@ fn subscribe(session: &Engine, key: &str) {
 /// Run `beside` while another thread holds the send place of the listener's face at `at`, as a
 /// send on that face holds it, and let it go once `beside` returns; the holder's answer, whether
 /// it held one.
-#[cfg(all(wz_plans, debug_assertions, not(feature = "host-sys")))]
+#[cfg(all(wz_plans, debug_assertions, feature = "std"))]
 fn holding_place_beside<'s>(
     scope: &'s std::thread::Scope<'s, '_>,
     listener: &'s Engine,
@@ -1705,7 +1705,7 @@ fn holding_place_beside<'s>(
 /// CONTROL is that no peer knew a subscriber before. Turned red by an operation that holds every
 /// face's place across its decision (`CoopEngine::live_on_link`), which tells neither peer while
 /// one place is held.
-#[cfg(all(wz_plans, debug_assertions, not(feature = "host-sys")))]
+#[cfg(all(wz_plans, debug_assertions, feature = "std"))]
 #[test]
 fn a_declarations_leg_to_one_face_is_written_while_another_faces_place_is_held() {
     let (listener, endpoint) = listening(|config| config.max_faces = 2);
@@ -1743,7 +1743,7 @@ fn a_declarations_leg_to_one_face_is_written_while_another_faces_place_is_held()
 /// ticket, then the later's. The CONTROL is the free face, written each at once. Turned red by a
 /// writer that writes a face whatever its ticket (`plan::FaceLegs::at_turn`), or a turn that a
 /// written leg does not pass on.
-#[cfg(all(wz_plans, debug_assertions, not(feature = "host-sys")))]
+#[cfg(all(wz_plans, debug_assertions, feature = "std"))]
 #[test]
 fn a_faces_legs_are_written_in_the_order_of_their_decisions() {
     let (listener, endpoint) = listening(|config| config.max_faces = 2);
@@ -1805,7 +1805,7 @@ fn a_faces_legs_are_written_in_the_order_of_their_decisions() {
 /// the face that stays is told and the operation returns once the gone face's place comes free.
 /// The CONTROL is the face that stays, told while the other's place is held. Turned red by a leg
 /// written on a link that went (`plan::FaceLegs::on_its_link`).
-#[cfg(all(wz_plans, debug_assertions, not(feature = "host-sys")))]
+#[cfg(all(wz_plans, debug_assertions, feature = "std"))]
 #[test]
 fn a_leg_to_a_face_that_went_before_its_write_reaches_no_link() {
     let (listener, endpoint) = listening(|config| config.max_faces = 2);
@@ -1853,7 +1853,7 @@ fn a_leg_to_a_face_that_went_before_its_write_reaches_no_link() {
 /// face's reply. Turned red by a written-faces report that counts a leg its link never took
 /// (`GetSend::told` from the plan's write), or by a gone face's place left owed in the get's row,
 /// which keeps the get standing until its deadline.
-#[cfg(all(wz_plans, debug_assertions, not(feature = "host-sys")))]
+#[cfg(all(wz_plans, debug_assertions, feature = "std"))]
 #[test]
 fn a_gets_leg_to_a_face_that_went_before_its_write_is_taken_back_by_place() {
     let (listener, endpoint) = listening(|config| config.max_faces = 2);
@@ -1928,7 +1928,7 @@ fn a_gets_leg_to_a_face_that_went_before_its_write_is_taken_back_by_place() {
 /// and the refused face's peer is asked nothing. The CONTROL is both faces still up after. Turned
 /// red by a refused write left unreported (the get then stands until its deadline, past the wait)
 /// or by a leg counted issued that its link refused.
-#[cfg(all(wz_plans, debug_assertions, not(feature = "host-sys")))]
+#[cfg(all(wz_plans, debug_assertions, feature = "std"))]
 #[test]
 fn a_gets_leg_refused_at_its_write_is_taken_back_by_the_report_with_the_face_kept() {
     let (listener, endpoint) = listening(|config| config.max_faces = 2);
@@ -1987,7 +1987,7 @@ fn a_gets_leg_refused_at_its_write_is_taken_back_by_the_report_with_the_face_kep
 }
 
 /// A peer's write filter on `key` ([`told_of`]), by its id.
-#[cfg(all(wz_plans, debug_assertions, not(feature = "host-sys")))]
+#[cfg(all(wz_plans, debug_assertions, feature = "std"))]
 fn filter_on(peer: &Engine, key: &str) -> wz_capi_port::FilterId {
     peer.declare_write_filter(
         FilterPlane::Subscribers,

@@ -4751,6 +4751,7 @@ dependencies = [
  "wz-capi-coop",
  "wz-capi-port",
  "wz-command-seal",
+ "wz-host-sync",
  "wz-runtime-coop",
  "wz-runtime-posix",
  "wz-session-core",

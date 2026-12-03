@@ -72,7 +72,7 @@
 
 #[cfg(all(feature = "runtime", debug_assertions))]
 use core::cell::Cell;
-#[cfg(not(feature = "host-lock"))]
+#[cfg(not(any(unix, windows)))]
 use core::cell::RefCell;
 #[cfg(feature = "runtime")]
 use core::cell::UnsafeCell;
@@ -95,14 +95,20 @@ use core::marker::PhantomData;
 /// avoided in favour of this alias so a future
 /// `wz-runtime-embassy::sync::Mutex` (or another MCU profile flavour)
 /// can substitute without call-site churn.
-#[cfg(not(feature = "host-lock"))]
+#[cfg(not(any(unix, windows)))]
 pub type Mutex<T> = critical_section::Mutex<RefCell<T>>;
 
-/// On a host (`host-lock`) the lock is the value's own ([`crate::cs::HostMutex`]), because the
-/// session runs I/O inside it and a lock of the whole process held through a blocking write
-/// would stop every other session of the program.
-#[cfg(feature = "host-lock")]
-pub type Mutex<T> = crate::cs::HostMutex<T>;
+/// On a host (a POSIX or Windows target) the lock is the value's own, the host's in its own bytes
+/// (`wz_host_sync::in_place::Mutex`), because the session runs I/O inside it and a lock of the
+/// whole process held through a blocking write would stop every other session of the program.
+#[cfg(any(unix, windows))]
+pub type Mutex<T> = wz_host_sync::in_place::Mutex<T>;
+
+/// The cell a session's entropy source lies in, behind handles counted as `N` counts
+/// ([`LockKind::hold_entropy`]).
+#[cfg(all(feature = "session-unicast", not(feature = "session-slot")))]
+pub type EntropyCell<N> =
+    crate::link_cells::CellRc<<N as crate::session_runtime::EntropyCount>::Held, N>;
 
 /// How a [`CoopRuntime`](crate::CoopRuntime) locks the values it lends a session
 /// (`Runtime::Mutex`): the profile's own lock ([`Shared`]), or none, where one lock of the
@@ -128,10 +134,12 @@ pub trait LockKind: 'static {
         f: impl FnOnce(&mut T) -> U,
     ) -> Option<U>;
 
-    /// Whether [`Self::with`] can wait for a hold another thread has: a lock of the value's own
-    /// can, a kind whose values one engine's lock keeps to one thread ([`Confined`]) never does.
-    /// A face's place asks it before a lend that waits ([`FacePlace::lend`]).
-    const WAITS: bool = true;
+    /// The lock of a face's place ([`FacePlace`]), apart from how the kind holds the values it
+    /// lends: the host's lock where several threads send on a face, a flag where one thread at a
+    /// time reaches every place. A send on a face waits for a send on the same face whatever the
+    /// kind's values are held by, so the place has a lock of its own.
+    #[cfg(feature = "session-unicast")]
+    type PlaceLock: wz_host_sync::ConstRawMutex + Send + Sync + 'static;
 
     /// How the handles on the parts of one link of a session of this kind are counted (its pump,
     /// its actions, its sink): each such handle is held by its face alone, so they are counted for
@@ -147,6 +155,14 @@ pub trait LockKind: 'static {
     #[cfg(all(feature = "session-unicast", not(feature = "session-slot")))]
     type SharedCount: crate::link_cells::CountKind<Flag = Self::Flag>
         + crate::session_runtime::EntropyCount;
+
+    /// The session's entropy source, `source`, behind the first handle of [`Self::SharedCount`],
+    /// held as the kind holds the values it lends, or the bytes of the cell the heap refused,
+    /// `source` let go of.
+    #[cfg(all(feature = "session-unicast", not(feature = "session-slot")))]
+    fn hold_entropy<S: wz_session_core::entropy::EntropySource + Send + 'static>(
+        source: S,
+    ) -> Result<EntropyCell<Self::SharedCount>, usize>;
 
     /// How the actions of a link of a session of this kind hold its two halves, the link's state
     /// and the session's kernel (`SessionRuntime::Shared`): beside them in their own cell,
@@ -170,6 +186,31 @@ pub trait LockKind: 'static {
     #[cfg(feature = "session-unicast")]
     type Count: wz_session_core::runtime_cell::CountCell + Send;
 
+    /// A value with a lock of its own (`SessionRuntime::OwnLock`), reached by several of the
+    /// session's holders each on a path of its own: a lock where several threads drive the
+    /// session's faces, the value as the kind holds the rest where one lock keeps every value to
+    /// one thread.
+    #[cfg(feature = "session-unicast")]
+    type OwnLock<T>: Send + Sync + 'static
+    where
+        T: Send + 'static;
+
+    /// `value` in a new [`Self::OwnLock`].
+    #[cfg(feature = "session-unicast")]
+    fn own_lock<T: Send + 'static>(value: T) -> Self::OwnLock<T>;
+
+    /// Run `f` on the value of `lock`, waiting for its holder.
+    #[cfg(feature = "session-unicast")]
+    fn with_own<T: Send + 'static, U>(lock: &Self::OwnLock<T>, f: impl FnOnce(&mut T) -> U) -> U;
+
+    /// [`Self::with_own`] that waits for no holder: `None`, and `f` not run, where another
+    /// thread holds the value now.
+    #[cfg(feature = "session-unicast")]
+    fn try_with_own<T: Send + 'static, U>(
+        lock: &Self::OwnLock<T>,
+        f: impl FnOnce(&mut T) -> U,
+    ) -> Option<U>;
+
     /// A value the session's holders reach one at a time (`SessionRuntime::Local`): a
     /// `RefCell` where one task holds them, a lock of its own where threads do.
     #[cfg(feature = "session-unicast")]
@@ -191,27 +232,258 @@ pub trait LockKind: 'static {
     ) -> Result<U, wz_session_core::link::LocalHeld>;
 }
 
-/// What one task at a time holds ([`Shared`] and [`Confined`]): handles counted with plain loads
-/// and stores, flags and words that are cells, a value reached through a `RefCell`. A session's
-/// handles are not `Send` here, so nothing written without a lock is reached by two threads.
+/// How a session holds what its holders write without a lock: the handles' counts, the flags,
+/// words and counts, and a value reached one holder at a time ([`LockKind`]'s items of those
+/// names). One task's cells ([`HeldByOneTask`]), or the atomics of several threads
+/// ([`HeldByThreads`]); a lock kind chooses one, and a [`Confined`] kind its owner's.
 #[cfg(feature = "session-unicast")]
-macro_rules! one_task_holders {
-    () => {
+pub trait Holders: 'static {
+    /// [`LockKind::LinkCount`].
+    #[cfg(not(feature = "session-slot"))]
+    type LinkCount: crate::link_cells::CountKind<Flag = Self::Flag, Shared = Self::SharedCount>;
+
+    /// [`LockKind::SharedCount`].
+    #[cfg(not(feature = "session-slot"))]
+    type SharedCount: crate::link_cells::CountKind<Flag = Self::Flag>
+        + crate::session_runtime::EntropyCount;
+
+    /// [`LockKind::hold_entropy`] of a [`Confined`] kind whose owner is `O`.
+    #[cfg(not(feature = "session-slot"))]
+    fn hold_entropy<S: wz_session_core::entropy::EntropySource + Send + 'static, O: ConfinedOwner>(
+        source: S,
+    ) -> Result<EntropyCell<Self::SharedCount>, usize>;
+
+    /// [`LockKind::Flag`].
+    type Flag: wz_session_core::byte_cells::CellFlag + Send;
+
+    /// [`LockKind::Word`].
+    type Word: wz_session_core::runtime_cell::WordCell + Send;
+
+    /// [`LockKind::Count`].
+    type Count: wz_session_core::runtime_cell::CountCell + Send;
+
+    /// [`LockKind::Local`].
+    type Local<T>
+    where
+        T: Send + 'static;
+
+    /// [`LockKind::new_local`].
+    fn new_local<T: Send + 'static>(value: T) -> Self::Local<T>;
+
+    /// [`LockKind::with_local`].
+    fn with_local<T: Send + 'static, U>(
+        local: &Self::Local<T>,
+        f: impl FnOnce(&mut T) -> U,
+    ) -> Result<U, wz_session_core::link::LocalHeld>;
+
+    /// [`LockKind::OwnLock`] of a [`Confined`] kind whose owner is `O`.
+    type OwnLock<T, O>: Send + Sync + 'static
+    where
+        T: Send + 'static,
+        O: ConfinedOwner;
+
+    /// [`LockKind::own_lock`].
+    fn own_lock<T: Send + 'static, O: ConfinedOwner>(value: T) -> Self::OwnLock<T, O>;
+
+    /// [`LockKind::with_own`].
+    fn with_own<T: Send + 'static, O: ConfinedOwner, U>(
+        lock: &Self::OwnLock<T, O>,
+        f: impl FnOnce(&mut T) -> U,
+    ) -> U;
+
+    /// [`LockKind::try_with_own`].
+    fn try_with_own<T: Send + 'static, O: ConfinedOwner, U>(
+        lock: &Self::OwnLock<T, O>,
+        f: impl FnOnce(&mut T) -> U,
+    ) -> Option<U>;
+}
+
+/// What one task at a time holds: handles counted with plain loads and stores, flags and words
+/// that are cells, a value reached through a `RefCell`. A session's handles are not `Send` here,
+/// so nothing written without a lock is reached by two threads.
+#[cfg(feature = "session-unicast")]
+pub enum HeldByOneTask {}
+
+#[cfg(feature = "session-unicast")]
+impl Holders for HeldByOneTask {
+    #[cfg(not(feature = "session-slot"))]
+    type LinkCount = crate::link_cells::OneTask;
+    #[cfg(not(feature = "session-slot"))]
+    type SharedCount = crate::link_cells::OneTask;
+    // One task's handles reach the source through a `RefCell`, which refuses a draw made from
+    // inside a draw as no entropy.
+    #[cfg(not(feature = "session-slot"))]
+    #[inline]
+    fn hold_entropy<
+        S: wz_session_core::entropy::EntropySource + Send + 'static,
+        O: ConfinedOwner,
+    >(
+        source: S,
+    ) -> Result<EntropyCell<Self::SharedCount>, usize> {
+        crate::session_runtime::try_held_by_one_task(source)
+    }
+
+    type Flag = core::cell::Cell<bool>;
+    type Word = core::cell::Cell<u64>;
+    type Count = core::cell::Cell<u32>;
+    type Local<T>
+        = core::cell::RefCell<T>
+    where
+        T: Send + 'static;
+
+    #[inline]
+    fn new_local<T: Send + 'static>(value: T) -> Self::Local<T> {
+        core::cell::RefCell::new(value)
+    }
+
+    #[inline]
+    fn with_local<T: Send + 'static, U>(
+        local: &Self::Local<T>,
+        f: impl FnOnce(&mut T) -> U,
+    ) -> Result<U, wz_session_core::link::LocalHeld> {
+        match local.try_borrow_mut() {
+            Ok(mut value) => Ok(f(&mut value)),
+            Err(_) => Err(wz_session_core::link::LocalHeld),
+        }
+    }
+
+    // One thread at a time reaches every value, so a lock of the value's own would keep out no
+    // one: the value is held as its owner holds the rest, and a try never finds another holder.
+    type OwnLock<T, O>
+        = OwnerHeld<T, O>
+    where
+        T: Send + 'static,
+        O: ConfinedOwner;
+
+    #[inline]
+    fn own_lock<T: Send + 'static, O: ConfinedOwner>(value: T) -> Self::OwnLock<T, O> {
+        OwnerHeld::new(value)
+    }
+
+    #[inline]
+    fn with_own<T: Send + 'static, O: ConfinedOwner, U>(
+        lock: &Self::OwnLock<T, O>,
+        f: impl FnOnce(&mut T) -> U,
+    ) -> U {
+        lock.with(f)
+    }
+
+    #[inline]
+    fn try_with_own<T: Send + 'static, O: ConfinedOwner, U>(
+        lock: &Self::OwnLock<T, O>,
+        f: impl FnOnce(&mut T) -> U,
+    ) -> Option<U> {
+        Some(lock.with(f))
+    }
+}
+
+/// What several threads of a host hold, each driving faces of one session: the handles on what
+/// the faces share counted as an `Arc`'s are, a face's own link handles for one task and moved
+/// with the face whole, flags, words and counts that are atomics, and a value reached one holder
+/// at a time behind a lock of its own.
+#[cfg(all(
+    feature = "session-unicast",
+    any(unix, windows),
+    target_has_atomic = "8",
+    target_has_atomic = "64"
+))]
+pub enum HeldByThreads {}
+
+#[cfg(all(
+    feature = "session-unicast",
+    any(unix, windows),
+    target_has_atomic = "8",
+    target_has_atomic = "64"
+))]
+impl Holders for HeldByThreads {
+    #[cfg(not(feature = "session-slot"))]
+    type LinkCount = crate::link_cells::OneFace;
+    #[cfg(not(feature = "session-slot"))]
+    type SharedCount = crate::link_cells::Atomic;
+    // The source is reached under the owner's lock, as the session's values are: each draw is
+    // made by the thread that holds it.
+    #[cfg(not(feature = "session-slot"))]
+    #[inline]
+    fn hold_entropy<
+        S: wz_session_core::entropy::EntropySource + Send + 'static,
+        O: ConfinedOwner,
+    >(
+        source: S,
+    ) -> Result<EntropyCell<Self::SharedCount>, usize> {
+        crate::session_runtime::try_held_across_threads(OwnerHeld::<S, O>::new(source))
+    }
+
+    type Flag = core::sync::atomic::AtomicBool;
+    type Word = core::sync::atomic::AtomicU64;
+    type Count = core::sync::atomic::AtomicU32;
+    type Local<T>
+        = wz_host_sync::in_place::Mutex<T>
+    where
+        T: Send + 'static;
+
+    #[inline]
+    fn new_local<T: Send + 'static>(value: T) -> Self::Local<T> {
+        wz_host_sync::in_place::Mutex::new(value)
+    }
+
+    #[inline]
+    fn with_local<T: Send + 'static, U>(
+        local: &Self::Local<T>,
+        f: impl FnOnce(&mut T) -> U,
+    ) -> Result<U, wz_session_core::link::LocalHeld> {
+        Ok(local.with_called(f))
+    }
+
+    // Several threads reach the value, each on a path of its own: the host's lock, which a try
+    // finds held while another thread has the value.
+    type OwnLock<T, O>
+        = wz_host_sync::in_place::Mutex<T>
+    where
+        T: Send + 'static,
+        O: ConfinedOwner;
+
+    #[inline]
+    fn own_lock<T: Send + 'static, O: ConfinedOwner>(value: T) -> Self::OwnLock<T, O> {
+        wz_host_sync::in_place::Mutex::new(value)
+    }
+
+    #[inline]
+    fn with_own<T: Send + 'static, O: ConfinedOwner, U>(
+        lock: &Self::OwnLock<T, O>,
+        f: impl FnOnce(&mut T) -> U,
+    ) -> U {
+        f(&mut lock.lock())
+    }
+
+    #[inline]
+    fn try_with_own<T: Send + 'static, O: ConfinedOwner, U>(
+        lock: &Self::OwnLock<T, O>,
+        f: impl FnOnce(&mut T) -> U,
+    ) -> Option<U> {
+        lock.try_lock().map(|mut held| f(&mut held))
+    }
+}
+
+/// A lock kind's items of what its session writes without a lock, those of `$holders`
+/// ([`Holders`]).
+#[cfg(feature = "session-unicast")]
+macro_rules! holders_of {
+    ($holders:ty) => {
         #[cfg(not(feature = "session-slot"))]
-        type LinkCount = crate::link_cells::OneTask;
+        type LinkCount = <$holders as Holders>::LinkCount;
         #[cfg(not(feature = "session-slot"))]
-        type SharedCount = crate::link_cells::OneTask;
-        type Flag = core::cell::Cell<bool>;
-        type Word = core::cell::Cell<u64>;
-        type Count = core::cell::Cell<u32>;
+        type SharedCount = <$holders as Holders>::SharedCount;
+        type Flag = <$holders as Holders>::Flag;
+        type Word = <$holders as Holders>::Word;
+        type Count = <$holders as Holders>::Count;
         type Local<T>
-            = core::cell::RefCell<T>
+            = <$holders as Holders>::Local<T>
         where
             T: Send + 'static;
 
         #[inline]
         fn new_local<T: Send + 'static>(value: T) -> Self::Local<T> {
-            core::cell::RefCell::new(value)
+            <$holders as Holders>::new_local(value)
         }
 
         #[inline]
@@ -219,16 +491,13 @@ macro_rules! one_task_holders {
             local: &Self::Local<T>,
             f: impl FnOnce(&mut T) -> U,
         ) -> Result<U, wz_session_core::link::LocalHeld> {
-            match local.try_borrow_mut() {
-                Ok(mut value) => Ok(f(&mut value)),
-                Err(_) => Err(wz_session_core::link::LocalHeld),
-            }
+            <$holders as Holders>::with_local(local, f)
         }
     };
 }
 
-/// The profile's lock ([`Mutex`]): a critical section, or on a host (`host-lock`) the value's
-/// own lock. What every runtime that is not told otherwise lends.
+/// The profile's lock ([`Mutex`]): a critical section, or on a host (a POSIX or Windows target)
+/// the value's own lock. What every runtime that is not told otherwise lends.
 #[cfg(feature = "runtime")]
 pub struct Shared;
 
@@ -241,25 +510,28 @@ impl LockKind for Shared {
 
     #[inline]
     fn wrap<T: Send + 'static>(value: T) -> Self::Mutex<T> {
-        #[cfg(not(feature = "host-lock"))]
+        #[cfg(not(any(unix, windows)))]
         {
             critical_section::Mutex::new(RefCell::new(value))
         }
-        #[cfg(feature = "host-lock")]
+        #[cfg(any(unix, windows))]
         {
-            crate::cs::HostMutex::new(value)
+            wz_host_sync::in_place::Mutex::new(value)
         }
     }
 
+    // On a host the take and the release are each a call of the lock's one body
+    // (`Mutex::with_called`): this is instantiated for every value and closure of the session's
+    // code, and a release in line would be carried into each of them.
     #[inline]
     fn with<T: Send + 'static, U>(mutex: &Self::Mutex<T>, f: impl FnOnce(&mut T) -> U) -> U {
-        #[cfg(not(feature = "host-lock"))]
+        #[cfg(not(any(unix, windows)))]
         {
             crate::cs::with(|cs| f(&mut *mutex.borrow(cs).borrow_mut()))
         }
-        #[cfg(feature = "host-lock")]
+        #[cfg(any(unix, windows))]
         {
-            mutex.with(f)
+            mutex.with_called(f)
         }
     }
 
@@ -271,18 +543,60 @@ impl LockKind for Shared {
         mutex: &Self::Mutex<T>,
         f: impl FnOnce(&mut T) -> U,
     ) -> Option<U> {
-        #[cfg(not(feature = "host-lock"))]
+        #[cfg(not(any(unix, windows)))]
         {
             Some(Self::with(mutex, f))
         }
-        #[cfg(feature = "host-lock")]
+        #[cfg(any(unix, windows))]
         {
-            mutex.try_with(f)
+            mutex.try_lock().map(|mut held| f(&mut held))
         }
     }
 
     #[cfg(feature = "session-unicast")]
-    one_task_holders!();
+    holders_of!(HeldByOneTask);
+
+    #[cfg(all(feature = "session-unicast", not(feature = "session-slot")))]
+    #[inline]
+    fn hold_entropy<S: wz_session_core::entropy::EntropySource + Send + 'static>(
+        source: S,
+    ) -> Result<EntropyCell<Self::SharedCount>, usize> {
+        crate::session_runtime::try_held_by_one_task(source)
+    }
+
+    // A value of a lock of its own is held as the profile holds every value it lends: the
+    // profile's lock, which a try finds held on a host while another thread has it.
+    #[cfg(feature = "session-unicast")]
+    type OwnLock<T>
+        = Self::Mutex<T>
+    where
+        T: Send + 'static;
+
+    #[cfg(feature = "session-unicast")]
+    #[inline]
+    fn own_lock<T: Send + 'static>(value: T) -> Self::OwnLock<T> {
+        Self::wrap(value)
+    }
+
+    #[cfg(feature = "session-unicast")]
+    #[inline]
+    fn with_own<T: Send + 'static, U>(lock: &Self::OwnLock<T>, f: impl FnOnce(&mut T) -> U) -> U {
+        Self::with(lock, f)
+    }
+
+    #[cfg(feature = "session-unicast")]
+    #[inline]
+    fn try_with_own<T: Send + 'static, U>(
+        lock: &Self::OwnLock<T>,
+        f: impl FnOnce(&mut T) -> U,
+    ) -> Option<U> {
+        Self::try_with(lock, f)
+    }
+
+    // A face's place is the host's lock on a host, whose threads may each send on a face, and the
+    // flag of one context on an image, whose one task holds every place.
+    #[cfg(feature = "session-unicast")]
+    type PlaceLock = wz_host_sync::HostLock;
 
     // A runtime of this kind shares a link's halves as values on the heap (`ShareValues`), each
     // kept by its handles' count.
@@ -299,10 +613,21 @@ impl LockKind for Shared {
 /// for as long as it lives: each `Runtime::with_mutex_mut` / `try_with_mutex_mut` on it runs
 /// under one lock the implementor's engine holds around every path to the session's state, or in
 /// the one frame that owns the value, and nothing that holds such a value is handed out of that
-/// lock to be used without it. A runtime the engine confines to its lock is bound by the contract
-/// of `CoopRuntime::confine_tasks`, which its call states.
+/// lock to be used without it.
 #[cfg(feature = "runtime")]
-pub unsafe trait ConfinedOwner: 'static {}
+pub unsafe trait ConfinedOwner: 'static {
+    /// The lock of a face's place in a runtime of this owner ([`LockKind::PlaceLock`]): a flag
+    /// where the owner's lock keeps every send to one thread at a time, the host's lock where a
+    /// send on a face is made beside that lock.
+    #[cfg(feature = "session-unicast")]
+    type PlaceLock: wz_host_sync::ConstRawMutex + Send + Sync + 'static;
+
+    /// How the owner's sessions hold what their holders write without a lock: one task's cells
+    /// where one thread at a time reaches every value, atomics where several threads each reach
+    /// some of them.
+    #[cfg(feature = "session-unicast")]
+    type Holders: Holders;
+}
 
 /// No lock of the value's own: the values are [`OwnerHeld`], reached under the lock of `O`'s
 /// engine ([`ConfinedOwner`]). A lock here would be a second one around what that lock already
@@ -327,13 +652,10 @@ impl<O: ConfinedOwner> LockKind for Confined<O> {
         mutex.with(f)
     }
 
-    // No other thread reaches the value (`O`'s contract), so a lend never waits on one.
-    const WAITS: bool = false;
-
     /// No other thread reaches the value (`O`'s contract), so there is never another holder to
     /// find and `f` always runs. The one holder a try could meet is a hold of the value the
     /// calling thread is inside, which the session's code never tries; a face's place, whose
-    /// handles do, marks its own lends ([`FacePlace::try_lend`]).
+    /// handles do, has a lock of its own ([`FacePlace::try_lend`]).
     #[inline]
     fn try_with<T: Send + 'static, U>(
         mutex: &Self::Mutex<T>,
@@ -343,138 +665,52 @@ impl<O: ConfinedOwner> LockKind for Confined<O> {
     }
 
     #[cfg(feature = "session-unicast")]
-    one_task_holders!();
+    holders_of!(O::Holders);
+
+    #[cfg(all(feature = "session-unicast", not(feature = "session-slot")))]
+    #[inline]
+    fn hold_entropy<S: wz_session_core::entropy::EntropySource + Send + 'static>(
+        source: S,
+    ) -> Result<EntropyCell<Self::SharedCount>, usize> {
+        <O::Holders as Holders>::hold_entropy::<S, O>(source)
+    }
+
+    // A value of a lock of its own is held as the owner's holders hold such values
+    // (`Holders::OwnLock`).
+    #[cfg(feature = "session-unicast")]
+    type OwnLock<T>
+        = <O::Holders as Holders>::OwnLock<T, O>
+    where
+        T: Send + 'static;
+
+    #[cfg(feature = "session-unicast")]
+    #[inline]
+    fn own_lock<T: Send + 'static>(value: T) -> Self::OwnLock<T> {
+        <O::Holders as Holders>::own_lock::<T, O>(value)
+    }
+
+    #[cfg(feature = "session-unicast")]
+    #[inline]
+    fn with_own<T: Send + 'static, U>(lock: &Self::OwnLock<T>, f: impl FnOnce(&mut T) -> U) -> U {
+        <O::Holders as Holders>::with_own::<T, O, U>(lock, f)
+    }
+
+    #[cfg(feature = "session-unicast")]
+    #[inline]
+    fn try_with_own<T: Send + 'static, U>(
+        lock: &Self::OwnLock<T>,
+        f: impl FnOnce(&mut T) -> U,
+    ) -> Option<U> {
+        <O::Holders as Holders>::try_with_own::<T, O, U>(lock, f)
+    }
+
+    #[cfg(feature = "session-unicast")]
+    type PlaceLock = O::PlaceLock;
 
     // The engine that owns the values places each link's actions in a cell of its own, and the
     // halves beside them there.
     #[cfg(all(feature = "session-unicast", not(feature = "session-slot")))]
     type Halves = crate::link_cells::PlacedHalves;
-}
-
-/// A kind whose hold of a value can be a value of its own, let go of as it drops, beside the
-/// closure [`LockKind::with`] runs the value in: what a holder that keeps the value across
-/// calls of its own takes ([`FacePlace::hold_lent`]). A kind whose hold is a section of the
-/// whole program, entered and left around a closure, has none.
-#[cfg(feature = "runtime")]
-pub trait HoldKind: LockKind {
-    /// A hold of a value of `T`, which reaches it until it drops.
-    type Hold<'a, T>: core::ops::DerefMut<Target = T>
-    where
-        T: Send + 'static;
-
-    /// Hold the value of `mutex`, waiting for whatever holds it now, as [`LockKind::with`]
-    /// waits.
-    fn hold<T: Send + 'static>(mutex: &Self::Mutex<T>) -> Self::Hold<'_, T>;
-}
-
-#[cfg(feature = "runtime")]
-impl<O: ConfinedOwner> HoldKind for Confined<O> {
-    type Hold<'a, T>
-        = OwnerHold<'a, T>
-    where
-        T: Send + 'static;
-
-    #[inline]
-    fn hold<T: Send + 'static>(mutex: &Self::Mutex<T>) -> OwnerHold<'_, T> {
-        mutex.hold()
-    }
-}
-
-/// Several threads of a host, each reaching a session's values on its own: each value has its own
-/// lock ([`crate::cs::HostMutex`]), the handles on what the session's faces share are counted as
-/// an `Arc`'s are, a face's own link handles for one task and moved with the face whole, and its
-/// flags and words are atomics. What an engine whose sessions are driven by
-/// several threads at once lends, where [`Shared`] stays the kind of a single-core build, whose
-/// one task holds its handles and pays no atomic instruction for them.
-#[cfg(all(
-    feature = "runtime",
-    feature = "host-lock",
-    target_has_atomic = "8",
-    target_has_atomic = "64"
-))]
-pub enum ManyThreads {}
-
-#[cfg(all(
-    feature = "runtime",
-    feature = "host-lock",
-    target_has_atomic = "8",
-    target_has_atomic = "64"
-))]
-impl LockKind for ManyThreads {
-    type Mutex<T>
-        = crate::cs::HostMutex<T>
-    where
-        T: Send + 'static;
-
-    #[inline]
-    fn wrap<T: Send + 'static>(value: T) -> Self::Mutex<T> {
-        crate::cs::HostMutex::new(value)
-    }
-
-    #[inline]
-    fn with<T: Send + 'static, U>(mutex: &Self::Mutex<T>, f: impl FnOnce(&mut T) -> U) -> U {
-        mutex.with(f)
-    }
-
-    #[inline]
-    fn try_with<T: Send + 'static, U>(
-        mutex: &Self::Mutex<T>,
-        f: impl FnOnce(&mut T) -> U,
-    ) -> Option<U> {
-        mutex.try_with(f)
-    }
-
-    #[cfg(all(feature = "session-unicast", not(feature = "session-slot")))]
-    type LinkCount = crate::link_cells::OneFace;
-    #[cfg(all(feature = "session-unicast", not(feature = "session-slot")))]
-    type SharedCount = crate::link_cells::Atomic;
-    #[cfg(all(feature = "session-unicast", not(feature = "session-slot")))]
-    type Halves = crate::link_cells::PlacedHalves;
-    #[cfg(feature = "session-unicast")]
-    type Flag = core::sync::atomic::AtomicBool;
-    #[cfg(feature = "session-unicast")]
-    type Word = core::sync::atomic::AtomicU64;
-    #[cfg(feature = "session-unicast")]
-    type Count = core::sync::atomic::AtomicU32;
-    #[cfg(feature = "session-unicast")]
-    type Local<T>
-        = crate::cs::HostMutex<T>
-    where
-        T: Send + 'static;
-
-    #[cfg(feature = "session-unicast")]
-    #[inline]
-    fn new_local<T: Send + 'static>(value: T) -> Self::Local<T> {
-        crate::cs::HostMutex::new(value)
-    }
-
-    #[cfg(feature = "session-unicast")]
-    #[inline]
-    fn with_local<T: Send + 'static, U>(
-        local: &Self::Local<T>,
-        f: impl FnOnce(&mut T) -> U,
-    ) -> Result<U, wz_session_core::link::LocalHeld> {
-        Ok(local.with(f))
-    }
-}
-
-/// A hold of a value of several threads is a hold of the value's own lock, let go of as it drops.
-#[cfg(all(
-    feature = "runtime",
-    feature = "host-lock",
-    target_has_atomic = "8",
-    target_has_atomic = "64"
-))]
-impl HoldKind for ManyThreads {
-    type Hold<'a, T>
-        = crate::cs::HostHold<'a, T>
-    where
-        T: Send + 'static;
-
-    #[inline]
-    fn hold<T: Send + 'static>(mutex: &Self::Mutex<T>) -> crate::cs::HostHold<'_, T> {
-        mutex.hold()
-    }
 }
 
 /// `K`, each part of its links made in a cell of the heap ([`OnHeap`](crate::link_cells::OnHeap)):
@@ -516,10 +752,40 @@ impl<K: LockKind> LockKind for LinksOnHeap<K> {
         K::try_with(mutex, f)
     }
 
-    const WAITS: bool = K::WAITS;
+    type PlaceLock = K::PlaceLock;
 
+    type OwnLock<T>
+        = K::OwnLock<T>
+    where
+        T: Send + 'static;
+
+    #[inline]
+    fn own_lock<T: Send + 'static>(value: T) -> Self::OwnLock<T> {
+        K::own_lock(value)
+    }
+
+    #[inline]
+    fn with_own<T: Send + 'static, U>(lock: &Self::OwnLock<T>, f: impl FnOnce(&mut T) -> U) -> U {
+        K::with_own(lock, f)
+    }
+
+    #[inline]
+    fn try_with_own<T: Send + 'static, U>(
+        lock: &Self::OwnLock<T>,
+        f: impl FnOnce(&mut T) -> U,
+    ) -> Option<U> {
+        K::try_with_own(lock, f)
+    }
     type LinkCount = crate::link_cells::OnHeap<K::LinkCount>;
     type SharedCount = K::SharedCount;
+
+    #[cfg(all(feature = "session-unicast", not(feature = "session-slot")))]
+    #[inline]
+    fn hold_entropy<S: wz_session_core::entropy::EntropySource + Send + 'static>(
+        source: S,
+    ) -> Result<EntropyCell<Self::SharedCount>, usize> {
+        K::hold_entropy(source)
+    }
     type Halves = K::Halves;
     type Flag = K::Flag;
     type Word = K::Word;
@@ -540,24 +806,6 @@ impl<K: LockKind> LockKind for LinksOnHeap<K> {
         f: impl FnOnce(&mut T) -> U,
     ) -> Result<U, wz_session_core::link::LocalHeld> {
         K::with_local(local, f)
-    }
-}
-
-/// A hold through a kind whose links' cells are the heap's is a hold of `K`'s.
-#[cfg(all(
-    feature = "runtime",
-    feature = "session-unicast",
-    not(feature = "session-slot")
-))]
-impl<K: HoldKind> HoldKind for LinksOnHeap<K> {
-    type Hold<'a, T>
-        = K::Hold<'a, T>
-    where
-        T: Send + 'static;
-
-    #[inline]
-    fn hold<T: Send + 'static>(mutex: &Self::Mutex<T>) -> Self::Hold<'_, T> {
-        K::hold(mutex)
     }
 }
 
@@ -601,10 +849,40 @@ impl<K: LockKind> LockKind for LinksLent<K> {
         K::try_with(mutex, f)
     }
 
-    const WAITS: bool = K::WAITS;
+    type PlaceLock = K::PlaceLock;
 
+    type OwnLock<T>
+        = K::OwnLock<T>
+    where
+        T: Send + 'static;
+
+    #[inline]
+    fn own_lock<T: Send + 'static>(value: T) -> Self::OwnLock<T> {
+        K::own_lock(value)
+    }
+
+    #[inline]
+    fn with_own<T: Send + 'static, U>(lock: &Self::OwnLock<T>, f: impl FnOnce(&mut T) -> U) -> U {
+        K::with_own(lock, f)
+    }
+
+    #[inline]
+    fn try_with_own<T: Send + 'static, U>(
+        lock: &Self::OwnLock<T>,
+        f: impl FnOnce(&mut T) -> U,
+    ) -> Option<U> {
+        K::try_with_own(lock, f)
+    }
     type LinkCount = crate::link_cells::OnLent<K::LinkCount>;
     type SharedCount = K::SharedCount;
+
+    #[cfg(all(feature = "session-unicast", not(feature = "session-slot")))]
+    #[inline]
+    fn hold_entropy<S: wz_session_core::entropy::EntropySource + Send + 'static>(
+        source: S,
+    ) -> Result<EntropyCell<Self::SharedCount>, usize> {
+        K::hold_entropy(source)
+    }
     type Halves = K::Halves;
     type Flag = K::Flag;
     type Word = K::Word;
@@ -628,24 +906,6 @@ impl<K: LockKind> LockKind for LinksLent<K> {
     }
 }
 
-/// A hold through a kind whose links' parts are the lent tables' is a hold of `K`'s.
-#[cfg(all(
-    feature = "runtime",
-    feature = "session-unicast",
-    not(feature = "session-slot")
-))]
-impl<K: HoldKind> HoldKind for LinksLent<K> {
-    type Hold<'a, T>
-        = K::Hold<'a, T>
-    where
-        T: Send + 'static;
-
-    #[inline]
-    fn hold<T: Send + 'static>(mutex: &Self::Mutex<T>) -> Self::Hold<'_, T> {
-        K::hold(mutex)
-    }
-}
-
 /// A value of a session reached only under the lock of the engine `O` that owns the session, and
 /// so taking no lock of its own: [`Self::with`] is the closure called on the value.
 ///
@@ -654,28 +914,37 @@ impl<K: HoldKind> HoldKind for LinksLent<K> {
 /// the nested take instead of handing out a second `&mut`. A release build keeps no mark of a
 /// hold on the value, so its every take is the closure's call alone; the one value whose handles
 /// try it from inside its own hold, a face's place, keeps its own ([`FacePlace::try_lend`]).
+///
+/// A debug build on `std`'s thread-locals also checks that every take made since a second thread
+/// first took the value held one lock in common (`crate::lockset`), and fails the take that held
+/// none: the check the owner's contract is tested by, not the contract.
 #[cfg(feature = "runtime")]
 pub struct OwnerHeld<T, O: ConfinedOwner> {
     value: UnsafeCell<T>,
     /// Whether a closure is inside the value now.
     #[cfg(debug_assertions)]
     inside: Cell<bool>,
+    /// The locks every take of the value held since a second thread took it.
+    #[cfg(all(debug_assertions, feature = "std"))]
+    locks: crate::lockset::Lockset,
     owner: PhantomData<fn() -> O>,
 }
 
-// SAFETY: the value is reached only inside `with` and a hold, and `O`'s `unsafe impl
-// ConfinedOwner` states that they are made by one thread at a time, which is what `Sync` asks of
+// SAFETY: the value is reached only inside `with`, and `O`'s `unsafe impl ConfinedOwner`
+// states that its calls are made by one thread at a time, which is what `Sync` asks of
 // a value that is `Send`. The debug build's flag is read and written inside the same calls.
 #[cfg(feature = "runtime")]
 unsafe impl<T: Send, O: ConfinedOwner> Sync for OwnerHeld<T, O> {}
 
 #[cfg(feature = "runtime")]
 impl<T, O: ConfinedOwner> OwnerHeld<T, O> {
-    fn new(value: T) -> Self {
+    pub(crate) fn new(value: T) -> Self {
         Self {
             value: UnsafeCell::new(value),
             #[cfg(debug_assertions)]
             inside: Cell::new(false),
+            #[cfg(all(debug_assertions, feature = "std"))]
+            locks: crate::lockset::Lockset::new(),
             owner: PhantomData,
         }
     }
@@ -683,57 +952,14 @@ impl<T, O: ConfinedOwner> OwnerHeld<T, O> {
     /// Run `f` on the value.
     #[inline]
     pub fn with<U>(&self, f: impl FnOnce(&mut T) -> U) -> U {
+        #[cfg(all(debug_assertions, feature = "std"))]
+        let _serial = self.locks.take(core::any::type_name::<T>());
         #[cfg(debug_assertions)]
         let _inside = Inside::enter(&self.inside);
         // SAFETY: one thread at a time calls this (`O`'s contract), and the value is not taken
         // inside its own hold (checked in a debug build), so no other reference to it lives while
         // `f` runs.
         f(unsafe { &mut *self.value.get() })
-    }
-}
-
-/// A hold of an [`OwnerHeld`] value as a value of its own ([`OwnerHeld::hold`]): the value is
-/// reached through it until it drops, and not taken again meanwhile, as inside
-/// [`OwnerHeld::with`] (checked in a debug build).
-#[cfg(feature = "runtime")]
-pub struct OwnerHold<'a, T> {
-    value: &'a UnsafeCell<T>,
-    #[cfg(debug_assertions)]
-    _inside: Inside<'a>,
-}
-
-#[cfg(feature = "runtime")]
-impl<T, O: ConfinedOwner> OwnerHeld<T, O> {
-    /// [`Self::with`] as a value, let go of as it drops.
-    #[inline]
-    pub fn hold(&self) -> OwnerHold<'_, T> {
-        OwnerHold {
-            value: &self.value,
-            #[cfg(debug_assertions)]
-            _inside: Inside::enter(&self.inside),
-        }
-    }
-}
-
-#[cfg(feature = "runtime")]
-impl<T> core::ops::Deref for OwnerHold<'_, T> {
-    type Target = T;
-
-    #[inline]
-    fn deref(&self) -> &T {
-        // SAFETY: as in `OwnerHeld::with`: one thread at a time reaches the value (`O`'s
-        // contract), and it is not taken again while the hold lives (checked in a debug build),
-        // so no other reference to it is made meanwhile; the borrow is the hold's own.
-        unsafe { &*self.value.get() }
-    }
-}
-
-#[cfg(feature = "runtime")]
-impl<T> core::ops::DerefMut for OwnerHold<'_, T> {
-    #[inline]
-    fn deref_mut(&mut self) -> &mut T {
-        // SAFETY: as in `Deref`, the hold borrowed mutably, so this is the one reference.
-        unsafe { &mut *self.value.get() }
     }
 }
 
@@ -760,22 +986,20 @@ impl Drop for Inside<'_> {
     }
 }
 
-/// The transport of one face of a session that keeps one for each face, behind a lock of kind
-/// `K`: the place the face policy keeps for a face, lent under the lock
+/// The transport of one face of a session that keeps one for each face, behind the face's own
+/// lock, of the raw lock kind `K` names ([`LockKind::PlaceLock`]): the place the face policy
+/// keeps for a face, lent under the lock
 /// ([`TransportPlace`](wz_session_core::transport_place::TransportPlace)). A face whose link is
 /// not up holds none. The lock is the face's own, so a face's receive and a send on another face
-/// do not wait for each other, and a send on this face waits only for what holds this face.
+/// do not wait for each other, and a send on this face waits only for what holds this face. The
+/// lock is not reentrant: a try made inside a hold of the place on the same thread finds it held,
+/// whatever the lock is.
 #[cfg(all(
     feature = "session-unicast",
     any(feature = "alloc", feature = "session-slot")
 ))]
 pub struct FacePlace<K: LockKind, X: Send + 'static> {
-    place: K::Mutex<Option<X>>,
-    /// Whether a lend of the place is under way (`LentMark`), marked only for a kind whose lend
-    /// never waits ([`LockKind::WAITS`]): such a kind's values are reached by one thread,
-    /// so the one holder a try can meet is a lend of the calling thread, which the kind's own try
-    /// does not see. A lock's try finds its holder itself, and its kind marks nothing here.
-    lent: core::sync::atomic::AtomicBool,
+    place: wz_host_sync::in_place::Mutex<Option<X>, K::PlaceLock>,
 }
 
 /// What a lend of a [`FacePlace`] that does not wait came to ([`FacePlace::try_lend`]).
@@ -799,42 +1023,42 @@ pub enum Lend<U> {
     any(feature = "alloc", feature = "session-slot")
 ))]
 impl<K: LockKind, X: Send + 'static> FacePlace<K, X> {
+    /// Whether a take of the place can wait for a hold another thread has: the host's lock can,
+    /// a flag of one thread at a time never does.
+    pub const WAITS: bool = <K::PlaceLock as wz_host_sync::RawMutex>::WAITS;
+
     /// A place that holds no transport yet.
     pub fn empty() -> Self {
         Self {
-            place: K::wrap(None),
-            lent: core::sync::atomic::AtomicBool::new(false),
+            place: wz_host_sync::in_place::Mutex::const_new(
+                <K::PlaceLock as wz_host_sync::ConstRawMutex>::INIT,
+                None,
+            ),
         }
     }
 
     /// Put `transport` in the place, as the face's link comes up, and answer the one it held.
     pub fn hold(&self, transport: X) -> Option<X> {
-        let _rank = place_waited::<K>();
-        K::with(&self.place, |place| place.replace(transport))
+        self.with_place(|place| place.replace(transport))
     }
 
     /// Take the transport out of the place, as the face goes; `None` when it held none.
     pub fn take(&self) -> Option<X> {
-        let _rank = place_waited::<K>();
-        K::with(&self.place, Option::take)
+        self.with_place(Option::take)
     }
 
     /// `f` on the place itself, waiting for whatever holds it now: a change of the transport
     /// made together with what lies beside the place, with no holder of the transport between.
     pub fn with_place<U>(&self, f: impl FnOnce(&mut Option<X>) -> U) -> U {
-        let _rank = place_waited::<K>();
-        K::with(&self.place, f)
+        let _rank = place_waited::<K, _>(&self.place);
+        f(&mut self.place.lock())
     }
 
     /// `f` on the place itself as a lend of it, waiting for whatever holds it now: a try made from
-    /// inside `f` (by a value the place holds, as it drops there) finds the place held, on every
-    /// kind, as a try made inside a lend does ([`Self::try_lend`]), and never reaches it twice.
+    /// inside `f` (by a value the place holds, as it drops there) finds the place held, as a try
+    /// made inside a lend does ([`Self::try_lend`]), and never reaches it twice.
     pub fn with_place_lent<U>(&self, f: impl FnOnce(&mut Option<X>) -> U) -> U {
-        let _rank = place_waited::<K>();
-        K::with(&self.place, |place| {
-            let _lent = LentMark::enter::<K>(&self.lent);
-            f(place)
-        })
+        self.with_place(f)
     }
 
     /// Lend the transport to `f` when no other thread holds the face now, and wait for nothing:
@@ -842,18 +1066,10 @@ impl<K: LockKind, X: Send + 'static> FacePlace<K, X> {
     /// drops one that finds its transmit lock held
     /// (`vendor/zenoh-pico/include/zenoh-pico/transport/transport.h` @
     /// `return _z_mutex_try_lock(&ztc->_mutex_tx);`). A try made inside a lend of the place on
-    /// the calling thread finds it held, on every kind: a handle that reaches the place from inside
-    /// the holder's own step (a read of the face's facts) tries it.
+    /// the calling thread finds it held: a handle that reaches the place from inside the holder's
+    /// own step (a read of the face's facts) tries it.
     pub fn try_lend<U>(&self, f: impl FnOnce(&mut X) -> U) -> Lend<U> {
-        if !K::WAITS && self.lent.load(core::sync::atomic::Ordering::Relaxed) {
-            return Lend::Held;
-        }
-        let lent = K::try_with(&self.place, |place| {
-            let _rank = place_tried::<K>();
-            let _lent = LentMark::enter::<K>(&self.lent);
-            place.as_mut().map(f)
-        });
-        match lent {
+        match self.try_with_place(|place| place.as_mut().map(f)) {
             None => Lend::Held,
             Some(None) => Lend::Empty,
             Some(Some(answer)) => Lend::Lent(answer),
@@ -866,79 +1082,42 @@ impl<K: LockKind, X: Send + 'static> FacePlace<K, X> {
     /// must not wait for the face (one that holds the session's lock) puts in the place or takes
     /// out of it goes through here.
     pub fn try_with_place<U>(&self, f: impl FnOnce(&mut Option<X>) -> U) -> Option<U> {
-        if !K::WAITS && self.lent.load(core::sync::atomic::Ordering::Relaxed) {
-            return None;
-        }
-        K::try_with(&self.place, |place| {
-            let _rank = place_tried::<K>();
-            let _lent = LentMark::enter::<K>(&self.lent);
-            f(place)
-        })
+        let mut place = self.place.try_lock()?;
+        let _rank = place_tried::<K, _>(&self.place);
+        Some(f(&mut place))
     }
 
     /// Lend the transport to `f`, waiting for whatever holds the face now; `None`, with `f` not
     /// run, while the place holds none. A debug build fails a wait made under a lock of a later
     /// rank ([`HoldRank`]): the session's lock is waited on inside a face's lend, so its holder
-    /// only tries a face. A kind whose lend never waits ([`LockKind::WAITS`]) is lent anywhere.
+    /// only tries a face. A place whose take never waits ([`Self::WAITS`]) is lent anywhere.
     #[inline]
     pub fn lend<U>(&self, f: impl FnOnce(&mut X) -> U) -> Option<U> {
-        let _rank = place_waited::<K>();
-        K::with(&self.place, |place| {
-            let _lent = LentMark::enter::<K>(&self.lent);
-            place.as_mut().map(f)
-        })
+        self.with_place(|place| place.as_mut().map(f))
     }
-}
 
-/// A lend of a [`FacePlace`] under way, marked in the place from its making to its drop, on return
-/// and on unwind alike, for a kind whose lend never waits ([`FacePlace::try_lend`]); nothing is
-/// marked for any other kind.
-#[cfg(all(
-    feature = "session-unicast",
-    any(feature = "alloc", feature = "session-slot")
-))]
-struct LentMark<'a>(Option<&'a core::sync::atomic::AtomicBool>);
-
-#[cfg(all(
-    feature = "session-unicast",
-    any(feature = "alloc", feature = "session-slot")
-))]
-impl<'a> LentMark<'a> {
-    /// Mark `lent`, a place's, for a lend of kind `K`.
-    #[inline(always)]
-    fn enter<K: LockKind>(lent: &'a core::sync::atomic::AtomicBool) -> Self {
-        if K::WAITS {
-            return Self(None);
+    /// [`Self::lend`] as a value: the transport, held until the hold drops, waiting for
+    /// whatever holds the face now; `None`, let go of at once, while the place holds none. A
+    /// debug build fails a wait made under a lock that bars one, as [`Self::lend`] does.
+    #[inline]
+    pub fn hold_lent(&self) -> Option<PlaceHold<'_, K, X>> {
+        let rank = place_waited::<K, _>(&self.place);
+        let hold = self.place.lock();
+        if hold.is_none() {
+            return None;
         }
-        // Read by the one thread that reaches the place's values, the one writing it.
-        lent.store(true, core::sync::atomic::Ordering::Relaxed);
-        Self(Some(lent))
-    }
-}
-
-#[cfg(all(
-    feature = "session-unicast",
-    any(feature = "alloc", feature = "session-slot")
-))]
-impl Drop for LentMark<'_> {
-    #[inline(always)]
-    fn drop(&mut self) {
-        if let Some(lent) = self.0 {
-            lent.store(false, core::sync::atomic::Ordering::Relaxed);
-        }
+        Some(PlaceHold { hold, _rank: rank })
     }
 }
 
 /// A hold of a [`FacePlace`]'s values as a value of its own ([`FacePlace::hold_lent`]): the
-/// kind's hold of them, and the place's mark of a lend under way, both let go of as it drops, the
-/// mark first.
+/// place's lock, let go of as it drops.
 #[cfg(all(
     feature = "session-unicast",
     any(feature = "alloc", feature = "session-slot")
 ))]
-pub struct PlaceHold<'a, K: HoldKind, X: Send + 'static> {
-    _lent: LentMark<'a>,
-    hold: K::Hold<'a, Option<X>>,
+pub struct PlaceHold<'a, K: LockKind, X: Send + 'static> {
+    hold: wz_host_sync::in_place::MutexGuard<'a, Option<X>, K::PlaceLock>,
     /// Dropped last, once the hold is let go of.
     _rank: RankHeld,
 }
@@ -947,7 +1126,7 @@ pub struct PlaceHold<'a, K: HoldKind, X: Send + 'static> {
     feature = "session-unicast",
     any(feature = "alloc", feature = "session-slot")
 ))]
-impl<K: HoldKind, X: Send + 'static> core::ops::Deref for PlaceHold<'_, K, X> {
+impl<K: LockKind, X: Send + 'static> core::ops::Deref for PlaceHold<'_, K, X> {
     type Target = Option<X>;
 
     #[inline]
@@ -960,33 +1139,10 @@ impl<K: HoldKind, X: Send + 'static> core::ops::Deref for PlaceHold<'_, K, X> {
     feature = "session-unicast",
     any(feature = "alloc", feature = "session-slot")
 ))]
-impl<K: HoldKind, X: Send + 'static> core::ops::DerefMut for PlaceHold<'_, K, X> {
+impl<K: LockKind, X: Send + 'static> core::ops::DerefMut for PlaceHold<'_, K, X> {
     #[inline]
     fn deref_mut(&mut self) -> &mut Option<X> {
         &mut self.hold
-    }
-}
-
-#[cfg(all(
-    feature = "session-unicast",
-    any(feature = "alloc", feature = "session-slot")
-))]
-impl<K: HoldKind, X: Send + 'static> FacePlace<K, X> {
-    /// [`Self::lend`] as a value: the transport, held until the hold drops, waiting for
-    /// whatever holds the face now; `None`, let go of at once, while the place holds none. A
-    /// debug build fails a wait made under a lock that bars one, as [`Self::lend`] does.
-    #[inline]
-    pub fn hold_lent(&self) -> Option<PlaceHold<'_, K, X>> {
-        let rank = place_waited::<K>();
-        let hold = K::hold(&self.place);
-        if hold.is_none() {
-            return None;
-        }
-        Some(PlaceHold {
-            _lent: LentMark::enter::<K>(&self.lent),
-            hold,
-            _rank: rank,
-        })
     }
 }
 
@@ -1029,34 +1185,32 @@ pub enum HoldRank {
 }
 
 /// How many ranks [`HoldRank`] has.
-#[cfg(all(
-    debug_assertions,
-    feature = "host-lock",
-    not(feature = "host-lock-sys")
-))]
+#[cfg(all(debug_assertions, feature = "std"))]
 const RANKS: usize = 4;
 
+/// How many holds of each rank the calling thread is inside, by the rank's place in
+/// [`HoldRank`]: what the lockset check's report names a failed take's holders by.
+#[cfg(all(debug_assertions, feature = "std"))]
+pub(crate) fn ranks_held() -> [usize; RANKS] {
+    ranks_held::HELD.with(core::cell::Cell::get)
+}
+
 /// The mark of a hold of a lock of a [`HoldRank`] on the calling thread, from its making to its
-/// drop, on return and on unwind alike. Kept in a debug build whose critical sections count on
-/// `std`'s thread-locals (`host-lock` without `host-lock-sys`); every other build keeps nothing,
-/// checks nothing and reads that none is held.
+/// drop, on return and on unwind alike. Kept in a debug build on `std`'s thread-locals (`std`);
+/// every other build keeps nothing, checks nothing and reads that none is held.
 #[must_use = "the mark records the hold only while it is kept"]
 pub struct RankHeld {
-    #[cfg(all(
-        debug_assertions,
-        feature = "host-lock",
-        not(feature = "host-lock-sys")
-    ))]
+    #[cfg(all(debug_assertions, feature = "std"))]
     rank: Option<HoldRank>,
+    /// The address of the lock held, which the lockset check reads (`crate::lockset`); zero for
+    /// a mark of no lock.
+    #[cfg(all(debug_assertions, feature = "std"))]
+    lock: usize,
 }
 
 /// How many holds of each rank the calling thread is inside, by the rank's place in
 /// [`HoldRank`]: one inside another is two.
-#[cfg(all(
-    debug_assertions,
-    feature = "host-lock",
-    not(feature = "host-lock-sys")
-))]
+#[cfg(all(debug_assertions, feature = "std"))]
 mod ranks_held {
     extern crate std;
 
@@ -1084,11 +1238,7 @@ impl RankHeld {
     /// under it.
     #[inline]
     pub fn tried(rank: HoldRank) -> Self {
-        #[cfg(all(
-            debug_assertions,
-            feature = "host-lock",
-            not(feature = "host-lock-sys")
-        ))]
+        #[cfg(all(debug_assertions, feature = "std"))]
         {
             ranks_held::HELD.with(|held| {
                 let mut counts = held.get();
@@ -1097,13 +1247,12 @@ impl RankHeld {
                 }
                 held.set(counts);
             });
-            Self { rank: Some(rank) }
+            Self {
+                rank: Some(rank),
+                lock: 0,
+            }
         }
-        #[cfg(not(all(
-            debug_assertions,
-            feature = "host-lock",
-            not(feature = "host-lock-sys")
-        )))]
+        #[cfg(not(all(debug_assertions, feature = "std")))]
         {
             let _ = rank;
             Self {}
@@ -1115,12 +1264,44 @@ impl RankHeld {
     #[inline]
     pub const fn none() -> Self {
         Self {
-            #[cfg(all(
-                debug_assertions,
-                feature = "host-lock",
-                not(feature = "host-lock-sys")
-            ))]
+            #[cfg(all(debug_assertions, feature = "std"))]
             rank: None,
+            #[cfg(all(debug_assertions, feature = "std"))]
+            lock: 0,
+        }
+    }
+
+    /// [`Self::waited`] for the lock `lock`, which the mark names to the lockset check of the
+    /// values taken under it.
+    #[inline]
+    pub fn waited_on<T: ?Sized>(rank: HoldRank, lock: &T) -> Self {
+        Self::waited(rank).naming(lock)
+    }
+
+    /// [`Self::tried`] for the lock `lock`, as [`Self::waited_on`] names it.
+    #[inline]
+    pub fn tried_on<T: ?Sized>(rank: HoldRank, lock: &T) -> Self {
+        Self::tried(rank).naming(lock)
+    }
+
+    /// The mark, naming `lock` as held on the calling thread until it drops, for the lockset
+    /// check of the values taken under it. A mark of no rank ([`Self::none`]) names nothing: its
+    /// lock keeps no other thread out.
+    #[inline]
+    pub fn naming<T: ?Sized>(self, lock: &T) -> Self {
+        #[cfg(all(debug_assertions, feature = "std"))]
+        {
+            let mut this = self;
+            if this.rank.is_some() && this.lock == 0 {
+                this.lock = core::ptr::from_ref(lock).cast::<u8>() as usize;
+                crate::lockset::enter(this.lock);
+            }
+            this
+        }
+        #[cfg(not(all(debug_assertions, feature = "std")))]
+        {
+            let _ = lock;
+            self
         }
     }
 
@@ -1128,11 +1309,7 @@ impl RankHeld {
     /// say: never in a build that keeps none.
     #[inline]
     pub fn later_held(rank: HoldRank) -> bool {
-        #[cfg(all(
-            debug_assertions,
-            feature = "host-lock",
-            not(feature = "host-lock-sys")
-        ))]
+        #[cfg(all(debug_assertions, feature = "std"))]
         {
             ranks_held::HELD.with(|held| {
                 held.get()
@@ -1141,11 +1318,7 @@ impl RankHeld {
                     .any(|&count| count != 0)
             })
         }
-        #[cfg(not(all(
-            debug_assertions,
-            feature = "host-lock",
-            not(feature = "host-lock-sys")
-        )))]
+        #[cfg(not(all(debug_assertions, feature = "std")))]
         {
             let _ = rank;
             false
@@ -1153,13 +1326,12 @@ impl RankHeld {
     }
 }
 
-#[cfg(all(
-    debug_assertions,
-    feature = "host-lock",
-    not(feature = "host-lock-sys")
-))]
+#[cfg(all(debug_assertions, feature = "std"))]
 impl Drop for RankHeld {
     fn drop(&mut self) {
+        if self.lock != 0 {
+            crate::lockset::leave(self.lock);
+        }
         let Some(rank) = self.rank else {
             return;
         };
@@ -1173,16 +1345,16 @@ impl Drop for RankHeld {
     }
 }
 
-/// The mark of a wait on a face's place of kind `K` ([`HoldRank::SendPlace`]): none for a kind
-/// whose lend never waits ([`LockKind::WAITS`]).
+/// The mark of a wait on a face's place of kind `K` ([`HoldRank::SendPlace`]): none for a place
+/// whose take never waits ([`FacePlace::WAITS`]).
 #[cfg(all(
     feature = "session-unicast",
     any(feature = "alloc", feature = "session-slot")
 ))]
 #[inline(always)]
-fn place_waited<K: LockKind>() -> RankHeld {
-    if K::WAITS {
-        RankHeld::waited(HoldRank::SendPlace)
+fn place_waited<K: LockKind, T: ?Sized>(place: &T) -> RankHeld {
+    if <K::PlaceLock as wz_host_sync::RawMutex>::WAITS {
+        RankHeld::waited_on(HoldRank::SendPlace, place)
     } else {
         RankHeld::none()
     }
@@ -1194,9 +1366,9 @@ fn place_waited<K: LockKind>() -> RankHeld {
     any(feature = "alloc", feature = "session-slot")
 ))]
 #[inline(always)]
-fn place_tried<K: LockKind>() -> RankHeld {
-    if K::WAITS {
-        RankHeld::tried(HoldRank::SendPlace)
+fn place_tried<K: LockKind, T: ?Sized>(place: &T) -> RankHeld {
+    if <K::PlaceLock as wz_host_sync::RawMutex>::WAITS {
+        RankHeld::tried_on(HoldRank::SendPlace, place)
     } else {
         RankHeld::none()
     }
@@ -1249,12 +1421,35 @@ pub(crate) mod tests {
 
     // SAFETY: a value of a `Confined<TestOwner>` runtime is made and reached by one test's thread
     // alone and never handed to another.
-    unsafe impl ConfinedOwner for TestOwner {}
+    unsafe impl ConfinedOwner for TestOwner {
+        #[cfg(feature = "session-unicast")]
+        type PlaceLock = wz_host_sync::Flag;
+        #[cfg(feature = "session-unicast")]
+        type Holders = super::HeldByOneTask;
+    }
 
     type Held = Confined<TestOwner>;
 
+    /// Where one thread at a time reaches every value, a value of a lock of its own is held as
+    /// the owner holds the rest, with no lock and no flag beside it, and a try of it runs. Turned
+    /// red by one task's holders giving such a value a lock or a cell of its own
+    /// (`HeldByOneTask::OwnLock`), which a build of one thread pays for in bytes and steps.
+    #[cfg(feature = "session-unicast")]
+    #[test]
+    fn one_tasks_value_of_its_own_lock_is_held_as_the_owner_holds_the_rest() {
+        fn same<T>(_: core::marker::PhantomData<T>, _: core::marker::PhantomData<T>) {}
+        same(
+            core::marker::PhantomData::<<Held as LockKind>::OwnLock<u32>>,
+            core::marker::PhantomData::<super::OwnerHeld<u32, TestOwner>>,
+        );
+        let own = Held::own_lock(1_u32);
+        assert_eq!(Held::try_with_own(&own, |value| *value), Some(1));
+        Held::with_own(&own, |value| *value += 1);
+        assert_eq!(Held::with_own(&own, |value| *value), 2);
+    }
+
     /// A kind whose links' cells are the heap's is the kind it wraps in all else: a value is
-    /// wrapped and held as the wrapped kind holds it, it waits as that kind does, and its links'
+    /// wrapped and held as the wrapped kind holds it, its faces' places are that kind's, and its links'
     /// handles are counted as that kind counts them, each cell of the heap. Turned red by an item
     /// of `LinksOnHeap` that is not the wrapped kind's.
     #[cfg(all(feature = "session-unicast", not(feature = "session-slot")))]
@@ -1271,11 +1466,8 @@ pub(crate) mod tests {
             2
         );
         assert_eq!(OnHeap::try_with(&value, |held| *held), Some(2));
-        assert_eq!(
-            <OnHeap as LockKind>::WAITS,
-            <Held as LockKind>::WAITS,
-            "it waits as the kind it wraps"
-        );
+        let _: core::marker::PhantomData<<Held as LockKind>::PlaceLock> =
+            core::marker::PhantomData::<<OnHeap as LockKind>::PlaceLock>;
         let link = CellRc::<u32, <OnHeap as LockKind>::LinkCount>::try_on_heap(7)
             .expect("the heap has room");
         let again = link.clone();
@@ -1302,11 +1494,8 @@ pub(crate) mod tests {
             2
         );
         assert_eq!(Lent::try_with(&value, |held| *held), Some(2));
-        assert_eq!(
-            <Lent as LockKind>::WAITS,
-            <Held as LockKind>::WAITS,
-            "it waits as the kind it wraps"
-        );
+        let _: core::marker::PhantomData<<Held as LockKind>::PlaceLock> =
+            core::marker::PhantomData::<<Lent as LockKind>::PlaceLock>;
         let unlent: <Count as CountKind>::Cells = Default::default();
         assert!(
             matches!(CellRc::<u32, Count>::in_cells_of(&unlent, 7), Err(7)),
@@ -1396,18 +1585,252 @@ pub(crate) mod tests {
     }
 }
 
+#[cfg(all(test, feature = "runtime", any(unix, windows)))]
+mod host_profile_lock_tests {
+    extern crate std;
+
+    use std::sync::Arc;
+
+    use super::{LockKind, Shared};
+
+    /// A wait inside one value's lock stops what uses that value and nothing else: a thread that
+    /// holds one value (as a session does through a write that waits for its peer to read) does
+    /// not keep another thread from a second value or from the runtime's critical section. Turned
+    /// red by a host's profile lock that is the process's section, under which the second thread
+    /// would wait for the first: two sessions of one program each waiting on the other.
+    #[test]
+    fn a_wait_inside_one_value_does_not_stop_another_value_or_the_section() {
+        let held = Arc::new(Shared::wrap(0u32));
+        let other = Arc::new(Shared::wrap(0u32));
+        let (inside_tx, inside_rx) = std::sync::mpsc::channel::<()>();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let holder = {
+            let held = held.clone();
+            std::thread::spawn(move || {
+                Shared::with(&*held, |value| {
+                    *value += 1;
+                    inside_tx.send(()).expect("the test is listening");
+                    release_rx.recv().expect("the test releases");
+                });
+            })
+        };
+        inside_rx.recv().expect("the holder is inside its value");
+        Shared::with(&*other, |value| *value += 1);
+        assert_eq!(
+            crate::cs::with(|_| Shared::with(&*other, |value| *value)),
+            1
+        );
+        release_tx.send(()).expect("the holder is waiting");
+        holder.join().expect("the holder ran");
+        assert_eq!(Shared::with(&*held, |value| *value), 1);
+    }
+
+    /// A value tried while another thread holds it answers `None` at once and runs nothing; once
+    /// the holder lets go it is taken and the closure runs. A value this thread already holds is
+    /// held too: the lock is not reentrant. Turned red by a try that waits for the holder (the
+    /// bounded hold then lets it through with `Some`), or one that runs under a held value.
+    #[test]
+    fn a_held_value_is_tried_without_waiting() {
+        let held = Arc::new(Shared::wrap(0u32));
+        let (inside_tx, inside_rx) = std::sync::mpsc::channel::<()>();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let holder = {
+            let held = held.clone();
+            std::thread::spawn(move || {
+                Shared::with(&*held, |value| {
+                    *value += 1;
+                    inside_tx.send(()).expect("the test is listening");
+                    // Bounded, so a try that waited for the holder reads as a wrong answer and
+                    // not as a test that never ends.
+                    let _ = release_rx.recv_timeout(std::time::Duration::from_secs(3));
+                });
+            })
+        };
+        inside_rx.recv().expect("the holder is inside its value");
+        let mut ran = false;
+        let tried = Shared::try_with(&*held, |value| {
+            ran = true;
+            *value
+        });
+        assert_eq!(tried, None);
+        assert!(!ran, "nothing ran under a value another thread holds");
+        let _ = release_tx.send(());
+        holder.join().expect("the holder ran");
+        assert_eq!(Shared::try_with(&*held, |value| *value), Some(1));
+        assert_eq!(
+            Shared::with(&*held, |_| Shared::try_with(&*held, |value| *value)),
+            None,
+            "a value this thread holds is held"
+        );
+    }
+
+    /// A value's lock is let go when the closure inside it unwinds, as when it returns: a try on
+    /// this thread finds it free, with what the closure wrote before it unwound, and another
+    /// thread takes it after. Turned red by a hold whose release is skipped by the unwind, after
+    /// which the try answers `None` and the other thread never takes the value.
+    #[test]
+    fn a_value_is_let_go_when_its_closure_unwinds() {
+        let cell = Arc::new(Shared::wrap(0u32));
+        let unwound = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| {
+            Shared::with(&*cell, |value| {
+                *value = 1;
+                panic!("inside the value");
+            })
+        }));
+        assert!(unwound.is_err(), "CONTROL: the closure did unwind");
+        assert_eq!(
+            Shared::try_with(&*cell, |value| *value),
+            Some(1),
+            "the value is free again, with what the closure wrote"
+        );
+        let other = {
+            let cell = cell.clone();
+            std::thread::spawn(move || {
+                Shared::with(&*cell, |value| {
+                    *value += 1;
+                    *value
+                })
+            })
+        };
+        assert_eq!(other.join().expect("the other thread ran"), 2);
+    }
+}
+
 #[cfg(all(
     test,
-    feature = "host-lock",
+    any(unix, windows),
     feature = "session-unicast",
     target_has_atomic = "8",
     target_has_atomic = "64"
 ))]
-mod many_threads_tests {
-    use super::{LockKind, ManyThreads};
+mod held_by_threads_tests {
+    use super::{Confined, ConfinedOwner, HeldByThreads, LockKind};
     use wz_session_core::runtime_cell::{FlagCell, WordCell};
 
-    type Kind = ManyThreads;
+    /// The owner of a session several threads drive, each face's holders reaching its values.
+    enum ThreadsOwner {}
+
+    // SAFETY: the tests below take no value lent in this kind from two threads: their threads
+    // write the holders' atomics and the value of a lock of its own, and a face's parts moved whole.
+    unsafe impl ConfinedOwner for ThreadsOwner {
+        type PlaceLock = wz_host_sync::HostLock;
+        type Holders = HeldByThreads;
+    }
+
+    type Kind = Confined<ThreadsOwner>;
+
+    /// A transmit conduit of a session several threads drive keeps a lock of its own: a try of
+    /// it while another thread holds it runs nothing, as a dropping send gives up on a conduit
+    /// another send holds, and runs once that thread lets go. Turned red by the threads' holders
+    /// holding a value of its own lock as the owner holds the rest (`HeldByThreads::OwnLock`
+    /// `OwnerHeld`), whose try never finds another holder.
+    #[cfg(not(feature = "session-slot"))]
+    #[test]
+    fn a_conduit_another_thread_holds_is_not_taken_by_a_try() {
+        extern crate std;
+        use wz_session_core::link::{BoxedLinkDriver, SessionRuntime};
+        use wz_session_core::transport_tx::BatchTx;
+
+        struct Still;
+
+        impl crate::ClockSource for Still {
+            fn now_us(&self) -> u64 {
+                0
+            }
+        }
+
+        type Runtime = crate::CoopRuntime<Still, dyn BoxedLinkDriver, Kind>;
+        let conduit = Runtime::own_lock(BatchTx::default());
+        let (held_tx, held_rx) = std::sync::mpsc::channel();
+        let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+        let shared = &conduit;
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                Runtime::with_own_lock(shared, |_| {
+                    held_tx.send(()).ok();
+                    go_rx.recv().ok();
+                });
+            });
+            held_rx.recv().ok();
+            assert_eq!(
+                Runtime::try_with_own_lock(&conduit, |_| ()),
+                None,
+                "a try of a conduit another thread holds"
+            );
+            go_tx.send(()).ok();
+        });
+        assert_eq!(Runtime::try_with_own_lock(&conduit, |_| ()), Some(()));
+    }
+
+    /// A publish's leg writes a link's conduit holding the face's send place while the read task,
+    /// holding none of it, writes the same conduit for a send of its own (a keepalive): the
+    /// conduit's own lock keeps the two threads apart, every write kept, which the interpreter
+    /// reads as no race (`miri`, filter `held_by_threads_tests`). Turned red by a conduit held as
+    /// the owner holds the rest (`HeldByThreads::OwnLock` `OwnerHeld`): the lockset check fails
+    /// the second thread's take, and the interpreter reads the two writes as a race.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn a_leg_is_written_while_the_reader_reads_the_same_link() {
+        extern crate std;
+        use super::FacePlace;
+        const SENDS: u64 = 64;
+        let place = FacePlace::<Kind, u64>::empty();
+        place.hold(0);
+        let conduit = Kind::own_lock(0_u64);
+        let (place_ref, conduit_ref) = (&place, &conduit);
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                for _ in 0..SENDS {
+                    place_ref.lend(|legs| {
+                        *legs += 1;
+                        Kind::with_own(conduit_ref, |frames| *frames += 1);
+                    });
+                }
+            });
+            scope.spawn(move || {
+                for _ in 0..SENDS {
+                    Kind::with_own(conduit_ref, |frames| *frames += 1);
+                }
+            });
+        });
+        assert_eq!(Kind::with_own(&conduit, |frames| *frames), 2 * SENDS);
+        assert_eq!(place.lend(|legs| *legs), Some(SENDS));
+    }
+
+    /// A value of a lock of its own is outside the lockset check: two threads take it under no
+    /// lock of the session's, one after the other, and neither take fails, where a value the kind
+    /// lends without a lock fails the second thread's take. Turned red by a value of its own lock
+    /// held as the owner holds the rest (`OwnerHeld`), which the check reads as any other.
+    #[cfg(all(debug_assertions, feature = "std"))]
+    #[test]
+    fn a_value_of_its_own_lock_is_no_value_of_the_lockset_check() {
+        extern crate std;
+        let own = Kind::own_lock(0_u32);
+        let lent = Kind::wrap(0_u32);
+        Kind::with_own(&own, |count| *count += 1);
+        Kind::with(&lent, |count| *count += 1);
+        let (own_ref, lent_ref) = (&own, &lent);
+        let (own_taken, lent_taken) = std::thread::scope(|scope| {
+            let own_taken = scope
+                .spawn(move || Kind::with_own(own_ref, |count| *count += 1))
+                .join()
+                .is_ok();
+            let lent_taken = scope
+                .spawn(move || Kind::with(lent_ref, |count| *count += 1))
+                .join()
+                .is_ok();
+            (own_taken, lent_taken)
+        });
+        assert!(
+            own_taken,
+            "a value of its own lock taken by a second thread"
+        );
+        assert!(
+            !lent_taken,
+            "CONTROL: a lent value a second thread takes under no lock"
+        );
+        assert_eq!(Kind::with_own(&own, |count| *count), 2);
+    }
 
     /// What a session of several threads holds crosses threads, and a value reached one holder
     /// at a time, a flag and a word written by four threads at once keep every write. Turned red
@@ -1526,13 +1949,13 @@ mod face_place_tests {
     /// waits is lent under it, and a mark dropped or unwound bars nothing after. Turned red by a
     /// wait the mark does not fail (`FacePlace::lend`'s check), a try it fails, or a mark left set
     /// once it is gone, which would fail every later wait on a face on the thread.
-    #[cfg(feature = "host-lock")]
+    #[cfg(any(unix, windows))]
     #[test]
     fn a_face_is_tried_and_not_waited_on_under_a_mark_that_bars_it() {
         extern crate std;
         use super::NoFaceWait;
         use std::panic::{catch_unwind, AssertUnwindSafe};
-        let marked = cfg!(all(debug_assertions, not(feature = "host-lock-sys")));
+        let marked = cfg!(all(debug_assertions, feature = "std"));
         let waits = FacePlace::<super::Shared, u32>::empty();
         let confined = Place::empty();
         waits.hold(1);
@@ -1582,11 +2005,7 @@ mod face_place_tests {
         extern crate std;
         use super::{HoldRank, RankHeld};
         use std::panic::catch_unwind;
-        let marked = cfg!(all(
-            debug_assertions,
-            feature = "host-lock",
-            not(feature = "host-lock-sys")
-        ));
+        let marked = cfg!(all(debug_assertions, feature = "std"));
         let ranks = [
             HoldRank::Seat,
             HoldRank::ReadSlot,
@@ -1620,11 +2039,7 @@ mod face_place_tests {
     /// takes the lock and its lend ends. Turned red by a wait on a place that is not checked
     /// against the session's rank, which leaves the two threads waiting on each other, or by a
     /// try under that rank that fails.
-    #[cfg(all(
-        feature = "host-lock",
-        debug_assertions,
-        not(feature = "host-lock-sys")
-    ))]
+    #[cfg(all(feature = "std", debug_assertions))]
     #[test]
     fn a_call_holding_the_session_fails_its_wait_on_a_place_a_read_lends() {
         extern crate std;
@@ -1705,8 +2120,8 @@ mod face_place_tests {
 
     /// A try on a confined face inside the face's own lend finds it held and runs nothing, as a
     /// handle that reaches the face from inside a read that holds it does; the lend that holds it
-    /// keeps what it wrote. Turned red by a try that lends the face it is inside (the place's
-    /// mark of its lend, `FacePlace::try_lend`), a second `&mut` of the values.
+    /// keeps what it wrote. Turned red by a try of the place's flag that is answered while the
+    /// flag is held (`Flag::try_lock`), a second `&mut` of the values.
     #[test]
     fn a_try_inside_a_confined_faces_own_lend_finds_it_held() {
         let place = Place::empty();
@@ -1721,9 +2136,9 @@ mod face_place_tests {
 
     /// A try on a confined face inside a hold of its values (`FacePlace::hold_lent`) finds it
     /// held and runs nothing, and lends it again once the hold drops, as once a lend that unwound
-    /// is gone; what the hold wrote stays. Turned red by a hold that marks no lend
-    /// (`PlaceHold`), a mark that a dropped hold or an unwound lend leaves set, or a try that
-    /// lends the values a hold of the thread has.
+    /// is gone; what the hold wrote stays. Turned red by a hold that does not keep the place's
+    /// lock (`PlaceHold`), a lock that a dropped hold or an unwound lend leaves held, or a try
+    /// that lends the values a hold of the thread has.
     #[test]
     fn a_try_inside_a_confined_faces_hold_finds_it_held_until_it_drops() {
         extern crate std;
@@ -1752,9 +2167,9 @@ mod face_place_tests {
         );
     }
 
-    /// A place that holds nothing is held by no hold, and marks no lend: a try after it lends
-    /// the value put in the place then. Turned red by a hold of an empty place that leaves the
-    /// place marked as lent (`FacePlace::hold_lent`).
+    /// A place that holds nothing is held by no hold: a try after it lends the value put in the
+    /// place then. Turned red by a hold of an empty place that keeps the place's lock
+    /// (`FacePlace::hold_lent`).
     #[test]
     fn a_hold_of_an_empty_confined_face_marks_nothing() {
         let place = Place::empty();
@@ -1763,10 +2178,28 @@ mod face_place_tests {
         assert_eq!(place.try_lend(|transport| *transport), Lend::Lent(2));
     }
 
+    /// A face's place waits as its lock does: a confined owner's flag never waits, so a lend of
+    /// it is marked as no wait, and the profile's place is the host's lock, which waits on a
+    /// host. Turned red by a place over a lock other than its kind's (`LockKind::PlaceLock`).
+    #[test]
+    fn a_face_place_waits_as_the_lock_its_kind_names() {
+        use wz_host_sync::RawMutex;
+        assert_eq!(
+            Place::WAITS,
+            <wz_host_sync::Flag as RawMutex>::WAITS,
+            "a confined owner's place is a flag"
+        );
+        assert_eq!(
+            FacePlace::<super::Shared, u32>::WAITS,
+            <wz_host_sync::HostLock as RawMutex>::WAITS,
+            "the profile's place is the host's lock"
+        );
+    }
+
     /// A send that does not wait finds a face another thread holds and runs nothing, and finds
     /// it again once that thread lets go. Turned red by a try that waits, or one that lends a
     /// held face.
-    #[cfg(feature = "host-lock")]
+    #[cfg(any(unix, windows))]
     #[test]
     fn a_try_on_a_face_another_thread_holds_runs_nothing() {
         extern crate std;

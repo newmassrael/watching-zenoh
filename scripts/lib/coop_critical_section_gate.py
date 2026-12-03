@@ -10,11 +10,11 @@ named it.
 ## Why
 
 `wz-runtime-coop`'s critical sections are one function, `cs::with`
-(crates/wz-runtime-coop/src/cs.rs), and what a section IS depends on the build: the runtime's
-own lock of the process on a host (`host-lock`, which a host library selects), nothing on an
-image that states a single context (`single-context`), and otherwise the `critical-section`
-implementation an MCU image links. A host build of a library over the runtime therefore links
-no `critical-section` implementation.
+(crates/wz-runtime-coop/src/cs.rs), and what a section IS depends on the build: nothing in a
+build that states a single context (`single-context`: an image's one loop, or a host library
+whose engine reaches each runtime only under its own lock), and otherwise the
+`critical-section` implementation the program links. A host library over the runtime selects
+`single-context` and therefore links no `critical-section` implementation.
 
 A crate that calls `critical_section::with` itself steps around that choice. On an MCU it still
 works, which is why nothing there notices. On a host it leaves a reference to
@@ -82,8 +82,7 @@ RUNTIME = "wz-runtime-coop"
 #: (path relative to the root) -> the reason the file may enter `critical-section`'s own section.
 ALLOWED: dict[str, str] = {
     "crates/wz-runtime-coop/src/cs.rs": (
-        "the door: the image's implementation, in a build with neither `host-lock` nor "
-        "`single-context`"
+        "the door: the program's implementation, in a build without `single-context`"
     ),
 }
 

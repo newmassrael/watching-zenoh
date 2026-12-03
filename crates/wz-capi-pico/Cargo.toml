@@ -126,6 +126,7 @@ default = [
     "ext-body-rules",
     "scouting-ext-read-past",
     "outbound-key-canon",
+    "declaration-refusal-excludes",
     "config-limits",
     "multicast-locator-keys",
     "query-replies-with-final",
@@ -203,7 +204,7 @@ os-zephyr = [
 # source (`wz-runtime-posix`: Linux, Android, QNX Neutrino and macOS through POSIX, Windows through
 # Winsock, the performance counter and the system's generator), the host layer of `src/os/unix.rs`
 # or `src/os/windows.rs` under the platform exports, and the port's `os` and the runtime's
-# critical sections made of the host's own calls (`wz-capi-coop`'s `host-sys` over
+# locks made of the host's own calls (`wz-capi-coop`'s `host-sys` over
 # `wz-host-sync`: pthreads, or Win32's slim lock, condition variable and threads). Which host is
 # read from the target, so one feature names both; a target that is neither a POSIX host nor an
 # MSVC Windows target is refused by name (`src/lib.rs`). This crate is the rlib: what a program
@@ -606,8 +607,8 @@ proto-text = ["unstable-api", "wz-app-frame?/proto-text", "wz-capi-core?/proto-t
 # transport object is the session core's and its table is held under the port's lock, so it serves
 # either engine and selects neither: the tokio engine's links over the program's stack, or the
 # cooperative engine's, whichever the build has. A link's wait parks the thread, which a host
-# without `std` does through `wz-host-sync` (`wz-runtime-coop`'s `host-lock-sys`), so it selects no
-# `std`.
+# without `std` does through `wz-host-sync` (`wz-runtime-coop`'s wait on a POSIX or Windows
+# target), so it selects no `std`.
 app-transport = [
     "unstable-api",
     "wz-session-core/app-link",
@@ -799,6 +800,19 @@ outbound-key-canon = [
     "wz-capi-core?/outbound-key-canon",
     "wz-capi-coop?/outbound-key-canon",
 ]
+# `declaration-refusal-excludes`: a peer whose link refuses a change of the session's
+# declarations leaves the view: its link is ended, no later change reaches it, and its return is a
+# join whose transfer repairs what it missed. On in a build that names nothing and off in the
+# zenoh-pico preset, whose peer sends a declaration to each of its peers and reads no peer's
+# refusal (`vendor/zenoh-pico/src/transport/common/tx.c` @
+# `static z_result_t _z_transport_tx_flush_buffer(`): off, the refusing peer misses
+# the change and keeps a stale or missing row until its link ends. In neither form is a change
+# taken back from the peers that took it. The cooperative engine's feature of the same name; the
+# tokio engine's carries the name alone, its refusing link missing the change as with it off.
+declaration-refusal-excludes = [
+    "wz-capi-core?/declaration-refusal-excludes",
+    "wz-capi-coop?/declaration-refusal-excludes",
+]
 # `config-limits`: the numbered key `ZEXT_CONFIG_LIMITS_KEY` (`zext.h`) by which a config states
 # its session's limits and, with process pools, the values a program holds apart from any
 # session, judged at the insert and read by the open (`src/config_limits.rs`). A parity contract
@@ -908,8 +922,9 @@ udp-listen = ["peer", "wz-capi-core?/udp-listen", "wz-capi-coop?/udp-listen"]
 # (`wz-capi-coop`'s `interest-answer`). Off, a peer's Interest on a unicast face is not answered,
 # as zenoh-pico's unicast session answers none, and a new peer is told the session's declarations
 # once, ended by the `DeclareFinal` of interest 0, as zenoh-pico's push to a new peer is. A build
-# that joins a group (`multicast-transport`) answers its members whatever is named, as zenoh-pico
-# answers on its multicast transport. A link's answer keeps what it is asked (`interest-future`).
+# that joins a group (`multicast-transport`) told in zenoh-pico's dialects answers its members
+# whatever is named, from the session's tables, as zenoh-pico answers on its multicast transport.
+# A link's answer keeps what it is asked (`interest-future`).
 # The tokio engine's runtime answers whatever is named.
 interest-answer = [
     "peer",
@@ -919,11 +934,10 @@ interest-answer = [
 ]
 # `interest-future`: what the answer to a peer's subscriber Interest keeps, a row through which a
 # subscription declared later is announced to that peer and an aggregate Interest is answered under
-# its own key (`wz-capi-coop`'s `interest-future`). `interest-answer` turns it on for the links;
-# for a group's members it is this capability alone. Off, a group's member is answered what is
-# declared now, one declaration for each subscription and the `DeclareFinal`, and nothing of its
-# Interest is kept, as zenoh-pico's multicast answer is; a later declaration reaches the group as
-# every declaration does. The tokio engine's runtime keeps whatever is named.
+# its own key (`wz-capi-coop`'s `interest-future`). `interest-answer` turns it on for the links.
+# A group's member keeps nothing of its Interest either way, as zenoh-pico's multicast answer
+# keeps nothing: a later declaration reaches the group as every declaration does. The tokio
+# engine's runtime keeps whatever is named.
 interest-future = ["peer", "wz-capi-core?/interest-future", "wz-capi-coop?/interest-future"]
 # `link-admission`: one link to a remote node when both dial, or one dials twice, the link the
 # node with the lower zid dialled being the one both ends keep, decided in the links' handshakes
@@ -1181,9 +1195,10 @@ wz-abi-stamp = { path = "../wz-abi-stamp" }
 # duplicating it was the worse option.
 wz-capi-core = { path = "../wz-capi-core", default-features = false, optional = true }
 # The cooperative engine (`os-host`, `os-zephyr`), over the host's sockets and clock
-# (`wz-runtime-posix`). Its runtime's critical sections are a lock of the process (the
-# engine selects the runtime's `host-lock-sys`), so this library links no `critical-section`
-# implementation and exports nothing beside its C ABI. Without its default features: its host half
+# (`wz-runtime-posix`). On a host its runtime's critical sections take no lock: the engine reaches
+# each runtime only under the session's lock (the engine selects the runtime's
+# `single-context`), so this library links no `critical-section` implementation and exports
+# nothing beside its C ABI. Without its default features: its host half
 # comes with `os-host`.
 wz-capi-coop = { path = "../wz-capi-coop", default-features = false, optional = true }
 # The PEM bytes a `Z_CONFIG_TLS_*` key names, read from a file path or a base64 token. This ABI is

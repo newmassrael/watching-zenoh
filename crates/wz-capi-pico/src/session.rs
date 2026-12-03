@@ -130,8 +130,8 @@ pub(crate) fn is_group_endpoint(endpoint: &str) -> bool {
 /// (`vendor/zenoh-pico/src/link/link.c` @ `z_result_t _z_listen_link(`). zenoh's link would join
 /// such a group on one interface of the host's choosing; the pico preset's contract is pico's.
 pub(crate) fn is_unpinned_group_endpoint(endpoint: &str) -> bool {
-    let parts = wz_session_core::locator_grammar::read_endpoint(endpoint);
-    parts.scheme == "udp"
+    let parts = wz_session_core::endpoint::read_endpoint(endpoint);
+    parts.scheme == wz_session_core::endpoint::Scheme::Udp
         && !is_group_endpoint(endpoint)
         && wz_session_core::address_text::read_socket_addr(parts.address.as_bytes())
             .is_some_and(|address| address.ip().is_multicast())

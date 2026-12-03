@@ -1189,6 +1189,7 @@ dependencies = [
  "portable-atomic",
  "sce-forge-runtime",
  "wz-capi-port",
+ "wz-host-sync",
  "wz-platform",
  "wz-runtime-coop",
  "wz-runtime-posix",
@@ -1351,6 +1352,7 @@ dependencies = [
 name = "wz-fuzz-session-heap"
 version = "0.1.0"
 dependencies = [
+ "critical-section",
  "libfuzzer-sys",
  "wz-fuzz-ingress-common",
  "wz-runtime-coop",
@@ -1361,6 +1363,7 @@ dependencies = [
 name = "wz-fuzz-session-slot"
 version = "0.1.0"
 dependencies = [
+ "critical-section",
  "libfuzzer-sys",
  "wz-fuzz-ingress-common",
  "wz-runtime-coop",

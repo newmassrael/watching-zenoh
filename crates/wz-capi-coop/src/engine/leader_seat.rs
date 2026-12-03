@@ -159,12 +159,12 @@ mod tests {
     use core::cell::UnsafeCell;
     use core::ptr::NonNull;
     use std::boxed::Box;
-    use std::sync::Mutex;
+    use std::sync::{Condvar, Mutex, MutexGuard};
     use std::vec::Vec;
 
     use super::{LentSet, ReturnedRows};
     use crate::arena::MAX_FACE_SETS;
-    use crate::engine::seat::ReaderSeat;
+    use crate::engine::seat::{ReaderSeat, SeatMark, SeatMonitor};
 
     /// A row lent is held as lent until it is given back and folded in: the last row of the
     /// table, in the word it lies in. Turned red by a fold that misses a row given back, or a lend
@@ -295,11 +295,38 @@ mod tests {
     const READS: usize = 3;
     const PASSES: usize = 6;
 
+    /// The session's lock as the test's reads take it for the seat: a lock of the seat's mark and
+    /// the condition paired with it.
+    struct Monitor {
+        mark: Mutex<SeatMark>,
+        changed: Condvar,
+    }
+
+    impl SeatMonitor for Monitor {
+        type Held<'a> = MutexGuard<'a, SeatMark>;
+
+        fn hold(&self) -> Self::Held<'_> {
+            self.mark
+                .lock()
+                .expect("no holder of the test's lock panics")
+        }
+
+        fn wait<'a>(&'a self, held: Self::Held<'a>) -> Self::Held<'a> {
+            self.changed
+                .wait(held)
+                .expect("no holder of the test's lock panics")
+        }
+
+        fn tell(&self, _held: &Self::Held<'_>) {
+            self.changed.notify_all();
+        }
+    }
+
     /// The reader's seat holding `own`, made where it stays.
     fn seat(own: LentSet) -> Box<ReaderSeat<LentSet>> {
         let mut place = Box::<ReaderSeat<LentSet>>::new_uninit();
         // SAFETY: the box's place is aligned for a seat, holds none and does not move.
-        unsafe { ReaderSeat::init_at(NonNull::from(&mut *place).cast(), own, 60_000) };
+        unsafe { ReaderSeat::init_at(NonNull::from(&mut *place).cast(), own) };
         // SAFETY: written whole above.
         unsafe { place.assume_init() }
     }
@@ -314,12 +341,16 @@ mod tests {
     #[test]
     fn a_row_read_as_not_lent_is_free_and_stepped_by_one_read_at_a_time() {
         let seat = seat(LentSet::new());
+        let monitor = Monitor {
+            mark: Mutex::new(SeatMark::new()),
+            changed: Condvar::new(),
+        };
         let rows = Rows {
             slots: core::array::from_fn(|_| Mutex::new(())),
             steps: core::array::from_fn(|_| UnsafeCell::new(0)),
             returned: ReturnedRows::new(),
         };
-        let (seat, shared) = (&*seat, &rows);
+        let (seat, shared, monitor) = (&*seat, &rows, &monitor);
         std::thread::scope(|scope| {
             for _ in 0..READS {
                 scope.spawn(move || {
@@ -328,7 +359,8 @@ mod tests {
                         let mut claimed = Vec::new();
                         let mut mine = LentSet::new();
                         {
-                            let Some(mut own) = seat.sit(60_000) else {
+                            // A follower waits for the leader to stand up.
+                            let Some(mut own) = seat.sit_while(monitor, || true) else {
                                 continue;
                             };
                             own.fold(&rows.returned);

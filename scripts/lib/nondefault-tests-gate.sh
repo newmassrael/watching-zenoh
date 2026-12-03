@@ -1007,8 +1007,8 @@ files::decl_watch_doors::"
     "wz-capi-coop|hook|-default,std,threads|tests::entity_tables::a_build_without_key_listeners_refuses_one_as_not_built"
     # The same build is one without the outbound key gate (`outbound-key-canon`, a default of the
     # crate): a key a zenoh-pico peer's canonizer aborts on is declared and told as it is held
-    # (`a_key_expression_the_link_refuses_is_not_declared` reads the switch). NOT YET MEASURED.
-    "wz-capi-coop|hook|-default,std,threads|tests::entity_tables::a_key_expression_the_link_refuses_is_not_declared"
+    # (`a_key_expression_no_link_could_carry_is_not_declared` reads the switch). NOT YET MEASURED.
+    "wz-capi-coop|hook|-default,std,threads|tests::entity_tables::a_key_expression_no_link_could_carry_is_not_declared"
     # A `tls/` listener that tells the node's event log of a connection it dropped (`event-ring`): bytes
     # that are no handshake are dropped and the event follows (`tests/tls_provider.rs`, whose other
     # tests run as the row above runs them).
@@ -1295,14 +1295,14 @@ tests::arena::"
     # default or named build above compiles it. The smallest build that opens an engine on the
     # host: no defaults, `std` for the host's lock. Scope `lane`: its seconds are not measured yet.
     "wz-capi-coop|lane|-default,std|--test=no_engine_rows"
-    # The crate over the host's own locks (`host-sys`: the port's `os-sys` and the runtime's
-    # `host-lock-sys`), the form the pico ABI's `os-host` library runs in without `std`. Beside
-    # `std`, which the tests need, the runtime builds that form and not `std`'s (its `cs`): its
-    # process section is reentrant by the thread's number, each value's lock is the host's one
-    # word, and no mark is kept against a wait on a face under the session's lock, which
-    # `tests::face_order::` reads (2; the second is built with `threads`, a default). The first
-    # row runs that module before a push; the second the whole suite over those locks, the tests
-    # the default build runs, scope `lane`: its seconds are not measured on a build host yet.
+    # The crate over the host's own calls (`host-sys`: the port's `os-sys`, and the runtime's
+    # critical sections taking no lock, `single-context`), the form the pico ABI's `os-host`
+    # library runs in without `std`. Each value's lock is the host's one word (`wz-host-sync`) in
+    # every host build; beside `std`, which the tests need, the session's lock keeps its mark
+    # against a wait on a face, which `tests::face_order::` reads (2; the second is built with
+    # `threads`, a default). The first row runs that module before a push; the second the whole
+    # suite over those calls, the tests the default build runs, scope `lane`: its seconds are not
+    # measured on a build host yet.
     "wz-capi-coop|hook|host-sys|tests::face_order::"
     "wz-capi-coop|lane|host-sys|"
     # The host's locks in their form of one thread (`wz-host-sync`'s `one-thread`): a lock a flag, a
@@ -1459,7 +1459,6 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
         codec-keep-alive,\
         codec-open-body,\
         held-sessions,\
-        host-lock,\
         keyexpr-dollar-star,\
         keyexpr-includes,\
         keyexpr-wildcard-double,\
@@ -1498,7 +1497,6 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
         codec-keep-alive,\
         codec-open-body,\
         held-sessions,\
-        host-lock,\
         keyexpr-dollar-star,\
         keyexpr-includes,\
         keyexpr-wildcard-double,\
@@ -1534,7 +1532,6 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
         codec-init-body,\
         codec-keep-alive,\
         codec-open-body,\
-        host-lock,\
         keyexpr-dollar-star,\
         keyexpr-includes,\
         keyexpr-wildcard-double,\
@@ -1569,7 +1566,6 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
         codec-init-body,\
         codec-keep-alive,\
         codec-open-body,\
-        host-lock,\
         keyexpr-dollar-star,\
         keyexpr-includes,\
         keyexpr-wildcard-double,\
@@ -1605,7 +1601,6 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
         codec-init-body,\
         codec-keep-alive,\
         codec-open-body,\
-        host-lock,\
         keyexpr-dollar-star,\
         keyexpr-includes,\
         keyexpr-wildcard-double,\
@@ -1635,7 +1630,6 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
         codec-init-body,\
         codec-keep-alive,\
         codec-open-body,\
-        host-lock,\
         keyexpr-dollar-star,\
         keyexpr-includes,\
         keyexpr-wildcard-double,\
@@ -1668,7 +1662,6 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
         codec-init-body,\
         codec-keep-alive,\
         codec-open-body,\
-        host-lock,\
         keyexpr-dollar-star,\
         keyexpr-includes,\
         keyexpr-wildcard-double,\
@@ -1705,18 +1698,19 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
     # The links over a transport the program supplies (`app_link::`): a dial, a listener and its
     # accepted streams and sources, a datagram that goes whole or not at all, a group joined, read
     # by member and left, and a group's room answered from the table, inside the loop and out.
-    # `app-link` is a feature no row above names, so before this row none of these ran; `host-lock`
-    # is the host's wait, a parked thread.
-    "wz-runtime-coop|hook|app-link,host-lock|app_link::"
-    # The same links and the runtime's critical sections with the host's locks made of its own calls
-    # (`host-lock-sys`, `wz-host-sync`), the form a host library without `std` runs: the section
-    # nests on a thread and excludes across threads (`cs::tests`), and the links' waits park on
-    # the host's condition variable. One build for the two rows.
-    "wz-runtime-coop|hook|app-link,host-lock-sys|app_link::"
-    "wz-runtime-coop|hook|app-link,host-lock-sys|cs::"
+    # `app-link` is a feature no row above names, so before this row none of these ran. On a host
+    # the links' waits park the thread on the host's condition variable (`wz-host-sync`, which
+    # every unix and Windows build of the runtime depends on).
+    "wz-runtime-coop|hook|app-link|app_link::"
     # The critical section of an image that states one context (`single-context`): it takes no
     # lock, runs, nests and leaves the cells' own borrow rules (`cs::single_context_tests`).
     "wz-runtime-coop|hook|single-context|cs::"
+    # The debug build's marks of the locks each thread holds (`std`): the lockset check's own cases
+    # (`lockset::`), and the session's lock order read against the marks
+    # (`sync::face_place_tests::`), whose verdicts a build without the marks does not reach. Two
+    # filters, one build: the unicast heap profile with the feature.
+    "wz-runtime-coop|hook|alloc,session-unicast,std|lockset::"
+    "wz-runtime-coop|hook|alloc,session-unicast,std|sync::face_place_tests::"
     # The high-water mark of the task table on the slot profile (`pool-monitor`): the most cells held
     # at once, which a build without the feature reports as unknown. The slot profile's row above,
     # with the feature, on its own module.
@@ -2951,8 +2945,8 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
     "wz-session-core|hook|app-link|app_link_table::"
     "wz-session-core|hook|app-link|app_transport::"
     # The cooperative engine's links over the program's transport (`app_link::`, `app-link`), with
-    # the host's parked waits (`host-lock`), which the open bounded by the session's clock is.
-    "wz-runtime-coop|hook|app-link,host-lock|app_link::"
+    # the host's parked waits, which the open bounded by the session's clock is.
+    "wz-runtime-coop|hook|app-link|app_link::"
     # The cooperative engine's groups over raw Ethernet (`raweth`): the joiner's choice of device,
     # a datagram framed for its entry and a frame read from a named source, and the route of a
     # fragment a full device left (`reassembly`). The filter is the module path. The mapping's

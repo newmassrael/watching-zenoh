@@ -190,6 +190,7 @@ reassembly = [
 # lends the frame it read.
 session-unicast = [
     "runtime",
+    "dep:wz-host-sync",
     "codec-frame",
     "dep:wz-session-core",
     "wz-session-core/session-unicast",
@@ -408,28 +409,25 @@ queryable = []
 query = []
 connectivity = ["wz-session-core?/face-departures"]
 
-# The runtime's critical sections on a HOST: a lock of the process, reentrant on its thread,
-# which `cs::with` takes itself, in place of the `critical-section` implementation an image links
-# (src/cs.rs). A host program built with it links no such implementation, and a C library built
-# over the runtime exports no `_critical_section_1_0_*` symbol beside its C ABI. Its locks are
-# `wz-host-sync`'s, which take no memory when first taken on any host (`std`'s where those lie in
-# their own bytes, in a build whose `wz-host-sync` has `std`), and its depth is counted on `std`'s
-# thread-locals, which a host has and an MCU image does not, so no MCU build selects it.
-host-lock = ["dep:wz-host-sync"]
-# `host-lock` made of the host's own calls alone (`wz-host-sync`: pthreads, or Win32's slim lock),
-# for a host library built without `std`: the same lock of the process, reentrant on its thread
-# by the thread's number in place of a thread-local, and the same lock of each value the runtime
-# lends the session. It selects `host-lock`, whose doors it answers, and where both are named it is
-# the one built, so a build that names it links no `std` through this crate.
-host-lock-sys = ["host-lock"]
+# A host with `std`'s thread-locals, which a debug build keeps its marks of the locks each thread
+# holds in (`sync::RankHeld`): the order a session's locks are taken in, and the lockset check of
+# the values a runtime lends with no lock of their own (src/lockset.rs), which keeps the types it
+# has reported under the host's lock (`wz-host-sync`). Nothing of a release build.
+std = ["dep:wz-host-sync"]
 
 # The runtime's critical sections take no lock: `cs::with` hands out the token without masking
-# interrupts. An image selects it when it states, and holds to, the contract the lock exists for
-# the want of: no interrupt handler and no other thread calls into this runtime or into a
-# session of it, so the cells it guards are touched by the one context that runs its loop. The
-# lock is then the cost of a call to the platform's `irq_lock` and `irq_unlock` at each of the
-# image's borrows, with no other thread to keep out. Not with `host-lock`, which is the lock of
-# a program that has threads (src/cs.rs).
+# interrupts and without the `critical-section` implementation, whatever else the build names. A build selects it when
+# it states, and holds to, the contract the lock exists for the want of: each runtime's cells (its
+# tasks, timers, gates and tables) are touched by one context at a time for as long as it lives.
+# An image does so where no interrupt handler and no other thread calls into the runtime or into
+# a session of it, so the one context that runs its loop touches them; the lock would be the cost
+# of a call to the platform's `irq_lock` and `irq_unlock` at each borrow, with no one to keep
+# out. A host library does so where the engine that owns each runtime reaches it only under its
+# own lock, or in the one frame that owns the runtime before the engine puts it behind that lock
+# or after the engine let go of it, and hands no handle of it out of the lock (`wz-capi-coop`'s
+# `std` and `host-sys`); a section of the process would be a second lock around what the
+# engine's already keeps to one thread, shared by every session of the program. A waker,
+# which only raises a flag, may be woken from anywhere (src/cs.rs).
 single-context = []
 
 # R311y22b — no [build-dependencies]: the reassembly buffer-pool codegen moved
@@ -475,8 +473,14 @@ wz-runtime-core = { path = "../wz-runtime-core", default-features = false, optio
 # registries bound to CoopRuntime), more capabilities flow across this
 # same edge.
 wz-session-core = { path = "../wz-session-core", default-features = false, optional = true }
-# The host's lock (`host-lock`), and its thread numbers (`host-lock-sys`), over its own calls.
+# The lock of a face's place (`sync::FacePlace`: a flag of one thread, or the host's lock), with
+# `session-unicast`.
 wz-host-sync = { path = "../wz-host-sync", optional = true }
+
+# The profile's lock on a host (`sync::Mutex`): the host's, over its own calls, which a POSIX or
+# Windows target has whatever the features; an image's is its critical section.
+[target.'cfg(any(unix, windows))'.dependencies]
+wz-host-sync = { path = "../wz-host-sync" }
 
 [dev-dependencies]
 # critical-section's `std` feature provides a software-emulated impl

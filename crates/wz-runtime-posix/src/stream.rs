@@ -387,21 +387,6 @@ impl StreamSocket for PosixTcpSocket {
         wz_session_core::link::LostCause::OsError(error.errno().unwrap_or(0))
     }
 
-    type Link<
-        B: wz_runtime_coop::link_storage::RxStore + 'static,
-        X: wz_runtime_coop::link_storage::TxStore + 'static,
-        W: wz_runtime_coop::session_drive::InputWaiter,
-    >
-        = wz_runtime_coop::stream_link::StreamDriver<
-        Self,
-        B,
-        X,
-        wz_runtime_coop::stream_link::LengthPrefix,
-        W,
-    >
-    where
-        Self: 'static;
-
     // Every stream of this type is a descriptor it opened, which `input_wait` names.
     const NAMES_INPUT_WAIT: bool = true;
 
@@ -802,18 +787,15 @@ mod tests {
         #[cfg(feature = "alloc")]
         #[test]
         fn a_stream_link_its_owner_waits_for_names_the_streams_wait_unasked() {
-            use wz_runtime_coop::link_storage::HeapTx;
+            use wz_runtime_coop::link_storage::{RxRegion, TxRegion};
             use wz_runtime_coop::session_drive::{SessionDatagramLink, WaitedByOwner};
             use wz_runtime_coop::stream_link::link_over;
 
             let (near, _far) = pair();
             let named = crate::net::wait_on(near.fd);
             assert!(named.is_some(), "CONTROL: an opened stream names its descriptor");
-            let link = link_over::<_, _, _, WaitedByOwner>(
-                near,
-                std::vec![0u8; 4096],
-                HeapTx::new(2, 2048),
-            );
+            let tx: TxRegion = TxRegion::heap(2, 2048);
+            let link = link_over::<_, _, WaitedByOwner>(near, RxRegion::own(std::vec![0u8; 4096]), tx);
             assert_eq!(link.input_wait(), named);
         }
     }
@@ -844,7 +826,7 @@ mod tests {
         #[test]
         fn a_link_that_owes_the_stream_is_woken_by_room_and_writes_the_rest() {
             use std::time::{Duration, Instant};
-            use wz_runtime_coop::link_storage::HeapTx;
+            use wz_runtime_coop::link_storage::TxRegion;
             use wz_runtime_coop::session_drive::{LinkWait, LinkWaits, SessionDatagramLink};
             use wz_runtime_coop::stream_link::StreamDriver;
             use wz_session_core::link::{BoxedLinkDriver, LinkSendOutcome};
@@ -852,7 +834,7 @@ mod tests {
 
             let (near, mut far) = pair();
             let link =
-                StreamDriver::with_buffers(near, 4096, HeapTx::new(2, 2048)).waited_by_owner();
+                StreamDriver::with_buffers(near, 4096, TxRegion::heap(2, 2048)).waited_by_owner();
             let on = link.input_wait().expect("the owner's wait");
             let waits = crate::net::PosixWaits;
 

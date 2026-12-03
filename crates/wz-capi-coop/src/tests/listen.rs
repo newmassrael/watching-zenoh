@@ -916,7 +916,7 @@ fn a_face_held_by_an_operation_is_found_by_that_hold_alone() {
 /// session for each face's leg, by a droppable leg that waits for a held place, or by a leg sent
 /// to the held face or to no face. Run under each seed of `SEEDS`, every session handed to the
 /// world.
-#[cfg(all(debug_assertions, not(feature = "host-sys"), wz_face_places))]
+#[cfg(all(debug_assertions, feature = "std", wz_face_places))]
 #[test]
 fn a_listeners_put_takes_the_session_once_and_is_dropped_on_a_held_face_alone() {
     use wz_session_core::session_init_params::HeldDrop;

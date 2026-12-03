@@ -55,6 +55,7 @@ wz-lock = [
     "abi/config-policy",
     "abi/conformance-digest",
     "abi/connectivity",
+    "abi/declaration-refusal-excludes",
     "abi/declarations-synced-event",
     "abi/device-requires",
     "abi/dial-address-reader",
