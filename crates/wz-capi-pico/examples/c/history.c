@@ -167,7 +167,7 @@ static int publish(const zext_loaned_replay_publisher_t *cache, const zext_loane
                                               &written, &counter, &refusal);
     show_refusal("zext_e2e_sender_protect", &refusal);
     if (rc != Z_OK || counter != n) return 0;
-    uint8_t dispatch = 0xFF;
+    zext_replay_dispatch_t dispatch = 0xFF;
     rc = zext_replay_publisher_put(cache, 0, (uint64_t)z_clock_elapsed_ms(&started), frame, written,
                                      ZEXT_REPLAY_SEND_PERIODIC, &dispatch);
     return rc == Z_OK && dispatch == ZEXT_REPLAY_SENT;
@@ -178,7 +178,7 @@ static int publish(const zext_loaned_replay_publisher_t *cache, const zext_loane
 static int poll_until(const zext_loaned_replay_subscriber_t *subscriber, int phase, int count) {
     for (int i = 0; i < 1000; i++) {
         zext_replay_subscriber_poll(subscriber);
-        if ((phase < 0 || zext_replay_subscriber_phase(subscriber) == phase) && handed_count() >= count) return 1;
+        if ((phase < 0 || zext_replay_subscriber_get_phase(subscriber) == phase) && handed_count() >= count) return 1;
         z_sleep_ms(10);
     }
     return 0;
@@ -219,8 +219,9 @@ int main(void) {
     shape.frame_max = FRAME_MAX;
     shape.depth = DEPTH;
     shape.instances = 1;
-    size_t storage_len = zext_replay_publisher_storage_size(&shape);
-    CHECK(storage_len > 0, "the library states no storage size for the cache's shape");
+    size_t storage_len = 0;
+    CHECK(zext_replay_publisher_storage_size(&shape, &storage_len) == Z_OK && storage_len > 0,
+          "the library states no storage size for the cache's shape");
     uint8_t *storage = storage_len > 0 ? (uint8_t *)malloc(storage_len) : NULL;
     zext_owned_replay_publisher_t cache;
     zext_internal_replay_publisher_null(&cache);
@@ -292,7 +293,7 @@ int main(void) {
                  * handed on; then the subscriber is live. */
                 CHECK(poll_until(sub, ZEXT_REPLAY_ROUND_LIVE, DEPTH),
                       "the round did not end with the history handed on (phase %u, %d frames)",
-                      (unsigned)zext_replay_subscriber_phase(sub), handed_count());
+                      (unsigned)zext_replay_subscriber_get_phase(sub), handed_count());
                 CHECK(handed_count() == DEPTH, "%d frames of history were handed on, not %d", handed_count(),
                       DEPTH);
 
@@ -319,7 +320,7 @@ int main(void) {
                 zext_replay_subscriber_counts_t counts;
                 memset(&counts, 0, sizeof counts);
                 counts.struct_size = sizeof counts;
-                CHECK(zext_replay_subscriber_counts(sub, &counts) == Z_OK, "the subscriber's counts");
+                CHECK(zext_replay_subscriber_get_counts(sub, &counts) == Z_OK, "the subscriber's counts");
                 CHECK(counts.duplicates == 0 && counts.stale == 0 && counts.abandoned == 0 &&
                           counts.late_replies == 0,
                       "the subscriber dropped %llu duplicate, %llu stale, %llu late replies and abandoned %llu rounds",
@@ -339,7 +340,7 @@ int main(void) {
         zext_replay_publisher_counts_t served;
         memset(&served, 0, sizeof served);
         served.struct_size = sizeof served;
-        CHECK(zext_replay_publisher_counts(pub_cache, &served) == Z_OK, "the cache's counts");
+        CHECK(zext_replay_publisher_get_counts(pub_cache, &served) == Z_OK, "the cache's counts");
         CHECK(served.recorded == SENT_BEFORE + LIVE && served.answers >= 1,
               "the cache recorded %llu frames and answered %llu queries",
               (unsigned long long)served.recorded, (unsigned long long)served.answers);

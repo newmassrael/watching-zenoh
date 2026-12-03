@@ -104,6 +104,7 @@ use crate::pubsub::{
     z_owned_closure_sample_t, z_owned_subscriber_t, z_sample_payload, z_subscriber_move,
     z_undeclare_subscriber,
 };
+use crate::replay_publisher::zext_replay_phase_t;
 use crate::result::{
     ZResult, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL,
     Z_ERR_SESSION_CLOSED, Z_OK,
@@ -116,17 +117,17 @@ use crate::zid::{z_id_t, Z_ID_SIZE};
 const _: () = assert!(Z_ID_SIZE == ZID_MAX);
 
 /// No publisher has appeared yet.
-pub const ZEXT_REPLAY_ROUND_IDLE: u8 = 0;
+pub const ZEXT_REPLAY_ROUND_IDLE: zext_replay_phase_t = 0;
 /// A round's queries are out and no reply has come yet.
-pub const ZEXT_REPLAY_ROUND_ASKING: u8 = 1;
+pub const ZEXT_REPLAY_ROUND_ASKING: zext_replay_phase_t = 1;
 /// At least one reply of the round came.
-pub const ZEXT_REPLAY_ROUND_ANSWERING: u8 = 2;
+pub const ZEXT_REPLAY_ROUND_ANSWERING: zext_replay_phase_t = 2;
 /// A deadline passed, or the held samples filled their store, before the round was over.
-pub const ZEXT_REPLAY_ROUND_ABANDONED: u8 = 3;
+pub const ZEXT_REPLAY_ROUND_ABANDONED: zext_replay_phase_t = 3;
 /// The round is over, or no publisher appeared before the round deadline.
-pub const ZEXT_REPLAY_ROUND_LIVE: u8 = 4;
-/// What `zext_replay_subscriber_phase` answers for a null subscriber or the gravestone.
-pub const ZEXT_REPLAY_NO_SUBSCRIBER: u8 = 255;
+pub const ZEXT_REPLAY_ROUND_LIVE: zext_replay_phase_t = 4;
+/// What `zext_replay_subscriber_get_phase` answers for a null subscriber or the gravestone.
+pub const ZEXT_REPLAY_NO_SUBSCRIBER: zext_replay_phase_t = 255;
 
 /// One row of the program's table of publishers: four 64-bit words the subscriber owns.
 #[repr(C)]
@@ -157,13 +158,13 @@ pub struct zext_replay_sample_t {
     pub frame: *const u8,
     /// Its length.
     pub len: usize,
-    /// The judge's verdict; zero but its `struct_size` when `judged` is 0.
+    /// The judge's verdict; zero but its `struct_size` when `judged` is false.
     pub verdict: zext_e2e_verdict_t,
-    /// 1 for a reply of a replay, 0 for a live sample.
-    pub from_replay: u8,
-    /// 1 when the judge judged it; 0 when the stream the subscriber was made with is not one the
-    /// receiver judges in.
-    pub judged: u8,
+    /// True for a reply of a replay, false for a live sample.
+    pub from_replay: bool,
+    /// True when the judge judged it; false when the stream the subscriber was made with is not
+    /// one the receiver judges in.
+    pub judged: bool,
     /// How many bytes of `zid` name the publisher a reply came from; 0 for a live sample.
     pub zid_len: u8,
     pub reserved: u8,
@@ -181,6 +182,9 @@ const _: () = {
     assert!(offset_of!(zext_replay_sample_t, len) == 8 + W);
     assert!(offset_of!(zext_replay_sample_t, verdict) == 8 + 2 * W);
     assert!(offset_of!(zext_replay_sample_t, from_replay) == 80 + 4 * W);
+    assert!(offset_of!(zext_replay_sample_t, judged) == 81 + 4 * W);
+    assert!(offset_of!(zext_replay_sample_t, zid_len) == 82 + 4 * W);
+    assert!(offset_of!(zext_replay_sample_t, reserved) == 83 + 4 * W);
     assert!(offset_of!(zext_replay_sample_t, zid) == 84 + 4 * W);
     assert!(offset_of!(zext_replay_sample_t, reserved_tail) == 100 + 4 * W);
     assert!(size_of::<zext_replay_sample_t>() == 104 + 4 * W);
@@ -291,8 +295,8 @@ pub struct zext_replay_subscriber_counts_t {
     pub unjoined_pieces: u64,
     /// Declarations of the publishers' queryables the session's watch lost
     /// (`ZEXT_DECLARATION_LOST`): when not zero, the rounds may miss a publisher that appeared, or
-    /// wait on one that went, until the subscriber is made again. Added in minor version 3, so a
-    /// struct of an older program ends before it.
+    /// wait on one that went, until the subscriber is made again. Since revision 6, so a struct of
+    /// an older program ends before it.
     pub declarations_lost: u64,
 }
 
@@ -493,8 +497,8 @@ impl State {
         let callback = unsafe { zext_closure_replay_sample_loan(&callback.0) };
         let now_ms = u64::from(now.unwrap_or(0));
         let (verdict, judged) = match self.receiver.receive(self.stream, frame, now_ms) {
-            Ok(verdict) => (to_c(&verdict), 1),
-            Err(_) => (zext_e2e_verdict_t::default(), 0),
+            Ok(verdict) => (to_c(&verdict), true),
+            Err(_) => (zext_e2e_verdict_t::default(), false),
         };
         let mut sample = zext_replay_sample_t {
             reserved_tail: 0,
@@ -503,7 +507,7 @@ impl State {
             frame: frame.as_ptr(),
             len: frame.len(),
             verdict,
-            from_replay: u8::from(from.is_some()),
+            from_replay: from.is_some(),
             judged,
             zid_len: 0,
             reserved: 0,
@@ -872,7 +876,7 @@ pub(crate) fn quota_of_count(count: usize) -> Quota {
 }
 
 /// The C form of a phase.
-fn phase_code(phase: Phase) -> u8 {
+fn phase_code(phase: Phase) -> zext_replay_phase_t {
     match phase {
         Phase::Idle => ZEXT_REPLAY_ROUND_IDLE,
         Phase::Asking => ZEXT_REPLAY_ROUND_ASKING,
@@ -1189,9 +1193,9 @@ pub unsafe extern "C" fn zext_replay_subscriber_poll(
 /// # Safety
 /// `this_` is null or a loaned subscriber.
 #[no_mangle]
-pub unsafe extern "C" fn zext_replay_subscriber_phase(
+pub unsafe extern "C" fn zext_replay_subscriber_get_phase(
     this_: *const zext_loaned_replay_subscriber_t,
-) -> u8 {
+) -> zext_replay_phase_t {
     guard_val(|| {
         let Some(handle) = handle_of(this_) else {
             return ZEXT_REPLAY_NO_SUBSCRIBER;
@@ -1211,7 +1215,7 @@ pub unsafe extern "C" fn zext_replay_subscriber_phase(
 /// `this_` is null or a loaned subscriber; `out` is null or a struct of `struct_size` writable
 /// bytes.
 #[no_mangle]
-pub unsafe extern "C" fn zext_replay_subscriber_counts(
+pub unsafe extern "C" fn zext_replay_subscriber_get_counts(
     this_: *const zext_loaned_replay_subscriber_t,
     out: *mut zext_replay_subscriber_counts_t,
 ) -> ZResult {
@@ -1378,6 +1382,7 @@ mod tests {
         assert_eq!(offset_of!(zext_replay_sample_t, struct_size), 0);
         assert_eq!(offset_of!(zext_replay_sample_t, verdict), 24);
         assert_eq!(offset_of!(zext_replay_sample_t, from_replay), 112);
+        assert_eq!(offset_of!(zext_replay_sample_t, judged), 113);
         assert_eq!(offset_of!(zext_replay_sample_t, zid), 116);
         assert_eq!(size_of::<zext_replay_publisher_slot_t>(), 32);
     }
@@ -1389,7 +1394,7 @@ mod tests {
         crate::sized::a_short_struct_is_refused_untouched::<zext_replay_subscriber_counts_t, _>(
             |out| {
                 // SAFETY: `out` is a live struct of this build's size; no subscriber is named.
-                unsafe { zext_replay_subscriber_counts(core::ptr::null(), out) }
+                unsafe { zext_replay_subscriber_get_counts(core::ptr::null(), out) }
             },
             Z_EINVAL,
         );
@@ -1583,7 +1588,7 @@ mod tests {
             );
             let after_refusals = DROPS.load(Ordering::SeqCst);
             assert_eq!(
-                zext_replay_subscriber_phase(zext_replay_subscriber_loan(&this)),
+                zext_replay_subscriber_get_phase(zext_replay_subscriber_loan(&this)),
                 ZEXT_REPLAY_NO_SUBSCRIBER
             );
             assert_eq!(

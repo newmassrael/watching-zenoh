@@ -110,8 +110,8 @@ unsafe extern "C" fn on_sample(sample: *const SampleEvent, context: *mut c_void)
         std::mem::size_of::<zext_replay_sample_t>()
     );
     seen.lock().unwrap().push(Got {
-        from_replay: sample.from_replay == 1,
-        judged: sample.judged == 1,
+        from_replay: sample.from_replay,
+        judged: sample.judged,
         counter: sample.verdict.counter,
         status: sample.verdict.status,
         zid_len: sample.zid_len,
@@ -180,7 +180,8 @@ impl Peer {
             depth: DEPTH,
             instances: 1,
         };
-        let size = zext_replay_publisher_storage_size(&shape);
+        let mut size = 0usize;
+        assert_eq!(zext_replay_publisher_storage_size(&shape, &mut size), Z_OK);
         assert!(size > 0);
         let mut storage = vec![0u8; size];
         let mut cache: zext_owned_replay_publisher_t = std::mem::zeroed();
@@ -330,13 +331,13 @@ impl Listener {
     }
 
     unsafe fn phase(&self) -> u8 {
-        zext_replay_subscriber_phase(zext_replay_subscriber_loan(&self.subscriber))
+        zext_replay_subscriber_get_phase(zext_replay_subscriber_loan(&self.subscriber))
     }
 
     unsafe fn counts(&self) -> zext_replay_subscriber_counts_t {
         let mut counts = zext_replay_subscriber_counts_t::default();
         assert_eq!(
-            zext_replay_subscriber_counts(
+            zext_replay_subscriber_get_counts(
                 zext_replay_subscriber_loan(&self.subscriber),
                 &mut counts
             ),
@@ -467,7 +468,7 @@ fn a_late_subscriber_is_answered_each_publishers_ring_and_then_its_live_frames()
 
         let mut served = zext_replay_publisher_counts_t::default();
         assert_eq!(
-            zext_replay_publisher_counts(zext_replay_publisher_loan(&first.cache), &mut served),
+            zext_replay_publisher_get_counts(zext_replay_publisher_loan(&first.cache), &mut served),
             Z_OK
         );
         assert_eq!(served.recorded, 4, "three recorded, one put");
@@ -526,7 +527,7 @@ fn an_empty_cache_answers_the_final_alone_and_the_round_goes_live() {
         });
         assert!(listener.seen.lock().unwrap().is_empty());
         assert_eq!(
-            zext_replay_publisher_phase(zext_replay_publisher_loan(&only.cache)),
+            zext_replay_publisher_get_phase(zext_replay_publisher_loan(&only.cache)),
             ZEXT_REPLAY_SERVING_IDLE,
             "the answer is over and nothing was held"
         );
@@ -593,7 +594,9 @@ fn the_publisher_doors_refuse_by_name() {
             depth: 2,
             instances: 1,
         };
-        let mut short = vec![0u8; zext_replay_publisher_storage_size(&shape) - 1];
+        let mut size = 0usize;
+        assert_eq!(zext_replay_publisher_storage_size(&shape, &mut size), Z_OK);
+        let mut short = vec![0u8; size - 1];
         let mut refused: zext_owned_replay_publisher_t = std::mem::zeroed();
         assert_eq!(
             zext_replay_publisher_new(

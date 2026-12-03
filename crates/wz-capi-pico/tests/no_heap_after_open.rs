@@ -1249,8 +1249,13 @@ impl Replay {
             depth: 4,
             instances: 1,
         };
-        let size = zext_replay_publisher_storage_size(&shape);
-        assert!(size > 0, "a cache of {shape:?} has a size");
+        let mut size = 0usize;
+        assert_eq!(
+            zext_replay_publisher_storage_size(&shape, &mut size),
+            Z_OK,
+            "a cache of {shape:?} has a size"
+        );
+        assert!(size > 0);
         let mut replay = Self {
             publisher,
             cache: std::mem::zeroed(),

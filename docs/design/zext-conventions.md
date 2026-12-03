@@ -964,7 +964,7 @@ A parameter written as `zext_loaned_X_t *` without `const` is an L1 change.
 | `zext_replay_publisher_storage_size` | zext/replay.h | `z_result_t zext_replay_publisher_storage_size(const zext_replay_shape_t *shape, size_t *out)` | E4 L5 | replay-cache | W2-features |
 | `zext_replay_publisher_new` | zext/replay.h | as today | - | replay-cache | W2-features |
 | `zext_replay_publisher_record` | zext/replay.h | as today | - | replay-cache | W2-features |
-| `zext_replay_publisher_put` | zext/replay.h | `z_result_t zext_replay_publisher_put(const zext_loaned_replay_publisher_t *this_, size_t instance, uint64_t time_ms, const uint8_t *frame, size_t len, zext_replay_kind_t kind, bool *dispatch)` | S2 S3 | replay-cache | W2-features |
+| `zext_replay_publisher_put` | zext/replay.h | `z_result_t zext_replay_publisher_put(const zext_loaned_replay_publisher_t *this_, size_t instance, uint64_t time_ms, const uint8_t *frame, size_t len, zext_replay_kind_t kind, zext_replay_dispatch_t *dispatch)` | S3 | replay-cache | W2-features |
 | `zext_replay_serve_options_default` | zext/replay.h | as today | - | replay-cache | W2-features |
 | `zext_replay_publisher_serve` | zext/replay.h | as today | - | replay-cache | W2-features |
 | `zext_replay_publisher_phase` | zext/replay.h | `zext_replay_phase_t zext_replay_publisher_get_phase(const zext_loaned_replay_publisher_t *this_)` | L7 S3 | replay-cache | W2-features |
@@ -1093,6 +1093,30 @@ A parameter written as `zext_loaned_X_t *` without `const` is an L1 change.
 
 The `int8_t` returns of today's source functions become `z_result_t`, so a
 source answers in the same codes as a door (E1).
+
+### 3.4 Constant families
+
+Each family is a typed integer under S3. A getter that answers for a null or
+dropped handle answers a value of its own family for that (255); no constant
+belongs to two families.
+
+| Type | Header | Constants | Lane |
+|---|---|---|---|
+| `zext_message_direction_t` | zext/catalog.h | `ZEXT_MESSAGE_PUBLISHES`, `ZEXT_MESSAGE_SUBSCRIBES` | W3-b |
+| `zext_message_has_t` | zext/catalog.h | `ZEXT_MESSAGE_HAS_PERIOD`, `ZEXT_MESSAGE_HAS_PROTECTION`, `ZEXT_MESSAGE_HAS_SENDERS`, `ZEXT_MESSAGE_HAS_INSTANCE_KEY`, `ZEXT_MESSAGE_HAS_REPLAY`, `ZEXT_MESSAGE_HAS_SUPERVISION`, `ZEXT_MESSAGE_HAS_SEGMENT_PROFILE` | W3-b |
+| `zext_stream_phase_t` | zext/e2e.h | `ZEXT_STREAM_UNCLOCKED`, `ZEXT_STREAM_DELAYING`, `ZEXT_STREAM_INACTIVE`, `ZEXT_STREAM_ACTIVE`, `ZEXT_STREAM_NO_SUPERVISOR` | W3-b |
+| `zext_stream_notify_t` | zext/e2e.h | `ZEXT_STREAM_NOTIFY_STATUS_ONLY`, `ZEXT_STREAM_NOTIFY_LAST_VALUE`, `ZEXT_STREAM_NOTIFY_NO_SUPERVISOR` | W3-b |
+| `zext_e2e_rollover_t` | zext/e2e.h | `ZEXT_E2E_ROLLOVER_REFUSE`, `ZEXT_E2E_ROLLOVER_WRAP` | W3-b |
+| `zext_e2e_keying_t` | zext/e2e.h | `ZEXT_E2E_KEYING_INDEXED`, `ZEXT_E2E_KEYING_SENDERS_ARRIVAL`, `ZEXT_E2E_KEYING_SENDERS_BOUND` | W3-b |
+| `zext_e2e_status_t` | zext/e2e.h | `ZEXT_E2E_OK`, `ZEXT_E2E_FIRST`, `ZEXT_E2E_REPEATED`, `ZEXT_E2E_OUT_OF_RANGE`, `ZEXT_E2E_COUNTER_ERROR`, `ZEXT_E2E_INTEGRITY`, `ZEXT_E2E_UNSLOTTED` | W3-b |
+| `zext_e2e_failed_t` | zext/e2e.h | `ZEXT_E2E_FAILED_CRC`, `ZEXT_E2E_FAILED_IDENT`, `ZEXT_E2E_FAILED_LENGTH`, `ZEXT_E2E_FAILED_SHORT` | W3-b |
+| `zext_e2e_unslotted_t` | zext/e2e.h | `ZEXT_E2E_SLOTTED`, `ZEXT_E2E_NOT_LISTED`, `ZEXT_E2E_SLOTS_FULL` | W3-b |
+| `zext_e2e_has_t` | zext/e2e.h | `ZEXT_E2E_HAS_COUNTER`, `ZEXT_E2E_HAS_STEP`, `ZEXT_E2E_HAS_KIND`, `ZEXT_E2E_HAS_RESULT`, `ZEXT_E2E_HAS_SENDER`, `ZEXT_E2E_HAS_STREAM`, `ZEXT_E2E_HAS_SILENCE` | W3-b |
+| `zext_replay_kind_t` | zext/replay.h | `ZEXT_REPLAY_SEND_PERIODIC`, `ZEXT_REPLAY_SEND_EVENT` | W3-b |
+| `zext_replay_dispatch_t` | zext/replay.h | `ZEXT_REPLAY_SENT`, `ZEXT_REPLAY_HELD`, `ZEXT_REPLAY_HELD_REPLACED`, `ZEXT_REPLAY_DEFERRED`, `ZEXT_REPLAY_DEFERRED_OVERWROTE` | W3-b |
+| `zext_replay_phase_t` | zext/replay.h | `ZEXT_REPLAY_SERVING_IDLE`, `ZEXT_REPLAY_SERVING_ANSWERING`, `ZEXT_REPLAY_SERVING_RELEASING`, `ZEXT_REPLAY_NO_CACHE`, `ZEXT_REPLAY_ROUND_IDLE`, `ZEXT_REPLAY_ROUND_ASKING`, `ZEXT_REPLAY_ROUND_ANSWERING`, `ZEXT_REPLAY_ROUND_ABANDONED`, `ZEXT_REPLAY_ROUND_LIVE`, `ZEXT_REPLAY_NO_SUBSCRIBER` | W3-b |
+| `zext_replay_shape_kind_t` | zext/replay.h | `ZEXT_REPLAY_SHAPE_FRAME_PER_SAMPLE`, `ZEXT_REPLAY_SHAPE_SEGMENTED` | W3-b |
+| `zext_replay_live_t` | zext/replay.h | `ZEXT_REPLAY_LIVE_DELIVER`, `ZEXT_REPLAY_LIVE_HOLD_BACK` | W3-b |
 
 ## 4. Lanes and what each one checks
 
