@@ -14,8 +14,8 @@ pico C ABI library.
 `pico_windows_package.py --build` makes): the package is extracted and held to its manifest, and
 every program is compiled with MSVC's cl of the package's width against the package's own headers
 and the import library of every library of its form, as a program of that package is, and run with
-the package's release DLL beside it. That is the release form when the package is the one a release
-ships (the one library, profile `host-peer-ext-admin`).
+the package's release DLL beside it. That is the release form when the package is one a release ships
+(the one library, profile `host-peer-ext-admin` or its single-threaded `host-peer-ext-admin-st`).
 
 `--host-library` runs them on Linux against the C library built here from a registered profile
 (`wz-capi-pico-lib` over the profile's features of the ABI crate, without `std`: `os-host`, the
@@ -27,6 +27,18 @@ host runs when it is not given); `--only` to scenarios by id (`c11/z_sub`, `test
 diagnosis. `--list` prints every scenario and every program left out, with its reason.
 
 ## What runs
+
+THE ARM is the library's, read from its header (`Z_FEATURE_MULTI_THREAD`; a package's arm is first
+held to its build statement and its exports, `pico_windows_package.package_findings`). zenoh-pico's
+two threading arms run different programs, so each program and script case names the arms it plays
+in (`Program.arms`, `ScriptCase.arms`) and a run plays those of the library's arm, with the control
+built in the same arm from the same features. The multi-threaded arm plays everything below but the
+examples of the single-threaded one, which compile to their stub there. The single-threaded arm plays
+what upstream's own build of that arm runs (its CI job `st_build`,
+`vendor/zenoh-pico/.github/workflows/ci.yml` @ `python3 ./build/tests/single_thread.py`): the API
+tests that need no network, the examples of that arm of each set, each paired with its counterpart,
+and `tests/single_thread.py`; the other programs rely on the read and lease tasks the
+multi-threaded arm starts at open, which nothing starts in that arm.
 
 THE PROGRAMS are zenoh-pico's, unmodified, from the pinned `vendor/zenoh-pico`: the API tests and
 the client test the integration lane runs
@@ -221,7 +233,8 @@ class Program:
     `tls`: its body is its arm of the tls/ link (`tls_guard`). `crypto`: it calls Mbed TLS itself,
     and is linked with an Mbed TLS crypto library (`Library.crypto`). `iface_lo`: how many times its
     text writes the group interface `#iface=lo`, which a host with no interface of that name builds
-    as its own loopback's name (`with_loopback`)."""
+    as its own loopback's name (`with_loopback`). `arms`: the threading arms it plays in, True
+    zenoh-pico's multi-threaded one (`Z_FEATURE_MULTI_THREAD 1`)."""
 
     path: str
     body: str | None = "z_open"
@@ -232,6 +245,7 @@ class Program:
     tls: bool = False
     crypto: bool = False
     iface_lo: int = 0
+    arms: tuple[bool, ...] = (True,)
 
     @property
     def name(self) -> str:
@@ -272,7 +286,14 @@ def win(name: str, **kw) -> Program:
     return Program(f"examples/windows/{name}.c", **kw)
 
 
-# The API tests that need no network have no stub arm, so they import no particular call.
+# zenoh-pico's two threading arms, True the multi-threaded one, as a header states
+# `Z_FEATURE_MULTI_THREAD`, and what a verdict line calls each.
+BOTH_ARMS = (True, False)
+ARM_WORDS = {True: "multi-threaded", False: "single-threaded"}
+
+# The API tests that need no network have no stub arm, so they import no particular call. They play in
+# both threading arms, as upstream's build of each runs them (its CMake's tests, which its CI job
+# `st_build` runs in the single-threaded arm).
 ALONE_TESTS = ("z_api_null_drop_test", "z_api_double_drop_test", "z_api_bytes_test", "z_api_encoding_test")
 ROUTED_TESTS = ("z_api_alignment_test", "z_api_liveliness_test", "z_api_cancellation_test", "z_api_matching_test",
                 "z_api_connectivity_test", "z_api_queryable_test", "z_api_advanced_pubsub_test",
@@ -321,6 +342,9 @@ C11_EXAMPLES = ("z_advanced_pub", "z_advanced_sub", "z_bytes", "z_get", "z_get_a
 C99_EXAMPLES = ("z_get", "z_info", "z_pong", "z_pub", "z_pull", "z_put", "z_queryable", "z_scout", "z_sub")
 WINDOWS_EXAMPLES = ("z_get", "z_info", "z_pong", "z_pub", "z_pull", "z_put", "z_queryable", "z_scout",
                     "z_sub")
+# The examples of zenoh-pico's single-threaded arm, a subscriber and a publisher that step their
+# session themselves (`zp_spin_once`), in each set; each compiles to its stub in the other arm.
+ST_EXAMPLES = ("z_pub_st", "z_sub_st")
 # What a body imports where it is not `z_open`: the scout opens no session, and the bytes program
 # has no stub arm at all.
 BODY_OF = {"z_scout": "z_scout", "z_bytes": None}
@@ -406,7 +430,7 @@ def windows_loopback(listing: str) -> str | None:
 
 
 PROGRAM_LIST = (
-    [test(n, body=None) for n in ALONE_TESTS]
+    [test(n, body=None, arms=BOTH_ARMS) for n in ALONE_TESTS]
     + [test(n, proxy=n in PROXIED_TESTS, lane_corrections=CLIENT_TEST_CORRECTIONS if n == "z_client_test" else None)
        for n in ROUTED_TESTS]
     + [test("z_wildcard_subscription_test"),
@@ -424,12 +448,11 @@ PROGRAM_LIST = (
            corrections=tls_guard("#if Z_FEATURE_SUBSCRIPTION == 1 && Z_FEATURE_LINK_TLS == 1\n"))]
     + [example(c99, n) for n in C99_EXAMPLES]
     + [example(win, n) for n in WINDOWS_EXAMPLES]
+    + [make(n, arms=(False,)) for make in (c11, c99, win) for n in ST_EXAMPLES]
 )
 PROGRAMS = {p.path: p for p in PROGRAM_LIST}
 
 # zenoh-pico's programs of the same directories that are not run here, each with its reason.
-_SINGLE_THREAD = ("a program of zenoh-pico's single-threaded arm (`Z_FEATURE_MULTI_THREAD 0`); the library "
-                  "run here is the multi-threaded one, so its header compiles the program to its stub")
 # A program that reads zenoh-pico's private structs as members or links its `_z_*` helpers measures zenoh-pico's
 # internals, not the public C ABI that is the contract of a drop-in: it is run on neither library, and the
 # completeness scoreboard counts it on neither (`private_internals`). Each reason names the private reads.
@@ -466,12 +489,6 @@ _RACES_ITS_FILTER = ("puts the moment it declares and waits with no bound, so it
 NOT_RUN = {
     "examples/unix/c99/z_ping.c": _RACES_ITS_FILTER,
     "examples/windows/z_ping.c": _RACES_ITS_FILTER,
-    "examples/unix/c11/z_pub_st.c": _SINGLE_THREAD,
-    "examples/unix/c11/z_sub_st.c": _SINGLE_THREAD,
-    "examples/unix/c99/z_pub_st.c": _SINGLE_THREAD,
-    "examples/unix/c99/z_sub_st.c": _SINGLE_THREAD,
-    "examples/windows/z_pub_st.c": _SINGLE_THREAD,
-    "examples/windows/z_sub_st.c": _SINGLE_THREAD,
     "tests/z_api_admin_space_test.c": _PRIVATE_ADMIN_SPACE,
     "tests/z_api_source_info_test.c": _PRIVATE_SOURCE_INFO,
     "tests/z_api_timestamp_test.c": _PRIVATE_TIMESTAMP,
@@ -767,8 +784,28 @@ def program_test_scenarios() -> list[Scenario]:
     ] + [Scenario(Proc(f"tests/cpp/{n}.cpp"), router=False, bound_s=60.0) for n in CXX_TESTS]
 
 
+def single_thread_scenarios() -> list[Scenario]:
+    """The examples of zenoh-pico's single-threaded arm, in each set its subscriber and its publisher,
+    each the subject once and the other its peer, as `scenarios_of` pairs those of the other arm: the
+    C11 and C99 programs take the router as `-e` and a count as `-n`; the Windows ones take no
+    argument, find the router by scouting and run until stopped."""
+    out = []
+    for dialect in (c11, c99, win):
+        counted = dialect is not win
+        e = E if counted else ()
+        out += [
+            Scenario(p(dialect, "z_sub_st", e + ("-n", "1") if counted else e, ends=counted, ready=UP),
+                     p(dialect, "z_pub_st", e, ends=False),
+                     first="subject", witnesses=(("subject", SUB_GOT_PUB),), scouts=not counted),
+            Scenario(p(dialect, "z_pub_st", e + ("-n", "10") if counted else e, ends=counted),
+                     p(dialect, "z_sub_st", e, ends=False, ready=UP),
+                     witnesses=(("peer", SUB_GOT_PUB),), scouts=not counted),
+        ]
+    return out
+
+
 SCENARIOS = (test_scenarios() + program_test_scenarios() + scenarios_of(c11, True) + c11_only_scenarios()
-             + scenarios_of(c99, True) + scenarios_of(win, False))
+             + scenarios_of(c99, True) + scenarios_of(win, False) + single_thread_scenarios())
 SCENARIO_BY_ID = {sc.id: sc for sc in SCENARIOS}
 
 
@@ -857,7 +894,8 @@ class ScriptCase:
     whose source moved is a finding. `tool` is a host program the script runs its programs under.
     `certificates`: the case first writes the files its script writes and runs the `openssl`
     commands it runs (`script_tls_steps`), in the directory it plays in (`TESTDIR`), and needs the
-    tls/ link of the library."""
+    tls/ link of the library. `arms`: the threading arms it plays in (`Program.arms`), each of
+    which every program it starts plays in."""
 
     script: str
     name: str
@@ -876,6 +914,7 @@ class ScriptCase:
     tool: tuple[str, ...] = ()
     quotes: tuple[tuple[str, str], ...] = ()
     certificates: bool = False
+    arms: tuple[bool, ...] = (True,)
 
     @property
     def id(self) -> str:
@@ -900,6 +939,7 @@ MEMORY_LEAK = "tests/memory_leak.py"
 FRAGMENT = "tests/fragment.py"
 RESTORE = "tests/connection_restore.py"
 TLS_VERIFY = "tests/tls_verify.sh"
+SINGLE_THREAD = "tests/single_thread.py"
 PICO_CI = ".github/workflows/ci.yml"
 PICO_CMAKE = "CMakeLists.txt"
 
@@ -932,6 +972,26 @@ def attachment_cases() -> list[ScriptCase]:
             waits_for="query",
             quotes=((ATTACHMENT, "/z_queryable_attachment -n 1\""), (ATTACHMENT, "/z_get_attachment\"")),
             **common),
+    ]
+
+
+def single_thread_cases() -> list[ScriptCase]:
+    """`single_thread.py`'s one case, in the single-threaded arm as upstream's CI job `st_build` plays
+    it: the subscriber of that arm for ten samples, two seconds, then the publisher for ten, beside a
+    router both find by scouting; each waited for to end by itself and held to its status and output."""
+    def t(name: str) -> ScriptText:
+        return ScriptText("pub_and_sub", name)
+
+    return [
+        ScriptCase(SINGLE_THREAD, "pub_and_sub", "pair", (
+            ScriptProc("sub", ex("z_sub_st"), ("-n", "10"), t("z_sub_expected_status"),
+                       (t("z_sub_expected_output"),)),
+            ScriptProc("pub", ex("z_pub_st"), ("-n", "10"), t("z_pub_expected_status"),
+                       (t("z_pub_expected_output"),))),
+            router=SCOUTED, own_network=SCOUTING_OWN_NETWORK, delay_s=2.0, waits_for="pub", stop="none",
+            quotes=((SINGLE_THREAD, '/z_sub_st -n 10"'), (SINGLE_THREAD, '/z_pub_st -n 10"'),
+                    (PICO_CI, "Z_FEATURE_MULTI_THREAD: 0"), (PICO_CI, "python3 ./build/tests/single_thread.py")),
+            arms=(False,)),
     ]
 
 
@@ -1272,7 +1332,6 @@ SCRIPTS_NOT_PLAYED = {
                           "the multicast peer test it was written for is played alone, as upstream's "
                           "`multicast_peer_test` job runs it",
     "tests/raweth.py": "a program of the raw Ethernet link, which the library run here does not carry",
-    "tests/single_thread.py": _SINGLE_THREAD,
 }
 
 
@@ -1430,7 +1489,7 @@ def script_findings_of(case: ScriptCase, records: list[Record], wants: dict[str,
 def script_cases() -> list[ScriptCase]:
     return (attachment_cases() + modularity_cases() + no_router_cases() + routed_cases()
             + routed_peer_client_cases() + memory_leak_cases() + fragment_cases() + restore_cases()
-            + tls_verify_cases())
+            + tls_verify_cases() + single_thread_cases())
 
 
 SCRIPT_CASES = script_cases()
@@ -1459,6 +1518,10 @@ def script_findings(pico: pathlib.Path) -> list[str]:
                 findings.append(f"{case.id}: {proc.program} is not a program of the table")
             elif any(PROGRAMS[proc.program].set not in HOST_SETS[host] for host in case.hosts):
                 findings.append(f"{case.id}: plays on a host that does not compile {proc.program}")
+            elif not set(case.arms) <= set(PROGRAMS[proc.program].arms):
+                findings.append(f"{case.id}: {proc.program} does not play in every threading arm the case plays in")
+        if not case.arms or not set(case.arms) <= set(BOTH_ARMS):
+            findings.append(f"{case.id}: plays in no threading arm of zenoh-pico's two")
         if case.kind not in ("alone", "pair", "restore"):
             findings.append(f"{case.id}: kind {case.kind} is no way a case plays")
         if case.kind == "alone" and len(case.procs) != 1:
@@ -1690,24 +1753,28 @@ def diagnostics(sc: Scenario | ScriptCase, tag: str, records: list[Record], rout
     return "\n".join(parts)
 
 
-def selected(host: str, sets: list[str] | None, only: list[str] | None) -> list[Scenario | ScriptCase]:
-    """The scenarios and script cases a run on `host` plays: those of the sets it names (every set of
-    the host when none) that play on the host, narrowed to the ids `only` names; a set the host does
-    not run and an unknown id are refused."""
+def selected(host: str, sets: list[str] | None, only: list[str] | None,
+             multi: bool = True) -> list[Scenario | ScriptCase]:
+    """The scenarios and script cases a run on `host` plays against a library of the threading arm
+    `multi` names: those of the sets it names (every set of the host when none) that play on the host
+    and in that arm, narrowed to the ids `only` names; a set the host does not run and an id of no
+    scenario of the arm are refused."""
     host_sets = HOST_SETS[host]
     chosen = list(host_sets) if not sets else sets
     for s in chosen:
         if s not in host_sets:
             raise Refusal(f"a {host} host does not run the set {s} (it runs {', '.join(host_sets)})")
     out: list[Scenario | ScriptCase] = [sc for sc in SCENARIOS
-                                        if PROGRAMS[sc.subject.program].set in chosen and host in sc.hosts]
+                                        if PROGRAMS[sc.subject.program].set in chosen and host in sc.hosts
+                                        and multi in PROGRAMS[sc.subject.program].arms]
     if SCRIPTS in chosen:
-        out += [case for case in SCRIPT_CASES if host in case.hosts]
+        out += [case for case in SCRIPT_CASES if host in case.hosts and multi in case.arms]
     if only:
         known = {sc.id for sc in out}
         unknown = sorted(set(only) - known)
         if unknown:
-            raise Refusal(f"no scenario {', '.join(unknown)} among the sets {', '.join(chosen)}")
+            raise Refusal(f"no scenario {', '.join(unknown)} among the sets {', '.join(chosen)} of the "
+                          f"{ARM_WORDS[multi]} arm")
         out = [sc for sc in out if sc.id in only]
     return out
 
@@ -1729,6 +1796,10 @@ def scenario_findings(sc: Scenario) -> list[str]:
         if TLS_ROUTER in proc.args and not (sc.router and sc.tls):
             findings.append(f"{sc.id}: {proc.program} is handed a tls/ listener of a router the scenario does not "
                             "start")
+    arms = PROGRAMS[sc.subject.program].arms if sc.subject.program in PROGRAMS else ()
+    for proc in procs:
+        if proc.program in PROGRAMS and not set(arms) <= set(PROGRAMS[proc.program].arms):
+            findings.append(f"{sc.id}: {proc.program} does not play in every threading arm its subject plays in")
     if sc.first is not None and sc.first not in ("subject", "peer"):
         findings.append(f"{sc.id}: starts with a {sc.first}, which is neither its subject nor its peer")
     elif sc.first is not None and sc.peer is None:
@@ -1827,6 +1898,8 @@ class Library:
     # The Mbed TLS crypto library a program that calls Mbed TLS itself is built with beside it (None:
     # no such program is built against it).
     crypto: Crypto | None = None
+    # Its threading arm, as its header states it (`header_multi_thread`).
+    multi: bool = True
 
 
 @dataclass
@@ -1843,6 +1916,16 @@ def header_tls(header: str) -> bool:
     or wz's own capability macro where its header states that switch 0 (`TLS_EITHER`)."""
     on, _ = wz_config.pico_flag_states(header)
     return "Z_FEATURE_LINK_TLS" in on or wz_config.wz_feature_states(header).get("WZ_FEATURE_LINK_TLS") == 1
+
+
+def header_multi_thread(header: str, name: str) -> bool:
+    """Whether a library's config.h states zenoh-pico's multi-threaded arm; refused when it states
+    `Z_FEATURE_MULTI_THREAD` neither on nor off, or both."""
+    on, off = wz_config.pico_flag_states(header)
+    switch = pwp.THREAD_MACRO
+    if (switch in on) == (switch in off):
+        raise Refusal(f"{name} states {switch} {'both on and off' if switch in on else 'not at all'}")
+    return switch in on
 
 
 def say(line: str) -> None:
@@ -1970,7 +2053,7 @@ def prepared(program: Program, work: pathlib.Path, adapter: str | None = None) -
 def package_library(archive: pathlib.Path, scratch: pathlib.Path) -> tuple[Library, list[str], str]:
     """The release build of a Windows package's library, the features it was built with and its width."""
     top = pwp.extract_zip(archive, scratch / "package")
-    findings = pwp.verify_findings(top)
+    findings = pwp.package_findings(top)
     if findings:
         raise Refusal(f"{archive.name} does not match its manifest: {'; '.join(findings)}")
     manifest = json.loads((top / pwp.MANIFEST).read_text(encoding="utf-8"))
@@ -1987,6 +2070,7 @@ def package_library(archive: pathlib.Path, scratch: pathlib.Path) -> tuple[Libra
         if not path.is_file():
             raise Refusal(f"{archive.name} has no {path.relative_to(top).as_posix()}")
     lib.tls = header_tls(header.read_text(encoding="utf-8"))
+    lib.multi = header_multi_thread(header.read_text(encoding="utf-8"), f"{archive.name}'s config.h")
     return lib, features, arch
 
 
@@ -2034,7 +2118,8 @@ def host_library(profile: str, scratch: pathlib.Path) -> tuple[Library, list[str
     header = pwp.arm_header(decl, features, plan["env"], platform)
     (arm / "zenoh-pico" / "config.h").write_text(header, encoding="utf-8", newline="\n")
     link = ["-L", str(libdir), f"-l{pwp.LIBRARY}", f"-Wl,-rpath,{libdir}"]
-    return Library(LIBRARY, f"{said} without std ({target})", [arm], link, [], header_tls(header)), features
+    return (Library(LIBRARY, f"{said} without std ({target})", [arm], link, [], header_tls(header),
+                    multi=header_multi_thread(header, f"the config.h of {said}")), features)
 
 
 def export_pico(into: pathlib.Path) -> pathlib.Path:
@@ -2174,6 +2259,7 @@ def reference_library(host, features: list[str], target: str, scratch: pathlib.P
     shutil.copytree(build / "include", include, dirs_exist_ok=True)
     label = "zenoh-pico (control)" + "".join(f" {name}={value}" for name, value in sorted(values.items()))
     tls = header_tls(header)
+    multi = header_multi_thread(header, "zenoh-pico's config.h")
     crypto = (Crypto([tls_prefix / "include"], [str(tls_prefix / "lib" / "libmbedcrypto.a")])
               if tls and tls_prefix is not None else None)
     includes = [include] + ([tls_prefix / "include"] if tls_prefix is not None else [])
@@ -2183,12 +2269,13 @@ def reference_library(host, features: list[str], target: str, scratch: pathlib.P
             if len(hits) != 1:
                 raise Refusal(f"the reference build left {len(hits)} {pattern} under {build}, not one")
             return hits[0]
-        return Library(REFERENCE, label, includes, [str(one("zenohpico.lib"))], [one("zenohpico.dll")], tls, crypto)
+        return Library(REFERENCE, label, includes, [str(one("zenohpico.lib"))], [one("zenohpico.dll")], tls, crypto,
+                       multi)
     libdir = build / "lib"
     if not (libdir / "libzenohpico.so").exists():
         raise Refusal(f"the reference build left no libzenohpico.so in {libdir}")
     return Library(REFERENCE, label, includes, ["-L", str(libdir), "-lzenohpico", f"-Wl,-rpath,{libdir}"], [], tls,
-                   crypto)
+                   crypto, multi)
 
 
 def vendored_crypto(host, scratch: pathlib.Path) -> Crypto:
@@ -3189,7 +3276,10 @@ def cmd_run(args: argparse.Namespace) -> int:
         raise Refusal(f"no zenohd at {zenohd}")
     sets = [s for s in args.sets.split(",") if s] if args.sets else None
     only = [s for s in args.only.split(",") if s] if args.only else None
-    scenarios = selected("windows" if args.package else "linux", sets, only)
+    host_name = "windows" if args.package else "linux"
+    # The sets are judged before anything is built; the scenarios are the library's arm's, once its
+    # header has said which.
+    selected(host_name, sets, None)
     if args.package and sys.platform != "win32":
         raise Refusal("a package is run on a Windows host: its programs are compiled with MSVC's cl")
     # A process the run stopped can hold its log a moment longer on Windows; what is left is a
@@ -3207,6 +3297,9 @@ def cmd_run(args: argparse.Namespace) -> int:
             target = host_triple()
             subject, features = host_library(args.host_library, scratch)
             network = linux_network()
+        scenarios = selected(host_name, sets, only, subject.multi)
+        say(f"pico-upstream on {host.name} {host.width}: {subject.label} is zenoh-pico's "
+            f"{ARM_WORDS[subject.multi]} arm; {len(scenarios)} scenario(s) of that arm play")
         say(f"pico-upstream on {host.name} {host.width}: the scenarios play "
             + {"sandbox": "each in a network namespace of its own", "own": "on this process's own network",
                "shared": f"on the host's shared network; {network.why}"}[network.mode])
@@ -3214,6 +3307,9 @@ def cmd_run(args: argparse.Namespace) -> int:
         # The control is built at the numbers of the library's own value switches, so a script that
         # sends past zenoh-pico's CMake defaults plays on two builds that both rejoin it or neither.
         reference = reference_library(host, features, target, scratch, library_values(subject), mbedtls)
+        if reference.multi != subject.multi:
+            raise Refusal(f"zenoh-pico built as the same build is its {ARM_WORDS[reference.multi]} arm, and the "
+                          f"library its {ARM_WORDS[subject.multi]} one")
         if any(PROGRAMS[proc.program].crypto for sc in scenarios if isinstance(sc, Scenario)
                for _, proc in order_of(sc)):
             subject.crypto = vendored_crypto(host, scratch)
@@ -3227,12 +3323,14 @@ def cmd_run(args: argparse.Namespace) -> int:
 
 def cmd_list() -> int:
     for host in HOSTS:
-        for sc in selected(host, None, None):
-            if isinstance(sc, ScriptCase):
-                print(f"{host}: {sc.id} with {', '.join(sc.programs)}")
-                continue
-            peer = f" with {sc.peer.program}" if sc.peer else ""
-            print(f"{host}: {sc.id}{peer}{'' if sc.router else ' (no router)'}")
+        for multi in BOTH_ARMS:
+            where = f"{host} {ARM_WORDS[multi]}"
+            for sc in selected(host, None, None, multi):
+                if isinstance(sc, ScriptCase):
+                    print(f"{where}: {sc.id} with {', '.join(sc.programs)}")
+                    continue
+                peer = f" with {sc.peer.program}" if sc.peer else ""
+                print(f"{where}: {sc.id}{peer}{'' if sc.router else ' (no router)'}")
     for path, why in sorted(NOT_RUN.items()):
         print(f"not run: {path}: {why}")
     for path, why in sorted(SCRIPTS_NOT_PLAYED.items()):
@@ -3365,6 +3463,34 @@ def selftest() -> int:
     expect("an unknown id is refused", refused(lambda: selected("linux", None, ["c11/z_nothing"])))
     expect("an id narrows to its one scenario",
            [sc.id for sc in selected("windows", None, ["c99/z_sub"])] == ["c99/z_sub"])
+    st_ids = {host: {sc.id for sc in selected(host, None, None, False)} for host in HOSTS}
+    upstream_st = ({f"tests/{n}" for n in ALONE_TESTS} | {f"c11/{n}" for n in ST_EXAMPLES}
+                   | {f"c99/{n}" for n in ST_EXAMPLES} | {"scripts/single_thread/pub_and_sub"})
+    expect("the single-threaded arm plays what upstream's build of that arm runs: the API tests that need no "
+           "network, its examples of each set the host compiles, and single_thread.py",
+           st_ids["linux"] == upstream_st
+           and st_ids["windows"] == upstream_st | {f"windows/{n}" for n in ST_EXAMPLES}, st_ids)
+    mt_programs = {path for sc in selected("windows", None, None, True)
+                   for path in (sc.programs if isinstance(sc, ScriptCase)
+                                else (sc.subject.program,) + ((sc.peer.program,) if sc.peer else ()))}
+    expect("the multi-threaded arm plays no program of the single-threaded one, and still the tests both run",
+           not any(False in PROGRAMS[path].arms and True not in PROGRAMS[path].arms for path in mt_programs)
+           and {f"tests/{n}.c" for n in ALONE_TESTS} <= mt_programs
+           and "scripts/single_thread/pub_and_sub" not in {sc.id for sc in selected("windows", None, None)})
+    expect("every program of a single-threaded scenario is of that arm, its peer too",
+           all(False in PROGRAMS[proc.program].arms for sc in SCENARIOS if isinstance(sc, Scenario)
+               and False in PROGRAMS[sc.subject.program].arms for _, proc in order_of(sc)))
+    expect("a peer of the other threading arm is a finding",
+           any("does not play in every threading arm" in f for f in scenario_findings(
+               Scenario(p(c11, "z_sub_st", E + ("-n", "1"), ready=UP), p(c11, "z_pub", E, ends=False),
+                        first="subject", witnesses=(("subject", SUB_GOT_PUB),)))))
+    expect("an id of the other arm is refused",
+           refused(lambda: selected("linux", None, ["c11/z_pub_st"], True))
+           and refused(lambda: selected("linux", None, ["c11/z_pub"], False)))
+    expect("a header's threading arm is read from its switch, and one that does not state it is refused",
+           header_multi_thread("#define Z_FEATURE_MULTI_THREAD 1\n", "h")
+           and not header_multi_thread("#define Z_FEATURE_MULTI_THREAD 0\n", "h")
+           and refused(lambda: header_multi_thread("#define Z_FEATURE_QUERY 1\n", "h")))
 
     pair = ("check(&e2));", "check(&e4));")
     text = "a\n    assert(z_internal_encoding_check(&e2));\n"

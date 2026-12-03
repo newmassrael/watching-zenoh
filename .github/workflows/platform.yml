@@ -1673,6 +1673,70 @@ jobs:
           work="$(cygpath -u "$RUNNER_TEMP")/pico-size-$WZ_PACKAGE_ARCH"
           python scripts/lib/pico_windows_package.py --size-features "$(cygpath -w "$work/reading")"
 
+  # The Windows packages of the release's second library, zenoh-pico's single-threaded arm
+  # (`host-peer-ext-admin-st`, pico_windows_package.py RELEASE_PROFILES), one per width, built and tested
+  # by the action `package-windows` runs, as the release workflow's `windows-packages` builds them: the
+  # zip extracted and held to its manifest and to its one threading arm (its build statement, its
+  # config.h and the door of that arm its library exports), the layout pins compiled against its
+  # headers, and its example, a program of one session per process, run as two processes, and the
+  # check program, for both builds. Observed, as each new package has started: the job is
+  # `continue-on-error` until two consecutive hosted runs read both rows green, and then a red fails
+  # the run as `package-windows` does (the release workflow's rows already fail the release on
+  # one). It reads no size: the ceiling's rows hold the
+  # multi-threaded release DLL, and the single-threaded library's rows are not declared yet
+  # (docs/release-proof-pico-windows.md W04). No Rust cache, as for `package-windows`.
+  package-windows-single-thread:
+    name: pico library package ${{ matrix.arch }} single single-thread (windows-latest)
+    runs-on: windows-latest
+    timeout-minutes: 120
+    continue-on-error: true
+    if: ${{ inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64, x86]
+    steps:
+      # Git for Windows keeps the 260-character path limit unless told otherwise, and the SCE
+      # submodule holds file names past it (docs/adr/0170-... is 214 characters), so the
+      # checkout below could not write them. NTFS holds such paths; only git's setting refused.
+      - name: Let git write paths longer than 260 characters
+        if: runner.os == 'Windows'
+        shell: bash
+        run: git config --system core.longpaths true
+
+      - name: Checkout (with submodules)
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: build the package and run its regression test
+        id: package
+        uses: ./.github/actions/pico-windows-package
+        with:
+          arch: ${{ matrix.arch }}
+          form: single
+          arm: single-thread
+
+      - name: Upload the package
+        uses: actions/upload-artifact@v4
+        with:
+          name: pico-windows-package-${{ matrix.arch }}-single-single-thread
+          path: |
+            ${{ steps.package.outputs.directory }}/*.zip
+            ${{ steps.package.outputs.directory }}/*.zip.sha256
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload the symbols kept apart
+        uses: actions/upload-artifact@v4
+        with:
+          name: pico-windows-symbols-${{ matrix.arch }}-single-single-thread
+          path: |
+            ${{ steps.package.outputs.symbols }}/*.zip
+            ${{ steps.package.outputs.symbols }}/*.zip.sha256
+          if-no-files-found: error
+          retention-days: 7
+
   # zenoh-pico's preset as a Windows package (`pico_windows_package.py --build OUT --preset zenoh-pico`):
   # the library of the build the host benches measure as arm W, configs/zenoh-pico_defconfig alone,
   # resolved by the pinned Kconfig interpreter, for x64, the one width deploy/pico_perf_ceiling_windows.json
@@ -1883,6 +1947,95 @@ jobs:
       - name: zenoh-pico's own programs on the release DLL (observed)
         timeout-minutes: 300
         continue-on-error: true
+        shell: bash
+        env:
+          WZ_PACKAGE_ARCH: ${{ matrix.arch }}
+        run: |
+          temp="$(cygpath -u "$RUNNER_TEMP")"
+          verdict() {
+            echo "pico-upstream on Windows $WZ_PACKAGE_ARCH: $1"
+            echo "pico-upstream on Windows $WZ_PACKAGE_ARCH: $1" >> "$GITHUB_STEP_SUMMARY"
+          }
+          if ! cargo "+$ZENOHD_CHANNEL" install zenohd --version "$ZENOHD_VERSION" --locked --root "$temp/zenohd"; then
+            verdict "zenohd $ZENOHD_VERSION did not build: NOT-MEASURED"
+            exit 1
+          fi
+          set -- "$temp"/pico-package/*-windows-"$WZ_PACKAGE_ARCH"-nostd-*.zip
+          if [ "$#" -ne 1 ] || [ ! -f "$1" ]; then
+            verdict "the download holds no single nostd package of this width: NOT-MEASURED"
+            exit 1
+          fi
+          python scripts/lib/pico_upstream_programs.py --package "$(cygpath -w "$1")" \
+            --zenohd "$(cygpath -w "$temp/zenohd/bin/zenohd.exe")"
+
+  # zenoh-pico's programs of its single-threaded arm on the release's single-threaded library
+  # (scripts/lib/pico_upstream_programs.py reads the package's arm from its header and plays that arm's
+  # scenarios: what upstream's own build of the arm runs, the API tests that need no network, the
+  # examples of that arm of each set and tests/single_thread.py), the package
+  # `package-windows-single-thread` built and tested, of each width, as `pico-upstream-windows` runs
+  # the multi-threaded one, zenoh-pico built in the same arm as the control. Observed while it is new,
+  # the whole job (deploy/soft_jobs.json), until two consecutive main runs read every verdict line of
+  # both widths PASS.
+  pico-upstream-windows-single-thread:
+    name: zenoh-pico's single-threaded programs on the release DLL ${{ matrix.arch }} (windows-latest)
+    needs: package-windows-single-thread
+    runs-on: windows-latest
+    timeout-minutes: 150
+    continue-on-error: true
+    if: ${{ inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64, x86]
+    steps:
+      # Git for Windows keeps the 260-character path limit unless told otherwise, and the SCE
+      # submodule holds file names past it (docs/adr/0170-... is 214 characters), so the
+      # checkout below could not write them. NTFS holds such paths; only git's setting refused.
+      - name: Let git write paths longer than 260 characters
+        if: runner.os == 'Windows'
+        shell: bash
+        run: git config --system core.longpaths true
+
+      - name: Checkout (with submodules)
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install Rust toolchain (pinned by rust-toolchain.toml)
+        shell: bash
+        run: bash scripts/lib/rust-toolchain-pinned.sh
+
+      - name: Set up Python (the runner and the configuration reader are python)
+        uses: actions/setup-python@v5
+        with:
+          python-version-file: .github/python-version
+
+      # The router's version is read from the script that owns it and its channel from that
+      # release's own toolchain file, as the interop job reads them.
+      - name: Read the router's pin (version from the builder script, channel from its release)
+        shell: bash
+        run: |
+          version="$(grep -m1 '^ZENOHD_VERSION=' scripts/build-zenohd.sh | sed 's/.*:-\([0-9][0-9.]*\)}.*/\1/')"
+          [[ "$version" =~ ^[0-9]+(\.[0-9]+)+$ ]] || { echo "::error::scripts/build-zenohd.sh declares no ZENOHD_VERSION default (read: ${version})"; exit 1; }
+          curl -fsSL --retry 3 "https://raw.githubusercontent.com/eclipse-zenoh/zenoh/${version}/rust-toolchain.toml" > zenoh-toolchain.toml
+          channel="$(sed -n 's/^[[:space:]]*channel[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' zenoh-toolchain.toml | head -1)"
+          [ -n "$channel" ] || { echo "::error::zenoh ${version} declares no toolchain channel"; exit 1; }
+          echo "ZENOHD_VERSION=${version}" >> "$GITHUB_ENV"
+          echo "ZENOHD_CHANNEL=${channel}" >> "$GITHUB_ENV"
+          echo "router pin: zenohd ${version} on channel ${channel}"
+
+      - name: Install the router's Rust toolchain
+        shell: bash
+        run: rustup toolchain install "$ZENOHD_CHANNEL" --profile minimal
+
+      - name: Download the single-threaded release package of this width
+        uses: actions/download-artifact@v4
+        with:
+          name: pico-windows-package-${{ matrix.arch }}-single-single-thread
+          path: ${{ runner.temp }}/pico-package
+
+      - name: zenoh-pico's own single-threaded programs on the release DLL (observed)
+        timeout-minutes: 120
         shell: bash
         env:
           WZ_PACKAGE_ARCH: ${{ matrix.arch }}

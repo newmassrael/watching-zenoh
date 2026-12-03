@@ -13,8 +13,24 @@ place of zenoh-pico's.
 The library is made for one width of Windows, which the package's name (`windows-x64` or
 `windows-x86`) and the `target` of its `manifest.json` (`x86_64-pc-windows-msvc` or
 `i686-pc-windows-msvc`) both state. A 64-bit program links the x64 package and a 32-bit program
-the x86 one; a program cannot load a library of the other width. The two packages are made from
-the same commit and profile and carry the same headers.
+the x86 one; a program cannot load a library of the other width. The packages of one profile are
+made from the same commit and carry the same headers.
+
+The library is made in each of zenoh-pico's two threading arms, each in packages of its own whose
+name says its profile: `host-peer-ext-admin`, the multi-threaded arm, and
+`host-peer-ext-admin-st`, the single-threaded one ("Threads and callbacks"). The two arms give the
+types a program allocates other sizes, so a program links the package of the arm whose headers it
+compiles against, and the library of one arm in place of the other's is a program reading its own
+memory wrongly. Both have one file name; `build-statement.json` says which arm a package is, and
+the packaging script's `--verify` holds its `config.h` and its library to that arm.
+<!-- arm: multi-threaded -->
+
+This package is the multi-threaded arm (`host-peer-ext-admin`).
+<!-- arm: end -->
+<!-- arm: single-threaded -->
+
+This package is the single-threaded arm (`host-peer-ext-admin-st`).
+<!-- arm: end -->
 
 ## What is in the package
 
@@ -53,7 +69,7 @@ cl /std:c11 /DZENOH_WINDOWS /I include my_program.c release\lib\wz_capi_pico.lib
   compiler in GNU mode reads as a keyword. The package's own test compiles every example with `cl`.
 * Compile against THIS package's `include\` and no other zenoh-pico installation.
   `include\zenoh-pico\config.h` states the switches this library was built with (its unstable API,
-  its multi-threaded arm, its planes and sizes), which decide the size of every type a program
+  its threading arm, its planes and sizes), which decide the size of every type a program
   allocates. A program compiled against another `config.h` allocates structs of another size, and
   the library writes past them.
 * A program that calls a `zext_*` door includes `zext.h` after `zenoh-pico.h`. A program that
@@ -112,20 +128,37 @@ library runs in a 32-bit program, which a 64-bit Windows runs.
 The library's engine is the cooperative one: a session moves only when it is stepped, as a
 zenoh-pico session does. zenoh-pico has two arms, and so does this library. In the single-threaded
 arm the program steps the session itself with `zp_read` and `zp_spin_once`, and every callback
-runs inside those calls. In the multi-threaded arm, which is this package's (its `config.h` defines
-`Z_FEATURE_MULTI_THREAD`), the session is stepped by its read task: a thread `z_open` starts
-unless the open's options set `auto_start_read_task` to false, and which `zp_start_read_task` and
-`zp_stop_read_task` start and stop. The read task reads, keeps the lease and runs every callback;
+runs inside those calls. In the multi-threaded arm the session is stepped by its read task: a thread
+`z_open` starts unless the open's options set `auto_start_read_task` to false, and which
+`zp_start_read_task` and `zp_stop_read_task` start and stop. A program written for one arm links a
+build of that arm: the two arms differ in the size of types a program allocates.
+<!-- arm: multi-threaded -->
+
+This package is the multi-threaded arm (its `config.h` defines `Z_FEATURE_MULTI_THREAD` 1). The
+read task reads, keeps the lease and runs every callback;
 while it is stopped the session reads nothing and sends no keep-alive, and a put still writes, on
 the caller's thread. A callback runs with no lock of the library held, so it may call into the
 session; what it shares with the program's own thread the program locks, or it reads samples
-through a ring or fifo channel and pulls them with the channel's `try_recv`. A program written for
-the single-threaded arm links a build of that arm, which this package is not: the two arms differ
-in the size of types a program allocates. The order a program with its own scheduler calls the
+through a ring or fifo channel and pulls them with the channel's `try_recv`. The order a program
+with its own scheduler calls the
 run API in is written in `zext/session.h`, in the section "the periodic run API", and
 `examples\periodic.c` runs it. A program that opens its session without the read task steps it
 itself, once a cycle or more, with `zext_session_step`, whose bound is how long the step may wait
 for input; `examples\periodic_step.c` does, on a time base the program moves (`zext_time_base_*`).
+<!-- arm: end -->
+<!-- arm: single-threaded -->
+
+This package is the single-threaded arm (its `config.h` defines `Z_FEATURE_MULTI_THREAD` 0). The
+library starts no thread: the program's own loop reads what arrived with `zp_read`, keeps the lease
+with `zp_send_keep_alive` (and a group's with `zp_send_join`) and runs what is due with
+`zp_spin_once`, and every callback runs on the program's thread inside one of those calls. A
+session that dials waits in `z_open` for the far end's answer, so a second session of the same
+thread can never give it: two sessions that talk to each other are two processes, or two threads
+each stepping its own session. zenoh-pico's mutex, condition variable and task doors and the read
+and lease task doors are declared in the multi-threaded arm alone, and so are the library's own
+doors that step a session in place of the read task (`zext_session_step`, `zext_config_drive`),
+which this build does not have: here the program steps every session itself.
+<!-- arm: end -->
 
 A build on the cooperative engine (`os-host`) hands a put to the session's own subscribers
 inside the put, as zenoh-pico does. A subscriber's callback is called with no lock of the library
@@ -272,6 +305,7 @@ hands it four refused documents and checks that each leaves the config as it was
 
 ## Examples
 
+<!-- arm: multi-threaded -->
 Each example is one C file that exchanges between sessions of one process, over the loopback
 or, in `own_transport.c` and `pico_app_transport.c`, over a stack the program implements, and
 exits 0 when every check held. An example whose comment states `expect-line:` lines prints each as
@@ -294,6 +328,19 @@ a line of its output, and the package's test holds its run to them. Every exampl
 | `keyed.c` | a keyed topic: two instances of one message on one key expression, told apart by a field of the payload, with the last value of each |
 | `history.c` | history for a late subscriber: the last frames a publisher sent, replayed oldest first, then the live ones, each judged by an end-to-end receiver |
 | `redial.c` | a client whose link is lost: the node it dialled closes, a new node listens on the same port, and the client dials it by itself, its put and its subscription going on over the new link |
+<!-- arm: end -->
+<!-- arm: single-threaded -->
+The example is one C file of the single-threaded arm, run as two processes on one port, since a
+session of one thread that dials waits in `z_open` for an answer only another process can give.
+Each process exits 0 when every check of its role held, and the package's test runs the two and
+holds both to it. Build it as above, for instance
+`cl /std:c11 /DZENOH_WINDOWS /I include examples\pico_coop_single_thread.c release\lib\wz_capi_pico.lib`,
+then run `pico_coop_single_thread listen <port>` and, beside it, `pico_coop_single_thread dial <port>`.
+
+| File | What it shows |
+|---|---|
+| `pico_coop_single_thread.c` | a listening session with a subscriber and a queryable, and a client of it that puts, steps its session in its own loop (`zp_read`, `zp_send_keep_alive`, `zp_spin_once`) and gets until the answer says the put arrived |
+<!-- arm: end -->
 
 ## Checking the package
 
@@ -304,12 +351,12 @@ file that differs, one that is missing and one the manifest does not list.
 
 ## Where a release's packages are
 
-A release of the library (a `v<version>` tag) carries two packages, x64 and x86, each the one
-library without Rust's standard library (`-nostd` in the name), as assets of its GitHub release,
-each zip with its `.zip.sha256`, and one `SHA256SUMS` naming the two. `sha256sum -c SHA256SUMS`
+A release of the library (a `v<version>` tag) carries four packages, x64 and x86 of each threading
+arm (`host-peer-ext-admin` and `host-peer-ext-admin-st` in the name), each the one library without
+Rust's standard library (`-nostd` in the name), as assets of its GitHub release, each zip with its
+`.zip.sha256`, and one `SHA256SUMS` naming the four. `sha256sum -c SHA256SUMS`
 in the download directory (or `Get-FileHash -Algorithm SHA256` of a zip, compared with its line)
 checks that a download is the zip
-the release workflow built and tested.
 
 ## Licence
 
