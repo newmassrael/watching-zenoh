@@ -43,7 +43,7 @@
 *	W	@caller	*>::key
 *	W	@caller	*KeyRef as core::ops::drop::Drop>::drop
 *	W	@caller	wz_runtime_coop::link_cells::*
-*	W	@caller	*host_sys::Held*
+*	W	@caller	*wz_host_sync::in_place::*
 *	W	@caller	*callback_table*
 *	W	@caller	*CountIn*
 *	W	@caller	*wz_session_core::slot_map::*

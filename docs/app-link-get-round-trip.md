@@ -48,7 +48,7 @@ one this reading derives.
 
 ## 3. The fix
 
-* Every link over the program's transport gives its owner a wait on a host (`host-lock`): the
+* Every link over the program's transport gives its owner a wait on a host (a POSIX or Windows target): the
   table's readable answer for the link (`LinkInput`, the wait a group link already gave, now each
   link's), which the program's `received`, `accepted` and `event` wake through the link's one
   waker. It also answers ready while the link holds bytes for a program that takes bytes (it took
@@ -87,7 +87,7 @@ a Request still wakes it at once.
 ## 5. Confirming it
 
 ```text
-cargo test -p wz-runtime-coop --features app-link,host-lock --lib app_link::
+cargo test -p wz-runtime-coop --features app-link --lib app_link::
 cargo test -p wz-capi-pico --no-default-features --features os-host,app-transport,peer,query,queryable,multi-thread --test it files::app_transport_doors::
 cargo test -p wz-capi-pico --features app-transport --test it files::app_transport_doors::
 ```

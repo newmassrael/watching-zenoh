@@ -201,7 +201,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/engine/told.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/transport.rs` | S7 | |
 | `crates/wz-capi-coop/src/form.rs` | S7 | |
-| `crates/wz-capi-coop/src/form/one_thread_lock.rs` | S7 | |
 | `crates/wz-capi-coop/src/host_group.rs` | S7 | |
 | `crates/wz-capi-coop/src/lib.rs` | S7 | |
 | `crates/wz-capi-coop/src/open_source.rs` | S7 | |
@@ -485,6 +484,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-host-sync/src/lib.rs` | S9 | |
 | `crates/wz-host-sync/src/once.rs` | S9 | |
 | `crates/wz-host-sync/src/pages.rs` | S9 | |
+| `crates/wz-host-sync/src/raw.rs` | S9 | |
 | `crates/wz-host-sync/src/std_lock.rs` | S9 | |
 | `crates/wz-host-sync/src/unix.rs` | S9 | |
 | `crates/wz-host-sync/src/windows.rs` | S9 | |
@@ -559,6 +559,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-coop/src/link_storage.rs` | S5 | |
 | `crates/wz-runtime-coop/src/local.rs` | S5 | |
 | `crates/wz-runtime-coop/src/locator_text.rs` | S5 | |
+| `crates/wz-runtime-coop/src/lockset.rs` | S5 | |
 | `crates/wz-runtime-coop/src/once_rows.rs` | S7 | |
 | `crates/wz-runtime-coop/src/owned_session.rs` | S5 | |
 | `crates/wz-runtime-coop/src/pump_rows.rs` | S5 | |

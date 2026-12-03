@@ -50,7 +50,7 @@ use crate::session_drive::{
 };
 #[cfg(feature = "listen")]
 use crate::session_drive::{LinkListener, Locator};
-use crate::sync::{FacePlace, HoldKind, Lend, LockKind, PlaceHold};
+use crate::sync::{FacePlace, Lend, LockKind, PlaceHold};
 use crate::transport::Refusal;
 use crate::CoopLocalJoinHandle;
 use core::sync::atomic::{fence, AtomicU32, Ordering};
@@ -836,7 +836,7 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
     }
 
     /// What is owed, the debt word left owing nothing: a read, and only for a word that owes a
-    /// swap, or where no other thread reaches the site's values ([`LockKind::WAITS`] false, the
+    /// swap, or where no other thread reaches the site's values ([`FacePlace::WAITS`] false, the
     /// kind's own contract) a write, so a lend that finds nothing owed writes nothing and takes
     /// no read-modify-write.
     // The read may miss a debt another thread owes as it is made: that debt came after this pay,
@@ -850,7 +850,7 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
         if owed == 0 {
             return 0;
         }
-        if K::WAITS {
+        if FacePlace::<K, FaceHeld<P>>::WAITS {
             return self.owed.swap(0, Ordering::SeqCst);
         }
         self.owed.store(0, Ordering::Relaxed);
@@ -865,7 +865,7 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
         // of the two sees the other's write, so a debt is never left with neither to pay it. A
         // kind whose values no other thread reaches has its one thread's order for both, and no
         // fence.
-        let owed = if K::WAITS {
+        let owed = if FacePlace::<K, FaceHeld<P>>::WAITS {
             fence(Ordering::SeqCst);
             self.owed.load(Ordering::SeqCst)
         } else {
@@ -886,7 +886,7 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
     }
 }
 
-impl<K: HoldKind, P: SendParts> FaceSite<K, P> {
+impl<K: LockKind, P: SendParts> FaceSite<K, P> {
     /// A send on the link as a value ([`SiteSend`]): a hold of the parts that waits for whatever
     /// holds the place now and pays what is owed as it drops, as a lend of them does. `None`
     /// while the place holds no parts.
@@ -913,7 +913,7 @@ impl<K: HoldKind, P: SendParts> FaceSite<K, P> {
 
 /// A send on a face's link held as a value ([`FaceSite::hold_send`]): the parts, held until the
 /// send drops and then paid what was owed meanwhile, as a lend of them is.
-pub struct SiteSend<'a, K: HoldKind, P: SendParts> {
+pub struct SiteSend<'a, K: LockKind, P: SendParts> {
     site: &'a FaceSite<K, P>,
     /// Let go of in the send's drop, once the debts owed are paid.
     held: ManuallyDrop<PlaceHold<'a, K, FaceHeld<P>>>,
@@ -921,7 +921,7 @@ pub struct SiteSend<'a, K: HoldKind, P: SendParts> {
     mark: WriteMark,
 }
 
-impl<K: HoldKind, P: SendParts> SiteSend<'_, K, P> {
+impl<K: LockKind, P: SendParts> SiteSend<'_, K, P> {
     /// The send part; `None` only for parts the place no longer holds, which a hold never finds.
     pub fn tx(&mut self) -> Option<&mut P::Tx> {
         let place: &mut Option<FaceHeld<P>> = &mut self.held;
@@ -933,7 +933,7 @@ impl<K: HoldKind, P: SendParts> SiteSend<'_, K, P> {
     }
 }
 
-impl<K: HoldKind, P: SendParts> Drop for SiteSend<'_, K, P> {
+impl<K: LockKind, P: SendParts> Drop for SiteSend<'_, K, P> {
     // Out of line: every send held as a value lets the place go through this one body.
     #[inline(never)]
     fn drop(&mut self) {
@@ -4974,7 +4974,10 @@ mod tests {
 
     // SAFETY: every value of a `Confined<TestOwner>` kind is made and reached by the one thread
     // of the test that made it.
-    unsafe impl crate::sync::ConfinedOwner for TestOwner {}
+    unsafe impl crate::sync::ConfinedOwner for TestOwner {
+        type PlaceLock = wz_host_sync::Flag;
+        type Holders = crate::sync::HeldByOneTask;
+    }
 
     /// The parts of a face's link in a face's place: its wire, while it holds one, and the sum of
     /// the debts it was paid.
@@ -5157,7 +5160,7 @@ mod tests {
     #[test]
     fn a_debt_owed_after_the_holder_paid_is_paid_as_it_lets_go() {
         a_late_debt_is_paid_once::<crate::sync::Confined<TestOwner>>();
-        #[cfg(feature = "host-lock")]
+        #[cfg(any(unix, windows))]
         a_late_debt_is_paid_once::<crate::sync::Shared>();
     }
 
@@ -5188,7 +5191,7 @@ mod tests {
     #[test]
     fn a_site_changed_by_a_try_finds_a_held_place_and_hands_the_parts_back() {
         a_site_is_changed_by_a_try::<crate::sync::Confined<TestOwner>>();
-        #[cfg(feature = "host-lock")]
+        #[cfg(any(unix, windows))]
         a_site_is_changed_by_a_try::<crate::sync::Shared>();
     }
 
@@ -5894,7 +5897,7 @@ mod tests {
     /// when the last drain began before the last write left owed. Turned red by a count of the
     /// writes moved by a load and a store (a lost write), or a drain that stores what it reads as
     /// it ends.
-    #[cfg(feature = "host-lock")]
+    #[cfg(any(unix, windows))]
     #[test]
     fn two_writers_of_a_link_end_with_its_last_owed_write_kept() {
         extern crate std;
@@ -5936,7 +5939,7 @@ mod tests {
     /// while another thread reads the link over and over never finds it held: a droppable send is
     /// dropped behind a send alone. Turned red by a fact read through a lend of the place, whose
     /// lends the tries then meet.
-    #[cfg(feature = "host-lock")]
+    #[cfg(any(unix, windows))]
     #[test]
     fn a_read_of_a_links_facts_never_holds_its_place_against_a_send() {
         extern crate std;
@@ -5969,7 +5972,7 @@ mod tests {
     /// A link whose place another thread holds reads the facts its read told at once, waiting for
     /// nothing, as it does once that thread lets go of the place. Turned red by a read that waits
     /// for the place (the test then never ends), or one that reads a held place as quiet.
-    #[cfg(feature = "host-lock")]
+    #[cfg(any(unix, windows))]
     #[test]
     fn a_link_another_thread_holds_reads_its_told_facts_and_waits_for_nothing() {
         extern crate std;
@@ -6065,14 +6068,14 @@ mod tests {
     }
 
     /// A face whose link lies in a face's place, kept by the supervisor.
-    #[cfg(feature = "host-lock")]
+    #[cfg(any(unix, windows))]
     struct SiteFace {
         id: FaceId,
         link: Link<FaceAt<crate::sync::Shared, ApartParts, Rc<HeldEnd>>, Answer>,
         life: UnicastLink,
     }
 
-    #[cfg(feature = "host-lock")]
+    #[cfg(any(unix, windows))]
     impl FaceRecord for SiteFace {
         type Wire = FaceAt<crate::sync::Shared, ApartParts, Rc<HeldEnd>>;
         type Pump = OwnedHeapLink;
@@ -6105,7 +6108,7 @@ mod tests {
     /// its close owed, told exactly once as the read lets go of the place, and not again at a
     /// later lend. Turned red by a debt not paid (`FaceSite::pay`), paid twice, or a close told
     /// through a wait on the held place (the test then never ends).
-    #[cfg(feature = "host-lock")]
+    #[cfg(any(unix, windows))]
     #[test]
     fn a_close_owed_while_a_read_holds_the_face_is_told_once_as_it_lets_go() {
         extern crate std;

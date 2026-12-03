@@ -1074,8 +1074,11 @@ pub struct SessionCore<R: SessionRuntime, T: TimeSource> {
     /// row's own instant and lease are left unread here.
     peer: crate::peer_rx::PeerRx<R::Word>,
     /// Every fact the session keeps under a lock, under ONE lock: [`SessionFacts`]. Reached
-    /// through a door (`Self::fact_*`, [`Self::with_facts`]), never named by a caller.
-    facts: R::Mutex<SessionFacts>,
+    /// through a door (`Self::fact_*`, [`Self::with_facts`]), never named by a caller. A lock of
+    /// its own ([`crate::link::OwnLocked`]): the read's step judges a handshake and a frame by
+    /// them, a publish's leg names its key by them, and the session's calls write them, each
+    /// under the locks of its own path alone.
+    facts: R::OwnLock<SessionFacts>,
     /// The largest message this profile can REASSEMBLE, in bytes — the TX
     /// twin of the RX reassembly slot `CAP`. A fragment chain longer than
     /// this is refused at
@@ -1776,7 +1779,7 @@ macro_rules! fact_doors {
                 #[doc = concat!("The session's `", stringify!($($path).+), "`, lent to `f` under its lock.")]
                 #[inline]
                 pub fn $door<U>(&self, f: impl FnOnce(&mut $ty) -> U) -> U {
-                    R::with_mutex_mut(&self.facts, |facts| f(&mut facts.$($path).+))
+                    R::with_own_lock(&self.facts, |facts| f(&mut facts.$($path).+))
                 }
             )*
 
@@ -1784,7 +1787,7 @@ macro_rules! fact_doors {
             /// of several facts at once, which then takes the lock once.
             #[inline]
             pub fn with_facts<U>(&self, f: impl FnOnce(&mut SessionFacts) -> U) -> U {
-                R::with_mutex_mut(&self.facts, f)
+                R::with_own_lock(&self.facts, f)
             }
         }
     };
@@ -4169,8 +4172,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 peer_open_lease_ms: <R::Word as crate::runtime_cell::WordCell>::new(NO_STAMP),
                 // No Open admitted, no rule: the gates' seed writes it.
                 peer: crate::peer_rx::PeerRx::new(own_sn_mask),
-                // Every fact under the session's one lock (`SessionFacts`).
-                facts: R::new_mutex(SessionFacts {
+                // Every fact under one lock of its own (`SessionFacts`).
+                facts: R::own_lock(SessionFacts {
                     handshake: HandshakeFacts {
                         remote_peer_zid: None::<SessionZid>,
                         peer_whatami: None::<u8>,

@@ -103,7 +103,7 @@ impl Sealing {
 /// thread, where a call made inside another is a re-entrant use, refused.
 struct SessionCell<T> {
     #[cfg(feature = "host-lock")]
-    lock: wz_runtime_coop::cs::HostMutex<T>,
+    lock: wz_host_sync::in_place::Mutex<T>,
     #[cfg(not(feature = "host-lock"))]
     cell: RefCell<T>,
 }
@@ -112,7 +112,7 @@ impl<T> SessionCell<T> {
     fn new(state: T) -> Self {
         Self {
             #[cfg(feature = "host-lock")]
-            lock: wz_runtime_coop::cs::HostMutex::new(state),
+            lock: wz_host_sync::in_place::Mutex::new(state),
             #[cfg(not(feature = "host-lock"))]
             cell: RefCell::new(state),
         }
@@ -122,7 +122,9 @@ impl<T> SessionCell<T> {
     fn with<U>(&self, f: impl FnOnce(&mut T) -> U) -> Result<U, TlsError> {
         #[cfg(feature = "host-lock")]
         {
-            Ok(self.lock.with(f))
+            // A call that panicked leaves the state as the C side left it, so the lock is taken as
+            // the panic left it.
+            Ok(f(&mut self.lock.lock()))
         }
         #[cfg(not(feature = "host-lock"))]
         {

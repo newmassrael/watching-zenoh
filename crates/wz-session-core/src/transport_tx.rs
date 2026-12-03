@@ -38,13 +38,16 @@ pub struct TransportTx<R: SessionRuntime> {
     #[cfg(feature = "transport-stats")]
     pub stats: crate::stats::TransportStats,
     /// R2825 — the transport's partition of the node's stats registry: the labelled families the
-    /// metrics document is written from, its links' cells among them. Under a lock of its own,
-    /// which a counting call takes alone; the host copies it into its registry when it answers a
+    /// metrics document is written from, its links' cells among them. Under a lock of its own
+    /// ([`crate::link::OwnLocked`]), which a counting call takes alone, whatever holds the rest of
+    /// the session: a send counts into it where it hands a frame to its link, the read where it
+    /// reads one, and the session's own calls read and reset it, each on its own path. The host
+    /// copies it into its registry when it answers a
     /// query and once more when the session closes
     /// ([`crate::stats_registry::StatsRegistry::set_transport_metrics`]), so no message ever
     /// takes a node-wide lock.
     #[cfg(feature = "transport-stats")]
-    metrics: R::Mutex<crate::stats_registry::TransportMetrics>,
+    metrics: R::OwnLock<crate::stats_registry::TransportMetrics>,
     /// Fixed-memory step S4 — the sends a lend-only transport refused for want of a slot
     /// (`TxRefusalCounts::no_slot`) and as past its budget (`TxRefusalCounts::oversize`): a word
     /// each, counted where the refusal is raised and read by a host whenever it asks.
@@ -111,7 +114,9 @@ pub struct TransportTx<R: SessionRuntime> {
     /// The shape the transport's links' queues took when it was established
     /// (`SessionInitParams::tx_queue`'s `shape`), which a sender that may not wait asks before it
     /// begins a fragment chain: a chain longer than its lane holds is not begun. `None` until the
-    /// transport's send limits are settled, when no data frame is sent.
+    /// transport's send limits are settled, when no data frame is sent. A lock of its own
+    /// ([`crate::link::OwnLocked`]): the session settles it where the link is established, and a
+    /// send of any thread reads it with only that send's locks held.
     #[cfg(all(
         feature = "tx-probe",
         feature = "transport-fragmentation",
@@ -128,7 +133,7 @@ pub struct TransportTx<R: SessionRuntime> {
             feature = "liveliness-token",
         )
     ))]
-    lanes: R::Mutex<Option<crate::link::TxQueueShape>>,
+    lanes: R::OwnLock<Option<crate::link::TxQueueShape>>,
 }
 
 impl<R: SessionRuntime> TransportTx<R> {
@@ -145,7 +150,7 @@ impl<R: SessionRuntime> TransportTx<R> {
             #[cfg(feature = "transport-stats")]
             stats: crate::stats::TransportStats::default(),
             #[cfg(feature = "transport-stats")]
-            metrics: R::new_mutex(metrics),
+            metrics: R::own_lock(metrics),
             #[cfg(feature = "tx-lend-only")]
             refused_no_slot: <R::Word as crate::runtime_cell::WordCell>::new(0),
             #[cfg(feature = "tx-lend-only")]
@@ -185,7 +190,7 @@ impl<R: SessionRuntime> TransportTx<R> {
                     feature = "liveliness-token",
                 )
             ))]
-            lanes: R::new_mutex(None),
+            lanes: R::own_lock(None),
         }
     }
 
@@ -273,7 +278,7 @@ impl<R: SessionRuntime> TransportTx<R> {
         )
     ))]
     pub(crate) fn shape_lanes(&self, shape: crate::link::TxQueueShape) {
-        R::with_mutex_mut(&self.lanes, |lanes| *lanes = Some(shape));
+        R::with_own_lock(&self.lanes, |lanes| *lanes = Some(shape));
     }
 
     /// The bytes the queue a frame of `priority` goes to holds before it refuses one
@@ -295,7 +300,7 @@ impl<R: SessionRuntime> TransportTx<R> {
         )
     ))]
     pub(crate) fn lane_bytes(&self, priority: crate::qos::Priority) -> usize {
-        R::with_mutex_mut(&self.lanes, |lanes| {
+        R::with_own_lock(&self.lanes, |lanes| {
             lanes.map_or(usize::MAX, |shape| shape.lane_bytes(priority))
         })
     }
@@ -307,7 +312,7 @@ impl<R: SessionRuntime> TransportTx<R> {
         &self,
         f: impl FnOnce(&mut crate::stats_registry::TransportMetrics) -> U,
     ) -> U {
-        R::with_mutex_mut(&self.metrics, f)
+        R::with_own_lock(&self.metrics, f)
     }
 
     /// R2825 — record on `link`'s cells in this transport's partition. A link without a slot
@@ -4501,7 +4506,10 @@ pub struct TxConduits<R: SessionRuntime> {
     /// a declaration staged before it, which is the order this is kept for.
     #[cfg(all(feature = "transport-batching", feature = "transport-qos"))]
     control_open: R::Flag,
-    conduits: [R::Mutex<BatchTx>; TX_CONDUITS],
+    /// Each behind a lock of its own (`SessionRuntime::OwnLock`), whatever holds the rest of the
+    /// session: a send, the link's writer and the read's own sends each reach a conduit on a path
+    /// of their own, and a dropping send reads a failed try of it.
+    conduits: [R::OwnLock<BatchTx>; TX_CONDUITS],
     /// Per conduit, whether a SENDER holds it: one staging its message, writing its frame or
     /// waiting for room for it ([`SenderInside`]). A conduit is also held by what is not a
     /// sender (the writer's flush of what is staged, a drain), and that holder lets go once it
@@ -4624,8 +4632,9 @@ impl<R: SessionRuntime> TxConduits<R> {
             control_open: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
             // A blocking sender keeps its conduit while it waits for room (a chain's fragments
             // keep their sequence numbers), and a probe takes it without waiting
-            // (`DispatchStage::Probe`): the lock is one held across a wait for an event.
-            conduits: core::array::from_fn(|_| R::new_mutex_held_across_waits(BatchTx::default())),
+            // (`DispatchStage::Probe`): the lock is one held across a wait for an event, which
+            // the conduit's own lock is (`SessionRuntime::OwnLock`).
+            conduits: core::array::from_fn(|_| R::own_lock(BatchTx::default())),
             #[cfg(any(
                 feature = "codec-push",
                 feature = "codec-request",
@@ -4671,7 +4680,7 @@ impl<R: SessionRuntime> TxConduits<R> {
         priority: Priority,
         f: impl FnOnce(&mut BatchTx) -> U,
     ) -> U {
-        R::with_mutex_mut(Self::conduit_of(&self.conduits, priority), f)
+        R::with_own_lock(Self::conduit_of(&self.conduits, priority), f)
     }
 
     /// [`Self::with_conduit`] that waits for no holder: `None`, and `f` not run, where another
@@ -4695,7 +4704,7 @@ impl<R: SessionRuntime> TxConduits<R> {
         priority: Priority,
         f: impl FnOnce(&mut BatchTx) -> U,
     ) -> Option<U> {
-        R::try_with_mutex_mut(Self::conduit_of(&self.conduits, priority), f)
+        R::try_with_own_lock(Self::conduit_of(&self.conduits, priority), f)
     }
 
     /// The conduit `priority` rides. With `transport-qos` this is zenoh's
@@ -4716,9 +4725,9 @@ impl<R: SessionRuntime> TxConduits<R> {
     /// (`GroupTx::advertise`) whether or not the build sends a network message.
     #[inline(always)]
     fn conduit_of(
-        conduits: &[R::Mutex<BatchTx>; TX_CONDUITS],
+        conduits: &[R::OwnLock<BatchTx>; TX_CONDUITS],
         priority: Priority,
-    ) -> &R::Mutex<BatchTx> {
+    ) -> &R::OwnLock<BatchTx> {
         conduit_row(conduits, priority)
     }
 
@@ -4949,7 +4958,7 @@ impl<R: SessionRuntime> TxConduits<R> {
         #[cfg(feature = "transport-batching")]
         self.set_active(false);
         for conduit in &self.conduits {
-            R::with_mutex_mut(conduit, BatchTx::reset);
+            R::with_own_lock(conduit, BatchTx::reset);
         }
         #[cfg(all(feature = "transport-batching", feature = "transport-qos"))]
         self.control_taken();
@@ -4965,7 +4974,7 @@ impl<R: SessionRuntime> TxConduits<R> {
     pub(crate) fn batch_lend_counts(&self) -> BatchLendCounts {
         let mut sum = BatchLendCounts::default();
         for conduit in &self.conduits {
-            R::with_mutex_mut(conduit, |batch| sum.add(&batch.lend));
+            R::with_own_lock(conduit, |batch| sum.add(&batch.lend));
         }
         sum
     }
@@ -4980,7 +4989,7 @@ impl<R: SessionRuntime> TxConduits<R> {
     pub(crate) fn fragment_lend_counts(&self) -> FragmentLendCounts {
         let mut sum = FragmentLendCounts::default();
         for conduit in &self.conduits {
-            R::with_mutex_mut(conduit, |batch| sum.add(&batch.frag_lend));
+            R::with_own_lock(conduit, |batch| sum.add(&batch.frag_lend));
         }
         sum
     }
@@ -4991,7 +5000,7 @@ impl<R: SessionRuntime> TxConduits<R> {
     pub(crate) fn frame_lend_counts(&self) -> FrameLendCounts {
         let mut sum = FrameLendCounts::default();
         for conduit in &self.conduits {
-            R::with_mutex_mut(conduit, |batch| sum.add(&batch.frame_lend));
+            R::with_own_lock(conduit, |batch| sum.add(&batch.frame_lend));
         }
         sum
     }

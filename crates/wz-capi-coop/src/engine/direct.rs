@@ -1210,7 +1210,10 @@ pub(super) enum DirectOwner {}
 // dropping of the link, is reached by one thread at a time, and its value never moves to another
 // while a lend of it is under way.
 #[cfg(not(feature = "threads"))]
-unsafe impl ConfinedOwner for DirectOwner {}
+unsafe impl ConfinedOwner for DirectOwner {
+    type PlaceLock = wz_host_sync::Flag;
+    type Holders = wz_runtime_coop::sync::HeldByOneTask;
+}
 
 /// How the place of the one link's parts is held: by the one thread of the session's form.
 #[cfg(not(feature = "threads"))]
@@ -1222,10 +1225,12 @@ type DirectLock = wz_runtime_coop::sync::Confined<DirectOwner>;
 #[cfg(feature = "threads")]
 type DirectLock = SessionLock;
 
-// Such a read reaches a face's values with no session's lock held, which only a lock of each
-// value's own keeps to one thread at a time: a form with none keeps the round (`build.rs`).
+// Such a read reaches a face's values with no session's lock held, under the face's own locks
+// (`UnderFaceLocks`): a form with none keeps the round (`build.rs`).
 #[cfg(feature = "threads")]
-const _: fn(PhantomData<crate::form::FormLock>) -> PhantomData<wz_runtime_coop::sync::ManyThreads> =
+const _: fn(
+    PhantomData<crate::form::FormLock>,
+) -> PhantomData<wz_runtime_coop::sync::Confined<crate::form::UnderFaceLocks>> =
     core::convert::identity;
 
 /// The link the session's record of the face holds while it is up or in its handshake: a handle
@@ -4230,7 +4235,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     #[inline(never)]
     pub(super) fn open_links(&self, until: OpenUntil) -> Result<(), OpenError> {
         // The open is the session's reader for its handshake's turns, before anything reads it.
-        let mut seat = self.seat.sit_when_free();
+        let mut seat = self.seat.sit_when_free(&self.core);
         let mut held = self.direct.dial().hold_slot();
         let slot = &mut held.0;
         {
@@ -4305,8 +4310,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// face or the earliest deadline, for at most `most_ms` milliseconds, then each face turned in
     /// the order of the face table's rows (`Self::pump`), every record handed out as it is read.
     /// The read sits in the reader's seat for its pass (`seat::ReaderSeat`). A read that finds the
-    /// seat taken reads nothing: it waits for the seat for at most `most_ms` and the session's wait
-    /// bound, and returns, the reader in the seat reading the links meanwhile. A read from a
+    /// seat taken reads nothing and returns at once, the reader in the seat reading the links
+    /// meanwhile. A read from a
     /// callback reads nothing either: any delivery marks its thread as delivering.
     pub(super) fn read_direct(&self, most_ms: u32) -> Result<(), SessionClosed> {
         // A callback reads nothing either while a delivery other than a read's runs it (a put to
@@ -4315,7 +4320,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         if self.deliveries.delivers_here() {
             return self.read_nothing();
         }
-        let Some(mut seat) = self.seat.sit(most_ms) else {
+        let Some(mut seat) = self.seat.sit(&self.core) else {
             #[cfg(all(test, feature = "threads"))]
             self.takes.seat_refusals.fetch_add(1, Ordering::Relaxed);
             return self.read_nothing();
@@ -5397,7 +5402,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// already (`Core::released`) has no group to leave.
     #[cfg(feature = "group")]
     pub(super) fn leave_group_rows(&self) {
-        let Some(_seat) = self.seat.sit(0) else {
+        let Some(_seat) = self.seat.sit(&self.core) else {
             return;
         };
         for (_, face) in self.direct.group_rows() {
@@ -5932,7 +5937,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         #[cfg(not(any(feature = "listen", feature = "group")))]
         let due_us = {
             let face = self.direct.dial();
-            self.seat.sit(0).map_or(u64::MAX, |_seat| {
+            self.seat.sit(&self.core).map_or(u64::MAX, |_seat| {
                 let _held = face.hold_slot();
                 self.wait_due(face)
             })
@@ -8122,7 +8127,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     pub(crate) fn read_as_task(&self) -> Result<(), SessionClosed> {
         let mut seat = self
             .seat
-            .sit(0)
+            .sit(&self.core)
             .expect("the test's thread is the session's one reader");
         self.read_on_task(&mut seat)
     }
@@ -8264,7 +8269,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         feature = "std",
         feature = "threads",
         debug_assertions,
-        not(feature = "host-sys"),
         not(any(feature = "listen", feature = "group"))
     ))]
     pub(crate) fn holding_the_dial_send_place<U>(&self, held: impl FnOnce() -> U) -> Option<U> {
@@ -8293,7 +8297,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         feature = "query",
         feature = "queryable",
         debug_assertions,
-        not(feature = "host-sys"),
         wz_face_places
     ))]
     pub(crate) fn holding_the_send_place_of<U>(
@@ -8325,8 +8328,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         feature = "std",
         feature = "threads",
         feature = "group",
-        feature = "app-transport",
-        not(feature = "host-sys")
+        feature = "app-transport"
     ))]
     pub(crate) fn holding_the_group_place<U>(&self, held: impl FnOnce() -> U) -> Option<U> {
         let (_, row) = self.direct.group_rows().next()?;
@@ -8347,8 +8349,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         feature = "group",
         feature = "app-transport",
         feature = "query",
-        feature = "queryable",
-        not(feature = "host-sys")
+        feature = "queryable"
     ))]
     pub(crate) fn group_replies_queued(&self) -> usize {
         self.live().map_or(0, |held| {
@@ -8370,8 +8371,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         feature = "listen",
         feature = "query",
         feature = "queryable",
-        debug_assertions,
-        not(feature = "host-sys")
+        debug_assertions
     ))]
     pub(crate) fn plan_writers_waiting(&self) -> usize {
         self.plans.waiting()
@@ -8386,8 +8386,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         feature = "listen",
         feature = "query",
         feature = "queryable",
-        debug_assertions,
-        not(feature = "host-sys")
+        debug_assertions
     ))]
     pub(crate) fn legs_written(&self) -> alloc::vec::Vec<(usize, u32)> {
         let counted = self.takes.legs_counted.load(Ordering::Relaxed);
@@ -8505,7 +8504,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// a send holds keeps its parts for the face's drop, as no read pays the closed session's
     /// places (`SiteDebt::forgo`).
     pub(super) fn let_go_link(&self) {
-        let Some(_seat) = self.seat.sit(0) else {
+        let Some(_seat) = self.seat.sit(&self.core) else {
             return;
         };
         for face in self.direct.iter() {

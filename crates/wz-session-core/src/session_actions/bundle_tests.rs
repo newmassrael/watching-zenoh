@@ -192,6 +192,30 @@ impl SessionRuntime for PlainRuntime {
         Ok(Self::with_mutex_mut(local, f))
     }
 
+    // The runtime's lock, as the threaded runtimes' own lock is one.
+    type OwnLock<T>
+        = Self::Mutex<T>
+    where
+        T: crate::link::OwnLocked;
+
+    fn own_lock<T: crate::link::OwnLocked>(value: T) -> Self::OwnLock<T> {
+        Self::new_mutex_held_across_waits(value)
+    }
+
+    fn with_own_lock<T: crate::link::OwnLocked, U>(
+        lock: &Self::OwnLock<T>,
+        f: impl FnOnce(&mut T) -> U,
+    ) -> U {
+        Self::with_mutex_mut(lock, f)
+    }
+
+    fn try_with_own_lock<T: crate::link::OwnLocked, U>(
+        lock: &Self::OwnLock<T>,
+        f: impl FnOnce(&mut T) -> U,
+    ) -> Option<U> {
+        Self::try_with_mutex_mut(lock, f)
+    }
+
     type ActionsHandle<T: TimeSource> = Arc<SessionLinkActions<Self, T>>;
 
     // A row the half owns by value, which the bundle's senders on any thread resolve under the

@@ -3517,9 +3517,9 @@ fn a_quiet_session_waits_on_its_link_and_wakes_for_a_push() {
 /// waits for, is sent and returns, and the callback returns after it. Turned red by a read that
 /// holds the session's lock or the face's send place across a record's callbacks (the put would
 /// wait for the callback, which waits for the put), and, as it does not build, by `threads` kept
-/// among the features that keep the round where each value has a lock of its own (`build.rs`):
-/// the face count read below is the direct read's.
-#[cfg(all(feature = "threads", wz_value_locks, not(feature = "group")))]
+/// among the features that keep the round where the values are held under the face's locks
+/// (`build.rs`): the face count read below is the direct read's.
+#[cfg(all(feature = "threads", not(wz_round), not(feature = "group")))]
 #[test]
 fn a_put_another_thread_makes_inside_a_read_tasks_callback_is_sent_and_both_return() {
     let router = Router::start(CatchAll::Held);
@@ -4992,8 +4992,8 @@ mod direct_receive;
 #[cfg(not(wz_round))]
 mod direct_runtime;
 mod entity_tables;
-// The mark the session's lock makes against a wait on a face is kept only in a debug build, and
-// there not with the host's own locks (`host-sys`), which the module's tests read.
+// The mark the session's lock makes against a wait on a face is kept only in a debug build on
+// `std`'s thread-locals, which the module's tests read.
 #[cfg(all(feature = "std", debug_assertions))]
 mod face_order;
 // Each face's Router, where the read steps each face's pump itself and takes faces beside the dial
@@ -5095,7 +5095,6 @@ mod open_turn;
     feature = "std",
     feature = "threads",
     debug_assertions,
-    not(feature = "host-sys"),
     not(wz_round),
     not(any(feature = "listen", feature = "group", feature = "connectivity"))
 ))]
@@ -5142,25 +5141,24 @@ mod timestamps;
 mod tx_pool;
 
 /// The round is kept by exactly the builds that queue a record into it (`wz_round`, the crate's
-/// build script): a build whose read task runs beside the program's calls with no lock of each
-/// value's own (`wz_value_locks`: a host lock on a target with 8- and 64-bit atomics). A group's
+/// build script): a build whose read task runs beside the program's calls with no face's locks to
+/// hold its values under (a host's lock on a target with 8- and 64-bit atomics). A group's
 /// read is no reason to keep it: the read task steps a group's session under the session's lock
 /// and hands its records out with that lock let go of. The read that hands each record out as it
 /// is read queues none, a get's reply included. A build that keeps none compiles no
 /// `crate::round`, so this is read here, where every build reads it. The environment withholds
-/// the value locks (`WZ_COOP_VALUE_LOCKS=off`), read here as the compiler was handed it, so a
+/// the face's locks (`WZ_COOP_VALUE_LOCKS=off`), read here as the compiler was handed it, so a
 /// host builds the form of a `threads` image with no host lock. Turned red by `group` put back
 /// in the script's predicate: the shipped host preset (`threads` and `group`) would read
 /// through the round again; and by a script that gives the locks the environment withholds.
 #[test]
 fn the_round_is_kept_by_exactly_the_builds_that_queue_into_it() {
     let withheld = option_env!("WZ_COOP_VALUE_LOCKS") == Some("off");
-    let value_locks = !withheld
+    let face_locks = !withheld
         && cfg!(all(
-            any(feature = "std", feature = "host-sys"),
+            any(unix, windows),
             target_has_atomic = "8",
             target_has_atomic = "64"
         ));
-    assert_eq!(cfg!(wz_value_locks), value_locks);
-    assert_eq!(cfg!(wz_round), cfg!(feature = "threads") && !value_locks);
+    assert_eq!(cfg!(wz_round), cfg!(feature = "threads") && !face_locks);
 }

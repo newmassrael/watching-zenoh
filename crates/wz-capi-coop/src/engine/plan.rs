@@ -474,8 +474,7 @@ impl PlanRoom {
         feature = "listen",
         feature = "query",
         feature = "queryable",
-        debug_assertions,
-        not(feature = "host-sys")
+        debug_assertions
     ))]
     pub(super) fn waiting(&self) -> usize {
         self.waiting.load(Ordering::SeqCst)
