@@ -1545,7 +1545,9 @@ tx-held-wait = []
 # with the query's Final in one send. A behaviour of the query plane that zenoh-pico does not have,
 # on in a build that names nothing and named by the pico ABI's capability of the same name, which
 # the zenoh-pico preset leaves off. Without it nothing is held: each reply leaves as it is made,
-# and the Final after them, as zenoh-pico's `_z_send_reply` sends each.
+# and the Final after them, as zenoh-pico's `_z_send_reply` sends each. A queue holds them only
+# where its profile says so (`TxQueueConf::replies_with_final`): zenoh's always, pico's while the
+# session's policy of the same name is on.
 query-replies-with-final = []
 
 # `multicast-locator-keys`: a group endpoint's `#ttl=`, `#bind=` and `#dscp=`, read into the group a

@@ -562,6 +562,13 @@ pub struct TxQueueConf {
     /// whose cut ends with a stop fragment; `false` is zenoh-pico's, which draws on nothing and
     /// ends at the fragment whose write failed. A build without the capability has neither.
     pub fragment_credit: bool,
+    /// The `query-replies-with-final` policy, in a build with that capability: whether the
+    /// replies a face's queryables make wait in their conduits' open frames for the query's
+    /// `Final` and leave with it in one send (`SessionLinkActions::hold_replies`). `true` is
+    /// zenoh's queue, whose pipeline gathers what is staged while its writer is busy; `false` is
+    /// zenoh-pico's, which sends each reply as its callback makes it and the `Final` after them.
+    /// A build without the capability holds none.
+    pub replies_with_final: bool,
 }
 
 /// What a droppable message does when the conduit it would be staged on is held by another
@@ -674,6 +681,7 @@ impl TxQueueConf {
             allocation: crate::link::QueueAllocation::Lazy,
             held_drop: HeldDrop::WaitForRoom,
             fragment_credit: true,
+            replies_with_final: true,
         }
     }
 
@@ -702,8 +710,9 @@ impl TxQueueConf {
     /// frames of 1 KiB made the two wait for each other after every four.
     ///
     /// The two policies the queue carries, `tx-fragment-credit`, which decides whether its chains
-    /// end as zenoh's do, and `tx-held-wait`, which decides what a held conduit costs, are taken
-    /// from `policy`, and the queue size and the window of
+    /// end as zenoh's do, `tx-held-wait`, which decides what a held conduit costs, and
+    /// `query-replies-with-final`, which decides whether replies wait for their `Final`, are
+    /// taken from `policy`, and the queue size and the window of
     /// `tx-no-progress-deadline` from `limits`, the two snapshots of the session the queue is
     /// built for.
     pub const fn pico_of_snapshot(policy: &SessionPolicy, limits: &SessionLimits) -> Self {
@@ -723,6 +732,7 @@ impl TxQueueConf {
                 HeldDrop::DropAtOnce
             },
             fragment_credit: policy.tx_fragment_credit(),
+            replies_with_final: policy.query_replies_with_final(),
         }
     }
 
@@ -1226,6 +1236,41 @@ mod no_progress_tests {
             );
             assert!(
                 TxQueueConf::of_snapshot(&policy, &limits).fragment_credit,
+                "zenoh's queue under {value:?}"
+            );
+        }
+    }
+
+    /// zenoh's queue holds a query's replies for its `Final` whatever the snapshot says; pico's
+    /// does only under the `query-replies-with-final` policy, and with the policy off sends each
+    /// reply as it is made, as zenoh-pico's does. Turned red by `pico_of_snapshot` reading
+    /// anything but the policy, or `of_snapshot` reading it.
+    #[test]
+    fn a_pico_queue_holds_replies_for_their_final_only_under_its_policy() {
+        use crate::policy::QueryRepliesWithFinal;
+        assert!(TxQueueConf::upstream().replies_with_final);
+        assert!(zenoh_queue().replies_with_final);
+        assert_eq!(
+            pico_queue().replies_with_final,
+            SessionPolicy::defaults().query_replies_with_final()
+        );
+        let limits = crate::limits::SessionLimits::BUILD;
+        for (value, holds) in [
+            (QueryRepliesWithFinal::On, true),
+            (QueryRepliesWithFinal::Off, false),
+        ] {
+            let mut policy = SessionPolicy::defaults();
+            // A value outside the build's domain has nothing to select.
+            if policy.select_query_replies_with_final(value).is_err() {
+                continue;
+            }
+            assert_eq!(
+                TxQueueConf::pico_of_snapshot(&policy, &limits).replies_with_final,
+                holds,
+                "pico's queue under {value:?}"
+            );
+            assert!(
+                TxQueueConf::of_snapshot(&policy, &limits).replies_with_final,
                 "zenoh's queue under {value:?}"
             );
         }

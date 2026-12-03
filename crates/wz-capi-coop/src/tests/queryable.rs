@@ -70,48 +70,119 @@ fn a_query_is_answered_and_its_final_follows_the_reply() {
     });
 }
 
-/// A turn of an answer holds its link's replies once and lets them go after its Final, so the
-/// replies and the Final leave in one send, in the order they were made: from its first reply
-/// where the query is handed out of the round, and across its callbacks where the read hands the
-/// query out itself (`queries`), whose replies then raise none of their own. The CONTROL is the
-/// order: two replies, then the Final. Turned red by a turn that raises no hold (the count stays
-/// where it was), a reply that raises another beside the read's, or an answer that never lets it
-/// go (the Final then never reaches the router).
+/// [`Sim::config`] with pico's queue under `policy`, as the pico ABI builds its session's queue
+/// from the policies it opened under.
+#[cfg(all(
+    feature = "std",
+    feature = "query-replies-with-final",
+    any(feature = "threads", feature = "listen", feature = "group")
+))]
+fn under(sim: &Sim, policy: &wz_session_core::policy::SessionPolicy) -> crate::CoopConfig {
+    let config = sim.config();
+    crate::CoopConfig {
+        tx_queue: wz_session_core::session_init_params::TxQueueConf::pico_of_snapshot(
+            policy,
+            &config.limits,
+        ),
+        ..config
+    }
+}
+
+/// The router asks a query of a queryable that replies twice, on a session `config` opens: what
+/// the router heard of the answer, in its order, and how many turns of an answer held their
+/// link's replies meanwhile.
+#[cfg(all(
+    feature = "std",
+    feature = "query-replies-with-final",
+    any(feature = "threads", feature = "listen", feature = "group")
+))]
+fn two_replies_and_the_holds(sim: &Sim, config: crate::CoopConfig) -> (Vec<&'static str>, usize) {
+    let router = sim.stand_in(CatchAll::None);
+    let engine = sim.open(config);
+    declare(&engine, "demo/h/**", move |_, query, out| {
+        out.reply_keyed(query.keyexpr(), b"one")
+            .expect("a reply on the query's own key");
+        out.reply_keyed(query.keyexpr(), b"two")
+            .expect("a reply on the query's own key");
+    });
+    sim.steps_until(&engine, 0, "the router to see the queryable", || {
+        router.seen(|s| s.declares) >= 1
+    });
+    let held = engine.answers_held();
+    router.send(Command::Query(5, "demo/h/a"));
+    sim.steps_until(&engine, 0, "the replies and the final", || {
+        router.seen(|s| s.answers.len()) >= 3
+    });
+    (
+        router.seen(|s| s.answers.clone()),
+        engine.answers_held() - held,
+    )
+}
+
+/// Under the `query-replies-with-final` policy on, which upstream leaves off, a turn of an answer
+/// holds its link's replies once and lets them go after its Final, so the replies and the Final
+/// leave in one send, in the order they were made: from its first reply where the query is
+/// handed out of the round, and across its callbacks where the read hands the query out itself
+/// (`queries`), whose replies then raise none of their own. The CONTROL is the order: two
+/// replies, then the Final. Turned red by a turn that raises no hold (the count stays where it
+/// was), a reply that raises another beside the read's, an answer that never lets it go (the
+/// Final then never reaches the router), or a queue that reads anything but the policy.
 #[cfg(all(
     feature = "std",
     feature = "query-replies-with-final",
     any(feature = "threads", feature = "listen", feature = "group")
 ))]
 #[test]
-fn an_answers_replies_are_held_to_leave_with_its_final() {
+fn an_answers_replies_are_held_to_leave_with_its_final_under_the_policy() {
+    let mut policy = wz_session_core::policy::SessionPolicy::defaults();
+    if policy
+        .select_query_replies_with_final(wz_session_core::policy::QueryRepliesWithFinal::On)
+        .is_err()
+    {
+        return;
+    }
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let router = sim.stand_in(CatchAll::None);
-        let engine = sim.open(sim.config());
-        declare(&engine, "demo/h/**", move |_, query, out| {
-            out.reply_keyed(query.keyexpr(), b"one")
-                .expect("a reply on the query's own key");
-            out.reply_keyed(query.keyexpr(), b"two")
-                .expect("a reply on the query's own key");
-        });
-        sim.steps_until(&engine, 0, "the router to see the queryable", || {
-            router.seen(|s| s.declares) >= 1
-        });
-        let held = engine.answers_held();
-        router.send(Command::Query(5, "demo/h/a"));
-        sim.steps_until(&engine, 0, "the replies and the final", || {
-            router.seen(|s| s.answers.len()) >= 3
-        });
+        let (answers, held) = two_replies_and_the_holds(&sim, under(&sim, &policy));
         assert_eq!(
-            router.seen(|s| s.answers.clone()),
+            answers,
             vec!["reply", "reply", "final"],
             "CONTROL: the replies, then the Final"
         );
         assert_eq!(
-            engine.answers_held() - held,
-            1,
+            held, 1,
             "one hold for the turn, raised by its first reply and let go after its Final"
         );
+    });
+}
+
+/// Under the `query-replies-with-final` policy off, the default, no turn of an answer holds its
+/// link's replies, as zenoh-pico sends each reply as its callback makes it and the Final after
+/// them: the router hears the same answer in the same order. The CONTROL is the order. Turned red
+/// by a hold raised whatever the policy.
+#[cfg(all(
+    feature = "std",
+    feature = "query-replies-with-final",
+    any(feature = "threads", feature = "listen", feature = "group")
+))]
+#[test]
+fn an_answers_replies_are_not_held_under_the_policy_off() {
+    let mut policy = wz_session_core::policy::SessionPolicy::defaults();
+    if policy
+        .select_query_replies_with_final(wz_session_core::policy::QueryRepliesWithFinal::Off)
+        .is_err()
+    {
+        return;
+    }
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (answers, held) = two_replies_and_the_holds(&sim, under(&sim, &policy));
+        assert_eq!(
+            answers,
+            vec!["reply", "reply", "final"],
+            "CONTROL: the replies, then the Final"
+        );
+        assert_eq!(held, 0, "no turn held its replies");
     });
 }
 

@@ -956,6 +956,33 @@ fn the_reply_hold_is_raised_only_with_its_switch() {
     actions.release_replies(again);
 }
 
+/// A face whose queue does not hold replies for their Final (`TxQueueConf::replies_with_final`
+/// false: pico's queue under the `query-replies-with-final` policy off) raises no hold whatever
+/// the build, so each reply leaves as it is made. The CONTROL is the queue that holds them, which
+/// raises the hold where the build has the switch. Turned red by a `hold_replies` that reads the
+/// build alone.
+#[cfg(feature = "transport-batching")]
+#[test]
+fn a_queue_that_holds_no_replies_raises_no_hold() {
+    let switched = cfg!(feature = "query-replies-with-final");
+    for holds in [true, false] {
+        let link = Arc::new(CountingLink::default());
+        let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+        let mut params = params();
+        params.tx_queue.replies_with_final = holds;
+        let actions =
+            SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params, StillClock)
+                .expect("the heap has room");
+        let raised = actions.hold_replies();
+        assert_eq!(
+            raised,
+            switched && holds,
+            "the hold of a queue whose replies_with_final is {holds}"
+        );
+        actions.release_replies(raised);
+    }
+}
+
 /// A datagram the link let go of before the session read it is charged to the session's receive
 /// drops, once for each, and to nothing it sends. Turned red by `drive::note_rx_dropped`
 /// charging no counter, or the transmit side's.

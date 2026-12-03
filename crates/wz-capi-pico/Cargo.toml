@@ -900,8 +900,9 @@ multicast-locator-keys = [
 # and leave with the query's Final in one send, a behaviour of the query plane that zenoh-pico does
 # not have: on in a build that names nothing and off in the zenoh-pico preset, as the send's four
 # are. Off, each reply leaves as its callback makes it and the Final after them, possibly in a
-# later frame, as zenoh-pico's `_z_send_reply` sends each. The tokio engine holds them whatever is
-# named.
+# later frame, as zenoh-pico's `_z_send_reply` sends each. The cooperative engine holds them only
+# while the session's policy of the same name is on; off, the default, it sends them as zenoh-pico
+# does. The tokio engine holds them whatever is named.
 query-replies-with-final = [
     "wz-capi-core?/query-replies-with-final",
     "wz-capi-coop?/query-replies-with-final",

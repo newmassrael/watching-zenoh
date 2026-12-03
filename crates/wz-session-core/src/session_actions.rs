@@ -11020,13 +11020,15 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// was a frame and a send of its own. No window opens: every message that is not a reply,
     /// from this thread or another, is sent at once, and the frame the replies left open goes
     /// out before it. Answers whether this call raised the hold, to be handed to the release; a
-    /// hold already raised is left to the call that raised it. Without `transport-batching`, or
-    /// without `query-replies-with-final` (the zenoh-pico preset), nothing is held and this
-    /// answers `false`: each reply leaves as it is made.
+    /// hold already raised is left to the call that raised it. Without `transport-batching`,
+    /// without `query-replies-with-final` (the zenoh-pico preset), or on a queue that does not
+    /// hold them (`TxQueueConf::replies_with_final`, pico's under the policy of that name off),
+    /// nothing is held and this answers `false`: each reply leaves as it is made.
     pub fn hold_replies(&self) -> bool {
         #[cfg(feature = "transport-batching")]
         {
             crate::transport_tx::REPLIES_HOLD
+                && self.params.tx_queue.replies_with_final
                 && self
                     .tx
                     .conduits

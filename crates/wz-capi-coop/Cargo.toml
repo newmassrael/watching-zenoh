@@ -438,7 +438,8 @@ multicast-locator-keys = ["wz-session-core/multicast-locator-keys"]
 # `query-replies-with-final`: the replies a queryable's callbacks make wait in the face's open frame
 # and leave with the query's Final in one send, a behaviour of the query plane that zenoh-pico does
 # not have, named as the send's are. Without it each reply leaves as it is made, and the Final
-# after them, as zenoh-pico's `_z_send_reply` sends each.
+# after them, as zenoh-pico's `_z_send_reply` sends each. A session holds them only while its
+# policy of the same name is on, which pico's queue reads (`TxQueueConf::pico_of_snapshot`).
 query-replies-with-final = ["wz-session-core/query-replies-with-final"]
 # `multicast-send-hold`: a group's send socket with no room for a datagram holds it in the slot of
 # the group's driver and the send returns, the next send offering it first and waiting for the
