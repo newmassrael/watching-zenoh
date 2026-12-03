@@ -72,8 +72,12 @@ pub(super) fn world_listener_under(
 }
 
 /// [`world_listening`] under the policies that deliver the session's own get to its own
-/// queryables (`super::delivering_locally`).
-#[cfg(feature = "local-queryable")]
+/// queryables (`super::delivering_locally`), for the tests of a get to one node and of a
+/// query's link peer.
+#[cfg(all(
+    feature = "local-queryable",
+    any(feature = "get-to-peer", all(feature = "link-peer", not(wz_round)))
+))]
 pub(super) fn world_listening_delivering(
     sim: &Sim,
     tune: impl FnOnce(&mut CoopConfig),
