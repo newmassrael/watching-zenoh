@@ -2,9 +2,9 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The doors that state a config's policies, limits and key ids from code and from a zenoh
-//! document (`zext_config_policy`, `_profile`, `_document`, `zext_runtime_limits_document`,
+//! document (`zext_config_set_policy`, `_profile`, `_document`, `zext_runtime_limits_apply_document`,
 //! `zext_config_key_ids`, `_key_wire_form_for`), and the door that reads what an open of the
-//! config would ask of the system (`zext_config_device_requires`), over one config the fuzzer
+//! config would ask of the system (`zext_config_get_device_requires`), over one config the fuzzer
 //! states things to.
 //!
 //! Input: the operations, each a unit behind its two-byte little-endian length whose first byte
@@ -30,9 +30,10 @@
 
 use libfuzzer_sys::fuzz_target;
 use wz_capi_pico::config_policy::{
-    zext_config_document, zext_config_policy, zext_config_profile, zext_runtime_limits_document,
+    zext_config_apply_document, zext_config_set_policy, zext_config_set_profile,
+    zext_runtime_limits_apply_document,
 };
-use wz_capi_pico::device_requires::zext_config_device_requires;
+use wz_capi_pico::device_requires::zext_config_get_device_requires;
 use wz_capi_pico::key_ids::{zext_config_key_ids, zext_config_key_wire_form_for};
 use wz_capi_pico::result::{
     ZResult, ZEXT_ERR_POLICY_OFF, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_OK,
@@ -71,7 +72,7 @@ fuzz_target!(|data: &[u8]| {
                     &[Z_OK, Z_ERR_CONFIG_INVALID_VALUE],
                     || {
                         // SAFETY: `loan` is a live config; `text` is NUL-terminated.
-                        unsafe { zext_config_document(loan, text.as_ptr()) }
+                        unsafe { zext_config_apply_document(loan, text.as_ptr()) }
                     },
                 );
             }
@@ -79,7 +80,7 @@ fuzz_target!(|data: &[u8]| {
                 let (policy, value) = (r.c_field(), r.c_field());
                 twice("config_policy", &[Z_OK, Z_ERR_CONFIG_INVALID_VALUE], || {
                     // SAFETY: as above.
-                    unsafe { zext_config_policy(loan, policy.as_ptr(), value.as_ptr()) }
+                    unsafe { zext_config_set_policy(loan, policy.as_ptr(), value.as_ptr()) }
                 });
             }
             2 => {
@@ -89,7 +90,7 @@ fuzz_target!(|data: &[u8]| {
                     &[Z_OK, Z_ERR_CONFIG_INVALID_VALUE],
                     || {
                         // SAFETY: as above.
-                        unsafe { zext_config_profile(loan, profile.as_ptr()) }
+                        unsafe { zext_config_set_profile(loan, profile.as_ptr()) }
                     },
                 );
             }
@@ -120,7 +121,7 @@ fuzz_target!(|data: &[u8]| {
                     &[Z_OK, Z_ERR_CONFIG_INVALID_VALUE],
                     || {
                         // SAFETY: `text` is NUL-terminated.
-                        unsafe { zext_runtime_limits_document(text.as_ptr()) }
+                        unsafe { zext_runtime_limits_apply_document(text.as_ptr()) }
                     },
                 );
             }
@@ -197,7 +198,7 @@ fn key_ids(loan: *mut z_loaned_config_t, r: &mut Reader<'_>) {
 fn requirement(config: *const z_loaned_config_t) -> (ZResult, String) {
     let mut out = empty_string();
     // SAFETY: `config` is a live loaned config; `out` is writable.
-    let rc = unsafe { zext_config_device_requires(config, &mut out) };
+    let rc = unsafe { zext_config_get_device_requires(config, &mut out) };
     let text = unsafe { take_string("config_device_requires", &mut out) };
     if rc == Z_OK {
         assert!(

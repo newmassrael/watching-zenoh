@@ -435,7 +435,7 @@ pub(crate) mod tests {
 
         use super::super::*;
         use crate::abi::z_loaned_keyexpr_t;
-        use crate::config_policy::zext_config_policy;
+        use crate::config_policy::zext_config_set_policy;
         use crate::{
             z_bytes_copy_from_str, z_bytes_move, z_close, z_closure_query, z_closure_query_move,
             z_closure_reply, z_closure_reply_move, z_closure_sample, z_closure_sample_move,
@@ -480,7 +480,7 @@ pub(crate) mod tests {
                 Z_OK
             );
             assert_eq!(
-                zext_config_policy(
+                zext_config_set_policy(
                     z_config_loan_mut(&mut config),
                     c"entity-link-restriction".as_ptr(),
                     value.as_ptr(),

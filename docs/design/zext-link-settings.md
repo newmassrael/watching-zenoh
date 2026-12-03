@@ -7,7 +7,7 @@ their tests before the code.
 
 What the debt names, read in the tree:
 
-1. **The sequence-number resolution is one value per session.** `zext_config_policy(config,
+1. **The sequence-number resolution is one value per session.** `zext_config_set_policy(config,
    "sn-resolution", ..)` composes into the session's policy snapshot, and every link and the group
    take it (`crates/wz-capi-pico/src/session.rs`, `pico_link_policy` and `pico_group`; the
    cooperative engine's `CoopConfig::sn_resolution`, read by `Core::link_params`).

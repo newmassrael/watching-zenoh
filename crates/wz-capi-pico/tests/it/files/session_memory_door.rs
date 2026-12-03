@@ -336,7 +336,7 @@ const LOWERED_BATCH_BYTES: usize = 1031;
 #[test]
 fn a_document_that_lowers_the_batch_size_is_the_batch_the_report_counts() {
     let _program = crate::programs::admit();
-    use wz_capi_pico::config_policy::zext_config_document;
+    use wz_capi_pico::config_policy::zext_config_apply_document;
     use wz_capi_pico::result::Z_ERR_CONFIG_INVALID_VALUE;
     use wz_capi_pico::z_config_drop;
 
@@ -363,7 +363,7 @@ fn a_document_that_lowers_the_batch_size_is_the_batch_the_report_counts() {
             ),
             Z_OK
         );
-        let stated = zext_config_document(z_config_loan_mut(&mut cfg), document.as_ptr());
+        let stated = zext_config_apply_document(z_config_loan_mut(&mut cfg), document.as_ptr());
         if !selectable {
             assert_eq!(stated, Z_ERR_CONFIG_INVALID_VALUE);
             z_config_drop(z_config_move(&mut cfg));

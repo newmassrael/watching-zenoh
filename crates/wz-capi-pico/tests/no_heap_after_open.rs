@@ -2384,14 +2384,14 @@ const DOCUMENT: &CStr = c"{ mode: \"peer\" }";
 /// Make a config and hand it the document, as a program does before it opens another session.
 #[cfg(feature = "config-document")]
 unsafe fn config_document() {
-    use wz_capi_pico::config_policy::zext_config_document;
+    use wz_capi_pico::config_policy::zext_config_apply_document;
     use wz_capi_pico::{
         z_config_default, z_config_drop, z_config_loan_mut, z_config_move, z_owned_config_t,
     };
     let mut config: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut config), Z_OK);
     assert_eq!(
-        zext_config_document(z_config_loan_mut(&mut config), DOCUMENT.as_ptr()),
+        zext_config_apply_document(z_config_loan_mut(&mut config), DOCUMENT.as_ptr()),
         Z_OK,
         "the document is taken"
     );
@@ -2733,11 +2733,11 @@ unsafe extern "C" fn program_now_ns(_context: *mut std::ffi::c_void) -> u64 {
 /// Hand a config of the time base pair the time base the pair holds.
 #[cfg(feature = "time-base")]
 unsafe fn on_the_pairs_time_base(config: &mut wz_capi_pico::z_owned_config_t) {
-    use wz_capi_pico::time_base::{zext_config_time_base, zext_time_base_loan};
+    use wz_capi_pico::time_base::{zext_config_set_time_base, zext_time_base_loan};
     let time_base = PAIR_TIME_BASE.load(Ordering::SeqCst);
     assert!(!time_base.is_null(), "the pair's time base is made first");
     assert_eq!(
-        zext_config_time_base(
+        zext_config_set_time_base(
             wz_capi_pico::z_config_loan_mut(config),
             zext_time_base_loan(time_base)
         ),

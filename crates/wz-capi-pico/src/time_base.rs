@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! `zext_time_base_*` and `zext_config_time_base`: a time base the program supplies, which
+//! `zext_time_base_*` and `zext_config_set_time_base`: a time base the program supplies, which
 //! the timers of a session opened from a config naming it run on in place of the system's
 //! monotonic clock.
 //!
@@ -148,7 +148,7 @@ pub unsafe extern "C" fn zext_time_base_new(
 /// # Safety
 /// `config` is null or a loaned config; `time_base` is null or a loan of a live time base.
 #[no_mangle]
-pub unsafe extern "C" fn zext_config_time_base(
+pub unsafe extern "C" fn zext_config_set_time_base(
     config: *mut z_loaned_config_t,
     time_base: *const zext_loaned_time_base_t,
 ) -> ZResult {
@@ -498,11 +498,11 @@ mod tests {
             let mut config: z_owned_config_t = core::mem::zeroed();
             assert_eq!(z_config_default(&mut config), Z_OK);
             assert_eq!(
-                zext_config_time_base(z_config_loan_mut(&mut config), core::ptr::null()),
+                zext_config_set_time_base(z_config_loan_mut(&mut config), core::ptr::null()),
                 Z_ERR_NULL
             );
             assert_eq!(
-                zext_config_time_base(
+                zext_config_set_time_base(
                     z_config_loan_mut(&mut config),
                     zext_time_base_loan(&gravestone)
                 ),
@@ -528,7 +528,7 @@ mod tests {
             let mut config: z_owned_config_t = core::mem::zeroed();
             assert_eq!(z_config_default(&mut config), Z_OK);
             assert_eq!(
-                zext_config_time_base(
+                zext_config_set_time_base(
                     z_config_loan_mut(&mut config),
                     zext_time_base_loan(&time_base)
                 ),
@@ -580,7 +580,7 @@ mod tests {
         );
         if let Some(time_base) = time_base {
             assert_eq!(
-                zext_config_time_base(
+                zext_config_set_time_base(
                     z_config_loan_mut(&mut config),
                     zext_time_base_loan(time_base)
                 ),

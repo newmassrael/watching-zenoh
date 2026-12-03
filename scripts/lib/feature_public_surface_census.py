@@ -650,13 +650,13 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         # `zext_clock_report`, each `#[no_mangle] extern "C"` and declared in `zext.h`. Like
         # `admin-space` it is off by default; unlike it, upstream has no name for them.
         # `event-ring` gates `pub mod event_log`, whose public items are wz's own doors
-        # `zext_event_emit`, `zext_event_read`, `zext_event_release` and
-        # `zext_event_dropped`, declared in `zext.h`, off by default as `clock-source` is.
+        # `zext_event_emit`, `zext_event_read`, `zext_event_advance` and
+        # `zext_event_get_dropped`, declared in `zext.h`, off by default as `clock-source` is.
         # `supervision` gates `pub mod supervision`, whose public items are wz's own doors
-        # `zext_supervision_set_hook`, `_start`, `_feed`, `_stop`, `_check`, `_healthy` and
-        # `_state`, declared in `zext.h`, off by default as `event-ring` is.
+        # `zext_supervision_set_hook`, `_start`, `_feed`, `_stop`, `_check`, `_get_healthy` and
+        # `_get_state`, declared in `zext.h`, off by default as `event-ring` is.
         # `resource-snapshot` gates `pub mod snapshot`, whose public items are wz's own doors
-        # `zext_snapshot_set_source`, `_poll`, `_size` and `_read`, and the types they take,
+        # `zext_snapshot_set_source`, `_poll`, `_get_size` and `_read`, and the types they take,
         # declared in `zext.h`, off by default as `supervision` is.
         # `segment-sender` gates `pub mod segment_sender`, whose public items are wz's own doors
         # `zext_segment_sender_new`, `_put`, `_split`, `_next`, `_set`, `_loan`, `_move`,
@@ -696,12 +696,12 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         # upstream has no such doors.
         # `time-base` gates `pub mod time_base`, whose public items are wz's own doors
         # `zext_time_base_new`, `_advanced`, `_loan`, `_move`, `_drop`,
-        # `zext_config_time_base` and the two `zext_internal_time_base_*` doors, and the types
+        # `zext_config_set_time_base` and the two `zext_internal_time_base_*` doors, and the types
         # they take, declared in `zext.h`; off by default, as upstream has no such doors.
         # `shared-key-ids` gates the doors `zext_config_key_ids` and
         # `zext_config_key_wire_form_for` of `pub mod key_ids`, declared in `zext.h`; off by
         # default, as upstream has no such doors.
-        # `config-document` gates the door `zext_config_document` of `pub mod config_policy`
+        # `config-document` gates the door `zext_config_apply_document` of `pub mod config_policy`
         # (its two siblings are in every build), declared in `zext.h`; off by default, as
         # zenoh-pico reads no document and the door links a JSON5 reader.
         # `replay-cache` gates `pub mod replay_publisher` and `pub mod replay_subscriber`, whose

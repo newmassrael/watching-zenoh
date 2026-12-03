@@ -189,7 +189,7 @@ z_result_t zext_config_entity_links(z_loaned_config_t *config,
   session resolves `entity-link-restriction` off, before anything is dialled, as it refuses a
   `shared` key-wire form with no dictionary.
 - The configuration document's form of the same rows (`zext/entity-links`) is read by
-  `zext_config_document` (`config-document`, which needs a heap): a list of `{ key, links }`,
+  `zext_config_apply_document` (`config-document`, which needs a heap): a list of `{ key, links }`,
   `links` the slots as whole numbers, each row judged as this door judges it, and a slot past 63
   or named twice refused. The config owns the rows it reads; rows the door lends replace them, as
   a door's statement replaces the document's, and `z_open` refuses the document's rows under the

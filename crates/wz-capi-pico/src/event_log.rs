@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! `zext_event_emit`, `zext_event_read`, `zext_event_release` and `zext_event_dropped`: the
+//! `zext_event_emit`, `zext_event_read`, `zext_event_advance` and `zext_event_get_dropped`: the
 //! node's event log, written and read from C (the event ring of the observation plane).
 //!
 //! A door wz has and zenoh-pico does not, so each is `zext_*`, declared in `zext.h` (the
@@ -17,7 +17,7 @@
 //! and none of them takes an event from another. The cursor starts at 0: a log that has wrapped
 //! tells the reader how many events it missed before it hands it the oldest one left. Under
 //! `drop-newest` nothing is freed by reading; the program says how far it is done with
-//! (`zext_event_release`), and that is what makes room.
+//! (`zext_event_advance`), and that is what makes room.
 //!
 //! What the log does is [`wz_capi_port::observation::events`]'s, which the zenoh-c ABI's doors act
 //! on too; this file is the pico ABI's names and result codes for it.
@@ -26,12 +26,15 @@ use crate::result::{ZResult, Z_ERR_NULL, Z_ERR_OVERFLOW, Z_OK};
 use crate::sized::{Out, SizedOut};
 use wz_capi_port::observation::events::{self, Read};
 
+/// What a read found, one of the `ZEXT_EVENT_*` kinds below.
+pub type zext_event_kind_t = u8;
+
 /// What a read found: an event.
-pub const ZEXT_EVENT_RECORD: u8 = 0;
+pub const ZEXT_EVENT_RECORD: zext_event_kind_t = 0;
 /// What a read found: nothing newer than the cursor.
-pub const ZEXT_EVENT_EMPTY: u8 = 1;
+pub const ZEXT_EVENT_EMPTY: zext_event_kind_t = 1;
 /// What a read found: events were overwritten before they were read; `sequence` is how many.
-pub const ZEXT_EVENT_LOST: u8 = 2;
+pub const ZEXT_EVENT_LOST: zext_event_kind_t = 2;
 
 /// The level of every event the library writes (a program's own levels are its own).
 pub const ZEXT_EVENT_LEVEL_LIBRARY: u8 = events::LEVEL_LIBRARY;
@@ -59,7 +62,8 @@ pub const ZEXT_EVENT_INSTANCE_KEY_ABSENT: u64 = events::INSTANCE_KEY_ABSENT;
 /// The first integer of an instance key's report: a key value is in no list.
 pub const ZEXT_EVENT_INSTANCE_KEY_NOT_LISTED: u64 = events::INSTANCE_KEY_NOT_LISTED;
 
-/// One event, as `zext_event_read` gives it, into a struct the program sized (`crate::sized`).
+/// One event, as `zext_event_read` gives it, into a struct the program sized (`crate::sized`):
+/// 32 bytes on every target, `struct_size` taking 8 on each.
 #[repr(C)]
 #[allow(non_camel_case_types)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,8 +71,11 @@ pub struct zext_event_t {
     /// The bytes of the struct the program was compiled with; the door sets it to the bytes it
     /// wrote.
     pub struct_size: usize,
+    /// Zero, and no bytes on a 64-bit target: the rest of the struct lies where it does on every
+    /// target.
+    pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
     /// `ZEXT_EVENT_RECORD`, `ZEXT_EVENT_EMPTY` or `ZEXT_EVENT_LOST`.
-    pub kind: u8,
+    pub kind: zext_event_kind_t,
     /// How serious it is, in the program's own scale.
     pub level: u8,
     /// How many integers the event carries (the ones written into the program's buffer are the
@@ -89,6 +96,7 @@ impl Default for zext_event_t {
     fn default() -> Self {
         Self {
             struct_size: core::mem::size_of::<Self>(),
+            reserved_size: [0; 8 - core::mem::size_of::<usize>()],
             kind: 0,
             level: 0,
             arg_count: 0,
@@ -203,7 +211,7 @@ pub unsafe extern "C" fn zext_event_read(
 /// forward; a number past the last event frees what there is. Under `overwrite-oldest` nothing
 /// waits for it, and it changes nothing a reader sees.
 #[no_mangle]
-pub extern "C" fn zext_event_release(upto: u64) -> ZResult {
+pub extern "C" fn zext_event_advance(upto: u64) -> ZResult {
     crate::ffi::guarded(|| {
         events::release(upto);
         Z_OK
@@ -212,13 +220,28 @@ pub extern "C" fn zext_event_release(upto: u64) -> ZResult {
 
 /// How many events a full log refused under `drop-newest`. `0` under `overwrite-oldest`.
 #[no_mangle]
-pub extern "C" fn zext_event_dropped() -> u32 {
+pub extern "C" fn zext_event_get_dropped() -> u32 {
     events::dropped()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_event_has_the_layout_the_header_declares() {
+        use core::mem::{offset_of, size_of};
+        assert_eq!(offset_of!(zext_event_t, struct_size), 0);
+        assert_eq!(offset_of!(zext_event_t, kind), 8);
+        assert_eq!(offset_of!(zext_event_t, level), 9);
+        assert_eq!(offset_of!(zext_event_t, arg_count), 10);
+        assert_eq!(offset_of!(zext_event_t, reserved), 11);
+        assert_eq!(offset_of!(zext_event_t, source), 12);
+        assert_eq!(offset_of!(zext_event_t, reserved2), 14);
+        assert_eq!(offset_of!(zext_event_t, sequence), 16);
+        assert_eq!(offset_of!(zext_event_t, timestamp), 24);
+        assert_eq!(size_of::<zext_event_t>(), 32);
+    }
 
     /// A read into a struct a byte short of the event's is refused untouched, and the cursor stays
     /// where it was. Turned red by a read before the size is checked.

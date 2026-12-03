@@ -375,7 +375,7 @@ device-requirements door's facilities, TLS material.
   old place when it fits there (zenoh-pico frees the value it replaces), the last place grows into
   the free text, and otherwise the value goes after the last place; a value's place never moves, so
   the pointer `zp_config_get` lends stays valid while the config lives and the key is not inserted
-  again. The policy statements of `zext_config_policy` and `zext_config_profile` are the
+  again. The policy statements of `zext_config_set_policy` and `zext_config_set_profile` are the
   build's own ids (`PolicyStatements`, a row per policy), found by the door, so they hold no text
   of their own. The document is walked once by the no-heap lexer (`json5_lex::Lexer`), at most
   `CONFIG_DOCUMENT_DEPTH` deep (default 16; zenoh's reference document nests 7), and its `wz`
@@ -420,7 +420,7 @@ The planes of the unstable API and scouting, each its own unit (section 6, U15):
   ring is full, as a cache of that depth does.
 - **End-to-end protection**: `E2E_SENDER_SLOTS`, `E2E_SUPERVISED_STREAMS`,
   `SUPERVISION_CHECKPOINTS`; fixed tables. The last two are limits of the process's runtime
-  (`zext_runtime_limits_document`, stated before the first such machine is made), lent under the
+  (`zext_runtime_limits_apply_document`, stated before the first such machine is made), lent under the
   build's values (`ProcessRows`, `wz-session-core` `process_limits.rs`); a stream past them is
   refused at its door with `_Z_ERR_SYSTEM_OUT_OF_MEMORY`.
 - **Catalogs**: `MESSAGE_CATALOG_ENTRIES` (the process's runtime, as above), `INSTANCE_KEY_FIELDS`,

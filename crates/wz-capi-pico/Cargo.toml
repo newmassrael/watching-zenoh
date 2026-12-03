@@ -406,7 +406,7 @@ clock-source = [
     "wz-capi-core?/clock-source",
 ]
 # `event-ring`: the node's event log and the doors that write and read it (`zext_event_emit`,
-# `zext_event_read`, `zext_event_dropped`). wz's own, which zenoh-pico has not, so off as the
+# `zext_event_read`, `zext_event_get_dropped`). wz's own, which zenoh-pico has not, so off as the
 # reference build is, and part of the unstable surface: it implies `unstable-api`. The ring is
 # `wz-node-time`'s.
 event-ring = [
@@ -684,7 +684,7 @@ app-transport = [
     "wz-capi-core?/app-transport",
     "wz-capi-coop?/app-transport",
 ]
-# `time-base`: a time base the program supplies (`zext_time_base_*`, `zext_config_time_base`),
+# `time-base`: a time base the program supplies (`zext_time_base_*`, `zext_config_set_time_base`),
 # which the timers of a session opened from the config that names it run on in place of the
 # system's clock, for a program that runs its sessions on a time of its own (a simulation, paused,
 # or faster or slower than the wall clock). wz's own, which zenoh-pico has not, so off as the
@@ -765,7 +765,7 @@ local-queryable = ["wz-capi-core?/local-queryable", "wz-capi-coop?/local-queryab
 # only here (`wz-session-core/pubsub-source-info`): without it the option field is absent and
 # `z_sample_source_info` is not exported, so no program could set or read one.
 unstable-api = ["wz-capi-core?/unstable-api", "wz-session-core/pubsub-source-info"]
-# `config-policy`: `zext_config_policy` and `zext_config_profile`, the doors that state the
+# `config-policy`: `zext_config_set_policy` and `zext_config_set_profile`, the doors that state the
 # policies and the profile of the sessions a config opens, and the open's resolution of what they
 # state over the build's defaults (`src/config_policy.rs`). wz's own, which zenoh-pico has not: on
 # in a build that names nothing, and off in the zenoh-pico preset (`configs/zenoh-pico_defconfig`),
@@ -800,7 +800,7 @@ conformance-digest = ["wz-capi-core?/conformance-digest"]
 # declared in every build and `zext_version_info` is exported by every build; this feature adds
 # the one door.
 capability-query = ["wz-capi-core?/capability-query"]
-# `device-requires`: `zext_config_device_requires`, the door that answers what an open of a
+# `device-requires`: `zext_config_get_device_requires`, the door that answers what an open of a
 # config would ask of the operating system (`src/device_requires.rs`). wz's own, which zenoh-pico
 # has not: on in a build that names nothing and in the host-peer-ext-admin preset, off in the zenoh-pico
 # preset. Part of the unstable surface, so it implies `unstable-api`, which alone is pico's
@@ -1032,10 +1032,10 @@ accept-cookie = ["peer", "wz-capi-core?/accept-cookie", "wz-capi-coop?/accept-co
 # multi-threaded library (`multi-thread`) keeps each face's place whatever is named. The tokio
 # engine's runtime sends whatever is named, so it selects neither engine.
 face-send-places = ["peer", "wz-capi-core?/face-send-places", "wz-capi-coop?/face-send-places"]
-# `config-document`: `zext_config_document`, the door that hands a config the zenoh JSON5 document
+# `config-document`: `zext_config_apply_document`, the door that hands a config the zenoh JSON5 document
 # the zenoh-c ABI reads, so one document states both ABIs' policies. Off by default: zenoh-pico's
 # config is a set of numbered keys and reads no document, and the door links a JSON5 reader a
-# build that states its policies through `zext_config_policy` and `zext_config_profile` does
+# build that states its policies through `zext_config_set_policy` and `zext_config_set_profile` does
 # not need. The open resolves the document's statements as it resolves the doors', so it implies
 # `config-policy`.
 config-document = ["config-policy", "wz-capi-core?/config-document"]

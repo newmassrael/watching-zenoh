@@ -753,7 +753,7 @@ CASES: tuple[Case, ...] = (
     # against the step's tree): every pico case +15,795 to +17,955, `capic-router-node` +9,132,
     # `capic-default` +11,920, `capic-default-lean` +11,856. TAKEN APART by symbol (one host,
     # `nm -C -S` and section sizes). Step 5 on `pico-client-coop` (+16,359): the doors
-    # `zext_config_policy` +1,359 and `zext_config_profile` +862, the composition
+    # `zext_config_set_policy` +1,359 and `zext_config_set_profile` +862, the composition
     # `policy_document::compose` +1,315 and `resolve_under` +432, `session::resolve_policy` +408,
     # one `select_at` per policy (about 28 bytes each), and the policy and profile tables the
     # composition reads, whose string pointers a shared library relocates (`.rela.dyn` +5,712,
@@ -944,7 +944,7 @@ CASES: tuple[Case, ...] = (
     # budget less 5,500.
     #
     # The three cases that carry `unstable-api` (unstable, connectivity, admin-space) read about
-    # 109,800 bytes more on pc2 once `zext_config_device_requires` (`device_requires.rs`, a
+    # 109,800 bytes more on pc2 once `zext_config_get_device_requires` (`device_requires.rs`, a
     # door of the unstable surface) joined: 934,049 to 1,043,866, 1,003,773 to 1,113,554 and
     # 1,159,421 to 1,269,025, and the five cases without `unstable-api` read about 1,100 more
     # (pico-client-coop 930,823 to 931,919), which the 5,500 holds. The attribution is by the
@@ -1446,14 +1446,14 @@ CASES: tuple[Case, ...] = (
               "(`header_internals`: `_z_cancellation_token_clear`, "
               "`_z_cancellation_token_remove_on_cancel_handler`, `_z_sync_group_notifier_drop`). "
               "808 with the config "
-              "doors of the open's policies (`zext_config_policy`, `zext_config_profile`; "
-              "`zext_config_document` is behind `config-document`, off). 806 with the door that "
+              "doors of the open's policies (`zext_config_set_policy`, `zext_config_set_profile`; "
+              "`zext_config_apply_document` is behind `config-document`, off). 806 with the door that "
               "tells a session's peers its declarations again (`zext_redeclare`, unstable "
               "surface). 809 -> 802 when the "
               "seven single-threaded entry points left the multi-threaded arm; 804 with the "
               "conformance digest's door (`zext_conformance_digest`, decision C15); 803 with the "
               "door that answers what a configuration asks of the operating system "
-              "(`zext_config_device_requires`); 805 with the get addressed to one node "
+              "(`zext_config_get_device_requires`); 805 with the get addressed to one node "
               "(`zext_get_to_peer`, in every build with the query plane). 4,216,542 "
               "measured with the multicast transport pico's default has (open-debt item 913), "
               "3,790,610 without it. 4,301,320 measured locally on the head of the round that "

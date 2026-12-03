@@ -354,7 +354,7 @@ mod tests {
 
         use super::*;
         use crate::abi::z_loaned_keyexpr_t;
-        use crate::config_policy::zext_config_policy;
+        use crate::config_policy::zext_config_set_policy;
         use crate::result::{
             ZEXT_ERR_KEY_OUTSIDE_SET, ZEXT_ERR_KEY_ROLE_UNDECLARED, Z_ERR_CONFIG_INVALID_VALUE,
         };
@@ -386,7 +386,7 @@ mod tests {
                 Z_OK
             );
             assert_eq!(
-                zext_config_policy(
+                zext_config_set_policy(
                     z_config_loan_mut(&mut config),
                     c"key-set".as_ptr(),
                     key_set.as_ptr(),

@@ -230,7 +230,7 @@ section 2 split three ways.
 | the write filter's rules | `write_filter.rs`, inlined into `z_declare_publisher` (597 B) and read by `publisher_write` | the session layer (`wz-capi-port`'s `FilterPlane`, where the matching plane already reads the same interest) | nothing | yes where the port already holds the interest's state; to be read body by body first |
 | bytes, slices, strings | `bytes.rs` (`ByteBuf`, `Block`, `slice_from` for 13 doors, `store_slice` for 8), `string_array.rs`, the serializer | already one collections module of the crate (`bytes.rs`), each door one call | the conversion | no: each kind of work is one body today; moving it to another file only moves area |
 | config and endpoint text | `config.rs` (`ConfigEntries`), `endpoint.rs` (`kept_text`, `write_text`) | already the config layer's | the key's number and the out-pointer | no, as above |
-| the open | `z_open` 2,216 with `open_on_coop` inlined (one caller), `open_request` 1,488 | the session layer's open (`read_open`, `resolve_open` are already one body for `z_open` and `zext_config_device_requires`) | the config's handle and the options | no: inlined once, not held twice; the limits are W1's |
+| the open | `z_open` 2,216 with `open_on_coop` inlined (one caller), `open_request` 1,488 | the session layer's open (`read_open`, `resolve_open` are already one body for `z_open` and `zext_config_get_device_requires`) | the config's handle and the options | no: inlined once, not held twice; the limits are W1's |
 
 So the structural step that removes work is the first row: ONE declaration path for every
 entity door, the kind-independent sequence (handle, gate, place, declare, fill, lend) written once

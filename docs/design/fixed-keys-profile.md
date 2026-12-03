@@ -56,8 +56,8 @@ The profile is one row of `[[profile]]` in `deploy/wz-config.toml`, generated in
 `deploy/wz-config.schema.json`. Every reader looks a profile up in `PROFILES`, so no reader
 changes:
 
-- pico C ABI: `zext_config_profile(config, "fixed-keys")` (`config-policy`), or a document whose
-  `zext` member names it, handed as text to `zext_config_document` (`config-document`):
+- pico C ABI: `zext_config_set_profile(config, "fixed-keys")` (`config-policy`), or a document whose
+  `zext` member names it, handed as text to `zext_config_apply_document` (`config-document`):
   `{ zext: { profile: "fixed-keys", "owned-address": "192.0.2.7", "key-ids": ... } }`;
 - the same document as a file, `zext_config_from_file` (branch `cfg-file-1201`,
   `docs/design/pico-config-file.md` there): the file door hands its `zext` member to the same
@@ -92,7 +92,7 @@ Unit tests, each red when the value or the refusal it holds changes:
 - `wz-session-core`: `fixed-keys` equals `standard` but for the seven rows of section 2, each
   at its value; a document naming it resolves each of the seven with `Origin::Profile`, and
   `zext/policies` overrides one of them.
-- `wz-capi-pico`: `zext_config_profile` resolves every value from the profile, and with a
+- `wz-capi-pico`: `zext_config_set_profile` resolves every value from the profile, and with a
   listener and no key ids the open refuses the `shared` key wire (`Z_EINVAL`; a build
   without `shared-key-ids` answers `ZEXT_ERR_UNSUPPORTED`); a document with the key ids and the
   own address opens a dialling session; the refusal above, for the profile and for the policy

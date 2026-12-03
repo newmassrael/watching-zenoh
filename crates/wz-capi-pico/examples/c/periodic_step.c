@@ -8,7 +8,7 @@
  * period per cycle. periodic.c is the other way, the read task beside the program's cycle.
  *
  *   time base   zext_time_base_new over the program's read of its time, handed to the
- *               config with zext_config_time_base; the program moves the time by one period
+ *               config with zext_config_set_time_base; the program moves the time by one period
  *               at the start of each cycle and says so with zext_time_base_advanced;
  *   open        z_open with auto_start_read_task false in its z_open_options_t: no thread of
  *               the library reads the session, so the subscriber's callback runs inside the
@@ -131,7 +131,7 @@ static z_result_t open_stepped(z_owned_session_t *session, const char *locator) 
         z_config_default(&config);
         zp_config_insert(z_config_loan_mut(&config), Z_CONFIG_MODE_KEY, "client");
         zp_config_insert(z_config_loan_mut(&config), Z_CONFIG_CONNECT_KEY, locator);
-        rc = zext_config_time_base(z_config_loan_mut(&config), zext_time_base_loan(&time_base));
+        rc = zext_config_set_time_base(z_config_loan_mut(&config), zext_time_base_loan(&time_base));
         if (rc != Z_OK) {
             z_config_drop(z_config_move(&config));
             return rc;

@@ -43,7 +43,7 @@ Read on `f5814f3c6f`; the brief's facts were read on an older main and miss most
 | The cooperative engine's step and its read task run one body: the task loops `read_on_task` (direct form) or `read(false)` (round form), the step calls `read_within(most_ms)`, which is `read_direct(most_ms)` or the round's `read_within` | `crates/wz-capi-coop/src/engine.rs` `ReaderBody::run`, `impl SessionDrive for CoopEngine` `step_once`, `CoopEngine::read_within` (both forms); `crates/wz-capi-coop/src/engine/direct.rs` `read_direct`, `read_on_task`, `read_faces(task, most_ms)` |
 | The step reads, keeps the lease, redials and hands out on the caller's thread; a lease that lapses between steps is redialled by the steps | `crates/wz-capi-coop/src/tests/step.rs` `a_lease_that_runs_out_between_steps_is_dialled_again_by_the_steps` and the four tests beside it |
 | The read task is the only thread the engine starts for a session | `crates/wz-capi-coop/src/engine.rs` `CoopEngine::start_reader` (the one `os::spawn` of the engine, called from `SessionDrive::start_read_task`) |
-| A time the program supplies (`zext_time_base_*`, `zext_config_time_base`), read at each step | `crates/wz-capi-pico/src/time_base.rs` module doc |
+| A time the program supplies (`zext_time_base_*`, `zext_config_set_time_base`), read at each step | `crates/wz-capi-pico/src/time_base.rs` module doc |
 | The release Windows DLL is the `host-peer-ext` preset on the cooperative engine over the system's own calls, multi-threaded arm | `configs/profiles/host-peer-ext.conf` (`CONFIG_WZ_ENGINE_COOP=y`), `scripts/lib/pico_windows_package.py` (the DLL is the cooperative engine; a tokio profile is refused) |
 | A pico ABI test world over the program's transport, stepped from the test's thread | `crates/wz-capi-pico/src/sim_world.rs` |
 
@@ -69,7 +69,7 @@ and the dues served inside a step already exist. What does not exist:
 
 ## 3. The mode, chosen at the open
 
-A config door, beside `zext_config_time_base`, since the mode is a property of the session the
+A config door, beside `zext_config_set_time_base`, since the mode is a property of the session the
 config opens:
 
 ```c
