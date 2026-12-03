@@ -73,7 +73,9 @@ use crate::reply_sink::ReplySink;
 #[cfg(feature = "query-queryable")]
 use crate::reply_stage::ReplyStaging;
 use crate::response_sink::{DeclareReplySink, LivelinessGetPrune, ResponseSink};
-use crate::session_tables::{RowCallbacks, SessionTables, TableRows};
+#[cfg(feature = "alloc")]
+use crate::session_tables::TableRows;
+use crate::session_tables::{RowCallbacks, SessionTables};
 use crate::sink::{SampleDelivery, SampleSink};
 #[cfg(all(feature = "alloc", feature = "switchboard"))]
 use crate::switchboard::{EventInjector, SwitchboardRegistry};
