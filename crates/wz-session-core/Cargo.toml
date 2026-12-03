@@ -138,6 +138,37 @@ log = ["dep:log", "sce-rust-runtime?/log"]
 # dev-dependency.
 policy-selection = []
 
+# `carries-<capability>`: the build carries the code of a capability of the C ABI whose behaviour
+# a policy turns on (the policy's `capability` in deploy/wz-config.toml). The generated domain of
+# that policy reads it: without it the policy allows upstream's value alone, so a document that
+# turns the behaviour on is refused rather than taken by a build that has no code to run. Each
+# carries no code of this crate; the ABI's capability of the same name forwards it
+# (`wz_config.py --check`, rule 11).
+carries-multicast-declarations = []
+carries-local-subscriber = []
+carries-local-queryable = []
+carries-advanced-source-retention = []
+carries-advanced-node-clock = []
+carries-advanced-time-grammar = []
+carries-advanced-miss-self-retract = []
+carries-scout-group-socket = []
+carries-scout-rx-verdicts = []
+carries-scouting-ext-read-past = []
+carries-tx-probe = []
+carries-tx-fragment-credit = []
+carries-tx-held-wait = []
+carries-tx-stream-owed = []
+carries-dial-in-flight = []
+carries-dial-address-reader = []
+carries-interest-future = []
+carries-interest-answer = []
+carries-query-replies-with-final = []
+carries-multicast-send-hold = []
+carries-link-admission = []
+carries-handshake-regions = []
+carries-ext-body-rules = []
+carries-outbound-key-canon = []
+
 # `south-subregions`: a node whose south is a list of subregions a remote is placed in by rule (the
 # pin's `gateway/south` given as a list): `region_partition::SouthPartition::Custom`, its filters,
 # and the bound a session decides from them and announces on its Open. Without it the one partition

@@ -157,16 +157,21 @@ The policy has the capability's id where the two are one switch, so a deployer m
    capability is compiled in.
 2. **Domain.** In a build without the capability the policy's domain is its default alone: the
    generated `WZ_POLICY_<NAME>_ALLOWS_<VALUE>` of every other value depends on the capability's
-   Kconfig symbol, and the generated Rust domain reads the capability's feature of wz-session-core
-   (a feature named after the capability, which `wz_config.py --check` holds the crate to have,
-   rule 10 of the header). A document or `zext_config_policy` that states another value there is
+   Kconfig symbol, and the generated Rust domain reads wz-session-core's `carries-<capability>`
+   (`Domain::from_stated_carried`), an empty feature the ABI's capability forwards. It is a
+   feature of its own because the capability's code is the ABI's: a session-core feature of the
+   same name, where one exists, gates other code. `wz_config.py --check` holds both crates to it
+   (rule 11 of its header). A document or `zext_config_policy` that states another value there is
    refused by name (`OutsideDomain`), as a statement of a limit read by an absent capability is.
 3. **A build that decides alone.** The Kconfig choice of such a policy defaults to its
    capability's behaviour when the capability is selected and no stage after the build can select
    a policy: `default WZ_POLICY_<NAME>_ON if WZ_CAP_<NAME> && !WZ_POLICY_RUN_TIME_SELECTION`,
-   where `WZ_POLICY_RUN_TIME_SELECTION` is a generated `def_bool` of the doors through which a later
-   stage selects (`WZ_CAP_CONFIG_POLICY || WZ_CAP_CONFIG_DOCUMENT`). On such a build, an MCU
-   image, selecting the capability is the decision, as today.
+   where `WZ_POLICY_RUN_TIME_SELECTION` is a generated `def_bool` of the capabilities through
+   which a later stage selects (`WZ_CAP_CONFIG_POLICY`, which `config-document` implies; rule 12
+   holds the list to the capabilities that forward `wz-session-core/policy-selection`). On such a
+   build, an MCU image, selecting the capability is the decision, as today. A carried policy is
+   not offered to an image's own `Kconfig.policies` (`[[policy_image]]`), whose tree has no
+   capability symbol.
 4. **Constant folding.** On a target with no operating system an allowance the build does not
    state keeps the default alone (`unstated_keeps_default`, crates/wz-session-core/src/policy.rs),
    so the policy's domain is one value, its field holds no byte (`Bound`), its accessor is a
@@ -188,7 +193,11 @@ value (for example `choices = ["on", "off"]`, `default = "on"`); rule 3 then rea
 A policy has one `default`. Every new policy here is read only by the cooperative engine of the
 pico ABI, so its default is zenoh-pico's. handshake-cookie is the exception: the session core reads
 it for both ABIs, its default `stateless` is zenoh's, and zenoh-pico's acceptor is `fixed` with an
-empty cookie. Q1.
+empty cookie. It states `pico_default = "fixed"` (Q1): `configs/zenoh-pico_defconfig` chooses
+it, so every preset over zenoh-pico, the release library's among them, accepts as zenoh-pico does,
+and zenoh-pico's own statement names `fixed` as its upstream. A cargo-only build of the pico ABI
+still defaults to `stateless`, and the `standard` profile states `stateless`: a document that
+names `standard` on a pico build moves the acceptor to zenoh's.
 
 ### 4.4 The release library
 
