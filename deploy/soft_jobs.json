@@ -135,6 +135,19 @@
       "note": "added before any hosted run of it; the package test and the sanitizer lanes run the same program from the examples directory"
     },
     {
+      "workflow": ".github/workflows/platform.yml",
+      "job": "capi-examples",
+      "step": "the package's check program, every check run (observed)",
+      "kind": "continue-on-error",
+      "why_soft": "a new program of the job: the package's check program against the release library's multi-threaded build on Linux, every check asked to run, among them a message past one batch crossing in fragments over a loopback tcp/ link, whose timing on the hosted Linux runner has not been read yet",
+      "gate_when": "the step reads green on two consecutive main runs on the Linux row; then it drops continue-on-error like the other program steps of the job",
+      "promote_after_green": 2,
+      "allowed_consecutive_red": 1,
+      "declared": "2026-12-03",
+      "expires": "2027-02-01",
+      "note": "added before any hosted run of it; the Windows package test runs the same program against each package without --every"
+    },
+    {
       "workflow": ".github/workflows/release.yml",
       "job": "release",
       "step": "cargo publish --dry-run (zenoh-pico-sys)",
