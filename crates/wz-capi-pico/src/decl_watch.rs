@@ -132,7 +132,9 @@ pub struct zext_declaration_event_t {
 // every target but the two that follow a pointer.
 const _: () = {
     use core::mem::{offset_of, size_of};
-    let word = size_of::<usize>();
+    // Stated whole for each word size: an offset added up is arithmetic the crate denies.
+    let wide = size_of::<usize>() == 8;
+    assert!(ZID_MAX == 16);
     assert!(offset_of!(zext_declaration_event_t, struct_size) == 0);
     assert!(offset_of!(zext_declaration_event_t, kind) == 8);
     assert!(offset_of!(zext_declaration_event_t, entity) == 9);
@@ -140,11 +142,11 @@ const _: () = {
     assert!(offset_of!(zext_declaration_event_t, reserved) == 11);
     assert!(offset_of!(zext_declaration_event_t, id) == 16);
     assert!(offset_of!(zext_declaration_event_t, keyexpr) == 24);
-    assert!(offset_of!(zext_declaration_event_t, keyexpr_len) == 24 + word);
-    assert!(offset_of!(zext_declaration_event_t, zid) == 24 + 2 * word);
-    assert!(offset_of!(zext_declaration_event_t, phase) == 24 + 2 * word + ZID_MAX);
-    assert!(offset_of!(zext_declaration_event_t, reserved_tail) == 25 + 2 * word + ZID_MAX);
-    assert!(size_of::<zext_declaration_event_t>() == 32 + 2 * word + ZID_MAX);
+    assert!(offset_of!(zext_declaration_event_t, keyexpr_len) == if wide { 32 } else { 28 });
+    assert!(offset_of!(zext_declaration_event_t, zid) == if wide { 40 } else { 32 });
+    assert!(offset_of!(zext_declaration_event_t, phase) == if wide { 56 } else { 48 });
+    assert!(offset_of!(zext_declaration_event_t, reserved_tail) == if wide { 57 } else { 49 });
+    assert!(size_of::<zext_declaration_event_t>() == if wide { 64 } else { 56 });
 };
 
 /// How a listener is declared (`zext_declare_declaration_listener`). Sized by its first field, as

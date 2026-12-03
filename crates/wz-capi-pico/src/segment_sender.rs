@@ -115,7 +115,7 @@ const _: () = {
     assert!(offset_of!(zext_segment_result_t, reserved_size) == size_of::<usize>());
     assert!(offset_of!(zext_segment_result_t, transfer) == 8);
     assert!(offset_of!(zext_segment_result_t, pieces) == 16);
-    assert!(size_of::<zext_segment_result_t>() == 16 + 2 * size_of::<usize>());
+    assert!(size_of::<zext_segment_result_t>() == if size_of::<usize>() == 8 { 32 } else { 24 });
 };
 
 // SAFETY: `#[repr(C)]`, `struct_size` first.

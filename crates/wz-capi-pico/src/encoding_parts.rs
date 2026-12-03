@@ -44,11 +44,12 @@ pub struct zext_encoding_parts_t {
 // No byte the C struct leaves to padding, on a target of either word.
 const _: () = {
     use core::mem::{offset_of, size_of};
-    let word = size_of::<usize>();
-    assert!(offset_of!(zext_encoding_parts_t, id) == word);
-    assert!(offset_of!(zext_encoding_parts_t, reserved) == word + 2);
-    assert!(offset_of!(zext_encoding_parts_t, mime) == word + 8);
-    assert!(size_of::<zext_encoding_parts_t>() == 5 * word + 8);
+    // Stated whole for each word size: an offset added up is arithmetic the crate denies.
+    let wide = size_of::<usize>() == 8;
+    assert!(offset_of!(zext_encoding_parts_t, id) == if wide { 8 } else { 4 });
+    assert!(offset_of!(zext_encoding_parts_t, reserved) == if wide { 10 } else { 6 });
+    assert!(offset_of!(zext_encoding_parts_t, mime) == if wide { 16 } else { 12 });
+    assert!(size_of::<zext_encoding_parts_t>() == if wide { 48 } else { 28 });
 };
 
 // SAFETY: `#[repr(C)]`, `struct_size` first; the struct took its size when it was made, so its base
