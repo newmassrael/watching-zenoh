@@ -2,17 +2,17 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The doors that take a session, on a session the program drives and times, fed what its one
-//! peer sends: a session opened with its declarations (`zext_open_declared`) over a transport the
-//! program supplies, stepped on the program's cycle (`zext_session_step`, `zext_session_step_report`,
+//! peer sends: a session opened with its declarations (`zext_open`) over a transport the
+//! program supplies, stepped on the program's cycle (`zext_session_step` with its report,
 //! `zext_session_task_*`) on a time base the target moves (`zext_time_base_*`), and asked in turn
 //! what it holds again (`zext_redeclare`, `zext_*_redeclare`), where its token stands
-//! (`zext_liveliness_token_state`), its links and its memory (`zext_session_links`,
-//! `zext_session_memory*`), what its peers declare (`zext_decl_watch_*`), writes with what the
+//! (`zext_liveliness_token_state`), its links and its memory (`zext_session_get_links`,
+//! `zext_session_get_memory*`), what its peers declare (`zext_*_declaration_listener`), writes with what the
 //! program states beside them (`zext_put`, `zext_delete`, `zext_publisher_put`,
 //! `zext_publisher_delete`, `zext_declare_publisher`), its publisher's settings
-//! (`zext_publisher_settings`, `zext_publisher_set_settings`, `zext_publisher_encoding`), its
+//! (`zext_publisher_get_settings`, `zext_publisher_set_settings`, `zext_publisher_get_encoding`), its
 //! resource snapshot (`zext_snapshot_*`), and the node each sample and query came from
-//! (`zext_sample_link_peer`, `zext_query_link_peer`). The harness is `wz_fuzz_pico_ext::far_end`.
+//! (`zext_sample_get_link_peer`, `zext_query_get_link_peer`). The harness is `wz_fuzz_pico_ext::far_end`.
 //!
 //! Input: the operations, each a unit behind its two-byte little-endian length whose first byte
 //! chooses it and whose rest are its arguments:
@@ -26,7 +26,7 @@
 //! | 4       | the session's declarations told again, or the subscriber's, the queryable's or the token's (`arg` modulo 4) |
 //! | 5       | the token's state |
 //! | 6       | the session's links and its memory, every row |
-//! | 7       | a watch of what the peers declare: of kind `arg` (modulo 4), keyed on the rest when bit 2 of the byte after is set; or the oldest dropped when bit 0 is |
+//! | 7       | a watch of what the peers declare: of kind `arg` (modulo 6), keyed on the rest when bit 2 of the byte after is set; or the oldest dropped when bit 0 is |
 //! | 8       | a put or a delete with publication options the next bytes state, the payload the rest |
 //! | 9       | the publisher's settings read and set from the next bytes, its encoding read, and a put or delete through it |
 //! | 10      | a resource snapshot: the source set or cleared, a poll, the record read into `arg` bytes |
@@ -51,10 +51,17 @@ use std::cell::Cell;
 use std::ffi::{c_char, c_void, CStr};
 
 use libfuzzer_sys::fuzz_target;
+use wz_capi_pico::closures::{
+    zext_closure_declaration_event, zext_closure_declaration_event_move,
+    zext_declaration_event_t as Lent, zext_owned_closure_declaration_event_t,
+};
 use wz_capi_pico::decl_watch::*;
 use wz_capi_pico::encoding_parts::zext_encoding_parts_t;
+use wz_capi_pico::entity_kind::{
+    ZEXT_ENTITY_LIVELINESS_TOKEN, ZEXT_ENTITY_QUERYABLE, ZEXT_ENTITY_SUBSCRIBER,
+};
 use wz_capi_pico::link_facts::*;
-use wz_capi_pico::link_peer::{zext_query_link_peer, zext_sample_link_peer};
+use wz_capi_pico::link_peer::{zext_query_get_link_peer, zext_sample_get_link_peer};
 use wz_capi_pico::liveliness::{z_liveliness_token_loan, z_owned_liveliness_token_t};
 use wz_capi_pico::open_declared::*;
 use wz_capi_pico::publication::*;
@@ -62,11 +69,11 @@ use wz_capi_pico::publisher_settings::*;
 use wz_capi_pico::redeclare::*;
 use wz_capi_pico::result::{
     ZResult, ZEXT_ERR_APP_DRIVEN, ZEXT_ERR_POLICY_OFF, ZEXT_ERR_UNSUPPORTED, Z_EINVAL,
-    Z_ERR_GENERIC, Z_ERR_INVALID, Z_ERR_NULL, Z_ERR_OVERFLOW, Z_ERR_SESSION_CLOSED,
-    Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK,
+    Z_ERR_GENERIC, Z_ERR_NULL, Z_ERR_OVERFLOW, Z_ERR_SESSION_CLOSED, Z_ERR_SYSTEM_OUT_OF_MEMORY,
+    Z_OK,
 };
 use wz_capi_pico::session_memory::*;
-use wz_capi_pico::session_step::{zext_session_step_report, zext_session_step_report_t};
+use wz_capi_pico::session_step::{zext_session_step, zext_session_step_report_t};
 use wz_capi_pico::session_task::*;
 use wz_capi_pico::snapshot::*;
 use wz_capi_pico::token_state::*;
@@ -100,7 +107,7 @@ struct Seen {
 
 /// Hold the node a door says something came from: the far end, or no node it can name.
 fn from_far_end(door: &str, rc: ZResult, id: &z_id_t) {
-    stated(door, rc, &[Z_OK, Z_ERR_INVALID, ZEXT_ERR_UNSUPPORTED]);
+    stated(door, rc, &[Z_OK, Z_EINVAL, ZEXT_ERR_UNSUPPORTED]);
     if rc == Z_OK {
         assert_eq!(
             id.id,
@@ -119,7 +126,7 @@ unsafe extern "C" fn on_sample(sample: *const z_loaned_sample_t, context: *mut c
     let mut id = z_id_t { id: [0xEE; 16] };
     from_far_end(
         "sample_link_peer",
-        zext_sample_link_peer(sample, &mut id),
+        zext_sample_get_link_peer(sample, &mut id),
         &id,
     );
     seen.samples.set(seen.samples.get() + 1);
@@ -132,7 +139,11 @@ unsafe extern "C" fn on_query(query: *const z_loaned_query_t, context: *mut c_vo
         "a query handed on has no key"
     );
     let mut id = z_id_t { id: [0xEE; 16] };
-    from_far_end("query_link_peer", zext_query_link_peer(query, &mut id), &id);
+    from_far_end(
+        "query_link_peer",
+        zext_query_get_link_peer(query, &mut id),
+        &id,
+    );
     seen.queries.set(seen.queries.get() + 1);
 }
 
@@ -143,7 +154,7 @@ struct Watch {
     drops: Cell<usize>,
 }
 
-unsafe extern "C" fn on_declared(context: *mut c_void, event: *const zext_decl_event_t) {
+unsafe extern "C" fn on_declared(event: *const Lent, context: *mut c_void) {
     let watch = &*(context as *const Watch);
     assert_eq!(
         watch.drops.get(),
@@ -151,14 +162,14 @@ unsafe extern "C" fn on_declared(context: *mut c_void, event: *const zext_decl_e
         "a watch was told an event after its drop"
     );
     assert!(!event.is_null(), "a watch was told a null event");
-    let event = &*event;
+    let event = &*event.cast::<zext_declaration_event_t>();
     assert_eq!(
         event.struct_size,
-        core::mem::size_of::<zext_decl_event_t>(),
+        core::mem::size_of::<zext_declaration_event_t>(),
         "a watch's event states a size other than its struct's"
     );
     assert!(
-        event.kind <= ZEXT_DECL_LOST,
+        event.kind <= ZEXT_DECLARATION_LOST,
         "a watch's event of kind {}",
         event.kind
     );
@@ -173,7 +184,7 @@ unsafe extern "C" fn on_declared(context: *mut c_void, event: *const zext_decl_e
         event.zid_len
     );
     assert!(
-        event.phase <= ZEXT_DECL_PHASE_LIVE,
+        event.phase <= ZEXT_DECLARATION_PHASE_LIVE,
         "a watch's event in phase {}",
         event.phase
     );
@@ -204,7 +215,7 @@ struct Source {
     says: Cell<bool>,
 }
 
-unsafe extern "C" fn read_source(context: *mut c_void, out: *mut zext_resource_reading_t) -> i8 {
+unsafe extern "C" fn read_source(out: *mut zext_resource_reading_t, context: *mut c_void) -> i8 {
     let source = &*(context as *const Source);
     if !source.says.get() {
         return 1;
@@ -230,7 +241,7 @@ fn view(key: &CStr) -> z_view_keyexpr_t {
 }
 
 /// The entities the session is opened with, and the closures their declarations move in, at
-/// places that stay while it stands: `zext_open_declared` reads each moved closure through the
+/// places that stay while it stands: `zext_open` reads each moved closure through the
 /// declaration's pointer, after `declarations` has returned.
 struct Entities {
     seen: Box<Seen>,
@@ -276,39 +287,57 @@ impl Entities {
                 Z_OK
             );
             let every = z_view_keyexpr_loan(&self.keys[0]);
+            let one = |kind, keyexpr, data| zext_declaration_t {
+                struct_size: size,
+                reserved_size: [0; 8 - core::mem::size_of::<usize>()],
+                kind,
+                reserved_kind: [0; 7],
+                keyexpr,
+                data,
+            };
             [
-                zext_declaration_t {
-                    struct_size: size,
-                    kind: ZEXT_DECLARE_SUBSCRIBER,
-                    keyexpr: every,
-                    callback: z_closure_sample_move(&mut *self.samples).cast(),
-                    options: core::ptr::null_mut(),
-                    entity: (&mut *self.subscriber as *mut z_owned_subscriber_t).cast(),
-                },
-                zext_declaration_t {
-                    struct_size: size,
-                    kind: ZEXT_DECLARE_QUERYABLE,
-                    keyexpr: every,
-                    callback: z_closure_query_move(&mut *self.queries).cast(),
-                    options: core::ptr::null_mut(),
-                    entity: (&mut *self.queryable as *mut z_owned_queryable_t).cast(),
-                },
-                zext_declaration_t {
-                    struct_size: size,
-                    kind: ZEXT_DECLARE_PUBLISHER,
-                    keyexpr: z_view_keyexpr_loan(&self.keys[1]),
-                    callback: core::ptr::null_mut(),
-                    options: core::ptr::null_mut(),
-                    entity: (&mut *self.publisher as *mut z_owned_publisher_t).cast(),
-                },
-                zext_declaration_t {
-                    struct_size: size,
-                    kind: ZEXT_DECLARE_TOKEN,
-                    keyexpr: z_view_keyexpr_loan(&self.keys[2]),
-                    callback: core::ptr::null_mut(),
-                    options: core::ptr::null_mut(),
-                    entity: (&mut *self.token as *mut z_owned_liveliness_token_t).cast(),
-                },
+                one(
+                    ZEXT_DECLARE_SUBSCRIBER,
+                    every,
+                    zext_declaration_data_t {
+                        subscriber: zext_declaration_subscriber_t {
+                            callback: z_closure_sample_move(&mut *self.samples),
+                            options: core::ptr::null(),
+                            entity: &mut *self.subscriber,
+                        },
+                    },
+                ),
+                one(
+                    ZEXT_DECLARE_QUERYABLE,
+                    every,
+                    zext_declaration_data_t {
+                        queryable: zext_declaration_queryable_t {
+                            callback: z_closure_query_move(&mut *self.queries),
+                            options: core::ptr::null(),
+                            entity: &mut *self.queryable,
+                        },
+                    },
+                ),
+                one(
+                    ZEXT_DECLARE_PUBLISHER,
+                    z_view_keyexpr_loan(&self.keys[1]),
+                    zext_declaration_data_t {
+                        publisher: zext_declaration_publisher_t {
+                            options: core::ptr::null(),
+                            entity: &mut *self.publisher,
+                        },
+                    },
+                ),
+                one(
+                    ZEXT_DECLARE_TOKEN,
+                    z_view_keyexpr_loan(&self.keys[2]),
+                    zext_declaration_data_t {
+                        token: zext_declaration_token_t {
+                            options: core::ptr::null(),
+                            entity: &mut *self.token,
+                        },
+                    },
+                ),
             ]
         }
     }
@@ -317,10 +346,10 @@ impl Entities {
 fuzz_target!(|data: &[u8]| {
     let mut entities = Entities::new();
     let mut declarations = entities.declarations();
-    // SAFETY: the declarations are as `zext_open_declared` reads them, their places in `entities`.
+    // SAFETY: the declarations are as `zext_open` reads them, their places in `entities`.
     let mut far = unsafe { FarEnd::open(&mut declarations, &[(c"targeted-publication", c"on")]) };
 
-    let mut watches: Vec<(Box<Watch>, zext_owned_decl_watch_t)> = Vec::new();
+    let mut watches: Vec<(Box<Watch>, zext_owned_declaration_listener_t)> = Vec::new();
     let mut ended: Vec<Box<Watch>> = Vec::new();
     let source = Box::new(Source::default());
     let mut snapshots = false;
@@ -349,7 +378,7 @@ fuzz_target!(|data: &[u8]| {
 
     for (watch, mut owned) in watches.drain(..) {
         // SAFETY: a watch this input declared, dropped once.
-        unsafe { zext_decl_watch_drop(&mut owned) };
+        unsafe { zext_undeclare_declaration_listener(zext_declaration_listener_move(&mut owned)) };
         assert_eq!(
             watch.drops.get(),
             1,
@@ -386,16 +415,16 @@ fn step_report(far: &mut FarEnd, cut: u8) {
         reserved: u16::MAX,
     };
     // SAFETY: the session is live; `report` is writable for its size.
-    let rc = unsafe { zext_session_step_report(far.session(), 0, &mut report) };
+    let rc = unsafe { zext_session_step(far.session(), 0, &mut report) };
     stated(
-        "session_step_report",
+        "session_step with a report",
         rc,
         &[Z_OK, Z_EINVAL, Z_ERR_SESSION_CLOSED],
     );
     if cut > 0 {
         assert_eq!(
             rc, Z_EINVAL,
-            "session_step_report into a struct short of its own"
+            "session_step with a report short of its own struct"
         );
         assert_eq!(report.faces_up, u16::MAX, "a refused report was written");
         return;
@@ -422,7 +451,7 @@ fn told(door: &str, rc: ZResult, closed: bool) {
     stated(
         door,
         rc,
-        &[Z_ERR_SESSION_CLOSED, ZEXT_ERR_UNSUPPORTED, Z_ERR_INVALID],
+        &[Z_ERR_SESSION_CLOSED, ZEXT_ERR_UNSUPPORTED, Z_EINVAL],
     );
     if rc != ZEXT_ERR_UNSUPPORTED {
         assert!(
@@ -481,7 +510,7 @@ fn links_and_memory(far: &FarEnd) {
     let mut links: zext_session_links_t = unsafe { core::mem::zeroed() };
     links.struct_size = core::mem::size_of::<zext_session_links_t>();
     // SAFETY: a live session; `links` is writable.
-    let rc = unsafe { zext_session_links(far.session(), &mut links) };
+    let rc = unsafe { zext_session_get_links(far.session(), &mut links) };
     stated("session_links", rc, &[Z_OK, Z_ERR_SESSION_CLOSED]);
     if rc == Z_OK {
         assert_eq!(
@@ -505,13 +534,13 @@ fn links_and_memory(far: &FarEnd) {
     let mut memory: zext_session_memory_t = unsafe { core::mem::zeroed() };
     memory.struct_size = core::mem::size_of::<zext_session_memory_t>();
     // SAFETY: a live session; `memory` is writable.
-    let rc = unsafe { zext_session_memory(far.session(), &mut memory) };
+    let rc = unsafe { zext_session_get_memory(far.session(), &mut memory) };
     assert_eq!(rc, Z_OK, "session_memory");
     for index in 0..=memory.rows {
         let mut row: zext_session_memory_row_t = unsafe { core::mem::zeroed() };
         row.struct_size = core::mem::size_of::<zext_session_memory_row_t>();
         // SAFETY: a live session; `row` is writable.
-        let rc = unsafe { zext_session_memory_row(far.session(), index, &mut row) };
+        let rc = unsafe { zext_session_get_memory_row(far.session(), index, &mut row) };
         if index == memory.rows {
             assert_eq!(
                 rc, Z_EINVAL,
@@ -539,17 +568,19 @@ fn links_and_memory(far: &FarEnd) {
 #[allow(clippy::vec_box)]
 fn watch(
     far: &FarEnd,
-    watches: &mut Vec<(Box<Watch>, zext_owned_decl_watch_t)>,
+    watches: &mut Vec<(Box<Watch>, zext_owned_declaration_listener_t)>,
     ended: &mut Vec<Box<Watch>>,
     a: &mut Reader,
 ) {
-    let entity = a.u8() % 4;
+    let entity = a.u8() % 6;
     let how = a.u8();
     if how & 1 == 1 {
         if !watches.is_empty() {
             let (watch, mut owned) = watches.remove(0);
             // SAFETY: a watch this input declared, dropped once.
-            unsafe { zext_decl_watch_drop(&mut owned) };
+            unsafe {
+                zext_undeclare_declaration_listener(zext_declaration_listener_move(&mut owned))
+            };
             assert_eq!(
                 watch.drops.get(),
                 1,
@@ -569,7 +600,7 @@ fn watch(
         drops: Cell::new(0),
     });
     let context = &*watch as *const Watch as *mut c_void;
-    let mut owned: zext_owned_decl_watch_t = unsafe { core::mem::zeroed() };
+    let mut owned: zext_owned_declaration_listener_t = unsafe { core::mem::zeroed() };
     let keyed = how & 4 != 0;
     let mut view: z_view_keyexpr_t = unsafe { core::mem::zeroed() };
     // SAFETY: `key` is readable for its length; `view` is writable.
@@ -577,46 +608,60 @@ fn watch(
         && unsafe {
             z_view_keyexpr_from_substr(&mut view, key.as_ptr().cast::<c_char>(), key.len())
         } == Z_OK;
-    // SAFETY: a live session; the context outlives the watch, whose drop runs before it is freed.
+    let mut closure = zext_owned_closure_declaration_event_t {
+        context: core::ptr::null_mut(),
+        call: None,
+        drop: None,
+    };
+    // SAFETY: a live session; the context outlives the watch, whose drop runs before it is freed;
+    // the closure is moved in once.
     let rc = unsafe {
+        assert_eq!(
+            zext_closure_declaration_event(
+                &mut closure,
+                Some(on_declared),
+                Some(on_watch_drop),
+                context,
+            ),
+            Z_OK,
+            "closure_declaration_event"
+        );
+        let mut options: zext_declaration_listener_options_t = core::mem::zeroed();
+        options.struct_size = core::mem::size_of::<zext_declaration_listener_options_t>();
+        zext_declaration_listener_options_default(&mut options);
         if key_ok {
-            let mut options: zext_decl_watch_options_t = core::mem::zeroed();
-            options.struct_size = core::mem::size_of::<zext_decl_watch_options_t>();
-            zext_decl_watch_options_default(&mut options);
             options.keyexpr = z_view_keyexpr_loan(&view);
-            zext_decl_watch_declare_with_options(
-                far.session(),
-                &mut owned,
-                entity,
-                &options,
-                Some(on_declared),
-                Some(on_watch_drop),
-                context,
-            )
-        } else {
-            zext_decl_watch_declare(
-                far.session(),
-                &mut owned,
-                entity,
-                Some(on_declared),
-                Some(on_watch_drop),
-                context,
-            )
         }
+        zext_declare_declaration_listener(
+            far.session(),
+            &mut owned,
+            entity,
+            zext_closure_declaration_event_move(&mut closure),
+            &options,
+        )
     };
     stated(
-        "decl_watch_declare",
+        "declare_declaration_listener",
         rc,
         &[
             Z_OK,
-            Z_ERR_INVALID,
+            Z_EINVAL,
             Z_ERR_SESSION_CLOSED,
             ZEXT_ERR_UNSUPPORTED,
             Z_ERR_SYSTEM_OUT_OF_MEMORY,
         ],
     );
-    if entity > ZEXT_DECL_TOKEN {
-        assert_eq!(rc, Z_ERR_INVALID, "decl_watch_declare of kind {entity}");
+    if ![
+        ZEXT_ENTITY_SUBSCRIBER,
+        ZEXT_ENTITY_QUERYABLE,
+        ZEXT_ENTITY_LIVELINESS_TOKEN,
+    ]
+    .contains(&entity)
+    {
+        assert_eq!(
+            rc, Z_EINVAL,
+            "declare_declaration_listener of kind {entity}"
+        );
     }
     if rc == Z_OK {
         watches.push((watch, owned));
@@ -626,31 +671,52 @@ fn watch(
             1,
             "a refused watch did not run its drop(context) once"
         );
-        assert!(owned._val.is_null(), "a refused watch was written");
+        assert!(owned._handle.is_null(), "a refused watch was written");
         ended.push(watch);
     }
 }
 
-/// Publication options from the fuzzer's bytes, with a report, a destination and an attachment
-/// as they say.
+/// What a write states beside it, from the fuzzer's bytes, with a report, a destination and an
+/// attachment as they say; one write's options are made of it.
 struct Statement {
-    options: zext_publication_options_t,
+    qos: zext_qos_t,
     report: Box<zext_send_report_t>,
     destination: Box<z_id_t>,
     attachment: Box<z_owned_bytes_t>,
+    to_node: bool,
+    reported: bool,
+    attached: bool,
+}
+
+/// Fill the members every write's options share from `statement`: the attachment is moved in, so
+/// one statement's options are handed to one write.
+macro_rules! stated_options {
+    ($statement:expr, $options:expr) => {{
+        let statement: &mut Statement = $statement;
+        let options = $options;
+        options.qos = statement.qos;
+        if statement.to_node {
+            options.destination = &*statement.destination;
+        }
+        if statement.reported {
+            options.report = &mut *statement.report;
+        }
+        if statement.attached {
+            // SAFETY: the slot holds the bytes `read` copied, moved into these options once.
+            options.attachment = unsafe { z_bytes_move(&mut *statement.attachment) };
+        }
+    }};
 }
 
 impl Statement {
     fn read(a: &mut Reader) -> Self {
-        let mut options: zext_publication_options_t = unsafe { core::mem::zeroed() };
-        options.struct_size = core::mem::size_of::<zext_publication_options_t>();
-        // SAFETY: `options` is writable for its size.
-        unsafe { zext_publication_options_default(&mut options) };
-        options.qos_stated = u32::from(a.u8());
-        options.congestion_control = a.u8() % 4;
-        options.priority = a.u8() % 9;
-        options.reliability = a.u8() % 3;
-        options.is_express = a.u8() % 3;
+        let qos = zext_qos_t {
+            stated: u32::from(a.u8()),
+            congestion_control: a.u8() % 4,
+            priority: a.u8() % 9,
+            reliability: a.u8() % 3,
+            is_express: a.u8() % 3,
+        };
         let how = a.u8();
         let mut destination = Box::new(far_zid());
         if how & 2 != 0 {
@@ -659,7 +725,7 @@ impl Statement {
             }
         }
         let mut statement = Self {
-            options,
+            qos,
             report: Box::new(zext_send_report_t {
                 struct_size: core::mem::size_of::<zext_send_report_t>(),
                 outcome: u8::MAX,
@@ -667,30 +733,60 @@ impl Statement {
             }),
             destination,
             attachment: Box::new(unsafe { core::mem::zeroed() }),
+            to_node: how & 1 != 0,
+            reported: how & 4 != 0,
+            attached: false,
         };
-        if how & 1 != 0 {
-            statement.options.destination = &*statement.destination;
-        }
-        if how & 4 != 0 {
-            statement.options.report = &mut *statement.report;
-        }
         if how & 8 != 0 {
             let bytes = a.sized();
             // SAFETY: `bytes` is readable for its length; the slot is writable.
             let rc = unsafe {
                 z_bytes_copy_from_buf(&mut *statement.attachment, bytes.as_ptr(), bytes.len())
             };
-            if rc == Z_OK {
-                // SAFETY: the slot holds the bytes just copied, moved into the options once.
-                statement.options.attachment = unsafe { z_bytes_move(&mut *statement.attachment) };
-            }
+            statement.attached = rc == Z_OK;
         }
         statement
     }
 
+    fn put(&mut self) -> zext_put_options_t {
+        let mut options: zext_put_options_t = unsafe { core::mem::zeroed() };
+        options.struct_size = core::mem::size_of::<zext_put_options_t>();
+        // SAFETY: `options` is writable for its size.
+        unsafe { zext_put_options_default(&mut options) };
+        stated_options!(self, &mut options);
+        options
+    }
+
+    fn delete(&mut self) -> zext_delete_options_t {
+        let mut options: zext_delete_options_t = unsafe { core::mem::zeroed() };
+        options.struct_size = core::mem::size_of::<zext_delete_options_t>();
+        // SAFETY: `options` is writable for its size.
+        unsafe { zext_delete_options_default(&mut options) };
+        stated_options!(self, &mut options);
+        options
+    }
+
+    fn publisher_put(&mut self) -> zext_publisher_put_options_t {
+        let mut options: zext_publisher_put_options_t = unsafe { core::mem::zeroed() };
+        options.struct_size = core::mem::size_of::<zext_publisher_put_options_t>();
+        // SAFETY: `options` is writable for its size.
+        unsafe { zext_publisher_put_options_default(&mut options) };
+        stated_options!(self, &mut options);
+        options
+    }
+
+    fn publisher_delete(&mut self) -> zext_publisher_delete_options_t {
+        let mut options: zext_publisher_delete_options_t = unsafe { core::mem::zeroed() };
+        options.struct_size = core::mem::size_of::<zext_publisher_delete_options_t>();
+        // SAFETY: `options` is writable for its size.
+        unsafe { zext_publisher_delete_options_default(&mut options) };
+        stated_options!(self, &mut options);
+        options
+    }
+
     /// Hold the report of a write that answered `rc`.
     fn written(&self, door: &str, rc: ZResult) {
-        if rc == Z_OK && !self.options.report.is_null() {
+        if rc == Z_OK && self.reported {
             assert!(
                 self.report.outcome <= ZEXT_SEND_REFUSED,
                 "{door}: a report of outcome {}",
@@ -716,25 +812,27 @@ fn payload(a: &mut Reader) -> z_owned_bytes_t {
 
 fn write(far: &FarEnd, a: &mut Reader) {
     let delete = a.u8() & 1 == 1;
-    let statement = Statement::read(a);
+    let mut statement = Statement::read(a);
     let key = view(PUBLISHED);
     // SAFETY: a live session; the statement's pointers are live for the call.
     let rc = unsafe {
         if delete {
+            let options = statement.delete();
             zext_delete(
                 far.session(),
                 z_view_keyexpr_loan(&key),
                 core::ptr::null(),
-                &statement.options,
+                &options,
             )
         } else {
+            let options = statement.put();
             let mut body = payload(a);
             zext_put(
                 far.session(),
                 z_view_keyexpr_loan(&key),
                 z_bytes_move(&mut body),
                 core::ptr::null(),
-                &statement.options,
+                &options,
             )
         }
     };
@@ -748,7 +846,7 @@ fn publisher(entities: &Entities, a: &mut Reader) {
     before.struct_size = core::mem::size_of::<zext_publisher_settings_t>();
     // SAFETY: a live publisher; `before` is writable.
     assert_eq!(
-        unsafe { zext_publisher_settings(publisher, &mut before) },
+        unsafe { zext_publisher_get_settings(publisher, &mut before) },
         Z_OK,
         "publisher_settings"
     );
@@ -777,7 +875,7 @@ fn publisher(entities: &Entities, a: &mut Reader) {
     let mut after: zext_publisher_settings_t = unsafe { core::mem::zeroed() };
     after.struct_size = core::mem::size_of::<zext_publisher_settings_t>();
     assert_eq!(
-        unsafe { zext_publisher_settings(publisher, &mut after) },
+        unsafe { zext_publisher_get_settings(publisher, &mut after) },
         Z_OK,
         "publisher_settings"
     );
@@ -821,22 +919,24 @@ fn publisher(entities: &Entities, a: &mut Reader) {
     let mut parts: zext_encoding_parts_t = unsafe { core::mem::zeroed() };
     parts.struct_size = core::mem::size_of::<zext_encoding_parts_t>();
     // SAFETY: a live publisher; `parts` is writable.
-    let rc = unsafe { zext_publisher_encoding(publisher, &mut parts) };
-    stated("publisher_encoding", rc, &[Z_OK, Z_ERR_INVALID]);
+    let rc = unsafe { zext_publisher_get_encoding(publisher, &mut parts) };
+    stated("publisher_encoding", rc, &[Z_OK, Z_EINVAL]);
 
     let delete = a.u8() & 1 == 1;
-    let statement = Statement::read(a);
+    let mut statement = Statement::read(a);
     // SAFETY: a live publisher; the statement's pointers are live for the call.
     let rc = unsafe {
         if delete {
-            zext_publisher_delete(publisher, core::ptr::null(), &statement.options)
+            let options = statement.publisher_delete();
+            zext_publisher_delete(publisher, core::ptr::null(), &options)
         } else {
+            let options = statement.publisher_put();
             let mut body = payload(a);
             zext_publisher_put(
                 publisher,
                 z_bytes_move(&mut body),
                 core::ptr::null(),
-                &statement.options,
+                &options,
             )
         }
     };
@@ -874,7 +974,7 @@ fn snapshot(far: &FarEnd, source: &Source, taken: &mut bool, a: &mut Reader) {
             }
         }
         _ => {
-            let size = zext_snapshot_size();
+            let size = zext_snapshot_get_size();
             let capacity = usize::from(a.u16()) % (size + 2);
             let mut out = vec![0u8; capacity];
             let mut length = usize::MAX;
@@ -905,14 +1005,14 @@ fn tasks(far: &FarEnd) {
     // SAFETY: a live session; every out-parameter is writable.
     unsafe {
         assert_eq!(
-            zext_session_task_count(session, &mut count),
+            zext_session_get_task_count(session, &mut count),
             Z_OK,
             "session_task_count"
         );
         assert_eq!(count, 0, "a session the program drives runs {count} tasks");
         let mut name: *const c_char = core::ptr::null();
         assert_eq!(
-            zext_session_task_name(session, 0, &mut name),
+            zext_session_get_task_name(session, 0, &mut name),
             Z_EINVAL,
             "session_task_name"
         );
@@ -945,10 +1045,8 @@ fn declare_to(far: &FarEnd, a: &mut Reader) {
         }
         _ => destination.id = [0; 16],
     }
-    let declaration = zext_publisher_declare_options_t {
-        struct_size: core::mem::size_of::<zext_publisher_declare_options_t>(),
-        destination: &destination,
-    };
+    let mut declaration = zext_publisher_options_t::default();
+    declaration.destination = &destination;
     let key = view(PUBLISHED);
     let mut publisher: z_owned_publisher_t = unsafe { core::mem::zeroed() };
     // SAFETY: a live session; the declaration and the key are live for the call.
@@ -967,7 +1065,6 @@ fn declare_to(far: &FarEnd, a: &mut Reader) {
         &[
             Z_OK,
             Z_EINVAL,
-            Z_ERR_INVALID,
             ZEXT_ERR_POLICY_OFF,
             ZEXT_ERR_UNSUPPORTED,
             Z_ERR_SESSION_CLOSED,

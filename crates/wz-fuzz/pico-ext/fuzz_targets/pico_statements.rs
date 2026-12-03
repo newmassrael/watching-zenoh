@@ -4,9 +4,9 @@
 //! The doors that judge what a program states at the call, before any session reads it: the
 //! sender of a segmented message (`zext_segment_*`) splitting messages it is handed, the process's
 //! object pools (`zext_object_pool_*`) and a session's region of the program's memory
-//! (`zext_config_session_region`, `zext_session_region_state`, which reads the region's head),
-//! what one link is opened with (`zext_config_link_settings`), an encoding's parts
-//! (`zext_encoding_parts`), a closed key set (`zext_config_key_set`) and the memory the TLS
+//! (`zext_config_set_session_region`, `zext_session_region_get_state`, which reads the region's head),
+//! what one link is opened with (`zext_config_set_link_settings`), an encoding's parts
+//! (`zext_encoding_get_parts`), a closed key set (`zext_config_key_set`) and the memory the TLS
 //! library starts on (`zext_tls_memory_*`), each with what the fuzzer writes.
 //!
 //! Input: the operations, each a unit behind its two-byte little-endian length whose first byte
@@ -43,7 +43,7 @@ use wz_capi_pico::link_settings::*;
 use wz_capi_pico::object_pool::*;
 use wz_capi_pico::result::{
     ZResult, ZEXT_ERR_POLICY_OFF, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE,
-    Z_ERR_INVALID, Z_ERR_NULL, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK,
+    Z_ERR_NULL, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK,
 };
 use wz_capi_pico::segment_sender::*;
 use wz_capi_pico::session_region::*;
@@ -68,7 +68,7 @@ struct Pieces {
     seen: usize,
 }
 
-unsafe extern "C" fn on_piece(context: *mut c_void, piece: *const u8, len: usize) -> ZResult {
+unsafe extern "C" fn on_piece(piece: *const u8, len: usize, context: *mut c_void) -> ZResult {
     let pieces = &mut *(context as *mut Pieces);
     assert!(
         !piece.is_null() || len == 0,
@@ -181,7 +181,7 @@ fn split(sender: &zext_owned_segment_sender_t, a: &mut Reader) {
     let message = a.rest();
     let this = unsafe { zext_segment_sender_loan(sender) };
     let mut next = u64::MAX;
-    let counted = unsafe { zext_segment_sender_next(this, &mut next) };
+    let counted = unsafe { zext_segment_sender_get_next(this, &mut next) };
     let mut pieces = Pieces {
         left: if stop == 255 {
             usize::MAX
@@ -228,7 +228,7 @@ fn split(sender: &zext_owned_segment_sender_t, a: &mut Reader) {
                 "a split refused before any piece reports one sent"
             );
             let mut after = u64::MAX;
-            let still = unsafe { zext_segment_sender_next(this, &mut after) };
+            let still = unsafe { zext_segment_sender_get_next(this, &mut after) };
             assert_eq!(
                 (still, after),
                 (counted, next),
@@ -316,7 +316,7 @@ fn pools(a: &mut Reader) {
     stated("object_pool_release", before, &[Z_OK, Z_EINVAL]);
     let mut bytes = usize::MAX;
     // SAFETY: `counts` and `bytes` are live.
-    let rc = unsafe { zext_object_pool_bytes(&counts, &mut bytes) };
+    let rc = unsafe { zext_object_pool_storage_size(&counts, &mut bytes) };
     stated(
         "object_pool_bytes",
         rc,
@@ -388,7 +388,7 @@ fn read_pools() {
     for class in 0..=ZEXT_OBJECT_POOL_CLASSES {
         let mut out: zext_object_pool_class_t = unsafe { core::mem::zeroed() };
         out.struct_size = core::mem::size_of::<zext_object_pool_class_t>();
-        let rc = unsafe { zext_object_pool_class(class, &mut out) };
+        let rc = unsafe { zext_object_pool_get_class(class, &mut out) };
         let wanted = if class < ZEXT_OBJECT_POOL_CLASSES {
             Z_OK
         } else {
@@ -413,7 +413,7 @@ fn read_pools() {
     for kind in 0..=ZEXT_OBJECT_POOL_KINDS {
         let mut out: zext_object_pool_kind_t = unsafe { core::mem::zeroed() };
         out.struct_size = core::mem::size_of::<zext_object_pool_kind_t>();
-        let rc = unsafe { zext_object_pool_kind(kind, &mut out) };
+        let rc = unsafe { zext_object_pool_get_kind(kind, &mut out) };
         stated(
             "object_pool_kind",
             rc,
@@ -463,14 +463,14 @@ fn region(a: &mut Reader) {
     let mut state: zext_session_region_state_t = unsafe { core::mem::zeroed() };
     state.struct_size = core::mem::size_of::<zext_session_region_state_t>();
     // SAFETY: `base` holds the head's bytes; `state` is writable.
-    let read = unsafe { zext_session_region_state(base.cast(), &mut state) };
+    let read = unsafe { zext_session_region_get_state(base.cast(), &mut state) };
     stated("session_region_state", read, &[Z_OK, Z_EINVAL]);
     let Some(mut config) = config() else {
         return;
     };
     // SAFETY: a live config; `memory` outlives the config, which holds no session.
     let rc =
-        unsafe { zext_config_session_region(z_config_loan_mut(&mut config), base.cast(), len) };
+        unsafe { zext_config_set_session_region(z_config_loan_mut(&mut config), base.cast(), len) };
     stated("config_session_region", rc, &[Z_OK, Z_EINVAL]);
     if len == ZEXT_SESSION_REGION_HEAD_BYTES {
         assert_eq!(
@@ -491,7 +491,7 @@ fn region(a: &mut Reader) {
     let mut after: zext_session_region_state_t = unsafe { core::mem::zeroed() };
     after.struct_size = core::mem::size_of::<zext_session_region_state_t>();
     // SAFETY: `base` holds the head's bytes; `after` is writable.
-    let again = unsafe { zext_session_region_state(base.cast(), &mut after) };
+    let again = unsafe { zext_session_region_get_state(base.cast(), &mut after) };
     stated("session_region_state", again, &[Z_OK, Z_EINVAL]);
     // A record the fuzzer forged states what it likes; one the library wrote over a blank head is
     // held to the region it was given.
@@ -504,7 +504,7 @@ fn region(a: &mut Reader) {
     }
     // SAFETY: a misaligned base is refused before it is read.
     let off = unsafe {
-        zext_config_session_region(z_config_loan_mut(&mut config), base.add(1).cast(), len - 1)
+        zext_config_set_session_region(z_config_loan_mut(&mut config), base.add(1).cast(), len - 1)
     };
     assert_eq!(
         off, Z_EINVAL,
@@ -533,7 +533,7 @@ fn link_settings(a: &mut Reader) {
     };
     // SAFETY: a live config; the locator is NUL-terminated; `settings` is readable.
     let rc = unsafe {
-        zext_config_link_settings(z_config_loan_mut(&mut config), locator.as_ptr(), &settings)
+        zext_config_set_link_settings(z_config_loan_mut(&mut config), locator.as_ptr(), &settings)
     };
     stated(
         "config_link_settings",
@@ -542,7 +542,7 @@ fn link_settings(a: &mut Reader) {
             Z_OK,
             Z_EINVAL,
             ZEXT_ERR_UNSUPPORTED,
-            Z_ERR_INVALID,
+            Z_EINVAL,
             ZEXT_ERR_POLICY_OFF,
             Z_ERR_SYSTEM_OUT_OF_MEMORY,
         ],
@@ -576,7 +576,7 @@ fn encoding(text: &[u8]) {
     let mut parts: zext_encoding_parts_t = unsafe { core::mem::zeroed() };
     parts.struct_size = core::mem::size_of::<zext_encoding_parts_t>();
     // SAFETY: the encoding is live or null; `parts` is writable.
-    let read = unsafe { zext_encoding_parts(z_encoding_loan(&owned), &mut parts) };
+    let read = unsafe { zext_encoding_get_parts(z_encoding_loan(&owned), &mut parts) };
     assert_eq!(read, Z_OK, "encoding_parts");
     assert_eq!(
         parts.mime.is_null(),
@@ -612,7 +612,7 @@ fn encoding(text: &[u8]) {
     }
     let mut short: zext_encoding_parts_t = unsafe { core::mem::zeroed() };
     short.struct_size = core::mem::size_of::<zext_encoding_parts_t>() - 1;
-    let refused = unsafe { zext_encoding_parts(z_encoding_loan(&owned), &mut short) };
+    let refused = unsafe { zext_encoding_get_parts(z_encoding_loan(&owned), &mut short) };
     assert_eq!(
         refused, Z_EINVAL,
         "encoding_parts into a struct short of its own"
@@ -638,6 +638,7 @@ fn key_set(a: &mut Reader) {
     let ents: Vec<zext_key_set_entity_t> = (0..entities)
         .map(|_| zext_key_set_entity_t {
             kind: a.u8() % 6,
+            reserved: 0,
             key: a.u16() % (keys as u16 + 2),
         })
         .collect();
@@ -679,7 +680,7 @@ fn key_set(a: &mut Reader) {
     stated(
         "config_key_set",
         rc,
-        &[Z_OK, Z_ERR_NULL, Z_EINVAL, Z_ERR_INVALID],
+        &[Z_OK, Z_ERR_NULL, Z_EINVAL, Z_EINVAL],
     );
     if nulls >> 6 != 0 && nulls & 31 == 0 {
         assert_eq!(

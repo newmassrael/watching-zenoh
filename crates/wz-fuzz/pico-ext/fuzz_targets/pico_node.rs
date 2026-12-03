@@ -46,10 +46,12 @@ use std::time::{Duration, Instant};
 
 use libfuzzer_sys::fuzz_target;
 use wz_capi_pico::clock_source::*;
-use wz_capi_pico::event_log::*;
-use wz_capi_pico::result::{
-    Z_EINVAL, Z_ERR_GENERIC, Z_ERR_INVALID, Z_ERR_NULL, Z_ERR_OVERFLOW, Z_OK,
+use wz_capi_pico::closures::{
+    zext_closure_supervision, zext_closure_supervision_move, zext_owned_closure_supervision_t,
+    zext_supervision_expiry_t as Lent,
 };
+use wz_capi_pico::event_log::*;
+use wz_capi_pico::result::{Z_EINVAL, Z_ERR_GENERIC, Z_ERR_NULL, Z_ERR_OVERFLOW, Z_OK};
 use wz_capi_pico::supervision::*;
 use wz_fuzz_ingress_common::units;
 use wz_fuzz_pico_ext::{stated, Reader};
@@ -69,7 +71,7 @@ struct Clock {
     says: Cell<bool>,
 }
 
-unsafe extern "C" fn read_clock(context: *mut c_void, secs: *mut u64, nanos: *mut u32) -> i8 {
+unsafe extern "C" fn read_clock(secs: *mut u64, nanos: *mut u32, context: *mut c_void) -> i8 {
     let clock = &*(context as *const Clock);
     if !clock.says.get() {
         return 1;
@@ -86,9 +88,16 @@ struct Hook {
     ran: RefCell<Vec<u8>>,
 }
 
-unsafe extern "C" fn on_expiry(context: *mut c_void, checkpoint: u8) {
+unsafe extern "C" fn on_expiry(expiry: *const Lent, context: *mut c_void) {
     let hook = &*(context as *const Hook);
-    let state = zext_supervision_state(checkpoint);
+    let expiry = &*expiry.cast::<zext_supervision_expiry_t>();
+    assert_eq!(
+        expiry.struct_size,
+        core::mem::size_of::<zext_supervision_expiry_t>(),
+        "the expiry the hook is lent names its own size"
+    );
+    let checkpoint = expiry.checkpoint;
+    let state = zext_supervision_get_state(checkpoint);
     assert_eq!(
         state, ZEXT_SUPERVISION_EXPIRING,
         "the hook ran for checkpoint {checkpoint}, whose state is {state}, not expiring"
@@ -153,9 +162,9 @@ fuzz_target!(|data: &[u8]| {
                 // SAFETY: `clock` outlives its registration, which the input withdraws below.
                 let rc = unsafe {
                     zext_clock_source_register(
+                        &mut handle,
                         Some(read_clock),
                         clock as *const Clock as *mut c_void,
-                        &mut handle,
                     )
                 };
                 stated("clock_source_register", rc, &[Z_OK, Z_ERR_OVERFLOW]);
@@ -176,7 +185,7 @@ fuzz_target!(|data: &[u8]| {
                     other
                 };
                 let rc = zext_clock_source_unregister(handle);
-                stated("clock_source_unregister", rc, &[Z_OK, Z_ERR_INVALID]);
+                stated("clock_source_unregister", rc, &[Z_OK, Z_EINVAL]);
                 if own {
                     assert_eq!(
                         rc, Z_OK,
@@ -193,7 +202,7 @@ fuzz_target!(|data: &[u8]| {
                 );
                 assert_eq!(
                     rc,
-                    if named { Z_OK } else { Z_ERR_INVALID },
+                    if named { Z_OK } else { Z_EINVAL },
                     "clock_report: event {event}"
                 );
             }
@@ -242,40 +251,40 @@ fuzz_target!(|data: &[u8]| {
                 } else {
                     ring.cursor
                 };
-                assert_eq!(zext_event_release(upto), Z_OK, "event_release");
+                assert_eq!(zext_event_advance(upto), Z_OK, "event_release");
             }
             6 => {
                 let checkpoint = a.u8();
                 let timeout_ms = a.u32();
                 let exists =
-                    zext_supervision_state(checkpoint) != ZEXT_SUPERVISION_NO_SUCH_CHECKPOINT;
+                    zext_supervision_get_state(checkpoint) != ZEXT_SUPERVISION_NO_SUCH_CHECKPOINT;
                 let rc = zext_supervision_start(checkpoint, timeout_ms);
                 let valid = exists && timeout_ms != 0 && timeout_ms <= 2_147_483_647;
                 assert_eq!(
                     rc,
-                    if valid { Z_OK } else { Z_ERR_INVALID },
+                    if valid { Z_OK } else { Z_EINVAL },
                     "supervision_start: checkpoint {checkpoint} (exists: {exists}), timeout {timeout_ms}"
                 );
             }
             7 => {
                 let checkpoint = a.u8();
                 let exists =
-                    zext_supervision_state(checkpoint) != ZEXT_SUPERVISION_NO_SUCH_CHECKPOINT;
+                    zext_supervision_get_state(checkpoint) != ZEXT_SUPERVISION_NO_SUCH_CHECKPOINT;
                 let rc = zext_supervision_feed(checkpoint);
                 assert_eq!(
                     rc,
-                    if exists { Z_OK } else { Z_ERR_INVALID },
+                    if exists { Z_OK } else { Z_EINVAL },
                     "supervision_feed: checkpoint {checkpoint}"
                 );
             }
             8 => {
                 let checkpoint = a.u8();
                 let exists =
-                    zext_supervision_state(checkpoint) != ZEXT_SUPERVISION_NO_SUCH_CHECKPOINT;
+                    zext_supervision_get_state(checkpoint) != ZEXT_SUPERVISION_NO_SUCH_CHECKPOINT;
                 let rc = zext_supervision_stop(checkpoint);
                 assert_eq!(
                     rc,
-                    if exists { Z_OK } else { Z_ERR_INVALID },
+                    if exists { Z_OK } else { Z_EINVAL },
                     "supervision_stop: checkpoint {checkpoint}, no hook running"
                 );
             }
@@ -284,7 +293,7 @@ fuzz_target!(|data: &[u8]| {
                 hook.ran.borrow_mut().clear();
                 assert_eq!(zext_supervision_check(), Z_OK, "supervision_check");
                 for &checkpoint in hook.ran.borrow().iter() {
-                    let state = zext_supervision_state(checkpoint);
+                    let state = zext_supervision_get_state(checkpoint);
                     assert!(
                         state == ZEXT_SUPERVISION_EXPIRED || state == ZEXT_SUPERVISION_ARMED,
                         "checkpoint {checkpoint} is {state} once its hook ran and the check returned"
@@ -294,16 +303,30 @@ fuzz_target!(|data: &[u8]| {
             }
             10 => {
                 let on = a.u8() & 1 == 0;
-                let (call, context): (Option<zext_supervision_hook_fn>, *mut c_void) = if on {
-                    (
-                        Some(on_expiry as zext_supervision_hook_fn),
-                        &*hook as *const Hook as *mut c_void,
-                    )
-                } else {
-                    (None, core::ptr::null_mut())
+                let mut owned = zext_owned_closure_supervision_t {
+                    context: core::ptr::null_mut(),
+                    call: None,
+                    drop: None,
                 };
-                // SAFETY: `hook` outlives the setting, which the input clears below.
-                let rc = unsafe { zext_supervision_set_hook(call, context) };
+                // SAFETY: `hook` outlives the setting, which the input clears below; a null
+                // closure clears the hook.
+                let rc = unsafe {
+                    if on {
+                        assert_eq!(
+                            zext_closure_supervision(
+                                &mut owned,
+                                Some(on_expiry),
+                                None,
+                                &*hook as *const Hook as *mut c_void,
+                            ),
+                            Z_OK,
+                            "closure_supervision"
+                        );
+                        zext_supervision_set_hook(zext_closure_supervision_move(&mut owned))
+                    } else {
+                        zext_supervision_set_hook(core::ptr::null_mut())
+                    }
+                };
                 assert_eq!(rc, Z_OK, "supervision_set_hook");
             }
             _ => {
@@ -320,20 +343,20 @@ fuzz_target!(|data: &[u8]| {
     healthy();
     drain(&mut ring);
 
-    // SAFETY: a null hook and context.
+    // SAFETY: a null closure clears the hook.
     assert_eq!(
-        unsafe { zext_supervision_set_hook(None, core::ptr::null_mut()) },
+        unsafe { zext_supervision_set_hook(core::ptr::null_mut()) },
         Z_OK
     );
     let mut checkpoint = 0u8;
-    while zext_supervision_state(checkpoint) != ZEXT_SUPERVISION_NO_SUCH_CHECKPOINT {
+    while zext_supervision_get_state(checkpoint) != ZEXT_SUPERVISION_NO_SUCH_CHECKPOINT {
         assert_eq!(
             zext_supervision_stop(checkpoint),
             Z_OK,
             "supervision_stop at the end"
         );
         assert_eq!(
-            zext_supervision_state(checkpoint),
+            zext_supervision_get_state(checkpoint),
             ZEXT_SUPERVISION_DISARMED
         );
         checkpoint = match checkpoint.checked_add(1) {
@@ -342,8 +365,8 @@ fuzz_target!(|data: &[u8]| {
         };
     }
     assert_eq!(
-        zext_supervision_healthy(),
-        0,
+        zext_supervision_get_healthy(),
+        false,
         "nothing supervised is healthy"
     );
     for handle in handles {
@@ -363,7 +386,7 @@ fn healthy() {
     let mut armed = 0usize;
     let mut checkpoint = 0u8;
     loop {
-        let state = zext_supervision_state(checkpoint);
+        let state = zext_supervision_get_state(checkpoint);
         match state {
             ZEXT_SUPERVISION_NO_SUCH_CHECKPOINT => break,
             ZEXT_SUPERVISION_DISARMED => {}
@@ -379,9 +402,9 @@ fn healthy() {
             None => break,
         };
     }
-    let want = u8::from(supervised > 0 && armed == supervised);
+    let want = supervised > 0 && armed == supervised;
     assert_eq!(
-        zext_supervision_healthy(),
+        zext_supervision_get_healthy(),
         want,
         "supervision_healthy with {supervised} checkpoints supervised, {armed} of them armed"
     );
@@ -392,7 +415,7 @@ fn drain(ring: &mut Ring) {
     // A ring holds a bounded number of events, and a lost read moves past every one it names.
     for _ in 0..1 << 16 {
         if !read(ring, 0, ARGS) {
-            assert_eq!(zext_event_release(ring.cursor), Z_OK, "event_release");
+            assert_eq!(zext_event_advance(ring.cursor), Z_OK, "event_release");
             return;
         }
     }
