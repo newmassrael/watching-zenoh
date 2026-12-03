@@ -97,7 +97,7 @@ DEFAULT_PACKAGE = "wz-fuzz"
 # The packages whose features are not written in their manifest but resolved
 # when they are built, and the manifest whose `[features]` forwards each name
 # to the library unchanged. The pico C ABI's own doors are fuzzed in the build
-# the release package makes, `configs/profiles/host-peer-ext.conf` resolved by
+# the release package makes, `configs/profiles/host-peer-ext-admin.conf` resolved by
 # the resolver the verification lanes use (`verify_plan.Resolver.profile`), so
 # the targets follow the profile with no second copy of its list to drift.
 RESOLVED_PACKAGES = {"wz-fuzz-pico-ext": "crates/wz-fuzz/pico-ext/Cargo.toml"}

@@ -1169,7 +1169,7 @@ jobs:
   # A job of its own and not steps of `capi`: that job's budget is spent by what it gates,
   # and Linux is not one of its hosts. The examples are the program set of the release package
   # (`package-windows`), so every example builds the library the package ships: the profile
-  # `host-peer-ext` resolved by the pinned Kconfig interpreter, on the engine it chooses (the
+  # `host-peer-ext-admin` resolved by the pinned Kconfig interpreter, on the engine it chooses (the
   # cooperative one, `WZ_PICO_ENGINE`), in the form a release ships, without `std`
   # (`WZ_PICO_FORM`: `os-host` on Linux and on Windows, the `capi-nostd` profile;
   # owner, 2026-11-23, docs/c-abi-engine-and-memory.md E7), as ONE feature list
@@ -1268,11 +1268,11 @@ jobs:
         if: ${{ env.WZ_HOST_SELECTED == 'true' }}
         shell: bash
         run: |
-          args="$(python scripts/lib/wz_config.py --resolve-features pico configs/profiles/host-peer-ext.conf)"
+          args="$(python scripts/lib/wz_config.py --resolve-features pico configs/profiles/host-peer-ext-admin.conf)"
           features=",${args#--no-default-features --features },"
           case "$features" in
             *,os-host,*) ;;
-            *) echo "host-peer-ext does not resolve to the cooperative engine: $args" >&2; exit 1 ;;
+            *) echo "host-peer-ext-admin does not resolve to the cooperative engine: $args" >&2; exit 1 ;;
           esac
           features="${features//,os-host,/,}"
           features="${features#,}"
@@ -1397,7 +1397,7 @@ jobs:
   # headers with the config.h of the DLL's build and zext.h, the examples, a configuration sample,
   # the usage and release notes, the licence and the notices derived from the dependency graph, and
   # a manifest of every file's SHA-256, as one deterministic zip. The feature set is the registered
-  # profile `host-peer-ext` (configs/profiles/), resolved by the pinned Kconfig interpreter, which
+  # profile `host-peer-ext-admin` (configs/profiles/), resolved by the pinned Kconfig interpreter, which
   # is installed here by the hashes scripts/requirements-kconfig.txt pins. The Rust target of each
   # width is installed with the toolchain, from rust-toolchain.toml.
   #
@@ -1536,7 +1536,7 @@ jobs:
 
       # The like-for-like verdict of the same DLL (docs/upstream-parity.md D9): the release DLL counts
       # wz's own doors and behaviours, which zenoh-pico has no switch of, on wz's side alone. Its twin
-      # (`configs/profiles/host-peer.conf`: the zenoh-pico preset with the switches of zenoh-pico's
+      # (`configs/profiles/host-peer-admin.conf`: the zenoh-pico preset with the switches of zenoh-pico's
       # the release turns on) is held to WIN; each door over it to a size budget of its own, a ratchet
       # at its reading until what it adds is within the budget, then a lock at the budget; and each
       # behaviour over it to a ratchet (D9 rule 10). The twin and each door and behaviour over it alone

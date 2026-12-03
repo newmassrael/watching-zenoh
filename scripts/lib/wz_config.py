@@ -70,7 +70,7 @@ itself (their Kconfig symbol, default and help). This tool is everything that de
                                   preset instead, `--bench-cargo-args`)
     --bench-engine [ENGINE]       the engine a host bench builds the pico ABI on: ENGINE (tokio or
                                   coop) when given, else the one the package's profile
-                                  (configs/profiles/host-peer-ext.conf) chooses (kconfiglib)
+                                  (configs/profiles/host-peer-ext-admin.conf) chooses (kconfiglib)
     --bench-cargo-args ENGINE [FEATURES]
                                   the cargo words of a bench's wz-capi-pico build on ENGINE with
                                   FEATURES (a comma list) over zenoh-pico's preset
@@ -2918,7 +2918,7 @@ def build_cargo_args(engine: str, asked: list[str], table: dict) -> str:
 # learns it from.
 
 #: The profile the pico C ABI package for a host is built from (`pico_windows_package.py`).
-PACKAGE_PICO_PROFILE = PROFILES / "host-peer-ext.conf"
+PACKAGE_PICO_PROFILE = PROFILES / "host-peer-ext-admin.conf"
 #: The engines a pico build runs its sessions on, by the names a bench and a statement use.
 PICO_ENGINES = ("tokio", "coop")
 #: The standard library the pico library a bench builds links, which its engine decides: the cooperative
@@ -5480,7 +5480,7 @@ def arm_switches(decl: dict, abi: str) -> list[str]:
     and are not capabilities: the zenoh-c rows that a header macro selects (`drop_in_arm`). They
     change the size of the types a program allocates, so a build is not stated without them.
     Every layout switch of the pico ABI is a capability (`multi-thread`, `unstable-api`, the
-    local planes), so its list is empty, and so is the core's."""
+    local planes, `admin-space`), so its list is empty, and so is the core's."""
     if abi != "c":
         return []
     return [row["anchor"].removeprefix(ZENOH_C_DROP_IN) for row in decl["switches"]

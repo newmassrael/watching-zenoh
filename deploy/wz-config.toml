@@ -2153,7 +2153,7 @@ kconfig = "WZ_CAP_CONFIG_POLICY"
 # On in a build that names nothing, which has had these doors in every build, and off in the
 # zenoh-pico preset (its defconfig): zenoh-pico's config is a set of numbered keys and states no
 # policy, so a preset made as upstream is runs under the build's policies and limits, and its open
-# links no reader of a statement. The host-peer-ext preset turns it on with the other wz doors.
+# links no reader of a statement. The host-peer-ext-admin preset turns it on with the other wz doors.
 os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
@@ -2165,7 +2165,7 @@ id = "conformance-digest"
 kconfig = "WZ_CAP_CONFORMANCE_DIGEST"
 # On in a build that names nothing, which has had the door in every build, and off in the
 # zenoh-pico preset: the digest is how a tester asks a library which build it is, which a library
-# made as upstream is does not answer. A package that ships a build statement (host-peer-ext) turns
+# made as upstream is does not answer. A package that ships a build statement (host-peer-ext-admin) turns
 # it on.
 os_needs = []
 upstream_off = ["zenoh-pico"]
@@ -2194,7 +2194,7 @@ kconfig = "WZ_CAP_DEVICE_REQUIRES"
 # On in a build that names nothing, which has had the door beside the unstable API, and off in the
 # zenoh-pico preset, as wz's other doors are. The door is part of the unstable surface, so it
 # implies unstable-api; unstable-api alone is pico's own unstable API and carries no door of wz's,
-# so a build that asks for pico's unstable API does not pay for this one. The host-peer-ext preset
+# so a build that asks for pico's unstable API does not pay for this one. The host-peer-ext-admin preset
 # turns it on with the other wz doors.
 os_needs = []
 upstream_off = ["zenoh-pico"]

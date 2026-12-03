@@ -13471,7 +13471,7 @@ layer_c1cs_capability_cost() {
 # (crates/.cargo/capi-nostd.toml), the ship rule, the build helper (wz_cdylib_build::emit_pico_library)
 # and the presets, resolved into one cargo command by scripts/lib/capi_library_build.py. The fixture
 # examples/pinned-library is such a repository, its own workspace and lock. This lane builds it and
-# wz's own library from the release profile (configs/profiles/host-peer-ext.conf) for the host, each
+# wz's own library from the release profile (configs/profiles/host-peer-ext-admin.conf) for the host, each
 # by the command capi_library_build.py prints (`--locked`), and holds the two to the same exports,
 # imports and needed libraries and to texts equal up to their names' difference, and each, stripped as
 # the Linux package ships it, to shipped_names.py (`pinned_library_gate.py --run`). Then it builds the
@@ -13489,10 +13489,10 @@ layer_c1pl_pinned_library() {
     _runci_legs_open C1pl || return 1
     # The presets are resolved by the pinned Kconfig interpreter.
     _runci_leg kconfig -- bash scripts/provision-kconfiglib.sh
-    _runci_leg run --after kconfig -- python3 scripts/lib/pinned_library_gate.py --run "$host" configs/profiles/host-peer-ext.conf
+    _runci_leg run --after kconfig -- python3 scripts/lib/pinned_library_gate.py --run "$host" configs/profiles/host-peer-ext-admin.conf
     # After the path pin's run: both build wz's own library in one target directory, which the second
     # finds built.
-    _runci_leg run-git --after run -- env CARGO_NET_GIT_FETCH_WITH_CLI=true python3 scripts/lib/pinned_library_gate.py --run-git "$host" configs/profiles/host-peer-ext.conf
+    _runci_leg run-git --after run -- env CARGO_NET_GIT_FETCH_WITH_CLI=true python3 scripts/lib/pinned_library_gate.py --run-git "$host" configs/profiles/host-peer-ext-admin.conf
     _runci_legs_close
 }
 
@@ -13728,7 +13728,7 @@ layer_c1co_pico_client_dials_a_listener() {
 #   1. kconfig     the pinned Kconfig interpreter, which the next leg resolves the profile with
 #                  (idempotent, hash-pinned), as Layer C1st provisions it.
 #   2. pico-profile  `wz-capi-pico` built from the profile the Windows package is built from
-#                  (`configs/profiles/host-peer-ext.conf`, resolved by `wz_config.py` on the
+#                  (`configs/profiles/host-peer-ext-admin.conf`, resolved by `wz_config.py` on the
 #                  engine it chooses, the cooperative one), its unit tests and every integration
 #                  test target that build compiles: the doors, the layouts and the sessions over
 #                  the loopback of a 32-bit process.
@@ -13800,16 +13800,16 @@ _c1p32_pico_profile_tests() {
     local target="$1" resolved
     local -a args=()
     if ! resolved="$(python3 scripts/lib/wz_config.py --resolve-features pico \
-        configs/profiles/host-peer-ext.conf)"; then
-        echo "  C1p32 FAIL: profile host-peer-ext did not resolve" >&2
+        configs/profiles/host-peer-ext-admin.conf)"; then
+        echo "  C1p32 FAIL: profile host-peer-ext-admin did not resolve" >&2
         return 1
     fi
     read -r -a args <<<"$resolved"
-    _runci_guarded_test "C1p32 pico host-peer-ext (the profile's engine)" + \
+    _runci_guarded_test "C1p32 pico host-peer-ext-admin (the profile's engine)" + \
         cargo test -p wz-capi-pico --target "$target" "${args[@]}" --tests --no-fail-fast || return 1
     # `--tests` leaves out the merged executable `it`, which requires the pools' door
     # (`crates/wz-capi-pico/Cargo.toml`): the profile's build runs it with the door.
-    _runci_guarded_test "C1p32 pico host-peer-ext it (the profile's engine)" + \
+    _runci_guarded_test "C1p32 pico host-peer-ext-admin it (the profile's engine)" + \
         cargo test -p wz-capi-pico --target "$target" "${args[@]}" --features object-pool \
         --test it --no-fail-fast
 }
@@ -13832,7 +13832,7 @@ _c1p32_pico_profile_tests() {
 # allocations a Rust test cannot see.
 #
 # The build measured is the release library's: the cargo arguments and the limits of the profile
-# the Windows package is built from (configs/profiles/host-peer-ext.conf), resolved as the packager
+# the Windows package is built from (configs/profiles/host-peer-ext-admin.conf), resolved as the packager
 # resolves them (`wz_config.py --resolve-features`, `--resolve-env`), so the lane holds what is
 # shipped and no list here can drift from it. A family whose capability the build lacks prints
 # `not-built`, which the gate reads as NOT-MEASURED and the lane fails on: a family the release has
@@ -13841,7 +13841,7 @@ _c1p32_pico_profile_tests() {
 # leg ledger: the gate's own fixtures do not wait on the build, and the reading is judged only after
 # both passed.
 layer_c1nh_no_heap_after_open() {
-    local profile="configs/profiles/host-peer-ext.conf" resolved
+    local profile="configs/profiles/host-peer-ext-admin.conf" resolved
     local -a args=() limit_env=()
     # The profile is read by the one pinned Kconfig interpreter, provisioned as Layer C1p32 does.
     bash scripts/provision-kconfiglib.sh || return 1

@@ -77,7 +77,7 @@ other nor the dissector's selection, so each is a package of its own and
 (`scripts/lib/fuzz_seeds.py --packages` names the package of each target).
 
 `pico-ext` writes no feature list: its doors are fuzzed in the build of the
-release package, so `fuzz.sh build` resolves `configs/profiles/host-peer-ext.conf`
+release package, so `fuzz.sh build` resolves `configs/profiles/host-peer-ext-admin.conf`
 (`fuzz_seeds.py --features-of`, through the resolver the verification lanes
 use, after provisioning the pinned Kconfig interpreter) and names the result on
 cargo's command line. Each name is a feature of the package that forwards to the

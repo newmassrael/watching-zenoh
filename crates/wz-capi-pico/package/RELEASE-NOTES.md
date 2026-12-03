@@ -14,7 +14,7 @@ SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
   multi-threaded arm, the unstable API, publication and subscription, queries and queryables,
   liveliness, scouting, unicast and multicast transports over tcp and udp, the advanced publisher
   and subscriber, and connectivity events.
-- wz's extension doors of the build's profile, `host-peer-ext`: a transport the program supplies;
+- wz's extension doors of the build's profile, `host-peer-ext-admin`: a transport the program supplies;
   the policies and limits of a session chosen when it opens, by a configuration document;
   end-to-end protection, its receiving judge and a judge per sender; supervision of periodic
   streams; message instances; the message catalog; the replay cache and the declaration watch;
