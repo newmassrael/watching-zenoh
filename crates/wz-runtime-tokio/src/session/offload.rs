@@ -59,7 +59,7 @@ use wz_session_core::policy::SubscriberOverload;
 use wz_session_core::reliability::Reliability;
 use wz_session_core::sample::{EncodingHint, QosLevel, SourceInfo, TimestampHint};
 use wz_session_core::sample_kind::SampleKind;
-use wz_session_core::sink::SampleView;
+use wz_session_core::sink::{SampleRef, SampleView};
 
 use super::buffered::{BufferedDrain, BufferedWork, RegisteredDrain};
 use super::*;
@@ -137,25 +137,25 @@ struct Captured<'a> {
 
 impl<'a> Captured<'a> {
     fn of(view: &'a dyn SampleView) -> Self {
-        let key = view.keyexpr().as_bytes();
-        let payload = view.payload();
-        let attachment = view.attachment();
-        let encoding = view.encoding();
-        let schema = encoding.and_then(|hint| hint.schema.as_deref());
-        let slices = [Some(key), Some(payload), attachment, schema];
+        let record = SampleRef::of(view);
+        let key = record.keyexpr.as_bytes();
+        let schema = record.encoding.and_then(|(_, schema)| schema);
+        let slices = [Some(key), Some(record.payload), record.attachment, schema];
         Self {
             total: slices.iter().flatten().map(|part| part.len()).sum(),
             meta: Meta {
                 key: key.len(),
-                payload: payload.len(),
-                attachment: attachment.map(<[u8]>::len),
+                payload: record.payload.len(),
+                attachment: record.attachment.map(<[u8]>::len),
                 schema: schema.map(<[u8]>::len),
-                kind: view.kind(),
-                reliability: view.reliability(),
-                qos: view.qos(),
-                timestamp: view.timestamp().cloned(),
-                encoding_id: encoding.map(|hint| hint.packed_id),
-                source_info: view.source_info().cloned(),
+                kind: record.kind,
+                reliability: record.reliability,
+                qos: record.qos,
+                timestamp: record
+                    .timestamp
+                    .and_then(|(time, id)| TimestampHint::new(time, id)),
+                encoding_id: record.encoding.map(|(packed_id, _)| packed_id),
+                source_info: record.source_info.cloned(),
             },
             slices,
         }
@@ -781,6 +781,71 @@ mod detached_tests {
             source_info: None,
         };
         ([b'k', lo, hi], meta)
+    }
+
+    /// A sample goes into the lane with every part it holds and comes out of it the same: the key,
+    /// the payload, the attachment, the encoding with its schema, the timestamp, the source and the
+    /// fixed parts.
+    #[test]
+    fn a_held_sample_comes_back_with_every_part_it_went_in_with() {
+        let source = SourceInfo::new(&[0x33; 4], 5, 6);
+        let sample = crate::sample::Sample::new_put("demo/k", b"value".to_vec())
+            .with_timestamp(TimestampHint::new(0x1234, &[0x11, 0x22]).expect("a short id"))
+            .with_encoding(EncodingHint {
+                packed_id: 7,
+                schema: Some(b"schema".to_vec()),
+            })
+            .with_attachment(b"meta".to_vec())
+            .with_source_info(source.clone())
+            .with_qos(QosLevel::DEFAULT);
+
+        let Held { bytes, meta } = Captured::of(&sample).held();
+        let back = LaneSample::of(&bytes, &meta);
+
+        assert_eq!(back.keyexpr(), "demo/k");
+        assert_eq!(back.payload(), b"value");
+        assert_eq!(back.attachment(), Some(&b"meta"[..]));
+        assert_eq!(back.encoding_parts(), Some((7, Some(&b"schema"[..]))));
+        assert_eq!(back.timestamp_parts(), Some((0x1234, &[0x11, 0x22][..])));
+        assert_eq!(back.source_info(), Some(&source));
+        assert_eq!(back.kind(), SampleKind::Put);
+        assert_eq!(back.reliability(), Reliability::Reliable);
+        assert_eq!(back.qos(), Some(QosLevel::DEFAULT));
+    }
+
+    /// A sample that holds its timestamp and its encoding only where they lie, with no hint built
+    /// over them, goes into the lane with both.
+    #[test]
+    fn a_held_sample_keeps_the_timestamp_and_encoding_it_holds_only_as_parts() {
+        let mut sample = SampleRef::new("demo/k", b"v", SampleKind::Put, Reliability::BestEffort);
+        sample.timestamp = Some((0x42, &[0x0a, 0x0b, 0x0c][..]));
+        sample.encoding = Some((9, None));
+
+        let Held { bytes, meta } = Captured::of(&sample).held();
+        let back = LaneSample::of(&bytes, &meta);
+
+        assert_eq!(
+            back.timestamp_parts(),
+            Some((0x42, &[0x0a, 0x0b, 0x0c][..]))
+        );
+        assert_eq!(back.encoding_parts(), Some((9, None)));
+        assert_eq!(back.reliability(), Reliability::BestEffort);
+    }
+
+    /// A Del with nothing but its key goes in and comes out as one.
+    #[test]
+    fn a_held_del_carries_no_optional_part() {
+        let sample = crate::sample::Sample::new_del("demo/k");
+
+        let Held { bytes, meta } = Captured::of(&sample).held();
+        let back = LaneSample::of(&bytes, &meta);
+
+        assert_eq!(back.kind(), SampleKind::Del);
+        assert!(back.payload().is_empty());
+        assert_eq!(back.attachment(), None);
+        assert_eq!(back.encoding_parts(), None);
+        assert_eq!(back.timestamp_parts(), None);
+        assert_eq!(back.source_info(), None);
     }
 
     fn admit_n(feed: &OffloadFeed, n: u16) {

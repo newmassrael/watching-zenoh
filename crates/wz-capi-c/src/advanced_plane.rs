@@ -691,9 +691,30 @@ mod tests {
         );
     }
 
+    /// Drain `shared`'s local plane until two passes in a row find nothing, with a bound so a plane
+    /// that never quiesces fails the count and not the run.
+    fn drain_to_quiescence(shared: &SharedSession) {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut quiet = 0;
+        while quiet < 2 && Instant::now() < deadline {
+            if shared.drain_local_plane() == 0 {
+                quiet += 1;
+                std::thread::sleep(Duration::from_millis(20));
+            } else {
+                quiet = 0;
+            }
+        }
+    }
+
     /// A publisher with a cache and miss detection on a node that holds a clock, and a subscriber
     /// of the SAME session built with `subscriber`, and three puts. Returns how many the
     /// subscriber's callback ran for once the plane has been drained to quiescence.
+    ///
+    /// The plane is drained once the subscriber is declared, so its startup get, which nothing
+    /// answers yet, is over before the publisher puts, as it is on the library this was measured
+    /// against. A get still out would hold the puts, and the subscriber asks the publisher's cache
+    /// of one sample for them, as both upstreams' subscribers ask: the newest is then delivered
+    /// first and the two before it are late.
     fn same_session_received(subscriber: AdvancedSubscriberOptions) -> usize {
         let shared = clocked();
         let seen = Arc::new(AtomicUsize::new(0));
@@ -707,6 +728,7 @@ mod tests {
             },
         )
         .expect("the subscriber declares on the session's engine");
+        drain_to_quiescence(&shared);
         let mut options = AdvancedPublisherOptions::default();
         options.sequencing = Sequencing::SequenceNumber;
         options.cache = Some(CacheConfig::default());
@@ -717,18 +739,7 @@ mod tests {
         for _ in 0..3 {
             let _ = publisher.put(b"x");
         }
-        // Drained until two passes in a row find nothing, with a bound so a plane that never
-        // quiesces fails the count and not the run.
-        let deadline = Instant::now() + Duration::from_secs(3);
-        let mut quiet = 0;
-        while quiet < 2 && Instant::now() < deadline {
-            if shared.drain_local_plane() == 0 {
-                quiet += 1;
-                std::thread::sleep(Duration::from_millis(20));
-            } else {
-                quiet = 0;
-            }
-        }
+        drain_to_quiescence(&shared);
         seen.load(Ordering::SeqCst)
     }
 

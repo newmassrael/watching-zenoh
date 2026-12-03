@@ -136,6 +136,8 @@ default = [
     "advanced-node-clock",
     "advanced-time-grammar",
     "advanced-miss-self-retract",
+    "advanced-number-after-time",
+    "advanced-periodic-at-declare",
     "udp-listen",
     "interest-answer",
     "interest-future",
@@ -702,11 +704,11 @@ unstable-api = ["wz-capi-core?/unstable-api", "wz-session-core/pubsub-source-inf
 # statement. Both engines take the policies the open hands them, so it selects neither. The doors
 # select policies after the build, so their domains keep every value the build does not leave out
 # (`wz-session-core/policy-selection`); without them each such policy is its build default alone.
-# A stated limit sizes the session's arena, so the cooperative engine lays out at the open a session
-# no region the build lays out admits (`wz-capi-coop`'s `runtime-plan`).
+# A policy states no limit, so the cooperative engine opens every session by the regions the build
+# lays out when it is compiled, laid out under each value of the one policy a session's shape reads;
+# only a config that states a limit is laid out at its open (`config-limits`, `config-document`).
 config-policy = [
     "wz-capi-core?/config-policy",
-    "wz-capi-coop?/runtime-plan",
     "wz-session-core/policy-selection",
 ]
 # `tables-on-use`: the cooperative engine's sessions take their tables' memory at each table's
@@ -890,6 +892,24 @@ advanced-miss-self-retract = [
     "wz-capi-core?/advanced-miss-self-retract",
     "wz-capi-port/ext-listeners-reentrant",
 ]
+# `advanced-number-after-time`: an advanced publisher takes a sample's sequence number after its
+# time, so a sample refused its time takes no number and no subscriber reads a miss for it, which
+# zenoh-pico's publisher does not (it takes the number first,
+# `vendor/zenoh-pico/src/api/advanced_publisher.c` @ `_ze_advanced_publisher_sequencing_options`).
+# On in a build that names nothing, which has had it with `advanced`, and off in the zenoh-pico
+# preset, whose publisher then spends a number on a refused time. The door hands the order to the
+# one put body as data (`wz-ext-pubsub`'s `NumberOrder`), on either engine.
+advanced-number-after-time = ["wz-capi-core?/advanced-number-after-time"]
+# `advanced-periodic-at-declare`: an advanced subscriber given a period runs one periodic job from
+# its declaration, which asks every source it has met each period, a source met by a recovered
+# sample or a beacon included. zenoh-pico's runs one job for each sequenced source, started when a
+# live sample or its publisher's token first names it, or at the end of the history get
+# (`vendor/zenoh-pico/src/api/advanced_subscriber.c` @
+# `static z_result_t __unsafe_ze_advanced_subscriber_spawn_periodic_query(`), and a source met
+# otherwise is not asked. On in a build that names nothing, which has had it with `advanced`, and
+# off in the zenoh-pico preset. The door hands the choice to the one host as data
+# (`wz-ext-pubsub`'s `PeriodicJobs`), on either engine.
+advanced-periodic-at-declare = ["wz-capi-core?/advanced-periodic-at-declare"]
 # `scout-group-socket`: a scouting window's socket joined to the scouting group beside its ask
 # sockets, which zenoh-pico's scout does not open (it reads on a link per interface alone): it hears
 # a Hello sent to the group rather than to the asker, and asks itself when no interface could be
@@ -982,8 +1002,10 @@ concurrent-reads = ["multi-thread", "wz-capi-core?/concurrent-reads", "wz-capi-c
 # config is a set of numbered keys and reads no document, and the door links a JSON5 reader a
 # build that states its policies through `zext_config_policy` and `zext_config_profile` does
 # not need. The open resolves the document's statements as it resolves the doors', so it implies
-# `config-policy`.
-config-document = ["config-policy", "wz-capi-core?/config-document"]
+# `config-policy`. Its `zext/limits` member states the session's limits, which size its arena, so
+# the cooperative engine lays out at the open a session no region the build lays out admits
+# (`wz-capi-coop`'s `runtime-plan`).
+config-document = ["config-policy", "wz-capi-core?/config-document", "wz-capi-coop?/runtime-plan"]
 # `connectivity` (`Z_FEATURE_CONNECTIVITY`): the transport and link snapshots and the event
 # listeners of pico's connectivity plane. Upstream declares it only with the unstable API. Both
 # engines report their faces through the port, so it selects neither. Its doors are `core` and

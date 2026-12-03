@@ -645,7 +645,7 @@ mod tests {
                     #[cfg(feature = "pubsub-ts-stack")]
                     ts_stack: view.ts_stack().cloned(),
                 });
-                out.reply(b"answer");
+                let _ = out.send(crate::query_sink::AnswerParts::put(b"answer"));
             })
             .expect("no quota is stated on this table");
         (registry, log)

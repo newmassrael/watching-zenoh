@@ -30,8 +30,8 @@ use tokio::time::{interval, timeout, Duration};
 
 use wz_runtime_tokio::sample::SampleKind;
 use wz_runtime_tokio::session::{SubscribeOptions, TokioSession};
-use wz_session_core::sample::TimestampHint;
-use wz_session_core::sink::SampleView;
+use wz_session_core::sample::{EncodingHint, TimestampHint};
+use wz_session_core::sink::{SampleRef, SampleView};
 
 use crate::http::Response;
 use crate::{json, WRITE_TIMEOUT};
@@ -83,6 +83,23 @@ struct SseSample {
     timestamp: Option<TimestampHint>,
 }
 
+impl SseSample {
+    /// What an event is made of, copied out of `sample`.
+    fn of(sample: &SampleRef<'_>) -> Self {
+        let hint = sample.encoding.map(EncodingHint::of);
+        Self {
+            kind: sample.kind,
+            key: sample.keyexpr.to_string(),
+            payload: sample.payload.to_vec(),
+            encoding: json::mime_or_default(hint.as_ref()),
+            encoding_id: hint.as_ref().map(|e| (e.id(), e.schema.is_some())),
+            timestamp: sample
+                .timestamp
+                .and_then(|(time, zid)| TimestampHint::new(time, zid)),
+        }
+    }
+}
+
 /// Stream `declare_subscriber(keyexpr)` samples to `wr` as SSE events until the
 /// client disconnects. The subscriber is undeclared when this returns.
 pub async fn stream<W: AsyncWriteExt + Unpin>(session: &TokioSession, keyexpr: String, wr: &mut W) {
@@ -107,19 +124,7 @@ pub async fn stream<W: AsyncWriteExt + Unpin>(session: &TokioSession, keyexpr: S
         // Runs ON the drive loop, so it only copies: `SampleView` is a borrowed
         // view and wz has no owned Sample, which is why the projection is the
         // caller's rather than the seam's.
-        move |sample: &dyn SampleView| {
-            let encoding = json::mime_or_default(sample.encoding());
-            let encoding_id = sample.encoding().map(|e| (e.id(), e.schema.is_some()));
-            let timestamp = sample.timestamp().cloned();
-            SseSample {
-                kind: sample.kind(),
-                key: sample.keyexpr().to_string(),
-                payload: sample.payload().to_vec(),
-                encoding,
-                encoding_id,
-                timestamp,
-            }
-        },
+        |view: &dyn SampleView| SseSample::of(&SampleRef::of(view)),
     ) {
         Ok(pair) => pair,
         // R2423 (open-debt item 688) — same as the write path: the typed error
@@ -200,6 +205,46 @@ async fn write_all_timed<W: AsyncWriteExt + Unpin>(wr: &mut W, bytes: &[u8]) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An event is made of the sample's parts: the encoding and the timestamp it holds only where
+    /// they lie, with no hint built over them, are in it.
+    #[test]
+    fn an_event_is_made_of_the_samples_parts() {
+        let mut sample = SampleRef::new(
+            "demo/k",
+            b"v",
+            SampleKind::Put,
+            wz_session_core::reliability::Reliability::Reliable,
+        );
+        sample.encoding = Some(((4 << 1) | 1, Some(b"utf8")));
+        sample.timestamp = Some((0x42, &[1, 2][..]));
+
+        let event = SseSample::of(&sample);
+
+        assert_eq!(event.key, "demo/k");
+        assert_eq!(event.payload, b"v");
+        assert_eq!(event.encoding_id, Some((4, true)));
+        assert_eq!(
+            event.encoding,
+            json::mime_or_default(Some(&EncodingHint::of(((4 << 1) | 1, Some(b"utf8")))))
+        );
+        assert_eq!(event.timestamp, TimestampHint::new(0x42, &[1, 2]));
+    }
+
+    /// A sample with no encoding is an event of the default one.
+    #[test]
+    fn an_event_of_a_sample_without_an_encoding_has_the_default() {
+        let sample = SampleRef::new(
+            "demo/k",
+            b"",
+            SampleKind::Del,
+            wz_session_core::reliability::Reliability::Reliable,
+        );
+        let event = SseSample::of(&sample);
+        assert_eq!(event.encoding_id, None);
+        assert_eq!(event.encoding, json::mime_or_default(None));
+        assert_eq!(event.timestamp, None);
+    }
 
     #[test]
     fn format_event_shape() {

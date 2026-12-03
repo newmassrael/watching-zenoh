@@ -239,7 +239,7 @@ fn each_call_reaches_the_socket_it_was_made_for() {
     p.wait_readable(1);
     assert!(p.times_out() && p.can_set_receive_timeout());
     assert!(a.writes_now() && !p.writes_now());
-    assert!(!a.completes_into_buffer() && !a.names_input_wait());
+    assert!(!a.completes_into_buffer());
 
     assert_eq!(
         *journal.borrow(),

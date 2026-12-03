@@ -14626,7 +14626,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// without the key ids ([`KeyWire::Declared`](crate::shared_key_ids::KeyWire::Declared)), as
     /// the literal, or by an id of the dictionary. A peer that announced itself a router is told
     /// the declared form under `shared`.
+    ///
+    /// Out of line: every send that names a key on a link asks it, so a build with the key ids
+    /// holds the choice once rather than at each send path.
     #[cfg(feature = "shared-key-ids")]
+    #[inline(never)]
     pub fn key_wire_on_link<'k>(&self, keyexpr: &'k str) -> crate::shared_key_ids::KeyWire<'k> {
         let to_router = self.peer_whatami_wire() == Some(0);
         self.with_facts(|facts| {
@@ -14638,7 +14642,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// Keep the key form of each query of `event` that arrived by an id of the dictionary, so a
     /// reply on its key mirrors it (`try_send_response`): a Request the receive lends
     /// (`IterationEvent::InPlace`), read where its frame lies.
+    ///
+    /// Out of line, as `mirror_reply_key` is: each read that hands a Request on calls it.
     #[cfg(all(feature = "shared-key-ids", feature = "codec-request"))]
+    #[inline(never)]
     pub fn note_requests(&self, event: &crate::driver_loop::IterationEvent<'_, '_>) {
         let from_router = self.peer_whatami_wire() == Some(0);
         if let crate::driver_loop::IterationEvent::InPlace(record) = event {
@@ -14656,7 +14663,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// `response` with its key as the link's key ids say a reply names it: the request's id and
     /// rest with the mapping bit turned, when it answers a query kept by `note_requests`
     /// on the key that query named; unchanged otherwise.
+    ///
+    /// Out of line: each reply's send path calls it, so the mirror is held once.
     #[cfg(all(feature = "shared-key-ids", feature = "codec-response"))]
+    #[inline(never)]
     fn mirror_reply_key(&self, mut response: ResponseOwned) -> ResponseOwned {
         let (id, suffix) = crate::wireexpr_resolve::id_and_suffix(&response.keyexpr.body);
         let (0, Some(reply)) = (id, suffix) else {

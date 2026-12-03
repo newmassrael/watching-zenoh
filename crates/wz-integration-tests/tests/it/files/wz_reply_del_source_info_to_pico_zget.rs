@@ -40,7 +40,7 @@
 //!
 //! `z_sample_source_info` decodes identically for a Put or a Delete reply
 //! sample, so asserting only `with reply source_info eid: 71 sn: 17` would pass
-//! even if `reply_del_sourced` had a bug that staged a PUT body — it would NOT
+//! even if `AnswerParts::del_sourced` had a bug that staged a PUT body — it would NOT
 //! prove the DEL carrier. The STOCK z_get reply handler already prints the
 //! sample kind via `kind_to_str(z_sample_kind(sample))`
 //! (`>> Received DELETE (...)` vs `>> Received PUT (...)`, examples z_get.c:44);
@@ -64,7 +64,7 @@
 //! wz acceptor DECLARES a queryable whose handler replies WITH source_info, and
 //! the pico `z_get` CLIENT dials in and queries; the drive dispatches inbound
 //! queries via `dispatch_iteration_event` — except the handler emits a Del
-//! reply (`reply_del_sourced`, no payload / timestamp) and the witness asserts
+//! reply (`AnswerParts::del_sourced`, no payload / timestamp) and the witness asserts
 //! `>> Received DELETE` instead of the Put-form `>> Received PUT`.
 
 use std::process::{Command, Stdio};
@@ -184,14 +184,16 @@ async fn wz_reply_del_source_info_decoded_by_pico_z_get() {
     );
 
     // The Del reply carries a distinct source_info; a Del body has no payload,
-    // encoding, or timestamp (reply_del_sourced stamps source_info only).
+    // encoding, or timestamp (AnswerParts::del_sourced stamps source_info only).
     let reply_source_info = SourceInfo::new(&[0xDE, 0x1E], SRC_EID, SRC_SN);
     let _queryable = session
         .declare_queryable(
             QABL_KEYEXPR,
             QueryableOptions::default(),
             move |_query, responder| {
-                responder.reply_del_sourced(Some(&reply_source_info));
+                let _ = responder.send(wz_session_core::query_sink::AnswerParts::del_sourced(
+                    Some(&reply_source_info),
+                ));
             },
         )
         .expect("declare_queryable installs the source_info-stamping Del reply handler");

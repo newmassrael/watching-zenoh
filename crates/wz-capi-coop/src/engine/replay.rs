@@ -603,7 +603,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     }
 
     /// How many faces left the view for a refusal and hold their links still
-    /// (`CoopEngine::excluded_faces`).
+    /// (`CoopEngine::excluded_faces`, built where its one reader is).
     #[cfg(all(
         test,
         feature = "std",

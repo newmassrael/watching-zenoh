@@ -1234,8 +1234,8 @@ engine::sending_on_tests::a_droppable_put_is_judged_on_each_group_row_alone"
     # its moment (`form_precedence_tests::`) and the on-use tests over the plan laid out from the
     # config. Not measured on a build host yet.
     "wz-capi-coop|hook|runtime-plan,tables-on-use|"
-    # The same in a session that takes faces beside its dial role's (`listen`, which turns
-    # `runtime-plan` on), with the liveliness that owes a departed face's tokens: the registry's
+    # The same in a session that takes faces beside its dial role's (`listen`, whose tables are
+    # lent from the arena whatever lays its plan out), with the liveliness that owes a departed face's tokens: the registry's
     # faces added, removed and given back with their sets counted as each first comes, the tokens of
     # the faces that went owed as a relation that bounds the faces admitted, the plan that lays out
     # no row of the faces' sets, their index or the tokens owed, each face's read slot made at its

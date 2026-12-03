@@ -95,10 +95,44 @@ impl core::fmt::Display for OwnedAddressRefused {
 /// refuses. Refused when the configuration is read, so a document that names an address no zid
 /// can be built on is refused whole, whichever value `zid-derivation` takes.
 pub fn parse_owned_address(text: &str) -> Result<[u8; 4], OwnedAddressRefused> {
-    let address: core::net::Ipv4Addr = text.parse().map_err(|_| OwnedAddressRefused::NotIpv4)?;
-    let octets = address.octets();
+    let octets = dotted_ipv4(text).ok_or(OwnedAddressRefused::NotIpv4)?;
     admit_address(octets).map_err(OwnedAddressRefused::NamesNoNode)?;
     Ok(octets)
+}
+
+/// `text` as a dotted IPv4 address, read as `core::net::Ipv4Addr` reads one: four decimal
+/// octets joined by dots and nothing else, each of one to three digits, at most 255 and with no
+/// leading zero. Read here rather than through `Ipv4Addr`'s parser, whose reader of every
+/// address family a build that reads one address does not need.
+fn dotted_ipv4(text: &str) -> Option<[u8; 4]> {
+    let mut octets = [0u8; 4];
+    let mut rest = text.as_bytes();
+    for (at, octet) in octets.iter_mut().enumerate() {
+        if at > 0 {
+            let [b'.', tail @ ..] = rest else {
+                return None;
+            };
+            rest = tail;
+        }
+        let mut value: u8 = 0;
+        let mut digits = false;
+        while let [digit @ b'0'..=b'9', tail @ ..] = rest {
+            // A zero followed by a digit is a leading zero, which the address's reader refuses.
+            if digits && value == 0 {
+                return None;
+            }
+            value = value
+                .checked_mul(10)?
+                .checked_add(digit.checked_sub(b'0')?)?;
+            digits = true;
+            rest = tail;
+        }
+        if !digits {
+            return None;
+        }
+        *octet = value;
+    }
+    rest.is_empty().then_some(octets)
 }
 
 /// The sixteen bytes of the zid derived from `address`, the lowest TCP and UDP listener ports
@@ -216,6 +250,52 @@ impl ListenerFacts {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The address's own reader and `core::net::Ipv4Addr`'s agree on every text built of four
+    /// pieces among octets, leading zeros, numbers past 255 and what is no digit, and on texts of
+    /// too few or too many octets, empty ones and trailing bytes. Turned red by a leading zero, an
+    /// octet past 255 or a fifth octet read as an address.
+    #[test]
+    fn an_address_is_read_as_the_standard_reader_reads_it() {
+        let pieces = [
+            "", "0", "00", "01", "1", "9", "10", "99", "100", "199", "249", "255", "256", "300",
+            "999", "1000", "0255", "+1", "-1", "a", " 1", "1 ", "\u{661}",
+        ];
+        let standard = |text: &str| {
+            text.parse::<core::net::Ipv4Addr>()
+                .ok()
+                .map(|address| address.octets())
+        };
+        let mut read = 0usize;
+        for a in pieces {
+            for b in pieces {
+                for c in pieces {
+                    for d in pieces {
+                        let text = std::format!("{a}.{b}.{c}.{d}");
+                        assert_eq!(dotted_ipv4(&text), standard(&text), "{text:?}");
+                        read += usize::from(dotted_ipv4(&text).is_some());
+                    }
+                }
+            }
+        }
+        assert!(read > 0, "some of the texts are addresses");
+        for text in [
+            "",
+            ".",
+            "1.2.3",
+            "1.2.3.4.5",
+            "1..2.3",
+            ".1.2.3",
+            "1.2.3.4.",
+            "1.2.3.4 ",
+            "1.2.3.4\0",
+            "255.255.255.255",
+            "0.0.0.0",
+            "10.0.0.1",
+        ] {
+            assert_eq!(dotted_ipv4(text), standard(text), "{text:?}");
+        }
+    }
 
     /// The endpoints of a `listen` list: a wildcard listener counts its port and names no
     /// address, a group and a scheme other than `tcp` and `udp` say nothing, and the first

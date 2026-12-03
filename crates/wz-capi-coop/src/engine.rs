@@ -6419,13 +6419,28 @@ fn get_key_on_link<C: ClockSource + 'static, D: ?Sized + DynSink, U>(
     abi: (ExprId, Option<&str>),
     f: impl FnOnce(ExprId, Option<&str>) -> U,
 ) -> U {
-    match wz_capi_port::wire_on_link(actions.key_wire_on_link(keyexpr)) {
-        Some(made) if made.is_literal() => f(0, Some(keyexpr)),
-        Some(made) => {
-            let (mapping_id, suffix) = made.names_in(keyexpr);
-            f(mapping_id, suffix)
-        }
-        None => f(abi.0, abi.1),
+    let (mapping_id, suffix) = get_names_on_link(actions, keyexpr, abi);
+    f(mapping_id, suffix)
+}
+
+/// The id and the rest a get's key `keyexpr` goes by on the link of `actions`, `abi` for a link
+/// of the declared form. Out of line, as each key-wire choice is: the gets that name a key on a
+/// link call this one body, not each a copy of the choice.
+#[cfg(all(feature = "shared-key-ids", feature = "query"))]
+#[inline(never)]
+fn get_names_on_link<'k, C: ClockSource + 'static, D: ?Sized + DynSink>(
+    actions: &LinkActions<C, D>,
+    keyexpr: &'k str,
+    abi: (ExprId, Option<&'k str>),
+) -> (ExprId, Option<&'k str>) {
+    use wz_session_core::shared_key_ids::KeyWire;
+    // Read from the choice itself, not from the wire key `wz_capi_port::wire_on_link` makes of
+    // it, whose names borrow that key: the rest the choice gives is the tail of `keyexpr` the
+    // wire key would cut, and a rest of none is the entry naming the whole key.
+    match actions.key_wire_on_link(keyexpr) {
+        KeyWire::Declared => abi,
+        KeyWire::Literal | KeyWire::Shared { id: 0, .. } => (0, Some(keyexpr)),
+        KeyWire::Shared { id, suffix } => (id, suffix.filter(|rest| !rest.is_empty())),
     }
 }
 
@@ -6541,6 +6556,7 @@ fn lend_actions<C: ClockSource + 'static, D: ?Sized + DynSink, U: Send>(
 /// subscriber's Interest names its key by the ABI's form still, beside a get
 /// (`get_key_on_link`).
 #[cfg(all(feature = "shared-key-ids", feature = "liveliness"))]
+#[inline(never)]
 fn on_link<'w, C: ClockSource + 'static, D: ?Sized + DynSink>(
     actions: &LinkActions<C, D>,
     keyexpr: &str,
@@ -6555,6 +6571,7 @@ fn on_link<'w, C: ClockSource + 'static, D: ?Sized + DynSink>(
 /// `key` as the link of `actions` names it: the link's key-wire form decides, and the declared
 /// form keeps `key` as the session names it (`shared-key-ids`).
 #[cfg(feature = "shared-key-ids")]
+#[inline(never)]
 fn key_on_link<'k, C: ClockSource + 'static, D: ?Sized + DynSink>(
     actions: &LinkActions<C, D>,
     key: NamedKey<'k>,
@@ -6588,6 +6605,7 @@ fn on_link<'w, C: ClockSource + 'static, D: ?Sized + DynSink>(
 /// declaration; `None` for a link of the declared form, which names it as the Interest's row does
 /// (`shared-key-ids`).
 #[cfg(feature = "shared-key-ids")]
+#[inline(never)]
 fn interest_on_link<C: ClockSource + 'static, D: ?Sized + DynSink>(
     actions: &LinkActions<C, D>,
     keyexpr: &str,
@@ -12366,8 +12384,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         self.core.lock().0.replay_totals()
     }
 
-    /// How many faces left the view for a refusal and hold their links still: what the test of a
-    /// refusal at a link reads, which declares a queryable (`tests::entity_tables`).
+    /// How many faces left the view for a refusal and hold their links still. Its one reader is
+    /// the refusal test, which needs a queryable (`feature = "query"`).
     #[cfg(all(
         test,
         feature = "std",
@@ -18026,15 +18044,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> wz_capi_port::Tic
         let hold = ticker::JobHold;
         // A table of the build's `MAX_TICKERS` rows, reserved at the open: a start past them is
         // refused as a full table.
-        if core
+        let started = core
             .0
             .engine
             .tickers
-            .start(id, period_ms, tick, hold, now_ms)
-        {
-            Ok(id)
-        } else {
-            Err(Declined::TableFull)
+            .start(id, period_ms, tick, hold, now_ms);
+        // A refused job is let go of with no lock held, as a stopped one is: what it holds may
+        // take the session's lock as it goes.
+        drop(core);
+        match started {
+            Ok(()) => Ok(id),
+            Err(refused) => {
+                drop(refused);
+                Err(Declined::TableFull)
+            }
         }
     }
 
@@ -19630,8 +19653,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Drop for CoopDriv
 }
 
 /// What the builders of [`IpLinks`](wz_runtime_coop::ip_stack::IpLinks) turn links into: the links
-/// `with_tls` makes over a secure channel `S`, those `with_groups` makes joining groups by `J`,
-/// and those `waited_by_owner` makes, whose owner waits for their input. An ABI names with it the
+/// `with_tls` makes over a secure channel `S` and those `with_groups` makes joining groups by
+/// `J`. An ABI names with it the
 /// links it opens its sessions over, and so the engine's type, whatever its build adds to the
 /// host's.
 pub trait ComposedLinks {
@@ -19639,8 +19662,6 @@ pub trait ComposedLinks {
     type WithTls<S>;
     /// The links `with_groups` makes.
     type WithGroups<J>;
-    /// The links `waited_by_owner` makes.
-    type WaitedByOwner;
     /// The links `closed` makes, which their sessions read as the one type they are: what an ABI
     /// names where its build adds no links of its own beside these. Where the engine joins groups
     /// the set is closed over the group's driver too, as the one kind the engine adds
@@ -19653,22 +19674,13 @@ pub trait ComposedLinks {
     type ClosedOver<K>;
 }
 
-impl<U, D, L, G, N: wz_runtime_coop::link_cells::CountKind, W, F> ComposedLinks
-    for wz_runtime_coop::ip_stack::IpLinks<U, D, L, G, N, W, F>
+impl<U, D, L, G, N: wz_runtime_coop::link_cells::CountKind, F> ComposedLinks
+    for wz_runtime_coop::ip_stack::IpLinks<U, D, L, G, N, F>
 where
     G: wz_runtime_coop::group_transport::GroupJoiner,
 {
-    type WithTls<S> = wz_runtime_coop::ip_stack::IpLinks<U, D, S, G, N, W, F>;
-    type WithGroups<J> = wz_runtime_coop::ip_stack::IpLinks<U, D, L, J, N, W, F>;
-    type WaitedByOwner = wz_runtime_coop::ip_stack::IpLinks<
-        U,
-        D,
-        L,
-        G,
-        N,
-        wz_runtime_coop::session_drive::WaitedByOwner,
-        F,
-    >;
+    type WithTls<S> = wz_runtime_coop::ip_stack::IpLinks<U, D, S, G, N, F>;
+    type WithGroups<J> = wz_runtime_coop::ip_stack::IpLinks<U, D, L, J, N, F>;
     type Closed = <Self as ComposedLinks>::ClosedOver<wz_runtime_coop::ip_link::NoKinds>;
     #[cfg(not(feature = "group"))]
     type ClosedOver<K> = wz_runtime_coop::ip_stack::IpLinks<
@@ -19677,7 +19689,6 @@ where
         L,
         G,
         N,
-        W,
         wz_runtime_coop::ip_link::ClosedSet<wz_runtime_coop::ip_link::NoLink, K>,
     >;
     #[cfg(feature = "group")]
@@ -19687,7 +19698,6 @@ where
         L,
         G,
         N,
-        W,
         wz_runtime_coop::ip_link::ClosedSet<
             group::FaceDriver<<G as wz_runtime_coop::group_transport::GroupJoiner>::Transport>,
             K,

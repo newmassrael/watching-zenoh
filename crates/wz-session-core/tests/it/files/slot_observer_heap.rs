@@ -167,8 +167,14 @@ impl LivelinessGetPrune for Sent {
 /// A queryable that answers with two replies on the key it was asked, the payloads naming it.
 fn two_replies() -> BoxedQuerySink {
     BoxedQuerySink::new(|query: &dyn QueryView, out: &mut dyn ReplyOut| {
-        let _ = out.reply_keyed(query.keyexpr(), b"first");
-        let _ = out.reply_keyed(query.keyexpr(), b"second");
+        let _ = out.send(wz_session_core::query_sink::AnswerParts::keyed(
+            query.keyexpr(),
+            b"first",
+        ));
+        let _ = out.send(wz_session_core::query_sink::AnswerParts::keyed(
+            query.keyexpr(),
+            b"second",
+        ));
     })
 }
 

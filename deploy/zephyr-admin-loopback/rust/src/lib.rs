@@ -270,21 +270,6 @@ struct SteppingSocket {
 impl StreamSocket for SteppingSocket {
     type Error = ZephyrNetError;
 
-    type Link<
-        B: wz_runtime_coop::link_storage::RxStore + 'static,
-        X: wz_runtime_coop::link_storage::TxStore + 'static,
-        W: wz_runtime_coop::session_drive::InputWaiter,
-    >
-        = wz_runtime_coop::stream_link::StreamDriver<
-        Self,
-        B,
-        X,
-        wz_runtime_coop::stream_link::LengthPrefix,
-        W,
-    >
-    where
-        Self: 'static;
-
     fn ends(&self) -> wz_runtime_coop::stream_link::StreamEnds<'_> {
         self.inner.ends()
     }
@@ -1007,6 +992,6 @@ pub extern "C" fn wz_app_main() -> i32 {
 const _: fn() = || {
     let _ = stack_usage;
     let _ = Cell::new(0u8);
-    let _: Option<IpDriver<ZephyrUdpSocket, ZephyrTcpSocket>> = None;
+    let _: Option<IpDriver> = None;
     let _ = (Str(""), U64(0));
 };

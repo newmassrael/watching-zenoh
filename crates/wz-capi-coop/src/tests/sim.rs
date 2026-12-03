@@ -1366,9 +1366,6 @@ impl DatagramSocket for SimUdpSocket {
         *error == AddressHeld
     }
 
-    // Every socket of the world names the handle a wait finds it ready by.
-    const NAMES_INPUT_WAIT: bool = true;
-
     wz_runtime_coop::with_heap_link_seams! {
         type Waits = SimWaits;
 
@@ -1492,9 +1489,6 @@ pub(super) struct SimStream {
 impl StreamSocket for SimStream {
     type Error = StreamReset;
 
-    // Every stream of the world names the handle a wait finds it ready by.
-    const NAMES_INPUT_WAIT: bool = true;
-
     const WRITES_NOW: bool = true;
 
     fn ends(&self) -> StreamEnds<'_> {
@@ -1551,7 +1545,7 @@ impl Drop for SimStream {
 /// The engine's own IP links over the world's datagram sockets and streams, each held by its
 /// session's sink as the engine's form holds a link, waited on by their owner as the host's links
 /// the engine opens are (`Sim::open_ip`).
-pub(super) type SimIpLinks = <IpLinks<SimUdpSocket, SimTcpDial, NoDial, NoGroups, crate::LinkCount> as crate::ComposedLinks>::WaitedByOwner;
+pub(super) type SimIpLinks = IpLinks<SimUdpSocket, SimTcpDial, NoDial, NoGroups, crate::LinkCount>;
 
 /// The engine a test opens over `SimIpLinks`.
 pub(super) type IpEngine = CoopEngine<SimIpLinks, SetClock>;
@@ -3943,8 +3937,11 @@ fn a_stand_in_asks_a_query_and_hears_its_reply_and_final() {
                 complete: false,
                 allowed_origin: Locality::Remote,
                 sink: wz_capi_port::QueryableSink::shared(move |query, out, _| {
-                    out.reply_keyed(query.keyexpr(), b"one")
-                        .expect("a reply on the query's own key");
+                    out.send(wz_session_core::query_sink::AnswerParts::keyed(
+                        query.keyexpr(),
+                        b"one",
+                    ))
+                    .expect("a reply on the query's own key");
                 }),
             },
         )

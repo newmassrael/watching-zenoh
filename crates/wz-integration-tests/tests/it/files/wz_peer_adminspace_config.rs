@@ -145,7 +145,7 @@ fn wz_peer_admin_config_get_over_the_wire() {
     };
 
     // The reply is keyed to the config sub-key (the handler replies under
-    // config_key via reply_keyed_encoded, R311y45) and carries the typed
+    // config_key via AnswerParts::keyed_encoded, R311y45) and carries the typed
     // read-at-open WzConfig JSON read from A's LIVE shared instance.
     assert!(
         reply.contains(&format!("keyexpr='{config_key}'")),

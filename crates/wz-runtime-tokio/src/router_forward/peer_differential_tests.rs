@@ -868,7 +868,9 @@ impl NodeSession for RouterForwarder {
                 log.lock()
                     .unwrap()
                     .push(format!("asked {}", query.keyexpr()));
-                replies.reply(name.as_bytes());
+                let _ = replies.send(wz_session_core::query_sink::AnswerParts::put(
+                    name.as_bytes(),
+                ));
             }),
         );
     }

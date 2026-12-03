@@ -22,7 +22,11 @@ use core::ptr::NonNull;
 
 use wz_session_core::sample::{EncodingRef, SampleKind, SourceInfo, TimestampHint};
 #[cfg(feature = "advanced-recovery")]
-use wz_session_core::{reliability::Reliability, sample::QosLevel, sink::SampleView};
+use wz_session_core::{
+    reliability::Reliability,
+    sample::QosLevel,
+    sink::{SampleRef, SampleView},
+};
 
 use super::{Held, SampleBody};
 
@@ -721,7 +725,7 @@ impl<'a> RecordRing<'a> {
             if held == key {
                 return Some(at);
             }
-            if held > key {
+            if order.follows(key, held) {
                 return None;
             }
             next = self.next_at(at);
@@ -750,7 +754,7 @@ impl<'a> RecordRing<'a> {
             let Some(held) = next else {
                 break;
             };
-            if self.key_at(held, order) > key {
+            if order.follows(key, self.key_at(held, order)) {
                 break;
             }
             before = Some(held);
@@ -821,29 +825,28 @@ impl<'a> RecordRing<'a> {
     /// sample that finds no room after the dead records at the ring's tail.
     #[cfg(feature = "advanced-recovery")]
     pub(crate) fn place(&mut self, owner: u32, view: &dyn SampleView) -> Option<usize> {
+        let sample = SampleRef::of(view);
         let body = SampleBody {
-            keyexpr: view.keyexpr(),
-            payload: view.payload(),
-            kind: view.kind(),
-            encoding: view.encoding().map(EncodingRef::of).or_else(|| {
-                view.encoding_parts()
-                    .map(|(packed_id, schema)| EncodingRef { packed_id, schema })
-            }),
-            attachment: view
-                .attachment()
-                .or_else(|| view.attachment_shared().map(|bytes| &**bytes)),
+            keyexpr: sample.keyexpr,
+            payload: sample.payload,
+            kind: sample.kind,
+            encoding: sample
+                .encoding
+                .map(|(packed_id, schema)| EncodingRef { packed_id, schema }),
+            attachment: sample
+                .attachment
+                .or_else(|| sample.attachment_shared.map(|bytes| &**bytes)),
             #[cfg(feature = "transport-shm")]
             shared: None,
         };
-        let timestamp = view.timestamp().cloned().or_else(|| {
-            view.timestamp_parts()
-                .and_then(|(time, zid)| TimestampHint::new(time, zid))
-        });
+        let timestamp = sample
+            .timestamp
+            .and_then(|(time, zid)| TimestampHint::new(time, zid));
         let stamps = Stamps {
-            source_info: view.source_info(),
+            source_info: sample.source_info,
             timestamp: timestamp.as_ref(),
-            qos: view.qos(),
-            reliability: view.reliability(),
+            qos: sample.qos,
+            reliability: sample.reliability,
         };
         self.keep_at(owner, Room::Spare, body, &stamps)
     }
@@ -1020,6 +1023,32 @@ pub(crate) enum Order {
     Sn,
     #[cfg(feature = "advanced-history")]
     Time,
+}
+
+#[cfg(feature = "advanced-recovery")]
+impl Order {
+    /// Whether the key `later` comes after `earlier` read in this order: a sequence number on its
+    /// ring ([`sn_follows`]), so a chain held across `u32::MAX` keeps the order its source sent
+    /// it in; a time as a plain number.
+    fn follows(self, earlier: u64, later: u64) -> bool {
+        match self {
+            // The two keys were read off a record's `u32` (`RecordRing::key_at`).
+            Self::Sn => sn_follows(earlier as u32, later as u32),
+            #[cfg(feature = "advanced-history")]
+            Self::Time => later > earlier,
+        }
+    }
+}
+
+/// Whether a source's sequence number `later` comes after `earlier`: ahead of it by at most half
+/// the ring of a `u32`, as zenoh orders a source's numbers (`zenoh-ext/src/utils.rs` @
+/// `sub if sub <= SourceSn::MAX / 2 => cmp::Ordering::Greater,`) and zenoh-pico compares them
+/// (`vendor/zenoh-pico/src/api/advanced_subscriber.c` @
+/// `int64_t diff = _z_seqnumber_diff(*source_sn, next_sn);`): a source's count goes on past
+/// `u32::MAX`, and a number 2^31 or more ahead reads as behind.
+#[cfg(feature = "advanced-subscriber")]
+pub(crate) const fn sn_follows(earlier: u32, later: u32) -> bool {
+    wz_session_core::sn::wire::precedes(u32::MAX as u64, earlier as u64, later as u64)
 }
 
 /// The records one source holds back, in key order: its first record and how many it holds,
