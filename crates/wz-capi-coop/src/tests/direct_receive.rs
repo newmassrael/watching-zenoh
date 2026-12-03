@@ -85,12 +85,12 @@ fn a_reply_is_handed_to_its_get_by_the_read_with_the_session_free() {
     });
 }
 
-/// A get its Final ends is handed out by the delivery of the read that read the Final: what it
-/// held back, then its end, with no read after it. The get keeps the latest reply of each key, so
-/// its reply is held to its end and reaches the callback only as the end is handed out. The
-/// CONTROL is each read before the Final: the leg is open and handed nothing. Turned red by a
-/// Final whose dispatch leaves the engine's word of ended gets unset (`note_ended_gets` after
-/// `dispatch_reply` in `direct`), which leaves the end to a later read's sweep.
+/// A get its Final ends is handed out by the read that read the Final: what it held back, then its
+/// end, with no read after it. The get keeps the latest reply of each key, so its reply is held to
+/// its end and reaches the callback only as the end is handed out. The CONTROL is each read before
+/// the Final: the leg is open and handed nothing. Turned red by a Final whose arm does not hand out
+/// the get its hold ended (`end_gets` after `dispatch_reply` in `direct`'s `on_record`), which
+/// leaves the end to a later read's sweep.
 #[cfg(all(feature = "query", not(wz_round)))]
 #[test]
 fn a_get_its_final_ends_is_handed_out_by_the_read_that_read_the_final() {

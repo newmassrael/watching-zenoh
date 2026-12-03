@@ -731,11 +731,14 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSink<'a
         let Some(mut held) = self.engine.live() else {
             return;
         };
-        self.engine
+        let ended = self
+            .engine
             .dispatch_records(&mut held, &self.records, event);
-        // What the event owes the program is handed out with the session free: the hand-out takes
-        // the session's lock again, a face's change among what it takes.
+        // What the event owes the program is handed out with the session free: the gets it ended
+        // by the event's own hand, and what the delivery hands out under the lock it takes again,
+        // a face's change among it.
         drop(held);
+        self.engine.end_gets(ended);
         self.engine.deliver();
     }
 
@@ -818,11 +821,14 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSink<'a
             }
             // Read by the pending gets alone. The leg it ends is the session's own ask and stages
             // nothing for the face's peer, so it owes no drain (`Dispatch::settle`); the get it
-            // ends is noted in this hold and handed out by the read's delivery.
+            // ends is read off this hold and handed out here once the hold is let go of, before
+            // the records that follow it.
             #[cfg(feature = "query")]
             RecordKind::ResponseFinal => {
                 held.0.hand().dispatch_reply(face, record);
-                self.engine.note_ended_gets(&held.0.session);
+                let ended = self.engine.ended_gets(&held.0.session);
+                drop(held);
+                self.engine.end_gets(ended);
                 false
             }
             #[cfg(feature = "liveliness")]
@@ -840,15 +846,21 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSink<'a
                         .notes
                         .answer_keyexprs(record, super::tables(&held.0.session.app));
                 }
-                self.engine
+                let ended = self
+                    .engine
                     .dispatch_record(&mut held, &self.records, record);
+                drop(held);
+                self.engine.end_gets(ended);
                 true
             }
             // A kind the build reads into no plane of its own: the planes its kind names, and
             // what that staged sent after it.
             _ => {
-                self.engine
+                let ended = self
+                    .engine
                     .dispatch_record(&mut held, &self.records, record);
+                drop(held);
+                self.engine.end_gets(ended);
                 true
             }
         }
@@ -3974,6 +3986,9 @@ struct LinkTurn {
     /// (`CoopEngine::hand_lost_tokens`).
     #[cfg(feature = "liveliness")]
     retracts: bool,
+    /// Whether the look ended a get, by its deadline or with a link it lost, which the look hands
+    /// out once its lock is let go of (`CoopEngine::end_gets`).
+    gets_ended: bool,
     /// The look's reading of the session's clock, in microseconds.
     now_us: u64,
     /// The same instant on the epoch the link's session measures on.
@@ -4006,6 +4021,8 @@ struct SessionServed {
     /// (`CoopEngine::hand_lost_tokens`).
     #[cfg(feature = "liveliness")]
     retracts: bool,
+    /// Whether the bookkeeping ended a get past its deadline (`CoopEngine::end_gets`).
+    gets_ended: bool,
 }
 
 impl LinkTurn {
@@ -4014,6 +4031,7 @@ impl LinkTurn {
     const UNSET: Self = Self {
         #[cfg(feature = "liveliness")]
         retracts: false,
+        gets_ended: false,
         now_us: 0,
         now_ms: 0,
         #[cfg(not(any(feature = "listen", feature = "group")))]
@@ -4094,12 +4112,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> FaceIo<CoopSessio
         if let Some(id) = self.face.face_id(state) {
             // Read off the read's own handle on the link's actions, which the slot lets go of
             // below: the face holds no wire to read it from.
+            // A get whose last leg the face held ended with it: the look that lost the link
+            // reads it as its hold ends and hands it out after (`LinkTurn::gets_ended`).
             self.half
                 .lose_face_link(state, at, id, end_cause_of(self.slot));
-            // A get whose last leg the face held ended with it: the delivery after the read hands
-            // it out.
-            #[cfg(feature = "query")]
-            self.engine.note_ended_gets(state);
         }
         self.debt
             .owe(self.face.drop_recorded_link(state, self.slot));
@@ -4319,10 +4335,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // end; what that leaves to carry out (a port to ask, a job) is the first read's. A count the
         // open left moved would bound that read's wait at nothing (`Self::link_wait`).
         #[cfg(any(feature = "listen", feature = "group"))]
-        if let Some(mut held) = self.live() {
-            let core = &mut held.0;
-            let now_us = core.now_us();
-            let _ = self.serve_session(core, now_us);
+        {
+            let served = self.live().map(|mut held| {
+                let core = &mut held.0;
+                let now_us = core.now_us();
+                self.serve_session(core, now_us)
+            });
+            // A get the open's bookkeeping ended is handed out by the open that ended it.
+            if let Some(served) = served {
+                self.end_gets(served.gets_ended);
+            }
         }
         Ok(())
     }
@@ -4723,6 +4745,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         if served.retracts {
             self.hand_lost_tokens();
         }
+        self.end_gets(served.gets_ended);
         if let Some(started_ms) = served.jobs_due_ms {
             self.run_due_tickers(started_ms);
         }
@@ -5569,6 +5592,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         if served.retracts {
             self.hand_lost_tokens();
         }
+        self.end_gets(served.gets_ended);
         #[cfg(feature = "listen")]
         if served.accepts {
             self.accept_links();
@@ -5620,10 +5644,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             core.engine.services.set(core.engine.services.get() + 1);
             #[cfg(all(test, feature = "threads"))]
             self.takes.served_at_us.store(now_us, Ordering::Relaxed);
+            // A get the sweep timed out is handed out once the lock is let go of (`SessionServed`).
             core.sweep_gets(now_us);
-            // A get the sweep timed out is handed out by the delivery after the read.
-            #[cfg(feature = "query")]
-            self.note_ended_gets(&core.session);
             // What the peers declared moved only where a face's tables were written since the
             // listeners were last read.
             let written = core.session.matching.written();
@@ -5640,6 +5662,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             accepts: core.engine.transport.links.ports_to_ask(),
             #[cfg(feature = "liveliness")]
             retracts: core.session.faces.retracting(),
+            gets_ended: self.ended_gets(&core.session),
         }
     }
 
@@ -6777,6 +6800,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         if turn.retracts {
             self.hand_lost_tokens();
         }
+        // The gets the look ended, a session it ended included: told by the look that ended them.
+        self.end_gets(turn.gets_ended);
         if turn.end.is_some() {
             return;
         }
@@ -7165,10 +7190,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             {
                 #[cfg(test)]
                 core.engine.services.set(core.engine.services.get() + 1);
+                // A get the sweep timed out is read as the look's hold ends (`LinkTurn`).
                 core.sweep_gets(now_us);
-                // A get the sweep timed out is handed out by the delivery after the read.
-                #[cfg(feature = "query")]
-                self.note_ended_gets(&core.session);
             }
             let moved = if moves_link {
                 #[cfg(test)]
@@ -7236,6 +7259,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         *turn = LinkTurn {
             #[cfg(feature = "liveliness")]
             retracts: core.session.faces.retracting(),
+            gets_ended: self.ended_gets(&core.session),
             now_us,
             now_ms,
             #[cfg(not(any(feature = "listen", feature = "group")))]
@@ -7401,28 +7425,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         record: &InPlaceRecord<'_, '_>,
         news: Option<&wz_session_core::declare::liveliness_subscriber::TokenNews>,
     ) {
-        self.dispatch_record(&mut held, records, record);
+        let ended = self.dispatch_record(&mut held, records, record);
         drop(held);
+        self.end_gets(ended);
         if let Some(news) = news {
             self.hand_peer_token(news, false);
         }
     }
 
     /// Dispatch `event`, an event of the face `records` reads that is no record, under the hold
-    /// `held`, and note in that same hold a get whose last leg a Final of it ended
-    /// (`Self::note_ended_gets`). The delivery after the event hands the get out, not a later
-    /// look at the face, which a face that brings nothing more may not make before the get's
-    /// deadline.
+    /// `held`: whether that same hold ended a get, a Final of it ending the get's last leg
+    /// (`Self::ended_gets`), which the caller hands out once it lets the hold go
+    /// (`Self::end_gets`), not a later look at the face, which a face that brings nothing more
+    /// may not make before the get's deadline.
     #[inline(always)]
     fn dispatch_records<X: RecordActions>(
         &self,
         held: &mut LiveCore<'_, L, C>,
         records: &RecordsLent<'_, X>,
         event: IterationEvent<'_, '_>,
-    ) {
+    ) -> bool {
         records.dispatch(&mut held.0.hand(), event);
-        #[cfg(feature = "query")]
-        self.note_ended_gets(&held.0.session);
+        self.ended_gets(&held.0.session)
     }
 
     /// [`Self::dispatch_records`] for one record of the face `records` reads, lent where its
@@ -7433,10 +7457,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         held: &mut LiveCore<'_, L, C>,
         records: &RecordsLent<'_, X>,
         record: &InPlaceRecord<'_, '_>,
-    ) {
+    ) -> bool {
         records.dispatch_record(&mut held.0.hand(), record);
-        #[cfg(feature = "query")]
-        self.note_ended_gets(&held.0.session);
+        self.ended_gets(&held.0.session)
     }
 
     /// What a look at the life of `face` reads at `now_us` (`DirectFace::next_input`); where a

@@ -1973,9 +1973,10 @@ pub struct CoopEngine<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> 
     #[cfg(feature = "queryable")]
     plane: PlacedRef<QueryPlane>,
     /// Whether a get its answer or its deadline ended may be still to hand out, written under the
-    /// session's lock where the tables said so (`SessionTables::owes_ended_get`): a delivery that
-    /// reads it clear takes no lock to look for one.
-    #[cfg(feature = "query")]
+    /// session's lock where the tables said so (`SessionTables::owes_ended_get`): a delivery of
+    /// the round that reads it clear takes no lock to look for one. Without the round the hold that
+    /// ended a get hands it out itself (`Self::end_gets`), and no word is kept.
+    #[cfg(all(feature = "query", wz_round))]
     gets_ended: AtomicBool,
     /// How often the application changed what the faces' kept Interests reconcile with (a
     /// subscriber declared or undeclared), moved under the session's lock and read without it: a
@@ -11841,7 +11842,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             addr_of_mut!((*at).matching_owed).write(AtomicBool::new(false));
             #[cfg(feature = "queryable")]
             addr_of_mut!((*at).plane).write(plane);
-            #[cfg(feature = "query")]
+            #[cfg(all(feature = "query", wz_round))]
             addr_of_mut!((*at).gets_ended).write(AtomicBool::new(false));
             #[cfg(all(wz_interest_future, not(wz_round)))]
             addr_of_mut!((*at).settle_owed).write(core::sync::atomic::AtomicU32::new(0));
@@ -11947,7 +11948,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 matching_owed: _,
                 #[cfg(feature = "queryable")]
                     plane: _,
-                #[cfg(feature = "query")]
+                #[cfg(all(feature = "query", wz_round))]
                     gets_ended: _,
                 #[cfg(all(wz_interest_future, not(wz_round)))]
                     settle_owed: _,
@@ -13143,7 +13144,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
 
     /// Whether a delivery has anything to hand out, read off the word each plane that queues for
     /// it sets under the session's lock before the queuer's own delivery: a listener's verdict, a
-    /// change of the faces, a declaration watch's event, a get that ended. A read whose records
+    /// change of the faces, a declaration watch's event. A read whose records
     /// were handed in its walk (a Push to its subscribers) sets none, and enters no delivery: the
     /// entry reads the thread's word and takes the owner's place, which a read paid for nothing
     /// at each message. A word set by another thread after this read is handed out by that
@@ -13163,10 +13164,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         ))]
         {
             owes |= self.decl_watches.owes();
-        }
-        #[cfg(feature = "query")]
-        {
-            owes |= self.gets_ended.load(Ordering::Acquire);
         }
         owes
     }
@@ -13252,7 +13249,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // dropped here, with no lock held, which is how the C program learns it (the reply
         // closure's `drop(context)`). A round another delivery still hands out may hold a reply
         // of one of them: that delivery tells the ends once it is through.
-        #[cfg(feature = "query")]
+        #[cfg(all(feature = "query", wz_round))]
         if self.round_owes_no_reply() && self.gets_ended.swap(false, Ordering::AcqRel) {
             handed |= self.hand_out_ended_gets();
         }
@@ -13305,7 +13302,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let mut handed = false;
         // One walk of the ended gets, carried across the holds of the session: each is read once,
         // whatever its retirement answers, so the walk ends. A get ended behind the cursor meanwhile
-        // marks the engine again, and the next delivery finds it.
+        // is handed out by the hold that ended it (`Self::end_gets`), or, where the round is kept,
+        // marks the engine again for the next delivery.
         let mut cursor = 0;
         let mut current = None;
         // The room each reply a get held back is copied into, its parts and not its row's room, to
@@ -13360,14 +13358,68 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         handed
     }
 
-    /// Say that a get its answer or its deadline ended may be still to hand out, read off
-    /// `core`'s tables under the session's lock: after a step, and after each hold that ends a
-    /// leg of a get.
+    /// Whether a get its answer or its deadline ended is still to be handed out, read off
+    /// `session`'s tables under the session's lock by a hold that may have ended one: after a
+    /// step, and after each hold that ends a leg of a get. The hold's caller carries it past the
+    /// lock and hands the ends out itself (`Self::end_gets`); in the form that keeps the round,
+    /// the round's delivery hands them out, told by the engine's word.
     #[cfg(feature = "query")]
-    fn note_ended_gets(&self, session: &SessionState<FaceRec<C, L>>) {
-        if tables(&session.app).owes_ended_get() {
+    fn ended_gets(&self, session: &SessionState<FaceRec<C, L>>) -> bool {
+        let ended = tables(&session.app).owes_ended_get();
+        #[cfg(wz_round)]
+        if ended {
             self.gets_ended.store(true, Ordering::Release);
         }
+        ended
+    }
+
+    /// [`Self::ended_gets`] kept in `ended`, the mark an operation of several holds carries to
+    /// the end of its last, where it hands the ends out (`Self::end_gets`).
+    #[cfg(feature = "query")]
+    fn note_ended_gets(
+        &self,
+        session: &SessionState<FaceRec<C, L>>,
+        ended: &core::cell::Cell<bool>,
+    ) {
+        if self.ended_gets(session) {
+            ended.set(true);
+        }
+    }
+
+    /// See the build with gets: one without ends none.
+    #[cfg(not(feature = "query"))]
+    #[inline(always)]
+    fn ended_gets(&self, _session: &SessionState<FaceRec<C, L>>) -> bool {
+        false
+    }
+
+    /// Hand out the gets a hold of this thread ended (`ended`, read under that hold by
+    /// [`Self::ended_gets`]), its lock let go of: the producer of a get's end, a Final read, a
+    /// deadline swept, a link lost or a leg the issue could not send, makes the get's calls itself,
+    /// as zenoh-pico's Final hands a get what it held and drops it where the Final is read
+    /// (`vendor/zenoh-pico/src/session/query.c` @
+    /// `bool do_finalize = (pen_qry->_remaining_finals == 0);`). No list of ended gets is kept
+    /// between the two: the tables mark each get's row, and the walk finds the rows so marked.
+    #[cfg(all(feature = "query", not(wz_round)))]
+    #[inline(always)]
+    fn end_gets(&self, ended: bool) {
+        if ended {
+            self.hand_ended_gets();
+        }
+    }
+
+    /// See the build that keeps no round: the round's delivery hands the ends out.
+    #[cfg(any(not(feature = "query"), wz_round))]
+    #[inline(always)]
+    fn end_gets(&self, _ended: bool) {}
+
+    /// [`Self::hand_out_ended_gets`] as a delivery of this thread's, so a callback it calls reads
+    /// nothing and finds its own call. Out of line: every producer of a get's end calls this one
+    /// body.
+    #[cfg(all(feature = "query", not(wz_round)))]
+    #[inline(never)]
+    fn hand_ended_gets(&self) {
+        self.deliveries.within(|_| self.hand_out_ended_gets());
     }
 
     /// One pass over what the session queued for the program's callbacks, under the delivery
@@ -15978,12 +16030,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             }
         };
         let mut asker = None;
-        let issued = self.ask_legs(ask.keyexpr, ask.wire, asked_for, fan, callback, &mut asker);
+        // Whether a hold of the issue ended a get, the asked one where no leg went out among them.
+        let ended = core::cell::Cell::new(false);
+        let issued = self.ask_legs(
+            ask.keyexpr,
+            ask.wire,
+            asked_for,
+            fan,
+            callback,
+            &mut asker,
+            &ended,
+        );
         if asker.is_some() {
             if let Some(mut core) = self.live() {
-                self.end_asker_in(&mut core.0, &mut asker);
+                self.end_asker_in(&mut core.0, &mut asker, &ended);
             }
         }
+        // What the issue ended it hands out itself, with no lock held.
+        self.end_gets(ended.get());
+        #[cfg(wz_round)]
         if self.gets_ended.load(Ordering::Acquire) {
             self.deliver();
         }
@@ -16002,6 +16067,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         fan: Option<&CancellableFan>,
         callback: ReplyCallback,
         get: &mut Option<PendingGetHandle>,
+        ended: &core::cell::Cell<bool>,
     ) -> Result<usize, Declined> {
         // One leg for each face whose link is up, when the destination admits a peer, and for a
         // query one to the session's own queryables, when it admits the session and the build has
@@ -16250,13 +16316,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     // delivery after the issue hands out.
                     took => {
                         forget_unsent_leg(core.hand(), get, at);
-                        self.note_ended_gets(&core.session);
+                        self.note_ended_gets(&core.session, ended);
                         unsent = Some(unsent_refusal(took.and_then(|_| send.refused.get())));
                     }
                 }
             }
             if links_last {
-                self.end_asker_in(core, &mut *ask.get);
+                self.end_asker_in(core, &mut *ask.get, ended);
             }
         });
         if refused {
@@ -16287,7 +16353,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 forget_unsent_leg(core.hand(), get, at);
             }
             unsent = Some(unsent_refusal(send.refused.get()));
-            self.note_ended_gets(&core.session);
+            self.note_ended_gets(&core.session, ended);
         }
         // A fan cancelled while the legs are issued stops the issuing.
         if self.cut_short(fan, *ask.get) {
@@ -16324,7 +16390,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 // The groups' legs are the get's last: the asker's own leg ends in the hold that
                 // finds no group left.
                 if ends_in_hold {
-                    self.end_asker_in(core, &mut *ask.get);
+                    self.end_asker_in(core, &mut *ask.get, ended);
                 }
                 break;
             };
@@ -16495,7 +16561,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 let Some(mut guard) = self.live() else {
                     return issued_so_far(issued);
                 };
-                self.end_asker_in(&mut guard.0, &mut *ask.get);
+                self.end_asker_in(&mut guard.0, &mut *ask.get, ended);
             }
         }
         // And the session's own queryables, which a query alone asks, their leg held under the first
@@ -16509,7 +16575,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             let core = &mut guard.0;
             let rid = own.rid();
             let asked = registry::own_get_of(tables(&core.session.app), rid)
-                .map(|_| self.ask_own_queryables(core, own, keyexpr, opts));
+                .map(|_| self.ask_own_queryables(core, own, keyexpr, opts, ended));
             drop(guard);
             if let Some(asked) = asked {
                 issued = issued.saturating_add(1);
@@ -16532,12 +16598,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     #[cfg(all(feature = "query", wz_round))]
     fn round_owes_no_reply(&self) -> bool {
         self.samples.is_idle()
-    }
-
-    /// See the build that keeps a round: one that keeps none holds no reply in one.
-    #[cfg(all(feature = "query", not(wz_round)))]
-    fn round_owes_no_reply(&self) -> bool {
-        true
     }
 
     /// Hold one leg of a get pending under `entry`: the get's row begun at its first leg (its gate,
@@ -16649,10 +16709,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// issue, or in that of a last leg that was not held, so the issue takes no hold of its own to
     /// end it; a last leg that was held took the asker's own leg, and `get` names none.
     #[cfg(feature = "query")]
-    fn end_asker_in(&self, core: &mut Core<L, C>, get: &mut Option<PendingGetHandle>) {
+    fn end_asker_in(
+        &self,
+        core: &mut Core<L, C>,
+        get: &mut Option<PendingGetHandle>,
+        ended: &core::cell::Cell<bool>,
+    ) {
         if let Some(get) = get.take() {
             let _ = tables_mut(&mut core.session.app).end_leg(get);
-            self.note_ended_gets(&core.session);
+            self.note_ended_gets(&core.session, ended);
         }
     }
 
@@ -16791,12 +16856,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             let Some(mut core) = self.live() else {
                 return;
             };
-            if due().1.is_some() {
+            // The Final may have ended its get, which this release hands out once the lock is
+            // let go of.
+            let ended = due().1.is_some() && {
                 core.0.hand().end_local_leg(rid);
-                // The Final may have ended its get: the delivery below hands it out.
-                self.note_ended_gets(&core.0.session);
-            }
+                self.ended_gets(&core.0.session)
+            };
             drop(core);
+            self.end_gets(ended);
             self.deliver();
             return;
         }
@@ -17137,7 +17204,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // A Final the step read, a face it lost or a deadline its bookkeeping passed may have
         // ended a get, handed out by the delivery after the step.
         #[cfg(feature = "query")]
-        self.note_ended_gets(&core.0.session);
+        self.ended_gets(&core.0.session);
         self.input_held.store(
             stepped != Stepped::Closed && core.0.holds_input(),
             Ordering::Relaxed,
@@ -17255,6 +17322,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         own: query::OwnFinalHold<'_>,
         keyexpr: &str,
         opts: &QueryOptionsOf<'_>,
+        ended: &core::cell::Cell<bool>,
     ) -> query::Asked {
         let rid = own.rid();
         let qos = opts.qos.unwrap_or(QosLevel::DEFAULT);
@@ -17286,7 +17354,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // delivery after the issue hands out.
         if own.release().is_some() {
             hand.end_local_leg(rid);
-            self.note_ended_gets(&core.session);
+            self.note_ended_gets(&core.session, ended);
         }
         self.plane.take_asked()
     }

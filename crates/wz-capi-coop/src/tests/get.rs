@@ -480,6 +480,61 @@ fn a_get_nobody_answers_ends_at_its_deadline() {
     });
 }
 
+/// A get's end at its deadline is called by the read whose look swept the deadline, once that look
+/// let the session's lock go: the timeout reply finds the session free, and no delivery was
+/// entered to hand it out. The CONTROL is the get halfway, open and handed nothing. Turned red by a
+/// sweep that leaves the end to a delivery after the read (an owed word read by a hand-out pass,
+/// which the deliveries entered count), or that calls the end under the session's lock.
+#[cfg(not(wz_round))]
+#[test]
+fn a_get_end_is_called_by_its_timer_with_no_lock() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (_router, engine) = opened(&sim, sim.config(), Command::Silence);
+        let mut opts = remote_get();
+        opts.timeout_ms = 300;
+        let asked = sim.clock().now_us();
+        // What each call of the get saw from inside it: whether the session was free, and how
+        // many deliveries had been entered by then.
+        let seen: Arc<Mutex<Vec<(bool, usize)>>> = Arc::default();
+        let inside: Inside = {
+            let seen = seen.clone();
+            let session = EngineHold::downgrade(&engine);
+            Arc::new(move || {
+                if let Some(engine) = session.upgrade() {
+                    let entered = engine.takes.deliveries_entered.load(Ordering::SeqCst);
+                    seen.lock()
+                        .unwrap()
+                        .push((engine.session_is_free(), entered));
+                }
+            })
+        };
+        let (issued, leg) = ask_running(&engine, "demo/g/timer", &opts, None, None, Some(inside));
+        assert_eq!(issued, Ok(1));
+        sim.steps_with_time(&engine, 10, "half the deadline", || {
+            since(&sim, asked) >= 150_000
+        });
+        assert!(
+            !ended(&leg) && seen.lock().unwrap().is_empty(),
+            "CONTROL: open and handed nothing before its deadline"
+        );
+        let entered = engine.takes.deliveries_entered.load(Ordering::SeqCst);
+        sim.steps_with_time(&engine, 10, "the deadline", || ended(&leg));
+        let seen = seen.lock().unwrap().clone();
+        assert_eq!(seen.len(), 1, "one call, the timeout: {seen:?}");
+        let (free, entered_then) = seen[0];
+        assert!(
+            free,
+            "the timeout is called with the session's lock let go of"
+        );
+        assert_eq!(
+            entered_then, entered,
+            "no delivery was entered to hand the timeout out: the read that swept it called it"
+        );
+        assert_eq!(leg.lock().unwrap().replies[0].0, ReplyKind::Err);
+    });
+}
+
 /// A get told of its deadline silently, as zenoh-pico's get is, ends at its deadline with the drop
 /// of its callback alone: no reply, the timeout's included. The CONTROL is the leg halfway, still
 /// open, and the query, which went out; the get told by reply is
