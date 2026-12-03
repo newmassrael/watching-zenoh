@@ -26,6 +26,7 @@ use wz_session_core::sample::{timestamp_strictly_newer, TimestampHint};
 use wz_session_core::sample::{EntityGlobalId, Sample, TimestampZid};
 use wz_session_core::sink::SampleView;
 
+use crate::advanced_cache::ring::sn_follows;
 #[cfg(feature = "advanced-recovery")]
 use crate::advanced_cache::ring::{Chain, Order, RecordRing};
 use crate::prelude::*;
@@ -41,6 +42,12 @@ pub use sources::SourceTag;
 #[cfg(feature = "advanced-recovery")]
 use sources::Met;
 use sources::Sources;
+
+/// How many numbers of a source lie between `last` and `sn`, which comes after it
+/// ([`sn_follows`]): the size of the hole between them, counted across `u32::MAX`.
+fn sn_gap(last: u32, sn: u32) -> u32 {
+    sn.wrapping_sub(last).wrapping_sub(1)
+}
 
 /// What the state's lock panics with when a panic of its holder poisoned it.
 pub(crate) const STATE_POISONED: &str = "advanced subscriber state mutex poisoned";
@@ -2063,15 +2070,15 @@ impl State {
             }
             // Forward gap (no retransmission): report the miss, deliver,
             // advance past it (zenoh advanced_subscriber.rs:521-535).
-            Some(last) if sn > last => {
+            Some(last) if sn_follows(last, sn) => {
                 out.report().fire(Miss {
                     source,
-                    nb: sn - last - 1,
+                    nb: sn_gap(last, sn),
                 });
                 out.deliver(sample);
                 state.last_delivered = Some(sn);
             }
-            // `sn <= last`: duplicate / out-of-order-late — drop.
+            // At or before the last delivered on the ring: duplicate / out-of-order-late — drop.
             Some(_) => {}
         }
     }
@@ -2202,7 +2209,7 @@ impl State {
                 deliver_and_flush(state, sn, sample, &mut out)
             }
             // Forward gap.
-            Some(last) if sn > last => {
+            Some(last) if sn_follows(last, sn) => {
                 if retransmission {
                     // BUFFER; the recovery GET (below) back-fills the hole.
                     // R2503 — the SAME ceiling as the history arm above. The
@@ -2232,13 +2239,13 @@ impl State {
                     // No retransmission: report the miss, deliver, advance.
                     out.report().fire(Miss {
                         source,
-                        nb: sn - last - 1,
+                        nb: sn_gap(last, sn),
                     });
                     out.deliver(sample);
                     state.last_delivered = Some(sn);
                 }
             }
-            // `sn <= last`: duplicate / out-of-order-late — drop.
+            // At or before the last delivered on the ring: duplicate / out-of-order-late — drop.
             Some(_) => {}
         }
 
@@ -2596,7 +2603,7 @@ impl State {
         }
         let caught_up = state
             .last_delivered
-            .map(|last| hb_sn <= last)
+            .map(|last| !sn_follows(last, hb_sn))
             .unwrap_or(false);
         if !caught_up && state.pending_queries == 0 {
             state.pending_queries += 1;
@@ -2831,9 +2838,9 @@ fn admit_in_order(
     match *last_delivered {
         None => {}
         Some(last) if sn == last.wrapping_add(1) => {}
-        Some(last) if sn > last => miss_handlers.fire(Miss {
+        Some(last) if sn_follows(last, sn) => miss_handlers.fire(Miss {
             source,
-            nb: sn - last - 1,
+            nb: sn_gap(last, sn),
         }),
         Some(_) => return false,
     }

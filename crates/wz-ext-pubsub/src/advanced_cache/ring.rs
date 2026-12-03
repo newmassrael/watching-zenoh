@@ -721,7 +721,7 @@ impl<'a> RecordRing<'a> {
             if held == key {
                 return Some(at);
             }
-            if held > key {
+            if order.follows(key, held) {
                 return None;
             }
             next = self.next_at(at);
@@ -750,7 +750,7 @@ impl<'a> RecordRing<'a> {
             let Some(held) = next else {
                 break;
             };
-            if self.key_at(held, order) > key {
+            if order.follows(key, self.key_at(held, order)) {
                 break;
             }
             before = Some(held);
@@ -1020,6 +1020,32 @@ pub(crate) enum Order {
     Sn,
     #[cfg(feature = "advanced-history")]
     Time,
+}
+
+#[cfg(feature = "advanced-recovery")]
+impl Order {
+    /// Whether the key `later` comes after `earlier` read in this order: a sequence number on its
+    /// ring ([`sn_follows`]), so a chain held across `u32::MAX` keeps the order its source sent
+    /// it in; a time as a plain number.
+    fn follows(self, earlier: u64, later: u64) -> bool {
+        match self {
+            // The two keys were read off a record's `u32` (`RecordRing::key_at`).
+            Self::Sn => sn_follows(earlier as u32, later as u32),
+            #[cfg(feature = "advanced-history")]
+            Self::Time => later > earlier,
+        }
+    }
+}
+
+/// Whether a source's sequence number `later` comes after `earlier`: ahead of it by at most half
+/// the ring of a `u32`, as zenoh orders a source's numbers (`WrappingSn` in
+/// `zenoh-ext/src/utils.rs`) and zenoh-pico compares them
+/// (`vendor/zenoh-pico/src/api/advanced_subscriber.c` @
+/// `int64_t diff = _z_seqnumber_diff(*source_sn, next_sn);`): a source's count goes on past
+/// `u32::MAX`, and a number 2^31 or more ahead reads as behind.
+#[cfg(feature = "advanced-subscriber")]
+pub(crate) const fn sn_follows(earlier: u32, later: u32) -> bool {
+    wz_session_core::sn::wire::precedes(u32::MAX as u64, earlier as u64, later as u64)
 }
 
 /// The records one source holds back, in key order: its first record and how many it holds,

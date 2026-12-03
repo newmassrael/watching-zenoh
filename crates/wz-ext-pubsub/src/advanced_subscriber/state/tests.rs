@@ -1487,3 +1487,132 @@ fn the_one_drain_hands_on_what_goes_least_key_first_and_lets_the_rest_go() {
         "the refused one went unseen"
     );
 }
+
+/// A source's count goes on past `u32::MAX`: a gap across it is a hole of its size, and a
+/// number half the ring or more ahead of the last delivered is behind it. Turned red by an arm
+/// that compares numbers with `>` (the hole across the wrap read as late and dropped) or counts
+/// the hole by plain subtraction.
+#[cfg(feature = "advanced-recovery")]
+#[test]
+fn a_gap_across_the_wrap_is_a_hole_of_its_size_and_half_the_ring_ahead_is_behind() {
+    let delivered = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let misses = Arc::new(Mutex::new(Vec::<Miss>::new()));
+    let d = Arc::clone(&delivered);
+    let mut state = machine(
+        Box::new(move |s: Sample| d.lock().unwrap().push(s.payload[0])),
+        recording_miss_handlers(Arc::clone(&misses)),
+        false,
+        0,
+        usize::MAX,
+    );
+    put(&mut state, src(&[0x02], 7), source_at(Some(u32::MAX - 1)));
+    assert!(state.ingest(sequenced(1, 0xC1), true, NOW).is_none());
+    assert_eq!(
+        *delivered.lock().unwrap(),
+        [0xC1],
+        "past the wrap, delivered"
+    );
+    assert_eq!(
+        *misses.lock().unwrap(),
+        [miss_of(&[0x02], 7, 2)],
+        "u32::MAX and 0 are the hole"
+    );
+    let _ = state.ingest(sequenced(1 + (1 << 31), 0xC2), true, NOW);
+    assert_eq!(
+        *delivered.lock().unwrap(),
+        [0xC1],
+        "half the ring ahead is behind"
+    );
+    // CONTROL: one short of half the ring is ahead.
+    let _ = state.ingest(sequenced(1 << 31, 0xC3), true, NOW);
+    assert_eq!(*delivered.lock().unwrap(), [0xC1, 0xC3]);
+    assert_eq!(
+        misses.lock().unwrap().last(),
+        Some(&miss_of(&[0x02], 7, (1 << 31) - 2))
+    );
+}
+
+/// A recovering source holds what came past a hole across `u32::MAX` and, its get over, hands it
+/// on in the order it was sent, the numbers before the wrap first. Turned red by a held chain
+/// ordered by the plain number (0 handed on before `u32::MAX`, which then reads as late) or a
+/// gap across the wrap read as late.
+#[cfg(feature = "advanced-recovery")]
+#[test]
+fn a_hold_across_the_wrap_is_handed_on_in_the_order_sent() {
+    let delivered = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let misses = Arc::new(Mutex::new(Vec::<Miss>::new()));
+    let d = Arc::clone(&delivered);
+    let mut state = machine(
+        Box::new(move |s: Sample| d.lock().unwrap().push(s.payload[0])),
+        recording_miss_handlers(Arc::clone(&misses)),
+        true,
+        0,
+        usize::MAX,
+    );
+    put(&mut state, src(&[0x02], 7), source_at(Some(u32::MAX - 2)));
+    let request = state
+        .ingest(sequenced(0, 0xD0), true, NOW)
+        .expect("a gap across the wrap asks for it");
+    assert_eq!(request.from_sn, Some(u32::MAX - 1));
+    assert!(state.ingest(sequenced(u32::MAX, 0xDF), true, NOW).is_none());
+    assert!(
+        delivered.lock().unwrap().is_empty(),
+        "both held for the get"
+    );
+    state.finish_recovery(request.tag);
+    assert_eq!(*delivered.lock().unwrap(), [0xDF, 0xD0]);
+    assert_eq!(
+        *misses.lock().unwrap(),
+        [miss_of(&[0x02], 7, 1)],
+        "u32::MAX - 1 alone is the hole"
+    );
+}
+
+/// A beacon past `u32::MAX` is ahead of a source that delivered `u32::MAX`, and asks from 0 to
+/// it; one at the last delivered asks nothing. Turned red by a beacon compared with `<=`.
+#[cfg(feature = "advanced-recovery")]
+#[test]
+fn a_beacon_past_the_wrap_asks_for_the_range_across_it() {
+    let mut state = silent(true);
+    put(&mut state, src(&[0x09], 4), source_at(Some(u32::MAX)));
+    assert!(
+        state.handle_heartbeat(&[0x09], 4, u32::MAX, NOW).is_none(),
+        "caught up"
+    );
+    let request = state
+        .handle_heartbeat(&[0x09], 4, 2, NOW)
+        .expect("a beacon past the wrap is ahead");
+    assert_eq!((request.from_sn, request.to_sn), (Some(0), Some(2)));
+}
+
+/// The plain subscriber's count goes on past `u32::MAX` too: a gap across it is reported by its
+/// size and delivered past, and a number half the ring ahead is behind. Turned red by the plain
+/// arm compared with `>`.
+#[cfg(not(feature = "advanced-recovery"))]
+#[test]
+fn a_plain_subscribers_gap_across_the_wrap_is_a_hole_of_its_size() {
+    let delivered = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+    let misses = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u32>::new()));
+    let (d, m) = (
+        std::sync::Arc::clone(&delivered),
+        std::sync::Arc::clone(&misses),
+    );
+    let mut handlers = MissHandlers::default();
+    handlers.register(Box::new(move |miss: Miss| {
+        m.lock().unwrap().push(miss.nb())
+    }));
+    let mut state = State::new(
+        owned_samples(move |s: Sample| d.lock().unwrap().push(s.payload[0])),
+        handlers,
+    );
+    let numbered = |sn: u32, v: u8| {
+        let mut s = Sample::new_put("demo/data", vec![v]);
+        s.source_info = Some(wz_session_core::sample::SourceInfo::new(&[0x02], 7, sn));
+        s
+    };
+    state.handle(&numbered(u32::MAX - 1, 0xE0), 0);
+    state.handle(&numbered(1, 0xE1), 0);
+    state.handle(&numbered(1 + (1 << 31), 0xE2), 0);
+    assert_eq!(*delivered.lock().unwrap(), [0xE0, 0xE1]);
+    assert_eq!(*misses.lock().unwrap(), [2]);
+}
