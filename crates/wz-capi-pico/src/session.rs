@@ -2536,8 +2536,8 @@ unsafe fn open_on_tokio(zs: *mut z_owned_session_t, request: OpenRequest) -> ZRe
 }
 
 /// `links` whose opens wait on the clock of the session they are for: its time base's, for a
-/// session on one, so an open the program has not reported up is given up when the program's time
-/// passes its bound. `Z_ERR_SYSTEM_OUT_OF_MEMORY` when the heap refuses the slot of the sleep the
+/// session on one (`time_base`), so an open the program has not reported up is given up when the
+/// program's time passes its bound. `Z_ERR_SYSTEM_OUT_OF_MEMORY` when the heap refuses the slot of the sleep the
 /// opens wait on, which the open sets aside in the time base.
 #[cfg(all(
     feature = "app-transport",
@@ -2546,9 +2546,9 @@ unsafe fn open_on_tokio(zs: *mut z_owned_session_t, request: OpenRequest) -> ZRe
 ))]
 fn app_links_on(
     links: AppLinks,
-    clock: &crate::time_base::SessionClock,
+    time_base: Option<&wz_node_time::time_base::TimeBaseHold>,
 ) -> Result<AppLinks, ZResult> {
-    match crate::time_base::open_bound(clock) {
+    match crate::time_base::open_bound(time_base) {
         Ok(Some(bound)) => Ok(links.with_open_bound(bound)),
         Ok(None) => Ok(links),
         Err(_) => Err(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY),
@@ -2561,7 +2561,7 @@ fn app_links_on(
     not(feature = "time-base"),
     not(feature = "engine-tokio")
 ))]
-fn app_links_on<C>(links: AppLinks, _clock: &C) -> Result<AppLinks, ZResult> {
+fn app_links_on<T>(links: AppLinks, _time_base: Option<&T>) -> Result<AppLinks, ZResult> {
     Ok(links)
 }
 
@@ -3358,7 +3358,7 @@ unsafe fn open_on_coop(zs: *mut z_owned_session_t, request: OpenRequest) -> ZRes
     };
     // The clock every timer of the session reads: the time base the config names, or the host's.
     #[cfg(feature = "time-base")]
-    let clock = crate::time_base::session_clock(request.time_base);
+    let clock = crate::time_base::session_clock(request.time_base.as_ref());
     #[cfg(not(feature = "time-base"))]
     let clock = crate::coop_host::clock();
     // The `tls/` link: the secure channel over the host's streams, for the dial and the listen,
@@ -3387,7 +3387,7 @@ unsafe fn open_on_coop(zs: *mut z_owned_session_t, request: OpenRequest) -> ZRes
     let links = links.with_groups(joiner);
     // The word that the program's clock moved on, read before the clock is handed to the engine.
     #[cfg(feature = "time-base")]
-    let clock_moves = match crate::time_base::clock_moves(&clock) {
+    let clock_moves = match crate::time_base::clock_moves(request.time_base.as_ref()) {
         Ok(moves) => moves,
         // The heap refused the room the open sets aside for the program's word.
         Err(_) => return crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY,
@@ -3450,6 +3450,11 @@ unsafe fn open_on_coop(zs: *mut z_owned_session_t, request: OpenRequest) -> ZRes
     } else {
         None
     };
+    // The time base a session on one bounds the opens over the program's transport by.
+    #[cfg(all(feature = "app-transport", feature = "time-base"))]
+    let program_time = request.time_base.as_ref();
+    #[cfg(all(feature = "app-transport", not(feature = "time-base")))]
+    let program_time = None::<&()>;
     #[cfg(feature = "app-transport")]
     let links = match request.app_transport {
         Some(transport) => match app_links_on(
@@ -3459,7 +3464,7 @@ unsafe fn open_on_coop(zs: *mut z_owned_session_t, request: OpenRequest) -> ZRes
             .counted_by::<wz_capi_coop::LinkCount>()
             .with_rx_capacity(limits.pico_unicast_batch_bytes())
             .waited_by_owner(),
-            &clock,
+            program_time,
         ) {
             Ok(app_links) => PicoLinks::Right(app_links),
             Err(refused) => return refused,

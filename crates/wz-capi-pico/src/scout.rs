@@ -283,7 +283,7 @@ mod window {
     /// See the tokio engine's twin.
     #[cfg(all(not(feature = "engine-tokio"), feature = "time-base"))]
     pub(super) fn clock_of(cfg: Option<&ConfigState>) -> Clock {
-        crate::time_base::session_clock(cfg.and_then(|cfg| cfg.time_base.clone()))
+        crate::time_base::session_clock(cfg.and_then(|cfg| cfg.time_base.as_ref()))
     }
 
     /// See the tokio engine's twin.
