@@ -154,8 +154,9 @@ verdict:
 | undeclare order | publisher, token, state, cache, `pub.c` 74-95 | `Block::retract`: publisher, token, job, cache | same |
 | subscriber options' defaults | `sub.c` 1956-1987 | `advanced.rs` 805-904 | same |
 | a zero query timeout | `Z_GET_TIMEOUT_DEFAULT` (10,000 ms), `sub.c` 174-211 | kept at 10 s | same |
-| periodic queries on | whenever the period is not 0, whatever the recovery and miss-detection flags, `sub.c` 185 | only with recovery and miss detection on | differs: D-a |
-| the periodic job | one per source, spawned when the source is first seen; a refused spawn is ignored, `sub.c` 1000-1132 | one job at the declaration; a refused ticker refuses the declaration | differs: D-b |
+| periodic queries on | whenever the period is not 0, whatever the recovery and miss-detection flags (`_has_period`, `sub.c` 185; `_retransmission` is apart, 184) | only with recovery and miss detection on, and the machine stages none without retransmission (`state.rs` `stage_periodic`) | **differs**: D-a, U4-18 |
+| the periodic job | one per sequenced source, spawned when the source is first seen (a live sample, `sub.c` 1162-1165; a token, 1475; the history get's end, 813), not while the history get is open; a refused spawn is ignored, `sub.c` 1076-1132. zenoh's is per source too (`zenoh-ext/src/advanced_subscriber.rs` @ `fn spawn_periodic_queries(`) | one job at the declaration over every source; a refused ticker refuses the declaration | **differs**: D-b, U4-18 |
+| one periodic run of a source | nothing while the history get is open or a get of the source is open; else `_anyke;_sn=<last+1>..`, or `_anyke;_sn=..` before any delivery, `sub.c` 1000-1068 and 307-406 | `each_periodic`: nothing while a get of the source is open; `_sn=0..` before any delivery; the history get not looked at | **differs**: U4-18 |
 | the late publisher's and the heartbeat's key reader | five chunks from the BACK: the last is the meta (one chunk), then the eid (decimal, under 11 digits, 0 refused) or `uhlc`, then the zid (`_z_id_from_string`: exactly 32 lowercase hex, `uuid.c` 43-70; not all zero, `_z_id_check`), then one chunk unchecked, then `@adv`; anything else is dropped, `sub.c` 1239-1331 | `parse_heartbeat_source`: forward from the first `@adv`, `pub` checked, a zid in zenoh's text, an unidentified arm for a zid it cannot read, eid 0 accepted | **differs**: U4-17 |
 | the heartbeat subscriber | declared iff recovery, miss detection and period 0, `sub.c` 1681-1841 | `advanced_subscriber_options` | same |
 
@@ -170,15 +171,44 @@ verdict:
 | **U4-13** | as 1.3 | as 1.3; after D3-4 lands the queryable port, since it rewrites the heap cache's answer | as 1.3 |
 | **U4-12** | as 1.3 | as 1.3 | as 1.3 |
 
-**Decisions asked of main** (each the pico preset's behaviour against a guarantee wz gives today):
+**Decisions** (main, 2026-12-03, each option (1) under the owner's rule that a preset is its upstream
+exactly and a stronger guarantee is a switch the preset turns off):
 
-- D-a: periodic queries with the flags off. Recommended: zenoh-pico's rule (period alone) in the pico
-  door's options mapping.
-- D-b: the periodic job per source, a refused spawn ignored. Recommended: zenoh-pico's rule, the refusal
-  at declaration kept as a switch off in the pico preset.
-- D-c: a refused time spends a number. Recommended: zenoh-pico's rule in the pico preset, wz's as a switch.
+- D-a: the pico door turns periodic queries on whenever the period is not 0, as `sub.c` 185 does, and
+  the machine stages them whether or not it retransmits.
+- D-b: one periodic job per sequenced source, started when the source is first seen, a refused start
+  ignored (that source has no periodic queries, the subscriber stands); wz's one job at the declaration,
+  whose refusal refuses the declaration, is the switch `advanced-periodic-at-declare`.
+- D-c: the zenoh-pico preset's publisher takes the number before the time, so a refused time spends a
+  number; wz's order, the time first and no number for a refused one, is the switch
+  `advanced-number-after-time`.
 
-Order: U4-14, U4-15, U4-16 (the pico door alone); U4-17; U4-13 after D3-4; U4-12 with U1 P2.
+**The two switches**, each a capability of `deploy/wz-config.toml` as the advanced plane's others are
+(`advanced-time-grammar`, `advanced-miss-self-retract`): `abis = ["core", "pico"]`,
+`upstream_off = ["zenoh-pico"]`, `implies = []` (a behaviour, not a door), on in a build that names
+nothing (which has had the behaviour with `advanced`), `=n` in `configs/zenoh-pico_defconfig`, `=y`
+in `configs/profiles/host-peer-ext.conf`. The behaviour reaches the one body as data the door hands
+it, not as a feature of `wz-ext-pubsub`: the Rust and zenoh-c hosts hand zenoh's rule.
+
+| capability | on (wz) | off (zenoh-pico preset) | the zenoh hosts |
+|---|---|---|---|
+| `advanced-periodic-at-declare` | one periodic job per subscriber, started at its declaration; a refused job refuses the declaration | a job per sequenced source, started when it is first seen; a refused start ignored | per source, as zenoh |
+| `advanced-number-after-time` | the time is taken first; a refused time takes no number | the number first; a refused time spends one, which a subscriber sees as a miss | the time first (zenoh's time is never refused) |
+
+The generated files (`deploy/Kconfig.capabilities`, `crates/wz-conformance-build/src/items_generated.rs`,
+`statement_vectors.json`) and the rows of `scripts/lib` (the census, the non-default tests, the Windows
+package's behaviours) are main's, from the commit that adds each capability.
+
+**Steps left** (continued), with what accepts each:
+
+| step | change | accepted when | tests |
+|---|---|---|---|
+| **U4-18** | the periodic arm at zenoh-pico's shape: on by the period alone in the pico door (D-a); a job per sequenced source, started when the source is first seen and not while the history get is open, stopped when the source is let go of, a refused start ignored (D-b, switch off); a run asks nothing while the history get or a get of its source is open, and asks `_sn=..` before any delivery | with the switch off: no job before a source is seen; a source seen while the history get is open gets its job at the history's end; an engine that refuses jobs leaves a declared subscriber with no periodic get; with it on: one job at the declaration, refused with the declaration | each case (red if a job starts at the declaration with the switch off, if a run asks while the history get is open, or if the first ask carries `_sn=0..`) |
+| **U4-19** | the number and the time in the order the switch names (D-c) | off: a refused time returns the refusal and the next put's number is one more than it would have been; on: as now | both orders (red if the off order takes no number for a refused time) |
+| **U4-20** | the rest of the subscriber's machine read against `sub.c` `_ze_advanced_subscriber_handle_sample` (509-725), the reply handlers, the liveliness callback (1333-1499) and the heartbeat callback (1509-1641), with retransmission on and off, each difference a row of this table | every row read is `same` or a step | the rows' own |
+
+Order: U4-14, U4-15, U4-16 (the pico door alone); U4-19; U4-17; U4-18; U4-20; U4-13 after D3-4;
+U4-12 with U1 P2.
 
 ## 2. U5: the multicast group at its end state
 
