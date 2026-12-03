@@ -593,8 +593,8 @@ proto-text = ["unstable-api", "wz-app-frame?/proto-text", "wz-capi-core?/proto-t
 # transport object is the session core's and its table is held under the port's lock, so it serves
 # either engine and selects neither: the tokio engine's links over the program's stack, or the
 # cooperative engine's, whichever the build has. A link's wait parks the thread, which a host
-# without `std` does through `wz-host-sync` (`wz-runtime-coop`'s `host-lock-sys`), so it selects no
-# `std`.
+# without `std` does through `wz-host-sync` (`wz-runtime-coop`'s wait on a POSIX or Windows
+# target), so it selects no `std`.
 app-transport = [
     "unstable-api",
     "wz-session-core/app-link",
@@ -1158,8 +1158,8 @@ wz-abi-stamp = { path = "../wz-abi-stamp" }
 wz-capi-core = { path = "../wz-capi-core", default-features = false, optional = true }
 # The cooperative engine (`os-host`, `os-zephyr`), over the host's sockets and clock
 # (`wz-runtime-posix`). On a host its runtime's critical sections take no lock: the engine reaches
-# each runtime only under the session's lock (the engine selects the runtime's `single-context`
-# beside `host-lock-sys`), so this library links no `critical-section` implementation and exports
+# each runtime only under the session's lock (the engine selects the runtime's
+# `single-context`), so this library links no `critical-section` implementation and exports
 # nothing beside its C ABI. Without its default features: its host half
 # comes with `os-host`.
 wz-capi-coop = { path = "../wz-capi-coop", default-features = false, optional = true }

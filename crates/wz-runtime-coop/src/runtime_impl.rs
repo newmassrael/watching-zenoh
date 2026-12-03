@@ -996,7 +996,7 @@ impl<C: ClockSource, D: ?Sized + 'static, K: LockKind> Runtime for CoopRuntime<C
         K::with(mutex, f)
     }
 
-    // The non-waiting twin. On a host (`host-lock`) a held value answers `None`, as the tokio
+    // The non-waiting twin. On a host (a POSIX or Windows target) a held value answers `None`, as the tokio
     // runtime's lock does, so a sender that may not wait behind another (a droppable message
     // behind a blocking one waiting for its link's room) is told so; under a critical section or
     // an owner's lock (`Confined`) there is never another holder, and `f` runs.
@@ -1224,7 +1224,7 @@ mod tests {
     /// wait for it, as the tokio runtime's does: what lets a droppable message give up on a
     /// conduit a blocking sender holds while it waits for its link's room. Once the holder lets
     /// go, the try runs.
-    #[cfg(feature = "host-lock")]
+    #[cfg(any(unix, windows))]
     #[test]
     fn a_value_another_thread_holds_is_tried_without_waiting() {
         extern crate std;

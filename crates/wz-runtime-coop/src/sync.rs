@@ -72,7 +72,7 @@
 
 #[cfg(all(feature = "runtime", debug_assertions))]
 use core::cell::Cell;
-#[cfg(not(feature = "host-lock"))]
+#[cfg(not(any(unix, windows)))]
 use core::cell::RefCell;
 #[cfg(feature = "runtime")]
 use core::cell::UnsafeCell;
@@ -95,14 +95,14 @@ use core::marker::PhantomData;
 /// avoided in favour of this alias so a future
 /// `wz-runtime-embassy::sync::Mutex` (or another MCU profile flavour)
 /// can substitute without call-site churn.
-#[cfg(not(feature = "host-lock"))]
+#[cfg(not(any(unix, windows)))]
 pub type Mutex<T> = critical_section::Mutex<RefCell<T>>;
 
-/// On a host (`host-lock`) the lock is the value's own ([`crate::cs::HostMutex`]), because the
-/// session runs I/O inside it and a lock of the whole process held through a blocking write
-/// would stop every other session of the program.
-#[cfg(feature = "host-lock")]
-pub type Mutex<T> = crate::cs::HostMutex<T>;
+/// On a host (a POSIX or Windows target) the lock is the value's own, the host's in its own bytes
+/// (`wz_host_sync::in_place::Mutex`), because the session runs I/O inside it and a lock of the
+/// whole process held through a blocking write would stop every other session of the program.
+#[cfg(any(unix, windows))]
+pub type Mutex<T> = wz_host_sync::in_place::Mutex<T>;
 
 /// The cell a session's entropy source lies in, behind handles counted as `N` counts
 /// ([`LockKind::hold_entropy`]).
@@ -383,7 +383,7 @@ impl Holders for HeldByOneTask {
 /// at a time behind a lock of its own.
 #[cfg(all(
     feature = "session-unicast",
-    feature = "host-lock",
+    any(unix, windows),
     target_has_atomic = "8",
     target_has_atomic = "64"
 ))]
@@ -391,7 +391,7 @@ pub enum HeldByThreads {}
 
 #[cfg(all(
     feature = "session-unicast",
-    feature = "host-lock",
+    any(unix, windows),
     target_has_atomic = "8",
     target_has_atomic = "64"
 ))]
@@ -417,13 +417,13 @@ impl Holders for HeldByThreads {
     type Word = core::sync::atomic::AtomicU64;
     type Count = core::sync::atomic::AtomicU32;
     type Local<T>
-        = crate::cs::HostMutex<T>
+        = wz_host_sync::in_place::Mutex<T>
     where
         T: Send + 'static;
 
     #[inline]
     fn new_local<T: Send + 'static>(value: T) -> Self::Local<T> {
-        crate::cs::HostMutex::new(value)
+        wz_host_sync::in_place::Mutex::new(value)
     }
 
     #[inline]
@@ -431,7 +431,7 @@ impl Holders for HeldByThreads {
         local: &Self::Local<T>,
         f: impl FnOnce(&mut T) -> U,
     ) -> Result<U, wz_session_core::link::LocalHeld> {
-        Ok(local.with(f))
+        Ok(local.with_called(f))
     }
 
     // Several threads reach the value, each on a path of its own: the host's lock, which a try
@@ -496,8 +496,8 @@ macro_rules! holders_of {
     };
 }
 
-/// The profile's lock ([`Mutex`]): a critical section, or on a host (`host-lock`) the value's
-/// own lock. What every runtime that is not told otherwise lends.
+/// The profile's lock ([`Mutex`]): a critical section, or on a host (a POSIX or Windows target)
+/// the value's own lock. What every runtime that is not told otherwise lends.
 #[cfg(feature = "runtime")]
 pub struct Shared;
 
@@ -510,25 +510,28 @@ impl LockKind for Shared {
 
     #[inline]
     fn wrap<T: Send + 'static>(value: T) -> Self::Mutex<T> {
-        #[cfg(not(feature = "host-lock"))]
+        #[cfg(not(any(unix, windows)))]
         {
             critical_section::Mutex::new(RefCell::new(value))
         }
-        #[cfg(feature = "host-lock")]
+        #[cfg(any(unix, windows))]
         {
-            crate::cs::HostMutex::new(value)
+            wz_host_sync::in_place::Mutex::new(value)
         }
     }
 
+    // On a host the take and the release are each a call of the lock's one body
+    // (`Mutex::with_called`): this is instantiated for every value and closure of the session's
+    // code, and a release in line would be carried into each of them.
     #[inline]
     fn with<T: Send + 'static, U>(mutex: &Self::Mutex<T>, f: impl FnOnce(&mut T) -> U) -> U {
-        #[cfg(not(feature = "host-lock"))]
+        #[cfg(not(any(unix, windows)))]
         {
             crate::cs::with(|cs| f(&mut *mutex.borrow(cs).borrow_mut()))
         }
-        #[cfg(feature = "host-lock")]
+        #[cfg(any(unix, windows))]
         {
-            mutex.with(f)
+            mutex.with_called(f)
         }
     }
 
@@ -540,13 +543,13 @@ impl LockKind for Shared {
         mutex: &Self::Mutex<T>,
         f: impl FnOnce(&mut T) -> U,
     ) -> Option<U> {
-        #[cfg(not(feature = "host-lock"))]
+        #[cfg(not(any(unix, windows)))]
         {
             Some(Self::with(mutex, f))
         }
-        #[cfg(feature = "host-lock")]
+        #[cfg(any(unix, windows))]
         {
-            mutex.try_with(f)
+            mutex.try_lock().map(|mut held| f(&mut held))
         }
     }
 
@@ -922,7 +925,7 @@ pub struct OwnerHeld<T, O: ConfinedOwner> {
     #[cfg(debug_assertions)]
     inside: Cell<bool>,
     /// The locks every take of the value held since a second thread took it.
-    #[cfg(all(debug_assertions, feature = "std", not(feature = "host-lock-sys")))]
+    #[cfg(all(debug_assertions, feature = "std"))]
     locks: crate::lockset::Lockset,
     owner: PhantomData<fn() -> O>,
 }
@@ -940,7 +943,7 @@ impl<T, O: ConfinedOwner> OwnerHeld<T, O> {
             value: UnsafeCell::new(value),
             #[cfg(debug_assertions)]
             inside: Cell::new(false),
-            #[cfg(all(debug_assertions, feature = "std", not(feature = "host-lock-sys")))]
+            #[cfg(all(debug_assertions, feature = "std"))]
             locks: crate::lockset::Lockset::new(),
             owner: PhantomData,
         }
@@ -949,7 +952,7 @@ impl<T, O: ConfinedOwner> OwnerHeld<T, O> {
     /// Run `f` on the value.
     #[inline]
     pub fn with<U>(&self, f: impl FnOnce(&mut T) -> U) -> U {
-        #[cfg(all(debug_assertions, feature = "std", not(feature = "host-lock-sys")))]
+        #[cfg(all(debug_assertions, feature = "std"))]
         let _serial = self.locks.take(core::any::type_name::<T>());
         #[cfg(debug_assertions)]
         let _inside = Inside::enter(&self.inside);
@@ -1182,33 +1185,32 @@ pub enum HoldRank {
 }
 
 /// How many ranks [`HoldRank`] has.
-#[cfg(all(debug_assertions, feature = "std", not(feature = "host-lock-sys")))]
+#[cfg(all(debug_assertions, feature = "std"))]
 const RANKS: usize = 4;
 
 /// How many holds of each rank the calling thread is inside, by the rank's place in
 /// [`HoldRank`]: what the lockset check's report names a failed take's holders by.
-#[cfg(all(debug_assertions, feature = "std", not(feature = "host-lock-sys")))]
+#[cfg(all(debug_assertions, feature = "std"))]
 pub(crate) fn ranks_held() -> [usize; RANKS] {
     ranks_held::HELD.with(core::cell::Cell::get)
 }
 
 /// The mark of a hold of a lock of a [`HoldRank`] on the calling thread, from its making to its
-/// drop, on return and on unwind alike. Kept in a debug build whose critical sections count on
-/// `std`'s thread-locals (`std` without `host-lock-sys`); every other build keeps nothing,
-/// checks nothing and reads that none is held.
+/// drop, on return and on unwind alike. Kept in a debug build on `std`'s thread-locals (`std`);
+/// every other build keeps nothing, checks nothing and reads that none is held.
 #[must_use = "the mark records the hold only while it is kept"]
 pub struct RankHeld {
-    #[cfg(all(debug_assertions, feature = "std", not(feature = "host-lock-sys")))]
+    #[cfg(all(debug_assertions, feature = "std"))]
     rank: Option<HoldRank>,
     /// The address of the lock held, which the lockset check reads (`crate::lockset`); zero for
     /// a mark of no lock.
-    #[cfg(all(debug_assertions, feature = "std", not(feature = "host-lock-sys")))]
+    #[cfg(all(debug_assertions, feature = "std"))]
     lock: usize,
 }
 
 /// How many holds of each rank the calling thread is inside, by the rank's place in
 /// [`HoldRank`]: one inside another is two.
-#[cfg(all(debug_assertions, feature = "std", not(feature = "host-lock-sys")))]
+#[cfg(all(debug_assertions, feature = "std"))]
 mod ranks_held {
     extern crate std;
 
@@ -1236,7 +1238,7 @@ impl RankHeld {
     /// under it.
     #[inline]
     pub fn tried(rank: HoldRank) -> Self {
-        #[cfg(all(debug_assertions, feature = "std", not(feature = "host-lock-sys")))]
+        #[cfg(all(debug_assertions, feature = "std"))]
         {
             ranks_held::HELD.with(|held| {
                 let mut counts = held.get();
@@ -1250,7 +1252,7 @@ impl RankHeld {
                 lock: 0,
             }
         }
-        #[cfg(not(all(debug_assertions, feature = "std", not(feature = "host-lock-sys"))))]
+        #[cfg(not(all(debug_assertions, feature = "std")))]
         {
             let _ = rank;
             Self {}
@@ -1262,9 +1264,9 @@ impl RankHeld {
     #[inline]
     pub const fn none() -> Self {
         Self {
-            #[cfg(all(debug_assertions, feature = "std", not(feature = "host-lock-sys")))]
+            #[cfg(all(debug_assertions, feature = "std"))]
             rank: None,
-            #[cfg(all(debug_assertions, feature = "std", not(feature = "host-lock-sys")))]
+            #[cfg(all(debug_assertions, feature = "std"))]
             lock: 0,
         }
     }
@@ -1287,7 +1289,7 @@ impl RankHeld {
     /// lock keeps no other thread out.
     #[inline]
     pub fn naming<T: ?Sized>(self, lock: &T) -> Self {
-        #[cfg(all(debug_assertions, feature = "std", not(feature = "host-lock-sys")))]
+        #[cfg(all(debug_assertions, feature = "std"))]
         {
             let mut this = self;
             if this.rank.is_some() && this.lock == 0 {
@@ -1296,7 +1298,7 @@ impl RankHeld {
             }
             this
         }
-        #[cfg(not(all(debug_assertions, feature = "std", not(feature = "host-lock-sys"))))]
+        #[cfg(not(all(debug_assertions, feature = "std")))]
         {
             let _ = lock;
             self
@@ -1307,7 +1309,7 @@ impl RankHeld {
     /// say: never in a build that keeps none.
     #[inline]
     pub fn later_held(rank: HoldRank) -> bool {
-        #[cfg(all(debug_assertions, feature = "std", not(feature = "host-lock-sys")))]
+        #[cfg(all(debug_assertions, feature = "std"))]
         {
             ranks_held::HELD.with(|held| {
                 held.get()
@@ -1316,7 +1318,7 @@ impl RankHeld {
                     .any(|&count| count != 0)
             })
         }
-        #[cfg(not(all(debug_assertions, feature = "std", not(feature = "host-lock-sys"))))]
+        #[cfg(not(all(debug_assertions, feature = "std")))]
         {
             let _ = rank;
             false
@@ -1324,7 +1326,7 @@ impl RankHeld {
     }
 }
 
-#[cfg(all(debug_assertions, feature = "std", not(feature = "host-lock-sys")))]
+#[cfg(all(debug_assertions, feature = "std"))]
 impl Drop for RankHeld {
     fn drop(&mut self) {
         if self.lock != 0 {
@@ -1583,9 +1585,120 @@ pub(crate) mod tests {
     }
 }
 
+#[cfg(all(test, feature = "runtime", any(unix, windows)))]
+mod host_profile_lock_tests {
+    extern crate std;
+
+    use std::sync::Arc;
+
+    use super::{LockKind, Shared};
+
+    /// A wait inside one value's lock stops what uses that value and nothing else: a thread that
+    /// holds one value (as a session does through a write that waits for its peer to read) does
+    /// not keep another thread from a second value or from the runtime's critical section. Turned
+    /// red by a host's profile lock that is the process's section, under which the second thread
+    /// would wait for the first: two sessions of one program each waiting on the other.
+    #[test]
+    fn a_wait_inside_one_value_does_not_stop_another_value_or_the_section() {
+        let held = Arc::new(Shared::wrap(0u32));
+        let other = Arc::new(Shared::wrap(0u32));
+        let (inside_tx, inside_rx) = std::sync::mpsc::channel::<()>();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let holder = {
+            let held = held.clone();
+            std::thread::spawn(move || {
+                Shared::with(&*held, |value| {
+                    *value += 1;
+                    inside_tx.send(()).expect("the test is listening");
+                    release_rx.recv().expect("the test releases");
+                });
+            })
+        };
+        inside_rx.recv().expect("the holder is inside its value");
+        Shared::with(&*other, |value| *value += 1);
+        assert_eq!(
+            crate::cs::with(|_| Shared::with(&*other, |value| *value)),
+            1
+        );
+        release_tx.send(()).expect("the holder is waiting");
+        holder.join().expect("the holder ran");
+        assert_eq!(Shared::with(&*held, |value| *value), 1);
+    }
+
+    /// A value tried while another thread holds it answers `None` at once and runs nothing; once
+    /// the holder lets go it is taken and the closure runs. A value this thread already holds is
+    /// held too: the lock is not reentrant. Turned red by a try that waits for the holder (the
+    /// bounded hold then lets it through with `Some`), or one that runs under a held value.
+    #[test]
+    fn a_held_value_is_tried_without_waiting() {
+        let held = Arc::new(Shared::wrap(0u32));
+        let (inside_tx, inside_rx) = std::sync::mpsc::channel::<()>();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let holder = {
+            let held = held.clone();
+            std::thread::spawn(move || {
+                Shared::with(&*held, |value| {
+                    *value += 1;
+                    inside_tx.send(()).expect("the test is listening");
+                    // Bounded, so a try that waited for the holder reads as a wrong answer and
+                    // not as a test that never ends.
+                    let _ = release_rx.recv_timeout(std::time::Duration::from_secs(3));
+                });
+            })
+        };
+        inside_rx.recv().expect("the holder is inside its value");
+        let mut ran = false;
+        let tried = Shared::try_with(&*held, |value| {
+            ran = true;
+            *value
+        });
+        assert_eq!(tried, None);
+        assert!(!ran, "nothing ran under a value another thread holds");
+        let _ = release_tx.send(());
+        holder.join().expect("the holder ran");
+        assert_eq!(Shared::try_with(&*held, |value| *value), Some(1));
+        assert_eq!(
+            Shared::with(&*held, |_| Shared::try_with(&*held, |value| *value)),
+            None,
+            "a value this thread holds is held"
+        );
+    }
+
+    /// A value's lock is let go when the closure inside it unwinds, as when it returns: a try on
+    /// this thread finds it free, with what the closure wrote before it unwound, and another
+    /// thread takes it after. Turned red by a hold whose release is skipped by the unwind, after
+    /// which the try answers `None` and the other thread never takes the value.
+    #[test]
+    fn a_value_is_let_go_when_its_closure_unwinds() {
+        let cell = Arc::new(Shared::wrap(0u32));
+        let unwound = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| {
+            Shared::with(&*cell, |value| {
+                *value = 1;
+                panic!("inside the value");
+            })
+        }));
+        assert!(unwound.is_err(), "CONTROL: the closure did unwind");
+        assert_eq!(
+            Shared::try_with(&*cell, |value| *value),
+            Some(1),
+            "the value is free again, with what the closure wrote"
+        );
+        let other = {
+            let cell = cell.clone();
+            std::thread::spawn(move || {
+                Shared::with(&*cell, |value| {
+                    *value += 1;
+                    *value
+                })
+            })
+        };
+        assert_eq!(other.join().expect("the other thread ran"), 2);
+    }
+}
+
 #[cfg(all(
     test,
-    feature = "host-lock",
+    any(unix, windows),
     feature = "session-unicast",
     target_has_atomic = "8",
     target_has_atomic = "64"
@@ -1688,7 +1801,7 @@ mod held_by_threads_tests {
     /// lock of the session's, one after the other, and neither take fails, where a value the kind
     /// lends without a lock fails the second thread's take. Turned red by a value of its own lock
     /// held as the owner holds the rest (`OwnerHeld`), which the check reads as any other.
-    #[cfg(all(debug_assertions, feature = "std", not(feature = "host-lock-sys")))]
+    #[cfg(all(debug_assertions, feature = "std"))]
     #[test]
     fn a_value_of_its_own_lock_is_no_value_of_the_lockset_check() {
         extern crate std;
@@ -1836,17 +1949,13 @@ mod face_place_tests {
     /// waits is lent under it, and a mark dropped or unwound bars nothing after. Turned red by a
     /// wait the mark does not fail (`FacePlace::lend`'s check), a try it fails, or a mark left set
     /// once it is gone, which would fail every later wait on a face on the thread.
-    #[cfg(feature = "host-lock")]
+    #[cfg(any(unix, windows))]
     #[test]
     fn a_face_is_tried_and_not_waited_on_under_a_mark_that_bars_it() {
         extern crate std;
         use super::NoFaceWait;
         use std::panic::{catch_unwind, AssertUnwindSafe};
-        let marked = cfg!(all(
-            debug_assertions,
-            feature = "std",
-            not(feature = "host-lock-sys")
-        ));
+        let marked = cfg!(all(debug_assertions, feature = "std"));
         let waits = FacePlace::<super::Shared, u32>::empty();
         let confined = Place::empty();
         waits.hold(1);
@@ -1896,11 +2005,7 @@ mod face_place_tests {
         extern crate std;
         use super::{HoldRank, RankHeld};
         use std::panic::catch_unwind;
-        let marked = cfg!(all(
-            debug_assertions,
-            feature = "std",
-            not(feature = "host-lock-sys")
-        ));
+        let marked = cfg!(all(debug_assertions, feature = "std"));
         let ranks = [
             HoldRank::Seat,
             HoldRank::ReadSlot,
@@ -1934,7 +2039,7 @@ mod face_place_tests {
     /// takes the lock and its lend ends. Turned red by a wait on a place that is not checked
     /// against the session's rank, which leaves the two threads waiting on each other, or by a
     /// try under that rank that fails.
-    #[cfg(all(feature = "std", debug_assertions, not(feature = "host-lock-sys")))]
+    #[cfg(all(feature = "std", debug_assertions))]
     #[test]
     fn a_call_holding_the_session_fails_its_wait_on_a_place_a_read_lends() {
         extern crate std;
@@ -2094,7 +2199,7 @@ mod face_place_tests {
     /// A send that does not wait finds a face another thread holds and runs nothing, and finds
     /// it again once that thread lets go. Turned red by a try that waits, or one that lends a
     /// held face.
-    #[cfg(feature = "host-lock")]
+    #[cfg(any(unix, windows))]
     #[test]
     fn a_try_on_a_face_another_thread_holds_runs_nothing() {
         extern crate std;

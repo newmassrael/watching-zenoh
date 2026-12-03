@@ -481,7 +481,7 @@ impl EntropyCount for crate::link_cells::Atomic {
 /// crosses threads, or the bytes of the cell the heap refused, `held` let go of.
 #[cfg(all(
     not(feature = "session-slot"),
-    feature = "host-lock",
+    any(unix, windows),
     target_has_atomic = "8",
     target_has_atomic = "64"
 ))]
@@ -824,20 +824,12 @@ mod cookie_nonce_draw_tests {
 
     /// The owner of the sessions the tests below draw entropy for: several threads, each holding
     /// the test's lock, or one after another, each joined before the next draws.
-    #[cfg(all(
-        feature = "host-lock",
-        target_has_atomic = "8",
-        target_has_atomic = "64"
-    ))]
+    #[cfg(all(any(unix, windows), target_has_atomic = "8", target_has_atomic = "64"))]
     enum UnderTestLock {}
 
     // SAFETY: every draw of these tests is made by one thread at a time: under the test's lock, or
     // on threads that run one after another, each joined before the next starts.
-    #[cfg(all(
-        feature = "host-lock",
-        target_has_atomic = "8",
-        target_has_atomic = "64"
-    ))]
+    #[cfg(all(any(unix, windows), target_has_atomic = "8", target_has_atomic = "64"))]
     unsafe impl crate::sync::ConfinedOwner for UnderTestLock {
         type PlaceLock = wz_host_sync::HostLock;
         type Holders = crate::sync::HeldByThreads;
@@ -846,11 +838,7 @@ mod cookie_nonce_draw_tests {
     /// Handles on a source counted across threads draw from it on any thread that holds the
     /// session's lock, all from its one stream: a draw on another thread and one here take its
     /// consecutive values.
-    #[cfg(all(
-        feature = "host-lock",
-        target_has_atomic = "8",
-        target_has_atomic = "64"
-    ))]
+    #[cfg(all(any(unix, windows), target_has_atomic = "8", target_has_atomic = "64"))]
     #[test]
     fn an_entropy_handle_counted_across_threads_draws_under_the_sessions_lock() {
         extern crate std;
@@ -884,12 +872,11 @@ mod cookie_nonce_draw_tests {
     /// thread makes holding no lock. Turned red by a source held behind a lock of its own (the
     /// second draw would pass), and by one held where the check does not look.
     #[cfg(all(
-        feature = "host-lock",
+        any(unix, windows),
         target_has_atomic = "8",
         target_has_atomic = "64",
         debug_assertions,
-        feature = "std",
-        not(feature = "host-lock-sys")
+        feature = "std"
     ))]
     #[test]
     fn an_entropy_source_of_threads_has_no_lock_of_its_own() {

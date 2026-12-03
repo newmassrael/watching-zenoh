@@ -326,7 +326,7 @@ wz-workload = { path = "../wz-workload", default-features = false }
 
 [dev-dependencies]
 # critical-section's std impl backs CoopRuntime's critical_section::Mutex, this
-# crate's own sections (`cs::with` without `host-lock`) and the portable-atomic
+# crate's own sections (`cs::with` without `single-context`) and the portable-atomic
 # polyfill on the host test path.
 critical-section = { version = "1", features = ["std"] }
 # Builds the Push / Request records the shell's tests feed the observer.

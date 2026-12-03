@@ -100,7 +100,8 @@ wz-session-core = { path = "../wz-session-core", default-features = false, featu
 # `single-context` comes with `std` and `host-sys` below: on a host the engine reaches each
 # session's runtime only under the session's lock, so the runtime's critical sections take no lock
 # and no `critical-section` implementation is linked (wz-runtime-coop's src/cs.rs); an MCU image
-# links its own. `host-lock` comes with them for the locks of the values the runtime lends.
+# links its own. The values the runtime lends that keep a lock of their own take the host's,
+# by the target.
 # A session that reassembles stages its fragments into a slot table of its own
 # (`reassembly-slots`): a fragment is copied once, from where the link holds it into its slot.
 wz-runtime-coop = { path = "../wz-runtime-coop", default-features = false, features = [
@@ -167,7 +168,6 @@ default = [
 ]
 std = [
     "wz-capi-port/std",
-    "wz-runtime-coop/host-lock",
     "wz-runtime-coop/std",
     "wz-runtime-coop/single-context",
 ]
@@ -179,14 +179,13 @@ std = [
 # program that calls one session from two threads at once orders those calls itself, as it does
 # on zenoh-pico's single-threaded arm.
 threads = []
-# The host without `std` (the pico C ABI's `os-host`, a POSIX host or Windows): the port's `os` and the
-# runtime's locks made of the host's own calls (`os-sys`, `host-lock-sys`), and its critical
-# sections taking no lock (`single-context`), so a host library built without `std` runs the read
-# task and holds the locks as one with `std` does, and links no `critical-section`
-# implementation, which it would export beside its C ABI.
+# The host without `std` (the pico C ABI's `os-host`, a POSIX host or Windows): the port's `os`
+# made of the host's own calls (`os-sys`; the runtime's locks are those calls on any host), and
+# the runtime's critical sections taking no lock (`single-context`), so a host library built
+# without `std` runs the read task and holds the locks as one with `std` does, and links no
+# `critical-section` implementation, which it would export beside its C ABI.
 host-sys = [
     "wz-capi-port/os-sys",
-    "wz-runtime-coop/host-lock-sys",
     "wz-runtime-coop/single-context",
 ]
 # Periodic jobs on the session (`SessionEngine::start_ticker`): a job run from the call that steps
@@ -487,14 +486,13 @@ raweth = ["group-host", "wz-runtime-coop/raweth", "wz-runtime-posix/raweth"]
 multicast-declarations = ["group"]
 # The `tls/` link on a host (`tls::HostTls`): the secure channel `wz-tls-mbedtls` runs, made from
 # the PEM material a C ABI resolved, for both roles. The library is built from the pinned
-# submodules (`vendored`), and every call into it is under one lock (`host-lock`), because the
+# submodules (`vendored`), and every call into it is under one lock (its `host-lock`), because the
 # engine's read tasks are threads and the library keeps process-wide state with no lock of its
 # own. Off, a `tls/` endpoint is the stack's `Unsupported`, and the text has none of it.
 #
-# It is a host's link and asks only the host's own calls, so it links no `std`: the lock is the
-# runtime's lock made of those calls (`host-sys`, which a build with `std` takes as well, being
-# the same lock of the process), and the library's one start, its wall clock and its lock of one
-# value are `wz-host-sync`'s. A C library without `std` (`wz-capi-pico-lib` under `capi-nostd`)
+# It is a host's link and asks only the host's own calls, so it links no `std`: the port's calls
+# are the host's own (`host-sys`, which a build with `std` takes as well), and the library's one
+# start, its wall clock, its lock and each stream's lock are `wz-host-sync`'s. A C library without `std` (`wz-capi-pico-lib` under `capi-nostd`)
 # carries it as it carries every other link; selecting `std` here put `std`'s panic handler
 # beside the library's own.
 tls-mbedtls = ["host-sys", "dep:wz-tls-mbedtls", "wz-tls-mbedtls/vendored", "wz-tls-mbedtls/host-lock", "wz-tls-mbedtls/rsa"]

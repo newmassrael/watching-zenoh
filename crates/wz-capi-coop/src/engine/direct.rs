@@ -7935,7 +7935,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         feature = "std",
         feature = "threads",
         debug_assertions,
-        not(feature = "host-sys"),
         not(any(feature = "listen", feature = "group"))
     ))]
     pub(crate) fn holding_the_dial_send_place<U>(&self, held: impl FnOnce() -> U) -> Option<U> {
@@ -7964,7 +7963,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         feature = "query",
         feature = "queryable",
         debug_assertions,
-        not(feature = "host-sys"),
         wz_face_places
     ))]
     pub(crate) fn holding_the_send_place_of<U>(
@@ -7996,8 +7994,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         feature = "std",
         feature = "threads",
         feature = "group",
-        feature = "app-transport",
-        not(feature = "host-sys")
+        feature = "app-transport"
     ))]
     pub(crate) fn holding_the_group_place<U>(&self, held: impl FnOnce() -> U) -> Option<U> {
         let (_, row) = self.direct.group_rows().next()?;
@@ -8018,8 +8015,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         feature = "group",
         feature = "app-transport",
         feature = "query",
-        feature = "queryable",
-        not(feature = "host-sys")
+        feature = "queryable"
     ))]
     pub(crate) fn group_replies_queued(&self) -> usize {
         self.live().map_or(0, |held| {
@@ -8041,8 +8037,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         feature = "listen",
         feature = "query",
         feature = "queryable",
-        debug_assertions,
-        not(feature = "host-sys")
+        debug_assertions
     ))]
     pub(crate) fn plan_writers_waiting(&self) -> usize {
         self.plans.waiting()
@@ -8057,8 +8052,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         feature = "listen",
         feature = "query",
         feature = "queryable",
-        debug_assertions,
-        not(feature = "host-sys")
+        debug_assertions
     ))]
     pub(crate) fn legs_written(&self) -> alloc::vec::Vec<(usize, u32)> {
         let counted = self.takes.legs_counted.load(Ordering::Relaxed);

@@ -183,7 +183,7 @@ crates in the feature sets the C library and the MCU kit images build them in
 hosted job of its own: Layer Vcov holds each crate's line, branch and function coverage to
 `deploy/coverage_floor.json` and writes the functions no test reached; Layer Vtsan runs the tests
 and the C programs under ThreadSanitizer, Layer Vasan under AddressSanitizer, and Layer Vmiri the
-arena and host-lock units under Miri. Run one with `bash scripts/run-ci.sh --layer <id>`; what each
+arena and host's-lock units under Miri. Run one with `bash scripts/run-ci.sh --layer <id>`; what each
 proves and what it does not is `docs/verification.md`.
 
 **A lane's legs (open-debt item 938).** A lane of `scripts/run-ci.sh` either

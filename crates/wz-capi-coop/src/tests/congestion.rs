@@ -630,15 +630,15 @@ fn the_sessions_message_reading_counts_what_its_link_received() {
 /// is made inside that hold, so the one interleaving the test is about is the script's. A wait on
 /// the place there would never end on the one thread, so the hold bars a wait on a face
 /// (`NoFaceWait`, as the session's lock does): a regression is a panic of the wait, not a hang.
-/// The test runs where the bar is kept, a debug build on `std`'s locks (not `host-sys`); a
+/// The test runs where the bar is kept, a debug build on `std`'s thread-locals; a
 /// build whose face's lend never waits cannot hang either. CONTROL: with the place free the same
 /// publish is sent, and inside the hold a wait on a face is refused where a face's lend waits.
 /// Turned red by a droppable leg that waits for the place as a blocking one does
 /// (`CoopEngine::on_faces`). Run in the simulated world under each seed of its list.
 #[cfg(all(
     feature = "threads",
+    feature = "std",
     debug_assertions,
-    not(feature = "host-sys"),
     not(wz_round),
     not(any(feature = "listen", feature = "group"))
 ))]

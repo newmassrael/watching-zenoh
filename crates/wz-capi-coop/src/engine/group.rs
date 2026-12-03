@@ -1822,11 +1822,10 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
 
     /// How many replies the group's session queued while its row's send place was held, which a
     /// test of a reply made while another holder has the place reads as its witness, through
-    /// `CoopEngine::group_replies_queued`, which the host's tests read (`std`, no `host-sys`).
+    /// `CoopEngine::group_replies_queued`, which the host's tests read (`std`).
     #[cfg(all(
         test,
         feature = "std",
-        not(feature = "host-sys"),
         feature = "app-transport",
         feature = "threads",
         feature = "query",

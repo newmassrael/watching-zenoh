@@ -83,7 +83,7 @@ pub mod cs;
 pub mod sync;
 // The lockset check of a debug build on `std`'s thread-locals over the values a runtime lends with
 // no lock of their own. Documented in its own `//!`.
-#[cfg(all(debug_assertions, feature = "std", not(feature = "host-lock-sys")))]
+#[cfg(all(debug_assertions, feature = "std"))]
 mod lockset;
 
 // R311bb — Arc + AtomicBool/U64 polyfill via portable-atomic{,-util}
