@@ -18,7 +18,17 @@
   "z_whatami_t",
   "zp_keyexpr_canon_status_t"
  ],
- "changes": [],
+ "changes": [
+  {
+   "revision": 10,
+   "reason": "host-peer-ext-admin and host-peer-admin state zenoh-pico's host value switches (owner's delegated ruling 2026-12-03)",
+   "breaks": [
+    "macro Z_BATCH_MULTICAST_SIZE: = 2048 -> = 8192",
+    "macro Z_BATCH_UNICAST_SIZE: = 2048 -> = 65535",
+    "macro Z_FRAG_MAX_SIZE: = 4096 -> = 300000"
+   ]
+  }
+ ],
  "functions": {
   "z_bytes_clone": "z_result_t z_bytes_clone(z_owned_bytes_t *, const z_loaned_bytes_t *)",
   "z_bytes_copy_from_buf": "z_result_t z_bytes_copy_from_buf(z_owned_bytes_t *, const uint8_t *, size_t)",
@@ -1993,8 +2003,8 @@
   "ZP_ASM_NOP": "text __asm__(\"nop\")",
   "ZP_PLATFORM_SOCKET_LINKS_ENABLED": "= 1",
   "ZP_PLATFORM_SOCKET_WINDOWS": "= 1",
-  "Z_BATCH_MULTICAST_SIZE": "= 2048",
-  "Z_BATCH_UNICAST_SIZE": "= 2048",
+  "Z_BATCH_MULTICAST_SIZE": "= 8192",
+  "Z_BATCH_UNICAST_SIZE": "= 65535",
   "Z_CONFIG_ADD_TIMESTAMP_DEFAULT": "text \"false\"",
   "Z_CONFIG_ADD_TIMESTAMP_KEY": "= 74",
   "Z_CONFIG_CONNECT_EXIT_ON_FAILURE_CLIENT_DEFAULT": "text \"true\"",
@@ -2074,7 +2084,7 @@
   "Z_FEATURE_UNICAST_PEER": "= 1",
   "Z_FEATURE_UNICAST_TRANSPORT": "= 1",
   "Z_FEATURE_UNSTABLE_API": "text ",
-  "Z_FRAG_MAX_SIZE": "= 4096",
+  "Z_FRAG_MAX_SIZE": "= 300000",
   "Z_GET_TIMEOUT_DEFAULT": "= 10000",
   "Z_INFO_PEER_PID_KEY": "= 1",
   "Z_INFO_PID_KEY": "= 0",
