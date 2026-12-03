@@ -29,10 +29,20 @@ text for one target. So each fact is read from what a compiler or a linker produ
 | Fact | Read from |
 |---|---|
 | exported names | the built library: `nm -D --defined-only` (ELF), the export table (PE) |
-| the functions declared | the compiler's AST of the shipped headers (its own frontend command, `zig cc -###`, with the action changed to a dump), kept to the declarations in the shipped include trees |
+| the functions declared | the compiler's AST of the shipped headers (its own frontend command, `zig cc -###`, with the action changed to a JSON dump), kept to the declarations whose names are expanded in the shipped include trees |
 | prototypes, layouts, enumerators | DWARF of a probe object: the shipped headers compiled with `-g`, one translation unit holding a variable of each function's pointer type (clang leaves an unused declaration out of DWARF) |
-| integer macros | the same compiler's `-E -dD`, kept to the macros the shipped headers define, each evaluated as an enumerator by the probe |
+| integer macros | the same compiler's `-E -dD`, kept to the public macros the shipped headers define (`Z_`, `ZP_`, `ZEXT_`, and the arm's capability macros `WZ_FEATURE_*`), each evaluated as an enumerator by the probe |
 | the linkage a C++ program asks for | the undefined symbols (`readelf --syms`) of a C++ object of the same headers (section 7) |
+
+A declaration belongs to the header its name is expanded in. Neither the start of its source range
+nor the spelling of its name says that: a function returning `bool` starts with stdbool.h's macro,
+spelled in the compiler's own header, and a name a macro pastes (`z_internal_##name##_check`) is
+spelled in the compiler's scratch space. Reading the range's start once kept every function that
+returns `bool` out of the population. The JSON dump states each macro location's expansion beside
+its spelling, so the gate reads the expansion of the name. A place the compiler names that is no
+file (`<built-in>`, `<command line>`, `<scratch space>`) is in no shipped tree, though joined to
+the probe's directory it reads as a path inside it: every location the gate reads, of a
+declaration or of a line marker, counts only when it is a file that exists.
 
 This is how libabigail reads an ABI (DWARF of the artifact). libabigail itself is not used, because it is
 not installed here and is not pinned. The probe is the only reading that sees a header as a
@@ -184,9 +194,21 @@ the host's compiler:
 - a format 1 baseline of the same headers holds without a revision move and is rewritten as their
   format 2 facts, and a committed change of format is judged against the headers' reading
   (section 8);
+- a function returning stdbool.h's `bool`, one a shipped macro declares under a pasted name, and
+  one a macro of a header outside the shipped tree declares in a shipped header are read; one that
+  outside header declares itself is not;
+- an array member is spelled with its length in each dimension;
+- the arm's capability macros (`WZ_FEATURE_*`) and `ZEXT_HAS_*` are in the population, another
+  `WZ_` macro is not. A program compiles by them (`#if WZ_FEATURE_X == 1`), so a capability that
+  goes or changes its value is a break of the arm, as any macro is;
 - a frozen function declared under a capability guard the arm turns off is dropped as an erratum;
   the same removal is refused when the arm's `config.h` turns the guard on, when a prototype
   changed beside it, and without a reason.
+
+- the header rules (section 9) on one fixture header: each kind of finding by its exact line, and
+  nothing else (a sized struct, a filled one, bit-fields that fill their unit, a struct of another
+  prefix, a function, a capability statement and a function-like macro under a guard, error names
+  a macro or an enumerator defines).
 
 The gate joins the pre-push list beside `drop_in_header_gate.py` and `run-ci.sh`.
 
@@ -238,3 +260,63 @@ records `format 2: notation` in its `changes`. `--check` judges a committed chan
 against the headers' own reading in both notations: the rewritten baseline must be the headers'
 format 2 facts, and the old one must hold against their format 1 facts. Without the pinned compiler
 that judgement is deferred.
+
+An array is spelled with its length in each dimension (`uint8_t[16]`, `uint8_t[2][3]`), read from
+each subrange's `DW_AT_count`, which clang writes, or its `DW_AT_upper_bound`; `[]` is left for
+an array that states none, a flexible array member. Both notations spell arrays so. Baselines
+written while the gate read the upper bound alone spell every array `[]`, so their next rewrite
+records each array's length as a break.
+
+## 9. Header rules
+
+The baseline holds what may change; four rules hold what the headers must be, and `--check` fails
+on each finding, on every arm and target, naming the arms and targets it holds on. A finding is the
+headers' to fix, not the rule's to relax. "zext's headers" below are the extension headers the
+probe includes: `zext.h` and every `zext/` header it includes, each read by its own lines (the
+probe's line markers name them), and a finding names the header and line it stands at.
+
+1. **A sized struct's size is a `size_t` at offset 0.** Section 4 lets a struct grow only when its
+   first member is `size_t struct_size`; a `struct_size` that is narrower or elsewhere makes a
+   struct that looks sized and is not. Read from DWARF: the member's offset and its type's name.
+2. **A `zext_` struct or union has no implicit padding.** A byte no member names cannot be set by a
+   program, need not be cleared by a compiler and cannot be given a meaning by a later revision,
+   since a program built before it left it as it was. Every bit is a member, `reserved_*` where it
+   means nothing yet. Read from DWARF: each member's bits (a bit-field's own offset and width, the
+   members of an anonymous struct or union in its place, a union's arms over one another), and
+   every bit of the size no member holds is a finding, with the member it precedes or "at its end".
+3. **A `WZ_FEATURE_*` guard in zext's headers encloses functions only.** A type or a constant
+   costs the library nothing, and one that comes and goes with a capability makes two arms'
+   programs compile by different layouts and values; a door, which the library carries, is what an
+   arm leaves out. Read from the AST (each declaration's kind and the line its name is expanded
+   at, section 2) and from the headers' `#if` lines, as the erratum reads guards (section 5). An
+   object-like macro under such a guard is a finding too, except one that states the capability
+   itself (`WZ_FEATURE_*`, `ZEXT_HAS_*`); a function-like macro is not. A declaration is seen
+   on the arms that turn its guard on, so a guard no arm turns on is not read.
+4. **A documented error code has a name a program can compare with.** Every error name a comment
+   of zext's headers names (`Z_EINVAL` and zenoh-pico's other `Z_E*`, `Z_ERR_*`, `_Z_ERR_*`,
+   `ZEXT_ERR_*`) must be an integer constant a shipped header defines for that arm: the probe
+   evaluates each as an enumerator, as it evaluates macros, and the compiler names those it cannot.
+
+## 10. The re-baseline before the first release
+
+ABI stability begins at the first public release (semantic versioning's 1.0.0). No library of the
+pico C ABI has been distributed yet, so the freeze of section 5 is provisional: before the first
+release the surface is rewritten to its final form once more, and the gate has one path for that.
+
+- `--write --rebase-before-first-release --reason R` rewrites every baseline from the headers,
+  the breaks of a frozen one included, and records
+  `{"revision": N, "reason": R, "rebase": "before first release", "breaks": [...]}` in its
+  `changes`. An addition still needs the revision moved, and a frozen baseline stays frozen.
+- The path is open only while `docs/abi/releases.toml` records no release. That ledger holds one
+  `[[release]]` table per public release, which the release workflow appends, and nothing else;
+  a key other than `release` is a refusal rather than no release. An absent ledger refuses the
+  path as a ledger with a release does.
+- `--check` judges a committed re-baseline by the same ledger: a change recorded as one is
+  accepted while the ledger records no release and refused once it records one, so a rewrite
+  committed before a release and landed after it is caught. A change that names any other
+  `rebase` is no re-baseline and is judged as every other change is.
+
+After the first release, a frozen baseline only grows, by section 4 and the erratum of section 5.
+The selftest drives the path: a frozen break is written and recorded, and refused with a release in
+the ledger, with no ledger, without a reason, and as an addition without a revision move; a
+committed re-baseline is judged by the ledger; the ledger reads its tables and refuses anything else.

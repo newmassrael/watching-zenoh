@@ -249,11 +249,17 @@ pub struct ScoutedHello {
 /// (`sources/codecs/scouting_hello.scxml`): the header byte, whose locators-present flag the
 /// document binds to the body's list, the body, and the extension chain the header's Z flag
 /// announces. The caller has already matched the MID. A Hello whose chain carries a mandatory
-/// extension is taken or refused as this build's preset says ([`ScoutingExtRule::BUILD`]): the
-/// heap list's read, whose host reads past wherever the build does; a window over a lent table
-/// reads by the rule its host hands it ([`ScoutWindowPlace::build_over`]).
+/// extension is taken or refused as this build's preset says ([`ScoutingExtRule::BUILD`]), and
+/// its chain judged by the build's rules ([`ChainRules::BUILD`](crate::ext_admit::ChainRules)):
+/// the heap list's read, whose host reads past wherever the build does; a window over a lent table
+/// reads by the rules its host hands it ([`ScoutWindowPlace::build_over`]).
 pub fn decode_scouted_hello(bytes: &[u8]) -> Option<ScoutedHello> {
-    let hello = read_hello(bytes, ScoutingExtRule::BUILD)?.body;
+    let hello = read_hello(
+        bytes,
+        ScoutingExtRule::BUILD,
+        crate::ext_admit::ChainRules::BUILD,
+    )?
+    .body;
     // A Hello naming a zid no node has is no Hello, as for zenoh's decoder
     // (`crate::scouting_message::parse_scouting` cites it).
     let zid = SessionZid::new(hello.zid.into_inner()).ok()?;
@@ -270,13 +276,18 @@ pub fn decode_scouted_hello(bytes: &[u8]) -> Option<ScoutedHello> {
 }
 
 /// The Hello `bytes` hold, read as a participant reads it: each entry of its chain shown to the
-/// chain admission as the read decodes it, and the message refused where `rule` refuses the
-/// verdict. `None` for bytes that are no well-formed Hello, or whose chain `rule` refuses. The
+/// chain admission as the read decodes it by `rules`, and the message refused where `rule`
+/// refuses the verdict. `None` for bytes that are no well-formed Hello, or whose chain `rule`
+/// refuses. The
 /// one read of a Hello for both forms a window keeps it in, and the one hook its chain is shown
 /// to, which the session's control reads show theirs to as well.
 #[inline(never)]
-fn read_hello(bytes: &[u8], rule: ScoutingExtRule) -> Option<ScoutingHelloView<'_>> {
-    let mut hook = ChainAdmission::new(ExtCarrier::Scouting(wire_const::S_MID_HELLO));
+fn read_hello(
+    bytes: &[u8],
+    rule: ScoutingExtRule,
+    rules: crate::ext_admit::ChainRules,
+) -> Option<ScoutingHelloView<'_>> {
+    let mut hook = ChainAdmission::new(rules, ExtCarrier::Scouting(wire_const::S_MID_HELLO));
     let mut view = ScoutingHelloView::default();
     ScoutingHelloView::decode_with(&mut SceCursor::new(bytes), &mut view, &mut hook).ok()?;
     (!rule.refuses(hook.verdict())).then_some(view)

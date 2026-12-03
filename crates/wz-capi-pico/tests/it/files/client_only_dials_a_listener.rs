@@ -237,7 +237,7 @@ unsafe fn open_to(port: u16) -> z_owned_session_t {
     // (`WZ_POLICY_LOCAL_SUBSCRIBER=on`, `WZ_POLICY_LOCAL_QUERYABLE=on`).
     #[cfg(all(feature = "config-policy", feature = "local-subscriber"))]
     assert_eq!(
-        wz_capi_pico::config_policy::zext_config_policy(
+        wz_capi_pico::config_policy::zext_config_set_policy(
             z_config_loan_mut(&mut cfg),
             c"local-subscriber".as_ptr(),
             c"on".as_ptr()
@@ -246,7 +246,7 @@ unsafe fn open_to(port: u16) -> z_owned_session_t {
     );
     #[cfg(all(feature = "config-policy", feature = "local-queryable"))]
     assert_eq!(
-        wz_capi_pico::config_policy::zext_config_policy(
+        wz_capi_pico::config_policy::zext_config_set_policy(
             z_config_loan_mut(&mut cfg),
             c"local-queryable".as_ptr(),
             c"on".as_ptr()

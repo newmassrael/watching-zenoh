@@ -448,6 +448,10 @@ pub mod bytes;
 pub mod group_binding;
 // The width of pico's C enums in the structs a C program allocates, read from the target's C ABI.
 pub mod c_enum;
+// Whether this library was built with a capability, asked by its stable id: a wz door (`zext.h`)
+// in a build with `capability-query`, which the MCU presets leave out.
+#[cfg(feature = "capability-query")]
+pub mod capability;
 // The conformance digest of this build (decision C15), handed out by `zext_conformance_digest`:
 // a wz door (`zext.h`) in a build with `conformance-digest`, which the zenoh-pico preset leaves out.
 #[cfg(feature = "conformance-digest")]
@@ -457,6 +461,9 @@ pub mod conformance;
 #[cfg(not(feature = "engine-tokio"))]
 mod coop_host;
 pub mod revision;
+// Which library a program runs on (`zext_version_info`), in every build, and with
+// `capability-query` whether it was built with a capability (`zext_capability_present`).
+pub mod version_info;
 // pico implements the token only with both the unstable API and the query plane: its
 // `vendor/zenoh-pico/src/api/api.c` @ `_Z_OWNED_FUNCTIONS_RC_IMPL(cancellation_token)` sits
 // inside `#ifdef Z_FEATURE_UNSTABLE_API` and `#if Z_FEATURE_QUERY == 1`.
@@ -478,6 +485,17 @@ pub mod connectivity;
 // surface (the clock of the observation plane).
 #[cfg(feature = "clock-source")]
 pub mod clock_source;
+// The closures the wz doors take (`zext/handles.h`), one per event a door tells a program of again
+// and again, in a build with the capability of a door that takes one.
+#[cfg(any(
+    feature = "supervision",
+    feature = "e2e-supervision",
+    feature = "replay-cache",
+    feature = "link-event-cause",
+    feature = "remote-declaration-watch",
+    feature = "declarations-synced-event"
+))]
+pub mod closures;
 // What the peers of a session declare and retract, told to C: wz doors (`zext.h`) in a build with
 // either capability that reads them (the declaration watch).
 #[cfg(any(
@@ -509,7 +527,7 @@ pub mod e2e_receiver;
 #[cfg(feature = "e2e-sender")]
 #[cfg(not(wz_additional_apart))]
 pub mod e2e_sender;
-// `zext_redeclare`: tell a session's peers what it holds again.
+// `zext_session_redeclare`: tell a session's peers what it holds again.
 #[cfg(feature = "redeclare")]
 pub mod redeclare;
 // The node's event log, written and read from C: wz doors (`zext.h`) of the unstable surface
@@ -519,8 +537,10 @@ pub mod encoding;
 // unstable surface.
 #[cfg(feature = "encoding-parts")]
 pub mod encoding_parts;
-// What one write states beside upstream's options and what became of it: wz doors (`zext.h`) of
-// the unstable surface; the statements every write's body takes are here in every build.
+// A write and a publisher's declaration with what wz adds to their twins in one options struct
+// (`zext_put`, `zext_delete`, `zext_publisher_put`, `zext_publisher_delete`,
+// `zext_declare_publisher`): wz doors (`zext.h`) of the unstable surface; the statements every
+// write's body takes are here in every build.
 pub mod publication;
 // A live publisher's settings, read and changed, and its declared encoding read as its parts: wz
 // doors (`zext.h`) of the unstable surface.
@@ -556,17 +576,18 @@ mod door_links;
 mod ffi;
 #[cfg(feature = "query")]
 pub mod get;
-// How a get ended, told to a program that asks (`zext_get`, `zext_liveliness_get`): wz doors
-// (`zext.h`); what the twins' one body is handed beside, in every build with the query plane.
+// A get with what wz adds to its twin in one options struct (`zext_get`, `zext_liveliness_get`):
+// wz doors (`zext.h`); what the twins' one body is handed beside, in every build with the query
+// plane.
 #[cfg(feature = "query")]
 pub mod get_end;
 // The record a pending get of the program's keeps in its place.
 #[cfg(feature = "query")]
 mod get_row;
-// A get addressed to one node by its zenoh id: a wz door (`zext.h`), refused while the build's
-// `targeted-query` policy is off.
+// The node a get is addressed to by its zenoh id (`zext_get`'s destination), refused while the
+// session's `targeted-query` policy is off.
 #[cfg(feature = "query")]
-pub mod get_to_peer;
+mod get_to_peer;
 pub mod handlers;
 // The pico internals the unstable arm's headers call from code clang emits into every program
 // that includes them (`_z_pending_query_cancellation_data_clear`).
@@ -577,6 +598,9 @@ pub mod header_internals;
 #[cfg(feature = "instance-key")]
 #[cfg(not(wz_additional_apart))]
 pub mod instance_key;
+// The kind of an entity a session declares, one family for every wz door (`zext.h`) that names
+// one; constants alone, in every build.
+pub mod entity_kind;
 // The key ids every node of a deployment shares: a wz door (`zext.h`) of the unstable surface
 // with the capability, and in every build the open's judgement of the key-wire form.
 pub mod key_ids;
@@ -613,7 +637,13 @@ pub mod link_sets;
 #[cfg(any(
     feature = "switch-doors",
     feature = "token-state",
-    feature = "matching-links"
+    feature = "matching-links",
+    feature = "publication-options",
+    feature = "publish-retry",
+    all(
+        feature = "query",
+        any(feature = "get-options", feature = "get-to-peer")
+    )
 ))]
 mod link_slots;
 // The table of a config that gives an entity declared with no set of links its set.
@@ -667,10 +697,10 @@ mod process_pool;
 ))]
 #[cfg(not(wz_additional_apart))]
 pub mod proto_file;
-// A put or a delete with a bounded retry for links with no room: wz doors (`zext.h`) of the
-// unstable surface, refused while the session's `publisher-admission-retry` policy is off.
+// A write's bounded retry for links with no room, the `retry` of a write door's options, refused
+// while the session's `publisher-admission-retry` policy is off.
 #[cfg(feature = "publish-retry")]
-pub mod publish_retry;
+mod publish_retry;
 pub mod pubsub;
 pub mod qos;
 #[cfg(feature = "query")]
@@ -729,9 +759,9 @@ pub mod session_step;
 // multi-threaded arm, beside the step.
 #[cfg(feature = "session-step")]
 pub mod session_task;
-// A hold of every link's transmit admission kept across the program's calls, for a test: a wz door
-// (`zext.h`) of the multi-threaded arm.
-#[cfg(feature = "transmit-hold")]
+// A hold of every link's transmit admission kept across the program's calls: a test door of wz
+// (`zext_testing.h`), exported only by a build with the test doors, which no release has.
+#[cfg(feature = "testing-doors")]
 pub mod transmit_hold;
 // The simulated world behind this ABI: sessions over a transport the program supplies, stepped
 // from the test's thread, for the tests of a listener's faces (`connectivity::history_tests`).
@@ -745,35 +775,8 @@ pub mod transmit_hold;
     feature = "connectivity"
 ))]
 mod sim_world;
-// The structs the doors write into memory the program sized: each starts with its size.
-#[cfg(any(
-    feature = "advanced",
-    feature = "encoding-parts",
-    feature = "publication-options",
-    feature = "publisher-settings",
-    feature = "app-transport",
-    feature = "link-event-cause",
-    feature = "link-facts",
-    feature = "object-pool",
-    feature = "placed-channels",
-    feature = "session-memory",
-    feature = "event-ring",
-    feature = "segment-sender",
-    feature = "matching-links",
-    feature = "link-set-reads",
-    feature = "keyexpr-on-links",
-    feature = "token-state",
-    feature = "session-step",
-    all(
-        not(wz_additional_apart),
-        any(
-            feature = "e2e-receiver",
-            feature = "instance-key",
-            feature = "message-catalog",
-            feature = "replay-cache"
-        )
-    )
-))]
+// The structs the doors write into memory the program sized: each starts with its size. Every
+// build has one such door, `zext_version_info`.
 mod sized;
 // The structs the doors read from memory the program sized: each starts with its size.
 #[cfg(any(
@@ -789,8 +792,11 @@ mod sized;
     feature = "segment-sender",
     feature = "publish-retry",
     feature = "get-options",
+    feature = "get-to-peer",
+    feature = "switch-doors",
     feature = "remote-declaration-watch",
     feature = "declarations-synced-event",
+    feature = "open-declared",
     all(
         not(wz_additional_apart),
         any(
@@ -805,13 +811,18 @@ mod sized;
 mod sized_in;
 // The options structs of the doors: the defaults written into one the program sized.
 #[cfg(any(
+    feature = "advanced",
     feature = "placed-channels",
     feature = "link-settings",
     feature = "segment-sender",
     feature = "get-options",
+    feature = "get-to-peer",
+    feature = "switch-doors",
     feature = "remote-declaration-watch",
     feature = "declarations-synced-event",
     feature = "publication-options",
+    feature = "publish-retry",
+    feature = "open-declared",
     all(
         not(wz_additional_apart),
         any(
@@ -884,7 +895,7 @@ pub use querier::*;
 pub use query::*;
 #[cfg(any(feature = "query", feature = "queryable"))]
 pub use reply_keyexpr::*;
-pub use result::{ZResult, Z_ERR_GENERIC, Z_ERR_INVALID, Z_ERR_NULL, Z_OK};
+pub use result::{ZResult, Z_EINVAL, Z_ERR_GENERIC, Z_ERR_NULL, Z_OK};
 pub use serde::*;
 pub use session::*;
 

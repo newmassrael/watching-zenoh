@@ -383,10 +383,10 @@ matching-links = []
 link-set-reads = []
 entity-link-table = []
 # Where a liveliness token stands with the peers of its links, the pico ABI's
-# `zext_liveliness_token_state`. The model keeps the record under `liveliness`
+# `zext_liveliness_token_get_state`. The model keeps the record under `liveliness`
 # (`SharedSession::token_state`), so this feature only carries the capability's name.
 token-state = []
-# The closed key set a C program states, the pico ABI's `zext_config_key_set`. The tokio
+# The closed key set a C program states, the pico ABI's `zext_config_set_key_set`. The tokio
 # engine's tables keep the build's gate, so this feature only carries the capability's name.
 key-set-closed = []
 # The JSON5 document a pico config is handed for its policies (`wz-capi-pico/config-document`): the
@@ -398,6 +398,10 @@ config-document = []
 # so each feature only carries the capability's name.
 config-policy = []
 conformance-digest = []
+# The door that answers whether a pico build has a capability, asked by its stable id
+# (`wz-capi-pico/capability-query`): the table is the ABI crate's, so this feature only carries
+# the capability's name.
+capability-query = []
 # The door of a pico config that answers what its open would ask of the operating system
 # (`wz-capi-pico/device-requires`), part of the unstable surface: the derivation is
 # `wz-session-core`'s, so this feature only carries the capability's name.
@@ -677,7 +681,7 @@ connectivity = ["unstable-api"]
 # wz's link events listener, whose events tell why a link left: ABI surface the pico crate exports
 # or not, over a model that keeps each link's cause either way.
 link-event-cause = ["connectivity"]
-# wz's facts of each link beside its row (`zext_link_facts`, `zext_session_links`): the end that
+# wz's facts of each link beside its row (`zext_link_get_facts`, `zext_session_get_links`): the end that
 # opened it, whether both ends told each other their declarations, read off its session, and the
 # frames the link did not write, which its transmit half counts (`wz-session-core`'s
 # `link-loss-count`).
@@ -706,10 +710,12 @@ tls-mbedtls = ["link-tls"]
 # The tls/ link, which a secure channel provides (`deploy/wz-config.toml`): every capability is one
 # of the core's, and this one turns nothing on here.
 link-tls = []
-# A hold of every link's transmit admission for a test, and a session opened with its
-# declarations: doors the cooperative engine of the pico ABI keeps and the model answers
-# unsupported, features here because every capability is one of the core's.
-transmit-hold = ["multi-thread"]
+# wz's test hooks, the doors of `zext_testing.h`, never on in a release; a hold of every link's
+# transmit admission behind one of them, and a session opened with its declarations: doors the
+# cooperative engine of the pico ABI keeps and the model answers unsupported, features here because
+# every capability is one of the core's.
+testing-doors = []
+transmit-hold = ["multi-thread", "testing-doors"]
 open-declared = []
 # The node at the far end of each message's link, which the cooperative engine of the pico ABI
 # names and the model answers unsupported.

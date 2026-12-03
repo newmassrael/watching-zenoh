@@ -1,15 +1,21 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! `zext_get` and `zext_liveliness_get`: a get of either kind whose program is told how it ended
-//! (capability `get-options`).
+//! `zext_get` and `zext_liveliness_get`: a get of either kind with what wz adds to its upstream
+//! twin, in one sized options struct per door (rule N1 of `docs/design/zext-conventions.md`).
+//!
+//! `zext_get`'s options (`zext_get_options_t`) state the set of links the get is asked on
+//! (`switch-doors`, `crate::link_sets`), the one node it is asked of (`get-to-peer`,
+//! `crate::get_to_peer`) and where its end is told (`get-options`); the door is in a build with any
+//! of the three, and a member whose capability the build lacks, set, is refused with
+//! `ZEXT_ERR_UNSUPPORTED` once the closure is consumed. `zext_liveliness_get`'s
+//! (`zext_liveliness_get_options_t`) state where its end is told (`get-options`). Each door with no
+//! options is its upstream twin.
 //!
 //! zenoh-pico ends a get with the drop of its reply closure and says no more, so a program cannot
 //! tell a get its peers answered from one whose deadline cut it short, one it cancelled or one its
-//! session's close ended. These doors take what `z_get` and `z_liveliness_get` take and the wz
-//! options (`zext_get_options_t`), whose `ended` is called once, with the closure's context and
-//! the get's end, before the closure's drop, on every path the closure is consumed on. Each door
-//! with no options is its upstream twin.
+//! session's close ended. A program that states `ended` has it called once, with the closure's
+//! context and the get's end, before the closure's drop, on every path the closure is consumed on.
 //!
 //! The end is the engine's, noted as it retires the get's row
 //! (`wz_capi_port::ReplyCallback::note_end`), unless the call answered an error: then the get was
@@ -23,11 +29,21 @@
 //! ([`ToldEnd`]), so the end the door settles is never told late, nor the drop run before it.
 
 #[cfg(feature = "get-options")]
-use crate::result::{ZResult, Z_ERR_CANCELLED, Z_OK};
+use crate::result::Z_ERR_CANCELLED;
+#[cfg(any(
+    feature = "get-options",
+    feature = "get-to-peer",
+    feature = "switch-doors"
+))]
+use crate::result::{ZResult, Z_OK};
 
 #[cfg(feature = "get-options")]
 use core::cell::Cell;
-#[cfg(feature = "get-options")]
+#[cfg(any(
+    feature = "get-options",
+    feature = "get-to-peer",
+    feature = "switch-doors"
+))]
 use core::ffi::c_void;
 #[cfg(feature = "get-options")]
 use core::sync::atomic::{AtomicU8, Ordering};
@@ -37,30 +53,42 @@ use crate::get_row::GetRecord;
 #[cfg(feature = "get-options")]
 use crate::pubsub::z_closure_drop_callback_t;
 
+/// How a get ended, as `ended` is told it. A later release may add an end: a program reads one it
+/// does not know as an end it cannot name.
+#[cfg(any(
+    feature = "get-options",
+    feature = "get-to-peer",
+    feature = "switch-doors"
+))]
+pub type zext_get_end_t = u8;
 /// Every asked leg is over, its Final come or the link it went out on gone, or it reached nobody.
 #[cfg(feature = "get-options")]
-pub const ZEXT_GET_ANSWERED: u8 = 0;
+pub const ZEXT_GET_ANSWERED: zext_get_end_t = 0;
 /// Its deadline passed first.
 #[cfg(feature = "get-options")]
-pub const ZEXT_GET_TIMED_OUT: u8 = 1;
+pub const ZEXT_GET_TIMED_OUT: zext_get_end_t = 1;
 /// Its cancellation token, or its querier's undeclaration.
 #[cfg(feature = "get-options")]
-pub const ZEXT_GET_CANCELLED: u8 = 2;
+pub const ZEXT_GET_CANCELLED: zext_get_end_t = 2;
 /// Its session closed under it.
 #[cfg(feature = "get-options")]
-pub const ZEXT_GET_CLOSED: u8 = 3;
+pub const ZEXT_GET_CLOSED: zext_get_end_t = 3;
 /// The call refused it: it answered an error.
 #[cfg(feature = "get-options")]
-pub const ZEXT_GET_REFUSED: u8 = 4;
+pub const ZEXT_GET_REFUSED: zext_get_end_t = 4;
 
 /// What a wz door adds to its upstream twin's one body of a get (`crate::get::get_door_told`):
-/// where the get's end is told, and a refusal of the door's own read before the get is asked.
-/// Nothing in a build without `get-options`, where every door is a twin.
+/// where the get's end is told (`get-options`), and a refusal of the door's own read before the get
+/// is asked. Nothing in a build without `zext_get`, where every door is a twin.
 #[derive(Clone, Copy)]
 pub(crate) struct GetExt {
     #[cfg(feature = "get-options")]
     door: *const DoorTold,
-    #[cfg(feature = "get-options")]
+    #[cfg(any(
+        feature = "get-options",
+        feature = "get-to-peer",
+        feature = "switch-doors"
+    ))]
     refused: ZResult,
 }
 
@@ -69,12 +97,20 @@ impl GetExt {
     pub(crate) const NONE: Self = Self {
         #[cfg(feature = "get-options")]
         door: core::ptr::null(),
-        #[cfg(feature = "get-options")]
+        #[cfg(any(
+            feature = "get-options",
+            feature = "get-to-peer",
+            feature = "switch-doors"
+        ))]
         refused: Z_OK,
     };
 
     /// The code the door refused the get with before it was asked; `Z_OK` for none.
-    #[cfg(feature = "get-options")]
+    #[cfg(any(
+        feature = "get-options",
+        feature = "get-to-peer",
+        feature = "switch-doors"
+    ))]
     pub(crate) fn refused(&self) -> ZResult {
         self.refused
     }
@@ -90,20 +126,34 @@ impl GetExt {
     }
 }
 
-/// How a get is told it ended: the program's `ended`, called with the closure's context.
-#[cfg(feature = "get-options")]
-pub type zext_get_end_fn = unsafe extern "C" fn(context: *mut c_void, end: u8);
+/// How a get is told it ended: the program's `ended`, called with the end and the closure's
+/// context, the context last as every callback's.
+#[cfg(any(
+    feature = "get-options",
+    feature = "get-to-peer",
+    feature = "switch-doors"
+))]
+pub type zext_get_end_fn = unsafe extern "C" fn(end: zext_get_end_t, context: *mut c_void);
 
-/// The wz options of a get (`zext_get`, `zext_liveliness_get`), read under the size rule
-/// (`crate::sized_in`).
-#[cfg(feature = "get-options")]
+/// The wz options of `zext_get`, read under the size rule (`crate::sized_in`); every member's
+/// zero is its default.
+#[cfg(any(
+    feature = "get-options",
+    feature = "get-to-peer",
+    feature = "switch-doors"
+))]
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct zext_get_options_t {
     pub struct_size: usize,
-    /// Told the get's end, once, before the closure's drop; none for NULL.
+    /// Zero: with it `struct_size` takes 8 bytes on every target; no byte on a 64-bit one.
+    pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
+    /// The set of links the get is asked on; one of no slot states none (`switch-doors`).
+    pub links: crate::link_slots::zext_link_set_t,
+    /// Told the get's end, once, before the closure's drop; none for NULL (`get-options`).
     pub ended: Option<zext_get_end_fn>,
-    /// The one node the get is asked of, by its zenoh id; NULL for every node, as the twin.
+    /// The one node the get is asked of, by its zenoh id; NULL for every node, as the twin
+    /// (`get-to-peer`).
     pub destination: *const crate::zid::z_id_t,
     /// How a destination no link reaches is asked; only `0`, none, is taken.
     pub fallback: u8,
@@ -111,8 +161,55 @@ pub struct zext_get_options_t {
     pub reserved: [u8; 7],
 }
 
-#[cfg(feature = "get-options")]
+#[cfg(any(
+    feature = "get-options",
+    feature = "get-to-peer",
+    feature = "switch-doors"
+))]
 impl Default for zext_get_options_t {
+    fn default() -> Self {
+        Self {
+            struct_size: core::mem::size_of::<Self>(),
+            reserved_size: [0; 8 - core::mem::size_of::<usize>()],
+            links: crate::link_slots::zext_link_set_t { slots: 0 },
+            ended: None,
+            destination: core::ptr::null(),
+            fallback: 0,
+            reserved: [0; 7],
+        }
+    }
+}
+
+// SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are its defaults (no set, no
+// `ended`, no destination, no fallback).
+#[cfg(any(
+    feature = "get-options",
+    feature = "get-to-peer",
+    feature = "switch-doors"
+))]
+unsafe impl crate::sized_in::SizedIn for zext_get_options_t {
+    const BASE: usize = core::mem::size_of::<Self>();
+}
+
+/// The wz options of `zext_liveliness_get`, read under the size rule (`crate::sized_in`); every
+/// member's zero is its default.
+#[cfg(all(feature = "get-options", feature = "liveliness-get"))]
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct zext_liveliness_get_options_t {
+    pub struct_size: usize,
+    /// Told the get's end, once, before the closure's drop; none for NULL.
+    pub ended: Option<zext_get_end_fn>,
+    /// Not NULL is refused: a snapshot is asked of every link.
+    pub destination: *const crate::zid::z_id_t,
+    /// Only `0`, none, is taken.
+    pub fallback: u8,
+    /// Zero.
+    pub reserved: [u8; 7],
+}
+
+#[cfg(all(feature = "get-options", feature = "liveliness-get"))]
+impl Default for zext_liveliness_get_options_t {
     fn default() -> Self {
         Self {
             struct_size: core::mem::size_of::<Self>(),
@@ -126,27 +223,44 @@ impl Default for zext_get_options_t {
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are its defaults (no `ended`, no
 // destination, no fallback).
-#[cfg(feature = "get-options")]
-unsafe impl crate::sized_in::SizedIn for zext_get_options_t {
+#[cfg(all(feature = "get-options", feature = "liveliness-get"))]
+unsafe impl crate::sized_in::SizedIn for zext_liveliness_get_options_t {
     const BASE: usize = core::mem::size_of::<Self>();
 }
 
-/// What a get asks of the wz options, read: its end told through `ended`, and the node it is
-/// addressed to.
-#[cfg(feature = "get-options")]
+/// What a get asks of `zext_get`'s options, read: its end told through `ended`, the node it is
+/// addressed to and the set of links it is asked on.
+#[cfg(any(
+    feature = "get-options",
+    feature = "get-to-peer",
+    feature = "switch-doors"
+))]
 struct ReadOptions {
     ended: Option<zext_get_end_fn>,
     destination: *const crate::zid::z_id_t,
-    /// `ZEXT_ERR_UNSUPPORTED` for options that ask what no engine of this build does, which the
-    /// door answers with `ended` told; `Z_OK` otherwise.
+    #[cfg(feature = "switch-doors")]
+    links: crate::link_slots::zext_link_set_t,
+    /// `ZEXT_ERR_UNSUPPORTED` for options that ask what this build does not do, which the door
+    /// answers once the closure is consumed, with `ended` told where the build tells it; `Z_OK`
+    /// otherwise.
     refused: ZResult,
 }
 
-#[cfg(feature = "get-options")]
+#[cfg(any(
+    feature = "get-options",
+    feature = "get-to-peer",
+    feature = "switch-doors"
+))]
 impl ReadOptions {
-    /// What `options` ask, a fallback or a reserved byte set refused.
+    /// What `options` ask, refused when they set a fallback, a reserved byte or a member of a
+    /// capability the build lacks.
     fn of(options: &zext_get_options_t) -> Self {
-        let refused = if options.fallback != 0 || options.reserved != [0; 7] {
+        let unread = options.fallback != 0
+            || options.reserved != [0; 7]
+            || options.reserved_size.iter().any(|byte| *byte != 0)
+            || (cfg!(not(feature = "get-options")) && options.ended.is_some())
+            || (cfg!(not(feature = "switch-doors")) && options.links.slots != 0);
+        let refused = if unread {
             crate::result::ZEXT_ERR_UNSUPPORTED
         } else {
             Z_OK
@@ -154,18 +268,26 @@ impl ReadOptions {
         Self {
             ended: options.ended,
             destination: options.destination,
+            #[cfg(feature = "switch-doors")]
+            links: options.links,
             refused,
         }
     }
 }
 
-/// The options at `ext`, or the size rule's code the door refuses options it cannot read with;
-/// none for NULL. Options read that set a fallback, which no engine of this build asks, or a
-/// reserved byte, are refused with `ended` still told ([`ReadOptions::refused`]).
+/// `zext_get`'s options at `ext`, or the size rule's code the door refuses options it cannot
+/// read with; none for NULL. Options read that set a fallback, which no engine of this build asks,
+/// a reserved byte, or a member of a capability the build lacks (`ended` without `get-options`, a
+/// set of links without `switch-doors`), are refused ([`ReadOptions::refused`]); a destination
+/// without `get-to-peer` is refused where it is addressed (`addressed_to`).
 ///
 /// # Safety
 /// `ext` is null or points at options of their `struct_size`.
-#[cfg(feature = "get-options")]
+#[cfg(any(
+    feature = "get-options",
+    feature = "get-to-peer",
+    feature = "switch-doors"
+))]
 unsafe fn read_options(ext: *const zext_get_options_t) -> Result<Option<ReadOptions>, ZResult> {
     if ext.is_null() {
         return Ok(None);
@@ -178,7 +300,7 @@ unsafe fn read_options(ext: *const zext_get_options_t) -> Result<Option<ReadOpti
 /// The end a door's call settles its get with when it answered `code`: refused for an error,
 /// cancelled for a token cancelled before the call; none for `Z_OK`, which leaves the engine's.
 #[cfg(feature = "get-options")]
-fn settled_end(code: ZResult) -> Option<u8> {
+fn settled_end(code: ZResult) -> Option<zext_get_end_t> {
     match code {
         Z_OK => None,
         Z_ERR_CANCELLED => Some(ZEXT_GET_CANCELLED),
@@ -188,7 +310,7 @@ fn settled_end(code: ZResult) -> Option<u8> {
 
 /// The byte `ended` is told for the end an engine noted.
 #[cfg(feature = "get-options")]
-fn end_code(end: wz_capi_port::GetOutcome) -> u8 {
+fn end_code(end: wz_capi_port::GetOutcome) -> zext_get_end_t {
     match end {
         wz_capi_port::GetOutcome::Answered => ZEXT_GET_ANSWERED,
         wz_capi_port::GetOutcome::TimedOut => ZEXT_GET_TIMED_OUT,
@@ -239,7 +361,7 @@ impl DoorTold {
             // SAFETY: the program's contract: `ended` and `drop` with their context, once each,
             // the end before the drop.
             unsafe {
-                (self.ended)(self.context, end);
+                (self.ended)(end, self.context);
                 if let Some(drop) = self.drop {
                     drop(self.context);
                 }
@@ -314,7 +436,7 @@ impl ToldEnd {
         // SAFETY: the program's contract: `ended` and `drop` with their context, once each, the
         // end before the drop.
         unsafe {
-            (self.ended)(self.context, end);
+            (self.ended)(end, self.context);
             if let Some(drop) = self.drop {
                 drop(self.context);
             }
@@ -356,15 +478,35 @@ unsafe fn told_door(
     code
 }
 
-/// `z_get`, told how the get ended and asked of the one node `ext` names, when it names one
-/// (the module doc). With NULL `ext`, `z_get`. `ext`'s own refusals (the size rule's codes,
-/// `ZEXT_ERR_UNSUPPORTED` for a fallback or a reserved byte set, or a destination the build does
-/// not address) and `zext_get_to_peer`'s for a destination are answered once the closure and the
-/// options are consumed, `ended` told `ZEXT_GET_REFUSED`.
+/// A get door's body in a build that tells no end: `ended`, which the options refused, is not
+/// called, and the body is handed the door's own refusal alone.
+#[cfg(all(
+    any(feature = "get-to-peer", feature = "switch-doors"),
+    not(feature = "get-options")
+))]
+fn told_door(
+    _callback: *mut crate::get::z_moved_closure_reply_t,
+    _ended: Option<zext_get_end_fn>,
+    refused: ZResult,
+    body: impl FnOnce(GetExt) -> ZResult,
+) -> ZResult {
+    body(GetExt { refused })
+}
+
+/// `z_get` with what `ext` states beside its options (the module doc): the set of links it is
+/// asked on, the one node it is asked of, admitted as `crate::get_to_peer::target_of` admits it,
+/// and where its end is told. With NULL `ext`, `z_get`. `ext`'s own refusals (the size rule's
+/// codes, `ZEXT_ERR_UNSUPPORTED` for a fallback, a reserved byte or a member of a capability the
+/// build lacks set), a refused destination and a refused set are answered once the closure and the
+/// options are consumed, `ended` told `ZEXT_GET_REFUSED` where the build tells an end.
 ///
 /// # Safety
 /// As `z_get`; `ext` is null or points at options of their `struct_size`.
-#[cfg(feature = "get-options")]
+#[cfg(any(
+    feature = "get-options",
+    feature = "get-to-peer",
+    feature = "switch-doors"
+))]
 #[no_mangle]
 pub unsafe extern "C" fn zext_get(
     zs: *const crate::session::z_loaned_session_t,
@@ -384,10 +526,11 @@ pub unsafe extern "C" fn zext_get(
             Err(code) => (None, code),
         };
         let ended = read.as_ref().and_then(|read| read.ended);
-        let addressed = match read.map(|read| read.destination) {
+        let addressed = match read.as_ref().map(|read| read.destination) {
             Some(destination) if !destination.is_null() => addressed_to(zs, &*destination),
             _ => Ok(None),
         };
+        let links = links_of(zs, read.as_ref());
         told_door(callback, ended, refused, |door| {
             crate::get::get_door_told(
                 crate::get::GetFrom::Session {
@@ -395,7 +538,7 @@ pub unsafe extern "C" fn zext_get(
                     keyexpr,
                     options,
                     addressed,
-                    links: crate::door_links::DoorLinks::NONE,
+                    links,
                 },
                 parameters,
                 len,
@@ -406,11 +549,12 @@ pub unsafe extern "C" fn zext_get(
     })
 }
 
-/// The node `destination` names, admitted as `zext_get_to_peer` admits its peer.
+/// The node `destination` names, admitted by the `targeted-query` policy of the session `zs`
+/// names.
 ///
 /// # Safety
 /// `zs` is null or a live loan.
-#[cfg(all(feature = "get-options", feature = "get-to-peer"))]
+#[cfg(feature = "get-to-peer")]
 unsafe fn addressed_to(
     zs: *const crate::session::z_loaned_session_t,
     destination: &crate::zid::z_id_t,
@@ -419,8 +563,11 @@ unsafe fn addressed_to(
     unsafe { crate::get_to_peer::target_of(zs, Some(destination)) }
 }
 
-/// A build with no door that addresses a get addresses none.
-#[cfg(all(feature = "get-options", not(feature = "get-to-peer")))]
+/// A build without `get-to-peer` addresses no get.
+#[cfg(all(
+    any(feature = "get-options", feature = "switch-doors"),
+    not(feature = "get-to-peer")
+))]
 unsafe fn addressed_to(
     _zs: *const crate::session::z_loaned_session_t,
     _destination: &crate::zid::z_id_t,
@@ -428,9 +575,37 @@ unsafe fn addressed_to(
     Err(crate::result::ZEXT_ERR_UNSUPPORTED)
 }
 
+/// The set of links `read` states, admitted on the session `zs` names (`crate::link_sets`).
+///
+/// # Safety
+/// `zs` is null or a live loan.
+#[cfg(feature = "switch-doors")]
+unsafe fn links_of(
+    zs: *const crate::session::z_loaned_session_t,
+    read: Option<&ReadOptions>,
+) -> crate::door_links::DoorLinks {
+    match read {
+        // SAFETY: the caller's.
+        Some(read) => unsafe { crate::link_sets::links_on(zs, read.links) },
+        None => crate::door_links::DoorLinks::NONE,
+    }
+}
+
+/// A build without `switch-doors` asks every link: a set stated was refused with the options.
+#[cfg(all(
+    any(feature = "get-options", feature = "get-to-peer"),
+    not(feature = "switch-doors")
+))]
+unsafe fn links_of(
+    _zs: *const crate::session::z_loaned_session_t,
+    _read: Option<&ReadOptions>,
+) -> crate::door_links::DoorLinks {
+    crate::door_links::DoorLinks::NONE
+}
+
 /// `z_liveliness_get`, told how the get ended (the module doc). With NULL `ext`,
 /// `z_liveliness_get`. A destination is `ZEXT_ERR_UNSUPPORTED`: a snapshot is asked of every
-/// link. `ext`'s refusals are answered as `zext_get` answers them.
+/// link. `ext`'s other refusals are answered as `zext_get` answers them.
 ///
 /// # Safety
 /// As `z_liveliness_get`; `ext` is null or points at options of their `struct_size`.
@@ -441,16 +616,26 @@ pub unsafe extern "C" fn zext_liveliness_get(
     keyexpr: *const crate::abi::z_loaned_keyexpr_t,
     callback: *mut crate::get::z_moved_closure_reply_t,
     options: *mut crate::liveliness::z_liveliness_get_options_t,
-    ext: *const zext_get_options_t,
+    ext: *const zext_liveliness_get_options_t,
 ) -> ZResult {
     crate::ffi::guarded(|| {
-        let (ended, refused) = match read_options(ext) {
-            Ok(Some(read)) if read.refused == Z_OK && !read.destination.is_null() => {
-                (read.ended, crate::result::ZEXT_ERR_UNSUPPORTED)
+        let (ended, refused) = if ext.is_null() {
+            (None, Z_OK)
+        } else {
+            match crate::sized_in::read_in(ext) {
+                Ok(read) => {
+                    let refused = if read.fallback != 0
+                        || read.reserved != [0; 7]
+                        || !read.destination.is_null()
+                    {
+                        crate::result::ZEXT_ERR_UNSUPPORTED
+                    } else {
+                        Z_OK
+                    };
+                    (read.ended, refused)
+                }
+                Err(code) => (None, code),
             }
-            Ok(Some(read)) => (read.ended, read.refused),
-            Ok(None) => (None, Z_OK),
-            Err(code) => (None, code),
         };
         told_door(callback, ended, refused, |door| {
             crate::get::get_door_told(
@@ -473,11 +658,143 @@ pub unsafe extern "C" fn zext_liveliness_get(
 ///
 /// # Safety
 /// `this_` is null or points at options of their `struct_size`.
-#[cfg(feature = "get-options")]
+#[cfg(any(
+    feature = "get-options",
+    feature = "get-to-peer",
+    feature = "switch-doors"
+))]
 #[no_mangle]
 pub unsafe extern "C" fn zext_get_options_default(this_: *mut zext_get_options_t) {
     // SAFETY: the caller's.
     unsafe { crate::sized_options::write_default(this_, &zext_get_options_t::default()) };
+}
+
+/// Write the defaults of `zext_liveliness_get_options_t` (none of its members set) no further than
+/// its `struct_size`.
+///
+/// # Safety
+/// `this_` is null or points at options of their `struct_size`.
+#[cfg(all(feature = "get-options", feature = "liveliness-get"))]
+#[no_mangle]
+pub unsafe extern "C" fn zext_liveliness_get_options_default(
+    this_: *mut zext_liveliness_get_options_t,
+) {
+    // SAFETY: the caller's.
+    unsafe {
+        crate::sized_options::write_default(this_, &zext_liveliness_get_options_t::default())
+    };
+}
+
+/// `zext_get`'s refusals of a member whose capability the build lacks, in each build that has the
+/// door: the closure is consumed and nothing is asked.
+#[cfg(all(
+    test,
+    any(
+        feature = "get-options",
+        feature = "get-to-peer",
+        feature = "switch-doors"
+    )
+))]
+mod members {
+    use core::ffi::c_void;
+    use core::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
+    use crate::get::{z_moved_closure_reply_t, z_owned_closure_reply_t};
+
+    unsafe extern "C" fn count_drop(context: *mut c_void) {
+        // SAFETY: the context is a live counter of the test's frame.
+        unsafe { &*context.cast::<AtomicUsize>() }.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// The code `zext_get` answers on no session for `ext`, and the drops its closure saw.
+    fn asked(ext: &zext_get_options_t) -> (ZResult, usize) {
+        let drops = AtomicUsize::new(0);
+        let mut callback = z_moved_closure_reply_t {
+            _this: z_owned_closure_reply_t {
+                context: core::ptr::from_ref(&drops).cast_mut().cast(),
+                call: None,
+                drop: Some(count_drop),
+            },
+        };
+        // SAFETY: the closure and the options are live; a null session and key are refused once
+        // the closure is consumed.
+        let code = unsafe {
+            zext_get(
+                core::ptr::null(),
+                core::ptr::null(),
+                core::ptr::null(),
+                &mut callback,
+                core::ptr::null_mut(),
+                ext,
+            )
+        };
+        (code, drops.load(Ordering::SeqCst))
+    }
+
+    /// The defaults set none of the members, written no further than `struct_size`, and the
+    /// options are read under the size rule.
+    #[test]
+    fn the_options_keep_the_size_rule() {
+        crate::sized_options::the_default_writes_no_further_than_its_size(
+            &zext_get_options_t::default(),
+            |a, b| {
+                a.links == b.links
+                    && a.ended.is_none() == b.ended.is_none()
+                    && a.destination == b.destination
+                    && a.fallback == b.fallback
+                    && a.reserved == b.reserved
+            },
+            // SAFETY: the rule's buffers hold their `struct_size` bytes.
+            |at| unsafe { zext_get_options_default(at) },
+        );
+        crate::sized_in::the_size_rule_holds(&zext_get_options_t::default(), Z_OK, |at| {
+            // SAFETY: as above.
+            unsafe { read_options(at) }.map_or_else(|code| code, |_| Z_OK)
+        });
+    }
+
+    /// Defaults ask nothing of the door, which answers as `z_get` answers no session; each member
+    /// of a capability the build lacks, set, is `ZEXT_ERR_UNSUPPORTED` with the closure dropped
+    /// once. Turned red by a member read in a build without its capability (`read_options`,
+    /// `addressed_to`), or a refusal that keeps the closure.
+    #[test]
+    fn a_member_of_a_capability_the_build_lacks_is_refused() {
+        let (control, dropped) = asked(&zext_get_options_t::default());
+        assert_ne!(control, crate::result::ZEXT_ERR_UNSUPPORTED, "CONTROL");
+        assert_eq!(dropped, 1);
+        let unsupported = (crate::result::ZEXT_ERR_UNSUPPORTED, 1);
+        let node = crate::zid::z_id_t {
+            id: [7; crate::zid::Z_ID_SIZE],
+        };
+        if cfg!(not(feature = "switch-doors")) {
+            let ext = zext_get_options_t {
+                links: crate::link_slots::zext_link_set_t { slots: 1 },
+                ..zext_get_options_t::default()
+            };
+            assert_eq!(asked(&ext), unsupported, "a set of links");
+        }
+        if cfg!(not(feature = "get-to-peer")) {
+            let ext = zext_get_options_t {
+                destination: &node,
+                ..zext_get_options_t::default()
+            };
+            assert_eq!(asked(&ext), unsupported, "a destination");
+        }
+        if cfg!(not(feature = "get-options")) {
+            unsafe extern "C" fn ended(_end: zext_get_end_t, _context: *mut c_void) {}
+            let ext = zext_get_options_t {
+                ended: Some(ended),
+                ..zext_get_options_t::default()
+            };
+            assert_eq!(asked(&ext), unsupported, "an end told");
+        }
+        let ext = zext_get_options_t {
+            fallback: 1,
+            ..zext_get_options_t::default()
+        };
+        assert_eq!(asked(&ext), unsupported, "a fallback");
+    }
 }
 
 #[cfg(all(test, feature = "get-options"))]
@@ -510,12 +827,12 @@ mod tests {
         fn dropped(&self) -> usize {
             self.dropped.load(Ordering::SeqCst)
         }
-        fn end(&self) -> u8 {
+        fn end(&self) -> zext_get_end_t {
             self.last.load(Ordering::SeqCst)
         }
     }
 
-    unsafe extern "C" fn seen_ended(context: *mut c_void, end: u8) {
+    unsafe extern "C" fn seen_ended(end: zext_get_end_t, context: *mut c_void) {
         // SAFETY: the context is a leaked `Seen`.
         let seen = unsafe { &*context.cast::<Seen>() };
         if seen.dropped() != 0 {
@@ -740,10 +1057,10 @@ mod tests {
         let node = crate::zid::z_id_t {
             id: [7; crate::zid::Z_ID_SIZE],
         };
-        let ext = zext_get_options_t {
+        let ext = zext_liveliness_get_options_t {
             ended: Some(seen_ended),
             destination: &node,
-            ..zext_get_options_t::default()
+            ..zext_liveliness_get_options_t::default()
         };
         // SAFETY: the closure, the node and the options are live; no session is needed for a
         // refusal of the options.
@@ -763,12 +1080,13 @@ mod tests {
         );
     }
 
-    /// The defaults set none of the members, written no further than `struct_size`, and the
-    /// options are read under the size rule.
+    /// The liveliness get's defaults set none of its members, written no further than
+    /// `struct_size`. Turned red by a default that states a member.
+    #[cfg(feature = "liveliness-get")]
     #[test]
-    fn the_options_keep_the_size_rule() {
+    fn the_liveliness_options_keep_the_size_rule() {
         crate::sized_options::the_default_writes_no_further_than_its_size(
-            &zext_get_options_t::default(),
+            &zext_liveliness_get_options_t::default(),
             |a, b| {
                 a.ended.is_none() == b.ended.is_none()
                     && a.destination == b.destination
@@ -776,12 +1094,8 @@ mod tests {
                     && a.reserved == b.reserved
             },
             // SAFETY: the rule's buffers hold their `struct_size` bytes.
-            |at| unsafe { zext_get_options_default(at) },
+            |at| unsafe { zext_liveliness_get_options_default(at) },
         );
-        crate::sized_in::the_size_rule_holds(&zext_get_options_t::default(), Z_OK, |at| {
-            // SAFETY: as above.
-            unsafe { read_options(at) }.map_or_else(|code| code, |_| Z_OK)
-        });
     }
 
     /// A told get on the cooperative engine, through the one body every get shares: the end the

@@ -2630,6 +2630,39 @@ WZ_FEATURE_PREFIX = "WZ_FEATURE_"
 WZ_DEFINE_RE = re.compile(r"^\s*#\s*define\s+(WZ_FEATURE_[A-Z0-9_]+)\s+([01])\b")
 WZ_FEATURE_TOKEN_RE = re.compile(r"\bWZ_FEATURE_[A-Z0-9_]+\b")
 
+#: wz's test hooks, the doors of `crates/wz-capi-core/include/zext_testing.h` (rule H4 of
+#: docs/design/zext-conventions.md): every capability of a test door implies it, and no release has it.
+TEST_DOORS = "testing-doors"
+#: The profiles of the libraries a release ships and of their like-for-like twins
+#: (`pico_windows_package.py` `RELEASE_PROFILES`, `LIKE_PROFILE`, `THREAD_ARMS`).
+RELEASE_PICO_PROFILES = ("host-peer-ext-admin", "host-peer-ext-admin-st", "host-peer-admin",
+                         "host-peer-admin-st")
+
+
+def release_test_door_findings(decl: dict, profiles: dict[str, str]) -> list[str]:
+    """What would put a test door into a release: `TEST_DOORS` not declared, a capability that
+    reaches it (it among them) on in a build that names nothing or in an original's default build,
+    which a profile's `# base:` starts from, and a release profile (`profiles`, its name to its
+    text) that turns one of them on. A capability reaches it when it is in what that one implies."""
+    caps = decl["caps"]
+    if TEST_DOORS not in caps:
+        return [f"`{TEST_DOORS}`, the capability of wz's test doors, is not declared"]
+    reaching = sorted(cid for cid in caps if TEST_DOORS in closure(caps, {cid}))
+    out = [f"`{cid}` reaches `{TEST_DOORS}` and is on in a build that names nothing: a test "
+           "door is in no default build" for cid in reaching
+           if any(default_on(caps[cid], abi) for abi in caps[cid]["abis"])]
+    out += [f"`{cid}` reaches `{TEST_DOORS}` and is on in the default build of "
+            f"{', '.join(caps[cid]['upstream_on'])}: a test door is in no original's build"
+            for cid in reaching if caps[cid].get("upstream_on")]
+    symbols = {caps[cid]["kconfig"]: cid for cid in reaching}
+    for name, text in sorted(profiles.items()):
+        for line in text.splitlines():
+            match = CONFIG_RE.match(line)
+            if match and match.group(1) in symbols:
+                out.append(f"release profile {name} turns on `{symbols[match.group(1)]}`, which "
+                           f"reaches `{TEST_DOORS}`: a test door is in no release")
+    return out
+
 
 def pico_flag_states(text: str) -> tuple[set[str], set[str]]:
     """The pico switches a header turns on, and those it states off (`0`, or `#cmakedefine`'s
@@ -4024,8 +4057,9 @@ def emit_config_schema(decl: dict) -> str:
             "additionalProperties": False,
         }
     # `zext/entity-links`, read by the pico ABI's document door in a build with the
-    # `entity-link-table` capability: the rows `zext_config_entity_links` is lent, each a canonical key expression and
-    # the slots of its set, which the reader judges as that door does (a slot below 64, each once).
+    # `entity-link-table` capability: the rows `zext_config_set_entity_links` is lent, each a
+    # canonical key expression and the slots of its set, which the reader judges as that door does
+    # (a slot below 64, each once).
     if any(pol["id"] == "entity-link-restriction" for pol in decl["policies"]):
         members["entity-links"] = {
             "description": ("The set of links an entity declared with none takes: the first row "
@@ -6150,6 +6184,12 @@ def cmd_check() -> int:
     findings += check_open_facilities_rs(decl, OPEN_FACILITIES_RS.read_text(encoding="utf-8"))
     findings += check_wz_feature_uses(decl, {str(p.relative_to(ROOT)): p.read_text(encoding="utf-8")
                                              for p in sorted(CRATES_ROOT.glob("*/include/*.h"))})
+    release_profiles = {name: PROFILES / f"{name}.conf" for name in RELEASE_PICO_PROFILES}
+    findings += [f"{path.relative_to(ROOT)}, a release profile, is missing"
+                 for path in release_profiles.values() if not path.is_file()]
+    findings += release_test_door_findings(
+        decl, {name: path.read_text(encoding="utf-8")
+               for name, path in release_profiles.items() if path.is_file()})
     for abi, path in MANIFESTS.items():
         try:
             feats = manifest_features(path)
@@ -6645,6 +6685,28 @@ def cmd_selftest() -> int:
     expect("a header of the C ABIs tests only a macro a rendered header defines",
            check_wz_feature_uses(decl, {"a.h": "#if WZ_FEATURE_MESSAGE_PAYLOAD == 1\n"}) == []
            and len(check_wz_feature_uses(decl, {"a.h": "#if defined(WZ_FEATURE_NO_SUCH_THING)\n"})) == 1)
+    # The test doors stay out of every release: a release profile that turns on the test capability,
+    # or one that reaches it, is refused, as is a reaching capability on by default or in an
+    # original's build, and a declaration without the test capability.
+    test_kconfig = decl["caps"][TEST_DOORS]["kconfig"]
+    hold_kconfig = decl["caps"]["transmit-hold"]["kconfig"]
+    expect("a release profile of every capability but the test doors passes",
+           release_test_door_findings(decl, {"r": "CONFIG_WZ_CAP_PEER=y\n"
+                                                  f"# CONFIG_{test_kconfig} is not set\n"}) == [])
+    expect("a release profile that turns on the test doors, or a door that implies them, is refused",
+           len(release_test_door_findings(decl, {"r": f"CONFIG_{test_kconfig}=y\n"})) == 1
+           and "transmit-hold" in " ".join(release_test_door_findings(
+               decl, {"r": f"CONFIG_{hold_kconfig}=y\n"})))
+    on_default = dict(decl, caps={**decl["caps"], "transmit-hold": dict(decl["caps"]["transmit-hold"],
+                                                                         default="on")})
+    on_upstream = dict(decl, caps={**decl["caps"], "transmit-hold": dict(decl["caps"]["transmit-hold"],
+                                                                          upstream_on=["zenoh-pico"])})
+    expect("a capability that reaches the test doors on by default or in an original's build is refused",
+           "default build" in " ".join(release_test_door_findings(on_default, {}))
+           and "zenoh-pico" in " ".join(release_test_door_findings(on_upstream, {})))
+    expect("a declaration without the test doors is refused",
+           "not declared" in " ".join(release_test_door_findings(
+               dict(decl, caps={k: v for k, v in decl["caps"].items() if k != TEST_DOORS}), {})))
     # A switch the port of a platform has not: the header rendered for that platform states it 0,
     # as zenoh-pico's own header there does (at 1 a program compiles the port's absent plane, as the
     # Windows release's header once did with the TLS stream's Mbed TLS includes), states the

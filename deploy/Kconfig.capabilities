@@ -214,7 +214,7 @@ config WZ_CAP_SESSION_MEMORY
 	default n
 	select WZ_CAP_UNSTABLE_API
 	help
-	  Report the most memory a session holds, part by part, computed from the limits it opened under: its tables, its handle and the queues and buffers of its links (zext_session_memory, zext_session_memory_row, wz-own doors).
+	  Report the most memory a session holds, part by part, computed from the limits it opened under: its tables, its handle and the queues and buffers of its links (zext_session_get_memory, zext_session_get_memory_row, wz-own doors).
 	  Exported by: pico.
 
 config WZ_CAP_DECLARATIONS_SYNCED_EVENT
@@ -289,7 +289,7 @@ config WZ_CAP_LINK_FACTS
 	default n
 	select WZ_CAP_CONNECTIVITY
 	help
-	  Which end opened each link and whether its declarations are synced (zext_link_facts, zext_session_links, wz-own doors).
+	  Which end opened each link and whether its declarations are synced (zext_link_get_facts, zext_session_get_links, wz-own doors).
 	  Exported by: pico.
 
 config WZ_CAP_ADMIN_SPACE
@@ -331,7 +331,7 @@ config WZ_CAP_SESSION_STEP
 	default y
 	select WZ_CAP_MULTI_THREAD
 	help
-	  One step of a session the program runs on its own cycle, and what it left (zext_session_step, zext_session_step_report, wz-own doors).
+	  One step of a session the program runs on its own cycle, and what it left (zext_session_step and its report, wz-own door).
 	  Exported by: pico.
 
 config WZ_CAP_CONFIG_DRIVE
@@ -339,7 +339,7 @@ config WZ_CAP_CONFIG_DRIVE
 	default y
 	select WZ_CAP_MULTI_THREAD
 	help
-	  A session driven by the application on the thread that opened it, chosen per config (zext_config_drive, wz-own door).
+	  A session driven by the application on the thread that opened it, chosen per config (zext_config_set_drive, wz-own door).
 	  Exported by: pico.
 
 config WZ_CAP_REDECLARE
@@ -347,29 +347,37 @@ config WZ_CAP_REDECLARE
 	default y
 	select WZ_CAP_UNSTABLE_API
 	help
-	  A session's declarations told to its peers again (zext_redeclare, wz-own door).
+	  A session's declarations told to its peers again (zext_session_redeclare, wz-own door).
+	  Exported by: pico.
+
+config WZ_CAP_TESTING_DOORS
+	bool "testing-doors"
+	default n
+	help
+	  wz's test hooks, the doors of zext_testing.h (zext_session_hold_transmit); a test build's switch, never on in a release.
 	  Exported by: pico.
 
 config WZ_CAP_TRANSMIT_HOLD
 	bool "transmit-hold"
 	default n
 	select WZ_CAP_MULTI_THREAD
+	select WZ_CAP_TESTING_DOORS
 	help
-	  A hold of every link's transmit admission for a test (zext_session_hold_transmit, wz-own door).
+	  The engine's hold of every link's transmit admission behind the test door zext_session_hold_transmit; never on in a release.
 	  Exported by: pico.
 
 config WZ_CAP_OPEN_DECLARED
 	bool "open-declared"
 	default n
 	help
-	  A session opened and closed with its declarations (zext_open_declared, zext_close_declared, wz-own doors).
+	  A session opened and closed with its declarations (zext_open, zext_close, wz-own doors).
 	  Exported by: pico.
 
 config WZ_CAP_LINK_PEER
 	bool "link-peer"
 	default n
 	help
-	  The node at the far end of each message's link (zext_sample_link_peer, zext_query_link_peer, zext_reply_link_peer, wz-own doors).
+	  The node at the far end of each message's link (zext_sample_get_link_peer, zext_query_get_link_peer, zext_reply_get_link_peer, wz-own doors).
 	  Exported by: pico.
 
 config WZ_CAP_GET_TO_PEER
@@ -377,7 +385,7 @@ config WZ_CAP_GET_TO_PEER
 	default y
 	select WZ_CAP_QUERY
 	help
-	  A get addressed to one node by its zenoh id (zext_get_to_peer, wz-own door).
+	  A get addressed to one node by its zenoh id (the destination of zext_get's options, wz-own door).
 	  Exported by: pico.
 
 config WZ_CAP_GET_OPTIONS
@@ -386,14 +394,14 @@ config WZ_CAP_GET_OPTIONS
 	select WZ_CAP_UNSTABLE_API
 	select WZ_CAP_QUERY
 	help
-	  A get told how it ended (zext_get, zext_liveliness_get, zext_get_options_default, wz-own doors).
+	  A get told how it ended (the ended member of zext_get's options, and zext_liveliness_get, wz-own doors).
 	  Exported by: pico.
 
 config WZ_CAP_CALLBACKS_REFUSED
 	bool "callbacks-refused"
 	default y
 	help
-	  How many callbacks the library did not run for want of room in its table of threads inside callbacks (zext_callbacks_refused, wz-own door).
+	  How many callbacks the library did not run for want of room in its table of threads inside callbacks (zext_callbacks_get_refused, wz-own door).
 	  Exported by: pico.
 
 config WZ_CAP_LOCALITY_CHECK
@@ -409,7 +417,7 @@ config WZ_CAP_ENCODING_PARTS
 	default n
 	select WZ_CAP_UNSTABLE_API
 	help
-	  An encoding read as its id, its text and its schema in place, with no heap (zext_encoding_parts, wz-own door).
+	  An encoding read as its id, its text and its schema in place, with no heap (zext_encoding_get_parts, wz-own door).
 	  Exported by: pico.
 
 config WZ_CAP_PUBLICATION_OPTIONS
@@ -417,7 +425,7 @@ config WZ_CAP_PUBLICATION_OPTIONS
 	default n
 	select WZ_CAP_UNSTABLE_API
 	help
-	  A write's own QoS, an attachment on a delete, one destination node and a send report, and a publisher declared for one node (zext_put, zext_delete, zext_publisher_put, zext_publisher_delete, zext_declare_publisher, wz-own doors).
+	  A write's own QoS, an attachment on a delete, one destination node and a send report, and a publisher declared for one node (the qos, destination, attachment and report members of the options of zext_put, zext_delete, zext_publisher_put and zext_publisher_delete, and the destination of zext_declare_publisher's, wz-own doors).
 	  Exported by: pico.
 
 config WZ_CAP_PUBLISHER_SETTINGS
@@ -426,7 +434,7 @@ config WZ_CAP_PUBLISHER_SETTINGS
 	select WZ_CAP_UNSTABLE_API
 	select WZ_CAP_ENCODING_PARTS
 	help
-	  A live publisher's QoS read back and changed, and its declared encoding read in place (zext_publisher_settings, zext_publisher_set_settings, zext_publisher_encoding, wz-own doors).
+	  A live publisher's QoS read back and changed, and its declared encoding read in place (zext_publisher_get_settings, zext_publisher_set_settings, zext_publisher_get_encoding, wz-own doors).
 	  Exported by: pico.
 
 config WZ_CAP_LINK_TLS
@@ -610,7 +618,7 @@ config WZ_CAP_APP_TRANSPORT
 	default n
 	select WZ_CAP_UNSTABLE_API
 	help
-	  A transport the program supplies in place of the system's sockets: the session calls the program's open, send and close, and the program hands in what its stack received and what happened to each link (zext_transport_*, zext_config_transport, wz-own doors).
+	  A transport the program supplies in place of the system's sockets: the session calls the program's open, send and close, and the program hands in what its stack received and what happened to each link (zext_transport_*, zext_config_set_transport, wz-own doors).
 	  Exported by: pico.
 
 config WZ_CAP_TIME_BASE
@@ -618,7 +626,7 @@ config WZ_CAP_TIME_BASE
 	default n
 	select WZ_CAP_UNSTABLE_API
 	help
-	  A time base the program supplies in place of the system's clock: the timers of a session opened from a config that names it (lease, keep-alive, handshake and the other deadlines) run on the program's time, which the program reads to the library and says when it has moved on (zext_time_base_* and zext_config_time_base, wz_capi_c_time_base_* and wz_capi_c_config_time_base, wz-own doors).
+	  A time base the program supplies in place of the system's clock: the timers of a session opened from a config that names it (lease, keep-alive, handshake and the other deadlines) run on the program's time, which the program reads to the library and says when it has moved on (zext_time_base_* and zext_config_set_time_base, wz_capi_c_time_base_* and wz_capi_c_config_time_base, wz-own doors).
 	  Exported by: pico, c.
 
 config WZ_CAP_OBJECT_POOL
@@ -649,7 +657,7 @@ config WZ_CAP_SHARED_KEY_IDS
 	default n
 	select WZ_CAP_UNSTABLE_API
 	help
-	  Key ids every node of a deployment shares: a dictionary of key expressions and their ids given at open, and the key-wire form of one endpoint stated apart (the zext/key-ids member of a configuration document, and zext_config_key_ids and zext_config_key_wire_form_for, wz-own doors over it), so a put, a query, a reply or a declaration names its key by the id with no declaration first, as the key-wire-form policy says.
+	  Key ids every node of a deployment shares: a dictionary of key expressions and their ids given at open, and the key-wire form of one endpoint stated apart (the zext/key-ids member of a configuration document, and zext_config_set_key_ids and zext_config_set_key_wire_form, wz-own doors over it), so a put, a query, a reply or a declaration names its key by the id with no declaration first, as the key-wire-form policy says.
 	  Exported by: pico, c.
 
 config WZ_CAP_LINK_SETTINGS
@@ -657,7 +665,7 @@ config WZ_CAP_LINK_SETTINGS
 	default n
 	select WZ_CAP_UNSTABLE_API
 	help
-	  What one link is opened with apart from the session's: the width of the sequence numbers it offers, its first sequence number and the stack that carries it, the program's transport or the system's sockets, stated whole for its endpoint (zext_config_link_settings and zext_link_settings_default, wz-own doors).
+	  What one link is opened with apart from the session's: the width of the sequence numbers it offers, its first sequence number and the stack that carries it, the program's transport or the system's sockets, stated whole for its endpoint (zext_config_set_link_settings and zext_link_settings_default, wz-own doors).
 	  Exported by: pico.
 
 config WZ_CAP_RX_CALLBACK_OFFLOAD
@@ -675,7 +683,7 @@ config WZ_CAP_SWITCH_DOORS
 	select WZ_CAP_LIVELINESS
 	select WZ_CAP_UNSTABLE_API
 	help
-	  The statements of a call beyond the upstream options: the links an entity may use, a publish's retry and all-or-none form, a query's target node (the zenoh-c ABI's wz_capi_c_*_ext doors, and the pico ABI's zext_link_set_t and zext_*_on_links doors, wz-own, refused while the policy that admits the statement is off).
+	  The statements of a call beyond the upstream options: the links an entity may use, a publish's retry and all-or-none form, a query's target node (the zenoh-c ABI's wz_capi_c_*_ext doors, and the pico ABI's zext_link_set_t, the links member of its declaring doors', zext_get's and zext_put's options, wz-own, refused while the policy that admits the statement is off).
 	  Exported by: pico, c.
 
 config WZ_CAP_PUBLISH_RETRY
@@ -683,7 +691,7 @@ config WZ_CAP_PUBLISH_RETRY
 	default n
 	select WZ_CAP_UNSTABLE_API
 	help
-	  A put or a delete, on a session or through a publisher, with a bounded retry for links that have no room (zext_put_with_retry, zext_delete_with_retry, zext_publisher_put_with_retry, zext_publisher_delete_with_retry, wz-own doors, refused while publisher-admission-retry is off).
+	  A put or a delete, on a session or through a publisher, with a bounded retry for links that have no room (the retry member of the options of zext_put, zext_delete, zext_publisher_put and zext_publisher_delete, wz-own doors, refused while publisher-admission-retry is off).
 	  Exported by: pico.
 
 config WZ_CAP_KEYEXPR_ON_LINKS
@@ -691,7 +699,7 @@ config WZ_CAP_KEYEXPR_ON_LINKS
 	default n
 	select WZ_CAP_SWITCH_DOORS
 	help
-	  A key expression declared to the nodes behind a set of links only, and the set a declared key was told to, read back (zext_declare_keyexpr_on_links, zext_keyexpr_link_set, wz-own doors).
+	  A key expression declared to the nodes behind a set of links only, and the set a declared key was told to, read back (zext_declare_keyexpr, zext_keyexpr_get_link_set, wz-own doors).
 	  Exported by: pico.
 
 config WZ_CAP_MATCHING_LINKS
@@ -708,7 +716,7 @@ config WZ_CAP_LINK_SET_READS
 	default n
 	select WZ_CAP_SWITCH_DOORS
 	help
-	  The set of links a publisher, a subscriber, a queryable, a querier or a liveliness token was declared on, read back (zext_publisher_link_set, zext_subscriber_link_set, zext_queryable_link_set, zext_querier_link_set, zext_liveliness_token_link_set, wz-own doors).
+	  The set of links a publisher, a subscriber, a queryable, a querier or a liveliness token was declared on, read back (zext_publisher_get_link_set, zext_subscriber_get_link_set, zext_queryable_get_link_set, zext_querier_get_link_set, zext_liveliness_token_get_link_set, wz-own doors).
 	  Exported by: pico.
 
 config WZ_CAP_ENTITY_LINK_TABLE
@@ -716,7 +724,7 @@ config WZ_CAP_ENTITY_LINK_TABLE
 	default n
 	select WZ_CAP_SWITCH_DOORS
 	help
-	  A config's table of rows that gives an entity declared with no set of links the set of the first row whose key includes its key, lent by the program or stated by the config's document as zext/entity-links (zext_config_entity_links, wz-own door).
+	  A config's table of rows that gives an entity declared with no set of links the set of the first row whose key includes its key, lent by the program or stated by the config's document as zext/entity-links (zext_config_set_entity_links, wz-own door).
 	  Exported by: pico.
 
 config WZ_CAP_TOKEN_STATE
@@ -725,7 +733,7 @@ config WZ_CAP_TOKEN_STATE
 	select WZ_CAP_LIVELINESS
 	select WZ_CAP_UNSTABLE_API
 	help
-	  Where a liveliness token stands with the peers of the links it may use: pending, opening, active or closed, and the links that hold it (zext_liveliness_token_state, wz-own door).
+	  Where a liveliness token stands with the peers of the links it may use: pending, opening, active or closed, and the links that hold it (zext_liveliness_token_get_state, wz-own door).
 	  Exported by: pico.
 
 config WZ_CAP_KEY_SET_CLOSED
@@ -733,14 +741,14 @@ config WZ_CAP_KEY_SET_CLOSED
 	default n
 	select WZ_CAP_UNSTABLE_API
 	help
-	  A closed key set a program states for the sessions a config opens: the keys, the entities declared on them, and the local declarations refused outside them (zext_config_key_set, wz-own door).
+	  A closed key set a program states for the sessions a config opens: the keys, the entities declared on them, and the local declarations refused outside them (zext_config_set_key_set, wz-own door).
 	  Exported by: pico.
 
 config WZ_CAP_CONFIG_POLICY
 	bool "config-policy"
 	default y
 	help
-	  zext_config_policy and zext_config_profile: a pico config states the policies and the profile of the sessions it opens, which the open resolves over the build's defaults (wz-own). Off, a session runs under the build's policies and limits and the open resolves none.
+	  zext_config_set_policy and zext_config_set_profile: a pico config states the policies and the profile of the sessions it opens, which the open resolves over the build's defaults (wz-own). Off, a session runs under the build's policies and limits and the open resolves none.
 	  Exported by: pico.
 
 config WZ_CAP_CONFORMANCE_DIGEST
@@ -750,12 +758,19 @@ config WZ_CAP_CONFORMANCE_DIGEST
 	  zext_conformance_digest: the digest of the configuration this library was built with, which equals the digest of the build statement that describes it (wz-own).
 	  Exported by: pico.
 
+config WZ_CAP_CAPABILITY_QUERY
+	bool "capability-query"
+	default n
+	help
+	  zext_capability_present: whether the library a program runs on was built with a capability, asked by the capability's stable id (ZEXT_CAP_* of zext/version.h, declared in every build) (wz-own).
+	  Exported by: pico.
+
 config WZ_CAP_CONFIG_DOCUMENT
 	bool "config-document"
 	default n
 	select WZ_CAP_CONFIG_POLICY
 	help
-	  zext_config_document: a pico config is handed the zenoh JSON5 document the zenoh-c ABI reads, and its zext member states the session's profile and policies (wz-own).
+	  zext_config_apply_document: a pico config is handed the zenoh JSON5 document the zenoh-c ABI reads, and its zext member states the session's profile and policies (wz-own).
 	  Exported by: pico.
 
 config WZ_CAP_DEVICE_REQUIRES
@@ -763,7 +778,7 @@ config WZ_CAP_DEVICE_REQUIRES
 	default y
 	select WZ_CAP_UNSTABLE_API
 	help
-	  zext_config_device_requires: what an open of a pico config would ask of the operating system, in the facility words of the target manifest (wz-own).
+	  zext_config_get_device_requires: what an open of a pico config would ask of the operating system, in the facility words of the target manifest (wz-own).
 	  Exported by: pico.
 
 config WZ_CAP_TX_PROBE

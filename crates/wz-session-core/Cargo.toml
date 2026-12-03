@@ -217,8 +217,9 @@ scouting-ext-read-past = []
 # sent as it is held and a row keeps no judgement of it. On by default; a crate that takes this one
 # without its defaults and sends declarations names it (`wz-session-mcu`), and the pico ABI turns
 # it on through its capability of the same name (deploy/wz-config.toml), which the zenoh-pico
-# preset leaves off. A C ABI's doors read `keyexpr_canon::OUTBOUND_KEY_GATE`, so their up-front
-# refusal is this switch too.
+# preset leaves off. Where it is built, each session states whether it holds its keys to the gate
+# (`SessionInitParams::key_gate`), and a C ABI's doors read the session's statement, so their
+# up-front refusal and the session's per face are one judgement.
 outbound-key-canon = []
 
 # `key-matching-listener`: a matching listener declared on a key rather than on an entity's write

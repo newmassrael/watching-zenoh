@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 #![cfg(all(feature = "object-pool-region", not(feature = "engine-tokio")))]
 
-//! A session's arena over a region of the program's memory (`zext_config_session_region`),
+//! A session's arena over a region of the program's memory (`zext_config_set_session_region`),
 //! reached through the exported `z_*` and `zext_*` symbols as a C program would reach them.
 //!
 //! What is held: an open over a region too short is refused as out of memory with what it asked
@@ -16,7 +16,7 @@ use std::ffi::CString;
 
 use wz_capi_pico::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
 use wz_capi_pico::session_region::{
-    zext_config_session_region, zext_session_region_state, zext_session_region_state_t,
+    zext_config_set_session_region, zext_session_region_get_state, zext_session_region_state_t,
     ZEXT_SESSION_REGION_HEAD_BYTES,
 };
 use wz_capi_pico::{
@@ -44,7 +44,7 @@ fn state(base: *const u8) -> zext_session_region_state_t {
     };
     // SAFETY: `base` is a region a config was handed, `out` a live struct.
     assert_eq!(
-        unsafe { zext_session_region_state(base.cast(), &mut out) },
+        unsafe { zext_session_region_get_state(base.cast(), &mut out) },
         Z_OK
     );
     out
@@ -64,7 +64,7 @@ unsafe fn open_over(endpoint: &CString, base: *mut u8, len: usize) -> (i8, z_own
         Z_OK
     );
     assert_eq!(
-        zext_config_session_region(z_config_loan_mut(&mut cfg), base.cast(), len),
+        zext_config_set_session_region(z_config_loan_mut(&mut cfg), base.cast(), len),
         Z_OK
     );
     let mut session: z_owned_session_t = std::mem::zeroed();

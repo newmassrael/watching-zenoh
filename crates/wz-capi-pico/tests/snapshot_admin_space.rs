@@ -169,7 +169,7 @@ unsafe fn ask_until(
     );
 }
 
-unsafe extern "C" fn platform(_context: *mut c_void, out: *mut zext_resource_reading_t) -> i8 {
+unsafe extern "C" fn platform(out: *mut zext_resource_reading_t, _context: *mut c_void) -> i8 {
     // A source writes no byte past the size the library hands it; one too short to hold the
     // readings answers nothing.
     if (*out).struct_size < std::mem::size_of::<zext_resource_reading_t>() {

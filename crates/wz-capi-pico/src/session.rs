@@ -232,7 +232,9 @@ const fn pico_batch(bytes: usize) -> u16 {
 ///
 /// The handshake's region extensions, which zenoh-pico's transport does not have, are read only
 /// under the `handshake-regions` policy of `policy`, the open's snapshot: off, the default, the
-/// session passes them over and announces no bound, as pico does.
+/// session passes them over and announces no bound, as pico does. Its peers' extension chains are
+/// judged by the rules zenoh-pico's reader does not have only under the `ext-body-rules` policy:
+/// off, the default, the session reads a chain as pico reads it.
 fn pico_link_rx(policy: &SessionPolicy, limits: &SessionLimits) -> LinkRxConf {
     LinkRxConf {
         buffer_size: wz_session_core::session_init_params::RX_BUFFER_SIZE,
@@ -240,6 +242,7 @@ fn pico_link_rx(policy: &SessionPolicy, limits: &SessionLimits) -> LinkRxConf {
         tcp_mtu: wz_session_core::session_init_params::TcpLinkMtu::Widest,
         wider_init_ack_batch: wz_session_core::session_init_params::WiderInitAckBatch::Refuse,
         handshake_regions: policy.handshake_regions(),
+        chain_rules: wz_session_core::ext_admit::ChainRules::under(policy),
     }
 }
 
@@ -698,7 +701,7 @@ pub(crate) struct PicoSessionHandle {
     /// What the session's report of its memory is computed from, as its open decided it.
     #[cfg(feature = "session-memory")]
     pub(crate) memory: crate::session_memory::MemoryBasis,
-    /// The drive thread of a session the application drives (`zext_config_drive`); `None` for
+    /// The drive thread of a session the application drives (`zext_config_set_drive`); `None` for
     /// one the library drives. After `drive`, so the session is closed before the transport's
     /// binding goes.
     #[cfg(all(feature = "multi-thread", not(feature = "engine-tokio")))]
@@ -809,7 +812,7 @@ pub(crate) unsafe fn declaration_prologue<'a, 'k>(
     if matches!(on_closed, OnClosed::Refuse) && handle.is_closed() {
         return Err(Z_ERR_SESSION_CLOSED);
     }
-    let key = crate::keyexpr::outbound_keyexpr(keyexpr)?;
+    let key = crate::keyexpr::outbound_keyexpr(keyexpr, handle.ext.key_gate())?;
     Ok((handle, key))
 }
 
@@ -1093,7 +1096,7 @@ pub unsafe extern "C" fn z_open(
 }
 
 /// What an open does with its session between the session's making and the opening of its links
-/// (`zext_open_declared`): the declarations each link's first replay then carries, and their
+/// (`zext_open`): the declarations each link's first replay then carries, and their
 /// undoing when the open fails after them. The cooperative engine's alone: the tokio engine opens
 /// no session held back (`docs/c-abi-engine-and-memory.md`, P5: its path of the C library goes).
 #[cfg(not(feature = "engine-tokio"))]
@@ -1177,7 +1180,7 @@ unsafe fn taken_config(
 }
 
 /// The code [`z_open`] refuses `cfg` with when its document asks for the program's transport
-/// (`zext/transport` = `application`) and the config is handed none (`zext_config_transport`):
+/// (`zext/transport` = `application`) and the config is handed none (`zext_config_set_transport`):
 /// the open would otherwise open its links on the system's sockets, which the document refused.
 /// `None` when the config may open.
 #[cfg(feature = "app-transport")]
@@ -1238,7 +1241,7 @@ pub(crate) struct OpenReading<'cfg> {
 
 /// The step of [`read_open`] that refused a config, with the code `z_open` answers. `z_open`
 /// answers the code ([`Self::code`]); the door that describes the open
-/// (`zext_config_device_requires`) names the step in its reason.
+/// (`zext_config_get_device_requires`) names the step in its reason.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum OpenRefused {
     /// A mode pico has no role for ([`open_config`]).
@@ -1289,13 +1292,13 @@ pub(crate) enum OpenRefused {
     /// pico's reading refuses ([`open_persistence`]).
     #[cfg(not(feature = "engine-tokio"))]
     Persistence(ZResult),
-    /// A table of entity link sets (`zext_config_entity_links`, or `zext/entity-links` of the
+    /// A table of entity link sets (`zext_config_set_entity_links`, or `zext/entity-links` of the
     /// config's document) on a session whose `entity-link-restriction` is off, which would limit
     /// no entity.
     #[cfg(feature = "entity-link-table")]
     EntityLinks,
     /// A closed key set this session would not ask ([`key_set_refused`]): a set stated
-    /// (`zext_config_key_set`) on a session whose `key-set` is open, or a `closed` this build or
+    /// (`zext_config_set_key_set`) on a session whose `key-set` is open, or a `closed` this build or
     /// its engine does not install.
     KeySet(ZResult),
     /// A listen locator of a group that names no interface ([`is_unpinned_group_endpoint`]),
@@ -1325,7 +1328,7 @@ impl OpenRefused {
             #[cfg(not(any(feature = "scout", feature = "scout-mcu")))]
             Self::NoLocator => crate::result::Z_ERR_SCOUT_NO_RESULTS,
             #[cfg(not(feature = "peer"))]
-            Self::Role => crate::result::Z_ERR_INVALID,
+            Self::Role => crate::result::Z_EINVAL,
             #[cfg(not(feature = "multicast-transport"))]
             Self::Group => crate::result::Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN,
             #[cfg(not(feature = "engine-tokio"))]
@@ -1363,7 +1366,7 @@ fn key_set_refused(states_key_set: bool, policy: &SessionPolicy) -> Option<ZResu
 /// `z_open` judges it, with nothing acted on (no pool reserved, no scout, no place taken, no link
 /// opened), and what the open acts on once the config is admitted. The limits are written over
 /// `stated` where the caller holds them ([`resolve_open`]). `z_open` and the door that describes
-/// the open (`zext_config_device_requires`) read a config by this one body, so the door refuses
+/// the open (`zext_config_get_device_requires`) read a config by this one body, so the door refuses
 /// what `z_open` refuses, with its code, in its order. Not inlined where both call it; a build
 /// without the door has `z_open`'s request its one caller, which holds it inline.
 #[cfg_attr(feature = "device-requires", inline(never))]
@@ -1636,7 +1639,7 @@ unsafe fn open_request(
     // otherwise forces the mode to peer for any listen config and goes on
     // (`vendor/zenoh-pico/src/net/session.c` @ `static z_result_t _z_locators_by_config(`).
     // The core runs it (a listener bound before the dial, an accept loop beside the dial
-    // face), so it is not refused. Until R3090 it was, with `Z_ERR_INVALID`, and the comment
+    // face), so it is not refused. Until R3090 it was, with `Z_EINVAL`, and the comment
     // called it a follow-up. Its role is a peer's: `open_config` reads a listen config so.
     // On the tokio engine the handle's place is taken before anything opens, so a full pool
     // refuses the open and the open leaves nothing behind. The cooperative engine's arena holds
@@ -1691,7 +1694,7 @@ unsafe fn open_request(
 }
 
 /// What a config tells pico's open, read once by the open's reading ([`read_open`]), which
-/// [`z_open`] and the door that describes the open (`zext_config_device_requires`) share, so the
+/// [`z_open`] and the door that describes the open (`zext_config_get_device_requires`) share, so the
 /// two cannot read a config differently: the locators it dials, the one it listens on, and the
 /// role it dials as. The texts are the config's own, read where it holds them.
 pub(crate) struct OpenConfig<'cfg> {
@@ -1722,7 +1725,7 @@ pub(crate) fn session_zid(open: &OpenConfig<'_>) -> Result<Option<SessionZid>, Z
 }
 
 /// The id the text of `Z_CONFIG_SESSION_ZID_KEY` names, `None` when the config states none, and
-/// `Z_ERR_INVALID` for text pico's reader cannot take, as [`session_zid`] reads it. `z_scout`
+/// `Z_EINVAL` for text pico's reader cannot take, as [`session_zid`] reads it. `z_scout`
 /// reads the key through this too, so a Scout names the node a later open stands on and is
 /// refused the id the open is refused.
 ///
@@ -1730,7 +1733,7 @@ pub(crate) fn session_zid(open: &OpenConfig<'_>) -> Result<Option<SessionZid>, Z
 /// copy of it.
 #[inline(never)]
 pub(crate) fn stated_zid(text: Option<&str>) -> Result<Option<SessionZid>, ZResult> {
-    text.map(|text| pico_uuid_wire(text).ok_or(crate::result::Z_ERR_INVALID))
+    text.map(|text| pico_uuid_wire(text).ok_or(crate::result::Z_EINVAL))
         .transpose()
 }
 
@@ -2603,7 +2606,7 @@ mod read_open_tests {
         ConfigState, Z_CONFIG_CONNECT_KEY, Z_CONFIG_MODE_KEY, Z_CONFIG_SESSION_ZID_KEY,
     };
     use crate::config_limits::Stated;
-    use crate::result::{Z_ERR_CONFIG_INVALID_MODE, Z_ERR_INVALID};
+    use crate::result::{Z_EINVAL, Z_ERR_CONFIG_INVALID_MODE};
 
     /// What the open's reading answers for a config holding `entries`.
     fn read(entries: &[(u8, &str)]) -> Result<(), OpenRefused> {
@@ -2626,7 +2629,7 @@ mod read_open_tests {
             read(&[(Z_CONFIG_MODE_KEY, "router"), zid]),
             Err(OpenRefused::Mode(Z_ERR_CONFIG_INVALID_MODE))
         );
-        assert_eq!(read(&[dial, zid]), Err(OpenRefused::Zid(Z_ERR_INVALID)));
+        assert_eq!(read(&[dial, zid]), Err(OpenRefused::Zid(Z_EINVAL)));
         assert_eq!(read(&[dial]), Ok(()));
     }
 
@@ -2640,7 +2643,7 @@ mod read_open_tests {
             OpenRefused::Mode(Z_ERR_CONFIG_INVALID_MODE).code(),
             Z_ERR_CONFIG_INVALID_MODE
         );
-        assert_eq!(OpenRefused::Zid(Z_ERR_INVALID).code(), Z_ERR_INVALID);
+        assert_eq!(OpenRefused::Zid(Z_EINVAL).code(), Z_EINVAL);
         #[cfg(not(any(feature = "scout", feature = "scout-mcu")))]
         {
             assert_eq!(read(&[]), Err(OpenRefused::NoLocator));
@@ -2658,7 +2661,7 @@ mod read_open_tests {
                 ]),
                 Err(OpenRefused::Role)
             );
-            assert_eq!(OpenRefused::Role.code(), Z_ERR_INVALID);
+            assert_eq!(OpenRefused::Role.code(), Z_EINVAL);
         }
         #[cfg(not(feature = "multicast-transport"))]
         {
@@ -2906,7 +2909,7 @@ pub(crate) struct OpenRequest {
         allow(dead_code)
     )]
     start_read_task: bool,
-    /// How the session is driven (`zext_config_drive`).
+    /// How the session is driven (`zext_config_set_drive`).
     #[cfg(all(feature = "multi-thread", not(feature = "engine-tokio")))]
     drive: crate::drive_mode::Drive,
     #[cfg(feature = "admin-space")]
@@ -3157,6 +3160,9 @@ unsafe fn open_on_tokio(zs: *mut z_owned_session_t, request: OpenRequest) -> ZRe
             },
             session_policy: policy,
             session_limits: limits,
+            // The gate the session's `outbound-key-canon` policy states, which its doors read
+            // too (`PicoSessionExt::key_gate`): off, as zenoh-pico sends the text its key holds.
+            key_gate: wz_session_core::session_init_params::OutboundKeyGate::of_policy(&policy),
             // pico's configuration states no limit of a node, so a node its open runs holds the
             // build's.
             runtime_limits: wz_session_core::limits::RuntimeLimits::defaults(),
@@ -4313,7 +4319,7 @@ mod preset_region_tests {
             let mut session = super::listening_on_loopback_with(|config| {
                 // SAFETY: the config is live and loaned for the call; both texts end in a NUL.
                 let stated = unsafe {
-                    crate::config_policy::zext_config_policy(
+                    crate::config_policy::zext_config_set_policy(
                         config,
                         c"held-publish-drop".as_ptr(),
                         id.as_ptr(),
@@ -4679,7 +4685,7 @@ unsafe fn open_on_coop(
         &clock,
     ) {
         Ok(tls) => links.with_tls(tls),
-        Err(_) => return crate::result::Z_ERR_INVALID,
+        Err(_) => return crate::result::Z_EINVAL,
     };
     // A group is joined on the host's sockets, under the session's two link policies, as the
     // tokio engine's group sockets are, and a `reth/` group on a raw packet socket.
@@ -5060,7 +5066,7 @@ fn coop_open_refusal(refused: &wz_capi_coop::OpenError) -> ZResult {
         OpenError::EntropyUnavailable => crate::result::Z_ERR_GENERIC,
         // `z_open` judged the form before this (`crate::key_ids::admit_at_open`), and the engine
         // judges it again with the same rule.
-        OpenError::KeyWireForm(_) => crate::result::Z_ERR_INVALID,
+        OpenError::KeyWireForm(_) => crate::result::Z_EINVAL,
         OpenError::Arena(ArenaRefused::Limit { .. }) | OpenError::SnResolution(_) => {
             crate::result::Z_ERR_CONFIG_INVALID_VALUE
         }
@@ -6627,6 +6633,45 @@ mod build_numbers {
         }
     }
 
+    /// An open's links judge their peers' extension chains by the rules zenoh-pico's reader does not
+    /// have only under the session's `ext-body-rules` policy, off by default, and the policy moves
+    /// nothing else they are told. Turned red by `pico_link_rx` stating the build's rules
+    /// (`ChainRules::BUILD`) or zenoh's default.
+    #[test]
+    fn an_opens_links_judge_chains_by_the_rules_the_policy_states() {
+        use wz_session_core::ext_admit::ChainRules;
+        use wz_session_core::policy::ExtBodyRules;
+        let limits = SessionLimits::defaults();
+        let defaults = SessionPolicy::defaults();
+        assert_eq!(
+            pico_link_rx(&defaults, &limits).chain_rules,
+            ChainRules::under(&defaults)
+        );
+        for value in [ExtBodyRules::On, ExtBodyRules::Off] {
+            let mut policy = SessionPolicy::defaults();
+            // A value outside the build's domain has nothing to select.
+            if policy.select_ext_body_rules(value).is_err() {
+                continue;
+            }
+            let link_rx = pico_link_rx(&policy, &limits);
+            // Whether the session core this library links has the rules to turn on.
+            let has_rules = ChainRules::BUILD != ChainRules::Pico;
+            assert_eq!(
+                link_rx.chain_rules == ChainRules::Pico,
+                !(value == ExtBodyRules::On && has_rules),
+                "under {value:?}"
+            );
+            assert_eq!(
+                LinkRxConf {
+                    chain_rules: ChainRules::under(&defaults),
+                    ..link_rx
+                },
+                pico_link_rx(&defaults, &limits),
+                "the policy moves the rules alone"
+            );
+        }
+    }
+
     /// The tokio engine's open holds each open of an endpoint, and its handshake, to the bound the
     /// snapshot states for pico's `Z_TRANSPORT_CONNECT_TIMEOUT`, as the cooperative engine's open
     /// does, and not to zenoh's `transport/unicast/open_timeout`; it re-opens a lost session every
@@ -7077,7 +7122,7 @@ mod session_place_tests {
     fn a_declaration_reads_the_session_then_the_key() {
         use crate::abi::z_view_keyexpr_t;
         use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
-        use crate::result::Z_ERR_INVALID;
+        use crate::result::Z_EINVAL;
         // SAFETY: every pointer is to a live owned value of this frame, or null.
         unsafe {
             let mut view: z_view_keyexpr_t = core::mem::zeroed();
@@ -7094,7 +7139,7 @@ mod session_place_tests {
                 assert_eq!(
                     declaration_prologue(z_session_loan(&session), core::ptr::null(), on_closed)
                         .err(),
-                    Some(Z_ERR_INVALID)
+                    Some(Z_EINVAL)
                 );
             }
             assert_eq!(
@@ -7117,7 +7162,7 @@ mod session_place_tests {
                     OnClosed::Declare
                 )
                 .err(),
-                Some(Z_ERR_INVALID)
+                Some(Z_EINVAL)
             );
             let (_, read) = declaration_prologue(z_session_loan(&session), key, OnClosed::Declare)
                 .expect("a closed session is read where the declaration meets the close");

@@ -2228,7 +2228,7 @@ pub unsafe extern "C" fn z_bytes_from_str(
 /// Point a view slice at the payload's bytes WITHOUT copying (pico
 /// `z_bytes_get_contiguous_view`, unstable).
 ///
-/// Fails with `Z_ERR_INVALID` on a payload that is not contiguous, which is
+/// Fails with `Z_EINVAL` on a payload that is not contiguous, which is
 /// upstream's contract and not a limitation of this implementation: the export
 /// exists precisely so a caller can distinguish "I can read this in place" from
 /// "I must gather it", and returning a view over a copy would answer the
@@ -2252,7 +2252,7 @@ pub unsafe extern "C" fn z_bytes_get_contiguous_view(
             return Z_ERR_NULL;
         };
         if !buf.is_contiguous() {
-            return crate::result::Z_ERR_INVALID;
+            return crate::result::Z_EINVAL;
         }
         z_view_slice_from_buf(view, buf.as_slice().as_ptr(), buf.len())
     })

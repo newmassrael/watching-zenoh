@@ -1086,6 +1086,7 @@ mod tests {
             policy: crate::policy::SessionPolicy::defaults(),
             limits: crate::limits::SessionLimits::BUILD,
             region: None,
+            key_gate: crate::session_init_params::OutboundKeyGate::Canon,
         }
     }
 

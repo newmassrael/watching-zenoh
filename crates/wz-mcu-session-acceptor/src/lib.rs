@@ -859,6 +859,7 @@ pub(crate) fn acceptor_params(
             .expect("the entropy source produced no signing key")
             .into(),
         region: None,
+        key_gate: wz_session_core::session_init_params::OutboundKeyGate::Canon,
     }
 }
 

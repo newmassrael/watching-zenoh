@@ -230,7 +230,7 @@ pub(crate) unsafe fn declare(
 }
 
 /// [`declare`] of a door of a kind whose handle is its row (`row`'s [`Declare::Entity`]), the
-/// entity limited to the set of links a `*_on_links` door admitted (`links`), or refused with the
+/// entity limited to the set of links a zext door's `links` admitted (`links`), or refused with the
 /// code that door's admission answered: the moved closure consumed and the owned block left null,
 /// as on every refusal. A row of another kind declares nothing on a set.
 ///

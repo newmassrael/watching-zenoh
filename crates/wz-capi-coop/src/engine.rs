@@ -465,7 +465,7 @@ type KeyStore = wz_session_core::on_use::BudgetKeys;
 
 mod replay;
 use replay::{Delta, Legs, Replay, SendTo, TurnEnd};
-use wz_session_core::keyexpr_canon::outbound_key_gate;
+use wz_session_core::session_init_params::OutboundKeyGate;
 
 #[cfg(feature = "listen")]
 mod faces_added;
@@ -11753,6 +11753,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> EngineHalf<L, C> 
         }
     }
 
+    /// The gate the session holds a key it declares to, as its `outbound-key-canon` policy states
+    /// it: each link's session is opened under it, and a declaration is judged by it before any
+    /// link is told.
+    fn outbound_gate(&self) -> OutboundKeyGate {
+        OutboundKeyGate::of_policy(&self.policy)
+    }
+
     /// Tell the set of face `face`, in its record, what each link it is opened over states: the
     /// answer its session gives a query of its peer whose key its tables cannot resolve, the
     /// session's policy, and, where the link was handed them (`reads_key_ids`), the key ids every
@@ -11816,6 +11823,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> EngineHalf<L, C> 
             limits: *resolve_limits(&self.config),
             cookie_signing_key,
             region: None,
+            key_gate: self.outbound_gate(),
         };
         Ok(params)
     }
@@ -21016,10 +21024,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
             if declared.new {
                 // The wire's key gate is the session's judgement, made before any face is told:
                 // a key it refuses is not declared, as no face would take it.
+                let gate = core.engine.outbound_gate();
                 let refused = tables(&core.session.app)
                     .keyexprs()
                     .get(declared.handle)
-                    .is_some_and(|row| outbound_key_gate(row.key()).is_err());
+                    .is_some_and(|row| gate.judge(row.key()).is_err());
                 if refused {
                     tables_mut(&mut core.session.app).undeclare_keyexpr(declared.handle);
                     return Err(Declined::ExceedsCapacity);

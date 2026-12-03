@@ -1,0 +1,347 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! `zext_version_info`: which library a program runs on (rule V4 of
+//! `docs/design/zext-conventions.md`).
+//!
+//! The header a program compiled against says what it was built for (`ZEXT_ABI_MAJOR`,
+//! `ZEXT_ABI_REVISION` and `ZEXT_LAYOUT` of `zext/version.h`); only a call says what it runs
+//! on. Every build exports the door, whatever its capabilities, so a program can always ask before
+//! its first sized call, where a library of another arm or an older revision would otherwise turn
+//! the call into a crash. The capability ids `zext/version.h` declares are its own; with
+//! `capability-query` they are answered by `crate::capability`.
+
+use core::mem::size_of;
+
+use crate::ffi::guarded;
+use crate::result::{ZResult, Z_OK};
+use crate::revision::{LAYOUT_SWITCHES, WZ_CAPI_PICO_ABI_MAJOR, WZ_CAPI_PICO_ABI_REVISION};
+use crate::sized::{Out, SizedOut};
+
+/// The layout bits of a library: one per switch of `LAYOUT_SWITCHES`, and a 64-bit pointer.
+pub type zext_layout_t = u32;
+/// `multi-thread`: zenoh-pico's `Z_FEATURE_MULTI_THREAD`.
+pub const ZEXT_LAYOUT_MULTI_THREAD: zext_layout_t = 1 << 0;
+/// `unstable-api`: zenoh-pico's `Z_FEATURE_UNSTABLE_API`.
+pub const ZEXT_LAYOUT_UNSTABLE_API: zext_layout_t = 1 << 1;
+/// `local-subscriber`: zenoh-pico's `Z_FEATURE_LOCAL_SUBSCRIBER`.
+pub const ZEXT_LAYOUT_LOCAL_SUBSCRIBER: zext_layout_t = 1 << 2;
+/// `local-queryable`: zenoh-pico's `Z_FEATURE_LOCAL_QUERYABLE`.
+pub const ZEXT_LAYOUT_LOCAL_QUERYABLE: zext_layout_t = 1 << 3;
+/// `admin-space`: zenoh-pico's `Z_FEATURE_ADMIN_SPACE`.
+pub const ZEXT_LAYOUT_ADMIN_SPACE: zext_layout_t = 1 << 4;
+/// A target whose pointers are 64 bits wide.
+pub const ZEXT_LAYOUT_POINTER_64: zext_layout_t = 1 << 5;
+
+/// The engine a library runs its sessions on.
+pub type zext_engine_t = u32;
+/// The cooperative engine, which every C ABI preset builds.
+pub const ZEXT_ENGINE_COOPERATIVE: zext_engine_t = 1;
+/// The tokio engine.
+pub const ZEXT_ENGINE_TOKIO: zext_engine_t = 2;
+
+/// A capability's stable id, a `ZEXT_CAP_*` of `zext/version.h`; 0 is none.
+pub type zext_capability_t = u32;
+
+/// Which library this is. 24 bytes on a 64-bit target, 20 on a 32-bit one, with no padding.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct zext_version_info_t {
+    /// In: the size of this struct as the program was compiled with it. Out: the bytes written.
+    pub struct_size: usize,
+    /// The ABI major, which the library's file name carries.
+    pub abi_major: u32,
+    /// The revision, which every addition and change moves.
+    pub revision: u32,
+    /// The `ZEXT_LAYOUT_*` bits of the arm this library is.
+    pub layout: zext_layout_t,
+    /// A `ZEXT_ENGINE_*`.
+    pub engine: zext_engine_t,
+}
+
+const _: () = assert!(size_of::<zext_version_info_t>() == size_of::<usize>() + 16);
+
+// SAFETY: `#[repr(C)]`, and `struct_size: usize` is its first field.
+unsafe impl SizedOut for zext_version_info_t {
+    const BASE: usize = size_of::<zext_version_info_t>();
+}
+
+/// `bit` when `on`, else none.
+const fn bit_if(on: bool, bit: zext_layout_t) -> zext_layout_t {
+    if on {
+        bit
+    } else {
+        0
+    }
+}
+
+/// The layout bits of this build: the stamp's switches, each at its index, and the pointer width.
+pub const LAYOUT: zext_layout_t = bit_if(LAYOUT_SWITCHES[0].1, ZEXT_LAYOUT_MULTI_THREAD)
+    | bit_if(LAYOUT_SWITCHES[1].1, ZEXT_LAYOUT_UNSTABLE_API)
+    | bit_if(LAYOUT_SWITCHES[2].1, ZEXT_LAYOUT_LOCAL_SUBSCRIBER)
+    | bit_if(LAYOUT_SWITCHES[3].1, ZEXT_LAYOUT_LOCAL_QUERYABLE)
+    | bit_if(LAYOUT_SWITCHES[4].1, ZEXT_LAYOUT_ADMIN_SPACE)
+    | bit_if(cfg!(target_pointer_width = "64"), ZEXT_LAYOUT_POINTER_64);
+
+/// The engine of this build.
+pub const ENGINE: zext_engine_t = if cfg!(feature = "engine-tokio") {
+    ZEXT_ENGINE_TOKIO
+} else {
+    ZEXT_ENGINE_COOPERATIVE
+};
+
+/// Write which library this is into `out`, whose `struct_size` the program has set: the ABI
+/// major, the revision, the layout bits and the engine. In every build.
+///
+/// Returns `Z_OK`; `Z_ERR_NULL` (`ZEXT_ERR_NULL`) for a null `out`; `Z_EINVAL` for a
+/// `struct_size` short of the struct, nothing written.
+///
+/// # Safety
+/// `out` is null or valid and writable for `struct_size` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn zext_version_info(out: *mut zext_version_info_t) -> ZResult {
+    guarded(|| {
+        // SAFETY: the caller's: `out` is null or a struct of `struct_size` writable bytes.
+        let out = match unsafe { Out::of(out) } {
+            Ok(out) => out,
+            Err(code) => return code,
+        };
+        out.put(&zext_version_info_t {
+            struct_size: size_of::<zext_version_info_t>(),
+            abi_major: WZ_CAPI_PICO_ABI_MAJOR,
+            revision: WZ_CAPI_PICO_ABI_REVISION,
+            layout: LAYOUT,
+            engine: ENGINE,
+        });
+        Z_OK
+    })
+}
+
+/// The text of `zext/version.h`, read by the tests that hold the header to this crate.
+#[cfg(test)]
+pub(crate) const VERSION_H: &str = include_str!("../../wz-capi-core/include/zext/version.h");
+
+/// The value text of `#define NAME value` in `header`, the first such line.
+#[cfg(test)]
+pub(crate) fn defined<'a>(header: &'a str, name: &str) -> Option<&'a str> {
+    header.lines().find_map(|line| {
+        let rest = line.strip_prefix("#define ")?.strip_prefix(name)?;
+        rest.starts_with(' ').then(|| rest.trim())
+    })
+}
+
+/// The number a typed constant of `zext/version.h` is defined to: `((type)N)` or
+/// `((type)1u << N)`, the latter answered as the bit it makes.
+#[cfg(test)]
+pub(crate) fn typed_value(text: &str) -> u32 {
+    let inner = text
+        .strip_prefix("((")
+        .and_then(|rest| rest.strip_suffix(')'))
+        .and_then(|rest| rest.split_once(')'))
+        .map(|(_, value)| value.trim())
+        .unwrap_or_else(|| panic!("{text} is no typed constant"));
+    match inner.split_once("<<") {
+        Some((one, shift)) => {
+            assert_eq!(one.trim(), "1u", "{text}");
+            1 << shift.trim().parse::<u32>().expect("a shift count")
+        }
+        None => inner.parse().expect("a number"),
+    }
+}
+
+/// Each `ZEXT_CAP_*` of `zext/version.h`: its name after the prefix and its id.
+#[cfg(test)]
+pub(crate) fn header_capabilities() -> Vec<(String, zext_capability_t)> {
+    VERSION_H
+        .lines()
+        .filter_map(|line| {
+            let rest = line.strip_prefix("#define ZEXT_CAP_")?;
+            let (name, value) = rest.split_once(' ')?;
+            Some((name.to_owned(), typed_value(value.trim())))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::result::{Z_EINVAL, Z_ERR_NULL};
+
+    fn macro_name(id: &str) -> String {
+        id.to_uppercase().replace('-', "_")
+    }
+
+    /// The header's revision and major are this crate's. Turned red by a move of
+    /// `WZ_CAPI_PICO_ABI_REVISION` without `ZEXT_ABI_REVISION`, or the other way round.
+    #[test]
+    fn the_header_states_this_crates_revision_and_major() {
+        assert_eq!(
+            defined(VERSION_H, "ZEXT_ABI_REVISION"),
+            Some(WZ_CAPI_PICO_ABI_REVISION.to_string().as_str())
+        );
+        assert_eq!(
+            defined(VERSION_H, "ZEXT_ABI_MAJOR"),
+            Some(WZ_CAPI_PICO_ABI_MAJOR.to_string().as_str())
+        );
+    }
+
+    /// Each layout bit of the header is the stamp's switch at that index, the pointer the bit after
+    /// them, and this crate's constant of the same name. Turned red by a reordered
+    /// `LAYOUT_SWITCHES` or a header bit that names another switch.
+    #[test]
+    fn the_header_layout_bits_are_the_stamps_switches_in_order() {
+        let ours = [
+            ZEXT_LAYOUT_MULTI_THREAD,
+            ZEXT_LAYOUT_UNSTABLE_API,
+            ZEXT_LAYOUT_LOCAL_SUBSCRIBER,
+            ZEXT_LAYOUT_LOCAL_QUERYABLE,
+            ZEXT_LAYOUT_ADMIN_SPACE,
+        ];
+        for (index, ((key, _), bit)) in LAYOUT_SWITCHES.iter().zip(ours).enumerate() {
+            let name = format!("ZEXT_LAYOUT_{}", key.to_uppercase());
+            let stated = defined(VERSION_H, &name).unwrap_or_else(|| panic!("{name} is defined"));
+            assert_eq!(typed_value(stated), 1 << index, "{name}");
+            assert_eq!(bit, 1 << index, "{name}");
+        }
+        let pointer = defined(VERSION_H, "ZEXT_LAYOUT_POINTER_64").expect("the pointer bit");
+        assert_eq!(typed_value(pointer), 1 << LAYOUT_SWITCHES.len());
+        assert_eq!(ZEXT_LAYOUT_POINTER_64, 1 << LAYOUT_SWITCHES.len());
+    }
+
+    #[test]
+    fn the_header_engine_ids_are_this_crates() {
+        for (name, ours) in [
+            ("ZEXT_ENGINE_COOPERATIVE", ZEXT_ENGINE_COOPERATIVE),
+            ("ZEXT_ENGINE_TOKIO", ZEXT_ENGINE_TOKIO),
+        ] {
+            let stated = defined(VERSION_H, name).unwrap_or_else(|| panic!("{name} is defined"));
+            assert_eq!(typed_value(stated), ours, "{name}");
+        }
+    }
+
+    /// Every capability of the catalog the pico ABI exports has one id in the header, and no id
+    /// names anything else: the ids are unique and none is 0. Turned red by a capability added to
+    /// `deploy/wz-config.toml` without its `ZEXT_CAP_*`, or an id given twice.
+    #[test]
+    fn every_pico_capability_of_the_catalog_has_one_id() {
+        const ITEMS: &str = include_str!("../../wz-conformance-build/src/items_generated.rs");
+        let table = ITEMS
+            .split_once("pub const CAPABILITIES")
+            .and_then(|(_, rest)| rest.split_once("];"))
+            .map(|(table, _)| table)
+            .expect("the catalog's table of capabilities");
+        let mut catalog: Vec<String> = table
+            .lines()
+            .filter_map(|line| {
+                let rest = line.trim().strip_prefix("(\"")?;
+                let (id, abis) = rest.split_once('"')?;
+                abis.contains("\"pico\"").then(|| macro_name(id))
+            })
+            .collect();
+        let declared = header_capabilities();
+        let mut names: Vec<String> = declared.iter().map(|(name, _)| name.clone()).collect();
+        let mut ids: Vec<zext_capability_t> = declared.iter().map(|(_, id)| *id).collect();
+        assert!(catalog.len() > 90, "the table was read: {}", catalog.len());
+        catalog.sort();
+        names.sort();
+        assert_eq!(names, catalog);
+        assert!(!ids.contains(&0), "0 is no capability");
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), declared.len(), "an id is given once");
+    }
+
+    /// A struct of this build's size is written whole and told so.
+    #[test]
+    fn the_door_writes_which_library_this_is() {
+        let mut info = zext_version_info_t {
+            struct_size: size_of::<zext_version_info_t>(),
+            abi_major: 0,
+            revision: 0,
+            layout: 0,
+            engine: 0,
+        };
+        // SAFETY: `info` is a live struct of its stated size.
+        assert_eq!(unsafe { zext_version_info(&mut info) }, Z_OK);
+        assert_eq!(
+            info,
+            zext_version_info_t {
+                struct_size: size_of::<zext_version_info_t>(),
+                abi_major: 1,
+                revision: WZ_CAPI_PICO_ABI_REVISION,
+                layout: LAYOUT,
+                engine: ENGINE,
+            }
+        );
+    }
+
+    /// The layout answered is the build's: each switch's bit set exactly when its feature is on,
+    /// the pointer bit by the target. Turned red by a bit taken from the wrong switch.
+    #[test]
+    fn the_layout_is_this_builds() {
+        let switches = [
+            (ZEXT_LAYOUT_MULTI_THREAD, cfg!(feature = "multi-thread")),
+            (ZEXT_LAYOUT_UNSTABLE_API, cfg!(feature = "unstable-api")),
+            (
+                ZEXT_LAYOUT_LOCAL_SUBSCRIBER,
+                cfg!(feature = "local-subscriber"),
+            ),
+            (
+                ZEXT_LAYOUT_LOCAL_QUERYABLE,
+                cfg!(feature = "local-queryable"),
+            ),
+            (ZEXT_LAYOUT_ADMIN_SPACE, cfg!(feature = "admin-space")),
+            (ZEXT_LAYOUT_POINTER_64, size_of::<usize>() == 8),
+        ];
+        for (bit, on) in switches {
+            assert_eq!(LAYOUT & bit != 0, on, "bit {bit:#x}");
+        }
+        assert_eq!(LAYOUT & !0x3f, 0, "no bit beyond the six");
+        assert_eq!(ENGINE == ZEXT_ENGINE_TOKIO, cfg!(feature = "engine-tokio"));
+    }
+
+    /// A program newer than this library hands a longer struct: this build's fields are written,
+    /// `struct_size` says how many bytes, and the bytes past them stay the program's.
+    #[test]
+    fn a_longer_struct_keeps_its_tail() {
+        #[repr(C)]
+        struct Later {
+            info: zext_version_info_t,
+            later: u64,
+        }
+        let mut held = Later {
+            info: zext_version_info_t {
+                struct_size: size_of::<Later>(),
+                abi_major: 0,
+                revision: 0,
+                layout: 0,
+                engine: 0,
+            },
+            later: 0xA5A5,
+        };
+        // SAFETY: `held` holds `struct_size` bytes from its first field on.
+        let code = unsafe { zext_version_info(core::ptr::addr_of_mut!(held).cast()) };
+        assert_eq!(code, Z_OK);
+        assert_eq!(held.info.struct_size, size_of::<zext_version_info_t>());
+        assert_eq!(held.info.revision, WZ_CAPI_PICO_ABI_REVISION);
+        assert_eq!(held.later, 0xA5A5);
+    }
+
+    /// A struct a byte short is refused untouched, and a null one as null. Turned red by a door
+    /// that writes before it reads the size.
+    #[test]
+    fn a_short_or_null_struct_is_refused() {
+        crate::sized::a_short_struct_is_refused_untouched::<zext_version_info_t, _>(
+            |at| {
+                // SAFETY: the helper hands a live struct of this build's size.
+                unsafe { zext_version_info(at) }
+            },
+            Z_EINVAL,
+        );
+        // SAFETY: a null pointer is the case under test.
+        assert_eq!(
+            unsafe { zext_version_info(core::ptr::null_mut()) },
+            Z_ERR_NULL
+        );
+    }
+}

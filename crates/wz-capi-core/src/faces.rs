@@ -126,8 +126,8 @@ use wz_runtime_tokio::session::{QueryableAnnouncement, QueryableOptions, Queryab
 #[cfg(feature = "peer")]
 use wz_runtime_tokio::session_glue::WhatAmI;
 use wz_runtime_tokio::session_glue::{
-    new_session_actions, BoxedLinkDriver, IterationEvent, LinkSendOutcome, SessionLinkActions,
-    SessionZid,
+    new_session_actions, BoxedLinkDriver, IterationEvent, LinkSendOutcome, OutboundKeyGate,
+    SessionLinkActions, SessionZid,
 };
 use wz_runtime_tokio::sink::SampleView;
 use wz_runtime_tokio::sync::PlainMutex as WzMutex;
@@ -3286,6 +3286,9 @@ pub struct SessionResources {
     /// liveliness snapshots and its queryables' replies alike: the dialect of the API it is opened
     /// through, which the ABI states and no configuration moves.
     pub reply_keys: wz_session_core::reply_acceptance::ReplyKeyDialect,
+    /// What the node's local plane holds a key it declares to, as every face of the node does
+    /// (`OpenStance::key_gate`, which the calling ABI states).
+    pub key_gate: OutboundKeyGate,
     /// R3074 -- whether the node gossips: it tells a face it meets which nodes it knows and
     /// where they are, and dials the nodes it is told of. zenoh's peer does by default, its
     /// config's gossip switch being on, and it is what makes two peers that each reached a third
@@ -3428,8 +3431,9 @@ pub struct GossipSetup {
 
 impl SessionResources {
     /// No clock, the default reader and the executor's thread for a local delivery, no
-    /// initial interest and no gossip: what a node was before it could be given any of them,
-    /// under the policies `session_policy` and the build's session limits.
+    /// initial interest and no gossip, and zenoh's dialect of reply keys and of the outbound key
+    /// gate: what a node was before it could be given any of them, under the policies
+    /// `session_policy` and the build's session limits.
     pub fn under(session_policy: SessionPolicy) -> Self {
         Self {
             node_hlc: NodeHlc::disabled(),
@@ -3438,6 +3442,7 @@ impl SessionResources {
             liveliness_to_self: false,
             initial_interest: false,
             reply_keys: wz_session_core::reply_acceptance::ReplyKeyDialect::Zenoh,
+            key_gate: OutboundKeyGate::Canon,
             #[cfg(feature = "peer")]
             gossip: None,
             auth: None,
@@ -3583,6 +3588,7 @@ impl SharedSession {
                 liveliness_to_self: _,
             initial_interest,
             reply_keys,
+            key_gate,
             #[cfg(feature = "peer")]
             gossip,
             auth,
@@ -3635,6 +3641,7 @@ impl SharedSession {
                 accept: wz_runtime_tokio::accept_bounds::AcceptBounds::default(),
                 policy: session_policy,
                 limits: session_limits,
+                key_gate,
             },
         )?;
         let actions = new_session_actions(driver, params, clock)?;
@@ -10331,7 +10338,7 @@ mod matching_aggregate_tests {
     }
 
     /// Through the engine port a write filter's entry keeps the set its entity is limited to (a
-    /// publisher's, `zext_declare_publisher_on_links` of the pico ABI), and a bare write of that
+    /// publisher's, `zext_declare_publisher`'s links in the pico ABI), and a bare write of that
     /// entity is not plain, as the plain lane writes every face: the general publish that follows
     /// sends it on the set (`publish_through_filter`). No set is never refused and limits nothing;
     /// a filter gone keeps nothing and is refused. The CONTROL is the filter limited to no set,

@@ -319,7 +319,9 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/bytes.rs` | S7 | |
 | `crates/wz-capi-pico/src/c_enum.rs` | S7 | |
 | `crates/wz-capi-pico/src/cancellation.rs` | S7 | |
+| `crates/wz-capi-pico/src/capability.rs` | S7 | |
 | `crates/wz-capi-pico/src/clock_source.rs` | S7 | |
+| `crates/wz-capi-pico/src/closures.rs` | S7 | |
 | `crates/wz-capi-pico/src/codec.rs` | S7 | |
 | `crates/wz-capi-pico/src/config.rs` | S7 | |
 | `crates/wz-capi-pico/src/config_limits.rs` | S7 | |
@@ -340,6 +342,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/endpoint.rs` | S7 | |
 | `crates/wz-capi-pico/src/entity.rs` | S7 | |
 | `crates/wz-capi-pico/src/entity_handle.rs` | S7 | |
+| `crates/wz-capi-pico/src/entity_kind.rs` | S7 | |
 | `crates/wz-capi-pico/src/event_log.rs` | S7 | |
 | `crates/wz-capi-pico/src/ext_interface.rs` | S12 | |
 | `crates/wz-capi-pico/src/ffi.rs` | S7 | |
@@ -429,6 +432,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/tls_memory.rs` | S7 | |
 | `crates/wz-capi-pico/src/token_state.rs` | S7 | |
 | `crates/wz-capi-pico/src/transmit_hold.rs` | S7 | |
+| `crates/wz-capi-pico/src/version_info.rs` | S7 | |
 | `crates/wz-capi-pico/src/whatami.rs` | S7 | |
 | `crates/wz-capi-pico/src/write_filter.rs` | S7 | |
 | `crates/wz-capi-pico/src/zid.rs` | S7 | |

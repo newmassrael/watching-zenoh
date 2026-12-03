@@ -16,8 +16,9 @@ use std::time::Duration;
 
 use wz_capi_pico::result::{Z_ERR_GENERIC, Z_ERR_NULL, Z_ERR_OVERFLOW, Z_OK};
 use wz_capi_pico::snapshot::{
-    zext_resource_reading_t, zext_snapshot_poll, zext_snapshot_read, zext_snapshot_set_source,
-    zext_snapshot_size, ZEXT_SNAPSHOT_HAS_CPU, ZEXT_SNAPSHOT_HAS_HEAP, ZEXT_SNAPSHOT_HAS_TASKS,
+    zext_resource_reading_t, zext_snapshot_get_size, zext_snapshot_poll, zext_snapshot_read,
+    zext_snapshot_set_source, ZEXT_SNAPSHOT_HAS_CPU, ZEXT_SNAPSHOT_HAS_HEAP,
+    ZEXT_SNAPSHOT_HAS_TASKS,
 };
 use wz_capi_pico::{
     z_close, z_config_default, z_config_loan_mut, z_config_move, z_open, z_owned_config_t,
@@ -55,7 +56,7 @@ unsafe fn close_session(session: &mut z_owned_session_t) {
 
 /// The latest snapshot as the door writes it, decoded.
 unsafe fn read_latest() -> Decoded {
-    let mut bytes = vec![0u8; zext_snapshot_size()];
+    let mut bytes = vec![0u8; zext_snapshot_get_size()];
     let mut length = 0usize;
     assert_eq!(
         zext_snapshot_read(bytes.as_mut_ptr(), bytes.len(), &mut length),
@@ -65,7 +66,7 @@ unsafe fn read_latest() -> Decoded {
     Decoded::from_bytes(&bytes[..length]).expect("the record decodes")
 }
 
-unsafe extern "C" fn platform(_context: *mut c_void, out: *mut zext_resource_reading_t) -> i8 {
+unsafe extern "C" fn platform(out: *mut zext_resource_reading_t, _context: *mut c_void) -> i8 {
     // A source writes no byte past the size the library hands it; one too short to hold the
     // readings answers nothing.
     if (*out).struct_size < std::mem::size_of::<zext_resource_reading_t>() {
@@ -91,7 +92,7 @@ fn a_snapshot_is_taken_on_its_period_and_read_as_bytes() {
     // sized by the door's own answer.
     unsafe {
         // ARM 1: before the first snapshot there is nothing to read, and the size is the build's.
-        assert_eq!(zext_snapshot_size(), Decoded::SIZE);
+        assert_eq!(zext_snapshot_get_size(), Decoded::SIZE);
         let mut one = [0u8; 1];
         let mut length = 0usize;
         assert_eq!(
@@ -147,7 +148,7 @@ fn a_snapshot_is_taken_on_its_period_and_read_as_bytes() {
 
         // ARM 3: the record starts with its layout version and size, which is what lets a reader
         // of another build tell what it holds.
-        let mut bytes = vec![0u8; zext_snapshot_size()];
+        let mut bytes = vec![0u8; zext_snapshot_get_size()];
         let mut length = 0usize;
         assert_eq!(
             zext_snapshot_read(bytes.as_mut_ptr(), bytes.len(), &mut length),

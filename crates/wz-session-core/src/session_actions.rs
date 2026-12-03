@@ -338,7 +338,7 @@ use crate::accept_cookie::encode_accept_cookie;
 use crate::wireexpr_resolve::OwnMappingSpace;
 
 // inbound parse (handle_inbound)
-use crate::inbound::{parse_inbound_consuming, InboundFrame};
+use crate::inbound::InboundFrame;
 use crate::parse_error::InboundParseError;
 
 // metadata carriers for the *_with_meta action methods. Codec-agnostic on
@@ -348,11 +348,6 @@ use crate::parse_error::InboundParseError;
 // `String`), so the import and the methods share the `alloc` gate.
 #[cfg(feature = "alloc")]
 use crate::metadata::{PushMetadata, QueryMetadata};
-
-// outbound zenoh-pico-safety gate for a keyexpr declaration, in a build with the gate; an entity's
-// key is judged by its `NamedKey` (`NamedKey::check_outbound`)
-#[cfg(all(feature = "declare-keyexpr", feature = "outbound-key-canon"))]
-use crate::keyexpr_canon::check_outbound_keyexpr_pico_safe;
 
 // handshake encoders consumed by the wire-emit action bodies
 // (`encode_close` is the heap form the lend-only profile replaces with
@@ -7908,6 +7903,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         cfg!(feature = "handshake-regions") && self.params.link_rx.handshake_regions
     }
 
+    /// The rules this session judges its peers' extension chains by, as its link states them
+    /// (`LinkRxConf::chain_rules`).
+    pub fn chain_rules(&self) -> crate::ext_admit::ChainRules {
+        self.params.link_rx.chain_rules
+    }
+
     /// This node's region identity, `None` when it has none: the one the session was opened with
     /// ([`SessionInitParams::region`]).
     pub fn local_region(&self) -> Option<&crate::extregion::RegionName> {
@@ -9639,7 +9640,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ) -> Result<(InboundFrame, usize), InboundParseError> {
         // Returned where it lies: `?` and an `Ok` around it would be two more copies of
         // the 712-byte frame in the frame of whatever inlines this.
-        let parsed = parse_inbound_consuming(bytes);
+        let parsed = crate::inbound::parse_inbound_consuming_under(self.chain_rules(), bytes);
         if let Ok((frame, _)) = &parsed {
             self.observe_inbound(frame, ReadClock);
         }
@@ -9660,7 +9661,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         out: &mut InboundFrame,
         receipt: X,
     ) -> Result<usize, InboundParseError> {
-        let used = crate::inbound::parse_inbound_consuming_into(bytes, out)?;
+        let used = crate::inbound::parse_inbound_consuming_into(self.chain_rules(), bytes, out)?;
         self.observe_inbound(out, receipt);
         Ok(used)
     }
@@ -13549,10 +13550,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // The upper end of the id space is the type: a mapping id is an
         // `ExprId`, as zenoh's `DeclareKeyExpr.id` is and zenoh-pico's
         // `uint16_t _id` is, so no id a caller can name is too wide for the wire.
-        // The key's own judgement is the outbound key gate's, in a build that has it; without
-        // it the suffix is sent as it is held, as zenoh-pico sends it.
+        // The key's own judgement is the outbound key gate's, where the session holds its keys
+        // to it in a build that has it; otherwise the suffix is sent as it is held, as zenoh-pico
+        // sends it.
         #[cfg(feature = "outbound-key-canon")]
-        check_outbound_keyexpr_pico_safe(suffix)?;
+        self.params.key_gate.judge(suffix)?;
         // A lend-only session writes it from its parts, unless a namespace is to decorate the key
         // (below), which is done to the owned declaration.
         #[cfg(feature = "tx-lend-only")]
@@ -13813,7 +13815,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let _ = complete;
         #[cfg(any(not(feature = "alloc"), feature = "tx-lend-only"))]
         {
-            key.check_outbound()?;
+            key.check_outbound(self.params.key_gate)?;
             let (mapping_id, suffix) = (key.wire().id(), key.wire().suffix());
             let what = match kind {
                 #[cfg(feature = "declare-subscriber")]
@@ -14170,7 +14172,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // `dispatch_declare` — the module-level `use` is `liveliness-token`-gated but this
         // build half is reachable under bare `declare-token` (the `send_declare_token` wrapper
         // path).
-        key.check_outbound()?;
+        key.check_outbound(self.params.key_gate)?;
         Ok(build_declare_token(
             u64::from(token_id),
             key.wire().id(),
@@ -14198,7 +14200,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         subscriber_id: crate::wire_id::EntityId,
         key: crate::named_key::NamedKey<'_>,
     ) -> Result<crate::transport_profile::owned::DeclareOwned, SendDeclareError> {
-        key.check_outbound()?;
+        key.check_outbound(self.params.key_gate)?;
         Ok(build_declare_subscriber(
             u64::from(subscriber_id),
             key.wire().id(),
@@ -14321,7 +14323,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         key: crate::named_key::NamedKey<'_>,
         complete: bool,
     ) -> Result<crate::transport_profile::owned::DeclareOwned, SendDeclareError> {
-        key.check_outbound()?;
+        key.check_outbound(self.params.key_gate)?;
         let mut declare = build_declare_queryable(
             u64::from(queryable_id),
             key.wire().id(),

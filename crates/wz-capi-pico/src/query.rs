@@ -66,7 +66,7 @@ use crate::abi::{
 use crate::ffi::{guarded, CClosure as FfiClosure};
 use crate::keyexpr::keyexpr_str;
 use crate::result::{
-    ZResult, Z_ERR_INVALID, Z_ERR_KEYEXPR_NOT_MATCH, Z_ERR_NULL, Z_ERR_SESSION_CLOSED, Z_OK,
+    ZResult, Z_EINVAL, Z_ERR_KEYEXPR_NOT_MATCH, Z_ERR_NULL, Z_ERR_SESSION_CLOSED, Z_OK,
 };
 use crate::session::{z_loaned_session_t, EngineHandle};
 
@@ -406,7 +406,7 @@ pub(crate) struct QueryMarshal {
     /// the query's route the rid alone does not name.
     is_local: bool,
     /// The node at the far end of the link the query came over, when its engine named one
-    /// ([`zext_query_link_peer`](crate::link_peer::zext_query_link_peer)).
+    /// ([`zext_query_get_link_peer`](crate::link_peer::zext_query_get_link_peer)).
     #[cfg(feature = "link-peer")]
     link_peer: Option<wz_session_core::session_zid::SessionZid>,
     /// Present only on an ESCAPED marshal: the query held past its dispatch,
@@ -2034,7 +2034,7 @@ unsafe fn send_reply(
             Err(no_room) => return no_room.code(),
         };
         let Some(marshal) = query_marshal(query) else {
-            return Z_ERR_INVALID;
+            return Z_EINVAL;
         };
         // pico refuses a reply on a closed session before reading anything else; what the door was
         // moved is consumed all the same, so none of it leaks.
@@ -2783,7 +2783,7 @@ mod tests {
     /// The three reply doors answer through one body: a Put and a Del under a key the query
     /// covers are staged as their kinds, a Del the responder refuses for its key is answered
     /// `Z_ERR_KEYEXPR_NOT_MATCH` and a null key `Z_ERR_NULL`, an Err names no key and is staged,
-    /// and a null query is `Z_ERR_INVALID` with its moved payload consumed. Turned red by a body
+    /// and a null query is `Z_EINVAL` with its moved payload consumed. Turned red by a body
     /// that judges an Err's key (the Err with a null key refused), one that answers `Z_OK` for a
     /// reply the responder refused, or a Del staged as a Put (the payload's absence not read).
     #[test]
@@ -2844,7 +2844,7 @@ mod tests {
                     crate::bytes::z_bytes_move(&mut payload),
                     core::ptr::null()
                 ),
-                Z_ERR_INVALID
+                Z_EINVAL
             );
             assert!(
                 !crate::bytes::z_internal_bytes_check(&payload),
@@ -3125,18 +3125,18 @@ mod tests {
     #[cfg(feature = "link-peer")]
     #[test]
     fn a_query_and_its_kept_copy_name_the_link_peer() {
-        use crate::result::{ZEXT_ERR_UNSUPPORTED, Z_ERR_INVALID, Z_OK};
+        use crate::result::{ZEXT_ERR_NOT_FOUND, ZEXT_ERR_UNSUPPORTED, Z_OK};
         let read = |marshal: &QueryMarshal| {
             let mut out = crate::zid::z_id_t { id: [0; 16] };
             let loaned = marshal as *const QueryMarshal as *const z_loaned_query_t;
             // SAFETY: a query this crate marshalled, and an out of this frame.
-            let code = unsafe { crate::link_peer::zext_query_link_peer(loaned, &mut out) };
+            let code = unsafe { crate::link_peer::zext_query_get_link_peer(loaned, &mut out) };
             (code, out.id)
         };
         let mut id = [0u8; 16];
         id[..4].copy_from_slice(&[0xc1; 4]);
         let (named, none) = if crate::link_peer::CARRIED {
-            ((Z_OK, id), Z_ERR_INVALID)
+            ((Z_OK, id), ZEXT_ERR_NOT_FOUND)
         } else {
             ((ZEXT_ERR_UNSUPPORTED, [0; 16]), ZEXT_ERR_UNSUPPORTED)
         };
@@ -3709,7 +3709,7 @@ mod tests {
     #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
     #[test]
     fn a_queryable_judges_its_key_before_the_session_takes_a_row() {
-        use crate::result::{Z_ERR_INVALID, Z_ERR_SYSTEM_OUT_OF_MEMORY};
+        use crate::result::{Z_EINVAL, Z_ERR_SYSTEM_OUT_OF_MEMORY};
         use crate::session::{
             listening_on_loopback, z_session_drop, z_session_loan, z_session_move,
         };
@@ -3742,7 +3742,7 @@ mod tests {
         };
         let mut held = fill_the_queryable_rows(&session, &canon);
         assert!(!held.is_empty(), "CONTROL: the session has queryable rows");
-        assert_eq!(declare(core::ptr::null()), Z_ERR_INVALID);
+        assert_eq!(declare(core::ptr::null()), Z_EINVAL);
         assert_eq!(
             declare(core::ptr::from_ref(&canon)),
             Z_ERR_SYSTEM_OUT_OF_MEMORY
@@ -3762,7 +3762,7 @@ mod tests {
     #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
     #[test]
     fn a_queryables_door_consumes_its_closure_once_on_every_path() {
-        use crate::result::{Z_ERR_INVALID, Z_ERR_SYSTEM_OUT_OF_MEMORY};
+        use crate::result::{Z_EINVAL, Z_ERR_SYSTEM_OUT_OF_MEMORY};
         use crate::session::{
             listening_on_loopback, z_session_drop, z_session_loan, z_session_move,
         };
@@ -3799,7 +3799,7 @@ mod tests {
             "CONTROL: no closure dropped yet"
         );
         let mut queryable = z_owned_queryable_t::null_value();
-        assert_eq!(declare(core::ptr::null(), &mut queryable), Z_ERR_INVALID);
+        assert_eq!(declare(core::ptr::null(), &mut queryable), Z_EINVAL);
         assert_eq!(
             DROPS.load(Ordering::Relaxed),
             1,

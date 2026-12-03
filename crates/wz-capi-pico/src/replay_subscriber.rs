@@ -38,15 +38,16 @@
 //!
 //! # Time
 //!
-//! Milliseconds in 32 bits that wrap: the program's clock, given in the options, or the library's
-//! monotonic clock from the creation when it gives none. The deadlines are judged by
+//! Milliseconds in 32 bits that wrap, derived from the program's time base given in the options,
+//! which the subscriber holds while it lives, or the library's monotonic clock from the creation
+//! when it gives none (`crate::additional::Clock`). The deadlines are judged by
 //! `zext_replay_subscriber_poll`, which the program calls on its own cadence; the judge is
 //! handed the same reading as the time a sample arrived.
 //!
 //! # Threads
 //!
 //! The callbacks the session hands samples, replies and declarations to take the subscriber's
-//! lock, and the program's callback runs inside it, on that thread or on the one that polls, so it
+//! lock, and the program's closure runs inside it, on that thread or on the one that polls, so it
 //! is called for one sample at a time in the order the judge saw them, and must not call a door of
 //! its own subscriber. The sample and the frame it points to are valid only for the call.
 
@@ -58,8 +59,6 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::ffi::{c_char, c_void};
 use core::mem::ManuallyDrop;
-// The library's clock for the replay's deadlines: the host's monotonic one, with `std` or without.
-use wz_host_sync::Instant;
 
 use wz_app_frame::e2e_receiver::Receiver;
 use wz_app_frame::replay_admission::{admit, Admission};
@@ -72,30 +71,43 @@ use wz_session_core::replay_subscriber::{
 use wz_session_core::session_zid::ZID_MAX;
 
 use crate::abi::{z_loaned_bytes_t, z_loaned_keyexpr_t, z_view_keyexpr_t};
+use crate::additional::{Clock, TimeBaseLoan};
+use crate::closures::{
+    zext_closure_replay_sample_call, zext_closure_replay_sample_drop,
+    zext_closure_replay_sample_loan, zext_closure_replay_sample_move,
+    zext_internal_closure_replay_sample_check, zext_internal_closure_replay_sample_null,
+    zext_loaned_closure_replay_sample_t, zext_moved_closure_replay_sample_t,
+    zext_owned_closure_replay_sample_t,
+};
 use crate::decl_watch::{
-    zext_decl_event_t, zext_decl_watch_declare, zext_decl_watch_drop, zext_owned_decl_watch_t,
-    ZEXT_DECL_DECLARED, ZEXT_DECL_LOST, ZEXT_DECL_QUERYABLE, ZEXT_DECL_UNDECLARED,
+    zext_closure_declaration_event, zext_closure_declaration_event_move, zext_declaration_event_t,
+    zext_declare_declaration_listener, zext_moved_declaration_listener_t,
+    zext_owned_closure_declaration_event_t, zext_owned_declaration_listener_t,
+    zext_undeclare_declaration_listener, ZEXT_DECLARATION_DECLARED, ZEXT_DECLARATION_LOST,
+    ZEXT_DECLARATION_UNDECLARED, ZEXT_ENTITY_QUERYABLE,
 };
 use crate::e2e::{
-    bytes_arg, keyexpr_text, locked, session_facts, unlocked, utf8_arg, Mutex, ReplayPolicies,
+    bytes_arg, holds_keys_to_the_gate, keyexpr_text, locked, refused_by_the_key_gate,
+    session_facts, unlocked, utf8_arg, Mutex, ReplayPolicies,
 };
 use crate::e2e_receiver::{to_c, zext_e2e_verdict_t, zext_moved_e2e_receiver_t};
 use crate::ext_interface::{zext_interface_bytes_view, zext_interface_run_in_callback};
-use crate::ffi::{catch, guard_val, guarded, SendPtr};
+use crate::ffi::{catch, guard_val, guarded};
 use crate::get::{
     z_closure_reply, z_closure_reply_move, z_get, z_get_options_default, z_get_options_t,
     z_loaned_reply_t, z_owned_closure_reply_t, z_reply_is_ok, z_reply_ok,
     Z_CONSOLIDATION_MODE_NONE, Z_QUERY_TARGET_ALL,
 };
-use crate::get_to_peer::zext_get_to_peer;
+use crate::get_end::{zext_get, zext_get_options_default, zext_get_options_t};
 use crate::keyexpr::{z_view_keyexpr_from_substr, z_view_keyexpr_loan};
 use crate::pubsub::{
     z_closure_sample, z_closure_sample_move, z_declare_subscriber, z_loaned_sample_t,
     z_owned_closure_sample_t, z_owned_subscriber_t, z_sample_payload, z_subscriber_move,
     z_undeclare_subscriber,
 };
+use crate::replay_publisher::zext_replay_phase_t;
 use crate::result::{
-    ZResult, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_INVALID, Z_ERR_NULL,
+    ZResult, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL,
     Z_ERR_SESSION_CLOSED, Z_OK,
 };
 use crate::session::z_loaned_session_t;
@@ -106,17 +118,17 @@ use crate::zid::{z_id_t, Z_ID_SIZE};
 const _: () = assert!(Z_ID_SIZE == ZID_MAX);
 
 /// No publisher has appeared yet.
-pub const ZEXT_REPLAY_ROUND_IDLE: u8 = 0;
+pub const ZEXT_REPLAY_ROUND_IDLE: zext_replay_phase_t = 0;
 /// A round's queries are out and no reply has come yet.
-pub const ZEXT_REPLAY_ROUND_ASKING: u8 = 1;
+pub const ZEXT_REPLAY_ROUND_ASKING: zext_replay_phase_t = 1;
 /// At least one reply of the round came.
-pub const ZEXT_REPLAY_ROUND_ANSWERING: u8 = 2;
+pub const ZEXT_REPLAY_ROUND_ANSWERING: zext_replay_phase_t = 2;
 /// A deadline passed, or the held samples filled their store, before the round was over.
-pub const ZEXT_REPLAY_ROUND_ABANDONED: u8 = 3;
+pub const ZEXT_REPLAY_ROUND_ABANDONED: zext_replay_phase_t = 3;
 /// The round is over, or no publisher appeared before the round deadline.
-pub const ZEXT_REPLAY_ROUND_LIVE: u8 = 4;
-/// What `zext_replay_subscriber_phase` answers for a null subscriber or the gravestone.
-pub const ZEXT_REPLAY_NO_SUBSCRIBER: u8 = 255;
+pub const ZEXT_REPLAY_ROUND_LIVE: zext_replay_phase_t = 4;
+/// What `zext_replay_subscriber_get_phase` answers for a null subscriber or the gravestone.
+pub const ZEXT_REPLAY_NO_SUBSCRIBER: zext_replay_phase_t = 255;
 
 /// One row of the program's table of publishers: four 64-bit words the subscriber owns.
 #[repr(C)]
@@ -132,10 +144,6 @@ const _: () = assert!(
             == core::mem::align_of::<PublisherSlot>()
 );
 
-/// The program's clock: writes the milliseconds of a monotonic source, in 32 bits that wrap, and
-/// returns 0, or returns anything else when it cannot say what time it is.
-pub type zext_replay_clock_fn = unsafe extern "C" fn(context: *mut c_void, now_ms: *mut u32) -> i8;
-
 /// One sample handed to the program. 136 bytes on a 64-bit target. `struct_size` states the bytes
 /// the library filled, so a program built against a later struct reads a field only when it lies
 /// under it.
@@ -144,30 +152,51 @@ pub type zext_replay_clock_fn = unsafe extern "C" fn(context: *mut c_void, now_m
 pub struct zext_replay_sample_t {
     /// The bytes of this struct the library filled: its size.
     pub struct_size: usize,
+    /// Zero: `struct_size` takes 8 bytes on every target, so the fields after it lie at one offset
+    /// on every target.
+    pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
     /// The frame as it arrived, valid only for the call.
     pub frame: *const u8,
     /// Its length.
     pub len: usize,
-    /// The judge's verdict; zero but its `struct_size` when `judged` is 0.
+    /// The judge's verdict; zero but its `struct_size` when `judged` is false.
     pub verdict: zext_e2e_verdict_t,
-    /// 1 for a reply of a replay, 0 for a live sample.
-    pub from_replay: u8,
-    /// 1 when the judge judged it; 0 when the stream the subscriber was made with is not one the
-    /// receiver judges in.
-    pub judged: u8,
+    /// True for a reply of a replay, false for a live sample.
+    pub from_replay: bool,
+    /// True when the judge judged it; false when the stream the subscriber was made with is not
+    /// one the receiver judges in.
+    pub judged: bool,
     /// How many bytes of `zid` name the publisher a reply came from; 0 for a live sample.
     pub zid_len: u8,
     pub reserved: u8,
     /// That publisher's zenoh id, zero past `zid_len`.
     pub zid: [u8; ZID_MAX],
+    /// Zero.
+    pub reserved_tail: u32,
 }
 
-/// What the subscriber hands each sample to, with the program's context.
-pub type zext_replay_deliver_fn =
-    unsafe extern "C" fn(context: *mut c_void, sample: *const zext_replay_sample_t);
+// The C header's layout, with no padding, on every target: a word of W bytes.
+const _: () = {
+    use core::mem::{offset_of, size_of};
+    const W: usize = size_of::<usize>();
+    assert!(offset_of!(zext_replay_sample_t, frame) == 8);
+    assert!(offset_of!(zext_replay_sample_t, len) == 8 + W);
+    assert!(offset_of!(zext_replay_sample_t, verdict) == 8 + 2 * W);
+    assert!(offset_of!(zext_replay_sample_t, from_replay) == 80 + 4 * W);
+    assert!(offset_of!(zext_replay_sample_t, judged) == 81 + 4 * W);
+    assert!(offset_of!(zext_replay_sample_t, zid_len) == 82 + 4 * W);
+    assert!(offset_of!(zext_replay_sample_t, reserved) == 83 + 4 * W);
+    assert!(offset_of!(zext_replay_sample_t, zid) == 84 + 4 * W);
+    assert!(offset_of!(zext_replay_sample_t, reserved_tail) == 100 + 4 * W);
+    assert!(size_of::<zext_replay_sample_t>() == 104 + 4 * W);
+};
 
-/// What runs once when the subscriber lets go of the program's context.
-pub type zext_replay_drop_fn = unsafe extern "C" fn(context: *mut c_void);
+// The size and alignment the core states for the doors' library, whose view holds a sample as
+// storage of that size: a sample of another layout fails here, in either library's build.
+const _: () = assert!(
+    core::mem::size_of::<zext_replay_sample_t>() == crate::closures::REPLAY_SAMPLE_BYTES
+        && core::mem::align_of::<zext_replay_sample_t>() == crate::closures::REPLAY_SAMPLE_ALIGN
+);
 
 /// How a subscriber is made.
 #[repr(C)]
@@ -197,13 +226,26 @@ pub struct zext_replay_subscriber_options_t {
     /// milliseconds; each 1 to 2147483647. No default: they are the deployment's.
     pub progress_ms: u32,
     pub round_ms: u32,
-    /// The program's clock, or null for the library's monotonic clock.
-    pub clock: Option<zext_replay_clock_fn>,
-    pub clock_context: *mut c_void,
+    /// The program's time base, which the subscriber holds while it lives, or null for the
+    /// library's monotonic clock.
+    pub time_base: TimeBaseLoan,
     /// Under `replay-reply-shape = segmented`, the segment profile the pieces are cut by
     /// (NUL-terminated JSON, BORROWED for the call); not read under `frame-per-sample`.
     pub segment_profile: *const c_char,
 }
+
+// The C header's layout, with no padding, on every target: a word of W bytes after the size.
+const _: () = {
+    use core::mem::{offset_of, size_of};
+    const W: usize = size_of::<usize>();
+    const T: usize = offset_of!(zext_replay_subscriber_options_t, slots);
+    assert!(offset_of!(zext_replay_subscriber_options_t, stream) == T + 7 * W);
+    assert!(offset_of!(zext_replay_subscriber_options_t, progress_ms) == T + 8 * W);
+    assert!(offset_of!(zext_replay_subscriber_options_t, round_ms) == T + 8 * W + 4);
+    assert!(offset_of!(zext_replay_subscriber_options_t, time_base) == T + 8 * W + 8);
+    assert!(offset_of!(zext_replay_subscriber_options_t, segment_profile) == T + 9 * W + 8);
+    assert!(size_of::<zext_replay_subscriber_options_t>() == T + 10 * W + 8);
+};
 
 impl Default for zext_replay_subscriber_options_t {
     fn default() -> Self {
@@ -219,15 +261,14 @@ impl Default for zext_replay_subscriber_options_t {
             stream: 0,
             progress_ms: 0,
             round_ms: 0,
-            clock: None,
-            clock_context: core::ptr::null_mut(),
+            time_base: core::ptr::null(),
             segment_profile: core::ptr::null(),
         }
     }
 }
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are a valid struct (no table, no
-// clock), which the door refuses or reads as it reads a program's.
+// time base), which the door refuses or reads as it reads a program's.
 unsafe impl crate::sized_in::SizedIn for zext_replay_subscriber_options_t {
     const BASE: usize = core::mem::size_of::<Self>();
 }
@@ -239,6 +280,9 @@ pub struct zext_replay_subscriber_counts_t {
     /// The bytes of the struct the program was compiled with; the door sets it to the bytes it
     /// wrote.
     pub struct_size: usize,
+    /// Zero: `struct_size` takes 8 bytes on every target, so the fields after it lie at one offset
+    /// on every target.
+    pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
     /// Replies of an abandoned round's query, dropped.
     pub late_replies: u64,
     /// Replies of no query in flight, dropped.
@@ -258,16 +302,25 @@ pub struct zext_replay_subscriber_counts_t {
     /// Under `segmented`, payloads that joined nothing: not a piece, a wrong CRC, no place.
     pub unjoined_pieces: u64,
     /// Declarations of the publishers' queryables the session's watch lost
-    /// (`ZEXT_DECL_LOST`): when not zero, the rounds may miss a publisher that appeared, or
-    /// wait on one that went, until the subscriber is made again. Added in minor version 3, so a
-    /// struct of an older program ends before it.
+    /// (`ZEXT_DECLARATION_LOST`): when not zero, the rounds may miss a publisher that appeared, or
+    /// wait on one that went, until the subscriber is made again. Since revision 6, so a struct of
+    /// an older program ends before it.
     pub declarations_lost: u64,
 }
+
+// The C header's layout, with no padding, on every target.
+const _: () = {
+    use core::mem::{offset_of, size_of};
+    assert!(offset_of!(zext_replay_subscriber_counts_t, late_replies) == 8);
+    assert!(offset_of!(zext_replay_subscriber_counts_t, declarations_lost) == 80);
+    assert!(size_of::<zext_replay_subscriber_counts_t>() == 88);
+};
 
 impl Default for zext_replay_subscriber_counts_t {
     /// Nothing counted, in a struct of this build's size.
     fn default() -> Self {
         Self {
+            reserved_size: [0; 8 - core::mem::size_of::<usize>()],
             struct_size: core::mem::size_of::<Self>(),
             late_replies: 0,
             unknown_replies: 0,
@@ -314,27 +367,6 @@ impl zext_owned_replay_subscriber_t {
     }
 }
 
-struct Clock {
-    read: Option<zext_replay_clock_fn>,
-    context: SendPtr,
-    origin: Instant,
-}
-
-impl Clock {
-    fn now(&self) -> Option<u32> {
-        match self.read {
-            // Milliseconds since the creation, in the 32 bits the round compares: the truncation
-            // is the wrap it is written to survive.
-            None => Some(self.origin.elapsed().as_millis() as u32),
-            Some(read) => {
-                let mut now = 0u32;
-                // SAFETY: the program gave this clock and its context for the subscriber's life.
-                (unsafe { read(self.context.0, &mut now) } == 0).then_some(now)
-            }
-        }
-    }
-}
-
 /// The counts the door keeps beside the round's.
 #[derive(Default)]
 struct Dropped {
@@ -352,8 +384,8 @@ struct State {
     stream: usize,
     depth: usize,
     clock: Clock,
-    deliver: zext_replay_deliver_fn,
-    context: SendPtr,
+    /// The program's closure; `None` once the subscriber was dropped, which dropped it.
+    callback: Option<SampleClosure>,
     /// Room for one held sample, as it is released.
     released: Vec<u8>,
     dropped: Dropped,
@@ -384,19 +416,45 @@ struct Shared {
 
 // SAFETY: the session's words are the handle of a session the program keeps open while the
 // subscriber lives, and the doors called through them are pico's, which any thread may call; the
-// rest is behind the lock, and the program's context and clock are handed over for exactly that.
+// rest is behind the lock, and the program's closure and time base are handed over for exactly
+// that.
 unsafe impl Send for Shared {}
 // SAFETY: as for `Send`: nothing but the session's words, the key and the timeout, which no door
 // writes, is read without the lock.
 unsafe impl Sync for Shared {}
 
-/// Behind a handle: the shared state, the subscriber and the watch, and the program's drop.
+/// Behind a handle: the shared state, the subscriber and the watch.
 struct Handle {
     shared: Arc<Shared>,
     subscriber: z_owned_subscriber_t,
-    watch: zext_owned_decl_watch_t,
-    drop: Option<zext_replay_drop_fn>,
-    context: SendPtr,
+    watch: zext_owned_declaration_listener_t,
+}
+
+/// The program's sample closure, held while the subscriber lives: its drop runs once, when the
+/// subscriber goes or a refusal lets it go.
+struct SampleClosure(zext_owned_closure_replay_sample_t);
+
+impl SampleClosure {
+    /// Take the program's moved closure and leave it null: `None` for a null pointer or a closure
+    /// of no call, whose drop, when it has one, has run by then.
+    ///
+    /// # Safety
+    /// `moved` is null or a moved closure of the program's.
+    unsafe fn take(moved: *mut zext_moved_closure_replay_sample_t) -> Option<Self> {
+        if moved.is_null() {
+            return None;
+        }
+        let taken = Self(core::ptr::addr_of!((*moved)._this).read());
+        zext_internal_closure_replay_sample_null(core::ptr::addr_of_mut!((*moved)._this));
+        zext_internal_closure_replay_sample_check(&taken.0).then_some(taken)
+    }
+}
+
+impl Drop for SampleClosure {
+    fn drop(&mut self) {
+        // SAFETY: the closure this subscriber holds, ended once.
+        unsafe { zext_closure_replay_sample_drop(zext_closure_replay_sample_move(&mut self.0)) };
+    }
 }
 
 /// The context of one get's reply closure.
@@ -406,22 +464,22 @@ struct ReplyContext {
     request: u64,
 }
 
-/// One sample on its way to the program's callback.
+/// One sample on its way to the program's closure.
 struct Handing<'a> {
-    deliver: zext_replay_deliver_fn,
-    context: *mut c_void,
+    callback: *const zext_loaned_closure_replay_sample_t,
     sample: &'a zext_replay_sample_t,
 }
 
-/// Hand a sample to the program's callback; the extension interface runs it.
+/// Hand a sample to the program's closure; the extension interface runs it.
 ///
 /// # Safety
 /// `handing` points at a live `Handing`.
 unsafe extern "C" fn hand_over(handing: *mut c_void) {
     let handing = &*handing.cast_const().cast::<Handing<'_>>();
-    // SAFETY: the program's callback, called as its declaration says, with a sample that
+    let event = core::ptr::from_ref(handing.sample).cast();
+    // SAFETY: the program's closure, called as its declaration says, with a sample that
     // outlives the call.
-    let _ = catch(|| (handing.deliver)(handing.context, handing.sample));
+    let _ = catch(|| zext_closure_replay_sample_call(handing.callback, event));
 }
 
 /// The bytes of a payload the session hands over, in place, for the call; `None` for no payload.
@@ -440,17 +498,24 @@ unsafe fn payload_bytes<'a>(payload: *const z_loaned_bytes_t) -> Option<&'a [u8]
 impl State {
     /// Judge `frame` and hand it to the program: a reply when `from` names its publisher.
     fn hand_on(&mut self, frame: &[u8], from: Option<&[u8]>, now: Option<u32>) {
+        let Some(callback) = self.callback.as_ref() else {
+            return;
+        };
+        // SAFETY: a loan of the closure this subscriber holds, a cast.
+        let callback = unsafe { zext_closure_replay_sample_loan(&callback.0) };
         let now_ms = u64::from(now.unwrap_or(0));
         let (verdict, judged) = match self.receiver.receive(self.stream, frame, now_ms) {
-            Ok(verdict) => (to_c(&verdict), 1),
-            Err(_) => (zext_e2e_verdict_t::default(), 0),
+            Ok(verdict) => (to_c(&verdict), true),
+            Err(_) => (zext_e2e_verdict_t::default(), false),
         };
         let mut sample = zext_replay_sample_t {
+            reserved_tail: 0,
+            reserved_size: [0; 8 - core::mem::size_of::<usize>()],
             struct_size: core::mem::size_of::<zext_replay_sample_t>(),
             frame: frame.as_ptr(),
             len: frame.len(),
             verdict,
-            from_replay: u8::from(from.is_some()),
+            from_replay: from.is_some(),
             judged,
             zid_len: 0,
             reserved: 0,
@@ -464,8 +529,7 @@ impl State {
             sample.zid_len = zid.len() as u8;
         }
         let handing = Handing {
-            deliver: self.deliver,
-            context: self.context.0,
+            callback,
             sample: &sample,
         };
         // The program's callback runs as one of the core's, so a door of the core it calls does
@@ -684,18 +748,22 @@ unsafe fn ask(shared: &Arc<Shared>, ask: Ask) {
     options.target = Z_QUERY_TARGET_ALL;
     options.consolidation.mode = Z_CONSOLIDATION_MODE_NONE;
     options.timeout_ms = shared.get_timeout_ms;
-    let targeted = session_facts(&shared.session).is_ok_and(|facts| facts.targeted_query != 0);
+    let targeted = session_facts(&shared.session).is_ok_and(|facts| facts.targeted_query);
     // The callback is consumed on every path: a get refused or never sent runs its drop, which
     // ends the query.
     let _ = if targeted {
         let peer = z_id_t { id: ask.zid };
-        zext_get_to_peer(
+        let mut ext: zext_get_options_t = core::mem::zeroed();
+        ext.struct_size = core::mem::size_of::<zext_get_options_t>();
+        zext_get_options_default(&mut ext);
+        ext.destination = &peer;
+        zext_get(
             &shared.session,
             z_view_keyexpr_loan(&view),
             core::ptr::null(),
             z_closure_reply_move(&mut callback),
             &mut options,
-            &peer,
+            &ext,
         )
     } else {
         z_get(
@@ -768,14 +836,14 @@ enum Heard<'a> {
 /// What `event` means to a subscriber whose publishers declare their queryables on `replay_key`.
 ///
 /// # Safety
-/// The key of a `ZEXT_DECL_DECLARED` is null or `keyexpr_len` readable bytes.
-unsafe fn heard<'a>(event: &'a zext_decl_event_t, replay_key: &[u8]) -> Heard<'a> {
+/// The key of a `ZEXT_DECLARATION_DECLARED` is null or `keyexpr_len` readable bytes.
+unsafe fn heard<'a>(event: &'a zext_declaration_event_t, replay_key: &[u8]) -> Heard<'a> {
     let zid = event
         .zid
         .get(..usize::from(event.zid_len).min(ZID_MAX))
         .unwrap_or_default();
     match event.kind {
-        ZEXT_DECL_DECLARED => {
+        ZEXT_DECLARATION_DECLARED => {
             if event.keyexpr.is_null() {
                 return Heard::Nothing;
             }
@@ -786,17 +854,19 @@ unsafe fn heard<'a>(event: &'a zext_decl_event_t, replay_key: &[u8]) -> Heard<'a
                 Heard::Nothing
             }
         }
-        ZEXT_DECL_UNDECLARED => Heard::Gone(zid, event.id),
-        ZEXT_DECL_LOST => Heard::Lost(event.id),
+        ZEXT_DECLARATION_UNDECLARED => Heard::Gone(zid, event.id),
+        ZEXT_DECLARATION_LOST => Heard::Lost(event.id),
         _ => Heard::Nothing,
     }
 }
 
-/// A declaration the watch was told: a replay queryable appearing or leaving, or what it lost.
-unsafe extern "C" fn on_declaration(context: *mut c_void, event: *const zext_decl_event_t) {
-    // The watch holds the share; this borrows it, to hand a clone to a get.
+/// A declaration the listener was told: a replay queryable appearing or leaving, or what it lost.
+/// `E` is the event as the closure's call names it, which is this record.
+unsafe extern "C" fn on_declaration<E>(event: *const E, context: *mut c_void) {
+    // The listener holds the share; this borrows it, to hand a clone to a get.
     let shared = ManuallyDrop::new(Arc::from_raw(context.cast_const().cast::<Shared>()));
-    let _ = catch(|| match heard(&*event, shared.replay_key.as_bytes()) {
+    let event = &*event.cast::<zext_declaration_event_t>();
+    let _ = catch(|| match heard(event, shared.replay_key.as_bytes()) {
         Heard::Appeared(zid, declaration) => {
             if let Some(next) = shared.appeared(zid, declaration) {
                 ask(&shared, next);
@@ -818,7 +888,7 @@ pub(crate) fn quota_of_count(count: usize) -> Quota {
 }
 
 /// The C form of a phase.
-fn phase_code(phase: Phase) -> u8 {
+fn phase_code(phase: Phase) -> zext_replay_phase_t {
     match phase {
         Phase::Idle => ZEXT_REPLAY_ROUND_IDLE,
         Phase::Asking => ZEXT_REPLAY_ROUND_ASKING,
@@ -884,17 +954,20 @@ pub unsafe extern "C" fn zext_replay_subscriber_options_default(
 
 /// A replay subscriber of `keyexpr` on `session`: it subscribes to the key, watches for the
 /// publishers' queryables on the key followed by `suffix` (the program's data, NUL-terminated,
-/// appended as it is), asks each as it appears, and hands every sample to `deliver` with
-/// `context`, judged by `receiver`, which it takes. The session's policies are read once, here.
+/// appended as it is), asks each as it appears, and hands every sample to `callback`, judged by
+/// `receiver`, which it takes. The session's policies are read once, here.
 ///
-/// The library takes `receiver` and `context` on every path: on a refusal the receiver is dropped
-/// and `drop(context)` runs (when `drop` is not null) before this returns, and `this_` holds the
-/// gravestone. Returns `Z_ERR_NULL` for a null `this_`, session, keyexpr, suffix, receiver
-/// (or its gravestone), options, slot table or `deliver`, or a null store under `hold-back`;
+/// The library takes `receiver` and `callback` on every path, and leaves the program's null: on a
+/// refusal both are dropped before this returns, and `this_` holds the gravestone. Returns
+/// `Z_ERR_NULL` for a null `this_`, session, keyexpr, suffix, receiver (or its gravestone),
+/// closure (or one of no call), options or slot table, a null store under `hold-back`, or the
+/// gravestone of a time base; `ZEXT_ERR_UNSUPPORTED` for a time base in a build without the time
+/// base's doors;
 /// `Z_ERR_SESSION_CLOSED` for a closed session; `Z_EINVAL` for a suffix that is not UTF-8, no
 /// slot, a deadline of 0 or past 2147483647, a depth of 0, a hold-back store with no room for one
-/// cell, a cell past 2^32 - 1, or a segment profile that is not UTF-8; `Z_ERR_INVALID` for a
-/// suffixed key that is not a key expression; under `replay-reply-shape = segmented`, `Z_ERR_NULL`
+/// cell, a cell past 2^32 - 1, or a segment profile that is not UTF-8; `Z_EINVAL` for a
+/// suffixed key the session's outbound key gate refuses (its `outbound-key-canon` on), and for
+/// one that is not a key expression; under `replay-reply-shape = segmented`, `Z_ERR_NULL`
 /// for no segment profile and `_Z_ERR_CONFIG_INVALID_VALUE` for one refused;
 /// `ZEXT_ERR_UNSUPPORTED` for a session whose replay policy has a value this door does not know
 /// (a core of a later extension interface); otherwise what declaring the subscriber or the watch
@@ -904,9 +977,8 @@ pub unsafe extern "C" fn zext_replay_subscriber_options_default(
 /// `this_` is writable; `session` and `keyexpr` are null or loans of this library, the session
 /// kept open until the subscriber is dropped; `suffix` is null or a NUL-terminated C string;
 /// `receiver` is null or a moved receiver; `options` is null or valid, its storage writable for
-/// the lengths it states and left to the subscriber until it is dropped, its clock safe to call
-/// with its context from any thread; `deliver` and `drop` are safe to call with `context` as the
-/// module doc says.
+/// the lengths it states and left to the subscriber until it is dropped, its time base null or a
+/// loan of a live one; `callback` is null or a moved closure, safe to call as the module doc says.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn zext_replay_subscriber_new(
@@ -915,80 +987,85 @@ pub unsafe extern "C" fn zext_replay_subscriber_new(
     keyexpr: *const z_loaned_keyexpr_t,
     suffix: *const c_char,
     receiver: *mut zext_moved_e2e_receiver_t,
+    callback: *mut zext_moved_closure_replay_sample_t,
     options: *const zext_replay_subscriber_options_t,
-    deliver: Option<zext_replay_deliver_fn>,
-    drop: Option<zext_replay_drop_fn>,
-    context: *mut c_void,
 ) -> ZResult {
     guarded(|| {
+        // Both are the subscriber's from here: a refusal below drops them as it returns.
         let receiver = take_receiver(receiver);
-        let refuse = |code: ZResult| {
-            if let Some(drop) = drop {
-                drop(context);
-            }
-            code
-        };
+        let callback = SampleClosure::take(callback);
         if this_.is_null() {
-            return refuse(Z_ERR_NULL);
+            return Z_ERR_NULL;
         }
         *this_ = zext_owned_replay_subscriber_t::null_value();
         let Some(receiver) = receiver else {
-            return refuse(Z_ERR_NULL);
+            return Z_ERR_NULL;
         };
-        let Some(deliver) = deliver else {
-            return refuse(Z_ERR_NULL);
+        let Some(callback) = callback else {
+            return Z_ERR_NULL;
         };
         if keyexpr.is_null() || suffix.is_null() || options.is_null() {
-            return refuse(Z_ERR_NULL);
+            return Z_ERR_NULL;
         }
         let facts = match session_facts(session) {
             Ok(facts) => facts,
-            Err(code) => return refuse(code),
+            Err(code) => return code,
         };
-        if facts.closed != 0 {
-            return refuse(Z_ERR_SESSION_CLOSED);
+        if facts.closed {
+            return Z_ERR_SESSION_CLOSED;
         }
         let Some(policy) = ReplayPolicies::of(&facts) else {
-            return refuse(ZEXT_ERR_UNSUPPORTED);
+            return ZEXT_ERR_UNSUPPORTED;
         };
         let (Some(key), Some(suffix)) = (keyexpr_text(keyexpr), utf8_arg(suffix)) else {
-            return refuse(Z_EINVAL);
+            return Z_EINVAL;
         };
         let replay_key = format!("{key}{suffix}");
-        if wz_session_core::keyexpr_canon::outbound_key_gate(&replay_key).is_err() {
-            return refuse(Z_ERR_INVALID);
+        if refused_by_the_key_gate(holds_keys_to_the_gate(&facts), &replay_key) {
+            return Z_EINVAL;
+        }
+        // Every round asks under this key: a text no view holds is refused now, as the round would
+        // find it, and not left to rounds that ask nothing.
+        let mut asked: z_view_keyexpr_t = core::mem::zeroed();
+        let made = z_view_keyexpr_from_substr(
+            &mut asked,
+            replay_key.as_ptr().cast::<c_char>(),
+            replay_key.len(),
+        );
+        if made != Z_OK {
+            return made;
         }
         let options = match crate::sized_in::read_in(options) {
             Ok(options) => options,
-            Err(code) => return refuse(code),
+            Err(code) => return code,
         };
         let joiner = match policy.reply_shape {
             ReplayReplyShape::FramePerSample => None,
             ReplayReplyShape::Segmented => {
                 if options.segment_profile.is_null() {
-                    return refuse(Z_ERR_NULL);
+                    return Z_ERR_NULL;
                 }
                 let Some(profile) = utf8_arg(options.segment_profile) else {
-                    return refuse(Z_EINVAL);
+                    return Z_EINVAL;
                 };
                 match PieceJoiner::new(profile, key) {
                     Ok(joiner) => Some(joiner),
-                    Err(_) => return refuse(Z_ERR_CONFIG_INVALID_VALUE),
+                    Err(_) => return Z_ERR_CONFIG_INVALID_VALUE,
                 }
             }
         };
         if options.slots.is_null() {
-            return refuse(Z_ERR_NULL);
+            return Z_ERR_NULL;
         }
         if options.slot_count == 0 || options.depth == 0 {
-            return refuse(Z_EINVAL);
+            return Z_EINVAL;
         }
         let live = policy.live_before_answer;
         let held: &'static mut [u8] = match live {
             wz_session_core::policy::ReplayLiveBeforeAnswer::Deliver => &mut [],
             wz_session_core::policy::ReplayLiveBeforeAnswer::HoldBack => {
                 if options.held.is_null() {
-                    return refuse(Z_ERR_NULL);
+                    return Z_ERR_NULL;
                 }
                 core::slice::from_raw_parts_mut(options.held, options.held_len)
             }
@@ -997,10 +1074,9 @@ pub unsafe extern "C" fn zext_replay_subscriber_new(
         // else; the subscriber is bound by the tighter of the two.
         let quota = quota_of_count(options.max_in_flight)
             .tighter(quota_of_count(facts.querier_max_pending_queries));
-        let clock = Clock {
-            read: options.clock,
-            context: SendPtr(options.clock_context),
-            origin: Instant::now(),
+        let clock = match Clock::of(options.time_base) {
+            Ok(clock) => clock,
+            Err(code) => return code,
         };
         let rows = options.slots.cast::<PublisherSlot>();
         for row in 0..options.slot_count {
@@ -1022,7 +1098,7 @@ pub unsafe extern "C" fn zext_replay_subscriber_new(
             clock.now(),
         ) {
             Ok(round) => round,
-            Err(why) => return refuse(create_code(why)),
+            Err(why) => return create_code(why),
         };
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
@@ -1031,8 +1107,7 @@ pub unsafe extern "C" fn zext_replay_subscriber_new(
                 stream: options.stream,
                 depth: options.depth,
                 clock,
-                deliver,
-                context: SendPtr(context),
+                callback: Some(callback),
                 released: vec![0u8; options.held_cell],
                 dropped: Dropped::default(),
                 joiner,
@@ -1047,7 +1122,9 @@ pub unsafe extern "C" fn zext_replay_subscriber_new(
         let mut view: z_view_keyexpr_t = core::mem::zeroed();
         let made = z_view_keyexpr_from_substr(&mut view, key.as_ptr().cast::<c_char>(), key.len());
         if made != Z_OK {
-            return refuse(made);
+            let callback = close(&mut locked(&shared.state));
+            drop(callback);
+            return made;
         }
         let mut sample_closure: z_owned_closure_sample_t = core::mem::zeroed();
         // The closure door refuses only a null closure.
@@ -1068,33 +1145,40 @@ pub unsafe extern "C" fn zext_replay_subscriber_new(
             core::ptr::null(),
         );
         if declared != Z_OK {
-            close(&mut locked(&shared.state));
-            return refuse(declared);
+            let callback = close(&mut locked(&shared.state));
+            drop(callback);
+            return declared;
         }
-        let mut watch = zext_owned_decl_watch_t {
-            _val: core::ptr::null_mut(),
+        let mut watch = zext_owned_declaration_listener_t {
+            _handle: core::ptr::null_mut(),
         };
-        let watched = zext_decl_watch_declare(
-            &shared.session,
-            &mut watch,
-            ZEXT_DECL_QUERYABLE,
+        let mut declaration_closure: zext_owned_closure_declaration_event_t = core::mem::zeroed();
+        // The closure door refuses only a null closure.
+        zext_closure_declaration_event(
+            &mut declaration_closure,
             Some(on_declaration),
             Some(on_share_drop),
             Arc::into_raw(Arc::clone(&shared))
                 .cast_mut()
                 .cast::<c_void>(),
         );
+        let watched = zext_declare_declaration_listener(
+            &shared.session,
+            &mut watch,
+            ZEXT_ENTITY_QUERYABLE,
+            zext_closure_declaration_event_move(&mut declaration_closure),
+            core::ptr::null(),
+        );
         if watched != Z_OK {
-            close(&mut locked(&shared.state));
+            let callback = close(&mut locked(&shared.state));
             z_undeclare_subscriber(z_subscriber_move(&mut subscriber));
-            return refuse(watched);
+            drop(callback);
+            return watched;
         }
         let handle = Box::new(Handle {
             shared,
             subscriber,
             watch,
-            drop,
-            context: SendPtr(context),
         });
         (*this_).handle = Box::into_raw(handle).cast::<c_void>();
         Z_OK
@@ -1102,9 +1186,11 @@ pub unsafe extern "C" fn zext_replay_subscriber_new(
 }
 
 /// Let go of the program's storage: the round is gone, and a callback that comes after hands
-/// nothing on. Called under the state's lock, so no callback is running.
-fn close(state: &mut State) {
+/// nothing on. Called under the state's lock, so no callback is running. The program's closure is
+/// handed back, for the caller to drop once it has let go of the lock.
+fn close(state: &mut State) -> Option<SampleClosure> {
     state.round = None;
+    state.callback.take()
 }
 
 /// Look at the deadlines now: a round whose progress or round deadline passed is abandoned, and
@@ -1132,9 +1218,9 @@ pub unsafe extern "C" fn zext_replay_subscriber_poll(
 /// # Safety
 /// `this_` is null or a loaned subscriber.
 #[no_mangle]
-pub unsafe extern "C" fn zext_replay_subscriber_phase(
+pub unsafe extern "C" fn zext_replay_subscriber_get_phase(
     this_: *const zext_loaned_replay_subscriber_t,
-) -> u8 {
+) -> zext_replay_phase_t {
     guard_val(|| {
         let Some(handle) = handle_of(this_) else {
             return ZEXT_REPLAY_NO_SUBSCRIBER;
@@ -1154,7 +1240,7 @@ pub unsafe extern "C" fn zext_replay_subscriber_phase(
 /// `this_` is null or a loaned subscriber; `out` is null or a struct of `struct_size` writable
 /// bytes.
 #[no_mangle]
-pub unsafe extern "C" fn zext_replay_subscriber_counts(
+pub unsafe extern "C" fn zext_replay_subscriber_get_counts(
     this_: *const zext_loaned_replay_subscriber_t,
     out: *mut zext_replay_subscriber_counts_t,
 ) -> ZResult {
@@ -1172,6 +1258,7 @@ pub unsafe extern "C" fn zext_replay_subscriber_counts(
         };
         let counts = round.counts();
         out.put(&zext_replay_subscriber_counts_t {
+            reserved_size: [0; 8 - core::mem::size_of::<usize>()],
             struct_size: 0,
             late_replies: counts.late_replies,
             unknown_replies: counts.unknown_replies,
@@ -1212,8 +1299,9 @@ pub unsafe extern "C" fn zext_replay_subscriber_move(
 }
 
 /// Stop the subscriber and leave the gravestone: nothing is handed on once this returns, the
-/// watch and the subscription are undeclared, the program's storage is its own again, and
-/// `drop(context)` has run. A get still in flight ends on its own and hands nothing on. A second
+/// watch and the subscription are undeclared, the program's storage is its own again, as is the
+/// time base's hold once the last of the session's callbacks lets go, and the closure's drop has
+/// run. A get still in flight ends on its own and hands nothing on. A second
 /// drop, and a drop of the gravestone, do nothing.
 ///
 /// # Safety
@@ -1229,12 +1317,12 @@ pub unsafe extern "C" fn zext_replay_subscriber_drop(this_: *mut zext_moved_repl
             return Z_OK;
         }
         let mut handle = Box::from_raw(raw.cast::<Handle>());
-        close(&mut locked(&handle.shared.state));
-        zext_decl_watch_drop(&mut handle.watch);
+        let callback = close(&mut locked(&handle.shared.state));
+        zext_undeclare_declaration_listener(
+            core::ptr::addr_of_mut!(handle.watch).cast::<zext_moved_declaration_listener_t>(),
+        );
         z_undeclare_subscriber(z_subscriber_move(&mut handle.subscriber));
-        if let Some(drop) = handle.drop {
-            drop(handle.context.0);
-        }
+        drop(callback);
         Z_OK
     });
 }
@@ -1294,8 +1382,7 @@ mod tests {
                     b.depth,
                 ) && (a.max_in_flight, a.stream, a.progress_ms, a.round_ms)
                     == (b.max_in_flight, b.stream, b.progress_ms, b.round_ms)
-                    && a.clock.is_none() == b.clock.is_none()
-                    && (a.clock_context, a.segment_profile) == (b.clock_context, b.segment_profile)
+                    && (a.time_base, a.segment_profile) == (b.time_base, b.segment_profile)
             },
             // SAFETY: the check's buffers hold their `struct_size` bytes, or are null.
             |at| unsafe { zext_replay_subscriber_options_default(at) },
@@ -1320,6 +1407,7 @@ mod tests {
         assert_eq!(offset_of!(zext_replay_sample_t, struct_size), 0);
         assert_eq!(offset_of!(zext_replay_sample_t, verdict), 24);
         assert_eq!(offset_of!(zext_replay_sample_t, from_replay), 112);
+        assert_eq!(offset_of!(zext_replay_sample_t, judged), 113);
         assert_eq!(offset_of!(zext_replay_sample_t, zid), 116);
         assert_eq!(size_of::<zext_replay_publisher_slot_t>(), 32);
     }
@@ -1331,7 +1419,7 @@ mod tests {
         crate::sized::a_short_struct_is_refused_untouched::<zext_replay_subscriber_counts_t, _>(
             |out| {
                 // SAFETY: `out` is a live struct of this build's size; no subscriber is named.
-                unsafe { zext_replay_subscriber_counts(core::ptr::null(), out) }
+                unsafe { zext_replay_subscriber_get_counts(core::ptr::null(), out) }
             },
             Z_EINVAL,
         );
@@ -1353,12 +1441,13 @@ mod tests {
     fn a_loss_is_heard_with_its_count() {
         let key = b"demo/replay/@r";
         let other = b"demo/other";
-        let event = |kind: u8, id: u64, keyexpr: Option<&[u8]>| zext_decl_event_t {
-            struct_size: core::mem::size_of::<zext_decl_event_t>(),
+        let event = |kind: u8, id: u64, keyexpr: Option<&[u8]>| zext_declaration_event_t {
+            struct_size: core::mem::size_of::<zext_declaration_event_t>(),
+            reserved_size: [0; 8 - core::mem::size_of::<usize>()],
             kind,
-            entity: ZEXT_DECL_QUERYABLE,
+            entity: ZEXT_ENTITY_QUERYABLE,
             zid_len: 2,
-            reserved: 0,
+            reserved: [0; 5],
             id,
             keyexpr: keyexpr.map_or(core::ptr::null(), |key| key.as_ptr().cast()),
             keyexpr_len: keyexpr.map_or(0, <[u8]>::len),
@@ -1366,10 +1455,10 @@ mod tests {
             phase: 0,
             reserved_tail: [0; 7],
         };
-        let declared = event(ZEXT_DECL_DECLARED, 3, Some(key));
-        let elsewhere = event(ZEXT_DECL_DECLARED, 4, Some(other));
-        let gone = event(ZEXT_DECL_UNDECLARED, 3, None);
-        let lost = event(ZEXT_DECL_LOST, 5, None);
+        let declared = event(ZEXT_DECLARATION_DECLARED, 3, Some(key));
+        let elsewhere = event(ZEXT_DECLARATION_DECLARED, 4, Some(other));
+        let gone = event(ZEXT_DECLARATION_UNDECLARED, 3, None);
+        let lost = event(ZEXT_DECLARATION_LOST, 5, None);
         // SAFETY: each key is null or the bytes of a live slice of its length.
         unsafe {
             assert_eq!(heard(&declared, key), Heard::Appeared(&[7, 7], 3));
@@ -1427,17 +1516,30 @@ mod tests {
         assert!(!codes.contains(&ZEXT_REPLAY_NO_SUBSCRIBER));
     }
 
-    /// The doors take the program's context and receiver on every path: each refusal runs its
-    /// drop once, before it returns, and leaves the subscriber null.
+    /// The door takes the program's closure and receiver on every path: each refusal runs the
+    /// closure's drop once, before it returns, leaves the program's closure null and the subscriber
+    /// the gravestone; a closure of no call is refused as none. Turned red by a refusal that keeps
+    /// the closure, drops it twice, or leaves the program's set.
     #[test]
-    fn every_refusal_runs_the_programs_drop_once_and_leaves_the_gravestone() {
+    fn every_refusal_runs_the_closures_drop_once_and_leaves_the_gravestone() {
+        use crate::closures::{zext_closure_replay_sample, zext_replay_sample_t as Event};
         use std::sync::atomic::{AtomicUsize, Ordering};
 
         static DROPS: AtomicUsize = AtomicUsize::new(0);
-        unsafe extern "C" fn on_sample(_: *mut c_void, _: *const zext_replay_sample_t) {}
+        unsafe extern "C" fn on_sample(_: *const Event, _: *mut c_void) {}
         unsafe extern "C" fn on_drop(_: *mut c_void) {
             DROPS.fetch_add(1, Ordering::SeqCst);
         }
+        let closure = |call: bool| {
+            // SAFETY: all-zero bytes are the null closure, which the door then writes.
+            let mut closure: zext_owned_closure_replay_sample_t = unsafe { core::mem::zeroed() };
+            let call = call.then_some(on_sample as unsafe extern "C" fn(_, _));
+            // SAFETY: a local closure.
+            let made = unsafe {
+                zext_closure_replay_sample(&mut closure, call, Some(on_drop), core::ptr::null_mut())
+            };
+            (closure, made)
+        };
         let mut stale = 0u8;
         // SAFETY: every pointer is null or a local the call may write; no session is named.
         unsafe {
@@ -1445,6 +1547,8 @@ mod tests {
                 handle: core::ptr::addr_of_mut!(stale).cast::<c_void>(),
             };
             let options = zext_replay_subscriber_options_t::default();
+            let (mut first, made) = closure(true);
+            assert_eq!(made, Z_OK);
             assert_eq!(
                 zext_replay_subscriber_new(
                     &mut this,
@@ -1452,16 +1556,16 @@ mod tests {
                     core::ptr::null(),
                     c"/@sidecar".as_ptr(),
                     core::ptr::null_mut(),
+                    zext_closure_replay_sample_move(&mut first),
                     &options,
-                    Some(on_sample),
-                    Some(on_drop),
-                    core::ptr::null_mut(),
                 ),
                 Z_ERR_NULL,
                 "no receiver"
             );
             assert!(!zext_internal_replay_subscriber_check(&this));
+            assert!(!zext_internal_closure_replay_sample_check(&first), "taken");
             assert_eq!(DROPS.load(Ordering::SeqCst), 1);
+            let (mut second, _) = closure(true);
             assert_eq!(
                 zext_replay_subscriber_new(
                     core::ptr::null_mut(),
@@ -1469,17 +1573,44 @@ mod tests {
                     core::ptr::null(),
                     core::ptr::null(),
                     core::ptr::null_mut(),
+                    zext_closure_replay_sample_move(&mut second),
                     core::ptr::null(),
-                    None,
-                    Some(on_drop),
-                    core::ptr::null_mut(),
                 ),
                 Z_ERR_NULL,
                 "nothing to write"
             );
             assert_eq!(DROPS.load(Ordering::SeqCst), 2);
+            let (mut empty, _) = closure(false);
             assert_eq!(
-                zext_replay_subscriber_phase(zext_replay_subscriber_loan(&this)),
+                zext_replay_subscriber_new(
+                    &mut this,
+                    core::ptr::null(),
+                    core::ptr::null(),
+                    c"/@sidecar".as_ptr(),
+                    core::ptr::null_mut(),
+                    zext_closure_replay_sample_move(&mut empty),
+                    &options,
+                ),
+                Z_ERR_NULL,
+                "a closure of no call"
+            );
+            assert!(!zext_internal_closure_replay_sample_check(&empty));
+            assert_eq!(
+                zext_replay_subscriber_new(
+                    &mut this,
+                    core::ptr::null(),
+                    core::ptr::null(),
+                    c"/@sidecar".as_ptr(),
+                    core::ptr::null_mut(),
+                    core::ptr::null_mut(),
+                    &options,
+                ),
+                Z_ERR_NULL,
+                "no closure"
+            );
+            let after_refusals = DROPS.load(Ordering::SeqCst);
+            assert_eq!(
+                zext_replay_subscriber_get_phase(zext_replay_subscriber_loan(&this)),
                 ZEXT_REPLAY_NO_SUBSCRIBER
             );
             assert_eq!(
@@ -1490,7 +1621,7 @@ mod tests {
             zext_replay_subscriber_drop(core::ptr::null_mut());
             assert_eq!(
                 DROPS.load(Ordering::SeqCst),
-                2,
+                after_refusals,
                 "a gravestone drops nothing"
             );
         }

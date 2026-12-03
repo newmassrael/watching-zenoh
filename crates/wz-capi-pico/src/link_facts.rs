@@ -3,9 +3,9 @@
 
 //! What a program reads of each link of its session beyond what zenoh-pico's link holds: which
 //! end opened it, whether the two ends have told each other the declarations they held when it
-//! came up, and how many frames the session handed it that it did not write (`zext_link_facts`),
+//! came up, and how many frames the session handed it that it did not write (`zext_link_get_facts`),
 //! and the session's links counted by the first two, with their lost frames summed
-//! (`zext_session_links`).
+//! (`zext_session_get_links`).
 //! The capability `link-facts`, off by default: zenoh-pico's `z_loaned_link_t` is upstream's
 //! layout and has room for neither, so the facts are read beside it, through the session, and
 //! written into a struct the program sized (`crate::sized`).
@@ -19,32 +19,36 @@ use crate::session::{engine_ref, session_handle, z_loaned_session_t, PicoSession
 use crate::sized::{Out, SizedOut};
 use wz_capi_port::{LinkFacts, LinkRole};
 
+/// Which end opened a link (`ZEXT_LINK_ROLE_*`).
+pub type zext_link_role_t = u8;
 /// The engine cannot say which end opened the link.
-pub const ZEXT_LINK_ROLE_UNSTATED: u8 = LinkRole::Unstated as u8;
+pub const ZEXT_LINK_ROLE_UNSTATED: zext_link_role_t = LinkRole::Unstated as zext_link_role_t;
 /// This session dialled the link.
-pub const ZEXT_LINK_ROLE_DIALLED: u8 = LinkRole::Dialled as u8;
+pub const ZEXT_LINK_ROLE_DIALLED: zext_link_role_t = LinkRole::Dialled as zext_link_role_t;
 /// The peer dialled the link, on a port the session listens on.
-pub const ZEXT_LINK_ROLE_ACCEPTED: u8 = LinkRole::Accepted as u8;
+pub const ZEXT_LINK_ROLE_ACCEPTED: zext_link_role_t = LinkRole::Accepted as zext_link_role_t;
 /// The link is a member of a multicast group the session joined.
-pub const ZEXT_LINK_ROLE_GROUP: u8 = LinkRole::Group as u8;
+pub const ZEXT_LINK_ROLE_GROUP: zext_link_role_t = LinkRole::Group as zext_link_role_t;
 /// `zext_link_facts_t::lost_frames` of a link whose count the session does not keep: a group's
 /// member, whose frames the group's link sends.
 pub const ZEXT_LINK_LOST_FRAMES_UNREAD: u64 = u64::MAX;
 
-/// What the session says of one of its links (`zext_link_facts`). Sized by the program: a later
+/// What the session says of one of its links (`zext_link_get_facts`). Sized by the program: a later
 /// build appends its fields at the end, and the door writes no further than `struct_size`. 24
-/// bytes on a 64-bit target; a program of a build before `lost_frames` sized it 16 (12 on a
-/// 32-bit target), which the door still writes.
+/// bytes on every target; a program sized before `lost_frames` hands 16, which the door still
+/// writes.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct zext_link_facts_t {
     /// The bytes of the struct the program was compiled with; the door sets it to the bytes it
     /// wrote.
     pub struct_size: usize,
+    /// Zero: with it `struct_size` takes 8 bytes on every target; no byte on a 64-bit one.
+    pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
     /// Which end opened the link: `ZEXT_LINK_ROLE_*`.
-    pub role: u8,
-    /// 1 once both ends have told each other what they held when the link came up, else 0.
-    pub declarations_synced: u8,
+    pub role: zext_link_role_t,
+    /// Whether both ends have told each other what they held when the link came up.
+    pub declarations_synced: bool,
     /// Zero. It names the bytes a C compiler would pad the struct with, so a field a later build
     /// appends lies past every byte this build's `struct_size` covers.
     pub reserved: [u8; 6],
@@ -58,22 +62,39 @@ impl zext_link_facts_t {
     fn of(facts: LinkFacts) -> Self {
         Self {
             struct_size: core::mem::size_of::<Self>(),
-            role: facts.role as u8,
-            declarations_synced: u8::from(facts.declarations_synced),
+            reserved_size: [0; 8 - core::mem::size_of::<usize>()],
+            role: facts.role as zext_link_role_t,
+            declarations_synced: facts.declarations_synced,
             reserved: [0; 6],
             lost_frames: facts.lost_frames.unwrap_or(ZEXT_LINK_LOST_FRAMES_UNREAD),
         }
     }
 }
 
+// The layout `zext.h` declares: the facts the same on every target, the counts of the links a
+// pointer wide each.
+const _: () = {
+    use core::mem::{offset_of, size_of};
+    assert!(offset_of!(zext_link_facts_t, role) == 8);
+    assert!(offset_of!(zext_link_facts_t, declarations_synced) == 9);
+    assert!(offset_of!(zext_link_facts_t, reserved) == 10);
+    assert!(offset_of!(zext_link_facts_t, lost_frames) == 16);
+    assert!(size_of::<zext_link_facts_t>() == 24);
+    assert!(offset_of!(zext_session_links_t, dialled) == 8);
+    #[cfg(target_pointer_width = "64")]
+    assert!(offset_of!(zext_session_links_t, lost_frames) == 40);
+    #[cfg(target_pointer_width = "32")]
+    assert!(offset_of!(zext_session_links_t, lost_frames) == 24);
+};
+
 // SAFETY: `#[repr(C)]`, `struct_size` first. The base is the struct before `lost_frames`, the size
-// a program of the first build of the door compiled, which is still written.
+// a program sized before it hands, which is still written.
 unsafe impl SizedOut for zext_link_facts_t {
     const BASE: usize = core::mem::offset_of!(Self, reserved) + core::mem::size_of::<[u8; 6]>();
 }
 
 /// The session's unicast links counted by the end that opened each and by whether its
-/// declarations are synced, with the frames they did not write summed (`zext_session_links`). A
+/// declarations are synced, with the frames they did not write summed (`zext_session_get_links`). A
 /// group's members, and a link whose role the engine cannot say, are counted in none. Sized by the
 /// program as [`zext_link_facts_t`] is: the base is the struct before `lost_frames`.
 #[repr(C)]
@@ -82,6 +103,8 @@ pub struct zext_session_links_t {
     /// The bytes of the struct the program was compiled with; the door sets it to the bytes it
     /// wrote.
     pub struct_size: usize,
+    /// Zero: with it `struct_size` takes 8 bytes on every target; no byte on a 64-bit one.
+    pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
     /// The links up that the session dialled.
     pub dialled: usize,
     /// The links up that the session accepted.
@@ -100,6 +123,7 @@ impl Default for zext_session_links_t {
     fn default() -> Self {
         Self {
             struct_size: core::mem::size_of::<Self>(),
+            reserved_size: [0; 8 - core::mem::size_of::<usize>()],
             dialled: 0,
             accepted: 0,
             dialled_synced: 0,
@@ -128,7 +152,7 @@ impl zext_session_links_t {
 }
 
 // SAFETY: `#[repr(C)]`, `struct_size` first. The base is the struct before `lost_frames`, the size
-// a program of the first build of the door compiled, which is still written.
+// a program sized before it hands, which is still written.
 unsafe impl SizedOut for zext_session_links_t {
     const BASE: usize =
         core::mem::offset_of!(Self, accepted_synced) + core::mem::size_of::<usize>();
@@ -165,7 +189,7 @@ unsafe fn open_session<'a>(
 /// `session` is a loaned session of this library, or null; `link` is null or a link of this
 /// library; `out` is null or a struct of `struct_size` writable bytes.
 #[no_mangle]
-pub unsafe extern "C" fn zext_link_facts(
+pub unsafe extern "C" fn zext_link_get_facts(
     session: *const z_loaned_session_t,
     link: *const z_loaned_link_t,
     out: *mut zext_link_facts_t,
@@ -204,7 +228,7 @@ pub unsafe extern "C" fn zext_link_facts(
 /// `session` is a loaned session of this library, or null; `out` is null or a struct of
 /// `struct_size` writable bytes.
 #[no_mangle]
-pub unsafe extern "C" fn zext_session_links(
+pub unsafe extern "C" fn zext_session_get_links(
     session: *const z_loaned_session_t,
     out: *mut zext_session_links_t,
 ) -> ZResult {
@@ -244,15 +268,16 @@ mod tests {
     fn a_link_is_written_with_its_role_and_whether_it_is_synced() {
         let written = zext_link_facts_t::of(facts(LinkRole::Accepted, true));
         assert_eq!(written.role, ZEXT_LINK_ROLE_ACCEPTED);
-        assert_eq!(written.declarations_synced, 1);
+        assert!(written.declarations_synced);
         assert_eq!(written.reserved, [0; 6]);
+        assert!(written.reserved_size.iter().all(|byte| *byte == 0));
         assert_eq!(
             written.struct_size,
             core::mem::size_of::<zext_link_facts_t>()
         );
         let written = zext_link_facts_t::of(facts(LinkRole::Dialled, false));
         assert_eq!(written.role, ZEXT_LINK_ROLE_DIALLED);
-        assert_eq!(written.declarations_synced, 0);
+        assert!(!written.declarations_synced);
         assert_eq!(
             [
                 ZEXT_LINK_ROLE_UNSTATED,
@@ -284,21 +309,22 @@ mod tests {
         assert_eq!(ZEXT_LINK_LOST_FRAMES_UNREAD, u64::MAX);
     }
 
-    /// Each struct's base is the size a program of the doors' first build compiled, before
-    /// `lost_frames`, so that program is still written, and no byte past its size is. Turned red
-    /// by a base of the struct's whole size, which refuses that program.
+    /// Each struct's base is the size a program sized before `lost_frames` hands, so that program
+    /// is still written, and no byte past its size is. Turned red by a base of the struct's whole
+    /// size, which refuses that program.
     #[test]
     fn a_program_sized_before_the_lost_frames_is_still_written_to_its_size() {
         let word = core::mem::size_of::<usize>();
-        assert_eq!(zext_link_facts_t::BASE, word + 8);
-        assert_eq!(zext_session_links_t::BASE, 5 * word);
+        assert_eq!(zext_link_facts_t::BASE, 16);
+        assert_eq!(zext_session_links_t::BASE, 8 + 4 * word);
         assert!(zext_link_facts_t::BASE < core::mem::size_of::<zext_link_facts_t>());
         assert!(zext_session_links_t::BASE < core::mem::size_of::<zext_session_links_t>());
 
         let mut held = zext_link_facts_t {
             struct_size: zext_link_facts_t::BASE,
+            reserved_size: [0; 8 - core::mem::size_of::<usize>()],
             role: 0,
-            declarations_synced: 0,
+            declarations_synced: false,
             reserved: [0; 6],
             lost_frames: 0xA5A5,
         };
@@ -311,7 +337,7 @@ mod tests {
         out.put(&zext_link_facts_t::of(value));
         assert_eq!(held.struct_size, zext_link_facts_t::BASE);
         assert_eq!(held.role, ZEXT_LINK_ROLE_ACCEPTED);
-        assert_eq!(held.declarations_synced, 1);
+        assert!(held.declarations_synced);
         assert_eq!(held.lost_frames, 0xA5A5, "nothing past the program's size");
     }
 
@@ -371,36 +397,36 @@ mod tests {
         let link = z_loaned_link_t::null();
         a_short_struct_is_refused_untouched(
             // SAFETY: a null session, a live link and the helper's struct.
-            |out| unsafe { zext_link_facts(core::ptr::null(), &link, out) },
+            |out| unsafe { zext_link_get_facts(core::ptr::null(), &link, out) },
             Z_EINVAL,
         );
         a_short_struct_is_refused_untouched(
             // SAFETY: a null session and the helper's struct.
-            |out| unsafe { zext_session_links(core::ptr::null(), out) },
+            |out| unsafe { zext_session_get_links(core::ptr::null(), out) },
             Z_EINVAL,
         );
         let mut out = zext_link_facts_t::of(facts(LinkRole::Unstated, false));
         // SAFETY: each pointer is null or to a live local.
         unsafe {
             assert_eq!(
-                zext_link_facts(core::ptr::null(), &link, core::ptr::null_mut()),
+                zext_link_get_facts(core::ptr::null(), &link, core::ptr::null_mut()),
                 Z_ERR_NULL
             );
             assert_eq!(
-                zext_link_facts(core::ptr::null(), core::ptr::null(), &mut out),
+                zext_link_get_facts(core::ptr::null(), core::ptr::null(), &mut out),
                 Z_ERR_NULL
             );
             assert_eq!(
-                zext_link_facts(core::ptr::null(), &link, &mut out),
+                zext_link_get_facts(core::ptr::null(), &link, &mut out),
                 Z_ERR_NULL
             );
             let mut counts = zext_session_links_t::default();
             assert_eq!(
-                zext_session_links(core::ptr::null(), core::ptr::null_mut()),
+                zext_session_get_links(core::ptr::null(), core::ptr::null_mut()),
                 Z_ERR_NULL
             );
             assert_eq!(
-                zext_session_links(core::ptr::null(), &mut counts),
+                zext_session_get_links(core::ptr::null(), &mut counts),
                 Z_ERR_NULL
             );
             assert_eq!(counts, zext_session_links_t::default(), "nothing written");
@@ -450,7 +476,7 @@ mod world_tests {
             lost_frames: None,
         });
         // SAFETY: the session the walk is of, the link it handed, and a local struct.
-        let code = unsafe { zext_link_facts(z_session_loan(read.session), link, &mut out) };
+        let code = unsafe { zext_link_get_facts(z_session_loan(read.session), link, &mut out) };
         read.facts
             .lock()
             .expect("an unpoisoned lock")
@@ -491,14 +517,14 @@ mod world_tests {
     fn counts_of(node: &Node) -> (ZResult, zext_session_links_t) {
         let mut counts = zext_session_links_t::default();
         // SAFETY: a session of the world's and a local struct.
-        let code = unsafe { zext_session_links(z_session_loan(node.place()), &mut counts) };
+        let code = unsafe { zext_session_get_links(z_session_loan(node.place()), &mut counts) };
         (code, counts)
     }
 
     fn synced(node: &Node) -> bool {
         links_of(node)
             .iter()
-            .all(|(code, facts)| *code == Z_OK && facts.declarations_synced == 1)
+            .all(|(code, facts)| *code == Z_OK && facts.declarations_synced)
     }
 
     /// The listening session reads the link it took as accepted and the dialling one reads its
@@ -561,12 +587,14 @@ mod world_tests {
             lost_frames: None,
         });
         // SAFETY: a session of the world's, a local link and a local struct.
-        let unknown = unsafe { zext_link_facts(z_session_loan(listener.place()), &none, &mut out) };
+        let unknown =
+            unsafe { zext_link_get_facts(z_session_loan(listener.place()), &none, &mut out) };
         assert_eq!(unknown, ZEXT_ERR_LINK_UNKNOWN);
 
         assert_eq!(world.close(&mut dialler), Z_OK);
         // SAFETY: a closed session of the world's, a local link and a local struct.
-        let closed = unsafe { zext_link_facts(z_session_loan(dialler.place()), &none, &mut out) };
+        let closed =
+            unsafe { zext_link_get_facts(z_session_loan(dialler.place()), &none, &mut out) };
         assert_eq!(closed, Z_ERR_SESSION_CLOSED);
         assert_eq!(counts_of(&dialler).0, Z_ERR_SESSION_CLOSED);
         world.end([dialler, listener]);

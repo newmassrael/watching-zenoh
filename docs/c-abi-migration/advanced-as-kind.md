@@ -255,7 +255,7 @@ go, the cache's queryable, the store, the key a cached sample took. The order th
 (`crates/wz-ext-pubsub/src/advanced_publisher.rs` @
 `impl<P: AdvancedPublisherPlane> Drop for AdvancedPublisherOn<P> {`), which is zenoh-pico's.
 
-**What stays the same**: every refusal code (`Z_ERR_INVALID` for a zero heartbeat period and for an
+**What stays the same**: every refusal code (`Z_EINVAL` for a zero heartbeat period and for an
 `@adv` key no peer could take, `Z_ERR_SYSTEM_OUT_OF_MEMORY` for a full place or no ring room,
 `Z_ERR_GENERIC` for a refused declaration, the put's codes of `advanced_publish_code`), the
 handle's layout, the loan of the publisher's own key, the cache's answer, the token's key.

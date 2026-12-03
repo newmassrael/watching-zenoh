@@ -303,12 +303,7 @@ UPSTREAM_UNCARRIED = frozenset(
         # pico's bound on a defragmented message left this set: the tree carries the name
         # now. Described, not spelled, for the reason below.
         "Z_JOIN_INTERVAL",
-        "Z_KEYEXPR_CANON_CONTAINS_SHARP_OR_QMARK",
-        "Z_KEYEXPR_CANON_CONTAINS_UNBOUND_DOLLAR",
-        "Z_KEYEXPR_CANON_DOLLAR_AFTER_DOLLAR_OR_STAR",
-        "Z_KEYEXPR_CANON_EMPTY_CHUNK",
         "Z_KEYEXPR_CANON_LONE_DOLLAR_STAR",
-        "Z_KEYEXPR_CANON_STARS_IN_CHUNK",
         "Z_KEYEXPR_CANON_SUCCESS",
         "Z_LINK_CAP_FLOW_DATAGRAM",
         "Z_LINK_CAP_TRANSPORT_RAWETH",

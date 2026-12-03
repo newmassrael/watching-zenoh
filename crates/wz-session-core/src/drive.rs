@@ -316,7 +316,8 @@ fn decide_unit_in<R: SessionRuntime, T: TimeSource>(
         Ok(_) => {
             // Made once for the event and the checks: making them reads the zid.
             let facts = frame.control_facts();
-            match crate::inbound::control_event(frame.ext_admission(), &facts) {
+            match crate::inbound::control_event(frame.ext_admission(actions.chain_rules()), &facts)
+            {
                 Some(event) => decide_admitted(
                     event,
                     &facts,
@@ -2189,7 +2190,7 @@ fn read_control_in_place<R: SessionRuntime, T: TimeSource>(
     use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
     // Judged where the read left it: the message and its facts are borrowed out of the read's
     // answer, not moved out of it.
-    let read = crate::inbound::read_control(unit);
+    let read = crate::inbound::read_control(actions.chain_rules(), unit);
     let (message, used) = match &read {
         Ok((message, used)) => (message, *used),
         Err(err) => {
@@ -2291,6 +2292,7 @@ fn lean_in_place<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventS
         may_stop: false,
     };
     let walked = walk_records_in_place(
+        actions.chain_rules(),
         unit,
         carrier,
         UnitFrame::default(),
@@ -2331,6 +2333,7 @@ fn lean_in_place<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventS
 /// decode is read no further.
 #[cfg(feature = "codec-frame")]
 fn pass_over_records<F: crate::driver_loop::EventSink + ?Sized>(
+    rules: crate::ext_admit::ChainRules,
     payload: &[u8],
     on_event: &mut F,
 ) -> usize {
@@ -2338,6 +2341,7 @@ fn pass_over_records<F: crate::driver_loop::EventSink + ?Sized>(
     #[cfg(all(feature = "transport-stats", feature = "alloc"))]
     let mut uncounted = |_: &crate::network_message::RecordClass<'_>| {};
     let walk = crate::driver_loop::LentWalk::new(
+        rules,
         payload,
         true,
         0,
@@ -2406,6 +2410,7 @@ fn frame_in_place<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::Event
         // `impl<R: BacktrackableReader> Drop for FrameReader<'_, R> {`).
         HeadAdmission::Dropped => {
             let end = records_at.saturating_add(pass_over_records(
+                actions.chain_rules(),
                 unit.get(records_at..).unwrap_or_default(),
                 on_event,
             ));
@@ -2423,6 +2428,7 @@ fn frame_in_place<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::Event
         may_stop,
     };
     let walked = walk_records_in_place(
+        actions.chain_rules(),
         // The records begin after the frame's head, or where a stopped walk left them, both
         // within the unit.
         unit.get(records_at..).unwrap_or_default(),
@@ -2553,6 +2559,7 @@ impl RecordCarrier {
 /// (`routing-namespace`), which strips each record's key in place or drops it, or nothing.
 #[cfg(feature = "codec-frame")]
 pub(crate) fn walk_records_in_place<F: crate::driver_loop::EventSink + ?Sized>(
+    rules: crate::ext_admit::ChainRules,
     payload: &[u8],
     carrier: RecordCarrier,
     frame: UnitFrame<'_>,
@@ -2564,6 +2571,7 @@ pub(crate) fn walk_records_in_place<F: crate::driver_loop::EventSink + ?Sized>(
     on_event: &mut F,
 ) -> Result<(usize, bool), crate::parse_error::InboundParseError> {
     let walk = crate::driver_loop::LentWalk::new(
+        rules,
         payload,
         carrier.reliable,
         carrier.sn,
@@ -2698,6 +2706,7 @@ where
     #[cfg(feature = "routing-namespace")]
     let mut admit = crate::session_actions::NamespaceAdmit(actions);
     let face = crate::driver_loop::ChainFace::new(
+        actions.chain_rules(),
         None,
         // A reassembled message that does not decode is reported and dropped; the session goes
         // on, as on the copying path.
@@ -2781,24 +2790,26 @@ fn read_unit<R: SessionRuntime, T: TimeSource>(
             Some(_) => Unit::Lean,
         };
     }
-    #[cfg(not(feature = "transport-lowlatency"))]
-    let _ = actions;
     match id {
-        Some(wire_const::T_MID_FRAME) => match crate::inbound::frame_head_in_place(unit) {
-            Err(error) => Unit::Refused(Refused::FrameHead, Some(error)),
-            Ok((head, payload_at)) => match head.ext_admission() {
-                ExtAdmission::Admissible => Unit::Frame(head, payload_at),
-                _ => Unit::Refused(Refused::FrameExt, None),
-            },
-        },
+        Some(wire_const::T_MID_FRAME) => {
+            match crate::inbound::frame_head_in_place(actions.chain_rules(), unit) {
+                Err(error) => Unit::Refused(Refused::FrameHead, Some(error)),
+                Ok((head, payload_at)) => match head.ext_admission() {
+                    ExtAdmission::Admissible => Unit::Frame(head, payload_at),
+                    _ => Unit::Refused(Refused::FrameExt, None),
+                },
+            }
+        }
         #[cfg(feature = "reassembly")]
-        Some(wire_const::T_MID_FRAGMENT) => match crate::inbound::fragment_head_in_place(unit) {
-            Err(error) => Unit::Refused(Refused::FragmentHead, Some(error)),
-            Ok((head, payload_at)) => match head.ext_admission() {
-                ExtAdmission::Admissible => Unit::Fragment(head, payload_at),
-                _ => Unit::Refused(Refused::FragmentExt, None),
-            },
-        },
+        Some(wire_const::T_MID_FRAGMENT) => {
+            match crate::inbound::fragment_head_in_place(actions.chain_rules(), unit) {
+                Err(error) => Unit::Refused(Refused::FragmentHead, Some(error)),
+                Ok((head, payload_at)) => match head.ext_admission() {
+                    ExtAdmission::Admissible => Unit::Fragment(head, payload_at),
+                    _ => Unit::Refused(Refused::FragmentExt, None),
+                },
+            }
+        }
         _ => Unit::Control,
     }
 }
@@ -3901,12 +3912,83 @@ mod mandatory_extension_seam_tests {
     #[test]
     fn a_mandatory_extension_the_message_does_not_define_refuses_the_batch() {
         let optional = crate::link::RxBytes::from(push_with_put_ext(0x03));
-        assert!(crate::network_message::admit_frame_payload_in(&optional).is_ok());
+        assert!(crate::network_message::admit_frame_payload_in(
+            crate::ext_admit::ChainRules::BUILD,
+            &optional
+        )
+        .is_ok());
         let mandatory = crate::link::RxBytes::from(push_with_put_ext(0x13));
         assert_eq!(
-            crate::network_message::admit_frame_payload_in(&mandatory).unwrap_err(),
+            crate::network_message::admit_frame_payload_in(
+                crate::ext_admit::ChainRules::BUILD,
+                &mandatory
+            )
+            .unwrap_err(),
             crate::parse_error::InboundParseError::UnknownMandatoryExt { eid: 0x13 }
         );
+    }
+
+    /// The seam and the walk of a link's frame judge a batch by the rules they are handed, not by
+    /// the build's: a Put carrying an entry of the reserved encoding with the `M` bit clear passes
+    /// zenoh-pico's rules and is refused by C33's, in one build. Turned red by a seam or a walk
+    /// that reads its rules off the build (`ChainRules::BUILD`) and not off its caller.
+    #[cfg(all(feature = "ext-body-rules", feature = "rx-push"))]
+    #[test]
+    fn the_seam_and_the_walk_judge_a_batch_by_the_rules_they_are_handed() {
+        use crate::driver_loop::{EventSink, InPlaceRecord, IterationEvent};
+        use crate::ext_admit::ChainRules;
+
+        /// A host that counts the records it is lent.
+        struct Lent(usize);
+        impl EventSink for Lent {
+            fn event(&mut self, event: IterationEvent<'_, '_>) {
+                if let IterationEvent::InPlace(record) = event {
+                    self.record(record);
+                }
+            }
+            fn record(&mut self, _record: InPlaceRecord<'_, '_>) {
+                self.0 += 1;
+            }
+        }
+
+        // The encoder writes a unit entry's encoding bits off its body, so the entry is written as
+        // a unit and its encoding is then turned to the reserved one, which has no body to write.
+        let mut reserved = push_with_put_ext(0x0F);
+        let entry = reserved
+            .windows(2)
+            .position(|bytes| bytes == [0x81, 0x0F])
+            .expect("the Put's one entry follows its header")
+            + 1;
+        reserved[entry] = 0x6F;
+        let refusal = crate::parse_error::InboundParseError::ReservedExtEncoding { eid: 0x6F };
+        let frame = crate::link::RxBytes::from(reserved.clone());
+        assert!(crate::network_message::admit_frame_payload_in(ChainRules::Pico, &frame).is_ok());
+        assert_eq!(
+            crate::network_message::admit_frame_payload_in(ChainRules::Body, &frame).unwrap_err(),
+            refusal
+        );
+        for (rules, admitted) in [(ChainRules::Pico, true), (ChainRules::Body, false)] {
+            let mut host = Lent(0);
+            let walked = super::walk_records_in_place(
+                rules,
+                &reserved,
+                super::RecordCarrier {
+                    reliable: true,
+                    sn: 0,
+                    priority: crate::qos::Priority::DEFAULT,
+                    has_ext: false,
+                    may_stop: false,
+                },
+                super::UnitFrame::default(),
+                #[cfg(feature = "transport-stats")]
+                &mut |_record: &crate::network_message::RecordClass<'_>| {},
+                #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
+                &mut (),
+                &mut host,
+            );
+            assert_eq!(walked.err(), (!admitted).then_some(refusal), "{rules:?}");
+            assert_eq!(host.0, usize::from(admitted), "{rules:?}");
+        }
     }
 }
 
@@ -4039,6 +4121,7 @@ mod walk_admission_tests {
             may_stop: false,
         };
         super::walk_records_in_place(
+            crate::ext_admit::ChainRules::BUILD,
             payload,
             carrier,
             super::UnitFrame::default(),
@@ -4103,7 +4186,8 @@ mod walk_admission_tests {
             handed: 0,
             told: 0,
         };
-        let read = super::pass_over_records(&payload, &mut host);
+        let read =
+            super::pass_over_records(crate::ext_admit::ChainRules::BUILD, &payload, &mut host);
         assert_eq!(read, records, "the walk ends where the KeepAlive starts");
         assert_eq!(
             (host.asked, host.handed, host.told),
@@ -4188,6 +4272,7 @@ mod walk_frame_tests {
             may_stop: false,
         };
         super::walk_records_in_place(
+            crate::ext_admit::ChainRules::BUILD,
             payload,
             carrier,
             frame,

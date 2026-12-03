@@ -21,8 +21,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use wz_capi_pico::time_base::{
-    zext_config_time_base, zext_owned_time_base_t, zext_time_base_advanced, zext_time_base_drop,
-    zext_time_base_loan, zext_time_base_move, zext_time_base_new, zext_time_base_t,
+    zext_config_set_time_base, zext_owned_time_base_t, zext_time_base_advanced,
+    zext_time_base_drop, zext_time_base_loan, zext_time_base_move, zext_time_base_new,
+    zext_time_base_t,
 };
 use wz_capi_pico::{
     z_close, z_config_default, z_config_loan_mut, z_config_move, z_open, z_owned_config_t,
@@ -84,7 +85,7 @@ fn a_silent_link_is_dropped_when_the_programs_time_passes_the_accept_timeout() {
             Z_OK
         );
         assert_eq!(
-            zext_config_time_base(
+            zext_config_set_time_base(
                 z_config_loan_mut(&mut config),
                 zext_time_base_loan(&time_base)
             ),

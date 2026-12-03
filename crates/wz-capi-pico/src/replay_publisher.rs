@@ -53,8 +53,8 @@ use crate::abi::{
 };
 use crate::bytes::{z_bytes_copy_from_buf, z_bytes_move};
 use crate::e2e::{
-    bytes_arg, clear_refusal, keyexpr_text, locked, session_facts, utf8_arg, write_refusal, Mutex,
-    ReplayPolicies,
+    bytes_arg, clear_refusal, holds_keys_to_the_gate, keyexpr_text, locked,
+    refused_by_the_key_gate, session_facts, utf8_arg, write_refusal, Mutex, ReplayPolicies,
 };
 use crate::ext_interface::zext_interface_declare_history_queryable;
 use crate::ffi::{guard_val, guarded};
@@ -66,37 +66,43 @@ use crate::query::{
 };
 use crate::replay_subscriber::quota_of_count;
 use crate::result::{
-    ZResult, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_INVALID, Z_ERR_NULL,
-    Z_ERR_SESSION_CLOSED, Z_OK,
+    ZResult, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL,
+    Z_ERR_SESSION_CLOSED, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK,
 };
 use crate::session::z_loaned_session_t;
 use crate::sized::{Out, SizedOut};
 
+/// What a frame a publisher puts is.
+pub type zext_replay_kind_t = u8;
 /// A send of a message sent on a period: while sends are held, only the latest of its instance
 /// is kept.
-pub const ZEXT_REPLAY_SEND_PERIODIC: u8 = 0;
+pub const ZEXT_REPLAY_SEND_PERIODIC: zext_replay_kind_t = 0;
 /// A send of an event: while sends are held, it waits in a queue of max(1, depth/2).
-pub const ZEXT_REPLAY_SEND_EVENT: u8 = 1;
+pub const ZEXT_REPLAY_SEND_EVENT: zext_replay_kind_t = 1;
 
+/// What a put did.
+pub type zext_replay_dispatch_t = u8;
 /// The frame went out.
-pub const ZEXT_REPLAY_SENT: u8 = 0;
+pub const ZEXT_REPLAY_SENT: zext_replay_dispatch_t = 0;
 /// A periodic frame is held as its instance's latest.
-pub const ZEXT_REPLAY_HELD: u8 = 1;
+pub const ZEXT_REPLAY_HELD: zext_replay_dispatch_t = 1;
 /// A periodic frame is held, and the one it replaced will not go out.
-pub const ZEXT_REPLAY_HELD_REPLACED: u8 = 2;
+pub const ZEXT_REPLAY_HELD_REPLACED: zext_replay_dispatch_t = 2;
 /// An event frame waits in the queue.
-pub const ZEXT_REPLAY_DEFERRED: u8 = 3;
+pub const ZEXT_REPLAY_DEFERRED: zext_replay_dispatch_t = 3;
 /// An event frame waits in the queue, which gave up its oldest frame for it.
-pub const ZEXT_REPLAY_DEFERRED_OVERWROTE: u8 = 4;
+pub const ZEXT_REPLAY_DEFERRED_OVERWROTE: zext_replay_dispatch_t = 4;
 
+/// Where a publisher's cache, or a subscriber's round (`crate::replay_subscriber`), stands.
+pub type zext_replay_phase_t = u8;
 /// No answer is in progress, and nothing held is waiting.
-pub const ZEXT_REPLAY_SERVING_IDLE: u8 = 0;
+pub const ZEXT_REPLAY_SERVING_IDLE: zext_replay_phase_t = 0;
 /// An answer is in progress.
-pub const ZEXT_REPLAY_SERVING_ANSWERING: u8 = 1;
+pub const ZEXT_REPLAY_SERVING_ANSWERING: zext_replay_phase_t = 1;
 /// The last answer ended and the held frames are going out.
-pub const ZEXT_REPLAY_SERVING_RELEASING: u8 = 2;
-/// What `zext_replay_publisher_phase` answers for a null cache or the gravestone.
-pub const ZEXT_REPLAY_NO_CACHE: u8 = 255;
+pub const ZEXT_REPLAY_SERVING_RELEASING: zext_replay_phase_t = 2;
+/// What `zext_replay_publisher_get_phase` answers for a null cache or the gravestone.
+pub const ZEXT_REPLAY_NO_CACHE: zext_replay_phase_t = 255;
 
 /// How a cache is laid out.
 #[repr(C)]
@@ -125,6 +131,9 @@ pub struct zext_replay_publisher_counts_t {
     /// The bytes of the struct the program was compiled with; the door sets it to the bytes it
     /// wrote.
     pub struct_size: usize,
+    /// Zero: `struct_size` takes 8 bytes on every target, so the fields after it lie at one offset
+    /// on every target.
+    pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
     /// Frames recorded.
     pub recorded: u64,
     /// Held event frames given up.
@@ -135,10 +144,19 @@ pub struct zext_replay_publisher_counts_t {
     pub answers: u64,
 }
 
+// The C header's layout, with no padding, on every target.
+const _: () = {
+    use core::mem::{offset_of, size_of};
+    assert!(offset_of!(zext_replay_publisher_counts_t, recorded) == 8);
+    assert!(offset_of!(zext_replay_publisher_counts_t, answers) == 32);
+    assert!(size_of::<zext_replay_publisher_counts_t>() == 40);
+};
+
 impl Default for zext_replay_publisher_counts_t {
     /// Nothing counted, in a struct of this build's size.
     fn default() -> Self {
         Self {
+            reserved_size: [0; 8 - core::mem::size_of::<usize>()],
             struct_size: core::mem::size_of::<Self>(),
             recorded: 0,
             deferred_overwritten: 0,
@@ -167,16 +185,36 @@ unsafe impl SizedOut for zext_replay_publisher_counts_t {
 pub struct zext_replay_serve_options_t {
     /// The bytes of the struct the program was compiled with (`crate::sized_options`).
     pub struct_size: usize,
+    /// Zero: `struct_size` takes 8 bytes on every target, so the fields after it lie at one offset
+    /// on every target.
+    pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
     pub segment_profile: *const c_char,
     pub segment_values: *const c_char,
     pub first_transfer: u64,
     pub chunk_bytes: usize,
+    /// Zero: the size a whole number of 8 bytes on a 32-bit target, where it has 4 bytes; none
+    /// on a 64-bit one.
+    pub reserved_tail: [u8; 8 - core::mem::size_of::<usize>()],
 }
+
+// The C header's layout, with no padding, on every target: a word of W bytes.
+const _: () = {
+    use core::mem::{offset_of, size_of};
+    const W: usize = size_of::<usize>();
+    assert!(offset_of!(zext_replay_serve_options_t, segment_profile) == 8);
+    assert!(offset_of!(zext_replay_serve_options_t, segment_values) == 8 + W);
+    assert!(offset_of!(zext_replay_serve_options_t, first_transfer) == 8 + 2 * W);
+    assert!(offset_of!(zext_replay_serve_options_t, chunk_bytes) == 16 + 2 * W);
+    assert!(offset_of!(zext_replay_serve_options_t, reserved_tail) == 16 + 3 * W);
+    assert!(size_of::<zext_replay_serve_options_t>() == 24 + 2 * W);
+};
 
 impl Default for zext_replay_serve_options_t {
     /// No profile, no values, the first transfer 0 and no chunk, in a struct of this build's size.
     fn default() -> Self {
         Self {
+            reserved_size: [0; 8 - core::mem::size_of::<usize>()],
+            reserved_tail: [0; 8 - core::mem::size_of::<usize>()],
             struct_size: core::mem::size_of::<Self>(),
             segment_profile: core::ptr::null(),
             segment_values: core::ptr::null(),
@@ -344,6 +382,9 @@ struct Handle {
     shared: Arc<Shared>,
     session: z_loaned_session_t,
     queryable: Mutex<Option<z_owned_queryable_t>>,
+    /// Whether the session holds the key it serves on to the outbound key gate, as its facts said
+    /// when the cache was made (`zext_session_facts_t::outbound_key_canon`, fixed at its open).
+    outbound_key_canon: bool,
 }
 
 impl zext_owned_replay_publisher_t {
@@ -399,7 +440,7 @@ fn record_code(refusal: RecordRefused) -> ZResult {
 }
 
 /// The C form of what a send did.
-fn dispatch_code(dispatch: Dispatch) -> u8 {
+fn dispatch_code(dispatch: Dispatch) -> zext_replay_dispatch_t {
     match dispatch {
         Dispatch::Now => ZEXT_REPLAY_SENT,
         Dispatch::Held { replaced: false } => ZEXT_REPLAY_HELD,
@@ -410,7 +451,7 @@ fn dispatch_code(dispatch: Dispatch) -> u8 {
 }
 
 /// The C form of a phase.
-fn phase_code(phase: Phase) -> u8 {
+fn phase_code(phase: Phase) -> zext_replay_phase_t {
     match phase {
         Phase::Idle => ZEXT_REPLAY_SERVING_IDLE,
         Phase::Serving => ZEXT_REPLAY_SERVING_ANSWERING,
@@ -550,24 +591,40 @@ unsafe extern "C" fn on_query_drop(context: *mut c_void) {
     drop(Arc::from_raw(context.cast_const().cast::<Shared>()));
 }
 
-/// How many bytes of storage a cache of `shape` takes; 0 for a null shape, one with no depth, no
-/// instance or no frame room, and one whose size overflows.
+/// How many bytes of storage a cache of `shape` takes, written to `out`, which is 0 on every
+/// error.
+///
+/// Returns `Z_OK`; `Z_ERR_NULL` for a null `shape` or `out`; `Z_EINVAL` for a `struct_size`
+/// short of the shape, or a shape with no depth, no instance or no frame room;
+/// `ZEXT_ERR_UNSUPPORTED` for a longer shape with a member this build does not have;
+/// `ZEXT_ERR_SYSTEM_OUT_OF_MEMORY` for a size past what an object may take.
 ///
 /// # Safety
-/// `shape` is null or valid.
+/// `shape` is null or valid; `out` is null or writable.
 #[no_mangle]
 pub unsafe extern "C" fn zext_replay_publisher_storage_size(
     shape: *const zext_replay_shape_t,
-) -> usize {
-    guard_val(|| {
-        let Ok(shape) = crate::sized_in::read_in(shape) else {
-            return 0;
-        };
-        let shape = shape_of(&shape);
-        if shape.depth == 0 || shape.instances == 0 || shape.frame_max == 0 {
-            return 0;
+    out: *mut usize,
+) -> ZResult {
+    guarded(|| {
+        if out.is_null() {
+            return Z_ERR_NULL;
         }
-        storage_bytes_of(&shape).unwrap_or(0)
+        *out = 0;
+        let shape = match crate::sized_in::read_in(shape) {
+            Ok(shape) => shape_of(&shape),
+            Err(code) => return code,
+        };
+        if shape.depth == 0 || shape.instances == 0 || shape.frame_max == 0 {
+            return Z_EINVAL;
+        }
+        match storage_bytes_of(&shape) {
+            Some(bytes) => {
+                *out = bytes;
+                Z_OK
+            }
+            None => Z_ERR_SYSTEM_OUT_OF_MEMORY,
+        }
     })
 }
 
@@ -612,7 +669,7 @@ pub unsafe extern "C" fn zext_replay_publisher_new(
             Ok(facts) => facts,
             Err(code) => return code,
         };
-        if facts.closed != 0 {
+        if facts.closed {
             return Z_ERR_SESSION_CLOSED;
         }
         let Some(policy) = ReplayPolicies::of(&facts) else {
@@ -670,6 +727,7 @@ pub unsafe extern "C" fn zext_replay_publisher_new(
             shared,
             session: core::ptr::read(session),
             queryable: Mutex::new(None),
+            outbound_key_canon: holds_keys_to_the_gate(&facts),
         });
         (*this_).handle = Box::into_raw(handle).cast::<c_void>();
         Z_OK
@@ -739,8 +797,8 @@ pub unsafe extern "C" fn zext_replay_publisher_put(
     time_ms: u64,
     frame: *const u8,
     len: usize,
-    kind: u8,
-    dispatch: *mut u8,
+    kind: zext_replay_kind_t,
+    dispatch: *mut zext_replay_dispatch_t,
 ) -> ZResult {
     guarded(|| {
         let Some(handle) = handle_of(this_) else {
@@ -798,7 +856,8 @@ pub unsafe extern "C" fn zext_replay_serve_options_default(
 /// `_Z_ERR_CONFIG_INVALID_VALUE`. Returns `Z_ERR_NULL` for a null cache, keyexpr or suffix, the
 /// gravestone, or under `segmented` null options, profile or values; `Z_EINVAL` for a suffix or
 /// text that is not UTF-8, a cache that serves already, or a chunk size of 0 under `segmented`;
-/// `Z_ERR_INVALID` for a suffixed key that is not a key expression; `_Z_ERR_CONFIG_INVALID_VALUE`
+/// `Z_EINVAL` for a suffixed key the session's outbound key gate refuses (its
+/// `outbound-key-canon` on), and for one that is not a key expression; `_Z_ERR_CONFIG_INVALID_VALUE`
 /// for a segment profile or values refused; otherwise what `z_declare_queryable` answers.
 ///
 /// # Safety
@@ -825,8 +884,16 @@ pub unsafe extern "C" fn zext_replay_publisher_serve(
             return Z_EINVAL;
         };
         let served = format!("{key}{suffix}");
-        if wz_session_core::keyexpr_canon::outbound_key_gate(&served).is_err() {
-            return Z_ERR_INVALID;
+        if refused_by_the_key_gate(handle.outbound_key_canon, &served) {
+            return Z_EINVAL;
+        }
+        // A text no view holds is refused before anything else is read, as the gate's refusal is,
+        // whatever gate the session holds its keys to.
+        let mut view: z_view_keyexpr_t = core::mem::zeroed();
+        let made =
+            z_view_keyexpr_from_substr(&mut view, served.as_ptr().cast::<c_char>(), served.len());
+        if made != Z_OK {
+            return made;
         }
         let mut queryable = locked(&handle.queryable);
         if queryable.is_some() {
@@ -864,12 +931,6 @@ pub unsafe extern "C" fn zext_replay_publisher_serve(
             }
             *locked(&shared.chunk_bytes) = options.chunk_bytes;
         }
-        let mut view: z_view_keyexpr_t = core::mem::zeroed();
-        let made =
-            z_view_keyexpr_from_substr(&mut view, served.as_ptr().cast::<c_char>(), served.len());
-        if made != Z_OK {
-            return made;
-        }
         let mut closure: z_owned_closure_query_t = core::mem::zeroed();
         // The closure door refuses only a null closure.
         z_closure_query(
@@ -904,9 +965,9 @@ pub unsafe extern "C" fn zext_replay_publisher_serve(
 /// # Safety
 /// `this_` is null or a loaned cache.
 #[no_mangle]
-pub unsafe extern "C" fn zext_replay_publisher_phase(
+pub unsafe extern "C" fn zext_replay_publisher_get_phase(
     this_: *const zext_loaned_replay_publisher_t,
-) -> u8 {
+) -> zext_replay_phase_t {
     guard_val(|| {
         let Some(handle) = handle_of(this_) else {
             return ZEXT_REPLAY_NO_CACHE;
@@ -924,7 +985,7 @@ pub unsafe extern "C" fn zext_replay_publisher_phase(
 /// # Safety
 /// `this_` is null or a loaned cache; `out` is null or a struct of `struct_size` writable bytes.
 #[no_mangle]
-pub unsafe extern "C" fn zext_replay_publisher_counts(
+pub unsafe extern "C" fn zext_replay_publisher_get_counts(
     this_: *const zext_loaned_replay_publisher_t,
     out: *mut zext_replay_publisher_counts_t,
 ) -> ZResult {
@@ -941,6 +1002,7 @@ pub unsafe extern "C" fn zext_replay_publisher_counts(
             None => return Z_ERR_NULL,
         };
         out.put(&zext_replay_publisher_counts_t {
+            reserved_size: [0; 8 - core::mem::size_of::<usize>()],
             struct_size: 0,
             recorded: counts.recorded,
             deferred_overwritten: counts.deferred_overwritten,
@@ -1062,8 +1124,8 @@ mod tests {
 
     /// A shape is read no further than its `struct_size`: the size of the storage it takes is
     /// answered for this build's struct, one of the base in a buffer exactly that long and a longer
-    /// one with its tail zero, and is 0 for one short of the base or with a byte set past this
-    /// build's. Turned red by a door that reads the shape whole.
+    /// one with its tail zero, and refused with 0 written for one short of the base or with a byte
+    /// set past this build's. Turned red by a door that reads the shape whole.
     #[test]
     fn a_shape_is_read_no_further_than_its_size() {
         let shape = zext_replay_shape_t {
@@ -1072,20 +1134,19 @@ mod tests {
             depth: 2,
             instances: 3,
         };
-        // SAFETY: a live shape.
-        let size = unsafe { zext_replay_publisher_storage_size(&shape) };
+        let mut size = 0usize;
+        // SAFETY: a live shape and a local out.
+        assert_eq!(
+            unsafe { zext_replay_publisher_storage_size(&shape, &mut size) },
+            Z_OK
+        );
         assert!(size > 0);
         crate::sized_in::the_size_rule_holds(&shape, Z_OK, |at| {
-            // SAFETY: the rule's buffers hold their `struct_size` bytes.
-            let answered = unsafe { zext_replay_publisher_storage_size(at) };
-            if answered == size {
-                Z_OK
-            } else {
-                assert_eq!(answered, 0);
-                // The door answers 0 for every refusal; the reading says which.
-                // SAFETY: as above.
-                unsafe { crate::sized_in::read_in(at) }.map_or_else(|code| code, |_| Z_OK)
-            }
+            let mut answered = usize::MAX;
+            // SAFETY: the rule's buffers hold their `struct_size` bytes; a local out.
+            let code = unsafe { zext_replay_publisher_storage_size(at, &mut answered) };
+            assert_eq!(answered, if code == Z_OK { size } else { 0 });
+            code
         });
     }
     use super::*;
@@ -1099,7 +1160,7 @@ mod tests {
         crate::sized::a_short_struct_is_refused_untouched::<zext_replay_publisher_counts_t, _>(
             |out| {
                 // SAFETY: `out` is a live struct of this build's size; no cache is named.
-                unsafe { zext_replay_publisher_counts(core::ptr::null(), out) }
+                unsafe { zext_replay_publisher_get_counts(core::ptr::null(), out) }
             },
             Z_EINVAL,
         );
@@ -1183,15 +1244,52 @@ mod tests {
             AnswerArea::bytes(&model),
             Some(12 * size_of::<usize>() + 7 * 12 + align_of::<usize>() - 1)
         );
-        // SAFETY: a local shape, and a null one.
+        let mut out = usize::MAX;
+        // SAFETY: a local shape and out, and null ones.
         unsafe {
+            assert_eq!(zext_replay_publisher_storage_size(&shape, &mut out), Z_OK);
             assert_eq!(
-                zext_replay_publisher_storage_size(&shape),
+                out,
                 model.storage_bytes().unwrap() + AnswerArea::bytes(&model).unwrap()
             );
-            assert_eq!(zext_replay_publisher_storage_size(core::ptr::null()), 0);
-            let none = zext_replay_shape_t { depth: 0, ..shape };
-            assert_eq!(zext_replay_publisher_storage_size(&none), 0);
+            out = usize::MAX;
+            assert_eq!(
+                zext_replay_publisher_storage_size(core::ptr::null(), &mut out),
+                Z_ERR_NULL
+            );
+            assert_eq!(out, 0);
+            assert_eq!(
+                zext_replay_publisher_storage_size(&shape, core::ptr::null_mut()),
+                Z_ERR_NULL
+            );
+            for none in [
+                zext_replay_shape_t { depth: 0, ..shape },
+                zext_replay_shape_t {
+                    instances: 0,
+                    ..shape
+                },
+                zext_replay_shape_t {
+                    frame_max: 0,
+                    ..shape
+                },
+            ] {
+                out = usize::MAX;
+                assert_eq!(
+                    zext_replay_publisher_storage_size(&none, &mut out),
+                    Z_EINVAL
+                );
+                assert_eq!(out, 0);
+            }
+            let past = zext_replay_shape_t {
+                frame_max: usize::MAX,
+                ..shape
+            };
+            out = usize::MAX;
+            assert_eq!(
+                zext_replay_publisher_storage_size(&past, &mut out),
+                Z_ERR_SYSTEM_OUT_OF_MEMORY
+            );
+            assert_eq!(out, 0);
         }
     }
 
@@ -1224,7 +1322,7 @@ mod tests {
             );
             assert!(!zext_internal_replay_publisher_check(&this));
             assert_eq!(
-                zext_replay_publisher_phase(zext_replay_publisher_loan(&this)),
+                zext_replay_publisher_get_phase(zext_replay_publisher_loan(&this)),
                 ZEXT_REPLAY_NO_CACHE
             );
             assert_eq!(

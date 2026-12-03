@@ -369,6 +369,7 @@ fn params() -> SessionInitParams {
         policy: crate::policy::SessionPolicy::defaults(),
         limits: crate::limits::SessionLimits::BUILD,
         region: None,
+        key_gate: crate::session_init_params::OutboundKeyGate::Canon,
     }
 }
 
@@ -402,6 +403,46 @@ fn bundle_reading_regions(
         SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params, StillClock)
             .expect("the heap has room");
     (actions, link)
+}
+
+/// A session holds the keys it declares to canon form only where it states so
+/// (`SessionInitParams::key_gate`), in a build with the outbound key gate: a declaration of a key a
+/// zenoh-pico peer's canonizer aborts on, or of one not in canon form, is refused under `Canon` and
+/// built under `AsHeld`, as zenoh-pico sends the key it holds; a plain key is built under both.
+/// Turned red by the per-face gate read off the build alone, or by `AsHeld` judging a key.
+#[cfg(all(feature = "declare-token", feature = "alloc"))]
+#[test]
+fn a_session_judges_the_keys_it_declares_only_under_its_canon_gate() {
+    use crate::named_key::NamedKey;
+    use crate::send_declare_error::SendDeclareError;
+    use crate::session_init_params::OutboundKeyGate;
+    let built = cfg!(feature = "outbound-key-canon");
+    for gate in [OutboundKeyGate::Canon, OutboundKeyGate::AsHeld] {
+        let link = Arc::new(CountingLink::default());
+        let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+        let mut params = params();
+        params.key_gate = gate;
+        let actions =
+            SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params, StillClock)
+                .expect("the heap has room");
+        let judged = built && gate == OutboundKeyGate::Canon;
+        for (id, text) in [(1, "**/c/*"), (2, "demo//a")] {
+            let key = NamedKey::literal(text).expect("a key");
+            assert_eq!(
+                matches!(
+                    actions.prepare_declare_token(id, key),
+                    Err(SendDeclareError::Keyexpr(_))
+                ),
+                judged,
+                "{text} under {gate:?}"
+            );
+        }
+        let plain = NamedKey::literal("demo/a").expect("a key");
+        assert!(
+            actions.prepare_declare_token(3, plain).is_ok(),
+            "a plain key under {gate:?}"
+        );
+    }
 }
 
 /// A session reads the region extensions of its handshake only in a build with
@@ -1661,7 +1702,8 @@ mod handshake_records {
             0x02,
             0x03,
         ];
-        let (read, _) = read_control(&wire).expect("an InitAck");
+        let (read, _) =
+            read_control(crate::ext_admit::ChainRules::BUILD, &wire).expect("an InitAck");
         let facts = *read.facts();
         actions.observe_control(&facts, crate::session_actions::TurnTime(0));
         assert_eq!(
@@ -2023,7 +2065,8 @@ mod lent_handshake {
         let sent = link.sent.lock().expect("the sends");
         assert_eq!(sent.len(), 2, "both OpenSyns were sent");
         let bound_of = |bytes: &[u8]| {
-            let (read, _) = read_control(bytes).expect("an Open the reader reads");
+            let (read, _) = read_control(crate::ext_admit::ChainRules::BUILD, bytes)
+                .expect("an Open the reader reads");
             read.chain().remote_bound().ok()
         };
         // The reader of a build without the regions answers none whatever the Open carries, so

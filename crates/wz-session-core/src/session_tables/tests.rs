@@ -4555,13 +4555,22 @@ fn a_rows_key_carries_the_gate_judgement_made_when_the_row_was() {
     let admitted = tables.tokens().get(admitted.handle).unwrap().key();
     let named = tables.named(admitted).unwrap();
     assert!(named.is_proven());
-    assert!(named.check_outbound().is_ok());
+    assert!(named
+        .check_outbound(crate::session_init_params::OutboundKeyGate::Canon)
+        .is_ok());
     let refused = tables.tokens().get(refused.handle).unwrap().key();
     let named = tables.named(refused).unwrap();
     assert!(!named.is_proven());
     assert!(
-        named.check_outbound().is_err(),
+        named
+            .check_outbound(crate::session_init_params::OutboundKeyGate::Canon)
+            .is_err(),
         "each send judges it and refuses it"
+    );
+    assert_eq!(
+        named.check_outbound(crate::session_init_params::OutboundKeyGate::AsHeld),
+        Ok(()),
+        "a session that sends keys as held sends it"
     );
     assert!(!tables.named_by("demo/y", 0).unwrap().is_proven());
 }
@@ -4580,7 +4589,13 @@ fn without_the_outbound_gate_a_rows_key_is_sent_as_held() {
     };
     let declared = tables.declare_token("**/c/*", form).unwrap();
     let key = tables.tokens().get(declared.handle).unwrap().key();
-    assert_eq!(tables.named(key).unwrap().check_outbound(), Ok(()));
+    assert_eq!(
+        tables
+            .named(key)
+            .unwrap()
+            .check_outbound(crate::session_init_params::OutboundKeyGate::Canon),
+        Ok(())
+    );
 }
 
 #[test]
