@@ -21,6 +21,14 @@
 //!   row is judged; a refusal of any other word is a defect of the library and
 //!   not of the node.
 //!
+//! And of the rows' interfaces, which no node shows:
+//!
+//! * (I1) for each name `n` the document's `capture_interfaces` states (the
+//!   first [`IFACE_NAMES_HELD`]), every judged row reads under `iface == n`
+//!   and under `iface.all == n` the word the document's own `network` entry
+//!   of the row's direction and `capture_interfaces` give it: the selector and
+//!   the document a consumer reads it beside name the same interfaces.
+//!
 //! # How each part is decided: three levels, each exhaustive where it is cheap
 //!
 //! 1. THE RECORD LEVEL ([`hold_records`]) decides S1 for EVERY node of EVERY
@@ -81,6 +89,11 @@ pub const PROBE: &str = "dir == a or dir == b";
 /// How many violations of one class a report keeps word for word; the rest
 /// are counted, so one cause does not hide the others.
 const KEPT_PER_CLASS: usize = 3;
+
+/// How many of a capture's interface names I1 is held for. Each costs two
+/// documents, a whole capture each, and a capture of more names is held for
+/// its first ones.
+pub const IFACE_NAMES_HELD: usize = 4;
 
 /// The doors the document level is held through.
 pub trait Doors {
@@ -407,7 +420,8 @@ pub fn hold_document(doors: &mut dyn Doors, proven: &Proven) -> Soundness {
     let mut wants: BTreeMap<String, Vec<(usize, &'static str)>> = BTreeMap::new();
     // Each row's class: its message kind and how many records it carried.
     let mut row_class: Vec<String> = alloc::vec![String::new(); rows.len()];
-    for (k, (flow, row)) in rows.iter().enumerate() {
+    for (k, (list, row)) in rows.iter().enumerate() {
+        let flow = list.and_then(|list| list.get("flow"));
         let Some(root) = row.get("fields") else {
             continue;
         };
@@ -597,7 +611,175 @@ pub fn hold_document(doors: &mut dyn Doors, proven: &Proven) -> Soundness {
             }
         }
     }
+    hold_interfaces(doors, &parsed, &rows, &probed, &mut report);
     report
+}
+
+/// I1: under `iface == n` and `iface.all == n`, for each name `n` of the
+/// document `parsed`'s `capture_interfaces`, every judged row of `rows` (the
+/// words `probed` gave them) reads the word [`interface_words`] gives it.
+fn hold_interfaces(
+    doors: &mut dyn Doors,
+    parsed: &Json5Value,
+    rows: &[(Option<&Json5Value>, &Json5Value)],
+    probed: &[String],
+    report: &mut Soundness,
+) {
+    let described = described_interfaces(parsed);
+    let mut names: Vec<&str> = Vec::new();
+    for name in described.iter().filter_map(|(_, name)| name.as_deref()) {
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names.truncate(IFACE_NAMES_HELD);
+    for name in names {
+        for every in [false, true] {
+            let field = if every { "iface.all" } else { "iface" };
+            let sentence = alloc::format!("{field} == {}", super::word_or_quoted(name));
+            let Some(doc) = doors.document(&sentence) else {
+                report.violate(
+                    String::from("a sentence renders no document"),
+                    alloc::format!("`{sentence}` renders no document"),
+                );
+                continue;
+            };
+            report.documents += 1;
+            report.sentences += 1;
+            let words = selected_words(&doc);
+            if words.len() != probed.len() {
+                report.violate(
+                    String::from("a sentence renders other rows"),
+                    alloc::format!(
+                        "`{sentence}` renders {} rows, the probe {}",
+                        words.len(),
+                        probed.len()
+                    ),
+                );
+                continue;
+            }
+            for (k, (list, row)) in rows.iter().enumerate() {
+                if probed[k] == "unjudged" {
+                    continue;
+                }
+                let want = interface_words(&described, *list, row, name, every);
+                if !want.contains(&words[k].as_str()) {
+                    report.violate(
+                        alloc::format!("I1 `{field}` reads `{}`", words[k]),
+                        alloc::format!(
+                            "row {k}: `{sentence}` reads `{}`, and the document's \
+                             interfaces give {want:?} (I1)",
+                            words[k]
+                        ),
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// `(id, name)` of every entry of the document's `capture_interfaces`, in
+/// its order; `name` is `None` where the entry's is `null`.
+fn described_interfaces(parsed: &Json5Value) -> Vec<(u64, Option<String>)> {
+    let Some(Json5Value::Array(entries)) = parsed.get("capture_interfaces") else {
+        return Vec::new();
+    };
+    entries
+        .iter()
+        .filter_map(|entry| {
+            let id = match entry.get("id") {
+                Some(Json5Value::Number(n)) => n.parse::<u64>().ok()?,
+                _ => return None,
+            };
+            let name = match entry.get("name") {
+                Some(Json5Value::String(n)) => Some(n.clone()),
+                _ => None,
+            };
+            Some((id, name))
+        })
+        .collect()
+}
+
+/// The words a row may read under `iface == name` (`every` false) or
+/// `iface.all == name`, from what the document says beside it: the `network`
+/// entry of the row's direction in its list object `list`, and the
+/// interfaces `described`. An id is named where every entry that numbers it
+/// states one name. `ids_more` is shared with the VLAN ids, so where both
+/// lists are full the document cannot say whether an interface was left out,
+/// and either word is accepted there.
+fn interface_words(
+    described: &[(u64, Option<String>)],
+    list: Option<&Json5Value>,
+    row: &Json5Value,
+    name: &str,
+    every: bool,
+) -> &'static [&'static str] {
+    const UNDECIDED: &[&str] = &["undecided"];
+    let direction = row.get("direction");
+    let half = list
+        .and_then(|list| match list.get("network") {
+            Some(Json5Value::Array(halves)) => Some(halves),
+            _ => None,
+        })
+        .and_then(|halves| {
+            halves
+                .iter()
+                .find(|half| direction.is_some() && half.get("direction") == direction)
+        });
+    let Some(half) = half else {
+        return UNDECIDED;
+    };
+    let numbers = |key: &str| -> Vec<u64> {
+        match half.get(key) {
+            Some(Json5Value::Array(items)) => items
+                .iter()
+                .filter_map(|item| match item {
+                    Json5Value::Number(n) => n.parse::<u64>().ok(),
+                    _ => None,
+                })
+                .collect(),
+            _ => Vec::new(),
+        }
+    };
+    let ids = numbers("interface_ids");
+    let vlans = numbers("vlan_ids");
+    let ids_more = matches!(half.get("ids_more"), Some(Json5Value::Bool(true)));
+    let held = crate::ip_facts::IDS_HELD;
+    // Whether the direction was read off an interface its ids leave out:
+    // known not, known so, or not to be told from the document.
+    let left_out = if !ids_more || ids.len() < held {
+        Some(false)
+    } else if vlans.len() < held {
+        Some(true)
+    } else {
+        None
+    };
+    let named = |id: u64| -> Option<&str> {
+        let mut names = described
+            .iter()
+            .filter(|(at, _)| *at == id)
+            .map(|(_, n)| n.as_deref());
+        let first = names.next()??;
+        names.all(|n| n == Some(first)).then_some(first)
+    };
+    let unnamed = ids.is_empty() || ids.iter().any(|id| named(*id).is_none());
+    // `iface` is decided by one interface of the name, `iface.all` by one of
+    // another name; failing that, an interface that could be either leaves it
+    // undecided.
+    let decided = if every {
+        ids.iter().any(|id| named(*id).is_some_and(|n| n != name))
+    } else {
+        ids.iter().any(|id| named(*id) == Some(name))
+    };
+    match (decided, unnamed, left_out, every) {
+        (true, _, _, true) => &["no"],
+        (true, _, _, false) => &["yes"],
+        (false, true, _, _) | (false, false, Some(true), _) => UNDECIDED,
+        (false, false, Some(false), true) => &["yes"],
+        (false, false, Some(false), false) => &["no"],
+        (false, false, None, true) => &["yes", "undecided"],
+        (false, false, None, false) => &["no", "undecided"],
+    }
 }
 
 /// Whether the `Frame` node object `root` shows its batch's walk stopped: an
@@ -667,29 +849,30 @@ fn selected_words(doc: &str) -> Vec<String> {
 }
 
 /// The row objects of a field document: every object carrying a `selected`
-/// word, in document order, each with the `flow` object of the list it is
-/// listed under (`None` for one listed under none).
+/// word, in document order, each with the object of the list it is listed
+/// under, which names its `flow` beside its `messages` (`None` for one
+/// listed under none).
 fn rows_of(value: &Json5Value) -> Vec<(Option<&Json5Value>, &Json5Value)> {
     type Rows<'v> = Vec<(Option<&'v Json5Value>, &'v Json5Value)>;
-    fn walk<'v>(value: &'v Json5Value, flow: Option<&'v Json5Value>, out: &mut Rows<'v>) {
+    fn walk<'v>(value: &'v Json5Value, list: Option<&'v Json5Value>, out: &mut Rows<'v>) {
         match value {
             Json5Value::Object(entries) => {
                 if entries
                     .iter()
                     .any(|(k, v)| k == "selected" && matches!(v, Json5Value::String(_)))
                 {
-                    out.push((flow, value));
+                    out.push((list, value));
                 }
                 // A list object names its flow beside its `messages`.
-                let flow = match (value.get("flow"), value.get("messages")) {
-                    (Some(f @ Json5Value::Object(_)), Some(_)) => Some(f),
-                    _ => flow,
+                let list = match (value.get("flow"), value.get("messages")) {
+                    (Some(Json5Value::Object(_)), Some(_)) => Some(value),
+                    _ => list,
                 };
                 for (_, v) in entries {
-                    walk(v, flow, out);
+                    walk(v, list, out);
                 }
             }
-            Json5Value::Array(items) => items.iter().for_each(|i| walk(i, flow, out)),
+            Json5Value::Array(items) => items.iter().for_each(|i| walk(i, list, out)),
             _ => {}
         }
     }

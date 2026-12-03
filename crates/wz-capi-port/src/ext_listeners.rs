@@ -547,6 +547,8 @@ impl ExtListenerRows {
     /// the lock not held during a call: a row retracted during the walk and not reached yet is not
     /// called, and one declared during it is not either.
     #[cfg(feature = "ext-listeners-reentrant")]
+    // Out of line: each event an owner's listeners are told of inlined the walk of its rows.
+    #[inline(never)]
     pub fn each(&self, owner: usize, call: &mut dyn FnMut(&ExtListener)) {
         let end = self.book.lock().next_seq;
         let mut from = 1u64;
@@ -584,6 +586,8 @@ impl ExtListenerRows {
     /// Call `call` with each row of `owner`, in the order they were declared, the lock held across
     /// the walk and its calls, so no row is retracted or declared while it runs.
     #[cfg(not(feature = "ext-listeners-reentrant"))]
+    // Out of line, as the walk that lets go of the lock between calls is.
+    #[inline(never)]
     pub fn each(&self, owner: usize, call: &mut dyn FnMut(&ExtListener)) {
         let book = self.book.lock();
         let mut from = 1u64;
