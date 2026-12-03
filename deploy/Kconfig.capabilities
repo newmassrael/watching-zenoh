@@ -569,6 +569,7 @@ config WZ_CAP_SEGMENT_SENDER
 config WZ_CAP_TRANSFER_RECEIVER
 	bool "transfer-receiver"
 	default n
+	select WZ_CAP_UNSTABLE_API
 	select WZ_CAP_E2E_RECEIVER
 	help
 	  The receiving side of a transfer: protected segments judged, joined per stream into lent storage and handed back whole, a transfer let go told (zext_transfer_receiver_*, wz-own doors).
