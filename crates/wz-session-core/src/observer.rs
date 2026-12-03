@@ -153,19 +153,6 @@ pub struct ApplicationLayerObserver {
         any(feature = "declare-subscriber", feature = "declare-queryable")
     ))]
     matching_listeners: crate::limits::MaxMatchingListenersHeld,
-    /// The interest-response chains owed to peers' QUERYABLE Interests, in stage
-    /// order, drained through
-    /// [`DeclareReplySink::send_declare_queryable_reply`]. Owned (see
-    /// [`crate::query::QueryableInterestReply`]), so it exists only where the
-    /// heap does, and only where the `Final` that ends a chain can be sent.
-    #[cfg(all(
-        feature = "alloc",
-        feature = "query-queryable",
-        feature = "declare-queryable",
-        any(feature = "liveliness-token", feature = "declare-subscriber"),
-        feature = "interest-answer"
-    ))]
-    pending_queryable_replies: alloc::vec::Vec<crate::query::QueryableInterestReply>,
     /// The observers told, once, that the peer ended its initial declarations
     /// (`declarations-synced-event`). Not fired by [`Self::dispatch_event`]: the session that
     /// drives this observer fires it where it sees the fact turn true, because the flag it turns
@@ -838,68 +825,9 @@ impl ApplicationLayerObserver {
                 any(feature = "declare-subscriber", feature = "declare-queryable")
             ))]
             matching_listeners: crate::limit_binding::Limited::build_default(),
-            #[cfg(all(
-                feature = "alloc",
-                feature = "query-queryable",
-                feature = "declare-queryable",
-                any(feature = "liveliness-token", feature = "declare-subscriber"),
-                feature = "interest-answer"
-            ))]
-            pending_queryable_replies: alloc::vec::Vec::new(),
             #[cfg(feature = "declarations-synced-event")]
             declarations_final: crate::decl_sink::SyncedSinks::new(),
         }
-    }
-
-    /// Stage the reply to a peer's queryables `Interest`, lent where its frame lies, from the
-    /// queryables this session holds. Only a CURRENT interest solicits a dump, only a queryables
-    /// interest (the `Q` bit) is answered here, and a keyexpr naming an undeclared peer mapping
-    /// drops silently, as every sibling registry drops one: answering a partial key is worse than
-    /// not answering. A FINAL (neither bit set) cancels an interest and owes nothing. Its key is
-    /// resolved by [`crate::wireexpr_resolve::resolve_wireexpr_viewed`].
-    #[cfg(all(
-        feature = "query-queryable",
-        feature = "declare-queryable",
-        any(feature = "liveliness-token", feature = "declare-subscriber"),
-        feature = "interest-answer"
-    ))]
-    fn stage_queryable_interest_view<PS: crate::bounded::Storage, OS: crate::bounded::Storage>(
-        queryables: &QueryableRegistry<crate::query_sink::BoxedQuerySink>,
-        staged: &mut alloc::vec::Vec<crate::query::QueryableInterestReply>,
-        interest: &wz_codecs::interest::InterestView<'_>,
-        peer_table: crate::wireexpr_resolve::MappingSpaces<'_, PS, OS>,
-        to: crate::link_restriction::FaceLink,
-    ) {
-        if !interest.c() {
-            return;
-        }
-        let Some(body) = crate::interest_build::interest_body(&interest.header_c_or_f) else {
-            return;
-        };
-        if !body.qu() {
-            return;
-        }
-        let mut composed = crate::wireexpr_resolve::KeyexprBuf::new();
-        let pattern = match &body.keyexpr {
-            Some(w) => match crate::wireexpr_resolve::resolve_wireexpr_viewed(
-                &w.body,
-                peer_table,
-                &mut composed,
-            ) {
-                Ok(Some(p)) => Some(p),
-                // Undeclared, or past what the bounded buffer holds: no held queryable's key
-                // is longer, so neither reaches one.
-                Ok(None) | Err(_) => return,
-            },
-            None => None,
-        };
-        queryables.respond_to_queryable_interest(
-            interest.interest_id,
-            pattern,
-            body.ag(),
-            staged,
-            to,
-        );
     }
 
     /// How many inbound liveliness-token Interests had their reply chain
@@ -996,35 +924,6 @@ impl ApplicationLayerObserver {
             #[cfg(not(all(wz_lent_records, feature = "query-queryable")))]
             let _ = finals;
         });
-        // A peer's QUERYABLE Interest is answered from the queryables this session holds (see
-        // `QueryableRegistry::respond_to_queryable_interest`), staged here and drained with the
-        // other interest-response chains, so no sink runs under the observer lock.
-        #[cfg(all(
-            feature = "query-queryable",
-            feature = "declare-queryable",
-            any(feature = "liveliness-token", feature = "declare-subscriber"),
-            feature = "interest-answer"
-        ))]
-        if let IterationEvent::InPlace(record) = event {
-            if let Some(interest) = record.interest() {
-                let to = self.peers.queries.face_link();
-                let staged = &mut self.pending_queryable_replies;
-                let spaces = self
-                    .peers
-                    .subscribers
-                    .mapping_spaces()
-                    .from_sender(record.sender());
-                self.app.read(|app| {
-                    Self::stage_queryable_interest_view(
-                        &app.tables.queryables,
-                        staged,
-                        interest,
-                        spaces,
-                        to,
-                    )
-                });
-            }
-        }
     }
 
     /// R311y521 — the LINK-LOSS hook: flush every remote liveliness token,
@@ -1284,30 +1183,6 @@ impl ApplicationLayerObserver {
     fn drain_declare_replies<S: DeclareReplySink>(&mut self, sink: &S) {
         let peers = &mut self.peers;
         self.app.with(|app| app.drain_declare_replies(peers, sink));
-        // The QUERYABLE interest-response chains, in stage order: each chain's
-        // `Declared` items precede its `Final`.
-        #[cfg(all(
-            feature = "alloc",
-            feature = "query-queryable",
-            feature = "declare-queryable",
-            any(feature = "liveliness-token", feature = "declare-subscriber"),
-            feature = "interest-answer"
-        ))]
-        for item in core::mem::take(&mut self.pending_queryable_replies) {
-            match item {
-                crate::query::QueryableInterestReply::Declared {
-                    interest_id,
-                    queryable_id,
-                    keyexpr,
-                    complete,
-                } => {
-                    sink.send_declare_queryable_reply(queryable_id, &keyexpr, complete, interest_id)
-                }
-                crate::query::QueryableInterestReply::Final { interest_id } => {
-                    sink.send_declare_final_reply(interest_id)
-                }
-            }
-        }
     }
 
     /// R311lq — drain the terminated-get staging (inbound DeclFinal +
@@ -1526,6 +1401,12 @@ mod tests {
     // prior per-item `cfg(any(...))` unions hand-copied across every
     // shared import.
 
+    // Every fixture below feeds a Frame to the observer, which reads its
+    // records only through a receive that lends them (a link's walk or a
+    // group's), so each carries that condition beside the union of its
+    // consumers' features: a build with no receive dispatches no Frame and
+    // compiles none of the tests that would call them.
+    //
     // `make_outcome` wraps a message batch in a FramePayload outcome; it
     // is used by every consumer dispatch test (push / decl-subscriber /
     // cross-talk / query). Its gate is the union of those consumers'

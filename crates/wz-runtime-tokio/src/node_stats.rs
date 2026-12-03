@@ -498,7 +498,7 @@ mod tests {
         let peer = MulticastPeerId::from_wire(&[0xaa]);
         face.peer_arrived(&MulticastPeerArrived {
             peer,
-            whatami: Some(WhatAmI::Peer),
+            whatami: WhatAmI::Peer,
             locator: std::net::SocketAddr::from(([10, 0, 0, 2], 7446)),
         });
 

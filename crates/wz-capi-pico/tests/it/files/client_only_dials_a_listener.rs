@@ -596,7 +596,10 @@ mod asking {
             while !(matches(&best) && heard.lock().unwrap().told == [true]) {
                 assert!(
                     Instant::now() < deadline,
-                    "the querier never matched the listener's queryable"
+                    "the querier never matched the listener's queryable: its status reads {}, \
+                     its listener was told {:?}",
+                    matches(&best),
+                    heard.lock().unwrap().told
                 );
                 step_for(&session, Duration::from_millis(20));
             }

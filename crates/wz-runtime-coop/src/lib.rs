@@ -320,6 +320,10 @@ pub mod gates;
     not(feature = "session-slot")
 ))]
 pub mod owned_session;
+// The gates a program reads its held sessions through, in a table the runtime owns. Documented
+// in its own `//!`.
+#[cfg(all(feature = "held-sessions", not(feature = "session-slot")))]
+pub mod held_gates;
 
 // The multicast group session's seam to the network stack, the twin of
 // `session_drive::SessionDatagramLink`. The trait carries no dependency and no

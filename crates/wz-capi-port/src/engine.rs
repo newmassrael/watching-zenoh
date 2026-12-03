@@ -929,14 +929,14 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
     /// ([`crate::column`]). The column stands until the row is retracted.
     ///
     /// The engine is the place's one owner from here ([`crate::column::ColumnLife`]): it holds
-    /// `life` for each of its own reaches of the place (the row, each row tied to it by
-    /// [`Self::tie_to_column`], each get and each job the column owns, by owner, as
-    /// [`ReplyCallback::owner`] and [`crate::Tick::owner`] name it), each hold let go of where the
-    /// engine lets that reach go, and the last runs the let-go once, with no lock of the engine
-    /// held: at once, or once no delivery of the engine in flight can reach the place where the
-    /// engine keeps that list ([`Self::defer_let_go`]). A refusal takes no hold: the place stays its
-    /// caller's. The provided answer holds none: an engine without columns refuses it with
-    /// [`Refusal::NotBuilt`].
+    /// `life` for each of its own reaches of the place (the row, each side row that carries the
+    /// column where its form walks side rows at dispatch (`SubscriberSink::Column`), each get and
+    /// each job the column owns, by owner, as [`ReplyCallback::owner`] and [`crate::Tick::owner`]
+    /// name it), each hold let go of where the engine lets that reach go, and the last runs the
+    /// let-go once, with no lock of the engine held: at once, or once no delivery of the engine in
+    /// flight can reach the place where the engine keeps that list ([`Self::defer_let_go`]). A
+    /// refusal takes no hold: the place stays its caller's. The provided answer holds none: an
+    /// engine without columns refuses it with [`Refusal::NotBuilt`].
     ///
     /// # Safety
     /// `life` lies in the place the column names, stands, unmoved, until its let-go has run, and is
@@ -948,16 +948,6 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
         life: core::ptr::NonNull<crate::column::ColumnLife>,
     ) -> Result<(), Refusal> {
         let _ = (row, column, life);
-        Err(Refusal::NotBuilt)
-    }
-
-    /// Tie the side subscription `row` (a subscriber's or a liveliness subscriber's) to the column
-    /// of `column_row`: the column's place is let go of only after `row` is retracted too and no
-    /// call of its callback can still run, so a callback that reaches the place stands while it
-    /// does. Refused for a row that stands no more, for a column row with no column, and by an
-    /// engine without columns, the provided answer.
-    fn tie_to_column(&self, row: EntityRow, column_row: EntityRow) -> Result<(), Refusal> {
-        let _ = (row, column_row);
         Err(Refusal::NotBuilt)
     }
 
@@ -1045,7 +1035,7 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
 /// The words an engine that keeps its entities' records apart from a table of rows (in lists or
 /// maps of records, which move) keeps for one entity's key loan, beside the entity's id, in a
 /// place of their own that does not move while the record stands: the words first, so their
-/// address is the place's, and the id after them, read back from the words' address
+/// address is the place's, and the record's owner after them, read back from the words' address
 /// ([`Self::owner_of`]), so the record is found by its id as the engine finds it for every other
 /// question, with no walk of the records by their words.
 #[repr(C)]
@@ -1140,6 +1130,13 @@ impl FilterWords {
 pub trait EngineHolder: Clone + Send + Sync + 'static + Deref<Target: SessionEngine> {
     /// What reaches the engine without keeping it standing.
     type Handle: Clone + Send + Sync;
+
+    /// Whether the engine takes a column walk's outs as the walk stages them, each in a round of
+    /// its deliveries ([`crate::column::Handed::Entry`], [`crate::column::Handed::Out`]);
+    /// otherwise it takes none, and hands the column what the walk kept once the walk is over
+    /// ([`crate::column::Handed::Kept`]). A host of a column leaves out what its engine's form
+    /// never reaches.
+    const COLUMN_ROUNDS: bool = false;
 
     /// A reach of the engine `this` holds.
     fn downgrade(this: &Self) -> Self::Handle;

@@ -194,7 +194,7 @@ fn a_growing_table_finds_its_blocks_rows_by_the_count_it_keeps() {
         (Some(EXT_LISTENER_ROWS), Some(EXT_LISTENER_ROWS + 1)),
         "each in a block of its own past the table's rows"
     );
-    assert_eq!(rows.book.lock().blocks.len(), 2, "two blocks of one row");
+    assert_eq!(rows.book.lock().added, 2, "two blocks of one row");
     let mut seen = Vec::new();
     rows.each(owner, &mut |listener| seen.push(listener.context()));
     let context = |counts: &'static Counts| core::ptr::from_ref(counts).cast_mut().cast::<c_void>();
@@ -443,6 +443,43 @@ fn without_the_count_a_retraction_frees_its_row_at_once() {
     let mut calls = 0usize;
     rows.each(6, &mut |_| calls = calls.saturating_add(1));
     assert_eq!(calls, 1, "the retracted row is called no more");
+}
+
+/// A growing table dropped with rows in its blocks lets each one's callback go once: the blocks
+/// go one by one along their chain, the last added first.
+///
+/// # Control
+///
+/// A chain whose blocks before the last are taken out of the drop (`Block`'s drop forgetting
+/// what `older` held) counts no drop for their rows.
+#[test]
+fn a_growing_tables_drop_lets_the_rows_of_every_block_go() {
+    let rows = table(true);
+    rows.book.lock().block = 1;
+    for owner in 0..EXT_LISTENER_ROWS {
+        let (listener, _) = counted();
+        assert!(rows.insert(owner, listener, 1).is_ok());
+    }
+    let owner = EXT_LISTENER_ROWS;
+    let held: Vec<&'static Counts> = (0..3)
+        .map(|_| {
+            let (listener, counts) = counted();
+            assert!(
+                rows.insert(owner, listener, 3).is_ok(),
+                "a row of a new block"
+            );
+            counts
+        })
+        .collect();
+    assert_eq!(
+        rows.book.lock().added,
+        3,
+        "CONTROL: three blocks of one row"
+    );
+    drop(rows);
+    for counts in held {
+        assert_eq!(counts.drops.load(Ordering::SeqCst), 1);
+    }
 }
 
 /// A table dropped with rows in it lets each row's callback go once.

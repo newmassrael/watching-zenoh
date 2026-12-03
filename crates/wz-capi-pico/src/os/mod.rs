@@ -47,7 +47,8 @@ pub(crate) fn sleep(unit: Unit, time: usize) {
 }
 
 /// `count` of `unit` in microseconds; a count past the `u64` microseconds, some half a million
-/// years, is read as the longest sleep there is.
+/// years, is read as the longest sleep there is. Only a 64-bit `usize` holds such a count: on a
+/// 32-bit target every count's microseconds fit.
 #[cfg(any(
     all(any(feature = "engine-tokio", feature = "os-host"), any(unix, windows)),
     test
@@ -148,7 +149,11 @@ mod tests {
         assert_eq!(micros_of(Unit::Micro, 7), 7);
         assert_eq!(micros_of(Unit::Milli, 7), 7_000);
         assert_eq!(micros_of(Unit::Second, 7), 7_000_000);
-        assert_eq!(micros_of(Unit::Second, usize::MAX), u64::MAX);
+        let widest = micros_of(Unit::Second, usize::MAX);
+        #[cfg(target_pointer_width = "64")]
+        assert_eq!(widest, u64::MAX);
+        #[cfg(target_pointer_width = "32")]
+        assert_eq!(widest, 4_294_967_295_000_000);
     }
 
     /// The single-threaded arm stated (`single-thread`) builds the host's locks in their form of

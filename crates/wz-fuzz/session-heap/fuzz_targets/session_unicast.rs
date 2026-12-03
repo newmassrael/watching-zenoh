@@ -156,8 +156,7 @@ fuzz_target!(|data: &[u8]| {
     let Ok(opened) = owned_link(whole) else {
         return;
     };
-    let Ok((actions, link)) =
-        owned_actions::<Clock, Feed, Shared, _>(opened, params(), clock.clone())
+    let Ok((key, link)) = owned_actions::<Clock, Feed, Shared, _>(opened, params(), clock.clone())
     else {
         return;
     };
@@ -169,35 +168,34 @@ fuzz_target!(|data: &[u8]| {
     let Ok(entropy) = wz_runtime_coop::session_runtime::SessionEntropy::try_new(Counting(0)) else {
         return;
     };
-    let Some(mut pump) = OwnedPump::try_new(
-        runtime.with_driver(),
-        link,
-        actions.clone(),
-        entropy,
-        clock,
-        config,
-    ) else {
+    let Some(mut pump) = OwnedPump::try_new(runtime.with_driver(), link, entropy, clock, config)
+    else {
         return;
     };
     let mut observer = ApplicationLayerObserver::new();
     let _ = observer.subscribe("**", |_| {});
     let _ = observer.with_app(|app_half| app_half.queryables.register("**", |_, _| {}));
+    // The program reads the session through its key, while the pump keeps the actions.
+    let held = runtime.held(key);
     let mut on_event = |event: IterationEvent<'_, '_>| {
         let _ = write!(Discard, "{event:?}");
-        observer.set_unanswerable_final(actions.params.policy.query_unanswerable_final());
-        observer.dispatch(event, &*actions);
+        held.with(|actions| {
+            observer.set_unanswerable_final(actions.params.policy.query_unanswerable_final());
+            observer.dispatch(event, actions);
+        });
     };
+    let established = || held.with(|actions| actions.is_established()) == Some(true);
 
     for reply in handshake_replies() {
         pump.link().push(reply);
     }
     for _ in 0..HANDSHAKE_STEPS {
-        if actions.is_established() || pump.step(&mut on_event).is_some() {
+        if established() || pump.step(&mut on_event).is_some() {
             break;
         }
     }
     assert!(
-        actions.is_established(),
+        established(),
         "the far end's handshake opens the session: the harness is wrong when it does not"
     );
 
