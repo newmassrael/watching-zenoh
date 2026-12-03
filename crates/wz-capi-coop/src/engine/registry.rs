@@ -3790,6 +3790,8 @@ mod tests {
             .add(
                 &mut *held.state.app,
                 wz_capi_port::DeclPlane::Subscribers,
+                wz_capi_port::DeclWatchKey::default(),
+                &held.state.keys,
                 sink,
             )
             .map_err(|(refused, _)| refused)

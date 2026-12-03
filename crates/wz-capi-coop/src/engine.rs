@@ -2480,11 +2480,11 @@ pub(crate) struct Takes {
     ))]
     pub(crate) kept_waits: core::sync::atomic::AtomicUsize,
     /// The faces' send places an operation's hold tried (`direct`, `CoopEngine::hold_faces`).
-    #[cfg(wz_face_places)]
+    #[cfg(all(feature = "std", wz_face_places))]
     pub(crate) place_keeps: core::sync::atomic::AtomicUsize,
     /// The walks of the faces an operation's hold made again, a face having come up between its
     /// walk and its take of the session's lock (`direct`, `CoopEngine::hold_faces`).
-    #[cfg(wz_face_places)]
+    #[cfg(all(feature = "std", wz_face_places))]
     pub(crate) faces_walked_again: core::sync::atomic::AtomicUsize,
     /// What a test runs once, on the operation's thread, after an operation's hold walked the
     /// faces and before it takes the session's lock: where a face that comes up falls between the
