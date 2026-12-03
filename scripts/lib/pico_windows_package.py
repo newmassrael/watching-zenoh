@@ -4421,15 +4421,19 @@ def selftest() -> int:
                release_findings(good, commit, "v0.2.0")[0]
                == ["the tag `v0.2.0` does not name version 0.1.0 (v0.1.0 or v0.1.0-<suffix>)"])
         expect("a tag that runs on past the version is a finding", len(release_findings(good, commit, "v0.1.00")[0]) == 1)
-        findings, _ = release_findings(release_dir(every[:-1] + [(every[-1][0], every[-1][1], {"major": None})]),
+        last_arch, last_form, last = every[-1]
+        # Beside every arm's good package, under a name of its own: a package refused on its manifest
+        # is no package of its arm, so taking an arm's only package would add that arm's absence.
+        no_major = package_name("0.1.0", last["profile"], last_arch, commit) + "-no-major"
+        findings, _ = release_findings(release_dir(every + [(last_arch, last_form,
+                                                             {**last, "major": None, "name": no_major})]),
                                        commit, "v0.1.0")
         expect(f"a package of the one library whose manifest states no ABI major is a finding ({findings})",
-               len(findings) == 1 and "states no ABI major" in findings[0])
+               findings == [f"{no_major}.zip: the manifest states no ABI major its library is named with (None)"])
         other = "f" * 40
         findings, _ = release_findings(good, other, "v0.1.0")
         expect("packages of another commit are each a finding",
                sum(f.endswith(f"the release is of {other}") for f in findings) == len(every))
-        last_arch, last_form, last = every[-1]
         findings, _ = release_findings(release_dir(every[:-1]), commit, "v0.1.0")
         expect("an arm, width and form with no package is named",
                findings == [f"no package of {last['profile']} {last_arch} {last_form}"])
