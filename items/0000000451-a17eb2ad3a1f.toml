@@ -6,3 +6,9 @@ commit = "8d7412dbca316a8311adcac1684545c63e4f960c"
 base = "1de91d02ea6e8b9ef44f0150c50e3209b179059c"
 machine = "mf977c53d872e"
 at = 1796300304
+
+[return]
+reason = "conflict"
+detail = "crates/wz-capi-coop/Cargo.toml crates/wz-capi-coop/src/engine.rs crates/wz-capi-coop/src/engine/direct.rs crates/wz-capi-coop/src/engine/group.rs crates/wz-capi-coop/src/engine/registry/placed.rs crates/wz-capi-coop/src/engine/replay.rs crates/wz-capi-coop/src/engine/transport.rs crates/wz-capi-coop/src/tests/group.rs crates/wz-capi-pico/src/endpoint.rs crates/wz-capi-pico/tests/it/files/app_transport_doors.rs crates/wz-conformance-build/statement_vectors.json crates/wz-runtime-coop/src/cs.rs crates/wz-runtime-coop/src/faces.rs crates/wz-runtime-coop/src/ip_link.rs crates/wz-runtime-coop/src/stream_link.rs crates/wz-runtime-coop/src/sync.rs crates/wz-runtime-coop/src/udp_link.rs examples/pinned-library/Cargo.lock examples/pinned-library/Cargo.toml scripts/lib/feature_public_surface_census.py"
+report = "m6a944ec3ba29:0000000451-a17eb2ad3a1f/attempt-1.log"
+at = 1796300820
