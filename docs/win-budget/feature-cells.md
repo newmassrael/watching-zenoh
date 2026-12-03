@@ -139,6 +139,26 @@ then Windows x64 by the same ratio as today.
   with the names' pointers, C), `write_layer` 922, the doors 1,012, `z_open` +1,847.
   12,000 needs C and about 5 KB of the engine's reads of a selectable policy.
 
+#### 3.2.1 The names (CP1)
+
+- **Read before.** 23,552 on Linux at `0fce5e4029` (text 16,800, `.rodata` 1,592,
+  `.data.rel.ro` 5,160). Of `.data.rel.ro`, the profiles' statements are 2,240 (two profiles of 35
+  statements, each two `&str` of 16 bytes) and `POLICIES` is 1,960 (35 rows of 56 bytes, an id and
+  a slice of value names each); the policy and value names themselves are in `.rodata` once.
+- **Step 1, a profile is a set.** A profile's statements are the set the resolution reads
+  (`PolicySet`, a byte a policy), evaluated when the build is compiled from the same declaration
+  (`PolicySet::declared`); a constant assertion compares the set's count with the profile's
+  statements, so a statement whose policy or value the build does not have refuses the build.
+  The statements a reader lists are the set's, by the ids of `POLICIES`.
+- **Step 2, the names by offset.** The ids of the policies and their values as one string and a
+  table of offsets, with the one lookup from a name to its row and from a row to its name kept
+  where `POLICIES` is.
+- **Expected.** Step 1 about -2.2 KB, step 2 about -1.9 KB on Linux (more on x64, where each
+  `&str` is 16 bytes too, and less on x86).
+- **Confirmation.** `wz_config.py --check` and `sce_feature_model.py --check` green with the
+  generator's change; a reader of a profile gets the same statements in the order of `POLICIES`;
+  a document naming a profile resolves to the same policy as before.
+
 ### 3.3 config-document (Linux 29,724 over config-policy; budget 22,000 / 20,000)
 
 - **Cause.** Beyond config-policy: `DocumentRows::read` 6,019 and `read_limits` 2,928
