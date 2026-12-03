@@ -1,0 +1,25 @@
+impact = ["watching-zenoh/what-it-does", "watching-zenoh/local-ci-gates"]
+decision = '''
+A pico session's outbound key gate is its policy's (`outbound-key-canon`, off by default, as zenoh-pico declares and sends a key as the program holds it). The gate is a value of the session (`OutboundKeyGate` in `SessionInitParams`), not of the build: the zenoh and zenoh-c ABIs state `Canon`, the pico ABI takes it from the policy on both engines, and the session core's per-face gate and every pico door read the session's value only, so a door and the session never disagree about a key.
+
+The extension's replay doors live outside the core and learn the gate from the session facts. A frozen ABI may only grow a sized struct at its end, so `zext_session_facts_t` appends `outbound_key_canon`, the core writes the facts as far as the caller's `struct_size` holds them, and an older caller reads no gate, which is off. The pico ABI moves to revision 11 and the interface minor to 5; every baseline records the change as an addition.
+'''
+changes = '''
+- wz-session-core: OutboundKeyGate in SessionInitParams; faces read it.
+- wz-capi-pico, wz-capi-core, wz-capi-coop: the pico gate is the policy's.
+- zext_spi.h: session facts append outbound_key_canon; minor 5.
+- wz-capi-pico-ext: replay doors judge a key by the session's gate.
+- docs/abi/capi-pico: 30 baselines at revision 11.
+- nondefault-tests-gate: legs with and without the gate.
+'''
+verification = '''
+- capi_abi_baseline_gate --check: PASS revision 11, 30 baselines.
+- session-core gate tests with and without outbound-key-canon.
+- pico tokio and coop lib and it tests; facts short-struct test.
+- clippy of 15 crates; integration tests and two fuzz targets check.
+- Pre-push gates: wz_config, legs, citation, ledger, prose: PASS.
+'''
+carry = '''
+- Behaviour policies left: ext-body-rules, the tokio remainder, the MCU 0 B check and the release doors ratchet.
+- zext final form (R0) on zext-w3-1203: layer, ledger and prose gate reds in repair, then one ABI re-baseline.
+'''
