@@ -27,13 +27,17 @@ use std::time::{Duration, Instant};
 
 use wz_app_frame::e2e_frame::{build, Values};
 use wz_app_frame::e2e_profile::Profile;
+use wz_capi_pico::closures::{
+    zext_closure_replay_sample, zext_closure_replay_sample_move,
+    zext_owned_closure_replay_sample_t, zext_replay_sample_t as SampleEvent,
+};
 use wz_capi_pico::e2e_receiver::{
     zext_e2e_receiver_move, zext_e2e_receiver_new, zext_owned_e2e_receiver_t, ZEXT_E2E_FIRST,
     ZEXT_E2E_OK,
 };
 use wz_capi_pico::replay_publisher::*;
 use wz_capi_pico::replay_subscriber::*;
-use wz_capi_pico::result::{Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_INVALID};
+use wz_capi_pico::result::{Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE};
 use wz_capi_pico::{
     z_close, z_config_default, z_config_loan_mut, z_config_move, z_declare_publisher, z_open,
     z_owned_config_t, z_owned_publisher_t, z_owned_session_t, z_publisher_loan, z_publisher_move,
@@ -97,17 +101,17 @@ struct Got {
 
 type Seen = Arc<Mutex<Vec<Got>>>;
 
-unsafe extern "C" fn on_sample(context: *mut c_void, sample: *const zext_replay_sample_t) {
+unsafe extern "C" fn on_sample(sample: *const SampleEvent, context: *mut c_void) {
     let seen = &*context.cast_const().cast::<Seen>();
-    let sample = &*sample;
+    let sample = &*sample.cast::<zext_replay_sample_t>();
     // The library states the bytes it filled, which a program built later reads fields under.
     assert_eq!(
         sample.struct_size,
         std::mem::size_of::<zext_replay_sample_t>()
     );
     seen.lock().unwrap().push(Got {
-        from_replay: sample.from_replay == 1,
-        judged: sample.judged == 1,
+        from_replay: sample.from_replay,
+        judged: sample.judged,
         counter: sample.verdict.counter,
         status: sample.verdict.status,
         zid_len: sample.zid_len,
@@ -139,10 +143,11 @@ unsafe fn close(session: &mut z_owned_session_t) {
 }
 
 /// Whether `session` holds the keys a door names to the outbound key gate, as its facts say.
+#[cfg(feature = "config-policy")]
 unsafe fn key_gate_of(session: &z_owned_session_t) -> bool {
     use wz_capi_pico::ext_interface::{zext_interface_session_facts, zext_session_facts_t};
     let mut facts: zext_session_facts_t = std::mem::zeroed();
-    facts.struct_size = std::mem::size_of::<zext_session_facts_t>() as u32;
+    facts.struct_size = std::mem::size_of::<zext_session_facts_t>();
     assert_eq!(
         zext_interface_session_facts(z_session_loan(session), &mut facts),
         Z_OK
@@ -188,7 +193,8 @@ impl Peer {
             depth: DEPTH,
             instances: 1,
         };
-        let size = zext_replay_publisher_storage_size(&shape);
+        let mut size = 0usize;
+        assert_eq!(zext_replay_publisher_storage_size(&shape, &mut size), Z_OK);
         assert!(size > 0);
         let mut storage = vec![0u8; size];
         let mut cache: zext_owned_replay_publisher_t = std::mem::zeroed();
@@ -307,6 +313,15 @@ impl Listener {
         let seen: Seen = Arc::new(Mutex::new(Vec::new()));
         let context = Box::into_raw(Box::new(seen.clone())).cast::<c_void>();
         let ke = view(KEY);
+        let mut callback = zext_owned_closure_replay_sample_t {
+            context: std::ptr::null_mut(),
+            call: None,
+            drop: None,
+        };
+        assert_eq!(
+            zext_closure_replay_sample(&mut callback, Some(on_sample), Some(on_drop), context),
+            Z_OK
+        );
         let mut subscriber: zext_owned_replay_subscriber_t = std::mem::zeroed();
         assert_eq!(
             zext_replay_subscriber_new(
@@ -315,10 +330,8 @@ impl Listener {
                 z_view_keyexpr_loan(&ke),
                 SUFFIX.as_ptr(),
                 zext_e2e_receiver_move(&mut receiver),
+                zext_closure_replay_sample_move(&mut callback),
                 &options,
-                Some(on_sample),
-                Some(on_drop),
-                context,
             ),
             Z_OK
         );
@@ -333,13 +346,13 @@ impl Listener {
     }
 
     unsafe fn phase(&self) -> u8 {
-        zext_replay_subscriber_phase(zext_replay_subscriber_loan(&self.subscriber))
+        zext_replay_subscriber_get_phase(zext_replay_subscriber_loan(&self.subscriber))
     }
 
     unsafe fn counts(&self) -> zext_replay_subscriber_counts_t {
         let mut counts = zext_replay_subscriber_counts_t::default();
         assert_eq!(
-            zext_replay_subscriber_counts(
+            zext_replay_subscriber_get_counts(
                 zext_replay_subscriber_loan(&self.subscriber),
                 &mut counts
             ),
@@ -470,7 +483,7 @@ fn a_late_subscriber_is_answered_each_publishers_ring_and_then_its_live_frames()
 
         let mut served = zext_replay_publisher_counts_t::default();
         assert_eq!(
-            zext_replay_publisher_counts(zext_replay_publisher_loan(&first.cache), &mut served),
+            zext_replay_publisher_get_counts(zext_replay_publisher_loan(&first.cache), &mut served),
             Z_OK
         );
         assert_eq!(served.recorded, 4, "three recorded, one put");
@@ -529,7 +542,7 @@ fn an_empty_cache_answers_the_final_alone_and_the_round_goes_live() {
         });
         assert!(listener.seen.lock().unwrap().is_empty());
         assert_eq!(
-            zext_replay_publisher_phase(zext_replay_publisher_loan(&only.cache)),
+            zext_replay_publisher_get_phase(zext_replay_publisher_loan(&only.cache)),
             ZEXT_REPLAY_SERVING_IDLE,
             "the answer is over and nothing was held"
         );
@@ -574,11 +587,7 @@ fn the_publisher_doors_refuse_by_name() {
                 std::ptr::null(),
                 std::ptr::null_mut(),
             ),
-            if key_gate_of(&peer.session) {
-                Z_ERR_INVALID
-            } else {
-                Z_EINVAL
-            },
+            Z_EINVAL,
             "an empty chunk is no key expression: the session's gate refuses it, or else the view"
         );
         peer.serve();
@@ -600,7 +609,9 @@ fn the_publisher_doors_refuse_by_name() {
             depth: 2,
             instances: 1,
         };
-        let mut short = vec![0u8; zext_replay_publisher_storage_size(&shape) - 1];
+        let mut size = 0usize;
+        assert_eq!(zext_replay_publisher_storage_size(&shape, &mut size), Z_OK);
+        let mut short = vec![0u8; size - 1];
         let mut refused: zext_owned_replay_publisher_t = std::mem::zeroed();
         assert_eq!(
             zext_replay_publisher_new(
@@ -642,13 +653,13 @@ fn the_core_reports_a_session_s_facts_through_the_extension_interface() {
     unsafe {
         let mut session = open(Z_CONFIG_LISTEN_KEY, &endpoint);
         let mut facts: zext_session_facts_t = std::mem::zeroed();
-        facts.struct_size = size as u32;
+        facts.struct_size = size;
         assert_eq!(
             zext_interface_session_facts(z_session_loan(&session), &mut facts),
             Z_OK
         );
-        assert_eq!(facts.struct_size as usize, size);
-        assert_eq!(facts.closed, 0);
+        assert_eq!(facts.struct_size, size);
+        assert!(!facts.closed);
         let shape = match policy.replay_reply_shape() {
             ReplayReplyShape::FramePerSample => ZEXT_REPLAY_SHAPE_FRAME_PER_SAMPLE,
             ReplayReplyShape::Segmented => ZEXT_REPLAY_SHAPE_SEGMENTED,
@@ -656,14 +667,14 @@ fn the_core_reports_a_session_s_facts_through_the_extension_interface() {
         assert_eq!(facts.replay_reply_shape, shape);
         assert_eq!(
             facts.replay_serve_holds_sends,
-            u8::from(policy.replay_serve_holds_sends())
+            policy.replay_serve_holds_sends()
         );
         let live = match policy.replay_live_before_answer() {
             ReplayLiveBeforeAnswer::Deliver => ZEXT_REPLAY_LIVE_DELIVER,
             ReplayLiveBeforeAnswer::HoldBack => ZEXT_REPLAY_LIVE_HOLD_BACK,
         };
         assert_eq!(facts.replay_live_before_answer, live);
-        assert_eq!(facts.targeted_query, u8::from(policy.targeted_query()));
+        assert_eq!(facts.targeted_query, policy.targeted_query());
         assert_eq!(
             facts.querier_max_pending_queries,
             wz_session_core::caps::QUERIER_MAX_PENDING_QUERIES
@@ -677,18 +688,18 @@ fn the_core_reports_a_session_s_facts_through_the_extension_interface() {
             cfg!(feature = "outbound-key-canon") && policy.outbound_key_canon()
         );
 
-        // A caller compiled with the struct of minor version 4, which ends at `replay_depth_max`:
+        // A caller compiled with the struct of minor version 5, which ends at `replay_depth_max`:
         // answered up to there, and the bytes past it, its own, are left as they were.
-        let minor_four = std::mem::offset_of!(zext_session_facts_t, outbound_key_canon);
+        let minor_five = std::mem::offset_of!(zext_session_facts_t, outbound_key_canon);
         let mut short: zext_session_facts_t = std::mem::zeroed();
-        short.struct_size = minor_four as u32;
+        short.struct_size = minor_five;
         short.outbound_key_canon = true;
         short.reserved_tail = [0xA5; 7];
         assert_eq!(
             zext_interface_session_facts(z_session_loan(&session), &mut short),
             Z_OK
         );
-        assert_eq!(short.struct_size as usize, minor_four);
+        assert_eq!(short.struct_size, minor_five);
         assert_eq!(short.replay_depth_max, facts.replay_depth_max);
         assert!(
             short.outbound_key_canon,
@@ -701,7 +712,7 @@ fn the_core_reports_a_session_s_facts_through_the_extension_interface() {
             zext_interface_session_facts(z_session_loan(&session), &mut facts),
             Z_OK
         );
-        assert_eq!(facts.closed, 1, "a closed session is answered too");
+        assert!(facts.closed, "a closed session is answered too");
         z_session_drop(z_session_move(&mut session));
     }
 }
@@ -720,7 +731,7 @@ unsafe fn open_under_key_policy(endpoint: &CStr, value: &CStr) -> Option<z_owned
         ),
         Z_OK
     );
-    if wz_capi_pico::config_policy::zext_config_policy(
+    if wz_capi_pico::config_policy::zext_config_set_policy(
         z_config_loan_mut(&mut cfg),
         c"outbound-key-canon".as_ptr(),
         value.as_ptr(),
@@ -739,7 +750,7 @@ unsafe fn open_under_key_policy(endpoint: &CStr, value: &CStr) -> Option<z_owned
 
 /// The publisher's door judges the key it serves on by its session's outbound key gate, which the
 /// session's facts state: under `outbound-key-canon = on` a key a zenoh-pico peer's canonizer
-/// aborts on is refused with `Z_ERR_INVALID` before anything is declared, and under `off`, as
+/// aborts on is refused with `Z_EINVAL` before anything is declared, and under `off`, as
 /// zenoh-pico, it is served, the session sending the key as it is held. The CONTROL is the key's
 /// own judgement, which refuses it. Turned red by a door, or a session, that judges the key by the
 /// build and not by the session's policy.
@@ -768,7 +779,7 @@ fn the_publisher_door_judges_its_key_by_its_sessions_gate() {
             assert_eq!(key_gate_of(&peer.session), gated, "{value:?}: the facts");
             assert_eq!(
                 peer.serve_on(aborting),
-                if gated { Z_ERR_INVALID } else { Z_OK },
+                if gated { Z_EINVAL } else { Z_OK },
                 "{value:?}"
             );
             peer.finish();

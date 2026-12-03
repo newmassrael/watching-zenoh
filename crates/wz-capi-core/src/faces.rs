@@ -10338,7 +10338,7 @@ mod matching_aggregate_tests {
     }
 
     /// Through the engine port a write filter's entry keeps the set its entity is limited to (a
-    /// publisher's, `zext_declare_publisher_on_links` of the pico ABI), and a bare write of that
+    /// publisher's, `zext_declare_publisher`'s links in the pico ABI), and a bare write of that
     /// entity is not plain, as the plain lane writes every face: the general publish that follows
     /// sends it on the set (`publish_through_filter`). No set is never refused and limits nothing;
     /// a filter gone keeps nothing and is refused. The CONTROL is the filter limited to no set,

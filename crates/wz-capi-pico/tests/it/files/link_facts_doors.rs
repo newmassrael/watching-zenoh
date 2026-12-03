@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 //
-//! What a session says of each of its links through the C doors (`zext_link_facts`,
-//! `zext_session_links`), over loopback TCP on the build's engine: a peer that listens and a
+//! What a session says of each of its links through the C doors (`zext_link_get_facts`,
+//! `zext_session_get_links`), over loopback TCP on the build's engine: a peer that listens and a
 //! client that dials it. Each end reads which side opened their link, both read it synced once
 //! each told the other what it held, neither reads a frame lost, and the counts follow the link
 //! down when the client closes.
@@ -17,7 +17,7 @@ use wz_capi_pico::connectivity::{
     z_closure_link, z_closure_link_move, z_info_links, z_loaned_link_t, z_owned_closure_link_t,
 };
 use wz_capi_pico::link_facts::{
-    zext_link_facts, zext_link_facts_t, zext_session_links, zext_session_links_t,
+    zext_link_facts_t, zext_link_get_facts, zext_session_get_links, zext_session_links_t,
     ZEXT_LINK_ROLE_ACCEPTED, ZEXT_LINK_ROLE_DIALLED,
 };
 use wz_capi_pico::result::{ZResult, Z_ERR_SESSION_CLOSED};
@@ -52,6 +52,7 @@ unsafe fn drop_session(mut session: z_owned_session_t) {
 fn counts(session: &z_owned_session_t) -> (ZResult, zext_session_links_t) {
     let mut out = zext_session_links_t {
         struct_size: std::mem::size_of::<zext_session_links_t>(),
+        reserved_size: [0; 8 - std::mem::size_of::<usize>()],
         dialled: 0,
         accepted: 0,
         dialled_synced: 0,
@@ -59,7 +60,7 @@ fn counts(session: &z_owned_session_t) -> (ZResult, zext_session_links_t) {
         lost_frames: u64::MAX,
     };
     // SAFETY: a session of this test's and a local struct.
-    let code = unsafe { zext_session_links(z_session_loan(session), &mut out) };
+    let code = unsafe { zext_session_get_links(z_session_loan(session), &mut out) };
     (code, out)
 }
 
@@ -81,12 +82,13 @@ unsafe extern "C" fn read_link(link: *mut z_loaned_link_t, context: *mut c_void)
     let read = &*context.cast::<Read>();
     let mut out = zext_link_facts_t {
         struct_size: std::mem::size_of::<zext_link_facts_t>(),
+        reserved_size: [0; 8 - std::mem::size_of::<usize>()],
         role: 0xff,
-        declarations_synced: 0xff,
+        declarations_synced: false,
         reserved: [0; 6],
         lost_frames: 0xA5A5,
     };
-    let code = zext_link_facts(z_session_loan(read.session), link, &mut out);
+    let code = zext_link_get_facts(z_session_loan(read.session), link, &mut out);
     read.facts.lock().unwrap().push((code, out));
 }
 
@@ -165,12 +167,12 @@ fn each_end_reads_which_side_opened_their_link_and_counts_it() {
     assert_eq!(accepted.len(), 1);
     assert_eq!(accepted[0].0, Z_OK);
     assert_eq!(accepted[0].1.role, ZEXT_LINK_ROLE_ACCEPTED);
-    assert_eq!(accepted[0].1.declarations_synced, 1);
+    assert!(accepted[0].1.declarations_synced);
     let dialled = links_of(&client);
     assert_eq!(dialled.len(), 1);
     assert_eq!(dialled[0].0, Z_OK);
     assert_eq!(dialled[0].1.role, ZEXT_LINK_ROLE_DIALLED);
-    assert_eq!(dialled[0].1.declarations_synced, 1);
+    assert!(dialled[0].1.declarations_synced);
     // Loopback writes every frame each end hands its link, and each end keeps the count.
     assert_eq!(
         accepted[0].1.lost_frames, 0,

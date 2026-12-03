@@ -47,6 +47,7 @@
 #ifndef ZEXT_H
 #define ZEXT_H
 
+#include "zext/api.h"
 #include "zext/errors.h"
 #include "zext/version.h"
 #include "zext/handles.h"

@@ -22,6 +22,7 @@ extra `-I` (H2).
 
 | Header | Holds |
 |---|---|
+| `zext/api.h` | `ZEXT_API` and `ZEXT_CALL`, the marks of every door (H7); `zext.h` includes it first |
 | `zext/errors.h` | every result code a door answers, by name (E1, E3); unconditional |
 | `zext/version.h` | `ZEXT_ABI_REVISION`, `zext_version_info`, `ZEXT_CAP_*` and `zext_capability_present` (V1, V2, V4, D1) |
 | `zext/handles.h` | the generic `zext_loan` / `zext_loan_mut` / `zext_move` / `zext_drop`, the closure types, and `zext_time_base`'s types (L3, C1, C2) |
@@ -124,6 +125,30 @@ instead of a silently ignored request.
 `WNDCLASSEXW::cbSize`). Linux's `copy_struct_from_user` refuses a non-zero
 tail (`openat2`, `clone3`).
 
+### V3a. `reserved_size` after `struct_size`
+
+**Rule.** When a sized struct holds a `uint64_t`, or any other member that is
+8-aligned on every target, the member right after `struct_size` is
+
+```c
+#if SIZE_MAX == 0xFFFFFFFFu
+    uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
+#endif
+```
+
+and its Rust mirror is `pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()]`,
+zero bytes on a 64-bit target, held by const offset assertions. Every later
+member then sits at one offset on every target. The hole is not filled by
+widening a meaningful member to `size_t`, and members are not reordered only
+to hide it. A struct with no 8-aligned member has no such member; its holes
+are `reserved*` bytes of a fixed width (S1).
+
+**Rationale.** On x86 Windows `size_t` is 4 bytes and `uint64_t` is
+8-aligned in a struct, so a `size_t` first member leaves a 4-byte hole there
+and nowhere else. No member of one fixed width fills a hole that exists on one
+target only, and an implicit hole breaks S1. Naming it once, with one
+spelling, lets the gate (G2) and every reader treat it alike.
+
 ### V4. `zext_version_info` is always exported
 
 **Rule.** `z_result_t zext_version_info(zext_version_info_t *out)` is
@@ -134,6 +159,15 @@ engine. The header defines `ZEXT_ABI_REVISION`. The documented start-up
 check is: runtime `revision >= ZEXT_ABI_REVISION`, the majors equal, and the
 layout bits equal. The DLL carries a PE `VERSIONINFO` resource with the same
 numbers.
+
+**As built.** `zext/version.h` states `ZEXT_ABI_MAJOR`, `ZEXT_ABI_REVISION`
+(held equal to `crates/wz-capi-pico/src/revision.rs` by a unit test of the
+ABI crate), the layout bits `ZEXT_LAYOUT_*` in the stamp's order with the
+pointer width last, `ZEXT_LAYOUT` (the bits of the switches the program
+compiled with), and the check written out in `zext_version_info`'s note. The
+build script of a pico library (`wz_cdylib_build::emit_pico_library`) links a
+compiled resource file into the DLL on an MSVC target: file and product
+version `major.revision`, `OriginalFilename` `<name>-<major>.dll`.
 
 **Rationale.** A compile-time macro tells what the program was built
 against; only a call can tell what it is running on. A program that checks
@@ -154,7 +188,30 @@ both can be installed side by side.
 incompatible one. Windows has no SONAME, so the name itself carries the major.
 
 **Precedent.** OpenSSL 3 (`libcrypto-3-x64.dll`, `libssl.so.3`); libcurl
-(`libcurl.so.4`, `libcurl-4.dll`).
+(`libcurl.so.4`, `libcurl-4.dll`). Both name the DLL with the major and
+keep the import library and the development link without it
+(`libcrypto.lib`, `libcurl.lib`, `libcurl.so`).
+
+**As built.** The import library keeps `<name>.lib`, which a program links
+whatever the major; it records `<name>-<major>.dll`, the file the program
+loads. Cargo names a `cdylib` by its target, which holds no `-`, so the
+package links the one library twice
+(`scripts/lib/pico_windows_package.py`, `named_link`): the second link
+reads a module-definition file of the first link's exports, each data export
+marked `DATA`, whose `LIBRARY` is `<name>-<major>.dll`. The packaging
+refuses a second link whose export table differs from the first's, and its
+package check refuses a DLL whose export directory, or whose import
+library's entries, name another file than the one it ships as. The symbols
+keep the name the link wrote (`<name>.pdb`). The split form, which no
+release carries and whose additional library imports the core by its link
+name, keeps `<name>.dll`.
+
+On ELF the norm is: SONAME `lib<name>.so.<major>`, the file itself
+`lib<name>.so.<major>.<revision>`, and the development link `lib<name>.so`
+pointing at it. The in-tree build keeps the SONAME `lib<name>.so`
+(`wz_cdylib_build::emit_soname`): a Linux `.so` is no release artifact
+today, and the link that makes the first Linux package sets the SONAME, as
+the package's link sets the DLL's name.
 
 ### D1. Capability discovery
 
@@ -202,8 +259,16 @@ is a public macro.
 
 **Rule.** An argument the door cannot use is `Z_EINVAL` (-75), zenoh-pico's
 code for it. The library's own `ZEXT_ERR_INVALID` (-1) goes. A door that
-answered -1 for a different meaning (such as "no such entry") gets a name of
-its own for that meaning.
+answered -1 for a different meaning gets a name of its own for that meaning:
+a look-up that finds nothing (a catalog's find, the peer of a message's
+link, a publisher's encoding) answers `ZEXT_ERR_NOT_FOUND`, and a redeclare
+of an entity whose declaration no longer stands answers
+`ZEXT_ERR_ENTITY_UNKNOWN`, the code zenoh-pico's undeclaration of a
+subscriber answers for one it no longer holds
+(`vendor/zenoh-pico/src/net/primitives.c` @
+`z_result_t _z_undeclare_subscriber(_z_subscriber_t *sub) {`). An identifier the library gave
+or declares (a stream, a clock handle, a checkpoint, a catalog index) that
+names nothing is an argument the door cannot use: `Z_EINVAL`.
 
 **Rationale.** Two codes for one condition make every caller test both. A
 reader cannot tell whether "invalid" meant "bad argument" or "absent".
@@ -213,10 +278,31 @@ reader cannot tell whether "invalid" meant "bad argument" or "absent".
 ### E3. One table, bands reserved
 
 **Rule.** All `ZEXT_ERR_*` codes live in one table in `zext/errors.h`, with
-no feature guard. The library's own codes use -1 to -64, outside
-zenoh-pico's range (-128 to -65). Each domain gets a reserved band within
-that range, written at the top of the table, and a new code takes the next
-value in its domain's band.
+no feature guard. The library's own codes use -9 to -64, outside
+zenoh-pico's result codes, which run from -128 to -65
+(`vendor/zenoh-pico/include/zenoh-pico/utils/result.h` @
+`_Z_ERR_NOT_READY = -65,`, the last of `_z_res_t`), and outside -1 to -8,
+zenoh-pico's key expression canon statuses
+(`vendor/zenoh-pico/include/zenoh-pico/api/constants.h` @
+`Z_KEYEXPR_CANON_CONTAINS_UNBOUND_DOLLAR = -8`), which
+`z_keyexpr_is_canon` and the canonizing doors answer as a `z_result_t`.
+Each domain gets a reserved band of eight within that range, written at the
+top of the table, and a new code takes the next value in its domain's band:
+
+| Band | Domain |
+|---|---|
+| -1 to -8 | zenoh-pico's key expression canon statuses; never a code of the library |
+| -9 to -16 | what any door answers (`POLICY_OFF`, `UNSUPPORTED`, `NOT_FOUND`) |
+| -17 to -24 | a session's open, scout, drive and step |
+| -25 to -32 | the program's transport (`LINK_*`) |
+| -33 to -40 | a closed key set (`KEY_*`) |
+| -41 to -48 | a catalog message's payload (`PAYLOAD_*`) |
+| -49 to -64 | not given out yet |
+
+The unit test `result::tests` of `wz-capi-pico` holds the table: every
+band inside -64 to -9 and none overlapping, every code inside its band, every
+constant the library returns named by a header, and every code name the
+headers and the package README use defined.
 
 **Rationale.** A guarded code disappears from a build that still returns it
 through another door. Bands keep a later code from colliding with a
@@ -294,7 +380,15 @@ generator treat each handle the same.
 
 **Rule.** `zext_loan`, `zext_loan_mut`, `zext_move` and `zext_drop` select
 the door by the handle's type: with C11 `_Generic` in C, and with overloads
-in C++. Each new handle type is added to all four.
+in C++. Every handle is listed in every build, as its type is (H1). The lists
+name the handle's forwarders, `zext_internal_generic_<handle>_loan` /
+`_move` / `_drop`: static inline functions of `zext/handles.h` that call the
+handle's door in a build with its capability and, in one without, do what the
+door does to a handle that holds nothing. So each door keeps its capability's
+guard, the library exports only the doors it has, and a program that uses the
+macros compiles in every build. A new handle is added to `zext/handles.h` in
+four places: its tags and doors declared again by tag, its forwarders, the
+C11 lists and the C++ overloads.
 
 **Precedent.** zenoh-pico's `z_loan` / `z_move` / `z_drop` (its
 `api/macros.h`).
@@ -424,11 +518,10 @@ shared between verbs.
 A group of members that several verbs share is a bundle: a member struct of
 ONE type, placed in each options struct that needs it. The bundles are:
 
-- `zext_qos_t qos`: `qos_stated`, congestion control, priority,
-  reliability, express; today these are members of
-  `zext_publication_options_t`.
+- `zext_qos_t qos`: `stated`, congestion control, priority, reliability,
+  express.
 - `zext_link_set_t links`.
-- `zext_retry_t retry`: attempts and delay; today `zext_admission_retry_t`.
+- `zext_retry_t retry`: attempts and delay.
 - `zext_history_storage_t storage`: bytes, length, release, overflow.
 
 A bundle has a fixed layout with explicit `reserved` members (S1) and no
@@ -436,11 +529,23 @@ A bundle has a fixed layout with explicit `reserved` members (S1) and no
 need it (V3). `zext_session_step` has no upstream verb options: its report
 stays an optional out parameter.
 
-A member that this build does not implement, set to a non-default value, is
-refused with `ZEXT_ERR_UNSUPPORTED`. A per-feature door duplicate
-(`_on_links`, `_with_retry`, `_to_peer`, `_with_options`, `_report`)
-goes, and so do the shared structs `zext_publication_options_t` and
-`zext_publisher_declare_options_t`.
+A door that merges several capabilities is present in a build with ANY
+capability one of its `ext` members needs, and its Requires line names
+them as "any of":
+
+- `zext_put`: publication-options (qos, destination, attachment, report),
+  publish-retry (retry) or switch-doors (links);
+- `zext_delete`, `zext_publisher_put`, `zext_publisher_delete`:
+  publication-options or publish-retry;
+- `zext_declare_publisher`: publication-options or switch-doors (links);
+- `zext_get`: Z_FEATURE_QUERY and get-options (ended), get-to-peer
+  (destination) or switch-doors (links).
+
+A member whose capability this build lacks, set to a non-default value, is
+refused with `ZEXT_ERR_UNSUPPORTED`, and so is a reserved member set;
+nothing is sent. A per-feature door duplicate (`_on_links`, `_with_retry`,
+`_to_peer`, `_with_options`, `_report`) goes, and so do the structs that
+several verbs shared.
 
 **Rationale.** Features multiply, while verbs do not. A door per feature
 pair is a combinatorial surface, and each pair has its own guard. One
@@ -521,6 +626,18 @@ fail. The gate's population then does not change with features.
 **Precedent.** Vulkan declares every extension's types in `vulkan_core.h`;
 the commands are what one checks for.
 
+### H1a. Upstream-conditional types
+
+**Rule.** A zext type that names a zenoh-pico type which zenoh-pico declares
+only under a `Z_FEATURE_*` follows that type's condition: a struct with such
+a member, the member of a union or struct that holds it, and a
+`zext_pfn_X_t` with such a parameter are declared under the same
+`Z_FEATURE_*`, and under nothing else (a `WZ_FEATURE_*` still never guards a
+type). Such a member never decides the size of what holds it, so the layout
+is one in every build, and the header check compiles every header under a
+zenoh-pico configuration with those features off as well as with all on and
+all off (`zext_declaration_token_t` and `Z_FEATURE_LIVELINESS`).
+
 ### H2. A header includes what it uses and compiles alone
 
 **Rule.** Every shipped header compiles on its own after `zenoh-pico.h`, in
@@ -558,10 +675,21 @@ section of their own, before the types and doors that use them.
 
 ### H7. `ZEXT_API` and `ZEXT_CALL` on every declaration
 
-**Rule.** Every door is `ZEXT_API <ret> ZEXT_CALL zext_X(...)`. `ZEXT_API`
-expands to `__declspec(dllimport)` for a Windows DLL consumer and to the
-visibility attribute elsewhere. `ZEXT_CALL` fixes the calling convention
-(`__cdecl` on Windows x86).
+**Rule.** Every door is `ZEXT_API <ret> ZEXT_CALL zext_X(...)`, and every
+function type that crosses the ABI has the convention `ZEXT_CALL`: each
+`zext_pfn_X_t`, and each function the program hands the library, which the
+library calls back: a closure's call (`zext_closure_<event>_callback_t`), a
+vtable member (`zext_transport_t`, `zext_time_base_t`), a `zext_*_fn`
+typedef and a function parameter (`zext_interface_run_in_callback`'s
+`body`). The drop of a closure keeps zenoh-pico's
+`z_closure_drop_callback_t`, which this library does not declare. `ZEXT_API`
+expands to `__declspec(dllimport)` on Windows and to nothing elsewhere; a
+program that links the library statically defines it empty first. The
+library's build needs no `dllexport` and no visibility attribute: its doors
+are Rust functions, which the Rust compiler exports. `ZEXT_CALL` fixes the
+calling convention (`__cdecl` on Windows x86, nothing elsewhere). Both are
+defined in `zext/api.h`, which `zext.h` includes first and every
+sub-header that declares a door includes.
 
 **Rationale.** dllimport saves a thunk on every call, and an explicit
 convention keeps an x86 program built with `/Gz` from calling the library
@@ -594,8 +722,9 @@ columns:
   `ZEXT_CALL` (H7), a `zext_pfn_*_t` (D1), the C3 tags and a "since revision"
   note (V1). E1 and E2 also apply to its text. None of these is repeated per
   row.
-- **Requires**: the build condition of today. H5 writes it as the door's
-  Requires line.
+- **Requires**: the build condition of today; for a door N1 gives an `ext`
+  struct, that of its final form (N1). H5 writes it as the door's Requires
+  line.
 - **Lane**: the lane that writes the row.
 
 Of the 318 doors:
@@ -687,11 +816,11 @@ A parameter written as `zext_loaned_X_t *` without `const` is an L1 change.
 | `zext_group_binding` | zext/transport.h | `z_result_t zext_group_binding_from_locator(zext_group_binding_t *out, const char *locator)` | L5 L6 | app-transport | W2-session |
 | `zext_decl_watch_declare` | zext/routing.h | `z_result_t zext_declare_declaration_listener(const z_loaned_session_t *session, zext_owned_declaration_listener_t *listener, zext_entity_kind_t entity, zext_moved_closure_declaration_event_t *callback, const zext_declaration_listener_options_t *options)` | L5 C1 S3 N1 (options NULL: defaults) | any of remote-declaration-watch / declarations-synced-event | W2-routing |
 | `zext_decl_watch_drop` | zext/routing.h | `void zext_undeclare_declaration_listener(zext_moved_declaration_listener_t *listener)` | L2 L5 (and zext_declaration_listener_drop) | any of remote-declaration-watch / declarations-synced-event | W2-routing |
-| `zext_decl_watch_options_default` | zext/routing.h | `void zext_declaration_listener_options_default(zext_decl_watch_options_t *options)` | L5 | any of remote-declaration-watch / declarations-synced-event | W2-routing |
+| `zext_decl_watch_options_default` | zext/routing.h | `void zext_declaration_listener_options_default(zext_declaration_listener_options_t *options)` | L5 | any of remote-declaration-watch / declarations-synced-event | W2-routing |
 | `zext_decl_watch_declare_with_options` | zext/routing.h | merged into `zext_declare_declaration_listener` | N1 L5 | any of remote-declaration-watch / declarations-synced-event | W2-routing |
 | `zext_get_to_peer` | zext/routing.h | merged into `zext_get` | N1 (ext.destination) | Z_FEATURE_QUERY, get-to-peer | W2-routing |
-| `zext_get_options_default` | zext/routing.h | as today | - | Z_FEATURE_QUERY, get-options | W2-routing |
-| `zext_get` | zext/routing.h | `z_result_t zext_get(const z_loaned_session_t *session, const z_loaned_keyexpr_t *keyexpr, const char *parameters, z_moved_closure_reply_t *callback, z_get_options_t *options, const zext_get_options_t *ext)` | N1 (ext gains links) | Z_FEATURE_QUERY, get-options | W2-routing |
+| `zext_get_options_default` | zext/routing.h | as today | - | Z_FEATURE_QUERY, any of get-options / get-to-peer / switch-doors | W2-routing |
+| `zext_get` | zext/routing.h | `z_result_t zext_get(const z_loaned_session_t *session, const z_loaned_keyexpr_t *keyexpr, const char *parameters, z_moved_closure_reply_t *callback, z_get_options_t *options, const zext_get_options_t *ext)` | N1 (ext gains links) | Z_FEATURE_QUERY, any of get-options / get-to-peer / switch-doors | W2-routing |
 | `zext_liveliness_get` | zext/routing.h | `z_result_t zext_liveliness_get(const z_loaned_session_t *session, const z_loaned_keyexpr_t *keyexpr, z_moved_closure_reply_t *callback, z_liveliness_get_options_t *options, const zext_liveliness_get_options_t *ext)` | N1 (its own options struct) | Z_FEATURE_QUERY, get-options, Z_FEATURE_LIVELINESS | W2-routing |
 | `zext_config_key_set` | zext/routing.h | `z_result_t zext_config_set_key_set(z_loaned_config_t *config, const zext_key_set_t *set)` | L7 | key-set-closed | W2-routing |
 | `zext_liveliness_token_state` | zext/routing.h | `z_result_t zext_liveliness_token_get_state(const z_loaned_liveliness_token_t *token, zext_liveliness_token_state_t *out)` | L7 | token-state | W2-routing |
@@ -720,12 +849,12 @@ A parameter written as `zext_loaned_X_t *` without `const` is an L1 change.
 | `zext_locality_allows_remote` | zext/publication.h | as today | - | locality-check | W2-routing |
 | `zext_encoding_parts` | zext/publication.h | `z_result_t zext_encoding_get_parts(const z_loaned_encoding_t *encoding, zext_encoding_parts_t *out)` | L7 | encoding-parts | W2-routing |
 | `zext_publication_options_default` | zext/publication.h | removed: one default per verb, `zext_put_options_default`, `zext_delete_options_default`, `zext_publisher_put_options_default`, `zext_publisher_delete_options_default` | N1 | publication-options | W2-routing |
-| `zext_put` | zext/publication.h | `z_result_t zext_put(const z_loaned_session_t *session, const z_loaned_keyexpr_t *keyexpr, z_moved_bytes_t *payload, const z_put_options_t *options, const zext_put_options_t *ext)` | N1 (qos, links, retry bundles) | publication-options | W2-routing |
-| `zext_delete` | zext/publication.h | `z_result_t zext_delete(const z_loaned_session_t *session, const z_loaned_keyexpr_t *keyexpr, const z_delete_options_t *options, const zext_delete_options_t *ext)` | N1 (qos, retry bundles) | publication-options | W2-routing |
-| `zext_publisher_put` | zext/publication.h | `z_result_t zext_publisher_put(const z_loaned_publisher_t *publisher, z_moved_bytes_t *payload, const z_publisher_put_options_t *options, const zext_publisher_put_options_t *ext)` | N1 (qos, retry bundles) | publication-options | W2-routing |
-| `zext_publisher_delete` | zext/publication.h | `z_result_t zext_publisher_delete(const z_loaned_publisher_t *publisher, const z_publisher_delete_options_t *options, const zext_publisher_delete_options_t *ext)` | N1 (qos, retry bundles) | publication-options | W2-routing |
-| `zext_publisher_declare_options_default` | zext/publication.h | `void zext_publisher_options_default(zext_publisher_options_t *options)` | N1 (its verb's own struct) | publication-options | W2-routing |
-| `zext_declare_publisher` | zext/publication.h | `z_result_t zext_declare_publisher(const z_loaned_session_t *session, z_owned_publisher_t *publisher, const z_loaned_keyexpr_t *keyexpr, const z_publisher_options_t *options, const zext_publisher_options_t *ext)` | N1 (links bundle) | publication-options | W2-routing |
+| `zext_put` | zext/publication.h | `z_result_t zext_put(const z_loaned_session_t *session, const z_loaned_keyexpr_t *keyexpr, z_moved_bytes_t *payload, const z_put_options_t *options, const zext_put_options_t *ext)` | N1 (qos, links, retry bundles) | any of publication-options / publish-retry / switch-doors | W2-routing |
+| `zext_delete` | zext/publication.h | `z_result_t zext_delete(const z_loaned_session_t *session, const z_loaned_keyexpr_t *keyexpr, const z_delete_options_t *options, const zext_delete_options_t *ext)` | N1 (qos, retry bundles) | any of publication-options / publish-retry | W2-routing |
+| `zext_publisher_put` | zext/publication.h | `z_result_t zext_publisher_put(const z_loaned_publisher_t *publisher, z_moved_bytes_t *payload, const z_publisher_put_options_t *options, const zext_publisher_put_options_t *ext)` | N1 (qos, retry bundles) | any of publication-options / publish-retry | W2-routing |
+| `zext_publisher_delete` | zext/publication.h | `z_result_t zext_publisher_delete(const z_loaned_publisher_t *publisher, const z_publisher_delete_options_t *options, const zext_publisher_delete_options_t *ext)` | N1 (qos, retry bundles) | any of publication-options / publish-retry | W2-routing |
+| `zext_publisher_declare_options_default` | zext/publication.h | `void zext_publisher_options_default(zext_publisher_options_t *options)` | N1 (its verb's own struct) | any of publication-options / switch-doors | W2-routing |
+| `zext_declare_publisher` | zext/publication.h | `z_result_t zext_declare_publisher(const z_loaned_session_t *session, z_owned_publisher_t *publisher, const z_loaned_keyexpr_t *keyexpr, const z_publisher_options_t *options, const zext_publisher_options_t *ext)` | N1 (links bundle) | any of publication-options / switch-doors | W2-routing |
 | `zext_publisher_settings` | zext/publication.h | `z_result_t zext_publisher_get_settings(const z_loaned_publisher_t *publisher, zext_publisher_settings_t *out)` | L7 | publisher-settings | W2-routing |
 | `zext_publisher_set_settings` | zext/publication.h | as today | - | publisher-settings | W2-routing |
 | `zext_publisher_encoding` | zext/publication.h | `z_result_t zext_publisher_get_encoding(const z_loaned_publisher_t *publisher, zext_encoding_parts_t *out)` | L7 | publisher-settings | W2-routing |
@@ -815,7 +944,7 @@ A parameter written as `zext_loaned_X_t *` without `const` is an L1 change.
 | `zext_stream_supervisor_stream_errors` | zext/e2e.h | `z_result_t zext_stream_supervisor_get_stream_errors(const zext_loaned_stream_supervisor_t *this_, uint32_t stream, uint8_t *out)` | L7 | e2e-supervision | W2-features |
 | `zext_stream_supervisor_node_errors` | zext/e2e.h | `uint8_t zext_stream_supervisor_get_node_errors(const zext_loaned_stream_supervisor_t *this_)` | L7 | e2e-supervision | W2-features |
 | `zext_stream_supervisor_phase` | zext/e2e.h | `zext_stream_phase_t zext_stream_supervisor_get_phase(const zext_loaned_stream_supervisor_t *this_)` | L7 S3 | e2e-supervision | W2-features |
-| `zext_stream_supervisor_notify` | zext/e2e.h | `uint8_t zext_stream_supervisor_get_notify(const zext_loaned_stream_supervisor_t *this_)` | L7 | e2e-supervision | W2-features |
+| `zext_stream_supervisor_notify` | zext/e2e.h | `zext_stream_notify_t zext_stream_supervisor_get_notify(const zext_loaned_stream_supervisor_t *this_)` | L7 S3 (`ZEXT_STREAM_NO_SUPERVISOR` split per family: `ZEXT_STREAM_NOTIFY_NO_SUPERVISOR`, 255) | e2e-supervision | W2-features |
 | `zext_stream_supervisor_start_task` | zext/e2e.h | as today | - | e2e-supervision, Z_FEATURE_MULTI_THREAD | W2-features |
 | `zext_stream_supervisor_stop_task` | zext/e2e.h | as today | - | e2e-supervision, Z_FEATURE_MULTI_THREAD | W2-features |
 | `zext_stream_supervisor_loan` | zext/e2e.h | as today | L2 | e2e-supervision | W2-features |
@@ -847,7 +976,7 @@ A parameter written as `zext_loaned_X_t *` without `const` is an L1 change.
 | `zext_replay_publisher_storage_size` | zext/replay.h | `z_result_t zext_replay_publisher_storage_size(const zext_replay_shape_t *shape, size_t *out)` | E4 L5 | replay-cache | W2-features |
 | `zext_replay_publisher_new` | zext/replay.h | as today | - | replay-cache | W2-features |
 | `zext_replay_publisher_record` | zext/replay.h | as today | - | replay-cache | W2-features |
-| `zext_replay_publisher_put` | zext/replay.h | `z_result_t zext_replay_publisher_put(const zext_loaned_replay_publisher_t *this_, size_t instance, uint64_t time_ms, const uint8_t *frame, size_t len, zext_replay_kind_t kind, bool *dispatch)` | S2 S3 | replay-cache | W2-features |
+| `zext_replay_publisher_put` | zext/replay.h | `z_result_t zext_replay_publisher_put(const zext_loaned_replay_publisher_t *this_, size_t instance, uint64_t time_ms, const uint8_t *frame, size_t len, zext_replay_kind_t kind, zext_replay_dispatch_t *dispatch)` | S3 | replay-cache | W2-features |
 | `zext_replay_serve_options_default` | zext/replay.h | as today | - | replay-cache | W2-features |
 | `zext_replay_publisher_serve` | zext/replay.h | as today | - | replay-cache | W2-features |
 | `zext_replay_publisher_phase` | zext/replay.h | `zext_replay_phase_t zext_replay_publisher_get_phase(const zext_loaned_replay_publisher_t *this_)` | L7 S3 | replay-cache | W2-features |
@@ -943,12 +1072,12 @@ A parameter written as `zext_loaned_X_t *` without `const` is an L1 change.
 | `zext_capability_present` | zext/version.h | `bool zext_capability_present(zext_capability_t cap)` | D1 | capability-query | L-version |
 | `zext_loan`, `zext_loan_mut`, `zext_move`, `zext_drop` | zext/handles.h | macros: C11 `_Generic` over every handle, C++ overloads | L3 | always | L-handles |
 | `zext_closure_<event>` with `zext_closure_<event>_loan` / `_move` / `_drop` / `_call` and `zext_internal_closure_<event>_null` / `_check`, for the events `declaration_event`, `link_event_with_cause`, `supervision`, `stream_loss`, `replay_sample` | zext/handles.h | `z_result_t zext_closure_<event>(zext_owned_closure_<event>_t *closure, void (*call)(const <T> *event, void *context), void (*drop)(void *context), void *context)` | C1 L2 | the door that takes it | L-handles |
-| `zext_declare_subscriber` | zext/routing.h | `z_result_t zext_declare_subscriber(const z_loaned_session_t *session, z_owned_subscriber_t *subscriber, const z_loaned_keyexpr_t *keyexpr, z_moved_closure_sample_t *callback, const z_subscriber_options_t *options, const zext_subscriber_options_t *ext)` | N1 | any feature an ext member needs | W2-routing |
-| `zext_declare_queryable` | zext/routing.h | `z_result_t zext_declare_queryable(const z_loaned_session_t *session, z_owned_queryable_t *queryable, const z_loaned_keyexpr_t *keyexpr, z_moved_closure_query_t *callback, const z_queryable_options_t *options, const zext_queryable_options_t *ext)` | N1 | Z_FEATURE_QUERYABLE | W2-routing |
-| `zext_declare_querier` | zext/routing.h | `z_result_t zext_declare_querier(const z_loaned_session_t *session, z_owned_querier_t *querier, const z_loaned_keyexpr_t *keyexpr, z_querier_options_t *options, const zext_querier_options_t *ext)` | N1 | Z_FEATURE_QUERY | W2-routing |
-| `zext_liveliness_declare_token` | zext/routing.h | `z_result_t zext_liveliness_declare_token(const z_loaned_session_t *session, z_owned_liveliness_token_t *token, const z_loaned_keyexpr_t *keyexpr, const z_liveliness_token_options_t *options, const zext_liveliness_token_options_t *ext)` | N1 | Z_FEATURE_LIVELINESS | W2-routing |
-| `zext_liveliness_declare_subscriber` | zext/routing.h | `z_result_t zext_liveliness_declare_subscriber(const z_loaned_session_t *session, z_owned_subscriber_t *subscriber, const z_loaned_keyexpr_t *keyexpr, z_moved_closure_sample_t *callback, z_liveliness_subscriber_options_t *options, const zext_liveliness_subscriber_options_t *ext)` | N1 | Z_FEATURE_LIVELINESS | W2-routing |
-| `zext_declare_keyexpr` | zext/routing.h | `z_result_t zext_declare_keyexpr(const z_loaned_session_t *session, z_owned_keyexpr_t *declared, const z_loaned_keyexpr_t *keyexpr, const zext_keyexpr_options_t *ext)` | N1 | any feature an ext member needs | W2-routing |
+| `zext_declare_subscriber` | zext/routing.h | `z_result_t zext_declare_subscriber(const z_loaned_session_t *session, z_owned_subscriber_t *subscriber, const z_loaned_keyexpr_t *keyexpr, z_moved_closure_sample_t *callback, const z_subscriber_options_t *options, const zext_subscriber_options_t *ext)` | N1 | switch-doors, Z_FEATURE_QUERY, Z_FEATURE_QUERYABLE, Z_FEATURE_LIVELINESS | W2-routing |
+| `zext_declare_queryable` | zext/routing.h | `z_result_t zext_declare_queryable(const z_loaned_session_t *session, z_owned_queryable_t *queryable, const z_loaned_keyexpr_t *keyexpr, z_moved_closure_query_t *callback, const z_queryable_options_t *options, const zext_queryable_options_t *ext)` | N1 | switch-doors, Z_FEATURE_QUERY, Z_FEATURE_QUERYABLE, Z_FEATURE_LIVELINESS | W2-routing |
+| `zext_declare_querier` | zext/routing.h | `z_result_t zext_declare_querier(const z_loaned_session_t *session, z_owned_querier_t *querier, const z_loaned_keyexpr_t *keyexpr, z_querier_options_t *options, const zext_querier_options_t *ext)` | N1 | switch-doors, Z_FEATURE_QUERY, Z_FEATURE_QUERYABLE, Z_FEATURE_LIVELINESS | W2-routing |
+| `zext_liveliness_declare_token` | zext/routing.h | `z_result_t zext_liveliness_declare_token(const z_loaned_session_t *session, z_owned_liveliness_token_t *token, const z_loaned_keyexpr_t *keyexpr, const z_liveliness_token_options_t *options, const zext_liveliness_token_options_t *ext)` | N1 | switch-doors, Z_FEATURE_QUERY, Z_FEATURE_QUERYABLE, Z_FEATURE_LIVELINESS | W2-routing |
+| `zext_liveliness_declare_subscriber` | zext/routing.h | `z_result_t zext_liveliness_declare_subscriber(const z_loaned_session_t *session, z_owned_subscriber_t *subscriber, const z_loaned_keyexpr_t *keyexpr, z_moved_closure_sample_t *callback, z_liveliness_subscriber_options_t *options, const zext_liveliness_subscriber_options_t *ext)` | N1 | switch-doors, Z_FEATURE_QUERY, Z_FEATURE_QUERYABLE, Z_FEATURE_LIVELINESS | W2-routing |
+| `zext_declare_keyexpr` | zext/routing.h | `z_result_t zext_declare_keyexpr(const z_loaned_session_t *session, z_owned_keyexpr_t *declared, const z_loaned_keyexpr_t *keyexpr, const zext_keyexpr_options_t *ext)` | N1 | keyexpr-on-links | W2-routing |
 | `zext_X_options_default` for X in `put`, `delete`, `publisher_put`, `publisher_delete`, `subscriber`, `queryable`, `querier`, `liveliness_token`, `liveliness_subscriber`, `keyexpr`, `liveliness_get`, `open`, `close` | the verb's header | `void zext_X_options_default(zext_X_options_t *options)`: nothing stated, written no further than `struct_size` | N1 | as the verb | W2-routing (`open`, `close`: W2-session) |
 | `zext_advanced_publisher_options_default`, `zext_advanced_subscriber_options_default` | zext/memory.h | as above | N1 | as the verb | W2-memory |
 | `zext_declaration_listener_loan` / `_move` / `_drop`, `zext_internal_declaration_listener_null` / `_check` | zext/routing.h | the L2 set over `zext_owned_declaration_listener_t` | L2 | as the listener | W2-routing |
@@ -976,6 +1105,32 @@ A parameter written as `zext_loaned_X_t *` without `const` is an L1 change.
 
 The `int8_t` returns of today's source functions become `z_result_t`, so a
 source answers in the same codes as a door (E1).
+
+### 3.4 Constant families
+
+Each family is a typed integer under S3. A getter that answers for a null or
+dropped handle answers a value of its own family for that (255); no constant
+belongs to two families.
+
+| Type | Header | Constants | Lane |
+|---|---|---|---|
+| `zext_message_direction_t` | zext/catalog.h | `ZEXT_MESSAGE_PUBLISHES`, `ZEXT_MESSAGE_SUBSCRIBES` | W3-b |
+| `zext_message_has_t` | zext/catalog.h | `ZEXT_MESSAGE_HAS_PERIOD`, `ZEXT_MESSAGE_HAS_PROTECTION`, `ZEXT_MESSAGE_HAS_SENDERS`, `ZEXT_MESSAGE_HAS_INSTANCE_KEY`, `ZEXT_MESSAGE_HAS_REPLAY`, `ZEXT_MESSAGE_HAS_SUPERVISION`, `ZEXT_MESSAGE_HAS_SEGMENT_PROFILE` | W3-b |
+| `zext_stream_phase_t` | zext/e2e.h | `ZEXT_STREAM_UNCLOCKED`, `ZEXT_STREAM_DELAYING`, `ZEXT_STREAM_INACTIVE`, `ZEXT_STREAM_ACTIVE`, `ZEXT_STREAM_NO_SUPERVISOR` | W3-b |
+| `zext_stream_notify_t` | zext/e2e.h | `ZEXT_STREAM_NOTIFY_STATUS_ONLY`, `ZEXT_STREAM_NOTIFY_LAST_VALUE`, `ZEXT_STREAM_NOTIFY_NO_SUPERVISOR` | W3-b |
+| `zext_e2e_rollover_t` | zext/e2e.h | `ZEXT_E2E_ROLLOVER_REFUSE`, `ZEXT_E2E_ROLLOVER_WRAP` | W3-b |
+| `zext_e2e_keying_t` | zext/e2e.h | `ZEXT_E2E_KEYING_INDEXED`, `ZEXT_E2E_KEYING_SENDERS_ARRIVAL`, `ZEXT_E2E_KEYING_SENDERS_BOUND` | W3-b |
+| `zext_e2e_status_t` | zext/e2e.h | `ZEXT_E2E_OK`, `ZEXT_E2E_FIRST`, `ZEXT_E2E_REPEATED`, `ZEXT_E2E_OUT_OF_RANGE`, `ZEXT_E2E_COUNTER_ERROR`, `ZEXT_E2E_INTEGRITY`, `ZEXT_E2E_UNSLOTTED` | W3-b |
+| `zext_e2e_failed_t` | zext/e2e.h | `ZEXT_E2E_FAILED_CRC`, `ZEXT_E2E_FAILED_IDENT`, `ZEXT_E2E_FAILED_LENGTH`, `ZEXT_E2E_FAILED_SHORT` | W3-b |
+| `zext_e2e_unslotted_t` | zext/e2e.h | `ZEXT_E2E_SLOTTED`, `ZEXT_E2E_NOT_LISTED`, `ZEXT_E2E_SLOTS_FULL` | W3-b |
+| `zext_e2e_has_t` | zext/e2e.h | `ZEXT_E2E_HAS_COUNTER`, `ZEXT_E2E_HAS_STEP`, `ZEXT_E2E_HAS_KIND`, `ZEXT_E2E_HAS_RESULT`, `ZEXT_E2E_HAS_SENDER`, `ZEXT_E2E_HAS_STREAM`, `ZEXT_E2E_HAS_SILENCE` | W3-b |
+| `zext_replay_kind_t` | zext/replay.h | `ZEXT_REPLAY_SEND_PERIODIC`, `ZEXT_REPLAY_SEND_EVENT` | W3-b |
+| `zext_replay_dispatch_t` | zext/replay.h | `ZEXT_REPLAY_SENT`, `ZEXT_REPLAY_HELD`, `ZEXT_REPLAY_HELD_REPLACED`, `ZEXT_REPLAY_DEFERRED`, `ZEXT_REPLAY_DEFERRED_OVERWROTE` | W3-b |
+| `zext_replay_phase_t` | zext/replay.h | `ZEXT_REPLAY_SERVING_IDLE`, `ZEXT_REPLAY_SERVING_ANSWERING`, `ZEXT_REPLAY_SERVING_RELEASING`, `ZEXT_REPLAY_NO_CACHE`, `ZEXT_REPLAY_ROUND_IDLE`, `ZEXT_REPLAY_ROUND_ASKING`, `ZEXT_REPLAY_ROUND_ANSWERING`, `ZEXT_REPLAY_ROUND_ABANDONED`, `ZEXT_REPLAY_ROUND_LIVE`, `ZEXT_REPLAY_NO_SUBSCRIBER` | W3-b |
+| `zext_replay_shape_kind_t` | zext/replay.h | `ZEXT_REPLAY_SHAPE_FRAME_PER_SAMPLE`, `ZEXT_REPLAY_SHAPE_SEGMENTED` | W3-b |
+| `zext_replay_live_t` | zext/replay.h | `ZEXT_REPLAY_LIVE_DELIVER`, `ZEXT_REPLAY_LIVE_HOLD_BACK` | W3-b |
+| `zext_instance_key_status_t` | zext/payload.h | `ZEXT_INSTANCE_KEY_INDEXED`, `ZEXT_INSTANCE_KEY_UNDECODABLE`, `ZEXT_INSTANCE_KEY_ABSENT`, `ZEXT_INSTANCE_KEY_NOT_LISTED` | W3-b |
+| `zext_instance_key_last_t` | zext/payload.h | `ZEXT_INSTANCE_KEY_LAST_NOT_KEPT`, `ZEXT_INSTANCE_KEY_LAST_RECORDED`, `ZEXT_INSTANCE_KEY_LAST_NOT_INTACT`, `ZEXT_INSTANCE_KEY_LAST_TOO_LONG` | W3-b |
 
 ## 4. Lanes and what each one checks
 
@@ -1022,8 +1177,7 @@ measured on every target.
 |---|---|---|---|
 | `zext_link_set_t` | zext/links.h | S6 | tag it: `typedef struct zext_link_set_t { uint64_t slots; } zext_link_set_t;` |
 | `zext_interface_version_t` | zext/version.h, then zext_spi.h | V3 | `uint32_t struct_size` becomes `size_t` |
-| `zext_session_facts_t` | zext/version.h, then zext_spi.h | V3, S2 | `size_t struct_size`; its truth members (`closed`, `replay_serve_holds_sends`,
-`targeted_query`) become `bool` |
+| `zext_session_facts_t` | zext/version.h, then zext_spi.h | V3, S2, S3 | `size_t struct_size`; its truth members (`closed`, `replay_serve_holds_sends`, `targeted_query`) become `bool`; `replay_reply_shape` and `replay_live_before_answer` take the families `zext_replay_shape_kind_t` and `zext_replay_live_t` of zext/replay.h; `outbound_key_canon` (`bool`) and `reserved_tail[7]` follow `replay_depth_max`, written only into a struct whose `struct_size` covers them (interface minor 6) |
 | `zext_runtime_facts_t` | zext/version.h, then zext_spi.h | V3 | `size_t struct_size` |
 | `zext_declaration_t` | zext/session.h | N2, S3 | a tagged union under `zext_declaration_kind_t kind` |
 | `zext_message_entry_t` | zext/catalog.h | S2 | `supervision_awaited` becomes `bool` |

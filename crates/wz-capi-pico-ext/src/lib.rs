@@ -43,11 +43,15 @@ pub mod result;
 mod ffi;
 
 pub mod core_view;
+#[cfg(any(feature = "e2e-supervision", feature = "replay-cache"))]
+pub use core_view::closures;
 #[cfg(feature = "event-ring")]
 pub use core_view::event_log;
+#[cfg(feature = "time-base")]
+pub use core_view::time_base;
 pub use core_view::{abi, bytes, ext_interface, keyexpr, session};
 #[cfg(feature = "replay-cache")]
-pub use core_view::{decl_watch, get, get_to_peer, pubsub, query, zid};
+pub use core_view::{decl_watch, get, get_end, pubsub, query, zid};
 
 // The doors, gated as the core's crate root gates them.
 #[cfg(any(

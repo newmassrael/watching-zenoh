@@ -100,6 +100,8 @@ pub mod e2e_json;
 // the only document written this way. The module documents itself from inside.
 #[cfg(feature = "dissect")]
 pub mod cbor_of_json;
+// The numbered-key form of a CBOR document, which the row-facts door writes on
+// request. Documents itself from inside.
 #[cfg(feature = "dissect")]
 mod e2e_row;
 #[cfg(all(test, feature = "dissect", feature = "network-codecs"))]
@@ -115,6 +117,8 @@ mod e2e_slot_tests;
 pub mod e2e_slots;
 #[cfg(test)]
 mod e2e_tests;
+#[cfg(feature = "dissect")]
+pub mod numbered_keys;
 // The closed words a selector reads the judge's verdict on one record by, and
 // the plane that judges the records a selector walks. Each documents itself.
 #[cfg(feature = "network-codecs")]

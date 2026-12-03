@@ -9,7 +9,7 @@
 //!
 //! With the policy off, zenoh-pico's behaviour and the default, the door takes a key a zenoh-pico
 //! peer's canonizer aborts on and the session's face sends its declaration as it is held, so the
-//! listener's publisher matches it. With the policy on, the door refuses it with `Z_ERR_INVALID`
+//! listener's publisher matches it. With the policy on, the door refuses it with `Z_EINVAL`
 //! before anything is declared, and nothing of it reaches the listener while a declaration made
 //! after it does.
 
@@ -24,7 +24,7 @@ use std::ffi::{c_void, CStr, CString};
 use std::time::{Duration, Instant};
 
 use wz_capi_pico::config_limits::ZEXT_CONFIG_LIMITS_KEY;
-use wz_capi_pico::config_policy::zext_config_policy;
+use wz_capi_pico::config_policy::zext_config_set_policy;
 use wz_capi_pico::matching::{z_matching_status_t, z_publisher_get_matching_status};
 use wz_capi_pico::{
     z_close, z_closure_sample, z_closure_sample_move, z_config_default, z_config_loan_mut,
@@ -33,7 +33,7 @@ use wz_capi_pico::{
     z_publisher_loan, z_publisher_move, z_session_drop, z_session_loan, z_session_loan_mut,
     z_session_move, z_subscriber_move, z_undeclare_publisher, z_undeclare_subscriber,
     z_view_keyexpr_from_str, z_view_keyexpr_loan, z_view_keyexpr_t, zp_config_insert,
-    Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_ERR_INVALID, Z_OK,
+    Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_EINVAL, Z_OK,
 };
 use wz_runtime_tokio_test_support::free_port;
 
@@ -68,7 +68,7 @@ unsafe fn open(port: u16, key: u8, value: &CStr) -> z_owned_session_t {
         Z_OK
     );
     assert_eq!(
-        zext_config_policy(
+        zext_config_set_policy(
             z_config_loan_mut(&mut cfg),
             c"outbound-key-canon".as_ptr(),
             value.as_ptr()
@@ -152,7 +152,7 @@ unsafe fn await_matching(publisher: &z_owned_publisher_t, want: bool, what: &str
 /// A dialling session under each value of `outbound-key-canon` declares a subscriber of a key a
 /// zenoh-pico peer's canonizer aborts on, then one of the CONTROL's key. Off, the door takes the
 /// key and the face sends its declaration: the listener's publisher it matches matches. On, the
-/// door refuses it with `Z_ERR_INVALID`, and once the CONTROL's declaration, sent after it, has
+/// door refuses it with `Z_EINVAL`, and once the CONTROL's declaration, sent after it, has
 /// reached the listener, the publisher it would match still matches nothing. Turned red by a
 /// face whose session holds its keys to the gate whatever the policy (the open stating
 /// `OutboundKeyGate::Canon` for every session), and by a door that judges by the build.
@@ -170,7 +170,7 @@ fn a_sessions_key_policy_holds_at_its_door_and_at_its_face() {
             let mut dialler = open(port, Z_CONFIG_CONNECT_KEY, value);
             let (code, mut aborting) = subscribe(&dialler, ABORTING);
             if on {
-                assert_eq!(code, Z_ERR_INVALID, "on: the door refuses {ABORTING:?}");
+                assert_eq!(code, Z_EINVAL, "on: the door refuses {ABORTING:?}");
                 let (code, mut after) = subscribe(&dialler, CONTROL);
                 assert_eq!(code, Z_OK, "CONTROL");
                 await_matching(&control, true, "on: the CONTROL's declaration arrives");

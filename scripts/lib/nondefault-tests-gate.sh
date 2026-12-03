@@ -496,6 +496,11 @@ object-pool|files::ext_handles_across_threads::"
     # session over a registered clock (`clock_source_stamps`, which `Cargo.toml` requires the feature
     # for). Off by default, as the pico oracle's build has no such door.
     "wz-capi-pico|hook|clock-source|"
+    # Whether the library was built with a capability, asked by its stable id
+    # (`zext_capability_present`): the unit tests of the module, which hold its table to the ids
+    # `zext/version.h` declares and each id to its own feature. Off by default, as the MCU presets
+    # leave the door out.
+    "wz-capi-pico|hook|capability-query|capability::"
     # The node's event log written and read from C (`zext_event_emit` and its three siblings):
     # the unit tests of the module's types and the target that writes, reads, wraps and releases
     # through the doors (`event_log_doors`, which `Cargo.toml` requires the feature for).
@@ -522,7 +527,7 @@ object-pool|files::ext_handles_across_threads::"
     "wz-capi-pico|hook|segment-sender,peer,object-pool|--test=segment_sender_doors"
     "wz-capi-pico|hook|segment-sender,peer,object-pool|segment_sender::tests::"
     # An entity, a get or a put limited to a set of the session's links
-    # (`zext_link_set_from_slots`, the `zext_*_on_links` doors): the module's unit tests, its
+    # (`zext_link_set_from_slots`, the `links` of a door's options): the module's unit tests, its
     # sessions over loopback on the cooperative engine, the default one (a door refused while the
     # policy is off, and the dialled link's slot that reaches the peer where another slot does
     # not), and the set a door hands the body it shares with its upstream twin (`door_links`),
@@ -799,8 +804,9 @@ object-pool|files::ext_handles_across_threads::"
     # of its own: the judging one behind `e2e-receiver` and the protecting one behind `e2e-sender`,
     # so over the build of the row above, whose sender slots select the receiver.
     "wz-capi-pico|hook|instance-key,e2e-sender,e2e-sender-demux,event-ring,object-pool|instance_key::tests::"
-    # The declaration watch driven from C (`zext_decl_watch_*`): the unit tests of the module and
-    # the target that watches a peer's subscriber, queryable and token come and go over loopback
+    # The declaration listener driven from C (`zext_declare_declaration_listener`): the unit tests
+    # of the module and the target that watches a peer's subscriber, queryable and token come and
+    # go over loopback
     # (`decl_watch_doors`, compiled with either capability). Both capabilities, where each event
     # names its peer and the sync is told; and the first alone, where the sync never is, which is
     # what the target asserts of a build without `declarations-synced-event`. The target is the
@@ -811,8 +817,8 @@ object-pool|files::ext_handles_across_threads::"
 multicast-transport,scout,query,queryable,liveliness,liveliness-get,advanced,multi-thread,\
 unstable-api,connectivity,remote-declaration-watch,declarations-synced-event,object-pool|\
 files::decl_watch_doors::"
-    # The most memory a session holds (`zext_session_memory`, `_row`): the unit tests of the rows
-    # this ABI adds and of how a row is handed over (`session_memory::`), and the doors over a
+    # The most memory a session holds (`zext_session_get_memory`, `_row`): the unit tests of the
+    # rows this ABI adds and of how a row is handed over (`session_memory::`), and the doors over a
     # listener and a session that dials it (`files::session_memory_door::`), on each engine: the
     # filter names both, and a listener's links are bounded as its engine bounds them. With the
     # document door, a session whose document lowers the batch size reports the lowered size.

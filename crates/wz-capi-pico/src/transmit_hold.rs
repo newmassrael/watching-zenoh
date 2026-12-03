@@ -13,8 +13,7 @@
 //! port's refusal.
 
 use crate::result::{
-    ZResult, ZEXT_ERR_UNSUPPORTED, Z_ERR_GENERIC, Z_ERR_INVALID, Z_ERR_NULL, Z_ERR_SESSION_CLOSED,
-    Z_OK,
+    ZResult, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_GENERIC, Z_ERR_NULL, Z_ERR_SESSION_CLOSED, Z_OK,
 };
 use crate::session::{session_handle, z_loaned_session_t};
 use wz_capi_port::TransmitHoldRefused;
@@ -30,7 +29,7 @@ pub(crate) fn result_of(held: Result<(), TransmitHoldRefused>) -> ZResult {
             TransmitHoldRefused::AlreadyHeld
             | TransmitHoldRefused::NoneHeld
             | TransmitHoldRefused::OtherThread,
-        ) => Z_ERR_INVALID,
+        ) => Z_EINVAL,
     }
 }
 
@@ -42,7 +41,7 @@ pub(crate) fn result_of(held: Result<(), TransmitHoldRefused>) -> ZResult {
 /// session from the holding thread lets go of the hold first.
 ///
 /// `Z_OK`; `Z_ERR_GENERIC` when a link's admission was not taken in time, none then held;
-/// `Z_ERR_INVALID` for a take while a hold is held, a let go with none held, or a let go from
+/// `Z_EINVAL` for a take while a hold is held, a let go with none held, or a let go from
 /// another thread; `Z_ERR_SESSION_CLOSED` for a closed session; `ZEXT_ERR_UNSUPPORTED` for a
 /// build that keeps no such hold; `Z_ERR_NULL` for a null session.
 ///
@@ -85,7 +84,7 @@ mod tests {
             TransmitHoldRefused::NoneHeld,
             TransmitHoldRefused::OtherThread,
         ] {
-            assert_eq!(result_of(Err(misuse)), Z_ERR_INVALID, "{misuse:?}");
+            assert_eq!(result_of(Err(misuse)), Z_EINVAL, "{misuse:?}");
         }
     }
 

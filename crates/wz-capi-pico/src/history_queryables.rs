@@ -29,7 +29,7 @@ use wz_capi_coop::HistoryShareRefused;
 /// # Safety
 /// `session` is a loaned session of this library, or null.
 #[no_mangle]
-pub unsafe extern "C" fn zext_session_history_queryables(
+pub unsafe extern "C" fn zext_session_set_history_queryables(
     session: *const z_loaned_session_t,
     share: usize,
 ) -> ZResult {
@@ -61,7 +61,7 @@ mod tests {
     fn a_null_session_is_refused() {
         // SAFETY: a null session is the door's own refused case.
         assert_eq!(
-            unsafe { zext_session_history_queryables(core::ptr::null(), 0) },
+            unsafe { zext_session_set_history_queryables(core::ptr::null(), 0) },
             Z_ERR_NULL
         );
     }

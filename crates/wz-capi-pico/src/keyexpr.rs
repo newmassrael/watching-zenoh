@@ -29,8 +29,7 @@ use crate::abi::{
 use crate::door_links::DoorLinks;
 use crate::ffi::{guard_val, guarded};
 use crate::result::{
-    ZResult, Z_EINVAL, Z_ERR_GENERIC, Z_ERR_INVALID, Z_ERR_KEYEXPR_DECLARED_ON_ANOTHER_SESSION,
-    Z_ERR_NULL, Z_OK,
+    ZResult, Z_EINVAL, Z_ERR_GENERIC, Z_ERR_KEYEXPR_DECLARED_ON_ANOTHER_SESSION, Z_ERR_NULL, Z_OK,
 };
 use crate::session::{engine_held, engine_ref, session_handle, z_loaned_session_t, Engine};
 
@@ -79,7 +78,7 @@ pub(crate) unsafe fn keyexpr_str<'a>(ke: *const z_loaned_keyexpr_t) -> Option<&'
     Some(unsafe { core::str::from_utf8_unchecked(bytes) })
 }
 
-/// The key a declaration or a get names, read where the caller holds it: `Z_ERR_INVALID` when it
+/// The key a declaration or a get names, read where the caller holds it: `Z_EINVAL` when it
 /// is null or not UTF-8, and otherwise refused as [`outbound_key`] refuses it, unless the
 /// constructor that made it proved both of what that judges ([`PROVEN`]), which is read and not
 /// judged again. A session whose `gate` judges no key (its `outbound-key-canon` policy off, or a
@@ -95,7 +94,7 @@ pub(crate) unsafe fn outbound_keyexpr<'a>(
     ke: *const z_loaned_keyexpr_t,
     gate: OutboundKeyGate,
 ) -> Result<&'a str, ZResult> {
-    let key = keyexpr_str(ke).ok_or(Z_ERR_INVALID)?;
+    let key = keyexpr_str(ke).ok_or(Z_EINVAL)?;
     if proof_of(ke) != PROVEN {
         outbound_key(key, gate)?;
     }
@@ -172,12 +171,12 @@ pub(crate) fn written_key(key: &str, gate: OutboundKeyGate) -> Result<(), ZResul
     canon_key(key).map(|_| ())
 }
 
-/// The other half of the session's `gate`: `Z_ERR_INVALID` for a key in canon form that a
+/// The other half of the session's `gate`: `Z_EINVAL` for a key in canon form that a
 /// zenoh-pico peer's canonizer aborts on, where the gate judges keys. The judgement is the session
 /// core's (`OutboundKeyGate::judge`), the one its session applies per face, so this maps its
 /// refusal to the ABI's code and decides nothing of its own.
 pub(crate) fn pico_safe_key(key: &str, gate: OutboundKeyGate) -> Result<(), ZResult> {
-    gate.judge(key).map_err(|_| Z_ERR_INVALID)
+    gate.judge(key).map_err(|_| Z_EINVAL)
 }
 
 /// The one judgement of a caller's key text that every door making, declaring or sending a key
@@ -1216,7 +1215,7 @@ mod how {
 /// canonizing store ([`store_canonized`]), where each door carried the copy it reached inlined.
 ///
 /// The doors' answers: `Z_ERR_NULL` for no object, no length or no text, and for a text an owned
-/// key cannot read; `Z_ERR_INVALID` for a text that is not UTF-8, and for a text not in canon
+/// key cannot read; `Z_EINVAL` for a text that is not UTF-8, and for a text not in canon
 /// form where no object is made (`z_keyexpr_is_canon`); `Z_EINVAL` for an object of a text not in
 /// canon form; `_Z_ERR_SYSTEM_OUT_OF_MEMORY` for an owned key past the bound ([`fits`]); the
 /// canonizer's status for a text no canonizing makes a key of. A key made checked or canonized
@@ -1262,7 +1261,7 @@ unsafe fn key_from(
         return if has(how::OWNED) {
             Z_ERR_NULL
         } else {
-            Z_ERR_INVALID
+            Z_EINVAL
         };
     };
     let form = if !has(how::CANONIZE) {
@@ -1304,7 +1303,7 @@ unsafe fn key_from(
         }
         match crate::abi::text_of(core::slice::from_raw_parts(text.cast::<u8>(), written)) {
             Some(form) => form,
-            None => return Z_ERR_INVALID,
+            None => return Z_EINVAL,
         }
     };
     // An owned key is held to the bound the build stores; a view and a judgement alone are not.
@@ -1317,7 +1316,7 @@ unsafe fn key_from(
             Ok(judged) if has(how::VIEW | how::OWNED) => proof_of_canon(judged.as_str()),
             Ok(_) => 0,
             Err(code) if has(how::VIEW | how::OWNED) => return code,
-            Err(_) => return Z_ERR_INVALID,
+            Err(_) => return Z_EINVAL,
         }
     };
     if has(how::OWNED) {
@@ -1531,7 +1530,7 @@ pub unsafe extern "C" fn z_declare_keyexpr(
 }
 
 /// [`z_declare_keyexpr`]'s body, the declaration told to the links of `links`, which a
-/// `*_on_links` door admitted (`DoorLinks::NONE` for every link): its refusal answered after a
+/// zext door's `links` admitted (`DoorLinks::NONE` for every link): its refusal answered after a
 /// null `declared` and before anything else, and nothing declared or written on any refusal.
 ///
 /// # Safety
@@ -1576,7 +1575,7 @@ pub(crate) unsafe fn declare_keyexpr_on(
 /// moved value on every path, including the error paths — pico's `z_move`
 /// contract.
 ///
-/// Upstream's three answers, in its order: `Z_ERR_INVALID` for a key that
+/// Upstream's three answers, in its order: `Z_EINVAL` for a key that
 /// carries no declaration, `Z_ERR_KEYEXPR_DECLARED_ON_ANOTHER_SESSION` for one
 /// another session made, and otherwise the retraction — which happens only when
 /// this key is the LAST holder (`strong_count == 1`), because an entity
@@ -1597,17 +1596,17 @@ pub unsafe extern "C" fn z_undeclare_keyexpr(
         let handle = (*keyexpr)._this._state;
         (*keyexpr)._this = z_owned_keyexpr_t::null_value();
         if handle.is_null() {
-            return Z_ERR_INVALID;
+            return Z_EINVAL;
         }
         // Its place goes back as `key` drops, wherever it lies.
         let Some(key) = crate::object_slot::Placed::from_raw(handle as *mut DeclaredKeyexpr) else {
-            return Z_ERR_INVALID;
+            return Z_EINVAL;
         };
         let Some(state) = session_handle(zs) else {
             return Z_ERR_NULL;
         };
         if key.declaration.is_none() {
-            Z_ERR_INVALID
+            Z_EINVAL
         } else if key.declared_on(engine_ref(state)).is_none() {
             Z_ERR_KEYEXPR_DECLARED_ON_ANOTHER_SESSION
         } else {
@@ -1962,7 +1961,7 @@ pub unsafe extern "C" fn z_keyexpr_concat(
 /// bytes of text appended as given, and a `*` meeting a `*` at the seam is refused with
 /// `Z_EINVAL`; under [`PartsForm::Canonized`] it is a loaned keyexpr joined after a `/` and the
 /// whole canonized. Stored by [`store_canonized`], which keeps `left`'s declaration. `Z_ERR_NULL`
-/// for no object, and for a key on either side that cannot be read; `Z_ERR_INVALID` for appended
+/// for no object, and for a key on either side that cannot be read; `Z_EINVAL` for appended
 /// bytes that are not UTF-8. `out` is null before anything is read, so a refusal leaves it so.
 ///
 /// # Safety
@@ -1995,7 +1994,7 @@ unsafe fn key_compose(
         match crate::abi::text_of(core::slice::from_raw_parts(right.cast::<u8>(), len)) {
             Some(tail) if head.ends_with('*') && tail.starts_with('*') => return Z_EINVAL,
             Some(tail) => (b"".as_slice(), tail),
-            None => return Z_ERR_INVALID,
+            None => return Z_EINVAL,
         }
     };
     store_canonized(out, left, &[head.as_bytes(), seam, tail.as_bytes()], form)
@@ -2053,7 +2052,7 @@ unsafe fn store_canonized(
                 crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY
             }
             (PartsRefusal::Canon(err), PartsForm::Canonized) => pico_canon_status(&err),
-            (PartsRefusal::NotText, _) => Z_ERR_INVALID,
+            (PartsRefusal::NotText, _) => Z_EINVAL,
             _ => Z_EINVAL,
         },
     )?;
@@ -2193,11 +2192,21 @@ pub unsafe extern "C" fn z_keyexpr_is_canon(start: *const c_char, len: usize) ->
     )
 }
 
+// zenoh-pico's key expression canon statuses that a refused key is answered with, by its public
+// names (`vendor/zenoh-pico/include/zenoh-pico/api/constants.h` @
+// `Z_KEYEXPR_CANON_CONTAINS_UNBOUND_DOLLAR = -8`). The library's own codes keep out of -8 to -1
+// for them (`zext/errors.h`).
+const Z_KEYEXPR_CANON_EMPTY_CHUNK: ZResult = -4;
+const Z_KEYEXPR_CANON_STARS_IN_CHUNK: ZResult = -5;
+const Z_KEYEXPR_CANON_DOLLAR_AFTER_DOLLAR_OR_STAR: ZResult = -6;
+const Z_KEYEXPR_CANON_CONTAINS_SHARP_OR_QMARK: ZResult = -7;
+const Z_KEYEXPR_CANON_CONTAINS_UNBOUND_DOLLAR: ZResult = -8;
+
 /// wz's typed canon error as pico's `zp_keyexpr_canon_status_t`
 /// (`api/constants.h:90-100`).
 ///
-/// R311y564 — this export used to flatten every failure onto `Z_ERR_INVALID`
-/// (-1), which is not a member of that enum at all: -1 is
+/// R311y564 — this export used to flatten every failure onto the library's
+/// former invalid-argument code (-1), which is not a member of that enum at all: -1 is
 /// `Z_KEYEXPR_CANON_LONE_DOLLAR_STAR`, a SUCCESS-shaped status describing a
 /// keyexpr that merely needs rewriting. So a C program checking why its keyexpr
 /// was refused was told "it contains a `$*` chunk" for an empty chunk, a stray
@@ -2211,11 +2220,11 @@ pub unsafe extern "C" fn z_keyexpr_is_canon(start: *const c_char, len: usize) ->
 fn pico_canon_status(err: &wz_session_core::keyexpr_canon::KeyexprCanonError) -> ZResult {
     use wz_session_core::keyexpr_canon::KeyexprCanonError as E;
     match err {
-        E::EmptyChunk => -4,
-        E::StarsInChunk => -5,
-        E::DollarAfterDollarOrStar => -6,
-        E::ContainsSharpOrQmark => -7,
-        E::ContainsUnboundDollar => -8,
+        E::EmptyChunk => Z_KEYEXPR_CANON_EMPTY_CHUNK,
+        E::StarsInChunk => Z_KEYEXPR_CANON_STARS_IN_CHUNK,
+        E::DollarAfterDollarOrStar => Z_KEYEXPR_CANON_DOLLAR_AFTER_DOLLAR_OR_STAR,
+        E::ContainsSharpOrQmark => Z_KEYEXPR_CANON_CONTAINS_SHARP_OR_QMARK,
+        E::ContainsUnboundDollar => Z_KEYEXPR_CANON_CONTAINS_UNBOUND_DOLLAR,
         // A form past a buffer it is written into, which pico, bounding no key, has no status
         // for: a generic failure is the honest answer rather than one it defines. The in-place
         // canonizer, which bounds nothing, never answers it.
@@ -2342,9 +2351,9 @@ mod door_reading_tests {
     /// The key a declaration or a get names is read through one gate: a canon key is read where
     /// it lies; a key not in canon form is `Z_EINVAL`, whether no canonizing makes a key of it
     /// (an empty chunk) or canonizing would rewrite it (a lone `$*` chunk, a `*` after `**`); a
-    /// canon key a pico peer's canonizer aborts on, and no key, are `Z_ERR_INVALID`. That is
+    /// canon key a pico peer's canonizer aborts on, and no key, are `Z_EINVAL`. That is
     /// under the canon gate; a session that holds its keys to none, and every session of a build
-    /// without the gate, reads each key as it is held, and no key is `Z_ERR_INVALID` all the same.
+    /// without the gate, reads each key as it is held, and no key is `Z_EINVAL` all the same.
     /// Turned red by [`outbound_key`] without [`canon_key`], which passes the keys canonizing
     /// would rewrite, or by a door judging a key the session's gate leaves unjudged.
     #[test]
@@ -2374,13 +2383,10 @@ mod door_reading_tests {
                 }
                 assert_eq!(
                     outbound_keyexpr(z_view_keyexpr_loan(&pico_aborts), gate),
-                    gated(gate, Z_ERR_INVALID, "**/c/*"),
+                    gated(gate, Z_EINVAL, "**/c/*"),
                     "{gate:?}"
                 );
-                assert_eq!(
-                    outbound_keyexpr(core::ptr::null(), gate),
-                    Err(Z_ERR_INVALID)
-                );
+                assert_eq!(outbound_keyexpr(core::ptr::null(), gate), Err(Z_EINVAL));
             }
         }
         assert!(
@@ -2466,7 +2472,7 @@ mod door_reading_tests {
 
     /// The outbound gate reads a key a checked constructor marked as it lies, and judges every
     /// other key as before: a view of a text not in canon form made unchecked is `Z_EINVAL`, and
-    /// a canon key the pico-safe gate refuses is `Z_ERR_INVALID` though its view was made checked.
+    /// a canon key the pico-safe gate refuses is `Z_EINVAL` though its view was made checked.
     /// The mark is what is read: a view marked by hand over a text not in canon form is not walked.
     /// A session whose gate judges no key reads every key as it is held. Turned red by
     /// [`outbound_keyexpr`] trusting a key with no mark or with the canon mark alone, or judging a
@@ -2495,7 +2501,7 @@ mod door_reading_tests {
                 assert_eq!(read.as_ptr(), marked._start, "read where the view holds it");
                 assert_eq!(
                     outbound_keyexpr(z_view_keyexpr_loan(&canon_only), gate),
-                    gated(gate, Z_ERR_INVALID, "**/c/*"),
+                    gated(gate, Z_EINVAL, "**/c/*"),
                     "{gate:?}"
                 );
                 assert_eq!(
@@ -2832,7 +2838,6 @@ mod key_from_tests {
     fn every_key_door_answers_as_it_answered_before() {
         const OK: Option<ZResult> = Some(Z_OK);
         const EINVAL: Option<ZResult> = Some(Z_EINVAL);
-        const INVALID: Option<ZResult> = Some(Z_ERR_INVALID);
         const NULL: Option<ZResult> = Some(Z_ERR_NULL);
         const EMPTY_CHUNK: Option<ZResult> = Some(-4);
         type Row = [(Option<ZResult>, Option<&'static str>, usize, usize); 5];
@@ -2840,7 +2845,7 @@ mod key_from_tests {
             (OK, Some("a/b"), 3, PROVEN),
             (EINVAL, Some("x"), 9, 0),
             (EINVAL, Some("x"), 10, 0),
-            (INVALID, Some("x"), 3, 0),
+            (EINVAL, Some("x"), 3, 0),
             (NULL, Some("x"), 0, 0),
         ];
         let unchecked_view: Row = [
@@ -2872,8 +2877,8 @@ mod key_from_tests {
             (Door::ViewSubstr, refused_view),
             (Door::ViewStrUnchecked, unchecked_view),
             (Door::ViewSubstrUnchecked, unchecked_view),
-            (Door::ViewStrAuto, canonized([3, 9], INVALID, PROVEN)),
-            (Door::ViewSubstrAuto, canonized([3, 8], INVALID, PROVEN)),
+            (Door::ViewStrAuto, canonized([3, 9], EINVAL, PROVEN)),
+            (Door::ViewSubstrAuto, canonized([3, 8], EINVAL, PROVEN)),
             (Door::OwnedStr, refused_owned),
             (Door::OwnedSubstr, refused_owned),
             (Door::OwnedStrAuto, canonized([3, 9], NULL, PROVEN)),
@@ -2882,14 +2887,14 @@ mod key_from_tests {
                 Door::IsCanon,
                 [
                     (OK, None, 3, 0),
-                    (INVALID, None, 9, 0),
-                    (INVALID, None, 10, 0),
-                    (INVALID, None, 3, 0),
+                    (EINVAL, None, 9, 0),
+                    (EINVAL, None, 10, 0),
+                    (EINVAL, None, 3, 0),
                     (NULL, None, 0, 0),
                 ],
             ),
-            (Door::Canonize, canonized([3, 8], INVALID, 0)),
-            (Door::CanonizeNul, canonized([3, 9], INVALID, 0)),
+            (Door::Canonize, canonized([3, 8], EINVAL, 0)),
+            (Door::CanonizeNul, canonized([3, 9], EINVAL, 0)),
         ];
         for (door, row) in table {
             for (text, (code, holds, len, mark)) in TEXTS.into_iter().zip(row) {
@@ -3574,7 +3579,7 @@ mod bound_tests {
 
     /// A concatenation and a join, one body, refuse what they cannot read as each refused it
     /// alone: no object, and a key on either side that cannot be read, `Z_ERR_NULL`; appended
-    /// bytes that are not UTF-8, `Z_ERR_INVALID`; each leaving the destination null. Turned red by
+    /// bytes that are not UTF-8, `Z_EINVAL`; each leaving the destination null. Turned red by
     /// a join that reads its right key as appended bytes (a null right key would then be an empty
     /// tail, and the join made), or by the forms of the two doors swapped.
     #[test]
@@ -3618,7 +3623,7 @@ mod bound_tests {
                     not_text.as_ptr() as *const c_char,
                     not_text.len()
                 ),
-                Z_ERR_INVALID
+                Z_EINVAL
             );
             assert!(!z_internal_keyexpr_check(&out), "nothing is left behind");
             assert_eq!(
@@ -3708,7 +3713,7 @@ mod bound_tests {
             }
             assert_eq!(
                 z_keyexpr_is_canon(past.as_ptr().cast(), past.len()),
-                if walked { Z_OK } else { Z_ERR_INVALID }
+                if walked { Z_OK } else { Z_EINVAL }
             );
             let (code, key) = owned(&past);
             assert_eq!(code, Z_ERR_SYSTEM_OUT_OF_MEMORY);

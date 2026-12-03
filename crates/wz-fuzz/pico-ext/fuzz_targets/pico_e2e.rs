@@ -105,7 +105,7 @@ fuzz_target!(|data: &[u8]| {
                 judge(&rx, stream, streams, keying, rest, now_ms);
             }
             1 => protect_and_judge(&tx, &trip, stream, rest, now_ms),
-            _ => set_counter(&tx, stream, rest),
+            _ => set_counter(&mut tx, stream, rest),
         }
     }
 
@@ -308,7 +308,10 @@ fn hold_verdict(v: &zext_e2e_verdict_t, frame_len: usize, keying: u8) {
             "an indexed judge has no slots to miss"
         );
     }
-    assert!(v.timeout <= 1, "a timeout flag of {}", v.timeout);
+    // The door writes the flag as a byte: anything but 0 or 1 is no `bool` a C program can read.
+    // SAFETY: `v.timeout` is one byte of a live struct.
+    let timeout = unsafe { core::ptr::addr_of!(v.timeout).cast::<u8>().read() };
+    assert!(timeout <= 1, "a timeout flag of {timeout}");
     for (bit, value) in [
         (ZEXT_E2E_HAS_COUNTER, v.counter),
         (ZEXT_E2E_HAS_STEP, v.step),
@@ -339,7 +342,7 @@ fn hold_verdict(v: &zext_e2e_verdict_t, frame_len: usize, keying: u8) {
 fn next_of(tx: &zext_owned_e2e_sender_t, stream: usize) -> Option<u64> {
     let mut next = 0u64;
     // SAFETY: `tx` is an owned sender or the gravestone; `next` is writable.
-    unsafe { zext_e2e_sender_next(zext_e2e_sender_loan(tx), stream, &mut next) }.then_some(next)
+    unsafe { zext_e2e_sender_get_next(zext_e2e_sender_loan(tx), stream, &mut next) }.then_some(next)
 }
 
 fn protect_and_judge(
@@ -352,17 +355,17 @@ fn protect_and_judge(
     let loan = unsafe { zext_e2e_sender_loan(tx) };
     let mut size = usize::MAX;
     // SAFETY: `loan` is a loaned sender or the gravestone; `size` is writable.
-    let rc = unsafe { zext_e2e_sender_frame_size(loan, payload.len(), &mut size) };
+    let rc = unsafe { zext_e2e_sender_get_frame_size(loan, payload.len(), &mut size) };
     if !unsafe { zext_internal_e2e_sender_check(tx) } {
         assert_eq!(
             rc, Z_ERR_NULL,
-            "e2e_sender_frame_size: the gravestone answered {rc}"
+            "e2e_sender_get_frame_size: the gravestone answered {rc}"
         );
         return;
     }
     assert_eq!(
         rc, Z_OK,
-        "e2e_sender_frame_size: a live sender answered {rc}"
+        "e2e_sender_get_frame_size: a live sender answered {rc}"
     );
     let before = next_of(tx, stream);
 
@@ -488,24 +491,24 @@ fn protect_and_judge(
     );
 }
 
-fn set_counter(tx: &zext_owned_e2e_sender_t, stream: usize, rest: &[u8]) {
+fn set_counter(tx: &mut zext_owned_e2e_sender_t, stream: usize, rest: &[u8]) {
     let mut r = Reader::new(rest);
     let value = r.u64();
     // SAFETY: `tx` is an owned sender or the gravestone.
-    let rc = unsafe { zext_e2e_sender_set(zext_e2e_sender_loan(tx), stream, value) };
+    let rc = unsafe { zext_e2e_sender_set_next(zext_e2e_sender_loan_mut(tx), stream, value) };
     if !unsafe { zext_internal_e2e_sender_check(tx) } {
         assert_eq!(
             rc, Z_ERR_NULL,
-            "e2e_sender_set: the gravestone answered {rc}"
+            "e2e_sender_set_next: the gravestone answered {rc}"
         );
         return;
     }
-    stated("e2e_sender_set", rc, &[Z_OK, Z_EINVAL]);
+    stated("e2e_sender_set_next", rc, &[Z_OK, Z_EINVAL]);
     if rc == Z_OK {
         assert_eq!(
             next_of(tx, stream),
             Some(value),
-            "e2e_sender_set: the next counter is not the one set"
+            "e2e_sender_set_next: the next counter is not the one set"
         );
     }
 }

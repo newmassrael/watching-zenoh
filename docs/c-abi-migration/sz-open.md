@@ -249,7 +249,7 @@ in the explain document, and the receive at arm W.
 
 `crates/wz-capi-pico/src/session.rs`: `endpoint_keys` reads the connect and the listen key of a
 config, in that order, where the config holds them, and is the one reading of them: `open_config`
-(what the config tells `z_open` and `zext_config_device_requires`) reads them through it, and
+(what the config tells `z_open` and `zext_config_get_device_requires`) reads them through it, and
 `open_on_coop` takes the config out of the request at its head and reads them through it once, for
 the group, the endpoints' lists and the texts the engine writes (`stated_texts`), where it read them
 twice before. The config's place is given back where it was, once the engine has written the texts.
@@ -265,7 +265,7 @@ The two readings, side by side:
   scout's answers among them, before the open: a scheme the build has no link for is
   `_Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN` (`link_built`), a malformed config
   `_Z_ERR_CONFIG_INVALID_VALUE`, and a kept text past `MAX_LOCATOR_LEN` `_Z_ERR_SYSTEM_OUT_OF_MEMORY`
-  (`kept_text`, into a locator text let go of there). `zext_config_device_requires` reads an
+  (`kept_text`, into a locator text let go of there). `zext_config_get_device_requires` reads an
   endpoint by the same check, without an open.
 - The engine (`OpenEndpoints::write_into`, `write_text`) reads each again by the reading the door
   hands it (`engine_text`, the same `kept_text`), which answers the text as written where the
@@ -283,7 +283,7 @@ write for the TLS channel (`HostTls::from_config`, `_Z_ERR_INVALID`), the faces 
 the build's limits, the clock's word and the program's transport, so a config with two faults would
 be answered by another code than today's. That order is the owner's to set, with the refusal's
 form; the step is written once both are. `checked_endpoint` stays for
-`zext_config_device_requires` either way.
+`zext_config_get_device_requires` either way.
 
 ## 12. O8, half carried
 

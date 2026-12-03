@@ -35,7 +35,7 @@ use wz_capi_pico::{
     z_close, z_config_default, z_config_loan_mut, z_config_move, z_open, z_owned_config_t,
     z_owned_session_t, z_session_drop, z_session_loan, z_session_loan_mut, z_session_move,
     zp_config_insert, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_CONFIG_SESSION_ZID_KEY,
-    Z_ERR_INVALID, Z_OK,
+    Z_EINVAL, Z_OK,
 };
 use wz_runtime_tokio_test_support::free_port;
 
@@ -382,7 +382,7 @@ fn a_session_opens_on_the_zid_its_config_names_and_refuses_text_that_is_not_one(
             let mut refused: z_owned_session_t = std::mem::zeroed();
             assert_eq!(
                 z_open(&mut refused, z_config_move(&mut cfg), std::ptr::null()),
-                Z_ERR_INVALID,
+                Z_EINVAL,
                 "{text:?} names no id, so the open fails"
             );
         }

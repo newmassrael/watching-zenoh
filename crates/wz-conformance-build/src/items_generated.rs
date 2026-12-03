@@ -115,6 +115,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("key-set-closed", &["core", "pico"]),
     ("config-policy", &["core", "pico"]),
     ("conformance-digest", &["core", "pico"]),
+    ("capability-query", &["core", "pico"]),
     ("config-document", &["core", "pico"]),
     ("device-requires", &["core", "pico"]),
     ("tx-probe", &["core", "pico"]),

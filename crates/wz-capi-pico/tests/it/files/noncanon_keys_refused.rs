@@ -67,7 +67,7 @@ unsafe fn open_listening(canon: bool) -> Option<z_owned_session_t> {
         Z_OK
     );
     #[cfg(feature = "config-policy")]
-    let stated = wz_capi_pico::config_policy::zext_config_policy(
+    let stated = wz_capi_pico::config_policy::zext_config_set_policy(
         z_config_loan_mut(&mut cfg),
         c"outbound-key-canon".as_ptr(),
         if canon { c"on" } else { c"off" }.as_ptr(),
