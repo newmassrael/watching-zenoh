@@ -19264,8 +19264,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Drop for CoopDriv
 }
 
 /// What the builders of [`IpLinks`](wz_runtime_coop::ip_stack::IpLinks) turn links into: the links
-/// `with_tls` makes over a secure channel `S`, those `with_groups` makes joining groups by `J`,
-/// and those `waited_by_owner` makes, whose owner waits for their input. An ABI names with it the
+/// `with_tls` makes over a secure channel `S` and those `with_groups` makes joining groups by
+/// `J`. An ABI names with it the
 /// links it opens its sessions over, and so the engine's type, whatever its build adds to the
 /// host's.
 pub trait ComposedLinks {
@@ -19273,8 +19273,6 @@ pub trait ComposedLinks {
     type WithTls<S>;
     /// The links `with_groups` makes.
     type WithGroups<J>;
-    /// The links `waited_by_owner` makes.
-    type WaitedByOwner;
     /// The links `closed` makes, which their sessions read as the one type they are: what an ABI
     /// names where its build adds no links of its own beside these. Where the engine joins groups
     /// the set is closed over the group's driver too, as the one kind the engine adds
@@ -19287,22 +19285,13 @@ pub trait ComposedLinks {
     type ClosedOver<K>;
 }
 
-impl<U, D, L, G, N: wz_runtime_coop::link_cells::CountKind, W, F> ComposedLinks
-    for wz_runtime_coop::ip_stack::IpLinks<U, D, L, G, N, W, F>
+impl<U, D, L, G, N: wz_runtime_coop::link_cells::CountKind, F> ComposedLinks
+    for wz_runtime_coop::ip_stack::IpLinks<U, D, L, G, N, F>
 where
     G: wz_runtime_coop::group_transport::GroupJoiner,
 {
-    type WithTls<S> = wz_runtime_coop::ip_stack::IpLinks<U, D, S, G, N, W, F>;
-    type WithGroups<J> = wz_runtime_coop::ip_stack::IpLinks<U, D, L, J, N, W, F>;
-    type WaitedByOwner = wz_runtime_coop::ip_stack::IpLinks<
-        U,
-        D,
-        L,
-        G,
-        N,
-        wz_runtime_coop::session_drive::WaitedByOwner,
-        F,
-    >;
+    type WithTls<S> = wz_runtime_coop::ip_stack::IpLinks<U, D, S, G, N, F>;
+    type WithGroups<J> = wz_runtime_coop::ip_stack::IpLinks<U, D, L, J, N, F>;
     type Closed = <Self as ComposedLinks>::ClosedOver<wz_runtime_coop::ip_link::NoKinds>;
     #[cfg(not(feature = "group"))]
     type ClosedOver<K> = wz_runtime_coop::ip_stack::IpLinks<
@@ -19311,7 +19300,6 @@ where
         L,
         G,
         N,
-        W,
         wz_runtime_coop::ip_link::ClosedSet<wz_runtime_coop::ip_link::NoLink, K>,
     >;
     #[cfg(feature = "group")]
@@ -19321,7 +19309,6 @@ where
         L,
         G,
         N,
-        W,
         wz_runtime_coop::ip_link::ClosedSet<
             group::FaceDriver<<G as wz_runtime_coop::group_transport::GroupJoiner>::Transport>,
             K,

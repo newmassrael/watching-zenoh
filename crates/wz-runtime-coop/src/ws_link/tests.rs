@@ -16,7 +16,7 @@ use wz_session_core::ws_link::MASK_SEED_LEN;
 use super::*;
 use crate::link_storage::{RxRegion, TxRegion};
 use crate::session_drive::{LinkProto, SessionDatagramLink};
-use crate::stream_link::{StreamDriver, StreamSocket};
+use crate::stream_link::{StreamDriver, StreamFraming, StreamSocket};
 
 /// What the peer sent, in the pieces the stream cuts it into, and what the link wrote.
 #[derive(Default)]
@@ -68,7 +68,7 @@ impl StreamSocket for Pipe {
     fn shutdown(&self) {}
 }
 
-type Link = StreamDriver<Cell<bool>, WsFraming>;
+type Link = StreamDriver<Cell<bool>>;
 
 fn open(framing: WsFraming) -> (Link, Rc<Wire>) {
     let wire = Rc::new(Wire::default());
@@ -77,7 +77,7 @@ fn open(framing: WsFraming) -> (Link, Rc<Wire>) {
         RxRegion::own(std::vec![0u8; 512]),
         0,
         TxRegion::for_link(0, 300, 0),
-        framing,
+        StreamFraming::Ws(framing),
     );
     (link, wire)
 }

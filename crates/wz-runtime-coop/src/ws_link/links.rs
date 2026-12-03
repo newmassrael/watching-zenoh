@@ -37,7 +37,9 @@ use crate::session_drive::{
     LinkListener, LinkOpenError, ListenerBeside, Locator, OpenedLink, PendingDial, SessionLinks,
     WaitOn, WsLocator,
 };
-use crate::stream_link::{stream_ends_fit, StreamDial, StreamDriver, StreamListen, StreamSocket};
+use crate::stream_link::{
+    stream_ends_fit, StreamDial, StreamDriver, StreamFraming, StreamListen, StreamSocket,
+};
 use crate::udp_link::SERVICE_WAIT_MS;
 
 /// The receive buffer of a WebSocket link: the largest batch zenoh's link sends behind the
@@ -60,7 +62,7 @@ type Stream<O> = <<O as WsOpen>::Dial as StreamDial>::Stream;
 /// The `ws/` link over the connections `O` opens, for sessions that count as `N` does: the stream
 /// link under WebSocket framing, which the stack the WebSocket links wrap places as one of its own
 /// ([`PlacesLink`]).
-pub type WsDriverOf<N> = StreamDriver<<N as CountKind>::Flag, WsFraming>;
+pub type WsDriverOf<N> = StreamDriver<<N as CountKind>::Flag>;
 
 /// The kind a `ws/` link of `O` is to the stack that places it.
 type WsKindOf<N> = WsKind<WsDriverOf<N>>;
@@ -150,6 +152,7 @@ impl<N: CountKind> WsPlace<N> {
         let owner_waits = self.owner_waits;
         let fits = stream_ends_fit(&stream);
         let placed = T::place(&self.cells, fits, |place| {
+            let framing = StreamFraming::Ws(framing);
             let link = WsDriverOf::<N>::framed_in(place, stream, rx, held, tx, framing);
             if owner_waits {
                 link.wait_by_owner();
