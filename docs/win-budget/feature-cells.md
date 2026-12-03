@@ -196,6 +196,15 @@ then Windows x64 by the same ratio as today.
     shares. About -4 KB.
   - **CD4, the owned address without `core::fmt`.** About -0.8 KB.
   - Together about -14 KB: about 35.5 KB, which is not the target.
+- **Read after CD1 (`08609fde90`).** 46,636 over config-policy, whose own library fell 352 to
+  22,104 because the doors and the open compose through one body (`compose_into`) instead of a
+  copy in each; the library with both doors fell 3,560, against the -5 KB expected. The record's
+  `compose_document` 3,946, `compose` 2,233 and `compose_snapshots` 1,230 left. What came:
+  `write_limits` 1,683, the walk of a layer's limit statements once for every layer,
+  `select_found` 788, no longer inlined into the record's walk, `resolve_layers_into` 660, and
+  the runtime limits' door +1,029, whose check that a document states nothing now takes
+  `LimitSet::is_empty` (501, a test of each of the session's limits) inline. Both walks read the
+  tables CD2 packs.
 - **The rest, a choice for the main session.** About 15.5 KB more comes only from the two parts no
   step above touches: the open's walk of a plan (7.35 KB) and the lexer (6.9 KB). Either (a) a
   config whose document states a limit opens in a region the build laid out at the limit's
@@ -453,8 +462,8 @@ the bytes that changed remain. A body new to the door is placed by its line tabl
 | door | before (`bbee609a95`) | after | commit |
 |---|---:|---:|---|
 | app-transport | 84,152 | | |
-| config-policy | 42,512 | 22,456 (A, B) | `5562a45eea`, `a52b7fef64` |
-| config-document | 29,724 (over config-policy) | 49,844 (over config-policy after A) | `a52b7fef64` |
+| config-policy | 42,512 | 22,456 (A, B); 22,104 (CD1) | `5562a45eea`, `a52b7fef64`; `08609fde90` |
+| config-document | 29,724 (over config-policy) | 49,844 (over config-policy after A); 46,636 (CD1) | `a52b7fef64`; `08609fde90` |
 | shared-key-ids | 25,040 | 18,000 (A); 17,520 (A, B) | `a1febb2838`; `169bf353cd` |
 | time-base | 15,776 | 7,072 (TB1) | `13ab09437c` |
 | remote-declaration-watch | 10,784 | | |
