@@ -203,3 +203,50 @@ fn a_cleared_table_holds_nothing() {
     table.clear();
     assert!(table.is_empty() && table.refused() == 0 && table.first().is_none());
 }
+
+/// Hellos of different lengths are handed over last first, each read from its own bytes, and a
+/// table with none, new or cleared, hands over none. Turned red by a delivery that reads a Hello
+/// between another's bounds, or one that walks the entries of an earlier window.
+#[test]
+fn hellos_of_different_lengths_are_delivered_last_first_each_whole() {
+    let mut table = alloc::boxed::Box::new(HelloTable::new());
+    assert_eq!(
+        table.deliver_in_upstream_order(|_| panic!("a new table holds none")),
+        0
+    );
+    let hellos: [(u8, &[&str]); 3] = [
+        (0x11, &["tcp/10.0.0.1:7447"]),
+        (0x22, &["tcp/10.0.0.2:7447", "udp/10.0.0.2:7447"]),
+        (0x33, &[]),
+    ];
+    for (zid, locators) in hellos {
+        assert!(take(&mut table, &hello_wire(0, &[zid], locators)));
+    }
+    let mut seen: Vec<(u8, Vec<String>)> = Vec::new();
+    let delivered = table.deliver_in_upstream_order(|hello| {
+        let mut views = [""; caps::SCOUT_HELLO_LOCATORS];
+        let summary = hello.read(&mut views).expect("a recorded Hello reads");
+        let locators = views[..summary.kept]
+            .iter()
+            .map(|view| String::from(*view))
+            .collect();
+        seen.push((summary.zid[0], locators));
+    });
+    assert_eq!(delivered, 3);
+    let expected: Vec<(u8, Vec<String>)> = hellos
+        .iter()
+        .rev()
+        .map(|(zid, locators)| {
+            (
+                *zid,
+                locators.iter().map(|text| String::from(*text)).collect(),
+            )
+        })
+        .collect();
+    assert_eq!(seen, expected);
+    table.clear();
+    assert_eq!(
+        table.deliver_in_upstream_order(|_| panic!("a cleared table holds none")),
+        0
+    );
+}

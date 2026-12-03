@@ -71,7 +71,7 @@ fn run_window<S: ReadableAmong, C: ClockSource>(
 }
 
 /// What a recorded Hello says, and the locators it lends, read as a delivery reads them.
-fn read(hello: TableHello<'_>) -> (HelloSummary, Vec<String>) {
+fn read(hello: TableHello<'_>) -> (HelloSummary<'_>, Vec<String>) {
     let mut views = [""; caps::SCOUT_HELLO_LOCATORS];
     let summary = hello.read(&mut views).expect("a recorded Hello reads");
     let locators = views[..summary.kept]

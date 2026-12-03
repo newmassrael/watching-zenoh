@@ -146,8 +146,15 @@ impl HelloTable {
     /// lent where the table keeps it ([`super::deliver_in_upstream_order`] says why the
     /// order is upstream's): the number delivered.
     pub fn deliver_in_upstream_order(&self, mut on_hello: impl FnMut(TableHello<'_>)) -> usize {
-        for hello in self.iter().rev() {
-            on_hello(hello);
+        // Walked from the last end down: each Hello begins where the one before it ends, so one
+        // pass reads each bound once, where an iterator of entries reversed bounds-checked both.
+        let mut ends = self.ends.get(..self.held).unwrap_or_default();
+        while let Some((&end, before)) = ends.split_last() {
+            let start = before.last().copied().unwrap_or(0);
+            if let Some(bytes) = self.bytes.get(start..end) {
+                on_hello(TableHello { bytes });
+            }
+            ends = before;
         }
         self.held
     }
@@ -205,13 +212,14 @@ pub struct TableHello<'a> {
 
 /// What a recorded Hello says, read by [`TableHello::read`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct HelloSummary {
+pub struct HelloSummary<'a> {
     /// Protocol version byte, verbatim from the wire.
     pub version: u8,
     /// The peer's role, `None` for bits no role maps to.
     pub whatami: Option<WhatAmI>,
-    /// The peer's zid.
-    pub zid: SessionZid,
+    /// The peer's zid, as the Hello carries it where the table keeps it: one that names a node,
+    /// as a table takes no other ([`HelloRecord::stage`]).
+    pub zid: &'a [u8],
     /// How many locators were lent.
     pub kept: usize,
     /// How many locators the Hello advertised and were not lent: past the reader's views, or
@@ -228,9 +236,10 @@ impl<'a> TableHello<'a> {
     /// Out of line: every reader of a recorded Hello (a delivery, an open dialling the node it
     /// found) calls the one read.
     #[inline(never)]
-    pub fn read(self, views: &mut [&'a str]) -> Option<HelloSummary> {
+    pub fn read(self, views: &mut [&'a str]) -> Option<HelloSummary<'a>> {
         let hello = read_hello(self.bytes, ScoutingExtRule::BUILD)?.body;
-        let zid = SessionZid::new(hello.zid.into_inner()).ok()?;
+        // Lent, not checked again: `stage` took the Hello only when its zid names a node.
+        let zid: &'a [u8] = hello.zid.into_inner();
         let locator_len = RuntimeLimits::BUILD.max_locator_len_held();
         let mut kept: usize = 0;
         let mut skipped: usize = 0;

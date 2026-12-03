@@ -308,6 +308,10 @@ pub const SCOUT_TICK_MS: u64 = 50;
 /// `None` for anything a UDP scouting window cannot bind, a `?` or `#` part among them, so an
 /// unsupported locator FAILS the scout rather than silently falling back to the default group: a
 /// scout that searches somewhere the caller did not ask about is worse than an error.
+///
+/// Out of line: a scout and an open's lookup each read their group, and the reader inlined into
+/// the scout was a second copy of it.
+#[inline(never)]
 pub fn parse_multicast_locator(locator: &str) -> Option<(core::net::IpAddr, u16)> {
     let parts = crate::locator_grammar::read_endpoint(locator);
     if parts.scheme != "udp" || parts.tail {

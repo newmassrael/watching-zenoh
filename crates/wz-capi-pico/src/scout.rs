@@ -57,6 +57,7 @@
 //! divergence in wz's favour. The order is the session's too, so both engines hand the peers over the same way.
 
 use core::ffi::c_void;
+use core::mem::ManuallyDrop;
 use wz_capi_port::ScoutAsk;
 
 use crate::prelude::*;
@@ -226,9 +227,16 @@ mod window {
 
         impl Drop for Claim {
             fn drop(&mut self) {
-                *THREAD.get().lock() = None;
-                FREED.get().notify_all();
+                release();
             }
+        }
+
+        /// Let the table go and wake its waiters. Out of line: a scout and an open's lookup each
+        /// let go of a claim, and a lock with a wake inlined at each was a copy of both.
+        #[inline(never)]
+        fn release() {
+            *THREAD.get().lock() = None;
+            FREED.get().notify_all();
         }
     }
 
@@ -525,9 +533,16 @@ fn lend_locators(
             _len: locator.len(),
         };
     }
+    // A lent array and a lent hello own nothing, so neither is dropped: the callback is handed a
+    // pointer to them, after which the compiler cannot see they still hold no owned strings, and
+    // would link the drop of an owned array for a value that never has one.
     // SAFETY: `views` and the strings they view outlive the array, which this frame keeps.
-    let array = unsafe { StringArrayState::lent(views.get(..count).unwrap_or_default()) };
-    on_hello(&mut HelloState::lent(zid, whatami, &array));
+    let array = ManuallyDrop::new(unsafe {
+        StringArrayState::lent(views.get(..count).unwrap_or_default())
+    });
+    on_hello(&mut ManuallyDrop::new(HelloState::lent(
+        zid, whatami, &array,
+    )));
 }
 
 /// Hand `on_hello` a Hello the window's table recorded, its locators lent from the table's own
@@ -540,7 +555,7 @@ fn lend_hello(hello: TableHello<'_>, on_hello: &mut impl FnMut(&mut HelloState))
         return;
     };
     lend_locators(
-        z_id_t::from_wire(&read.zid),
+        z_id_t::from_wire(read.zid),
         whatami_of(read.whatami),
         locators.get(..read.kept).unwrap_or_default(),
         on_hello,
@@ -1050,9 +1065,7 @@ impl<'a> ScoutConfig<'a> {
     /// pico reads whatever its fixed indexes land on there (`vendor/zenoh-pico/src/api/api.c` @
     /// `_z_uuid_to_bytes(zid.id, zid_str);`), which is no id the caller named.
     fn read(cfg: Option<&'a ConfigState>) -> Result<Self, ZResult> {
-        // ASCII whitespace alone, as the config's other readers take it off: a reader of C text
-        // has no use for Unicode's, whose table a trim of it links.
-        let get = |key: u8| cfg.and_then(|c| c.get(key)).map(str::trim_ascii);
+        let get = |key: u8| config_text(cfg, key);
         Ok(Self {
             // A number past a byte states no mask, as `u8`'s own reader refuses it.
             what: config_number(get(Z_CONFIG_SCOUTING_WHAT_KEY))
@@ -1064,6 +1077,15 @@ impl<'a> ScoutConfig<'a> {
             zid: crate::session::stated_zid(cfg.and_then(|c| c.get(Z_CONFIG_SESSION_ZID_KEY)))?,
         })
     }
+}
+
+/// The text `cfg` states for the scout's `key`, ASCII whitespace taken off as the config's other
+/// readers take it (a reader of C text has no use for Unicode's, whose table a trim of it links),
+/// or `None` when it states none. Out of line: the scout's three keys are read through it, where a
+/// lookup and a trim inlined at each was a copy of both for each.
+#[inline(never)]
+fn config_text(cfg: Option<&ConfigState>, key: u8) -> Option<&str> {
+    cfg?.get(key).map(str::trim_ascii)
 }
 
 /// A scout config's number, as `str::parse` reads an unsigned one, or `None` for a value that
@@ -1179,73 +1201,71 @@ pub unsafe extern "C" fn z_scout(
     let config_handle = (*config)._this.handle;
     (*config)._this = crate::abi::z_owned_config_t::null_value();
     let cfg = crate::object_slot::Placed::from_raw(config_handle as *mut ConfigState);
-    let read = ScoutConfig::read(cfg.as_deref());
+    let scouted = scout_for(cfg.as_deref(), options.as_ref(), |hello| {
+        // The callback takes a MUTABLE loaned pointer (pico's signature), but
+        // this side keeps ownership: the state lives in `lend_hello`'s frame
+        // for the call, matching upstream, where the hello is owned by the
+        // scouting task and only borrowed by the user.
+        if let Some(call) = user_call {
+            let mut loaned = z_loaned_hello_t {
+                handle: hello as *mut HelloState as *mut c_void,
+                _pad: [core::ptr::null_mut(); 6],
+            };
+            call(&mut loaned as *mut z_loaned_hello_t, user_ctx);
+        }
+    });
+    drop(cfg);
+
+    // The closure's `drop` runs exactly once, AFTER the last callback, and on every refusal too
+    // — the signal `z_scout.c` uses to print its "found nothing" / "dropping" line, so emitting
+    // it early would reorder that program's own output.
+    if let Some(drop_fn) = user_drop {
+        drop_fn(user_ctx);
+    }
+    scouted
+}
+
+/// The scout `z_scout` asks of `cfg` and `options`, each Hello handed to `on_hello`: `Z_OK`, or
+/// the code of a config the scout refuses or of a window that could not be run. The caller lets
+/// go of the config and the closure after it, whatever it answers.
+fn scout_for(
+    cfg: Option<&ConfigState>,
+    options: Option<&z_scout_options_t>,
+    on_hello: impl FnMut(&mut HelloState),
+) -> ZResult {
+    let read = match ScoutConfig::read(cfg) {
+        Ok(read) => read,
+        Err(code) => return code,
+    };
     // The scout's two snapshots, resolved as `z_open` resolves them from its config: a scout
     // handed no config reads pico's defaults, the empty config, and one whose policies or limits
     // the build refuses is refused with the open's code.
     let unstated = PolicyStatements::none();
-    let snapshots =
-        crate::session::resolve_snapshots(cfg.as_deref().map_or(&unstated, |cfg| &cfg.policies));
-    // The window's clock: the time base the config names, which `cfg` holds and is kept for the
-    // window, or the system's.
-    let clock = window::clock_of(cfg.as_deref());
-    let (read, (policy, limits)) = match (read, snapshots) {
-        (Ok(read), Ok(snapshots)) => (read, snapshots),
-        (Err(code), _) | (Ok(_), Err(code)) => {
-            if let Some(drop_fn) = user_drop {
-                drop_fn(user_ctx);
-            }
-            return code;
-        }
-    };
-    let (what, budget_ms) = match options.as_ref() {
+    let (policy, limits) =
+        match crate::session::resolve_snapshots(cfg.map_or(&unstated, |cfg| &cfg.policies)) {
+            Ok(snapshots) => snapshots,
+            Err(code) => return code,
+        };
+    // The window's clock: the time base the config names, which `cfg` holds and the caller
+    // keeps for the window, or the system's.
+    let clock = window::clock_of(cfg);
+    let (what, budget_ms) = match options {
         // Widened first: the field is one byte on a bare Arm core and a word elsewhere.
         Some(o) => (i64::from(o.what) as u8, u64::from(o.timeout_ms)),
         None => (read.what, read.budget_ms),
     };
     let ScoutConfig { locator, zid, .. } = read;
-
     let Some((group, port)) = parse_multicast_locator(locator) else {
-        if let Some(drop_fn) = user_drop {
-            drop_fn(user_ctx);
-        }
         return crate::result::Z_ERR_INVALID;
     };
-
-    let scouted = run_scout(
-        &clock,
-        ScoutAsk {
-            group,
-            port,
-            what,
-            zid,
-            budget_ms,
-        },
-        &policy,
-        &limits,
-        |hello| {
-            // The callback takes a MUTABLE loaned pointer (pico's signature), but
-            // this side keeps ownership: the state lives in `lend_hello`'s frame
-            // for the call, matching upstream, where the hello is owned by the
-            // scouting task and only borrowed by the user.
-            if let Some(call) = user_call {
-                let mut loaned = z_loaned_hello_t {
-                    handle: hello as *mut HelloState as *mut c_void,
-                    _pad: [core::ptr::null_mut(); 6],
-                };
-                call(&mut loaned as *mut z_loaned_hello_t, user_ctx);
-            }
-        },
-    );
-    drop(cfg);
-
-    // The closure's `drop` runs exactly once, AFTER the last callback — the
-    // signal `z_scout.c` uses to print its "found nothing" / "dropping" line,
-    // so emitting it early would reorder that program's own output.
-    if let Some(drop_fn) = user_drop {
-        drop_fn(user_ctx);
-    }
-    match scouted {
+    let ask = ScoutAsk {
+        group,
+        port,
+        what,
+        zid,
+        budget_ms,
+    };
+    match run_scout(&clock, ask, &policy, &limits, on_hello) {
         Ok(_) => crate::result::Z_OK,
         Err(code) => code,
     }
@@ -1461,6 +1481,62 @@ mod tests {
         assert_eq!(rc, crate::result::Z_ERR_INVALID);
         assert_eq!(drops.load(Ordering::SeqCst), 1, "the drop ran once");
         assert!(config._this.handle.is_null(), "the config was consumed");
+    }
+
+    /// `z_scout` with a group no UDP window can scout on answers `Z_ERR_INVALID` before it scouts:
+    /// the closure is never called and its drop runs once. Turned red by a refusal that skips the
+    /// closure's drop, or that scouts the default group instead of refusing.
+    #[test]
+    fn a_scout_refuses_a_group_it_cannot_scout_on() {
+        use core::sync::atomic::{AtomicUsize, Ordering};
+
+        struct Seen {
+            calls: AtomicUsize,
+            drops: AtomicUsize,
+        }
+
+        unsafe extern "C" fn count_call(_hello: *mut z_loaned_hello_t, context: *mut c_void) {
+            (*(context as *const Seen))
+                .calls
+                .fetch_add(1, Ordering::SeqCst);
+        }
+
+        unsafe extern "C" fn count_drop(context: *mut c_void) {
+            (*(context as *const Seen))
+                .drops
+                .fetch_add(1, Ordering::SeqCst);
+        }
+
+        let mut cfg = ConfigState::default();
+        cfg.insert(Z_CONFIG_MULTICAST_LOCATOR_KEY, "tcp/224.0.0.224:7446");
+        let mut config = crate::abi::z_moved_config_t {
+            _this: crate::abi::z_owned_config_t {
+                handle: Box::into_raw(Box::new(cfg)) as *mut c_void,
+                _pad: [core::ptr::null_mut(); 3],
+            },
+        };
+        let seen = Seen {
+            calls: AtomicUsize::new(0),
+            drops: AtomicUsize::new(0),
+        };
+        let mut closure = z_moved_closure_hello_t {
+            _this: z_owned_closure_hello_t {
+                context: &seen as *const Seen as *mut c_void,
+                call: Some(count_call),
+                drop: Some(count_drop),
+            },
+        };
+        // SAFETY: both values are live locals, and `z_scout` consumes them.
+        let rc = unsafe { z_scout(&mut config, &mut closure, core::ptr::null()) };
+        assert_eq!(rc, crate::result::Z_ERR_INVALID);
+        assert_eq!(
+            seen.calls.load(Ordering::SeqCst),
+            0,
+            "no Hello was handed over"
+        );
+        assert_eq!(seen.drops.load(Ordering::SeqCst), 1, "the drop ran once");
+        assert!(config._this.handle.is_null(), "the config was consumed");
+        assert!(closure._this.drop.is_none(), "the closure was consumed");
     }
 
     /// `z_scout` with a config whose policies the build refuses answers the open's
