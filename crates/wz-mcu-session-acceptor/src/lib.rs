@@ -118,6 +118,13 @@ pub use fixed::{acceptor_task_cell_bytes, run_acceptor_e2e_fixed, AcceptorStatic
 pub const SESSION_PORT: u16 = 7460;
 /// UDP port the reactive crafted peer binds to.
 pub const PEER_PORT: u16 = 7461;
+/// The lease both ends of the e2e state, in ms: the acceptor in its parameters
+/// ([`acceptor_params`]) and the reactive peer in its `OpenSyn`, so each holds the
+/// other to the same time. A peer that stated 0 ms was expired by the first read of a
+/// clock that moved, which a board's clock does and the host tests' frozen clock never
+/// did: the QEMU image closed the session with `Close(EXPIRED)` right after its
+/// `OpenAck`.
+pub const LEASE_MS: u32 = 10_000;
 /// Sequence number stamped on the post-handshake application Frame, used to
 /// identify it in the dispatch stream (handshake frames are not `Frame`s).
 const DATA_FRAME_SN: u64 = 7;
@@ -541,7 +548,7 @@ impl Run {
                 self.peer_initack_seen = true;
                 if let Some(cookie) = body.cookie {
                     self.peer_cookie_len = cookie.len();
-                    send(wires::opensyn(&cookie).as_slice());
+                    send(wires::opensyn(&cookie, LEASE_MS).as_slice());
                     self.peer_opensyn_sent = true;
                     self.peer_phase = PeerPhase::AwaitOpenAck;
                     on_stage(AcceptorStage::AwaitOpenAck);
@@ -841,7 +848,7 @@ pub(crate) fn acceptor_params(
         seq_num_res: wz_session_core::policy::SnResolution::Bits32,
         req_id_res: 2,
         batch_size: 1024,
-        lease_ms: 10_000,
+        lease_ms: LEASE_MS.into(),
         keep_alive: wz_session_core::session_init_params::KeepAliveConf::PICO,
         initial_sn: 0,
         cookie: cookie_bytes([0u8; 16]),

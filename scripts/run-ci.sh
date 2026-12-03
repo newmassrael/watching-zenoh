@@ -15687,6 +15687,12 @@ layer_c1n_mcu_session_acceptor() {
     wz_test_args wz-mcu-session-acceptor host_acceptor_e2e
     _runci_guarded_test "C1n default e2e" 1 \
         cargo test -p wz-mcu-session-acceptor "${WZ_TEST_ARGS[@]}" --quiet || return 1
+    # The same scenario on a clock every read moves a millisecond on: what the frozen
+    # clock above cannot see, a deadline the scenario sets too short, which the QEMU
+    # images meet on their boards' clocks.
+    wz_test_args wz-mcu-session-acceptor host_acceptor_moving_clock_e2e
+    _runci_guarded_test "C1n moving-clock e2e" 1 \
+        cargo test -p wz-mcu-session-acceptor "${WZ_TEST_ARGS[@]}" --quiet || return 1
     wz_test_args wz-mcu-session-acceptor host_acceptor_e2e
     _runci_guarded_test "C1n slim e2e" 1 \
         cargo test -p wz-mcu-session-acceptor --features buffer-pool-session-rx-slim \
