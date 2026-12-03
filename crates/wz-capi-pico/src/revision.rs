@@ -91,7 +91,13 @@
 /// with it and one without are two arms of the header, and a tool that reads the stamp tells them
 /// apart. No arm changed: the arm the C ABI froze on 2026-12-02 (`host-peer-ext`) keeps the admin
 /// space off, and the arm with it is a profile of its own (`host-peer-ext-admin`).
-pub const WZ_CAPI_PICO_ABI_REVISION: u32 = 9;
+///
+/// It moved to 10 when `zext.h` became an umbrella over the `zext/` headers and
+/// `zext/errors.h` named, as `ZEXT_ERR_*`, the eleven zenoh-pico codes a door returns that
+/// `zext.h` had documented only by their zenoh-pico spelling: each an alias of the same value,
+/// an addition, so a program built against 9 keeps working and one built against 10 may spell a
+/// door's refusals by the extension's own names.
+pub const WZ_CAPI_PICO_ABI_REVISION: u32 = 10;
 
 wz_abi_stamp::stamp!(
     family = "capi-pico",
