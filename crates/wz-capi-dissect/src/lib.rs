@@ -6125,6 +6125,10 @@ pub unsafe extern "C" fn wz_dissect_live_row_facts_since_flagged(
             // SAFETY: non-null; a writable `size_t` by the caller contract.
             unsafe { *needed = 0 };
         }
+        if !handle.is_null() {
+            // SAFETY: caller contract above; an error leaves no document held.
+            unsafe { (*handle).discard_row_facts() };
+        }
         return WZ_DISSECT_ERR_INVALID_ARG;
     }
     let heads = if flags & WZ_DISSECT_ROW_FACTS_CHANGED_HEADS != 0 {
@@ -6178,11 +6182,15 @@ unsafe fn row_facts_since_door(
     // SAFETY: null-checked above; every error below leaves 0.
     unsafe { *needed = 0 };
     // SAFETY: caller contract above.
+    let handle = unsafe { &mut *handle };
+    // SAFETY: caller contract above.
     let Ok(text) = unsafe { std::ffi::CStr::from_ptr(declarations) }.to_str() else {
+        handle.discard_row_facts();
         return WZ_DISSECT_ERR_INVALID_ARG;
     };
     let mut map = wz_capture::payload::formats::FormatMap::new();
     if map.declare_all(text).is_err() {
+        handle.discard_row_facts();
         return WZ_DISSECT_ERR_DECLARATION;
     }
     let capture: &[u8] = if len == 0 {
@@ -6191,8 +6199,6 @@ unsafe fn row_facts_since_door(
         // SAFETY: caller contract above; non-null whenever `len` is non-zero.
         unsafe { core::slice::from_raw_parts(bytes, len) }
     };
-    // SAFETY: caller contract above.
-    let handle = unsafe { &mut *handle };
     let written =
         match handle.row_facts_since_heads(capture, Some(&map), text, after_seq, max_rows, heads) {
             None => return WZ_DISSECT_ERR_CANCELLED,
@@ -20037,7 +20043,9 @@ mod tests {
     fn a_document_left_untaken_makes_the_next_call_write_every_head() {
         let packets = many_flows_packets(6, 2);
         let declarations = std::ffi::CString::new("").expect("no NUL");
-        let shorts_after = |take: bool| {
+        // `take`: the document is taken; `fail`: left untaken, then a call
+        // that fails on an unknown flag, which must let it go.
+        let shorts_after = |take: bool, fail: bool| {
             let h = open_live(WZ_DISSECT_LIMITS_NONE).expect("a handle opens");
             let early = pcap_prefix(&packets, 6);
             assert_eq!(
@@ -20076,6 +20084,32 @@ mod tests {
                 );
                 assert_eq!(held, needed);
             }
+            if fail {
+                let mut failed = 1usize;
+                let rc = unsafe {
+                    wz_dissect_live_row_facts_since_flagged(
+                        h,
+                        early.as_ptr(),
+                        early.len(),
+                        declarations.as_ptr(),
+                        cursor,
+                        0,
+                        1 << 31,
+                        core::ptr::null_mut(),
+                        0,
+                        &mut failed,
+                    )
+                };
+                assert_eq!((rc, failed), (WZ_DISSECT_ERR_INVALID_ARG, 0));
+                let mut held = 1usize;
+                assert_eq!(
+                    unsafe {
+                        wz_dissect_live_row_facts_take(h, core::ptr::null_mut(), 0, &mut held)
+                    },
+                    WZ_DISSECT_OK
+                );
+                assert_eq!(held, 0, "an error leaves the handle holding no document");
+            }
             let file = pcap_prefix(&packets, packets.len());
             assert_eq!(
                 unsafe { wz_dissect_live_follow(h, file.as_ptr(), file.len()) },
@@ -20094,11 +20128,19 @@ mod tests {
                 .matches("\"head_unchanged\":true")
                 .count()
         };
-        assert!(shorts_after(true) > 0, "the control leaves no head out");
+        assert!(
+            shorts_after(true, false) > 0,
+            "the control leaves no head out"
+        );
         assert_eq!(
-            shorts_after(false),
+            shorts_after(false, false),
             0,
             "a head the consumer never got was left out"
+        );
+        assert_eq!(
+            shorts_after(false, true),
+            0,
+            "a head dropped with a failed call's document was left out"
         );
     }
 

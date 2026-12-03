@@ -1785,6 +1785,17 @@ impl LiveDissection {
         Some(self.facts_held.len())
     }
 
+    /// Let go of the row-facts document the handle holds, for a call that failed
+    /// before it wrote one: a door's error leaves the handle holding none. A
+    /// document dropped untaken was never given to the consumer, so the heads it
+    /// carried are forgotten as well, as the next call would have.
+    pub fn discard_row_facts(&mut self) {
+        if !self.facts_held.is_empty() {
+            self.facts_memory.forget_heads();
+        }
+        self.facts_held = Vec::new();
+    }
+
     /// The row-facts document [`Self::row_facts_since`] left in the handle, if
     /// `out` holds it: copied there and let go, and its length returned. `out`
     /// shorter than the document writes nothing and keeps it; the length is
