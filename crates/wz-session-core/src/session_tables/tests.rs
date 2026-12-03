@@ -3893,7 +3893,8 @@ fn a_tokens_undeclaration_names_its_retraction_off_the_row_it_removes() {
 /// The facts of an entity retracted by its id alone are handed by value past its row: its kind,
 /// the origin it was declared with, its key whole, and the declaration its key was named by while
 /// the row stood, though that declaration went with the row. Turned red by `read_row` reading
-/// the alias after the row's holds were let go (`0`), by a retraction handed only where it names
+/// the alias after the row's holds were let go (`0`), by `read_row` keeping the declaration
+/// without the length of the rest past it, by a retraction handed only where it names
 /// a key, or by `Retracting` reading the origin or kind of another row.
 #[test]
 fn an_entity_retracted_by_its_id_hands_its_facts_past_its_row() {
@@ -3927,6 +3928,14 @@ fn an_entity_retracted_by_its_id_hands_its_facts_past_its_row() {
         declared.id,
         "the declaration it was named by"
     );
+    assert_eq!(
+        facts.wire_form(),
+        WireForm {
+            mapping: declared.id,
+            suffix: "/x"
+        },
+        "the rest of the key past that declaration"
+    );
     assert!(
         facts.retraction_key().is_none(),
         "retracted by its id alone"
@@ -3941,6 +3950,13 @@ fn an_entity_retracted_by_its_id_hands_its_facts_past_its_row() {
         .retraction
         .expect("its facts");
     assert_eq!(facts.alias(), 0, "a key sent whole is named by none");
+    assert_eq!(
+        facts.wire_form(),
+        WireForm {
+            mapping: 0,
+            suffix: "demo/w"
+        }
+    );
     assert_eq!(facts.origin(), Locality::SessionLocal);
 }
 

@@ -2469,7 +2469,7 @@ pub struct EntityDeclaration<'a, Key> {
 
 /// The facts of an entity its retraction is told by, read off its row as the row went and handed
 /// by value, so the retraction is told once the row and the declarations it held went: its kind,
-/// the origin of what it took, its key, the declaration that key was named by on the wire, and
+/// the origin of what it took, its key, the form that key was named by on the wire, and
 /// what its retraction names beside its id ([`RetractionKey`]), none for an entity retracted by its
 /// id alone. The key is the row's own, moved out of the row the undeclaration took; a row a call
 /// of which runs stays in its slot until that call ends, and this holds its key once more. It is
@@ -2478,7 +2478,7 @@ pub struct EntityDeclaration<'a, Key> {
 pub struct Retracting<Key> {
     kind: ListenerKind,
     origin: Locality,
-    alias: ExprId,
+    wire: RetractionKey,
     names: Option<RetractionKey>,
     key: Key,
 }
@@ -2502,7 +2502,15 @@ impl<Key: KeyBacking> Retracting<Key> {
     /// The declaration its key was named by on the wire as its row went, `0` for a key sent
     /// whole.
     pub fn alias(&self) -> ExprId {
-        self.alias
+        self.wire.mapping_id
+    }
+
+    /// The form its key was named by on the wire as its row went: the declaration's id and the
+    /// rest of the key past it, or `0` and the whole key. A group dialect that names every
+    /// retraction by its key reads it, an entity retracted by its id alone included.
+    pub fn wire_form(&self) -> WireForm<'_> {
+        let (mapping, suffix) = self.wire.names(text(&self.key));
+        WireForm { mapping, suffix }
     }
 
     /// What its retraction names beside its id, `None` for an entity retracted by its id alone (a
@@ -2891,7 +2899,7 @@ struct RowRead<Key> {
     idle: bool,
     kind: ListenerKind,
     origin: Locality,
-    alias: ExprId,
+    wire: RetractionKey,
     names: Option<RetractionKey>,
     kept: Option<Key>,
 }
@@ -2905,14 +2913,14 @@ fn read_row<P: Storage, R: RetractedEntity<Key = P::Key>>(
 ) -> RowRead<P::Key> {
     let idle = row.retire();
     let key = row.entity_key();
-    let (alias, names) = retraction_names(keyexprs, key);
+    let (wire, names) = retraction_names(keyexprs, key);
     RowRead {
         id: row.entity_id(),
         holds: key.holds(),
         idle,
         kind: row.entity_kind(),
         origin: row.entity_origin(),
-        alias,
+        wire,
         names: names.filter(|_| row.retracted_by_key()),
         kept: (!idle).then(|| key.key.clone()),
     }
@@ -2982,7 +2990,7 @@ where
     let retraction = read.kept.or(key).map(|key| Retracting {
         kind: read.kind,
         origin: read.origin,
-        alias: read.alias,
+        wire: read.wire,
         names: read.names,
         key,
     });
@@ -3014,13 +3022,13 @@ fn wire_form<'k, P: Storage>(keyexprs: &Keyexprs<P>, key: &'k EntityKey<P::Key>)
     }
 }
 
-/// The declaration the key of the entity whose key is `key` is named by on the wire (`0` for
-/// none), and what its retraction names beside its id, by the declarations of `keyexprs`
+/// The form the key of the entity whose key is `key` is named by on the wire (a declaration
+/// and the rest past it, or the whole key), and what its retraction names beside its id, by the declarations of `keyexprs`
 /// ([`SessionTables::retraction_of`]).
 fn retraction_names<P: Storage>(
     keyexprs: &Keyexprs<P>,
     key: &EntityKey<P::Key>,
-) -> (ExprId, Option<RetractionKey>) {
+) -> (RetractionKey, Option<RetractionKey>) {
     let form = wire_form(keyexprs, key);
     let names = match key.retraction {
         Retraction::ById => None,
@@ -3035,7 +3043,7 @@ fn retraction_names<P: Storage>(
             })
         }
     };
-    (form.mapping, names)
+    (RetractionKey::declared(form.mapping, form.suffix), names)
 }
 
 /// Take out of `table` the next row at or after `cursor` that was removed while a call of it ran
