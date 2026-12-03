@@ -4517,7 +4517,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         }
         #[cfg(not(wz_leaders))]
         {
-            let Some(mut seat) = self.sit_to_read() else {
+            let Some(mut seat) = self.sit_to_read(most_ms) else {
                 return self.read_nothing();
             };
             self.pump(
@@ -4587,7 +4587,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             let mut ready = ReadyRun::new_static();
             let mut claims = Claims::new_static();
             let led = {
-                let Some(mut seat) = self.sit_to_read() else {
+                let Some(mut seat) = self.sit_to_read(most_ms) else {
                     return self.read_nothing();
                 };
                 #[cfg(test)]
@@ -4921,7 +4921,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     fn lead_read(&self, most_ms: u32) -> Result<(), SessionClosed> {
         let mut claims = Claims::new_static();
         let led = {
-            let Some(mut seat) = self.sit_to_read() else {
+            let Some(mut seat) = self.sit_to_read(most_ms) else {
                 return self.read_nothing();
             };
             #[cfg(test)]
@@ -6381,7 +6381,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             let group = group_at(&state.session.faces, &state.engine.groups, place);
             // The group's due is the row's, which a read's wait reads as every face's: the next
             // step of its session, or, once the look read its end, when the group is joined again.
-            self.arm_pump(face, group.and_then(GroupFace::due_us).unwrap_or(u64::MAX));
+            // A first look that a step follows arms none: the look after the step arms what the
+            // step left, and an arm lowers the timers' bound for good until a walk settles it, so a
+            // due of the step about to be made would end the next wait at once.
+            let steps = after.is_none()
+                && slot
+                    .rx()
+                    .group
+                    .as_ref()
+                    .is_some_and(|pump| pump.holds_session());
+            if !steps {
+                self.arm_pump(face, group.and_then(GroupFace::due_us).unwrap_or(u64::MAX));
+            }
             let asks = after.is_some() && group.is_some_and(|group| group.owes_asks());
             break (joined, asks);
         };

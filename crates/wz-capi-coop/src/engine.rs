@@ -19406,20 +19406,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         self.read_direct(most_ms)
     }
 
-    /// Sit in the reader's seat for a read (`SessionDrive::read`): a read that finds the seat taken
-    /// answers at once and reads nothing (`seat::ReaderSeat::sit`), the reader in it reading the
-    /// links. Where reads lead and follow each other (`concurrent-reads`, `leader_seat`), the
-    /// read is a follower while another leads, and waits for the seat, which the leader leaves
-    /// once its pass is made, before it steps what it claimed: it leads the next pass, or answers
-    /// the close where the session closed while it waited. `None` where the read does not sit.
+    /// Sit in the reader's seat for a read that waits at most `most_ms` milliseconds
+    /// (`SessionDrive::read`): a read that finds the seat taken answers at once and reads nothing
+    /// (`seat::ReaderSeat::sit`), the reader in it reading the links. Where reads lead and follow
+    /// each other (`concurrent-reads`, `leader_seat`), a read that waits is a follower while
+    /// another leads, and waits for the seat, which the leader leaves once its pass is made, before
+    /// it steps what it claimed: it leads the next pass, or answers the close where the session
+    /// closed while it waited. A read of no wait (a program's step of no bound) only tries the
+    /// seat, so it waits for nothing under whatever its thread holds. `None` where the read does
+    /// not sit.
     #[inline(always)]
-    fn sit_to_read(&self) -> Option<seat::Seated<'_, ReaderOwn, CoreLock<L, C>>> {
+    fn sit_to_read(&self, most_ms: u32) -> Option<seat::Seated<'_, ReaderOwn, CoreLock<L, C>>> {
         #[cfg(wz_leaders)]
-        let seat = self
-            .seat
-            .sit_while(&self.core, || !self.closed.load(Ordering::Acquire));
+        let seat = if most_ms > 0 {
+            self.seat
+                .sit_while(&self.core, || !self.closed.load(Ordering::Acquire))
+        } else {
+            self.seat.sit(&self.core)
+        };
         #[cfg(not(wz_leaders))]
-        let seat = self.seat.sit(&self.core);
+        let seat = {
+            let _ = most_ms;
+            self.seat.sit(&self.core)
+        };
         #[cfg(all(test, feature = "threads", not(wz_round)))]
         if seat.is_none() {
             self.takes.seat_refusals.fetch_add(1, Ordering::Relaxed);
@@ -19459,7 +19468,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// in it waits on the links and steps what they bring.
     #[cfg(wz_round)]
     fn read_within(&self, most_ms: u32) -> Result<(), SessionClosed> {
-        let Some(mut seat) = self.sit_to_read() else {
+        let Some(mut seat) = self.sit_to_read(most_ms) else {
             return if self.closed.load(Ordering::Acquire) {
                 Err(SessionClosed)
             } else {
