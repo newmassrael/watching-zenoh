@@ -105,9 +105,15 @@ further than `struct_size` and writes no further than it. A
 non-zero byte is refused too: that tail is a member the library does not
 know. This is the rule of `zext.h`'s SIZED STRUCTS preamble
 (`docs/design/zext-abi-extensibility.md`, `crates/wz-capi-pico/src/sized.rs`),
-held for every struct. Today `zext_interface_version_t`, `zext_session_facts_t` and
-`zext_runtime_facts_t` declare `uint32_t struct_size`; they move to
+held for every struct. Today `zext_interface_version_t`,
+`zext_session_facts_t` and `zext_runtime_facts_t` declare `uint32_t struct_size`; they move to
 `size_t` with H3.
+
+`struct_size` is the ONE means by which a struct grows: a new member is
+appended and the revision moves. There is no second means, no
+`{struct_size, type, next}` chain. A bundle that several structs share
+(N1) has no `struct_size` of its own and never grows; a new member goes
+into each struct that needs it.
 
 **Rationale.** One type, so that one gate check covers every struct and no
 reader has to ask which width this struct uses. The non-zero-tail refusal
@@ -224,7 +230,9 @@ grouped by primary code.
 **Rule.** A door's return value says whether it worked. A count, a size or
 a flag goes to an out parameter. A function that cannot fail returns its
 value directly (`size_t`, `bool`). A computation that can overflow is a
-`z_result_t` door with a `size_t *out`.
+`z_result_t` door with a `size_t *out`. So every storage size is
+`z_result_t zext_X_storage_size(..., size_t *out)` (L5); none returns a
+`size_t` in which 0 means "overflowed".
 
 **Rationale.** A return that is sometimes a count and sometimes an error
 makes `if (rc < 0)` and `if (rc != Z_OK)` disagree.
@@ -247,18 +255,24 @@ call.
 
 ### L1. Mutable loans
 
-**Rule.** A handle that has a door which changes a value the program set
-(a setter, an add, a clear, a decode into) has
-`zext_X_loan_mut(zext_owned_X_t *) -> zext_loaned_X_t *`, and those doors
-take `zext_loaned_X_t *`. A door that acts through the handle (send, judge,
-poll, read) takes `const zext_loaned_X_t *`, even when it moves the handle's
-internal counters under its own lock.
+**Rule.** A door takes the mutable loan `zext_loaned_X_t *` only when its
+purpose is to change the handle's observable state: a value one of the
+handle's own getters reads. These are the setters (`zext_X_set_Y`), an add
+to a handle's set, and a clear, reset or decode into it. Such a handle has
+`zext_X_loan_mut(zext_owned_X_t *) -> zext_loaned_X_t *`. A door that only
+sends or reads through the handle (put, protect, judge, poll, receive) takes
+`const zext_loaned_X_t *`. That holds even when the door moves a counter or
+statistic that records the operation, under the handle's own lock.
 
 **Rationale.** The const tells the reader which calls change what the
-program put in. Internal locking is not visible in the type.
+program put in or reads back. A send that also numbers its message is
+still a send; internal locking is not visible in the type.
 
-**Precedent.** zenoh-pico's `z_config_loan_mut` for `zp_config_insert`;
-Rust's `&mut` against `&` with interior mutability.
+**Precedent.** zenoh-pico's send takes the const loan although it moves the
+publisher's sequence number:
+`vendor/zenoh-pico/include/zenoh-pico/api/primitives.h @ z_result_t z_publisher_put(const z_loaned_publisher_t *pub`.
+Its `z_config_loan_mut` serves `zp_config_insert`, a setter. Rust's
+`&mut` against `&` with interior mutability.
 
 ### L2. Every handle has the full set of forms
 
@@ -325,7 +339,9 @@ zenoh-pico's channels.
 **Rule.** A door that reads one named property of an object is
 `zext_X_get_Y(const X *, Y *out)`, or returns Y when it cannot fail. One
 that writes a property is `zext_X_set_Y(X *, Y)`. This covers config
-setters (`zext_config_set_Y`) and counters (`zext_X_get_counts`).
+setters (`zext_config_set_Y`) and counters. A door that reads several
+counters writes one sized struct, `zext_X_get_counts(const X *,
+zext_X_counts_t *out)` (V3), never one out parameter per counter.
 
 **Rationale.** Today the getters and setters use three forms (`zext_X_Y`,
 `zext_X_set_Y`, `zext_X_Y_state`); with one form a reader can predict the
@@ -378,28 +394,62 @@ gate reads `@errors` against `zext/errors.h` (G2).
 
 ### N1. One door per upstream verb
 
-**Rule.** For each zenoh verb (put, delete, get, declare_X, open, close,
-step) there is one zext door: the upstream signature plus ONE sized extension
-struct, `ext`, as its last parameter. NULL takes the defaults. The struct
-composes everything zext adds: links, retry, QoS, destination, history
-storage. The extension structs are:
+**Rule.** Each zenoh verb (put, delete, get, declare_X, open, close) has
+one zext door: the upstream signature plus ONE sized options struct,
+`ext`, as its last parameter. NULL takes the defaults. Each verb's struct
+is its own, one to one with zenoh-pico's `z_X_options_t` and named
+`zext_X_options_t`, with `zext_X_options_default` to fill it. No struct is
+shared between verbs.
 
-- `zext_publication_options_t` for put and delete;
-- `zext_declare_options_t` for every declare verb;
-- `zext_get_options_t` for get;
-- `zext_open_options_t` and `zext_close_options_t`;
-- `zext_history_storage_t` for the advanced entities.
+| Verb | Upstream options | zext options | Members (bundles in italics) |
+|---|---|---|---|
+| `zext_put` | `z_put_options_t` | `zext_put_options_t` | *qos*, *links*, *retry*, destination, attachment, report |
+| `zext_delete` | `z_delete_options_t` | `zext_delete_options_t` | *qos*, *retry*, destination, attachment, report |
+| `zext_publisher_put` | `z_publisher_put_options_t` | `zext_publisher_put_options_t` | *qos*, *retry*, destination, attachment, report |
+| `zext_publisher_delete` | `z_publisher_delete_options_t` | `zext_publisher_delete_options_t` | *qos*, *retry*, destination, attachment, report |
+| `zext_declare_publisher` | `z_publisher_options_t` | `zext_publisher_options_t` | *links*, destination |
+| `zext_declare_subscriber` | `z_subscriber_options_t` | `zext_subscriber_options_t` | *links* |
+| `zext_declare_queryable` | `z_queryable_options_t` | `zext_queryable_options_t` | *links* |
+| `zext_declare_querier` | `z_querier_options_t` | `zext_querier_options_t` | *links* |
+| `zext_liveliness_declare_token` | `z_liveliness_token_options_t` | `zext_liveliness_token_options_t` | *links* |
+| `zext_liveliness_declare_subscriber` | `z_liveliness_subscriber_options_t` | `zext_liveliness_subscriber_options_t` | *links* |
+| `zext_declare_keyexpr` | none upstream | `zext_keyexpr_options_t` | *links* |
+| `zext_get` | `z_get_options_t` | `zext_get_options_t` | *links*, ended, destination, fallback |
+| `zext_liveliness_get` | `z_liveliness_get_options_t` | `zext_liveliness_get_options_t` | ended, destination, fallback |
+| `zext_open` | `z_open_options_t` | `zext_open_options_t` | declarations, count |
+| `zext_close` | `z_close_options_t` | `zext_close_options_t` | declarations, count |
+| `zext_declare_advanced_publisher` | `ze_advanced_publisher_options_t` | `zext_advanced_publisher_options_t` | *storage* |
+| `zext_declare_advanced_subscriber` | `ze_advanced_subscriber_options_t` | `zext_advanced_subscriber_options_t` | *storage* |
+
+A group of members that several verbs share is a bundle: a member struct of
+ONE type, placed in each options struct that needs it. The bundles are:
+
+- `zext_qos_t qos`: `qos_stated`, congestion control, priority,
+  reliability, express; today these are members of
+  `zext_publication_options_t`.
+- `zext_link_set_t links`.
+- `zext_retry_t retry`: attempts and delay; today `zext_admission_retry_t`.
+- `zext_history_storage_t storage`: bytes, length, release, overflow.
+
+A bundle has a fixed layout with explicit `reserved` members (S1) and no
+`struct_size`. It grows only by a new member of the options structs that
+need it (V3). `zext_session_step` has no upstream verb options: its report
+stays an optional out parameter.
 
 A member that this build does not implement, set to a non-default value, is
 refused with `ZEXT_ERR_UNSUPPORTED`. A per-feature door duplicate
-(`_on_links`, `_with_retry`, `_to_peer`, `_with_options`, `_report`) goes.
-A struct may later grow a `{struct_size, type, next}` chain when two
-extensions cannot share one struct.
+(`_on_links`, `_with_retry`, `_to_peer`, `_with_options`, `_report`)
+goes, and so do the shared structs `zext_publication_options_t` and
+`zext_publisher_declare_options_t`.
 
 **Rationale.** Features multiply, while verbs do not. A door per feature
-pair is a combinatorial surface, and each pair has its own guard.
+pair is a combinatorial surface, and each pair has its own guard. One
+struct per verb, mirroring upstream's, lets a program read the zext
+options beside the upstream ones it already fills. A struct shared between
+verbs would grow members that most of its verbs ignore.
 
-**Precedent.** Vulkan's `pNext` chains; zenoh-c's `z_*_options_t`.
+**Precedent.** zenoh-pico's one `z_X_options_t` per verb with
+`z_X_options_default`; Win32's `cbSize` as the only growth means.
 
 ### N2. No `void *` records
 
@@ -639,10 +689,10 @@ A parameter written as `zext_loaned_X_t *` without `const` is an L1 change.
 | `zext_decl_watch_drop` | zext/routing.h | `void zext_undeclare_declaration_listener(zext_moved_declaration_listener_t *listener)` | L2 L5 (and zext_declaration_listener_drop) | any of remote-declaration-watch / declarations-synced-event | W2-routing |
 | `zext_decl_watch_options_default` | zext/routing.h | `void zext_declaration_listener_options_default(zext_decl_watch_options_t *options)` | L5 | any of remote-declaration-watch / declarations-synced-event | W2-routing |
 | `zext_decl_watch_declare_with_options` | zext/routing.h | merged into `zext_declare_declaration_listener` | N1 L5 | any of remote-declaration-watch / declarations-synced-event | W2-routing |
-| `zext_get_to_peer` | zext/routing.h | merged into `zext_get` | N1 (ext.peer) | Z_FEATURE_QUERY, get-to-peer | W2-routing |
+| `zext_get_to_peer` | zext/routing.h | merged into `zext_get` | N1 (ext.destination) | Z_FEATURE_QUERY, get-to-peer | W2-routing |
 | `zext_get_options_default` | zext/routing.h | as today | - | Z_FEATURE_QUERY, get-options | W2-routing |
-| `zext_get` | zext/routing.h | `z_result_t zext_get(const z_loaned_session_t *session, const z_loaned_keyexpr_t *keyexpr, const char *parameters, z_moved_closure_reply_t *callback, z_get_options_t *options, const zext_get_options_t *ext)` | N1 (ext gains links and peer) | Z_FEATURE_QUERY, get-options | W2-routing |
-| `zext_liveliness_get` | zext/routing.h | as today | N1 (ext gains links and peer) | Z_FEATURE_QUERY, get-options, Z_FEATURE_LIVELINESS | W2-routing |
+| `zext_get` | zext/routing.h | `z_result_t zext_get(const z_loaned_session_t *session, const z_loaned_keyexpr_t *keyexpr, const char *parameters, z_moved_closure_reply_t *callback, z_get_options_t *options, const zext_get_options_t *ext)` | N1 (ext gains links) | Z_FEATURE_QUERY, get-options | W2-routing |
+| `zext_liveliness_get` | zext/routing.h | `z_result_t zext_liveliness_get(const z_loaned_session_t *session, const z_loaned_keyexpr_t *keyexpr, z_moved_closure_reply_t *callback, z_liveliness_get_options_t *options, const zext_liveliness_get_options_t *ext)` | N1 (its own options struct) | Z_FEATURE_QUERY, get-options, Z_FEATURE_LIVELINESS | W2-routing |
 | `zext_config_key_set` | zext/routing.h | `z_result_t zext_config_set_key_set(z_loaned_config_t *config, const zext_key_set_t *set)` | L7 | key-set-closed | W2-routing |
 | `zext_liveliness_token_state` | zext/routing.h | `z_result_t zext_liveliness_token_get_state(const z_loaned_liveliness_token_t *token, zext_liveliness_token_state_t *out)` | L7 | token-state | W2-routing |
 | `zext_redeclare` | zext/routing.h | `z_result_t zext_session_redeclare(const z_loaned_session_t *session)` | L5 | redeclare | W2-routing |
@@ -669,13 +719,13 @@ A parameter written as `zext_loaned_X_t *` without `const` is an L1 change.
 | `zext_locality_allows_local` | zext/publication.h | as today | - | locality-check | W2-routing |
 | `zext_locality_allows_remote` | zext/publication.h | as today | - | locality-check | W2-routing |
 | `zext_encoding_parts` | zext/publication.h | `z_result_t zext_encoding_get_parts(const z_loaned_encoding_t *encoding, zext_encoding_parts_t *out)` | L7 | encoding-parts | W2-routing |
-| `zext_publication_options_default` | zext/publication.h | as today | - | publication-options | W2-routing |
-| `zext_put` | zext/publication.h | `z_result_t zext_put(const z_loaned_session_t *session, const z_loaned_keyexpr_t *keyexpr, z_moved_bytes_t *payload, const z_put_options_t *options, const zext_publication_options_t *ext)` | N1 (ext gains links and retry) | publication-options | W2-routing |
-| `zext_delete` | zext/publication.h | `z_result_t zext_delete(const z_loaned_session_t *session, const z_loaned_keyexpr_t *keyexpr, const z_delete_options_t *options, const zext_publication_options_t *ext)` | N1 (ext gains retry) | publication-options | W2-routing |
-| `zext_publisher_put` | zext/publication.h | `z_result_t zext_publisher_put(const z_loaned_publisher_t *publisher, z_moved_bytes_t *payload, const z_publisher_put_options_t *options, const zext_publication_options_t *ext)` | N1 (ext gains retry) | publication-options | W2-routing |
-| `zext_publisher_delete` | zext/publication.h | `z_result_t zext_publisher_delete(const z_loaned_publisher_t *publisher, const z_publisher_delete_options_t *options, const zext_publication_options_t *ext)` | N1 (ext gains retry) | publication-options | W2-routing |
-| `zext_publisher_declare_options_default` | zext/publication.h | `void zext_declare_options_default(zext_declare_options_t *options)` | N1 (one struct for every declare verb) | publication-options | W2-routing |
-| `zext_declare_publisher` | zext/publication.h | `z_result_t zext_declare_publisher(const z_loaned_session_t *session, z_owned_publisher_t *publisher, const z_loaned_keyexpr_t *keyexpr, const z_publisher_options_t *options, const zext_declare_options_t *ext)` | N1 (ext gains links) | publication-options | W2-routing |
+| `zext_publication_options_default` | zext/publication.h | removed: one default per verb, `zext_put_options_default`, `zext_delete_options_default`, `zext_publisher_put_options_default`, `zext_publisher_delete_options_default` | N1 | publication-options | W2-routing |
+| `zext_put` | zext/publication.h | `z_result_t zext_put(const z_loaned_session_t *session, const z_loaned_keyexpr_t *keyexpr, z_moved_bytes_t *payload, const z_put_options_t *options, const zext_put_options_t *ext)` | N1 (qos, links, retry bundles) | publication-options | W2-routing |
+| `zext_delete` | zext/publication.h | `z_result_t zext_delete(const z_loaned_session_t *session, const z_loaned_keyexpr_t *keyexpr, const z_delete_options_t *options, const zext_delete_options_t *ext)` | N1 (qos, retry bundles) | publication-options | W2-routing |
+| `zext_publisher_put` | zext/publication.h | `z_result_t zext_publisher_put(const z_loaned_publisher_t *publisher, z_moved_bytes_t *payload, const z_publisher_put_options_t *options, const zext_publisher_put_options_t *ext)` | N1 (qos, retry bundles) | publication-options | W2-routing |
+| `zext_publisher_delete` | zext/publication.h | `z_result_t zext_publisher_delete(const z_loaned_publisher_t *publisher, const z_publisher_delete_options_t *options, const zext_publisher_delete_options_t *ext)` | N1 (qos, retry bundles) | publication-options | W2-routing |
+| `zext_publisher_declare_options_default` | zext/publication.h | `void zext_publisher_options_default(zext_publisher_options_t *options)` | N1 (its verb's own struct) | publication-options | W2-routing |
+| `zext_declare_publisher` | zext/publication.h | `z_result_t zext_declare_publisher(const z_loaned_session_t *session, z_owned_publisher_t *publisher, const z_loaned_keyexpr_t *keyexpr, const z_publisher_options_t *options, const zext_publisher_options_t *ext)` | N1 (links bundle) | publication-options | W2-routing |
 | `zext_publisher_settings` | zext/publication.h | `z_result_t zext_publisher_get_settings(const z_loaned_publisher_t *publisher, zext_publisher_settings_t *out)` | L7 | publisher-settings | W2-routing |
 | `zext_publisher_set_settings` | zext/publication.h | as today | - | publisher-settings | W2-routing |
 | `zext_publisher_encoding` | zext/publication.h | `z_result_t zext_publisher_get_encoding(const z_loaned_publisher_t *publisher, zext_encoding_parts_t *out)` | L7 | publisher-settings | W2-routing |
@@ -723,8 +773,8 @@ A parameter written as `zext_loaned_X_t *` without `const` is an L1 change.
 | `zext_session_memory_row` | zext/memory.h | `z_result_t zext_session_get_memory_row(const z_loaned_session_t *session, size_t index, zext_session_memory_row_t *out)` | L7 | session-memory | W2-memory |
 | `zext_history_storage_size` | zext/memory.h | `z_result_t zext_history_storage_size(size_t samples, size_t sample_bytes, size_t *out)` | E4 L5 | Z_FEATURE_ADVANCED_PUBLICATION | W2-memory |
 | `zext_advanced_subscriber_storage_size` | zext/memory.h | `z_result_t zext_advanced_subscriber_storage_size(size_t samples, size_t sample_bytes, size_t *out)` | E4 L5 | Z_FEATURE_ADVANCED_SUBSCRIPTION | W2-memory |
-| `zext_declare_advanced_publisher_in` | zext/memory.h | `z_result_t zext_declare_advanced_publisher(const z_loaned_session_t *session, ze_owned_advanced_publisher_t *publisher, const z_loaned_keyexpr_t *keyexpr, const ze_advanced_publisher_options_t *options, const zext_history_storage_t *ext)` | N1 (the storage is the extension struct) | Z_FEATURE_ADVANCED_PUBLICATION | W2-memory |
-| `zext_declare_advanced_subscriber_in` | zext/memory.h | `z_result_t zext_declare_advanced_subscriber(const z_loaned_session_t *session, ze_owned_advanced_subscriber_t *subscriber, const z_loaned_keyexpr_t *keyexpr, z_moved_closure_sample_t *callback, ze_advanced_subscriber_options_t *options, const zext_history_storage_t *ext)` | N1 | Z_FEATURE_ADVANCED_SUBSCRIPTION | W2-memory |
+| `zext_declare_advanced_publisher_in` | zext/memory.h | `z_result_t zext_declare_advanced_publisher(const z_loaned_session_t *session, ze_owned_advanced_publisher_t *publisher, const z_loaned_keyexpr_t *keyexpr, const ze_advanced_publisher_options_t *options, const zext_advanced_publisher_options_t *ext)` | N1 (storage bundle) | Z_FEATURE_ADVANCED_PUBLICATION | W2-memory |
+| `zext_declare_advanced_subscriber_in` | zext/memory.h | `z_result_t zext_declare_advanced_subscriber(const z_loaned_session_t *session, ze_owned_advanced_subscriber_t *subscriber, const z_loaned_keyexpr_t *keyexpr, z_moved_closure_sample_t *callback, ze_advanced_subscriber_options_t *options, const zext_advanced_subscriber_options_t *ext)` | N1 (storage bundle) | Z_FEATURE_ADVANCED_SUBSCRIPTION | W2-memory |
 | `zext_advanced_subscriber_losses` | zext/memory.h | `z_result_t zext_advanced_subscriber_get_losses(const ze_loaned_advanced_subscriber_t *sub, zext_advanced_subscriber_losses_t *out)` | L7 | Z_FEATURE_ADVANCED_SUBSCRIPTION | W2-memory |
 | `zext_session_history_clock` | zext/memory.h | `z_result_t zext_session_set_history_clock(const z_loaned_session_t *session, zext_clock_read_fn *read, void *context)` | L7 C1 (read takes context last) | Z_FEATURE_ADVANCED_PUBLICATION | W2-memory |
 | `zext_config_session_region` | zext/memory.h | `z_result_t zext_config_set_session_region(z_loaned_config_t *config, void *base, size_t len)` | L7 | object-pool-region | W2-memory |
@@ -893,12 +943,14 @@ A parameter written as `zext_loaned_X_t *` without `const` is an L1 change.
 | `zext_capability_present` | zext/version.h | `bool zext_capability_present(zext_capability_t cap)` | D1 | capability-query | L-version |
 | `zext_loan`, `zext_loan_mut`, `zext_move`, `zext_drop` | zext/handles.h | macros: C11 `_Generic` over every handle, C++ overloads | L3 | always | L-handles |
 | `zext_closure_<event>` with `zext_closure_<event>_loan` / `_move` / `_drop` / `_call` and `zext_internal_closure_<event>_null` / `_check`, for the events `declaration_event`, `link_event_with_cause`, `supervision`, `stream_loss`, `replay_sample` | zext/handles.h | `z_result_t zext_closure_<event>(zext_owned_closure_<event>_t *closure, void (*call)(const <T> *event, void *context), void (*drop)(void *context), void *context)` | C1 L2 | the door that takes it | L-handles |
-| `zext_declare_subscriber` | zext/routing.h | `z_result_t zext_declare_subscriber(const z_loaned_session_t *session, z_owned_subscriber_t *subscriber, const z_loaned_keyexpr_t *keyexpr, z_moved_closure_sample_t *callback, const z_subscriber_options_t *options, const zext_declare_options_t *ext)` | N1 | any feature an ext member needs | W2-routing |
-| `zext_declare_queryable` | zext/routing.h | `z_result_t zext_declare_queryable(const z_loaned_session_t *session, z_owned_queryable_t *queryable, const z_loaned_keyexpr_t *keyexpr, z_moved_closure_query_t *callback, const z_queryable_options_t *options, const zext_declare_options_t *ext)` | N1 | Z_FEATURE_QUERYABLE | W2-routing |
-| `zext_declare_querier` | zext/routing.h | `z_result_t zext_declare_querier(const z_loaned_session_t *session, z_owned_querier_t *querier, const z_loaned_keyexpr_t *keyexpr, z_querier_options_t *options, const zext_declare_options_t *ext)` | N1 | Z_FEATURE_QUERY | W2-routing |
-| `zext_liveliness_declare_token` | zext/routing.h | `z_result_t zext_liveliness_declare_token(const z_loaned_session_t *session, z_owned_liveliness_token_t *token, const z_loaned_keyexpr_t *keyexpr, const z_liveliness_token_options_t *options, const zext_declare_options_t *ext)` | N1 | Z_FEATURE_LIVELINESS | W2-routing |
-| `zext_liveliness_declare_subscriber` | zext/routing.h | `z_result_t zext_liveliness_declare_subscriber(const z_loaned_session_t *session, z_owned_subscriber_t *subscriber, const z_loaned_keyexpr_t *keyexpr, z_moved_closure_sample_t *callback, z_liveliness_subscriber_options_t *options, const zext_declare_options_t *ext)` | N1 | Z_FEATURE_LIVELINESS | W2-routing |
-| `zext_declare_keyexpr` | zext/routing.h | `z_result_t zext_declare_keyexpr(const z_loaned_session_t *session, z_owned_keyexpr_t *declared, const z_loaned_keyexpr_t *keyexpr, const zext_declare_options_t *ext)` | N1 | any feature an ext member needs | W2-routing |
+| `zext_declare_subscriber` | zext/routing.h | `z_result_t zext_declare_subscriber(const z_loaned_session_t *session, z_owned_subscriber_t *subscriber, const z_loaned_keyexpr_t *keyexpr, z_moved_closure_sample_t *callback, const z_subscriber_options_t *options, const zext_subscriber_options_t *ext)` | N1 | any feature an ext member needs | W2-routing |
+| `zext_declare_queryable` | zext/routing.h | `z_result_t zext_declare_queryable(const z_loaned_session_t *session, z_owned_queryable_t *queryable, const z_loaned_keyexpr_t *keyexpr, z_moved_closure_query_t *callback, const z_queryable_options_t *options, const zext_queryable_options_t *ext)` | N1 | Z_FEATURE_QUERYABLE | W2-routing |
+| `zext_declare_querier` | zext/routing.h | `z_result_t zext_declare_querier(const z_loaned_session_t *session, z_owned_querier_t *querier, const z_loaned_keyexpr_t *keyexpr, z_querier_options_t *options, const zext_querier_options_t *ext)` | N1 | Z_FEATURE_QUERY | W2-routing |
+| `zext_liveliness_declare_token` | zext/routing.h | `z_result_t zext_liveliness_declare_token(const z_loaned_session_t *session, z_owned_liveliness_token_t *token, const z_loaned_keyexpr_t *keyexpr, const z_liveliness_token_options_t *options, const zext_liveliness_token_options_t *ext)` | N1 | Z_FEATURE_LIVELINESS | W2-routing |
+| `zext_liveliness_declare_subscriber` | zext/routing.h | `z_result_t zext_liveliness_declare_subscriber(const z_loaned_session_t *session, z_owned_subscriber_t *subscriber, const z_loaned_keyexpr_t *keyexpr, z_moved_closure_sample_t *callback, z_liveliness_subscriber_options_t *options, const zext_liveliness_subscriber_options_t *ext)` | N1 | Z_FEATURE_LIVELINESS | W2-routing |
+| `zext_declare_keyexpr` | zext/routing.h | `z_result_t zext_declare_keyexpr(const z_loaned_session_t *session, z_owned_keyexpr_t *declared, const z_loaned_keyexpr_t *keyexpr, const zext_keyexpr_options_t *ext)` | N1 | any feature an ext member needs | W2-routing |
+| `zext_X_options_default` for X in `put`, `delete`, `publisher_put`, `publisher_delete`, `subscriber`, `queryable`, `querier`, `liveliness_token`, `liveliness_subscriber`, `keyexpr`, `liveliness_get`, `open`, `close` | the verb's header | `void zext_X_options_default(zext_X_options_t *options)`: nothing stated, written no further than `struct_size` | N1 | as the verb | W2-routing (`open`, `close`: W2-session) |
+| `zext_advanced_publisher_options_default`, `zext_advanced_subscriber_options_default` | zext/memory.h | as above | N1 | as the verb | W2-memory |
 | `zext_declaration_listener_loan` / `_move` / `_drop`, `zext_internal_declaration_listener_null` / `_check` | zext/routing.h | the L2 set over `zext_owned_declaration_listener_t` | L2 | as the listener | W2-routing |
 | `zext_link_event_with_cause_loan` / `_move`, `zext_internal_link_event_with_cause_null` / `_check` | zext/links.h | the L2 set over `zext_owned_link_event_with_cause_t` | L2 | as the event | W2-session |
 | `zext_X_loan_mut` for X in `segment_sender`, `e2e_sender`, `stream_supervisor`, `instance_keyer`, `message_payload` | the X's header | `zext_loaned_X_t *zext_X_loan_mut(zext_owned_X_t *this_)` | L1 | as X | W2-features (`segment_sender`: W2-routing) |
@@ -910,12 +962,12 @@ A parameter written as `zext_loaned_X_t *` without `const` is an L1 change.
 |---|---|---|---|
 | `zext_decl_watch_fn`, `zext_decl_watch_drop_fn` | `zext_owned_closure_declaration_event_t` (call `(const zext_declaration_event_t *, void *)`) | C1 L5 | L-handles (type), W2-routing (door) |
 | `zext_link_event_with_cause_callback_t` | `zext_owned_closure_link_event_with_cause_t` | C1 | L-handles, W2-session |
-| `zext_supervision_hook_fn` | `zext_owned_closure_supervision_t` (call `(const zext_supervision_expiry_t *, void *)`) | C1 | L-handles, W2-node |
+| `zext_supervision_hook_fn` | `zext_owned_closure_supervision_t` (call `(const zext_supervision_expiry_t *, void *)`) | C1 N2 | L-handles, W2-node |
 | `zext_stream_loss_fn` | `zext_owned_closure_stream_loss_t` (call `(const zext_stream_loss_t *, void *)`) | C1 | L-handles, W2-features |
 | `zext_replay_deliver_fn`, `zext_replay_drop_fn` | `zext_owned_closure_replay_sample_t` (call `(const zext_replay_sample_t *, void *)`) | C1 | L-handles, W2-features |
 | `zext_stream_clock_fn` | removed: a `const zext_loaned_time_base_t *` | C2 | W2-features |
 | `zext_replay_clock_fn` | removed: a time base in `zext_replay_subscriber_options_t` and in the replay publisher's options | C2 | W2-features |
-| `zext_get_end_fn` | `void (*)(zext_get_end_t end, void *context)`, a member of `zext_get_options_t` | C1 S3 | W2-routing |
+| `zext_get_end_fn` | `void (*)(zext_get_end_t end, void *context)`, a member of `zext_get_options_t` and `zext_liveliness_get_options_t` | C1 S3 | W2-routing |
 | `zext_segment_piece_fn` | `z_result_t (*)(const uint8_t *piece, size_t len, void *context)` (a visitor) | C1 | W2-routing |
 | `zext_history_release_fn` | `void (*)(void *bytes, void *context)` | C1 | W2-memory |
 | `zext_clock_read_fn` | `z_result_t (*)(uint64_t *secs, uint32_t *nanos, void *context)` (a calendar clock, C2 keeps it) | C1 E1 | W2-node |
@@ -979,3 +1031,6 @@ measured on every target.
 | `zext_e2e_verdict_t` | zext/e2e.h | S2 | `timeout` becomes `bool` |
 | `zext_instance_key_t` | zext/payload.h | S2 | `reported` becomes `bool` |
 | `zext_link_event_with_cause_t` | zext/links.h | L2 | owned / loaned / moved forms |
+| `zext_publication_options_t`, `zext_publisher_declare_options_t` | zext/publication.h | N1 | removed: one options struct per verb; their QoS members become the `zext_qos_t` bundle |
+| `zext_admission_retry_t` | zext/publication.h | N1, V3 | becomes the bundle `zext_retry_t`, without `struct_size` |
+| `zext_history_storage_t` | zext/memory.h | N1, V3, S3 | a bundle without `struct_size`, the `storage` member of the advanced options; `overflow` typed |
