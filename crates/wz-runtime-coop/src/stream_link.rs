@@ -4198,7 +4198,7 @@ mod tests {
         use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
         use core::time::Duration;
 
-        type Link = StreamDriver<Pipe<true>, [u8; 34], crate::link_storage::LinkTx>;
+        type Link = StreamDriver;
 
         /// The link, handed to the thread that asks it.
         struct Asked<'a>(&'a Link);
