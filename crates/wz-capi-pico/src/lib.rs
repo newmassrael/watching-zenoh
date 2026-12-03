@@ -800,6 +800,7 @@ mod sized;
 mod sized_in;
 // The options structs of the doors: the defaults written into one the program sized.
 #[cfg(any(
+    feature = "advanced",
     feature = "placed-channels",
     feature = "link-settings",
     feature = "segment-sender",
