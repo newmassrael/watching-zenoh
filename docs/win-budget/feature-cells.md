@@ -337,6 +337,16 @@ then Windows x64 by the same ratio as today.
   session's watch (`TimeBaseMoves::watch` 344 with its drop 99, `MoveWatch::drop` 242, the
   room's push and growth 93 and part of 162), the open's room and clock (`z_open` +772,
   `assemble` +284), `zext_time_base_new` 694 and the clock's read (`now_us` 272).
+- **Then, the read and the retirement.** The program's time read through one out-of-line body
+  (`TimeBase::now_ns` 239, shared by the clock and the word, which each inlined it): 5,126 on
+  `b043765b6f`. The retirement wakes through the word's own take at the end of time (every wait
+  due, every watch woken once more) and lets the watches' table go whole after the lock, so the
+  loop has one take and no second mode: `TimeBase::wake` 967 to 592, the last hold's drop 215
+  to 332; 4,838 on `66f0d09d2f`, under the 5,000 with about 160 to spare on Linux.
+- **Measured and not taken.** A watch of a room placed at the open with no waker and given its
+  waker in place (`MoveWatch::wake_with`): the engine's watch went from 344 to 155, but the
+  room's watch came out of line (197) and the watch's drop folded into the session's word's
+  (+240), 48 more in all; reset.
 
 ### 3.5 remote-declaration-watch (Linux 10,784; budget 7,000 / 7,000)
 
@@ -639,7 +649,7 @@ the bytes that changed remain. A body new to the door is placed by its line tabl
 | config-policy | 42,512 | 22,456 (A, B); 22,104 (CD1) | `5562a45eea`, `a52b7fef64`; `08609fde90` |
 | config-document | 29,724 (over config-policy) | 49,844 (over config-policy after A); 46,636 (CD1); 40,884 (CD2); 36,152 (CD3, CD2's ids, CD4); 30,888 (one walk, on `cfb52e6f13`); 28,344 (the lexer) | `a52b7fef64`; `08609fde90`; `ab4697900f`, `9c2ae1ec7e`; `71eb8d309f`; `abac547319`; `67083221c3` |
 | shared-key-ids | 25,040 | 18,000 (A); 17,520 (A, B) | `a1febb2838`; `169bf353cd` |
-| time-base | 15,776 | 7,072 (TB1); 6,662 (on `0fce5e4029`); 5,318 (one wake loop, pool list) | `13ab09437c`; `7d5b11dd69` |
+| time-base | 15,776 | 7,072 (TB1); 6,662 (on `0fce5e4029`); 5,318 (one wake loop, pool list); 5,126 (one read); 4,838 (one take) | `13ab09437c`; `7d5b11dd69`; `b043765b6f`; `66f0d09d2f` |
 | remote-declaration-watch | 10,784 | | |
 | device-requires | 9,960 | 9,696 (on `f6b3534813`); 6,312 (one reader); 5,776 (merged with `a10a47c394`) | `43c1d82592`; `6677d2b8e9` |
 | switch-doors | 8,464 | 8,888 (on `6677d2b8e9`); 8,136 (one admission); 8,088 (one door body) | `43f4235d03`; `a51c63469a` |
