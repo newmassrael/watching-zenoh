@@ -2778,6 +2778,9 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
 
     /// The row of the member at `src`: by the index of a table that grows, and by a scan of the
     /// rows of one that does not.
+    // One body: the scan compares an address of either family against every row, and each of the
+    // receive's handlers that names a member by its source inlined a copy of it.
+    #[inline(never)]
     fn find_by_src(&self, src: SocketAddr) -> Option<usize> {
         if let Some(found) = self.by_src.lookup(&src) {
             if let Some(idx) = found {
@@ -2984,22 +2987,17 @@ where
     let mut gated = GatedSink::new(dispatcher.get().ingress_gate(), on_event);
     #[cfg(feature = "multicast-ingress-gate")]
     let on_event = &mut gated;
-    crate::driver_loop::rejoin_fragment(
-        reasm,
-        ReassemblyFragment {
-            peer_key: &key,
-            reliable,
-            sn,
-            more: u8::from(more),
-            payload,
-            priority,
-            markers,
-        },
-        sn_mask,
-        now_ms,
-        face,
-        on_event,
-    );
+    let fragment = ReassemblyFragment {
+        peer_key: &key,
+        reliable,
+        sn,
+        more: u8::from(more),
+        payload,
+        priority,
+        markers,
+    };
+    let plan = reasm.plan(&fragment);
+    crate::driver_loop::rejoin_fragment(reasm, fragment, plan, sn_mask, now_ms, face, on_event);
     false
 }
 

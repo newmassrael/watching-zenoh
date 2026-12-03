@@ -1445,8 +1445,8 @@ impl InterestFold {
 
 impl crate::ordered_fold::OrderedFold for InterestFold {
     /// The interest plane is folded under no selector.
-    fn reads_flow_word(&self) -> bool {
-        false
+    fn moving_facts(&self) -> crate::filter::MovingFacts {
+        crate::filter::MovingFacts::default()
     }
 
     /// Under no selector, so it reads no record's tree either.

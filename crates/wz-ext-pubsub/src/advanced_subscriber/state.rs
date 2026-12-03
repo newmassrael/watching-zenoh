@@ -2185,6 +2185,8 @@ impl State {
     }
 
     /// The table of the sources, and what their samples go on through.
+    // Out of line: each step of a source's samples inlined the ring's place and the staging.
+    #[inline(never)]
     fn parts(&mut self) -> (&mut Sources<SourceKey, SourceRow>, Outlet<'_>) {
         (
             &mut self.sources,

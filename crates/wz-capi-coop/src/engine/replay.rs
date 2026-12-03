@@ -1187,6 +1187,8 @@ where
 /// Tell `group` of the declaration `declared` names, read off its row in `tables` by the body
 /// that reads it for a link ([`told`]).
 #[cfg(feature = "group")]
+// Out of line: each declaration a group is told inlined the read of its row.
+#[inline(never)]
 fn tell_group<K, C, G, P>(
     tables: &super::CoopTables,
     group: &super::group::GroupFace<K, C, G>,

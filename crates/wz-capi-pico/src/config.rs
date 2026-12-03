@@ -285,6 +285,8 @@ mod entries {
 
         /// The value of `key`, without its terminator: the last one pushed of a key whose values
         /// are pushed, as [`Self::stored`] reads it.
+        // Out of line: each reader of a config key inlined the row's span and its check.
+        #[inline(never)]
         pub(crate) fn get(&self, key: u8) -> Option<&str> {
             self.walk(key).next()
         }

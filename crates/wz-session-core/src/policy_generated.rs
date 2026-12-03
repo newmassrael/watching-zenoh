@@ -851,21 +851,24 @@ impl Default for ZidDerivation {
 
 /// `handshake-stray-message`: What a unicast establishment does with an Init or an Open
 /// that is not the message its current step awaits: an InitAck repeated after the OpenSyn
-/// went out, an InitSyn repeated after the InitAck went out, or any other out of its step.
-/// `fail` ends the attempt and closes the link with INVALID, as upstream does. `ignore`
-/// drops the message before anything is taken from it and the step goes on waiting, under
-/// the deadline it already had: nothing a peer sends extends an establishment. Under
-/// `ignore` an Init or Open that reaches an established session is dropped as well, and is
-/// not counted as a sign of the peer's life for the lease, nor does it change anything the
-/// session negotiated. `ignore-and-replay` is `ignore`, and in addition a peer that repeats
-/// the step this node last answered (an InitSyn after the InitAck went out, an InitAck
-/// after the OpenSyn went out) is sent that answer again, the very bytes first sent, so its
-/// cookie is the one already issued. A build whose domain allows this value holds one
-/// answer per establishment in flight, released when the establishment ends; an answer
-/// longer than the hold is not sent again.
+/// went out, an InitSyn repeated after the InitAck went out, or any other out of its step,
+/// and an OpenSyn whose cookie the acceptor refuses (`handshake-cookie`), which is the
+/// message its step awaits carrying what the step does not take. `fail` ends the attempt
+/// and closes the link with INVALID, as upstream does. `ignore` drops the message before
+/// anything is taken from it and the step goes on waiting, under the deadline it already
+/// had: nothing a peer sends extends an establishment. Under `ignore` an Init or Open that
+/// reaches an established session is dropped as well, and is not counted as a sign of the
+/// peer's life for the lease, nor does it change anything the session negotiated.
+/// `ignore-and-replay` is `ignore`, and in addition a peer that repeats the step this node
+/// last answered (an InitSyn after the InitAck went out, an InitAck after the OpenSyn went
+/// out) is sent that answer again, the very bytes first sent, so its cookie is the one
+/// already issued. A build whose domain allows this value holds one answer per
+/// establishment in flight, released when the establishment ends; an answer longer than the
+/// hold is not sent again.
 /// Upstream: Ends a unicast establishment, closing the link with INVALID, on any message
-/// but the one its current step reads next, and drops an Init or Open that reaches an
-/// established session while counting it as traffic for the lease.
+/// but the one its current step reads next and on an OpenSyn whose cookie its acceptor
+/// refuses, and drops an Init or Open that reaches an established session while counting it
+/// as traffic for the lease.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HandshakeStrayMessage {
     /// `fail`.
@@ -1233,9 +1236,9 @@ pub struct SessionPolicy {
     /// state from its random source.
     zid_derivation: ZidDerivationBound,
     /// `handshake-stray-message`. Upstream: Ends a unicast establishment, closing the link
-    /// with INVALID, on any message but the one its current step reads next, and drops an
-    /// Init or Open that reaches an established session while counting it as traffic for
-    /// the lease.
+    /// with INVALID, on any message but the one its current step reads next and on an
+    /// OpenSyn whose cookie its acceptor refuses, and drops an Init or Open that reaches an
+    /// established session while counting it as traffic for the lease.
     handshake_stray_message: HandshakeStrayMessageBound,
     /// `handshake-cookie`. Upstream: Puts what an acceptor negotiated into its InitAck
     /// cookie, sealed and bound to the handshake, keeps nothing of the accept until the

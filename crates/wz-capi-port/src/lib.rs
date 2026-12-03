@@ -74,6 +74,7 @@ extern crate alloc;
 #[cfg(feature = "shared-sinks")]
 use alloc::boxed::Box;
 use alloc::sync::Arc;
+use core::mem::ManuallyDrop;
 use core::ops::Deref;
 
 use wz_session_core::declare::liveliness_sample::LivelinessSample;
@@ -333,6 +334,7 @@ impl<M> Drop for PlainCallback<M> {
 ///
 /// # Safety
 /// As the constructor's that took the parts: called once, after the closure's last call.
+#[inline(never)]
 unsafe fn let_go_c(context: *mut core::ffi::c_void, drop: Option<CDrop>, then: Option<LetGo>) {
     if let Some(drop) = drop {
         // SAFETY: the caller's: the drop's one call, after the last call of the closure.
@@ -691,12 +693,12 @@ impl<H: Deref<Target: Tickers>> Drop for Ticker<H> {
 pub enum LivelinessSink {
     /// A closure given as plain functions over one context, with no heap, as a subscriber's
     /// ([`SubscriberSink::Plain`]).
-    Plain(PlainCallback<LivelinessMarshal>),
+    Plain(ManuallyDrop<PlainCallback<LivelinessMarshal>>),
     /// A Rust program's closure, shared ([`Self::shared`]), or minted for each leg
     /// ([`Self::per_leg`]). A C library hands none, so a build without `shared-sinks` has no such
     /// form, as a subscriber's sink has none ([`SubscriberSink::Shared`]).
     #[cfg(feature = "shared-sinks")]
-    Shared(Arc<dyn SharedLiveliness>),
+    Shared(ManuallyDrop<Arc<dyn SharedLiveliness>>),
     /// A side subscription of a subscriber whose callbacks share a machine: each change is walked
     /// through the column of the row as a token ([`column::Entry::Token`]), by the route its
     /// engine's form has, and no callback is called.
@@ -808,13 +810,13 @@ impl LivelinessSink {
         // SAFETY: two function pointers of one size; `raw_liveliness_call` alone calls it, as the
         // type it is erased from here.
         let call = unsafe { core::mem::transmute::<RawLivelinessFn, CCall>(call) };
-        Self::Plain(PlainCallback::<LivelinessMarshal> {
+        Self::Plain(ManuallyDrop::new(PlainCallback::<LivelinessMarshal> {
             marshal: raw_liveliness_call,
             call,
             context,
             drop: None,
             then: drop.map(|run| LetGo { run, at: context }),
-        })
+        }))
     }
 
     /// A C program's closure as its ABI holds it, as a subscriber's ([`SubscriberSink::c`]).
@@ -828,20 +830,20 @@ impl LivelinessSink {
         drop: Option<CDrop>,
         then: Option<LetGo>,
     ) -> Self {
-        Self::Plain(PlainCallback::<LivelinessMarshal>::new(
+        Self::Plain(ManuallyDrop::new(PlainCallback::<LivelinessMarshal>::new(
             marshal,
             no_liveliness_call,
             call,
             context,
             drop,
             then,
-        ))
+        )))
     }
 
     /// A Rust program's closure, shared.
     #[cfg(feature = "shared-sinks")]
     pub fn shared(call: impl for<'a> Fn(LivelinessSample<'a>) + Send + Sync + 'static) -> Self {
-        Self::Shared(Arc::new(EveryLeg(call)))
+        Self::Shared(ManuallyDrop::new(Arc::new(EveryLeg(call))))
     }
 
     /// A Rust program's closure minted by `mint` for each leg an engine tells the subscription
@@ -853,7 +855,7 @@ impl LivelinessSink {
     #[cfg(feature = "shared-sinks")]
     pub fn per_leg(mint: impl Fn() -> Box<SharedLivelinessFn> + Send + Sync + 'static) -> Self {
         let first = mint();
-        Self::Shared(Arc::new(PerLeg { mint, first }))
+        Self::Shared(ManuallyDrop::new(Arc::new(PerLeg { mint, first })))
     }
 
     /// The callback of one more leg of the subscription, for an engine that tells it through
@@ -895,6 +897,25 @@ impl LivelinessSink {
         match self {
             Self::Column(row) => Some(*row),
             _ => None,
+        }
+    }
+}
+
+impl Drop for LivelinessSink {
+    // Out of line, every form's parts let go of here and nowhere else: the sink is held in the
+    // rows of several tables, and the drop of each wrote the forms' drops out in line.
+    #[inline(never)]
+    fn drop(&mut self) {
+        match self {
+            // SAFETY: the parts are held in no other place and dropped here alone, once, as the
+            // sink is; nothing reads them after.
+            Self::Plain(plain) => unsafe { ManuallyDrop::drop(plain) },
+            // SAFETY: as the plain form's.
+            #[cfg(feature = "shared-sinks")]
+            Self::Shared(shared) => unsafe { ManuallyDrop::drop(shared) },
+            // A row of the column, which holds nothing to let go of here.
+            #[cfg(feature = "column-sides")]
+            Self::Column(_) => {}
         }
     }
 }
@@ -1309,9 +1330,9 @@ pub struct WireKey {
     /// The keyexpr declaration the wire names, `0` for none.
     pub mapping_id: wz_session_core::wire_id::ExprId,
     /// What follows the declared prefix ([`Self::names_in`]).
-    suffix: Suffix,
+    suffix: KeyPart<Suffix>,
     #[cfg(feature = "key-anchors")]
-    keeps: Keeps,
+    keeps: ManuallyDrop<Keeps>,
     /// The declaration of the key of the entity this key announces, when the declaring ABI made
     /// one besides the one the wire names, id `0` for none: the record of the entity holds it too
     /// ([`Self::with_own`], [`Self::handing_own`]). Named with the row its holder holds it at, so
@@ -1396,9 +1417,9 @@ impl core::fmt::Debug for WireKey {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         let mut key = f.debug_struct("WireKey");
         key.field("mapping_id", &self.mapping_id)
-            .field("suffix", &self.suffix);
+            .field("suffix", self.rest());
         #[cfg(feature = "key-anchors")]
-        key.field("keeps", &!matches!(self.keeps, Keeps::Nothing));
+        key.field("keeps", &!matches!(*self.keeps, Keeps::Nothing));
         key.field("own", &self.own)
             .field("own_handed", &self.own_handed)
             .field("row", &self.row)
@@ -1840,6 +1861,30 @@ pub struct KeyAnchor {
     _keeps: Keeps,
 }
 
+/// The rest of a key as the key holds it: for the key's own drop to let go of, in a build where
+/// a key owns rests ([`WireKey`]'s `Drop`), and as it is in one where it has nothing to let go of.
+#[cfg(feature = "owned-key-rests")]
+type KeyPart<T> = ManuallyDrop<T>;
+#[cfg(not(feature = "owned-key-rests"))]
+type KeyPart<T> = T;
+
+// Out of line, the rest and what the key keeps let go of here alone: a key is made and dropped
+// by every declaration, write and get, and each wrote out the drop of both. A build that owns no
+// rest (and so keeps nothing: `key-anchors` owns rests) has nothing to let go of, and no drop.
+#[cfg(feature = "owned-key-rests")]
+impl Drop for WireKey {
+    #[inline(never)]
+    fn drop(&mut self) {
+        // SAFETY: the rest and what the key keeps are held in no other place and dropped here
+        // alone, once, as the key is; nothing reads them after.
+        unsafe {
+            ManuallyDrop::drop(&mut self.suffix);
+            #[cfg(feature = "key-anchors")]
+            ManuallyDrop::drop(&mut self.keeps);
+        }
+    }
+}
+
 /// A key as one link names it: the ABI's own, lent, or one the link's own form made, which holds
 /// nothing of the session's.
 pub enum LinkKey<'w> {
@@ -1866,6 +1911,12 @@ impl WireKey {
         Self::default()
     }
 
+    /// What follows the declared prefix, however the build holds it ([`KeyPart`]).
+    #[inline(always)]
+    fn rest(&self) -> &Suffix {
+        &self.suffix
+    }
+
     /// Declaration `mapping_id` followed by `suffix`, a copy the key owns: the form of an ABI
     /// whose rest lies in no key the engine is handed beside it (the Rust API's publication), so
     /// only with `owned-key-rests`.
@@ -1876,9 +1927,9 @@ impl WireKey {
     ) -> Self {
         Self {
             mapping_id,
-            suffix: suffix.map_or(Suffix::None, Suffix::Owned),
+            suffix: ManuallyDrop::new(suffix.map_or(Suffix::None, Suffix::Owned)),
             #[cfg(feature = "key-anchors")]
-            keeps: Keeps::Nothing,
+            keeps: ManuallyDrop::new(Keeps::Nothing),
             own: wz_session_core::session_tables::KeyexprRef::by_id(0),
             own_handed: false,
             row: None,
@@ -1907,8 +1958,8 @@ impl WireKey {
         };
         Self {
             mapping_id,
-            suffix,
-            keeps: Keeps::Anchor { _held: kept },
+            suffix: ManuallyDrop::new(suffix),
+            keeps: ManuallyDrop::new(Keeps::Anchor { _held: kept }),
             own: wz_session_core::session_tables::KeyexprRef::by_id(0),
             own_handed: false,
             row: None,
@@ -1917,25 +1968,26 @@ impl WireKey {
 
     /// Declaration `mapping_id`, which names the whole key: nothing follows it on the wire.
     pub fn aliased_whole(mapping_id: wz_session_core::wire_id::ExprId) -> Self {
-        Self {
-            mapping_id,
-            ..Self::default()
-        }
+        Self::aliased_tail(mapping_id, 0)
     }
 
     /// Declaration `mapping_id` followed by the last `rest_len` bytes of the key the wire key is
     /// handed with (none when it is `0`): the key holds no text, and every engine call that takes
     /// it takes that key beside it ([`Self::names_in`]).
     pub fn aliased_tail(mapping_id: wz_session_core::wire_id::ExprId, rest_len: usize) -> Self {
+        let suffix = if rest_len == 0 {
+            Suffix::None
+        } else {
+            Suffix::Tail(rest_len)
+        };
         Self {
             mapping_id,
-            suffix: if rest_len == 0 {
-                Suffix::None
-            } else {
-                Suffix::Tail(rest_len)
-            },
+            #[cfg(feature = "owned-key-rests")]
+            suffix: ManuallyDrop::new(suffix),
+            #[cfg(not(feature = "owned-key-rests"))]
+            suffix,
             #[cfg(feature = "key-anchors")]
-            keeps: Keeps::Nothing,
+            keeps: ManuallyDrop::new(Keeps::Nothing),
             own: wz_session_core::session_tables::KeyexprRef::by_id(0),
             own_handed: false,
             row: None,
@@ -1946,6 +1998,8 @@ impl WireKey {
     /// declaration's id and what follows it (`None` when it covers the whole key), or `0` and the
     /// whole of `keyexpr`. A tail that `keyexpr` cannot give (longer than it, or cutting a
     /// character) was made for another key, so the key is named whole, which every peer reads.
+    // Out of line: each write of a key on the wire inlined the cut of its tail.
+    #[inline(never)]
     pub fn names_in<'a>(
         &'a self,
         keyexpr: &'a str,
@@ -1953,7 +2007,7 @@ impl WireKey {
         if self.mapping_id == 0 {
             return (0, Some(keyexpr));
         }
-        match self.suffix {
+        match *self.rest() {
             Suffix::Tail(len) => match keyexpr
                 .len()
                 .checked_sub(len)
@@ -1970,8 +2024,8 @@ impl WireKey {
     /// keep, so it stays as it is.
     #[cfg(feature = "key-anchors")]
     fn own_suffix(&mut self) {
-        if let Suffix::Lent { .. } = self.suffix {
-            self.suffix = self
+        if let Suffix::Lent { .. } = *self.suffix {
+            *self.suffix = self
                 .suffix
                 .held()
                 .map_or(Suffix::None, |rest| Suffix::Owned(rest.into()));
@@ -1982,7 +2036,7 @@ impl WireKey {
     #[cfg(feature = "key-anchors")]
     pub fn keeping(mut self, anchor: lodge::Kept) -> Self {
         self.own_suffix();
-        self.keeps = Keeps::Anchor { _held: anchor };
+        *self.keeps = Keeps::Anchor { _held: anchor };
         self
     }
 
@@ -2047,9 +2101,16 @@ impl WireKey {
     /// What the key kept alive, the key let go of: the one place an anchor leaves a key, so the
     /// row that records an entity keeps it, and lets it go with the row.
     pub fn into_anchor(self) -> KeyAnchor {
-        KeyAnchor {
-            #[cfg(feature = "key-anchors")]
-            _keeps: self.keeps,
+        #[cfg(feature = "key-anchors")]
+        {
+            let mut key = self;
+            KeyAnchor {
+                _keeps: core::mem::take(&mut *key.keeps),
+            }
+        }
+        #[cfg(not(feature = "key-anchors"))]
+        {
+            KeyAnchor::default()
         }
     }
 
@@ -2214,6 +2275,40 @@ mod shared_sink_tests {
     use core::sync::atomic::{AtomicUsize, Ordering};
     use wz_session_core::reliability::Reliability;
     use wz_session_core::sample::SampleKind;
+
+    /// A liveliness sink lets its closure go with it, once, whichever form holds it: the shared
+    /// one and the one minted per leg let their closures go, and the plain one runs its drop
+    /// once. Turned red by a drop that keeps a shared form's count (the closure never let go
+    /// of), lets it go while the sink is held, or runs the plain drop twice or not at all.
+    #[test]
+    fn a_liveliness_sink_lets_its_closure_go_once_with_it() {
+        let held = Arc::new(());
+        let kept = Arc::clone(&held);
+        let shared = LivelinessSink::shared(move |_sample: LivelinessSample<'_>| {
+            let _ = &kept;
+        });
+        let kept = Arc::clone(&held);
+        let per_leg = LivelinessSink::per_leg(move || -> Box<SharedLivelinessFn> {
+            let _ = &kept;
+            Box::new(|_sample: LivelinessSample<'_>| {})
+        });
+        assert_eq!(Arc::strong_count(&held), 3, "each closure holds its copy");
+        drop(shared);
+        assert_eq!(Arc::strong_count(&held), 2, "the shared closure let go");
+        drop(per_leg);
+        assert_eq!(Arc::strong_count(&held), 1, "the minting closure let go");
+
+        static DROPS: AtomicUsize = AtomicUsize::new(0);
+        unsafe fn told(_context: *mut core::ffi::c_void, _sample: LivelinessSample<'_>) {}
+        unsafe fn dropped(_context: *mut core::ffi::c_void) {
+            DROPS.fetch_add(1, Ordering::SeqCst);
+        }
+        // SAFETY: `told` reads nothing of its context, and `dropped` only counts.
+        let plain = unsafe { LivelinessSink::raw(told, core::ptr::null_mut(), Some(dropped)) };
+        assert_eq!(DROPS.load(Ordering::SeqCst), 0, "held, not dropped");
+        drop(plain);
+        assert_eq!(DROPS.load(Ordering::SeqCst), 1, "the plain drop, once");
+    }
 
     /// A Rust callback minted per leg is minted anew for each leg an engine asks for, and a call
     /// made through no leg of its own is told through the leg minted when the sink was made; one
@@ -2991,6 +3086,56 @@ mod tests {
         assert_eq!(Arc::strong_count(&anchor), 2, "what the key kept keeps it");
         drop(kept);
         assert_eq!(Arc::strong_count(&anchor), 1);
+    }
+
+    /// A key let go of lets go, once, of what it keeps and of the text its rest is lent from, and
+    /// a key whose anchor was taken from it lets go of nothing more.
+    ///
+    /// # Control
+    ///
+    /// A drop of the key that leaves its keep behind reds the first count; one that lets the keep
+    /// go twice, or a taken anchor go again, reds the counts after it.
+    #[cfg(feature = "key-anchors")]
+    #[test]
+    fn a_key_lets_what_it_keeps_go_once_with_it() {
+        let anchor: Arc<dyn Send + Sync> = Arc::new(());
+        let key = WireKey::aliased(7, Some(String::from("/rest")))
+            .keeping(crate::lodge::Kept::shared(anchor.clone()));
+        drop(key);
+        assert_eq!(Arc::strong_count(&anchor), 1, "the key let its keep go");
+
+        let text: Arc<String> = Arc::new(String::from("demo/data/rest"));
+        let rest = text.get("demo/data".len()..).expect("the rest of the key");
+        // SAFETY: `rest` lies in the string the keep counts, which nothing changes.
+        let key = unsafe { WireKey::aliased_in(9, rest, crate::lodge::Kept::shared(text.clone())) };
+        assert_eq!(Arc::strong_count(&text), 2);
+        drop(key);
+        assert_eq!(Arc::strong_count(&text), 1, "the text the rest lay in");
+
+        let key = WireKey::aliased_whole(3).keeping(crate::lodge::Kept::shared(anchor.clone()));
+        let kept = key.into_anchor();
+        assert_eq!(
+            Arc::strong_count(&anchor),
+            2,
+            "only what the key kept holds it"
+        );
+        drop(kept);
+        assert_eq!(Arc::strong_count(&anchor), 1);
+    }
+
+    /// A key with a rest of its own lets the rest go in its own drop; a build that owns no rest
+    /// has no drop (`a_key_holds_no_text_of_its_own_where_no_abi_makes_one`).
+    ///
+    /// # Control
+    ///
+    /// Taking the `Drop` of `WireKey` off a build with `owned-key-rests` reds the assertion.
+    #[cfg(feature = "owned-key-rests")]
+    #[test]
+    fn a_key_with_a_rest_of_its_own_lets_it_go() {
+        assert!(core::mem::needs_drop::<WireKey>());
+        let key = WireKey::aliased(7, Some(String::from("/rest")));
+        assert_eq!(key.names_in("demo/x"), (7, Some("/rest")));
+        drop(key);
     }
 
     /// A build in which no ABI keeps an anchor makes one of no size, so the row of every entity,

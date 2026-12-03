@@ -1089,7 +1089,9 @@ pub struct Segment<'a> {
     /// acted on: the flow is keyed by the INNER header and stays so.
     pub tunnel: Tunnel,
     /// What its IP header and its frame said beside the transport. Reported,
-    /// never acted on.
+    /// and acted on only by its interface, which tells a copy of a segment
+    /// read off another interface from a retransmission
+    /// ([`crate::tcp::SegmentCopies`]).
     pub ip: IpFacts,
     /// The rest of its TCP header: acknowledgement, window, SYN options.
     /// Reported, never acted on.

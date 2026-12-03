@@ -51,7 +51,7 @@ use wz_session_core::bounded::{Arena, LendRefused, Lent};
 use wz_session_core::caps;
 use wz_session_core::driver_loop::IterationEvent;
 use wz_session_core::interest_build::InterestKinds;
-use wz_session_core::lent_control::{interest_exact, interest_final, kexpr_declaration};
+use wz_session_core::lent_control::{declare_kexpr, interest_exact, interest_final};
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::link::SessionRuntime;
 #[cfg(not(wz_round))]
@@ -2604,7 +2604,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
             return;
         }
         // A keyexpr the wire cannot carry is neither held for the members that ask nor sent.
-        if kexpr_declaration(declared, keyexpr).is_err() {
+        if declare_kexpr(declared, keyexpr).is_err() {
             return;
         }
         multicast_tx_declaration(
@@ -2842,6 +2842,8 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     /// Let the group's link go, the send half of its transport, which the row's send place owns,
     /// its holder the caller: what the driver is handed after it is lost with the link. A link let
     /// go of already stays so.
+    // Out of line: each loss and leave of a group inlined the let go of its link.
+    #[inline(never)]
     pub(super) fn close_link(&self) {
         if let Some(mut link) = self.link {
             link.let_go();
@@ -4154,7 +4156,7 @@ pub(super) fn answer_keyexprs<Q: MulticastReplyEnqueue>(
         .filter(|_| declares)
         .map(|(_, row)| (row.id(), row.key()))
         .filter(|&(id, key)| {
-            core::num::NonZero::new(id).is_some_and(|id| kexpr_declaration(id, key).is_ok())
+            core::num::NonZero::new(id).is_some_and(|id| declare_kexpr(id, key).is_ok())
         });
     replies.answer_keyexprs(ask, declared);
 }
@@ -4163,7 +4165,9 @@ pub(super) fn answer_keyexprs<Q: MulticastReplyEnqueue>(
 /// the tokens of a liveliness subscriber on it: the declaration's id and the rest of the key by its length, read against the
 /// key handed beside it ([`WireKey::names_in`]), so the tables stay the one place the form lies
 /// and nothing of the key is copied.
+// Out of line: each entity a group is told of inlined the cut of its key's tail.
 #[cfg(feature = "liveliness")]
+#[inline(never)]
 pub(super) fn wire_key_of(form: WireForm<'_>) -> WireKey {
     WireKey::aliased_tail(form.mapping, form.suffix.len())
 }

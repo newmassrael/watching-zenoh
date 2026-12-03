@@ -10330,6 +10330,15 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             .admit_frame(priority, reliable, crate::sn::from_wire(sn))
     }
 
+    /// Whether [`Self::admit_rx_frame_sn`] would admit `sn` on its conduit now: the gate's verdict
+    /// read and not taken, its baseline left where it is. What a reader asks of a frame it may
+    /// leave unread, so that one the gate would drop is not kept for later.
+    pub fn rx_frame_sn_admits(&self, priority: Priority, reliable: bool, sn: u64) -> bool {
+        self.peer
+            .gates()
+            .admits(priority, reliable, crate::sn::from_wire(sn))
+    }
+
     /// Record that the peer's `DeclareFinal` of the initial interest arrived,
     /// which is what the `until-declarations-synced` mode of the
     /// `reliable-gap-reconnect` policy waits for. Called by
@@ -18094,9 +18103,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// Initiator echoes the InitAck's cookie verbatim on OpenSyn, captured
     /// into `inbound_opensyn_cookie`; this admits it only if this node
     /// minted it (the MAC) in THIS handshake (the nonce). Mismatch ->
-    /// `false` -> the dispatcher drops the `OpenSynReceived` event so the FSM
-    /// stays at SentInitAck instead of sending its OpenAck and advancing to
-    /// Established.
+    /// `false` -> the dispatcher does not hand the engine `OpenSynReceived`, so
+    /// no OpenAck goes out and the session does not reach Established; what
+    /// the attempt does instead is `handshake-stray-message`'s (`drive.rs`).
     ///
     /// R2782 — the peer's zid is no longer an input. R86 bound the cookie to
     /// the zid held from the InitSyn; since R2769 the zid rides INSIDE the
@@ -18198,7 +18207,7 @@ mod lent_declaration_tests {
             token_id: 3,
             keyexpr: "lv/a",
         };
-        let declaration = crate::lent_control::token_reply_declaration(3, "lv/a", 7)
+        let declaration = crate::declare::local_token::build_token_reply(3, "lv/a", 7)
             .expect("a short key is a declaration");
         let mut want_bytes = [0u8; 64];
         let mut want = SliceTxBuf::new(&mut want_bytes);

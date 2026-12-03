@@ -571,10 +571,11 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
     // state, not on the triggering frame's wire payload, so
     // the engine-free FSM carries no `cond=` for them — the
     // dispatcher evaluates admission and injects the event
-    // only when it passes. Denial drops silently: no Close
-    // frame, no FSM advance (anti-amplification per the §2.7
-    // trust-class matrix). Engine-free successor of the
-    // retired Lua `cond="cookie_valid()"` transition guard.
+    // only when it passes. A denied InitSyn drops silently: no
+    // Close frame, no FSM advance (anti-amplification per the
+    // §2.7 trust-class matrix). A denied OpenSyn is answered as
+    // `handshake-stray-message` says, below. Engine-free successor
+    // of the retired Lua `cond="cookie_valid()"` transition guard.
     let admit = match event {
         // A build with no accept side has neither event (the session machine states
         // that gate), no cookie to verify and no handshake to admit: a peer's InitSyn
@@ -590,6 +591,25 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
         _ => true,
     };
     if !admit {
+        // An OpenSyn whose cookie is refused in the step that awaits it is judged as a message
+        // out of its step, so under `fail` the attempt ends INVALID as upstream's acceptor answers
+        // an unknown cookie (`io/zenoh-transport/src/unicast/establishment/accept.rs` @
+        // `"Rejecting OpenSyn on: {}. Unknown cookie."`). The Close amplifies nothing: it is
+        // shorter than the OpenSyn it answers and goes back over a link that already took this
+        // node's InitAck. Past the establishment the same refusal is a replay, dropped as
+        // upstream drops an Open that reaches a session.
+        #[cfg(all(feature = "session-unicast-accept", feature = "codec-open-body"))]
+        if matches!(event, E::OpenSynReceived)
+            && awaited == Some(crate::handshake_stray::HandshakeMessage::OpenSyn)
+        {
+            use crate::handshake_stray::{judge_refused_cookie, StrayVerdict};
+            let policy = actions.params.policy.handshake_stray_message();
+            if judge_refused_cookie(policy) == StrayVerdict::Reject {
+                *to_engine = Some(E::FramingError);
+                return DriverLoopOutcome::HandshakeStrayRejected;
+            }
+            return DriverLoopOutcome::HandshakeStrayIgnored;
+        }
         return DriverLoopOutcome::SideEffectOnly;
     }
     // An InitSyn of another protocol version is refused before any
@@ -1322,11 +1342,11 @@ pub enum DatagramPath {
     Copied(CopyReason),
     /// The unit was a reliable `Fragment` that would open a chain the session's pool of chain
     /// buffers has none free for, left unread where the link keeps its datagram, to be read on
-    /// from once a chain gives its buffer back (`ReassemblyDispatcher::start_waits_for_buffer`).
+    /// from once a chain gives its buffer back (`ReassemblyDispatcher::waits_for_buffer`).
     FragmentHeld,
     /// The unit was a reliable `Fragment` that would open a chain the session's pool has no
     /// buffer for, on a link that keeps no datagram to read on from: the session was closed before
-    /// the fragment's SN was judged, rather than the message lost while the link went on.
+    /// the fragment's SN gate took it, rather than the message lost while the link went on.
     FragmentClosed,
     /// The unit was not read at all: the Router its session's links share was not lent to this
     /// receive (`crate::unicast_rx::RouterLend`), outside the session's step or inside another
@@ -2612,15 +2632,30 @@ where
     // the copying loop's report reads it: the markers rule and the SN ring; and the session's
     // configured message bound.
     reasm.set_fragmentation_markers(actions.rx_fragment_markers());
-    // A reliable message is not lost for want of a reassembly buffer. Asked before the fragment's
-    // SN is judged, so a fragment left unread is judged when it is read: where the link keeps the
-    // datagram, a reliable fragment that would open a chain the session's pool has no buffer for
-    // is left unread, and the link is read on from it once a chain gives its buffer back, its
-    // input held back meanwhile. A link that keeps none (or a build with no allocator) has no
-    // place to leave it in, and reading on past it would lose the message while the link goes
-    // on: the session is closed instead, as zenoh-pico closes one whose buffer it cannot
-    // allocate, so the peer sees the link end and not a gap in a reliable channel.
-    if reliable && reasm.start_waits_for_buffer(peer, true, priority, markers.first) {
+    let fragment = ReassemblyFragment {
+        peer_key: peer,
+        reliable,
+        sn,
+        more: u8::from(more),
+        payload: unit.get(payload_at..).unwrap_or_default(),
+        priority,
+        markers,
+    };
+    // A reliable message is not lost for want of a reassembly buffer. Asked once the fragment's SN
+    // gate's verdict is read and before the gate takes it, so a fragment the gate would drop is
+    // dropped, and one left unread has moved no channel and is judged again when it is read: where
+    // the link keeps the datagram, a reliable fragment that would open a chain the session's pool
+    // has no buffer for is left unread, and the link is read on from it once a chain gives its
+    // buffer back, its input held back meanwhile. A link that keeps none (or a build with no
+    // allocator) has no place to leave it in, and reading on past it would lose the message while
+    // the link goes on: the session is closed instead, as zenoh-pico closes one whose buffer it
+    // cannot allocate, so the peer sees the link end and not a gap in a reliable channel. The
+    // Router's answer is the ingest's own reading of its slots, which the ingest takes below.
+    let plan = reasm.plan(&fragment);
+    if reliable
+        && reasm.waits_for_buffer(&fragment, &plan)
+        && actions.rx_frame_sn_admits(priority, reliable, sn)
+    {
         if may_stop {
             return (DatagramPath::FragmentHeld, 0, true);
         }
@@ -2668,15 +2703,6 @@ where
     );
     #[cfg(feature = "routing-namespace")]
     let face = face.with_admission(&mut admit);
-    let fragment = ReassemblyFragment {
-        peer_key: peer,
-        reliable,
-        sn,
-        more: u8::from(more),
-        payload: unit.get(payload_at..).unwrap_or_default(),
-        priority,
-        markers,
-    };
     // Where a group's member stages its fragments too, a link's reach the one stage through its
     // sink as an object, as the member's do.
     #[cfg(all(
@@ -2688,6 +2714,7 @@ where
     crate::driver_loop::rejoin_fragment(
         reasm,
         fragment,
+        plan,
         sn_mask,
         now_ms,
         face,
@@ -2700,7 +2727,7 @@ where
         feature = "codec-join",
         feature = "codec-close",
     )))]
-    crate::driver_loop::rejoin_fragment(reasm, fragment, sn_mask, now_ms, face, on_event);
+    crate::driver_loop::rejoin_fragment(reasm, fragment, plan, sn_mask, now_ms, face, on_event);
     (DatagramPath::FragmentInPlace, unit.len(), false)
 }
 

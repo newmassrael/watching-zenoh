@@ -4191,11 +4191,12 @@ int main(void) {
      * nothing on this branch either; nor is revision 10, the four e2e fields
      * joining, nor revision 11, `row` joining, nor revision 12, the dates,
      * clock times and units of `time` and the intervals, and `zids` and
-     * `session`, joining, nor revision 13, a zone rule after a time.
+     * `session`, joining, nor revision 13, a zone rule after a time, nor
+     * revision 14, `iface` and `iface.all` joining.
      * (Not quoted here: its double star followed by a slash would open a
      * nested comment, which -Werror=comment refuses.) */
     CHECK(strcmp(verdict,
-                 "{\"document\":{\"name\":\"selector_diagnose\",\"revision\":13},"
+                 "{\"document\":{\"name\":\"selector_diagnose\",\"revision\":14},"
                  "\"ok\":true,\"tokens\":["
                  "{\"start\":0,\"end\":3,\"kind\":\"word\",\"role\":\"field\"},"
                  "{\"start\":4,\"end\":6,\"kind\":\"operator\",\"role\":\"operator\"},"
@@ -4914,8 +4915,11 @@ int main(void) {
      * Keys and a word arrive; nothing retires.
      * 91: `capture_interfaces` lists a classic pcap's file headers too, and
      * each entry gains `section_first_packet`, the packet its section
-     * begins at. A key arrives; nothing retires. */
-    revisioned[2].revision = 91;
+     * begins at. A key arrives; nothing retires.
+     * 92: each TCP direction gains `folded_copies`, the segments read
+     * again off another capture interface, counted there and as no
+     * retransmission. A key arrives; nothing retires. */
+    revisioned[2].revision = 92;
     revisioned[2].doc = NULL;
     rc = wz_dissect_pcap_fields(pcap, sizeof pcap, 0, &revisioned[2].doc);
     CHECK(rc == WZ_DISSECT_OK, "fields rc=%d", rc);
@@ -5258,8 +5262,10 @@ int main(void) {
      * 8: `zids` and `session` join them, and `time` and the intervals read
      * dates, clock times and units; no key moves.
      * 9: an omitted queryable_info is shown as its default, with the path
-     * `from_default`; no key moves. */
-    revisioned[19].revision = 9;
+     * `from_default`; no key moves.
+     * 10: `iface` and `iface.all`, the capture interfaces, join the fixed
+     * fields; no key moves. */
+    revisioned[19].revision = 10;
     revisioned[19].doc = NULL;
     rc = wz_dissect_selector_fields(&revisioned[19].doc);
     CHECK(rc == WZ_DISSECT_OK, "selector_fields document rc=%d", rc);

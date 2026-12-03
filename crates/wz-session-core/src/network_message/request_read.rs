@@ -33,14 +33,14 @@ impl<'f> RequestExts<'f> {
         use crate::ext_header::ext_eid;
         let eid = ext_eid(entry.header);
         if eid == ext_eid(crate::query_mode::TARGET_EXT_HEADER) {
-            self.target = Some(entry.clone());
+            crate::ext_view::ExtEntryView::keep_in(entry, &mut self.target);
         }
         if eid == ext_eid(crate::declare_ext_qos::QOS_EXT_HEADER) {
-            self.qos = Some(entry.clone());
+            crate::ext_view::ExtEntryView::keep_in(entry, &mut self.qos);
         }
         #[cfg(feature = "pubsub-ts-stack")]
         if eid == ext_eid(crate::ts_stack::TS_STACK_EXT_HEADER) {
-            self.ts_stack = Some(entry.clone());
+            crate::ext_view::ExtEntryView::keep_in(entry, &mut self.ts_stack);
         }
     }
 
@@ -54,14 +54,14 @@ impl<'f> RequestExts<'f> {
         let eid = crate::ext_view::ExtEntryView::eid(entry);
         #[cfg(feature = "query-attachment")]
         if eid == body_eid::QUERY_ATTACHMENT {
-            self.attachment = Some(entry.clone());
+            crate::ext_view::ExtEntryView::keep_in(entry, &mut self.attachment);
         }
         #[cfg(feature = "query-source-info")]
         if eid == body_eid::SOURCE_INFO {
-            self.source_info = Some(entry.clone());
+            crate::ext_view::ExtEntryView::keep_in(entry, &mut self.source_info);
         }
         if eid == body_eid::QUERY_VALUE {
-            self.value = Some(entry.clone());
+            crate::ext_view::ExtEntryView::keep_in(entry, &mut self.value);
         }
     }
 }
@@ -79,14 +79,10 @@ pub(super) fn read_request_view<'f>(
     out: &mut RequestRead<'f>,
 ) -> Result<ExtAdmission, CodecError> {
     #[cfg(feature = "storage-profile")]
-    let mut hook = ChainAdmission::request();
+    let mut hook = ChainAdmission::request(&mut out.exts);
     #[cfg(not(feature = "storage-profile"))]
     let mut hook = ChainAdmission::new(ExtCarrier::Network(NetworkEnvelope::Request));
     RequestView::decode_with(cursor, &mut out.view, &mut hook)?;
-    #[cfg(feature = "storage-profile")]
-    {
-        out.exts = hook.take_request_exts();
-    }
     // A Put or a Del, named by what it is not: the codec names those arms only where some crate
     // of the build asks `wz-codecs/request-put-del`, which a build of this crate without it may.
     #[cfg(not(feature = "request-put-del"))]
@@ -240,7 +236,8 @@ mod tests {
     /// view's chains find after the reading, each the last of its identity, whichever order the
     /// chain holds them in, and a chain the rule refuses included; a binding that held another
     /// Request's entries keeps this one's alone. Turned red by an entry kept from another chain (a
-    /// Put's or a Del's) or kept first rather than last (`RequestExts::keep_query_entry`).
+    /// Put's or a Del's), kept first rather than last (`RequestExts::keep_query_entry`), or kept
+    /// into a record not emptied first (`ChainAdmission::request`).
     #[cfg(feature = "storage-profile")]
     #[test]
     fn the_entries_kept_for_the_dispatch_are_those_walks_of_the_chains_find() {
