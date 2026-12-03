@@ -70,6 +70,8 @@
   <sce:feature name="lifecycle-contract"/>
   <sce:feature name="limits-lent-at-open"/>
   <sce:feature name="link-admission" requires="alloc"/>
+  <sce:feature name="link-loss-count"/>
+  <sce:feature name="link-peer"/>
   <sce:feature name="link-sets"/>
   <sce:feature name="link-settings" requires="alloc codec-open-body"/>
   <sce:feature name="link-wire-reports"/>
