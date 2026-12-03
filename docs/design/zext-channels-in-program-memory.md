@@ -9,24 +9,40 @@ that does not change later. It pays `debt-capi-ext-channels-in-caller-memory`.
 ## 1. What zenoh-pico's channels take, and what they cannot do
 
 The channel family is `static inline` code of zenoh-pico's own header, compiled into the program
-(`vendor/zenoh-pico/include/zenoh-pico/api/handlers.h`, `_Z_CHANNEL_DEFINE_IMPL`), over the
-collections this ABI exports (`crates/wz-capi-pico/src/handlers.rs`). A channel made with
+(`vendor/zenoh-pico/include/zenoh-pico/api/handlers.h` @ `#define _Z_CHANNEL_DEFINE_IMPL(`), over
+the collections this ABI exports (`crates/wz-capi-pico/src/handlers.rs`). A channel made with
 `z_fifo_channel_reply_new` or `z_ring_channel_reply_new` takes from the heap:
 
-- its handler cell and the counter block of its reference count (`handlers.h:85` over
-  `collections/refcount.h:235` and `src/collections/refcount.c:32`), and a second reference
-  for the callback (`refcount.h:74`);
-- the places of its queue (`src/collections/ring.c:28`; here `Ring::with_capacity`);
-- one cell per element the callback hands it (`handlers.h:71`): an element the heap refuses is
-  lost with a log line, and nothing tells the program.
+- its handler cell and the counter block of its reference count
+  (`vendor/zenoh-pico/include/zenoh-pico/api/handlers.h` @
+  `handler->_rc = _z_##handler_name##_rc_new_from_val(&h);`, over
+  `vendor/zenoh-pico/include/zenoh-pico/collections/refcount.h` @
+  `type##_t *v = (type##_t *)z_malloc(sizeof(type##_t));` and
+  `vendor/zenoh-pico/src/collections/refcount.c` @ `*cnt = z_malloc(sizeof(_z_inner_rc_t));`),
+  and a second reference for the callback
+  (`vendor/zenoh-pico/include/zenoh-pico/collections/refcount.h` @
+  `name##_rc_t *c = (name##_rc_t *)z_malloc(sizeof(name##_rc_t));`);
+- the places of its queue (`vendor/zenoh-pico/src/collections/ring.c` @
+  `r->_val = (void **)z_malloc(sizeof(void *) * capacity);`; here `Ring::with_capacity`);
+- one cell per element the callback hands it
+  (`vendor/zenoh-pico/include/zenoh-pico/api/handlers.h` @
+  `elem_owned_type *internal_elem = (elem_owned_type *)z_malloc(sizeof(elem_owned_type));`): an
+  element the heap refuses is lost with a log line, and nothing tells the program.
 
 When it is full, the fifo's push waits for the program in the multi-threaded arm, which holds the
-thread that delivers (the read task, or the program's own drive thread, which then never returns),
-and drops the new element in the single-threaded one (`src/collections/fifo_mt.c:68-88`); the ring
-drops its oldest. Neither counts what it lost. Its receive (`handlers.h:105`, `:119`) waits with
-no bound or not at all; zenoh's handlers have a receive that waits until a deadline
-(`FifoChannelHandler::recv_deadline`, `zenoh/src/api/handlers/fifo.rs:96`, and
-`RingChannelHandler::recv_deadline`, `ring.rs:82`, at the pinned 1.10.2), zenoh-pico has none.
+thread that delivers (the read task, or the program's own drive thread, which then never returns)
+(`vendor/zenoh-pico/src/collections/fifo_mt.c` @
+`_Z_RETURN_IF_ERR(_z_condvar_wait(&f->_cv_not_full, &f->_mutex))`), and drops the new element in
+the single-threaded one (`vendor/zenoh-pico/src/collections/fifo_mt.c` @
+`_z_fifo_push_drop(&f->_fifo, (void *)elem, element_free);`); the ring drops its oldest. Neither
+counts what it lost. Its receive (`vendor/zenoh-pico/include/zenoh-pico/api/handlers.h` @
+`static inline z_result_t z_##handler_name##_recv(`, and its try,
+`vendor/zenoh-pico/include/zenoh-pico/api/handlers.h` @
+`static inline z_result_t z_##handler_name##_try_recv(`) waits with no bound or not at all;
+zenoh's handlers have a receive that waits until a deadline (`FifoChannelHandler::recv_deadline`,
+`zenoh/src/api/handlers/fifo.rs` @ `pub fn recv_deadline(&self, deadline: Instant)`, and
+`RingChannelHandler::recv_deadline`, `zenoh/src/api/handlers/ring.rs` @
+`pub fn recv_deadline(&self, deadline: Instant)`, at the pinned 1.10.2), zenoh-pico has none.
 
 ## 2. The doors
 
@@ -113,7 +129,7 @@ begins is taken even when the deadline has passed. A closed channel with nothing
 `Z_CHANNEL_DISCONNECTED`. `Z_ERR_NULL` for a NULL channel or `out`, or a channel in its null
 state. `recv` is declared and exported in the multi-threaded arm only: in the single-threaded arm
 nothing can put an element in while the program waits, as zenoh-pico's own receive there is a try
-(`fifo_mt.c:124`).
+(`vendor/zenoh-pico/src/collections/fifo_mt.c` @ `void *src = _z_fifo_pull(&f->_fifo);`).
 
 **The handle.** `counts` writes what the channel has done (`zext_channel_counts_t`, SIZED
 STRUCTS); `loan` and `move` are casts; `drop` nulls the handle and drops the elements still

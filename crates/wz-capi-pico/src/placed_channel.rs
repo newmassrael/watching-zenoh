@@ -50,7 +50,7 @@ pub const ZEXT_CHANNEL_FULL_REFUSE: zext_channel_full_t = 0;
 pub const ZEXT_CHANNEL_FULL_DROP_OLDEST: zext_channel_full_t = 1;
 
 /// The capacity `zext_channel_options_default` writes: zenoh's own default for its channels
-/// (`API_DATA_RECEPTION_CHANNEL_SIZE`, `zenoh/src/api/session.rs:129` at 1.10.2).
+/// (`zenoh/src/api/session.rs` @ `API_DATA_RECEPTION_CHANNEL_SIZE: usize = 256;` at 1.10.2).
 const DEFAULT_CAPACITY: usize = 256;
 
 /// The alignment the program's storage is held to, as the object pools' region is

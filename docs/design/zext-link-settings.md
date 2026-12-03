@@ -32,8 +32,8 @@ acceptor answers the smaller of the two
 `res.set(Field::FrameSN, i_fsn_res.min(m_fsn_res));`) and the opener refuses an InitAck wider than
 its InitSyn (`io/zenoh-transport/src/unicast/establishment/open.rs` @
 `"Invalid FrameSN resolution on {}: {:?} > {:?}",`). The value is one per node: the key is in
-`transport/link/tx`, not in an endpoint. zenoh-pico builds it in (`Z_SN_RESOLUTION 0x02`,
-`vendor/zenoh-pico/include/zenoh-pico/config.h.in`), adopts an InitAck's narrower width and refuses a
+`transport/link/tx`, not in an endpoint. zenoh-pico builds it in
+(`vendor/zenoh-pico/include/zenoh-pico/config.h.in` @ `#define Z_SN_RESOLUTION 0x02`), adopts an InitAck's narrower width and refuses a
 wider one (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
 `if (iam._body._init._seq_num_res <= param->_seq_num_res) {`), as zenoh does. A group's Join states
 the width, one per node as well.

@@ -376,9 +376,10 @@ impl ReplyMarshal {
 }
 
 /// The replier a Response's responder extension names, as zenoh-pico reads it into the reply
-/// (`vendor/zenoh-pico/src/session/rx.c` @ `_z_entity_global_id_t replier_id = {.zid =
-/// resp->_ext_responder._zid, .eid = resp->_ext_responder._eid};`): the zid zero-padded to its
-/// sixteen bytes, and all zero for a Response with no such extension, as pico's decoder leaves it.
+/// (`vendor/zenoh-pico/src/session/rx.c` @
+/// `_z_entity_global_id_t replier_id = {.zid = resp->_ext_responder._zid,`): the zid zero-padded
+/// to its sixteen bytes, and all zero for a Response with no such extension, as pico's decoder
+/// leaves it.
 #[cfg(feature = "unstable-api")]
 fn replier_of(responder: Option<(&[u8], u32)>) -> crate::entity::z_entity_global_id_t {
     match responder {
