@@ -238,6 +238,23 @@ then Windows x64 by the same ratio as today.
   open (a host's pages a session does not use are never resident; an image's allocator would hold
   the ceiling's bytes), or (b) the walk at the open and the lexer stay, and the budget is read
   again against them. Neither is taken by this lane without that decision.
+- **Decided: (c), every open of a build that reads limits walks its plan.** A build with
+  `config-limits` or `config-document` lays out the rows of every session from its config at the
+  open (`PlanFrom::Config`, over `NoRegions`, a set of no region), so one input makes one plan by
+  one path. The open by a region beside it (`PlanFrom::RegionsElseConfig`) is removed, and the
+  build carries no region: no `PRESET_REGIONS`, no admission of a config by a region
+  (`RegionSet::admitted`) and no open by one (`by_region`). (a) is not taken: a limit stated
+  lower would no longer make the arena smaller. (b) is not taken: it keeps both paths linked. A
+  build that reads no limit opens by its regions as before.
+  - **Accepted when** (1) a session of the preset's config of each shape the build opens, under
+    the opening limits and policy, reserves the plan, the bytes and the refusal of the region the
+    build laid out for that shape, byte for byte, which a test holds; (2) the CPU the open's walk
+    takes is measured and written here; (3) `PRESET_REGIONS`, `admitted` and `by_region` are gone
+    from the library's symbols. A config that dials fewer endpoints than the region holds rows for
+    (the region holds `MAX_STATIC_CONNECT`, 8) now reserves the rows of its own dials, fewer bytes
+    than the region did: the plan is its config's.
+  - **Expected.** About -5 KB: `PRESET_REGIONS` 3,160 (`.rodata`), `admitted::<Counted>` 1,665
+    and the open's branch between the two paths.
 - **Confirmation.** Linux: section 5's reading, the door's library less config-policy's, after
   each step; Windows: the row, read by the main session on the tip of the last step.
 
