@@ -13931,6 +13931,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         read(tables(&self.core.lock().0.session.app))
     }
 
+    /// Whether the program keeps the query `held` names, and how many queries hold a row of the
+    /// Finals: read under their lock, which a test may take.
+    #[cfg(all(test, feature = "std", feature = "queryable"))]
+    pub(crate) fn held_query(&self, held: wz_capi_port::HeldQueryId) -> (bool, usize) {
+        self.plane.with_holds(|holds| {
+            (
+                holds.kept_answer(held.generation, held.rid).is_some(),
+                holds.len(),
+            )
+        })
+    }
+
     /// The key expression declarations the session holds, `(id, keyexpr)` in declaration order:
     /// what a test reads of the session's tables.
     #[cfg(all(test, feature = "std"))]
@@ -18448,6 +18460,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// go of the hold on the link's replies the turn raised (`replies`), so the replies and the
     /// Final leave in one send. Nothing is sent on a link that is no longer the session's. On a
     /// group, what the replies staged there is written by this call, on the calling thread.
+    ///
+    /// On a session a step ended, up to the program's close ([`Self::unreleased`]), the hold is let
+    /// go of all the same and nothing is sent, as zenoh-pico's query, dropped while its session is
+    /// not closed, ends its local get and lets go of what it holds whatever its Final's send
+    /// (`vendor/zenoh-pico/src/net/query.c` @
+    /// `if (!_Z_RC_IS_NULL(&q->_zn) && _z_query_send_reply_final(q) != _Z_RES_OK) {`,
+    /// `return _z_session_deliver_reply_final_locally(session, query_id);` and
+    /// `_z_query_clear_inner(q);`).
     #[cfg(feature = "queryable")]
     fn answer(
         &self,
@@ -18472,15 +18492,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // The session's own get is answered to its pending entry, which is the registry's.
         #[cfg(feature = "local-queryable")]
         if generation == query::LOCAL_QUERY {
-            let Some(mut core) = self.live() else {
-                return;
+            let end_leg = |core: &mut Core<L, C>| {
+                if due().1.is_some() {
+                    core.hand().end_local_leg(rid);
+                    // The Final may have ended its get: the delivery below hands it out.
+                    self.note_ended_gets(&core.session);
+                }
             };
-            if due().1.is_some() {
-                core.0.hand().end_local_leg(rid);
-                // The Final may have ended its get: the delivery below hands it out.
-                self.note_ended_gets(&core.0.session);
+            match self.live() {
+                Some(mut core) => end_leg(&mut core.0),
+                None => match self.unreleased() {
+                    Some(mut core) => end_leg(&mut core.0),
+                    None => return,
+                },
             }
-            drop(core);
             self.deliver();
             return;
         }
@@ -18495,7 +18520,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             actions.release_replies(replies);
             true
         };
-        let _ = self.planned_with(Some(&end), |core, legs| {
+        let answered = self.planned_with(Some(&end), |core, legs| {
             let (at, due) = due();
             // A query with no row was answered already: its turn holds no reply of the link.
             let Some(at) = at else {
@@ -18531,6 +18556,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             };
             let _ = legs.own(at, link, &mut None);
         });
+        // The session a step ended has no link to send on: its hold is let go of alone.
+        if answered.is_none() {
+            if let Some(_core) = self.unreleased() {
+                let _ = due();
+            }
+        }
         #[cfg(test)]
         if replies {
             self.takes.held_answers.fetch_add(1, Ordering::Relaxed);
