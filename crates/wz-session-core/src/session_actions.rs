@@ -7903,6 +7903,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         cfg!(feature = "handshake-regions") && self.params.link_rx.handshake_regions
     }
 
+    /// The rules this session judges its peers' extension chains by, as its link states them
+    /// (`LinkRxConf::chain_rules`).
+    pub fn chain_rules(&self) -> crate::ext_admit::ChainRules {
+        self.params.link_rx.chain_rules
+    }
+
     /// This node's region identity, `None` when it has none: the one the session was opened with
     /// ([`SessionInitParams::region`]).
     pub fn local_region(&self) -> Option<&crate::extregion::RegionName> {

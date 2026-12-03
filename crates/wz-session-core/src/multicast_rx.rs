@@ -897,6 +897,7 @@ where
         }
     };
     let walk = crate::driver_loop::LentWalk::new(
+        dispatcher.get().chain_rules(),
         records,
         reliable,
         sn,

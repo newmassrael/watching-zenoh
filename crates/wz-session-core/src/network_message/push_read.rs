@@ -82,11 +82,12 @@ impl<'f> PushExts<'f> {
     all(feature = "rx-push", any(feature = "session-unicast", wz_group_frames))
 ))]
 pub(crate) fn read_push<'f>(
+    rules: crate::ext_admit::ChainRules,
     cursor: &mut SceCursor<'f>,
     out: &mut PushView<'f>,
     exts: &mut PushExts<'f>,
 ) -> Result<ExtAdmission, CodecError> {
-    let mut hook = ChainAdmission::push(crate::ext_admit::ChainRules::BUILD, exts);
+    let mut hook = ChainAdmission::push(rules, exts);
     PushView::decode_with(cursor, out, &mut hook)?;
     Ok(hook.verdict())
 }
@@ -100,14 +101,12 @@ type Kept<'f> = super::LentHeap<'f>;
 /// read made, built into the record.
 #[cfg(feature = "alloc")]
 pub(super) fn read_push_owned<'f>(
+    rules: crate::ext_admit::ChainRules,
     cursor: &mut SceCursor<'f>,
     out: &mut PushIn<Kept<'f>>,
 ) -> Result<ExtAdmission, CodecError> {
     let mut view = PushView::default();
-    let mut hook = ChainAdmission::new(
-        crate::ext_admit::ChainRules::BUILD,
-        ExtCarrier::Network(NetworkEnvelope::Push),
-    );
+    let mut hook = ChainAdmission::new(rules, ExtCarrier::Network(NetworkEnvelope::Push));
     PushView::decode_with(cursor, &mut view, &mut hook)?;
     view.into_builder(out)?;
     Ok(hook.verdict())
@@ -127,7 +126,12 @@ mod tests {
     fn reading(bytes: &[u8]) -> Result<(PushView<'_>, usize, ExtAdmission), CodecError> {
         let mut cursor = SceCursor::new(bytes);
         let mut view = PushView::default();
-        let admission = read_push(&mut cursor, &mut view, &mut PushExts::default())?;
+        let admission = read_push(
+            crate::ext_admit::ChainRules::BUILD,
+            &mut cursor,
+            &mut view,
+            &mut PushExts::default(),
+        )?;
         Ok((view, bytes.len() - cursor.remaining(), admission))
     }
 
@@ -137,7 +141,11 @@ mod tests {
     fn kept(bytes: &[u8]) -> Result<(PushIn<Kept<'_>>, usize, ExtAdmission), CodecError> {
         let mut cursor = SceCursor::new(bytes);
         let mut record = PushIn::default();
-        let admission = read_push_owned(&mut cursor, &mut record)?;
+        let admission = read_push_owned(
+            crate::ext_admit::ChainRules::BUILD,
+            &mut cursor,
+            &mut record,
+        )?;
         Ok((record, bytes.len() - cursor.remaining(), admission))
     }
 
@@ -168,7 +176,9 @@ mod tests {
             ),
             || match &view.body {
                 PushViewVariant::CodecZenohMsgPut(put)
-                | PushViewVariant::Default { body: put, .. } => judge_put_view(put),
+                | PushViewVariant::Default { body: put, .. } => {
+                    judge_put_view(crate::ext_admit::ChainRules::BUILD, put)
+                }
                 PushViewVariant::CodecZenohMsgDel(del) => crate::ext_admit::judge_entries(
                     crate::ext_admit::ChainRules::BUILD,
                     ExtCarrier::Zenoh(ZenohBody::Del),
@@ -197,8 +207,12 @@ mod tests {
     > {
         let mut cursor = SceCursor::new(bytes);
         let mut out = alloc::vec::Vec::new();
-        let decoded =
-            super::super::decode_one_record(&mut cursor, &mut out, super::super::NO_ORIGIN)?;
+        let decoded = super::super::decode_one_record(
+            crate::ext_admit::ChainRules::BUILD,
+            &mut cursor,
+            &mut out,
+            super::super::NO_ORIGIN,
+        )?;
         let consumed = bytes.len() - cursor.remaining();
         let super::super::Decoded::Judged(verdict) = decoded else {
             panic!("a Push is judged as it is read: {decoded:?}");
@@ -230,7 +244,7 @@ mod tests {
         let consumed = bytes.len() - cursor.remaining();
         let owned = push.try_into_owned_in::<super::super::WireStorage>()?;
         let verdict = super::super::NetworkMessage::Push(alloc::boxed::Box::new(owned.clone()))
-            .ext_admission();
+            .ext_admission(crate::ext_admit::ChainRules::BUILD);
         Ok((owned, consumed, verdict))
     }
 
@@ -341,7 +355,13 @@ mod tests {
     fn delivery_exts(bytes: &[u8]) -> Option<(DeliveryExts<'_>, DeliveryExts<'_>)> {
         let mut view = PushView::default();
         let mut exts = PushExts::default();
-        read_push(&mut SceCursor::new(bytes), &mut view, &mut exts).ok()?;
+        read_push(
+            crate::ext_admit::ChainRules::BUILD,
+            &mut SceCursor::new(bytes),
+            &mut view,
+            &mut exts,
+        )
+        .ok()?;
         Some((DeliveryExts::kept(&exts), DeliveryExts::walked(&view)))
     }
 
@@ -525,12 +545,14 @@ mod tests {
             for second in &all {
                 let mut view = PushView::default();
                 let read = read_push(
+                    crate::ext_admit::ChainRules::BUILD,
                     &mut SceCursor::new(first),
                     &mut view,
                     &mut PushExts::default(),
                 );
                 assert!(read.is_ok(), "{first:02x?}: {read:?}");
                 let again = read_push(
+                    crate::ext_admit::ChainRules::BUILD,
                     &mut SceCursor::new(second),
                     &mut view,
                     &mut PushExts::default(),
@@ -553,9 +575,19 @@ mod tests {
             for second in &all {
                 let mut view = PushView::default();
                 let mut exts = PushExts::default();
-                let held = read_push(&mut SceCursor::new(first), &mut view, &mut exts);
+                let held = read_push(
+                    crate::ext_admit::ChainRules::BUILD,
+                    &mut SceCursor::new(first),
+                    &mut view,
+                    &mut exts,
+                );
                 assert!(held.is_ok(), "{first:02x?}: {held:?}");
-                let read = read_push(&mut SceCursor::new(second), &mut view, &mut exts);
+                let read = read_push(
+                    crate::ext_admit::ChainRules::BUILD,
+                    &mut SceCursor::new(second),
+                    &mut view,
+                    &mut exts,
+                );
                 assert!(read.is_ok(), "{first:02x?} then {second:02x?}: {read:?}");
                 let fresh = delivery_exts(second).map(|(kept, _)| kept);
                 assert_eq!(

@@ -16116,6 +16116,7 @@ pub(crate) fn route_frame_lent<F: FaceForwarder + ?Sized>(
     let mut host = crate::session_glue::HostSink::new(&mut on_event, &mut intake);
     fwd.read_unit(face, &mut host, &mut |hand| {
         wz_session_core::driver_loop::lend_batch(
+            wz_session_core::ext_admit::ChainRules::BUILD,
             &batch,
             reliable,
             0,

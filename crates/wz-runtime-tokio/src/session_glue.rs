@@ -1618,6 +1618,7 @@ pub(crate) fn deliver_frame_at_for_test(
         })
         .collect();
     wz_session_core::driver_loop::lend_batch(
+        wz_session_core::ext_admit::ChainRules::BUILD,
         &batch,
         reliable,
         sn,
@@ -2412,6 +2413,7 @@ mod turn_tests {
         for &records in frames {
             let batch = push.repeat(records);
             wz_session_core::driver_loop::lend_batch(
+                wz_session_core::ext_admit::ChainRules::BUILD,
                 &batch,
                 true,
                 0,
