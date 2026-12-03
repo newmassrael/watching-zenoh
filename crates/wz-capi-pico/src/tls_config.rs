@@ -41,6 +41,7 @@ use crate::config::{
 use wz_platform::tls_material::{EndpointTls, TlsRole};
 #[cfg(any(feature = "transport-link-tls", feature = "tls-mbedtls"))]
 use wz_session_core::endpoint::{read_endpoint, Scheme};
+#[cfg(any(feature = "transport-link-tls", feature = "tls-mbedtls"))]
 use wz_session_core::locator_grammar::{split_byte, split_once_byte as cut};
 
 /// The twelve keys of pico's `tls/` link: the session's key and the name a locator states it by,
