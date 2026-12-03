@@ -39,6 +39,11 @@ fn record_at(cursor: &SceCursor<'_>) -> Option<u8> {
 /// The record at `cursor`, whose id is `mid`, read past and handed to `each`; what `each` said of
 /// taking another. A MID this build has no decoder for takes the rest of the payload as one skipped
 /// record, as the owned walk's `Unknown` does: its length is unknowable.
+///
+/// The view of each kind is made in its own arm and lent to the one walk every kind shares
+/// (`lend_slot`): the arms' views share one place in the frame, which holds the largest only while
+/// a record is handed over. Out of line, so the pull's loop holds none of it.
+#[inline(never)]
 fn lend_next<'f>(
     mid: u8,
     cursor: &mut SceCursor<'f>,
@@ -48,21 +53,42 @@ fn lend_next<'f>(
         // What the build reads off the wire (`rx-push`, `rx-response`, `rx-control`): a kind it
         // did not ask for is a MID with no decoder here, and ends the pull of its frame.
         #[cfg(all(feature = "codec-push", feature = "rx-push"))]
-        wire_const::N_MID_PUSH => lend_body::<PushBody>(cursor, each),
+        wire_const::N_MID_PUSH => {
+            let mut view = PushRead::default();
+            lend_slot(BodySlot::Push(&mut view), cursor, each)
+        }
         #[cfg(feature = "codec-request")]
-        wire_const::N_MID_REQUEST => lend_body::<RequestBody>(cursor, each),
+        wire_const::N_MID_REQUEST => {
+            let mut view = super::RequestRead::default();
+            lend_slot(BodySlot::Request(&mut view), cursor, each)
+        }
         #[cfg(all(feature = "codec-response", feature = "rx-response"))]
-        wire_const::N_MID_RESPONSE => lend_body::<ResponseBody>(cursor, each),
+        wire_const::N_MID_RESPONSE => {
+            let mut view = super::ResponseRead::default();
+            lend_slot(BodySlot::Response(&mut view), cursor, each)
+        }
         #[cfg(all(feature = "codec-response-final", feature = "rx-response"))]
-        wire_const::N_MID_RESPONSE_FINAL => lend_body::<ResponseFinalBody>(cursor, each),
+        wire_const::N_MID_RESPONSE_FINAL => {
+            let mut view = wz_codecs::response_final::ResponseFinalView::default();
+            lend_slot(BodySlot::ResponseFinal(&mut view), cursor, each)
+        }
         #[cfg(all(feature = "codec-declare", feature = "rx-control"))]
-        wire_const::N_MID_DECLARE => lend_body::<DeclareBody>(cursor, each),
+        wire_const::N_MID_DECLARE => {
+            let mut view = wz_codecs::declare::DeclareView::default();
+            lend_slot(BodySlot::Declare(&mut view), cursor, each)
+        }
         #[cfg(feature = "rx-control")]
-        wire_const::N_MID_INTEREST => lend_body::<InterestBody>(cursor, each),
-        // Read and judged, and handed over as itself only where the counters read its band
-        // ([`OamBody`]).
+        wire_const::N_MID_INTEREST => {
+            let mut view = wz_codecs::interest::InterestView::default();
+            lend_slot(BodySlot::Interest(&mut view), cursor, each)
+        }
+        // Read and judged, and handed over as itself only where a heap host reads it
+        // ([`BodySlot::Oam`]).
         #[cfg(feature = "rx-control")]
-        wire_const::N_MID_OAM => lend_body::<OamBody>(cursor, each),
+        wire_const::N_MID_OAM => {
+            let mut view = wz_codecs::oam::OamView::default();
+            lend_slot(BodySlot::Oam(&mut view), cursor, each)
+        }
         _ => {
             cursor
                 .advance(cursor.remaining())
@@ -72,9 +98,8 @@ fn lend_next<'f>(
     }
 }
 
-/// The body of the record at `cursor`, of the kind `B`, read where the payload lies and handed to
-/// `each`. Out of line and one per kind, so the frame holds the one body only while its record is
-/// handed over.
+/// `body` read at `cursor`, judged by the owned rule, and handed to `each`; what `each` said
+/// of taking another.
 #[cfg(any(
     all(feature = "codec-push", feature = "rx-push"),
     feature = "codec-request",
@@ -83,24 +108,24 @@ fn lend_next<'f>(
     feature = "rx-control"
 ))]
 #[inline(never)]
-fn lend_body<'f, B: RecordBody<'f>>(
+fn lend_slot<'f>(
+    mut body: BodySlot<'_, 'f>,
     cursor: &mut SceCursor<'f>,
     each: &mut dyn EachRecord<'f>,
 ) -> Result<bool, crate::parse_error::InboundParseError> {
-    let mut body = B::View::default();
-    B::read(cursor, &mut body)?;
+    body.read(cursor)?;
     // The session's namespace strips the record's key in place or drops it, before it is lent.
     #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
     if let Some(ingress) = each.ingress() {
-        if !B::admit(&mut body, ingress) {
-            each.refuse_record(B::walked(&body));
+        if !body.admit(ingress) {
+            each.refuse_record(body.walked());
             return Ok(true);
         }
     }
-    each.take_record(B::walked(&body))
+    each.take_record(body.walked())
 }
 
-/// How the body of one kind of record is read, and how the walk hands it over.
+/// The view of one record, of its kind, lent to the walk that reads it and hands it over.
 #[cfg(any(
     all(feature = "codec-push", feature = "rx-push"),
     feature = "codec-request",
@@ -108,205 +133,105 @@ fn lend_body<'f, B: RecordBody<'f>>(
     all(feature = "codec-response-final", feature = "rx-response"),
     feature = "rx-control"
 ))]
-trait RecordBody<'f> {
-    /// The body as the codec reads it where the payload lies.
-    type View: Default;
-    /// Read the body at `cursor` into `view` and judge it by the owned rule.
+enum BodySlot<'v, 'f> {
+    /// A Push.
+    #[cfg(all(feature = "codec-push", feature = "rx-push"))]
+    Push(&'v mut PushRead<'f>),
+    /// A Request.
+    #[cfg(feature = "codec-request")]
+    Request(&'v mut super::RequestRead<'f>),
+    /// A Response.
+    #[cfg(all(feature = "codec-response", feature = "rx-response"))]
+    Response(&'v mut super::ResponseRead<'f>),
+    /// A ResponseFinal.
+    #[cfg(all(feature = "codec-response-final", feature = "rx-response"))]
+    ResponseFinal(&'v mut wz_codecs::response_final::ResponseFinalView<'f>),
+    /// A Declare.
+    #[cfg(all(feature = "codec-declare", feature = "rx-control"))]
+    Declare(&'v mut wz_codecs::declare::DeclareView<'f>),
+    /// An Interest.
+    #[cfg(feature = "rx-control")]
+    Interest(&'v mut wz_codecs::interest::InterestView<'f>),
+    /// An Oam: read and judged, and handed over as itself only where a heap host reads it.
+    #[cfg(feature = "rx-control")]
+    Oam(&'v mut wz_codecs::oam::OamView<'f>),
+}
+
+#[cfg(any(
+    all(feature = "codec-push", feature = "rx-push"),
+    feature = "codec-request",
+    all(feature = "codec-response", feature = "rx-response"),
+    all(feature = "codec-response-final", feature = "rx-response"),
+    feature = "rx-control"
+))]
+impl<'f> BodySlot<'_, 'f> {
+    /// Read the body at `cursor` into the view and judge it by the owned rule.
     fn read(
+        &mut self,
         cursor: &mut SceCursor<'f>,
-        view: &mut Self::View,
-    ) -> Result<(), crate::parse_error::InboundParseError>;
+    ) -> Result<(), crate::parse_error::InboundParseError> {
+        match self {
+            #[cfg(all(feature = "codec-push", feature = "rx-push"))]
+            Self::Push(view) => read_push(cursor, view),
+            #[cfg(feature = "codec-request")]
+            Self::Request(view) => read_request(cursor, view),
+            #[cfg(all(feature = "codec-response", feature = "rx-response"))]
+            Self::Response(view) => read_response(cursor, view),
+            #[cfg(all(feature = "codec-response-final", feature = "rx-response"))]
+            Self::ResponseFinal(view) => read_response_final(cursor, view),
+            #[cfg(all(feature = "codec-declare", feature = "rx-control"))]
+            Self::Declare(view) => read_declare(cursor, view),
+            #[cfg(feature = "rx-control")]
+            Self::Interest(view) => read_interest(cursor, view),
+            #[cfg(feature = "rx-control")]
+            Self::Oam(view) => read_oam(cursor, view),
+        }
+    }
+
     /// The body as the walk hands it over, lent for the call.
-    fn walked<'v>(view: &'v Self::View) -> WalkedRecord<'v, 'f>
-    where
-        'f: 'v;
+    fn walked(&self) -> WalkedRecord<'_, 'f> {
+        use crate::driver_loop::RecordView;
+        match self {
+            #[cfg(all(feature = "codec-push", feature = "rx-push"))]
+            Self::Push(view) => WalkedRecord::Lent(RecordView::Push(view)),
+            #[cfg(feature = "codec-request")]
+            Self::Request(view) => WalkedRecord::Lent(RecordView::Request(view)),
+            #[cfg(all(feature = "codec-response", feature = "rx-response"))]
+            Self::Response(view) => WalkedRecord::Lent(RecordView::Response(view)),
+            #[cfg(all(feature = "codec-response-final", feature = "rx-response"))]
+            Self::ResponseFinal(view) => WalkedRecord::Lent(RecordView::ResponseFinal(view)),
+            #[cfg(all(feature = "codec-declare", feature = "rx-control"))]
+            Self::Declare(view) => WalkedRecord::Lent(RecordView::Declare(view)),
+            #[cfg(feature = "rx-control")]
+            Self::Interest(view) => WalkedRecord::Lent(RecordView::Interest(view)),
+            // A heap host reads an Oam (the topology of a mesh); a build with no allocator has no
+            // reader of it and hands it over as a skipped record ([`WalkedRecord::Skipped`]).
+            #[cfg(all(feature = "rx-control", feature = "alloc"))]
+            Self::Oam(view) => WalkedRecord::Lent(RecordView::Oam(view)),
+            #[cfg(all(feature = "rx-control", not(feature = "alloc")))]
+            Self::Oam(_) => WalkedRecord::Skipped,
+        }
+    }
+
     /// Whether `ingress` keeps the body, its key expression changed in place to what the session
     /// reads it as.
     #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
-    fn admit(view: &mut Self::View, ingress: &mut dyn crate::lent_ingress::LentIngress) -> bool;
-}
-
-/// The body of a Push record.
-#[cfg(all(feature = "codec-push", feature = "rx-push"))]
-enum PushBody {}
-
-#[cfg(all(feature = "codec-push", feature = "rx-push"))]
-impl<'f> RecordBody<'f> for PushBody {
-    type View = PushRead<'f>;
-    #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
-    fn admit(view: &mut Self::View, ingress: &mut dyn crate::lent_ingress::LentIngress) -> bool {
-        ingress.push(&mut view.view.keyexpr)
-    }
-    fn read(
-        cursor: &mut SceCursor<'f>,
-        view: &mut Self::View,
-    ) -> Result<(), crate::parse_error::InboundParseError> {
-        read_push(cursor, view)
-    }
-    fn walked<'v>(view: &'v Self::View) -> WalkedRecord<'v, 'f>
-    where
-        'f: 'v,
-    {
-        WalkedRecord::Lent(crate::driver_loop::RecordView::Push(view))
-    }
-}
-
-/// The body of a Request record.
-#[cfg(feature = "codec-request")]
-enum RequestBody {}
-
-#[cfg(feature = "codec-request")]
-impl<'f> RecordBody<'f> for RequestBody {
-    type View = super::RequestRead<'f>;
-    #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
-    fn admit(view: &mut Self::View, ingress: &mut dyn crate::lent_ingress::LentIngress) -> bool {
-        ingress.keyed(&mut view.view.keyexpr)
-    }
-    fn read(
-        cursor: &mut SceCursor<'f>,
-        view: &mut Self::View,
-    ) -> Result<(), crate::parse_error::InboundParseError> {
-        read_request(cursor, view)
-    }
-    fn walked<'v>(view: &'v Self::View) -> WalkedRecord<'v, 'f>
-    where
-        'f: 'v,
-    {
-        WalkedRecord::Lent(crate::driver_loop::RecordView::Request(view))
-    }
-}
-
-/// The body of a Response record.
-#[cfg(all(feature = "codec-response", feature = "rx-response"))]
-enum ResponseBody {}
-
-#[cfg(all(feature = "codec-response", feature = "rx-response"))]
-impl<'f> RecordBody<'f> for ResponseBody {
-    type View = super::ResponseRead<'f>;
-    #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
-    fn admit(view: &mut Self::View, ingress: &mut dyn crate::lent_ingress::LentIngress) -> bool {
-        ingress.keyed(&mut view.view.keyexpr)
-    }
-    fn read(
-        cursor: &mut SceCursor<'f>,
-        view: &mut Self::View,
-    ) -> Result<(), crate::parse_error::InboundParseError> {
-        read_response(cursor, view)
-    }
-    fn walked<'v>(view: &'v Self::View) -> WalkedRecord<'v, 'f>
-    where
-        'f: 'v,
-    {
-        WalkedRecord::Lent(crate::driver_loop::RecordView::Response(view))
-    }
-}
-
-/// The body of a ResponseFinal record.
-#[cfg(all(feature = "codec-response-final", feature = "rx-response"))]
-enum ResponseFinalBody {}
-
-#[cfg(all(feature = "codec-response-final", feature = "rx-response"))]
-impl<'f> RecordBody<'f> for ResponseFinalBody {
-    type View = wz_codecs::response_final::ResponseFinalView<'f>;
-    #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
-    fn admit(_view: &mut Self::View, _ingress: &mut dyn crate::lent_ingress::LentIngress) -> bool {
-        true
-    }
-    fn read(
-        cursor: &mut SceCursor<'f>,
-        view: &mut Self::View,
-    ) -> Result<(), crate::parse_error::InboundParseError> {
-        read_response_final(cursor, view)
-    }
-    fn walked<'v>(view: &'v Self::View) -> WalkedRecord<'v, 'f>
-    where
-        'f: 'v,
-    {
-        WalkedRecord::Lent(crate::driver_loop::RecordView::ResponseFinal(view))
-    }
-}
-
-/// The body of a Declare record.
-#[cfg(all(feature = "codec-declare", feature = "rx-control"))]
-enum DeclareBody {}
-
-#[cfg(all(feature = "codec-declare", feature = "rx-control"))]
-impl<'f> RecordBody<'f> for DeclareBody {
-    type View = wz_codecs::declare::DeclareView<'f>;
-    #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
-    fn admit(view: &mut Self::View, ingress: &mut dyn crate::lent_ingress::LentIngress) -> bool {
-        ingress.declare(view)
-    }
-    fn read(
-        cursor: &mut SceCursor<'f>,
-        view: &mut Self::View,
-    ) -> Result<(), crate::parse_error::InboundParseError> {
-        read_declare(cursor, view)
-    }
-    fn walked<'v>(view: &'v Self::View) -> WalkedRecord<'v, 'f>
-    where
-        'f: 'v,
-    {
-        WalkedRecord::Lent(crate::driver_loop::RecordView::Declare(view))
-    }
-}
-
-/// The body of an Interest record.
-#[cfg(feature = "rx-control")]
-enum InterestBody {}
-
-#[cfg(feature = "rx-control")]
-impl<'f> RecordBody<'f> for InterestBody {
-    type View = wz_codecs::interest::InterestView<'f>;
-    #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
-    fn admit(view: &mut Self::View, ingress: &mut dyn crate::lent_ingress::LentIngress) -> bool {
-        ingress.interest(view)
-    }
-    fn read(
-        cursor: &mut SceCursor<'f>,
-        view: &mut Self::View,
-    ) -> Result<(), crate::parse_error::InboundParseError> {
-        read_interest(cursor, view)
-    }
-    fn walked<'v>(view: &'v Self::View) -> WalkedRecord<'v, 'f>
-    where
-        'f: 'v,
-    {
-        WalkedRecord::Lent(crate::driver_loop::RecordView::Interest(view))
-    }
-}
-
-/// The body of an Oam record.
-#[cfg(feature = "rx-control")]
-enum OamBody {}
-
-#[cfg(feature = "rx-control")]
-impl<'f> RecordBody<'f> for OamBody {
-    type View = wz_codecs::oam::OamView<'f>;
-    #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
-    fn admit(_view: &mut Self::View, _ingress: &mut dyn crate::lent_ingress::LentIngress) -> bool {
-        true
-    }
-    fn read(
-        cursor: &mut SceCursor<'f>,
-        view: &mut Self::View,
-    ) -> Result<(), crate::parse_error::InboundParseError> {
-        read_oam(cursor, view)
-    }
-    #[cfg(feature = "alloc")]
-    fn walked<'v>(view: &'v Self::View) -> WalkedRecord<'v, 'f>
-    where
-        'f: 'v,
-    {
-        WalkedRecord::Lent(crate::driver_loop::RecordView::Oam(view))
-    }
-    // A heap host reads an Oam (the topology of a mesh); a build with no allocator has no reader
-    // of it and hands it over as a skipped record ([`WalkedRecord::Skipped`]).
-    #[cfg(not(feature = "alloc"))]
-    fn walked<'v>(_view: &'v Self::View) -> WalkedRecord<'v, 'f>
-    where
-        'f: 'v,
-    {
-        WalkedRecord::Skipped
+    fn admit(&mut self, ingress: &mut dyn crate::lent_ingress::LentIngress) -> bool {
+        match self {
+            #[cfg(all(feature = "codec-push", feature = "rx-push"))]
+            Self::Push(view) => ingress.push(&mut view.view.keyexpr),
+            #[cfg(feature = "codec-request")]
+            Self::Request(view) => ingress.keyed(&mut view.view.keyexpr),
+            #[cfg(all(feature = "codec-response", feature = "rx-response"))]
+            Self::Response(view) => ingress.keyed(&mut view.view.keyexpr),
+            #[cfg(all(feature = "codec-response-final", feature = "rx-response"))]
+            Self::ResponseFinal(_) => true,
+            #[cfg(all(feature = "codec-declare", feature = "rx-control"))]
+            Self::Declare(view) => ingress.declare(view),
+            #[cfg(feature = "rx-control")]
+            Self::Interest(view) => ingress.interest(view),
+            #[cfg(feature = "rx-control")]
+            Self::Oam(_) => true,
+        }
     }
 }

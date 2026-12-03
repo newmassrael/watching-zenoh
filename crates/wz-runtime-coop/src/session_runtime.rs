@@ -184,15 +184,10 @@ impl<C: ClockSource, D: BoxedLinkDriver + ?Sized + 'static, K: LockKind> Session
         K::with_local(local, f)
     }
 
-    // R311ja — the MCU action handle is counted without atomics, not an `Arc`:
-    // the single-task sync drive loop shares the bundle only with its own FSM
-    // binding, never across threads (`alloc::sync::Arc` requires
-    // `target_has_atomic = "ptr"`, which ARMv6-M lacks). It is a cell handle so
-    // an engine that lent a table of cells places the bundle in one of them
-    // (`CellRc::place`) and the same type names a bundle on the heap, or a reference into the
-    // row of the face whose read places the bundle there (`CoopActions`).
+    // A reference that counts nothing to the actions where their holder keeps them (`CoopActions`),
+    // so this runtime has no handle to make of a bundle by value (`WrapsActions` is not its).
     #[cfg(not(feature = "session-slot"))]
-    type ActionsHandle<T: TimeSource> = CoopActions<SessionLinkActions<Self, T>, K::LinkCount>;
+    type ActionsHandle<T: TimeSource> = CoopActions<SessionLinkActions<Self, T>>;
 
     // Fixed-memory step S5 — under `session-slot` the handle is a counted
     // reference to the session in its slot, which the slot table hands out and
@@ -206,18 +201,6 @@ impl<C: ClockSource, D: BoxedLinkDriver + ?Sized + 'static, K: LockKind> Session
     type EntropyDraw = SessionEntropy<K::SharedCount>;
     #[cfg(feature = "session-slot")]
     type EntropyDraw = SessionEntropy;
-
-    // Bound where the session core declares it, which its metadata says (`wz_wrap_actions`,
-    // `build.rs`): this crate's `session-slot` turns the core's on, which takes the item away,
-    // but another crate of the graph can turn the core's on without this crate's.
-    #[cfg(wz_wrap_actions)]
-    fn wrap_actions<T: TimeSource>(
-        actions: SessionLinkActions<Self, T>,
-    ) -> Result<Self::ActionsHandle<T>, HeapRefused> {
-        crate::link_cells::CellRc::try_on_heap(actions)
-            .map(CoopActions::Cell)
-            .ok_or(HeapRefused)
-    }
 
     // The transmit half keeps a handle on the link of its owner's row, which resolves to nothing
     // once the row retired the link (on the fixed-memory profile, on the driver's slot, which
@@ -312,29 +295,29 @@ impl<D: ?Sized + DynSink, N: CountKind, W: WordCell> Drop for RowCell<D, N, W> {
     }
 }
 
-/// A link's owner with its gate's place on it ([`RowCell`]), and a count on the gate table its
-/// gate lies in where that table is a runtime's ([`crate::gates`]): a session whose link one owner
-/// holds, or a link a holder places in a row of its own. The count keeps the table where the
-/// owner's retire finds the gate, whatever else of the runtime went first; a gate in a table that
-/// outlives the hold (a session's, a face's row) needs none. Dropped in the order declared: the
-/// gate retired and the link let go, then the count.
+/// A link's owner with its gate's place on it ([`RowCell`]), and what keeps the table its gate
+/// lies in (`G`) where that table is not one that outlives the hold: a count on a runtime's gate
+/// table ([`crate::gates`]) for a link a holder places in a row of its own, or the owner of a held
+/// session's actions, whose cell keeps such a count. Either way the gate stays where the owner's
+/// retire finds it. Dropped in the order declared: the gate retired and the link let go, then what
+/// keeps the table.
 #[cfg(not(feature = "session-slot"))]
-pub struct GatedHold<D: ?Sized + DynSink, N: CountKind, W: WordCell> {
+pub struct GatedHold<D: ?Sized + DynSink, N: CountKind, W: WordCell, G = crate::gates::GatesRef> {
     row: RowCell<D, N, W>,
-    /// Held for its drop alone: it keeps the table until `row`'s retire has found the gate.
-    _gates: Option<crate::gates::GatesRef>,
+    /// Held for its drop alone: it keeps the gate's table until `row`'s retire has found the gate.
+    _gate: Option<G>,
 }
 
 #[cfg(not(feature = "session-slot"))]
-impl<D: ?Sized + DynSink, N: CountKind, W: WordCell> GatedHold<D, N, W> {
-    /// The hold of `row`, with `gates`, a count on the table its gate lies in, or
-    /// `None` where the gate lies in a table that outlives the hold.
+impl<D: ?Sized + DynSink, N: CountKind, W: WordCell, G> GatedHold<D, N, W, G> {
+    /// The hold of `row`, with `gate`, what keeps the table its gate lies in, or `None` where
+    /// the gate lies in a table that outlives the hold.
     ///
     /// # Safety
-    /// `gates`, where given, is a count on the table the gate `row`'s place names lies in; where
-    /// `None`, that gate stays where it lies until the hold is dropped.
-    pub unsafe fn new(row: RowCell<D, N, W>, gates: Option<crate::gates::GatesRef>) -> Self {
-        Self { row, _gates: gates }
+    /// `gate`, where given, keeps the gate `row`'s place names where it lies until it is dropped;
+    /// where `None`, that gate stays where it lies until the hold is dropped.
+    pub unsafe fn new(row: RowCell<D, N, W>, gate: Option<G>) -> Self {
+        Self { row, _gate: gate }
     }
 
     /// The link, as its owner holds it.
@@ -343,62 +326,62 @@ impl<D: ?Sized + DynSink, N: CountKind, W: WordCell> GatedHold<D, N, W> {
     }
 }
 
-/// The handle on a link's actions a cooperative session's parts hold
-/// ([`SessionRuntime::ActionsHandle`]): a counted handle on the cell the actions lie in, or a
-/// reference that counts nothing to the actions a face's row holds, which the row keeps until every
-/// holder of such a reference let go of it.
+/// The handle on a session's actions a cooperative session's parts hold
+/// ([`SessionRuntime::ActionsHandle`]): a reference that counts nothing to the actions where their
+/// holder keeps them (a face's row, the cell a held session's owner keeps, a round link's end),
+/// which outlives every handle and drops the actions once.
 ///
-/// The `Cell` arm is a transition: the faces of the engine that steps its links itself hold their
-/// links' actions in their rows, and every other holder's (a task's link, a bundle on the heap)
-/// still lie in counted cells. It goes in the step that closes every link a cooperative build
-/// holds into one set; a build that still names it after that step is a defect.
+/// `Clone` and not `Copy`, though it counts nothing: its interface is the trait's, as the slot
+/// profile's counted handle has it, so code written once for both profiles clones a handle and
+/// lets go of it alike.
 #[cfg(not(feature = "session-slot"))]
-pub enum CoopActions<T, N: CountKind> {
-    /// A counted handle on the cell the actions lie in.
-    Cell(CellRc<T, N>),
-    /// A reference that counts nothing to the actions a face's row holds.
-    Row(PlacedRef<T>),
-}
+pub struct CoopActions<T>(PlacedRef<T>);
 
 #[cfg(not(feature = "session-slot"))]
-impl<T, N: CountKind> CoopActions<T, N> {
+impl<T> CoopActions<T> {
+    /// A handle on the actions at `at`: what the transport places in a face's row or a task's cell,
+    /// and a held session's owner keeps.
+    ///
+    /// # Safety
+    ///
+    /// `at` holds the actions, and their holder keeps them there, and drops them, only once every
+    /// handle on them was let go of.
+    #[cfg(any(
+        all(
+            feature = "session-unicast",
+            feature = "alloc",
+            feature = "reassembly",
+            target_has_atomic = "ptr"
+        ),
+        feature = "held-sessions"
+    ))]
+    pub(crate) unsafe fn of_place(at: core::ptr::NonNull<T>) -> Self {
+        // SAFETY: the caller's.
+        Self(unsafe { PlacedRef::of_place(at) })
+    }
+
     /// Where the actions lie: one place for every handle on them.
     #[inline]
     pub fn as_ptr(this: &Self) -> *const T {
-        core::ptr::from_ref::<T>(&**this)
-    }
-
-    /// The handles counted on the actions' cell; none for actions a row holds, which nothing
-    /// counts.
-    pub fn handles(this: &Self) -> usize {
-        match this {
-            Self::Cell(cell) => CellRc::handles(cell),
-            Self::Row(_) => 0,
-        }
+        core::ptr::from_ref::<T>(&this.0)
     }
 }
 
 #[cfg(not(feature = "session-slot"))]
-impl<T, N: CountKind> Clone for CoopActions<T, N> {
+impl<T> Clone for CoopActions<T> {
     #[inline]
     fn clone(&self) -> Self {
-        match self {
-            Self::Cell(cell) => Self::Cell(CellRc::clone(cell)),
-            Self::Row(row) => Self::Row(*row),
-        }
+        Self(self.0)
     }
 }
 
 #[cfg(not(feature = "session-slot"))]
-impl<T, N: CountKind> core::ops::Deref for CoopActions<T, N> {
+impl<T> core::ops::Deref for CoopActions<T> {
     type Target = T;
 
     #[inline]
     fn deref(&self) -> &T {
-        match self {
-            Self::Cell(cell) => cell,
-            Self::Row(row) => row,
-        }
+        &self.0
     }
 }
 
@@ -621,7 +604,7 @@ fn _lwip_session_runtime_link_sink_is_clone<C: ClockSource>() {
     _assert_clone::<<CoopRuntime<C> as SessionRuntime>::LinkSink>();
 }
 
-#[cfg(all(test, feature = "session-unicast", not(feature = "session-slot")))]
+#[cfg(all(test, feature = "held-sessions", not(feature = "session-slot")))]
 mod cookie_nonce_draw_tests {
     use super::*;
     use alloc::vec;
@@ -706,7 +689,7 @@ mod cookie_nonce_draw_tests {
     /// A session's actions over a driver its hold owns, and the hold, which the test keeps for as
     /// long as it reads the actions.
     fn build(
-    ) -> crate::owned_session::HeldSession<StoppedClock, dyn BoxedLinkDriver, crate::sync::Shared>
+    ) -> crate::owned_session::HeldParts<StoppedClock, dyn BoxedLinkDriver, crate::sync::Shared>
     {
         let runtime = CoopRuntime::try_new(StoppedClock).expect("the heap has room");
         let clock = CoopTime::new(&runtime);
@@ -722,47 +705,16 @@ mod cookie_nonce_draw_tests {
         .expect("the heap has room")
     }
 
-    /// A heap with no room for a shared value's cell, or for the cell of a bundle's handle,
-    /// refuses it, and the value is let go of: the open that asked is refused and the program
-    /// goes on. Turned red by `ShareValues::share` or `wrap_actions` making their cells with a
-    /// maker that ends the program on a refused heap, or answering a handle past the refusal.
+    /// A heap with no room for a shared value's cell refuses it, and the value is let go of: the
+    /// open that asked is refused and the program goes on. Turned red by `ShareValues::share`
+    /// making its cell with a maker that ends the program on a refused heap, or answering a
+    /// handle past the refusal.
     #[cfg(feature = "alloc")]
     #[test]
     fn a_value_the_heap_has_no_room_for_is_refused() {
         type Rt = CoopRuntime<StoppedClock>;
         let shared = crate::table_tests::refused(|| <Rt as ShareValues>::share(7u32).err());
         assert_eq!(shared, Some(HeapRefused));
-
-        let runtime = Rt::try_new(StoppedClock).expect("the heap has room");
-        let whole = CellRc::try_boxed(NullDriver).expect("the heap has room");
-        let Ok(owner) = crate::link_cells::CellOwner::of_only(whole) else {
-            panic!("a cell made just now has one handle");
-        };
-        // The link lies in a row of its own, as every link of a cooperative build does.
-        // SAFETY: the place's one reader is the actions, declared after the hold and so let go of
-        // before it.
-        let (place, _hold) = unsafe {
-            crate::owned_session::row_placed::<dyn BoxedLinkDriver, crate::sync::Shared>(
-                <NullDriver as DynSink>::owner_into_dyn_sink(owner),
-                &crate::gates::new_gates().expect("the heap has room"),
-            )
-        }
-        .expect("the heap has room");
-        let actions = SessionLinkActions::<Rt, CoopTime<StoppedClock>>::build_placed(
-            place,
-            params(),
-            CoopTime::new(&runtime),
-            |halves| {
-                let (link, kernel) = halves.into_values();
-                Ok::<_, HeapRefused>((
-                    <Rt as ShareValues>::share(link)?,
-                    <Rt as ShareValues>::share(kernel)?,
-                ))
-            },
-        )
-        .expect("the heap has room");
-        let wrapped = crate::table_tests::refused(|| Rt::wrap_actions(actions).err());
-        assert_eq!(wrapped, Some(HeapRefused));
         assert!(
             <Rt as ShareValues>::share(7u32).is_ok(),
             "a heap with room makes the cell"
@@ -773,7 +725,7 @@ mod cookie_nonce_draw_tests {
     /// binding draws one from the session's source.
     #[test]
     fn a_bundle_holds_no_nonce_until_its_binding_draws_one() {
-        let (actions, _hold) = build();
+        let (actions, _hold, _key) = build();
         assert_eq!(actions.cookie_nonce(), None, "no source, no nonce");
         assert!(actions.draw_cookie_nonce(
             &mut SessionEntropy::try_new(Counting(0)).expect("the heap has room")
@@ -784,7 +736,7 @@ mod cookie_nonce_draw_tests {
     /// R2763 — the acceptor re-draws per handshake: two draws on one bundle are two nonces.
     #[test]
     fn two_draws_on_one_bundle_take_two_nonces() {
-        let (actions, _hold) = build();
+        let (actions, _hold, _key) = build();
         let mut entropy = SessionEntropy::try_new(Counting(0)).expect("the heap has room");
         assert!(
             actions.draw_cookie_nonce(&mut entropy),
@@ -805,7 +757,7 @@ mod cookie_nonce_draw_tests {
     fn the_drawn_nonce_is_the_sources_own_value() {
         let mut probe = Counting(0);
         let expected = probe.try_next_u64().unwrap();
-        let (actions, _hold) = build();
+        let (actions, _hold, _key) = build();
         assert!(actions.draw_cookie_nonce(
             &mut SessionEntropy::try_new(Counting(0)).expect("the heap has room")
         ));
@@ -819,7 +771,7 @@ mod cookie_nonce_draw_tests {
         let mut probe = Counting(0);
         let (first, second) = (probe.try_next_u64().unwrap(), probe.try_next_u64().unwrap());
         let session = SessionEntropy::try_new(Counting(0)).expect("the heap has room");
-        let ((a, _a_hold), (b, _b_hold)) = (build(), build());
+        let ((a, _a_hold, _a_key), (b, _b_hold, _b_key)) = (build(), build());
         assert!(a.draw_cookie_nonce(&mut session.clone()));
         assert!(b.draw_cookie_nonce(&mut session.clone()));
         assert_eq!(
@@ -839,7 +791,7 @@ mod cookie_nonce_draw_tests {
         assert!(refused.is_err());
         let mut probe = Counting(0);
         let expected = probe.try_next_u64().unwrap();
-        let (actions, _hold) = build();
+        let (actions, _hold, _key) = build();
         let mut entropy =
             SessionEntropy::<OneTask>::try_held(Counting(0)).expect("room for the cell");
         assert!(actions.draw_cookie_nonce(&mut entropy));
@@ -869,7 +821,7 @@ mod cookie_nonce_draw_tests {
     fn a_dry_source_leaves_the_slot_fail_closed() {
         // Not "no binding" but "admit no OpenSyn". A fallback to a constant
         // here would be indistinguishable from a working binding.
-        let (actions, _hold) = build();
+        let (actions, _hold, _key) = build();
         assert!(!actions
             .draw_cookie_nonce(&mut SessionEntropy::try_new(Dry).expect("the heap has room")));
         assert_eq!(
@@ -898,7 +850,7 @@ mod cookie_nonce_draw_tests {
             }
         }
 
-        let (actions, _hold) = build();
+        let (actions, _hold, _key) = build();
         let mut entropy = SessionEntropy::try_new(DriesUp(true)).expect("the heap has room");
         assert!(
             actions.draw_cookie_nonce(&mut entropy),
@@ -965,36 +917,6 @@ mod local_access_tests {
             Ok(1),
             "the refused access wrote nothing"
         );
-    }
-}
-
-// `wrap_actions` named through the trait for the heap profile, in every build whose session
-// core declares it.
-#[cfg(all(test, wz_wrap_actions))]
-mod wrap_actions_tests {
-    use super::*;
-
-    /// A frozen clock, so the runtime names a type without a board.
-    #[derive(Clone, Copy)]
-    struct StoppedClock;
-
-    impl ClockSource for StoppedClock {
-        fn now_us(&self) -> u64 {
-            0
-        }
-    }
-
-    type Runtime = CoopRuntime<StoppedClock>;
-    type Time = CoopTime<StoppedClock>;
-    type Handle = <Runtime as SessionRuntime>::ActionsHandle<Time>;
-
-    /// `wrap_actions` is the trait's in every build whose session core declares it. Turned red
-    /// (E0046, the build of this test fails) by binding it under a cfg narrower than
-    /// `wz_wrap_actions`.
-    #[test]
-    fn wrap_actions_is_bound_where_the_core_declares_it() {
-        let _wrap: fn(SessionLinkActions<Runtime, Time>) -> Result<Handle, HeapRefused> =
-            <Runtime as SessionRuntime>::wrap_actions::<Time>;
     }
 }
 

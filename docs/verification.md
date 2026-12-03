@@ -10,7 +10,7 @@ says below what it proves and what it does not.
 ## What is measured, and in which builds
 
 The crates are the engine's: `wz-session-core`, `wz-session-mcu`, `wz-runtime-coop`,
-`wz-capi-coop`, `wz-capi-pico`, and for the interpreter `wz-capi-port`. A crate is not tested in
+`wz-capi-coop`, `wz-capi-pico`, and for the interpreter `wz-platform`. A crate is not tested in
 its default features alone: a figure about a build nobody ships says little about the ones that
 ship. `scripts/lib/verify_plan.py` names each unit (a crate and where its feature set comes from)
 and resolves the set when the lane runs:
@@ -101,7 +101,7 @@ interpreter's lane, Layer Vmiri, reads it for its units).
 
 The units whose unsafe code lends places of an arena (`wz-session-core`'s `key_arena`,
 `bounded` in both backings, the lent records; `wz-capi-coop`'s delivery lane and arena plan) and the
-host lock made in its place (`wz-capi-port`'s `os` with `std`) run under Miri, selected by test
+host lock made in its place (`wz-platform`'s `os` with `std`) run under Miri, selected by test
 name. A test of those modules that opens the host's sockets is marked
 `#[cfg_attr(miri, ignore = "...")]`: the interpreter has no sockets. Leaks are not judged, for
 the reason above.

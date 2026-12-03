@@ -581,6 +581,36 @@
  *
  * @values fields keyexpr_carriage
  *
+ * AND WHAT THE WIRE WROTE, at field-document revision 89.
+ *
+ *     `keyexpr_wire_id`      the id the reference named, or `null` (a whole
+ *                            key, or no key).
+ *     `keyexpr_wire_suffix`  the suffix it wrote, verbatim (at scope 0 the
+ *                            whole key), or `null` when it wrote none.
+ *     `keyexpr_mapping`      whose table the id is an entry of: `sender` (the
+ *                            `M` flag set: the side that sent the message
+ *                            declared it) or `receiver` (clear); `null` when
+ *                            `keyexpr_wire_id` is, and for the key a
+ *                            `DeclareKeyExpr` declares, whose header carries
+ *                            no `M` flag.
+ *
+ * On every entry, after `keyexpr_carriage`, and on a resolved entry as on a
+ * miss. `keyexpr_id` and `keyexpr_suffix` keep their meaning: they say what
+ * the tables did NOT answer and are `null` on a resolved entry, so a reader
+ * that tells a miss by them reads the same document. On a miss the wire cells
+ * repeat them. The same id number names different keys in the two tables, so
+ * a reader that shows a resolved key with the id it travelled as needs the
+ * mapping beside the id. All three are read off the message's bytes and do not
+ * change in an issued row.
+ *
+ *     "keyexpr":"x/space/n","keyexpr_id":null,"keyexpr_suffix":null,
+ *     "keyexpr_carriage":"id_and_suffix","keyexpr_wire_id":5,
+ *     "keyexpr_wire_suffix":"/n","keyexpr_mapping":"sender"
+ *
+ * `keyexpr_wire_id` takes the rule of the paragraph on integers below.
+ *
+ * @values fields keyexpr_mapping
+ *
  * ⚠ REVISION 9 ALSO MOVED WHICH REFERENCES RESOLVE AT ALL, under a stationary
  * `keyexpr`, and no `value_families` row can say so. Until it, this document
  * folded a keyexpr id space PER FLOW, while a zenoh session with
@@ -1207,6 +1237,12 @@
  *
  * It applies to a `uint` (and a `bits`) field's `value` in every field tree;
  * to the `missing` of a row's `sn` and of the summary's `sequence` group; to
+ * the `filled_sn` and `hole_remaining` of a row's `sn` (keys that exist from
+ * field document 90 and take the rule from their first appearance: an SN and a
+ * count of a hole's SNs are as wide as the session's ring); to the
+ * `unfilled`, `pending` and `untracked` of the summary's `sequence` group
+ * (keys that exist from summary revision 12 and take the rule from their first
+ * appearance: each is a sum of SNs, as `missing` is); to
  * the `id` and `solicited_by` values the census and the summary write for a
  * declaration, an interest request and an unresolved alias; to the
  * `keyexpr_id` of a `carried` entry (a key that exists from field document 24
@@ -1280,6 +1316,9 @@
  * document 79 and takes the rule from its first appearance, for the same
  * reason); to the instants of the document's `dns` (`query_ns` and
  * `answer_ns`, keys that exist from field document 80, for the same reason);
+ * to the `keyexpr_wire_id` of a `carried` entry (a key that exists from field
+ * document 89 and takes the rule from its first appearance: it is the wire
+ * value `keyexpr_id` is);
  * to every integer of a
  * record's `segment` in the values document (that document takes the rule from
  * its revision 2, where the key arrives: the same header fields); and to
@@ -1299,6 +1338,7 @@
  * Per ROW:
  *
  *   "sn":{"verdict":..,"missing":N|null,
+ *         "hole":N|null,"filled_sn":N|null,"hole_remaining":N|null,
  *         "conduit":{"direction":"a"|"b","priority":..,"reliable":bool}}
  *
  *     The sequence-number verdict, judged against the previous frame on the
@@ -1312,7 +1352,29 @@
  *     `verdict` is one of `baseline` (first frame on the conduit),
  *     `continuous`, `gap`, `duplicate`, `out_of_window` (behind, or past the
  *     forward half-window -- a participant drops these, so they are not loss),
- *     or `without_resolution` (no InitAck seen, so the ring is unknown). That
+ *     `reordered` (field document 90: behind the previous frame, with an SN an
+ *     earlier `gap` on the same conduit skipped -- the frame was not lost, it
+ *     arrived late), or `without_resolution` (no InitAck seen, so the ring is
+ *     unknown).
+ *
+ *     `hole`, `filled_sn` and `hole_remaining` (field document 90) pair the
+ *     two. A `gap` row's `hole` names the hole its skipped SNs make: the gap's
+ *     place among its direction's gaps, from 1. A `reordered` row's `hole` names
+ *     the hole it fills, `filled_sn` is the SN it filled and `hole_remaining`
+ *     what that hole still lacks after it, so a row of `hole_remaining` 0 closes
+ *     its gap. Pair them by `conduit.direction` and `hole`. Every other word
+ *     carries the three as `null`, and `filled_sn` and `hole_remaining` are
+ *     `null` on a `gap` row. An SN is filled once: a second copy of it is
+ *     `out_of_window`. A row is never revised, so a `gap` row's `missing` still
+ *     counts the SNs that arrive later. A hole is followed while the conduit's
+ *     last frame is less than the ring's backward window past it and while a
+ *     direction has no more than eight runs of open SNs (a fill in the middle of
+ *     a hole makes two); past that its oldest SNs leave tracking, and a frame
+ *     carrying one reads `out_of_window`. The summary's `sequence` group counts
+ *     what became of every SN a gap skipped: `reordered` frames filled one,
+ *     `unfilled` SNs saw their hole close for good, `pending` ones may still
+ *     be filled and `untracked` ones left tracking past that bound; the four sum
+ *     to `missing`. That
  *     word stays on a Fragment whose chain IS followed without the ring (see
  *     the fragment chain paragraph above): following a chain is not a verdict.
  *     On a multicast group (field-document revision 48) the ring is the one
@@ -1824,7 +1886,7 @@
  *
  * Every family in `value_families` now carries a `carries` axis:
  *
- *     {"name":"fields","revision":88,"key":"kind","values":[...],
+ *     {"name":"fields","revision":92,"key":"kind","values":[...],
  *      "carries":[{"word":"bits",
  *                  "shapes":[["end","name","selector_path","start","value"]]},
  *                 {"word":"opaque",
@@ -1877,6 +1939,7 @@
  * @carries fields initial_sn_derivation passenger
  * @carries fields keyexpr_carriage passenger
  * @carries fields keyexpr_cause passenger
+ * @carries fields keyexpr_mapping passenger
  * @carries fields keyexpr_source passenger
  * @carries fields kind discriminant
  * @carries fields link passenger
@@ -2658,6 +2721,8 @@ int wz_dissect_pcap_census_bounded(const unsigned char *bytes, size_t len,
  *   row          an integer, the row's place, from 0         == != < <= > >=
  *   zids         either end's zid, or a prefix of it         == !=
  *   session      the two ends' zids, a/b, either order       == !=
+ *   iface        an interface name, any of the row's         == !=
+ *   iface.all    an interface name, every one of the row's   == !=
  *
  * THE END-TO-END JUDGE'S VERDICT. A Push carrying a put under a key a profile
  * rule covers is a FRAME, and so (since field-document revision 66, selection
@@ -2787,6 +2852,26 @@ int wz_dissect_pcap_census_bounded(const unsigned char *bytes, size_t len,
  * unknown the answer is UNDECIDED unless the other end settles it (`zids == X`
  * is `yes` when the known end is X, `session == X/Y` is `no` when the known
  * end is neither), and `!=` and `not` are undecided with it, as for `zid`.
+ *
+ * (selector_diagnose revision 14, selector_fields revision 10) THE CAPTURE
+ * INTERFACES. `iface == eth0` is `yes` on a row when ANY interface the row's
+ * direction of its flow was read off is named eth0, by the name the capture's
+ * interface descriptions give it (the field document's `capture_interfaces`
+ * names the ids the flow's `network.interface_ids` lists); `iface.all ==
+ * eth0` asks whether EVERY one is. `!=` is the negation of each, as for
+ * `addr`: `iface != eth0` is `no` on every row with eth0 among its
+ * interfaces. `iface in {eth0, eth1}` is any of the names, and `iface.all`
+ * takes no list. A name is compared byte for byte; quote one that is not a
+ * word. An interface the capture cannot name leaves a row UNDECIDED where it
+ * could change the answer, and `!=` and `not` with it: a description that
+ * states no name, an id two sections of the file name differently (a flow
+ * keeps the id and not the section), a direction read off more interfaces
+ * than a flow keeps (four, `ids_more`), a classic pcap or a file with no
+ * descriptions, and a serial line. An interface that is named decides where
+ * it can: `iface == eth0` is `yes` on a row read off eth0 and off an
+ * unnamed interface. The names are read against the capture as it is when the
+ * door is called, and a door that keeps a memory between calls begins it again
+ * when a direction gains an interface or a section names an id again.
  *
  * `value` compares the application payload of a Put, a Reply or an Err as the
  * publisher put it: after the transport has decompressed and reassembled the
@@ -3495,6 +3580,7 @@ int wz_dissect_pcap_census_where_limited(const unsigned char *bytes, size_t len,
  *                                               "packet":15,"at_ns":T}]},
  *                     "ack_gap_ns":{"samples":1,"median":40000000,
  *                                   "max":40000000},"more":0,
+ *                     "folded_copies":0,
  *                     "send_bursts":{"bursts":[{"packet":5,"at_ns":T,
  *                                               "idle_ns":300000000,
  *                                               "flights":[{"segments":10,
@@ -3558,6 +3644,19 @@ int wz_dissect_pcap_census_where_limited(const unsigned char *bytes, size_t len,
  * `one_flight` those that ended (or so far stand) within one flight and are
  * not listed, `more` the bursts of two flights or more past the list.
  *
+ * (field-document revision 92, row_facts 32) Each direction also carries,
+ * after `more`, `folded_copies`: its segments read again off another capture
+ * interface (the pcapng interface ids `network.interface_ids` lists), the same
+ * sequence number, length, flags, acknowledgement, window and payload bytes as
+ * a segment already read off a different interface. A copy is the same packet
+ * seen twice, not the sender sending it again: it is counted here and in no
+ * other member of `tcp`, adds nothing to `health.streams.retransmits` and
+ * gives the stream no bytes, so a connection captured on two interfaces reads
+ * as it reads captured on one. A segment read again off the SAME interface is
+ * a retransmission, and a SYN read again there a retried SYN, as before. Each
+ * direction remembers its last 64 distinct segments, so a copy that trails
+ * the segment it repeats by more is counted as a retransmission.
+ *
  * @values fields answer
  * @values fields retransmit
  *
@@ -3589,13 +3688,22 @@ int wz_dissect_pcap_census_where_limited(const unsigned char *bytes, size_t len,
  * ingest. The document carries, after `membership`,
  *
  *   "capture_interfaces":[{"section":0,"id":0,"link_type":1,"name":"eth0",
- *                          "ts_resolution":6,"ts_offset_s":0,"comments":[]}]
+ *                          "ts_resolution":6,"ts_offset_s":0,"comments":[],
+ *                          "section_first_packet":0}]
  *
  * every interface a pcapng capture's IDBs describe, in file order: `section`
  * counts Section Header Blocks from 0 and `id` restarts in each; `name` is
  * `if_name` or `null`; `ts_resolution` the raw `if_tsresol` byte (a power of
  * ten, or of two with the high bit set; 6 is microseconds); `ts_offset_s` the
- * `if_tsoffset` seconds. Empty for a classic pcap. A frame snapped shorter than
+ * `if_tsoffset` seconds. Since field-document revision 91 (row_facts 31) a
+ * classic pcap is listed too: one entry per file header, so one for a single
+ * file and one per file for files joined end to end (see "CLASSIC PCAP FILES
+ * JOINED END TO END" at wz_dissect_live_follow), each with `id` 0, its link
+ * type, `name` `null`, `ts_resolution` 6 or 9 as its magic says microseconds
+ * or nanoseconds, `ts_offset_s` 0 and `comments` `[]`. And every entry carries
+ * `section_first_packet`, the number the first packet of its section takes,
+ * or `null` while the section holds none: a row's `packet` is in the section
+ * with the greatest `section_first_packet` not above it. A frame snapped shorter than
  * it was sent is counted capture-wide only, in `health.skips.truncated` when it
  * could not be read at all. Since field-document revision 81 (row_facts 21)
  * each entry carries `comments`, the IDB's own `opt_comment` values in order,
@@ -4289,7 +4397,7 @@ int wz_dissect_selector_term(const char *node, int verb, const char *selector,
  * this BUILD's, not a capture's), returns WZ_DISSECT_OK and a string you free
  * with wz_dissect_string_free:
  *
- *     {"document":{"name":"selector_fields","revision":9},
+ *     {"document":{"name":"selector_fields","revision":10},
  *      "matches":true,
  *      "fields":[{"name":"key","operators":["==","!=","in","contains","matches"]},
  *                {"name":"dir","operators":["==","!=","in"],"words":["a","b"]},
@@ -7038,7 +7146,7 @@ int wz_dissect_transport_layout_e2e(const unsigned char *bytes, size_t len,
  *
  * R2175 -- the document is at REVISION 3, and the fourth key is `value_families`:
  *
- *     "value_families":[{"name":"fields","revision":88,"key":"state",
+ *     "value_families":[{"name":"fields","revision":92,"key":"state",
  *                        "values":["decoded","encoding_mismatch",…]}, …]
  *
  * every key in every document whose VALUE this build draws from a closed set,
@@ -7749,6 +7857,23 @@ int wz_dissect_live_add_keylog(wz_dissect_live *h, const unsigned char *keylog,
  * EITHER FORMAT, chosen by the container's magic once, exactly as the replay
  * door chooses it.
  *
+ * CLASSIC PCAP FILES JOINED END TO END -- a capture tool's rotated files
+ * concatenated -- are ONE container, to this door and to every door that takes
+ * one. Where a record header would be read, a classic file header opens the
+ * next file: one of the four magics, version 2.4 in that magic's byte order,
+ * and a zero `thiszone` and `sigfigs`. Read as a record header those bytes are
+ * an empty record stamped with one of eight (seconds, fraction) pairs (in
+ * 2011, 2055 and 2083), the only record ever taken for a file header. Each file's byte order,
+ * timestamp unit, snaplen and link type are its own and govern its packets.
+ * Packet numbers run on across the join, and every offset counts from the
+ * first byte of the joined bytes. A prefix that ends inside the next file's
+ * header is a cut record: nothing past the previous file is consumed and a
+ * longer prefix reads on. A pcapng after a classic pcap, or a classic pcap
+ * after a pcapng, is WZ_DISSECT_ERR_BAD_CAPTURE: no capture tool writes one,
+ * and containers of either format in sequence are wz_dissect_live_follow_next's
+ * to read. The field document's `capture_interfaces` lists one entry per file
+ * and the packet each begins at.
+ *
  * `len` is how much of the container is READABLE AND COMMITTED right now, and
  * it is an input length rather than a bound of any kind: this library reads no
  * byte past it, imposes no ceiling by it, and discards nothing for it. What
@@ -8237,6 +8362,10 @@ int wz_dissect_live_reassembled_bytes(const wz_dissect_live *h,
  * WZ_DISSECT_ERR_INVALID_ARG for a null pointer. `needed` is zero on every
  * failure. `out` must not overlap `bytes`.
  *
+ * Classic pcap files joined end to end are one container, their packets
+ * numbered on across the join (see "CLASSIC PCAP FILES JOINED END TO END" at
+ * wz_dissect_live_follow).
+ *
  * @bound cap buffer-capacity -- the size of YOUR array. This library imposes
  * nothing by it and discards nothing for it: below the length it writes
  * nothing at all, and `needed` says how much there is. */
@@ -8295,6 +8424,11 @@ typedef struct wz_dissect_raw_packet {
  * flags is the word as the block carried it, 0 with has_flags 0 when the block
  * carried none (a classic pcap record never does), so a writer's explicit 0
  * ("direction not known") is told from silence.
+ *
+ * Classic pcap files joined end to end are one container (see "CLASSIC PCAP
+ * FILES JOINED END TO END" at wz_dissect_live_follow): each packet is matched
+ * against its own file's link type, and its offset counts from the first byte
+ * of the joined bytes.
  *
  * WZ_DISSECT_ERR_BAD_CAPTURE when the container does not read;
  * WZ_DISSECT_ERR_INVALID_ARG for a NULL bytes, needed or partial, or out NULL
@@ -9299,6 +9433,7 @@ int wz_dissect_live_field_values_since_window(wz_dissect_live *h,
  * @values row_facts initial_sn_derivation
  * @values row_facts keyexpr_carriage
  * @values row_facts keyexpr_cause
+ * @values row_facts keyexpr_mapping
  * @values row_facts keyexpr_source
  * @values row_facts link
  * @values row_facts message
@@ -9352,6 +9487,7 @@ int wz_dissect_live_field_values_since_window(wz_dissect_live *h,
  * @carries row_facts initial_sn_derivation passenger
  * @carries row_facts keyexpr_carriage passenger
  * @carries row_facts keyexpr_cause passenger
+ * @carries row_facts keyexpr_mapping passenger
  * @carries row_facts keyexpr_source passenger
  * @carries row_facts link passenger
  * @carries row_facts message passenger
@@ -10039,7 +10175,9 @@ int wz_dissect_live_memory(const wz_dissect_live *h, char **out);
  *      "health":{...},
  *      "flows_seen":{"stream":S,"datagram":D},
  *      "datagram_sequence":{"frames":F,"missing":M,"gaps":G,"duplicates":U,
- *                           "out_of_window":W,"without_resolution":N}}
+ *                           "out_of_window":W,"without_resolution":N,
+ *                           "reordered":O,"unfilled":L,"pending":P,
+ *                           "untracked":T}}
  *
  * `health` is the summary's `health` object byte for byte, from the same
  * emitter, so the code that reads one reads the other and neither can report a
@@ -10060,7 +10198,7 @@ int wz_dissect_live_memory(const wz_dissect_live *h, char **out);
  * flow -- on a capture with no TCP packet at all it is not zero.
  *
  * (health revision 2) `datagram_sequence` is the `sequence` group of `health`
- * over the datagram links alone: the same six counters with the same meaning,
+ * over the datagram links alone: the same counters with the same meaning,
  * so one reader reads both. `health.sequence` is the sum over every link, which
  * puts TCP frames in the denominator of any loss rate taken from it, and the
  * sum cannot be split afterwards. This is the datagram share. It is
@@ -10086,6 +10224,15 @@ int wz_dissect_live_memory(const wz_dissect_live *h, char **out);
  * link type is not read, with that link type and how many of its packets were
  * skipped; see wz_dissect_pcap_summary, revision 8, which writes it from the
  * same emitter.
+ *
+ * (health revision 8) both sequence groups carry `reordered`, `unfilled`,
+ * `pending` and `untracked` after `without_resolution`: what became of the SNs
+ * the gaps skipped, which sum to `missing` (see the `sn` paragraph of the field
+ * document, revision 90). On a live handle `pending` is what a later frame may
+ * still fill; a flow the flow cap retires moves its `pending` into `unfilled`,
+ * so once the capture is over `unfilled + pending` is what no frame filled.
+ * `unfilled`, `pending` and `untracked` follow the integer rule, as
+ * `missing` does.
  *
  * A READ, and `h` is const to say so: the counters are read where they sit, no
  * record is handed out and no id is settled, so the next
@@ -10130,6 +10277,9 @@ void wz_dissect_live_close(wz_dissect_live *h);
  * Decryption Secrets Blocks and its Interface Statistics all reach the
  * dissection exactly as they do for wz_dissect_pcap_summary. That is the whole
  * reason this is a door rather than advice to loop over the packets yourself.
+ * Classic pcap files joined end to end are one capture, each file's packets
+ * read under its own header (see "CLASSIC PCAP FILES JOINED END TO END" at
+ * wz_dissect_live_follow).
  *
  * The handle is an ORDINARY live handle: release it with
  * wz_dissect_live_close, read what a ceiling took with wz_dissect_live_lost,

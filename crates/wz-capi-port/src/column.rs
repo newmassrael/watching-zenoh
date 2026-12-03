@@ -193,7 +193,7 @@ impl Finisher {
 
 /// The life of a column's place, which lies in the place itself: the let-go its maker gave, and
 /// how many of the engine's own reaches of the place stand ([`ColumnHold`]): the subscriber's row,
-/// each side row tied to it ([`crate::SessionEngine::tie_to_column`]), each get and each job the
+/// each side row that carries the column (`SubscriberSink::Column`), each get and each job the
 /// column owns. The engine is the one owner of the place: only it takes a hold, at the site where
 /// it makes a reach, and each hold is let go of by its own drop, where the engine lets that reach
 /// go, so every take has one release. The last release runs the engine's finisher once, which
@@ -299,25 +299,37 @@ impl ColumnHold {
 }
 
 impl Drop for ColumnHold {
+    // Out of line: a hold is let go of at each end of the session's entities and turns, and each
+    // carried the count's release and the finisher's call.
+    #[inline(never)]
     fn drop(&mut self) {
-        // SAFETY: this hold keeps the place standing until the count falls to zero below.
-        let life = unsafe { self.0.as_ref() };
-        if life
-            .holds
-            .fetch_sub(1, core::sync::atomic::Ordering::Release)
-            != 1
-        {
-            return;
-        }
-        core::sync::atomic::fence(core::sync::atomic::Ordering::Acquire);
-        // SAFETY: the last hold: the finisher was written by the first (`ColumnLife::first_hold`)
-        // and is read once, here, after every other release.
-        let finisher = unsafe { *life.finisher.get() };
-        let node = ColumnLife::let_go(self.0);
-        if let Some(finisher) = finisher {
-            // SAFETY: `Finisher::new`'s: called once, with no lock held, the node standing.
-            unsafe { (finisher.finish)(finisher.word, node) };
-        }
+        release(self.0);
+    }
+}
+
+/// Let go of one hold of the place `at`, running the engine's finisher once if it was the last.
+// Out of line: every reach the engine lets go of (a row, a side row, a get, a job, a walk) drops
+// its hold through this one body.
+#[inline(never)]
+fn release(at: NonNull<ColumnLife>) {
+    // SAFETY: the hold being let go of keeps the place standing until the count falls to zero
+    // below.
+    let life = unsafe { at.as_ref() };
+    if life
+        .holds
+        .fetch_sub(1, core::sync::atomic::Ordering::Release)
+        != 1
+    {
+        return;
+    }
+    core::sync::atomic::fence(core::sync::atomic::Ordering::Acquire);
+    // SAFETY: the last hold: the finisher was written by the first (`ColumnLife::first_hold`)
+    // and is read once, here, after every other release.
+    let finisher = unsafe { *life.finisher.get() };
+    let node = ColumnLife::let_go(at);
+    if let Some(finisher) = finisher {
+        // SAFETY: `Finisher::new`'s: called once, with no lock held, the node standing.
+        unsafe { (finisher.finish)(finisher.word, node) };
     }
 }
 

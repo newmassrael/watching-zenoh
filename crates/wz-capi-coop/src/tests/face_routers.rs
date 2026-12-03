@@ -27,7 +27,7 @@ fn peer(sim: &Sim) -> EngineHold<SimEngine> {
         max_faces: 2,
         ..sim.config()
     });
-    #[cfg(wz_on_use)]
+    #[cfg(any(wz_on_use, wz_face_spans))]
     engine.make_every_face();
     engine
 }

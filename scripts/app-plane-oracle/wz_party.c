@@ -20,7 +20,9 @@
  * ids every node of the deployment shares, and with the key-wire form params states for this
  * party's endpoint. When params names owned_address, the session is opened with that address
  * as the node's own (zext/owned-address), which heads the zid it derives under
- * zid-derivation = address-ports, a dialling party having no listener to take one from. When params says segmented, an e2e sender cuts every frame it puts into
+ * zid-derivation = address-ports, a dialling party having no listener to take one from. When
+ * params names profile, the session starts from that profile of the build (zext/profile), in
+ * the same document. When params says segmented, an e2e sender cuts every frame it puts into
  * the pieces of the segment profile, and the receiver joins them before it judges.
  *
  * Exit status: 0 when the role ran to its end, 1 when it timed out waiting, 2 when it was
@@ -310,20 +312,25 @@ static int configure_keys(z_owned_config_t *config, const char *how, const char 
     return 0;
 }
 
-/* Hand the config the node's own address params states, as the document member a zenoh
- * configuration states it in. */
-static int configure_owned_address(z_owned_config_t *config) {
+/* Hand the config the profile and the node's own address params states, as the document
+ * members a zenoh configuration states them in, in one document. */
+static int configure_document(z_owned_config_t *config) {
     const char *owned = param("owned_address");
-    if (owned == NULL) return 0;
+    const char *profile = param("profile");
+    if (owned == NULL && profile == NULL) return 0;
     if (zext_config_document == NULL) {
-        printf("refused owned address: the library was built without config-document\n");
+        printf("refused document: the library was built without config-document\n");
         return 2;
     }
-    char document[96];
-    int written = snprintf(document, sizeof document, "{ zext: { \"owned-address\": \"%s\" } }", owned);
-    if (written < 0 || (size_t)written >= sizeof document) return refused("owned address", _Z_ERR_GENERIC, NULL);
+    char document[192];
+    int written = snprintf(document, sizeof document, "{ zext: { %s%s%s%s%s%s%s } }",
+                           profile != NULL ? "profile: \"" : "", profile != NULL ? profile : "",
+                           profile != NULL ? "\"" : "", profile != NULL && owned != NULL ? ", " : "",
+                           owned != NULL ? "\"owned-address\": \"" : "", owned != NULL ? owned : "",
+                           owned != NULL ? "\"" : "");
+    if (written < 0 || (size_t)written >= sizeof document) return refused("document", _Z_ERR_GENERIC, NULL);
     z_result_t rc = zext_config_document(z_config_loan_mut(config), document);
-    return rc == Z_OK ? 0 : refused("owned address", rc, NULL);
+    return rc == Z_OK ? 0 : refused("document", rc, NULL);
 }
 
 /* 0 with the session open, or the refused status. A dialling end retries while the listener
@@ -352,7 +359,7 @@ static int open_session(z_owned_session_t *session, const char *how, const char 
             zp_config_insert(z_config_loan_mut(&config), Z_CONFIG_CONNECT_KEY, locator);
         }
         int status = configure_keys(&config, how, locator);
-        if (status == 0) status = configure_owned_address(&config);
+        if (status == 0) status = configure_document(&config);
         if (status != 0) {
             z_config_drop(z_config_move(&config));
             return status;
@@ -390,7 +397,7 @@ static int make_sender(zext_owned_e2e_sender_t *sender) {
     char *profile = read_file("profile.json");
     char *values = read_file("values.json");
     if (profile == NULL || values == NULL) return refused("profile.json or values.json", _Z_ERR_GENERIC, NULL);
-    zext_e2e_sender_options_t options;
+    zext_e2e_sender_options_t options = {.struct_size = sizeof(zext_e2e_sender_options_t)};
     zext_e2e_sender_options_default(&options);
     options.first_counter = param_u64("first_counter", 0);
     z_owned_string_t reason;
@@ -618,7 +625,7 @@ static int make_replay_subscriber(const z_loaned_session_t *session, const z_loa
     size_t held_len = 8 * (4 + held_cell);
     held_store = malloc(held_len);
     if (held_store == NULL) return refused("held store", _Z_ERR_GENERIC, NULL);
-    zext_replay_subscriber_options_t options;
+    zext_replay_subscriber_options_t options = {.struct_size = sizeof(zext_replay_subscriber_options_t)};
     zext_replay_subscriber_options_default(&options);
     options.slots = replay_slots;
     options.slot_count = sizeof replay_slots / sizeof replay_slots[0];
@@ -786,7 +793,7 @@ static int role_serve(const z_loaned_session_t *session, const char *key) {
     z_result_t rc = z_declare_publisher(session, &publisher, z_view_keyexpr_loan(&ke), NULL);
     if (rc != Z_OK) return refused("publisher", rc, NULL);
 
-    zext_replay_shape_t shape;
+    zext_replay_shape_t shape = {.struct_size = sizeof(zext_replay_shape_t)};
     shape.frame_max = longest == 0 ? 1 : longest;
     shape.depth = (uint32_t)param_u64("depth", plan_count);
     shape.instances = 1;
@@ -810,7 +817,7 @@ static int role_serve(const z_loaned_session_t *session, const char *key) {
         if (rc != Z_OK) status = refused("record", rc, NULL);
     }
     if (status == 0) {
-        zext_replay_serve_options_t options;
+        zext_replay_serve_options_t options = {.struct_size = sizeof(zext_replay_serve_options_t)};
         zext_replay_serve_options_default(&options);
         if (segmented) {
             options.segment_profile = segment_profile;

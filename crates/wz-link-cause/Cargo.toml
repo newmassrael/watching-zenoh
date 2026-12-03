@@ -1,0 +1,41 @@
+# SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+# SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# wz-link-cause -- why a link went: the kinds a session tells a program the end of a link by, with
+# the number the stack that ended it gave, and the one reading of a host's own error numbers into
+# those kinds. Both engines read a socket's failure through it (the cooperative one from the
+# number its host layer kept, the tokio one from `std::io::Error`), so a link ended by the same
+# failure is told alike whichever engine ran it. No `std` unless asked, nothing allocated.
+
+[package]
+name = "wz-link-cause"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+readme.workspace = true
+description = "Why a link went: its kind and the stack's own number, and the reading of a host's error numbers into the kinds."
+publish = false
+
+[lib]
+name = "wz_link_cause"
+path = "src/lib.rs"
+
+[features]
+# The reading of a `std::io::Error`, which a runtime with `std` meets its sockets' failures as.
+std = []
+
+# The POSIX hosts' error numbers, read by their names.
+[target.'cfg(unix)'.dependencies]
+libc = { version = "0.2", default-features = false }
+
+# The Windows host's (`WSAGetLastError`'s), read by their names. Already in this workspace's graph
+# at this version.
+[target.'cfg(windows)'.dependencies.windows-sys]
+version = "0.61"
+features = ["Win32_Networking_WinSock"]
+
+[lints]
+workspace = true

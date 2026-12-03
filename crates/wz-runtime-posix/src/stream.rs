@@ -383,6 +383,10 @@ impl Drop for PosixTcpListener {
 impl StreamSocket for PosixTcpSocket {
     type Error = PosixNetError;
 
+    fn lost_cause_of(error: &PosixNetError) -> wz_session_core::link::LostCause {
+        wz_session_core::link::LostCause::OsError(error.errno().unwrap_or(0))
+    }
+
     type Link<
         B: wz_runtime_coop::link_storage::RxStore + 'static,
         X: wz_runtime_coop::link_storage::TxStore + 'static,
@@ -507,6 +511,14 @@ impl Drop for PosixTcpSocket {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A POSIX stream reads what is queued in the call that asks: its links post no read into
+    /// their buffers and keep them as they did. Turned red (no build) by the constant set on this
+    /// platform's stream.
+    #[test]
+    fn a_posix_stream_names_no_completion() {
+        const { assert!(!<PosixTcpSocket as StreamSocket>::COMPLETES_INTO_BUFFER) };
+    }
 
     /// This end's address and the peer's, of a stream over IP.
     fn ip_ends(stream: &PosixTcpSocket) -> (SocketAddr, SocketAddr) {

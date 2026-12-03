@@ -118,6 +118,29 @@ fn handshake_emits(t: &ActionTrace) -> u32 {
     t.send_init_syn + t.send_open_syn + t.send_init_ack_with_cookie + t.send_open_ack
 }
 
+/// What `f` reads of the session `key` names, read through `runtime` while the session's task
+/// keeps its actions.
+fn read<R>(
+    runtime: &CoopRuntime<StepClock>,
+    key: wz_runtime_coop::owned_session::HeldKey<
+        StepClock,
+        dyn wz_session_core::link::BoxedLinkDriver,
+        wz_runtime_coop::sync::Shared,
+    >,
+    f: impl FnOnce(
+        &wz_runtime_coop::owned_session::HeldActionsOf<
+            StepClock,
+            dyn wz_session_core::link::BoxedLinkDriver,
+            wz_runtime_coop::sync::Shared,
+        >,
+    ) -> R,
+) -> R {
+    runtime
+        .held(key)
+        .with(f)
+        .expect("the session's task keeps its actions")
+}
+
 /// THE COUNT: every frame two sessions put on the wire, from the first InitSyn
 /// through several keep-alive intervals, left from a slot of the pool. Over the
 /// loopback no MAC reads a slot, so each lent slot is also counted `unarmed`
@@ -142,7 +165,6 @@ fn every_frame_of_an_established_session_leaves_from_a_pool_slot() {
     let _acceptor_task = spawn_session(
         &local,
         acceptor_link,
-        acceptor.clone(),
         wz_runtime_coop::session_runtime::SessionEntropy::try_new(Counting(1))
             .expect("the heap has room"),
         CoopTime::new(&runtime),
@@ -167,7 +189,6 @@ fn every_frame_of_an_established_session_leaves_from_a_pool_slot() {
     let initiator_task = spawn_session(
         &local,
         initiator_link,
-        initiator.clone(),
         wz_runtime_coop::session_runtime::SessionEntropy::try_new(Counting(0))
             .expect("the heap has room"),
         CoopTime::new(&runtime),
@@ -180,17 +201,23 @@ fn every_frame_of_an_established_session_leaves_from_a_pool_slot() {
     );
 
     for _ in 0..64 {
-        if initiator.is_established() && acceptor.is_established() {
+        if read(&runtime, initiator, |actions| actions.is_established())
+            && read(&runtime, acceptor, |actions| actions.is_established())
+        {
             break;
         }
         local.run_until_idle();
     }
     std::assert!(
-        initiator.is_established() && acceptor.is_established(),
+        read(&runtime, initiator, |actions| actions.is_established())
+            && read(&runtime, acceptor, |actions| actions.is_established()),
         "the handshake completed"
     );
-    let handshake =
-        handshake_emits(&initiator.trace_snapshot()) + handshake_emits(&acceptor.trace_snapshot());
+    let handshake = handshake_emits(&read(&runtime, initiator, |actions| {
+        actions.trace_snapshot()
+    })) + handshake_emits(&read(&runtime, acceptor, |actions| {
+        actions.trace_snapshot()
+    }));
     std::assert_eq!(handshake, 4, "InitSyn, InitAck, OpenSyn, OpenAck");
     let after_handshake = pool.stats();
     std::assert_eq!(
@@ -210,11 +237,11 @@ fn every_frame_of_an_established_session_leaves_from_a_pool_slot() {
     std::assert!(
         !initiator_task.is_finished(),
         "the session stayed up\ninitiator: {:?}\nacceptor: {:?}",
-        initiator.trace_snapshot(),
-        acceptor.trace_snapshot()
+        read(&runtime, initiator, |actions| actions.trace_snapshot()),
+        read(&runtime, acceptor, |actions| actions.trace_snapshot())
     );
-    let keep_alives =
-        initiator.trace_snapshot().send_keep_alive + acceptor.trace_snapshot().send_keep_alive;
+    let keep_alives = read(&runtime, initiator, |actions| actions.trace_snapshot()).send_keep_alive
+        + read(&runtime, acceptor, |actions| actions.trace_snapshot()).send_keep_alive;
     std::assert!(
         keep_alives >= 4,
         "CONTROL: the interval carried keep-alives on both sides ({keep_alives})"

@@ -402,7 +402,8 @@ static int check_live_door(void) {
         CHECK(strstr(health,
                      "\"datagram_sequence\":{\"frames\":0,\"missing\":0,"
                      "\"gaps\":0,\"duplicates\":0,\"out_of_window\":0,"
-                     "\"without_resolution\":0}") != NULL,
+                     "\"without_resolution\":0,\"reordered\":0,"
+                     "\"unfilled\":0,\"pending\":0,\"untracked\":0}") != NULL,
               "the datagram-only sequence group is missing or moved: %s",
               health);
         wz_dissect_string_free(health);
@@ -4190,11 +4191,12 @@ int main(void) {
      * nothing on this branch either; nor is revision 10, the four e2e fields
      * joining, nor revision 11, `row` joining, nor revision 12, the dates,
      * clock times and units of `time` and the intervals, and `zids` and
-     * `session`, joining, nor revision 13, a zone rule after a time.
+     * `session`, joining, nor revision 13, a zone rule after a time, nor
+     * revision 14, `iface` and `iface.all` joining.
      * (Not quoted here: its double star followed by a slash would open a
      * nested comment, which -Werror=comment refuses.) */
     CHECK(strcmp(verdict,
-                 "{\"document\":{\"name\":\"selector_diagnose\",\"revision\":13},"
+                 "{\"document\":{\"name\":\"selector_diagnose\",\"revision\":14},"
                  "\"ok\":true,\"tokens\":["
                  "{\"start\":0,\"end\":3,\"kind\":\"word\",\"role\":\"field\"},"
                  "{\"start\":4,\"end\":6,\"kind\":\"operator\",\"role\":\"operator\"},"
@@ -4584,8 +4586,11 @@ int main(void) {
      * 10: `dropped_by_limits.caps` gains `chain_bytes`. A key arrives; nothing
      * retires.
      * 11: `dropped_by_limits.caps` gains `stream_bytes_total`. A key arrives;
+     * nothing retires.
+     * 12: both `sequence` groups gain `reordered`, `unfilled`, `pending` and
+     * `untracked`, what became of the SNs the gaps skipped. Keys arrive;
      * nothing retires. */
-    revisioned[1].revision = 11;
+    revisioned[1].revision = 12;
     revisioned[1].doc = NULL;
     rc = wz_dissect_pcap_summary(pcap, sizeof pcap, &revisioned[1].doc);
     CHECK(rc == WZ_DISSECT_OK, "summary rc=%d", rc);
@@ -4900,8 +4905,21 @@ int main(void) {
      * retires.
      * 88: a response's `answers` gains `since_request_ns`, the request to
      * that response on every paired response. A key arrives; nothing
-     * retires. */
-    revisioned[2].revision = 88;
+     * retires.
+     * 89: every `carried` entry gains `keyexpr_wire_id`,
+     * `keyexpr_wire_suffix` and `keyexpr_mapping` (`sender`, `receiver`,
+     * or null), the `WireExpr` as written, resolved or not. Three keys
+     * arrive; nothing retires.
+     * 90: a row's `sn` gains `hole`, `filled_sn` and `hole_remaining`, and
+     * `sn.verdict` the word `reordered`, a late frame into a gap's hole.
+     * Keys and a word arrive; nothing retires.
+     * 91: `capture_interfaces` lists a classic pcap's file headers too, and
+     * each entry gains `section_first_packet`, the packet its section
+     * begins at. A key arrives; nothing retires.
+     * 92: each TCP direction gains `folded_copies`, the segments read
+     * again off another capture interface, counted there and as no
+     * retransmission. A key arrives; nothing retires. */
+    revisioned[2].revision = 92;
     revisioned[2].doc = NULL;
     rc = wz_dissect_pcap_fields(pcap, sizeof pcap, 0, &revisioned[2].doc);
     CHECK(rc == WZ_DISSECT_OK, "fields rc=%d", rc);
@@ -4955,8 +4973,9 @@ int main(void) {
      * `frames_total`; 5 on the summary's move to 8, `skips` gaining
      * `link_type_interfaces`; 6 on the summary's move to 10, `caps` gaining
      * `chain_bytes`; 7 on the summary's move to 11, `caps` gaining
-     * `stream_bytes_total`. */
-    revisioned[5].revision = 7;
+     * `stream_bytes_total`; 8 on the summary's move to 12, the sequence
+     * groups gaining `reordered`, `unfilled`, `pending` and `untracked`. */
+    revisioned[5].revision = 8;
     revisioned[5].doc = NULL;
     {
         wz_dissect_live *healthy = NULL;
@@ -5243,8 +5262,10 @@ int main(void) {
      * 8: `zids` and `session` join them, and `time` and the intervals read
      * dates, clock times and units; no key moves.
      * 9: an omitted queryable_info is shown as its default, with the path
-     * `from_default`; no key moves. */
-    revisioned[19].revision = 9;
+     * `from_default`; no key moves.
+     * 10: `iface` and `iface.all`, the capture interfaces, join the fixed
+     * fields; no key moves. */
+    revisioned[19].revision = 10;
     revisioned[19].doc = NULL;
     rc = wz_dissect_selector_fields(&revisioned[19].doc);
     CHECK(rc == WZ_DISSECT_OK, "selector_fields document rc=%d", rc);

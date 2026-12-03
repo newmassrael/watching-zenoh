@@ -159,6 +159,7 @@ fn a_sender_and_a_receiver_shared_by_threads_keep_each_streams_counter() {
     let values = CString::new(VALUES).unwrap();
     unsafe {
         let mut options: zext_e2e_sender_options_t = std::mem::zeroed();
+        options.struct_size = core::mem::size_of::<zext_e2e_sender_options_t>();
         zext_e2e_sender_options_default(&mut options);
         options.streams = THREADS;
         let mut tx: zext_owned_e2e_sender_t = std::mem::zeroed();
@@ -171,6 +172,7 @@ fn a_sender_and_a_receiver_shared_by_threads_keep_each_streams_counter() {
         );
         assert_eq!(rc, Z_OK, "the sender is made");
         let mut judge_options: zext_e2e_receiver_options_t = std::mem::zeroed();
+        judge_options.struct_size = core::mem::size_of::<zext_e2e_receiver_options_t>();
         zext_e2e_receiver_options_default(&mut judge_options);
         judge_options.streams = THREADS;
         let mut rx: zext_owned_e2e_receiver_t = std::mem::zeroed();
@@ -259,6 +261,7 @@ fn a_keyer_shared_by_threads_keeps_each_instances_last_value() {
     let mut storage = vec![0u8; THREADS * ROOM];
     unsafe {
         let mut options: zext_instance_keyer_options_t = std::mem::zeroed();
+        options.struct_size = core::mem::size_of::<zext_instance_keyer_options_t>();
         zext_instance_keyer_options_default(&mut options);
         options.storage = storage.as_mut_ptr();
         options.storage_len = storage.len();
@@ -383,6 +386,7 @@ fn a_catalog_and_a_schema_are_read_by_threads_at_once() {
                     let (fields, bytes) = (8, 64);
                     let mut storage = vec![0u8; zext_message_payload_storage_size(fields, bytes)];
                     let options = zext_message_payload_options_t {
+                        struct_size: core::mem::size_of::<zext_message_payload_options_t>(),
                         storage: storage.as_mut_ptr(),
                         storage_len: storage.len(),
                         fields,

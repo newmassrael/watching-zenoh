@@ -55,12 +55,20 @@
 //! ONLY on hosted CI. Adding a module to this crate means checking
 //! `--no-default-features` (and an MCU target) by hand.
 
+use crate::ascii_split::{split_once, AsciiSep};
+
 /// The parameter-list separator (zenoh `LIST_SEPARATOR`; pico
 /// `_Z_QUERY_PARAMS_LIST_SEPARATOR`).
 pub const PARAM_LIST_SEPARATOR: char = ';';
 
 /// The key/value separator (zenoh `FIELD_SEPARATOR`, `parameters.rs:33`).
 pub const PARAM_FIELD_SEPARATOR: char = '=';
+
+/// [`PARAM_LIST_SEPARATOR`] as the byte a list is cut at.
+const LIST_SEPARATOR: AsciiSep<1> = AsciiSep::of_char(PARAM_LIST_SEPARATOR);
+
+/// [`PARAM_FIELD_SEPARATOR`] as the byte a parameter is cut at.
+const FIELD_SEPARATOR: AsciiSep<1> = AsciiSep::of_char(PARAM_FIELD_SEPARATOR);
 
 /// The reply-keyexpr-any token (zenoh `REPLY_KEY_EXPR_ANY_SEL_PARAM`,
 /// `zenoh/src/api/selector.rs:144`; pico `_Z_QUERY_PARAMS_KEY_ANYKE`,
@@ -144,19 +152,32 @@ pub fn param_value<'a>(params: &'a str, key: &str) -> Option<&'a str> {
 /// Every `(key, value)` of the list `params`, in order, each split as [`param_value`] splits it:
 /// the one walk a reader of several keys makes, as zenoh-pico's `_z_query_params_next` loop is.
 pub fn each_param(params: &str) -> impl Iterator<Item = (&str, &str)> {
-    trim_trailing(params)
-        .split(PARAM_LIST_SEPARATOR)
-        .filter(|p| !p.is_empty())
-        .map(split_kv)
+    let mut rest = trim_trailing(params);
+    core::iter::from_fn(move || next_param(&mut rest))
+}
+
+/// The next `(key, value)` of the list `rest` holds, `rest` moved past it and past the empty
+/// segments before it; `None` once the list is walked.
+// Out of line: every reader's loop calls this one body rather than holding a split of its own.
+#[inline(never)]
+fn next_param<'a>(rest: &mut &'a str) -> Option<(&'a str, &'a str)> {
+    loop {
+        let list: &'a str = rest;
+        if list.is_empty() {
+            return None;
+        }
+        let (segment, tail) = split_once(list, LIST_SEPARATOR).unwrap_or((list, ""));
+        *rest = tail;
+        if !segment.is_empty() {
+            return Some(split_kv(segment));
+        }
+    }
 }
 
 /// zenoh's `split_once`: everything before the first `=` is the key, everything
 /// after is the value, and NO `=` means an empty value (`parameters.rs:36-44`).
 fn split_kv(kv: &str) -> (&str, &str) {
-    match kv.split_once(PARAM_FIELD_SEPARATOR) {
-        Some((k, v)) => (k, v),
-        None => (kv, ""),
-    }
+    split_once(kv, FIELD_SEPARATOR).unwrap_or((kv, ""))
 }
 
 /// Whether `key` stands alone as one whole parameter of `params`, with no value: zenoh-pico's

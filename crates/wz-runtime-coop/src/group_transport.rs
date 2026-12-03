@@ -260,6 +260,16 @@ pub trait GroupReceive {
         None
     }
 
+    /// Whether the half holds a datagram it took off its socket already, which the next
+    /// [`Self::recv_with`] lends with no receive: a receive posted into its buffer that completed,
+    /// on a stack whose receives complete into the buffer they are given (a socket on a completion
+    /// port, docs/win-budget/win-io-structure.md section 4.1), is the datagram it keeps. Its reader
+    /// steps it before any wait, which would not end for a datagram no longer queued. The provided
+    /// answer is no, for a half that takes each datagram in the receive that lends it.
+    fn holds_input(&self) -> bool {
+        false
+    }
+
     /// As [`GroupTransport::give_back_rx`]: the buffer the half receives into, when its session
     /// lent it, given back as the group is left. `None`, the provided answer, from a half whose
     /// buffer is its own.
@@ -344,6 +354,10 @@ impl<T: GroupReceive + ?Sized> GroupReceive for alloc::boxed::Box<T> {
 
     fn input_wait(&self) -> Option<crate::session_drive::WaitOn> {
         (**self).input_wait()
+    }
+
+    fn holds_input(&self) -> bool {
+        (**self).holds_input()
     }
 
     fn give_back_rx(&mut self) -> Option<ByteBuf> {
@@ -713,7 +727,7 @@ impl GroupTransport for NoGroup {
 }
 
 /// The transport of a group one of two joiners joined: the host's UDP groups and its `reth/`
-/// groups beside them ([`GroupJoiner`] over two kinds), or the groups of one of two stacks chosen
+/// groups beside them (`GroupJoiner` over two kinds), or the groups of one of two stacks chosen
 /// at run time. One type for both, so a group's session holds either by value and each call is
 /// the variant's own, with no table between.
 #[derive(Debug)]
@@ -849,6 +863,10 @@ impl<A: GroupReceive, B: GroupReceive> GroupReceive for EitherGroup<A, B> {
 
     fn input_wait(&self) -> Option<crate::session_drive::WaitOn> {
         on_group!(self, half => half.input_wait())
+    }
+
+    fn holds_input(&self) -> bool {
+        on_group!(self, half => half.holds_input())
     }
 
     fn give_back_rx(&mut self) -> Option<ByteBuf> {
@@ -1124,8 +1142,8 @@ mod tests {
 
     /// A receive half handed out boxed answers every read as the half it boxes, those the trait
     /// provides among them: a holder generic over its half holds the box as the half. Turned red by
-    /// a read the box leaves to the provided answer (`Box`'s `GroupReceive`), the naming of its
-    /// input to a wait again among them (`rest_input_wait`).
+    /// a read the box leaves to the provided answer (`Box`'s `GroupReceive`), `holds_input` and the
+    /// naming of its input to a wait again (`rest_input_wait`) among them.
     #[cfg(all(
         feature = "alloc",
         feature = "session-unicast",
@@ -1160,6 +1178,10 @@ mod tests {
 
             fn input_wait(&self) -> Option<crate::session_drive::WaitOn> {
                 Some(crate::session_drive::WaitOn::Socket(7))
+            }
+
+            fn holds_input(&self) -> bool {
+                self.kept
             }
 
             fn failed(&self) -> bool {
@@ -1212,7 +1234,15 @@ mod tests {
             !GroupReceive::await_input(&mut boxed, 1, 0, &mut || 0),
             "CONTROL: nothing kept yet"
         );
+        assert!(
+            !GroupReceive::holds_input(&boxed),
+            "CONTROL: nothing taken yet"
+        );
         GroupReceive::keep(&mut boxed);
+        assert!(
+            GroupReceive::holds_input(&boxed),
+            "a datagram the half took is input it holds"
+        );
         assert!(GroupReceive::await_input(&mut boxed, 1, 0, &mut || 0));
         assert!(!GroupReceive::failed(&boxed));
         GroupReceive::close(&mut boxed);

@@ -919,7 +919,7 @@ mod enforcement {
             sn: 0,
             messages,
             has_ext: false,
-            extensions: std::vec::Vec::new(),
+            extensions: crate::driver_loop::FrameExtensions::new(),
             priority: crate::qos::Priority::DEFAULT,
         }
     }
@@ -1573,7 +1573,7 @@ mod enforcement {
     #[cfg(feature = "query-queryable")]
     #[test]
     fn max_pending_finals_stated_refuses_the_next() {
-        use crate::reply_stage::FinalStaging;
+        use crate::peer_tables::PEER_LINK;
         use core::sync::atomic::{AtomicUsize, Ordering};
         use std::sync::Arc;
         held_to_two(
@@ -1604,7 +1604,7 @@ mod enforcement {
                 assert_eq!(observer.pending_final_count(), 2);
                 assert_eq!(observer.request_refusals(), 1);
 
-                assert_eq!(observer.take_pending_final_rids().len(), 2);
+                assert_eq!(observer.let_go_of_owed_finals(), 2);
                 assert_eq!(observer.pending_final_count(), 0);
                 crate::driver_loop::deliver_frame(&queries(3..6), |event| {
                     observer.dispatch_event(event)
@@ -1619,10 +1619,14 @@ mod enforcement {
 
                 let mut peers = crate::peer_tables::PeerTables::new();
                 peers.limit_to(limits);
-                peers.finals.owe(1, crate::sample::QosLevel::DEFAULT);
-                peers.finals.owe(2, crate::sample::QosLevel::DEFAULT);
+                assert!(peers.finals.arrive(PEER_LINK, 1, 0));
+                assert!(peers.finals.arrive(PEER_LINK, 2, 0));
                 assert!(!peers.finals.has_room());
-                assert_eq!(peers.finals.take_owed().len(), 2);
+                assert!(
+                    !peers.finals.arrive(PEER_LINK, 3, 0),
+                    "refused past the quota"
+                );
+                peers.finals.close(PEER_LINK, 1);
                 assert!(peers.finals.has_room(), "a place is free under the quota");
             },
         );
@@ -1804,7 +1808,7 @@ mod enforcement {
             sn: 0,
             messages,
             has_ext: false,
-            extensions: std::vec::Vec::new(),
+            extensions: crate::driver_loop::FrameExtensions::new(),
             priority: crate::qos::Priority::DEFAULT,
         }
     }

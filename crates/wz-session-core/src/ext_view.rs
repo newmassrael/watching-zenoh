@@ -64,6 +64,17 @@ pub trait ExtEntryView {
     fn value_parts(&self) -> Option<crate::encoding::ValueParts<'_>> {
         crate::encoding::split_value_body_parts(self.plain_zbuf()?)
     }
+
+    /// Keep a copy of this entry in `slot`, as a read keeps an entry its delivery reads. Out of
+    /// line: the copy of an entry is a match over every body the read decodes, and each type's is
+    /// one body however many keepers ask it.
+    #[inline(never)]
+    fn keep_in(&self, slot: &mut Option<Self>)
+    where
+        Self: Clone + Sized,
+    {
+        *slot = Some(self.clone());
+    }
 }
 
 /// The entry of `extensions` a reader reads for the extension whose identity is `eid`: the LAST
@@ -358,7 +369,7 @@ mod query {
     /// without copying it reads the Query's chain through.
     ///
     /// The value (its identity's own arm) is read as its fields, an encoding and a payload
-    /// ([`ExtEntryView::value_parts`]), and is no plain ZBuf; every other identity is read by its
+    /// (`ExtEntryView::value_parts`), and is no plain ZBuf; every other identity is read by its
     /// encoding under the arm no identity names, where a ZBuf is plain.
     impl<S: QueryExtEntryStorage> ExtEntryView for QueryExtEntryOwned<S> {
         fn header(&self) -> u8 {

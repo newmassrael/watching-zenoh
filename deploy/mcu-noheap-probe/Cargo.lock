@@ -652,6 +652,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "wz-link-cause"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "windows-sys",
+]
+
+[[package]]
 name = "wz-mcu-stack"
 version = "0.1.0"
 
@@ -670,6 +678,7 @@ dependencies = [
  "sce-portable-bytes",
  "sha2",
  "wz-codecs",
+ "wz-link-cause",
  "wz-runtime-core",
  "zeroize",
 ]

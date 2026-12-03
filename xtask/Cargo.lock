@@ -1137,6 +1137,14 @@ name = "wz-codegen-build"
 version = "0.1.0"
 
 [[package]]
+name = "wz-link-cause"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "windows-sys",
+]
+
+[[package]]
 name = "wz-runtime-core"
 version = "0.1.0"
 
@@ -1154,6 +1162,7 @@ dependencies = [
  "sce-rust-runtime",
  "sha2",
  "wz-codecs",
+ "wz-link-cause",
  "wz-runtime-core",
  "zeroize",
 ]

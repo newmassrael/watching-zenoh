@@ -120,11 +120,6 @@ EXEMPT: dict[tuple[str, str], Exemption] = {
         "this crate keeps; lane C1co runs its files (SKIPS of the tests gate say the same)",
         (("scripts/run-ci.sh", '_runci_guarded_test "C1co tls os-host"'),),
     ),
-    ("wz-capi-pico", "tables-on-use"): Exemption(
-        "forward",
-        "the cooperative engine's moment of its tables' memory, its feature of the same name, which "
-        "a leg of the engine's crate turns on; the ABI's sources name it nowhere",
-    ),
     ("wz-capi-pico", "gossip"): Exemption(
         "gap",
         "linked and never started: every pico session is opened with no gossip policy, so a build "
@@ -141,19 +136,6 @@ EXEMPT: dict[tuple[str, str], Exemption] = {
     # The session's transport state, which the cooperative engine holds in this runtime
     # (`transport::TransportState`), has no test of its own: each feature below is the engine's
     # feature of the same name, forwarded here, and the engine's legs run the tests that read it.
-    ("wz-runtime-coop", "connectivity"): Exemption(
-        "lane",
-        "the rows of the links a session's transport state reports, which the "
-        "cooperative engine forwards its `connectivity` to; the engine's legs with it "
-        "run the tests that read the rows",
-        (
-            ("crates/wz-capi-coop/Cargo.toml", '"wz-runtime-coop/connectivity"'),
-            (
-                "scripts/lib/nondefault-tests-gate.sh",
-                '"wz-capi-coop|hook|app-transport,group,connectivity|tests::group::"',
-            ),
-        ),
-    ),
     ("wz-runtime-coop", "group"): Exemption(
         "lane",
         "the groups a session's transport state holds, which the cooperative engine "

@@ -26,16 +26,17 @@
 //! (P5). Beside it lies a column of `Option<T>`, whose rows the core finds by place and stride
 //! alone ([`RawSlots`]): taking a slot, finding a row and removing one are bodies of no type, which
 //! a caller that names a table by a value and not by a type reaches every table through, and what
-//! is typed is the cast of a place to its row and the growing of the columns. Both columns are `BoundedVec`s of the storage policy `P`: lent from the
-//! session's arena at its open on the lent policy ([`SlotMap::lent`]), fixed on the static one,
-//! growable on the heap one, where `N` is advisory as it is for every table of that policy and
-//! the bound is the one [`SlotMap::limit_to`] sets, or [`MAX_SLOTS`]. A table at its bound
-//! refuses an insert and hands the value back; nothing grows past it (P3).
+//! is typed is the cast of a place to its row and the growing of the columns. Both columns are
+//! `BoundedVec`s of the storage policy `P`: placed by the table's description on the policies
+//! that lay their rows out ([`SlotMap::places`]), fixed on the static one, growable on the heap
+//! one, where `N` is advisory as it is for every table of that policy and the bound is the one
+//! [`SlotMap::limit_to`] sets, or [`MAX_SLOTS`]. A table at its bound refuses an insert and hands
+//! the value back; nothing grows past it (P3).
 //!
 //! [`Handle`]: crate::slot_map::Handle
 //! [`SlotMap::pin`]: crate::slot_map::SlotMap::pin
 //! [`SlotMap::unpin`]: crate::slot_map::SlotMap::unpin
-//! [`SlotMap::lent`]: crate::slot_map::SlotMap::lent
+//! [`SlotMap::places`]: crate::slot_map::SlotMap::places
 //! [`SlotMap::limit_to`]: crate::slot_map::SlotMap::limit_to
 //! [`MAX_SLOTS`]: crate::slot_map::MAX_SLOTS
 //! [`RawSlots`]: crate::slot_map::RawSlots
@@ -46,8 +47,8 @@ use core::num::{NonZeroU16, NonZeroU32};
 
 use crate::bounded::{
     first_erased, has_room_erased, push_erased, Arena, BoundedVec, CapacityFull, LaidOut,
-    LendRefused, Lent, LentSeq, Profile, SeqBacking, SeqPlace, Storage, TableLender, ZeroEmpty,
-    ZeroSeqs, ARENA_ALIGN,
+    LendRefused, Lent, LentSeq, Profile, SeqBacking, SeqPlace, Storage, ZeroEmpty, ZeroSeqs,
+    ARENA_ALIGN,
 };
 use core::mem::MaybeUninit;
 use core::ptr::NonNull;
@@ -1542,8 +1543,8 @@ pub struct SlotMap<K, T, const N: usize, P: Storage = Profile> {
 
 impl<K, T, const N: usize, P: Storage> SlotMap<K, T, N, P> {
     /// A table of no rows, holding at most `N` on a policy that enforces its capacity and at most
-    /// [`MAX_SLOTS`] on the growable one. On the lent policy a table made so was lent no rows and
-    /// refuses every insert; [`SlotMap::lent`] makes the one a session holds.
+    /// [`MAX_SLOTS`] on the growable one. On the region policy a table made so was placed no rows
+    /// and refuses every insert; [`SlotMap::places`] describes the one a session holds.
     pub fn new() -> Self {
         Self {
             meta: BoundedVec::default(),
@@ -2036,59 +2037,6 @@ impl<K, T, const N: usize, P: Storage> fmt::Debug for SlotMap<K, T, N, P> {
     }
 }
 
-impl<K, T, const N: usize> SlotMap<K, T, N, Lent> {
-    /// A table of `rows` rows lent from `arena`: its metadata column, then its rows. Refused,
-    /// with what was lent before kept by the arena, past the build's `N` or past what the arena
-    /// has left.
-    pub fn lent(arena: &mut Arena, rows: usize) -> Result<Self, LendRefused> {
-        let mut lend = TableLender::new(arena);
-        let table = Self::lent_from(&mut lend, rows);
-        lend.finish().map(|()| table)
-    }
-
-    /// A table of `rows` rows lent by `lend`, as [`Self::lent`] lends one; a table of no rows,
-    /// which refuses every insert, when it is refused or a table before it was. The columns are
-    /// lent by one body for every row type (`lend_columns`), which tells them apart by the bytes
-    /// of a row alone.
-    pub fn lent_from(lend: &mut TableLender<'_>, rows: usize) -> Self {
-        const {
-            assert!(
-                core::mem::align_of::<Option<T>>() <= ARENA_ALIGN,
-                "a row of a lent table asks for more alignment than an arena's spans start on"
-            )
-        };
-        let columns = lend_columns(lend, rows, N, Self::STRIDE);
-        // SAFETY: `lend_columns` lent the rows' column for `room` rows of `Option<T>`, its
-        // bytes counted for that type, lent to nothing before and starting on `ARENA_ALIGN`,
-        // which is at least the type's alignment (asserted above), or a span of no rows that
-        // starts there too; the metadata column likewise.
-        let (meta, values) = unsafe {
-            (
-                BoundedVec::lent_over(columns.meta, columns.room),
-                BoundedVec::lent_over(columns.rows.cast::<Option<T>>(), columns.room),
-            )
-        };
-        Self {
-            meta,
-            rows: values,
-            core: columns.core,
-            kind: PhantomData,
-        }
-    }
-
-    /// The bytes a table of `rows` rows takes in an arena ([`Self::lent`]). `None` past the
-    /// address space.
-    pub const fn arena_bytes(rows: usize) -> Option<usize> {
-        match (
-            Arena::table_bytes::<Meta>(rows),
-            Arena::table_bytes::<Option<T>>(rows),
-        ) {
-            (Some(meta), Some(values)) => meta.checked_add(values),
-            _ => None,
-        }
-    }
-}
-
 #[cfg(feature = "alloc")]
 impl<K, T, const N: usize> SlotMap<K, T, N, crate::bounded::OnUse> {
     /// A table of at most `rows` rows, held to the build's `N`, that takes no memory until its first
@@ -2107,15 +2055,6 @@ impl<K, T, const N: usize> SlotMap<K, T, N, crate::bounded::OnUse> {
     pub fn holds_rows(&self) -> bool {
         self.meta.holds_rows() || self.rows.holds_rows()
     }
-}
-
-/// The two columns of a lent table: where the arena lent each, the rows each has room for, and
-/// the core that counts them.
-struct LentColumns {
-    meta: NonNull<Meta>,
-    rows: NonNull<u8>,
-    room: u32,
-    core: Core,
 }
 
 // SAFETY: both columns are sequences of a policy whose sequences are empty at all zero bytes
@@ -2153,35 +2092,6 @@ impl<K, T, const N: usize, P: LaidOut> SlotMap<K, T, N, P> {
                 N,
             ),
         ]
-    }
-}
-
-/// Lend a table's two columns by `lend`, `rows` rows of each, at most `ceiling`: its metadata
-/// column, then its rows' column of rows of `stride` bytes. Columns of no rows, and a core that
-/// holds none, when one is refused or a table before them was. Out of line and untyped but for
-/// the bytes of a row, so the tables of every row type are lent by this one body.
-#[inline(never)]
-fn lend_columns(
-    lend: &mut TableLender<'_>,
-    rows: usize,
-    ceiling: usize,
-    stride: usize,
-) -> LentColumns {
-    const {
-        assert!(
-            core::mem::align_of::<Meta>() <= ARENA_ALIGN,
-            "a slot's metadata asks for more alignment than an arena's spans start on"
-        )
-    };
-    let (meta, lent) = lend.lend_stride(rows, ceiling, core::mem::size_of::<Meta>());
-    let (values, room) = lend.lend_stride(rows, ceiling, stride);
-    // A refusal of the rows' column leaves the metadata's lent: neither holds a row then.
-    let room = room.min(lent);
-    LentColumns {
-        meta: meta.cast::<Meta>(),
-        rows: values,
-        room,
-        core: Core::new(room as usize),
     }
 }
 

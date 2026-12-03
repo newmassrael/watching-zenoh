@@ -64,11 +64,11 @@ pub type StackHandle = &'static LwipLink;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 pub type LwipPump = OwnedLink<dyn SessionDatagramLink, OneTask>;
 
-/// What the task of a session over a link of [`LwipLinks`] keeps of it: the pump that reads it and
-/// the hold that owns it, which lets it go after the pump
-/// (`wz_runtime_coop::owned_session::OwnedLinkParts`).
+/// What the task of a session over a link of [`LwipLinks`] on the clock `C` keeps of it: the pump
+/// that reads it, the session's handle on its actions, and the hold that owns the link and the
+/// actions, which lets them go after the pump (`wz_runtime_coop::owned_session::OwnedLinkParts`).
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-pub type LwipLinkParts = OwnedLinkParts<dyn BoxedLinkDriver, Shared, LwipPump>;
+pub type LwipLinkParts<C> = OwnedLinkParts<C, dyn BoxedLinkDriver, Shared, LwipPump>;
 
 /// The links of a node whose network stack is lwIP.
 ///
@@ -328,6 +328,8 @@ mod tests {
         use wz_session_core::session_init_params::SessionInitParams;
         use wz_session_core::session_timeouts::SessionTimeouts;
 
+        use wz_runtime_coop::owned_session::HeldKey;
+
         use crate::session_drive::{session_actions, spawn_session};
 
         #[derive(Clone, Default)]
@@ -351,6 +353,19 @@ mod tests {
                 }
                 Ok(())
             }
+        }
+
+        /// What `f` reads of the session `key` names, read through `runtime` while the session's
+        /// task keeps its actions.
+        fn read<T, R>(
+            runtime: &CoopRuntime<FrozenClock>,
+            key: wz_runtime_coop::held_gates::SessionKey<T>,
+            f: impl FnOnce(&T) -> R,
+        ) -> R {
+            runtime
+                .held(key)
+                .with(f)
+                .expect("the session's task keeps its actions")
         }
 
         fn params(zid: u8) -> SessionInitParams {
@@ -407,7 +422,6 @@ mod tests {
             let _acceptor = spawn_session(
                 &local,
                 acceptor_link,
-                acceptor_actions.clone(),
                 SessionEntropy::try_new(Counting(1)).expect("the heap has room"),
                 CoopTime::new(&runtime),
                 config(SessionRole::Acceptor),
@@ -425,37 +439,43 @@ mod tests {
             let _initiator = spawn_session(
                 &local,
                 initiator_link,
-                initiator_actions.clone(),
                 SessionEntropy::try_new(Counting(0)).expect("the heap has room"),
                 CoopTime::new(&runtime),
                 config(SessionRole::Initiator),
                 |_| {},
             );
 
+            let established = |key: HeldKey<FrozenClock, dyn BoxedLinkDriver, Shared>| {
+                read(&runtime, key, |actions| actions.is_established())
+            };
             for _ in 0..64 {
                 local.run_until_idle();
-                if initiator_actions.is_established() && acceptor_actions.is_established() {
+                if established(initiator_actions) && established(acceptor_actions) {
                     break;
                 }
             }
             std::assert!(
-                initiator_actions.is_established(),
+                established(initiator_actions),
                 "the handshake completed\ninitiator: {:?}\nacceptor: {:?}",
-                initiator_actions.trace_snapshot(),
-                acceptor_actions.trace_snapshot()
+                read(&runtime, initiator_actions, |actions| actions
+                    .trace_snapshot()),
+                read(&runtime, acceptor_actions, |actions| actions
+                    .trace_snapshot())
             );
-            std::assert!(acceptor_actions.is_established(), "on both ends");
+            std::assert!(established(acceptor_actions), "on both ends");
 
             // R2841 — the link's ends, as upstream renders them, read through each session's
             // gate while its task holds the link. The dialled side's dst is the endpoint it was
             // given; its src is the routed address and the port lwIP chose, never zero.
-            let dialled = initiator_actions
-                .link
-                .tx
-                .hold()
-                .expect("the initiator's task holds its link")
-                .link_endpoints()
-                .expect("a dialled link has ends");
+            let dialled = read(&runtime, initiator_actions, |actions| {
+                actions
+                    .link
+                    .tx
+                    .hold()
+                    .expect("the initiator's task holds its link")
+                    .link_endpoints()
+            })
+            .expect("a dialled link has ends");
             std::assert_eq!(dialled.dst, "udp/127.0.0.1:7541");
             std::assert!(
                 dialled.src.starts_with("udp/127.0.0.1:") && !dialled.src.ends_with(":0"),
@@ -463,13 +483,15 @@ mod tests {
                 dialled.src
             );
             // ... and the accepting side names the same link from its end.
-            let accepted = acceptor_actions
-                .link
-                .tx
-                .hold()
-                .expect("the acceptor's task holds its link")
-                .link_endpoints()
-                .expect("learnt from the first datagram");
+            let accepted = read(&runtime, acceptor_actions, |actions| {
+                actions
+                    .link
+                    .tx
+                    .hold()
+                    .expect("the acceptor's task holds its link")
+                    .link_endpoints()
+            })
+            .expect("learnt from the first datagram");
             std::assert_eq!(accepted.src, "udp/127.0.0.1:7541");
             std::assert_eq!(accepted.dst, dialled.src);
         }

@@ -71,6 +71,22 @@ impl<W: WordCell> FaceDue<W> {
         self.pump_us.store(due_us, Ordering::Relaxed);
     }
 
+    /// Have the face's pump stepped no later than `due_us`, an earlier due the word holds kept:
+    /// what a sender on another thread that made the pump due writes, beside the holder of the
+    /// read slot, which writes the due a step leaves (`Self::set_pump_us`).
+    pub fn lower_pump_us(&self, due_us: u64) {
+        let mut held = self.pump_us.load(Ordering::Relaxed);
+        while due_us < held {
+            match self
+                .pump_us
+                .compare_exchange(held, due_us, Ordering::Relaxed, Ordering::Relaxed)
+            {
+                Ok(_) => return,
+                Err(now) => held = now,
+            }
+        }
+    }
+
     /// When the face is next due by its life or its pump: the earlier of the two.
     #[inline(always)]
     pub fn earliest_us(&self) -> u64 {
@@ -220,6 +236,30 @@ mod tests {
             700,
             "the pump's due once the life is due at no time"
         );
+    }
+
+    fn lowered_due_keeps_the_earlier<W: WordCell>() {
+        let due = FaceDue::<W>::never();
+        due.lower_pump_us(500);
+        assert_eq!(due.pump_us(), 500, "a due lowered from never");
+        due.lower_pump_us(700);
+        assert_eq!(due.pump_us(), 500, "a later due leaves the earlier one");
+        due.set_pump_us(900);
+        due.lower_pump_us(800);
+        assert_eq!(
+            due.pump_us(),
+            800,
+            "an earlier due than the step left is kept"
+        );
+    }
+
+    /// A due another thread lowers keeps whichever is earlier, the word's or its own. Turned red
+    /// by a lowering that stores its due whatever the word held (`FaceDue::lower_pump_us`).
+    #[test]
+    fn a_lowered_pump_due_keeps_the_earlier() {
+        lowered_due_keeps_the_earlier::<Cell<u64>>();
+        #[cfg(target_has_atomic = "64")]
+        lowered_due_keeps_the_earlier::<core::sync::atomic::AtomicU64>();
     }
 
     #[test]

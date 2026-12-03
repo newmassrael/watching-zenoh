@@ -250,14 +250,22 @@ impl<S: ReadableAmong> ScoutMembers<S> {
     /// whether any was. A member whose read fails is dropped, and the others keep their order.
     pub fn drain(&mut self, buffer: &mut [u8], mut on_datagram: impl FnMut(&[u8])) -> bool {
         let mut any = false;
-        let count = self.members.len();
-        for step in 0..count {
-            let member = &mut self.members[(self.cursor + step) % count];
+        let members: &mut [ScoutMember<S>] = &mut self.members;
+        let count = members.len();
+        // The reads begin at the cursor and go round: the members from it, then those before it.
+        let (before, from) = members.split_at_mut(self.cursor.checked_rem(count).unwrap_or(0));
+        for member in from.iter_mut().chain(before.iter_mut()) {
             loop {
                 match member.socket.try_recv(buffer) {
                     Ok(Some((len, _from))) => {
+                        // A read that says it wrote more than the buffer holds failed.
+                        let Some(datagram) = buffer.get(..len) else {
+                            wz_session_core::diag_debug!("scout: a member read past its buffer");
+                            member.lost = true;
+                            break;
+                        };
                         any = true;
-                        on_datagram(&buffer[..len]);
+                        on_datagram(datagram);
                     }
                     Ok(None) => break,
                     Err(error) => {
@@ -274,17 +282,34 @@ impl<S: ReadableAmong> ScoutMembers<S> {
         // Each lost member is marked where it lies, so one pass in order drops them all, with no
         // list of their places to sort first: the reads began at the cursor, not at the front.
         // Each member kept moves forward past the lost ones before it, its entry with it, so the
-        // members and the set keep one order.
+        // members and the set keep one order; an entry past the members has none and goes too.
+        let members: &mut [ScoutMember<S>] = &mut self.members;
+        let readable: &mut [S::Entry] = &mut self.readable;
         let mut kept = 0;
-        for at in 0..self.members.len() {
-            if !self.members[at].lost {
-                self.members.swap(kept, at);
-                self.readable.swap(kept, at);
-                kept += 1;
+        for at in 0..members.len().min(readable.len()) {
+            let (members_before, members_from) = members.split_at_mut(at);
+            let (readable_before, readable_from) = readable.split_at_mut(at);
+            let (Some(member), Some(entry)) = (members_from.first_mut(), readable_from.first_mut())
+            else {
+                break;
+            };
+            if member.lost {
+                continue;
             }
+            // The place a kept member moves to lies before its own, unless no member before it
+            // was lost, when it stays.
+            if let (Some(to), Some(entry_to)) =
+                (members_before.get_mut(kept), readable_before.get_mut(kept))
+            {
+                core::mem::swap(to, member);
+                core::mem::swap(entry_to, entry);
+            }
+            kept += 1;
         }
         while self.members.len() > kept {
             self.members.pop();
+        }
+        while self.readable.len() > kept {
             self.readable.pop();
         }
         any
@@ -425,6 +450,8 @@ mod tests {
     struct Scripted {
         queued: core::cell::RefCell<Vec<&'static str>>,
         broken: core::cell::Cell<bool>,
+        /// Each read says it wrote one byte more than the buffer holds.
+        overstates: bool,
         /// What the socket is in the window's set: the port of its member, so the set's order can
         /// be read against the members'.
         id: u16,
@@ -479,6 +506,9 @@ mod tests {
             let bytes = datagram.as_bytes();
             let len = bytes.len().min(buf.len());
             buf[..len].copy_from_slice(&bytes[..len]);
+            if self.overstates {
+                return Ok(Some((buf.len() + 1, self.local())));
+            }
             Ok(Some((len, self.local())))
         }
     }
@@ -495,6 +525,7 @@ mod tests {
             let socket = Scripted {
                 queued: core::cell::RefCell::new(queued.to_vec()),
                 broken: core::cell::Cell::new(broken),
+                overstates: false,
                 id: port,
             };
             ScoutMember::new(socket, at(port))
@@ -539,6 +570,40 @@ mod tests {
         assert!(members.readable.is_empty(), "and nothing is waited on");
     }
 
+    /// A member whose read says it wrote more than the buffer holds hands nothing on and is
+    /// dropped as one whose read failed; the others are read and kept. Turned red by a drain that
+    /// hands on a datagram cut at the buffer's end, or keeps the member.
+    #[test]
+    fn a_member_whose_read_overstates_its_length_is_dropped() {
+        let at = |port: u16| SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+        let member = |port: u16, overstates: bool, queued: &[&'static str]| {
+            let socket = Scripted {
+                queued: core::cell::RefCell::new(queued.to_vec()),
+                broken: core::cell::Cell::new(false),
+                overstates,
+                id: port,
+            };
+            ScoutMember::new(socket, at(port))
+        };
+        let mut members = ScoutMembers::asking([
+            member(1, false, &["one"]),
+            member(2, true, &["two"]),
+            member(3, false, &["three"]),
+        ]);
+        let mut buffer = [0u8; 16];
+        let mut seen = Vec::new();
+        assert!(members.drain(&mut buffer, |datagram| seen.push(datagram.to_vec())));
+        assert_eq!(seen, [b"one".to_vec(), b"three".to_vec()]);
+        let peers: Vec<SocketAddr> = members.members.iter().map(|member| member.peer).collect();
+        assert_eq!(
+            peers,
+            [at(1), at(3)],
+            "the member that overstated is dropped"
+        );
+        let set: Vec<u16> = members.readable.iter().copied().collect();
+        assert_eq!(set, [1, 3], "with its entry of the set");
+    }
+
     /// A window asks on at most `MAX_SCOUT_INTERFACES` members: one past the bound is left out
     /// and counted, the first ones kept in their order, each with its entry of the set. Turned red
     /// by a window that keeps a member past the bound, or does not count the one it left out.
@@ -551,6 +616,7 @@ mod tests {
             let socket = Scripted {
                 queued: core::cell::RefCell::new(Vec::new()),
                 broken: core::cell::Cell::new(false),
+                overstates: false,
                 id: port(k),
             };
             ScoutMember::new(socket, at(port(k)))

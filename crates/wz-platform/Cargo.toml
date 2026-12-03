@@ -1,0 +1,69 @@
+# SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+# SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# wz-platform -- what an engine and a C ABI ask of the system they run on: the one lock their
+# shared state is held under (`sync`), the mutex, condition variable, threads and sleep of the
+# host or of an MCU kernel (`os`), and the TLS material an open carries, resolved to PEM bytes
+# (`tls_material`).
+#
+# It names no session: the session core, the engine port, the engines and the C ABIs are built on
+# it, and it is built on none of them (`scripts/lib/layer_direction_gate.py`). On a host the lock and
+# the condition variable are `wz-host-sync`'s, with `std` or without (`os-sys`); in an MCU image
+# the lock is a critical section the image links and the mutex is the kernel's, through the
+# `wz_os_*` functions the image provides (`src/os.rs`).
+#
+# `rlib` only: a Rust-internal layer, not an artifact anyone links from C.
+
+[package]
+name = "wz-platform"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "The platform an engine and a C ABI stand on: the shared state's lock, the host's or the kernel's mutex, condition variable and threads, and the TLS material of an open."
+publish = false
+
+[lib]
+name = "wz_platform"
+path = "src/lib.rs"
+crate-type = ["rlib"]
+
+[features]
+# The host: the lock is the process's and the threads are the system's (`wz-host-sync` in its
+# `std` build, which takes no memory when a lock is first taken on any host). Without it the crate
+# is `no_std` with `alloc`, its lock is the critical section an MCU image links (src/sync.rs), and
+# its mutex and condition variable are the kernel's through the functions the image provides.
+default = ["std"]
+std = ["dep:wz-host-sync", "wz-host-sync/std"]
+# The lock, the mutex, the condition variable and the threads made of the host's own calls
+# (`wz-host-sync`: pthreads, or Win32's slim lock) in place of `std`'s and of the critical section an
+# image links, for a host library built without `std`, which runs threads and must export nothing
+# but its C ABI. Beside `std` it changes nothing: a `std` build answers the same names with the
+# same calls.
+os-sys = ["dep:wz-host-sync"]
+# The functions an MCU image links for `os` and the lock's critical section, made on the test
+# process's host (src/image_stand_in.rs: its locks are `wz-host-sync`'s, its threads `std`'s), for
+# the test build of a crate over this one with neither host form, so the kernel arm's callers link
+# as an image's do. Only a dev-dependency names it: an image links its kernel's, and beside `std`
+# or `os-sys` it adds nothing.
+image-stand-in = ["critical-section/std", "dep:wz-host-sync"]
+
+[dependencies]
+# The lock of a build of neither host form (src/sync.rs): the image links the implementation, as it
+# does for the cooperative runtime's cells. A host build takes its host's lock and this crate's code
+# is unused there, so it is a plain dependency rather than a feature a host build would have to name.
+critical-section = "1"
+# The host's lock and condition variable and its threads, with `std` and without (`os-sys`).
+wz-host-sync = { path = "../wz-host-sync", optional = true }
+
+[dev-dependencies]
+# A test build of neither host form takes the lock from a critical section (src/sync.rs), which an
+# image links and a test binary does not: critical-section's std one, as the runtime's own tests
+# take it (`wz-runtime-posix`). The kernel's functions come from `src/image_stand_in.rs`.
+critical-section = { version = "1", features = ["std"] }
+# The stand-in's locks in this crate's own test build of neither host form, which names no feature.
+wz-host-sync = { path = "../wz-host-sync" }
+
+[lints]
+workspace = true

@@ -72,6 +72,8 @@ CRATES: tuple[str, ...] = (
     "wz-runtime-coop",
     "wz-session-mcu",
     "wz-capi-port",
+    # The platform the others stand on: its modules left the port total, so it has no row.
+    "wz-platform",
 )
 
 #: The register, relative to the root.

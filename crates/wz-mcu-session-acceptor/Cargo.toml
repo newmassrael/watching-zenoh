@@ -193,7 +193,12 @@ lwip-link = ["wz/session-lwip-fixed", "wz/transport-tx-lend", "dep:lwip-sys"]
 # owned forms, which the heap form of the e2e (the `Rc` sink, the topology trait,
 # `run_acceptor_e2e`) is written over. `fixed-memory` replaces that form and does
 # not name this.
-heap = ["wz/runtime-coop", "wz-session-core/alloc", "wz-runtime-coop/alloc"]
+heap = [
+    "wz/runtime-coop",
+    "wz-session-core/alloc",
+    "wz-runtime-coop/alloc",
+    "wz-runtime-coop/held-sessions",
+]
 
 # Tier B transport reassembly. Threads `wz/reassembly` (the facade atomic
 # feature -> wz-session-lwip/reassembly -> wz-runtime-coop + wz-session-core)

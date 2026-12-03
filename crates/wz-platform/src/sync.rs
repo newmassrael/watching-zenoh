@@ -1,17 +1,17 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The one lock the port's shared state is held under, on a host and on an MCU.
+//! The one lock shared state is held under, on a host and on an MCU.
 //!
-//! The port's sets ([`ListenerSet`](crate::listeners::ListenerSet), the pending legs of a
-//! [`CancellableFan`](crate::cancellation::CancellableFan)) are reached from any thread a C
-//! program calls in from, so each sits behind a lock. On a host the lock is the port's
-//! [`crate::os::Mutex`], which takes no memory on any host. An MCU image has no `std`; there the
+//! The engine port's sets (its listeners' set, the pending legs of a cancellable fan) and the
+//! process's runtime limits are reached from any thread a C program calls in from, so each sits
+//! behind a lock. On a host the lock is the platform's [`crate::os::Mutex`], which takes no
+//! memory on any host. An MCU image has no `std`; there the
 //! lock is a critical section, which the image provides by linking a `critical-section`
 //! implementation, as the cooperative runtime's cells do (`wz-runtime-coop`'s `cs`). Which one is
 //! chosen is the `std` feature: it adds the host lock, and without it the critical section is the
 //! lock. A host library built without `std` (`os-sys`) links no `critical-section` implementation,
-//! which a C library would export: its lock is the port's too.
+//! which a C library would export: its lock is the host's own too.
 //!
 //! The API is a closure ([`Lock::with`]) and not a guard, because a critical section cannot hand
 //! out a guard that outlives the call that entered it. The closure form also says at every call
@@ -83,7 +83,7 @@ impl<T> Lock<T> {
 
     /// Run `f` on the value with the lock held, and hand back what it returns, which is released
     /// after the lock is. On a host the take and the release are each a call of the host lock's one
-    /// body (`with_called`): the port's sets are reached at a declaration or a get, never at a
+    /// body (`with_called`): the sets it guards are reached at a declaration or a get, never at a
     /// sample, and each of their many sites would otherwise carry the lock's exchange in line.
     pub fn with<R>(&self, f: impl FnOnce(&mut T) -> R) -> R {
         #[cfg(any(feature = "std", feature = "os-sys"))]

@@ -15,8 +15,8 @@ use alloc::vec::Vec;
 
 use wz_session_core::wire_id::RequestId;
 
-use crate::sync::Lock;
 use crate::{HeldQueryId, Refusal};
+use wz_platform::sync::Lock;
 
 /// The values an engine keeps for the queries a program keeps past their handlers, each under the
 /// [`HeldQueryId`] its keep answers ([`Self::keep`]) and given back once ([`Self::release`]).

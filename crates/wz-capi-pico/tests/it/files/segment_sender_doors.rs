@@ -524,6 +524,7 @@ fn a_dropped_sender_is_the_null_state_and_a_second_drop_does_nothing() {
         release(&mut kept);
 
         let mut options = zext_segment_put_options_t {
+            struct_size: core::mem::size_of::<zext_segment_put_options_t>(),
             timestamp: std::ptr::NonNull::<wz_capi_pico::z_timestamp_t>::dangling()
                 .as_ptr()
                 .cast_const(),
@@ -699,6 +700,7 @@ mod over_loopback {
             let mut sender = demo(1, ZEXT_SEGMENT_ROLLOVER_REFUSE);
             let msg = message(30);
             let mut options: zext_segment_put_options_t = std::mem::zeroed();
+            options.struct_size = core::mem::size_of::<zext_segment_put_options_t>();
             zext_segment_put_options_default(&mut options);
             let mut result = zext_segment_result_t::default();
             let mut refusal: wz_capi_pico::z_owned_string_t = std::mem::zeroed();

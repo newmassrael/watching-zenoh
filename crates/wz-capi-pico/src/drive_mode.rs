@@ -16,21 +16,28 @@
 
 #[cfg(all(not(feature = "engine-tokio"), feature = "app-transport"))]
 use alloc::sync::Arc;
-#[cfg(not(feature = "engine-tokio"))]
+#[cfg(all(not(feature = "engine-tokio"), feature = "session-step"))]
 use core::sync::atomic::{AtomicBool, Ordering};
 
 #[cfg(all(not(feature = "engine-tokio"), feature = "app-transport"))]
 use wz_session_core::app_transport::{AppTransport, DriveRefused};
 
+#[cfg(feature = "config-drive")]
 use crate::abi::z_loaned_config_t;
-#[cfg(not(feature = "engine-tokio"))]
+#[cfg(all(not(feature = "engine-tokio"), feature = "config-drive"))]
 use crate::config::ConfigState;
+#[cfg(feature = "config-drive")]
 use crate::ffi::guarded;
-#[cfg(feature = "engine-tokio")]
-use crate::result::ZEXT_ERR_UNSUPPORTED;
-use crate::result::{ZResult, Z_EINVAL, Z_ERR_NULL, Z_OK};
+#[cfg(any(not(feature = "engine-tokio"), feature = "config-drive"))]
+use crate::result::ZResult;
 #[cfg(not(feature = "engine-tokio"))]
-use crate::result::{ZEXT_ERR_NOT_DRIVE_THREAD, ZEXT_ERR_STEP_REENTERED};
+use crate::result::ZEXT_ERR_NOT_DRIVE_THREAD;
+#[cfg(all(not(feature = "engine-tokio"), feature = "session-step"))]
+use crate::result::ZEXT_ERR_STEP_REENTERED;
+#[cfg(all(feature = "engine-tokio", feature = "config-drive"))]
+use crate::result::ZEXT_ERR_UNSUPPORTED;
+#[cfg(feature = "config-drive")]
+use crate::result::{Z_EINVAL, Z_ERR_NULL, Z_OK};
 
 /// How a session is driven (`zext_config_drive`).
 pub type zext_drive_t = u8;
@@ -40,6 +47,7 @@ pub const ZEXT_DRIVE_LIBRARY: zext_drive_t = 0;
 pub const ZEXT_DRIVE_APPLICATION: zext_drive_t = 1;
 
 /// How the session a config opens is driven, as the config keeps it.
+#[cfg(any(not(feature = "engine-tokio"), feature = "config-drive"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum Drive {
     /// The read task drives it, started as the open's options say.
@@ -49,6 +57,7 @@ pub(crate) enum Drive {
     Application,
 }
 
+#[cfg(feature = "config-drive")]
 impl Drive {
     /// The drive a C value names, `None` for one that names neither.
     fn of(drive: zext_drive_t) -> Option<Self> {
@@ -68,6 +77,7 @@ impl Drive {
 ///
 /// # Safety
 /// `config` is null or a loaned config.
+#[cfg(feature = "config-drive")]
 #[no_mangle]
 pub unsafe extern "C" fn zext_config_drive(
     config: *mut z_loaned_config_t,
@@ -100,12 +110,13 @@ pub unsafe extern "C" fn zext_config_drive(
 /// program's transport bound to it for as long as the session holds this.
 #[cfg(not(feature = "engine-tokio"))]
 pub(crate) struct DriveThread {
-    /// The opening thread's word (`wz_capi_port::os::current_word`).
+    /// The opening thread's word (`wz_platform::os::current_word`).
     word: usize,
     /// The program's transport the session opened over, bound to `word` by this session.
     #[cfg(feature = "app-transport")]
     transport: Option<Arc<AppTransport>>,
     /// Whether a step of the session is under way, on the drive thread.
+    #[cfg(feature = "session-step")]
     stepping: AtomicBool,
 }
 
@@ -117,7 +128,7 @@ impl DriveThread {
     pub(crate) fn bind(
         #[cfg(feature = "app-transport")] transport: Option<&Arc<AppTransport>>,
     ) -> Result<Self, ZResult> {
-        let word = wz_capi_port::os::current_word();
+        let word = wz_platform::os::current_word();
         #[cfg(feature = "app-transport")]
         if let Some(transport) = transport {
             match transport.bind_drive() {
@@ -131,13 +142,14 @@ impl DriveThread {
             word,
             #[cfg(feature = "app-transport")]
             transport: transport.cloned(),
+            #[cfg(feature = "session-step")]
             stepping: AtomicBool::new(false),
         })
     }
 
     /// Whether the calling thread is the drive thread.
     fn here(&self) -> bool {
-        wz_capi_port::os::current_word() == self.word
+        wz_platform::os::current_word() == self.word
     }
 
     /// The refusal of a call whose work is the drive's own (the close) made off the drive thread.
@@ -147,6 +159,7 @@ impl DriveThread {
 
     /// The refusal of a step: off the drive thread, or made from inside a step or a call into the
     /// program's transport, which a step re-entered there would take the session under.
+    #[cfg(feature = "session-step")]
     pub(crate) fn refuses_step(&self) -> Option<ZResult> {
         if !self.here() {
             return Some(ZEXT_ERR_NOT_DRIVE_THREAD);
@@ -167,6 +180,7 @@ impl DriveThread {
 
     /// The datagrams not sent since the last take, made off the drive thread over the program's
     /// transport (`AppTransport::take_sends_not_made`): none for a session over no such transport.
+    #[cfg(feature = "session-step")]
     pub(crate) fn take_sends_not_made(&self) -> u32 {
         #[cfg(feature = "app-transport")]
         if let Some(transport) = self.transport.as_ref() {
@@ -176,6 +190,7 @@ impl DriveThread {
     }
 
     /// Run `step` as the session's step: marked as under way for its length, however it ends.
+    #[cfg(feature = "session-step")]
     pub(crate) fn step<R>(&self, step: impl FnOnce() -> R) -> R {
         struct Stepping<'a>(&'a AtomicBool);
         impl Drop for Stepping<'_> {
@@ -209,7 +224,7 @@ pub(crate) fn refuses_library_drive(transport: &AppTransport) -> Option<ZResult>
         .then_some(ZEXT_ERR_NOT_DRIVE_THREAD)
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "config-drive"))]
 mod tests {
     use super::*;
     use crate::{
@@ -313,7 +328,8 @@ mod tests {
     not(feature = "engine-tokio"),
     feature = "app-transport",
     feature = "peer",
-    feature = "multi-thread",
+    feature = "session-step",
+    feature = "config-drive",
     feature = "connectivity"
 ))]
 mod world_tests {

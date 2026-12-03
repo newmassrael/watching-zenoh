@@ -196,6 +196,10 @@ Usage:
     capability_cost_gate.py --measure [--shards N --shard K | --part P] [ID...]
                                build the same and print what was measured, with each pico
                                case's ceiling row to commit
+    capability_cost_gate.py --one-body [ID...]
+                               grade the libraries the size cases' builds left against the
+                               one-body table (deploy/one_body.json): each helper's count of
+                               bodies, and the figure of duplicate instantiation bytes
     capability_cost_gate.py --parts        the lane's parts, one a line, for the fleet's planner
     capability_cost_gate.py --selftest     grade the grader on synthetic input
 """
@@ -210,6 +214,7 @@ import functools
 import hashlib
 import importlib
 import io
+import json
 import os
 import pathlib
 import re
@@ -2573,6 +2578,17 @@ def case_target(case: Case) -> pathlib.Path:
     return CASE_TARGETS / case.id
 
 
+def case_lib(case: Case, triple: str | None,
+             target_dir: pathlib.Path | None = None) -> pathlib.Path:
+    """The library cargo leaves for `case` in `target_dir` (its own, `case_target`, when not
+    given), with its symbols: under the host's `triple` where the case names configuration files
+    and is built for that target named (`case_build`)."""
+    target = case_target(case) if target_dir is None else target_dir
+    if case.cargo_configs and triple:
+        return target / triple / case.profile / case.lib
+    return target / case.profile / case.lib
+
+
 def case_build(case: Case, env: Mapping[str, str], triple: str | None = None,
                cfg: set[str] | None = None, limits: Mapping[str, str] | None = None,
                prefixes: build_normalization.Prefixes | None = None,
@@ -2594,7 +2610,6 @@ def case_build(case: Case, env: Mapping[str, str], triple: str | None = None,
     target = case_target(case) if target_dir is None else target_dir
     cmd = ["cargo", "build", "--profile", case.profile, "-p", artifact_package(case.package), "--quiet",
            "--target-dir", str(target)]
-    lib_dir = target / case.profile
     flags = list(GATE_RUSTFLAGS)
     linker: dict[str, str] = {}
     if case.cargo_configs:
@@ -2609,7 +2624,6 @@ def case_build(case: Case, env: Mapping[str, str], triple: str | None = None,
         # encoded variable below, which replaces every configured `rustflags` table.
         for path in case.cargo_configs:
             cmd += ["--config", str(CRATES / path)]
-        lib_dir = target / triple / case.profile
     features = feature_list(case)
     if features is not None:
         cmd += ["--no-default-features"]
@@ -2620,7 +2634,7 @@ def case_build(case: Case, env: Mapping[str, str], triple: str | None = None,
         build_normalization.resolve_prefixes() if prefixes is None else prefixes)
     return CaseBuild(tuple(cmd), {**with_rustflags(placed, flags),
                                   **wz_package.ship_debug_env(case.profile), **linker},
-                     lib_dir / case.lib, tuple(link_args(flags)),
+                     case_lib(case, triple, target), tuple(link_args(flags)),
                      tuple(f"{k}={v}" for k, v in stated.items()))
 
 
@@ -3381,6 +3395,189 @@ def cmd_check(measure_only: bool, only: list[str], shard: tuple[int, int] | None
               f"none where it has not; {ceilinged} pico case(s) "
               f"under their zenoh-pico ceiling; {len(stating)} build(s) with stated limits, "
               f"policies or arm carrying theirs")
+    return rc
+
+
+# THE ONE-BODY TABLE (docs/design/d7-one-body-helpers.md, sections 6 and 7). A helper made one
+# body (a drop held in `ManuallyDrop` and let go of out of line, a lock taken in one call) stays one
+# only while nothing inlines it back or makes it generic again, and a preset links it only where
+# its features make the type: both are facts of the symbol table, read here from the library each
+# case's build leaves in its own target directory, with its symbols (`case_lib`, before the copy
+# that is measured has its debug information taken off). Beside each case's rows of helpers is
+# its figure of duplicate instantiation bytes (`duplicate_rows`), which may only fall.
+ONE_BODY = ROOT / "deploy" / "one_body.json"
+ONE_BODY_SCHEMA = 1
+# The top rows of the duplicates printed with each case's figure.
+ONE_BODY_TOP = 12
+# What a code symbol of `nm -S` is: one with a size, of a text type, defined.
+CODE_TYPES = frozenset("tTW")
+LEGACY_HASH = re.compile(r"::h[0-9a-f]{16}$")
+
+
+def generic_stripped(name: str) -> str:
+    """A demangled name with its generic argument lists taken off, so every instance of one
+    generic body reads as one name: `<a::B<u8>>::f::<C>` is `<a::B>::f`. A list opens at a `<`
+    that follows a name or `::` (the `::` before it goes with it); a `<` anywhere else opens a
+    qualified path (`<T as Trait>`), which is kept, as an impl block's (`<impl Trait for T>`) is.
+    The `>` of a `->` closes nothing."""
+    out: list[str] = []
+    depth = 0
+    for i, ch in enumerate(name):
+        if depth:
+            if ch == "<":
+                depth += 1
+            elif ch == ">" and name[i - 1] != "-":
+                depth -= 1
+        elif (ch == "<" and out and (out[-1].isalnum() or out[-1] in "_:")
+              and not name.startswith("impl ", i + 1)):
+            if out[-2:] == [":", ":"]:
+                del out[-2:]
+            depth = 1
+        else:
+            out.append(ch)
+    return LEGACY_HASH.sub("", "".join(out))
+
+
+@dataclass(frozen=True)
+class Body:
+    """One code symbol of a library: its demangled name, its size and its address."""
+    name: str
+    size: int
+    address: int
+
+
+def code_bodies(listing: str) -> list[Body]:
+    """The code symbols of an `nm -S -C --defined-only` listing, one per address (two names of one
+    address are one body, the first listed kept)."""
+    seen: set[int] = set()
+    out: list[Body] = []
+    for line in listing.splitlines():
+        parts = line.split(" ", 3)
+        if len(parts) != 4 or parts[2] not in CODE_TYPES:
+            continue
+        try:
+            address, size = int(parts[0], 16), int(parts[1], 16)
+        except ValueError:
+            continue
+        if address in seen:
+            continue
+        seen.add(address)
+        out.append(Body(parts[3], size, address))
+    return out
+
+
+def duplicate_rows(bodies: list[Body]) -> list[tuple[str, int, int]]:
+    """Each generic body linked more than once (`generic_stripped` names that read alike): its
+    name, its count of bodies and the bytes of every body past the largest, which one body over
+    the instances' differences would not hold. Largest first, then by name."""
+    sizes: dict[str, list[int]] = {}
+    for body in bodies:
+        sizes.setdefault(generic_stripped(body.name), []).append(body.size)
+    rows = [(name, len(held), sum(held) - max(held)) for name, held in sizes.items() if len(held) > 1]
+    return sorted(rows, key=lambda row: (-row[2], row[0]))
+
+
+def body_count(bodies: list[Body], helper: str) -> int:
+    """How many code bodies of a library are `helper`, a pattern matched whole against each
+    name with its generic arguments taken off (`generic_stripped`)."""
+    held = re.compile(helper)
+    return sum(1 for body in bodies if held.fullmatch(generic_stripped(body.name)))
+
+
+def load_one_body(text: str) -> dict[str, dict]:
+    """The cases of the one-body table (`ONE_BODY`), or a ValueError naming what is malformed: a
+    case's figure is a count of bytes or null (none committed yet), and each of its rows names a
+    helper pattern that compiles, the count of bodies its build links, and why."""
+    table = json.loads(text)
+    if (not isinstance(table, dict) or table.get("schema") != ONE_BODY_SCHEMA
+            or not isinstance(table.get("cases"), dict)):
+        raise ValueError(f"schema {ONE_BODY_SCHEMA} with an object of cases is expected")
+    for case_id, entry in table["cases"].items():
+        if not isinstance(entry, dict):
+            raise ValueError(f"{case_id}: a case is an object")
+        figure = entry.get("duplicate_instantiation_bytes", "absent")
+        if figure is not None and (not isinstance(figure, int) or isinstance(figure, bool)
+                                   or figure < 0):
+            raise ValueError(f"{case_id}: duplicate_instantiation_bytes is a count of bytes or null")
+        for row in entry.get("bodies", []):
+            count = row.get("count")
+            if (not isinstance(row.get("helper"), str) or not isinstance(count, int)
+                    or isinstance(count, bool) or count < 0 or not row.get("why")):
+                raise ValueError(f"{case_id}: a row is a helper, a count and why: {row}")
+            try:
+                re.compile(row["helper"])
+            except re.error as e:
+                raise ValueError(f"{case_id}: `{row['helper']}` is no pattern: {e}") from e
+    return table["cases"]
+
+
+def one_body_findings(case_id: str, entry: Mapping, bodies: list[Body]) -> tuple[list[str], list[str]]:
+    """The findings of one case's library against its entry of the one-body table, and the notes
+    to print: a helper linked as other than the count its row states, a figure of duplicate
+    instantiation bytes over the committed one or none committed (the reading to commit named),
+    and, where the reading fell, the tighter figure to commit. Equal passes."""
+    findings: list[str] = []
+    notes: list[str] = []
+    for row in entry.get("bodies", []):
+        read = body_count(bodies, row["helper"])
+        if read != row["count"]:
+            findings.append(f"{case_id}: {read} bod{'y' if read == 1 else 'ies'} of "
+                            f"`{row['helper']}` where its row states {row['count']} ({row['why']})")
+    reading = sum(extra for _, _, extra in duplicate_rows(bodies))
+    figure = entry.get("duplicate_instantiation_bytes")
+    if figure is None:
+        findings.append(f"{case_id}: no duplicate_instantiation_bytes committed; this build reads "
+                        f"{reading}, the figure to commit")
+    elif reading > figure:
+        findings.append(f"{case_id}: duplicate instantiation bytes {reading} over the committed "
+                        f"{figure} (+{reading - figure}); the figure may only fall")
+    elif reading < figure:
+        notes.append(f"{case_id}: duplicate instantiation bytes {reading}, {figure - reading} under "
+                     f"the committed {figure}: commit {reading}")
+    return findings, notes
+
+
+def cmd_one_body(only: list[str]) -> int:
+    """Grade the libraries the size cases' builds left (`--check` or `--measure` builds them)
+    against the one-body table: every case the table names, or the named ones."""
+    try:
+        cases = load_one_body(ONE_BODY.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        print(f"  capability-cost: {ONE_BODY.relative_to(ROOT)}: {e}", file=sys.stderr)
+        return 2
+    by_id = {case.id: case for case in CASES}
+    unknown = sorted(set(cases) - set(by_id)) + [i for i in only if i not in cases]
+    if unknown:
+        print(f"  capability-cost: no size case of the one-body table: {unknown}", file=sys.stderr)
+        return 2
+    triple = host_triple()
+    rc = 0
+    for case_id, entry in cases.items():
+        if only and case_id not in only:
+            continue
+        lib = case_lib(by_id[case_id], triple)
+        if not lib.is_file():
+            print(f"  capability-cost FAIL: {case_id}: no library at {lib}; build it first "
+                  f"(--measure {case_id})", file=sys.stderr)
+            rc = 1
+            continue
+        listing = subprocess.run(["nm", "-S", "-C", "--defined-only", str(lib)],
+                                 capture_output=True, text=True, check=True).stdout
+        bodies = code_bodies(listing)
+        rows = duplicate_rows(bodies)
+        print(f"  capability-cost: {case_id}: {sum(extra for _, _, extra in rows)} duplicate "
+              f"instantiation bytes over {len(rows)} generic bodies; the largest:")
+        for name, count, extra in rows[:ONE_BODY_TOP]:
+            print(f"    {extra:>7} x{count:<4} {name}")
+        findings, notes = one_body_findings(case_id, entry, bodies)
+        for note in notes:
+            print(f"  capability-cost: {note}")
+        for finding in findings:
+            print(f"  capability-cost FAIL: {finding}", file=sys.stderr)
+            rc = 1
+    if rc == 0:
+        print(f"  capability-cost: {len(cases) if not only else len(only)} case(s) of the one-body "
+              f"table hold each helper in the bodies it states, at or under their figure")
     return rc
 
 
@@ -4354,12 +4551,89 @@ def cmd_selftest() -> int:
                and available_mb(pathlib.Path(tmp) / "absent") is None)
     expect("the builds start heaviest first, the rest in the order given",
            build_order(["a", "b", "c", "d"], {"b": 5, "c": 9, "d": 5}) == ["c", "b", "d", "a"])
+    # The one-body table (`--one-body`): the reader of the symbol table, the rule of a row, the
+    # ratchet of the figure, and the committed table.
+    listing = "\n".join([
+        "0000000000001000 0000000000000040 t <wz::lock::CoreLock<a::A>>::lock",
+        "0000000000001100 0000000000000030 t core::ptr::drop_glue::<a::A>",
+        "0000000000001200 0000000000000020 t core::ptr::drop_glue::<a::B>",
+        "0000000000001300 0000000000000010 T core::ptr::drop_glue::<a::C>",
+        "0000000000001300 0000000000000010 t alias_of_the_same_body",
+        "0000000000002000 0000000000000008 r core::ptr::drop_glue::<a::D>",
+        "0000000000001400 t no_size",
+    ])
+    bodies = code_bodies(listing)
+    expect("a code symbol is one body per address, with its size; read-only data and a symbol "
+           "without a size are none",
+           [body.address for body in bodies] == [0x1000, 0x1100, 0x1200, 0x1300]
+           and [body.size for body in bodies] == [0x40, 0x30, 0x20, 0x10])
+    expect("a name loses its generic arguments and keeps a qualified path and an impl block",
+           generic_stripped("<wz::Foo<u8, b::C<D>> as core::ops::drop::Drop>::drop")
+           == "<wz::Foo as core::ops::drop::Drop>::drop"
+           and generic_stripped("core::ptr::drop_glue::<a::A>") == "core::ptr::drop_glue"
+           and generic_stripped("<x::Y>::f::<fn() -> u8>::{closure#0}") == "<x::Y>::f::{closure#0}"
+           and generic_stripped("core::fmt::num::<impl core::fmt::Display for u8>::fmt")
+           == "core::fmt::num::<impl core::fmt::Display for u8>::fmt"
+           and generic_stripped("a::b::h0123456789abcdef") == "a::b")
+    expect("a generic body linked three times holds the bytes of the two past its largest",
+           duplicate_rows(bodies) == [("core::ptr::drop_glue", 3, 0x30)])
+    green = {"duplicate_instantiation_bytes": 0x30,
+             "bodies": [{"helper": "<wz::lock::CoreLock>::lock", "count": 1, "why": "w"}]}
+    expect("a helper in the one body its row states, at the committed figure, keeps a case green",
+           one_body_findings("t", green, bodies) == ([], []))
+    red = {"duplicate_instantiation_bytes": 0x30,
+           "bodies": [{"helper": "core::ptr::drop_glue", "count": 1, "why": "w"}]}
+    expect("a helper made generic again, three bodies where its row states one, turns it red",
+           len(found := one_body_findings("t", red, bodies)[0]) == 1 and "3 bodies" in found[0])
+    gone = {"duplicate_instantiation_bytes": 0x30,
+            "bodies": [{"helper": "<wz::lock::CoreLock>::unlock", "count": 1, "why": "w"}]}
+    expect("a helper inlined back or not linked, where its row states one body, turns it red",
+           len(found := one_body_findings("t", gone, bodies)[0]) == 1 and "0 bodies" in found[0])
+    expect("the figure may only fall: over it is red, under it passes and names the figure to "
+           "commit, and none committed is red with the reading",
+           len(one_body_findings("t", {"duplicate_instantiation_bytes": 0x2F}, bodies)[0]) == 1
+           and one_body_findings("t", {"duplicate_instantiation_bytes": 0x31}, bodies)
+           == ([], ["t: duplicate instantiation bytes 48, 1 under the committed 49: commit 48"])
+           and "reads 48" in one_body_findings("t", {"duplicate_instantiation_bytes": None},
+                                               bodies)[0][0])
+
+    def refused(text: str) -> bool:
+        try:
+            load_one_body(text)
+        except ValueError:
+            return True
+        return False
+
+    expect("the one-body table refuses another schema, a figure that is no count and a row "
+           "without its count, its reason or a pattern that compiles",
+           refused('{"schema": 2, "cases": {}}')
+           and refused('{"schema": 1, "cases": {"t": {"duplicate_instantiation_bytes": -1}}}')
+           and refused('{"schema": 1, "cases": {"t": {"duplicate_instantiation_bytes": true}}}')
+           and refused('{"schema": 1, "cases": {"t": {"duplicate_instantiation_bytes": 1, '
+                       '"bodies": [{"helper": "a", "why": "w"}]}}}')
+           and refused('{"schema": 1, "cases": {"t": {"duplicate_instantiation_bytes": 1, '
+                       '"bodies": [{"helper": "a", "count": 1}]}}}')
+           and refused('{"schema": 1, "cases": {"t": {"duplicate_instantiation_bytes": 1, '
+                       '"bodies": [{"helper": "(", "count": 1, "why": "w"}]}}}')
+           and not refused('{"schema": 1, "cases": {"t": {"duplicate_instantiation_bytes": null, '
+                           '"bodies": [{"helper": "a", "count": 0, "why": "w"}]}}}'))
+    try:
+        committed_one_body = load_one_body(ONE_BODY.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        committed_one_body = {}
+    expect("the committed one-body table reads, and each of its cases is a size case",
+           bool(committed_one_body) and set(committed_one_body) <= set(by_case))
+    expect("the one-body table reads each case's library where its build leaves it",
+           all(case_lib(c, "x86_64-unknown-linux-gnu")
+               == case_build(c, {}, "x86_64-unknown-linux-gnu", linux_gnu, limits={},
+                             prefixes=here).lib for c in planned_here))
     print(f"  capability-cost selftest: {ok}/{ok + bad} arm(s) pass")
     return 0 if bad == 0 else 1
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) < 2 or argv[1] not in ("--check", "--measure", "--selftest", "--parts") or (
+    if len(argv) < 2 or argv[1] not in ("--check", "--measure", "--selftest", "--parts",
+                                        "--one-body") or (
         argv[1] in ("--selftest", "--parts") and len(argv) != 2
     ):
         print(__doc__, file=sys.stderr)
@@ -4369,6 +4643,8 @@ def main(argv: list[str]) -> int:
     if argv[1] == "--parts":
         print("\n".join(fleet_parts()))
         return 0
+    if argv[1] == "--one-body":
+        return cmd_one_body(argv[2:])
     parser = argparse.ArgumentParser(prog=f"capability_cost_gate.py {argv[1]}", add_help=False)
     parser.add_argument("--shards", type=int)
     parser.add_argument("--shard", type=int)

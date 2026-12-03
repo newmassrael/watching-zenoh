@@ -50,10 +50,11 @@ pub const fn zint_len(v: u64) -> usize {
     }
 }
 
-/// Write the VLE encoding of `v` into `out`, returning the byte count.
+/// Write the VLE encoding of `v` into the first bytes of `out`, returning the byte count.
 ///
-/// `out` must be at least [`VLE_LEN`] long.
-pub fn encode_zint(out: &mut [u8], v: u64) -> usize {
+/// The room is the longest encoding's by its type, so the loop's count, which ends at the ninth
+/// rung, reads no byte past it and no write of it is tested against a length.
+pub fn encode_zint(out: &mut [u8; VLE_LEN], v: u64) -> usize {
     let mut lv = v;
     let mut len = 0usize;
     loop {
@@ -152,13 +153,12 @@ mod tests {
         }
     }
 
-    /// An encoding is written into the first bytes of a buffer longer than it, and the bytes
-    /// after it are left as they were: no tenth byte, even when the ninth has its high bit set.
-    /// Turned red by an encoder whose ninth rung keeps the continuation flag.
+    /// An encoding is written into the first bytes of the room, and the bytes after it are left
+    /// as they were. Turned red by an encoder that writes a rung past the value's last.
     #[test]
     fn an_encoding_writes_no_byte_past_its_length() {
         for v in [0, 0x7f, 0x80, (1 << 56) - 1, 1 << 56, 1 << 63, u64::MAX] {
-            let mut buf = [0xAAu8; VLE_LEN + 1];
+            let mut buf = [0xAAu8; VLE_LEN];
             let n = encode_zint(&mut buf, v);
             assert_eq!(n, zint_len(v), "length of {v:#x}");
             assert!(

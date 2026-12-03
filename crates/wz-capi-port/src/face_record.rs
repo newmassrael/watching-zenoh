@@ -27,7 +27,7 @@ use wz_session_core::face::{
     FaceEventKind, FaceEventSink, FaceLinkRow, FaceRowSink, FaceSnapshot, LinkTexts, NumberedRow,
 };
 
-use crate::os::Mutex;
+use wz_platform::os::Mutex;
 
 /// What an engine whose faces a [`FaceRecord`] keeps answers it: a watch of its faces' snapshots
 /// and the faces that stand.

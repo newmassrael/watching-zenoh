@@ -31,7 +31,7 @@ use rcgen::ExtendedKeyUsagePurpose;
 
 use common::{Authority, End};
 use wz_capi_coop::tls::{HostTls, HOST_ARENA};
-use wz_capi_port::tls_material::CapiTlsConfig;
+use wz_platform::tls_material::CapiTlsConfig;
 use wz_runtime_coop::stream_link::{StreamDial, StreamListen, StreamSocket};
 use wz_runtime_posix::stream::PosixTcpDial;
 use wz_runtime_posix::PosixClock;

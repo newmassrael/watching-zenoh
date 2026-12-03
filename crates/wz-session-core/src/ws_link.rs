@@ -210,11 +210,15 @@ struct SliceText<'a> {
 
 impl fmt::Write for SliceText<'_> {
     fn write_str(&mut self, s: &str) -> fmt::Result {
-        let end = self.len.saturating_add(s.len());
-        match self.out.get_mut(self.len..end) {
+        // The room is cut to the text's own length, so the copy holds no panic of a mismatch.
+        match self
+            .out
+            .get_mut(self.len..)
+            .and_then(|rest| rest.get_mut(..s.len()))
+        {
             Some(room) => {
                 room.copy_from_slice(s.as_bytes());
-                self.len = end;
+                self.len = self.len.saturating_add(s.len());
                 Ok(())
             }
             None => {
