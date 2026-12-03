@@ -1324,6 +1324,7 @@ pinning-lock = [
     "get-options",
     "transmit-hold",
     "open-declared",
+    "declaration-refusal-excludes",
     "link-peer",
     "link-facts",
     "placed-channels",
