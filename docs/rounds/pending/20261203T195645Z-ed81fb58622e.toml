@@ -1,0 +1,19 @@
+impact = ["watching-zenoh/what-it-does", "watching-zenoh/local-ci-gates"]
+decision = '''
+- The option field gate reads the R0 shapes: trait impls and generic doors.
+- A door refuses an options struct whose reserved byte is set.
+'''
+changes = '''
+- pico_option_field_reader_gate: trait methods, generic readers, read_in copies.
+- Six selftest controls keep a wrong credit red.
+- Channel, e2e sender and receiver, replay serve doors refuse a reserved byte set.
+- zext-conventions S1 states the refusal.
+'''
+verification = '''
+- pico_option_field_reader_gate --check OK, 11 listed; --selftest OK.
+- capi-pico lib 837 pass with the six door features; clippy all targets clean.
+- Every pre-push gate and python_floor_lint: PASS.
+'''
+carry = '''
+- None from this item.
+'''
