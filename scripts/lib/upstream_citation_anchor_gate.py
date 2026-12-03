@@ -947,7 +947,8 @@ ROOTLESS_TOTAL_BUDGET = 461
 #: 309 -> 308: the write-filter citations of the peer tables written as anchors.
 #: 308 -> 307: integration wave int-1202 left one pico line citation fewer.
 #: 307 -> 306: lane U6c (query rows own their Final) left one fewer.
-PICO_LINE_BUDGET = 306
+#: 306 -> 304: two went with the query views lane S11 (value records) replaced.
+PICO_LINE_BUDGET = 304
 #: 126 -> 125: a bare pico path went with the door bodies the merged lanes deleted.
 PICO_BARE_BUDGET = 125
 #: The basename axis, held both ways. MEASURED with the same grep: 2079
@@ -975,7 +976,8 @@ PICO_BARE_BUDGET = 125
 #: and needle on its bincode test dependency.
 #: 1161 -> 1160: integration wave int-1202 left one basename line citation fewer.
 #: 1160 -> 1159: S7 rows 9 and 158 no longer cite the deleted registry/owed.rs.
-BASENAME_LINE_BUDGET = 1159
+#: 1159 -> 1157: two went with the code lane S11 (value records) replaced.
+BASENAME_LINE_BUDGET = 1157
 
 #: A LIVE invocation of the RESOLUTION arm. R2242 split this gate in two and,
 #: in doing so, made `--resolve` a flag someone can simply stop passing: delete

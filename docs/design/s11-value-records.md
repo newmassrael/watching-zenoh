@@ -174,23 +174,21 @@ The largest copies: `Sample::new` in 12 bodies (571 B), `Sample::as_slice` in 18
 
 ### 2.2 zenoh-pico: one struct each, one answer
 
-- A sample is one struct, `vendor/zenoh-pico/include/zenoh-pico/net/sample.h` @ `typedef struct
-  _z_sample_t {`: the key, the payload, the timestamp, the encoding, the kind, the QoS, the attachment,
-  the reliability, the source info. The delivery fills it once and hands its address to each
-  callback, `vendor/zenoh-pico/src/session/subscription.c` @ `_z_sample_steal_data(&sample,
-  &sub_infos.ke, payload, timestamp, encoding, sample_kind, qos, attachment,` and @
-  `sub_info->_callback(&sample, sub_info->_arg);`.
+- A sample is one struct, `vendor/zenoh-pico/include/zenoh-pico/net/sample.h` @
+  `typedef struct _z_sample_t {`: the key, the payload, the timestamp, the encoding, the kind, the
+  QoS, the attachment, the reliability, the source info. The delivery fills it once and hands its
+  address to each callback, `vendor/zenoh-pico/src/session/subscription.c` @
+  `_z_sample_steal_data(&sample,` and @ `sub_info->_callback(&sample, sub_info->_arg);`.
 - A callback is a function pointer over that struct and a context,
-  `vendor/zenoh-pico/include/zenoh-pico/session/session.h` @ `typedef void
-  (*_z_closure_sample_callback_t)(_z_sample_t *sample, void *arg);`, and the same for a reply
-  (@ `typedef void (*_z_closure_reply_callback_t)(_z_reply_t *reply, void *arg);`) and a query
+  `vendor/zenoh-pico/include/zenoh-pico/session/session.h` @
+  `typedef void (*_z_closure_sample_callback_t)(_z_sample_t *sample, void *arg);`, and the same
+  for a reply (@ `typedef void (*_z_closure_reply_callback_t)(_z_reply_t *reply, void *arg);`) and a query
   (@ `typedef void (*_z_closure_query_callback_t)(_z_query_rc_t *query, void *arg);`).
 - A reply is the sample or an error value with the replier's id,
   `vendor/zenoh-pico/include/zenoh-pico/net/reply.h` @ `typedef struct _z_reply_data_t {`; a query is
   `vendor/zenoh-pico/include/zenoh-pico/net/query.h` @ `typedef struct _z_query_t {`.
 - An answer is one function over the reply's fields, `vendor/zenoh-pico/src/net/primitives.c` @
-  `z_result_t _z_send_reply(const _z_query_t *query, const _z_session_rc_t *zsrc, const
-  _z_declared_keyexpr_t *keyexpr,`, and one for an error, `_z_send_reply_err`.
+  `z_result_t _z_send_reply(const _z_query_t *query,`, and one for an error, `_z_send_reply_err`.
 
 Bytes, from the explain report of the same build (function bytes, by line table, every area):
 
