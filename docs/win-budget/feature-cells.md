@@ -465,6 +465,15 @@ alone.
   4,800. 4,000 on Windows x64 (1.14 of Linux on `int-dll-1202`) is about 3,500 on Linux, read
   again after this step.
 - **Confirmation.** Linux: one body of the reading in the door's delta; the row.
+- **Read after.** The opening taken: 5,776 to 5,384 on `6f0d6bcb47` (`.rodata` 1,664 to 1,240,
+  the door's text about as before). The one reading measured and not taken: out of line (725) it
+  left the door cheaper to inline into, and the JSON writer folded into the door while
+  `push_json_string` came out of line (887): 8,121 with it, so the reading stays inlined. The
+  ways of writing the opening differ by up to 290 bytes by how the allocator's growth is linked
+  (`String::from` 5,640, `String::new` 5,672, `concat` 5,384); `concat` is kept. What remains:
+  the door 2,960 with its steps inlined, the open's reading +158 net, the facility words 589,
+  `listened_endpoint` 237, the reasons and the vocabulary in `.rodata` 1,240. 4,000 on x64 asks
+  for about 1,900 more on Linux, which no body holds; read again with the Windows row.
 
 ### 3.7 switch-doors (Linux 8,464; budget 9,086 / 11,357)
 
@@ -671,6 +680,6 @@ the bytes that changed remain. A body new to the door is placed by its line tabl
 | shared-key-ids | 25,040 | 18,000 (A); 17,520 (A, B) | `a1febb2838`; `169bf353cd` |
 | time-base | 15,776 | 7,072 (TB1); 6,662 (on `0fce5e4029`); 5,318 (one wake loop, pool list); 5,126 (one read); 4,838 (one take) | `13ab09437c`; `7d5b11dd69`; `b043765b6f`; `66f0d09d2f` |
 | remote-declaration-watch | 10,784 | | |
-| device-requires | 9,960 | 9,696 (on `f6b3534813`); 6,312 (one reader); 5,776 (merged with `a10a47c394`) | `43c1d82592`; `6677d2b8e9` |
+| device-requires | 9,960 | 9,696 (on `f6b3534813`); 6,312 (one reader); 5,776 (merged with `a10a47c394`); 5,384 (one opening) | `43c1d82592`; `6677d2b8e9`; `6f0d6bcb47` |
 | switch-doors | 8,464 | 8,888 (on `6677d2b8e9`); 8,136 (one admission); 8,088 (one door body) | `43f4235d03`; `a51c63469a` |
 | e2e-supervision | 6,208 | | |
