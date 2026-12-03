@@ -691,7 +691,8 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
     // baseline).
     //
     // A build without `handshake-regions` reads no bound off either Open: the chain answers none,
-    // so an OpenSyn has nothing to refuse and an OpenAck takes none.
+    // so an OpenSyn has nothing to refuse and an OpenAck takes none. A session whose link does not
+    // read the regions (`reads_handshake_regions`) passes the entry over as such a build does.
     #[cfg(all(
         feature = "codec-open-body",
         feature = "session-unicast-accept",
@@ -1038,8 +1039,9 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
     // decision reads (the peer's zid, role and region name) is the
     // admitted one, and before the event, because upstream fails the
     // handshake on an error here instead of sending its Open. A build
-    // without `handshake-regions` decides none and so announces none, as
-    // zenoh-pico's Open carries none.
+    // without `handshake-regions`, or a session whose link does not read
+    // the regions, decides none and so announces none, as zenoh-pico's
+    // Open carries none.
     #[cfg(all(
         feature = "codec-init-body",
         feature = "codec-open-body",
@@ -1071,14 +1073,22 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
     // `close::reason::MAX_LINKS => tracing::debug!`).
     // The FSM takes the Close, and the open reports what it reports for a link its own
     // node refused, [`DriverLoopOutcome::LinkRefused`], so that a connect whose link
-    // the other end refused is told apart from one that failed. A build without `link-admission`
-    // takes it as any Close, as zenoh-pico's open takes one.
-    #[cfg(all(feature = "link-admission", feature = "codec-close"))]
+    // the other end refused is told apart from one that failed. Only a link its node admits
+    // (`SessionLinkActions::admits_link`) reads it so: a link of a session whose node does not
+    // admit its links (a client's, or the cooperative engine's `link-admission` policy off, its
+    // default) and every link of a build without `link-admission` takes it as any Close, as
+    // upstream's open does.
+    #[cfg(all(
+        feature = "link-admission",
+        target_has_atomic = "ptr",
+        feature = "codec-close"
+    ))]
     if matches!(
         facts,
         crate::inbound::ControlFacts::Close { reason, .. }
             if *reason == crate::close_reason::CloseReason::MaxLinks as u8
     ) && !actions.is_established()
+        && actions.admits_link()
     {
         *to_engine = Some(event);
         return DriverLoopOutcome::LinkRefused;

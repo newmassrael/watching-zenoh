@@ -142,6 +142,23 @@ struct ReadOptions {
     refused: ZResult,
 }
 
+#[cfg(feature = "get-options")]
+impl ReadOptions {
+    /// What `options` ask, a fallback or a reserved byte set refused.
+    fn of(options: &zext_get_options_t) -> Self {
+        let refused = if options.fallback != 0 || options.reserved != [0; 7] {
+            crate::result::ZEXT_ERR_UNSUPPORTED
+        } else {
+            Z_OK
+        };
+        Self {
+            ended: options.ended,
+            destination: options.destination,
+            refused,
+        }
+    }
+}
+
 /// The options at `ext`, or the size rule's code the door refuses options it cannot read with;
 /// none for NULL. Options read that set a fallback, which no engine of this build asks, or a
 /// reserved byte, are refused with `ended` still told ([`ReadOptions::refused`]).
@@ -155,16 +172,7 @@ unsafe fn read_options(ext: *const zext_get_options_t) -> Result<Option<ReadOpti
     }
     // SAFETY: the caller's.
     let options = unsafe { crate::sized_in::read_in(ext) }?;
-    let refused = if options.fallback != 0 || options.reserved != [0; 7] {
-        crate::result::ZEXT_ERR_UNSUPPORTED
-    } else {
-        Z_OK
-    };
-    Ok(Some(ReadOptions {
-        ended: options.ended,
-        destination: options.destination,
-        refused,
-    }))
+    Ok(Some(ReadOptions::of(&options)))
 }
 
 /// The end a door's call settles its get with when it answered `code`: refused for an error,

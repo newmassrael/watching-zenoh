@@ -418,6 +418,9 @@ impl Table {
 /// the links are read by a task or a listener.
 struct Shared {
     table: Mutex<Table>,
+    /// The longest key a watch is taken on, the session's `MAX_KEYEXPR_BYTES` as its limits hold
+    /// it: a key no row of the session holds is refused before the table is locked.
+    longest_key: Quota,
     #[cfg(wz_round)]
     round: PlacedRef<Round>,
 }
@@ -832,7 +835,7 @@ impl DeclWatches {
         round: &PlacedRef<Round>,
     ) -> Result<Self, LendRefused> {
         let watches = rows_under::<{ caps::MAX_DECL_WATCHES }>(limits.max_decl_watches())?;
-        Ok(Self::holding(watches, round))
+        Ok(Self::holding(watches, limits.max_keyexpr_bytes(), round))
     }
 
     /// No watch, and room for as many watches as the session's `MAX_DECL_WATCHES` admits under the
@@ -840,14 +843,18 @@ impl DeclWatches {
     #[cfg(not(wz_round))]
     pub(super) fn under(limits: &SessionLimits) -> Result<Self, LendRefused> {
         let watches = rows_under::<{ caps::MAX_DECL_WATCHES }>(limits.max_decl_watches())?;
-        Ok(Self::holding(watches))
+        Ok(Self::holding(watches, limits.max_keyexpr_bytes()))
     }
 
-    /// No watch, and room for `watches` of them, at most the build's, their events held in `round`
-    /// where the links are read by a task or a listener. The table's lock is made where it stays
-    /// (`os::mutex_in`): a kernel's lock may point at itself, so it is never made in a frame and
-    /// moved.
-    fn holding(watches: usize, #[cfg(wz_round)] round: &PlacedRef<Round>) -> Self {
+    /// No watch, and room for `watches` of them, at most the build's, on keys of `longest_key` bytes
+    /// at most, their events held in `round` where the links are read by a task or a listener. The
+    /// table's lock is made where it stays (`os::mutex_in`): a kernel's lock may point at itself,
+    /// so it is never made in a frame and moved.
+    fn holding(
+        watches: usize,
+        longest_key: Quota,
+        #[cfg(wz_round)] round: &PlacedRef<Round>,
+    ) -> Self {
         let shared = Arc::<Shared>::new_uninit();
         let at = Arc::as_ptr(&shared).cast_mut().cast::<Shared>();
         // SAFETY: the count was just made and is the only one, so nothing else reaches the place,
@@ -857,6 +864,7 @@ impl DeclWatches {
             os::mutex_in(NonNull::new_unchecked(addr_of_mut!((*at).table)), |table| {
                 table.write(Table::holding(watches))
             });
+            addr_of_mut!((*at).longest_key).write(longest_key);
             #[cfg(wz_round)]
             addr_of_mut!((*at).round).write(*round);
             shared.assume_init()
@@ -898,7 +906,7 @@ impl DeclWatches {
         }
         if key
             .keyexpr
-            .is_some_and(|keyexpr| keyexpr.len() > caps::MAX_KEYEXPR_BYTES)
+            .is_some_and(|keyexpr| !self.shared.longest_key.admits(keyexpr.len()))
         {
             return Err((Declined::KeyTooLong, sink));
         }
@@ -1462,23 +1470,31 @@ mod tests {
         format!("{event:?}")
     }
 
+    /// The longest key a session of the build's own limits holds.
+    fn longest() -> Quota {
+        SessionLimits::defaults().max_keyexpr_bytes()
+    }
+
     /// As many watches as the build holds, their events held in a round of `events` records.
     #[cfg(wz_round)]
     fn over(events: usize) -> (DeclWatches, PlacedRef<Round>) {
         let round = crate::round::leaked(events);
-        (DeclWatches::holding(caps::MAX_DECL_WATCHES, &round), round)
+        (
+            DeclWatches::holding(caps::MAX_DECL_WATCHES, longest(), &round),
+            round,
+        )
     }
 
     /// No watch, and room for `rows` of them, at most the build's.
     #[cfg(wz_round)]
     fn watches_of(rows: usize) -> DeclWatches {
-        DeclWatches::holding(rows, &crate::round::leaked(2))
+        DeclWatches::holding(rows, longest(), &crate::round::leaked(2))
     }
 
     /// No watch, and room for `rows` of them, at most the build's.
     #[cfg(not(wz_round))]
     fn watches_of(rows: usize) -> DeclWatches {
-        DeclWatches::holding(rows)
+        DeclWatches::holding(rows, longest())
     }
 
     /// The watches the session's `limits` admit.
@@ -2034,7 +2050,7 @@ mod tests {
     #[test]
     fn a_row_is_not_taken_while_a_call_of_its_last_watch_is_owed() {
         let round = crate::round::leaked(2);
-        let watches = DeclWatches::holding(1, &round);
+        let watches = DeclWatches::holding(1, longest(), &round);
         let mut app = SlotObserver::new();
         let (first, _first_log) = recording();
         let id = added(&watches, &mut app, DeclPlane::Subscribers, first);
@@ -2214,6 +2230,44 @@ mod tests {
             lock(&built.shared.table).most,
             within(defaults.max_decl_watches(), caps::MAX_DECL_WATCHES)
         );
+    }
+
+    /// The session's `MAX_KEYEXPR_BYTES`, lowered under the build's, refuses a watch on a key one
+    /// byte past it, before anything is installed, and takes one of its length. Turned red by a
+    /// watch that holds a key to the build's bound and not to the session's.
+    #[test]
+    fn the_sessions_key_limit_refuses_a_longer_key_under_the_builds() {
+        let mut limits = SessionLimits::defaults();
+        limits
+            .select_max_keyexpr_bytes(Quota::at_most(8))
+            .expect("eight bytes are within every build's domain");
+        let watches = under(&limits).expect("limits under the build's");
+        let mut app = SlotObserver::new();
+        let (sink, _) = recording();
+        let past = "k".repeat(9);
+        let Err((refused, sink)) = watches.add(
+            &mut app,
+            DeclPlane::Subscribers,
+            DeclWatchKey {
+                keyexpr: Some(&past),
+            },
+            &keys(),
+            sink,
+        ) else {
+            panic!("a key past the session's bytes was taken");
+        };
+        assert_eq!(refused, Declined::KeyTooLong);
+        assert!(!watches.owes(), "nothing installed");
+        let at = "k".repeat(8);
+        assert!(watches
+            .add(
+                &mut app,
+                DeclPlane::Subscribers,
+                DeclWatchKey { keyexpr: Some(&at) },
+                &keys(),
+                sink
+            )
+            .is_ok());
     }
 
     /// An event a link's frame told is copied for the delivery after the record, which hands it to

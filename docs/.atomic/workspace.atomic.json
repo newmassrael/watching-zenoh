@@ -12193,6 +12193,83 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 4876": {
+      "decision_summary": "Behaviour capabilities become session policies: a build carries a capability's code (the session core's `carries-<capability>`), and the session turns it on or off by its policy, so one release library serves both upstream presets without a rebuild. The pico ABI runs each such policy off by default, as zenoh-pico behaves; zenoh, zenoh-c and the MCU builds keep their behaviour. The declaration in `deploy/wz-config.toml` is the one source: the generator emits each carried policy's domain and its stated domain, and the session core reads them only from `policy_generated.rs`.\n\nTwenty-four capabilities move: own-subscriber and own-queryable delivery, multicast declarations, the advanced sources' periodic jobs and grammars, the scout group socket and datagram verdicts, the Hello chain read-past, the transmit probe, fragment credit, held-conduit wait and stream owing, the dial's in-flight hold and address reader, the Interest future and answer, query replies held for their Final, the group's send hold, link admission, the handshake's regions and the extension body rules.\n\nA step of the cooperative engine that moves its links reads the clock once and measures what it does by that reading, as its contract says; two round-form tests read the behaviour the merges made.",
+      "changes_bullets": [
+        "wz-session-core: carried behaviour policies, their domains generated.",
+        "wz-capi-coop, wz-runtime-coop, wz-session-mcu: gates read the policy.",
+        "wz-capi-pico: each carried policy off by default, as zenoh-pico.",
+        "wz-capi-coop: a step that moves the links reads the clock once.",
+        "wz-runtime-coop: link tests read the sockets as they lie now.",
+        "scripts/lib/wz_config.py: stated domain per carried policy.",
+        "nondefault-tests-gate: one leg holds every carried policy.",
+        "Generated config, Kconfig, schema and statement vectors.",
+        "Merge of origin/main at 62f0c70d7a."
+      ],
+      "verification_bullets": [
+        "wz_config --check current; selftest 605/605.",
+        "nondefault legs, citation, ABI, drop-in, pinned lint: PASS.",
+        "ledger, census, prose-name, layer, capi library build: PASS.",
+        "changed gate selftests: 0 failed.",
+        "session-core lib 2143 passed; capi-pico lib 726; capi-coop 427.",
+        "runtime-coop lib 444 with unicast accept; clippy of each crate.",
+        "capi-coop round form: the clock test passes; one get test red."
+      ],
+      "impact_refs": [
+        "watching-zenoh/what-it-does",
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "capi-coop: a refused get leg excludes its link only in the plan form; one rule for every form is lane coop-cap-1203.",
+        "Behaviour policies left: MaxLinks under link admission, ext-body-rules, outbound-key-canon, the tokio remainder, the MCU 0 B check and the release doors ratchet.",
+        "zext final form (R0): lanes W3-a, W3-b and W3-c integrate on zext-w3-1203, then revision 11 and one ABI re-baseline.",
+        "Release proof on the landed SHA on pc3-win: 4 packages, 1800 s stability, 152 mock cells, value switch sizes."
+      ]
+    },
+    "Round 4877": {
+      "decision_summary": "How the cooperative engine takes its locks must not change what a program sees, so every form of it follows one rule for a get leg a link refuses: the link is excluded at the write (declaration-refusal-excludes), in the path that sends under the lock exactly as in the plan path. The face is then not up, a key declared after it has no link to go to and is held for the next link, while a link that is up and refuses the key itself still fails a client's hold whole. A test runs the scenario in whichever form the build is, so the forms cannot drift apart again.\n\nA peer's Close for MaxLinks before establishment reads as a refused link only on a link the session admits (a node admission lease); elsewhere it is a Close like any other, as upstream's open returns it as an error.",
+      "changes_bullets": [
+        "wz-capi-coop: a get leg refused as it is sent excludes its link.",
+        "wz-capi-coop: host tests stage their answers through AnswerParts.",
+        "wz-session-core: MaxLinks Close is refused only on admitted links.",
+        "wz-session-core: the build's refusal reader compiled where read.",
+        "nondefault-tests-gate: a leg with link-admission on."
+      ],
+      "verification_bullets": [
+        "capi-coop round form lib 688 passed; plan form 617; default 424.",
+        "capi-coop clippy of the three forms; get_target with get-to-peer.",
+        "session-core MaxLinks test with and without link-admission.",
+        "capi-core MaxLinks dial test; capi-coop lib 427.",
+        "Pre-push gates: wz_config, legs, citation, ABI, ledger: PASS."
+      ],
+      "impact_refs": [
+        "watching-zenoh/what-it-does",
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "capi-coop: a build without declaration-refusal-excludes keeps a refused get's link; the get test's client case is not run there.",
+        "Behaviour policies left: outbound-key-canon, ext-body-rules, the tokio remainder, the MCU 0 B check and the release doors ratchet.",
+        "zext final form (R0) integrates on zext-w3-1203, then revision 11 and one ABI re-baseline."
+      ]
+    },
+    "Round 4878": {
+      "decision_summary": "Repay the reds main carried after the C library integration and the behaviour-policy lane. The policy carries are features of the model and of the gate diagnostic's no-public-path table, since their only reader is the generated policy's cfg! test; the ended-session and get-target tests open sessions that deliver locally, because own-queryable delivery became a policy; reply_keyed callers answer through send(AnswerParts::keyed). The pico get options are read in one place, the released-port test holds its refusing port below the ephemeral range, and the silent skips of the link-admission and interest-answer tests are armed.",
+      "changes_bullets": [
+        "policy carries: model rows, no-public-path rows, coop features pass them",
+        "tests: local delivery opened where gets are answered; send(AnswerParts)",
+        "pico get options read once; released port held; Option skips armed"
+      ],
+      "verification_bullets": [
+        "The whole static gate list (205 gates) passed with no finding on the lane tip fc87e48e9f, and the cross-lane cargo check over fourteen feature forms returned 0. After merging main, wz-capi-coop tests in two feature forms, wz-capi-core and wz-session-core with session-unicast checked clean."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session"
+      ],
+      "carry_forward_bullets": [
+        "Read the hosted jobs of this landing; the pico tls-mbedtls check stalled twice after wz-session-mcu with no CPU, which is unexplained and is a lane of its own."
+      ]
     }
   },
   "inventory_entries": {

@@ -5946,12 +5946,32 @@ mod tests {
         fn release(&self, _token: u64) {}
     }
 
-    /// The same answer for a link the OTHER end refused: the node it dialled holds, or prefers,
-    /// another link to it and closes this one with `MAX_LINKS` where the OpenAck should come
-    /// (the accepting side of the same two links that cross).
+    /// An admission that admits every link, as a node's does that holds no other link to the node
+    /// on the other end.
     #[cfg(feature = "peer")]
-    #[test]
-    fn a_link_the_peer_refuses_with_max_links_is_not_a_connect_that_failed() {
+    struct AdmitsEveryLink;
+
+    #[cfg(feature = "peer")]
+    impl wz_session_core::link_admission::LinkAdmission for AdmitsEveryLink {
+        fn open(&self, _dialled: bool) -> u64 {
+            1
+        }
+        fn reserve(&self, _token: u64, _remote_zid: &[u8]) -> bool {
+            true
+        }
+        fn confirm(&self, _token: u64) -> bool {
+            true
+        }
+        fn release(&self, _token: u64) {}
+    }
+
+    /// A dial whose far end answers the InitAck and then closes the link with `MAX_LINKS` where
+    /// the OpenAck should come, opened as the first walk of a node's connect endpoints opens it
+    /// with `admission` installed on its link: whether it is held by another link (`Ok(false)`).
+    #[cfg(feature = "peer")]
+    fn a_dial_the_peer_refuses_with_max_links(
+        admission: Option<Arc<dyn wz_session_core::link_admission::LinkAdmission>>,
+    ) -> Result<bool, OpenError> {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         use wz_session_wire_fixtures::craft_initack_wire_with_caps;
 
@@ -5960,7 +5980,7 @@ mod tests {
             .enable_all()
             .build()
             .expect("a runtime");
-        let held = rt.block_on(async {
+        rt.block_on(async {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
                 .await
                 .expect("bind");
@@ -6027,7 +6047,7 @@ mod tests {
                 auth: None,
                 #[cfg(feature = "routing-namespace")]
                 namespace: None,
-                admission: None,
+                admission,
             };
             let held = dialer
                 .open_or_held(&endpoint)
@@ -6035,11 +6055,25 @@ mod tests {
                 .map(|opened| opened.is_some());
             let _ = tokio::time::timeout(std::time::Duration::from_secs(5), far_end).await;
             held
-        });
+        })
+    }
+
+    /// The same answer for a link the OTHER end refused: the node it dialled holds, or prefers,
+    /// another link to it and closes this one with `MAX_LINKS` where the OpenAck should come
+    /// (the accepting side of the same two links that cross). Only a link its node admits reads
+    /// it so: one with no admission, a client's, takes the Close as any, a connect that failed,
+    /// as upstream's open does. Turned red by the refusal read without the node's admission.
+    #[cfg(feature = "peer")]
+    #[test]
+    fn a_link_the_peer_refuses_with_max_links_is_not_a_connect_that_failed() {
         assert_eq!(
-            held,
+            a_dial_the_peer_refuses_with_max_links(Some(Arc::new(AdmitsEveryLink))),
             Ok(false),
             "a link the peer closed with MAX_LINKS is held by another, not failed"
+        );
+        assert!(
+            a_dial_the_peer_refuses_with_max_links(None).is_err(),
+            "a link no admission holds takes the peer's MAX_LINKS as a connect that failed"
         );
     }
 
