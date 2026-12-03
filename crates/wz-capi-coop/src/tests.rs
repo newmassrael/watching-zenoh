@@ -5069,6 +5069,8 @@ mod closure_drops;
 mod congestion;
 mod decl_watch;
 mod dial_in_flight;
+// What the program lets go of on a session a step ended, before its close.
+mod ended_session;
 // How a session holds the endpoints it dials: each a peer of its own is a build that listens.
 #[cfg(feature = "listen")]
 mod dial_set;
