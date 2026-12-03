@@ -2243,7 +2243,6 @@ impl Sim {
     /// (`LinkDropCause::WriterGone`) and reaches nothing, as a host's socket whose sends fail for
     /// good: a session learns of it only from the drop of its first write after, which closes its
     /// link's gate to the sends that follow.
-    #[cfg(feature = "query")]
     pub(super) fn lose_writes_to(&self, peer: SocketAddr) {
         self.net.state().writes_lost.insert(peer);
     }

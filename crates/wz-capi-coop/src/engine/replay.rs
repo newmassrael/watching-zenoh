@@ -583,6 +583,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         false
     }
 
+    /// How many declarations the replay of each face [`fan_out`] walks (its link up and holding a
+    /// wire) counts in its sequence, and how many the session holds (`CoopEngine::replay_totals`).
+    #[cfg(all(test, feature = "std"))]
+    pub(super) fn replay_totals(&mut self) -> (std::vec::Vec<usize>, usize) {
+        let held = self.engine.sequence_len(&self.session);
+        let totals = self
+            .engine
+            .transport
+            .links
+            .places_mut(&mut self.session.faces)
+            .placed_mut()
+            .filter(|(_, held)| {
+                held.row.life.phase() == LinkPhase::Up && held.face.link.wire().is_some()
+            })
+            .map(|(_, held)| held.face.replay.cursor.total())
+            .collect();
+        (totals, held)
+    }
+
     /// [`Self::announce`] of a declaration its caller takes back when it fails whole: whether it
     /// failed under the lock. Where the session is a client ([`fails_whole`]) and the faces are
     /// told by a plan, a refusal its write finds after the lock fails it too, which the write

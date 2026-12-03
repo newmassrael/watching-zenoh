@@ -1358,13 +1358,16 @@ fn refused_by_the_link(seed: u64, whatami: WhatAmI) {
 /// peer's, as an entity's does
 /// ([`a_declaration_a_link_refuses_fails_a_clients_session_and_stands_in_a_peers`]). The link's
 /// writer is lost (`Sim::lose_writes_to`): the first key's write is dropped, which closes the
-/// session's gate, and the second key's declaration is refused at it, at the write of the plan it
-/// was decided into where the build writes plans, after the session's lock. In the client's
-/// session the hold is refused (`Refusal::ExceedsCapacity`) and the key's block goes back; in the
-/// peer's the key is held. The CONTROL is the first key, held in both. Turned red by a refusal at
-/// a plan's write the hold is not told of (`CoopEngine::planned_whole`, `Legs::fails_whole_at_write`),
-/// by a client's refused key kept, or by a peer's key failed for one link's refusal.
-#[cfg(feature = "query")]
+/// session's gate, and the second key's declaration is refused at it: as it is sent, under the
+/// session's lock, where the build writes no plans, or at the write of the plan it was decided
+/// into, after the lock. In the client's session the hold is refused
+/// (`Refusal::ExceedsCapacity`) and the key's block goes back; in the peer's the key is held.
+/// Either way each replay counts as many declarations as the session holds, so a row taken back
+/// moved every replay it was counted in; the session is paced, so a refusal keeps its replay. The CONTROL is the first key, held in both. Turned red by
+/// a refusal at a plan's write the hold is not told of (`CoopEngine::planned_whole`,
+/// `Legs::fails_whole_at_write`), by a client's refused key kept, by a peer's key failed for one
+/// link's refusal, or by a key taken back with its place left in a replay's count
+/// (`Core::take_back_keyexpr`).
 #[test]
 fn a_key_a_link_refuses_fails_a_clients_hold_and_stands_in_a_peers() {
     each_seed(|seed| {
@@ -1376,19 +1379,40 @@ fn a_key_a_link_refuses_fails_a_clients_hold_and_stands_in_a_peers() {
 
 /// [`a_key_a_link_refuses_fails_a_clients_hold_and_stands_in_a_peers`] for a session that is
 /// `whatami`.
-#[cfg(feature = "query")]
 fn key_refused_by_the_link(seed: u64, whatami: WhatAmI) {
     use super::sim::STAND_IN_AT;
+    use wz_session_core::replay_pacing::ReplayPacing;
     let sim = Sim::new(seed);
     let _router = sim.stand_in(CatchAll::None);
     let engine = sim.open(CoopConfig {
         whatami,
         ..sim.config()
     });
+    // Paced, with a refused turn tried again and never given up, so a refusal keeps the replay
+    // rather than giving it up with the link, which would leave nothing counted to compare.
+    let paced = ReplayPacing::REACHABLE;
+    if paced {
+        engine
+            .set_replay_pacing(
+                ReplayPacing::new(1, 50).and_then(|pace| pace.with_refusal(10, 0).ok()),
+            )
+            .expect("CONTROL: a build that reaches a pace takes one");
+    }
     sim.lose_writes_to(STAND_IN_AT);
     let _first = engine
         .acquire_keyexpr("demo/kr/a")
         .unwrap_or_else(|why| panic!("{whatami:?}: CONTROL: the first key is held: {why:?}"));
+    let counts_held = |when: &str| {
+        if !paced {
+            return;
+        }
+        let (totals, held) = engine.replay_totals();
+        assert!(
+            totals.iter().all(|&total| total == held),
+            "{whatami:?}: {when}: each replay counts what the session holds ({totals:?} of {held})"
+        );
+    };
+    counts_held("CONTROL: the first key");
     let used = engine.key_counts().used;
     let refused = engine.acquire_keyexpr("demo/kr/b");
     if whatami == WhatAmI::Client {
@@ -1402,13 +1426,14 @@ fn key_refused_by_the_link(seed: u64, whatami: WhatAmI) {
             used,
             "the refused key keeps no block"
         );
-        return;
+    } else {
+        assert!(refused.is_ok(), "{whatami:?}: the key stands");
+        assert!(
+            engine.key_counts().used > used,
+            "{whatami:?}: the key keeps its block"
+        );
     }
-    assert!(refused.is_ok(), "{whatami:?}: the key stands");
-    assert!(
-        engine.key_counts().used > used,
-        "{whatami:?}: the key keeps its block"
-    );
+    counts_held("after the second key");
 }
 
 /// [`a_key_expression_no_link_could_carry_is_not_declared`] for a session that is `whatami`.

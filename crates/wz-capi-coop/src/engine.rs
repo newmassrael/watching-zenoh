@@ -9186,6 +9186,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         self.retract_keyexpr(place, retracted, legs);
     }
 
+    /// Take back the key expression declaration `row` names, which failed whole as it was announced
+    /// (`Core::announce_whole`): its place is read while it stands, its row goes, and every face's
+    /// replay is moved past the place it counted it at. No destination is told: none took it, and
+    /// no group was told it.
+    fn take_back_keyexpr(&mut self, row: KeyexprHandle, legs: &mut Legs<'_, C, L>) {
+        let place = self.place_of(DeclaredRow::of(row));
+        tables_mut(&mut self.session.app).undeclare_keyexpr(row);
+        self.retract(place, None, RowLinks::ANY, legs);
+    }
+
     /// Tell the links whose peers were told of it, and each group the session joined, that the
     /// declaration `mapping_id`, which lay at `place` in the replay's order, is retracted, once the
     /// tables let it go: what its last holder's going sends, after the rows went, so a send never
@@ -12117,6 +12127,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         {
             0
         }
+    }
+
+    /// How many declarations the replay of each face a change is walked to counts in its sequence,
+    /// and how many the session holds: equal while every row's coming and going moved each replay.
+    #[cfg(all(test, feature = "std"))]
+    pub(crate) fn replay_totals(&self) -> (std::vec::Vec<usize>, usize) {
+        self.core.lock().0.replay_totals()
     }
 
     /// What the session's key arena holds now, closed or not.
@@ -18163,8 +18180,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
                     .keyexprs()
                     .get(declared.handle)
                     .is_some_and(|row| outbound_key_gate(row.key()).is_err());
-                if refused || core.announce_whole(DeclaredRow::of(declared.handle), None, legs) {
+                if refused {
                     tables_mut(&mut core.session.app).undeclare_keyexpr(declared.handle);
+                    return Err(Declined::ExceedsCapacity);
+                }
+                if core.announce_whole(DeclaredRow::of(declared.handle), None, legs) {
+                    core.take_back_keyexpr(declared.handle, legs);
                     return Err(Declined::ExceedsCapacity);
                 }
                 made = Some(declared.handle);
