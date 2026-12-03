@@ -417,18 +417,21 @@ typedef struct zext_moved_time_base_t {
  * overloads in C++
  * (`vendor/zenoh-pico/include/zenoh-pico/api/macros.h` @
  * `inline const z_loaned_keyexpr_t* z_loan(const z_owned_keyexpr_t& x)`).
- * zext_loan_mut names the handles that lend a mutable form, and no handle
- * does yet: a program that passes it any handle does not compile. A C99
- * program has no _Generic and calls the handle's own doors.
+ * zext_loan_mut(x) lends the mutable form of an owned handle x, which the
+ * doors that change a handle take (rule L1): the e2e sender, the stream
+ * supervisor, the instance keyer and the message payload lend one; a program
+ * that passes it any other handle does not compile. A C99 program has no
+ * _Generic and calls the handle's own doors.
  *
  * Every handle is named here in every build, as its type is declared in
  * every build, so a program that uses these macros compiles whatever the
  * library's capabilities. The lists name a handle's forwarders,
- * zext_internal_generic_<handle>_loan / _move / _drop: in a build with the
- * handle's capability each calls the handle's door; in a build without it
- * no door makes such a handle, so a program holds none to give back, and the
- * forwarder does what the door does to a handle that holds nothing: loan and
- * move are the cast the doors make, and drop does nothing.
+ * zext_internal_generic_<handle>_loan / _loan_mut / _move / _drop: in a
+ * build with the handle's capability each calls the handle's door; in a
+ * build without it no door makes such a handle, so a program holds none to
+ * give back, and the forwarder does what the door does to a handle that
+ * holds nothing: loan, loan_mut and move are the cast the doors make, and
+ * drop does nothing.
  *
  * This header is read before the domain headers, so a handle is named by its
  * struct tags and its doors are declared again by tag, under the capability
@@ -454,6 +457,9 @@ struct zext_moved_segment_sender_t;
 struct zext_owned_declaration_listener_t;
 struct zext_loaned_declaration_listener_t;
 struct zext_moved_declaration_listener_t;
+struct zext_owned_link_event_with_cause_t;
+struct zext_loaned_link_event_with_cause_t;
+struct zext_moved_link_event_with_cause_t;
 struct zext_owned_channel_sample_t;
 struct zext_loaned_channel_sample_t;
 struct zext_moved_channel_sample_t;
@@ -525,6 +531,17 @@ ZEXT_API void ZEXT_CALL zext_declaration_listener_drop(
     struct zext_moved_declaration_listener_t *listener);
 #endif
 
+/* link-event-cause */
+#if defined(Z_FEATURE_CONNECTIVITY) && Z_FEATURE_CONNECTIVITY == 1 && \
+    defined(WZ_FEATURE_LINK_EVENT_CAUSE) && WZ_FEATURE_LINK_EVENT_CAUSE == 1
+ZEXT_API const struct zext_loaned_link_event_with_cause_t *ZEXT_CALL
+zext_link_event_with_cause_loan(const struct zext_owned_link_event_with_cause_t *this_);
+ZEXT_API struct zext_moved_link_event_with_cause_t *ZEXT_CALL
+zext_link_event_with_cause_move(struct zext_owned_link_event_with_cause_t *this_);
+ZEXT_API void ZEXT_CALL
+zext_link_event_with_cause_drop(struct zext_moved_link_event_with_cause_t *this_);
+#endif
+
 /* placed-channels */
 #if defined(WZ_FEATURE_PLACED_CHANNELS) && WZ_FEATURE_PLACED_CHANNELS == 1
 ZEXT_API const struct zext_loaned_channel_sample_t *ZEXT_CALL
@@ -571,6 +588,8 @@ zext_time_base_drop(struct zext_moved_time_base_t *this_);
 #if defined(WZ_FEATURE_E2E_SENDER) && WZ_FEATURE_E2E_SENDER == 1
 ZEXT_API const struct zext_loaned_e2e_sender_t *ZEXT_CALL
 zext_e2e_sender_loan(const struct zext_owned_e2e_sender_t *this_);
+ZEXT_API struct zext_loaned_e2e_sender_t *ZEXT_CALL
+zext_e2e_sender_loan_mut(struct zext_owned_e2e_sender_t *this_);
 ZEXT_API struct zext_moved_e2e_sender_t *ZEXT_CALL
 zext_e2e_sender_move(struct zext_owned_e2e_sender_t *this_);
 ZEXT_API void ZEXT_CALL
@@ -591,6 +610,8 @@ zext_e2e_receiver_drop(struct zext_moved_e2e_receiver_t *this_);
 #if defined(WZ_FEATURE_E2E_SUPERVISION) && WZ_FEATURE_E2E_SUPERVISION == 1
 ZEXT_API const struct zext_loaned_stream_supervisor_t *ZEXT_CALL
 zext_stream_supervisor_loan(const struct zext_owned_stream_supervisor_t *this_);
+ZEXT_API struct zext_loaned_stream_supervisor_t *ZEXT_CALL
+zext_stream_supervisor_loan_mut(struct zext_owned_stream_supervisor_t *this_);
 ZEXT_API struct zext_moved_stream_supervisor_t *ZEXT_CALL
 zext_stream_supervisor_move(struct zext_owned_stream_supervisor_t *this_);
 ZEXT_API void ZEXT_CALL
@@ -627,6 +648,8 @@ zext_message_catalog_drop(struct zext_moved_message_catalog_t *this_);
 #if defined(WZ_FEATURE_INSTANCE_KEY) && WZ_FEATURE_INSTANCE_KEY == 1
 ZEXT_API const struct zext_loaned_instance_keyer_t *ZEXT_CALL
 zext_instance_keyer_loan(const struct zext_owned_instance_keyer_t *this_);
+ZEXT_API struct zext_loaned_instance_keyer_t *ZEXT_CALL
+zext_instance_keyer_loan_mut(struct zext_owned_instance_keyer_t *this_);
 ZEXT_API struct zext_moved_instance_keyer_t *ZEXT_CALL
 zext_instance_keyer_move(struct zext_owned_instance_keyer_t *this_);
 ZEXT_API void ZEXT_CALL
@@ -643,6 +666,8 @@ ZEXT_API void ZEXT_CALL
 zext_payload_schema_drop(struct zext_moved_payload_schema_t *this_);
 ZEXT_API const struct zext_loaned_message_payload_t *ZEXT_CALL
 zext_message_payload_loan(const struct zext_owned_message_payload_t *this_);
+ZEXT_API struct zext_loaned_message_payload_t *ZEXT_CALL
+zext_message_payload_loan_mut(struct zext_owned_message_payload_t *this_);
 ZEXT_API struct zext_moved_message_payload_t *ZEXT_CALL
 zext_message_payload_move(struct zext_owned_message_payload_t *this_);
 ZEXT_API void ZEXT_CALL
@@ -940,6 +965,35 @@ zext_internal_generic_closure_link_event_with_cause_drop(struct zext_moved_closu
 #endif
 }
 
+/* link event with cause: link-event-cause */
+static inline const struct zext_loaned_link_event_with_cause_t *
+zext_internal_generic_link_event_with_cause_loan(const struct zext_owned_link_event_with_cause_t *this_) {
+#if defined(Z_FEATURE_CONNECTIVITY) && Z_FEATURE_CONNECTIVITY == 1 && \
+    defined(WZ_FEATURE_LINK_EVENT_CAUSE) && WZ_FEATURE_LINK_EVENT_CAUSE == 1
+  return zext_link_event_with_cause_loan(this_);
+#else
+  return (const struct zext_loaned_link_event_with_cause_t *)(const void *)this_;
+#endif
+}
+static inline struct zext_moved_link_event_with_cause_t *
+zext_internal_generic_link_event_with_cause_move(struct zext_owned_link_event_with_cause_t *this_) {
+#if defined(Z_FEATURE_CONNECTIVITY) && Z_FEATURE_CONNECTIVITY == 1 && \
+    defined(WZ_FEATURE_LINK_EVENT_CAUSE) && WZ_FEATURE_LINK_EVENT_CAUSE == 1
+  return zext_link_event_with_cause_move(this_);
+#else
+  return (struct zext_moved_link_event_with_cause_t *)(void *)this_;
+#endif
+}
+static inline void
+zext_internal_generic_link_event_with_cause_drop(struct zext_moved_link_event_with_cause_t *this_) {
+#if defined(Z_FEATURE_CONNECTIVITY) && Z_FEATURE_CONNECTIVITY == 1 && \
+    defined(WZ_FEATURE_LINK_EVENT_CAUSE) && WZ_FEATURE_LINK_EVENT_CAUSE == 1
+  zext_link_event_with_cause_drop(this_);
+#else
+  (void)this_;
+#endif
+}
+
 /* e2e sender: e2e-sender */
 static inline const struct zext_loaned_e2e_sender_t *
 zext_internal_generic_e2e_sender_loan(const struct zext_owned_e2e_sender_t *this_) {
@@ -947,6 +1001,14 @@ zext_internal_generic_e2e_sender_loan(const struct zext_owned_e2e_sender_t *this
   return zext_e2e_sender_loan(this_);
 #else
   return (const struct zext_loaned_e2e_sender_t *)(const void *)this_;
+#endif
+}
+static inline struct zext_loaned_e2e_sender_t *
+zext_internal_generic_e2e_sender_loan_mut(struct zext_owned_e2e_sender_t *this_) {
+#if defined(WZ_FEATURE_E2E_SENDER) && WZ_FEATURE_E2E_SENDER == 1
+  return zext_e2e_sender_loan_mut(this_);
+#else
+  return (struct zext_loaned_e2e_sender_t *)(void *)this_;
 #endif
 }
 static inline struct zext_moved_e2e_sender_t *
@@ -999,6 +1061,14 @@ zext_internal_generic_stream_supervisor_loan(const struct zext_owned_stream_supe
   return zext_stream_supervisor_loan(this_);
 #else
   return (const struct zext_loaned_stream_supervisor_t *)(const void *)this_;
+#endif
+}
+static inline struct zext_loaned_stream_supervisor_t *
+zext_internal_generic_stream_supervisor_loan_mut(struct zext_owned_stream_supervisor_t *this_) {
+#if defined(WZ_FEATURE_E2E_SUPERVISION) && WZ_FEATURE_E2E_SUPERVISION == 1
+  return zext_stream_supervisor_loan_mut(this_);
+#else
+  return (struct zext_loaned_stream_supervisor_t *)(void *)this_;
 #endif
 }
 static inline struct zext_moved_stream_supervisor_t *
@@ -1157,6 +1227,14 @@ zext_internal_generic_instance_keyer_loan(const struct zext_owned_instance_keyer
   return (const struct zext_loaned_instance_keyer_t *)(const void *)this_;
 #endif
 }
+static inline struct zext_loaned_instance_keyer_t *
+zext_internal_generic_instance_keyer_loan_mut(struct zext_owned_instance_keyer_t *this_) {
+#if defined(WZ_FEATURE_INSTANCE_KEY) && WZ_FEATURE_INSTANCE_KEY == 1
+  return zext_instance_keyer_loan_mut(this_);
+#else
+  return (struct zext_loaned_instance_keyer_t *)(void *)this_;
+#endif
+}
 static inline struct zext_moved_instance_keyer_t *
 zext_internal_generic_instance_keyer_move(struct zext_owned_instance_keyer_t *this_) {
 #if defined(WZ_FEATURE_INSTANCE_KEY) && WZ_FEATURE_INSTANCE_KEY == 1
@@ -1207,6 +1285,14 @@ zext_internal_generic_message_payload_loan(const struct zext_owned_message_paylo
   return zext_message_payload_loan(this_);
 #else
   return (const struct zext_loaned_message_payload_t *)(const void *)this_;
+#endif
+}
+static inline struct zext_loaned_message_payload_t *
+zext_internal_generic_message_payload_loan_mut(struct zext_owned_message_payload_t *this_) {
+#if defined(WZ_FEATURE_MESSAGE_PAYLOAD) && WZ_FEATURE_MESSAGE_PAYLOAD == 1
+  return zext_message_payload_loan_mut(this_);
+#else
+  return (struct zext_loaned_message_payload_t *)(void *)this_;
 #endif
 }
 static inline struct zext_moved_message_payload_t *
@@ -1340,9 +1426,24 @@ inline struct zext_moved_closure_link_event_with_cause_t *zext_move(
 inline void zext_drop(struct zext_moved_closure_link_event_with_cause_t *x) {
   zext_internal_generic_closure_link_event_with_cause_drop(x);
 }
+inline const struct zext_loaned_link_event_with_cause_t *zext_loan(
+    const struct zext_owned_link_event_with_cause_t &x) {
+  return zext_internal_generic_link_event_with_cause_loan(&x);
+}
+inline struct zext_moved_link_event_with_cause_t *zext_move(
+    struct zext_owned_link_event_with_cause_t &x) {
+  return zext_internal_generic_link_event_with_cause_move(&x);
+}
+inline void zext_drop(struct zext_moved_link_event_with_cause_t *x) {
+  zext_internal_generic_link_event_with_cause_drop(x);
+}
 inline const struct zext_loaned_e2e_sender_t *zext_loan(
     const struct zext_owned_e2e_sender_t &x) {
   return zext_internal_generic_e2e_sender_loan(&x);
+}
+inline struct zext_loaned_e2e_sender_t *zext_loan_mut(
+    struct zext_owned_e2e_sender_t &x) {
+  return zext_internal_generic_e2e_sender_loan_mut(&x);
 }
 inline struct zext_moved_e2e_sender_t *zext_move(
     struct zext_owned_e2e_sender_t &x) {
@@ -1365,6 +1466,10 @@ inline void zext_drop(struct zext_moved_e2e_receiver_t *x) {
 inline const struct zext_loaned_stream_supervisor_t *zext_loan(
     const struct zext_owned_stream_supervisor_t &x) {
   return zext_internal_generic_stream_supervisor_loan(&x);
+}
+inline struct zext_loaned_stream_supervisor_t *zext_loan_mut(
+    struct zext_owned_stream_supervisor_t &x) {
+  return zext_internal_generic_stream_supervisor_loan_mut(&x);
 }
 inline struct zext_moved_stream_supervisor_t *zext_move(
     struct zext_owned_stream_supervisor_t &x) {
@@ -1432,6 +1537,10 @@ inline const struct zext_loaned_instance_keyer_t *zext_loan(
     const struct zext_owned_instance_keyer_t &x) {
   return zext_internal_generic_instance_keyer_loan(&x);
 }
+inline struct zext_loaned_instance_keyer_t *zext_loan_mut(
+    struct zext_owned_instance_keyer_t &x) {
+  return zext_internal_generic_instance_keyer_loan_mut(&x);
+}
 inline struct zext_moved_instance_keyer_t *zext_move(
     struct zext_owned_instance_keyer_t &x) {
   return zext_internal_generic_instance_keyer_move(&x);
@@ -1454,6 +1563,10 @@ inline const struct zext_loaned_message_payload_t *zext_loan(
     const struct zext_owned_message_payload_t &x) {
   return zext_internal_generic_message_payload_loan(&x);
 }
+inline struct zext_loaned_message_payload_t *zext_loan_mut(
+    struct zext_owned_message_payload_t &x) {
+  return zext_internal_generic_message_payload_loan_mut(&x);
+}
 inline struct zext_moved_message_payload_t *zext_move(
     struct zext_owned_message_payload_t &x) {
   return zext_internal_generic_message_payload_move(&x);
@@ -1463,10 +1576,6 @@ inline void zext_drop(struct zext_moved_message_payload_t *x) {
 }
 
 #elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
-
-/* Declared and never defined: no expression has this type, so the one
- * association of zext_loan_mut matches nothing. */
-struct zext_internal_generic_none;
 
 #define zext_loan(x) \
   _Generic(&(x), \
@@ -1490,6 +1599,8 @@ struct zext_internal_generic_none;
       const struct zext_owned_declaration_listener_t *: zext_internal_generic_declaration_listener_loan, \
       struct zext_owned_closure_link_event_with_cause_t *: zext_internal_generic_closure_link_event_with_cause_loan, \
       const struct zext_owned_closure_link_event_with_cause_t *: zext_internal_generic_closure_link_event_with_cause_loan, \
+      struct zext_owned_link_event_with_cause_t *: zext_internal_generic_link_event_with_cause_loan, \
+      const struct zext_owned_link_event_with_cause_t *: zext_internal_generic_link_event_with_cause_loan, \
       struct zext_owned_e2e_sender_t *: zext_internal_generic_e2e_sender_loan, \
       const struct zext_owned_e2e_sender_t *: zext_internal_generic_e2e_sender_loan, \
       struct zext_owned_e2e_receiver_t *: zext_internal_generic_e2e_receiver_loan, \
@@ -1514,7 +1625,12 @@ struct zext_internal_generic_none;
       const struct zext_owned_message_payload_t *: zext_internal_generic_message_payload_loan) \
   (&(x))
 #define zext_loan_mut(x) \
-  _Generic((x), struct zext_internal_generic_none *: 0)(&x)
+  _Generic(&(x), \
+      struct zext_owned_e2e_sender_t *: zext_internal_generic_e2e_sender_loan_mut, \
+      struct zext_owned_stream_supervisor_t *: zext_internal_generic_stream_supervisor_loan_mut, \
+      struct zext_owned_instance_keyer_t *: zext_internal_generic_instance_keyer_loan_mut, \
+      struct zext_owned_message_payload_t *: zext_internal_generic_message_payload_loan_mut) \
+  (&(x))
 #define zext_move(x) \
   _Generic(&(x), \
       struct zext_owned_transport_t *: zext_internal_generic_transport_move, \
@@ -1527,6 +1643,7 @@ struct zext_internal_generic_none;
       struct zext_owned_closure_declaration_event_t *: zext_internal_generic_closure_declaration_event_move, \
       struct zext_owned_declaration_listener_t *: zext_internal_generic_declaration_listener_move, \
       struct zext_owned_closure_link_event_with_cause_t *: zext_internal_generic_closure_link_event_with_cause_move, \
+      struct zext_owned_link_event_with_cause_t *: zext_internal_generic_link_event_with_cause_move, \
       struct zext_owned_e2e_sender_t *: zext_internal_generic_e2e_sender_move, \
       struct zext_owned_e2e_receiver_t *: zext_internal_generic_e2e_receiver_move, \
       struct zext_owned_stream_supervisor_t *: zext_internal_generic_stream_supervisor_move, \
@@ -1551,6 +1668,7 @@ struct zext_internal_generic_none;
       struct zext_moved_closure_declaration_event_t *: zext_internal_generic_closure_declaration_event_drop, \
       struct zext_moved_declaration_listener_t *: zext_internal_generic_declaration_listener_drop, \
       struct zext_moved_closure_link_event_with_cause_t *: zext_internal_generic_closure_link_event_with_cause_drop, \
+      struct zext_moved_link_event_with_cause_t *: zext_internal_generic_link_event_with_cause_drop, \
       struct zext_moved_e2e_sender_t *: zext_internal_generic_e2e_sender_drop, \
       struct zext_moved_e2e_receiver_t *: zext_internal_generic_e2e_receiver_drop, \
       struct zext_moved_stream_supervisor_t *: zext_internal_generic_stream_supervisor_drop, \

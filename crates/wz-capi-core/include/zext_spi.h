@@ -48,6 +48,7 @@
 
 #include "zext/api.h"
 #include "zext/errors.h"
+#include "zext/handles.h"
 #include "zext/version.h"
 
 #ifdef __cplusplus
@@ -62,7 +63,7 @@ extern "C" {
  * a field always at the end of its struct: a caller written against major M
  * and minor N runs over a library of major M and minor N or later. */
 #define ZEXT_INTERFACE_MAJOR 1
-#define ZEXT_INTERFACE_MINOR 4
+#define ZEXT_INTERFACE_MINOR 5
 
 /* ================================================ types */
 
@@ -198,6 +199,26 @@ ZEXT_API z_result_t ZEXT_CALL zext_interface_declare_history_queryable(
     const z_queryable_options_t *options);
 #endif
 
+/* The time base the program lent a door, as the doors of the additional
+ * features keep it. zext_interface_time_base_hold writes out another hold of
+ * time_base, which the caller ends with zext_time_base_drop, so a door that
+ * keeps its deadlines by the time base holds it for as long as it lives, as a
+ * config and a session do. zext_interface_time_base_now_ms32 writes the time
+ * base's reading now as whole milliseconds in 32 bits that wrap, the form a
+ * door that compares its deadlines by wrapping difference keeps, derived by
+ * the core from the program's nanoseconds. Added in minor version 5.
+ *
+ * Z_OK; ZEXT_ERR_NULL for a NULL out, a NULL time base or a dropped one, with
+ * out the gravestone (hold) or nothing written (now_ms32). */
+#if defined(WZ_FEATURE_TIME_BASE) && WZ_FEATURE_TIME_BASE == 1
+ZEXT_API z_result_t ZEXT_CALL
+zext_interface_time_base_hold(const zext_loaned_time_base_t *time_base,
+                              zext_owned_time_base_t *out);
+ZEXT_API z_result_t ZEXT_CALL
+zext_interface_time_base_now_ms32(const zext_loaned_time_base_t *time_base,
+                                  uint32_t *out);
+#endif
+
 /* ================================================ door types
  *
  * The type of each door above, for a library that looks the door up in the
@@ -217,6 +238,10 @@ typedef z_result_t (ZEXT_CALL *zext_pfn_interface_declare_history_queryable_t)(
     const z_loaned_session_t *session, z_owned_queryable_t *queryable,
     const z_loaned_keyexpr_t *keyexpr, z_moved_closure_query_t *callback,
     const z_queryable_options_t *options);
+typedef z_result_t (ZEXT_CALL *zext_pfn_interface_time_base_hold_t)(
+    const zext_loaned_time_base_t *time_base, zext_owned_time_base_t *out);
+typedef z_result_t (ZEXT_CALL *zext_pfn_interface_time_base_now_ms32_t)(
+    const zext_loaned_time_base_t *time_base, uint32_t *out);
 typedef uint16_t (ZEXT_CALL *zext_pfn_interface_major_1_t)(void);
 typedef z_result_t (ZEXT_CALL *zext_pfn_additional_interface_t)(
     zext_interface_version_t *out);

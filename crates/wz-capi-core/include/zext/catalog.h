@@ -79,7 +79,7 @@ typedef struct zext_message_entry_t {
 } zext_message_entry_t;
 
 /* Read and judge the catalog text, against the process's
- * MESSAGE_CATALOG_ENTRIES (zext_runtime_limits_document) and the build's
+ * MESSAGE_CATALOG_ENTRIES (zext_runtime_limits_apply_document) and the build's
  * REPLAY_DEPTH_MAX, E2E_SENDER_SLOTS,
  * INSTANCE_KEY_FIELDS and INSTANCES_PER_MESSAGE. this_ holds
  * the null state on every error; refusal may be NULL and, on
@@ -181,7 +181,7 @@ ZEXT_API z_result_t ZEXT_CALL zext_message_catalog_supervision_rows(
     size_t *out_rows, z_owned_string_t *refusal);
 ZEXT_API z_result_t ZEXT_CALL zext_message_catalog_supervise(
     const zext_loaned_message_catalog_t *this_, size_t index, size_t node,
-    const zext_loaned_stream_supervisor_t *supervisor, uint32_t *out_streams,
+    zext_loaned_stream_supervisor_t *supervisor, uint32_t *out_streams,
     size_t capacity, size_t *written, z_owned_string_t *refusal);
 #endif
 
