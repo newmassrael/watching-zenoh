@@ -1234,7 +1234,8 @@ jobs:
   # cooperative one, `WZ_PICO_ENGINE`), in the form a release ships, without `std`
   # (`WZ_PICO_FORM`: `os-host` on Linux and on Windows, the `capi-nostd` profile;
   # owner, 2026-11-23, docs/c-abi-engine-and-memory.md E7), as ONE feature list
-  # (`WZ_EXAMPLE_FEATURES`), so the library is built once; the profile example's second run builds
+  # (`WZ_EXAMPLE_FEATURES`) with the limits and policies the profile sets in the job's environment,
+  # so the library is built once, as the release DLL's build; the profile example's second run builds
   # it again with the policy's build default on, last, because that build replaces the first. Both
   # runs also open sessions from documents that name their profile, whose answers must not follow
   # the build's default.
@@ -1320,15 +1321,20 @@ jobs:
         if: ${{ env.WZ_HOST_SELECTED == 'true' }}
         uses: ./.github/actions/kconfig-interpreter
 
-      # The profile's list without `os-host`: scripts/pico-c-program.sh names the engine itself
-      # (`WZ_PICO_ENGINE=coop` puts `os-host` in front of the program's capabilities), and the
-      # library a release ships is built from the same list (`library_features` of
-      # scripts/lib/pico_windows_package.py). A profile that no longer resolves to that engine fails
-      # here, and not as an example that ran against another build.
-      - name: the package's feature list
+      # The release package's build, every example's: the profile's list without `os-host`, since
+      # scripts/pico-c-program.sh names the engine itself (`WZ_PICO_ENGINE=coop` puts `os-host` in
+      # front of the program's capabilities), and the limits and policies the profile sets, which
+      # that script builds the library with from the environment. The library a release ships is
+      # built from the same resolution (`resolve_profile` of scripts/lib/pico_windows_package.py,
+      # through `wz_config.resolved_build`), so an example here runs against the release DLL's
+      # build and not the profile's features over the build's default limits. A profile that no
+      # longer resolves to that engine fails here, and not as an example that ran against another
+      # build.
+      - name: the package's build
         if: ${{ env.WZ_HOST_SELECTED == 'true' }}
         shell: bash
         run: |
+          set -euo pipefail
           args="$(python scripts/lib/wz_config.py --resolve-features pico configs/profiles/host-peer-ext-admin.conf)"
           features=",${args#--no-default-features --features },"
           case "$features" in
@@ -1340,6 +1346,17 @@ jobs:
           features="${features%,}"
           echo "the package's features: $features"
           echo "WZ_EXAMPLE_FEATURES=$features" >> "$GITHUB_ENV"
+          env_lines="$(python scripts/lib/wz_config.py --resolve-env configs/profiles/host-peer-ext-admin.conf)"
+          while IFS= read -r line; do
+            if [ -n "$line" ]; then
+              case "$line" in
+                WZ_LIMIT_*=*|WZ_POLICY_*=*) ;;
+                *) echo "--resolve-env printed a line that is no limit or policy: $line" >&2; exit 1 ;;
+              esac
+              echo "the package's build states: $line"
+              echo "$line" >> "$GITHUB_ENV"
+            fi
+          done <<< "$env_lines"
 
       # The group of the transport example needs an interface the host carries multicast
       # on: the loopback on Linux; on Windows, whose loopback adapter carries no group, the
@@ -1441,14 +1458,13 @@ jobs:
         run: bash scripts/pico-c-program.sh crates/wz-capi-pico/tests/c/pico_platform_surface.c "every platform export" "$WZ_EXAMPLE_FEATURES"
 
       # Last: the policy's build default rebuilds the library, and every later step would
-      # run against this profile instead of the upstream one.
+      # run against this build instead of the package's. The value is stated on the command, so it
+      # holds over whatever the package's build put in the job's environment.
       - name: example, profiles chosen at open over a build defaulting to timestamp opt-in (gated)
         if: ${{ !cancelled() && env.WZ_HOST_SELECTED == 'true' }}
         timeout-minutes: 40
         shell: bash
-        env:
-          WZ_POLICY_ENTITY_TIMESTAMP_OPT_IN: "on"
-        run: bash scripts/pico-c-program.sh crates/wz-capi-pico/examples/c/profiles.c "example of profiles chosen at open over a build defaulting to timestamp opt-in" "$WZ_EXAMPLE_FEATURES"
+        run: WZ_POLICY_ENTITY_TIMESTAMP_OPT_IN=on bash scripts/pico-c-program.sh crates/wz-capi-pico/examples/c/profiles.c "example of profiles chosen at open over a build defaulting to timestamp opt-in" "$WZ_EXAMPLE_FEATURES"
 
   # The Windows packages of the pico C ABI library (scripts/lib/pico_windows_package.py), one per
   # width of Windows and form of the library, a row of the matrix each. The widths: x64
