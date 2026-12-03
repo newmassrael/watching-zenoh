@@ -647,7 +647,17 @@ pub unsafe extern "C" fn zext_declare_querier(
     ext: *const zext_querier_options_t,
 ) -> ZResult {
     // SAFETY: the caller's.
-    unsafe { crate::querier::declare_querier_on(zs, querier, keyexpr, options, stated_on(zs, ext)) }
+    unsafe {
+        crate::door::declare_on(
+            &crate::querier::QUERIER,
+            zs,
+            querier.cast(),
+            keyexpr,
+            core::ptr::null_mut(),
+            options.cast_const().cast(),
+            stated_on(zs, ext),
+        )
+    }
 }
 
 #[cfg(test)]
