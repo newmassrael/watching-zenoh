@@ -1368,11 +1368,73 @@ is let go of only with the session: `_z_session_clear` (`src/session/utils.c:239
   the table's drop, with a taken place let go beside it as the CONTROL; red if `let_go` reads no
   kind. A full table refuses a take at every place and its maker's parts are still the caller's.
 
-**r2, the kind has one owner.** Its criteria are written here with its design, before its code.
+**r2, the kind has one writer** (the main session's choice (a), 2026-12-03). The fact "what place
+`at` holds" has two stores today, each with its own writers. The first is `FaceTable::kinds`
+(`FaceKind`), under the session's lock, written by `take` and `let_go`. The second is the
+pump row's `FaceMarks` word (`RowKind`), loaded with no lock by a walk of the rows, written by
+`PumpRows::hold_face` and `hold_group` from four sites of the engine (`faces_added.rs`
+`attach_face`; `direct.rs` `take_out`, the open's group joins, the accept's placement). The
+word is the published form of the table's state for the lock-free reader, so it stays a word;
+what changes is who may write it.
 
-**r3, the engine's face record into the row (S1e, S1g-4b, S1h).** Its criteria are written here
-before its code, once the main session has ordered it against the lanes that edit
-`engine.rs` and `engine/direct.rs`.
+- The published kind is a function of the table's own state at the place. The table keeps the
+  kind and whether the read walks the row (`walked`), and the word is `Free` for a free place or
+  a row not walked, `Group` for a walked group, and `Face` for any other walked face. A row is
+  held but not walked in three cases: a dial under way before it is placed, a link before its
+  session is placed, and a departed face kept for what it still owes (`keep_departed`). That is
+  why the word is not the kind alone.
+- Only the table writes it. `take`, `walk(at, walks, column)` and `let_go` take the column
+  (`face_read::MarksColumn`, a trait of the core) as an argument and write the word whenever the
+  function above changes. The word's writer, `FaceMarks::set_kind`, takes a token (`Shown`)
+  that only `face_table` can make, so a state where the table and the word disagree cannot be
+  made outside the table's own methods: the compiler refuses any other write. `FaceMarks::new`
+  makes a free row, and the dial role's row is shown `Face` by its take.
+- The pump's walk bound (`RowBound`) is the column's to move inside `MarksColumn::show`. The
+  engine's `hold_face` and `hold_group` calls go, and so do `PumpRows::hold_face` and
+  `hold_group` as public writers.
+- A pump row is made before the table shows its place (the order `make_row` already keeps
+  before `push_face`). A column that has no row at the place is shown nothing, and the place is
+  refused before its take.
+- Tests:
+  - `face_table/tests.rs`: over a recording column, after each step of a sequence (take a
+    dial, take a face not walked, walk it, keep it departed, take a group and walk it, let each
+    go) the word equals the function of the table's state, and the bound covers the last walked
+    row. Red if any step leaves the word or the bound behind.
+  - A `compile_fail` doctest on `FaceMarks::set_kind`: a write without a `Shown` does not
+    compile.
+  - `pump_rows`'s tests read the bound through `show`.
+- Out of scope: the rest bit (`rests`) and the quiet word are the read's own facts, not the
+  kind's, and keep their writers.
+
+**r3, the engine's face record into the row (S1e, S1g-4b, S1h).** Written on main after D1 lands
+(the main session's order, 2026-12-03): D1 rewrites most of the bodies below.
+
+- One holder per fact. The receive state of a face's link (the link session's pump and records,
+  the reassembly `Router`) is the row's `transport` column of section 3.2, read through
+  `FaceRead`. It is written in place when a link is placed and dropped where it lies when the
+  link is let go of; nothing is moved in or lent out. The engine's `Face` record
+  (`engine.rs` @ `struct Face<C: ClockSource + 'static, L: CoopLinks + 'static> {`) keeps only
+  L0's column: the link's send place and the dial under way. `replay` (the tell's cursor),
+  `facts` (`UpFacts`), `opened` and `brought_up` become columns of the core's face place,
+  under the session's lock, beside `told`.
+- Deleted with the step that moves each: `DirectSlot` as a type, with its `pump`, `records`,
+  `router`, `lend` and `RouterCell`; `place_link_session`'s slot half; for S1h,
+  `EventSink` and `walk_lent` wherever no group reads through them.
+- Kept behaviour, each pinned by the test that pins it now: a record is handed before the next is
+  read (`tests/direct_receive.rs`); the open turns its face as a read does
+  (`tests/open_turn.rs`); a link a step ends is looked at in that turn (`tests/listen_host.rs`
+  @ `fn a_link_a_step_ends_is_looked_at_in_that_turn`); the tokio pump hands a query's value
+  and attachment as ranges of the frame (`wz-runtime-tokio`
+  `files::query_reply_e2e::a_query_value_and_attachment_reach_the_handler_as_ranges_of_the_frame`).
+- New tests:
+  - A face's row after its link is let go of holds no receive state, and the next placement
+    writes it at the same address.
+  - The earliest due over the rows moves when a row goes: with two faces due at different
+    times, letting the earlier one go makes the read wait for the later one. This is the K3
+    criterion of section 7 that r3 inherits.
+  - A departed face kept for what it still owes holds no receive state and no up facts.
+- One commit per step (S1e, S1g-4b, S1h). The twin's and the client's `.text` are read by the
+  main session at each SHA.
 
 ## 6. Interlocks with other lanes (what the main session plans the merges by)
 
