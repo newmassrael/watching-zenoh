@@ -9,6 +9,9 @@
 //! the ended session still holds before the undeclaration. Each is turned red by its kind's
 //! undeclaration reaching a live session alone (`CoopEngine::live` where
 //! `CoopEngine::unreleased` is taken), which leaves the row and the callback to the close.
+//!
+//! Each test runs in the simulated world (`tests::sim`) under each seed of its list: the router
+//! is the world's stand-in, and the session's reads bring the end of its link about.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Weak};
@@ -20,9 +23,9 @@ use wz_capi_port::{
 use wz_session_core::locality::Locality;
 use wz_session_core::sink::SampleView;
 
-#[cfg(feature = "local-queryable")]
-use super::open_delivering;
-use super::{open, until, CatchAll, Command, Engine, Router};
+use super::sim::{each_seed, Sim, SimEngine, StandIn};
+use super::{CatchAll, Command};
+use crate::EngineHold;
 
 /// Counts its own drop: held by a callback, so the callback's drop is read off the count.
 struct Dropped(Arc<AtomicUsize>);
@@ -38,18 +41,36 @@ fn drops(dropped: &AtomicUsize) -> usize {
     dropped.load(Ordering::SeqCst)
 }
 
+/// A session of `sim` dialling the world's stand-in, which redials none.
+fn opened(sim: &Sim) -> (StandIn, EngineHold<SimEngine>) {
+    let router = sim.stand_in(CatchAll::None);
+    let engine = sim.open(sim.config());
+    (router, engine)
+}
+
+/// [`opened`] under the policy that delivers the session's own get to its own queryables
+/// (`super::delivering_locally`): what a get answered by a kept query of the session asks.
+#[cfg(feature = "local-queryable")]
+fn opened_delivering(sim: &Sim) -> (StandIn, EngineHold<SimEngine>) {
+    let router = sim.stand_in(CatchAll::None);
+    let config = sim.config();
+    let policy = super::delivering_locally(&config);
+    let engine = sim.open_under(config, policy);
+    (router, engine)
+}
+
 /// End `engine`'s session by a step: `router` ends the link and goes, and the session, which
 /// dials no router again, is ended by the read that reads the end.
-fn end_by_a_step(router: Router, engine: &Engine) {
+fn end_by_a_step(sim: &Sim, router: StandIn, engine: &SimEngine) {
     router.send(Command::Close);
     drop(router);
-    until(engine, "the link's end to end the session", || {
+    sim.reads_until(engine, "the link's end to end the session", || {
         SessionDrive::is_closed(engine)
     });
 }
 
 /// Declare the entity `order` makes on `key` of `engine`.
-fn declare(engine: &Engine, key: &str, order: EntityOrder) -> EntityRow {
+fn declare(engine: &SimEngine, key: &str, order: EntityOrder) -> EntityRow {
     engine
         .declare_entity_on_wire(key, WireKey::literal(), None, order)
         .expect("a row is free")
@@ -74,30 +95,32 @@ fn watched() -> (MatchingSink, Weak<()>) {
 /// go of by the undeclaration, and a second undeclaration and the close let go of nothing more.
 fn let_go_of_after_the_end(
     key: &str,
-    order: impl FnOnce(Dropped) -> EntityOrder,
-    rows: impl Fn(&Engine) -> usize,
+    order: impl Fn(Dropped) -> EntityOrder,
+    rows: impl Fn(&SimEngine) -> usize,
 ) {
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    let dropped = Arc::new(AtomicUsize::new(0));
-    let id = declare(&engine, key, order(Dropped(dropped.clone())));
-    end_by_a_step(router, &engine);
-    assert_eq!(rows(&engine), 1, "CONTROL: the ended session holds the row");
-    assert_eq!(drops(&dropped), 0, "CONTROL: and its callback");
-    engine.undeclare_entity(id);
-    assert_eq!(rows(&engine), 0, "the row left its table");
-    assert_eq!(
-        drops(&dropped),
-        1,
-        "the undeclaration let go of the callback"
-    );
-    engine.undeclare_entity(id);
-    SessionDrive::close(&*engine);
-    assert_eq!(
-        drops(&dropped),
-        1,
-        "nothing more, by a second undeclaration or the close"
-    );
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (router, engine) = opened(&sim);
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let id = declare(&engine, key, order(Dropped(dropped.clone())));
+        end_by_a_step(&sim, router, &engine);
+        assert_eq!(rows(&engine), 1, "CONTROL: the ended session holds the row");
+        assert_eq!(drops(&dropped), 0, "CONTROL: and its callback");
+        engine.undeclare_entity(id);
+        assert_eq!(rows(&engine), 0, "the row left its table");
+        assert_eq!(
+            drops(&dropped),
+            1,
+            "the undeclaration let go of the callback"
+        );
+        engine.undeclare_entity(id);
+        SessionDrive::close(&*engine);
+        assert_eq!(
+            drops(&dropped),
+            1,
+            "nothing more, by a second undeclaration or the close"
+        );
+    });
 }
 
 #[test]
@@ -160,23 +183,26 @@ fn a_liveliness_subscriber_undeclared_after_a_step_ended_the_session_is_let_go_o
 #[cfg(feature = "liveliness")]
 #[test]
 fn a_token_undeclared_after_a_step_ended_the_session_leaves_its_table() {
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    let id = declare(&engine, "demo/ended/t", EntityOrder::Token);
-    let tokens = |engine: &Engine| engine.read_tables(|tables| tables.tokens().iter().count());
-    end_by_a_step(router, &engine);
-    assert_eq!(
-        tokens(&engine),
-        1,
-        "CONTROL: the ended session holds the token"
-    );
-    engine.undeclare_entity(id);
-    assert_eq!(tokens(&engine), 0, "the token left its table");
-    SessionDrive::close(&*engine);
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (router, engine) = opened(&sim);
+        let id = declare(&engine, "demo/ended/t", EntityOrder::Token);
+        let tokens =
+            |engine: &SimEngine| engine.read_tables(|tables| tables.tokens().iter().count());
+        end_by_a_step(&sim, router, &engine);
+        assert_eq!(
+            tokens(&engine),
+            1,
+            "CONTROL: the ended session holds the token"
+        );
+        engine.undeclare_entity(id);
+        assert_eq!(tokens(&engine), 0, "the token left its table");
+        SessionDrive::close(&*engine);
+    });
 }
 
 /// How many matching listeners and write filters the session's tables hold.
-fn watching(engine: &Engine) -> (usize, usize) {
+fn watching(engine: &SimEngine) -> (usize, usize) {
     engine.read_tables(|tables| {
         (
             tables.matching_listeners().iter().count(),
@@ -190,29 +216,31 @@ fn watching(engine: &Engine) -> (usize, usize) {
 #[cfg(feature = "key-matching-listener")]
 #[test]
 fn a_matching_listener_undeclared_after_a_step_ended_the_session_is_let_go_of_then() {
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    let (sink, alive) = watched();
-    let id = engine
-        .declare_matching_listener(FilterPlane::Subscribers, "demo/ended/m", sink, false)
-        .expect("a row is free");
-    end_by_a_step(router, &engine);
-    assert!(
-        alive.upgrade().is_some(),
-        "CONTROL: the ended session holds the sink"
-    );
-    assert_eq!(
-        watching(&engine),
-        (1, 1),
-        "CONTROL: in its row, with its filter"
-    );
-    engine.undeclare_matching_listener(id);
-    assert!(
-        alive.upgrade().is_none(),
-        "the undeclaration let go of the sink"
-    );
-    assert_eq!(watching(&engine), (0, 0), "the row left with its filter");
-    SessionDrive::close(&*engine);
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (router, engine) = opened(&sim);
+        let (sink, alive) = watched();
+        let id = engine
+            .declare_matching_listener(FilterPlane::Subscribers, "demo/ended/m", sink, false)
+            .expect("a row is free");
+        end_by_a_step(&sim, router, &engine);
+        assert!(
+            alive.upgrade().is_some(),
+            "CONTROL: the ended session holds the sink"
+        );
+        assert_eq!(
+            watching(&engine),
+            (1, 1),
+            "CONTROL: in its row, with its filter"
+        );
+        engine.undeclare_matching_listener(id);
+        assert!(
+            alive.upgrade().is_none(),
+            "the undeclaration let go of the sink"
+        );
+        assert_eq!(watching(&engine), (0, 0), "the row left with its filter");
+        SessionDrive::close(&*engine);
+    });
 }
 
 /// A write filter undeclared once a step ended its session leaves its table with the listener
@@ -220,67 +248,71 @@ fn a_matching_listener_undeclared_after_a_step_ended_the_session_is_let_go_of_th
 /// undeclaration would.
 #[test]
 fn a_write_filter_undeclared_after_a_step_ended_the_session_lets_go_of_its_listener() {
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    let filter = engine
-        .declare_write_filter(
-            FilterPlane::Subscribers,
-            "demo/ended/f",
-            &WireKey::literal(),
-            None,
-            false,
-            None,
-        )
-        .expect("a row is free")
-        .id;
-    let (sink, alive) = watched();
-    engine
-        .declare_filter_matching_listener(filter, sink)
-        .expect("a row is free");
-    end_by_a_step(router, &engine);
-    assert!(
-        alive.upgrade().is_some(),
-        "CONTROL: the ended session holds the listener's sink"
-    );
-    assert_eq!(
-        watching(&engine),
-        (1, 1),
-        "CONTROL: the listener and the filter"
-    );
-    engine.undeclare_write_filter(filter);
-    assert!(
-        alive.upgrade().is_none(),
-        "the filter's undeclaration let go of its listener's sink"
-    );
-    assert_eq!(watching(&engine), (0, 0), "both left their tables");
-    SessionDrive::close(&*engine);
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (router, engine) = opened(&sim);
+        let filter = engine
+            .declare_write_filter(
+                FilterPlane::Subscribers,
+                "demo/ended/f",
+                &WireKey::literal(),
+                None,
+                false,
+                None,
+            )
+            .expect("a row is free")
+            .id;
+        let (sink, alive) = watched();
+        engine
+            .declare_filter_matching_listener(filter, sink)
+            .expect("a row is free");
+        end_by_a_step(&sim, router, &engine);
+        assert!(
+            alive.upgrade().is_some(),
+            "CONTROL: the ended session holds the listener's sink"
+        );
+        assert_eq!(
+            watching(&engine),
+            (1, 1),
+            "CONTROL: the listener and the filter"
+        );
+        engine.undeclare_write_filter(filter);
+        assert!(
+            alive.upgrade().is_none(),
+            "the filter's undeclaration let go of its listener's sink"
+        );
+        assert_eq!(watching(&engine), (0, 0), "both left their tables");
+        SessionDrive::close(&*engine);
+    });
 }
 
 /// A key expression declaration whose last hold the program gives back once a step ended its
 /// session leaves its table.
 #[test]
 fn a_key_released_after_a_step_ended_the_session_leaves_its_table() {
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    let hold = engine
-        .acquire_keyexpr("demo/ended/k")
-        .expect("room for a declaration");
-    let declared = |engine: &Engine| {
-        engine.read_tables(|tables| {
-            tables
-                .keyexprs()
-                .iter()
-                .any(|(_, row)| row.key() == "demo/ended/k")
-        })
-    };
-    end_by_a_step(router, &engine);
-    assert!(
-        declared(&engine),
-        "CONTROL: the ended session holds the declaration"
-    );
-    hold.release(&*engine);
-    assert!(!declared(&engine), "the last hold took the row with it");
-    SessionDrive::close(&*engine);
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (router, engine) = opened(&sim);
+        let hold = engine
+            .acquire_keyexpr("demo/ended/k")
+            .expect("room for a declaration");
+        let declared = |engine: &SimEngine| {
+            engine.read_tables(|tables| {
+                tables
+                    .keyexprs()
+                    .iter()
+                    .any(|(_, row)| row.key() == "demo/ended/k")
+            })
+        };
+        end_by_a_step(&sim, router, &engine);
+        assert!(
+            declared(&engine),
+            "CONTROL: the ended session holds the declaration"
+        );
+        hold.release(&*engine);
+        assert!(!declared(&engine), "the last hold took the row with it");
+        SessionDrive::close(&*engine);
+    });
 }
 
 /// Options of a get the session's own queryables alone answer.
@@ -293,7 +325,10 @@ fn local_get() -> wz_session_core::query_options::QueryOptions {
 /// A queryable of `engine` on `key` that keeps the query it is called on, which holds the get
 /// that asked it open until the query is let go of: the kept query is left where this returns.
 #[cfg(feature = "queryable")]
-fn keeping(engine: &Engine, key: &str) -> Arc<std::sync::Mutex<Option<wz_capi_port::HeldQueryId>>> {
+fn keeping(
+    engine: &SimEngine,
+    key: &str,
+) -> Arc<std::sync::Mutex<Option<wz_capi_port::HeldQueryId>>> {
     use wz_capi_port::{QueryHolder, QueryableSink};
     use wz_session_core::query_sink::{QueryView, ReplyOut};
 
@@ -325,41 +360,43 @@ fn keeping(engine: &Engine, key: &str) -> Arc<std::sync::Mutex<Option<wz_capi_po
 fn a_get_cancelled_after_a_step_ended_the_session_is_let_go_of_then() {
     use wz_capi_port::cancellation::{register_fan, CancellationToken};
 
-    let router = Router::start(CatchAll::None);
-    let engine = open_delivering(&router);
-    super::settle(&router, &engine, Command::Silence);
-    let kept = keeping(&engine, "demo/ended/q/**");
-    let token = CancellationToken::new().expect("a token place is free");
-    let fan = register_fan(&token)
-        .expect("the test's heap")
-        .expect("a fresh token registers");
-    let (issued, leg) = super::get::ask(
-        &engine,
-        "demo/ended/q/a",
-        &local_get(),
-        Some(&fan),
-        Some(fan.clone()),
-    );
-    drop(fan);
-    assert!(issued.is_ok(), "{issued:?}");
-    let held = kept
-        .lock()
-        .unwrap()
-        .take()
-        .expect("the queryable kept the query");
-    end_by_a_step(router, &engine);
-    assert!(
-        !leg.lock().unwrap().ended,
-        "CONTROL: the kept query holds the get open past the end"
-    );
-    token.cancel_without_waiting();
-    assert!(
-        leg.lock().unwrap().ended,
-        "the cancel let go of the get's callback"
-    );
-    assert_eq!(token.active(), 0, "and of the fan it held");
-    engine.release_held(held);
-    SessionDrive::close(&*engine);
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (router, engine) = opened_delivering(&sim);
+        super::get::settle(&sim, &router, &engine, Command::Silence);
+        let kept = keeping(&engine, "demo/ended/q/**");
+        let token = CancellationToken::new().expect("a token place is free");
+        let fan = register_fan(&token)
+            .expect("the test's heap")
+            .expect("a fresh token registers");
+        let (issued, leg) = super::get::ask(
+            &engine,
+            "demo/ended/q/a",
+            &local_get(),
+            Some(&fan),
+            Some(fan.clone()),
+        );
+        drop(fan);
+        assert!(issued.is_ok(), "{issued:?}");
+        let held = kept
+            .lock()
+            .unwrap()
+            .take()
+            .expect("the queryable kept the query");
+        end_by_a_step(&sim, router, &engine);
+        assert!(
+            !leg.lock().unwrap().ended,
+            "CONTROL: the kept query holds the get open past the end"
+        );
+        token.cancel_without_waiting();
+        assert!(
+            leg.lock().unwrap().ended,
+            "the cancel let go of the get's callback"
+        );
+        assert_eq!(token.active(), 0, "and of the fan it held");
+        engine.release_held(held);
+        SessionDrive::close(&*engine);
+    });
 }
 
 /// The gets one owner asked: the tag each handed back at its end.
@@ -393,45 +430,49 @@ unsafe fn owner_end(owner: *mut core::ffi::c_void, tag: u64) {
 #[cfg(feature = "local-queryable")]
 #[test]
 fn an_owners_gets_cancelled_after_a_step_ended_the_session_are_ended_then() {
-    let router = Router::start(CatchAll::None);
-    let engine = open_delivering(&router);
-    super::settle(&router, &engine, Command::Silence);
-    let kept = keeping(&engine, "demo/ended/o/**");
-    let owner: &'static Owner = Box::leak(Box::default());
-    let at = core::ptr::from_ref(owner)
-        .cast_mut()
-        .cast::<core::ffi::c_void>();
-    // SAFETY: the owner stands for the process, and neither function holds a lock the engine does.
-    let callback = unsafe { wz_capi_port::ReplyCallback::of_owner(owner_reply, at, 7, owner_end) };
-    let issued = engine.get(
-        wz_capi_port::GetAsk {
-            keyexpr: "demo/ended/o/a",
-            wire: &WireKey::literal(),
-            of: wz_capi_port::GetOf::Query(&local_get()),
-        },
-        None,
-        callback,
-    );
-    assert!(issued.is_ok(), "{issued:?}");
-    let held = kept
-        .lock()
-        .unwrap()
-        .take()
-        .expect("the queryable kept the query");
-    end_by_a_step(router, &engine);
-    assert!(
-        owner.ended.lock().unwrap().is_empty(),
-        "CONTROL: the kept query holds the get open past the end"
-    );
-    SessionEngine::cancel_gets_of(&*engine, core::ptr::from_ref(owner).cast(), true);
-    assert_eq!(
-        *owner.ended.lock().unwrap(),
-        [7],
-        "the cancellation ended it"
-    );
-    engine.release_held(held);
-    SessionDrive::close(&*engine);
-    assert_eq!(*owner.ended.lock().unwrap(), [7], "once");
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (router, engine) = opened_delivering(&sim);
+        super::get::settle(&sim, &router, &engine, Command::Silence);
+        let kept = keeping(&engine, "demo/ended/o/**");
+        let owner: &'static Owner = Box::leak(Box::default());
+        let at = core::ptr::from_ref(owner)
+            .cast_mut()
+            .cast::<core::ffi::c_void>();
+        // SAFETY: the owner stands for the process, and neither function holds a lock the engine
+        // does.
+        let callback =
+            unsafe { wz_capi_port::ReplyCallback::of_owner(owner_reply, at, 7, owner_end) };
+        let issued = engine.get(
+            wz_capi_port::GetAsk {
+                keyexpr: "demo/ended/o/a",
+                wire: &WireKey::literal(),
+                of: wz_capi_port::GetOf::Query(&local_get()),
+            },
+            None,
+            callback,
+        );
+        assert!(issued.is_ok(), "{issued:?}");
+        let held = kept
+            .lock()
+            .unwrap()
+            .take()
+            .expect("the queryable kept the query");
+        end_by_a_step(&sim, router, &engine);
+        assert!(
+            owner.ended.lock().unwrap().is_empty(),
+            "CONTROL: the kept query holds the get open past the end"
+        );
+        SessionEngine::cancel_gets_of(&*engine, core::ptr::from_ref(owner).cast(), true);
+        assert_eq!(
+            *owner.ended.lock().unwrap(),
+            [7],
+            "the cancellation ended it"
+        );
+        engine.release_held(held);
+        SessionDrive::close(&*engine);
+        assert_eq!(*owner.ended.lock().unwrap(), [7], "once");
+    });
 }
 
 /// A query the program keeps past a step that ended its session, which the router asked, lets go
@@ -441,36 +482,38 @@ fn an_owners_gets_cancelled_after_a_step_ended_the_session_are_ended_then() {
 #[cfg(feature = "queryable")]
 #[test]
 fn a_kept_query_released_after_a_step_ended_the_session_lets_go_of_its_row() {
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    let kept = keeping(&engine, "demo/ended/r/**");
-    until(&engine, "the router to see the queryable", || {
-        router.seen(|s| s.declares) >= 1
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (router, engine) = opened(&sim);
+        let kept = keeping(&engine, "demo/ended/r/**");
+        sim.steps_until(&engine, 0, "the router to see the queryable", || {
+            router.seen(|s| s.declares) >= 1
+        });
+        router.send(Command::Query(9, "demo/ended/r/a"));
+        sim.steps_until(&engine, 0, "the queryable to keep the query", || {
+            kept.lock().unwrap().is_some()
+        });
+        let held = kept
+            .lock()
+            .unwrap()
+            .take()
+            .expect("the queryable kept the query");
+        end_by_a_step(&sim, router, &engine);
+        assert_eq!(
+            engine.held_query(held),
+            (true, 1),
+            "CONTROL: the ended session holds the kept query's row"
+        );
+        engine.release_held(held);
+        assert_eq!(
+            engine.held_query(held),
+            (false, 0),
+            "the release let go of the keep and the row with it"
+        );
+        engine.release_held(held);
+        assert_eq!(engine.held_query(held), (false, 0), "nothing more");
+        SessionDrive::close(&*engine);
     });
-    router.send(Command::Query(9, "demo/ended/r/a"));
-    until(&engine, "the queryable to keep the query", || {
-        kept.lock().unwrap().is_some()
-    });
-    let held = kept
-        .lock()
-        .unwrap()
-        .take()
-        .expect("the queryable kept the query");
-    end_by_a_step(router, &engine);
-    assert_eq!(
-        engine.held_query(held),
-        (true, 1),
-        "CONTROL: the ended session holds the kept query's row"
-    );
-    engine.release_held(held);
-    assert_eq!(
-        engine.held_query(held),
-        (false, 0),
-        "the release let go of the keep and the row with it"
-    );
-    engine.release_held(held);
-    assert_eq!(engine.held_query(held), (false, 0), "nothing more");
-    SessionDrive::close(&*engine);
 }
 
 /// A query of the session's own get the program keeps past a step that ended its session ends
@@ -480,31 +523,33 @@ fn a_kept_query_released_after_a_step_ended_the_session_lets_go_of_its_row() {
 #[cfg(feature = "local-queryable")]
 #[test]
 fn a_kept_query_released_after_a_step_ended_the_session_ends_the_get_it_held_open() {
-    let router = Router::start(CatchAll::None);
-    let engine = open_delivering(&router);
-    super::settle(&router, &engine, Command::Silence);
-    let kept = keeping(&engine, "demo/ended/l/**");
-    let (issued, leg) = super::get::ask(&engine, "demo/ended/l/a", &local_get(), None, None);
-    assert!(issued.is_ok(), "{issued:?}");
-    let held = kept
-        .lock()
-        .unwrap()
-        .take()
-        .expect("the queryable kept the query");
-    end_by_a_step(router, &engine);
-    assert!(
-        !leg.lock().unwrap().ended,
-        "CONTROL: the kept query holds the get open past the end"
-    );
-    assert!(
-        engine.held_query(held).0,
-        "CONTROL: and the ended session keeps the query"
-    );
-    engine.release_held(held);
-    assert!(
-        leg.lock().unwrap().ended,
-        "the release ended the get and let go of its callback"
-    );
-    assert!(!engine.held_query(held).0, "and let go of the keep");
-    SessionDrive::close(&*engine);
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (router, engine) = opened_delivering(&sim);
+        super::get::settle(&sim, &router, &engine, Command::Silence);
+        let kept = keeping(&engine, "demo/ended/l/**");
+        let (issued, leg) = super::get::ask(&engine, "demo/ended/l/a", &local_get(), None, None);
+        assert!(issued.is_ok(), "{issued:?}");
+        let held = kept
+            .lock()
+            .unwrap()
+            .take()
+            .expect("the queryable kept the query");
+        end_by_a_step(&sim, router, &engine);
+        assert!(
+            !leg.lock().unwrap().ended,
+            "CONTROL: the kept query holds the get open past the end"
+        );
+        assert!(
+            engine.held_query(held).0,
+            "CONTROL: and the ended session keeps the query"
+        );
+        engine.release_held(held);
+        assert!(
+            leg.lock().unwrap().ended,
+            "the release ended the get and let go of its callback"
+        );
+        assert!(!engine.held_query(held).0, "and let go of the keep");
+        SessionDrive::close(&*engine);
+    });
 }

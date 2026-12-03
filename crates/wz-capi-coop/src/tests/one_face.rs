@@ -153,9 +153,7 @@ fn settle_on_one_face(sim: &Sim, a: &IpEngine, b: &IpEngine) {
 /// the seeds; the lower zid is the first node's and then the second's under each seed.
 #[test]
 fn two_nodes_that_dial_each_other_at_once_keep_one_link() {
-    let Some(policy) = admitting() else {
-        return;
-    };
+    let policy = admitting();
     each_seed(|seed| {
         for first_low in [true, false] {
             let (low, high) = (0x10, 0xa0);
@@ -216,9 +214,7 @@ fn two_nodes_that_dial_each_other_at_once_keep_one_link() {
 /// already the one face each.
 #[test]
 fn a_second_dial_to_a_node_the_session_holds_is_refused() {
-    let Some(policy) = admitting() else {
-        return;
-    };
+    let policy = admitting();
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (listener, endpoint) = listening_on(&sim, SESSION_HOST, policy, |_| {});
@@ -250,9 +246,7 @@ fn a_second_dial_to_a_node_the_session_holds_is_refused() {
 /// on the session's clock, moved 10 ms a turn.
 #[test]
 fn the_dial_role_stands_by_for_a_held_node_and_dials_again_when_it_is_lost() {
-    let Some(policy) = admitting() else {
-        return;
-    };
+    let policy = admitting();
     each_seed(|seed| {
         let sim = Sim::new(seed);
         // The port the lower node listens on is fixed so that a node can come back to it.

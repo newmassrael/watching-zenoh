@@ -40,7 +40,9 @@ use crate::config::{
 #[cfg(any(feature = "transport-link-tls", feature = "tls-mbedtls"))]
 use wz_platform::tls_material::{EndpointTls, TlsRole};
 #[cfg(any(feature = "transport-link-tls", feature = "tls-mbedtls"))]
-use wz_session_core::locator_grammar::{read_endpoint, split_byte, split_once_byte as cut};
+use wz_session_core::endpoint::{read_endpoint, Scheme};
+#[cfg(any(feature = "transport-link-tls", feature = "tls-mbedtls"))]
+use wz_session_core::locator_grammar::{split_byte, split_once_byte as cut};
 
 /// The twelve keys of pico's `tls/` link: the session's key and the name a locator states it by,
 /// in the order its link's mapping lists them
@@ -82,7 +84,7 @@ const KEYS: [(u8, &str); 12] = [
 /// Whether `endpoint` names pico's `tls/` link.
 #[cfg(any(feature = "transport-link-tls", feature = "tls-mbedtls"))]
 fn is_tls(endpoint: &str) -> bool {
-    read_endpoint(endpoint).scheme == "tls"
+    read_endpoint(endpoint).scheme == Scheme::Tls
 }
 
 /// What a `tls/` endpoint's `#` config states of the twelve keys, as pico's link reads it: the
