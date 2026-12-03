@@ -10005,7 +10005,10 @@ layer_c1am_cargo_test_adminspace() {
     # 9 -> 10: `the_writer_renders_le_reversed_with_no_leading_zero` holds the
     # writer every profile has to the recipe (the slot profile's unit tests,
     # 0042e2984). PRINTED by hosted run 45486715960, whose red printed 10.
-    _runci_guarded_test "C1AM zid_hex 10" 10 \
+    # 10 -> 11: `the_wide_text_is_32_digits_and_only_that_text_reads_back` holds the
+    # 32-digit text of a zid that `@adv` keys carry. PRINTED by hosted run
+    # 47129797247, whose red printed 11.
+    _runci_guarded_test "C1AM zid_hex 11" 11 \
         cargo test -p wz-session-core --lib zid_hex --quiet || return 1
     # The one `zid_to_zenoh_hex` test is the replication digest's, which is the wz-storage
     # crate's since the server-layer split (step 4).
