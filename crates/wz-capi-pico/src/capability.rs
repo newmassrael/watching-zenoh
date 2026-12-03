@@ -121,6 +121,10 @@ capabilities! {
     97 "ext-body-rules"
     98 "outbound-key-canon"
     99 "scouting-ext-read-past"
+    100 "advanced-number-after-time"
+    101 "advanced-periodic-at-declare"
+    102 "multicast-beside-unicast"
+    103 "declaration-refusal-excludes"
 }
 
 /// Whether this library was built with the capability `cap`; an id it does not know, 0

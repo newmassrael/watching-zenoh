@@ -218,6 +218,10 @@ typedef uint32_t zext_capability_t;
 #define ZEXT_CAP_EXT_BODY_RULES ((zext_capability_t)97)
 #define ZEXT_CAP_OUTBOUND_KEY_CANON ((zext_capability_t)98)
 #define ZEXT_CAP_SCOUTING_EXT_READ_PAST ((zext_capability_t)99)
+#define ZEXT_CAP_ADVANCED_NUMBER_AFTER_TIME ((zext_capability_t)100)
+#define ZEXT_CAP_ADVANCED_PERIODIC_AT_DECLARE ((zext_capability_t)101)
+#define ZEXT_CAP_MULTICAST_BESIDE_UNICAST ((zext_capability_t)102)
+#define ZEXT_CAP_DECLARATION_REFUSAL_EXCLUDES ((zext_capability_t)103)
 
 /* ================================================ types */
 
