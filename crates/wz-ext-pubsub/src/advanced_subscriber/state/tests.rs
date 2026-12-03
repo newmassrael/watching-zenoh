@@ -343,7 +343,7 @@ fn recovery_flush_reports_miss_for_unfilled_hole() {
 #[cfg(feature = "advanced-recovery")]
 fn periodic(state: &mut State) -> Vec<RecoveryRequest> {
     let mut requests = Vec::new();
-    state.periodic_requests(|request| {
+    state.periodic_requests(Job::Periodic, |request| {
         requests.push(request);
         true
     });
@@ -401,7 +401,7 @@ fn a_periodic_get_that_does_not_go_out_is_asked_again_the_next_period() {
     let mut state = silent(true);
     put(&mut state, src(&[0x01], 1), source_at(Some(4)));
     let mut refused = 0;
-    state.periodic_requests(|_| {
+    state.periodic_requests(Job::Periodic, |_| {
         refused += 1;
         false
     });
@@ -434,7 +434,7 @@ fn a_periods_list_holds_every_source_of_a_full_table() {
         let [.., high, low] = eid.to_be_bytes();
         put(&mut state, src(&[0x01, high, low], eid), source_at(Some(0)));
     }
-    let list = state.periodic_list();
+    let list = state.periodic_list(Job::Periodic);
     assert_eq!(
         list.iter().map(|r| r.source.eid()).collect::<Vec<_>>(),
         (0..rows)
@@ -442,7 +442,7 @@ fn a_periods_list_holds_every_source_of_a_full_table() {
             .collect::<Vec<_>>()
     );
     assert!(
-        state.periodic_list().is_empty(),
+        state.periodic_list(Job::Periodic).is_empty(),
         "every listed source has its get in flight"
     );
 }
@@ -753,6 +753,59 @@ fn a_beacon_of_a_source_with_nothing_delivered_asks_with_its_get_out_under_zenoh
     assert!(
         state.handle_heartbeat(&[0x10], 3, 7, NOW).is_none(),
         "something delivered, a get out holds the beacon back"
+    );
+}
+
+/// A machine walked with no engine's column hands each job's start and stop to its host's
+/// callback, the one outlet a walk stages them through: under zenoh's contract a source a live
+/// sample first meets has its job asked for while the history get is out, and again at the
+/// history get's end; a period of a job whose row holds no source stops it; a start the host
+/// does not take leaves the source with no job. Turned red by a job signal that reaches the
+/// callback by a path of its own, or none outside a walk.
+#[cfg(feature = "advanced-history")]
+#[test]
+fn a_machine_without_an_engine_hands_its_job_starts_and_stops_to_its_callback() {
+    let jobs = Arc::new(Mutex::new(Vec::<JobOut>::new()));
+    let taking = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let (seen, takes) = (Arc::clone(&jobs), Arc::clone(&taking));
+    let mut state = machine(
+        Box::new(|_| {}),
+        MissHandlers::default(),
+        true,
+        1,
+        usize::MAX,
+    )
+    .with_source_jobs(Box::new(move |job| {
+        seen.lock().unwrap().push(job);
+        takes.load(std::sync::atomic::Ordering::SeqCst)
+    }));
+    assert!(state.ingest(sequenced(0, 0xA0), true, NOW).is_some());
+    let started = jobs.lock().unwrap().clone();
+    let [JobOut::Start(word)] = started[..] else {
+        panic!("one start for the source met, under the history: {started:?}");
+    };
+    assert!(seq_mut(&mut state, &src(&[0x02], 7)).job);
+
+    state.finish_history();
+    assert_eq!(
+        jobs.lock().unwrap()[1..],
+        [JobOut::Start(word)],
+        "again at its end"
+    );
+
+    let empty = SourceTag::of_word(word).slot() + 1;
+    let list = state.periodic_list(Job::Source(empty as u64));
+    assert!(list.is_empty());
+    assert_eq!(jobs.lock().unwrap()[2..], [JobOut::Stop(empty as u64)]);
+
+    taking.store(false, std::sync::atomic::Ordering::SeqCst);
+    let mut other = sequenced(0, 0xB0);
+    other.source_info = Some(SourceInfo::new(&[0x03], 7, 0));
+    let _ = state.ingest(other, true, NOW);
+    assert!(matches!(jobs.lock().unwrap()[3..], [JobOut::Start(_)]));
+    assert!(
+        !seq_mut(&mut state, &src(&[0x03], 7)).job,
+        "a start the host did not take is no job"
     );
 }
 
@@ -1512,6 +1565,7 @@ fn the_one_drain_hands_on_what_goes_least_key_first_and_lets_the_rest_go() {
         d.lock().unwrap().push(s.view().payload()[0]);
     }));
     let mut miss_handlers = MissHandlers::default();
+    let mut on_job: OnJob = None;
     // The outlet borrows the callback for this block alone, which then reads what it was handed.
     {
         // SAFETY: the test's span, over which no other ring stands while the outlet does.
@@ -1522,8 +1576,8 @@ fn the_one_drain_hands_on_what_goes_least_key_first_and_lets_the_rest_go() {
             miss_handlers: &mut miss_handlers,
             #[cfg(feature = "engine-host")]
             stage: None,
-            #[cfg(feature = "engine-host")]
             source_jobs: false,
+            on_job: &mut on_job,
         };
         let (mut drained, mut other) = (Chain::default(), Chain::default());
         for (in_drained, sn) in [(true, 7u32), (true, 3), (false, 5), (true, 5)] {

@@ -83,8 +83,7 @@ impl SourceTag {
 
     /// The slot of the row, which a host keeps a source's periodic job in and a test compares two
     /// tags by.
-    #[cfg(any(test, feature = "engine-host"))]
-    pub(crate) fn slot(self) -> usize {
+    pub fn slot(self) -> usize {
         self.slot
     }
 
@@ -95,15 +94,13 @@ impl SourceTag {
 
     /// The tag as one word of at most [`Self::WORD_BITS`] bits, which a get's row keeps and its end
     /// hands back: the slot in the low `SLOT_BITS`, the generation above them.
-    #[cfg(any(test, feature = "engine-host"))]
-    pub(crate) fn word(self) -> u64 {
+    pub fn word(self) -> u64 {
         // A slot is below the table's rows, which fit the slot's bits (asserted below).
         self.slot as u64 | (generation_word(self.generation) << SLOT_BITS)
     }
 
     /// The tag [`Self::word`] made `word` of.
-    #[cfg(any(test, feature = "engine-host"))]
-    pub(crate) fn of_word(word: u64) -> Self {
+    pub fn of_word(word: u64) -> Self {
         Self {
             slot: (word & ((1 << SLOT_BITS) - 1)) as usize,
             generation: generation_of_word(word >> SLOT_BITS),
@@ -112,44 +109,36 @@ impl SourceTag {
 }
 
 /// The bits of a tag's word its slot takes.
-#[cfg(all(feature = "advanced-recovery", any(test, feature = "engine-host")))]
+#[cfg(feature = "advanced-recovery")]
 const SLOT_BITS: u32 = 30;
 
-#[cfg(all(feature = "advanced-recovery", any(test, feature = "engine-host")))]
+#[cfg(feature = "advanced-recovery")]
 const _: () = assert!(
     caps::MAX_ADVANCED_SOURCES <= 1 << SLOT_BITS,
     "a slot fits the bits of a tag's word"
 );
 
 /// A generation as the bits of a tag's word above the slot.
-#[cfg(all(feature = "advanced-retention", any(test, feature = "engine-host")))]
+#[cfg(feature = "advanced-retention")]
 fn generation_word(generation: Generation) -> u64 {
     u64::from(generation)
 }
 
 /// The generation the bits of a tag's word above the slot carry: a word made of a tag carries
 /// no more than a generation's bits.
-#[cfg(all(feature = "advanced-retention", any(test, feature = "engine-host")))]
+#[cfg(feature = "advanced-retention")]
 fn generation_of_word(word: u64) -> Generation {
     Generation::try_from(word).unwrap_or_default()
 }
 
 /// Where no sweep runs a generation is nothing, and takes no bit of the word.
-#[cfg(all(
-    feature = "advanced-recovery",
-    not(feature = "advanced-retention"),
-    any(test, feature = "engine-host")
-))]
+#[cfg(all(feature = "advanced-recovery", not(feature = "advanced-retention")))]
 fn generation_word(_generation: Generation) -> u64 {
     0
 }
 
 /// [`generation_word`]'s inverse where no sweep runs: nothing.
-#[cfg(all(
-    feature = "advanced-recovery",
-    not(feature = "advanced-retention"),
-    any(test, feature = "engine-host")
-))]
+#[cfg(all(feature = "advanced-recovery", not(feature = "advanced-retention")))]
 fn generation_of_word(_word: u64) -> Generation {
     Generation
 }

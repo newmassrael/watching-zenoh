@@ -1618,9 +1618,8 @@ unsafe fn walk_machine<E: EngineHolder>(
             }
         }
         Entry::GetEnd { tag } => Finish::of_tag(tag).run(state),
-        Entry::Tick(Job::Periodic) => state.stage_periodic(ask_of_recovery),
-        Entry::Tick(Job::Source(word)) => {
-            state.stage_source_periodic(SourceTag::of_word(word), ask_of_recovery);
+        Entry::Tick(job @ (Job::Periodic | Job::Source(_))) => {
+            state.stage_periodic(job, ask_of_recovery);
         }
         #[cfg(feature = "advanced-retention")]
         Entry::Tick(Job::Retention) => {
