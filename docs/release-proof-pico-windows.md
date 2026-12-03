@@ -119,6 +119,7 @@ derives it. A source `<file>#<job>` names a job of a workflow.
 | L24 | the unit tests of the cooperative engine's Windows host, among them TCP_NODELAY read back off a socket the host dialled and one it accepted | — | `.github/workflows/platform.yml#capi-coop` `crates/wz-runtime-posix/src/windows/stream.rs` | windows | nostd | the host crate alone | crate | features | observed | no |
 | L25 | the Rust unit and integration tests of the pico C ABI crate, its door tests among them, on a Windows host, in the build the release DLL is made from (the profile's features, limits and policies as `wz_config.py --resolve-build` resolves them) on the cooperative engine without std: the crate's test build, not the DLL; the Linux row runs the same as its control | — | `.github/workflows/platform.yml#capi-coop` | windows | nostd | host-peer-ext-admin | crate | whole | observed | no |
 | L26 | the package's examples and check program compiled with MSVC's AddressSanitizer (`/fsanitize=address`) and run against the DLL without std as it ships, not instrumented, of each build (debug and release) and width (x64, x86), single form | `crates/wz-capi-pico/examples/c/*.c` `crates/wz-capi-pico/examples/c/example_common.h` `crates/wz-capi-pico/tests/c/pico_app_transport.c` `crates/wz-capi-pico/tests/c/package_check.c` | `.github/workflows/platform.yml#package-windows` `scripts/lib/pico_windows_package.py` `deploy/soft_jobs.json` | windows | nostd | host-peer-ext-admin | single | whole | observed | yes |
+| L27 | the package's check program on Linux against the release library's multi-threaded build without std (the profile's features with its limits and policies in the job's environment, on the cooperative engine), every check asked to run (`--every`): a check the build leaves out fails the run instead of printing as not run, so the fragmentation check, a message past one batch crossing a loopback `tcp/` link and rejoined whole, runs on every run of it | `crates/wz-capi-pico/tests/c/package_check.c` | `.github/workflows/platform.yml#capi-examples` `scripts/pico-c-program.sh` | linux | nostd | host-peer-ext-admin | single | whole | observed | no |
 
 What the lanes say together, read on the tree of this note: the lanes of the release form are
 L08, the package's examples built as the release DLL is and run on Windows, L10, the package's own
@@ -127,7 +128,9 @@ whose red fails the Platform run, L18, the same test of the packages a release a
 fails the release run, L22, zenoh-pico's own tests and examples on that DLL, and L26, the
 package's programs again under MSVC's AddressSanitizer; L08, L10 and L18 are gates, L22 and L26
 observed. L25, the pico ABI crate's own tests in the build the DLL is made from, is
-the crate and not the DLL, so no row reads proven by it. L22 compiles each program against the package as a program of it is compiled and pairs it
+the crate and not the DLL, so no row reads proven by it. L27 runs the package's check program on
+Linux against the same build with every check required to run, the reading that its fragmentation
+and session checks were not left out of a build that has them. L22 compiles each program against the package as a program of it is compiled and pairs it
 with zenoh-pico's own counterpart through a zenohd, zenoh-pico first as the control, so its red is
 the library's and not the host's; L23 is the same runner on Linux against the POSIX library without
 `std` of the same profile, run by hand. Every other run of zenoh-pico's own programs (L01 to L04)
@@ -202,7 +205,7 @@ zenoh-pico's source in `absent_reason`, and every reference built for Windows ha
 | `Z_FEATURE_BATCH_TX_MUTEX` | off | yes | n/a | — | n/a | which of zenoh-pico's own mutexes a batch window holds; no behaviour a program can observe |
 | `Z_FEATURE_CONNECTIVITY` | off | yes | `wz-capi-pico/connectivity` | L01, L03, L22, L23 | observed | observed on the release DLL (L22) until two consecutive main runs read every line of its step PASS and the step is a gate (W03) |
 | `Z_FEATURE_ENCODING_VALUES` | on | yes | always | L01, L03, L22, L23 | observed | observed on the release DLL (L22) until two consecutive main runs read every line of its step PASS and the step is a gate (W03) |
-| `Z_FEATURE_FRAGMENTATION` | on | yes | always | L06, L10, L18, L22, L23, L25 | proven | — |
+| `Z_FEATURE_FRAGMENTATION` | on | yes | always | L06, L10, L18, L22, L23, L25, L27 | proven | — |
 | `Z_FEATURE_INTEREST` | on | yes | always | L01, L03, L22, L23 | observed | observed on the release DLL (L22) until two consecutive main runs read every line of its step PASS and the step is a gate (W03) |
 | `Z_FEATURE_LINK_BLUETOOTH` | off | no | never | — | n/a | zenoh-pico refuses it on Windows: `vendor/zenoh-pico/src/system/windows/network.c` @ `#error "Bluetooth not supported yet on Windows port of Zenoh-Pico"` |
 | `Z_FEATURE_LINK_SERIAL` | off | no | `wz-capi-pico/transport-link-serial` | — | n/a | zenoh-pico refuses it on Windows: `vendor/zenoh-pico/src/system/windows/network.c` @ `#error "Serial not supported yet on Windows port of Zenoh-Pico"` |
@@ -225,7 +228,7 @@ zenoh-pico's source in `absent_reason`, and every reference built for Windows ha
 | `Z_FEATURE_RAWETH_TRANSPORT` | off | no | `wz-capi-pico/raweth-transport` | — | n/a | zenoh-pico refuses it on Windows: `vendor/zenoh-pico/src/system/windows/network.c` @ `#error "Raw ethernet transport not supported yet on Windows port of Zenoh-Pico"` |
 | `Z_FEATURE_RX_CACHE` | off | yes | always | — | n/a | a receive-path memo with no behaviour of its own; what it buys is read in the performance cells (C02) |
 | `Z_FEATURE_SCOUTING` | on | yes | `wz-capi-pico/scout` | L01, L03, L22, L23 | observed | observed on the release DLL (L22) until two consecutive main runs read every line of its step PASS and the step is a gate (W03) |
-| `Z_FEATURE_SESSION_CHECK` | on | yes | always | L06, L10, L18, L25 | proven | — |
+| `Z_FEATURE_SESSION_CHECK` | on | yes | always | L06, L10, L18, L25, L27 | proven | — |
 | `Z_FEATURE_SUBSCRIPTION` | on | yes | always | L01, L03, L10 | proven | — |
 | `Z_FEATURE_TCP_NODELAY` | on | yes | always | L24 | n/a | a property of the library's own sockets, not of the program's contract: the cooperative engine's Windows host sets it on every socket it dials and every one it accepts, and its unit tests read it back off both (L24); no door of the release DLL hands a program a socket or a socket option, and by the ruling of 2026-12-03 none is added, since a public door that reads it would freeze an implementation detail into the C ABI, so the host's test stands for it |
 | `Z_FEATURE_UNICAST_PEER` | on | yes | `wz-capi-pico/peer` | L10 | proven | — |

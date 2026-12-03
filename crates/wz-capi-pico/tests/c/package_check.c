@@ -6,7 +6,7 @@
  * package's own headers and linked against its own import library
  * (scripts/lib/pico_windows_package.py --test):
  *
- *   package_check <digest> <catalog>
+ *   package_check <digest> <catalog> [--every]
  *
  * 1. The library is the build the package says it is: zext_conformance_digest() equals the
  *    digest of the package's build-statement.json, which the packager wrote from the same
@@ -45,7 +45,10 @@
  * Each check calls the doors of one capability, and zext.h declares a door only in a build that
  * has its capability, so a check runs only where the build has it: one the build leaves out is
  * printed as not run and not counted. The same program thus compiles against the headers of every
- * build.
+ * build. With `--every` a check the build leaves out is a failure instead: for a build whose
+ * profile has every capability these checks read, where a check printed as not run would let a
+ * run pass without having held it (the release library's multi-threaded build, run so on Linux by
+ * the Platform workflow's `capi-examples` job).
  *
  * Exit status 0 means every check that ran held; the last line printed is the count either way.
  */
@@ -69,6 +72,7 @@
 
 static int checks = 0;
 static int failures = 0;
+static int every = 0;
 
 #define CHECK(cond, ...)                                             \
     do {                                                             \
@@ -79,6 +83,20 @@ static int failures = 0;
             printf(__VA_ARGS__);                                     \
             printf("\n");                                            \
         }                                                            \
+    } while (0)
+
+/* A check the build leaves out: printed and not counted, or, under --every, a failure. */
+#define NOT_RUN(...)                                                        \
+    do {                                                                    \
+        if (every) {                                                        \
+            checks++;                                                       \
+            failures++;                                                     \
+            printf("package-check: FAIL, every check asked to run: ");      \
+        } else {                                                            \
+            printf("package-check: ");                                      \
+        }                                                                   \
+        printf(__VA_ARGS__);                                                \
+        printf("\n");                                                       \
     } while (0)
 
 #if defined(WZ_FEATURE_MESSAGE_CATALOG) && WZ_FEATURE_MESSAGE_CATALOG == 1
@@ -417,8 +435,10 @@ static void check_fragmentation(void) {
 #endif
 
 int main(int argc, char **argv) {
-    if (argc != 3) {
-        printf("usage: package_check <digest> <catalog>\n");
+    if (argc == 4 && strcmp(argv[3], "--every") == 0) {
+        every = 1;
+    } else if (argc != 3) {
+        printf("usage: package_check <digest> <catalog> [--every]\n");
         return 2;
     }
 
@@ -428,8 +448,7 @@ int main(int argc, char **argv) {
           "the library is not the build its statement names: the library says %s, the statement %s",
           digest == NULL ? "(null)" : digest, argv[1]);
 #else
-    printf("package-check: the build's digest: not run, the build states none (the statement: %s)\n",
-           argv[1]);
+    NOT_RUN("the build's digest: not run, the build states none (the statement: %s)", argv[1]);
 #endif
 
 #if defined(WZ_FEATURE_MESSAGE_CATALOG) && WZ_FEATURE_MESSAGE_CATALOG == 1
@@ -453,7 +472,7 @@ int main(int argc, char **argv) {
         free(text);
     }
 #else
-    printf("package-check: the catalog sample: not run, the build reads no catalog (%s)\n", argv[2]);
+    NOT_RUN("the catalog sample: not run, the build reads no catalog (%s)", argv[2]);
 #endif
 
 #if defined(PACKAGE_CHECK_INTERFACE)
@@ -467,7 +486,7 @@ int main(int argc, char **argv) {
           "the doors need interface %u.%u and the core is %u.%u (rc %d)", (unsigned)needed.major,
           (unsigned)needed.minor, (unsigned)core_version.major, (unsigned)core_version.minor, (int)bound);
 #else
-    printf("package-check: the extension interface: not run, the build has no additional feature\n");
+    NOT_RUN("the extension interface: not run, the build has no additional feature");
 #endif
 
 #if defined(WZ_FEATURE_SWITCH_DOORS) && WZ_FEATURE_SWITCH_DOORS == 1
@@ -481,7 +500,7 @@ int main(int argc, char **argv) {
               links.slots == ((uint64_t)1 | ((uint64_t)1 << 32)),
           "slot 64 was taken, or the refusal wrote the set");
 #else
-    printf("package-check: the set of links: not run, the build has no link sets\n");
+    NOT_RUN("the set of links: not run, the build has no link sets");
 #endif
 
     check_defaults();
@@ -489,14 +508,14 @@ int main(int argc, char **argv) {
 #if Z_FEATURE_SESSION_CHECK == 1 && Z_FEATURE_PUBLICATION == 1 && Z_FEATURE_QUERY == 1
     check_session_check();
 #else
-    printf("package-check: the session check: not run, the build has no session check, publication or query\n");
+    NOT_RUN("the session check: not run, the build has no session check, publication or query");
 #endif
 
 #if defined(PACKAGE_CHECK_FRAGMENTS)
     check_fragmentation();
 #else
-    printf("package-check: fragmentation: not run, the build lacks fragmentation, publication, subscription, "
-           "threads or tcp/, or room between its batch and the size it rejoins\n");
+    NOT_RUN("fragmentation: not run, the build lacks fragmentation, publication, subscription, "
+            "threads or tcp/, or room between its batch and the size it rejoins");
 #endif
 
 #if defined(WZ_FEATURE_CALLBACKS_REFUSED) && WZ_FEATURE_CALLBACKS_REFUSED == 1
@@ -505,7 +524,7 @@ int main(int argc, char **argv) {
     CHECK(refused == 0, "the library left %u callback(s) unrun, its table of threads inside callbacks full",
           (unsigned)refused);
 #else
-    printf("package-check: the callbacks left unrun: not run, the build does not count them\n");
+    NOT_RUN("the callbacks left unrun: not run, the build does not count them");
 #endif
 
     printf("package-check: %d check(s), %d failure(s)\n", checks, failures);

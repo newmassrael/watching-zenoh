@@ -1457,6 +1457,25 @@ jobs:
         shell: bash
         run: bash scripts/pico-c-program.sh crates/wz-capi-pico/tests/c/pico_platform_surface.c "every platform export" "$WZ_EXAMPLE_FEATURES"
 
+      # The package's check program (crates/wz-capi-pico/tests/c/package_check.c), which the Windows
+      # package test runs against each package, here against the same build on Linux: the digest of
+      # the profile's statement, which the library must answer, the catalog sample the package ships,
+      # and `--every`, so a check this build leaves out fails the run rather than being printed as
+      # not run; the build has room for the fragmentation check (a message past one batch, rejoined
+      # whole). Linux only: the Windows row's run is the package test of `package-windows`.
+      # Observed, as every new program of this job starts, until two consecutive hosted runs read it
+      # green.
+      - name: the package's check program, every check run (observed)
+        if: ${{ !cancelled() && env.WZ_HOST_SELECTED == 'true' && runner.os == 'Linux' }}
+        timeout-minutes: 15
+        continue-on-error: true
+        shell: bash
+        run: |
+          statement="$(python scripts/lib/wz_config.py --resolve-conformance-statement pico configs/profiles/host-peer-ext-admin.conf)"
+          digest="$(printf '%s' "$statement" | python -c 'import json, sys; print(json.load(sys.stdin)["digest"])')"
+          echo "the statement's digest: $digest"
+          bash scripts/pico-c-program.sh crates/wz-capi-pico/tests/c/package_check.c "the package's check program, every check run" "$WZ_EXAMPLE_FEATURES" "$digest" crates/wz-app-frame/catalog/synthetic.json5 --every
+
       # Last: the policy's build default rebuilds the library, and every later step would
       # run against this build instead of the package's. The value is stated on the command, so it
       # holds over whatever the package's build put in the job's environment.
