@@ -523,6 +523,7 @@ where
     feature = "query-queryable",
     feature = "codec-response",
     feature = "pubsub-put",
+    feature = "held-sessions",
     not(feature = "session-slot")
 ))]
 mod tests {
@@ -539,8 +540,9 @@ mod tests {
     };
     use wz_runtime_coop::ip_link::{owned_link, OwnedLink};
     use wz_runtime_coop::link_cells::{CellRc, OneTask};
-    use wz_runtime_coop::owned_session::{owned_actions, OwnedSession};
+    use wz_runtime_coop::owned_session::{owned_actions, OwnedLinkParts};
     use wz_runtime_coop::session_drive::SessionDatagramLink;
+    use wz_runtime_coop::session_runtime::SessionHandle;
     use wz_runtime_coop::sync::Shared;
     use wz_session_core::network_message::NetworkMessage;
     use wz_session_core::session_init_params::SessionInitParams;
@@ -582,18 +584,27 @@ mod tests {
         }
     }
 
+    /// The session's own handle on its actions and the parts that keep them ([`owned`]).
+    type Owned = (
+        SessionHandle<FrozenClock, MemoryEnd>,
+        OwnedLinkParts<FrozenClock, MemoryEnd, Shared, OwnedLink<MemoryEnd, OneTask>>,
+    );
+
     /// The actions of a session over `end`, a link bound just now, which the session owns: the
-    /// actions, and the parts that keep the link, which the test holds while it sends.
+    /// session's own handle on the actions, as its pump and its event sink hold it, and the parts
+    /// that keep the link and the actions, which the test holds while it sends.
     fn owned(
         end: CellRc<MemoryEnd>,
         params: SessionInitParams,
         clock: CoopTime<FrozenClock>,
-    ) -> OwnedSession<FrozenClock, MemoryEnd, Shared, OwnedLink<MemoryEnd, OneTask>> {
+    ) -> Owned {
         let Ok(opened) = owned_link(end) else {
             panic!("a link bound just now has one handle");
         };
-        owned_actions::<FrozenClock, MemoryEnd, Shared, _>(opened, params, clock)
-            .expect("the heap has room")
+        let (_key, parts) =
+            owned_actions::<FrozenClock, MemoryEnd, Shared, _>(opened, params, clock)
+                .expect("the heap has room");
+        (parts.actions().clone(), parts)
     }
 
     fn wire(suffix: &str) -> Wireexpr<'_> {

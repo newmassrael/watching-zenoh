@@ -545,35 +545,35 @@ mod placing_on_the_heap {
         socket: SessionRxSocket,
         peer: Option<([u8; 4], u16)>,
         zid: u8,
-    ) -> (Handle, SessionEntropy, LwipLinkParts) {
+    ) -> (Handle, SessionEntropy, LwipLinkParts<Clk>) {
         let whole = LwipOwnedLink::made(link, |place| driver_in(place, socket, peer))
             .expect("the heap has room");
         let Ok(opened) = owned_behind_tables(whole) else {
             panic!("a link made just now is its owner's alone");
         };
-        let (actions, parts) = session_actions(opened, params(zid), CoopTime::new(runtime))
+        let (_key, parts) = session_actions(opened, params(zid), CoopTime::new(runtime))
             .expect("the heap has room");
         (
-            actions,
+            parts.actions().clone(),
             SessionEntropy::try_new(Counting(zid)).expect("the heap has room"),
             parts,
         )
     }
 
     /// The pump over the link `link` holds: `SessionPump::try_new` over the reference the parts
-    /// carry, which allocates nothing, so the pump window counts what the pump over the counted
-    /// link counted, and the spawn window one task cell each, as before.
+    /// carry and the actions they keep, which allocates nothing, so the pump window counts what
+    /// the pump over the counted link counted, and the spawn window one task cell each, as before.
+    /// The actions are the parts', which the slot profile's pump is handed apart.
     pub fn pump(
         runtime: &Rt,
-        link: LwipLinkParts,
-        actions: &Handle,
+        link: LwipLinkParts<Clk>,
+        _actions: &Handle,
         entropy: SessionEntropy,
         role: SessionRole,
     ) -> Pump {
         Pump::try_new(
             runtime.clone(),
             link,
-            actions.clone(),
             entropy,
             CoopTime::new(runtime),
             config(role),
@@ -949,8 +949,13 @@ fn a_pair_of_pumps_costs_the_heap_nothing_as_tasks_of_a_static_runtime() {
     initiator_task.abort();
     pass(&local);
     drop(initiator_task);
-    drop(initiator_actions);
-    drop(acceptor_actions);
+    // A slot's handle is counted and frees the slot with the last of it; a heap session's is a
+    // reference that counts nothing, which the link's hold answers for.
+    #[cfg(feature = "session-slot")]
+    {
+        drop(initiator_actions);
+        drop(acceptor_actions);
+    }
     pass(&local);
     assert_eq!(placing::tasks_live(&local), 0, "every task cell is free");
     assert_eq!(placing::pumps_in_use(), 0, "every pump cell is free");

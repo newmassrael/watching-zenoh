@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 use super::*;
-use crate::bounded::{Region, SeqPlace, Static, ZeroEmpty, ARENA_ALIGN};
+use crate::bounded::{Region, SeqPlace, Static, ZeroEmpty};
 use core::cell::Cell;
 use core::ptr::NonNull;
 
@@ -11,18 +11,34 @@ enum Test {}
 
 type Map<const N: usize> = SlotMap<Test, u32, N, Static>;
 
-/// One block of an arena's memory, aligned as an arena's spans start.
-#[derive(Clone, Copy)]
-#[repr(C, align(16))]
-struct Block([u8; ARENA_ALIGN]);
+/// A table of the region policy and its rows beside it, as a region of the build's shape lays
+/// them out.
+#[repr(C)]
+struct Placed<T, const N: usize> {
+    table: SlotMap<Test, T, N, Region>,
+    rows: SlotRows<T, N>,
+}
 
-/// An arena over `bytes` bytes the test process leaks, so it outlives every table lent from it.
-fn arena(bytes: usize) -> Arena {
-    let blocks = bytes.div_ceil(ARENA_ALIGN).max(1);
-    let region: &'static mut [Block] = std::vec![Block([0; ARENA_ALIGN]); blocks].leak();
-    // SAFETY: the region is aligned to `ARENA_ALIGN`, as its blocks are, holds at least `bytes`
-    // bytes, and is leaked, so nothing else uses it and it outlives every lent table.
-    unsafe { Arena::over(NonNull::from(region).cast::<u8>(), bytes) }
+// SAFETY: both fields are `ZeroEmpty`.
+unsafe impl<T, const N: usize> ZeroEmpty for Placed<T, N> {}
+
+/// A table of the region policy of `N` rows, in a block of zero bytes the test process leaks,
+/// placed by its lines as a region of the build's shape places it.
+fn placed<'a, T: 'a, const N: usize>() -> &'a mut SlotMap<Test, T, N, Region> {
+    let lines = SlotMap::<Test, T, N, Region>::places(
+        core::mem::offset_of!(Placed<T, N>, table),
+        core::mem::offset_of!(Placed<T, N>, rows),
+    );
+    let layout = std::alloc::Layout::new::<Placed<T, N>>();
+    // SAFETY: the layout is of a type of some bytes.
+    let block = unsafe { std::alloc::alloc_zeroed(layout) };
+    let region = NonNull::new(block).expect("the test allocator answers");
+    // SAFETY: the lines name the table's two columns and the rows beside it in the zeroed block,
+    // aligned, which nothing but the table reaches.
+    unsafe { crate::bounded::place_seqs(region, &lines) };
+    // SAFETY: the zeroed block is a `Placed`, every field of which is empty at zero bytes, its table
+    // placed over its rows just above; it is leaked, so it outlives the reference.
+    unsafe { &mut (*block.cast::<Placed<T, N>>()).table }
 }
 
 #[test]
@@ -271,14 +287,13 @@ fn iter_mut_changes_the_live_rows_only() {
     assert_eq!(map.unpin(pinned), Some(2));
 }
 
-/// A lent table's walks are the one walk every table shares, a call for each row: `iter`,
-/// `iter_mut` and the walks of places hand each live row once, in slot order, and pass a retired
-/// row. Turned red by a walk that hands out a retired row, skips a live one, or hands one twice.
+/// The walks of a table whose rows lie apart are the one walk every table shares, a call for each
+/// row: `iter`, `iter_mut` and the walks of places hand each live row once, in slot order, and
+/// pass a retired row. Turned red by a walk that hands out a retired row, skips a live one, or
+/// hands one twice.
 #[test]
-fn a_lent_tables_walks_hand_each_live_row_once_in_slot_order() {
-    let bytes = SlotMap::<Test, u32, 4, Lent>::arena_bytes(4).unwrap();
-    let mut arena = arena(bytes);
-    let mut map = SlotMap::<Test, u32, 4, Lent>::lent(&mut arena, 4).unwrap();
+fn a_placed_tables_walks_hand_each_live_row_once_in_slot_order() {
+    let map = placed::<u32, 4>();
     let a = map.insert(1).unwrap();
     let b = map.insert(2).unwrap();
     let c = map.insert(3).unwrap();
@@ -320,12 +335,11 @@ fn a_handle_survives_its_word() {
     );
 }
 
+/// A placed table holds the rows it was placed and no more, and gives a freed slot to the next
+/// insert. Turned red by a table that takes a row past its rows or keeps a freed slot.
 #[test]
-fn a_lent_table_holds_the_rows_it_was_lent() {
-    let bytes = SlotMap::<Test, u32, 4, Lent>::arena_bytes(2).unwrap();
-    let mut arena = arena(bytes);
-    let mut map = SlotMap::<Test, u32, 4, Lent>::lent(&mut arena, 2).unwrap();
-    assert_eq!(arena.high_water(), bytes);
+fn a_placed_table_holds_the_rows_it_was_placed() {
+    let map = placed::<u32, 2>();
     assert_eq!(map.capacity(), 2);
     let a = map.insert(1).unwrap();
     map.insert(2).unwrap();
@@ -336,51 +350,19 @@ fn a_lent_table_holds_the_rows_it_was_lent() {
     assert_eq!(map.get(c), Some(&4));
 }
 
+/// A table whose rows lie apart adds each free slot through the one body every row type shares,
+/// its rows `STRIDE` apart: rows of a wide type and of a narrow type read back as they were
+/// written, and a table adds no slot past the rows it was placed or past its limit. Turned red by
+/// a stride other than the row's place in its column, a slot added past the rows placed, or one
+/// past the limit.
 #[test]
-fn a_lent_table_past_its_build_bound_is_refused() {
-    let mut arena = arena(1024);
-    assert!(matches!(
-        SlotMap::<Test, u32, 4, Lent>::lent(&mut arena, 5),
-        Err(LendRefused::OverCeiling {
-            rows: 5,
-            ceiling: 4
-        })
-    ));
-}
-
-/// Tables of two row types, both lent by the one body that lends every table's columns, each take
-/// the span their own rows count, the second laid after the first, and each holds its own rows.
-#[test]
-fn tables_of_two_row_types_each_take_the_span_of_their_rows() {
-    let small = SlotMap::<Test, u8, 4, Lent>::arena_bytes(3).unwrap();
-    let large = SlotMap::<Test, [u64; 4], 4, Lent>::arena_bytes(3).unwrap();
-    let mut arena = arena(small + large);
-    let mut bytes = SlotMap::<Test, u8, 4, Lent>::lent(&mut arena, 3).unwrap();
-    assert_eq!(arena.high_water(), small);
-    let mut words = SlotMap::<Test, [u64; 4], 4, Lent>::lent(&mut arena, 3).unwrap();
-    assert_eq!(arena.high_water(), small + large);
-    assert_eq!((bytes.capacity(), words.capacity()), (3, 3));
-    let a = bytes.insert(7).unwrap();
-    let b = words.insert([1, 2, 3, 4]).unwrap();
-    assert_eq!(bytes.get(a), Some(&7));
-    assert_eq!(words.get(b), Some(&[1, 2, 3, 4]));
-}
-
-/// A lent table adds each free slot through the one body every row type shares, its rows
-/// `STRIDE` apart: rows of a wide type and of a narrow type read back as they were written, and
-/// a table adds no slot past the rows it was lent or past its limit. Turned red by a stride other
-/// than the row's place in its column, a slot added past the rows lent, or one past the limit.
-#[test]
-fn a_lent_table_adds_its_free_slots_by_its_rows_stride() {
-    let wide = SlotMap::<Test, [u64; 4], 4, Lent>::arena_bytes(3).unwrap();
-    let narrow = SlotMap::<Test, u8, 4, Lent>::arena_bytes(3).unwrap();
-    let mut arena = arena(wide + 2 * narrow);
-    let mut words = SlotMap::<Test, [u64; 4], 4, Lent>::lent(&mut arena, 3).unwrap();
-    let mut bytes = SlotMap::<Test, u8, 4, Lent>::lent(&mut arena, 3).unwrap();
+fn a_placed_table_adds_its_free_slots_by_its_rows_stride() {
+    let words = placed::<[u64; 4], 3>();
+    let bytes = placed::<u8, 3>();
     let mut held = std::vec::Vec::new();
     for n in 0..3u8 {
-        let word = words.insert([u64::from(n) + 1; 4]).expect("a row lent");
-        let byte = bytes.insert(n + 1).expect("a row lent");
+        let word = words.insert([u64::from(n) + 1; 4]).expect("a row placed");
+        let byte = bytes.insert(n + 1).expect("a row placed");
         held.push((n, word, byte));
     }
     for (n, word, byte) in held {
@@ -390,12 +372,15 @@ fn a_lent_table_adds_its_free_slots_by_its_rows_stride() {
     assert_eq!(
         (words.meta.len(), words.rows.len()),
         (3, 3),
-        "a slot and a row's place for each row lent"
+        "a slot and a row's place for each row placed"
     );
-    assert!(words.insert([9; 4]).is_err(), "no slot past the rows lent");
+    assert!(
+        words.insert([9; 4]).is_err(),
+        "no slot past the rows placed"
+    );
     assert_eq!((words.meta.len(), words.rows.len()), (3, 3));
 
-    let mut limited = SlotMap::<Test, u8, 4, Lent>::lent(&mut arena, 3).unwrap();
+    let limited = placed::<u8, 3>();
     limited.limit_to(1);
     assert!(limited.insert(1).is_ok());
     assert!(limited.insert(2).is_err(), "the limit is held");
@@ -403,48 +388,6 @@ fn a_lent_table_adds_its_free_slots_by_its_rows_stride() {
         (limited.meta.len(), limited.rows.len()),
         (1, 1),
         "no slot was added past the limit"
-    );
-}
-
-/// A table whose rows find no room once its metadata column was lent is refused, and the
-/// metadata's span stays lent: the arena keeps what was lent before a refusal.
-#[test]
-fn a_lent_table_whose_rows_find_no_room_is_refused() {
-    let meta = Arena::table_bytes::<Meta>(2).unwrap();
-    let rows = Arena::table_bytes::<Option<[u64; 4]>>(2).unwrap();
-    let mut arena = arena(meta + rows - ARENA_ALIGN);
-    assert!(matches!(
-        SlotMap::<Test, [u64; 4], 4, Lent>::lent(&mut arena, 2),
-        Err(LendRefused::Exhausted { .. })
-    ));
-    assert_eq!(arena.high_water(), meta);
-}
-
-/// A lender keeps its first refusal: a table asked after it is lent no rows, takes nothing of the
-/// arena and refuses every insert, though the arena has the room for it, and `finish` hands the
-/// first refusal back. The CONTROL is the table lent before the refusal, which holds its rows.
-#[test]
-fn a_lender_lends_nothing_after_its_first_refusal() {
-    let fits = SlotMap::<Test, u32, 4, Lent>::arena_bytes(2).unwrap();
-    let mut arena = arena(fits * 2);
-    let mut lend = TableLender::new(&mut arena);
-    let mut first = SlotMap::<Test, u32, 4, Lent>::lent_from(&mut lend, 2);
-    let mut past = SlotMap::<Test, u32, 4, Lent>::lent_from(&mut lend, 5);
-    let mut after = SlotMap::<Test, u32, 4, Lent>::lent_from(&mut lend, 2);
-    assert_eq!(
-        lend.finish(),
-        Err(LendRefused::OverCeiling {
-            rows: 5,
-            ceiling: 4
-        })
-    );
-    assert_eq!(arena.high_water(), fits);
-    assert_eq!((past.capacity(), after.capacity()), (0, 0));
-    assert!(past.insert(1).is_err());
-    assert!(after.insert(1).is_err());
-    assert!(
-        first.insert(1).is_ok(),
-        "CONTROL: the table lent before holds its rows"
     );
 }
 
@@ -502,11 +445,11 @@ fn drops_each_row_once<'a, const N: usize, P: Storage>(
 }
 
 #[test]
-fn dropping_a_lent_table_drops_its_live_and_retired_rows_once() {
+fn dropping_a_placed_table_drops_its_live_and_retired_rows_once() {
     let drops = Cell::new(0);
-    let bytes = SlotMap::<Test, Counted<'_>, 4, Lent>::arena_bytes(4).unwrap();
-    let mut arena = arena(bytes);
-    let map = SlotMap::<Test, Counted<'_>, 4, Lent>::lent(&mut arena, 4).unwrap();
+    // SAFETY: the table is moved out of its leaked block, which is never read again; its columns
+    // name the rows where they lie in that block, which stays.
+    let map = unsafe { core::ptr::read(placed::<Counted<'_>, 4>()) };
     drops_each_row_once(map, &drops);
 }
 
@@ -1171,15 +1114,6 @@ fn a_fixed_table_keeps_the_table_contract() {
     keeps_the_table_contract(&mut ContractMap::<Static>::new());
 }
 
-/// The lent policy keeps the table contract, its rows lent from an arena at the count asked.
-#[test]
-fn a_lent_table_keeps_the_table_contract() {
-    let bytes = ContractMap::<Lent>::arena_bytes(CONTRACT_ROWS).expect("a table's bytes");
-    let mut arena = arena(bytes);
-    let mut map = ContractMap::<Lent>::lent(&mut arena, CONTRACT_ROWS).expect("the rows lent");
-    keeps_the_table_contract(&mut map);
-}
-
 /// The region policy keeps the table contract, its rows laid out beside the table in a block of
 /// zero bytes and placed by the table's lines.
 #[test]
@@ -1269,8 +1203,7 @@ fn a_growable_table_held_to_a_count_keeps_the_table_contract() {
 /// inline column that answers one, or by `first_erased` reading a row of a table lent none.
 #[test]
 fn the_lent_policies_alone_hand_their_columns_to_the_lent_bodies() {
-    let mut arena = arena(SlotMap::<Test, u32, 4, Lent>::arena_bytes(2).unwrap());
-    let lent = SlotMap::<Test, u32, 4, Lent>::lent(&mut arena, 2).unwrap();
+    let lent = SlotMap::<Test, u32, 4, Lent>::new();
     assert!(lent.meta.as_lent_ref().is_some() && lent.rows.lent_seq().is_some());
     // SAFETY: a table of the region policy is `ZeroEmpty`.
     let region: SlotMap<Test, u32, 4, Region> = unsafe { core::mem::zeroed() };
@@ -1285,18 +1218,15 @@ fn the_lent_policies_alone_hand_their_columns_to_the_lent_bodies() {
     );
 }
 
-/// A lookup of a lent table finds its row through the one body every lent table shares, by the
-/// row's stride: rows of a narrow and of a wide type read back and change where they lie, a stale
+/// A lookup of a table whose rows lie apart finds its row through the one body every such table
+/// shares, by the row's stride: rows of a narrow and of a wide type read back and change where they lie, a stale
 /// handle and a retired row find nothing, and a pinned row is found by its pin while retired.
 /// Turned red by `find_lent_row` reading the rows at a stride other than the table's, by its
 /// finding a row whose generation moved, or by its finding a retired row for a lookup by handle.
 #[test]
-fn a_lent_tables_lookup_finds_its_rows_by_their_stride() {
-    let narrow_bytes = SlotMap::<Test, u8, 4, Lent>::arena_bytes(3).unwrap();
-    let wide_bytes = SlotMap::<Test, [u64; 4], 4, Lent>::arena_bytes(3).unwrap();
-    let mut arena = arena(narrow_bytes + wide_bytes);
-    let mut narrow = SlotMap::<Test, u8, 4, Lent>::lent(&mut arena, 3).unwrap();
-    let mut wide = SlotMap::<Test, [u64; 4], 4, Lent>::lent(&mut arena, 3).unwrap();
+fn a_placed_tables_lookup_finds_its_rows_by_their_stride() {
+    let narrow = placed::<u8, 3>();
+    let wide = placed::<[u64; 4], 3>();
     let n0 = narrow.insert(1).unwrap();
     let n1 = narrow.insert(2).unwrap();
     let n2 = narrow.insert(3).unwrap();
@@ -1331,17 +1261,15 @@ fn a_lent_tables_lookup_finds_its_rows_by_their_stride() {
     assert_eq!(wide.get(w1), Some(&[5, 6, 7, 8]));
 }
 
-/// An insert into a lent table takes its slot through the one body every lent table shares: a
-/// freed slot before a new one, a new one added at the rows' stride while the rows lent last, and
-/// none past them or past the limit; a slot taken and dropped unwritten is the next one taken.
+/// An insert into a table whose rows lie apart takes its slot through the one body every such
+/// table shares: a freed slot before a new one, a new one added at the rows' stride while the rows
+/// placed last, and none past them or past the limit; a slot taken and dropped unwritten is the next one taken.
 /// `is_full` answers what the next insert does at each step. Turned red by `take_lent_slot`
-/// adding a slot while one is free, adding one past the rows lent or the limit, or by
+/// adding a slot while one is free, adding one past the rows placed or the limit, or by
 /// `lent_is_full` answering other than the insert after it.
 #[test]
-fn a_lent_tables_insert_takes_a_freed_slot_before_it_adds_one() {
-    let bytes = SlotMap::<Test, [u64; 4], 4, Lent>::arena_bytes(3).unwrap();
-    let mut arena = arena(bytes);
-    let mut map = SlotMap::<Test, [u64; 4], 4, Lent>::lent(&mut arena, 3).unwrap();
+fn a_placed_tables_insert_takes_a_freed_slot_before_it_adds_one() {
+    let map = placed::<[u64; 4], 3>();
     assert!(!map.is_full());
     let a = map.insert([1; 4]).unwrap();
     let b = map.insert([2; 4]).unwrap();
@@ -1359,7 +1287,7 @@ fn a_lent_tables_insert_takes_a_freed_slot_before_it_adds_one() {
     assert_eq!(d.place(), 2, "the slot dropped unwritten is taken next");
     assert_eq!(map.meta.len(), 3);
     assert!(map.is_full());
-    assert!(map.vacant().is_none(), "no slot past the rows lent");
+    assert!(map.vacant().is_none(), "no slot past the rows placed");
     assert!(map.insert([5; 4]).is_err());
     assert_eq!(
         (map.get(b), map.get(c), map.get(d)),
@@ -1378,16 +1306,14 @@ fn a_lent_tables_insert_takes_a_freed_slot_before_it_adds_one() {
     );
 }
 
-/// A walk of a lent table steps through the one body every lent table shares, by the rows'
-/// stride: the live walk finds each live row once in slot order and passes a removed and a retired
+/// A walk of a table whose rows lie apart steps through the one body every such table shares, by
+/// the rows' stride: the live walk finds each live row once in slot order and passes a removed and a retired
 /// one, the retired walk finds the retired row alone, and either walk ends with its cursor past the
 /// last slot. Turned red by `next_lent_row` reading the rows at a stride other than the table's,
 /// handing a slot of another state, or not moving the cursor past the slot it hands.
 #[test]
-fn a_lent_tables_walk_steps_by_its_rows_stride() {
-    let bytes = SlotMap::<Test, [u64; 4], 4, Lent>::arena_bytes(4).unwrap();
-    let mut arena = arena(bytes);
-    let mut map = SlotMap::<Test, [u64; 4], 4, Lent>::lent(&mut arena, 4).unwrap();
+fn a_placed_tables_walk_steps_by_its_rows_stride() {
+    let map = placed::<[u64; 4], 4>();
     let a = map.insert([1; 4]).unwrap();
     let b = map.insert([2; 4]).unwrap();
     let c = map.insert([3; 4]).unwrap();
@@ -1416,16 +1342,14 @@ fn a_lent_tables_walk_steps_by_its_rows_stride() {
     );
 }
 
-/// An entry of a lent table keeps the place of its row that the one lookup of every lent table
-/// found, and reads, changes, takes and drops the row there: the neighbour of a wide row is
+/// An entry of a table whose rows lie apart keeps the place of its row that the one lookup of
+/// every such table found, and reads, changes, takes and drops the row there: the neighbour of a wide row is
 /// untouched, a removal hands the row back and frees its slot, a pinned row removed waits for its
 /// release, and a discard drops the row where it lies. Turned red by an entry that keeps another
 /// row's place than its handle's, or that takes the row out of a slot still pinned.
 #[test]
-fn a_lent_tables_entry_works_on_the_place_its_look_found() {
-    let bytes = SlotMap::<Test, [u64; 4], 4, Lent>::arena_bytes(3).unwrap();
-    let mut arena = arena(bytes);
-    let mut map = SlotMap::<Test, [u64; 4], 4, Lent>::lent(&mut arena, 3).unwrap();
+fn a_placed_tables_entry_works_on_the_place_its_look_found() {
+    let map = placed::<[u64; 4], 3>();
     let a = map.insert([1; 4]).unwrap();
     let b = map.insert([2; 4]).unwrap();
     let c = map.insert([3; 4]).unwrap();

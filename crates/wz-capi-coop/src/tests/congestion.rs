@@ -1249,6 +1249,71 @@ mod stalled_link {
         });
     }
 
+    /// Under either profile a blocking publish waits for room on one face's full link with nothing
+    /// of the session held, so a droppable publish made inside that wait reaches the other face,
+    /// whose link has room, within the wait: that face's peer has heard it before the blocking
+    /// publish returns, as each of zenoh-pico's peers is written under its own transmit lock.
+    /// CONTROL: the droppable publish ran inside the blocking one's wait, which was its whole
+    /// `wait_before_close`. Turned red by a blocking publish that waits for room under the
+    /// session's lock, behind which the droppable publish is kept and sent only after the wait.
+    #[test]
+    fn a_droppable_publish_reaches_the_other_face_while_a_blocking_one_waits() {
+        each_seed(|seed| {
+            for (profile, tx_queue) in [("zenoh", zenohs()), ("pico", picos())] {
+                let sim = Sim::new(seed);
+                let _stalled = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+                let reading = Rc::new(sim.tcp_stand_in(SECOND_AT, 0xc8, CatchAll::Held));
+                let publisher = stalling_publisher(&sim, 0xba, tx_queue);
+                publisher
+                    .attach_face(&format!("tcp/{SECOND_AT}"))
+                    .expect("the second stand-in is dialled");
+                sim.steps_until(&publisher, 0, "both faces to be up", || {
+                    publisher.faces_up() == 2
+                });
+                sim.rest(&publisher);
+                sim.withhold_room(STAND_IN_AT);
+                let heard = Rc::clone(&reading);
+                let beside = beside_the_wait_by(&sim, &publisher, move |publisher| {
+                    let _ = publisher.publish_on_wire_all(
+                        "demo/beside",
+                        &WireKey::literal(),
+                        b"beside",
+                        &publish(CongestionControl::Drop),
+                    );
+                    // What the publish wrote the other face is read by its peer now, inside the
+                    // blocking publish's wait.
+                    super::super::sim::turn_beside();
+                    heard.seen(|seen| {
+                        seen.samples
+                            .iter()
+                            .filter(|(_, payload)| payload.as_slice() == b"beside")
+                            .count()
+                    })
+                });
+                let waited_us = hold_with_a_blocking_put(&sim, &publisher, &beside, |publisher| {
+                    let _ = publisher.publish_on_wire_all(
+                        "demo/stall",
+                        &WireKey::literal(),
+                        b"blocking",
+                        &publish(CongestionControl::Block),
+                    );
+                });
+                let dropped = beside.borrow_mut().take().unwrap_or_else(|| {
+                    panic!("CONTROL ({profile}): the droppable publish ran inside the wait")
+                });
+                assert!(
+                    waited_us >= CLOSE_WAIT_US,
+                    "CONTROL ({profile}): the blocking publish returned after {waited_us} us"
+                );
+                assert_eq!(
+                    dropped.answer, 1,
+                    "({profile}) the face whose link has room heard the droppable publish \
+                     inside the blocking one's wait"
+                );
+            }
+        });
+    }
+
     /// Under the pico profile a droppable publish beside a blocking one that is sending on one
     /// face is dropped at once on that face, and its caller is told, as pico's put fails when its
     /// held transmit lock drops the message; the session's other face is still sent it, once, as

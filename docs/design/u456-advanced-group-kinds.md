@@ -160,7 +160,7 @@ that plus D3's kept scope.
 | **U5-3** | what the session told a group is the face row's told column, a link's and a group's alike | `GroupDeclarations::retraction_key` 222, `::key` 149, the `wz_capi_port::group` lines (307) | -300 to -600 | group-face G1, G3 | new: a retraction reaches a group under the key its declaration was told on (red if the group keeps a key of its own); `a_join_asked_between_two_beacons_is_sent_at_once` |
 | **U5-4** | the group's link opened from one plan: the locator parsed once at the config, the interfaces and the two sockets (bound to the group, bound to the interface) laid by the plan, as U3 TL3 opens a link | `TransportState::open_group` 11,091 (driver 6,850, sessions 3,491 of locator parsing), `Plan::fill_unspecified` 847, `unicast_addresses_of_multicast_interfaces` 509, `set_multicast_interface` 184, `ipv6_groups` 454, `parse_multicast_locator` 166 (13,251) | -3,000 to -5,500 (driver -2,500 to -4,500) | U3 G1, G2, TL3; group-face G5 | `a_group_the_stack_does_not_join_fails_the_open_by_name`, `a_group_endpoint_read_as_no_group_is_refused_by_its_reason`, `a_group_endpoint_past_its_row_is_refused_before_the_stack_is_asked`, `the_hosts_group_is_held_as_its_own_type`; new: the plan of an endpoint with no interface joins on each interface the host names and sends on one (red if the plan's interface list differs from the host's) |
 | **U5-5** | the JOIN read by one reader and written by one writer, the four `write_join` bodies one | `GroupTxCore as GroupTxAnswers::write_join` 1,407, `JoinIn::read_into` 531, `TransportJoinView::decode` 381, `decode_join_patch` 282 (2,601) | -300 to -700 (codec) | codec-forge F1 | the JOIN's codec round trips; `a_join_asked_between_two_beacons_is_sent_at_once`; new: a JOIN with a patch is read to the same member by every arm (red if the patch reader and the decoder disagree) |
-| **U5-6** | a member's datagram walked by the face row's one walk: its frame and fragment arms are the link's, the member resolved by address as the row's peer lookup, the JOIN arm the only group arm | what A and U1 S2 leave of `GroupStep::{closure#3}` 11,836, `GroupPlace::step` 4,376, `MulticastDispatcher::session_duties` 1,437, `perform_link_duties` 336 (17,985 today) | -2,000 to -4,000 | group-face G4, G6; U1 S1, S2 | `a_quiet_read_reads_a_face_and_a_group_in_one_run` (`tests/host_group.rs`), the member-scope tests of `multicast_member_scope`; the receive Ir of a member's Frame not above G6's |
+| **U5-6** | a member's datagram walked by the face row's one walk: its frame and fragment arms are the link's, the member resolved by address as the row's peer lookup, the JOIN arm the only group arm | what A and U1 S2 leave of `GroupStep::{closure#3}` 11,836, `GroupPlace::step` 4,376, `MulticastDispatcher::session_duties` 1,437, `perform_link_duties` 336 (17,985 today); the step's adapters in `engine/group.rs` that carry `group_step.rs`'s three trait parameters (`StepLink`, `SendsHost`, `RowSends`, `GroupSide`, `RoundReceive`, `DriverPace`, `RowDue`, `GroupNotes`, `GroupLent`, `GroupReads`, `GroupSink`; `group-face.md` 5.2) | -5,500 to -8,500 (the adapters' share set by their count, not read per symbol) | group-face G4, G6; U1 S1, S2 | `a_quiet_read_reads_a_face_and_a_group_in_one_run` (`tests/host_group.rs`), the member-scope tests of `multicast_member_scope`; the receive Ir of a member's Frame not above G6's |
 | **U5-7** (U5c) | the member's and the group's machines rows of the one transport chart: the table-engine instances compiled out | `Engine::process_event` of `MulticastPeerPolicy` 175 and `SessionFsmMulticastPolicy` 175, their owners' lines 146 (496) | -200 to -400 | SCE ADR 0168 stage 1; transport-l2 TR6 | `a_member_whose_group_link_is_lost_joins_the_group_again`; the lease and Close tests of `tests::group` |
 
 Sum U5-1 to U5-7: **-10,300 to -18,700**, sessions about -7,000 to -12,000, driver -2,500 to -4,500,
@@ -251,7 +251,7 @@ all in sessions.
 | U5-3 | -300 to -600 | group-face G1, G3 |
 | U5-4 | -3,000 to -5,500 | U3 G1, G2, TL3; group-face G5 |
 | U5-5 | -300 to -700 | codec-forge F1 |
-| U5-6 | -2,000 to -4,000 | group-face G4, G6; U1 S1, S2 |
+| U5-6 | -5,500 to -8,500 | group-face G4, G6; U1 S1, S2 |
 | U5-7 | -200 to -400 | SCE ADR 0168 stage 1, transport-l2 TR6 |
 | U6-1 | -3,000 to -5,000 | U1 K2, P1 |
 | U6-2 | -2,000 to -3,500 | U6-1, U1 K2, one-receive-walk S2 |
@@ -261,9 +261,9 @@ all in sessions.
 | U6-4 | -1,200 to -2,000 | U1 K3 |
 | U6-5 | -500 to -1,000 | U6-1 |
 
-Totals: U4 -6,800 to -13,400 (plan -10,000; bar from this tree 16,316 by body), U5 -10,300 to -18,700
+Totals: U4 -6,800 to -13,400 (plan -10,000; bar from this tree 16,316 by body), U5 -13,800 to -23,200
 (plan -10,000), U6 -9,200 to -16,000 (plan -6,000 in sessions; this note's sessions share -6,000 to
--10,500). Together -26,300 to -48,100 against the plan's -26,000.
+-10,500). Together -29,800 to -52,600 against the plan's -26,000.
 
 ## 5. Interlocks
 

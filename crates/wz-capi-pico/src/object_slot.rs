@@ -777,7 +777,6 @@ pub(crate) unsafe fn kept_at<T, K>(object: *const T) -> *mut K {
 #[cfg(any(
     feature = "query",
     feature = "connectivity",
-    feature = "advanced",
     feature = "remote-declaration-watch",
     feature = "declarations-synced-event"
 ))]

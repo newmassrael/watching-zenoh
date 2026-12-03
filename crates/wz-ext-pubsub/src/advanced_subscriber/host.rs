@@ -85,11 +85,9 @@ use super::plans::{
     GetParameters, RecoveredView,
 };
 use super::state::{
-    Delivery, Miss, MissHandlers, OnSample, PendingSpan, RecoveryRequest, SampleMissListener,
-    SourceTag, State,
+    Delivery, Miss, OnSample, PendingSpan, RecoveryRequest, SampleMissListener, SourceTag, State,
 };
 use crate::prelude::*;
-use crate::sync::{lock_or_panic, Mutex};
 
 use wz_capi_port::ext_listeners::{ExtListener, ExtRow};
 
@@ -161,8 +159,8 @@ struct Shared<E: EngineHolder> {
     /// The application's sample callback, called by the column's hand-outs, which the engine makes
     /// one at a time.
     on_sample: UnsafeCell<OnSample>,
-    /// The miss listeners: told by the hand-outs, and declared and retracted by the program.
-    misses: Mutex<MissHandlers>,
+    /// The scope the hand-outs tell the miss listeners in, its host's ([`Callbacks::scope`]).
+    scope: Option<CallScope>,
     /// How many of the records staged to be handed on were handed since the last walk, which lets
     /// them go ([`State::walk`]).
     handed: AtomicUsize,
@@ -206,7 +204,7 @@ impl<E: EngineHolder> Shared<E> {
     /// A subscriber of `engine` on `base_keyexpr` with no get in flight, made in `place`, where it
     /// stays: its machine is written by `state` in its place, over the span beside it, which it
     /// holds samples back in ([`State::write_in`]), and hands its samples to `on_sample` and its
-    /// holes to `misses` through its column's hand-outs.
+    /// holes to the listener rows of its subscription, in `scope`, through its column's hand-outs.
     ///
     /// # Safety
     /// `place` is valid for writes of a `Self`, aligned for it and holds none; what is made there
@@ -217,7 +215,7 @@ impl<E: EngineHolder> Shared<E> {
         engine: E::Handle,
         state: impl FnOnce(&mut MaybeUninit<State>, NonNull<PendingSpan>) -> &mut State,
         on_sample: OnSample,
-        misses: MissHandlers,
+        scope: Option<CallScope>,
         base_keyexpr: &str,
         dest: Locality,
         timeout_ms: u32,
@@ -232,9 +230,7 @@ impl<E: EngineHolder> Shared<E> {
             let machine = &mut *addr_of_mut!((*at).state).cast::<MaybeUninit<State>>();
             state(machine, span);
             addr_of_mut!((*at).on_sample).write(UnsafeCell::new(on_sample));
-            Mutex::init_at(NonNull::new_unchecked(addr_of_mut!((*at).misses)), |cell| {
-                cell.write(misses)
-            });
+            addr_of_mut!((*at).scope).write(scope);
             addr_of_mut!((*at).handed).write(AtomicUsize::new(0));
             addr_of_mut!((*at).row).write(AtomicU64::new(0));
             // Written where the part keeps it, the length the declaration admitted.
@@ -379,10 +375,9 @@ unsafe fn end_get<E: EngineHolder>(owner: *mut c_void, tag: u64) {
     unsafe { held::<E>(owner) }.walk(Entry::GetEnd { tag });
 }
 
-/// A subscription callback of the subscriber's own, in the engine's raw form over the subscriber's
-/// part, which the engine's column holds while the row's callback stands: the subscription's own
-/// row is the column's, and a side row is tied to it ([`SessionEngine::tie_to_column`]). No
-/// memory is taken for it, and it holds nothing.
+/// The subscription's callback, in the engine's raw form over the subscriber's part, which the
+/// engine's column holds while the row's callback stands, the subscription's own row being the
+/// column's. No memory is taken for it, and it holds nothing.
 fn own_sink<E: EngineHolder>(
     shared: &Shared<E>,
     call: unsafe fn(context: *mut c_void, sample: &SampleRef<'_>),
@@ -435,27 +430,6 @@ unsafe fn on_live<E: EngineHolder>(context: *mut c_void, view: &SampleRef<'_>) {
     shared.walk(Entry::Sample(view));
 }
 
-/// The heartbeat subscription's callback: walked through the machine.
-///
-/// # Safety
-/// As [`held`]'s.
-unsafe fn on_heartbeat<E: EngineHolder>(context: *mut c_void, view: &SampleRef<'_>) {
-    // SAFETY: the caller's.
-    let shared = unsafe { held::<E>(context) };
-    shared.walk(Entry::Side(Side::Heartbeat, view));
-}
-
-/// The late-publisher liveliness subscription's callback, in the engine's raw form over the
-/// subscriber's part, as [`own_sink`]'s: walked through the machine.
-///
-/// # Safety
-/// As [`held`]'s.
-unsafe fn on_late_publisher<E: EngineHolder>(context: *mut c_void, sample: LivelinessSample<'_>) {
-    // SAFETY: the caller's.
-    let shared = unsafe { held::<E>(context) };
-    shared.walk(Entry::Token(&sample));
-}
-
 /// A program's miss callback as a listener row holds it: called by the column's hand-outs alone
 /// ([`hand_out_one`]), which the engine makes one at a time, so no call overlaps another and none
 /// needs a lock of its own.
@@ -467,13 +441,58 @@ fn owner_of(row: EntityRow) -> usize {
     row.bits() as usize
 }
 
+/// What a listener row of a subscription is called with: the hole's source and count laid out as
+/// zenoh-pico's `ze_miss_t` is (the zid padded to sixteen bytes, the entity id, the count), so a C
+/// program's row reads it as its own, and the hole as the machine found it, which a Rust row reads.
+#[repr(C)]
+pub struct MissEvent {
+    zid: [u8; 16],
+    eid: u32,
+    nb: u32,
+    miss: Miss,
+}
+
+// zenoh-pico's `ze_miss_t`: a sixteen-byte zid, then the entity id, then the count.
+const _: () = {
+    assert!(core::mem::offset_of!(MissEvent, zid) == 0);
+    assert!(core::mem::offset_of!(MissEvent, eid) == 16);
+    assert!(core::mem::offset_of!(MissEvent, nb) == 20);
+};
+
+impl MissEvent {
+    /// The event of `miss`.
+    fn of(miss: Miss) -> Self {
+        let source = miss.source();
+        let mut zid = [0u8; 16];
+        for (to, from) in zid.iter_mut().zip(source.zid()) {
+            *to = *from;
+        }
+        Self {
+            zid,
+            eid: source.eid(),
+            nb: miss.nb(),
+            miss,
+        }
+    }
+}
+
+/// The scope its host calls a subscription's miss listeners in, handed what tells them all: the
+/// C ABI's, which marks the thread as inside one of the program's callbacks for the calls, so an
+/// undeclare made from inside one does not wait for itself.
+pub type CallScope = fn(tell: &mut dyn FnMut());
+
 /// A listener row's call of a program's miss callback.
 ///
 /// # Safety
-/// `event` is a `Miss` that stands for the call; `context` is a [`MissFn`] the row holds.
+/// `event` is a [`MissEvent`] that stands for the call; `context` is a [`MissFn`] the row holds.
 unsafe extern "C" fn call_miss(event: *const c_void, context: *mut c_void) {
     // SAFETY: the caller's.
-    let (miss, callback) = unsafe { (*event.cast::<Miss>(), &*context.cast::<MissFn>()) };
+    let (miss, callback) = unsafe {
+        (
+            (*event.cast::<MissEvent>()).miss,
+            &*context.cast::<MissFn>(),
+        )
+    };
     // SAFETY: `MissFn`'s: the calls of one subscription's rows are its column's hand-outs, made
     // one at a time, so this call holds the callback alone.
     unsafe { (*callback.get())(miss) };
@@ -645,14 +664,14 @@ impl<E: EngineHolder> LentCore<E> {
     }
 }
 
-/// What a subscriber hands its samples and its holes to, both kept as long as it stands and let
-/// go of together: refused, a declaration drops the two at once, and its shared part is made
-/// with the two.
+/// What a subscriber hands its samples to, kept as long as it stands, and the scope its holes are
+/// told to the listener rows of its subscription in: refused, a declaration drops the callback, and
+/// its shared part is made with both.
 pub struct Callbacks {
     /// What each sample is delivered to, in order.
     pub on_sample: OnSample,
-    /// The miss listeners registered from the start.
-    pub misses: MissHandlers,
+    /// The scope the listeners are called in; none for a host whose calls need none.
+    pub scope: Option<CallScope>,
 }
 
 /// A live advanced subscriber on an engine's port, named by the engine's type `E` (the port's
@@ -751,7 +770,7 @@ impl<E: EngineHolder> EngineSubscriber<E> {
             options,
             Callbacks {
                 on_sample: OnSample::boxed(Box::new(on_sample)),
-                misses: MissHandlers::default(),
+                scope: None,
             },
         )
     }
@@ -772,7 +791,7 @@ impl<E: EngineHolder> EngineSubscriber<E> {
 
     /// [`Self::declare`] delivering to `callbacks`' sample callback and reporting holes to the
     /// listeners it holds from the start, in whichever form each was made: a host whose callbacks
-    /// are lent ([`OnSample::lent`], [`MissHandlers::lent`]) declares with no memory taken for
+    /// are lent ([`OnSample::lent`]) declares with no memory taken for
     /// them. Each entity is declared on its literal key ([`Literal`]); the options' `forms` are
     /// the tokio runtime's subscriber's and are not read here.
     pub fn declare_with(
@@ -986,25 +1005,18 @@ impl<E: EngineHolder> EngineSubscriber<E> {
         // startup get is a snapshot, and a publisher whose cache filled after it is met here.
         if history.is_some_and(|h| h.detect_late_publishers) {
             let keyexpr = detection.ok_or(HostError::Declined(Refusal::KeyTooLong))?;
-            // SAFETY: the context is the part, which stands while the row's callback does: the row
-            // is tied to the subscription's column below; a call reads it through a shared borrow,
-            // which it admits from any thread.
-            let sink = unsafe { LivelinessSink::raw(on_late_publisher::<E>, shared.place(), None) };
+            // Each token, the ones its history replays among them, is walked through the
+            // subscription's column; the row calls no callback of the host's.
             let row = declarer.entity(
                 engine,
                 keyexpr,
                 EntityRole::LatePublishers,
                 EntityOrder::LivelinessSubscriber {
                     history: true,
-                    sink,
+                    sink: LivelinessSink::column(subscriber),
                 },
             )?;
             rows.late_publishers = Some(row);
-            engine
-                .tie_to_column(row, subscriber)
-                .map_err(HostError::of(
-                    "the engine ties no side subscription to a column",
-                ))?;
         }
 
         // The heartbeat subscription, in the place pico declares it, and degraded rather than
@@ -1018,15 +1030,10 @@ impl<E: EngineHolder> EngineSubscriber<E> {
                     EntityRole::Heartbeat,
                     EntityOrder::Subscriber {
                         allowed_origin: options.allowed_origin,
-                        sink: own_sink(shared, on_heartbeat::<E>),
+                        sink: SubscriberSink::column(subscriber, Side::Heartbeat),
                     },
                 )?;
                 rows.heartbeat = Some(row);
-                engine
-                    .tie_to_column(row, subscriber)
-                    .map_err(HostError::of(
-                        "the engine ties no side subscription to a column",
-                    ))?;
             } else {
                 wz_session_core::diag_warn!(
                     "advanced subscriber on '{base}': heartbeat recovery was REQUESTED \
@@ -1072,6 +1079,14 @@ impl<E: EngineHolder> EngineSubscriber<E> {
     /// impossible degrades, and this is the outcome.
     pub fn heartbeat_channel_is_live(&self) -> bool {
         self.rows.heartbeat.is_some()
+    }
+
+    /// The owner the listener rows of this subscriber's subscription are kept under, in its engine's
+    /// listener rows: a host that declares listener rows of its own declares them under it, so the
+    /// subscriber's hand-outs call them and its undeclare retracts them. None once the subscription
+    /// is retracted.
+    pub fn listener_owner(&self) -> Option<usize> {
+        self.rows.subscriber.map(owner_of)
     }
 
     /// Declare a sample-miss listener. Any number may be declared and each is retracted on its
@@ -1161,7 +1176,7 @@ fn admitted<E: EngineHolder>(
 }
 
 /// What a subscriber of `engine` on `base_keyexpr` shares among its callbacks and jobs, with the
-/// machine `options` asks for delivering to `on_sample` and `misses`, made in `place`, which
+/// machine `options` asks for delivering to `on_sample` and telling its holes in `scope`, made in `place`, which
 /// goes back as `place_back` says once the part is dropped.
 ///
 /// # Safety
@@ -1186,8 +1201,6 @@ unsafe fn write_shared_part<E: EngineHolder>(
                 State::write_in(
                     cell,
                     span,
-                    OnSample::none(),
-                    MissHandlers::default(),
                     options.recovery.is_some(),
                     usize::from(history.is_some()),
                     history
@@ -1197,7 +1210,7 @@ unsafe fn write_shared_part<E: EngineHolder>(
                 )
             },
             callbacks.on_sample,
-            callbacks.misses,
+            callbacks.scope,
             base_keyexpr,
             options.get_locality,
             recovery_query_timeout_ms(options.query_timeout),
@@ -1439,11 +1452,16 @@ fn mark_alive(state: &mut State, zid: &[u8], eid: Option<u32>) {
 
 /// Stage the recovery get `request` asks for.
 fn stage_recovery(state: &mut State, request: RecoveryRequest) {
-    state.stage_ask(Ask {
+    state.stage_ask(ask_of_recovery(request));
+}
+
+/// The engine's ask of the recovery get `request` names.
+fn ask_of_recovery(request: RecoveryRequest) -> Ask {
+    Ask {
         tag: Finish::Sequenced(request.tag).tag(),
         on: AskOn::Source(request.source),
         range: Some((request.from_sn, request.to_sn)),
-    });
+    }
 }
 
 /// The heartbeat `view` carries, walked: a publisher's last sequence number, which asks for what
@@ -1481,7 +1499,12 @@ unsafe fn walk_machine<E: EngineHolder>(
 ) {
     // SAFETY: the caller's.
     let shared = unsafe { held::<E>(at) };
-    let handed = shared.handed.swap(0, Ordering::AcqRel);
+    // Only an engine of rounds hands a record as it is staged, and owes a walk what it refused.
+    let handed = if E::COLUMN_ROUNDS {
+        shared.handed.swap(0, Ordering::AcqRel)
+    } else {
+        0
+    };
     let entry_at = match &entry {
         Entry::Sample(sample) => core::ptr::from_ref::<SampleRef<'_>>(*sample).cast::<()>(),
         _ => core::ptr::null(),
@@ -1508,18 +1531,18 @@ unsafe fn walk_machine<E: EngineHolder>(
             }
         }
         Entry::GetEnd { tag } => Finish::of_tag(tag).run(state),
-        Entry::Tick(Job::Periodic) => {
-            for request in state.periodic_requests() {
-                stage_recovery(state, request);
-            }
-        }
+        Entry::Tick(Job::Periodic) => state.stage_periodic(ask_of_recovery),
         #[cfg(feature = "advanced-retention")]
         Entry::Tick(Job::Retention) => {
             state.reclaim_expired_sources(now, shared.retention);
         }
         #[cfg(not(feature = "advanced-retention"))]
         Entry::Tick(Job::Retention) => {}
-        Entry::Owed => state.restage(),
+        Entry::Owed => {
+            if E::COLUMN_ROUNDS {
+                state.restage();
+            }
+        }
     });
 }
 
@@ -1542,20 +1565,24 @@ unsafe fn hand_out_one<E: EngineHolder>(shared: &Shared<E>, out: &ColumnOut) -> 
             true
         }
         ColumnOut::Miss { source, nb } => {
-            let miss = Miss::of(source, nb);
-            // The listeners the subscriber was made with, in the form its host made them.
-            lock_or_panic(&shared.misses, super::state::STATE_POISONED).fire(miss);
-            // The listeners of the subscription's row ([`EngineSubscriber::sample_miss_listener`]),
-            // called from this hand-out alone, which the engine makes one at a time.
+            // The listeners of the subscription's row, the program's and its host's alike, called
+            // from this hand-out alone, which the engine makes one at a time, in its host's scope.
             if let (Some(engine), Some(row)) = (E::upgrade(&shared.engine), shared.row()) {
                 if let Some(rows) = engine.ext_listeners() {
-                    let event = core::ptr::from_ref(&miss).cast::<c_void>();
-                    rows.each(owner_of(row), &mut |listener| {
-                        // SAFETY: a row of this owner is a callback `sample_miss_listener` made,
-                        // which reads the `Miss` it is handed for the call alone; the rows of one
-                        // owner are called by its column's hand-outs, one at a time.
-                        unsafe { (listener.function())(event, listener.context()) };
-                    });
+                    let event = MissEvent::of(Miss::of(source, nb));
+                    let event = core::ptr::from_ref(&event).cast::<c_void>();
+                    let mut tell = || {
+                        rows.each(owner_of(row), &mut |listener| {
+                            // SAFETY: a row of this owner reads the `MissEvent` it is handed for
+                            // the call alone; the rows of one owner are called by its column's
+                            // hand-outs, one at a time.
+                            unsafe { (listener.function())(event, listener.context()) };
+                        });
+                    };
+                    match shared.scope {
+                        Some(scope) => scope(&mut tell),
+                        None => tell(),
+                    }
                 }
             }
             false
@@ -1599,11 +1626,15 @@ unsafe fn hand_machine<E: EngineHolder>(at: *mut c_void, handed: Handed<'_>) {
     // SAFETY: the caller's: the part stands while its row does, and the count is not let go of.
     let shared = unsafe { held::<E>(at) };
     match handed {
-        // SAFETY: the caller's.
-        Handed::Entry(sample) => unsafe { shared.hand_sample(Delivery::Lent(sample)) },
+        Handed::Entry(sample) => {
+            if E::COLUMN_ROUNDS {
+                // SAFETY: the caller's.
+                unsafe { shared.hand_sample(Delivery::Lent(sample)) };
+            }
+        }
         Handed::Out(out) => {
             // SAFETY: the caller's.
-            if unsafe { hand_out_one(shared, out) } {
+            if E::COLUMN_ROUNDS && unsafe { hand_out_one(shared, out) } {
                 shared.handed.fetch_add(1, Ordering::AcqRel);
             }
         }

@@ -67,28 +67,40 @@ pub(crate) struct SubscriberShown {
 // delivery order after it; the hold is let go of by the row's drop alone.
 unsafe impl Sync for SubscriberShown {}
 
-/// What a liveliness subscriber's callback is shown: the engine's hold of the column its row is
-/// tied to as a side row of a subscriber's, let go of as the row is dropped, after its last call.
-#[cfg(feature = "liveliness")]
+/// What a liveliness subscriber's callback is shown in a build of rounds: the column a side row
+/// carries, which its dispatch walks its changes through, with the engine's hold of its place, let
+/// go of as the row is dropped, after its last call.
+#[cfg(all(feature = "liveliness", wz_round))]
 #[derive(Default)]
 pub(crate) struct TiedShown {
-    /// Written once, under the session's lock, as the row is tied.
+    /// Written once, under the session's lock, as the row is declared.
+    column: UnsafeCell<Option<Column>>,
+    /// Written with the column.
     hold: UnsafeCell<Option<ColumnHold>>,
 }
 
 // SAFETY: as `SubscriberShown`'s: written once under the session's lock, let go of by the drop.
-#[cfg(feature = "liveliness")]
+#[cfg(all(feature = "liveliness", wz_round))]
 unsafe impl Sync for TiedShown {}
 
-#[cfg(feature = "liveliness")]
+#[cfg(all(feature = "liveliness", wz_round))]
 impl TiedShown {
-    /// Tie the row to the column `hold` holds.
+    /// Carry `column`, held by `hold`.
     ///
     /// # Safety
-    /// Under the session's lock, the row tied to no column yet.
-    pub(super) unsafe fn tie(&self, hold: ColumnHold) {
+    /// Under the session's lock, before the row is dispatched to.
+    pub(super) unsafe fn carry(&self, column: Column, hold: ColumnHold) {
         // SAFETY: the caller's.
-        unsafe { *self.hold.get() = Some(hold) };
+        unsafe {
+            *self.column.get() = Some(column);
+            *self.hold.get() = Some(hold);
+        }
+    }
+
+    /// The column the row carries; none for a callback's row.
+    pub(crate) fn column(&self) -> Option<Column> {
+        // SAFETY: as `SubscriberShown`'s `Sync`.
+        unsafe { *self.column.get() }
     }
 }
 
@@ -163,17 +175,9 @@ impl SubscriberRow {
         }
     }
 
-    /// Tie the row, a side subscription, to the column `hold` holds.
-    ///
-    /// # Safety
-    /// Under the session's lock, the row holding no column and tied to none.
-    pub(super) unsafe fn tie(&self, hold: ColumnHold) {
-        // SAFETY: the caller's.
-        unsafe { *self.shown.hold.get() = Some(hold) };
-    }
-
     /// One more hold of the place of the column the row holds, for a reach the engine makes of it
-    /// (a side row tied to it, a get or a job it owns); none for a row holding no column.
+    /// (a side row that carries it, a get or a job it owns); none for a row holding no column.
+    #[cfg(any(feature = "ticker", feature = "query", wz_round))]
     pub(super) fn another_hold(&self) -> Option<ColumnHold> {
         self.column()?;
         // SAFETY: as `SubscriberShown`'s `Sync`: read under the session's lock.
@@ -285,11 +289,12 @@ impl Staged for RoundStaged<'_, '_> {
 }
 
 /// What a walk stages where the build keeps no round: all of it left to the machine, which the
-/// walk's caller has hand on, on the walk's one thread, as it lets go of the lock.
-#[cfg(not(wz_round))]
+/// walk's caller has hand on, on the walk's one thread, as it lets go of the lock. A build of
+/// rounds stages so a side row's change its dispatch walks: the column's own row stages it again.
+#[cfg(any(not(wz_round), feature = "liveliness"))]
 pub(super) struct KeepStaged;
 
-#[cfg(not(wz_round))]
+#[cfg(any(not(wz_round), feature = "liveliness"))]
 impl Staged for KeepStaged {
     fn hand_entry(&mut self) -> bool {
         false
