@@ -67,8 +67,11 @@ fn answering(session: &dyn SessionEngine) -> Seen {
                 sink: QueryableSink::shared(
                     move |query: &dyn QueryView, out: &mut dyn ReplyOut, _: &dyn QueryHolder| {
                         into.lock().unwrap().push(query.link_peer());
-                        out.reply_keyed("demo/t/answer", b"answer")
-                            .expect("a reply on a key under the query's");
+                        out.send(wz_session_core::query_sink::AnswerParts::keyed(
+                            "demo/t/answer",
+                            b"answer",
+                        ))
+                        .expect("a reply on a key under the query's");
                     },
                 ),
             },
