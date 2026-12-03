@@ -704,9 +704,8 @@ fn described_interfaces(parsed: &Json5Value) -> Vec<(u64, Option<String>)> {
 /// `iface.all == name`, from what the document says beside it: the `network`
 /// entry of the row's direction in its list object `list`, and the
 /// interfaces `described`. An id is named where every entry that numbers it
-/// states one name. `ids_more` is shared with the VLAN ids, so where both
-/// lists are full the document cannot say whether an interface was left out,
-/// and either word is accepted there.
+/// states one name. `interface_ids_more` says whether the direction was read
+/// off an interface its ids leave out.
 fn interface_words(
     described: &[(u64, Option<String>)],
     list: Option<&Json5Value>,
@@ -742,18 +741,7 @@ fn interface_words(
         }
     };
     let ids = numbers("interface_ids");
-    let vlans = numbers("vlan_ids");
-    let ids_more = matches!(half.get("ids_more"), Some(Json5Value::Bool(true)));
-    let held = crate::ip_facts::IDS_HELD;
-    // Whether the direction was read off an interface its ids leave out:
-    // known not, known so, or not to be told from the document.
-    let left_out = if !ids_more || ids.len() < held {
-        Some(false)
-    } else if vlans.len() < held {
-        Some(true)
-    } else {
-        None
-    };
+    let left_out = matches!(half.get("interface_ids_more"), Some(Json5Value::Bool(true)));
     let named = |id: u64| -> Option<&str> {
         let mut names = described
             .iter()
@@ -771,14 +759,12 @@ fn interface_words(
     } else {
         ids.iter().any(|id| named(*id) == Some(name))
     };
-    match (decided, unnamed, left_out, every) {
-        (true, _, _, true) => &["no"],
-        (true, _, _, false) => &["yes"],
-        (false, true, _, _) | (false, false, Some(true), _) => UNDECIDED,
-        (false, false, Some(false), true) => &["yes"],
-        (false, false, Some(false), false) => &["no"],
-        (false, false, None, true) => &["yes", "undecided"],
-        (false, false, None, false) => &["no", "undecided"],
+    match (decided, unnamed || left_out, every) {
+        (true, _, true) => &["no"],
+        (true, _, false) => &["yes"],
+        (false, true, _) => UNDECIDED,
+        (false, false, true) => &["yes"],
+        (false, false, false) => &["no"],
     }
 }
 

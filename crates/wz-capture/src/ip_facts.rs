@@ -388,4 +388,53 @@ mod tests {
             );
         }
     }
+
+    /// Each list says its own overflow: direction `a` is tagged with one VLAN
+    /// more than a flow holds and read off one interface, direction `b` is
+    /// untagged and read off one interface more than a flow holds. A fifth
+    /// VLAN moves `ids_more` and `vlan_ids_more` and not
+    /// `interface_ids_more`, a fifth interface the other way round, so a
+    /// reader of the interfaces is not told a VLAN was left out.
+    #[test]
+    fn a_fifth_vlan_and_a_fifth_interface_each_say_their_own_list_overflowed() {
+        let held = IDS_HELD as u16 + 1;
+        let mut packets = Vec::new();
+        for vlan in 0..held {
+            packets.push((0u32, tcp(LOW, HIGH, 64, Some(10 + vlan), 0x10)));
+        }
+        for interface in 0..u32::from(held) {
+            packets.push((interface, tcp(HIGH, LOW, 64, None, 0x10)));
+        }
+        let interfaces = alloc::vec![(LINKTYPE_ETHERNET, 6); usize::from(held)];
+        let records: Vec<(u32, u64, &[u8])> = packets
+            .iter()
+            .zip(1u64..)
+            .map(|((interface, bytes), at)| (*interface, at, bytes.as_slice()))
+            .collect();
+        let file = crate::pcapng::write(&interfaces, &records);
+        let d = crate::Dissection::from_capture(&file).expect("the capture reads");
+        assert_eq!(d.flows().len(), 1);
+        let [a, b] = d.flows()[0].ingest.ip_facts().halves();
+        assert!(a.vlans.more && !a.interfaces.more, "a: {a:?}");
+        assert!(!b.vlans.more && b.interfaces.more, "b: {b:?}");
+
+        #[cfg(feature = "dissect")]
+        {
+            let doc = crate::fields_json::fields_json(&d, &file, None, None);
+            assert!(
+                doc.contains(
+                    "\"interface_ids\":[0],\"ids_more\":true,\
+                     \"vlan_ids_more\":true,\"interface_ids_more\":false"
+                ),
+                "{doc}"
+            );
+            assert!(
+                doc.contains(
+                    "\"vlan_ids\":[],\"interface_ids\":[0,1,2,3],\"ids_more\":true,\
+                     \"vlan_ids_more\":false,\"interface_ids_more\":true"
+                ),
+                "{doc}"
+            );
+        }
+    }
 }

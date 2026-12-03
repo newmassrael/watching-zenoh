@@ -155,8 +155,8 @@
 //! differently (a flow keeps an id without its section, so the capture cannot
 //! say which was meant); no description numbers it (a classic pcap names no
 //! interface at all); or the direction was read off more interfaces than its
-//! flow keeps (the document's `network.ids_more`). Such an interface leaves the
-//! answer undecided only where it could change it, the rule of the whole
+//! flow keeps (the document's `network.interface_ids_more`). Such an interface
+//! leaves the answer undecided only where it could change it, the rule of the whole
 //! language: `iface == eth0` is `yes` over a direction read off `eth0` and
 //! an unnamed interface, and `iface.all == eth0` is `no` over one read off
 //! `wlan0` and an unnamed one. A row of the serial line, whose interfaces no
