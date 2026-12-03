@@ -319,6 +319,77 @@ fn a_group_past_the_task_cells_is_refused_for_want_of_a_task() {
     }
 }
 
+/// A member's stack that joins [`GROUP`] as [`MemberStack`] does and, once it has joined, has the
+/// heap refuse the join's table of gates (`wz_runtime_coop::gates::new_gates`): the session's join
+/// is refused after the stack joined the group and before the group's face is made. The transport's
+/// own record of the link the stack answered (the `Rc` of the link's hold that
+/// `AppGroupTransport::join_bounded` makes) is of the same layout and is made first, so it is let
+/// through.
+struct GatesRefusedAtJoin(MemberStack);
+
+impl AppPort for GatesRefusedAtJoin {
+    fn open(&self, link: LinkHandle, kind: AppLinkKind, locator: &str) -> ProgramOpen {
+        let opened = self.0.open(link, kind, locator);
+        if opened == ProgramOpen::Up {
+            super::redial_heap::refuse_after(wz_runtime_coop::gates::GatesRef::layout(), 1);
+        }
+        opened
+    }
+
+    fn send(&self, link: LinkHandle, bytes: &[u8]) -> ProgramSend {
+        self.0.send(link, bytes)
+    }
+
+    fn close(&self, link: LinkHandle) {
+        self.0.close(link);
+    }
+}
+
+/// A join the heap refuses after the member's stack joined the group and before the group's face
+/// is made refuses the open by the heap and lets the stack's join go: the stack holds no link of
+/// the group and was told once to leave it. The CONTROL is the same member's open over the same
+/// network with the heap's room, which joins. Turned red by a refused join that keeps the stack's
+/// link (the group's transport not let go with the refused join, `Core::group_joining`), and made
+/// moot, which its own assertion tells, by a join that takes its gates before the stack joins.
+#[test]
+fn a_join_refused_after_the_stack_joined_lets_the_stacks_join_go() {
+    let network = Arc::new(Network::default());
+    let config = member_config(1, GROUP);
+    let own = Arc::new(Mutex::new(Weak::new()));
+    let transport = Arc::new(AppTransport::new(
+        Box::new(Table(Mutex::new(AppLinkTable::new()))),
+        Box::new(GatesRefusedAtJoin(MemberStack {
+            network: Arc::clone(&network),
+            member: 1,
+            transport: Arc::clone(&own),
+        })),
+    ));
+    *own.lock().unwrap() = Arc::downgrade(&transport);
+    let links = app_links(SessionTransport::new(transport, &config.limits));
+    let refused = Engine::open(links, PosixClock, PosixEntropy, config).err();
+    let owed = super::redial_heap::refusal_owed();
+    assert_eq!(refused, Some(OpenError::HeapRefused), "refused by the heap");
+    assert!(!owed, "the heap refused the join's table of gates");
+    assert_eq!(
+        network.joins_of(1),
+        1,
+        "the stack joined the group before the refusal"
+    );
+    assert!(
+        network.joined.lock().unwrap().is_empty(),
+        "the refused join holds no link of the stack's"
+    );
+    assert_eq!(
+        network.leaves.load(Ordering::SeqCst),
+        1,
+        "the stack was told once to leave the group"
+    );
+    let held = open_member(&network, 1, member_config(1, GROUP))
+        .expect("CONTROL: the member joins with the heap's room");
+    assert_eq!(network.joins_of(1), 2);
+    SessionDrive::close(&*held);
+}
+
 /// The endpoint a [`LateDialStack`] answers late; any other unicast endpoint it refuses.
 #[cfg(all(wz_round, feature = "multicast-beside-unicast"))]
 const LATE: &str = "tcp/192.0.2.50:7447";
