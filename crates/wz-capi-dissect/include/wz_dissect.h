@@ -1886,7 +1886,7 @@
  *
  * Every family in `value_families` now carries a `carries` axis:
  *
- *     {"name":"fields","revision":92,"key":"kind","values":[...],
+ *     {"name":"fields","revision":94,"key":"kind","values":[...],
  *      "carries":[{"word":"bits",
  *                  "shapes":[["end","name","selector_path","start","value"]]},
  *                 {"word":"opaque",
@@ -2866,8 +2866,8 @@ int wz_dissect_pcap_census_bounded(const unsigned char *bytes, size_t len,
  * could change the answer, and `!=` and `not` with it: a description that
  * states no name, an id two sections of the file name differently (a flow
  * keeps the id and not the section), a direction read off more interfaces
- * than a flow keeps (four, `ids_more`), a classic pcap or a file with no
- * descriptions, and a serial line. An interface that is named decides where
+ * than a flow keeps (four, `interface_ids_more`), a classic pcap or a
+ * file with no descriptions, and a serial line. An interface that is named decides where
  * it can: `iface == eth0` is `yes` on a row read off eth0 and off an
  * unnamed interface. The names are read against the capture as it is when the
  * door is called, and a door that keeps a memory between calls begins it again
@@ -3580,7 +3580,7 @@ int wz_dissect_pcap_census_where_limited(const unsigned char *bytes, size_t len,
  *                                               "packet":15,"at_ns":T}]},
  *                     "ack_gap_ns":{"samples":1,"median":40000000,
  *                                   "max":40000000},"more":0,
- *                     "folded_copies":0,
+ *                     "folded_copies":0,"copies_given_up":0,
  *                     "send_bursts":{"bursts":[{"packet":5,"at_ns":T,
  *                                               "idle_ns":300000000,
  *                                               "flights":[{"segments":10,
@@ -3657,6 +3657,15 @@ int wz_dissect_pcap_census_where_limited(const unsigned char *bytes, size_t len,
  * direction remembers its last 64 distinct segments, so a copy that trails
  * the segment it repeats by more is counted as a retransmission.
  *
+ * (field-document revision 93, row_facts 33) Each direction also carries,
+ * after `folded_copies`, `copies_given_up`: the segments it gave up
+ * remembering, to stay within those 64, while a copy of them could still be
+ * read off another interface (an interface the direction was read off had
+ * seen the segment fewer times than another had). A copy of one of them read
+ * later is counted as a transmission, so `folded_copies` may be short by as
+ * many and the retransmissions and retried SYNs long. Always 0 on a capture
+ * of one interface.
+ *
  * @values fields answer
  * @values fields retransmit
  *
@@ -3666,7 +3675,8 @@ int wz_dissect_pcap_census_where_limited(const unsigned char *bytes, size_t len,
  *
  *   "network":[{"direction":"a","packets":40,"ttl":{"min":64,"max":64},
  *               "rst_ttl":null,"vlan_ids":[10],"interface_ids":[0],
- *               "ids_more":false,
+ *               "ids_more":false,"vlan_ids_more":false,
+ *               "interface_ids_more":false,
  *               "ip_checksum":{"valid":40,"invalid":0,"absent":0},
  *               "transport_checksum":{"valid":40,"invalid":0,"absent":0,
  *                                     "partial":0},
@@ -3679,7 +3689,11 @@ int wz_dissect_pcap_census_where_limited(const unsigned char *bytes, size_t len,
  * packet; a datagram reassembled from IP fragments has no one header and
  * gives no TTL. `vlan_ids` are the VLAN ids of the outermost 802.1Q or 802.1ad
  * tags and `interface_ids` the capture interfaces the packets were read off,
- * four of each at most, `ids_more` saying either list left one out. The two
+ * four of each at most, `ids_more` saying either list left one out. From
+ * field-document revision 94 (row_facts 34) `vlan_ids_more` and
+ * `interface_ids_more` say it of their own list: a fifth VLAN moves
+ * `ids_more` and `vlan_ids_more` and not `interface_ids_more`, so a reader
+ * of the interfaces reads that one. The two
  * checksum objects count each packet's verdict, as `health.streams` counts the
  * capture's (`partial` is a transport checksum left to the sender's offload).
  * `reassembled` counts the datagrams that arrived as IP fragments; `over_mtu`
@@ -7146,7 +7160,7 @@ int wz_dissect_transport_layout_e2e(const unsigned char *bytes, size_t len,
  *
  * R2175 -- the document is at REVISION 3, and the fourth key is `value_families`:
  *
- *     "value_families":[{"name":"fields","revision":92,"key":"state",
+ *     "value_families":[{"name":"fields","revision":94,"key":"state",
  *                        "values":["decoded","encoding_mismatch",…]}, …]
  *
  * every key in every document whose VALUE this build draws from a closed set,

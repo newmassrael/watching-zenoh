@@ -1,0 +1,94 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! The record a host with a heap keeps, zenoh's: every Hello a window takes decoded onto the
+//! heap, with no bound, the first locator it advertised kept as the dial target, and with
+//! `scout-rx-verdicts` every datagram not taken listed with its verdict.
+
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use crate::scout_initiator::hello_advances_window;
+#[cfg(feature = "scout-rx-verdicts")]
+use crate::scout_initiator::ScoutRxIgnored;
+
+use super::window::HelloRecord;
+use super::{decode_scouted_hello, ScoutOutcome, ScoutedHello};
+
+/// Every Hello a window took, in ARRIVAL order, and what it discovered.
+///
+/// zenoh-pico's list is the other way round (its record prepends), so a reader that must match
+/// upstream's delivery order reverses on the way out ([`super::deliver_in_upstream_order`]).
+#[derive(Debug, Default)]
+pub struct HelloList {
+    /// The Hello staged for the machine's next `hello.received`.
+    pending: Option<ScoutedHello>,
+    /// The first locator a recorded Hello advertised. FIRST-WINS across the record: a later
+    /// responder does not re-point a dial target the caller may already have acted on, and a
+    /// locator-less Hello never sets it.
+    discovered: Option<String>,
+    hellos: Vec<ScoutedHello>,
+    #[cfg(feature = "scout-rx-verdicts")]
+    ignored: Vec<ScoutRxIgnored>,
+}
+
+impl HelloList {
+    /// A record of no Hello and no datagram.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Every Hello recorded, in arrival order, each with its role, zid and every locator. A Hello
+    /// with no locator is a peer that answered with no address, not silence.
+    pub fn hellos(&self) -> &[ScoutedHello] {
+        &self.hellos
+    }
+
+    /// Every Hello recorded, in arrival order, handed over by the record.
+    pub fn into_hellos(self) -> Vec<ScoutedHello> {
+        self.hellos
+    }
+
+    /// The first locator a recorded Hello advertised: the dial target.
+    pub fn discovered_locator(&self) -> Option<&str> {
+        self.discovered.as_deref()
+    }
+
+    /// How a window that recorded here ended: the dial target it found, or none.
+    pub fn outcome(&self) -> ScoutOutcome {
+        match &self.discovered {
+            Some(locator) => ScoutOutcome::Discovered(locator.clone()),
+            None => ScoutOutcome::TimedOut,
+        }
+    }
+
+    /// Every datagram a window observed and did not take as a Hello, with its verdict, in arrival
+    /// order: recorded as a value, as a log line can be filtered out or reworded.
+    #[cfg(feature = "scout-rx-verdicts")]
+    pub fn ignored(&self) -> &[ScoutRxIgnored] {
+        &self.ignored
+    }
+}
+
+impl HelloRecord for HelloList {
+    fn stage(&mut self, bytes: &[u8], exit_on_first: bool) -> bool {
+        self.pending = decode_scouted_hello(bytes)
+            .filter(|hello| hello_advances_window(exit_on_first, hello.locators.len()));
+        self.pending.is_some()
+    }
+
+    fn commit(&mut self) {
+        let Some(hello) = self.pending.take() else {
+            return;
+        };
+        if self.discovered.is_none() {
+            self.discovered = hello.locators.first().cloned();
+        }
+        self.hellos.push(hello);
+    }
+
+    #[cfg(feature = "scout-rx-verdicts")]
+    fn ignored(&mut self, why: ScoutRxIgnored) {
+        self.ignored.push(why);
+    }
+}

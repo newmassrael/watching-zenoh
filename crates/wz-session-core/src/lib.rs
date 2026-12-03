@@ -655,8 +655,8 @@ pub mod action_trace;
 
 // R311ep — scouting script-action dispatch trace counters (`ScoutTrace`,
 // four `u32` counters). Pure no_std + no_alloc; unconditional. The
-// scouting-side sibling of `action_trace`; the live
-// `R::Mutex<ScoutTrace>` slot stays in `wz-runtime-tokio::scouting_glue`.
+// scouting-side sibling of `action_trace`; the live counts are the
+// scouting window's (`scouting_host::window`).
 pub mod scout_trace;
 
 // R311ep — per-deploy active-scouting parameters (`ScoutParams`:

@@ -48,9 +48,7 @@ use crate::link::RxBytes;
 use crate::multicast_dispatch::ingest_multicast_fragment_in_place;
 #[cfg(feature = "reassembly")]
 use crate::multicast_dispatch::{abort_peer_chains, multicast_chain_key, LapseWalk};
-use crate::multicast_dispatch::{
-    FrameIngest, JoinOutcome, MulticastDispatcher, TableGrowth, TableRef,
-};
+use crate::multicast_dispatch::{JoinOutcome, MulticastDispatcher, TableGrowth, TableRef};
 #[cfg(feature = "transport-qos")]
 use crate::multicast_join::join_qos;
 use crate::multicast_join::{judge_join, JoinMismatch};
@@ -109,10 +107,10 @@ fn multicast_message_len(msg: &[u8]) -> Option<usize> {
         // batch ends with one. Answered from the MID alone so an admitted data
         // frame is never parsed a second time just to be told it was last.
         Some(wire_const::T_MID_FRAME) | Some(wire_const::T_MID_FRAGMENT) => None,
-        // A JOIN's extent is read by the JOIN decode itself, which the slot profile's
-        // transport-message parse (it owns nothing a JOIN carries) cannot answer.
-        Some(wire_const::T_MID_JOIN) => crate::join_decode::join_message_len(msg)
-            .filter(|consumed| *consumed > 0 && *consumed < msg.len()),
+        // A JOIN's extent is the one its arm of `dispatch_multicast_message` read
+        // (`MessageRead::read`), so it is not read a second time here: one that arm could not
+        // read has none.
+        Some(wire_const::T_MID_JOIN) => None,
         // A KeepAlive, a Close, an OAM, an Init and an Open were dispatched already: the walk asks
         // only how far each reaches.
         _ => control_message_len(msg).filter(|consumed| *consumed > 0 && *consumed < msg.len()),
@@ -143,6 +141,37 @@ fn control_message_len(msg: &[u8]) -> Option<usize> {
         None => crate::inbound::parse_inbound_consuming(msg)
             .ok()
             .map(|(_, consumed)| consumed),
+    }
+}
+
+/// The extent of a message another can follow in its unit, `None` where the walk ends there.
+fn followed(msg: &[u8], consumed: usize) -> Option<usize> {
+    (consumed > 0 && consumed < msg.len()).then_some(consumed)
+}
+
+/// What [`dispatch_multicast_message`] came to for one message: the verdict the walk goes on
+/// with, and, for a message its arm read whole (a JOIN), how far that read reached, so the walk
+/// steps past the message by that one read.
+struct MessageRead {
+    next: MulticastRxNext,
+    /// `Some` where the arm read the message whole: its extent when another message can follow
+    /// it, `None` inside where the walk ends there. `None` where the arm did not read it whole.
+    read: Option<Option<usize>>,
+}
+
+impl MessageRead {
+    /// A verdict whose message the walk steps past by [`multicast_message_len`].
+    fn unread(next: MulticastRxNext) -> Self {
+        Self { next, read: None }
+    }
+
+    /// How far the walk steps past `msg`, the message this verdict is of: by the read its arm
+    /// made, or by [`multicast_message_len`] where it made none.
+    fn step(&self, msg: &[u8]) -> Option<usize> {
+        match self.read {
+            Some(extent) => extent,
+            None => multicast_message_len(msg),
+        }
     }
 }
 
@@ -389,7 +418,7 @@ where
         let msg = bytes.get(pos..).unwrap_or_default();
         #[cfg(feature = "alloc")]
         let msg_unit = origin.and_then(|unit| unit.subslice(pos..bytes.len()));
-        let next = dispatch_multicast_message::<_, _, _, _, MAX_PEERS, WHOLE_WALK_LENDS, _>(
+        let read = dispatch_multicast_message::<_, _, _, _, MAX_PEERS, WHOLE_WALK_LENDS, _>(
             dispatcher,
             params,
             GroupDatagram {
@@ -403,10 +432,10 @@ where
             on_evict,
             stats,
         );
-        if !matches!(next, MulticastRxNext::Done) {
-            return next;
+        if !matches!(read.next, MulticastRxNext::Done) {
+            return read.next;
         }
-        match multicast_message_len(msg) {
+        match read.step(msg) {
             Some(consumed) => pos = pos.saturating_add(consumed),
             None => return MulticastRxNext::Done,
         }
@@ -457,7 +486,7 @@ fn dispatch_multicast_message<
     on_event: &mut F,
     on_evict: &mut E,
     stats: &R,
-) -> MulticastRxNext
+) -> MessageRead
 where
     F: FnMut(IterationEvent<'_, '_>),
     E: FnMut(usize),
@@ -472,8 +501,18 @@ where
             // A JOIN announces its zid; validate (§3.2 rejection rules), then
             // admit / refresh the peer at this address. Filter our own zid: a
             // node is not its own peer. The beacon is read once: its body, and its
-            // QoS SNs and patch level off the extension chain of the same view.
-            let read = read_join(bytes).and_then(|(view, _)| {
+            // QoS SNs and patch level off the extension chain of the same view, and
+            // the walk steps past it by how far that read reached.
+            let joined = read_join(bytes);
+            let done = MessageRead {
+                next: MulticastRxNext::Done,
+                read: Some(
+                    joined
+                        .as_ref()
+                        .and_then(|(_, consumed)| followed(bytes, *consumed)),
+                ),
+            };
+            let read = joined.and_then(|(view, _)| {
                 let named = named_body(&view)?;
                 Some((view, named))
             });
@@ -498,7 +537,7 @@ where
                     if params.join_rule == GroupJoinRule::Zenoh
                         && unsafe { dispatcher.exclusive() }.turn_away_at_capacity(src)
                     {
-                        return MulticastRxNext::Done;
+                        return done;
                     }
                     // R311y227 — the JOIN `ext_qos` (`None` = a non-qos peer), whose
                     // per-priority next-SNs seed each of the peer's conduits. A build
@@ -607,10 +646,10 @@ where
                     }
                 }
             }
-            MulticastRxNext::Done
+            done
         }
         // The frame is read where its datagram lies and each record lent
-        Some(wire_const::T_MID_FRAME) => {
+        Some(wire_const::T_MID_FRAME) => MessageRead::unread(
             dispatch_multicast_frame_in_place(
                 dispatcher,
                 GroupDatagram { bytes, src, now_ms },
@@ -619,24 +658,24 @@ where
                 on_event,
                 stats,
             )
-            .next
-        }
+            .next,
+        ),
         Some(wire_const::T_MID_FRAGMENT) => {
             stats.transport_message_received();
-            MulticastRxNext::Fragment
+            MessageRead::unread(MulticastRxNext::Fragment)
         }
         Some(wire_const::T_MID_KEEP_ALIVE) => {
             stats.transport_message_received();
             // A liveness ping refreshes the sender's lease (robustness if its
             // JOIN beacons are lost).
             dispatcher.get().refresh_by_src(src, now_ms);
-            MulticastRxNext::Done
+            MessageRead::unread(MulticastRxNext::Done)
         }
         Some(wire_const::T_MID_CLOSE) => {
             stats.transport_message_received();
-            MulticastRxNext::Close
+            MessageRead::unread(MulticastRxNext::Close)
         }
-        _ => MulticastRxNext::Done,
+        _ => MessageRead::unread(MulticastRxNext::Done),
     }
 }
 
@@ -699,15 +738,21 @@ where
     // A frame read on from where an earlier walk stopped was counted and admitted then.
     if resume.is_none() {
         stats.transport_message_received();
+        let head = crate::peer_rx::RxHead {
+            priority,
+            reliable,
+            sn,
+        };
         match dispatcher
             .get()
-            .ingest_frame_by_src_qos(src, priority, reliable, sn, now_ms)
+            .admit_member_head(src, head, now_ms)
+            .verdict()
         {
-            FrameIngest::Admitted => {}
-            FrameIngest::OutOfOrder => {
+            Some(crate::sn::RxAdmit::Stale) => {
                 return done(MulticastRxNext::FrameOutOfOrder { reliable, priority })
             }
-            _ => return done(MulticastRxNext::Done),
+            Some(_) => {}
+            None => return done(MulticastRxNext::Done),
         }
     }
     let records_at = resume.unwrap_or(payload_at).min(bytes.len());
@@ -1017,7 +1062,7 @@ fn walk_multicast_batch_reassembling<
         let msg_unit = origin.and_then(|unit| unit.subslice(pos..bytes.len()));
         // A member the message drops takes its chains with it, aborted before
         // its slot index can be issued again, as the Close arm below does.
-        let next = dispatch_multicast_message::<_, _, _, _, MAX_PEERS, WHOLE_WALK_LENDS, _>(
+        let read = dispatch_multicast_message::<_, _, _, _, MAX_PEERS, WHOLE_WALK_LENDS, _>(
             dispatcher,
             params,
             GroupDatagram {
@@ -1031,8 +1076,8 @@ fn walk_multicast_batch_reassembling<
             &mut |idx: usize| abort_peer_chains(reasm, idx),
             stats,
         );
-        match next {
-            MulticastRxNext::Done => match multicast_message_len(msg) {
+        match read.next {
+            MulticastRxNext::Done => match read.step(msg) {
                 Some(consumed) => {
                     pos = pos.saturating_add(consumed);
                     continue;
@@ -1355,7 +1400,7 @@ where
         }
         first = false;
         let msg = bytes.get(at..).unwrap_or_default();
-        let next = if msg.first().map(|h| h & 0x1f) == Some(wire_const::T_MID_FRAME) {
+        let read = if msg.first().map(|h| h & 0x1f) == Some(wire_const::T_MID_FRAME) {
             let read = dispatch_multicast_frame_in_place(
                 dispatcher,
                 GroupDatagram {
@@ -1374,7 +1419,7 @@ where
                     record: Some(stopped),
                 });
             }
-            read.next
+            MessageRead::unread(read.next)
         } else {
             // A member the message drops takes its chains with it, as in the walk of a whole
             // datagram.
@@ -1393,8 +1438,8 @@ where
                 stats,
             )
         };
-        match next {
-            MulticastRxNext::Done => at = at.saturating_add(multicast_message_len(msg)?),
+        match read.next {
+            MulticastRxNext::Done => at = at.saturating_add(read.step(msg)?),
             other => {
                 reassembling_tail::<_, MAX_PEERS, SLOTS, CAP, _, _, _, true, _, _>(
                     dispatcher,
@@ -1651,6 +1696,49 @@ mod batch_walk_tests {
             "the frame BEHIND the beacon must be fanned: a walk that stopped \
              at the JOIN reports zero"
         );
+    }
+
+    /// The walk steps past a JOIN by the read that admitted its member, and no other reader is
+    /// asked how far a JOIN reaches: `multicast_message_len` answers none for one, so a walk that
+    /// read the beacon again to step past it would end there. Two beacons and a frame in one
+    /// datagram admit the member and fan the frame. Turned red by a JOIN arm that hands the walk
+    /// no extent (`MessageRead::read`), or by a second reader of a JOIN's extent.
+    #[test]
+    fn a_join_is_stepped_past_by_the_read_that_admitted_its_member() {
+        let beacon = peer_join(&[0x22; 4]);
+        let mut unit = beacon.clone();
+        unit.extend_from_slice(&frame_sn0());
+        assert_eq!(
+            multicast_message_len(&unit),
+            None,
+            "a JOIN's extent is its dispatch's read alone"
+        );
+
+        let mut d = running::<4>();
+        let local = params(&[0x11; 4]);
+        let mut unit = beacon.clone();
+        unit.extend_from_slice(&beacon);
+        unit.extend_from_slice(&frame_sn0());
+        let mut polls = 0usize;
+        let next = dispatch_multicast_inbound(
+            &mut d,
+            &local,
+            &unit,
+            PEER,
+            1_000,
+            &mut |event| {
+                if matches!(event, IterationEvent::Poll(_)) {
+                    polls += 1;
+                }
+            },
+            &(),
+        );
+        assert!(matches!(next, MulticastRxNext::Done), "got {next:?}");
+        assert!(
+            d.peer_index_by_src(PEER).is_some(),
+            "the beacons admitted the member"
+        );
+        assert_eq!(polls, 1, "the frame behind both beacons is fanned");
     }
 
     /// A compressing group's datagram is a batch: read through its `BatchHeader`, and

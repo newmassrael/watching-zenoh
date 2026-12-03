@@ -2117,6 +2117,21 @@ implies = []
 help = "A group's send socket with no room for a datagram holds it in its slot and the send returns; the next send offers it first, waits for the socket within its own wait and is a congestion drop when the wait ends (wz-own). Off, a send waits on the socket until it takes the datagram, as zenoh-pico's group send blocks on its socket."
 
 [[capability]]
+id = "multicast-beside-unicast"
+kconfig = "WZ_CAP_MULTICAST_BESIDE_UNICAST"
+# On in a build that names nothing and off in the zenoh-pico preset: zenoh-pico's session holds one
+# transport, a unicast one or a group (`vendor/zenoh-pico/include/zenoh-pico/transport/transport.h`
+# @ `} _z_transport_t;`). A behaviour of the cooperative engine (wz-capi-coop's feature of the same
+# name), not a door; the pico door never asks for a group beside unicast links. The tokio engine
+# holds its groups beside its links whatever is named, which is core with the capability on
+# (docs/design/d2-multicast-one-transport.md).
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = []
+help = "A session's groups held beside its unicast links, and more than one group (wz-own). Off, a session's transport is its unicast links or one group, as zenoh-pico's session holds one transport: an open that names a group beside an endpoint to dial or listen on, or a second group, is refused by name before anything is built."
+
+[[capability]]
 id = "udp-listen"
 kconfig = "WZ_CAP_UDP_LISTEN"
 # On in a build that names nothing and off in the zenoh-pico preset: zenoh-pico's POSIX link
@@ -2431,7 +2446,7 @@ original = "zenoh-pico"
 switch = "Z_FEATURE_MULTICAST_TRANSPORT"
 class = "maps"
 anchor = "wz-capi-pico/multicast-transport"
-note = "z_open joins a group as the session's one transport, held as a group face beside the unicast ones"
+note = "z_open joins a group as the session's one transport, with no unicast link beside it; the cooperative engine holds a group beside unicast links only with its multicast-beside-unicast, which this preset leaves off"
 
 [[upstream_switch]]
 original = "zenoh-pico"

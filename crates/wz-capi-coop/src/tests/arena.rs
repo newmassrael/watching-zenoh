@@ -494,7 +494,8 @@ fn a_snapshot_batch_over_the_builds_refuses_the_plan() {
 
 /// The plan counts the faces a config can open with and no more, all within the sets the arena
 /// lends (`MAX_FACE_SETS`): as many as the build admits besides the dial role's, and in a build
-/// that joins groups one for each group the task cells hold. A config told to join more groups than
+/// that joins groups one for each group it counts (`GROUP_FACES`), with no face beside a group
+/// where the session's transport is one. A config told to join more groups than
 /// that, whose open is refused at the join past them, still lays out, so it is refused there as it
 /// was; a build without `group` counts no group, as it refuses any by name.
 #[test]
@@ -519,11 +520,7 @@ fn the_faces_a_config_opens_with_fit_the_sets_the_arena_lends() {
         declarations: GroupDeclarations::Entities,
     };
     let most = admitted_faces(&SessionLimits::defaults()).expect("the build's limits");
-    let groups = if cfg!(feature = "group") {
-        caps::MAX_TASKS
-    } else {
-        0
-    };
+    let groups = crate::arena::GROUP_FACES;
     for asked in [groups, groups + 2] {
         // A session that dials as well as joining, so its dial role's face is counted whatever
         // the groups it joins.
@@ -537,9 +534,11 @@ fn the_faces_a_config_opens_with_fit_the_sets_the_arena_lends() {
             &SessionLimits::defaults(),
         )
         .expect("lays an arena out");
+        // A session whose transport is a group holds no face beside it, the dial role's aside,
+        // which a config refused at its open still counts here.
         assert_eq!(
             plan.peers().tables,
-            1 + most + groups,
+            1 + crate::arena::faces_beside(most, asked) + groups,
             "{asked} groups asked"
         );
         assert!(plan.peers().tables <= MAX_FACE_SETS);
@@ -822,12 +821,12 @@ const PORT_PARTS: [&str; 4] = [
 /// A session that joins groups is lent a receive buffer for each group it may join, of the largest
 /// batch a group it names sends, under the build's multicast batch, after the links' tables: the
 /// stack claims one when a group is joined. Turned red by a buffer for each group asked past the
-/// task cells, or one shorter than the largest group's batch.
+/// groups the plan counts (`GROUP_FACES`), or one shorter than the largest group's batch.
 #[cfg(all(feature = "group", not(wz_on_use)))]
 #[test]
 fn a_session_that_joins_groups_is_lent_a_receive_buffer_for_each() {
     let groups = vec![group_join(1_024), group_join(2_048)];
-    let asked = groups.len().min(caps::MAX_TASKS);
+    let asked = crate::arena::group_rows(groups.len());
     let plan = ArenaPlan::of(
         &CoopConfig {
             groups,
@@ -867,14 +866,15 @@ fn a_session_that_joins_groups_is_lent_a_receive_buffer_for_each() {
 
 /// The rows of the groups a session joins lie in its arena, laid out with the open's holds after
 /// the rows its limits size: a row of the engine's group row for each group its config states, up
-/// to the task cells, and none for a config that states none. Turned red by a plan that lays no
+/// to the groups the plan counts (`GROUP_FACES`), and none for a config that states none. Turned
+/// red by a plan that lays no
 /// table of groups out (`lay_out_open`), counts other than the config's groups
 /// (`ArenaPlan::lay_group_rows`), or sizes a row other than the engine's.
 #[cfg(all(feature = "group", not(wz_on_use)))]
 #[test]
 fn an_open_lays_out_a_row_for_each_group_its_config_joins() {
     let groups = vec![group_join(1_024), group_join(2_048)];
-    let asked = groups.len().min(caps::MAX_TASKS);
+    let asked = crate::arena::group_rows(groups.len());
     let plan = sim_plan(&CoopConfig {
         groups,
         ..client_config()
@@ -893,6 +893,68 @@ fn an_open_lays_out_a_row_for_each_group_its_config_joins() {
     );
 }
 
+/// Where a session's transport is one group, as zenoh-pico's is, its plan lays out the group's one
+/// row and receive buffer and no link: no face beside the group's, whatever `max_faces` the config
+/// states, since the open refuses a link beside the group. Turned red by a plan that counts the
+/// config's `max_faces` beside a group (`crate::arena::faces_beside`), lays a link's place, buffer
+/// or slot out for one, or lays a row for each group the config names
+/// (`crate::arena::group_rows`).
+#[cfg(all(feature = "group", not(feature = "multicast-beside-unicast")))]
+#[test]
+fn a_group_session_lays_one_group_and_no_link_rows() {
+    let alone = CoopConfig {
+        groups: vec![group_join(1_024)],
+        max_faces: 4,
+        ..client_config()
+    };
+    let plan = ArenaPlan::of(&alone, &SessionLimits::defaults()).expect("lays an arena out");
+    assert_eq!(plan.links(), 0, "no link beside the group");
+    assert_eq!(crate::arena::links_of(&alone), Some(0));
+    assert_eq!(plan.peers().tables, 1, "the group's face alone");
+    // The group's row is laid out with the open's holds.
+    #[cfg(not(wz_on_use))]
+    {
+        let opened = sim_plan(&alone).expect("lays an arena out");
+        assert_eq!(row(&opened, "group rows").count, 1);
+        assert_eq!(row(&opened, "link group receive buffers").count, 1);
+    }
+    const LINK_PARTS: [&str; 6] = [
+        "link receive flags",
+        "link receive buffers",
+        "link receive heads",
+        "link transmit flags",
+        "link transmit slots",
+        "link places",
+    ];
+    assert!(
+        plan.rows()
+            .filter(|laid| LINK_PARTS.contains(&laid.part()))
+            .all(|laid| laid.count == 0),
+        "no link's buffer, slot or place is laid out: {plan:?}"
+    );
+    // CONTROL: the same config with no group counts its faces.
+    let linked = CoopConfig {
+        groups: Vec::new(),
+        max_faces: 4,
+        ..client_config()
+    };
+    let plan = ArenaPlan::of(&linked, &SessionLimits::defaults()).expect("lays an arena out");
+    assert!(plan.links() > 0, "a session with no group holds its links");
+    // A config that names two groups counts the one the open makes a place for.
+    let two = CoopConfig {
+        groups: vec![group_join(1_024), group_join(2_048)],
+        max_faces: 4,
+        ..client_config()
+    };
+    let plan = ArenaPlan::of(&two, &SessionLimits::defaults()).expect("lays an arena out");
+    assert_eq!(plan.peers().tables, 1);
+    #[cfg(not(wz_on_use))]
+    assert_eq!(
+        row(&sim_plan(&two).expect("lays an arena out"), "group rows").count,
+        1
+    );
+}
+
 /// The rows of the face table's peers, the groups' members, are a row of the plan apart from the
 /// table: one for each member (`MAX_GROUP_MEMBERS`) of each group the config joins, of the bytes of
 /// the table's row, and none for a config that joins no group. Turned red by member rows the plan
@@ -902,7 +964,7 @@ fn an_open_lays_out_a_row_for_each_group_its_config_joins() {
 #[test]
 fn a_plan_lays_out_a_row_of_the_face_tables_peers_for_each_member_of_each_group() {
     let groups = vec![group_join(1_024), group_join(2_048)];
-    let asked = groups.len().min(caps::MAX_TASKS);
+    let asked = crate::arena::group_rows(groups.len());
     let plan = ArenaPlan::of(
         &CoopConfig {
             groups,
@@ -2967,9 +3029,10 @@ fn a_plan_with_every_row_holds_exactly_arena_rows() {
 }
 
 /// The replies each group's session queues while another holder has its row's send place are laid
-/// out exactly as the plan counts them: for each of the config's groups, as many heads and as many
-/// bodies of the groups' batch as the session's `MAX_MULTICAST_REPLIES`. Turned red by a plan that
-/// lays them out for one group whatever the config states, sizes a body other than the groups'
+/// out exactly as the plan counts them: for each of the config's groups the plan counts
+/// (`crate::arena::group_rows`), as many heads and as many bodies of the groups' batch as the
+/// session's `MAX_MULTICAST_REPLIES`. Turned red by a plan that lays them out for one group
+/// whatever the groups it counts, sizes a body other than the groups'
 /// batch, or counts other than the session's limit (`ArenaPlan::lay_group_replies`).
 #[cfg(all(feature = "group", not(wz_round), not(wz_on_use)))]
 #[test]
@@ -3014,8 +3077,10 @@ fn the_groups_reply_slots_are_laid_out_as_the_plan_counts_them() {
             .find(|row| row.part() == part)
             .and_then(|row| row.bytes())
     };
-    assert_eq!(row("group reply heads"), Some(2 * count * 64));
-    assert_eq!(row("group reply bodies"), Some(2 * count * bytes));
+    // The groups the plan counts of the two named: one where the session's transport is one.
+    let groups = crate::arena::group_rows(2);
+    assert_eq!(row("group reply heads"), Some(groups * count * 64));
+    assert_eq!(row("group reply bodies"), Some(groups * count * bytes));
 }
 
 /// The allocator, counting what it gives and what it is given back. Each value of it is reserved

@@ -11926,6 +11926,89 @@
       "carry_forward_bullets": [
         "The non-default legs ran on 48bd5893ef, before the last three fixes; their result is read when they end, and a red there is paid as its own item. The per-crate growth routine copies go to identical-code folding at link time, and the generated extension codec copies are SCE's (docs/design/d7-one-body-helpers.md section 8)."
       ]
+    },
+    "Round 4862": {
+      "decision_summary": "Scouting is one machine over one window: a scout's hellos are read into one table sized as storage from the build's limits, delivered in upstream order, and the scout's options are read from the caller's struct exactly as zenoh-pico reads them (what, timeout_ms). The arena's length is a block that reads the caps, so the limit gate reads it as storage; the locator-length check stays a runtime-limit read.",
+      "changes_bullets": [
+        "wz-session-core scouting_host hello_table and window modules, with their tests; wz-capi-pico scout door reading z_scout_options_t through options.as_ref() as an unsafe fn; wz-capi-coop scout; docs/zenoh-logic-as-sce-kinds files.md and S1.md rows for the new files; docs/design/scouting-one-window.md."
+      ],
+      "verification_bullets": [
+        "Gated tip 6c0cb6f2d0: the round-fed gate bundle and the upstream citation anchors, each run alone, all passed. Non-default legs on a7c1ebc264 (the tip before the gate fixes): shards 0, 1 and 2 of 4 passed. Lane checks on 6c0cb6f2d0: clippy -D warnings of wz-session-core with and without scout-rx-verdicts, of wz-capi-pico in three feature sets and of wz-capi-coop in two; tests session-core scouting_host 25, capi-pico scout 20 and tokio 10, capi-coop scout 15."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session"
+      ],
+      "carry_forward_bullets": [
+        "Shard 3 of the non-default legs did not finish on this host; hosted CI reads it, and a red there is paid as its own item. The design note still names HELLO_RECORD_BYTES in section 3.3, fixed with the next scouting change."
+      ]
+    },
+    "Round 4863": {
+      "decision_summary": "The dial role's face place is the session's for its whole life, as zenoh-pico keeps _tp a field of the session that a lease end clears in place and only the session's clear releases: the face table refuses to let that place go, and only the table's drop releases it. A full table refuses a face and leaves its parts with the caller. K3 and K4 are closed with their landing SHAs, and the acceptance of r2 (one writer of the face marks) and r3 (a face's receive state in its row) is written before their code.",
+      "changes_bullets": [
+        "wz-session-core face_table let_go and its drop through one release, two tests; wz-capi-coop engine/registry.rs drops the repeated at != 0 guard; docs/design/u1-one-session-core.md sections 5.10 and the r2 and r3 acceptance."
+      ],
+      "verification_bullets": [
+        "Gated tip 118b109232: of the round-fed gate bundle and the citation anchors, all passed but discard_site_lint and self_report_lint, both red on origin/main itself at 027519cb22 in wz-capture, which this item does not touch. Lane checks: session-core face_table tests 18 of 18 and clippy -D warnings; capi-coop listen clippy -D warnings and registry tests 15 of 15."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session"
+      ],
+      "carry_forward_bullets": [
+        "The two wz-capture static gate reds of origin/main are repaid as their own item. r2 and r3 wait for the receive-side lane to land."
+      ]
+    },
+    "Round 4864": {
+      "decision_summary": "A segment copy memory that gives up a remembered segment while a copy of it could still come is counted, per direction, and the count reaches the row facts, so a later copy read as a fresh send is accounted for rather than silent. A remembered segment moved to the back by a rotation is not a removal. A census assembled with no dissection behind it says so in words that are not read as undone work.",
+      "changes_bullets": [
+        "wz-capture tcp.rs SegmentCopies counts given-up segments that owed a copy (given_up per direction), tcp_facts carries copies_given_up per connection half, the field document and row facts carry the key (fields revision 93, row_facts revision 33); node.rs doc wording; wz-capi-dissect wz_dissect.h and the C consumer test move to revision 93."
+      ],
+      "verification_bullets": [
+        "Gated tip 22cef255d2 (on origin/main 3f5b340947): the round-fed gate bundle and the citation anchors, each run alone, all passed, among them discard_site_lint and self_report_lint, red on main before it. wz-capture check and clippy -D warnings in default and dissect, tests with dissect 2007 passed; wz-capi-dissect lib tests 291 passed."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session"
+      ],
+      "carry_forward_bullets": [
+        "The C consumer of the dissect ABI is compiled and run by its CI lane; its revision moved to 93 here. Consumers pinned to fields 92 or row_facts 32 read the new key when they move their pin."
+      ]
+    },
+    "Round 4865": {
+      "decision_summary": "A consumer of the field document could not tell, from a flow direction's `network` entry, whether `ids_more` meant the capture-interface list or the VLAN list left an id out: the key is the union of the two. Its interface column read a fifth VLAN as a truncated interface list.\n\nEach direction now carries `vlan_ids_more` and `interface_ids_more`, each list's own overflow, after `ids_more` (field document revision 94, row_facts 34). `ids_more` stays as their union and is not announced for retirement: a consumer pinned to 93 loses nothing, and dropping it is the consumer's call, not this round's. The soundness oracle's I1 property now reads `interface_ids_more` and no longer accepts either word where both lists were full, so it judges the selector's `iface` terms exactly where it had to guess before. The selector's own evaluator already read the interface list's overflow alone and does not move.",
+      "changes_bullets": [
+        "wz-capture fields_json: `vlan_ids_more` and `interface_ids_more` in each `network` direction; doc revisions fields 93 to 94, row_facts 33 to 34.",
+        "wz-capture soundness oracle I1: reads `interface_ids_more`; the both-lists-full guess is gone.",
+        "wz-capture test: a fifth VLAN and a fifth interface each move their own key only.",
+        "wz-capi-dissect: header text and the C consumer's pinned revision follow; ABI version unchanged."
+      ],
+      "verification_bullets": [
+        "wz-capture lib tests with and without `dissect` (2008 passed with it), clippy with `dissect` on all targets, wz-capi-dissect tests: all green.",
+        "Layer C1bo (C consumer against the header) pass."
+      ],
+      "impact_refs": [
+        "watching-zenoh/what-it-does"
+      ],
+      "carry_forward_bullets": [
+        "`ids_more` may be announced for retirement once the consumer reads the two per-list keys; not done here."
+      ]
+    },
+    "Round 4866": {
+      "decision_summary": "Multicast is the session's one transport, as zenoh-pico's session holds one: a session carries its unicast links or one group, and holds a group beside links, or a second group, only with the default-on capability multicast-beside-unicast (off in the zenoh-pico preset, refused by name at the open). A group carrier's put is one leg in every form, a link's and a member's head pass one gate, and the group's send state is built in its row. The capability implies nothing: it names itself in the core ABI and forwards weakly in the pico ABI, so a profile without the group transport resolves as before. TR6 is ruled (transport-l2.md 6.10): one chart document, one instance per transport row, a link and its session one machine by refinement, the lease rule one superstate; MP2's row half goes now and its machine half at the SCE pin move that compiles the chart.",
+      "changes_bullets": [
+        "wz-capi-coop engine, arena and group carrier (one group or the links, the round form's one-leg put, the join before the face, the join's gates); wz-session-core one head gate for a link and a member, a group's JOIN stepped past by its read; wz-runtime-posix one plan for a group link's sockets; wz-capi-pico refuses a group listen that names no interface; deploy/wz-config.toml capability multicast-beside-unicast and its generated outputs; docs/design/d2-multicast-one-transport.md, group-face.md G6, multicast-parity.md MP8, transport-l2.md 6.10."
+      ],
+      "verification_bullets": [
+        "Gated tip deccfebd9b (origin/main 5f3e843c4e merged): the round-fed gate bundle passed with no finding, and the non-default test legs passed in all four shards (WZ_LEGS_SHARDS=4, each rc 0). Size on the same host at 4a73e701be: pico-api-coop-nostd 535,595 on main to 530,109 (-5,486), pico-client-coop-nostd 180,848 to 180,810 (-38). wz-capi-pico checked with only multicast-beside-unicast and os-host. Lane checks: clippy -D warnings and the lib tests of wz-capi-coop, wz-session-core and wz-runtime-posix per crate on the lane's commits; the departed face's removal fix (6689bf4c7a) cherry-picked from the group-face lane."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session"
+      ],
+      "carry_forward_bullets": [
+        "MP2 row half and D2-6 go to the group-face lane on this tip; MP2 machine half and U5-7 wait for the SCE pin move that compiles the transport chart. The chart document is restructured to the 6.10 superstates before SCE's review."
+      ]
     }
   },
   "inventory_entries": {
