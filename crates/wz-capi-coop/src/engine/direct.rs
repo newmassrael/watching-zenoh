@@ -754,7 +754,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSink<'a
         }
         #[cfg(test)]
         let before = self.engine.takes.core.load(Ordering::Relaxed);
-        let deliver = self.on_record(kind, &record);
+        let owed = self.on_record(kind, &record);
         #[cfg(test)]
         {
             let took = self
@@ -767,7 +767,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSink<'a
             takes.record_hands[kind as usize].fetch_add(1, Ordering::Relaxed);
             takes.record_holds[kind as usize].fetch_max(took, Ordering::Relaxed);
         }
-        if deliver {
+        self.engine.end_gets(owed.gets_ended);
+        if owed.delivery {
             self.engine.deliver();
         }
     }
@@ -775,15 +776,15 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSink<'a
     /// The one dispatch of a record, as zenoh-pico's switches on the record's tag once
     /// (`vendor/zenoh-pico/src/session/rx.c` @ `switch (msg->_tag) {`): one match, the session
     /// taken once for the record, each arm the one plane that reads the kind, which lets the
-    /// session go before it calls what the record reached. Whether what the session owes the
-    /// program is handed out after the record: a Push's run drains its own, and a Final's get is
-    /// handed out by the read's delivery.
-    fn on_record(&mut self, kind: RecordKind, record: &InPlaceRecord<'_, '_>) -> bool {
+    /// session go before it calls what the record reached. What the record left the session owing
+    /// the program, which the caller hands out with the session free ([`AfterRecord`]): a Push's
+    /// run drains its own.
+    fn on_record(&mut self, kind: RecordKind, record: &InPlaceRecord<'_, '_>) -> AfterRecord {
         match kind {
             // A mesh's topology is the routing host's, which reads it beside the session.
-            RecordKind::Oam => return false,
+            RecordKind::Oam => return AfterRecord::NOTHING,
             // A face that answers no peer's Interest stages nothing for it, the session not taken.
-            RecordKind::Interest if self.records.drops(record) => return false,
+            RecordKind::Interest if self.records.drops(record) => return AfterRecord::NOTHING,
             RecordKind::Push => *self.records.after_pushes = true,
             _ => {}
         }
@@ -792,12 +793,12 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSink<'a
             // handed has what the close left handed out after it all the same.
             return match kind {
                 #[cfg(feature = "queryable")]
-                RecordKind::Request => true,
+                RecordKind::Request => AfterRecord::delivery(false),
                 #[cfg(feature = "query")]
-                RecordKind::Response => true,
+                RecordKind::Response => AfterRecord::delivery(false),
                 #[cfg(feature = "liveliness")]
-                RecordKind::Declare => true,
-                _ => false,
+                RecordKind::Declare => AfterRecord::delivery(false),
+                _ => AfterRecord::NOTHING,
             };
         };
         let face = self.records.face;
@@ -807,35 +808,32 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSink<'a
             // (`Self::drain_pushes`).
             RecordKind::Push => {
                 self.engine.hand_lent_push_held(held, face, record);
-                false
+                AfterRecord::NOTHING
             }
             #[cfg(feature = "queryable")]
             RecordKind::Request => {
                 self.request(held, record);
-                true
+                AfterRecord::delivery(false)
             }
             #[cfg(feature = "query")]
             RecordKind::Response => {
                 self.response(held, record);
-                true
+                AfterRecord::delivery(false)
             }
             // Read by the pending gets alone. The leg it ends is the session's own ask and stages
             // nothing for the face's peer, so it owes no drain (`Dispatch::settle`); the get it
-            // ends is read off this hold and handed out here once the hold is let go of, before
-            // the records that follow it.
+            // ends is read off this hold and handed out once the hold is let go of, before the
+            // records that follow it.
             #[cfg(feature = "query")]
             RecordKind::ResponseFinal => {
                 held.0.hand().dispatch_reply(face, record);
-                let ended = self.engine.ended_gets(&held.0.session);
-                drop(held);
-                self.engine.end_gets(ended);
-                false
+                AfterRecord {
+                    gets_ended: self.engine.ended_gets(&held.0.session),
+                    delivery: false,
+                }
             }
             #[cfg(feature = "liveliness")]
-            RecordKind::Declare => {
-                self.declare(held, record);
-                true
-            }
+            RecordKind::Declare => AfterRecord::delivery(self.declare(held, record)),
             // A member's ask for the session's keyexprs is answered from the session's table under
             // this hold, ahead of what the dispatch stages; the answers are queued by a try of the
             // group's send place (`RowReplies`), never waited for under the hold.
@@ -846,23 +844,18 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSink<'a
                         .notes
                         .answer_keyexprs(record, super::tables(&held.0.session.app));
                 }
-                let ended = self
-                    .engine
-                    .dispatch_record(&mut held, &self.records, record);
-                drop(held);
-                self.engine.end_gets(ended);
-                true
+                AfterRecord::delivery(
+                    self.engine
+                        .dispatch_record(&mut held, &self.records, record),
+                )
             }
             // A kind the build reads into no plane of its own: the planes its kind names, and
             // what that staged sent after it.
-            _ => {
-                let ended = self
-                    .engine
-                    .dispatch_record(&mut held, &self.records, record);
-                drop(held);
-                self.engine.end_gets(ended);
-                true
-            }
+            _ => AfterRecord::delivery(self.engine.dispatch_record(
+                &mut held,
+                &self.records,
+                record,
+            )),
         }
     }
 
@@ -959,12 +952,13 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSink<'a
     /// A Declare, under `held`: an alive token answering a pending liveliness get is handed to
     /// that get as a reply is (`replies`); otherwise the declaration is dispatched under the
     /// session's lock and its peer token handed to each liveliness subscriber it reaches after it
-    /// (`tokens`).
+    /// (`tokens`). Whether the hold ended a get, which the caller hands out
+    /// (`CoopEngine::end_gets`).
     #[cfg(feature = "liveliness")]
     // Out of line, as each kind's own arm: its room stays in its own frame, so the dispatch's frame
     // holds no kind's room.
     #[inline(never)]
-    fn declare(&mut self, mut held: LiveCore<'_, L, C>, record: &InPlaceRecord<'_, '_>) {
+    fn declare(&mut self, mut held: LiveCore<'_, L, C>, record: &InPlaceRecord<'_, '_>) -> bool {
         use super::registry::TokenLent;
         let face = self.records.face;
         #[cfg(feature = "liveliness-get")]
@@ -982,15 +976,40 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSink<'a
             TokenLent::Token(interest_id) => {
                 let key = wz_session_core::wireexpr_resolve::KeyexprOut::as_str(&key);
                 self.engine.hand_token(held, face, interest_id, key);
+                false
             }
             TokenLent::News => {
                 self.engine
-                    .tell_declaration(held, &self.records, record, Some(&news));
+                    .tell_declaration(held, &self.records, record, Some(&news))
             }
-            TokenLent::Nothing => {
-                self.engine
-                    .tell_declaration(held, &self.records, record, None);
-            }
+            TokenLent::Nothing => self
+                .engine
+                .tell_declaration(held, &self.records, record, None),
+        }
+    }
+}
+
+/// What a record's dispatch left the session owing the program, handed out by the read once the
+/// session is let go of and apart from the record's own hold (`DirectSink::hand_record`).
+#[derive(Clone, Copy)]
+struct AfterRecord {
+    /// The hold ended a get (`CoopEngine::ended_gets`), whose end is called first.
+    gets_ended: bool,
+    /// The record may have left the program a delivery (`CoopEngine::deliver`).
+    delivery: bool,
+}
+
+impl AfterRecord {
+    /// A record that left nothing owed.
+    const NOTHING: Self = Self {
+        gets_ended: false,
+        delivery: false,
+    };
+    /// A record that may have left a delivery, its hold having ended a get or not.
+    const fn delivery(gets_ended: bool) -> Self {
+        Self {
+            gets_ended,
+            delivery: true,
         }
     }
 }
@@ -7416,7 +7435,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
 
     /// Dispatch the declaration `record` of the face `records` reads to every plane under the
     /// hold `held`, then, with the hold let go of, hand `news`, its peer token, to each liveliness
-    /// subscriber it reaches, one call at a time (`tokens`).
+    /// subscriber it reaches, one call at a time (`tokens`). Whether the hold ended a get
+    /// (`Self::dispatch_record`), which the caller hands out after the record.
     #[cfg(feature = "liveliness")]
     fn tell_declaration<X: RecordActions>(
         &self,
@@ -7424,13 +7444,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         records: &RecordsLent<'_, X>,
         record: &InPlaceRecord<'_, '_>,
         news: Option<&wz_session_core::declare::liveliness_subscriber::TokenNews>,
-    ) {
+    ) -> bool {
         let ended = self.dispatch_record(&mut held, records, record);
         drop(held);
-        self.end_gets(ended);
         if let Some(news) = news {
             self.hand_peer_token(news, false);
         }
+        ended
     }
 
     /// Dispatch `event`, an event of the face `records` reads that is no record, under the hold
