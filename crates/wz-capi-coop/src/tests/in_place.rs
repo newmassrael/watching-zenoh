@@ -205,7 +205,7 @@ fn an_outcome_holds_a_batch_of_no_size() {
         sn: 0,
         messages: FrameRecords::new(),
         has_ext: false,
-        extensions: Vec::new(),
+        extensions: wz_session_core::driver_loop::FrameExtensions::new(),
         priority: wz_session_core::qos::Priority::DEFAULT,
     };
     let DriverLoopOutcome::FramePayload { messages, .. } = &outcome else {

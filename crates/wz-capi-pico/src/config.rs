@@ -231,6 +231,8 @@ mod entries {
         }
 
         /// The value of `key`, without its terminator.
+        // Out of line: each reader of a config key inlined the row's span and its check.
+        #[inline(never)]
         pub(crate) fn get(&self, key: u8) -> Option<&str> {
             let (_terminator, value) = self.stored(key)?.split_last()?;
             // SAFETY: `value` is the bytes the row of `key` spans before its terminator, which

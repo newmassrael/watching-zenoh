@@ -1646,7 +1646,23 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
         if self.departed.is_empty() {
             return None;
         }
-        Some(self.departed.remove(0))
+        Some(self.take_first_departed())
+    }
+
+    /// The first of the departed members' declarations, taken out of a list that holds one: out
+    /// of line, as a member leaves seldom and the read asks after every step.
+    #[cfg(all(
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
+    #[cold]
+    #[inline(never)]
+    fn take_first_departed(&mut self) -> crate::multicast_member_scope::MemberDeclarations {
+        self.departed.remove(0)
     }
 
     /// Install the admission gate over this group's inbound messages (call on the owned
@@ -2702,6 +2718,9 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
 
     /// The row of the member at `src`: by the index of a table that grows, and by a scan of the
     /// rows of one that does not.
+    // One body: the scan compares an address of either family against every row, and each of the
+    // receive's handlers that names a member by its source inlined a copy of it.
+    #[inline(never)]
     fn find_by_src(&self, src: SocketAddr) -> Option<usize> {
         if let Some(found) = self.by_src.lookup(&src) {
             if let Some(idx) = found {
@@ -2898,22 +2917,17 @@ pub(crate) fn ingest_multicast_fragment_in_place<
     let mut gated = GatedSink::new(dispatcher.get().ingress_gate(), on_event);
     #[cfg(feature = "multicast-ingress-gate")]
     let on_event = &mut gated;
-    crate::driver_loop::rejoin_fragment(
-        reasm,
-        ReassemblyFragment {
-            peer_key: &key,
-            reliable,
-            sn,
-            more: u8::from(more),
-            payload,
-            priority,
-            markers,
-        },
-        sn_mask,
-        now_ms,
-        face,
-        on_event,
-    );
+    let fragment = ReassemblyFragment {
+        peer_key: &key,
+        reliable,
+        sn,
+        more: u8::from(more),
+        payload,
+        priority,
+        markers,
+    };
+    let plan = reasm.plan(&fragment);
+    crate::driver_loop::rejoin_fragment(reasm, fragment, plan, sn_mask, now_ms, face, on_event);
 }
 
 /// Abort both of a peer slot's reassembly chains (reliable + best-effort)

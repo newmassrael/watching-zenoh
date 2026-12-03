@@ -63,3 +63,27 @@ config WZ_ENGINE_COOP
 	  capability only the tokio engine runs is refused when it is resolved, by the capability's name.
 
 endchoice
+
+choice WZ_TABLE_MEMORY
+	prompt "When a session of the cooperative engine takes the memory of its tables"
+	default WZ_TABLE_MEMORY_AT_OPEN
+	help
+	  At the open, from the session's limits, and nothing after (docs/upstream-parity.md, D12), or at
+	  each table's first row, as the originals allocate. Either way a table holds the build's bound
+	  of its limit and refuses the one past it; what moves is when its memory is taken, and so whether
+	  a full heap refuses at the open or at the declaration that needed the room.
+
+config WZ_TABLE_MEMORY_AT_OPEN
+	bool "At the open, from the session's limits, and nothing after (D12)"
+	help
+	  The session's tables are laid out at its open (a region the build lays out, or lent from the
+	  arena the open reserves), and no allocation is made after it. The release's form.
+
+config WZ_TABLE_MEMORY_ON_USE
+	bool "At each table's first row and each declaration's key, as the originals allocate"
+	help
+	  `tables-on-use`: the open writes nothing for a table, and each table takes its rows from the
+	  allocator at its first row, up to the build's bound of its limit. A full heap refuses the
+	  declaration that needed the room, not the open.
+
+endchoice

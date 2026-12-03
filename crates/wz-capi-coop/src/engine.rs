@@ -3056,6 +3056,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> CoreLock<L, C> {
     /// site off the paths a message takes (an open, a close, an undeclaration's wait), as the
     /// host's lock takes a lock of many such sites (`Mutex::lock_called`). Where every call runs
     /// on one thread the take is the flag's, in line as [`Self::lock`]'s is.
+    ///
+    /// Out of line where threads take the lock: inlined, each site held the hold's mark, rank and
+    /// guard as well as the take. On one thread the flag's take is smaller than a call.
+    #[cfg_attr(feature = "threads", inline(never))]
     fn lock_called(&self) -> CoreGuard<'_, L, C> {
         self.hold(|lock| {
             #[cfg(feature = "threads")]
@@ -3133,7 +3137,8 @@ fn session_held_here(lock: *const ()) -> bool {
 
 /// A hold of [`CoreLock`]: the key arena is marked held from its taking to its drop.
 struct CoreGuard<'a, L: CoopLinks + 'static, C: ClockSource + 'static> {
-    guard: StateGuard<'a, Confined<Core<L, C>>>,
+    /// Let go of in the hold's own drop, so the release of the lock is in that one body.
+    guard: core::mem::ManuallyDrop<StateGuard<'a, Confined<Core<L, C>>>>,
     // The thread's mark of the hold, which a debug build reads: a second take of this lock on
     // this thread, or a C ABI's place given back under it, fails there instead of waiting.
     _held: wz_platform::sync::SessionHeld,
@@ -3174,7 +3179,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + 'static> CoreGuard<'a, L, C> {
     ) -> Self {
         guard.0.session.keys.owner_lock_taken();
         Self {
-            guard,
+            guard: core::mem::ManuallyDrop::new(guard),
             _held: held,
             _rank: rank,
             #[cfg(all(
@@ -3203,8 +3208,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> DerefMut for CoreGuard<'_
 
 impl<L: CoopLinks + 'static, C: ClockSource + 'static> Drop for CoreGuard<'_, L, C> {
     // Out of line where the body marks the arena, in a debug build, or writes the session's due:
-    // every hold of the session is let go through it. Elsewhere a release build's body is empty,
-    // and a call to it would be all it costs.
+    // every hold of the session is let go through it, the lock's release with it. Elsewhere a
+    // release build's body is the release alone, and a call to it would be all it saves.
     #[cfg_attr(
         any(
             debug_assertions,
@@ -3226,8 +3231,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> Drop for CoreGuard<'_, L,
             any(feature = "listen", feature = "group")
         ))]
         self.due.leave(&self.guard.0);
-        // Before the lock is let go of, which the guard's own drop does after this body.
+        // Before the lock is let go of, just below.
         self.guard.0.session.keys.owner_lock_released();
+        // SAFETY: the guard is let go of once, here, and nothing reads it after.
+        unsafe { core::mem::ManuallyDrop::drop(&mut self.guard) };
     }
 }
 
@@ -17421,7 +17428,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
         tables(&guard.0.session.app).entity_key_loan(declared)
     }
 
-    // The filter's row holds the words, standing where it was put until it is undeclared.
+    // The filter's row holds the words, standing where it was put until it is undeclared. Out of
+    // line: each reader of a publisher's key inlined the hold and the lookup.
+    #[inline(never)]
     fn filter_key_loan(
         &self,
         id: FilterId,

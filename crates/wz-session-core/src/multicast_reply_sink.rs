@@ -181,8 +181,10 @@ pub trait MulticastReplyEnqueue {
     /// from where it lies (`MulticastReply::encoded`). No default: a backing states which of
     /// the two it is once, for every kind of reply, so the kinds this crate's features build are
     /// never mirrored by the features of a crate that backs the trait, and an encoding backing
-    /// never falls back on an owned record it has no means to carry. A backing inlines it
-    /// (`#[inline(always)]`), so each of the sink's methods keeps the one kind it hands.
+    /// never falls back on an owned record it has no means to carry. A backing that writes a reply
+    /// in one place inlines it (`#[inline(always)]`), so each of the sink's methods keeps the one
+    /// kind it hands; one that writes it where either of two places takes it keeps it one body,
+    /// so each kind's writer lies in the image once.
     fn enqueue_reply(&self, reply: MulticastReply<'_>);
 }
 
@@ -850,7 +852,7 @@ mod tests {
                 ask(44, true, Some((9, Some("x")))),
             ],
             has_ext: false,
-            extensions: Vec::new(),
+            extensions: crate::driver_loop::FrameExtensions::new(),
             priority: crate::qos::Priority::DEFAULT,
         };
         let mut answers = GroupKeyexprAnswers::default();
@@ -902,7 +904,7 @@ mod tests {
                     .expect("an interest"),
             )],
             has_ext: false,
-            extensions: Vec::new(),
+            extensions: crate::driver_loop::FrameExtensions::new(),
             priority: crate::qos::Priority::DEFAULT,
         };
         let mut answers = GroupKeyexprAnswers::default();
@@ -953,7 +955,7 @@ mod tests {
                     .expect("an interest"),
             )],
             has_ext: false,
-            extensions: Vec::new(),
+            extensions: crate::driver_loop::FrameExtensions::new(),
             priority: crate::qos::Priority::DEFAULT,
         };
         let mut answers = GroupKeyexprAnswers::default();

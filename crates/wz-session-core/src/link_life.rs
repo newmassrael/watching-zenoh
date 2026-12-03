@@ -448,6 +448,8 @@ impl UnicastLink {
     /// `times` in `slot`, where its owner keeps it, `Idle`, and lend it. Built in place: the machine's engine is
     /// the largest part, and a value moved into its place would be a slot of each frame it passed
     /// through. Nothing of it needs dropping: the machine holds no resource.
+    // Out of line: each face's open inlined the machine's build in place.
+    #[inline(never)]
     pub fn init_in(
         slot: &mut MaybeUninit<Self>,
         times: LinkTimes,

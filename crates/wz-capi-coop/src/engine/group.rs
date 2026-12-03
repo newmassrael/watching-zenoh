@@ -49,7 +49,7 @@ use wz_session_core::caps;
 use wz_session_core::declare_form::{GroupDeclaration, RetractionKey};
 use wz_session_core::driver_loop::IterationEvent;
 use wz_session_core::interest_build::InterestKinds;
-use wz_session_core::lent_control::{interest_exact, interest_final, kexpr_declaration};
+use wz_session_core::lent_control::{declare_kexpr, interest_exact, interest_final};
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::link::SessionRuntime;
 use wz_session_core::locality::Locality;
@@ -2204,7 +2204,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
             return;
         }
         // A keyexpr the wire cannot carry is neither held for the members that ask nor sent.
-        if kexpr_declaration(declared, keyexpr).is_err() {
+        if declare_kexpr(declared, keyexpr).is_err() {
             return;
         }
         self.cells().keyexprs.borrow_mut().declared(id, keyexpr);
@@ -2423,6 +2423,8 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     /// Let the group's link go, the send half of its transport, which the row's send place owns,
     /// its holder the caller: what the driver is handed after it is lost with the link. A link let
     /// go of already stays so.
+    // Out of line: each loss and leave of a group inlined the let go of its link.
+    #[inline(never)]
     pub(super) fn close_link(&self) {
         if let Some(mut link) = self.link {
             link.let_go();
@@ -3588,11 +3590,15 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Mul
         }
     }
 
-    #[inline(always)]
+    // Written once, then admitted by the stage or kept in the queue: one body for every kind,
+    // where each of the sink's methods inlined each kind's writer twice, once for each place.
+    #[inline(never)]
     fn enqueue_reply(&self, reply: MulticastReply<'_>) {
-        if !self.try_tx(&mut |tx| tx.stage.enqueue_reply(reply)) {
-            let _ = reply.encoded(|message| self.slot.replies().keep(message));
-        }
+        let _ = reply.encoded(|message| {
+            if !self.try_tx(&mut |tx| tx.stage.admit_reply(message)) {
+                let _ = self.slot.replies().keep(message);
+            }
+        });
     }
 }
 
@@ -3656,6 +3662,8 @@ fn answer_asks(event: &IterationEvent<'_, '_>, shared: &JoinShared, tx: &impl As
 /// entity it names: the declaration's id and the rest of the key by its length, read against the
 /// key handed beside it ([`WireKey::names_in`]), so the tables stay the one place the form lies
 /// and nothing of the key is copied.
+// Out of line: each entity a group is told of inlined the cut of its key's tail.
+#[inline(never)]
 pub(super) fn wire_key_of(form: WireForm<'_>) -> WireKey {
     WireKey::aliased_tail(form.mapping, form.suffix.len())
 }

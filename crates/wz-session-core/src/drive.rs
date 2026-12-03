@@ -1321,11 +1321,11 @@ pub enum DatagramPath {
     Copied(CopyReason),
     /// The unit was a reliable `Fragment` that would open a chain the session's pool of chain
     /// buffers has none free for, left unread where the link keeps its datagram, to be read on
-    /// from once a chain gives its buffer back (`ReassemblyDispatcher::start_waits_for_buffer`).
+    /// from once a chain gives its buffer back (`ReassemblyDispatcher::waits_for_buffer`).
     FragmentHeld,
     /// The unit was a reliable `Fragment` that would open a chain the session's pool has no
     /// buffer for, on a link that keeps no datagram to read on from: the session was closed before
-    /// the fragment's SN was judged, rather than the message lost while the link went on.
+    /// the fragment's SN gate took it, rather than the message lost while the link went on.
     FragmentClosed,
     /// The unit was not read at all: the Router its session's links share was not lent to this
     /// receive (`crate::unicast_rx::RouterLend`), outside the session's step or inside another
@@ -2611,15 +2611,30 @@ where
     // the copying loop's report reads it: the markers rule and the SN ring; and the session's
     // configured message bound.
     reasm.set_fragmentation_markers(actions.rx_fragment_markers());
-    // A reliable message is not lost for want of a reassembly buffer. Asked before the fragment's
-    // SN is judged, so a fragment left unread is judged when it is read: where the link keeps the
-    // datagram, a reliable fragment that would open a chain the session's pool has no buffer for
-    // is left unread, and the link is read on from it once a chain gives its buffer back, its
-    // input held back meanwhile. A link that keeps none (or a build with no allocator) has no
-    // place to leave it in, and reading on past it would lose the message while the link goes
-    // on: the session is closed instead, as zenoh-pico closes one whose buffer it cannot
-    // allocate, so the peer sees the link end and not a gap in a reliable channel.
-    if reliable && reasm.start_waits_for_buffer(peer, true, priority, markers.first) {
+    let fragment = ReassemblyFragment {
+        peer_key: peer,
+        reliable,
+        sn,
+        more: u8::from(more),
+        payload: unit.get(payload_at..).unwrap_or_default(),
+        priority,
+        markers,
+    };
+    // A reliable message is not lost for want of a reassembly buffer. Asked once the fragment's SN
+    // gate's verdict is read and before the gate takes it, so a fragment the gate would drop is
+    // dropped, and one left unread has moved no channel and is judged again when it is read: where
+    // the link keeps the datagram, a reliable fragment that would open a chain the session's pool
+    // has no buffer for is left unread, and the link is read on from it once a chain gives its
+    // buffer back, its input held back meanwhile. A link that keeps none (or a build with no
+    // allocator) has no place to leave it in, and reading on past it would lose the message while
+    // the link goes on: the session is closed instead, as zenoh-pico closes one whose buffer it
+    // cannot allocate, so the peer sees the link end and not a gap in a reliable channel. The
+    // Router's answer is the ingest's own reading of its slots, which the ingest takes below.
+    let plan = reasm.plan(&fragment);
+    if reliable
+        && reasm.waits_for_buffer(&fragment, &plan)
+        && actions.rx_frame_sn_admits(priority, reliable, sn)
+    {
         if may_stop {
             return (DatagramPath::FragmentHeld, 0, true);
         }
@@ -2667,15 +2682,6 @@ where
     );
     #[cfg(feature = "routing-namespace")]
     let face = face.with_admission(&mut admit);
-    let fragment = ReassemblyFragment {
-        peer_key: peer,
-        reliable,
-        sn,
-        more: u8::from(more),
-        payload: unit.get(payload_at..).unwrap_or_default(),
-        priority,
-        markers,
-    };
     // Where a group's member stages its fragments too, a link's reach the one stage through its
     // sink as an object, as the member's do.
     #[cfg(all(
@@ -2687,6 +2693,7 @@ where
     crate::driver_loop::rejoin_fragment(
         reasm,
         fragment,
+        plan,
         sn_mask,
         now_ms,
         face,
@@ -2699,7 +2706,7 @@ where
         feature = "codec-join",
         feature = "codec-close",
     )))]
-    crate::driver_loop::rejoin_fragment(reasm, fragment, sn_mask, now_ms, face, on_event);
+    crate::driver_loop::rejoin_fragment(reasm, fragment, plan, sn_mask, now_ms, face, on_event);
     (DatagramPath::FragmentInPlace, unit.len(), false)
 }
 
@@ -3891,6 +3898,7 @@ mod walk_admission_tests {
     use crate::driver_loop::{
         Admission, DriverLoopOutcome, EventSink, InPlaceRecord, IterationEvent,
     };
+    use alloc::vec::Vec;
 
     /// A host that judges (`judges`) and admits (`admits`) or refuses every record, counting
     /// what it is asked and what reaches it, lent or in an owned outcome.
@@ -3926,36 +3934,71 @@ mod walk_admission_tests {
         }
     }
 
-    /// A frame of one record of each kind a session reads: a Push, a Request, a Response, a
-    /// ResponseFinal, a Declare and an Interest, as a peer writes them one after another.
-    fn every_kind() -> alloc::vec::Vec<u8> {
-        use crate::wire_key::WireKey;
-        let key = || WireKey::literal("demo/q").expect("a literal key");
-        let mut payload = alloc::vec::Vec::new();
-        let push = crate::push_build::build_push_literal("demo/a", b"x").expect("push");
-        payload.extend(push.try_as_borrowed().expect("a view").encode_to_vec());
-        let request = crate::request_build::build_request_query(1, key()).expect("request");
-        payload.extend(request.try_as_borrowed().expect("a view").encode_to_vec());
-        let response =
-            crate::response_build::build_response_reply(1, key(), b"abc").expect("response");
-        payload.extend(response.try_as_borrowed().expect("a view").encode_to_vec());
-        let done =
-            crate::response_final_build::build_response_final(1, crate::sample::QosLevel::DEFAULT);
-        payload.extend(done.try_as_borrowed().expect("a view").encode_to_vec());
-        let declare = crate::declare_build::build_declare_subscriber(9, 0, Some("home/sub"))
-            .expect("declare");
-        payload.extend(declare.try_as_borrowed().expect("a view").encode_to_vec());
-        let interest = crate::interest_build::build_interest_final(7);
-        payload.extend(interest.try_as_borrowed().expect("a view").encode_to_vec());
-        payload
+    /// The bytes of `message`'s view, as a peer writes it into a frame.
+    macro_rules! wire {
+        ($message:expr) => {
+            $message.try_as_borrowed().expect("a view").encode_to_vec()
+        };
     }
 
-    /// The records of [`every_kind`].
-    const KINDS: usize = 6;
+    /// A Request, a kind every build of this module reads (`codec-request`).
+    fn request() -> Vec<u8> {
+        let key = crate::wire_key::WireKey::literal("demo/q").expect("a literal key");
+        wire!(crate::request_build::build_request_query(1, key).expect("request"))
+    }
 
-    /// The frame of [`every_kind`] walked into `host`, every record lent.
-    fn walk(host: &mut Judge) {
-        let payload = every_kind();
+    /// One record of each kind a session reads, in the order a peer writes them one after another:
+    /// a Push, a Request, a Response, a ResponseFinal, a Declare and an Interest, each with whether
+    /// this build reads its kind off the wire (`network_message::pull`): a Push with `rx-push`, a
+    /// Response and a ResponseFinal with `rx-response`, a Declare and an Interest with
+    /// `rx-control`, a Request always.
+    fn records() -> [(bool, Vec<u8>); 6] {
+        let key = crate::wire_key::WireKey::literal("demo/q").expect("a literal key");
+        let done =
+            crate::response_final_build::build_response_final(1, crate::sample::QosLevel::DEFAULT);
+        [
+            (
+                cfg!(feature = "rx-push"),
+                wire!(crate::push_build::build_push_literal("demo/a", b"x").expect("push")),
+            ),
+            (true, request()),
+            (
+                cfg!(feature = "rx-response"),
+                wire!(
+                    crate::response_build::build_response_reply(1, key, b"abc").expect("response")
+                ),
+            ),
+            (cfg!(feature = "rx-response"), wire!(done)),
+            (
+                cfg!(feature = "rx-control"),
+                wire!(
+                    crate::declare_build::build_declare_subscriber(9, 0, Some("home/sub"))
+                        .expect("declare")
+                ),
+            ),
+            (
+                cfg!(feature = "rx-control"),
+                wire!(crate::interest_build::build_interest_final(7)),
+            ),
+        ]
+    }
+
+    /// A frame of the records of `records` whose kind this build reads, and how many it holds. A
+    /// kind the build does not read ends the walk of its frame, so it is left out here.
+    fn every_kind_read() -> (Vec<u8>, usize) {
+        let mut payload = Vec::new();
+        let mut kinds = 0;
+        for (read, record) in records() {
+            if read {
+                payload.extend(record);
+                kinds += 1;
+            }
+        }
+        (payload, kinds)
+    }
+
+    /// `payload`, a frame's, walked into `host`, every record lent.
+    fn walk(payload: &[u8], host: &mut Judge) {
         let carrier = super::RecordCarrier {
             reliable: true,
             sn: 0,
@@ -3964,7 +4007,7 @@ mod walk_admission_tests {
             may_stop: false,
         };
         super::walk_records_in_place(
-            &payload,
+            payload,
             carrier,
             super::UnitFrame::default(),
             #[cfg(feature = "transport-stats")]
@@ -3976,16 +4019,14 @@ mod walk_admission_tests {
         .expect("the frame walks");
     }
 
-    /// A host that refuses every record is asked of each kind and handed none; one that admits
-    /// them is handed each; one that does not judge is asked nothing and handed each. Red on any
-    /// kind that reaches the host without the admission (`report_lent_record`): it is handed
-    /// although refused.
-    #[test]
-    fn every_kind_of_record_reaches_the_host_only_through_its_admission() {
+    /// `payload` walked into a host that refuses every record, one that admits them and one that
+    /// does not judge: the first is asked of `kinds` records and handed none, the second is handed
+    /// each, the third is asked nothing and handed each.
+    fn holds_admission(payload: &[u8], kinds: usize) {
         for (judges, admits, asked, handed) in [
-            (true, false, KINDS, 0),
-            (true, true, KINDS, KINDS),
-            (false, false, 0, KINDS),
+            (true, false, kinds, 0),
+            (true, true, kinds, kinds),
+            (false, false, 0, kinds),
         ] {
             let mut host = Judge {
                 judges,
@@ -3993,13 +4034,39 @@ mod walk_admission_tests {
                 asked: 0,
                 handed: 0,
             };
-            walk(&mut host);
+            walk(payload, &mut host);
             assert_eq!(
                 (host.asked, host.handed),
                 (asked, handed),
                 "judges {judges}, admits {admits}"
             );
         }
+    }
+
+    /// Each record of every kind this build reads is asked of before it is handed. Red on any kind
+    /// that reaches the host without the admission (`report_lent_record`): it is handed although
+    /// refused.
+    #[test]
+    fn every_kind_of_record_reaches_the_host_only_through_its_admission() {
+        let (payload, kinds) = every_kind_read();
+        holds_admission(&payload, kinds);
+    }
+
+    /// A build that does not read some kind (a node that asked no query reads no Response) takes
+    /// the frame from the first record of that kind on as one it has no decoder for: the records
+    /// before it are asked of and handed, it and a Request after it are neither. Red if a kind the
+    /// build does not read is asked of or handed, or if the walk reads past it.
+    #[cfg(not(all(feature = "rx-push", feature = "rx-response", feature = "rx-control")))]
+    #[test]
+    fn a_kind_this_build_does_not_read_ends_the_walk_unasked() {
+        let (mut payload, kinds) = every_kind_read();
+        for (read, record) in records() {
+            if !read {
+                payload.extend(record);
+            }
+        }
+        payload.extend(request());
+        holds_admission(&payload, kinds);
     }
 }
 

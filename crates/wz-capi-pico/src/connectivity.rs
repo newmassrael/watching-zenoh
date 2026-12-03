@@ -476,7 +476,7 @@ fn transport_of_row(row: &FaceLinkRow) -> z_loaned_transport_t {
 /// A group is a UDP or a raweth one, so a scheme pico reads no config of is read with no key, and
 /// a config pico would have refused (a pair with no `=`) is written as none.
 fn write_group_text(endpoint: &str, out: &mut SliceText<'_>) {
-    use crate::endpoint::PicoEndpoint;
+    use crate::endpoint::{PicoEndpoint, PieceSink};
     let view = wz_session_core::endpoint::read_endpoint(endpoint);
     let read = PicoEndpoint::read(&view, view.scheme.pico_config_keys().unwrap_or(&[]));
     if read.is_malformed() {
@@ -484,7 +484,7 @@ fn write_group_text(endpoint: &str, out: &mut SliceText<'_>) {
         return;
     }
     // pico writes no separator between the locator and the config.
-    read.write_text("", |piece| out.push_str(piece));
+    read.write_text("", &mut PieceSink::Lent(out));
 }
 
 /// The link pico reports for one link of an established face.
@@ -779,6 +779,8 @@ impl Delivery {
     /// closure go as it returns: waiting for it here would wait on this thread itself. Only
     /// this thread writes its own word into `calling`, so reading it there means the call is
     /// this thread's.
+    // Out of line: each undeclaration and drop of a listener inlined the check of the caller.
+    #[inline(never)]
     fn retire(&self) {
         if self.calling.load(Ordering::Relaxed) == wz_platform::os::current_word() {
             self.retired.store(true, Ordering::Relaxed);
@@ -1255,6 +1257,8 @@ unsafe fn count_closure(object: *const ListenerState) {
 
 /// The event of `plane` that tells `row` came (`PUT`) or left, as `kind` says: its face's
 /// transport, or its link, its ends written from the row and `texts`.
+// Out of line: the transport's and the link's events each inlined the event's making.
+#[inline(never)]
 fn event_of_row(
     plane: ListenerPlane,
     kind: z_sample_kind_t,

@@ -299,6 +299,9 @@ impl ColumnHold {
 }
 
 impl Drop for ColumnHold {
+    // Out of line: a hold is let go of at each end of the session's entities and turns, and each
+    // carried the count's release and the finisher's call.
+    #[inline(never)]
     fn drop(&mut self) {
         // SAFETY: this hold keeps the place standing until the count falls to zero below.
         let life = unsafe { self.0.as_ref() };

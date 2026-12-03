@@ -136,6 +136,8 @@ impl<P: Storage, R, G> FaceRow<P, R, G> {
     /// # Safety
     /// `at` is valid for writes of a `Self` and aligned for it, and nothing else reaches the
     /// row's number and life; what they held is overwritten without being dropped.
+    // Out of line: each face's open inlined the life's build in its row.
+    #[inline(never)]
     pub unsafe fn write_face(
         at: *mut Self,
         id: u64,
