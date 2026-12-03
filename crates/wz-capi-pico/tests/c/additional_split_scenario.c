@@ -33,6 +33,7 @@
 #include <zenoh-pico.h>
 
 #include "zext.h"
+#include "zext_spi.h"
 
 #define NAME "additional-split-scenario"
 #define KEY "test/additional/reading"

@@ -385,6 +385,10 @@ config-document = []
 # so each feature only carries the capability's name.
 config-policy = []
 conformance-digest = []
+# The door that answers whether a pico build has a capability, asked by its stable id
+# (`wz-capi-pico/capability-query`): the table is the ABI crate's, so this feature only carries
+# the capability's name.
+capability-query = []
 # The door of a pico config that answers what its open would ask of the operating system
 # (`wz-capi-pico/device-requires`), part of the unstable surface: the derivation is
 # `wz-session-core`'s, so this feature only carries the capability's name.

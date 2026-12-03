@@ -488,6 +488,11 @@ object-pool|files::ext_handles_across_threads::"
     # session over a registered clock (`clock_source_stamps`, which `Cargo.toml` requires the feature
     # for). Off by default, as the pico oracle's build has no such door.
     "wz-capi-pico|hook|clock-source|"
+    # Whether the library was built with a capability, asked by its stable id
+    # (`zext_capability_present`): the unit tests of the module, which hold its table to the ids
+    # `zext/version.h` declares and each id to its own feature. Off by default, as the MCU presets
+    # leave the door out.
+    "wz-capi-pico|hook|capability-query|capability::"
     # The node's event log written and read from C (`zext_event_emit` and its three siblings):
     # the unit tests of the module's types and the target that writes, reads, wraps and releases
     # through the doors (`event_log_doors`, which `Cargo.toml` requires the feature for).

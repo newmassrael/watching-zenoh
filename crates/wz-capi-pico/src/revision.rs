@@ -19,10 +19,25 @@
 //!
 //! # When it moves
 //!
-//! One integer, bumped when something a consumer built against the previous number cannot survive:
-//! a removed or renamed wz-only door, or a changed meaning of one. A new door, and a new
-//! capability that a consumer opts into, do not move it. It starts at 1 because the library had no
-//! revision before this round, so there is no earlier number to be compatible with.
+//! One integer, which never moves back (rule V1 of `docs/design/zext-conventions.md`): it moves
+//! with every addition to the wz-own surface and every change of it, a door, a struct member, a
+//! constant or the meaning of one, so a program that needs what arrived at revision N asks for N
+//! or later. `zext/version.h` states the same number as `ZEXT_ABI_REVISION`, and
+//! `zext_version_info` answers it at run time (`crate::version_info`). Up to 10 it moved for
+//! the changes a consumer built against the previous number could not survive and for some
+//! additions, as each step below says; the conventions make every addition move it. It started
+//! at 1 because the library had no revision before, so there was no earlier number to be
+//! compatible with.
+//!
+//! # The ABI major
+//!
+//! The library's file carries the ABI major (rule V5: `<name>-1.dll`, the SONAME
+//! `lib<name>.so.1`). It moves only with a change a program built against the previous major
+//! cannot survive, and a library of a new major is a new file beside the old one. Within a major
+//! the doors a build of a capability exports never shrink.
+
+/// The ABI major: what a program compiled against `zext/version.h`'s `ZEXT_ABI_MAJOR` runs on.
+pub const WZ_CAPI_PICO_ABI_MAJOR: u32 = 1;
 
 /// The revision the stamp carries.
 ///
@@ -99,15 +114,28 @@
 /// door's refusals by the extension's own names.
 pub const WZ_CAPI_PICO_ABI_REVISION: u32 = 10;
 
+/// The layout switches of the stamp, by its key for each and whether this build has it: the
+/// switches that change the size of a struct a pico program allocates. The bit of the switch at
+/// index `i` in `zext_version_info_t`'s `layout` is `1 << i` (`ZEXT_LAYOUT_*` of
+/// `zext/version.h`), so the stamp a tool reads from the artifact and the answer a program asks
+/// of it come from this one list.
+pub const LAYOUT_SWITCHES: [(&str, bool); 5] = [
+    ("multi_thread", cfg!(feature = "multi-thread")),
+    ("unstable_api", cfg!(feature = "unstable-api")),
+    ("local_subscriber", cfg!(feature = "local-subscriber")),
+    ("local_queryable", cfg!(feature = "local-queryable")),
+    ("admin_space", cfg!(feature = "admin-space")),
+];
+
 wz_abi_stamp::stamp!(
     family = "capi-pico",
     revision = WZ_CAPI_PICO_ABI_REVISION,
     layout = [
-        ("multi_thread", cfg!(feature = "multi-thread")),
-        ("unstable_api", cfg!(feature = "unstable-api")),
-        ("local_subscriber", cfg!(feature = "local-subscriber")),
-        ("local_queryable", cfg!(feature = "local-queryable")),
-        ("admin_space", cfg!(feature = "admin-space")),
+        (LAYOUT_SWITCHES[0].0, LAYOUT_SWITCHES[0].1),
+        (LAYOUT_SWITCHES[1].0, LAYOUT_SWITCHES[1].1),
+        (LAYOUT_SWITCHES[2].0, LAYOUT_SWITCHES[2].1),
+        (LAYOUT_SWITCHES[3].0, LAYOUT_SWITCHES[3].1),
+        (LAYOUT_SWITCHES[4].0, LAYOUT_SWITCHES[4].1),
     ],
 );
 

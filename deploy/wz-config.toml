@@ -2174,6 +2174,22 @@ implies = []
 help = "zext_conformance_digest: the digest of the configuration this library was built with, which equals the digest of the build statement that describes it (wz-own)."
 
 [[capability]]
+id = "capability-query"
+kconfig = "WZ_CAP_CAPABILITY_QUERY"
+# Off by default: an image built for one deployment knows its build when it is compiled, so the
+# MCU presets and the zenoh-pico preset, which has no such door, leave it out. A host program
+# shipped once may run under libraries of several builds and asks before it calls a door, so the
+# host profiles that carry the extension doors (host-peer-ext, host-peer-ext-admin) turn it on.
+# The ids are declared in every build, and zext_version_info is exported by every build whatever
+# this capability (docs/design/zext-conventions.md, V4 and D1).
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = []
+help = "zext_capability_present: whether the library a program runs on was built with a capability, asked by the capability's stable id (ZEXT_CAP_* of zext/version.h, declared in every build) (wz-own)."
+
+[[capability]]
 id = "config-document"
 kconfig = "WZ_CAP_CONFIG_DOCUMENT"
 # Off by default: zenoh-pico's config is a set of numbered keys and reads no document, and the door

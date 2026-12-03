@@ -2064,7 +2064,7 @@ def package_library(archive: pathlib.Path, scratch: pathlib.Path) -> tuple[Libra
         raise Refusal(f"{archive.name}'s manifest lists no features of the build")
     lib = Library(LIBRARY, f"{top.name} (release)", [top / "include"],
                   [str(top / "release" / "lib" / f"{name}.lib") for name in libraries],
-                  [top / "release" / "bin" / f"{name}.dll" for name in libraries])
+                  [top / "release" / "bin" / pwp.dll_file(name, pwp.manifest_major(manifest)) for name in libraries])
     header = top / "include" / "zenoh-pico" / "config.h"
     for path in [pathlib.Path(x) for x in lib.link] + lib.runtime + [header]:
         if not path.is_file():
