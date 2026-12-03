@@ -12658,6 +12658,26 @@
       "carry_forward_bullets": [
         "A Windows package build at the landed SHA confirms the renamed stage."
       ]
+    },
+    "Round 4897": {
+      "decision_summary": "- Every vendor keyword of a shipped schema and the catalog format is x-zext-, the public namespace.\n- The core refuses its internal name anywhere in a shipped file but an interface macro.",
+      "changes_bullets": [
+        "wz_config emits x-zext- keywords; deploy/wz-config.schema.json regenerated.",
+        "message-catalog schema, readers, fixtures and zext/catalog.h renamed alike.",
+        "shipped_names: the code-span and JSON-key exceptions removed; selftest arms added."
+      ],
+      "verification_bullets": [
+        "shipped_names, message_catalog and pico_windows_package selftests: OK.",
+        "wz-app-frame 87 and wz-app-schema 6 pass; clippy of the touched crates clean.",
+        "Every pre-push gate: PASS."
+      ],
+      "impact_refs": [
+        "watching-zenoh/what-it-does",
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "The Windows release package build at the landed SHA."
+      ]
     }
   },
   "inventory_entries": {
