@@ -84,8 +84,8 @@ same rule.
 ## 3. The behaviour capabilities
 
 Every one below is wz-own or a zenoh-pico switch that defaults off, carried by the pico ABI and
-the core (`abis = ["core", "pico"]`), so upstream for each is zenoh-pico. The tokio engine (the
-zenoh-c ABI) keeps upstream zenoh's behaviour whatever is named and reads none of these policies.
+the core (`abis = ["core", "pico"]`), so upstream for each is zenoh-pico. The tokio engine reads
+the policies 4.8 names, runs the five 4.7 names one way, and keeps its own behaviour for the rest.
 
 "Policy" names what exists today. "Switchable" says whether the code can decide it per session
 (`scope`, `binding`) and what a peer sees of it (`wire`).
@@ -251,6 +251,20 @@ these policies.
   reaches the resolver (`dial_tcp_host`).
 - query-replies-with-final: off. Nothing on the engine raises the reply hold:
   `SessionLinkActions::hold_replies` has no caller in `wz-runtime-tokio` or `wz-capi-core`.
+
+### 4.8 What the tokio engine reads by policy
+
+The tokio engine's scouting window (`crates/wz-capi-core/src/scouting.rs`) takes the ask both C
+ABIs make with `ScoutAsk::under` (`crates/wz-capi-port/src/scout_ask.rs`), the same value the
+cooperative engine's window takes. Off is zenoh-pico's window. The zenoh-c ABI carries none of
+these capabilities, so its scout holds each off.
+
+- scout-group-socket: the window joins the group beside its ask sockets only when on.
+- scout-rx-verdicts: the window classifies a datagram it does not take only when on.
+- scouting-ext-read-past: the window takes a Hello past an unknown mandatory extension only when
+  on. The engine's responder reads by the session core's defaults.
+- ext-body-rules: the window judges a Hello's chain by C33's rules only when on, as the engine's
+  sessions judge their transport chains.
 
 ## 5. Order of the work
 

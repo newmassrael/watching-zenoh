@@ -39,12 +39,10 @@
 //! arrival order (the list is built by prepending). A per-Hello, arrival-order
 //! delivery would be nicer and would still be a divergence.
 
-use std::net::IpAddr;
-
 use wz_runtime_tokio::policy::SessionPolicy;
 use wz_runtime_tokio::runtime_impl::TokioTime;
-use wz_runtime_tokio::scouting_glue::ScoutedHello;
-use wz_session_core::session_zid::SessionZid;
+use wz_runtime_tokio::scouting_glue::{HelloList, ScoutParams, ScoutWindow, ScoutedHello};
+use wz_runtime_tokio::{McastSocketConfig, UdpDriver};
 
 // The locator grammar, the defaults and the delivery order of a scouting window are the session's
 // (`wz_session_core::scouting_host`): the cooperative host reads the same ones. Re-exported here
@@ -53,13 +51,15 @@ pub use wz_session_core::scouting_host::{
     deliver_in_upstream_order, parse_multicast_locator, MULTICAST_LOCATOR_DEFAULT,
     SCOUTING_TIMEOUT_DEFAULT_MS, SCOUTING_WHAT_DEFAULT, SCOUT_TICK_MS,
 };
+// What a scout asks of its window is the port's, one value for both C ABIs and both engines.
+pub use wz_capi_port::ScoutAsk;
 
 /// One discovery cycle, for a caller that wants a FIRST-ANSWER lookup rather
 /// than a survey and re-enters until it gets one (the `wz-ap-demo` `--scout`
 /// path). `z_scout` does not use it: its window is the caller's whole budget.
 pub const SCOUT_CYCLE_MS: u64 = 1000;
 
-/// Drive scouting for `budget_ms`, then invoke `on_hello` once per peer that
+/// Drive scouting for the ask's budget, then invoke `on_hello` once per peer that
 /// answered, in `deliver_in_upstream_order` — after the window, last responder
 /// first, which is what both ABIs' `z_scout` does.
 ///
@@ -67,26 +67,22 @@ pub const SCOUT_CYCLE_MS: u64 = 1000;
 /// error: both ABIs' `z_scout` reports success and simply finds nothing, which
 /// is also what a scout onto a group with no responders does.
 ///
-/// `zid` is the asker the Scout names, `None` for a Scout that names none. It
+/// The ask's `zid` is the asker the Scout names, `None` for a Scout that names none. It
 /// is already a zid: refusing a configured one that is not is the ABI's, which
 /// knows the error code its caller reads.
 ///
-/// `policy` is the snapshot the ABI's scout resolved from its config, which the
-/// window's sockets are opened under. `clock` times the window: the system's, or the time base
-/// the program supplies that the scout's config names.
-#[allow(clippy::too_many_arguments)]
+/// `ask` is the window as the scout's policies state it ([`ScoutAsk::under`]), and `policy` the
+/// snapshot the ABI's scout resolved from its config, which the window's sockets are opened under.
+/// `clock` times the window: the system's, or the time base the program supplies that the scout's
+/// config names.
 pub fn run_scout(
     clock: TokioTime,
-    group: IpAddr,
-    port: u16,
-    what: u8,
-    zid: Option<SessionZid>,
-    budget_ms: u64,
+    ask: ScoutAsk,
     policy: &SessionPolicy,
     on_hello: impl FnMut(&ScoutedHello),
 ) -> usize {
     // The survey arm — report every responder, do not stop at one.
-    let hellos = scout_window(clock, group, port, what, zid, budget_ms, false, policy);
+    let hellos = scout_window(clock, ask, false, policy);
     deliver_in_upstream_order(&hellos, on_hello)
 }
 
@@ -97,43 +93,29 @@ pub fn run_scout(
 /// The `true` is `exit_on_first`: the window ends at the first Hello, which is this function's
 /// whole answer. A bind failure is `None`, as a window nobody answers is.
 ///
-/// `policy` is the snapshot of the open that scouts, which the window's sockets are opened
-/// under; `clock` times the window, as [`run_scout`]'s does.
+/// `ask` and `policy` are the window and the snapshot of the open that scouts, and `clock` times
+/// the window, as [`run_scout`]'s are.
 pub fn scout_first(
     clock: TokioTime,
-    group: IpAddr,
-    port: u16,
-    what: u8,
-    zid: Option<SessionZid>,
-    budget_ms: u64,
+    ask: ScoutAsk,
     policy: &SessionPolicy,
 ) -> Option<ScoutedHello> {
-    scout_window(clock, group, port, what, zid, budget_ms, true, policy)
-        .into_iter()
-        .next()
+    scout_window(clock, ask, true, policy).into_iter().next()
 }
 
 /// One scouting window: bind the group, send one Scout, and collect the Hellos that answer
-/// within `budget_ms` of `clock`, in arrival order, ending at the first when `exit_on_first`.
+/// within the ask's budget of `clock`, in arrival order, ending at the first when `exit_on_first`.
 /// Every socket is opened under `policy`.
-#[allow(clippy::too_many_arguments)]
 fn scout_window(
     clock: TokioTime,
-    group: IpAddr,
-    port: u16,
-    what: u8,
-    zid: Option<SessionZid>,
-    budget_ms: u64,
+    ask: ScoutAsk,
     exit_on_first: bool,
     policy: &SessionPolicy,
 ) -> Vec<ScoutedHello> {
     use wz_runtime_tokio::scouting_fanout::{
         bind_scout_sockets, scout_interface_addresses, ScoutFanOut,
     };
-    use wz_runtime_tokio::scouting_glue::{
-        drive_scouting_until_resolved, HelloList, ScoutParams, ScoutWindow,
-    };
-    use wz_runtime_tokio::{McastSocketConfig, UdpDriver};
+    use wz_runtime_tokio::scouting_glue::drive_scouting_until_resolved;
 
     let Ok(runtime) = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
@@ -153,10 +135,7 @@ fn scout_window(
         // `Runtime::bind_ucast_port(iface, multicast_ttl).ok()`), so a window
         // whose group socket cannot be bound goes on with the ask sockets, and is empty
         // only when there is nothing to ask or listen with.
-        let group_socket =
-            UdpDriver::bind_scouting_group(group, port, McastSocketConfig::of_policy(policy))
-                .await
-                .ok();
+        let group_socket = group_member(&ask, policy).await;
         // R2611 — and that sentence is only true if the Scout LEAVES by every
         // one of them, which one socket on the default route does not do. pico's
         // `z_scout` opens a link per interface when the config names none
@@ -166,27 +145,18 @@ fn scout_window(
         // cannot pin offers nothing and the group socket asks alone, which is
         // the pre-R2611 behaviour kept as a floor.
         let locals = scout_interface_addresses().unwrap_or_default();
-        let (ask, refused) = bind_scout_sockets(group, port, &locals, None, policy).await;
+        let (asking, refused) =
+            bind_scout_sockets(ask.group, ask.port, &locals, None, policy).await;
         // The shape `over` returns is REPORTED by `over` itself, at the one
         // place that knows it — this crate carries no logger, and a value
         // dropped here would make "the survey found nothing" and "the Scout
         // left by one interface of four" the same observation to everyone
         // downstream.
-        let Some((mut driver, _shape)) = ScoutFanOut::over_optional(group_socket, ask, refused)
+        let Some((mut driver, _shape)) = ScoutFanOut::over_optional(group_socket, asking, refused)
         else {
             return Vec::new();
         };
-        let mut window = ScoutWindow::new(ScoutParams {
-            what,
-            zid,
-            // The caller's whole budget IS the window: upstream hands its
-            // `timeout` straight to `__z_scout_loop`'s `while elapsed <
-            // period` (`src/session/scout.c:60-63`).
-            timeout_ms: budget_ms,
-            exit_on_first,
-        });
-        let mut hellos = HelloList::new();
-
+        let (mut window, mut hellos) = window_of(&ask, exit_on_first);
         let _ = drive_scouting_until_resolved(
             &mut driver,
             &mut window,
@@ -198,4 +168,173 @@ fn scout_window(
         .await;
         hellos.into_hellos()
     })
+}
+
+/// The socket joined to the scouting group that a window reads beside its ask sockets, and asks
+/// on when it has none: only under the ask's `scout-group-socket` policy. Off, as zenoh-pico's
+/// scout, the window has its ask sockets alone, so a Hello sent to the group rather than to the
+/// asker is not heard and a host that lists no interface finds nobody. `None` as well for a group
+/// socket that cannot be bound, which is no condition of the window.
+async fn group_member(ask: &ScoutAsk, policy: &SessionPolicy) -> Option<UdpDriver> {
+    if !ask.on_group {
+        return None;
+    }
+    UdpDriver::bind_scouting_group(ask.group, ask.port, McastSocketConfig::of_policy(policy))
+        .await
+        .ok()
+}
+
+/// The window of one scout and the record its Hellos are kept in, as its ask states them: the
+/// window reads a datagram it does not take for its verdict only under the ask's
+/// `scout-rx-verdicts` policy, and the record reads each Hello's chain by the ask's rule and
+/// judges it by the ask's rules (`scouting-ext-read-past`, `ext-body-rules`), zenoh-pico's when
+/// they are off.
+fn window_of(ask: &ScoutAsk, exit_on_first: bool) -> (ScoutWindow, HelloList) {
+    let mut window = ScoutWindow::new(ScoutParams {
+        what: ask.what,
+        zid: ask.zid,
+        // The caller's whole budget IS the window: upstream hands its
+        // `timeout` straight to `__z_scout_loop`'s `while elapsed <
+        // period` (`src/session/scout.c:60-63`).
+        timeout_ms: ask.budget_ms,
+        exit_on_first,
+    });
+    window.read_verdicts(ask.rx_verdicts);
+    let mut hellos = HelloList::new();
+    hellos.read_chains_by(ask.chains, ask.chain_rules);
+    (window, hellos)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use wz_session_core::ext_admit::{ChainRules, ScoutingExtRule};
+
+    /// An ask of a survey of routers and peers for a second, with each of the four the policies
+    /// state off, as zenoh-pico's scout leaves them.
+    fn ask() -> ScoutAsk {
+        ScoutAsk {
+            group: std::net::IpAddr::from([224, 0, 0, 224]),
+            port: 7446,
+            what: 0x03,
+            zid: None,
+            budget_ms: 1000,
+            on_group: false,
+            rx_verdicts: false,
+            chains: ScoutingExtRule::Refuse,
+            chain_rules: ChainRules::Pico,
+        }
+    }
+
+    /// The window and record of `ask`, opened and awaiting a Hello.
+    fn awaiting(ask: &ScoutAsk) -> (ScoutWindow, HelloList) {
+        let (mut window, hellos) = window_of(ask, false);
+        assert!(window.open().is_some(), "the window stages its Scout");
+        window.sent(0, true);
+        (window, hellos)
+    }
+
+    /// A Hello of a router naming the zid `0A 0B` with no locator, whose chain is the one entry
+    /// `ext`.
+    fn hello_with_ext(ext: u8) -> [u8; 6] {
+        [
+            wz_codecs::wire_const::S_MID_HELLO | 0x80,
+            0x09,
+            0x11,
+            0x0A,
+            0x0B,
+            ext,
+        ]
+    }
+
+    /// The datagrams of verdicts that a window reads, all in one.
+    fn classified(window: &ScoutWindow) -> usize {
+        let counts = window.ignored_counts();
+        counts.undecodable
+            + counts.self_echo
+            + counts.foreign_scout
+            + counts.unknown_mid
+            + counts.locatorless_hello
+    }
+
+    /// A window reads a datagram it does not take for its verdict only where its ask says
+    /// (`scout-rx-verdicts`): off, as zenoh-pico's scout, it is counted in one count. Turned red by
+    /// a window that reads verdicts whatever its ask says (`window_of`).
+    #[test]
+    fn a_window_reads_verdicts_only_where_its_ask_says() {
+        let unknown = [0x1E_u8, 0x00];
+        for rx_verdicts in [false, true] {
+            let ask = ScoutAsk {
+                rx_verdicts,
+                ..ask()
+            };
+            let (mut window, mut hellos) = awaiting(&ask);
+            window.datagram(&mut hellos, &unknown);
+            assert_eq!(window.ignored_counts().total(), 1, "{rx_verdicts}");
+            assert_eq!(
+                classified(&window),
+                usize::from(rx_verdicts),
+                "{rx_verdicts}"
+            );
+        }
+    }
+
+    /// A window takes a Hello whose chain carries an unknown mandatory extension only where its
+    /// ask reads past it (`scouting-ext-read-past`), and one whose chain carries no mandatory
+    /// entry under either rule. Turned red by a record that reads by the build's rule rather than
+    /// the ask's (`window_of`).
+    #[test]
+    fn a_window_takes_a_hello_past_a_mandatory_extension_only_where_its_ask_says() {
+        for chains in [ScoutingExtRule::Refuse, ScoutingExtRule::ReadPast] {
+            let ask = ScoutAsk { chains, ..ask() };
+            let (mut window, mut hellos) = awaiting(&ask);
+            window.datagram(&mut hellos, &hello_with_ext(0x05));
+            assert_eq!(
+                hellos.hellos().len(),
+                1,
+                "{chains:?}: a plain entry is read"
+            );
+            window.datagram(&mut hellos, &hello_with_ext(0x15));
+            assert_eq!(
+                hellos.hellos().len(),
+                1 + usize::from(chains == ScoutingExtRule::ReadPast),
+                "{chains:?}"
+            );
+        }
+    }
+
+    /// A window judges a Hello's chain by the rules its ask states (`ext-body-rules`): an entry of
+    /// the reserved encoding is taken under zenoh-pico's rules and refused under C33's. Turned red
+    /// by a record that judges by the build's rules rather than the ask's (`window_of`).
+    #[test]
+    fn a_window_judges_a_hellos_chain_by_the_rules_its_ask_states() {
+        for chain_rules in [ChainRules::Pico, ChainRules::BUILD] {
+            let ask = ScoutAsk {
+                chain_rules,
+                ..ask()
+            };
+            let (mut window, mut hellos) = awaiting(&ask);
+            window.datagram(&mut hellos, &hello_with_ext(0x6F));
+            assert_eq!(
+                hellos.hellos().len(),
+                usize::from(chain_rules == ChainRules::Pico),
+                "{chain_rules:?}"
+            );
+        }
+    }
+
+    /// A window joins the scouting group only where its ask says (`scout-group-socket`): off, as
+    /// zenoh-pico's scout, it binds no group socket and has its ask sockets alone. Turned red by a
+    /// window that binds the group whatever its ask says (`group_member`).
+    #[test]
+    fn a_window_binds_no_group_socket_where_its_ask_says_off() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a runtime for the bind");
+        let policy = SessionPolicy::defaults();
+        let ask = ScoutAsk { port: 0, ..ask() };
+        assert!(runtime.block_on(group_member(&ask, &policy)).is_none());
+    }
 }

@@ -915,7 +915,8 @@ handshake-regions = [
 # a body's fields leave over refused. On in a build that names nothing and off in the zenoh-pico
 # preset. Off, a chain is read as zenoh-pico's reader reads it and those messages are admitted.
 # The session core's feature of the same name, through the cooperative engine's; the tokio
-# engine's runtime takes the session core with its defaults, so it applies them whatever is named.
+# engine's runtime takes the session core with its defaults, and its sessions and scouting windows
+# judge by them under the session's policy of that name.
 ext-body-rules = [
     "wz-capi-core?/ext-body-rules",
     "wz-capi-coop?/ext-body-rules",
@@ -928,7 +929,7 @@ ext-body-rules = [
 # off, a scouting window does not take the Hello. The session core's feature of the same name,
 # through the cooperative engine's, whose window reads past only under the session's policy of
 # that name, off by default as zenoh-pico's scout; the tokio engine's runtime takes the session
-# core with its defaults, so it reads past whatever is named or stated.
+# core with its defaults, and its window reads past under the same policy.
 scouting-ext-read-past = [
     "wz-capi-core?/scouting-ext-read-past",
     "wz-capi-coop?/scouting-ext-read-past",
@@ -1082,7 +1083,7 @@ advanced-periodic-at-declare = ["wz-capi-core?/advanced-periodic-at-declare"]
 # asked on. On in a build that names nothing and off in the zenoh-pico preset, where a window has
 # its ask sockets alone and a host that lists no interface finds nobody, as zenoh-pico's scout
 # fails with no link. A behaviour of the window's sockets (`wz-capi-coop`'s feature of the same
-# name, over `wz-runtime-posix`'s); the tokio engine scouts on the group whatever is named. A
+# name, over `wz-runtime-posix`'s); the tokio engine's window joins it under the same policy. A
 # build without `scout` has no window, so the forwards are weak.
 scout-group-socket = [
     "wz-capi-core?/scout-group-socket",
@@ -1094,8 +1095,8 @@ scout-group-socket = [
 # that do not decode), counted by verdict and logged at the verdict's severity, which zenoh-pico's
 # scout does not name (one error code, one line). On in a build that names nothing and off in the
 # zenoh-pico preset, where a window counts them in one count and classifies none. A behaviour of
-# the window (`wz-session-core`'s feature, through `wz-capi-coop`'s); the tokio engine
-# classifies whatever is named.
+# the window (`wz-session-core`'s feature, through `wz-capi-coop`'s); the tokio engine's window
+# classifies under the session's policy of that name.
 scout-rx-verdicts = [
     "wz-capi-core?/scout-rx-verdicts",
     "wz-capi-coop?/scout-rx-verdicts",

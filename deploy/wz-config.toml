@@ -1142,7 +1142,8 @@ help = "An advanced subscriber given a period runs one periodic job from its dec
 # `return _z_scout_links_size(&scout->_links) > 0 ? _Z_RES_OK : _Z_ERR_TRANSPORT_OPEN_FAILED;`).
 # A behaviour of the window, not a door, so it implies nothing: a default-on switch that selected
 # `scout` would turn the plane back on in a build that turned it off. Without `scout` there is no
-# window to add the socket to. The tokio engine scouts on the group whatever is named.
+# window to add the socket to. The tokio engine's window joins the group under the policy of the
+# same name, as the cooperative engine's does.
 [[capability]]
 id = "scout-group-socket"
 kconfig = "WZ_CAP_SCOUT_GROUP_SOCKET"
@@ -1156,7 +1157,7 @@ help = "A scouting window also reads on a socket joined to the scouting group, a
 # nothing and off in the zenoh-pico preset: zenoh-pico's scout answers one error code for what it
 # does not take (`vendor/zenoh-pico/src/session/scout.c` @ `ret = _Z_ERR_MESSAGE_UNEXPECTED;`) and
 # logs one line. A behaviour of the window, not a door, so it implies nothing, as
-# `scout-group-socket`. The tokio engine classifies whatever is named.
+# `scout-group-socket`. The tokio engine's window classifies under the policy of the same name.
 [[capability]]
 id = "scout-rx-verdicts"
 kconfig = "WZ_CAP_SCOUT_RX_VERDICTS"
@@ -2627,8 +2628,8 @@ kconfig = "WZ_CAP_SCOUTING_EXT_READ_PAST"
 # mandatory bit. Wire-visible: it changes which Scouts a node answers and which Hellos a scouting
 # window takes, and is off in that preset all the same, the preset's contract being zenoh-pico's.
 # A behaviour of the session core's scouting reads (its feature of the same name, through
-# wz-capi-coop's), not a door; the tokio engine's runtime takes the session core with its
-# defaults, so it reads past whatever is named.
+# wz-capi-coop's), not a door; the tokio engine's scouting window reads past under the policy of
+# the same name, and its responder reads by the session core's defaults, which read past.
 os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]

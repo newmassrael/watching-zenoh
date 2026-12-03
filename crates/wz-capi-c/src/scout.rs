@@ -21,7 +21,9 @@ use std::net::SocketAddr;
 
 use wz_capi_core::runtime::config::scout_multicast_socket;
 use wz_capi_core::runtime::runtime_impl::TokioTime;
-use wz_capi_core::scouting::{run_scout, SCOUTING_TIMEOUT_DEFAULT_MS, SCOUTING_WHAT_DEFAULT};
+use wz_capi_core::scouting::{
+    run_scout, ScoutAsk, SCOUTING_TIMEOUT_DEFAULT_MS, SCOUTING_WHAT_DEFAULT,
+};
 use wz_session_core::session_zid::SessionZid;
 
 use crate::abi::{
@@ -565,37 +567,31 @@ pub unsafe extern "C" fn z_scout(
         // The scout's snapshot, resolved as an open resolves its own: the scout reads no node
         // document of its config, so the open's resolution of none.
         let policy = wz_capi_core::open_plan::resolve_policy(None);
-        run_scout(
-            clock,
-            group.ip(),
-            group.port(),
-            what,
-            asker,
-            budget_ms,
-            &policy,
-            |hello| {
-                let Some(call) = user_call else {
-                    return;
-                };
-                let mut state = HelloState::new(
-                    z_id_t::from_wire(&hello.zid),
-                    hello
-                        .whatami
-                        .map_or(Z_WHATAMI_PEER, |w| c_int::from(w.to_api())),
-                    hello.locators.clone(),
-                );
-                // Bound where it stays: the callback's argument is the state itself, the first word
-                // of which is its address (`crate::loan_at`).
-                state.bind();
-                let loaned = &state as *const HelloState as *mut z_loaned_hello_t;
-                // SAFETY: `call` is the C callback and `state` outlives it; the
-                // borrowed hello is valid only for its duration. An unwind across
-                // the C boundary is UB, so it is caught.
-                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
-                    call(loaned, user_ctx);
-                }));
-            },
-        );
+        // What the window does beyond zenoh's scout is the scout's policies' to turn on, as the
+        // pico ABI's: off, it asks by the interfaces alone.
+        let ask = ScoutAsk::under((group.ip(), group.port()), what, asker, budget_ms, &policy);
+        run_scout(clock, ask, &policy, |hello| {
+            let Some(call) = user_call else {
+                return;
+            };
+            let mut state = HelloState::new(
+                z_id_t::from_wire(&hello.zid),
+                hello
+                    .whatami
+                    .map_or(Z_WHATAMI_PEER, |w| c_int::from(w.to_api())),
+                hello.locators.clone(),
+            );
+            // Bound where it stays: the callback's argument is the state itself, the first word
+            // of which is its address (`crate::loan_at`).
+            state.bind();
+            let loaned = &state as *const HelloState as *mut z_loaned_hello_t;
+            // SAFETY: `call` is the C callback and `state` outlives it; the
+            // borrowed hello is valid only for its duration. An unwind across
+            // the C boundary is UB, so it is caught.
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+                call(loaned, user_ctx);
+            }));
+        });
 
         run_drop();
         Z_OK

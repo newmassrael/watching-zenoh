@@ -426,12 +426,14 @@ dial-address-reader = []
 # the session core with its defaults, which read and decide them, so the feature only carries the
 handshake-regions = []
 # The extension rules zenoh-pico's reader does not have (`wz-capi-pico/ext-body-rules`): this
-# engine's runtime takes the session core with its defaults, which apply them, so the feature only
+# engine's runtime takes the session core with its defaults, which have them, and a session and a
+# scouting window judge by them under the session's policy of that name, so the feature only
 # carries the capability's name.
 ext-body-rules = []
 # A scouting message's mandatory extension read past (`wz-capi-pico/scouting-ext-read-past`): this
-# engine's runtime takes the session core with its defaults, which read past it, so the feature
-# only carries the capability's name.
+# engine's runtime takes the session core with its defaults, which can read past it, and a scouting
+# window reads past under the session's policy of that name, so the feature only carries the
+# capability's name.
 scouting-ext-read-past = []
 # The outbound key gate (`wz-capi-pico/outbound-key-canon`): this engine's runtime takes the
 # session core with its defaults, which hold the gate, so the feature only carries the
@@ -490,12 +492,13 @@ advanced-number-after-time = []
 # ABI's door hands the choice to the subscriber, so the feature only carries the capability's name.
 advanced-periodic-at-declare = []
 # A scouting window's socket joined to the scouting group (`wz-capi-pico/scout-group-socket`):
-# this engine's runtime scouts on the group whatever is named, so the feature only carries the
-# capability's name.
+# this engine's window joins the group under the session's policy of that name (`scouting`), on
+# its runtime's sockets, so the feature only carries the capability's name.
 scout-group-socket = []
 # A scouting window's verdicts on the datagrams it does not take
-# (`wz-capi-pico/scout-rx-verdicts`): this engine's runtime classifies them with its window
-# whatever is named, so the feature only carries the capability's name.
+# (`wz-capi-pico/scout-rx-verdicts`): this engine's runtime has the verdicts, and its window
+# classifies under the session's policy of that name, so the feature only carries the capability's
+# name.
 scout-rx-verdicts = []
 # A unicast `udp/` endpoint a peer listens on (`wz-capi-pico/udp-listen`): this engine's runtime
 # listens on `udp/` whatever is named, so the feature only carries the capability's name.
