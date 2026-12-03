@@ -65,9 +65,9 @@ use crate::{CoopConfig, CoopEngine};
 /// form holds a link.
 pub(crate) type HostLinks = wz_runtime_posix::links::PosixLinks<crate::LinkCount>;
 
-/// The host's links an engine opens over: [`HostLinks`], waited for by their owner, as
-/// [`host_links`] made `waited_by_owner` are.
-pub(crate) type PosixLinks = <HostLinks as crate::ComposedLinks>::WaitedByOwner;
+/// The host's links an engine opens over: [`HostLinks`], which [`host_links`] makes waited for
+/// by their owner (`waited_by_owner`).
+pub(crate) type PosixLinks = HostLinks;
 
 /// The host's links bound on `local`, whose `tcp/` dial is `dial`, counted as the engine's
 /// sessions count a link's parts and held as its form holds them.
@@ -3242,8 +3242,6 @@ impl DatagramSocket for WatchedUdp {
 
     const CAN_SET_RECEIVE_TIMEOUT: bool =
         <PosixUdpSocket as DatagramSocket>::CAN_SET_RECEIVE_TIMEOUT;
-
-    const NAMES_INPUT_WAIT: bool = <PosixUdpSocket as DatagramSocket>::NAMES_INPUT_WAIT;
 
     fn set_receive_timeout(&self, ms: core::ffi::c_int) -> bool {
         <PosixUdpSocket as DatagramSocket>::set_receive_timeout(&self.0, ms)

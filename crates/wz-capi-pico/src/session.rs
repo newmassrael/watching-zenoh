@@ -733,11 +733,6 @@ type SocketLinks = <SecuredLinks as wz_capi_coop::ComposedLinks>::WithGroups<Hos
 #[cfg(all(not(feature = "engine-tokio"), not(feature = "multicast-transport")))]
 type SocketLinks = SecuredLinks;
 
-/// [`SocketLinks`] as the read task waits for them, with the session free ([`open_on_coop`]):
-/// a datagram link of these has no wait of its own.
-#[cfg(not(feature = "engine-tokio"))]
-type WaitedSocketLinks = <SocketLinks as wz_capi_coop::ComposedLinks>::WaitedByOwner;
-
 /// The `ws/` link the build's WebSocket links make beside the host's sockets
 /// (`transport-link-ws`), and no link where it has none.
 #[cfg(all(not(feature = "engine-tokio"), feature = "transport-link-ws"))]
@@ -770,12 +765,12 @@ type PipeLink = crate::coop_host::UnixpipeLink;
 ))]
 type PipeLink = wz_capi_coop::NoLink;
 
-/// [`WaitedSocketLinks`] as the session reads them: the one type every link of the build is, the
+/// [`SocketLinks`] as the session reads them: the one type every link of the build is, the
 /// host's sockets' and those the stacks wrapping them add ([`NetLinks`], [`TtyLinks`],
 /// [`HostLinks`]) as variants of it, with no table between a read and its link
 /// ([`open_on_coop`]).
 #[cfg(not(feature = "engine-tokio"))]
-type ReadSocketLinks = <WaitedSocketLinks as wz_capi_coop::ComposedLinks>::ClosedOver<
+type ReadSocketLinks = <SocketLinks as wz_capi_coop::ComposedLinks>::ClosedOver<
     wz_capi_coop::Kinds<WsLink, SerialLink, PipeLink>,
 >;
 

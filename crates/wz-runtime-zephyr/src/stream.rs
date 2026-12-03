@@ -169,9 +169,6 @@ fn poll_in(fd: c_int, timeout_ms: c_int) -> Result<bool, ZephyrNetError> {
 impl StreamSocket for ZephyrTcpSocket {
     type Error = ZephyrNetError;
 
-    // Every stream of this type is a descriptor it opened, which `input_wait` names.
-    const NAMES_INPUT_WAIT: bool = true;
-
     fn ends(&self) -> StreamEnds<'_> {
         StreamEnds::Ip {
             proto: LinkProto::Tcp,
