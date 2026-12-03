@@ -3008,9 +3008,9 @@ def selftest() -> int:
            len(vcruntime) == 1 and vcruntime[0].startswith("imports VCRUNTIME140.dll"))
     expect("a C runtime DLL imported late (delay-load) is a finding too",
            len(library_findings(pe_with_tables(system, [], delay=("MSVCP140.dll",)))) == 1)
-    expect("the C runtime's API sets other than its heap are findings",
+    expect("the C runtime's API sets the library does not import are findings",
            len(library_findings(pe_with_tables(["api-ms-win-crt-runtime-l1-1-0.dll",
-                                                "api-ms-win-crt-string-l1-1-0.dll"], []))) == 2)
+                                                "api-ms-win-crt-convert-l1-1-0.dll"], []))) == 2)
     exported = library_findings(pe_with_tables(system, ["z_open", "memcpy", "_DllMainCRTStartup", "__chkstk"]))
     expect("an export of a name of the C runtime is a finding, each one",
            len(exported) == 3 and all(f.startswith("exports ") for f in exported))
