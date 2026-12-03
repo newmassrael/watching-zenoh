@@ -9,16 +9,14 @@
 //! leave the group.
 
 use std::sync::atomic::Ordering;
-#[cfg(wz_round)]
-use std::sync::Weak;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use wz_capi_port::{
     BatchStep, FilterPlane, PeerLists, SessionDrive, SessionEngine, SubscriberSink, WireKey,
 };
 use wz_runtime_posix::{PosixClock, PosixEntropy};
-#[cfg(wz_round)]
+#[cfg(all(wz_round, feature = "multicast-beside-unicast"))]
 use wz_session_core::app_link_table::ProgramEvent;
 use wz_session_core::app_link_table::{
     AppLinkKind, AppLinkTable, LinkHandle, ProgramOpen, ProgramSend,
@@ -28,10 +26,8 @@ use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::sink::SampleView;
 
-#[cfg(wz_round)]
-use super::group_stack::MemberStack;
 use super::group_stack::{
-    member_config, open_member, profile, source, Engine, Network, Table, GROUP,
+    member_config, open_member, profile, source, Engine, MemberStack, Network, Table, GROUP,
 };
 use crate::tests::{app_links, AppLinks};
 use crate::EngineHold;
@@ -4753,7 +4749,7 @@ mod member_interest {
     use wz_session_core::interest_build::{
         build_interest_exact, build_interest_kinds_with_aggregate, InterestKinds,
     };
-    use wz_session_core::join_decode::join_message_len;
+    use wz_session_core::join_decode::read_join;
     use wz_session_core::network_message::{parse_frame_payload, NetworkMessage};
     use wz_session_core::push_build::build_push_literal;
     use wz_session_core::transport_profile::owned::InterestOwned;
@@ -4811,7 +4807,7 @@ mod member_interest {
             while let Some(head) = rest.first() {
                 if head & 0x1f == T_MID_JOIN {
                     said.push(Said::Join);
-                    let Some(len) = join_message_len(rest) else {
+                    let Some((_, len)) = read_join(rest) else {
                         break;
                     };
                     rest = &rest[len..];
