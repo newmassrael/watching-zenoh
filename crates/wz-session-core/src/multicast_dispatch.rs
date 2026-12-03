@@ -4400,7 +4400,7 @@ mod tests {
             next_sn_reliable: 10,
             next_sn_best_effort: 100,
             lease_ms: 5_000,
-            whatami: None,
+            whatami: WhatAmI::Peer,
         };
         assert_eq!(
             d.ingest_join(ZID_A, SRC_A, baseline, 0),
