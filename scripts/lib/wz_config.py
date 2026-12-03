@@ -2506,8 +2506,23 @@ def read_config(decl: dict, text: str) -> set[str]:
 
 
 def features_for(decl: dict, abi: str, on: set[str]) -> list[str]:
-    """The `--features` list of `abi` for the capabilities `on`, implications included."""
+    """The `--features` list of `abi` for the capabilities `on`, implications included.
+
+    A capability a provider brings (`provided_by`) carries no code of its own, so one asked with
+    none of its providers is refused by name (C9): a pico header that states its zenoh-pico switch
+    alone would otherwise build a library with the switch on and no link behind it, which the
+    crate refuses only at its compile (`compile_error!`, the last guard)."""
     have = closure(decl["caps"], on)
+    for cid in decl["order"]:
+        providers = decl["caps"][cid].get("provided_by")
+        if cid in have and providers and not set(providers) & have:
+            flags, _ = pico_switches(decl, cid)
+            asked = " or ".join([*flags, decl["caps"][cid]["kconfig"]])
+            ways = "; ".join(f"{p}: {wz_feature_macro(p)} 1 in a pico header, "
+                             f"CONFIG_{decl['caps'][p]['kconfig']}=y in a configuration"
+                             for p in providers)
+            raise PresetError(f"`{cid}` is asked for ({asked}) and nothing provides it: it carries "
+                              f"no code of its own, so turn a provider on with it ({ways})")
     mine = [cid for cid in decl["order"] if abi in decl["caps"][cid]["abis"] and cid in have]
     return list(decl["base"][abi]) + mine
 
@@ -7950,6 +7965,19 @@ def cmd_selftest() -> int:
            and row_refused(provided.replace('provided_by = ["a"]', 'provided_by = ["z"]'), "not declared")
            and row_refused(provided.replace('kconfig = "WZ_CAP_B"\ndefault = "off"', 'kconfig = "WZ_CAP_B"'),
                            "off by default"))
+    provided_decl = decl_of(read_decl_toml(provided))
+
+    def provider_refusal(on: set[str]) -> str:
+        try:
+            features_for(provided_decl, "pico", on)
+        except PresetError as exc:
+            return str(exc)
+        return ""
+
+    expect("a provided capability asked with no provider (a pico header's switch alone) is refused "
+           "by name with the provider's macro, and with its provider it is built",
+           "nothing provides it" in provider_refusal({"b"}) and "WZ_FEATURE_A 1" in provider_refusal({"b"})
+           and provider_refusal({"a"}) == "" and features_for(provided_decl, "pico", {"a"})[-2:] == ["a", "b"])
     expect("a macro on a zenoh-pico row, or a sense with no macro, is refused",
            row_refused(with_row.replace('note = "a"', 'note = "a"\nmacro = "Z_FEATURE_A"'), "names a macro")
            and row_refused(with_row.replace('note = "a"', 'note = "a"\nsense = "inverse"'), "sense"))
