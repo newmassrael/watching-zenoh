@@ -3530,7 +3530,7 @@ mod tests {
             assert_eq!(
                 format!("{refusal}"),
                 "the document names the profile `no-such-profile`, and the build has no such \
-                 profile (its profiles: `standard`, `fixed-keys`)"
+                 profile (its profiles: `standard`, `fixed-keys`, `extended`)"
             );
         }
 
