@@ -3753,7 +3753,10 @@ impl SharedSession {
             #[cfg(feature = "advanced")]
             next_ticker_id: std::sync::atomic::AtomicU64::new(1),
             #[cfg(feature = "advanced")]
-            ext_listeners: wz_capi_port::ext_listeners::ExtListenerRows::boxed(true),
+            ext_listeners: wz_capi_port::ext_listeners::ExtListenerRows::boxed(
+                true,
+                session_policy.advanced_miss_self_retract(),
+            ),
             abi_value: crate::engine_port::AbiValue::new(),
         })
     }
@@ -14533,6 +14536,33 @@ mod ext_listener_tests {
             EXT_LISTENER_ROWS,
             "the first row of the first block"
         );
+    }
+
+    /// The session's listener rows call a miss listener with their lock released only where the
+    /// session's `advanced-miss-self-retract` policy is on and the build counts calls; off, as by
+    /// default, they hold it as zenoh-pico holds its miss handlers. Turned red by rows made
+    /// reentrant by the build alone.
+    #[test]
+    fn the_sessions_listener_rows_are_reentrant_only_under_its_policy() {
+        use wz_capi_port::ext_listeners::ExtListenerRows;
+        use wz_session_core::policy::AdvancedMissSelfRetract;
+        for value in [AdvancedMissSelfRetract::Off, AdvancedMissSelfRetract::On] {
+            let mut policy = SessionPolicy::defaults();
+            if policy.select_advanced_miss_self_retract(value).is_err() {
+                assert_eq!(value, AdvancedMissSelfRetract::On, "every build admits off");
+                continue;
+            }
+            let shared = SharedSession::new(TokioTime::new(), [0x11; 16].into(), policy)
+                .expect("test host entropy");
+            let rows =
+                SessionEngine::ext_listeners(&shared).expect("an advanced session holds rows");
+            assert_eq!(
+                rows.is_reentrant(),
+                value == AdvancedMissSelfRetract::On && ExtListenerRows::BUILT_REENTRANT,
+                "{}",
+                value.id()
+            );
+        }
     }
 }
 

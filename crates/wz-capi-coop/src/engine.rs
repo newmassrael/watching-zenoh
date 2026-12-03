@@ -12513,6 +12513,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let local_subscribers = core.policy.local_subscriber();
         #[cfg(feature = "local-queryable")]
         let local_queryables = core.policy.local_queryable();
+        // A miss listener may be retracted from inside a call where the session's policy says so;
+        // off, the rows are called with their lock held, as zenoh-pico calls its miss handlers.
+        #[cfg(feature = "advanced")]
+        let reentrant_listeners = core.policy.advanced_miss_self_retract();
         #[cfg(any(feature = "query", feature = "queryable"))]
         let reply_keys = core.config.reply_keys;
         let longest_key = resolve_limits(&core.config).max_keyexpr_bytes();
@@ -12650,6 +12654,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             wz_capi_port::ext_listeners::ExtListenerRows::write_in(
                 NonNull::new_unchecked(addr_of_mut!((*at).ext_listeners)),
                 false,
+                reentrant_listeners,
             );
             #[cfg(test)]
             addr_of_mut!((*at).takes).write(Takes::default());

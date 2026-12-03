@@ -1658,9 +1658,10 @@ unsafe fn give_back_core(context: *mut c_void) {
 /// go of its sample callback after the last call; every miss listener it owns, background and
 /// handled, is retracted, as zenoh-pico clears its miss handlers at the undeclare; the release
 /// waits for the closures still running (pico's `_z_sync_group_wait`) unless it is made from
-/// inside a callback, where without `advanced-miss-self-retract` it waits for the listener rows'
-/// lock as zenoh-pico's waits for its subscriber's; and the place goes back with the last of the
-/// handle, the listeners' handles and the closures.
+/// inside a callback, where without `advanced-miss-self-retract` (the capability, or its policy
+/// on the session) it waits for the listener rows' lock as zenoh-pico's waits for its
+/// subscriber's; and the place goes back with the last of the handle, the listeners' handles and
+/// the closures.
 ///
 /// # Safety
 /// `state` is a live handle [`declare_subscriber_state`] made, let go of once.
@@ -1694,9 +1695,10 @@ fn fire_miss(rows: &ExtListenerRows, owner: usize, miss: &Miss) {
         nb: miss.nb(),
     };
     let event = core::ptr::from_ref(&value).cast::<c_void>();
-    // Nothing is copied out of the rows. With `advanced-miss-self-retract` each is called with
-    // the rows unlocked (`each`), so a listener may undeclare itself from inside its own callback;
-    // without it with the rows locked, as zenoh-pico calls its miss handlers.
+    // Nothing is copied out of the rows. Where the session's `advanced-miss-self-retract` policy
+    // is on each is called with the rows unlocked (`each`), so a listener may undeclare itself
+    // from inside its own callback; off, with the rows locked, as zenoh-pico calls its miss
+    // handlers.
     rows.each(owner, &mut |listener| {
         let (call, context) = (listener.function(), listener.context());
         let Some(_in_callback) = crate::ffi::InCallback::enter() else {

@@ -3964,6 +3964,45 @@ fn an_advanced_session_holds_a_fixed_table_of_listener_rows_of_its_own() {
     );
 }
 
+/// A session's listener rows call a miss listener with their lock released, so it may be retracted
+/// from inside its own call, only where the session's `advanced-miss-self-retract` policy is on
+/// and the build counts calls; off, as by default, they are called with the lock held, as
+/// zenoh-pico calls its miss handlers. Turned red by rows made reentrant by the build alone
+/// (`reentrant_listeners` in `Engine::open`).
+#[cfg(feature = "advanced")]
+#[test]
+fn a_sessions_listener_rows_are_reentrant_only_under_its_policy() {
+    use wz_capi_port::ext_listeners::ExtListenerRows;
+    use wz_session_core::policy::AdvancedMissSelfRetract;
+
+    for value in [AdvancedMissSelfRetract::Off, AdvancedMissSelfRetract::On] {
+        let router = Router::start(CatchAll::None);
+        let config = config(&router);
+        let mut policy = crate::engine::resolve_policy(&config);
+        if policy.select_advanced_miss_self_retract(value).is_err() {
+            assert_eq!(value, AdvancedMissSelfRetract::On, "every build admits off");
+            continue;
+        }
+        let engine = Engine::open_with_policy(
+            host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
+            PosixClock,
+            PosixEntropy,
+            config,
+            policy,
+        )
+        .expect("the session opens");
+        let rows = engine
+            .ext_listeners()
+            .expect("an advanced session holds listener rows");
+        assert_eq!(
+            rows.is_reentrant(),
+            value == AdvancedMissSelfRetract::On && ExtListenerRows::BUILT_REENTRANT,
+            "{}",
+            value.id()
+        );
+    }
+}
+
 /// The C handle's drive is the engine's own allocation, held by value: the engine it hands out is
 /// the one it holds, and letting go of it closes the session while the engine itself lives on in
 /// the other holders, as an entity declared on a session that is dropped finds it closed.

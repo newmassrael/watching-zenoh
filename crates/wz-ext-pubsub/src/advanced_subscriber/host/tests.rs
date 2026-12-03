@@ -145,7 +145,9 @@ struct ScriptRows(Box<wz_capi_port::ext_listeners::ExtListenerRows>);
 
 impl Default for ScriptRows {
     fn default() -> Self {
-        Self(wz_capi_port::ext_listeners::ExtListenerRows::boxed(true))
+        Self(wz_capi_port::ext_listeners::ExtListenerRows::boxed(
+            true, true,
+        ))
     }
 }
 
