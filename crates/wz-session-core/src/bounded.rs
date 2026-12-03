@@ -5306,7 +5306,7 @@ mod tests {
 /// # Safety
 /// Each line names a [`LentSeq`] at `base` that a plan lent its rows, which nothing writes during
 /// the call.
-#[cfg(test)]
+#[cfg(all(test, feature = "storage-profile"))]
 pub(crate) unsafe fn assert_lent_as_described(
     base: NonNull<u8>,
     size: usize,
