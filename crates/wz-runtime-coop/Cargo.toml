@@ -72,7 +72,7 @@ path = "src/lib.rs"
 # The configurations this crate has, which Layers C1bf and C1bz build in place of
 # `--all-features` (`scripts/lib/doc_feature_sets.py`). `session-slot` is a selector: it swaps
 # the heap forms for the static ones, so a build of every feature is the slot profile and compiles
-# none of the heap profile's links (`ip_stack::IpDial`, `ws_link::WsLinks`, `serial_link`'s,
+# none of the heap profile's links (`ip_stack::LinkDial`, `ws_link::WsLinks`, `serial_link`'s,
 # `unixpipe_link`, `app_link`). Each profile is a set of its own, with every other feature.
 [package.metadata.wz-docs]
 feature-sets = [

@@ -921,7 +921,7 @@ pub struct AppDial<N: CountKind = OneTask>(AppDialing<N>);
 pub type AppPump<N> = OwnedLink<dyn crate::session_drive::SessionDatagramLink, N>;
 
 /// Where an [`AppDial`] stands.
-// Held by value in its face's row of the dials, as `ip_stack::IpDial` is: not boxed.
+// Held by value in its face's row of the dials, as `ip_stack::LinkDial` is: not boxed.
 #[allow(clippy::large_enum_variant)]
 enum AppDialing<N: CountKind> {
     Made(Dialled<AppPump<N>, N>),

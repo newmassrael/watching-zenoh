@@ -1178,7 +1178,7 @@ impl<C: CellFlag> StreamFlow<C> {
     pub fn framed_in<S: StreamSocket + 'static>(
         place: &mut MaybeUninit<Self>,
         socket: S,
-        mut rx_buf: RxRegion<C>,
+        rx_buf: RxRegion<C>,
         held: usize,
         tx: TxRegion<C>,
         framing: StreamFraming,
@@ -1186,6 +1186,26 @@ impl<C: CellFlag> StreamFlow<C> {
     where
         C: HoldsSocket<S>,
     {
+        Self::erased_in(
+            place,
+            ErasedSocket::stream(socket),
+            rx_buf,
+            held,
+            tx,
+            framing,
+        )
+    }
+
+    /// [`Self::framed_in`] over a stream already held as a link holds its socket: written by no
+    /// type of the stream's, so a stack's open over several stream types is one body.
+    pub(crate) fn erased_in(
+        place: &mut MaybeUninit<Self>,
+        socket: ErasedSocket<SOCKET_WORDS, C>,
+        mut rx_buf: RxRegion<C>,
+        held: usize,
+        tx: TxRegion<C>,
+        framing: StreamFraming,
+    ) -> &mut Self {
         // A field added to the driver and not written below would be read uninitialised. This
         // names every field with no `..`, so adding one without naming it here (and so without
         // writing it below) does not compile.
@@ -1205,7 +1225,7 @@ impl<C: CellFlag> StreamFlow<C> {
         // SAFETY: `at` is the place, aligned for the driver and this call's alone; each field is
         // written once, in place, and then the driver is whole.
         unsafe {
-            core::ptr::addr_of_mut!((*at).socket).write(ErasedSocket::stream(socket));
+            core::ptr::addr_of_mut!((*at).socket).write(socket);
             core::ptr::addr_of_mut!((*at).framing).write(framing);
             core::ptr::addr_of_mut!((*at).rx).write(RxHalf {
                 buf: RefCell::new(rx_buf),
