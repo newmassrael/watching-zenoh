@@ -615,6 +615,18 @@ fail. The gate's population then does not change with features.
 **Precedent.** Vulkan declares every extension's types in `vulkan_core.h`;
 the commands are what one checks for.
 
+### H1a. Upstream-conditional types
+
+**Rule.** A zext type that names a zenoh-pico type which zenoh-pico declares
+only under a `Z_FEATURE_*` follows that type's condition: a struct with such
+a member, the member of a union or struct that holds it, and a
+`zext_pfn_X_t` with such a parameter are declared under the same
+`Z_FEATURE_*`, and under nothing else (a `WZ_FEATURE_*` still never guards a
+type). Such a member never decides the size of what holds it, so the layout
+is one in every build, and the header check compiles every header under a
+zenoh-pico configuration with those features off as well as with all on and
+all off (`zext_declaration_token_t` and `Z_FEATURE_LIVELINESS`).
+
 ### H2. A header includes what it uses and compiles alone
 
 **Rule.** Every shipped header compiles on its own after `zenoh-pico.h`, in

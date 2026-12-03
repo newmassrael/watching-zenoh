@@ -307,16 +307,22 @@ typedef struct zext_declaration_publisher_t {
   z_owned_publisher_t *entity;
 } zext_declaration_publisher_t;
 
+/* zenoh-pico declares a token's options only in a build with liveliness, so
+ * the token's member is declared where they are (rule H1a). */
+#if defined(Z_FEATURE_LIVELINESS) && Z_FEATURE_LIVELINESS == 1
 typedef struct zext_declaration_token_t {
   const z_liveliness_token_options_t *options;
   z_owned_liveliness_token_t *entity;
 } zext_declaration_token_t;
+#endif
 
 typedef union zext_declaration_data_t {
   zext_declaration_subscriber_t subscriber;
   zext_declaration_queryable_t queryable;
   zext_declaration_publisher_t publisher;
+#if defined(Z_FEATURE_LIVELINESS) && Z_FEATURE_LIVELINESS == 1
   zext_declaration_token_t token;
+#endif
 } zext_declaration_data_t;
 
 typedef struct zext_declaration_t {
