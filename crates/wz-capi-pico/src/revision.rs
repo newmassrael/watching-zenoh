@@ -78,7 +78,15 @@
 /// It moved to 8 when `zext.h` named `ZEXT_ERR_NO_OWNED_ADDRESS`, the refusal of an open whose
 /// derived zid needs an own address the config does not name: an addition, so a program built
 /// against 7 keeps working and one built against 8 may test for the new code.
-pub const WZ_CAPI_PICO_ABI_REVISION: u32 = 8;
+///
+/// It moved to 9 with the Windows release library's doors: `zext.h` named
+/// `ZEXT_ERR_KEY_OUTSIDE_SET` and `ZEXT_ERR_KEY_ROLE_UNDECLARED`, the refusals of a key a closed
+/// key set does not hold and of a key whose role was not declared, and declared the doors of
+/// options for gets and declaration watches, publication options and publisher settings, link
+/// sets and their reads, put retry, channels in program memory, link facts and peers, history
+/// storage, session regions and tasks. Each is an addition behind its own capability, so a
+/// program built against 8 keeps working and one built against 9 may call what its build carries.
+pub const WZ_CAPI_PICO_ABI_REVISION: u32 = 9;
 
 wz_abi_stamp::stamp!(
     family = "capi-pico",
