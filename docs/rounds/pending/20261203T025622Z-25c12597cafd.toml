@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/local-ci-gates", "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session"]
+decision = '''
+A helper inlined into many bodies, and a drop the language repeats at every site, is written once and called: the session lock is taken and let go in one body, a group's reply, member lookup and receive half each have one body, a record of any kind is lent by one walk, and a frame's extensions are let go by one drop. A copy is moved out of line only where a reading of both the api and the client image shows it pays; a measured loss was taken back. A ratchet in deploy/one_body.json holds each case's duplicate instantiation bytes so the copies do not return. Copies the lane cannot remove in code are named with their owner: the per-crate growth routine goes to identical-code folding at link time, and the generated extension codec copies are SCE's.
+'''
+changes = '''
+crates/wz-session-core, wz-capi-coop, wz-capi-pico, wz-capi-port, wz-runtime-coop, wz-runtime-posix, wz-runtime-tokio, wz-session-mcu, wz-ext-pubsub, wz-host-sync, wz-ap-demo: helpers and drops in one body each (lock, member lookup, group reply and receive half, record lending, wire key rest, extensions). deploy/one_body.json: the duplicate instantiation ratchet; deploy/wz-config.toml and Kconfig.axes: its rows. scripts/lib: the one-body gate and its wiring. docs/design/d7-one-body-helpers.md: what paid, what did not, and what is left outside the lane.
+'''
+verification = '''
+Gated tip 35f1059a4e (after merging main 2eb9be5d0f): the round-fed gate bundle and the upstream citation anchors, each run alone, all passed. Sizes on the same host against main 2eb9be5d0f: pico-api-coop-nostd 584,620 to 538,453 B, pico-client-coop-nostd 186,272 to 180,740 B. Per crate on the lane: clippy -D warnings of wz-session-core in its default, no-default, alloc, capi-nostd client and twin, and group-without-unicast feature sets, of wz-capi-coop default and group,listen, and of wz-runtime-coop with its faces tests.
+'''
+carry = '''
+The non-default legs ran on 48bd5893ef, before the last three fixes; their result is read when they end, and a red there is paid as its own item. The per-crate growth routine copies go to identical-code folding at link time, and the generated extension codec copies are SCE's (docs/design/d7-one-body-helpers.md section 8).
+'''

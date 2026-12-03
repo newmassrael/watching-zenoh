@@ -236,8 +236,29 @@ impl<K: Hash + Eq> RowIndex<K> for hashbrown::HashMap<K, usize> {
 /// The rows of a member table: `N` fixed ones, then those grown past them by `G`. Row `N + i` is
 /// the `i`-th grown row.
 pub(crate) struct PeerRows<T, const N: usize, G: TableGrowth> {
-    fixed: [T; N],
+    /// Dropped by the table's own drop, by the walk every row type shares.
+    fixed: core::mem::ManuallyDrop<[T; N]>,
     grown: G::Rows<T>,
+}
+
+// The fixed rows go first, then the grown ones, the order of the fields. The array's own drop would
+// be its loop written out row by row for the table's `N` (a kilobyte for a group's members); the
+// walk over the rows is one body, called with the count and the stride as values.
+impl<T, const N: usize, G: TableGrowth> Drop for PeerRows<T, N, G> {
+    fn drop(&mut self) {
+        if core::mem::needs_drop::<T>() {
+            // SAFETY: each of the `N` fixed rows holds a `T` (`init_in`'s contract), dropped
+            // once here, as `fixed` is never dropped otherwise and nothing reads it after.
+            unsafe {
+                crate::bounded::drop_rows(
+                    self.fixed.as_mut_ptr().cast::<u8>(),
+                    N,
+                    core::mem::size_of::<T>(),
+                    crate::bounded::drop_row::<T>,
+                );
+            }
+        }
+    }
 }
 
 impl<T, const N: usize, G: TableGrowth> PeerRows<T, N, G> {
@@ -365,6 +386,53 @@ impl<T, const N: usize, G: TableGrowth> core::ops::IndexMut<usize> for PeerRows<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A row that counts its drops.
+    struct Counted<'a>(&'a core::cell::Cell<usize>);
+
+    impl Drop for Counted<'_> {
+        fn drop(&mut self) {
+            self.0.set(self.0.get() + 1);
+        }
+    }
+
+    /// Every fixed row of a table, and every row grown past them, is dropped once with the table.
+    /// Turned red by a drop that leaves the fixed rows to nothing, or walks them twice.
+    #[test]
+    fn every_row_is_dropped_once_with_the_table() {
+        let drops = core::cell::Cell::new(0usize);
+        {
+            let mut slot = MaybeUninit::<PeerRows<Counted<'_>, 3, FixedTable>>::uninit();
+            // SAFETY: each cell is written a whole row.
+            unsafe {
+                PeerRows::init_in(&mut slot, |cell| {
+                    cell.write(Counted(&drops));
+                });
+                slot.assume_init_drop();
+            }
+        }
+        assert_eq!(drops.get(), 3);
+
+        #[cfg(feature = "alloc")]
+        {
+            let drops = core::cell::Cell::new(0usize);
+            let mut slot = MaybeUninit::<PeerRows<Counted<'_>, 2, GrowingTable>>::uninit();
+            // SAFETY: each cell is written a whole row, the fixed ones and the grown one.
+            unsafe {
+                let rows = PeerRows::init_in(&mut slot, |cell| {
+                    cell.write(Counted(&drops));
+                });
+                assert_eq!(
+                    rows.grow_with(|cell| {
+                        cell.write(Counted(&drops));
+                    }),
+                    Some(2)
+                );
+                slot.assume_init_drop();
+            }
+            assert_eq!(drops.get(), 3, "two fixed rows and one grown");
+        }
+    }
 
     /// A table of `N` rows of `u32` growing by `G`, the fixed ones numbered from 10.
     fn table<const N: usize, G: TableGrowth>(

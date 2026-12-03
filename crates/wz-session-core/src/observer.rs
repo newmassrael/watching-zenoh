@@ -1439,7 +1439,7 @@ mod tests {
                 sn: 0,
                 messages,
                 has_ext: false,
-                extensions: Vec::new(),
+                extensions: crate::driver_loop::FrameExtensions::new(),
             }
         }
     }
@@ -2594,7 +2594,7 @@ mod sub_interest_reply_tests {
             sn: 0,
             messages: alloc::vec![message],
             has_ext: false,
-            extensions: Vec::new(),
+            extensions: crate::driver_loop::FrameExtensions::new(),
         };
         crate::driver_loop::deliver_frame(
             &frame(crate::network_message::NetworkMessage::Declare(
@@ -3079,7 +3079,7 @@ mod unanswered_interest_tests {
             sn: 0,
             messages: alloc::vec![crate::network_message::NetworkMessage::Interest(interest)],
             has_ext: false,
-            extensions: alloc::vec::Vec::new(),
+            extensions: crate::driver_loop::FrameExtensions::new(),
         };
         crate::driver_loop::deliver_frame(&frame, |event| observer.dispatch_event(event));
         let mut owed = OwedReplies::new();
@@ -3299,7 +3299,7 @@ mod queryable_interest_reply_tests {
             sn: 0,
             messages,
             has_ext: false,
-            extensions: Vec::new(),
+            extensions: crate::driver_loop::FrameExtensions::new(),
         }
     }
 
@@ -3683,7 +3683,7 @@ mod shared_half_tests {
                 fx::declare_envelope_decl_token(fx::decl_token(id, 0, Some("t/a"))),
             ))],
             has_ext: false,
-            extensions: Vec::new(),
+            extensions: crate::driver_loop::FrameExtensions::new(),
         }
     }
 
@@ -3812,7 +3812,7 @@ mod shared_half_window_tests {
             sn: 0,
             messages: vec![NetworkMessage::Request(Box::new(request))],
             has_ext: false,
-            extensions: Vec::new(),
+            extensions: crate::driver_loop::FrameExtensions::new(),
         }
     }
 
@@ -3944,7 +3944,7 @@ mod shared_half_reconcile_tests {
             sn: 0,
             messages: Vec::new(),
             has_ext: false,
-            extensions: Vec::new(),
+            extensions: crate::driver_loop::FrameExtensions::new(),
         };
         carrier.dispatch_event(IterationEvent::Poll(&idle));
         let told = carrier.with_parts(|_app, face| {

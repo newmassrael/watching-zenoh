@@ -215,7 +215,9 @@ pub struct KeyFacts {
 
 impl KeyFacts {
     /// The facts of `text`: the SCE `algorithm` document `sources/algorithms/key_facts.scxml`,
-    /// whose record is `key_facts_schema.scxml`.
+    /// whose record is `key_facts_schema.scxml`. Out of line: every declaration, query and push
+    /// that makes a key's facts asks here, and each carried the scan of the generated document.
+    #[inline(never)]
     pub fn of(text: &str) -> Self {
         let facts = generated::key_facts::key_facts(
             text.as_bytes(),

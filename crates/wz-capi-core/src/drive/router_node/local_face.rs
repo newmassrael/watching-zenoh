@@ -135,6 +135,10 @@ enum Command {
         accept: ReplyKeyExpr,
         /// How long the query waits for its answer, in milliseconds; `0` is no deadline.
         timeout_ms: u32,
+        /// When the query was asked, which its deadline counts from: the router counts its own
+        /// from the routing that follows, so the face's comes first however late its thread
+        /// reads this.
+        asked_at: std::time::Instant,
         /// How the replies are consolidated ([`QueryHold::consolidation`]).
         consolidation: wz_session_core::query_mode::ConsolidationMode,
         /// How its deadline is told ([`QueryHold::told`]).
@@ -289,6 +293,11 @@ impl State {
         u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX)
     }
 
+    /// `at` on the face's clock, in milliseconds since the face started.
+    fn ms_at(&self, at: std::time::Instant) -> u64 {
+        u64::try_from(at.saturating_duration_since(self.started).as_millis()).unwrap_or(u64::MAX)
+    }
+
     fn new(router: Weak<RouterForwarder>) -> Self {
         Self {
             started: std::time::Instant::now(),
@@ -376,6 +385,7 @@ impl State {
                 keyexpr,
                 accept,
                 timeout_ms,
+                asked_at,
                 consolidation,
                 told,
                 mut on_reply,
@@ -383,7 +393,8 @@ impl State {
             } => {
                 // A query that is not answered by its deadline ends with the reply that says
                 // so, then its end, as a query of a session does.
-                let deadline = (timeout_ms != 0).then(|| self.now_ms() + u64::from(timeout_ms));
+                let deadline =
+                    (timeout_ms != 0).then(|| self.ms_at(asked_at) + u64::from(timeout_ms));
                 // The end is held where both the registry and a refusal reach it: the getter
                 // returned before this thread read the command, so a query the registry refuses
                 // is told its end here, and the handlers it was held with are let go.
@@ -631,6 +642,10 @@ impl LocalLiveliness {
                         // The next command, or the moment the first query that waits for an answer
                         // runs out of time, whichever comes first.
                         let command = match state.queries.next_deadline_ms() {
+                            // A query past its deadline is ended before the queue is read: what
+                            // waits there for it (the router's own timeout of it, a reply too
+                            // late) came after the deadline the query is told.
+                            Some(deadline) if deadline <= state.now_ms() => None,
                             Some(deadline) => {
                                 let wait = deadline.saturating_sub(state.now_ms());
                                 match received.recv_timeout(std::time::Duration::from_millis(wait))
@@ -647,6 +662,13 @@ impl LocalLiveliness {
                         };
                         match command {
                             Some(command) => {
+                                // A deadline that passed while the thread waited ends its query
+                                // before the command is read: the command (the router's own
+                                // timeout of the query, which woke the wait) came after it.
+                                let now = state.now_ms();
+                                if state.queries.next_deadline_ms().is_some_and(|d| d <= now) {
+                                    state.queries.sweep_timed_out(now);
+                                }
                                 if !state.handle(command) {
                                     break;
                                 }
@@ -892,6 +914,7 @@ impl LocalLiveliness {
             keyexpr,
             accept,
             timeout_ms,
+            asked_at: std::time::Instant::now(),
             consolidation,
             told,
             on_reply,
@@ -1006,6 +1029,52 @@ mod tests {
             *log.lock().unwrap(),
             ["hook on the caller: true", "reply", "final"]
         );
+        face.stop();
+    }
+
+    /// A query whose deadline passes while the face's thread is held up is told its own timeout,
+    /// counted from when it was asked, ahead of what the router queued behind it: the router's
+    /// timeout of the query (an Err with no encoding of its own) and its end. Turned red by a
+    /// deadline counted from when the thread read the query, or by a queue read before the
+    /// deadline is swept.
+    #[test]
+    fn a_query_past_its_deadline_is_told_its_own_timeout_before_what_the_router_queued() {
+        let (face, sink) = LocalLiveliness::start(Weak::new()).expect("a thread");
+        let (release, waiting) = std::sync::mpsc::channel::<()>();
+        let waiting = StdMutex::new(waiting);
+        let held: LivelinessHandler = Box::new(move |_sample: LivelinessSample<'_>| {
+            let _ = waiting.lock().unwrap().recv();
+        });
+        face.subscribe("busy", false, held);
+        // The face's thread now waits in the subscriber until it is released.
+        up(&face, &sink, 1, "busy");
+        let log = Arc::new(StdMutex::new(Vec::<String>::new()));
+        let (replied, finished) = (log.clone(), log.clone());
+        face.hold_query(QueryHold {
+            rid: 9,
+            keyexpr: "demo/q".to_owned(),
+            accept: ReplyKeyExpr::MatchingQuery,
+            timeout_ms: 10,
+            consolidation: wz_session_core::query_mode::ConsolidationMode::None,
+            told: wz_session_core::reply_sink::DeadlineTold::Reply,
+            ingress: None,
+            on_reply: Box::new(move |view| {
+                replied.lock().unwrap().push(format!(
+                    "{:?} {:?}",
+                    view.kind(),
+                    view.err_encoding().map(|(id, _)| id)
+                ));
+            }),
+            on_final: Box::new(move || finished.lock().unwrap().push("final".to_owned())),
+        });
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let reaped = wz_session_core::response_build::build_response_err_empty(9, b"Timeout")
+            .expect("build an Err");
+        sink(LocalFaceEvent::Reply(Box::new(reaped)));
+        sink(LocalFaceEvent::ReplyFinal { request_id: 9 });
+        release.send(()).expect("the subscriber waits");
+        settle(&face);
+        assert_eq!(*log.lock().unwrap(), ["Err Some(2)", "final"]);
         face.stop();
     }
 
