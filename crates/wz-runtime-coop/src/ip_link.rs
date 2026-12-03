@@ -38,9 +38,7 @@ use crate::session_drive::{
     SessionLinks, SharedPump, WaitOn,
 };
 use crate::stream_link::{LengthPrefix, StreamDriver};
-#[cfg(feature = "udp-listen")]
-use crate::udp_link::LinkSocket;
-use crate::udp_link::{DatagramSocket, UdpDriver};
+use crate::udp_link::UdpDriver;
 
 /// The discriminant of [`IpLink::Udp`].
 const UDP: u8 = 0;
@@ -52,26 +50,18 @@ const TLS: u8 = 2;
 const ADDED: u8 = 3;
 
 /// A `udp/` link of [`IpLink`]: a dial's or an acceptor's over a socket of its own.
-#[cfg(not(feature = "udp-listen"))]
-pub type UdpOf<U, N, W> = UdpDriver<U, RxOf<N>, TxOf<N>, W>;
-
-/// A `udp/` link of [`IpLink`] in a build that listens on `udp/`: a dial's or an acceptor's
-/// over a socket of its own, or a port's peer's over its share of the port, each held as a
-/// [`LinkSocket`], so the driver is one body for both kinds and a port's peer is no variant of its
-/// own. A share is over the memory the ports of the kind `N` keep (`CountKind::Ports`).
-#[cfg(feature = "udp-listen")]
-pub type UdpOf<U, N, W> = UdpDriver<
-    LinkSocket<U, <N as CountKind>::Shared, <N as CountKind>::Ports>,
-    RxOf<N>,
-    TxOf<N>,
-    W,
->;
+///
+/// In a build that listens on `udp/` the socket is a [`LinkSocket`](crate::udp_link::LinkSocket):
+/// a socket of its own, or a port's peer's share of the port, so the driver is one body for both
+/// kinds and a port's peer is no variant of its own.
+pub type UdpOf<N, W> = UdpDriver<<N as CountKind>::Flag, W>;
 
 /// A stream link of [`IpLink`]: a `tcp/` link over a plain stream, a `tls/` one over a secure
 /// channel, the one driver whatever the socket.
 pub type StreamOf<N, W> = StreamDriver<<N as CountKind>::Flag, LengthPrefix, W>;
 
-/// A link of an IP stack over the datagram sockets `U` and its streams, counted as `N` counts a session's handles and waited for by `W`: the variant is
+/// A link of an IP stack over its datagram sockets and its streams, counted as `N` counts a
+/// session's handles and waited for by `W`: the variant is
 /// the protocol its dial or its port named, or the one kind of link `X` the set it is read
 /// through adds beside the stack's ([`Self::Added`]). One value in one cell, so a stack's links
 /// are one type and one table of each trait where they are read behind one.
@@ -84,15 +74,14 @@ pub type StreamOf<N, W> = StreamDriver<<N as CountKind>::Flag, LengthPrefix, W>;
 // would put each link on the heap a second time, beside the cell the session lent it.
 #[allow(clippy::large_enum_variant)]
 #[repr(u8)]
-pub enum IpLink<U, N, W, X = NoLink>
+pub enum IpLink<N, W, X = NoLink>
 where
-    U: DatagramSocket + 'static,
     N: CountKind,
     W: InputWaiter,
 {
     /// A `udp/` link a dial or a port's acceptor opened, or, in a build that listens on `udp/`,
     /// the link of a peer a port told apart from the others.
-    Udp(UdpOf<U, N, W>) = UDP,
+    Udp(UdpOf<N, W>) = UDP,
     /// A `tcp/` link.
     Tcp(StreamOf<N, W>) = TCP,
     /// A `tls/` link: the stream link over a secure channel.
@@ -125,9 +114,8 @@ macro_rules! on_variant {
     };
 }
 
-impl<U, N, W, X> IpLink<U, N, W, X>
+impl<N, W, X> IpLink<N, W, X>
 where
-    U: DatagramSocket + 'static,
     N: CountKind,
     W: InputWaiter,
     X: SessionDatagramLink + BoxedLinkDriver + 'static,
@@ -139,7 +127,7 @@ where
     pub(crate) fn open_udp<F: LinkSet<N>>(
         cells: &N::Cells,
         fits: bool,
-        make: impl FnOnce(&mut MaybeUninit<UdpOf<U, N, W>>) -> &mut UdpOf<U, N, W>,
+        make: impl FnOnce(&mut MaybeUninit<UdpOf<N, W>>) -> &mut UdpOf<N, W>,
     ) -> Result<OpenedLink<F::Pump<Self>, N>, LinkOpenError> {
         // SAFETY: `UDP` is the discriminant of the variant whose field is a `UdpOf`.
         unsafe { Self::open_as::<_, F>(cells, fits, UDP, make) }
@@ -265,9 +253,8 @@ unsafe fn field_of<E, V>(whole: NonNull<E>) -> NonNull<V> {
     }
 }
 
-impl<U, N, W, X> IpLink<U, N, W, X>
+impl<N, W, X> IpLink<N, W, X>
 where
-    U: DatagramSocket + 'static,
     N: CountKind,
     W: InputWaiter,
 {
@@ -287,9 +274,8 @@ where
 // Inline, every entry: the session's walk of a link's input (its turn, the read, the take of what
 // was read) reaches these at each message received, where a call would be paid per message; the
 // copy the table a face reads the link behind holds is not on that walk.
-impl<U, N, W, X> SessionDatagramLink for IpLink<U, N, W, X>
+impl<N, W, X> SessionDatagramLink for IpLink<N, W, X>
 where
-    U: DatagramSocket + 'static,
     N: CountKind,
     W: InputWaiter,
     X: SessionDatagramLink + BoxedLinkDriver + 'static,
@@ -374,9 +360,8 @@ where
 // lets go of gives its slot back here) and reads its ends, its bounds and its close where it sets
 // it up or ends it, none of them on the walk of its input, and each carries a call instead of the
 // test and both variants. Left inline are the entries whose answer is the variant's alone.
-impl<U, N, W, X> BoxedLinkDriver for IpLink<U, N, W, X>
+impl<N, W, X> BoxedLinkDriver for IpLink<N, W, X>
 where
-    U: DatagramSocket + 'static,
     N: CountKind,
     W: InputWaiter,
     X: SessionDatagramLink + BoxedLinkDriver + 'static,
@@ -497,9 +482,8 @@ where
 /// heap, written where it lies as a stack's link is in its cell, and handed back as the whole link
 /// the session sends through and as a handle on the held link, which the composer reads it by.
 #[cfg(any(feature = "ws", feature = "serial", feature = "unixpipe"))]
-impl<U, N, W, X, K> HoldsLink<X, N> for IpLink<U, N, W, AddedLink<X, K>>
+impl<N, W, X, K> HoldsLink<X, N> for IpLink<N, W, AddedLink<X, K>>
 where
-    U: DatagramSocket + 'static,
     N: CountKind,
     W: InputWaiter,
     X: SessionDatagramLink + BoxedLinkDriver + 'static,
@@ -533,9 +517,8 @@ where
 /// stack's link is in its cell, and handed back as the whole link the session sends through and as
 /// a handle on the variant's field, which the composer reads it by.
 #[cfg(not(any(feature = "ws", feature = "serial", feature = "unixpipe")))]
-impl<U, N, W, X> HoldsLink<X, N> for IpLink<U, N, W, X>
+impl<N, W, X> HoldsLink<X, N> for IpLink<N, W, X>
 where
-    U: DatagramSocket + 'static,
     N: CountKind,
     W: InputWaiter,
     X: SessionDatagramLink + BoxedLinkDriver + 'static,
@@ -948,9 +931,8 @@ where
     heap_link::<V, N>(cells, fits)?.made(make)
 }
 
-impl<U, N, W, X, K> IpLink<U, N, W, AddedLink<X, K>>
+impl<N, W, X, K> IpLink<N, W, AddedLink<X, K>>
 where
-    U: DatagramSocket + 'static,
     N: CountKind,
     W: InputWaiter,
     X: SessionDatagramLink + BoxedLinkDriver + 'static,
@@ -983,9 +965,8 @@ where
 
 /// The added link's `ws/` kind, when the link is one.
 #[cfg(feature = "ws")]
-pub(crate) fn ws_of<U, N, W, X, K>(link: &IpLink<U, N, W, AddedLink<X, K>>) -> Option<&K::Ws>
+pub(crate) fn ws_of<N, W, X, K>(link: &IpLink<N, W, AddedLink<X, K>>) -> Option<&K::Ws>
 where
-    U: DatagramSocket + 'static,
     N: CountKind,
     W: InputWaiter,
     K: AddedKinds,
@@ -998,11 +979,8 @@ where
 
 /// The added link's `serial/` kind, when the link is one.
 #[cfg(feature = "serial")]
-pub(crate) fn serial_of<U, N, W, X, K>(
-    link: &IpLink<U, N, W, AddedLink<X, K>>,
-) -> Option<&K::Serial>
+pub(crate) fn serial_of<N, W, X, K>(link: &IpLink<N, W, AddedLink<X, K>>) -> Option<&K::Serial>
 where
-    U: DatagramSocket + 'static,
     N: CountKind,
     W: InputWaiter,
     K: AddedKinds,
@@ -1015,9 +993,8 @@ where
 
 /// The added link's `unixpipe/` kind, when the link is one.
 #[cfg(feature = "unixpipe")]
-pub(crate) fn pipe_of<U, N, W, X, K>(link: &IpLink<U, N, W, AddedLink<X, K>>) -> Option<&K::Pipe>
+pub(crate) fn pipe_of<N, W, X, K>(link: &IpLink<N, W, AddedLink<X, K>>) -> Option<&K::Pipe>
 where
-    U: DatagramSocket + 'static,
     N: CountKind,
     W: InputWaiter,
     K: AddedKinds,

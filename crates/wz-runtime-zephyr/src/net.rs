@@ -851,17 +851,18 @@ impl DatagramSocket for ZephyrUdpSocket {
     }
 }
 
-/// The session's link over one [`ZephyrUdpSocket`], with its receive buffer in `B` and its outbound
-/// frames built in `T`: regions of the heap on the heap profile (`ZephyrUdpDriver`), of the
-/// image's byte tables on the fixed one ([`FixedUdpDriver`]). The driver is
-/// `wz_runtime_coop::udp_link::UdpDriver`; its constructors and its behaviour are documented there.
-pub type UdpDriver<B, T> = wz_runtime_coop::udp_link::UdpDriver<ZephyrUdpSocket, B, T>;
+/// The session's link over one [`ZephyrUdpSocket`], held as every platform's socket is, with its
+/// receive buffer and its outbound frames in regions of the heap on the heap profile
+/// (`ZephyrUdpDriver`) and of the image's byte tables on the fixed one ([`FixedUdpDriver`]). The
+/// driver is `wz_runtime_coop::udp_link::UdpDriver`; its constructors and its behaviour are
+/// documented there.
+pub type UdpDriver = wz_runtime_coop::udp_link::UdpDriver;
 
 wz_runtime_coop::with_heap_link_seams! {
     /// The heap profile's driver: its receive buffer is an [`RxRegion`] of the capacity the link
     /// was given, and its frames are encoded into a [`TxRegion`] of the capacity it was given, if any.
     #[cfg(feature = "alloc")]
-    pub type ZephyrUdpDriver = UdpDriver<RxRegion, TxRegion>;
+    pub type ZephyrUdpDriver = UdpDriver;
 }
 
 /// The fixed-memory profile's driver: its receive buffer and the buffer its frames are built in
@@ -870,7 +871,7 @@ wz_runtime_coop::with_heap_link_seams! {
 /// session advertises and the second as long as the largest frame the link carries. A datagram
 /// longer than the receive buffer is truncated by the stack, which the session reads as a bad
 /// frame.
-pub type FixedUdpDriver = UdpDriver<RxRegion, TxRegion>;
+pub type FixedUdpDriver = UdpDriver;
 
 /// Zephyr's sockets as a stack of the slot profile's session host: the driver in the session's
 /// slot is a [`FixedUdpDriver`], and the drive loop pumps it through the driver itself, because

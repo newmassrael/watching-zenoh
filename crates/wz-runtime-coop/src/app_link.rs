@@ -85,7 +85,7 @@ use crate::group_transport::{
 use crate::ip_link::{owned_open_opened, OwnedLink};
 use crate::ip_stack::heap_link;
 use crate::link_cells::{CellRc, CellSource, CountKind, OneTask};
-use crate::link_storage::{BufferSource, LinkBuffers, RxOf, RxStore, TxOf, TxStore};
+use crate::link_storage::{BufferSource, LinkBuffers, RxOf, TxOf};
 use crate::session_drive::{
     Dialled, LinkListener, LinkOpenError, LinkProto, LinkWait, LinkWaits, Locator, NoWaits,
     OpenedLink, PendingDial, SessionLinks, StackWake, WaitOn,
@@ -955,7 +955,7 @@ enum AppDialing<N: CountKind> {
 
 impl<N: CountKind> PendingDial<AppPump<N>, N> for AppDial<N>
 where
-    N::Flag: HoldsSocket<AppStreamSocket>,
+    N::Flag: HoldsSocket<AppDatagramSocket> + HoldsSocket<AppStreamSocket>,
 {
     fn poll(&mut self) -> Option<Result<OpenedLink<AppPump<N>, N>, LinkOpenError>> {
         match &mut self.0 {
@@ -988,7 +988,7 @@ struct PendingAppLink<N: CountKind> {
 
 impl<N: CountKind> PendingDial<AppPump<N>, N> for PendingAppLink<N>
 where
-    N::Flag: HoldsSocket<AppStreamSocket>,
+    N::Flag: HoldsSocket<AppDatagramSocket> + HoldsSocket<AppStreamSocket>,
 {
     fn poll(&mut self) -> Option<Result<OpenedLink<AppPump<N>, N>, LinkOpenError>> {
         let held = self.held.as_ref()?;
@@ -1532,10 +1532,7 @@ impl OwnerWaits {
     }
 
     /// A datagram link as the links open it, set where it lies.
-    fn datagram<B: RxStore, X: TxStore>(
-        self,
-        link: &mut UdpDriver<AppDatagramSocket, B, X>,
-    ) -> &mut UdpDriver<AppDatagramSocket, B, X> {
+    fn datagram<C: CellFlag>(self, link: &mut UdpDriver<C>) -> &mut UdpDriver<C> {
         if self.0 {
             link.wait_by_owner();
         }
@@ -1553,7 +1550,10 @@ impl OwnerWaits {
         peer: SocketAddr,
         rx: RxOf<N>,
         tx: TxOf<N>,
-    ) -> Result<OpenedLink<AppPump<N>, N>, LinkOpenError> {
+    ) -> Result<OpenedLink<AppPump<N>, N>, LinkOpenError>
+    where
+        N::Flag: HoldsSocket<AppDatagramSocket>,
+    {
         let link =
             heap_link::<_, N>(cells, datagram_ends_fit(&socket, Some(peer)))?.made(|place| {
                 self.datagram(place.write(UdpDriver::initiator_in(socket, peer, rx, tx)))
@@ -1658,7 +1658,7 @@ impl<N: CountKind> AppLinks<N> {
 
 impl<N: CountKind> SessionLinks<N> for AppLinks<N>
 where
-    N::Flag: HoldsSocket<AppStreamSocket>,
+    N::Flag: HoldsSocket<AppDatagramSocket> + HoldsSocket<AppStreamSocket>,
 {
     type Pump = AppPump<N>;
 
@@ -1794,7 +1794,7 @@ where
 
     /// The larger cell of these links' two: a datagram link's and a stream link's.
     const LINK_CELL_BYTES: usize = crate::link_cells::larger_cell(
-        CellRc::<UdpDriver<AppDatagramSocket, RxOf<N>, TxOf<N>>>::cell_bytes(),
+        CellRc::<UdpDriver<<N as CountKind>::Flag>>::cell_bytes(),
         CellRc::<StreamDriver<<N as CountKind>::Flag>>::cell_bytes(),
     );
 
@@ -1847,7 +1847,10 @@ struct AppDatagramListener<N: CountKind> {
     cells: N::Cells,
 }
 
-impl<N: CountKind> LinkListener<AppPump<N>, N> for AppDatagramListener<N> {
+impl<N: CountKind> LinkListener<AppPump<N>, N> for AppDatagramListener<N>
+where
+    N::Flag: HoldsSocket<AppDatagramSocket> + HoldsSocket<AppStreamSocket>,
+{
     fn local(&self) -> Locator {
         Locator::udp(self.at)
     }
@@ -1896,7 +1899,7 @@ struct AppLinkListener<N: CountKind> {
 
 impl<N: CountKind> LinkListener<AppPump<N>, N> for AppLinkListener<N>
 where
-    N::Flag: HoldsSocket<AppStreamSocket>,
+    N::Flag: HoldsSocket<AppDatagramSocket> + HoldsSocket<AppStreamSocket>,
 {
     fn local(&self) -> Locator {
         Locator::tcp(self.listener.local())
