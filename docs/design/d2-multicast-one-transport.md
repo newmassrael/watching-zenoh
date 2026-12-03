@@ -122,6 +122,17 @@ at once is a state the type cannot represent where the preset forbids it ("make 
 unrepresentable", Minsky). The product form (links and any number of groups together) is wz's
 extension and stays, behind the switch of section 4.
 
+Where the sum type lives (decided at D2-2b, `0d70e4eb7e`): in the carrier form the carrier is not a
+second enum in `wz-runtime-coop`'s `TransportState`. It is the session's table of groups in
+`wz-capi-coop` specialised by `cfg` to one value: `GroupKey` is a unit, the table has one row,
+the group's face lies at `GROUP_PLACE`, and whether the session's transport is its links or its
+group is fixed at open by the config's group row (`joins_groups`). That is the `Links | Group`
+value above, reached by partial evaluation (2.5) rather than by a tag matched at run time. The
+reason is the type's owner: the group's row, its join (2.7) and its face are the engine's, so a
+tag in the runtime's state would split one group's state across two crates and add a second
+dispatch on the same fact. Read by main on the same host against `2eb9be5d0f`: api 584,620 to
+580,798 B (-3,822), client 186,272 to 186,235 B (-37); session job -3,182, multicast job -66.
+
 ### 2.2 One session layer above both kinds
 
 The session layer (L3, `u1-one-session-core.md` section 2) is the same for both carriers: a face
