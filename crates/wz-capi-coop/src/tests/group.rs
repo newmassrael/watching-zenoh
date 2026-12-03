@@ -2094,7 +2094,12 @@ mod mapped {
 
     /// A get on a group told the session's keyexprs names its key by the declaration the group
     /// was told, as a put does: once the declaration has left, nothing the member sends carries
-    /// the key's text again, the query included.
+    /// the key's text again, the query included. A member that comes up asks for the keyexprs held
+    /// and is answered from the table with each key's text, as zenoh-pico answers it
+    /// (`vendor/zenoh-pico/src/session/interest.c` @
+    /// `ret = _z_interest_send_decl_resource(zn, id, NULL, restr_key_opt);`), so the key is
+    /// declared before the second comes up and the get waits for that answer, read off the
+    /// datagrams: the members knowing each other says nothing of the ask that follows a JOIN.
     #[cfg(feature = "query")]
     #[test]
     fn a_get_by_a_declared_keyexpr_names_its_key_by_the_declaration() {
@@ -2106,15 +2111,18 @@ mod mapped {
 
         let network = Arc::new(Network::default());
         let first = open_mapped(&network, 1).expect("the first joins");
-        let second = open_mapped(&network, 2).expect("the second joins");
         SessionDrive::start_read_task(&*first).expect("the first's read task starts");
-        SessionDrive::start_read_task(&*second).expect("the second's read task starts");
-        until_members_know_each_other(&first, &second);
         let id = first
             .acquire_keyexpr("demo/mapped/q")
             .expect("a session with ids left declares a keyexpr")
             .mapping_id();
-        eventually("the declaration to leave", || {
+        // The first told the group the key while it was alone: what carries the key from the
+        // first after this is its answer to the second's ask.
+        network.datagrams.lock().unwrap().clear();
+        let second = open_mapped(&network, 2).expect("the second joins");
+        SessionDrive::start_read_task(&*second).expect("the second's read task starts");
+        until_members_know_each_other(&first, &second);
+        eventually("the first to answer the second's ask", || {
             carried(&network, 1, b"mapped/q")
         });
         network.datagrams.lock().unwrap().clear();
