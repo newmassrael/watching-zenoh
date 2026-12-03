@@ -163,7 +163,7 @@ on a finding.
   feature list and limits (the rendering `wz_config.py --pico-config-h` does, called here on the
   exact list the DLL is built with, so no default feature can be assumed on top of it). A program
   compiled against the vendored default `config.h` would allocate the structs of another arm.
-  `zext.h` is beside them: the doors that are wz's own.
+  `zext.h` and the `zext/` headers it includes are beside them: the doors that are wz's own.
 * The build environment is the profile's alone. A `WZ_LIMIT_*` or `WZ_POLICY_*` the caller's
   environment states would change the library and not the statement the package carries, so it is
   refused, by name, before anything is built.
@@ -451,6 +451,9 @@ CHECK_PROGRAM = CRATES / CRATE / "tests" / "c" / "package_check.c"
 # The static assertions that hold the Rust layer's word counts to the program's header.
 LAYOUT_PINS = CRATES / CRATE / "csrc" / "pico_layout_pins.c"
 EXT_HEADER = CRATES / "wz-capi-core" / "include" / "zext.h"
+# The headers EXT_HEADER includes, one per domain, shipped as `include/zext/` under every package
+# name: the name a package gives wz's header is the file a program includes, not this directory.
+EXT_DIR = EXT_HEADER.parent / "zext"
 PICO_TREE = ROOT / "vendor" / "zenoh-pico"
 # Files copied as they are: (path in the package, source).
 FIXED_FILES = (
@@ -922,7 +925,7 @@ def render_notices(built_as: str, target: str, linked: list[dict], compile_time:
         "",
         "## The zenoh-pico headers",
         "",
-        "The headers under `include/`, except `include/zext.h`, are zenoh-pico's",
+        "The headers under `include/`, except `include/zext.h` and `include/zext/`, are zenoh-pico's",
         f"(version {pico['version']}, commit {pico['commit']}), under Apache-2.0 OR EPL-2.0:",
         f"`{pico['dir']}/LICENSE` and `{pico['dir']}/NOTICE.md`. `include/zenoh-pico/config.h` is",
         "rendered from zenoh-pico's `config.h.in` for this library's build.",
@@ -1810,6 +1813,8 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
         copy(src, stage / "include" / src.relative_to(include))
     (stage / "include" / "zenoh-pico" / "config.h").write_text(header, encoding="utf-8", newline="\n")
     copy(EXT_HEADER, stage / "include" / naming.ext_header)
+    for src in sorted(EXT_DIR.glob("*.h")):
+        copy(src, stage / "include" / EXT_DIR.name / src.name)
     found = shipped_names.path_findings(stage / "include", ship_check, stage)
     if found:
         raise Refusal("the headers hold what a shipped file must not: " + "; ".join(found))

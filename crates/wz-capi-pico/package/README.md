@@ -25,6 +25,7 @@ the same commit and profile and carry the same headers.
 | `debug/bin/`, `debug/lib/` | the same two files of the debug build |
 | `include/zenoh-pico.h`, `include/zenoh-pico/` | zenoh-pico's own headers, with the `config.h` of this library's build |
 | `include/zext.h` | the declarations of the library's own doors |
+| `include/zext/` | the headers `zext.h` includes, one per domain of those doors |
 | `examples/` | C programs that use the library, each a complete exchange that checks itself |
 | `config/` | a message catalog sample and the schemas of the catalog and of the run-time configuration |
 | `build-statement.json` | what this build is: every capability with whether it is in, every limit and policy value |
@@ -121,7 +122,7 @@ session; what it shares with the program's own thread the program locks, or it r
 through a ring or fifo channel and pulls them with the channel's `try_recv`. A program written for
 the single-threaded arm links a build of that arm, which this package is not: the two arms differ
 in the size of types a program allocates. The order a program with its own scheduler calls the
-run API in is written in `zext.h`, in the section "the periodic run API", and
+run API in is written in `zext/session.h`, in the section "the periodic run API", and
 `examples\periodic.c` runs it. A program that opens its session without the read task steps it
 itself, once a cycle or more, with `zext_session_step`, whose bound is how long the step may wait
 for input; `examples\periodic_step.c` does, on a time base the program moves (`zext_time_base_*`).
@@ -130,7 +131,7 @@ A build on the cooperative engine (`os-host`) hands a put to the session's own s
 inside the put, as zenoh-pico does. A subscriber's callback is called with no lock of the library
 held, so it may run on two threads at once, and a put made inside a subscriber's callback that
 reaches that same subscriber calls the callback again from inside itself, before the put returns,
-as zenoh-pico's recursion does. The order of the callbacks is `zext.h`'s section "callbacks".
+as zenoh-pico's recursion does. The order of the callbacks is `zext/handles.h`'s section "callbacks".
 
 A liveliness subscriber declared with history is handed the tokens the session already knows
 inside the declaration, before its peers are asked for the rest, as zenoh-pico's is: on the

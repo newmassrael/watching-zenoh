@@ -8,7 +8,7 @@ this item is paid (`debt-capi-surface-not-frozen`), so every door below is froze
 it lands.
 
 The links of a session are named as the doors of `switch-doors` name them already
-(`crates/wz-capi-pico/src/link_sets.rs`, `zext.h` section "The links an entity may use"): a
+(`crates/wz-capi-pico/src/link_sets.rs`, `zext/links.h` section "The links an entity may use"): a
 `zext_link_set_t` of 64 slots, the dialled link slot 0, the port in row `n` of the listen list
 slot `n + 1`, the group in row `k` of the list of groups slot `32 + k`
 (`docs/design/entity-link-sets.md` section 3). Nothing here adds a second way to name a link:

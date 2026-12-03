@@ -407,8 +407,8 @@ door over the like-for-like library by its own budget; neither is a cell of this
 
 ## 8. Criterion (c): the doors zenoh-pico does not have
 
-The population is every `zext_*` function `crates/wz-capi-core/include/zext.h` declares, read
-from its text with the comments removed and every `#if` arm kept, so a door of either arm has a row.
+The population is every `zext_*` function `crates/wz-capi-core/include/zext.h` declares through
+the `zext/` headers it includes, read from their text with the comments removed and every `#if` arm kept, so a door of either arm has a row.
 `release DLL` says whether `host-peer-ext-admin` builds the door's capability; production evidence is
 owed by the doors the release DLL carries. A cell that reads `none` is a gap, and its row names the
 work item. `tests` names the in-module tests, the integration tests and the C programs that call
