@@ -12093,6 +12093,24 @@
       "carry_forward_bullets": [
         "D6.5b deletes the round form next, then S3 and the rest of S1f/S1g; cut-hang follows D6.5b; win-size moves to the (c) plan walk; S11.5r fixes the Zephyr loopback image."
       ]
+    },
+    "Round 4872": {
+      "decision_summary": "Repay the Windows split-package red and make the fleet provision what the lanes declare. The split form's additional pico library loads core files through #[path], whose spelling the compiler keeps with its .. parts and Windows separators, so the remap now walks those attributes and maps each spelling to its owning package; the prebuilt std's rustc-demangle locations under /rust/deps/<crate>-<version>/ are read as the toolchain's public paths, as /rustc/<commit>/library already is. cargo-mutants is asked its version as cargo's subcommand, and the Cmut lane names no need a --version probe cannot answer.",
+      "changes_bullets": [
+        "build_normalization: module_files maps #[path] spellings to their package",
+        "shipped_names: /rust/deps/<crate>-<version>/ is a toolchain public path",
+        "bx.toml: cargo-mutants version_args; runci_plan: Cmut needs dropped"
+      ],
+      "verification_bullets": [
+        "The round-fed gate bundle passed with no finding on the merged tree; build_normalization --selftest 63/63 and shipped_names --selftest 27/27 passed, runci_plan --selftest 22 cases passed. bx-provision --apply through the fleet journal returned 0 on all four build machines that take this repository, with the C1bnl codecs, gcc-multilib, clang and cargo-mutants 27.1.0 present. The Windows split package is judged by the hosted Platform jobs."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session"
+      ],
+      "carry_forward_bullets": [
+        "Read the Platform split-package jobs of this landing; a finding other than the two causes repaid here is a new debt item."
+      ]
     }
   },
   "inventory_entries": {
