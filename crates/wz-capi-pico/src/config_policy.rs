@@ -498,6 +498,8 @@ struct KnownText {
 impl KnownText {
     /// `text` decoded, or `None` for one longer than [`KNOWN_TEXT_MAX`], which is nothing the
     /// reader knows.
+    // One body for every text the reader matches, rather than the room's setting-up in each.
+    #[inline(never)]
     fn of(text: &Json5Str<'_>) -> Option<Self> {
         let mut known = Self {
             bytes: [0; KNOWN_TEXT_MAX],
