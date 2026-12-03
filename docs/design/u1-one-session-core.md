@@ -1556,16 +1556,17 @@ records out of `LinkSupervisor`, which both forms hold; both wait for D6.5b. S1h
 
 1. `wz_session_core::face_read`: `RecordHand::judges` and `RecordHand::admit` (with `alloc`),
    defaulting as `EventSink`'s do; `HandSink` forwards both; a hand lent as an object is a hand
-   (`impl<H: RecordHand + ?Sized> RecordHand for &mut H`). `PushedRx` (with `rx-in-place` and
-   `alloc`): the receive of a link that hands its datagrams up, a `UnicastRx` lent with its session's
-   actions and engine; `walk_datagram` is `UnicastRx::dispatch_datagram`; it holds nothing
-   (`take_held` and `holds_input` false), serves nothing inside a walk (the drive loop's own
-   deadlines serve the session), and is established when the session's handshake completed.
+   (`impl<H: RecordHand + ?Sized> RecordHand for &mut H`).
 2. `wz-runtime-tokio`: `RecordIntake::read_unit` and `FaceForwarder::read_unit` hand a
    `&mut dyn RecordHand`; `HostSink`, `DriveSink` and the router's `FaceRead` are hands.
-   `SessionDrive::read` walks a `LinkEvent::Rx` by `FaceRead::walk(ReadInput::Batch)` over
-   `PushedRx`; `Ready` and `Lost` stay the events their dispatch hands. Removed: the three
-   `EventSink` impls. What each record costs the turn (`DriveSink::units`) is unchanged.
+   `PushedRx` (`session_glue.rs`): the receive of a link that hands its datagrams up, the session's
+   `UnicastRx` lent with its actions and engine; `walk_datagram` is
+   `UnicastRx::dispatch_datagram`; it holds nothing (`take_held` and `holds_input` false), serves
+   nothing inside a walk (the drive loop's own deadlines serve the session), and is established when
+   the session's handshake completed. `SessionDrive::read` walks a `LinkEvent::Rx` by
+   `FaceRead::walk(ReadInput::Batch)` over `PushedRx`; `Ready` and `Lost` stay the events their
+   dispatch hands, through `HandSink`. Removed: the three `EventSink` impls. What each record
+   costs the turn (`DriveSink::units`) is unchanged.
 
 **Acceptance.**
 
@@ -1574,11 +1575,12 @@ records out of `LinkSupervisor`, which both forms hold; both wait for D6.5b. S1h
   judges and refuses every record is handed none of a batch `FaceRead::walk` reads through
   `HandSink`; CONTROL: a hand that judges nothing is handed each. Red if `HandSink` forwards no
   `judges` or `admit` (every record handed).
-- A tokio read of a datagram is a unit of the face's walk: new test
-  `a_drive_read_of_a_datagram_is_one_unit_of_the_faces_walk` (`session_glue.rs`): a read of one
-  `LinkEvent::Rx` holding a frame of two Pushes hands both records to the hand and costs two units;
-  a read of `Lost` hands its outcome as an event and costs one. Red if the read dispatches
-  outside the walk with a sink of its own (no unit counted by the walk).
+- A tokio read hands the intake's own hand each record: new test
+  `an_intakes_own_hand_is_handed_each_record_of_a_frame` (`session_glue.rs`): an intake whose
+  `read_unit` hands a hand of its own is handed a frame's Push through `RecordHand::record` and
+  nothing of it as an event; CONTROL: the default hand passes the Push on to the observer. Red if
+  the read hands the intake's hand records as events, or hands them to a sink of its own around
+  it.
 - Kept behaviour, pinned by the tests that pin it now: the ingress refuses what the intake refuses
   (`session_glue.rs` @ `impl RecordIntake for Refuses`, `tests/it/files/session_ingress_acl_e2e.rs`);
   a router's frame routed under one run of the tables (`router_forward/table_sharing_tests.rs`,

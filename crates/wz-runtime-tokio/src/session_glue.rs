@@ -747,7 +747,9 @@ pub use wz_session_core::driver_loop::DriverLoopOutcome;
 
 // The receive of a unicast session is the session core's (`UnicastRx`): every loop here hands it
 // what its link returned and the time, and it walks the unit where the link read it.
+use wz_session_core::drive::LentDatagram;
 use wz_session_core::driver_loop::{Admission, EventSink};
+use wz_session_core::face_read::{FaceRead, FaceRx, HandSink, ReadInput, RecordHand};
 use wz_session_core::judged::JudgedFacts;
 use wz_session_core::link::LinkEvent;
 use wz_session_core::unicast_rx::UnicastRx;
@@ -1383,24 +1385,25 @@ pub struct DriveHooks<'h> {
 /// link goes to. The default of each is the host that states nothing: every record handed as it
 /// was read, where it lies.
 pub trait RecordIntake {
-    /// Whether the host judges records ([`EventSink::judges`]).
+    /// Whether the host judges records ([`RecordHand::judges`]).
     fn judges(&self) -> bool {
         false
     }
 
-    /// The host's answer for the record whose facts are `facts` ([`EventSink::admit`]).
+    /// The host's answer for the record whose facts are `facts` ([`RecordHand::admit`]).
     fn admit(&mut self, _facts: &JudgedFacts<'_>) -> Admission {
         Admission::Deliver
     }
 
-    /// One read of the link: `read` is handed, once, the sink every event of the unit goes to. The
-    /// default is the observer `on_event` with this intake's answers ([`HostSink`]); a host whose
-    /// consumer keeps state over a frame's records (a router's one run of its tables for a frame)
-    /// hands a sink of its own, made for the read, which lives no longer than the read.
+    /// One read of the link: `read` is handed, once, the hand every record and event of the unit
+    /// goes to. The default is the observer `on_event` with this intake's answers
+    /// ([`HostSink`]); a host whose consumer keeps state over a frame's records (a router's one
+    /// run of its tables for a frame) hands a hand of its own, made for the read, which lives no
+    /// longer than the read.
     fn read_unit(
         &mut self,
         on_event: &mut dyn FnMut(IterationEvent<'_, '_>),
-        read: &mut dyn FnMut(&mut dyn EventSink),
+        read: &mut dyn FnMut(&mut dyn RecordHand),
     ) {
         read(&mut HostSink::new(on_event, self));
     }
@@ -1420,7 +1423,11 @@ impl<'a, I: RecordIntake + ?Sized> HostSink<'a, I> {
     }
 }
 
-impl<I: RecordIntake + ?Sized> EventSink for HostSink<'_, I> {
+impl<I: RecordIntake + ?Sized> RecordHand for HostSink<'_, I> {
+    fn record(&mut self, record: wz_session_core::driver_loop::InPlaceRecord<'_, '_>) {
+        (self.on_event)(IterationEvent::InPlace(record));
+    }
+
     fn event(&mut self, event: IterationEvent<'_, '_>) {
         (self.on_event)(event);
     }
@@ -1437,16 +1444,60 @@ impl<I: RecordIntake + ?Sized> EventSink for HostSink<'_, I> {
 /// The host that states nothing of the records it is handed.
 impl RecordIntake for () {}
 
+/// The receive of a link that hands its datagrams up (`LinkEvent::Rx`), as the face's walk drives
+/// it with the datagram the read task was handed (`ReadInput::Batch`): the session's receive lent
+/// with its actions and engine. The link holds nothing for a take, and the loop's own deadlines
+/// serve the session (`SessionDrive::fired`), so a walk of it serves nothing.
+struct PushedRx<'a> {
+    rx: &'a mut UnicastRx<DriveRouter>,
+    actions: &'a SessionLinkActions,
+    engine: &'a mut crate::session_fsm_unicast::SessionFsmUnicastMachine<SessionActionsBinding>,
+    /// The reading of the clock the read was handed.
+    now_ms: u64,
+}
+
+impl FaceRx for PushedRx<'_> {
+    fn walk_datagram<F: EventSink>(
+        &mut self,
+        datagram: LentDatagram<'_>,
+        now_ms: u64,
+        sink: &mut F,
+    ) {
+        self.rx
+            .dispatch_datagram(datagram, self.actions, self.engine, now_ms, sink);
+    }
+
+    fn take_held<F: EventSink>(&mut self, _now_ms: u64, _sink: &mut F) -> bool {
+        false
+    }
+
+    fn serve<F: EventSink>(&mut self, _now_ms: u64, _sink: &mut F) -> bool {
+        false
+    }
+
+    fn time_now(&mut self) -> (u64, bool) {
+        (self.now_ms, false)
+    }
+
+    fn holds_input(&self) -> bool {
+        false
+    }
+
+    fn established(&self) -> bool {
+        self.actions.handshake_completed()
+    }
+}
+
 /// The sink of one read of the drive loop: each event and record handed to the host's sink of the
 /// read ([`RecordIntake::read_unit`]), which answers for the records, and the records handed
 /// counted, which is the work the read cost the loop's turn ([`TURN_UNIT_BUDGET`]).
 struct DriveSink<'s> {
-    host: &'s mut dyn EventSink,
+    host: &'s mut dyn RecordHand,
     records: usize,
 }
 
 impl<'s> DriveSink<'s> {
-    fn new(host: &'s mut dyn EventSink) -> Self {
+    fn new(host: &'s mut dyn RecordHand) -> Self {
         Self { host, records: 0 }
     }
 
@@ -1574,7 +1625,7 @@ pub(crate) fn deliver_frame_at_for_test(
     .expect("the frame walks");
 }
 
-impl EventSink for DriveSink<'_> {
+impl RecordHand for DriveSink<'_> {
     fn event(&mut self, event: IterationEvent<'_, '_>) {
         self.records = self.records.saturating_add(records_of(&event));
         self.host.event(event);
@@ -1856,12 +1907,33 @@ impl SessionDrive {
         let DriveHooks {
             on_event, intake, ..
         } = hooks;
-        intake.read_unit(&mut **on_event, &mut |host: &mut dyn EventSink| {
-            let mut sink = DriveSink::new(host);
-            if let Some(event) = input.take() {
-                rx.dispatch_event(event, actions, engine, now_ms, &mut sink);
+        intake.read_unit(&mut **on_event, &mut |host: &mut dyn RecordHand| {
+            let mut hand = DriveSink::new(host);
+            match input.take() {
+                // A datagram is a unit of the face's walk, as every host's read of a face is.
+                Some(LinkEvent::Rx(frame)) => {
+                    let mut read = FaceRead::over(PushedRx {
+                        rx: &mut *rx,
+                        actions,
+                        engine: &mut *engine,
+                        now_ms,
+                    });
+                    read.walk(
+                        ReadInput::Batch(LentDatagram::frame(&frame.bytes)),
+                        now_ms,
+                        &mut hand,
+                    );
+                }
+                Some(event) => rx.dispatch_event(
+                    event,
+                    actions,
+                    engine,
+                    now_ms,
+                    &mut HandSink::new(&mut hand),
+                ),
+                None => {}
             }
-            units = sink.units();
+            units = hand.units();
         });
         units
     }
@@ -2257,7 +2329,8 @@ mod turn_tests {
     #[cfg(feature = "codec-push")]
     use {
         super::DriveSink,
-        wz_session_core::driver_loop::{DriverLoopOutcome, EventSink, IterationEvent},
+        wz_session_core::driver_loop::{DriverLoopOutcome, IterationEvent},
+        wz_session_core::face_read::{HandSink, RecordHand},
         wz_session_core::link::LostCause,
         wz_session_core::network_message::NetworkMessage,
         wz_session_core::qos::Priority,
@@ -2330,12 +2403,20 @@ mod turn_tests {
         ))
         .encode_to_vec()
         .expect("a put encodes");
-        let mut host = |_: IterationEvent<'_, '_>| {};
+        let mut on_event = |_: IterationEvent<'_, '_>| {};
+        let mut intake = ();
+        let mut host = super::HostSink::new(&mut on_event, &mut intake);
         let mut sink = DriveSink::new(&mut host);
         for &records in frames {
             let batch = push.repeat(records);
-            wz_session_core::driver_loop::lend_batch(&batch, true, 0, Priority::DEFAULT, &mut sink)
-                .expect("the frame walks");
+            wz_session_core::driver_loop::lend_batch(
+                &batch,
+                true,
+                0,
+                Priority::DEFAULT,
+                &mut HandSink::new(&mut sink),
+            )
+            .expect("the frame walks");
         }
         sink.units()
     }
@@ -2354,7 +2435,9 @@ mod turn_tests {
             7,
             "a read of two frames is charged the records of both"
         );
-        let mut host = |_: IterationEvent<'_, '_>| {};
+        let mut on_event = |_: IterationEvent<'_, '_>| {};
+        let mut intake = ();
+        let mut host = super::HostSink::new(&mut on_event, &mut intake);
         let mut sink = DriveSink::new(&mut host);
         sink.event(IterationEvent::Poll(&DriverLoopOutcome::LinkLost(
             LostCause::PeerClosed,
@@ -2667,6 +2750,58 @@ mod tests {
             asked.get(),
             1,
             "the ingress is asked once for the one record"
+        );
+    }
+
+    /// A host whose intake hands a hand of its own to each read (a router's run of its tables) is
+    /// handed each record of a frame through that hand's `record`, read where the frame lies by the
+    /// face's walk, and nothing of it as an event; the observer, which that hand does not pass on
+    /// to, sees none. CONTROL: the default hand passes the Push on (`pushes_handed(())`). Turned
+    /// red by a read that hands the intake's hand records as events, or hands the records to a
+    /// sink of its own around the intake's (`SessionDrive::read`).
+    #[cfg(feature = "codec-push")]
+    #[tokio::test]
+    async fn an_intakes_own_hand_is_handed_each_record_of_a_frame() {
+        /// What the intake's hand was handed: records, and events that carry one.
+        #[derive(Default)]
+        struct Seen {
+            records: usize,
+            carried: usize,
+        }
+        /// An intake that hands each read a hand of its own, which keeps what it is handed.
+        struct OwnHand<'a>(&'a core::cell::RefCell<Seen>);
+        struct Keeps<'a>(&'a core::cell::RefCell<Seen>);
+        impl RecordHand for Keeps<'_> {
+            fn record(&mut self, _record: wz_session_core::driver_loop::InPlaceRecord<'_, '_>) {
+                self.0.borrow_mut().records += 1;
+            }
+            fn event(&mut self, event: IterationEvent<'_, '_>) {
+                if matches!(event, IterationEvent::InPlace(_)) {
+                    self.0.borrow_mut().carried += 1;
+                }
+            }
+        }
+        impl RecordIntake for OwnHand<'_> {
+            fn read_unit(
+                &mut self,
+                _on_event: &mut dyn FnMut(IterationEvent<'_, '_>),
+                read: &mut dyn FnMut(&mut dyn RecordHand),
+            ) {
+                read(&mut Keeps(self.0));
+            }
+        }
+        assert_eq!(pushes_handed(()).await, 1, "CONTROL: the default hand");
+        let seen = core::cell::RefCell::new(Seen::default());
+        assert_eq!(
+            pushes_handed(OwnHand(&seen)).await,
+            0,
+            "the observer sees what the intake's hand passes on, here nothing"
+        );
+        let seen = seen.into_inner();
+        assert_eq!(
+            (seen.records, seen.carried),
+            (1, 0),
+            "the frame's one Push handed as a record"
         );
     }
 
