@@ -57,9 +57,11 @@ The status of a row is one of:
 - `none`: no lane runs it;
 - `absent`: the release DLL does not carry it; what to do about it is a decision (W07);
 - `n/a`: not a zenoh-pico feature on Windows, a test of zenoh-pico's private code, which a
-  drop-in does not have, or a property of the library's implementation that no program can read
-  and no door is to expose (ruled 2026-12-03), which a lane of the library's own code reads; the
-  gap says which.
+  drop-in does not have, a property of the library's implementation that no program can read
+  and no door is to expose (ruled 2026-12-03), which a lane of the library's own code reads, or a
+  switch zenoh-pico's default build turns off, which the release keeps off so that its default is
+  upstream's (the owner's delegated ruling of 2026-12-03), and a test of such a switch; the gap
+  says which.
 
 The first four are derived: the gate computes them from the lanes a row cites (section 2, the
 `release form` and `gated` columns) and refuses a row that states another. Every row short of
@@ -209,10 +211,10 @@ zenoh-pico's source in `absent_reason`, and every reference built for Windows ha
 | `Z_FEATURE_LINK_UDP_UNICAST` | on | yes | `wz-capi-pico/link-udp` | L10 | proven | — |
 | `Z_FEATURE_LINK_WS` | off | no | `wz-capi-pico/transport-link-ws` | — | n/a | zenoh-pico allows it on emscripten alone: `vendor/zenoh-pico/cmake/feature_config.cmake` @ `Z_FEATURE_LINK_WS is currently only supported on the emscripten platform.` |
 | `Z_FEATURE_LIVELINESS` | on | yes | `wz-capi-pico/liveliness` | L01, L03, L22, L23 | observed | observed on the release DLL (L22) until two consecutive main runs read every line of its step PASS and the step is a gate (W03) |
-| `Z_FEATURE_LOCAL_QUERYABLE` | off | yes | `wz-capi-pico/local-queryable` | L02 | absent | off in `host-peer-ext-admin`, as in zenoh-pico's default build (`vendor/zenoh-pico/cmake/feature_config.cmake` @ `set(Z_FEATURE_LOCAL_QUERYABLE 0`): a behaviour the release turns on only with the policy that turns it on at run time (owner, 2026-12-03; section 9.1) (W07) |
-| `Z_FEATURE_LOCAL_SUBSCRIBER` | off | yes | `wz-capi-pico/local-subscriber` | L02 | absent | off in `host-peer-ext-admin`, as in zenoh-pico's default build (`vendor/zenoh-pico/cmake/feature_config.cmake` @ `set(Z_FEATURE_LOCAL_SUBSCRIBER 0`): a behaviour the release turns on only with the policy that turns it on at run time (owner, 2026-12-03; section 9.1) (W07) |
+| `Z_FEATURE_LOCAL_QUERYABLE` | off | yes | `wz-capi-pico/local-queryable` | L02 | n/a | off in zenoh-pico's default build (`vendor/zenoh-pico/cmake/feature_config.cmake` @ `set(Z_FEATURE_LOCAL_QUERYABLE 0`) and off in the release (owner's delegated ruling, 2026-12-03): a drop-in gives what zenoh-pico's default build gives on the same host, and with the switch on a behaviour other than that default would be every session's default; it is also a layout switch, so a program compiled with it on links only a library of that arm |
+| `Z_FEATURE_LOCAL_SUBSCRIBER` | off | yes | `wz-capi-pico/local-subscriber` | L02 | n/a | off in zenoh-pico's default build (`vendor/zenoh-pico/cmake/feature_config.cmake` @ `set(Z_FEATURE_LOCAL_SUBSCRIBER 0`) and off in the release (owner's delegated ruling, 2026-12-03): a drop-in gives what zenoh-pico's default build gives on the same host, and with the switch on a behaviour other than that default would be every session's default; it is also a layout switch, so a program compiled with it on links only a library of that arm |
 | `Z_FEATURE_MATCHING` | on | yes | always | L01, L03, L22, L23 | observed | observed on the release DLL (L22) until two consecutive main runs read every line of its step PASS and the step is a gate (W03) |
-| `Z_FEATURE_MULTICAST_DECLARATIONS` | off | yes | `wz-capi-pico/multicast-declarations` | — | absent | off in `host-peer-ext-admin`, as in zenoh-pico's default build (`vendor/zenoh-pico/cmake/feature_config.cmake` @ `set(Z_FEATURE_MULTICAST_DECLARATIONS 0`): a behaviour the release turns on only with the policy that turns it on at run time (owner, 2026-12-03; section 9.1) (W07) |
+| `Z_FEATURE_MULTICAST_DECLARATIONS` | off | yes | `wz-capi-pico/multicast-declarations` | — | n/a | off in zenoh-pico's default build (`vendor/zenoh-pico/cmake/feature_config.cmake` @ `set(Z_FEATURE_MULTICAST_DECLARATIONS 0`) and off in the release (owner's delegated ruling, 2026-12-03): a drop-in gives what zenoh-pico's default build gives on the same host, and with the switch on a behaviour other than that default would be every session's default |
 | `Z_FEATURE_MULTICAST_TRANSPORT` | on | yes | `wz-capi-pico/multicast-transport` | L04, L10 | proven | — |
 | `Z_FEATURE_MULTI_THREAD` | on | yes | `wz-capi-pico/multi-thread` | L08, L10 | proven | — |
 | `Z_FEATURE_PUBLICATION` | on | yes | always | L01, L03, L10 | proven | — |
@@ -333,8 +335,8 @@ headers), which a drop-in with opaque handles does not have and which the gate r
 | `vendor/zenoh-pico/tests/z_api_double_drop_test.c` @ `int main(` | api | L01, L22, L23 | observed | observed on the release DLL (L22) until two consecutive main runs read every line of its step PASS and the step is a gate (W03) |
 | `vendor/zenoh-pico/tests/z_api_encoding_test.c` @ `int main(` | api | L01, L22, L23 | observed | observed on the release DLL (L22) until two consecutive main runs read every line of its step PASS and the step is a gate (W03) |
 | `vendor/zenoh-pico/tests/z_api_liveliness_test.c` @ `int main(` | api | L01, L22, L23 | observed | observed on the release DLL (L22) until two consecutive main runs read every line of its step PASS and the step is a gate (W03) |
-| `vendor/zenoh-pico/tests/z_api_local_queryable_test.c` @ `int main(` | api | L02 | absent | session-local delivery is off in `host-peer-ext-admin`, as in zenoh-pico's default build: a behaviour the release turns on only with the policy that turns it on at run time (owner, 2026-12-03; section 9.1) (W07) |
-| `vendor/zenoh-pico/tests/z_api_local_subscriber_test.c` @ `int main(` | api | L02 | absent | session-local delivery is off in `host-peer-ext-admin`, as in zenoh-pico's default build: a behaviour the release turns on only with the policy that turns it on at run time (owner, 2026-12-03; section 9.1) (W07) |
+| `vendor/zenoh-pico/tests/z_api_local_queryable_test.c` @ `int main(` | api | L02 | n/a | session-local delivery (`Z_FEATURE_LOCAL_SUBSCRIBER`, `Z_FEATURE_LOCAL_QUERYABLE`) is off in zenoh-pico's default build and off in the release by the owner's delegated ruling of 2026-12-03 (the switch rows give the reason); L02 runs this test on Linux against wz's arm that has it on |
+| `vendor/zenoh-pico/tests/z_api_local_subscriber_test.c` @ `int main(` | api | L02 | n/a | session-local delivery (`Z_FEATURE_LOCAL_SUBSCRIBER`, `Z_FEATURE_LOCAL_QUERYABLE`) is off in zenoh-pico's default build and off in the release by the owner's delegated ruling of 2026-12-03 (the switch rows give the reason); L02 runs this test on Linux against wz's arm that has it on |
 | `vendor/zenoh-pico/tests/z_api_matching_test.c` @ `int main(` | api | L01, L22, L23 | observed | observed on the release DLL (L22) until two consecutive main runs read every line of its step PASS and the step is a gate (W03) |
 | `vendor/zenoh-pico/tests/z_api_null_drop_test.c` @ `int main(` | api | L01, L22, L23 | observed | observed on the release DLL (L22) until two consecutive main runs read every line of its step PASS and the step is a gate (W03) |
 | `vendor/zenoh-pico/tests/z_api_queryable_test.c` @ `int main(` | api | L01, L22, L23 | observed | observed on the release DLL (L22) until two consecutive main runs read every line of its step PASS and the step is a gate (W03) |
