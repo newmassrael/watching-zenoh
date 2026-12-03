@@ -354,10 +354,7 @@ impl OwnedQueryEvent {
             payload,
             payload_lent,
             source_info: query.source_info.cloned(),
-            encoding: query.encoding.map(|(packed_id, schema)| EncodingHint {
-                packed_id,
-                schema: schema.map(<[u8]>::to_vec),
-            }),
+            encoding: query.encoding.map(EncodingHint::of),
             rid: query.rid,
             is_local: query.is_local,
             qos: query.qos,
