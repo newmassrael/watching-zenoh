@@ -226,7 +226,8 @@ much of the second table's lines group-face's G steps take). MP1 is read by main
 are ordered.
 
 Order: MP1 now. G1 to G5 and U1 S2 as group-face orders them; MP3 after G1; MP4 and MP5 with U1 S1;
-MP6 and MP7 after G2 and K4; MP8 after U3 TL3 and G5; MP2 at the SCE pin that compiles the chart;
+MP6 and MP7 after G2 and K4; MP8 after U3 TL3 and G5; MP2's row half now and its machine half at
+the SCE pin that compiles the chart (transport-l2 6.10);
 MP9 after G3; MP10 with codec-forge F1; MP11 after MP3 and U6-4.
 
 ### 4.1 Tests that pin the behaviour
