@@ -62,8 +62,9 @@ pub struct ReplyRef<'a> {
 
 impl<'a> ReplyRef<'a> {
     /// What `view` hands, read once. The encoding is the one of the arm the reply is: the error's
-    /// for an Err, the value's otherwise. The timestamp is read where the view holds it and,
-    /// where it holds only the owned hint, off the hint.
+    /// for an Err, the value's for a Put, and none for a Del, whose body carries none on the wire.
+    /// The timestamp is read where the view holds it and, where it holds only the owned hint, off
+    /// the hint.
     pub fn of(view: &'a dyn ReplyView) -> Self {
         let kind = view.kind();
         Self {
@@ -73,8 +74,9 @@ impl<'a> ReplyRef<'a> {
             kind,
             payload: view.payload(),
             encoding: match kind {
+                ReplyKind::Put => view.put_encoding(),
                 ReplyKind::Err => view.err_encoding(),
-                ReplyKind::Put | ReplyKind::Del => view.put_encoding(),
+                ReplyKind::Del => None,
             },
             attachment: view.attachment(),
             source_info: view.source_info(),
@@ -250,14 +252,16 @@ mod tests {
         assert!(reply.attachment_shared.is_none());
     }
 
-    /// An Err reply's encoding is the error's and a Put's or a Del's is the value's. Turned red by
-    /// a record that reads one arm's encoding for the other.
+    /// An Err reply's encoding is the error's, a Put's the value's, and a Del has none, whatever
+    /// its view answers. Turned red by a record that reads one arm's encoding for another.
     #[test]
     fn a_reply_records_encoding_is_the_one_of_its_arm() {
         let err = every(ReplyKind::Err, true);
         assert_eq!(ReplyRef::of(&err).encoding, Some((9, Some(&b"err"[..]))));
+        let put = every(ReplyKind::Put, true);
+        assert_eq!(ReplyRef::of(&put).encoding, Some((3, Some(&b"put"[..]))));
         let del = every(ReplyKind::Del, true);
-        assert_eq!(ReplyRef::of(&del).encoding, Some((3, Some(&b"put"[..]))));
+        assert_eq!(ReplyRef::of(&del).encoding, None);
     }
 
     /// A view that holds its timestamp only as the owned hint hands it as parts of the hint; one
@@ -299,6 +303,48 @@ mod tests {
         assert!(reply.timestamp.is_none());
         assert!(reply.qos.is_none());
         assert!(reply.responder.is_none());
+    }
+
+    /// A kept reply holds every part of its record, its timestamp as a hint made of the parts, and
+    /// an Err keeps the error's payload and encoding. Turned red by a part
+    /// `InboundReply::from_record` drops or reads off another arm.
+    #[test]
+    fn a_kept_reply_holds_every_part_of_its_record() {
+        use crate::reply::{InboundReply, InboundReplyBody};
+        let view = every(ReplyKind::Put, true);
+        let kept = InboundReply::from_record(&ReplyRef::of(&view));
+        assert_eq!(
+            (kept.rid, kept.keyexpr_literal.as_str()),
+            (17, "demo/reply")
+        );
+        assert_eq!(kept.responder, Some((std::vec![0x41, 0x42], 4)));
+        assert_eq!(kept.qos, Some(QosLevel::from_raw(0x1a)));
+        match kept.body {
+            InboundReplyBody::Put {
+                payload,
+                attachment,
+                encoding,
+                source_info,
+                timestamp,
+            } => {
+                assert_eq!(payload.as_slice(), b"pay");
+                assert_eq!(attachment.as_ref().map(|a| a.as_slice()), Some(&b"att"[..]));
+                assert_eq!(encoding, Some((3, Some(b"put".to_vec()))));
+                assert_eq!(source_info, Some(view.source.clone()));
+                assert_eq!(timestamp, TimestampHint::new(70, &[0x70]));
+            }
+            other => panic!("a Put is kept as a Put, not {other:?}"),
+        }
+
+        let err = every(ReplyKind::Err, true);
+        let kept = InboundReply::from_record(&ReplyRef::of(&err));
+        match kept.body {
+            InboundReplyBody::Err { encoding, payload } => {
+                assert_eq!(payload, b"pay".to_vec());
+                assert_eq!(encoding, Some((9, Some(b"err".to_vec()))));
+            }
+            other => panic!("an Err is kept as an Err, not {other:?}"),
+        }
     }
 
     fn query<'a>(source: &'a SourceInfo, encoding: Option<&'a EncodingHint>) -> BorrowedQuery<'a> {
