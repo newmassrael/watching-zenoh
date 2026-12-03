@@ -152,7 +152,7 @@ type MemberPlace = wz_session_core::multicast_dispatch::TablePlace<GROUP_MEMBERS
 
 /// One group's row of the session's table of groups ([`GroupTable`]), made at the open for a group
 /// the config states and kept where it lies for the session's life: the group's current join, held
-/// from its first and reached by the key the group's face record holds ([`GroupKey`]); the
+/// from its first and reached by the key its face's place names ([`GroupKey`]); the
 /// transport, transmit state and
 /// cells each join places in it ([`GroupRow`]); and the group's member table, which each join's
 /// session is stepped over and renews. What a join hands its session, its read slot and its records reaches the row by a handle
@@ -208,18 +208,30 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     }
 }
 
-/// The key of a group's row of the session's table of groups, which its face's record holds
-/// (`Face::group`): how the face table, which holds what every face has, names what a group alone
-/// has. The row's join is reached through the table by its key ([`GroupTable::group`]), so a join
-/// is borrowed as the table is, apart from the face table.
+/// The key of a group's row of the session's table of groups, found from the place of the group's
+/// face ([`GroupTable::key_at`]): how the face table, which holds what every face has, names what a
+/// group alone has. The row's join is reached through the table by its key ([`GroupTable::group`]),
+/// so a join is borrowed as the table is, apart from the face table.
 #[cfg(feature = "multicast-beside-unicast")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct GroupKey(usize);
 /// Where the session's transport is its one group (no `multicast-beside-unicast`), the table holds
-/// that group's row alone, and a face's key names nothing past its being the group's.
+/// that group's row alone, and the key of its place names nothing past its being the group's.
 #[cfg(not(feature = "multicast-beside-unicast"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct GroupKey;
+
+/// The place of the face table the first group's face lies at, the one after the dial role's: the
+/// group in row `k` of the config's groups lies at `FIRST_GROUP_PLACE + k` ([`group_place`]),
+/// taken at the open before any other face. A subtype row shares its supertype row's key, so the
+/// table of groups needs no key stored in any face's record.
+pub(super) const FIRST_GROUP_PLACE: usize = 1;
+
+/// The place of the face table the group in row `row` of the config's groups lies at; `None` past
+/// the address space.
+pub(super) const fn group_place(row: usize) -> Option<usize> {
+    FIRST_GROUP_PLACE.checked_add(row)
+}
 
 /// A handle on the send place of a group's row in the face table (`GroupSlot::row_place`).
 #[cfg(not(wz_round))]
@@ -304,9 +316,9 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + Clone + 'static> super::Coo
 
 /// The session's table of groups (`EngineHalf::groups`), the face table's subtype table: a row for
 /// each group the config states, in the config's order, made at the open
-/// (`crate::arena::ArenaPlan::lay_group_rows`), holding what a group alone has. A group's face
-/// record holds the key of its row (`GroupKey`), and the session keeps no index of its groups
-/// beside the faces.
+/// (`crate::arena::ArenaPlan::lay_group_rows`), holding what a group alone has. The place of a group's
+/// face names its row (`GroupTable::key_at`), and the session keeps no index of its groups beside
+/// the faces.
 pub(super) struct GroupTable<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup> {
     rows: GroupSlots<K, C, G>,
     /// The heads and the bodies of the replies every group's session queues, each row's share of
@@ -696,14 +708,20 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
             .map(|slot| SlotRef(core::ptr::NonNull::from(slot)))
     }
 
-    /// The key of the row of the config's group `row`, which the record of the group's face holds;
-    /// `None` past the table.
+    /// The key of the row of the config's group `row`; `None` past the table.
     pub(super) fn key(&self, row: usize) -> Option<GroupKey> {
         #[cfg(feature = "multicast-beside-unicast")]
         let key = GroupKey(row);
         #[cfg(not(feature = "multicast-beside-unicast"))]
         let key = GroupKey;
         self.row(row).map(|_| key)
+    }
+
+    /// The key of the row of the group whose face lies at place `at` of the face table
+    /// ([`group_place`]); `None` for a place before the groups' or past the table. Whether the
+    /// place holds a group is its kind's to say, which the caller reads.
+    pub(super) fn key_at(&self, at: usize) -> Option<GroupKey> {
+        self.key(at.checked_sub(FIRST_GROUP_PLACE)?)
     }
 
     /// The group the row `key` names holds, while it holds a join of it.
@@ -5500,7 +5518,7 @@ mod place_tests {
     /// The session's table of groups holds a row for each group its config states, made at the
     /// open, holding no join until one is held in it: a handle on a row reaches the row's member
     /// table, which no session built yet, and the row's one place of its session, which holds
-    /// none; a row past the table is none; the key a face's record holds of a row reads no group
+    /// none; a row past the table is none; the key a group's place names of a row reads no group
     /// before a join is held in it, and none is let go of. Where the session's transport is its one
     /// group (no `multicast-beside-unicast`), the table makes that group's row alone, whatever the
     /// config names. Turned red by a table that makes no row, or a row past its one group where
