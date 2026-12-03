@@ -464,6 +464,84 @@ one task's `RefCell` (the round, the one-thread and the direct forms, unchanged)
 threads form an `OwnerHeld` under the session's lock, whose draws the lockset check reads, in
 place of a `HostMutex` of its own.
 
+#### 4.3.4 D6.5b: the round's deletion and the one-lock form of threads
+
+Read before D6.5b (file @ needle):
+
+- The round is kept exactly where `threads` has no face locks (`crates/wz-capi-coop/build.rs` @
+  `let round = threads && !face_locks;`): an image (no host lock, or no 64-bit atomics, as
+  `thumbv7em` has none) and a host built with `WZ_COOP_VALUE_LOCKS=off`. The Zephyr image of
+  `wz-capi-pico` with `multi-thread` is such a build, and takes faces past the dial role's in no
+  build (`deploy/zephyr-capi-pico/rust/Cargo.toml`: no `peer`, no `group`).
+- The direct read steps a link's pump with no lock of the session's (`engine/direct.rs` @
+  `/// Step the pump with nothing of the session held`), and a send of the dial role's face holds
+  the face's place before the session's lock (`engine/direct.rs` @ `fn hold_dial(`). Both are
+  sound only where the place and the read slot are locks of their own: under one lock the place is
+  a flag (`UnderCoreLock::PlaceLock`), whose take by a second thread fails a debug build
+  (`a_take_on_a_second_thread_while_held_fails_a_debug_build`).
+- A group's step in the threads form already has the one-lock shape: it holds the session's lock and
+  lets it go only while a record it read is handed out (`engine/direct.rs` @
+  `// A group's session is of one thread's types`, `DirectSink::let_go`, `DirectSink::hold_again`).
+- zenoh-pico's multi-threaded arm reads with its executor's lock held, and a call that needs the
+  executor waits for that lock (4.2.1).
+
+The forms after D6.5b, as `build.rs` states them:
+
+| form | builds | a link's values (`SessionLock`) | a send's place | the read's step of a link |
+|---|---|---|---|---|
+| one thread | no `threads` | `Confined<UnderCoreLock>`, one task's | with `listen` or `group` and no `face-send-places`, the session's lock for every face (`wz_one_send_place`); else each face's place (`wz_face_places`), or the dial role's alone | nothing of the session held: no other thread |
+| face locks | `threads` on a POSIX or Windows target with 8- and 64-bit atomics | `Confined<UnderFaceLocks>` | each face's place, the host's lock (`wz_face_places`); an operation's sends planned under the session's lock and written after it (`wz_plans`) | the read slot held, the session's lock not |
+| one lock (new, `wz_one_lock`) | `threads` anywhere else: an image, or a host with `WZ_COOP_VALUE_LOCKS=off` | `Confined<UnderCoreLock>` | the session's lock for every face, the dial role's included: an operation runs under that lock, and each send lends its face's link by a try of the face's place (the flag), which no other thread holds while this one holds the session | the session's lock held for the step and the life's look, let go of only while a record is handed out (`DirectSink`, as a group's step) and while the read waits for input |
+
+So the one-lock form is the one-thread form's sends and the threads form's read task, each step of a
+link made under the session's lock, as zenoh-pico's read task reads under its executor's lock. No
+plan, no face's lock and no round. Face locks on an image stay what 4.1.1 says: a `KernelLock` each,
+made in place, if they are measured to win on an SMP image.
+
+What goes:
+
+- the cfg `wz_round` and every item only it keeps: `crate::round` (`RoundGate`, the round's room),
+  `admission_gate`, `calls`' round half, the links as tasks of one set (`run_tasks`, `poll_links`,
+  `poll_face`, `give_face`, `carry_out`, `RoundIo`, `start_wire`, `open_wire`, `dial_endpoint`,
+  `begin_handshake`, `move_links`, `links_settle`, `accept_links`' round arm), the round's
+  dispatch (`FaceDispatch`, `Gated`, `LinkGates`, the handed queue and its tables in `arena.rs`),
+  the round's group arm (`poll_groups`, `batch_groups`, `join_group`, `first_group_step`, the
+  group's `RoundReceive` and `SessionPace`), the round's column (`RoundStaged`, `TiedShown`), the
+  round's arms of `decl_watch`, `registry` and `seat`, and the tests that read only the round
+  (`tests::round`, `tests::runtime_tables` and the round's cases in `arena`, `column`,
+  `congestion`, `direct_receive`, `group`, `admission_heap`, `decl_watch`, `query`).
+- What the direct form uses stays, the group's `GroupHold` and `AwaitedGroup` among it: those are
+  U1's S2, which is built once, over the direct form alone.
+- Each `not(wz_round)` that reads "the direct form" is dropped; each that reads "the face locks" (the
+  threads form's `LinkCount`, `UnderFaceLocks`, the build script's `wz_face_places` and `wz_plans`)
+  becomes `not(wz_one_lock)`.
+
+`WZ_COOP_VALUE_LOCKS=off` stays, with its meaning narrowed to the one-lock form on a host: it is the
+one host build of the form an image ships, and its suites run there under the lockset check (a2),
+which is what shows every value a link is lent is taken under the session's lock in that form. Q1
+had it deleted with the round; it is kept for that leg alone.
+
+The legs that change (the main session's files):
+
+| file @ row | today | after D6.5b |
+|---|---|---|
+| `scripts/lib/nondefault-tests-gate.sh` @ `"wz-capi-coop\|hook\|@env:WZ_COOP_VALUE_LOCKS=off,app-transport,group,listen,liveliness,local-subscriber,query,queryable\|tests::round::"` | the round's tests before a push | the one-lock form's tests (`tests::one_lock::`) |
+| the same file @ `"wz-capi-coop\|lane\|@env:WZ_COOP_VALUE_LOCKS=off,app-transport,group,listen,liveliness,local-subscriber,query,queryable\|"` | the whole suite in the round's form | the whole suite in the one-lock form; its comment loses the round |
+| the same file @ `"wz-capi-coop\|lane\|@env:WZ_COOP_VALUE_LOCKS=off,listen,tables-on-use\|tests::arena::"` | the tables on use in the round's form | the same tables in the one-lock form (the held publishes' table is the round's and goes) |
+| the same file, the comment above `tests::group::watched::each_members_departure_is_told_once` | names the round's copy of a test | loses the round |
+| `scripts/lib/verify_plan.py` @ `Unit("lane-arena-round"` | the arena's tests under Miri in the round's form | renamed `lane-arena-one-lock`, same filter and environment |
+| `scripts/lib/c1bnl_leg_weights.tsv` @ `wz-capi-coop:tests::round:::d4d9e385` | the round's tests' weight | goes; `tests::one_lock::` is measured anew |
+
+Accepted when (read before the code):
+
+| axis | holds when |
+|---|---|
+| no round | `rg 'wz_round' crates` finds nothing; `crates/wz-capi-coop/src/round.rs` and `admission_gate.rs` are gone |
+| forms | `cargo check` of `wz-capi-coop` in each form: the defaults; `threads`; `threads` with `WZ_COOP_VALUE_LOCKS=off`; `threads,listen,group` with `WZ_COOP_VALUE_LOCKS=off`; and `wz-capi-pico` with the Zephyr image's features, `multi-thread` on and off, on `thumbv7em-none-eabi` |
+| one lock | `each_form_lends_a_links_values_under_its_own_lock_kind` restated: the threads form with `WZ_COOP_VALUE_LOCKS=off` is `Confined<UnderCoreLock>`, its place the flag, its `LinkCount` one task's (red, at build, when the one-lock form names the face locks); `a_links_step_in_the_one_lock_form_waits_for_the_session`: with the session's lock held by the test, the read task takes no unit of the link's input that arrived (`Takes::pump_reads` unchanged), and takes it once the lock is let go of (red when the step is made without the session's lock); `a_callback_in_the_one_lock_form_finds_the_session_free`: a subscriber's callback, called on the read task, puts on its own session and the put is sent (red when the callback is called with the lock held: the put never returns) |
+| behaviour | every suite of `wz-capi-coop` in the defaults, `threads` and the one-lock form, with the legs above; in the one-lock form under the lockset check of a debug build with `std`, with no value found with no lock in common |
+| size | the Zephyr image of `wz-capi-pico` with `multi-thread` (release, `thumbv7em-none-eabi`): its text at or under its parent's (the round's tables and tasks go) |
+
 ### 4.4 Locks that stay
 
 | lock | why | zenoh-pico's |
@@ -521,7 +599,7 @@ Read by the coordinator on the finished replacement, against its parent:
 | api size | the system job's lock rows (section 3's list of owners) at or under 3,300; the job at or under 10,200 on a base with D7; on a base without D7, the rows `cs`, `runtime_cell` and `portable_atomic` together at or under 550 and the job at least 4,500 under its parent; the case's total at least 6,000 under its parent on a base with D7 |
 | client size | the job at or under its parent less 500; the case's total at or under its parent |
 | receive Ir | `scripts/pico-compare.sh subprofile 8` and `subprofile 4000`, over TCP and with `PICO_CMP_TRANSPORT=multicast`: each net figure a message at or under its parent's in the same run |
-| no old path | `nm -S -C` of both cases has no symbol matching `SessionTurns|InTurns|take_in_turn|ManyThreads|HostMutex|cs::host_(std|sys)|ReentrantRawLock|process_section|OneThreadLock|ReaderSeat`; the sources have no `host-lock-sys`, `host-lock`, `wz_value_locks` or `WZ_COOP_VALUE_LOCKS` (and no `wz_round` if Q1 is answered yes) |
+| no old path | `nm -S -C` of both cases has no symbol matching `SessionTurns|InTurns|take_in_turn|ManyThreads|HostMutex|cs::host_(std|sys)|ReentrantRawLock|process_section|OneThreadLock|ReaderSeat`; the sources have no `host-lock-sys`, `host-lock`, `wz_value_locks` or `wz_round`; `WZ_COOP_VALUE_LOCKS` names the one-lock form's host leg alone (4.3.4) |
 | behaviour | every test of the crates D6 touches, in every form; the tests of section 8, each red when the line it names is changed |
 
 ## 8. Steps
@@ -536,6 +614,7 @@ Each step is one commit or a short series, builds in every form (`threads` and n
 | D6.3 | the seat and the session's waits on the monitor (4.2, 4.2.1), after U1 lands its seat | the seat's `Mutex<bool>`, `Condvar` and bound (`most_ms`); the waits' own locks and conditions (`back`, `let_go`, `vacated`, the read task's stop) | `a_read_beside_the_seated_reader_answers_at_once`: the read task seated, a second read returns without reading and without waiting (red when the read waits on the monitor for the seat); `a_let_go_is_told_to_a_waiting_call` (red when the hold that lets go does not tell `changed`) |
 | D6.4 | the side tables under the monitor (4.2), with PO's placement | their locks | the tables' existing tests, unchanged |
 | D6.5 | values with one holder (4.3): `UnderSendPlace`, `UnderSeat`, `FacePlace` over `in_place::Mutex`, `Cell` cells | `ManyThreads`, `HostMutex`, `cs::host_*`, `host-lock`, `host-lock-sys`, `wz_value_locks`, `WZ_COOP_VALUE_LOCKS`, the `host-lock` units of `scripts/lib/verify_plan.py` | `each_form_lends_a_links_values_under_its_own_lock_kind` restated: every form's `SessionLock` is `Confined` (red, at build, by `ManyThreads`); `a_leg_is_written_while_the_reader_reads_the_same_link` under Miri, two threads, one link: no race (red when a transmit value is placed under the seat) |
+| D6.5b | the round's deletion and the one-lock form of threads (4.3.4) | `wz_round` and every item it keeps alone, `tests::round`, the round's legs (4.3.4's table) | 4.3.4's acceptance: `each_form_lends_a_links_values_under_its_own_lock_kind` restated over the one-lock form; `a_links_step_in_the_one_lock_form_waits_for_the_session`; `a_callback_in_the_one_lock_form_finds_the_session_free`; the one-lock form's suites under the lockset check |
 | D6.6 | one raw lock trait and one typed shell (4.1): `RawMutex`, `Flag`, `HostLock`, `in_place::Mutex<T, R>`; `wz-host-sync` on a target with no host; the coop `OneThread` form over `Flag` | `OneThreadLock` and its module; `RawLock`'s one-thread branches | `OneThreadLock`'s tests moved onto `in_place::Mutex<T, Flag>` in `wz-host-sync/src/raw.rs` (`a_take_while_held_fails_a_debug_build`: red when a take does not look at the flag first; `a_take_on_a_second_thread_while_held_fails_a_debug_build`: red when the take waits instead; `a_lock_over_the_flag_made_in_place_holds_its_value_until_the_guard_drops`); `the_hosts_lock_of_a_build_of_one_thread_is_the_flag` (red, at build, when `HostLock` is the word) |
 
 Order: D6.1, D6.2, D6.6, D6.5, then D6.3 and D6.4 as U1 and PO land. Each step is read by the
@@ -603,6 +682,9 @@ Unit("lane-arena", "wz-capi-coop", "args", ("--features", "threads"), lanes=MIRI
   (`seat::`) read the overlap of a stand-up and a wait.
 - D6.5 in three steps: values with one holder (D6.5a), the Zephyr kernel mutex as the third body of
   `RawMutex` and the image's `HostLock`, then the round's deletion (D6.5b). D6.4 waits for PO.
+- D6.5b before U1's S2: the round is a form decided to go, so its group arm goes with it and S2 is
+  built once, over the direct form; what the direct form uses (`GroupHold`, `AwaitedGroup`) stays
+  for S2. The legs 4.3.4 names are the main session's to change.
 
 ## 12. What this note does not claim
 
