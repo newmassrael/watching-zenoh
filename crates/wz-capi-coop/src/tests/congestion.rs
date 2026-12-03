@@ -65,6 +65,8 @@ impl Answers {
 }
 
 impl LinkWaits for Answers {
+    type Wake = wz_runtime_coop::session_drive::StackWake;
+
     fn wait(&self, _on: &[LinkWait], _timeout_ms: u32) {}
 
     fn wait_room(&self, on: WaitOn, timeout_us: u64) -> bool {

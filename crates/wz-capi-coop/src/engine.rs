@@ -168,7 +168,7 @@ use wz_runtime_coop::session_drive::HoldsLink;
 #[cfg(any(feature = "time-base", feature = "threads"))]
 use wz_runtime_coop::session_drive::LinkWait;
 #[cfg(any(feature = "time-base", feature = "threads"))]
-use wz_runtime_coop::session_drive::StackWake;
+use wz_runtime_coop::session_drive::SessionWake;
 use wz_runtime_coop::session_drive::{
     DynLink, DynSink, OpenedLink, SessionDatagramLink, SessionLinks, SessionRole, SharedPump,
 };
@@ -789,9 +789,9 @@ pub enum ClockMovesWord {}
 /// which the step reads the clock again; a clock that moves by itself and no wake leave the wait
 /// as it was.
 #[cfg(any(feature = "time-base", feature = "threads"))]
-fn wake_beside(most: u32, moves: bool, wake: Option<&StackWake>) -> (u32, Option<LinkWait>) {
+fn wake_beside(most: u32, moves: bool, wake: Option<WaitOn>) -> (u32, Option<LinkWait>) {
     match wake {
-        Some(wake) => (most, Some(LinkWait::input(wake.on))),
+        Some(wake) => (most, Some(LinkWait::input(wake))),
         None if moves => (most.min(1), None),
         None => (most, None),
     }
@@ -1860,6 +1860,13 @@ pub struct CoopEngine<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> 
     /// read that waits over those links owes first.
     #[cfg(all(not(wz_round), feature = "group"))]
     groups_rest_owed: AtomicBool,
+    /// The session's one wake (`EngineHalf::wake`), the one its reader's seat waits on, held here
+    /// off the session's lock: a thread that causes the session work off that lock (a group's send
+    /// that left the group due, `CoopEngine::group_sent`) rings it once it wrote the due, and so
+    /// does the stop of the read task. Declared before `core`, which owns the wake's handles, so
+    /// this clone of its waker is let go of first (`SessionWake::waker`).
+    #[cfg(feature = "threads")]
+    reader_wake: Option<core::task::Waker>,
     core: CoreLock<L, C>,
     /// The waits for room of the faces that are up, asked by a publish that may be dropped while
     /// another holds the session ([`Self::live_to_publish`]), how long it waits
@@ -1909,12 +1916,6 @@ pub struct CoopEngine<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> 
     /// ([`plan::PlanRoom`]), reserved at the open by the session's `PLAN_SLOTS`.
     #[cfg(wz_plans)]
     plans: plan::PlanRoom,
-    /// The session's one wake (`EngineHalf::wake`), the one its reader's seat waits on, held here
-    /// off the session's lock: a thread that causes the session work off that lock (a group's send
-    /// that left the group due, `CoopEngine::group_sent`) rings it once it wrote the due, and so
-    /// does the stop of the read task.
-    #[cfg(feature = "threads")]
-    reader_wake: Option<core::task::Waker>,
     /// How many handed legs of each priority are held at most: as many as the session's queue
     /// holds batches of that priority (`TxQueueConf::sizes`), which is as many as a face whose
     /// queue were its own would take before a droppable message found no room on it.
@@ -4988,9 +4989,11 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static> {
     /// (`Ledger::owe_leg_due`, in a build with `threads` and `query`), and so does the program's
     /// word that the clock moved on (`CoopConfig::clock_moves`). None on a stack that makes no
     /// wake, and in a build with neither where the clock moves by itself. Held for the session: a
-    /// wait names it by value.
+    /// wait names it by value. It owns the stack's handles, which its waker names by number with
+    /// no count, so it is declared after `ledger` and `config`, which hold clones of that waker,
+    /// and closes the handles after both let go of them (`SessionWake::waker`).
     #[cfg(any(feature = "time-base", feature = "threads"))]
-    wake: Option<StackWake>,
+    wake: Option<<L::Waits as LinkWaits>::Wake>,
     /// The session's tasks, and the runtime their cells and timers lie in, which the set holds.
     local: CoopLocalSet<C>,
     /// The session's table of groups, a row for each group the config states (`group`): what a
@@ -9797,7 +9800,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             self.engine
                 .wake
                 .as_ref()
-                .map(|wake| wz_runtime_coop::session_drive::LinkWait::input(wake.on))
+                .map(|wake| wz_runtime_coop::session_drive::LinkWait::input(wake.on()))
         }
         #[cfg(not(any(feature = "time-base", all(feature = "threads", feature = "query"))))]
         {
@@ -9856,7 +9859,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         #[cfg(all(not(feature = "time-base"), feature = "threads"))]
         let moves = false;
         #[cfg(any(feature = "time-base", feature = "threads"))]
-        let (most, beside) = wake_beside(most, moves, self.engine.wake.as_ref());
+        let (most, beside) =
+            wake_beside(most, moves, self.engine.wake.as_ref().map(SessionWake::on));
         #[cfg(not(any(feature = "time-base", feature = "threads")))]
         let beside = None;
         #[cfg(feature = "group")]
@@ -11028,12 +11032,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let wake = waits.wake();
         #[cfg(all(feature = "time-base", not(feature = "threads")))]
         let wake = config.clock_moves.as_ref().and_then(|_| waits.wake());
-        #[cfg(feature = "time-base")]
-        if let (Some(moves), Some(wake)) = (config.clock_moves.as_ref(), wake.as_ref()) {
-            moves.watch(wake.waker.clone());
-        }
         #[cfg(all(feature = "threads", feature = "query"))]
-        let ledger = Ledger::watching(wake.as_ref().map(|wake| wake.waker.clone()));
+        // SAFETY: the ledger is a field of the session's state declared before its wake
+        // (`EngineHalf::wake`), and a local declared after it until it is written there.
+        let ledger = Ledger::watching(wake.as_ref().map(|wake| unsafe { wake.waker() }));
         #[cfg(not(all(feature = "threads", feature = "query")))]
         let ledger = Ledger::new();
         // No watcher yet: the plane holds its watchers itself and each face's place its changes,
@@ -11680,8 +11682,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             .plan_slots()
             .most()
             .unwrap_or(usize::MAX);
+        // The program's word that its clock moved on wakes the session's wake through the time
+        // base's watch, armed once the session's state stands whole: no refusal of the open after
+        // it lets the wake go while the time base holds a clone of its waker.
+        #[cfg(feature = "time-base")]
+        if let (Some(moves), Some(wake)) = (
+            core.engine.config.clock_moves.as_ref(),
+            core.engine.wake.as_ref(),
+        ) {
+            // SAFETY: the word lies in the config, a field of the state declared before its wake,
+            // and the watch it keeps returns from its drop once the time base holds no clone of
+            // the waker (`wz_node_time::time_base::MoveWatch`).
+            moves.watch(unsafe { wake.waker() });
+        }
+        // SAFETY: `CoopEngine::reader_wake` is declared before the engine's state, which holds
+        // the wake, so it is let go of first.
         #[cfg(feature = "threads")]
-        let reader_wake = core.engine.wake.as_ref().map(|wake| wake.waker.clone());
+        let reader_wake = core
+            .engine
+            .wake
+            .as_ref()
+            .map(|wake| unsafe { wake.waker() });
         #[cfg(wz_round)]
         let reader_own = room;
         #[cfg(not(wz_round))]
@@ -19285,11 +19306,14 @@ mod clock_moves_tests {
     /// wake.
     #[test]
     fn a_wait_for_the_next_dial_ends_at_the_word_that_the_clock_moved() {
+        // Made before the word, so the word's clone of its waker goes first.
+        let wake = PosixWaits.wake().expect("the host makes a wake");
         let word = Arc::new(Word::default());
         let moves: ClockMovesWord = word.clone();
-        let wake = PosixWaits.wake().expect("the host makes a wake");
-        moves.watch(wake.waker.clone());
-        let (most, beside) = wake_beside(5_000, true, Some(&wake));
+        // SAFETY: `moves` and `word` are declared after `wake`, so they let go of the clone
+        // first, and the thread that tells the word is joined before the test ends.
+        moves.watch(unsafe { wake.waker() });
+        let (most, beside) = wake_beside(5_000, true, Some(wake.on()));
         let mut wait = IdleWait::on(beside.into_iter().collect(), most);
         let telling = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(100));
@@ -19313,13 +19337,13 @@ mod clock_moves_tests {
     fn the_sessions_wake_joins_a_wait_or_a_moved_clock_bounds_it_at_a_look() {
         let wake = PosixWaits.wake().expect("the host makes a wake");
         assert_eq!(
-            wake_beside(9, true, Some(&wake)),
-            (9, Some(LinkWait::input(wake.on)))
+            wake_beside(9, true, Some(wake.on())),
+            (9, Some(LinkWait::input(wake.on())))
         );
         assert_eq!(wake_beside(9, true, None), (1, None), "no wake");
         assert_eq!(
-            wake_beside(7, false, Some(&wake)),
-            (7, Some(LinkWait::input(wake.on))),
+            wake_beside(7, false, Some(wake.on())),
+            (7, Some(LinkWait::input(wake.on()))),
             "a clock that moves by itself, the wake a get's"
         );
         assert_eq!(

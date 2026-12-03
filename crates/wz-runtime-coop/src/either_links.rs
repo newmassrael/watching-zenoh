@@ -18,7 +18,7 @@ use crate::group_transport::EitherGroup;
 use crate::link_cells::{CellRef, CountKind};
 use crate::session_drive::{
     Dialled, DynLink, DynSink, LinkListener, LinkOpenError, LinkWait, LinkWaits, Locator,
-    OpenedLink, PendingDial, SessionDatagramLink, SessionLinks, SharedPump, StackWake, WaitOn,
+    OpenedLink, PendingDial, SessionDatagramLink, SessionLinks, SessionWake, SharedPump, WaitOn,
 };
 
 /// One of two network stacks, the one a session opens over: every link it opens is that stack's.
@@ -237,8 +237,36 @@ impl<V: LinkWaits, W: LinkWaits> LinkWaits for EitherWaits<V, W> {
         on_side!(EitherWaits, self, waits => waits.wait_room(on, timeout_us))
     }
 
-    fn wake(&self) -> Option<StackWake> {
-        on_side!(EitherWaits, self, waits => waits.wake())
+    type Wake = EitherWake<V::Wake, W::Wake>;
+
+    fn wake(&self) -> Option<Self::Wake> {
+        match self {
+            EitherWaits::Left(waits) => waits.wake().map(EitherWake::Left),
+            EitherWaits::Right(waits) => waits.wake().map(EitherWake::Right),
+        }
+    }
+}
+
+/// The wake of [`EitherWaits`]: the chosen stack's.
+pub enum EitherWake<V, W> {
+    /// The first stack's wake.
+    Left(V),
+    /// The second stack's wake.
+    Right(W),
+}
+
+impl<V: SessionWake, W: SessionWake> SessionWake for EitherWake<V, W> {
+    fn on(&self) -> WaitOn {
+        on_side!(EitherWake, self, wake => wake.on())
+    }
+
+    fn wake(&self) {
+        on_side!(EitherWake, self, wake => wake.wake())
+    }
+
+    unsafe fn waker(&self) -> core::task::Waker {
+        // SAFETY: the caller's contract, which is the chosen stack's wake's.
+        on_side!(EitherWake, self, wake => unsafe { wake.waker() })
     }
 }
 
@@ -437,6 +465,8 @@ mod tests {
     #[derive(Default)]
     struct Registers(core::sync::atomic::AtomicUsize);
     impl LinkWaits for Registers {
+        type Wake = crate::session_drive::StackWake;
+
         fn wait(&self, _on: &[LinkWait], _timeout_ms: u32) {}
         fn wait_room(&self, _on: WaitOn, _timeout_us: u64) -> bool {
             true
@@ -473,6 +503,8 @@ mod tests {
     #[derive(Clone, Copy)]
     struct Room<const ROOM: bool>;
     impl<const ROOM: bool> LinkWaits for Room<ROOM> {
+        type Wake = crate::session_drive::StackWake;
+
         fn wait(&self, _on: &[LinkWait], _timeout_ms: u32) {}
         fn wait_room(&self, _on: WaitOn, _timeout_us: u64) -> bool {
             ROOM

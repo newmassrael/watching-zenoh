@@ -755,6 +755,8 @@ impl AppWaits {
 }
 
 impl LinkWaits for AppWaits {
+    type Wake = StackWake;
+
     fn wait(&self, on: &[LinkWait], timeout_ms: u32) {
         // A wait is made by a step: what a thread that may not call the program left due is made
         // first, on the drive thread.

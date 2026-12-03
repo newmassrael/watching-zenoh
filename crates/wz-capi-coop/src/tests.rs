@@ -22,7 +22,7 @@ use wz_runtime_coop::owned_session::{owned_actions, spawn_owned_session};
 #[cfg(feature = "listen")]
 use wz_runtime_coop::session_drive::Locator;
 #[cfg(feature = "threads")]
-use wz_runtime_coop::session_drive::{LinkWait, LinkWaits, StackWake, WaitOn};
+use wz_runtime_coop::session_drive::{LinkWait, LinkWaits, WaitOn};
 use wz_runtime_coop::session_drive::{
     OpenedLink, SessionDatagramLink, SessionDriveConfig, SessionLinks, SessionRole, SharedPump,
 };
@@ -3280,6 +3280,8 @@ const WATCHED_ROOM: usize = 8;
 
 #[cfg(feature = "threads")]
 impl LinkWaits for WatchedWaits {
+    type Wake = <PosixWaits as LinkWaits>::Wake;
+
     // The host's plain wait tells nothing of what it found, so the same entries are waited on
     // through the form that does, which makes the same poll.
     fn wait(&self, on: &[LinkWait], timeout_ms: u32) {
@@ -3307,7 +3309,7 @@ impl LinkWaits for WatchedWaits {
         PosixWaits.wait_room(on, timeout_us)
     }
 
-    fn wake(&self) -> Option<StackWake> {
+    fn wake(&self) -> Option<Self::Wake> {
         PosixWaits.wake()
     }
 
