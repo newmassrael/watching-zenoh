@@ -115,6 +115,7 @@ default = [
     "ext-body-rules",
     "scouting-ext-read-past",
     "outbound-key-canon",
+    "unheld-token-retraction",
     "key-matching-listener",
     "shared-application-half",
 ]
@@ -266,6 +267,17 @@ scouting-ext-read-past = []
 # (`SessionInitParams::key_gate`), and a C ABI's doors read the session's statement, so their
 # up-front refusal and the session's per face are one judgement.
 outbound-key-canon = []
+
+# `unheld-token-retraction`: a peer's retraction of a token the session does not hold is told to
+# the liveliness subscribers as a `Delete` under the key its extension carries, as zenoh's session
+# tells it (`zenoh/src/api/session.rs` @ `} else if m.ext_wire_expr.wire_expr != WireExpr::empty() {`);
+# a retraction that names no key tells nothing either way. Without it such a retraction tells
+# nothing, as zenoh-pico's session drops a retraction of an id it does not hold
+# (`vendor/zenoh-pico/src/session/liveliness.c` @
+# `z_result_t _z_liveliness_process_remote_token_undeclare(_z_session_t *zn, uint32_t id,`). On by
+# default; the pico ABI's capability of the same name (deploy/wz-config.toml) turns it on there.
+# Gate-only.
+unheld-token-retraction = []
 
 # `key-matching-listener`: a matching listener declared on a key rather than on an entity's write
 # filter (`SessionTables::declare_matching_listener_on`), which judges through a write filter of

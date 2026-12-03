@@ -185,6 +185,7 @@ default = [
     "scouting-ext-read-past",
     "outbound-key-canon",
     "declaration-refusal-excludes",
+    "unheld-token-retraction",
     "multicast-locator-keys",
     "query-replies-with-final",
     "multicast-send-hold",
@@ -822,6 +823,10 @@ outbound-key-canon = [
 # join whose transfer repairs what it missed (`engine::replay::exclude_refusing`). Without it a
 # refusal is the refusing destination's miss alone, as zenoh-pico's peer reads no peer's refusal.
 declaration-refusal-excludes = []
+# `unheld-token-retraction`: a peer's retraction of a token the session does not hold is told under
+# the key its extension carries, as zenoh's session tells it, the session core's feature of the same
+# name. Without it such a retraction tells nothing, as zenoh-pico's session drops it.
+unheld-token-retraction = ["wz-session-core/unheld-token-retraction"]
 # `multicast-locator-keys`: a host group's `#ttl=`, `#bind=` and `#dscp=`, read by the session
 # core's feature of the same name and given to the group's sockets (`host_group`). Without it the
 # three are refused when the group's endpoint is read, and no send socket is marked.
