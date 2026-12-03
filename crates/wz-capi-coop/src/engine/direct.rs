@@ -5741,6 +5741,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// (`Self::read_owed`): what the group's tests ask, so built where they are (`tests::group`).
     #[cfg(all(
         test,
+        feature = "std",
         not(wz_round),
         feature = "group",
         feature = "app-transport",
@@ -5755,6 +5756,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// move, so built where they are (`tests::group`).
     #[cfg(all(
         test,
+        feature = "std",
         not(wz_round),
         feature = "group",
         feature = "app-transport",
@@ -8536,6 +8538,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// listener test (`tests::listen`), so built where it is.
     #[cfg(all(
         test,
+        feature = "std",
         not(wz_round),
         wz_face_places,
         feature = "listen",
