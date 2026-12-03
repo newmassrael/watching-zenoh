@@ -1341,8 +1341,8 @@ impl OpenRefused {
 /// stated (`states_key_set`) on a session whose `key-set` resolves open is
 /// `Z_ERR_CONFIG_INVALID_VALUE`, as it would ask nothing; `closed` in a build without the closed
 /// key set (`key-set-closed`) is `ZEXT_ERR_UNSUPPORTED`, as nothing would ask it; and the tokio
-/// engine, whose tables hold the build's gate, refuses a stated set and a `key-set` other than
-/// the build's the same way.
+/// engine, whose tables hold the gate a session opens under ([`opening_policy`]), refuses a stated
+/// set and a `key-set` other than that one the same way.
 fn key_set_refused(states_key_set: bool, policy: &SessionPolicy) -> Option<ZResult> {
     use wz_session_core::policy::KeySet;
     let closed = policy.key_set() == KeySet::Closed;
@@ -1353,7 +1353,7 @@ fn key_set_refused(states_key_set: bool, policy: &SessionPolicy) -> Option<ZResu
         return Some(crate::result::ZEXT_ERR_UNSUPPORTED);
     }
     #[cfg(feature = "engine-tokio")]
-    if states_key_set || policy.key_set() != SessionPolicy::defaults().key_set() {
+    if states_key_set || policy.key_set() != opening_policy().key_set() {
         return Some(crate::result::ZEXT_ERR_UNSUPPORTED);
     }
     None

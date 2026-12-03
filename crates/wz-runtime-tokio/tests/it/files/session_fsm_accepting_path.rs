@@ -47,6 +47,7 @@ use wz_runtime_tokio::session_glue::{
 use wz_runtime_tokio::session_glue::DriverLoopOutcome;
 use wz_runtime_tokio::{LinkEvent, Reliability, RxFrame};
 use wz_runtime_tokio_test_support::{fixture_session_init_params, NoopOutboundDriver, QueueDriver};
+use wz_session_core::policy_binding::PolicyValue;
 // R311it — craft_initsyn/opensyn_wire + FIXTURE_PEER_ZID come from the
 // shared no_std SSOT (was copy-pasted here and in the sibling session_fsm_*
 // test files + re-rolled in wz-mcu-session-acceptor).
@@ -91,16 +92,34 @@ fn fresh_setup_recording_with(
     (actions, engine, recording)
 }
 
+/// Whether the build's domain holds `handshake-stray-message = ignore`, which the tests that keep
+/// a refused accept pending run under. Where it does not, a selection of it is held to its refusal
+/// here, so a test that stops on `false` has checked what the build does with the value.
+fn ignore_is_selectable() -> bool {
+    let held =
+        <HandshakeStrayMessage as PolicyValue>::DOMAIN.contains(HandshakeStrayMessage::Ignore);
+    if !held {
+        assert!(
+            fixture_session_init_params()
+                .policy
+                .select_handshake_stray_message(HandshakeStrayMessage::Ignore)
+                .is_err(),
+            "a value the build's domain leaves out is refused"
+        );
+    }
+    held
+}
+
 /// Fixture params under `handshake-stray-message = ignore`, where an OpenSyn whose cookie is
 /// refused is dropped and the accept stays pending, so a test can refuse one cookie and then show
-/// the same handshake admits its own; `None` when the build's domain leaves `ignore` out.
-fn params_keeping_a_refused_accept_pending() -> Option<SessionInitParams> {
+/// the same handshake admits its own. Asked only where [`ignore_is_selectable`].
+fn params_keeping_a_refused_accept_pending() -> SessionInitParams {
     let mut params = fixture_session_init_params();
     params
         .policy
         .select_handshake_stray_message(HandshakeStrayMessage::Ignore)
-        .ok()?;
-    Some(params)
+        .expect("the build's domain holds `ignore` (`ignore_is_selectable`)");
+    params
 }
 
 // R311fr — Established.onentry starts the keepalive worker only under
@@ -517,9 +536,10 @@ async fn a_cookie_from_an_earlier_handshake_is_refused_by_the_next() {
     }
 
     // Under `ignore`, so the refusal below leaves this handshake pending for its own cookie.
-    let Some(params) = params_keeping_a_refused_accept_pending() else {
+    if !ignore_is_selectable() {
         return;
-    };
+    }
+    let params = params_keeping_a_refused_accept_pending();
     // Handshake 1 — the observer captures this cookie off the wire.
     let (_first_actions, _first_engine, captured) = acceptor_at_sent_init_ack(params.clone()).await;
 
@@ -609,9 +629,10 @@ async fn one_bundle_mints_a_different_cookie_for_each_handshake() {
     }
 
     // Under `ignore`, so the first cookie's refusal leaves the second handshake pending for its own.
-    let Some(params) = params_keeping_a_refused_accept_pending() else {
+    if !ignore_is_selectable() {
         return;
-    };
+    }
+    let params = params_keeping_a_refused_accept_pending();
     let (actions, mut engine, recording) = fresh_setup_recording_with(params);
     let (first_frames, first) = handshake_to_sent_init_ack(&actions, &mut engine, &recording).await;
     assert!(first_frames > 0, "the first handshake must reach the wire");

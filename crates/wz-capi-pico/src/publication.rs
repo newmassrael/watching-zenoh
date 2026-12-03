@@ -134,7 +134,7 @@ pub struct zext_publication_options_t {
     pub attachment: *mut z_moved_bytes_t,
     /// The one node the write goes to, BORROWED for the call; null for every node.
     pub destination: *const z_id_t,
-    /// Where what became of the write is written before the door returns; null for nowhere.
+    /// Where what became of the write is written before the door returns; null for no report.
     pub report: *mut zext_send_report_t,
 }
 
@@ -369,38 +369,48 @@ impl WriteStatements {
             return Self::none();
         }
         // SAFETY: the caller's.
-        let options = match unsafe { crate::sized_in::read_in(at) } {
-            Ok(options) => Ok(options),
+        match unsafe { crate::sized_in::read_in(at) } {
+            // SAFETY: the caller's, for the members the struct holds.
+            Ok(options) => unsafe { Self::members(&options, true) },
             // Longer than this build's struct, with a byte set past it: this build's bytes are
             // readable, and what they move in is spent as a read struct's is.
-            // SAFETY: the struct is longer than this build's, so this build's bytes are readable.
-            Err(ZEXT_ERR_UNSUPPORTED) => Err(unsafe { at.read_unaligned() }),
-            Err(code) => {
-                return Self {
-                    stated: Err(code),
-                    ..Self::none()
-                }
-            }
-        };
-        let read = match &options {
-            Ok(options) | Err(options) => options,
-        };
+            // SAFETY: the struct is longer than this build's, so this build's bytes are readable;
+            // the members they hold are the caller's.
+            Err(ZEXT_ERR_UNSUPPORTED) => unsafe { Self::members(&at.read_unaligned(), false) },
+            Err(code) => Self {
+                stated: Err(code),
+                ..Self::none()
+            },
+        }
+    }
+
+    /// The members of `options`, a struct the program sized and [`Self::read`] read: its
+    /// attachment, spent, and its report whatever else it holds; what it states where `whole`,
+    /// the struct being this build's or one whose bytes past this build's are zero, and
+    /// `ZEXT_ERR_UNSUPPORTED` where it is longer with a byte set past them, a statement this build
+    /// cannot read. A report shorter than its base refuses the write with the code it answers.
+    ///
+    /// # Safety
+    /// `options`' attachment is null or a valid moved payload, its destination null or a readable
+    /// id, and its report null or a struct of `struct_size` writable bytes.
+    #[cfg(feature = "publication-options")]
+    unsafe fn members(options: &zext_publication_options_t, whole: bool) -> Self {
         // SAFETY: the caller's: a moved payload or null.
-        let attachment = unsafe { crate::pubsub::read_moved_bytes(read.attachment) };
-        let report = if read.report.is_null() {
+        let attachment = unsafe { crate::pubsub::read_moved_bytes(options.attachment) };
+        let report = if options.report.is_null() {
             Ok(None)
         } else {
             // SAFETY: the caller's: a report of `struct_size` writable bytes.
-            unsafe { Out::of(read.report) }.map(Some)
+            unsafe { Out::of(options.report) }.map(Some)
         };
         let (report, refused) = match report {
             Ok(report) => (report, None),
             Err(code) => (None, Some(code)),
         };
-        let stated = match (options, refused) {
-            (Err(_), _) => Err(ZEXT_ERR_UNSUPPORTED),
-            (Ok(_), Some(code)) => Err(code),
-            (Ok(options), None) => StatedQos::of(
+        let stated = match (whole, refused) {
+            (false, _) => Err(ZEXT_ERR_UNSUPPORTED),
+            (true, Some(code)) => Err(code),
+            (true, None) => StatedQos::of(
                 QosBytes {
                     stated: options.qos_stated,
                     congestion_control: options.congestion_control,
