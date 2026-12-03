@@ -780,7 +780,7 @@ pub(crate) struct KeptHello {
 }
 
 /// The locator text a kept hello holds: `SCOUT_HELLO_LOCATORS` locators of the build's
-/// `MAX_LOCATOR_LEN` bytes each, as much as a window's row holds.
+/// `MAX_LOCATOR_LEN` bytes each, as many as a delivery lends.
 #[cfg(wz_process_pools)]
 type KeptHelloText = [u8; caps::SCOUT_HELLO_LOCATORS * caps::MAX_LOCATOR_LEN];
 
