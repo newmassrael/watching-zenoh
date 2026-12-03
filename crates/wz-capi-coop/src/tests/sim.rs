@@ -1846,8 +1846,24 @@ impl Sim {
     /// The session `config` opens on the simulated network, on the simulation's clock, its
     /// entropy the seed's. The open's waits turn the world, so a stand-in answers its handshake.
     pub(super) fn open(&self, config: CoopConfig) -> EngineHold<SimEngine> {
-        let engine = CoopEngine::open(self.links(), self.clock(), self.entropy(), config)
-            .expect("the session opens");
+        let policy = crate::engine::resolve_policy(&config);
+        self.open_under(config, policy)
+    }
+
+    /// [`Self::open`] under `policy`, the snapshot of the session's policies a test selected.
+    pub(super) fn open_under(
+        &self,
+        config: CoopConfig,
+        policy: wz_session_core::policy::SessionPolicy,
+    ) -> EngineHold<SimEngine> {
+        let engine = CoopEngine::open_with_policy(
+            self.links(),
+            self.clock(),
+            self.entropy(),
+            config,
+            policy,
+        )
+        .expect("the session opens");
         opened_on(&engine, SESSION_HOST);
         engine
     }

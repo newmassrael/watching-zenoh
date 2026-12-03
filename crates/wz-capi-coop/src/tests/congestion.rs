@@ -1364,12 +1364,14 @@ mod stalled_link {
     }
 
     /// A client publisher of `seed`'s world whose queue is `tx_queue`, as
-    /// [`stalling_publisher`], under the build's policies with `write-filter-scope` at `scope`.
+    /// [`stalling_publisher`], under the build's policies with `write-filter-scope` at `scope`
+    /// and `local-subscriber` on when `own_subscribers`.
     fn stalling_publisher_scoped(
         sim: &Sim,
         zid: u8,
         tx_queue: TxQueueConf,
         scope: WriteFilterScope,
+        own_subscribers: bool,
     ) -> EngineHold<IpEngine> {
         let config = CoopConfig {
             zid: config_zid(zid),
@@ -1381,6 +1383,9 @@ mod stalled_link {
         policy
             .select_write_filter_scope(scope)
             .expect("the test build keeps every value of write-filter-scope in its domain");
+        policy
+            .select_local_subscriber(own_subscribers.into())
+            .expect("a build without local-subscriber is asked for it off");
         sim.open_ip_keyed(SESSION_HOST, config, policy, crate::OpenKeyIds::none())
             .expect("the session opens")
     }
@@ -1476,6 +1481,9 @@ mod stalled_link {
         count_local: bool,
         /// Where its put with no options of its own goes.
         destination: Locality,
+        /// Whether the session's own put reaches its own subscribers (its `local-subscriber`
+        /// policy).
+        own_subscribers: bool,
     }
 
     /// What a put of [`put_behind_a_blocking_one`] came to.
@@ -1511,7 +1519,8 @@ mod stalled_link {
         // A stand-in with no catch-all of its own: a build whose stand-in answers an Interest with
         // what it declared would open every filter with it, and each test opens what it means to.
         let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
-        let publisher = stalling_publisher_scoped(&sim, 0xb9, picos(), scope);
+        let publisher =
+            stalling_publisher_scoped(&sim, 0xb9, picos(), scope, dropping.own_subscribers);
         let (_blocking_key, blocking) = declared_publisher(
             &sim,
             &publisher,
@@ -1572,6 +1581,7 @@ mod stalled_link {
                 key: "demo/dropped",
                 count_local: false,
                 destination: Locality::Remote,
+                own_subscribers: false,
             },
             |_, _, _, _| {},
             |publisher, filter, payload| {
@@ -1654,6 +1664,7 @@ mod stalled_link {
                 key,
                 count_local: false,
                 destination: Locality::Remote,
+                own_subscribers: false,
             },
             prepare,
             |publisher, filter, payload| {
@@ -1784,6 +1795,7 @@ mod stalled_link {
                     key: "own/dropped",
                     count_local: true,
                     destination: Locality::Any,
+                    own_subscribers: true,
                 },
                 move |_, publisher, _, filter| {
                     publisher

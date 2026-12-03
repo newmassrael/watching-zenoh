@@ -121,7 +121,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         payload: &[u8],
         opts: &PublishOptions,
     ) -> Result<usize, FanoutError> {
-        if !opts.allowed_destination.allows_local() {
+        if !self.local_subscribers || !opts.allowed_destination.allows_local() {
             return Ok(0);
         }
         let Some(held) = self.live() else {

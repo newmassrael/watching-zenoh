@@ -1450,6 +1450,33 @@ fn open_with(config: CoopConfig) -> EngineHold<Engine> {
     .expect("the session opens")
 }
 
+/// The policy a session opened on `config` runs under, with its own put reaching its own
+/// subscribers (`local-subscriber` on, which upstream leaves off): what a test of that delivery
+/// opens under.
+#[cfg(feature = "local-subscriber")]
+fn delivering_locally(config: &CoopConfig) -> wz_session_core::policy::SessionPolicy {
+    let mut policy = crate::engine::resolve_policy(config);
+    policy
+        .select_local_subscriber(wz_session_core::policy::LocalSubscriber::On)
+        .expect("a build carrying local-subscriber admits it on");
+    policy
+}
+
+/// [`open`] under [`delivering_locally`]: a session whose own put reaches its own subscribers.
+#[cfg(feature = "local-subscriber")]
+fn open_delivering(router: &Router) -> EngineHold<Engine> {
+    let config = config(router);
+    let policy = delivering_locally(&config);
+    Engine::open_with_policy(
+        host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
+        PosixClock,
+        PosixEntropy,
+        config,
+        policy,
+    )
+    .expect("the session opens")
+}
+
 /// A session open on the host's links to `router` under `limits`: what the modules still on the
 /// host open a session of lowered limits with (`tests::entity_tables` opens the world's).
 fn open_under(
@@ -1645,8 +1672,8 @@ fn a_stepped_client_session_declares_receives_and_publishes() {
             "demo/b",
             &WireKey::literal(),
             b"world",
-            // For peers only: with `local-subscriber` the session's own subscriber (the one above,
-            // which expects what the router pushed) would be handed it too.
+            // For peers only: with the `local-subscriber` policy on the session's own subscriber
+            // (the one above, which expects what the router pushed) would be handed it too.
             &PublishOptions::put().with_locality(Locality::Remote),
         )
         .expect("a put the link carries");

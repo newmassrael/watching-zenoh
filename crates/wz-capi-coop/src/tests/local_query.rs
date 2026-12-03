@@ -805,7 +805,7 @@ fn an_undeclare_inside_a_queryable_callback_of_the_session_returns_at_once() {
     }
 
     let router = Router::start(CatchAll::None);
-    let engine = open(&router);
+    let engine = super::open_delivering(&router);
     settle(&router, &engine, Command::Silence);
     let dropped = Arc::new(AtomicBool::new(false));
     let (entered, inside) = channel::<()>();

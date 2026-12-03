@@ -247,12 +247,13 @@ queryable = [
     "wz-session-mcu/codec-response",
     "wz-session-mcu/codec-response-final",
 ]
-# Delivery to the session's own subscribers (zenoh-pico's `Z_FEATURE_LOCAL_SUBSCRIBER`): a put
-# reaches the subscribers of the session that made it, after it has gone out on the link, and a
-# write filter or a matching listener that counts the session's own entities counts them. Off,
-# which is pico's default build, the session delivers nothing locally. It needs nothing of
-# session-core that the engine does not already have.
-local-subscriber = []
+# Delivery to the session's own subscribers (zenoh-pico's `Z_FEATURE_LOCAL_SUBSCRIBER`), carried
+# into the build: a session whose `local-subscriber` policy is on has a put reach the subscribers
+# of the session that made it, after it has gone out on the link, and a write filter or a matching
+# listener that counts the session's own entities count them. With the policy off, as pico's
+# default build, or without the feature, the session delivers nothing locally. The feature puts
+# `on` in the policy's domain (`wz-session-core`'s `carries-local-subscriber`).
+local-subscriber = ["wz-session-core/carries-local-subscriber"]
 # A matching listener declared on a key rather than on an entity's write filter
 # (`SessionEngine::declare_matching_listener`): it judges through a write filter of its own, so
 # the session's filter table and its Interests take one row more for each matching listener. The

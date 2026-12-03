@@ -1089,7 +1089,9 @@ fn a_read_from_a_callback_of_the_sessions_own_put_reads_nothing() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let _router = sim.stand_in(CatchAll::None);
-        let engine = sim.open(sim.config());
+        let config = sim.config();
+        let policy = super::delivering_locally(&config);
+        let engine = sim.open_under(config, policy);
         let reads: Arc<Mutex<Vec<(bool, usize)>>> = Arc::default();
         let session = EngineHold::downgrade(&engine);
         engine
@@ -1139,7 +1141,9 @@ fn a_put_of_the_sessions_own_hands_every_row_its_hold_found() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let _router = sim.stand_in(CatchAll::None);
-        let engine = sim.open(sim.config());
+        let config = sim.config();
+        let policy = super::delivering_locally(&config);
+        let engine = sim.open_under(config, policy);
         let seen: Arc<Mutex<Vec<(u8, bool)>>> = Arc::default();
         let later: Arc<Mutex<Option<wz_capi_port::EntityRow>>> = Arc::default();
         let session = EngineHold::downgrade(&engine);

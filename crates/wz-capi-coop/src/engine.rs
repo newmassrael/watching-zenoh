@@ -2051,6 +2051,11 @@ pub struct CoopEngine<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> 
     rooms: PlacedRef<LinkRooms<L::Waits>>,
     wait_before_drop_us: u64,
     held_drop: HeldDrop,
+    /// Whether the session's own put reaches its own subscribers, as the `local-subscriber` policy
+    /// it opened under says: read with no take of its lock, so a put of a session whose policy is
+    /// off, as upstream's, takes the lock no more often than in a build without the delivery.
+    #[cfg(feature = "local-subscriber")]
+    local_subscribers: bool,
     /// How the session reads which reply keys a query accepts ([`CoopConfig::reply_keys`]).
     #[cfg(any(feature = "query", feature = "queryable"))]
     reply_keys: ReplyKeyDialect,
@@ -4737,14 +4742,6 @@ fn retraction_of(
     replay::entity_kind(table).map(|kind| Retract::Entity { kind, id, names })
 }
 
-/// Whether an entity of `table` is one a matching listener may count as the session's own: a
-/// subscriber with `local-subscriber`, a queryable with `local-queryable`. Its declaration and
-/// its undeclaration read the listeners again and deliver what they owe.
-fn counted_locally(table: DeclaredTable) -> bool {
-    (cfg!(feature = "local-subscriber") && table == DeclaredTable::Subscribers)
-        || (cfg!(feature = "local-queryable") && table == DeclaredTable::Queryables)
-}
-
 /// What the program hands a declaration of an entity besides its key: its kind, its key as the
 /// wire names it, and what the kind's row keeps ([`CoopEngine::declare_row`]). An
 /// entity's row keeps what its key keeps alive; a write filter's key stays the program's.
@@ -6781,10 +6778,11 @@ fn filter_rank(tables: &CoopTables, handle: WriteFilterHandle) -> Option<usize> 
 const CALLED_TABLES: &[DeclaredTable] = &[DeclaredTable::Subscribers];
 
 /// Whether the session's own entities of `plane`'s kind count for a write filter or a matching
-/// listener: only for one that asked them to, and in a build that delivers to them locally.
-fn counts_own(plane: FilterPlane, count_local: bool) -> bool {
+/// listener: only for one that asked them to, and where the session delivers to them locally,
+/// its subscribers in a build carrying them while `policy` turns `local-subscriber` on.
+fn counts_own(plane: FilterPlane, count_local: bool, policy: &SessionPolicy) -> bool {
     let delivers_locally = match plane {
-        FilterPlane::Subscribers => cfg!(feature = "local-subscriber"),
+        FilterPlane::Subscribers => cfg!(feature = "local-subscriber") && policy.local_subscriber(),
         FilterPlane::Queryables { .. } => cfg!(feature = "local-queryable"),
     };
     delivers_locally && count_local
@@ -12504,6 +12502,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let rooms = unsafe { core.rooms.share() };
         let wait_before_drop_us = core.config.tx_queue.wait_before_drop_us;
         let held_drop = core.config.tx_queue.held_drop;
+        #[cfg(feature = "local-subscriber")]
+        let local_subscribers = core.policy.local_subscriber();
         #[cfg(any(feature = "query", feature = "queryable"))]
         let reply_keys = core.config.reply_keys;
         let longest_key = resolve_limits(&core.config).max_keyexpr_bytes();
@@ -12571,6 +12571,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             addr_of_mut!((*at).rooms).write(rooms);
             addr_of_mut!((*at).wait_before_drop_us).write(wait_before_drop_us);
             addr_of_mut!((*at).held_drop).write(held_drop);
+            #[cfg(feature = "local-subscriber")]
+            addr_of_mut!((*at).local_subscribers).write(local_subscribers);
             #[cfg(any(feature = "query", feature = "queryable"))]
             addr_of_mut!((*at).reply_keys).write(reply_keys);
             addr_of_mut!((*at).sending_on).write(AtomicU64::new(Holder::Step.mark()));
@@ -12679,6 +12681,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 rooms: _,
                 wait_before_drop_us: _,
                 held_drop: _,
+                #[cfg(feature = "local-subscriber")]
+                    local_subscribers: _,
                 #[cfg(any(feature = "query", feature = "queryable"))]
                     reply_keys: _,
                 sending_on: _,
@@ -13573,6 +13577,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     fn settle_owed_since(&self, settled: u32) -> Option<u32> {
         let owed = self.settle_owed.load(Ordering::Acquire);
         (owed != settled).then_some(owed)
+    }
+
+    /// Whether the session's own put reaches its own subscribers: in a build carrying them, as the
+    /// session's `local-subscriber` policy says.
+    #[inline]
+    fn delivers_to_own_subscribers(&self) -> bool {
+        #[cfg(feature = "local-subscriber")]
+        {
+            self.local_subscribers
+        }
+        #[cfg(not(feature = "local-subscriber"))]
+        {
+            false
+        }
+    }
+
+    /// Whether an entity of `table` is one a matching listener may count as the session's own: a
+    /// subscriber while the session delivers to its own ([`Self::delivers_to_own_subscribers`]),
+    /// a queryable with `local-queryable`. Its declaration and its undeclaration read the
+    /// listeners again and deliver what they owe.
+    fn counted_locally(&self, table: DeclaredTable) -> bool {
+        (self.delivers_to_own_subscribers() && table == DeclaredTable::Subscribers)
+            || (cfg!(feature = "local-queryable") && table == DeclaredTable::Queryables)
     }
 
     /// The session's state, for one operation. `None` once the session is closed.
@@ -14630,6 +14657,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // it and delivers it there.
         #[cfg(feature = "local-subscriber")]
         if first
+            && core.policy.local_subscriber()
             && params.destination.allows_local()
             && wz_session_core::pubsub::LocalSubscribers::has_local_matching(
                 tables(&core.session.app),
@@ -16023,7 +16051,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         payload: &[u8],
         opts: &PublishOptions,
     ) -> Result<usize, FanoutError> {
-        if !opts.allowed_destination.allows_local() {
+        if !self.local_subscribers || !opts.allowed_destination.allows_local() {
             return Ok(0);
         }
         let Some(mut core) = self.live() else {
@@ -16300,7 +16328,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // Read before the order is taken: a declaration a listener counts delivers after the lock.
         let counted = unmade
             .as_ref()
-            .is_some_and(|order| counted_locally(order.table()));
+            .is_some_and(|order| self.counted_locally(order.table()));
         // What a refused declaration hands back, the program's callback among it, let go of after
         // the lock.
         let mut refused = None;
@@ -16392,7 +16420,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     let _ = wire;
                     EntityAsk::WriteFilter {
                         plane: plane_of(plane),
-                        count_local: counts_own(plane, count_local),
+                        count_local: counts_own(plane, count_local, &core.policy),
                         ask: ask.filter(|_| asks).map(|form| InterestName {
                             mapping_id: form.mapping_id,
                             suffix: form.suffix,
@@ -16476,7 +16504,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             }
             // A matching listener that counts the session's own entities of its kind may now
             // match: it is told, outside the lock.
-            if counted_locally(row.table) {
+            if self.counted_locally(row.table) {
                 self.read_matching(core);
             }
             Ok(Declared {
@@ -16601,7 +16629,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     self.owe_settles();
                 }
                 // A listener that counted it may now match no more.
-                if counted_locally(row.table) {
+                if self.counted_locally(row.table) {
                     self.read_matching(core);
                 }
                 Some(undeclared.taken)
@@ -16614,7 +16642,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             }
             None => {}
         }
-        if counted_locally(row.table) {
+        if self.counted_locally(row.table) {
             self.deliver();
         }
     }
@@ -19380,7 +19408,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
                 tables_mut(&mut core.session.app).declare_matching_listener_on(
                     plane_of(plane),
                     keyexpr,
-                    counts_own(plane, count_local),
+                    counts_own(plane, count_local, &core.policy),
                     MatchingCall { sink: Some(sink) },
                 )
             })
@@ -20701,6 +20729,7 @@ mod row_id_tests {
     use super::{counts_own, entity_row, plane_of, row_id, row_id_of, row_of};
     use core::num::NonZeroU32;
     use wz_capi_port::FilterPlane;
+    use wz_session_core::policy::{LocalSubscriber, SessionPolicy};
     use wz_session_core::session_tables::{kind, DeclaredRow, Plane, WriteFilterHandle};
 
     /// A row's id is its handle's bits and names that handle back; an id no handle is made of
@@ -20744,19 +20773,44 @@ mod row_id_tests {
     }
 
     /// The session's own entities count only for a filter or a listener that asked them to, and
-    /// only in a build that delivers to them locally; never for one that did not ask.
+    /// only where the session delivers to them locally: its subscribers in a build carrying them
+    /// while its policy turns `local-subscriber` on, none with the policy off as upstream's;
+    /// never for one that did not ask. Turned red by a count of the session's own subscribers
+    /// read off the build alone, or by one the policy turned on that no longer counts them.
     #[test]
-    fn the_sessions_own_entities_count_only_where_asked_and_built() {
+    fn the_sessions_own_entities_count_only_where_asked_and_delivered() {
         let querier = FilterPlane::Queryables {
             complete_required: false,
         };
-        assert!(!counts_own(FilterPlane::Subscribers, false));
-        assert!(!counts_own(querier, false));
-        assert_eq!(
-            counts_own(FilterPlane::Subscribers, true),
-            cfg!(feature = "local-subscriber")
+        let mut upstream = SessionPolicy::defaults();
+        upstream
+            .select_local_subscriber(LocalSubscriber::Off)
+            .expect("every build admits local-subscriber off");
+        assert!(!counts_own(FilterPlane::Subscribers, false, &upstream));
+        assert!(!counts_own(querier, false, &upstream));
+        assert!(
+            !counts_own(FilterPlane::Subscribers, true, &upstream),
+            "with the policy off no subscriber of the session counts, whatever the build"
         );
-        assert_eq!(counts_own(querier, true), cfg!(feature = "local-queryable"));
+        assert_eq!(
+            counts_own(querier, true, &upstream),
+            cfg!(feature = "local-queryable")
+        );
+        #[cfg(feature = "local-subscriber")]
+        {
+            let mut delivering = upstream;
+            delivering
+                .select_local_subscriber(LocalSubscriber::On)
+                .expect("a build carrying local-subscriber admits it on");
+            assert!(
+                counts_own(FilterPlane::Subscribers, true, &delivering),
+                "with the policy on the session's own subscribers count"
+            );
+            assert!(
+                !counts_own(FilterPlane::Subscribers, false, &delivering),
+                "CONTROL: only for one that asked"
+            );
+        }
     }
 }
 
