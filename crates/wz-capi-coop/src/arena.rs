@@ -3958,13 +3958,12 @@ pub struct AllocatorMemory;
 
 impl ArenaMemory for AllocatorMemory {
     fn reserve(&self, layout: Layout) -> Option<NonNull<u8>> {
-        // SAFETY: the layout is not of zero bytes, which the trait's contract rules out.
-        NonNull::new(unsafe { alloc::alloc::alloc(layout) })
+        wz_session_core::on_use::take_block(layout, false)
     }
 
     unsafe fn release(&self, base: NonNull<u8>, layout: Layout) {
-        // SAFETY: the caller's contract: the allocator gave `base` for `layout`, given back once.
-        unsafe { alloc::alloc::dealloc(base.as_ptr(), layout) }
+        // SAFETY: the caller's contract: `reserve` took `base` for `layout`, given back once.
+        unsafe { wz_session_core::on_use::give_block(base, layout) }
     }
 }
 

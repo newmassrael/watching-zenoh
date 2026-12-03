@@ -84,9 +84,9 @@ impl CacheRing {
         #[cfg(wz_on_use)]
         {
             let len = self.len();
-            if self.bytes.is_none() && len != 0 {
-                // SAFETY: `len` is not zero, so the layout is not of zero size.
-                self.bytes = NonNull::new(unsafe { alloc::alloc::alloc_zeroed(Self::layout(len)) });
+            if self.bytes.is_none() {
+                // A ring of no bytes takes no block and asks again at each use, at no cost.
+                self.bytes = wz_session_core::on_use::take_block(Self::layout(len), true);
             }
             match self.bytes {
                 // SAFETY: the ring's `len` bytes, zeroed when taken and since written only through
@@ -114,7 +114,7 @@ impl Drop for CacheRing {
         if let Some(bytes) = self.bytes {
             // SAFETY: taken by `with_bytes` with this layout, for the length the ring never changes,
             // and given back once, here.
-            unsafe { alloc::alloc::dealloc(bytes.as_ptr(), Self::layout(self.len())) };
+            unsafe { wz_session_core::on_use::give_block(bytes, Self::layout(self.len())) };
         }
     }
 }

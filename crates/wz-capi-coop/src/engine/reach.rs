@@ -178,12 +178,9 @@ impl GrownRow {
     /// the next and the last before `next`: the first of them, or `None`, nothing taken, when the
     /// heap has no room for the block. Never given back, as a row taken for an open is not.
     fn vacant_block(count: usize, next: Option<&'static GrownRow>) -> Option<&'static Self> {
-        let layout = Layout::array::<Self>(count).ok()?;
-        if layout.size() == 0 {
-            return None;
-        }
-        // SAFETY: the layout is not of zero bytes.
-        let place = NonNull::new(unsafe { alloc::alloc::alloc(layout) })?.cast::<Self>();
+        // A layout of no bytes takes no block.
+        let place = wz_session_core::on_use::take_block(Layout::array::<Self>(count).ok()?, false)?
+            .cast::<Self>();
         let mut first = next;
         for at in (0..count).rev() {
             // SAFETY: the heap gave `place` for `count` rows, each aligned for a `GrownRow`, and
@@ -205,8 +202,8 @@ impl GrownRow {
     /// A row of the heap claimed for the open that asked for it, at its first generation, linked
     /// before `next`; `None` when the heap has no room for it.
     fn claimed(next: Option<&'static GrownRow>) -> Option<&'static Self> {
-        // SAFETY: a grown row is not of zero bytes.
-        let place = NonNull::new(unsafe { alloc::alloc::alloc(Layout::new::<Self>()) })?;
+        // A grown row is not of zero bytes, so no block is a refusal of the heap.
+        let place = wz_session_core::on_use::take_block(Layout::new::<Self>(), false)?;
         #[cfg(all(test, feature = "std"))]
         ROWS_TAKEN_HERE.with(|taken| taken.set(taken.get().saturating_add(1)));
         let place = place.cast::<Self>();
