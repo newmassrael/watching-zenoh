@@ -1512,13 +1512,13 @@ fn admitting() -> Option<wz_session_core::policy::SessionPolicy> {
     Some(policy)
 }
 
-/// The policy a session opened on `config` runs under, with its own put reaching its own
+/// The policy a session opened on `opening` runs under, with its own put reaching its own
 /// subscribers and its own get its own queryables, as far as the build carries each
 /// (`local-subscriber` and `local-queryable` on, which upstream leaves off): what a test of that
 /// delivery opens under.
 #[cfg(any(feature = "local-subscriber", feature = "local-queryable"))]
-fn delivering_locally(config: &CoopConfig) -> wz_session_core::policy::SessionPolicy {
-    let mut policy = crate::engine::resolve_policy(config);
+fn delivering_locally(opening: &CoopConfig) -> wz_session_core::policy::SessionPolicy {
+    let mut policy = crate::engine::resolve_policy(opening);
     #[cfg(feature = "local-subscriber")]
     policy
         .select_local_subscriber(wz_session_core::policy::LocalSubscriber::On)

@@ -244,6 +244,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/link_facts_host.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/link_interest.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/link_peer.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/link_policies.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/link_sets.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/listen.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/listen_host.rs` | excluded: test | Test-only file by its name. |
