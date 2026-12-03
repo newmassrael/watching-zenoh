@@ -5,7 +5,7 @@
 //!
 //! Section 9.1 says the codec "writes directly into a pool slot" and the link
 //! then sends that slot, with no intermediate copy. The encoders in
-//! [`crate::frame_encode`] were written against `VecSink` over a growable
+//! `crate::frame_encode` were written against `VecSink` over a growable
 //! `Vec<u8>`, so every outgoing frame (or every batch, on the batching path)
 //! allocated a vector of its own and nothing could hand them a slot. This
 //! module is the place the destination is chosen from:
@@ -309,10 +309,11 @@ pub type EncodeBuf<'a> = alloc::vec::Vec<u8>;
 /// built on the heap.
 ///
 /// A constant and not only a `cfg`, so a crate that is written for the other
-/// profile can state the fact in one place and refuse the build that disagrees:
-/// the AP's `wz-runtime-tokio` falls back to a heap frame when its pool is dry,
-/// and a session that refused there instead would be a regression no test of
-/// the AP's own configuration could see.
+/// profile can read the fact: the AP's `wz-runtime-tokio` falls back to a heap
+/// frame when its pool is dry, and a session that refused there instead would
+/// be a regression no test of the AP's own configuration could see. Such a
+/// crate refuses the build that disagrees with [`heap_fallback_profile!`](crate::heap_fallback_profile), raised
+/// before its names resolve, and not with an assertion on this constant.
 pub const TX_LEND_ONLY: bool = cfg!(feature = "tx-lend-only");
 
 /// Whether this build compiled the per-session slot profile (`session-slot`,
@@ -363,6 +364,98 @@ macro_rules! heap_session_profile {
              and does not add to them. The selector reached this crate by feature \
              unification (a workspace-wide `--all-features`, or a crate of this build that \
              names it on a dependency line); build this crate and the slot image apart."
+        ));
+    };
+}
+
+/// Nothing, on a build whose session falls back to the heap where a lent form cannot carry a
+/// frame, a record or a key; on a build that compiled one of the cooperative C library's lend-only
+/// selectors (`tx-lend-only`, `rx-lent-only`, `session-keeps-keyexprs`), one `compile_error!`
+/// for each, naming the crate refused and the selector.
+///
+/// For a crate written for that fallback (the AP's), at its root (`"crate-name"`). A selector
+/// compiles out names such a crate reads (`send_deferral` under `tx-lend-only`), and an assertion
+/// on [`TX_LEND_ONLY`] is evaluated only after the crate's names resolve, so a build the selector
+/// reached by feature unification stopped on an unresolved import that names no selector. This
+/// refusal is raised while the crate's macros expand, before its names are resolved.
+#[macro_export]
+macro_rules! heap_fallback_profile {
+    ($krate:literal) => {
+        $crate::__refuse_tx_lend_only!($krate);
+        $crate::__refuse_rx_lent_only!($krate);
+        $crate::__refuse_session_keeps_keyexprs!($krate);
+    };
+}
+
+/// One refusal of [`heap_fallback_profile!`](crate::heap_fallback_profile): nothing without `tx-lend-only`.
+#[doc(hidden)]
+#[cfg(not(feature = "tx-lend-only"))]
+#[macro_export]
+macro_rules! __refuse_tx_lend_only {
+    ($krate:literal) => {};
+}
+
+/// One refusal of [`heap_fallback_profile!`](crate::heap_fallback_profile), on a build with `tx-lend-only`.
+#[doc(hidden)]
+#[cfg(feature = "tx-lend-only")]
+#[macro_export]
+macro_rules! __refuse_tx_lend_only {
+    ($krate:literal) => {
+        ::core::compile_error!(::core::concat!(
+            $krate,
+            " needs the heap fallback for a send the link lends no slot for, and this build \
+             turned on `wz-session-core/tx-lend-only` (the MCU lend-only profile, and the \
+             cooperative C library's: wz-capi-pico's `os-host`, `os-zephyr`). The selector \
+             reached this crate by feature unification; a C library names one engine."
+        ));
+    };
+}
+
+/// One refusal of [`heap_fallback_profile!`](crate::heap_fallback_profile): nothing without `rx-lent-only`.
+#[doc(hidden)]
+#[cfg(not(feature = "rx-lent-only"))]
+#[macro_export]
+macro_rules! __refuse_rx_lent_only {
+    ($krate:literal) => {};
+}
+
+/// One refusal of [`heap_fallback_profile!`](crate::heap_fallback_profile), on a build with `rx-lent-only`.
+#[doc(hidden)]
+#[cfg(feature = "rx-lent-only")]
+#[macro_export]
+macro_rules! __refuse_rx_lent_only {
+    ($krate:literal) => {
+        ::core::compile_error!(::core::concat!(
+            $krate,
+            " delivers through the owned projection what the lent form cannot carry, and this \
+             build turned on `wz-session-core/rx-lent-only` (the lent-only receive of the \
+             cooperative C library: wz-capi-pico's `os-host`, `os-zephyr`). The selector \
+             reached this crate by feature unification; a C library names one engine."
+        ));
+    };
+}
+
+/// One refusal of [`heap_fallback_profile!`](crate::heap_fallback_profile): nothing without `session-keeps-keyexprs`.
+#[doc(hidden)]
+#[cfg(not(feature = "session-keeps-keyexprs"))]
+#[macro_export]
+macro_rules! __refuse_session_keeps_keyexprs {
+    ($krate:literal) => {};
+}
+
+/// One refusal of [`heap_fallback_profile!`](crate::heap_fallback_profile), on a build with `session-keeps-keyexprs`.
+#[doc(hidden)]
+#[cfg(feature = "session-keeps-keyexprs")]
+#[macro_export]
+macro_rules! __refuse_session_keeps_keyexprs {
+    ($krate:literal) => {
+        ::core::compile_error!(::core::concat!(
+            $krate,
+            " reads the key expressions this node declared from the link it declared them \
+             through, and this build turned on `wz-session-core/session-keeps-keyexprs` (the \
+             cooperative C library's: wz-capi-pico's `os-host`, `os-zephyr`), which compiles \
+             that table out. The selector reached this crate by feature unification; a C \
+             library names one engine."
         ));
     };
 }

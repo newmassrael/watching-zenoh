@@ -49,7 +49,7 @@ use wz_session_core::limit_binding::Quota;
 /// The major version of this interface.
 pub const ZEXT_INTERFACE_MAJOR: u16 = 1;
 /// The minor version of this interface.
-pub const ZEXT_INTERFACE_MINOR: u16 = 3;
+pub const ZEXT_INTERFACE_MINOR: u16 = 4;
 
 /// `replay_reply_shape` of the session facts: one reply per frame, as it was sent.
 pub const ZEXT_REPLAY_SHAPE_FRAME_PER_SAMPLE: u8 = 0;
@@ -243,6 +243,31 @@ pub unsafe extern "C" fn zext_interface_runtime_facts(out: *mut zext_runtime_fac
         };
         Z_OK
     })
+}
+
+/// Declare `queryable` on `keyexpr`, answered by `callback`, as `z_declare_queryable` declares one,
+/// but as a history cache's (a replay publisher's): its row is one the session's open kept for
+/// caches (`MAX_HISTORY_QUERYABLES`) while the session's share of them has one, and otherwise one
+/// of `MAX_QUERYABLES`, as an application's queryable takes. A door built apart from the core
+/// reaches the engine's mark only through this. In a build with the replay cache, which every door
+/// that calls it has. Added in minor version 4.
+///
+/// Returns what `z_declare_queryable` returns, and consumes `callback` on every path as it does.
+///
+/// # Safety
+/// `z_declare_queryable`'s: `session` is null or a loaned session of this library, `queryable`
+/// null or writable, `keyexpr` null or a loaned key expression, `callback` null or a moved query
+/// closure, `options` null or a queryable's options.
+#[cfg(feature = "replay-cache")]
+#[no_mangle]
+pub unsafe extern "C" fn zext_interface_declare_history_queryable(
+    session: *const z_loaned_session_t,
+    queryable: *mut crate::query::z_owned_queryable_t,
+    keyexpr: *const crate::abi::z_loaned_keyexpr_t,
+    callback: *mut crate::query::z_moved_closure_query_t,
+    options: *const crate::query::z_queryable_options_t,
+) -> ZResult {
+    crate::query::declare_history_queryable(session, queryable, keyexpr, callback, options)
 }
 
 /// Write where the bytes of `bytes` are into `*data` and `*len`, in place: the payload is one

@@ -284,6 +284,17 @@ enum Command {
     /// crate's `interest-answer`, which a build that listens or whose session core answers has.
     #[cfg(any(wz_interest_answer, feature = "listen"))]
     AskSubscribers(u64, &'static str),
+    /// Ask the session, as Interest `.0`, for its declarations of the kinds `.2` on the key the
+    /// stand-in declared as id `.1` of its own space, those it holds now and those it makes later,
+    /// aggregated, with the key expressions: the Interest zenoh-pico's client asks the node it
+    /// dials for the write filter of a publisher (the subscribers) or of a querier (the
+    /// queryables), which names its key by the sender's mapping with no suffix.
+    #[cfg(feature = "listen")]
+    AskAggregated(
+        u64,
+        wz_session_core::wire_id::ExprId,
+        wz_session_core::interest_build::InterestKinds,
+    ),
     /// Hold the cache of that advanced publisher: a queryable on its `@adv` key that answers as
     /// the publisher's own cache does, out of the samples with the sequence numbers `.0`, each
     /// carrying its number as its payload. The selectors it is asked are recorded.
@@ -319,6 +330,10 @@ struct Seen {
     /// The Interest each declaration Final names, in the order they arrived.
     #[cfg(any(wz_interest_answer, feature = "listen"))]
     interest_finals: Vec<u64>,
+    /// The Interest each queryable declaration that answers one names, with whether it says the
+    /// queryable is complete, in the order they arrived (`tests::link_interest` reads it).
+    #[cfg(all(feature = "listen", feature = "interest-answer", feature = "queryable"))]
+    queryable_answers: Vec<(u64, bool)>,
     pushes: usize,
     /// What the router's catch-all subscriber received, when it holds one.
     samples: Vec<(String, Vec<u8>)>,
@@ -823,6 +838,21 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                                 wz_codecs::declare::DeclareViewVariant::CodecZenohDeclFinal(_) => {
                                     seen.interest_finals.push(interest);
                                 }
+                                #[cfg(all(
+                                    feature = "listen",
+                                    feature = "interest-answer",
+                                    feature = "queryable"
+                                ))]
+                                wz_codecs::declare::DeclareViewVariant::CodecZenohDeclQueryable(
+                                    queryable,
+                                ) => {
+                                    let info = wz_session_core::queryable_info::read_queryable_info_of(
+                                        wz_session_core::ext_view::walked(
+                                            queryable.extensions.as_ref(),
+                                        ),
+                                    );
+                                    seen.queryable_answers.push((interest, info.complete));
+                                }
                                 _ => {}
                             }
                         }
@@ -971,6 +1001,21 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                 let _ = self
                     .actions
                     .send_interest_subscribers(id, true, true, 0, Some(key));
+            }
+            #[cfg(feature = "listen")]
+            Command::AskAggregated(id, key, kinds) => {
+                use wz_session_core::interest_build::InterestKinds;
+                let _ = self.actions.send_interest_kinds(
+                    id,
+                    wz_session_core::session_actions::InterestAsk {
+                        kinds: InterestKinds::KEYEXPRS | kinds,
+                        current: true,
+                        future: true,
+                        aggregate: true,
+                    },
+                    key,
+                    None,
+                );
             }
             #[cfg(feature = "liveliness-get")]
             Command::MuteInterests => {
@@ -1305,6 +1350,28 @@ impl<C: ClockSource + 'static> Drop for StandInSession<C> {
 /// The time the router stamps what it is told to stamp, under its own zid.
 fn router_stamp(zid: u8) -> wz_session_core::sample::TimestampHint {
     wz_session_core::sample::TimestampHint::new(0x6000_0000_0000_0001, &[zid; 4]).unwrap()
+}
+
+/// The defaults with the values of the `fixed-keys` profile over them, the snapshot a document
+/// that names it opens a session with. The test build keeps every value of every policy in its
+/// domain (`policy-selection`, a dev-dependency), so each statement is selected.
+/// Read by the tests of the profile's key ids and of its write filter, both of a listening build.
+#[cfg(all(feature = "shared-key-ids", feature = "listen"))]
+fn fixed_keys_policy() -> wz_session_core::policy::SessionPolicy {
+    use wz_session_core::policy::POLICIES;
+    use wz_session_core::policy_document::Profile;
+    let mut policy = wz_session_core::policy::SessionPolicy::defaults();
+    let profile = Profile::find("fixed-keys").expect("the build declares the fixed-keys profile");
+    for statement in profile.statements {
+        let entry = POLICIES
+            .iter()
+            .find(|entry| entry.id() == statement.policy)
+            .expect("a profile states declared policies");
+        entry
+            .select(&mut policy, statement.value)
+            .expect("policy-selection keeps every value in the test build's domain");
+    }
+    policy
 }
 
 /// A client's config for `router`, which redials none.
@@ -4003,6 +4070,60 @@ fn a_session_redeclares_over_each_link_that_is_up_and_a_closed_one_refuses() {
     );
 }
 
+/// The redeclare of one entity: an open session tells the peer of its one link the subscriber's
+/// declaration again, under the id it was declared with, and answers the count of links; an
+/// undeclared subscriber is refused by name and a closed session as closed. CONTROL: the first
+/// declaration the router reads. Turned red by a redeclare that tells nothing
+/// (`Core::reannounce`), one under another id, or one that tells a retracted row.
+#[test]
+fn a_subscriber_redeclared_alone_is_told_again_under_its_id() {
+    use wz_capi_port::RedeclareRefusal;
+    let router = Router::start(CatchAll::None);
+    let engine = open(&router);
+    let before = router.seen(|s| s.subscribers.len());
+    let declared = engine
+        .declare_entity_on_wire(
+            "demo/again",
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: SubscriberSink::shared(|_: &dyn SampleView| {}),
+            },
+        )
+        .expect("the session declares the subscriber");
+    until(&engine, "CONTROL: the declaration", || {
+        router.seen(|s| s.subscribers.len() == before + 1)
+    });
+    assert_eq!(
+        SessionEngine::redeclare_entity(&*engine, declared.id),
+        Ok(1),
+        "the dial link"
+    );
+    until(&engine, "the declaration told again", || {
+        router.seen(|s| s.subscribers.len() == before + 2)
+    });
+    let ids = router.seen(|s| s.subscribers[before..].to_vec());
+    assert_eq!(
+        ids[0], ids[1],
+        "told again under the id it was declared with"
+    );
+    engine.undeclare_entity(declared.id);
+    assert_eq!(
+        SessionEngine::redeclare_entity(&*engine, declared.id),
+        Err(RedeclareRefusal::Undeclared)
+    );
+    router.send(Command::Close);
+    drop(router);
+    until(&engine, "the session to end", || {
+        SessionDrive::is_closed(&*engine)
+    });
+    assert_eq!(
+        SessionEngine::redeclare_entity(&*engine, declared.id),
+        Err(RedeclareRefusal::Closed)
+    );
+}
+
 /// `zid-derivation = address-ports`: the zid is the first listen endpoint's own address, the
 /// lowest tcp and udp ports and the eight bytes the source gives, in the wire form; a session
 /// whose listeners name no address of the node is refused with the reason, and a source that
@@ -4922,11 +5043,33 @@ mod face_routers;
 mod face_table;
 #[cfg(feature = "connectivity")]
 mod faces;
+// Two ends over loopback, each stepped by its read task.
+#[cfg(all(feature = "link-facts", feature = "listen", feature = "threads"))]
+mod link_facts;
 // The second face is dialled beside the dial role's (`attach_face`).
 #[cfg(feature = "listen")]
 mod filter_scope;
 #[cfg(feature = "query")]
 mod get;
+// A get addressed to one node, in the simulated world of the listener's tests.
+#[cfg(all(
+    feature = "get-to-peer",
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads"
+))]
+mod get_target;
+// Each message names its link's peer, in the simulated world of the listener's tests.
+#[cfg(all(
+    feature = "link-peer",
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads",
+    not(wz_round)
+))]
+mod link_peer;
 // Each member is stepped by its read task.
 #[cfg(all(feature = "group", feature = "app-transport", feature = "threads"))]
 mod group;
@@ -4945,6 +5088,9 @@ mod in_place;
 // The closed key set a session asks its declarations of (`CoopEngine::hold_key_set`).
 #[cfg(feature = "key-set-closed")]
 mod key_set;
+// A peer's Interest on a face the listener took off its port, asked as zenoh-pico's client asks it.
+#[cfg(feature = "listen")]
+mod link_interest;
 mod link_sets;
 // The listener's tests run in the simulated world, every session handed to it or read on the
 // test's own thread.
@@ -5049,6 +5195,8 @@ mod step_host;
 #[cfg(feature = "ticker")]
 mod ticker;
 mod timestamps;
+// The program's hold of its links' transmit admission, and its refusal by a build that keeps none.
+mod transmit_hold;
 // A short pool's blocking publish waits for its slot with nothing of the session held only where
 // it probes the faces first.
 #[cfg(all(feature = "listen", feature = "tx-probe"))]

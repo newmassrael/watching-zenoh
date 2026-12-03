@@ -52431,7 +52431,7 @@ pub const FIELDS_R88_KEYS: &[&str] = &[
 
 /// `keyexpr_mapping` at field-document revision 89, sorted: whose table a
 /// `carried` entry's wire id is an entry of, the `M` flag
-/// ([`crate::payload_decode::KeyMapping`]'s words).
+/// (`crate::payload_decode::KeyMapping`'s words).
 pub const KEYEXPR_MAPPING_R89: &[&str] = &["receiver", "sender"];
 
 /// The keys the `fields` document carries at revision 89: revision 88's PLUS

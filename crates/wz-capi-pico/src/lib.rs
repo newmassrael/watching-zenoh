@@ -544,6 +544,10 @@ mod door_links;
 mod ffi;
 #[cfg(feature = "query")]
 pub mod get;
+// How a get ended, told to a program that asks (`zext_get`, `zext_liveliness_get`): wz doors
+// (`zext.h`); what the twins' one body is handed beside, in every build with the query plane.
+#[cfg(feature = "query")]
+pub mod get_end;
 // The record a pending get of the program's keeps in its place.
 #[cfg(feature = "query")]
 mod get_row;
@@ -572,6 +576,10 @@ pub mod keyexpr;
 mod last_timestamp;
 #[cfg(any(feature = "app-transport", feature = "link-event-cause"))]
 pub mod link_cause;
+// Which end opened each link of a session and whether its declarations are synced: wz doors
+// (`zext.h`) of the unstable surface, read beside pico's link through the session.
+#[cfg(feature = "link-facts")]
+pub mod link_facts;
 #[cfg(any(feature = "connectivity", feature = "admin-space"))]
 mod link_properties;
 // What one link is opened with apart from the session's: a wz door (`zext.h`) of the unstable
@@ -608,6 +616,13 @@ pub mod message_payload;
 // (`zext.h`) of the unstable surface.
 #[cfg(feature = "object-pool")]
 pub mod object_pool;
+// The node at the far end of the link each sample, query and reply came over: wz doors
+// (`zext.h`).
+#[cfg(feature = "link-peer")]
+pub mod link_peer;
+// A session opened with its declarations and closed with them: wz doors (`zext.h`).
+#[cfg(feature = "open-declared")]
+pub mod open_declared;
 // Where an object a program holds outside a session is placed and let go: a slot of the process
 // pools where the build has them, the heap's otherwise.
 mod object_slot;
@@ -693,6 +708,10 @@ pub mod session_step;
 // multi-threaded arm, beside the step.
 #[cfg(feature = "session-step")]
 pub mod session_task;
+// A hold of every link's transmit admission kept across the program's calls, for a test: a wz door
+// (`zext.h`) of the multi-threaded arm.
+#[cfg(feature = "transmit-hold")]
+pub mod transmit_hold;
 // The simulated world behind this ABI: sessions over a transport the program supplies, stepped
 // from the test's thread, for the tests of a listener's faces (`connectivity::history_tests`).
 #[cfg(all(
@@ -712,6 +731,7 @@ mod sim_world;
     feature = "publisher-settings",
     feature = "app-transport",
     feature = "link-event-cause",
+    feature = "link-facts",
     feature = "object-pool",
     feature = "placed-channels",
     feature = "session-memory",
@@ -744,6 +764,9 @@ mod sized;
     feature = "time-base",
     feature = "segment-sender",
     feature = "switch-doors",
+    feature = "get-options",
+    feature = "remote-declaration-watch",
+    feature = "declarations-synced-event",
     all(
         not(wz_additional_apart),
         any(
@@ -761,6 +784,9 @@ mod sized_in;
     feature = "placed-channels",
     feature = "link-settings",
     feature = "segment-sender",
+    feature = "get-options",
+    feature = "remote-declaration-watch",
+    feature = "declarations-synced-event",
     feature = "publication-options",
     all(
         not(wz_additional_apart),

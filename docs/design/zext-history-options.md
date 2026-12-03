@@ -1,6 +1,7 @@
 # An advanced publisher's history in program bytes, its overflow, and a session's history clock
 
-Status: design note and implementation, 2026-12-02, on the base `545d27117b`. The doors below are
+Status: design note and implementation, 2026-12-02, on the base `545d27117b`; the subscriber's
+lent hold-back (§4.4) implemented 2026-12-03, on the base `6edc2edbfb`. The doors below are
 additions to `zext.h` (the pico ABI's extension namespace); no existing door, struct member, enum value
 or macro changes, and the ABI revision does not move. The door list is offered for review before it
 freezes.
@@ -22,7 +23,8 @@ not get from wz the four things such a history is:
    could be set for one session's history stamps.
 
 A subscriber that recovers history over zenoh's cache-query protocol holds the live samples back while
-its late-join query is in flight; that hold-back lies in a build-sized span of the subscriber's part.
+its late-join query is in flight; that hold-back lay in a build-sized span of the subscriber's part, and
+the queue of held records staged to hand on was sized by the build beside it.
 
 ## 2. Root cause
 
@@ -38,7 +40,8 @@ overflow policy, and to read one session's history stamps from a clock the progr
 
 All are in `zext.h`, section "an advanced publisher's history", in a library built with the
 `advanced` capability. The publisher door is declared where the drop-in header has
-`Z_FEATURE_ADVANCED_PUBLICATION`.
+`Z_FEATURE_ADVANCED_PUBLICATION`, the subscriber door where it has
+`Z_FEATURE_ADVANCED_SUBSCRIPTION`.
 
 ```c
 #define ZEXT_HISTORY_STORAGE_ALIGN 8
@@ -62,6 +65,15 @@ z_result_t zext_declare_advanced_publisher_in(
     const z_loaned_session_t *session, ze_owned_advanced_publisher_t *pub,
     const z_loaned_keyexpr_t *keyexpr,
     const ze_advanced_publisher_options_t *options,
+    const zext_history_storage_t *storage);
+
+size_t zext_advanced_subscriber_storage_size(size_t samples,
+                                             size_t sample_bytes);
+
+z_result_t zext_declare_advanced_subscriber_in(
+    const z_loaned_session_t *session, ze_owned_advanced_subscriber_t *sub,
+    const z_loaned_keyexpr_t *keyexpr, z_moved_closure_sample_t *callback,
+    ze_advanced_subscriber_options_t *options,
     const zext_history_storage_t *storage);
 
 z_result_t zext_session_history_clock(const z_loaned_session_t *session,
@@ -117,6 +129,63 @@ field is added at its end, read as zero by an older program.
 - A NULL `read` gives the stamps back to the node clock. As with `zext_clock_source_unregister`, a
   call already inside the old clock may still be running when the door returns.
 
+### 4.4 A subscriber's lent hold-back
+
+- The bytes hold the subscriber's ring of held records and, after it on 8 bytes, the two queues of its
+  host's staging: what the engine had no room for (`kept_outs`: 2R + 2S + 4 entries for a ring of at
+  most R records and S source rows, below) and the records staged to be handed on (one for each the
+  ring holds). The ring takes the most bytes whose queues still fit (`carve` in
+  `advanced_subscriber/state.rs`), so a larger span holds more samples, not only longer ones. The span the library keeps for a subscriber
+  that is lent none is laid out the same way: `ADVANCED_SUBSCRIBER_PENDING_BYTES` of ring and its
+  queues beside it.
+- `zext_advanced_subscriber_storage_size(n, b)` is `zext_history_storage_size(n, b)` padded to 8,
+  plus the queues of that ring; `zext_advanced_subscriber_storage_size(1, 0)` is the least the door
+  takes (`Z_EINVAL` below it).
+- Overflow, for a sample the ring has no room for: `ZEXT_HISTORY_EVICT_OLDEST` gives up the wait, as
+  the build's span does: what its source holds goes on first, in order, a miss told for each hole given
+  up, and then it. `ZEXT_HISTORY_REFUSE_NEW` neither holds nor delivers it and keeps what is held: the
+  order of what is delivered is kept, and a sequenced source's refused sample is a hole its recovery
+  asks for again, or a miss once given up; a timestamped source's is lost, as zenoh loses a
+  timestamped sample its buffer lets go.
+- The staging queue never fills, however many walks a round owes, because what it keeps is bounded
+  by kind (`kept_outs` in `advanced_subscriber/state.rs`): held samples and the keys a get is asked
+  on are records of the ring, R at most; gets on a source or the history, one per row and the
+  history's, S + 1 (a get past them is ended unasked, as an engine's refusal ends it); the place of
+  the walk's own sample, one; holes, R + 1 + (S + 1), because a hole joins the last hole of its
+  source unless a sample of that source was kept after it, so a source's holes are at most one more
+  than its samples kept. A hole past that bound, which only more than S + 1 sources each with a hole
+  and no sample after it reach, is counted as below. Each push asserts the bound in a test build.
+  Coalescing was chosen over refusing new walks while a round owes: it changes no engine's contract
+  (the round still walks ticks, get ends and retention while it owes), and a joined hole is the miss
+  the listener would have summed.
+- A sample of no source (timestamped, or with neither number nor time) that is lost names no miss
+  listener: one `ZEXT_HISTORY_REFUSE_NEW` refuses, one a round owes whose place it finds gone, one
+  whose staging has no place. The subscriber counts it, and `zext_advanced_subscriber_losses` reads the
+  count into a sized struct (`unattributed`, saturating). The miss listener was not used: its
+  `ze_miss_t` names a source, and upstream tells no miss of a timestamped source;
+  `zext_stream_loss_t` is a stream's supervision, not a subscriber's samples. The count lies in the
+  subscriber's place beside its part (`AdvSubKept::losses`), lent to the part
+  (`LentCore::counting_losses_in`), so the door reads it through the loaned subscriber.
+- The bytes are the library's from the call until the subscriber's part is gone: the release runs in
+  the give-back of the part's place (`give_back_core` in `advanced.rs`), before the hold of the
+  place goes, so no walk or hand-out still reads them. A refusal releases them before the door
+  returns: an unknown overflow, bytes off alignment or too few, no place, a refused key. A null handle
+  releases them and leaves the closure the caller's, as `ze_declare_advanced_subscriber` does; every
+  other refusal consumes the closure.
+
+### 4.5 Against a program-owned sample store of fixed cells
+
+A store a program owns for a subscriber's held samples can be fixed cells, each with a payload stride
+of the longest sample, refusing a new sample when every cell is taken or when it is longer than a
+stride, and refusing its own teardown while a subscriber is attached. The lent hold-back gives the same
+function: the program sizes the bytes for `n` samples of up to `b` bytes, and a full span under
+`ZEXT_HISTORY_REFUSE_NEW` refuses the new sample and keeps what it holds; a sample longer than the
+span's room for records is refused under that policy too. Records are packed rather than strided, so
+shorter samples take less and the same bytes hold more of them. The bytes have no teardown of their
+own while attached: they go back through the release the program named, once the subscriber's part is
+gone. One difference remains: how many sources one subscriber orders is the build's
+(`MAX_ADVANCED_SOURCES`, a table in each subscriber), not sized by the lent bytes.
+
 ## 5. Engines
 
 | part | cooperative engine | tokio engine |
@@ -127,14 +196,13 @@ field is added at its end, read as zero by an older program.
 
 ## 6. Not in this change
 
-- **A program-sized hold-back for the recovering subscriber.** The hold-back span could be lent the
-  same way (the record ring is the same), but the subscriber's staging of held records to hand on is a
-  queue sized by the build (`SPAN_RECORDS` in `advanced_subscriber/state.rs`), so a larger span
-  would hold no more samples, only longer ones. Doing it properly needs that queue in the lent bytes
-  too. Proposed door, for review and not implemented: `zext_declare_advanced_subscriber_in(session,
-  sub, keyexpr, callback, options, storage)`, `ZEXT_HISTORY_EVICT_OLDEST` only (a hold-back that
-  refuses a sample would lose its order).
-- The zenoh-c ABI (`wz-capi-c`) has no counterpart doors yet.
+- **The number of sources a subscriber orders, sized by its program.** It stays the build's
+  (`MAX_ADVANCED_SOURCES`).
+- **A source's held samples the retention sweep lets go of.** They go untold, as upstream's
+  `gc_task` drops them.
+- **One memory model.** The lent hold-back becomes one case of the single memory model the owner
+  decided on (lane `mem-provider-1203`); this change keeps its structure as it is.
+- The zenoh-c ABI (`wz-capi-c`) has no counterpart doors yet, the losses door among them.
 
 ## 7. Tests
 
@@ -147,3 +215,18 @@ field is added at its end, read as zero by an older program.
   `history_storage::tests::*`, `last_timestamp::tests::a_history_clock_set_for_a_session_*`; tokio
   engine: `advanced_block::engine_tests::a_publisher_in_lent_bytes_*`,
   `a_history_clock_stamps_the_sessions_samples_under_trusted_only`.
+- The subscriber's hold-back: `wz-ext-pubsub` `advanced_subscriber::state::tests::a_lent_hold_back_*`,
+  `a_hold_back_span_is_its_ring_then_the_queues_that_ring_needs`,
+  `advanced_subscriber::host::tests::a_subscriber_holds_samples_back_in_the_bytes_its_host_lends`,
+  the four `*_lent_ring_*` cases of a copy that finds no room,
+  `a_sample_of_no_source_a_round_owes_with_the_lent_ring_full_is_counted_lost`,
+  `random_holes_and_samples_over_many_walks_never_fill_the_staging_and_lose_nothing_untold` (the
+  property test: 12 seeds, each walked by a round's engine and by one with no round),
+  `state::tests::a_hole_joins_its_sources_last_hole_and_one_past_the_bound_is_counted`,
+  `a_staging_entry_takes_the_bytes_a_span_is_sized_by`;
+  `wz-capi-pico` `advanced::tests::the_losses_door_refuses_a_short_struct_or_no_subscriber`;
+  `wz-capi-pico` `advanced::tests::a_subscriber_over_lent_bytes_*`,
+  `lent_bytes_a_subscriber_declaration_refuses_are_released_before_it_answers`,
+  `the_subscriber_storage_size_is_its_ring_and_its_queues`, and on both engines the `it` file
+  `advanced_subscriber_lent_hold_back` (two sessions on loopback, each overflow, and a timestamped
+  publisher whose refused samples the losses door counts).

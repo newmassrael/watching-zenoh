@@ -539,6 +539,43 @@ fn link_of_row(row: &FaceLinkRow, texts: &LinkTexts) -> z_loaned_link_t {
     }
 }
 
+/// What `engine` says of the link `link` reports, read as the link stands now: the facts beside
+/// the row whose link, written as `z_info_links` writes it, has `link`'s peer and both its ends.
+/// `None` when no link of the session is it: gone since the program was handed it, or a value
+/// whose ends the program took.
+#[cfg(feature = "link-facts")]
+pub(crate) fn facts_of_link(
+    engine: &Engine,
+    link: &z_loaned_link_t,
+) -> Option<wz_capi_port::LinkFacts> {
+    let mut at = 0;
+    while let Some((row, texts, facts)) = SessionEngine::face_link_facts_at(engine, at) {
+        // No engine holds a row at `usize::MAX`, so the walk ends there.
+        at = at.saturating_add(1);
+        if row.zid != link.zid.id {
+            continue;
+        }
+        let written = HeldLink(link_of_row(&row, &texts));
+        if written.0.src.as_bytes() == link.src.as_bytes()
+            && written.0.dst.as_bytes() == link.dst.as_bytes()
+        {
+            return Some(facts);
+        }
+    }
+    None
+}
+
+/// Hand `each` what `engine` says of each of its links, a row at a time, in `z_info_links`'s
+/// order.
+#[cfg(feature = "link-facts")]
+pub(crate) fn each_link_facts(engine: &Engine, mut each: impl FnMut(wz_capi_port::LinkFacts)) {
+    let mut at = 0;
+    while let Some((_, _, facts)) = SessionEngine::face_link_facts_at(engine, at) {
+        at = at.saturating_add(1);
+        each(facts);
+    }
+}
+
 // ===========================================================================
 // the listeners
 // ===========================================================================
@@ -2562,7 +2599,7 @@ listener_family! {
 }
 
 /// Declare a transport listener (pico `z_declare_transport_events_listener`): a row of the one
-/// declaration body ([`crate::door::declare`]).
+/// declaration body (`crate::door::declare`).
 ///
 /// A null or closed session refuses with `_Z_ERR_SESSION_CLOSED`. As pico does,
 /// a NULL session is refused BEFORE the closure is taken, so the caller still
@@ -2606,7 +2643,7 @@ pub unsafe extern "C" fn z_declare_background_transport_events_listener(
 }
 
 /// Declare a link listener (pico `z_declare_link_events_listener`): a row of the one declaration
-/// body ([`crate::door::declare`]).
+/// body (`crate::door::declare`).
 ///
 /// The moved transport in the options is consumed on every path. A transport it
 /// holds nothing in refuses with `_Z_ERR_INVALID`, after the closure has been

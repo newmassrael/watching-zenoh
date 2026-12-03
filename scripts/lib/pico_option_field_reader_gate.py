@@ -47,6 +47,19 @@ also reads `.cache.priority`. The four fields that matter most to a publisher
 (encoding, congestion control, priority, express) are also fields of the cache,
 the reply and the querier options, so the name collision was the ordinary case.
 
+Two reads name no field of the parameter, and are read as what they are:
+
+  * a VIEW of the struct's tail as another options struct,
+    `addr_of!(options.f).cast::<other_options_t>()`, which a door hands to the one
+    body that reads both structs (`z_query_reply` hands its tail to the Del's
+    body). Taking the address reads nothing, so `f` is not read by it; each field
+    of the struct from `f` on that `other_options_t` has by name is read when
+    that field of `other_options_t` is. The gate does not check that the two
+    tails are laid out alike: the source asserts that beside the structs;
+  * `read_in(options)` (`sized_in.rs`), which reads the first word of a struct
+    the program sized, its `struct_size`, before it copies the rest: a struct
+    with a `struct_size` field handed to it has that field read.
+
 An UNREAD field must be in `UNREAD_WITH_REASON`, each with the reason nothing
 reads it. The table is checked in BOTH directions: an unread field that is not
 listed fails, and a listed field that has become read fails too, so the reason
@@ -420,6 +433,7 @@ def analyse(sources):
         return found
 
     read = set()
+    views = set()
     for fname, params, body in fns:
         if fname.endswith("_default"):
             continue
@@ -428,13 +442,46 @@ def analyse(sources):
                 if ident not in structs:
                     continue
                 for rx, typ in receivers(body, pname, ident):
+                    view_rx = (
+                        r"\baddr_of(?:_mut)?\s*!\s*\(\s*" + rx + r"\s*\.\s*(\w+)\s*\)"
+                        r"\s*\.\s*cast\s*::\s*<\s*(\w+)\s*>"
+                    )
+                    for m in re.finditer(view_rx, body):
+                        if m.group(2) in structs:
+                            views.add((typ, m.group(1), m.group(2)))
+                    # A view takes an address and reads nothing; what it reads is the viewing
+                    # struct's, joined below.
+                    reads_body = re.sub(
+                        view_rx,
+                        lambda m: " " if m.group(2) in structs else m.group(0),
+                        body,
+                    )
+                    if any(f == "struct_size" for f, _ in structs[typ]) and re.search(
+                        r"\bread_in\s*(?:::\s*<[^<>]*>\s*)?\(\s*" + rx + r"\s*\)", body
+                    ):
+                        read.add(f"{typ}.struct_size")
                     for key, field_rx in reads_through(typ, rx, {typ}):
-                        if re.search(field_rx, body):
+                        if re.search(field_rx, reads_body):
                             read.add(key)
                     for path_rx, path_typ in through(typ, rx, {typ}):
                         for method, fields in methods.get(path_typ, {}).items():
                             if re.search(path_rx + r"\s*\.\s*" + re.escape(method) + r"\s*\(", body):
                                 read.update(f"{path_typ}.{f}" for f in fields)
+    # A field of a viewed tail is read where the same field of the struct it is viewed as is; a
+    # view of a view is joined by the next pass.
+    grew = True
+    while grew:
+        grew = False
+        for typ, start, target in sorted(views):
+            names = [f for f, _ in structs[typ]]
+            if start not in names:
+                continue
+            seen_as = {f for f, _ in structs[target]}
+            for fld in names[names.index(start):]:
+                key = f"{typ}.{fld}"
+                if fld in seen_as and f"{target}.{fld}" in read and key not in read:
+                    read.add(key)
+                    grew = True
     unread = set()
     for name, fields in structs.items():
         for fld, _ in fields:
@@ -695,6 +742,41 @@ def selftest():
     structs, _, unread = analyse({"c.rs": fn_pointer_param})
     assert [f for f, _ in structs["c_options_t"]] == ["cb", "n"], "a fn-pointer type holds commas and parens"
     assert unread == {"c_options_t.cb"}, unread
+
+    # A door that views its tail as another struct's reads, through the body that reads that
+    # struct, the fields the body reads, from the viewed field on; taking the address reads
+    # nothing, and a field before the view, or one the body leaves unread, stays unread.
+    viewed = """
+        pub struct del_options_t { pub cc: u8, pub ts: u64, pub att: u8 }
+        pub struct put_options_t { pub enc: u8, pub cc: u8, pub ts: u64, pub att: u8 }
+        unsafe fn body(sample: *const del_options_t) -> u64 {
+            if let Some(sample) = sample.as_ref() { sample.ts + sample.att as u64 } else { 0 }
+        }
+        pub unsafe extern "C" fn put(options: *const put_options_t) -> u64 {
+            body(core::ptr::addr_of!((*options).cc).cast::<del_options_t>())
+        }
+    """
+    _, _, unread = analyse({"v.rs": viewed})
+    assert unread == {"del_options_t.cc", "put_options_t.cc", "put_options_t.enc"}, (
+        f"a view reads what the viewing body reads, and its own field by no address: {unread}"
+    )
+    unviewed = viewed.replace(".cast::<del_options_t>()", ".cast::<u8>()")
+    _, _, unread = analyse({"v.rs": unviewed})
+    assert unread == {
+        "del_options_t.cc", "put_options_t.enc", "put_options_t.ts", "put_options_t.att"
+    }, f"a cast to no options struct is no view, and the address a read as before: {unread}"
+
+    # `read_in` reads the `struct_size` of the struct it is handed, and nothing else of it.
+    sized = """
+        pub struct z_options_t { pub struct_size: usize, pub n: u8 }
+        pub unsafe extern "C" fn take(options: *const z_options_t) -> u8 {
+            match crate::sized_in::read_in(options) { Ok(options) => options.n, Err(_) => 0 }
+        }
+    """
+    _, _, unread = analyse({"z.rs": sized})
+    assert unread == set(), f"read_in reads struct_size: {unread}"
+    _, _, unread = analyse({"z.rs": sized.replace("read_in(options)", "copy_in(options)")})
+    assert unread == {"z_options_t.struct_size"}, f"only read_in reads struct_size: {unread}"
 
     # The judge, in both directions and on an unlisted field.
     structs, _, unread = analyse({"a.rs": base})

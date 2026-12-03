@@ -172,7 +172,7 @@ pub unsafe extern "C" fn z_liveliness_subscriber_options_default(
 }
 
 /// Declare a liveliness token (pico `z_liveliness_declare_token`). A row of the one declaration
-/// body ([`crate::door::declare`]); the options carry nothing.
+/// body (`crate::door::declare`); the options carry nothing.
 ///
 /// Subscribers on an intersecting keyexpr see a PUT when the token appears and
 /// a DELETE when it goes away; the DELETE half is [`z_liveliness_token_drop`].
@@ -274,7 +274,7 @@ pub unsafe extern "C" fn z_liveliness_token_take(
 
 /// Declare a subscriber on liveliness tokens intersecting `keyexpr` (pico
 /// `z_liveliness_declare_subscriber`). Consumes the moved closure. A row of the one declaration
-/// body ([`crate::door::declare`]).
+/// body (`crate::door::declare`).
 ///
 /// The callback receives an ordinary `z_loaned_sample_t`, as pico's does: a
 /// token appearing is a PUT and one going away is a DELETE, both with an EMPTY
@@ -577,6 +577,7 @@ pub(crate) unsafe fn ask_snapshot(
     options: *mut z_liveliness_get_options_t,
     mut closure: crate::get::CReplyClosure,
     token: Option<Strong<CancellationToken>>,
+    ext: crate::get_end::GetExt,
 ) -> ZResult {
     // A closed session issues no get and a key the gate refuses is refused; the closure
     // adopted runs its drop.
@@ -604,12 +605,13 @@ pub(crate) unsafe fn ask_snapshot(
     // issued, as upstream does (`src/net/liveliness.c:341` registers it before
     // `_z_send_n_msg`), an already cancelled token answering `Z_ERR_CANCELLED` with no
     // Interest sent.
-    crate::get::fan_get(
+    crate::get::fan_get_told(
         engine,
         crate::object_slot::Kind::LivelinessGet,
         closure,
         ke,
         token.map(wz_capi_port::cancellation::TokenRef::shared),
+        ext,
         &mut |asked, fan, callback| {
             let ask = wz_capi_port::GetAsk {
                 keyexpr: asked,

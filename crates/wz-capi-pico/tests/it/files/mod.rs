@@ -7,6 +7,7 @@
 mod accept_timeout;
 mod admin_space_roundtrip;
 mod advanced_subscriber_faces;
+mod advanced_subscriber_lent_hold_back;
 mod advertised_pico_numbers;
 mod app_transport_doors;
 mod batch_size_per_session;
@@ -27,6 +28,7 @@ mod get_to_peer_door;
 mod history_queryables_door;
 mod instance_key_doors;
 mod key_ids;
+mod link_facts_doors;
 mod link_settings;
 mod listen_and_connect;
 mod listener_hears_its_dialler;

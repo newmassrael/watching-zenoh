@@ -655,6 +655,16 @@ impl UnicastLink {
         self.data.rests_unreached = true;
     }
 
+    /// Have the session end with this link again where no endpoint answers its open, as a link
+    /// not told to rest ([`Self::rest_when_unreached`]) does: what a session asks once the ports
+    /// that let it go on without this link are gone. Whether the link still stands to carry the
+    /// session: up, dialling, or waiting to dial again; `false` for one that already rested,
+    /// which dials nothing more.
+    pub fn end_when_unreached(&mut self) -> bool {
+        self.data.rests_unreached = false;
+        !matches!(self.engine.get_current_state(), UnicastLinkState::Closed)
+    }
+
     /// Whether an open that waits for this link waits no more: its link up, or standing by while
     /// another face holds its node; and for a link the session goes on without
     /// ([`Self::rest_when_unreached`]), past its open's first walk, resting or waiting to dial
@@ -1816,6 +1826,54 @@ mod tests {
             assert!(!end.rests(), "CONTROL: {retry:?}");
             assert!(!control.open_settled());
         }
+    }
+
+    /// A link told to rest and then to end the session where it is unreached ends the session at
+    /// the end of its walk, and still stands while it walks; one that rested already stands no
+    /// more. The CONTROL is the link told to rest alone, which rests. Turned red by a link that
+    /// keeps resting once told to end, or one that answers it stands once it rested.
+    #[test]
+    fn a_link_told_to_end_where_unreached_after_a_rest_ends_the_session() {
+        let times = LinkTimes {
+            open_retry: OpenRetry::For { ms: 100 },
+            ..TIMES
+        };
+        let mut slot = MaybeUninit::uninit();
+        let link = made(&mut slot, times, 1);
+        link.rest_when_unreached();
+        link.input(LinkInput::Open, 0);
+        assert!(link.input(LinkInput::DialRefused, 1).backs_off());
+        assert!(
+            link.end_when_unreached(),
+            "a link waiting to dial again stands"
+        );
+        link.input(LinkInput::Tick, 100 * MS);
+        let end = link.input(LinkInput::DialRefused, 100 * MS);
+        assert!(
+            end.ends_session(),
+            "told to end, the walk's end ends the session"
+        );
+        assert!(!end.rests());
+
+        let mut slot = MaybeUninit::uninit();
+        let rested = made(
+            &mut slot,
+            LinkTimes {
+                open_retry: OpenRetry::Once,
+                ..TIMES
+            },
+            1,
+        );
+        rested.rest_when_unreached();
+        rested.input(LinkInput::Open, 0);
+        assert!(
+            rested.input(LinkInput::DialRefused, 1).rests(),
+            "CONTROL: a link told to rest alone rests"
+        );
+        assert!(
+            !rested.end_when_unreached(),
+            "a link that rested stands no more"
+        );
     }
 
     /// A face added beside the dial role's dials its one endpoint of the session's, again while

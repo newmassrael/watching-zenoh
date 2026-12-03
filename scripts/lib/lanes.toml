@@ -366,7 +366,8 @@ packages = ["crates:*"]
 [[lane]]
 id = "C1bnl"
 fn = "layer_c1bnl_all_nondefault_test_legs"
-class = "D"
+class = "E"
+reason = "its legs link the shared RocksDB engine, built with cmake, a C++ compiler and curl and linked to the codec libraries the machine provides, which the key does not hold"
 legs = "scripts/lib/nondefault-tests-gate.sh"
 
 [[lane]]

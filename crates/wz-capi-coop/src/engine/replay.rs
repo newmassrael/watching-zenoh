@@ -608,6 +608,35 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         self.announce_row(declared, OnRefusal::Forget, None, tx);
     }
 
+    /// Tell the peer of each face that is up, that the links of the declaration `declared` names
+    /// admit and whose replay is past it, the declaration again, through `tx`: how many links took
+    /// it. A face whose replay has not reached it is told it by the replay, and not counted; no
+    /// replay moves, the declaration standing where it stood. Refused for a row that no longer
+    /// stands.
+    pub(super) fn reannounce(
+        &mut self,
+        declared: DeclaredRow,
+        tx: super::LinkTxOf<'_, C, L>,
+    ) -> Result<usize, wz_capi_port::RedeclareRefusal> {
+        let tables = super::tables(&self.session.app);
+        if tables.entity_of(declared).is_none() {
+            return Err(wz_capi_port::RedeclareRefusal::Undeclared);
+        }
+        let place = self.place_of(declared);
+        let links = tables.links_of(declared);
+        let send = |actions: &LinkActions<C, SinkOf<L>>| tell(tables, actions, declared);
+        let faces = self.transport.links.places_mut(&mut self.session.faces);
+        Ok(faces
+            .placed()
+            .filter(|(_, held)| {
+                held.face.up(held.row).is_some_and(|wire| {
+                    emits_now(held.face, held.row, place, links)
+                        && super::send_through(wire, tx, &send) == Some(true)
+                })
+            })
+            .count())
+    }
+
     /// [`Self::announce_row`] for a declaration that is not made when a link refuses it, `undo`
     /// taking it back from the links that took it: whether it was made.
     pub(super) fn announce_or_undo(
@@ -1048,19 +1077,8 @@ fn announce_on<C: ClockSource + 'static, L: CoopLinks + 'static>(
     passes_ended: bool,
     tx: super::LinkTxOf<'_, C, L>,
 ) -> bool {
-    // Whether the replay of `face` is past the declaration, so its link is told it now: in a
-    // build that reaches no pace, once the lap its link came up with ran. A face the
-    // declaration's links do not admit is told nothing of it, now or in its replay.
-    let emits_now = |face: &Face<C, L>, row: &super::registry::RowHold| {
-        if !links.admits(link_sets::face_link(row)) {
-            return false;
-        }
-        if !ReplayPacing::REACHABLE {
-            return !face.replay.lap_owed;
-        }
-        let mut cursor = face.replay.cursor;
-        cursor.inserted(place) == Insertion::EmitNow
-    };
+    let emits_now =
+        |face: &Face<C, L>, row: &super::registry::RowHold| emits_now(face, row, place, links);
     let mut refused_at = None;
     for (at, held) in faces.placed() {
         let face = held.face;
@@ -1103,6 +1121,27 @@ fn announce_on<C: ClockSource + 'static, L: CoopLinks + 'static>(
         }
     }
     true
+}
+
+/// Whether the replay of `face` is past the declaration at `place`, so its link is told it now:
+/// in a build that reaches no pace, once the lap its link came up with ran. A face the
+/// declaration's links (`links`) do not admit is told nothing of it, now or in its replay. The
+/// cursor is read as a declaration inserted at `place` would move it, which for one standing
+/// there is whether the replay already passed it.
+fn emits_now<C: ClockSource + 'static, L: CoopLinks + 'static>(
+    face: &Face<C, L>,
+    row: &super::registry::RowHold,
+    place: usize,
+    links: RowLinks,
+) -> bool {
+    if !links.admits(link_sets::face_link(row)) {
+        return false;
+    }
+    if !ReplayPacing::REACHABLE {
+        return !face.replay.lap_owed;
+    }
+    let mut cursor = face.replay.cursor;
+    cursor.inserted(place) == Insertion::EmitNow
 }
 
 #[cfg(test)]

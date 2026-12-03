@@ -350,6 +350,8 @@ mod tests {
         assert_eq!(at(Refusal::NotBuilt), ZEXT_ERR_UNSUPPORTED);
         assert_eq!(at(Refusal::Closed), Z_ERR_SESSION_CLOSED);
         assert_eq!(at(Refusal::TableFull), Z_ERR_SYSTEM_OUT_OF_MEMORY);
+        // A key a watch is narrowed to that is longer than any the session holds.
+        assert_eq!(at(Refusal::KeyTooLong), Z_ERR_SYSTEM_OUT_OF_MEMORY);
     }
 
     /// The same table at a matching listener's door.

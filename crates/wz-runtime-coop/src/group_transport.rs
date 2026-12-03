@@ -303,6 +303,15 @@ pub trait GroupReceive {
     /// by the input again. The provided form has nothing to put back.
     fn rest_input_wait(&mut self) {}
 
+    /// Where the stack's join of the group stands. A join asked of a program that answers after
+    /// the call that asked returned (a program's transport stepped on the caller's thread,
+    /// `crate::app_link`) answers [`GroupOpen::UnderWay`] until the program says how it went,
+    /// and [`GroupOpen::Refused`] once it failed: the node seats no session on the group before
+    /// it joined. The provided answer is a join made as the transport was.
+    fn opening(&self) -> GroupOpen {
+        GroupOpen::Joined
+    }
+
     /// As [`GroupTransport::carrier_up`]: whether the interface the group is joined on has a
     /// carrier, read off the half its reader holds, apart from the half the group's senders share.
     /// The provided answer is up while no receive failed ([`Self::failed`]).
@@ -379,9 +388,29 @@ impl<T: GroupReceive + ?Sized> GroupReceive for alloc::boxed::Box<T> {
         (**self).rest_input_wait();
     }
 
+    fn opening(&self) -> GroupOpen {
+        (**self).opening()
+    }
+
     fn close(&mut self) {
         (**self).close();
     }
+}
+
+/// Where a stack's join of a group stands ([`GroupReceive::opening`]).
+#[cfg(all(
+    feature = "session-unicast",
+    feature = "alloc",
+    not(feature = "session-slot")
+))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GroupOpen {
+    /// The stack joined the group.
+    Joined,
+    /// The stack has not said yet whether it joined.
+    UnderWay,
+    /// The stack refused the join after the call that asked for it returned: it never joined.
+    Refused,
 }
 
 /// What a group's socket did with a datagram it was offered ([`GroupTransport::try_send_to_group`]).
@@ -713,7 +742,7 @@ impl GroupTransport for NoGroup {
 }
 
 /// The transport of a group one of two joiners joined: the host's UDP groups and its `reth/`
-/// groups beside them ([`GroupJoiner`] over two kinds), or the groups of one of two stacks chosen
+/// groups beside them (`GroupJoiner` over two kinds), or the groups of one of two stacks chosen
 /// at run time. One type for both, so a group's session holds either by value and each call is
 /// the variant's own, with no table between.
 #[derive(Debug)]
@@ -882,6 +911,10 @@ impl<A: GroupReceive, B: GroupReceive> GroupReceive for EitherGroup<A, B> {
 
     fn rest_input_wait(&mut self) {
         on_group!(self, half => half.rest_input_wait())
+    }
+
+    fn opening(&self) -> GroupOpen {
+        on_group!(self, half => half.opening())
     }
 
     fn close(&mut self) {

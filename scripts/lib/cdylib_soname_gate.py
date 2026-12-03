@@ -49,6 +49,15 @@ produced, which is the one mistake the build script cannot catch on its own
 `wz_cdylib_build::emit_soname` has to be told, and this is where being told
 wrong shows up).
 
+## One build per library
+
+Each cdylib is built by a cargo invocation of its own (`build`), as each
+library's own build builds it. One invocation over all of them unifies their
+features into one graph no library ships, and these libraries' features do not
+unify: the pico C library's cooperative engine selects the session core's
+lend-only send, which the tokio runtime under the zenoh-c drop-in refuses at
+build time.
+
 ## The profile
 
 The dev profile by default, and that is not a weakening: a SONAME is a linker
@@ -125,7 +134,49 @@ def cdylib_targets() -> list[tuple[str, str]]:
 
 
 def build(packages: list[str], profile: str) -> dict[str, list[str]]:
-    """Build the cdylibs and return, per package, the files cargo says it made.
+    """Build each cdylib ALONE and return, per lib target, the files cargo says it made.
+
+    One cargo invocation per package, because cargo unifies the features of
+    every package a single invocation selects, and these libraries name
+    features that refuse to be unified: the pico C library's default engine
+    selects `wz-session-core`'s lend-only send and lent-only receive, which
+    `wz-runtime-tokio` (under the zenoh-c drop-in) refuses at build time,
+    since a C library names one engine. A joint build therefore fails on a
+    graph no library ships, and one that passed would read artifacts built
+    with features their own build does not have. Each library is built as
+    its own build builds it; the shared target directory keeps the
+    dependencies they have in common from being compiled twice.
+    """
+    artifacts: dict[str, list[str]] = {}
+    for pkg in packages:
+        for name, files in build_one(pkg, profile).items():
+            artifacts.setdefault(name, []).extend(files)
+    return artifacts
+
+
+def compiler_errors(stdout: str) -> list[str]:
+    """The rendered error diagnostics in cargo's `--message-format=json` output.
+
+    Under that format rustc's diagnostics are JSON records on stdout and
+    cargo's stderr carries only its closing "could not compile" line, so a
+    failure report that printed stderr alone would name no cause.
+    """
+    rendered: list[str] = []
+    for line in stdout.splitlines():
+        try:
+            msg = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if msg.get("reason") != "compiler-message":
+            continue
+        diag = msg.get("message") or {}
+        if str(diag.get("level", "")).startswith("error") and diag.get("rendered"):
+            rendered.append(diag["rendered"].rstrip())
+    return rendered
+
+
+def build_one(pkg: str, profile: str) -> dict[str, list[str]]:
+    """Build one cdylib package and return, per lib target, the files cargo says it made.
 
     `--message-format=json` rather than a constructed path: cargo knows where it
     put the artifact, and a gate that reconstructed
@@ -136,16 +187,19 @@ def build(packages: list[str], profile: str) -> dict[str, list[str]]:
     cmd = ["cargo", "build", "--manifest-path", str(MANIFEST), "--message-format=json"]
     if profile != "dev":
         cmd += ["--profile", profile]
-    for pkg in packages:
-        cmd += ["-p", pkg]
+    cmd += ["-p", pkg]
 
     proc = _run(cmd)
     if proc.returncode != 0:
+        errors = compiler_errors(proc.stdout)
         print(
-            f"cdylib-soname gate FAIL: the cdylib build failed (rc={proc.returncode})\n"
-            f"{proc.stderr}",
+            f"cdylib-soname gate FAIL: the cdylib build of {pkg} failed "
+            f"(rc={proc.returncode}): {' '.join(cmd)}",
             file=sys.stderr,
         )
+        for rendered in errors:
+            print(rendered, file=sys.stderr)
+        print(proc.stderr, file=sys.stderr)
         raise SystemExit(1)
 
     artifacts: dict[str, list[str]] = {}
