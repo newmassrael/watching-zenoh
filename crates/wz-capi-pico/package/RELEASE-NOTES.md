@@ -10,6 +10,9 @@ SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 - The pico C ABI library for one width of Windows, in a debug and a release build, each with its
   import library (the symbols, `.pdb`, are kept apart): `x86_64-pc-windows-msvc` in the x64 package,
   `i686-pc-windows-msvc` in the x86 one. "This build" below names the target of this package.
+- The library in the one form a release carries: a single library, built without Rust's standard
+  library, on the cooperative engine over the system's own calls, its memory from the process heap
+  and a panic ending the process.
 - zenoh-pico's API as zenoh-pico's own headers declare it, for this library's build: the
   multi-threaded arm, the unstable API, publication and subscription, queries and queryables,
   liveliness, scouting, unicast and multicast transports over tcp and udp, the advanced publisher

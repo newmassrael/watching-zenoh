@@ -86,27 +86,25 @@ are built from the same sources and the same profile, and a program is written t
   a core of another major version of the interface, whose `zext_interface_major_<n>` it does not
   find.
 
-A release carries the one library only. The split form is built with Rust's standard library, to
-compare against: its additional library has no form without it.
+A release carries the one library only. The split form is built to compare against, and no release
+carries it.
 
-## With or without Rust's standard library
+## Without Rust's standard library
 
-A package's name and the `stdlib` of its `manifest.json` say which library it holds. A release
-carries the library without Rust's standard library (`-nostd` in the name, `nostd` in the
-manifest): it is built over the system's own calls (Winsock, the Win32 locks, threads and clocks,
-the system's random number generator), takes its memory from the process heap, and does not
-unwind, so a panic inside it ends the process. A package without that word holds the library with
-Rust's standard library, built to compare and measure against, which no release carries. A program
-is written, compiled, linked and run the same against either.
+The library is built without Rust's standard library, the one way it is built and the library a
+release carries: `-nostd` in the package's name and `nostd` in the `stdlib` of its
+`manifest.json` say so. It is built over the system's own calls (Winsock, the Win32 locks, threads
+and clocks, the system's random number generator), takes its memory from the process heap, and
+does not unwind, so a panic inside it ends the process.
 
 ## Running a program
 
 Put `wz_capi_pico.dll` beside the program's executable or on its `PATH`. The symbols of each
 build (`.pdb`) are not in the package: they are kept with the build that made it, and a crash dump
-is read against them there. The library links the Microsoft C runtime dynamically (`vcruntime140.dll`
-and the Universal C runtime), which a machine has with the Visual C++ Redistributable of the
-package's width (x64, or x86 for the x86 package, which a 64-bit Windows runs a 32-bit program
-with).
+is read against them there. The one library imports the system's own DLLs and the Universal C
+runtime's API sets alone, which Windows carries since Windows 10, and no DLL of Visual Studio's
+(`vcruntime140.dll`), so it loads without the Visual C++ Redistributable. An x86 package's
+library runs in a 32-bit program, which a 64-bit Windows runs.
 
 ## Threads and callbacks
 
