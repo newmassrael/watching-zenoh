@@ -1,7 +1,7 @@
 {
  "format": "wz-capi-abi-baseline",
  "version": 2,
- "revision": 12,
+ "revision": 13,
  "frozen": true,
  "open_enums": [
   "_z_reply_tag_t",
@@ -2243,6 +2243,7 @@
   "WZ_FEATURE_SHARED_KEY_IDS": "= 0",
   "WZ_FEATURE_SUPERVISION": "= 0",
   "WZ_FEATURE_SWITCH_DOORS": "= 0",
+  "WZ_FEATURE_TESTING_DOORS": "= 0",
   "WZ_FEATURE_TIME_BASE": "= 0",
   "WZ_FEATURE_TLS_MBEDTLS": "= 0",
   "WZ_FEATURE_TOKEN_STATE": "= 0",
@@ -2254,7 +2255,7 @@
   "WZ_FEATURE_TX_STREAM_OWED": "= 0",
   "WZ_FEATURE_UDP_LISTEN": "= 0",
   "ZEXT_ABI_MAJOR": "= 1",
-  "ZEXT_ABI_REVISION": "= 12",
+  "ZEXT_ABI_REVISION": "= 13",
   "ZEXT_API": "text __declspec(dllimport)",
   "ZEXT_CALL": "text ",
   "ZEXT_CAP_ACCEPT_COOKIE": "= 94",
@@ -2349,6 +2350,7 @@
   "ZEXT_CAP_SHARED_KEY_IDS": "= 64",
   "ZEXT_CAP_SUPERVISION": "= 20",
   "ZEXT_CAP_SWITCH_DOORS": "= 66",
+  "ZEXT_CAP_TESTING_DOORS": "= 104",
   "ZEXT_CAP_TIME_BASE": "= 60",
   "ZEXT_CAP_TLS_MBEDTLS": "= 48",
   "ZEXT_CAP_TOKEN_STATE": "= 72",

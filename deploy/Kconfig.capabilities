@@ -350,12 +350,20 @@ config WZ_CAP_REDECLARE
 	  A session's declarations told to its peers again (zext_session_redeclare, wz-own door).
 	  Exported by: pico.
 
+config WZ_CAP_TESTING_DOORS
+	bool "testing-doors"
+	default n
+	help
+	  wz's test hooks, the doors of zext_testing.h (zext_session_hold_transmit); a test build's switch, never on in a release.
+	  Exported by: pico.
+
 config WZ_CAP_TRANSMIT_HOLD
 	bool "transmit-hold"
 	default n
 	select WZ_CAP_MULTI_THREAD
+	select WZ_CAP_TESTING_DOORS
 	help
-	  A hold of every link's transmit admission for a test (zext_session_hold_transmit, wz-own door).
+	  The engine's hold of every link's transmit admission behind the test door zext_session_hold_transmit; never on in a release.
 	  Exported by: pico.
 
 config WZ_CAP_OPEN_DECLARED
