@@ -131,6 +131,7 @@ use crate::sn;
 use core::mem::MaybeUninit;
 use core::net::SocketAddr;
 use core::ptr::addr_of_mut;
+use core::sync::atomic::Ordering;
 use sce_rust_runtime::helpers::session_id::SessionId;
 
 /// The ids the multicast machines are built under (SCE ADR 0045: the host gives a machine its
@@ -673,21 +674,6 @@ impl<W: WordCell> PeerSlot<W> {
         peer
     }
 
-    /// Make this slot a free one again, in its own cell: what the link going down does to every
-    /// peer. The slot was a value built whole and assigned over the old one; here the old one is
-    /// dropped and the free one written where it stands, so no second slot (nor, for the whole
-    /// table, an array of them) is held by the function that does it.
-    fn reset_in_place(&mut self) {
-        let cell = (self as *mut Self).cast::<MaybeUninit<Self>>();
-        // SAFETY: `self` is a whole slot, so dropping it is sound, and the cell it stands in is
-        // then storage that holds no value, which `init_in` fills with a whole one before it
-        // returns. Nothing between the drop and the write can unwind: `init_in` builds from
-        // constants and the empty collections, none of which can fail.
-        unsafe {
-            core::ptr::drop_in_place(self);
-            Self::init_in(&mut *cell);
-        }
-    }
     /// Store the per-peer state a JOIN advertises: the per-channel RX SN
     /// baselines (§3.2 `init_rx_seq`: baseline = one before, so the first
     /// frame at exactly `next_sn` passes the half-window gate) and the
@@ -801,8 +787,7 @@ impl<W: WordCell> PeerSlot<W> {
         MulticastPeerLost { peer, reason }
     }
 
-    /// Drive `peer.lost` (-> Expired) then `peer.recycle` (-> Free) and clear
-    /// the Router-side membership state for reuse. The caller has already
+    /// Free the member's row ([`Self::leave`]) and answer its departure. The caller has already
     /// established the peer should leave, and why (`reason`).
     ///
     /// The departure is read before anything is cleared, because once the zid is gone there is
@@ -811,11 +796,18 @@ impl<W: WordCell> PeerSlot<W> {
     /// shares this one body.
     fn evict(&mut self, reason: MulticastPeerLostReason) -> Option<MulticastPeerLost> {
         let departure = self.departure(reason);
+        self.leave().then_some(departure)
+    }
+
+    /// Free the row its member stands in: its machine through `peer.lost` and `peer.recycle`
+    /// back to `Free`, its columns emptied. Whether the machine owed a departure is answered and
+    /// not told, so a departure and a link's release free a row by this one body.
+    ///
+    /// The row is reused, not rebuilt: its machine is the chart's pool slot, reused across peers
+    /// (`sources/session/multicast_peer.scxml`), and a rebuild writes the whole machine again.
+    fn leave(&mut self) -> bool {
         self.engine.process_event(MulticastPeerEvent::PeerLost);
-        let owed = self
-            .take_duties()
-            .has(PeerBinding::PEER_LOST)
-            .then_some(departure);
+        let owed = self.take_duties().has(PeerBinding::PEER_LOST);
         self.engine.process_event(MulticastPeerEvent::PeerRecycle);
         self.src = None;
         // The receive row goes back to holding no peer: its identity and role, its gates, its
@@ -837,13 +829,13 @@ impl<W: WordCell> PeerSlot<W> {
         // mcast_faces shell).
         #[cfg(feature = "multicast-declarations")]
         {
-            self.keyexpr_table.get_mut().clear();
+            *self.keyexpr_table.get_mut() = hashbrown::HashMap::new();
             // §5.21 router-multicast-faces (sub plane) — drop this peer's declared
             // subscriptions with the slot so a recycled index can never advertise a
             // dead peer's interest into the mesh, and the next `group_sub_keyexprs`
             // union no longer counts them (the derive-not-store withdraw path — the
             // forwarder union-refcount then withdraws a keyexpr no live peer holds).
-            self.remote_subs.get_mut().clear();
+            *self.remote_subs.get_mut() = hashbrown::HashMap::new();
         }
         owed
     }
@@ -870,6 +862,12 @@ pub struct MulticastDispatcher<
     /// attributed through [`Self::find_by_src`], so a grown table answers it without walking a
     /// thousand rows.
     by_src: Grow::Index<SocketAddr>,
+    /// The row the last datagram was attributed to, compared before the index or the scan is
+    /// asked ([`Self::find_by_src`]): a group's datagrams come in runs from one member, and each
+    /// handler of a datagram asks for its row. A hint, kept in the word the members' gates are,
+    /// so the table is read through a shared reference as before: it answers only where its row
+    /// holds the datagram's address, so a row freed, or taken by another member, is passed over.
+    last_row: W,
     /// How many rows hold a member, kept as a member is admitted and as one leaves: a group's step
     /// asks it to know whether a sweep is due, and every Join asks it against the cap, so neither
     /// walks the rows.
@@ -1411,6 +1409,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
                 session: _,
                 peers: _,
                 by_src: _,
+                last_row: _,
                 members: _,
                 config: _,
                 running: _,
@@ -1462,6 +1461,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
             });
             addr_of_mut!((*at).by_src)
                 .write(<Grow::Index<SocketAddr> as RowIndex<SocketAddr>>::empty());
+            addr_of_mut!((*at).last_row).write(W::new(0));
             addr_of_mut!((*at).members).write(0);
             addr_of_mut!((*at).config).write(config);
             addr_of_mut!((*at).running).write(false);
@@ -1974,10 +1974,9 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
     /// Perform what the session machine's duty bodies recorded during the
     /// event just processed, and return the link duties that are the host's.
     ///
-    /// The release resets the whole peer pool: the peers belonged to the
-    /// session being released, and the machine states no per-peer departure
-    /// for it (`peer.lost` is the Close and lease paths), so no peer's
-    /// `emit_peer_lost` runs and no departure is reported.
+    /// The release frees every row a member stands in, by the body a departure frees one by
+    /// ([`PeerSlot::leave`]): the peers belonged to the session being released, and a departure
+    /// is a Close's or a lease's, so none is reported for them.
     fn session_duties(&mut self) -> MulticastLinkDuties {
         let duties = self.session.policy().actions().duties.take();
         if duties.has(SessionBinding::ENTER_RUNNING) {
@@ -2004,8 +2003,9 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
             self.peers.shed_grown();
             self.by_src.cleared();
             self.members = 0;
-            for peer in self.peers.iter_mut() {
-                peer.reset_in_place();
+            for peer in self.peers.iter_mut().filter(|peer| peer.stands()) {
+                // A departure owed is dropped: the release is the one fact the host is told.
+                let _ = peer.leave();
             }
         }
         MulticastLinkDuties {
@@ -2150,6 +2150,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
             session,
             peers: _,
             by_src: _,
+            last_row: _,
             members,
             config: held,
             running,
@@ -2628,18 +2629,32 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
     // receive's handlers that names a member by its source inlined a copy of it.
     #[inline(never)]
     fn find_by_src(&self, src: SocketAddr) -> Option<usize> {
-        if let Some(found) = self.by_src.lookup(&src) {
-            if let Some(idx) = found {
-                debug_assert!(
-                    self.peers
-                        .get(idx)
-                        .is_some_and(|peer| peer.matches_src(src)),
-                    "the index names row {idx} for a member that row does not hold"
-                );
-            }
-            return found;
+        let last = usize::try_from(self.last_row.load(Ordering::Relaxed)).unwrap_or(usize::MAX);
+        if self
+            .peers
+            .get(last)
+            .is_some_and(|peer| peer.matches_src(src))
+        {
+            return Some(last);
         }
-        self.scan_by_src(src)
+        let found = match self.by_src.lookup(&src) {
+            Some(found) => {
+                if let Some(idx) = found {
+                    debug_assert!(
+                        self.peers
+                            .get(idx)
+                            .is_some_and(|peer| peer.matches_src(src)),
+                        "the index names row {idx} for a member that row does not hold"
+                    );
+                }
+                found
+            }
+            None => self.scan_by_src(src),
+        };
+        if let Some(idx) = found {
+            self.last_row.store(idx as u64, Ordering::Relaxed);
+        }
+        found
     }
 
     /// The row of the member at `src`, found by walking the rows.
@@ -4063,6 +4078,110 @@ mod tests {
         );
         assert_eq!(d.peer_state(&ZID_B), Some(MulticastPeerState::Active));
         assert_eq!(d.peer_state(&ZID_A), None);
+    }
+
+    /// A burst of one member's datagrams, then another's, resolves each datagram to its own row
+    /// by the row the last one came from, and a row that member left is not taken for it: a Close
+    /// frees row 0 and another member takes it while the hint still names it, and the first
+    /// member's next datagram finds no row. Turned red by a hint that answers its row without the
+    /// address compare in `find_by_src`, or by one that is not written there.
+    #[test]
+    fn a_burst_of_one_member_then_another_resolves_each_datagram_to_its_own_row() {
+        let row = |d: &MulticastDispatcher<4>, src: SocketAddr, sn: u64| match d.admit_member_head(
+            src,
+            frame_head(true, sn),
+            10,
+        ) {
+            HeadIngest::Judged { peer_idx, .. } => Some(peer_idx),
+            HeadIngest::UnknownPeer | HeadIngest::SessionNotRunning => None,
+        };
+        let mut d = running_dispatcher::<4>(5_000);
+        assert_eq!(d.ingest_join(ZID_A, SRC_A, sn0(), 0), JoinOutcome::Admitted);
+        assert_eq!(d.ingest_join(ZID_B, SRC_B, sn0(), 0), JoinOutcome::Admitted);
+
+        for (src, sn, at) in [
+            (SRC_A, 0, 0),
+            (SRC_A, 1, 0),
+            (SRC_B, 0, 1),
+            (SRC_B, 1, 1),
+            (SRC_A, 2, 0),
+        ] {
+            assert_eq!(row(&d, src, sn), Some(at), "{src} sn {sn}");
+            assert_eq!(d.last_row.get(), at as u64, "the hint follows {src}");
+        }
+
+        assert!(d.close_by_src(SRC_A));
+        assert_eq!(
+            d.ingest_join(ZID_C, SRC_C, sn0(), 20),
+            JoinOutcome::Admitted
+        );
+        assert_eq!(d.last_row.get(), 0, "the hint still names the row C took");
+        assert_eq!(row(&d, SRC_A, 3), None, "a member that left has no row");
+        assert_eq!(row(&d, SRC_C, 0), Some(0));
+
+        assert_eq!(row(&d, SRC_B, 2), Some(1));
+        assert!(d.close_by_src(SRC_B));
+        assert_eq!(d.last_row.get(), 1, "the hint names the freed row");
+        assert_eq!(row(&d, SRC_B, 3), None, "a freed row is not the hint's");
+        assert_eq!(d.peer_index_by_src(SRC_B), None);
+    }
+
+    /// A released link frees each row a member stood in by the body a departure frees one by,
+    /// its machine reused and back at `Free`, so the table renewed for the next session admits
+    /// at those rows afresh: a new member at a former member's address is held under its own zid,
+    /// its gates seeded from its own JOIN and no patch level carried over. Turned red by a release
+    /// that leaves a row's machine where it was (`PeerSlot::leave`'s events), its columns
+    /// (`PeerRx::clear`), or a standing row unfreed (`session_duties`).
+    #[test]
+    fn a_released_link_frees_each_row_for_the_next_sessions_members() {
+        let mut d = running_dispatcher::<2>(5_000);
+        assert_eq!(d.ingest_join(ZID_A, SRC_A, sn0(), 0), JoinOutcome::Admitted);
+        assert_eq!(d.ingest_join(ZID_B, SRC_B, sn0(), 0), JoinOutcome::Admitted);
+        for sn in 0..4 {
+            assert_eq!(
+                d.admit_member_head(SRC_A, frame_head(true, sn), 0)
+                    .verdict(),
+                Some(RxAdmit::Accept)
+            );
+        }
+        #[cfg(feature = "reassembly")]
+        {
+            d.record_peer_patch(SRC_A, crate::extpatch::CURRENT_PATCH);
+            assert!(d.peer_honours_fragment_markers(0));
+        }
+
+        d.renew(MulticastConfig::new(5_000));
+        assert_eq!(d.active_peers(), 0);
+        for peer in d.peers.iter() {
+            assert!(peer.is_free());
+            assert!(peer.rx.zid().is_none());
+            assert_eq!(peer.engine.get_current_state(), MulticastPeerState::Free);
+            assert!(peer.take_duties().is_empty(), "no duty is left owed");
+        }
+
+        assert_eq!(d.create(), OPEN_LINK);
+        assert_eq!(d.notify_link_ready(), NO_LINK_DUTY);
+        let at_100 = JoinBaseline {
+            next_sn_reliable: 100,
+            next_sn_best_effort: 100,
+            ..sn0()
+        };
+        assert_eq!(
+            d.ingest_join(ZID_B, SRC_A, at_100, 0),
+            JoinOutcome::Admitted
+        );
+        assert_eq!(d.peer_index_by_src(SRC_A), Some(0));
+        assert_eq!(d.peer_state_by_src(SRC_A), Some(MulticastPeerState::Active));
+        assert_eq!(d.peer_zid_by_src(SRC_A), Some(&[0xBB; 16][..]));
+        assert_eq!(
+            d.admit_member_head(SRC_A, frame_head(true, 100), 0)
+                .verdict(),
+            Some(RxAdmit::Accept)
+        );
+        #[cfg(feature = "reassembly")]
+        assert!(!d.peer_honours_fragment_markers(0));
+        assert_eq!(d.ingest_join(ZID_C, SRC_B, sn0(), 0), JoinOutcome::Admitted);
+        assert_eq!(d.peer_index_by_src(SRC_B), Some(1));
     }
 
     // ── A1a — per-peer Frame SN admission (§3.1 Frame -> per-peer

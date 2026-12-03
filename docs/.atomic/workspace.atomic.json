@@ -12009,6 +12009,22 @@
       "carry_forward_bullets": [
         "MP2 row half and D2-6 go to the group-face lane on this tip; MP2 machine half and U5-7 wait for the SCE pin move that compiles the transport chart. The chart document is restructured to the 6.10 superstates before SCE's review."
       ]
+    },
+    "Round 4867": {
+      "decision_summary": "A multicast member's row is resolved by the last datagram's row first, before the index or a scan, as zenoh-pico keeps one peer row per source; a released link frees each row it stood for by one departure body. MP2's row half lands with this; its machine half waits for the SCE pin move that compiles the transport chart (transport-l2.md 6.10). D5.5's two member rows (MemberDeclarations held and departed) close with MP11's remote rows, not folded into the member row first.",
+      "changes_bullets": [
+        "wz-session-core multicast_dispatch (find_by_src compares the last row first; a released link's rows freed by the departure body); docs/design/multicast-parity.md MP2 and MP11."
+      ],
+      "verification_bullets": [
+        "Gated tip cbf8525d4c (998178b732 with origin/main bbee609a95 merged): the round-fed gate bundle passed with no finding, the non-default test legs passed in all four shards (WZ_LEGS_SHARDS=4, each rc 0), and clippy -D warnings --all-targets and the lib tests of wz-session-core passed."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session"
+      ],
+      "carry_forward_bullets": [
+        "MP2 machine half waits for the SCE pin move that compiles the transport chart; MP11 carries D5.5's member rows."
+      ]
     }
   },
   "inventory_entries": {
