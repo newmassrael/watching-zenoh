@@ -231,6 +231,18 @@ fn a_client_only_build_publishes_to_a_listener_and_hears_from_it() {
 unsafe fn open_to(port: u16) -> z_owned_session_t {
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
+    // A session's own put reaches its own subscribers only under its `local-subscriber` policy, which
+    // upstream leaves off; a build without the policy doors states it in its environment
+    // (`WZ_POLICY_LOCAL_SUBSCRIBER=on`).
+    #[cfg(all(feature = "config-policy", feature = "local-subscriber"))]
+    assert_eq!(
+        wz_capi_pico::config_policy::zext_config_policy(
+            z_config_loan_mut(&mut cfg),
+            c"local-subscriber".as_ptr(),
+            c"on".as_ptr()
+        ),
+        Z_OK
+    );
     let endpoint = CString::new(format!("tcp/127.0.0.1:{port}")).unwrap();
     assert_eq!(
         zp_config_insert(
@@ -1448,7 +1460,8 @@ mod unstable {
     }
 }
 
-/// Delivery to the session's own subscribers in the build that cannot listen: with no peer
+/// Delivery to the session's own subscribers in the build that cannot listen, its
+/// `local-subscriber` policy on (`open_to`, or the build's environment): with no peer
 /// subscribing to the key, a publisher matches while the session has a subscriber of its own,
 /// and a put reaches that subscriber before the call returns; once it is gone the publisher
 /// matches nothing and the put reaches nobody.
