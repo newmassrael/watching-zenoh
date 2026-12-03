@@ -97,6 +97,19 @@
     },
     {
       "workflow": ".github/workflows/platform.yml",
+      "job": "capi-coop",
+      "step": "the pico ABI crate's tests in the release build without std (observed)",
+      "kind": "continue-on-error",
+      "why_soft": "the pico ABI crate's unit and integration tests, its door tests among them, in the build the Windows release DLL is made from (host-peer-ext-admin resolved with its limits and policies), on the cooperative engine without std; a new build of the crate's tests on both hosts, observed as each new step of this job starts",
+      "gate_when": "two consecutive green main runs on the Linux and the Windows row, each with its verdict line reading PASS with ran above 0",
+      "promote_after_green": 2,
+      "allowed_consecutive_red": 1,
+      "declared": "2026-12-03",
+      "expires": "2027-01-02",
+      "note": "added on 2026-12-03 with no main run read yet (docs/release-proof-pico-windows.md, W13)"
+    },
+    {
+      "workflow": ".github/workflows/platform.yml",
       "job": "pico-upstream-windows",
       "step": "zenoh-pico's own programs on the release DLL (observed)",
       "kind": "continue-on-error",

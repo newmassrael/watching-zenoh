@@ -981,7 +981,8 @@ jobs:
   # engine alone and beside a transport the program supplies, which opens no socket of the
   # host's; and a single-threaded C program run as two processes on one loopback port, a
   # listening session with a subscriber and a queryable and a client that puts and gets until
-  # the answer says its put arrived (`WZ_PICO_PROGRAM_ROLES`, scripts/pico-c-program.sh).
+  # the answer says its put arrived (`WZ_PICO_PROGRAM_ROLES`, scripts/pico-c-program.sh); then the
+  # crate's own tests in the build the release DLL is made from, without `std`.
   #
   # A job of its own and not steps of `capi`, for the reason `capi-examples` is: that job's
   # budget is spent by what it gates, and a cooperative build is a second build of the library.
@@ -991,7 +992,7 @@ jobs:
   capi-coop:
     name: C ABI cooperative engine (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 180
     continue-on-error: true
     strategy:
       fail-fast: false
@@ -1153,6 +1154,66 @@ jobs:
           WZ_PICO_FORM: nostd
           WZ_PICO_PROGRAM_ROLES: listen dial
         run: bash scripts/pico-c-program.sh crates/wz-capi-pico/tests/c/pico_coop_single_thread.c "a single-threaded pico C program on the library without std" peer,query,queryable
+
+      # The pico ABI crate's tests, its door tests among them, in the build the Windows release DLL
+      # is made from: the profile `host-peer-ext-admin` resolved by the pinned Kconfig interpreter as
+      # the packager resolves it (`wz_config.py --resolve-build`: its cargo arguments and the limits
+      # and policies it sets), on the cooperative engine without `std`, where the `capi` job runs the
+      # crate's default build (docs/release-proof-pico-windows.md, W13). `--tests` runs every test
+      # target that build enables, the merged `it` among them. A filter or a feature list that runs
+      # no test is no pass, so the summary lines are counted and `it` must have run. Last, because
+      # it builds the library with another feature list in the shared target directory. Not on
+      # macOS, for the reason the step before it gives.
+      - name: the pico ABI crate's tests in the release build without std (observed)
+        if: ${{ !cancelled() && env.WZ_HOST_SELECTED == 'true' && runner.os != 'macOS' }}
+        timeout-minutes: 60
+        continue-on-error: true
+        shell: bash
+        run: |
+          # --resolve-build prints the cargo arguments, then a NAME=value line per limit and policy.
+          verdict() {
+            echo "capi-coop on ${RUNNER_OS}: the pico ABI crate's tests in the release build: $1"
+            echo "capi-coop on ${RUNNER_OS}: the pico ABI crate's tests in the release build: $1" >> "$GITHUB_STEP_SUMMARY"
+          }
+          if ! resolved="$(python scripts/lib/wz_config.py --resolve-build pico configs/profiles/host-peer-ext-admin.conf)"; then
+            verdict "the profile did not resolve: FAIL"
+            exit 1
+          fi
+          args="$(head -n 1 <<<"$resolved")"
+          case "$args" in
+            "--no-default-features --features "*) ;;
+            *) verdict "the profile resolved to no feature list ($args): FAIL"; exit 1 ;;
+          esac
+          features=",${args#--no-default-features --features },"
+          case "$features" in
+            *,os-host,*) ;;
+            *) verdict "the profile is not on the cooperative engine ($args): FAIL"; exit 1 ;;
+          esac
+          case "$features" in
+            *,std,*|*,engine-tokio,*) verdict "the profile links std ($args): FAIL"; exit 1 ;;
+          esac
+          build_env=()
+          while IFS= read -r line; do
+            if [ -n "$line" ]; then build_env+=("$line"); fi
+          done < <(tail -n +2 <<<"$resolved")
+          echo "the release build: $args"
+          [ "${#build_env[@]}" -eq 0 ] || printf 'the release build: %s\n' "${build_env[@]}"
+          read -r -a cargo_args <<<"$args"
+          log="$(mktemp)"
+          rc=0
+          (cd crates && env "${build_env[@]}" cargo test -p wz-capi-pico "${cargo_args[@]}" --tests --no-fail-fast) \
+            > "$log" 2>&1 || rc=$?
+          cat "$log"
+          ran="$(sed -n 's/^test result: [a-zA-Z]*\. \([0-9][0-9]*\) passed.*/\1/p' "$log" | awk '{ s += $1 } END { print s + 0 }')"
+          targets="$(grep -c '^test result: ' "$log" || true)"
+          merged=no
+          if grep -Eq 'Running tests[/\\]it[/\\]main\.rs' "$log"; then merged=yes; fi
+          if [ "$rc" = 0 ] && [ "$ran" -gt 0 ] && [ "$merged" = yes ]; then
+            verdict "PASS (ran=$ran in $targets targets)"
+          else
+            verdict "FAIL (rc=$rc, ran=$ran in $targets targets, it ran: $merged)"
+            exit 1
+          fi
 
   # The C examples of the pico C ABI (crates/wz-capi-pico/examples/c/), on Linux and on
   # Windows: the policy profile a session opens under, the build's and one a configuration
