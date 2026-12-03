@@ -408,7 +408,7 @@ fn a_catalog_and_a_schema_are_read_by_threads_at_once() {
                     for round in 0..ROUNDS {
                         let mut entry = zext_message_entry_t::default();
                         let index = round % 2;
-                        let rc = zext_message_catalog_entry(catalog, index, &mut entry);
+                        let rc = zext_message_catalog_get_entry(catalog, index, &mut entry);
                         assert_eq!(rc, Z_OK);
                         let key = CStr::from_ptr(entry.key_expr);
                         let mut found = usize::MAX;

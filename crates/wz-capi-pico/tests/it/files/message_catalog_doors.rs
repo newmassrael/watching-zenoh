@@ -82,7 +82,7 @@ fn release(this: &mut zext_owned_message_catalog_t) {
 fn entry(this: &zext_owned_message_catalog_t, index: usize) -> (ZResult, zext_message_entry_t) {
     unsafe {
         let mut out = zext_message_entry_t::default();
-        let rc = zext_message_catalog_entry(zext_message_catalog_loan(this), index, &mut out);
+        let rc = zext_message_catalog_get_entry(zext_message_catalog_loan(this), index, &mut out);
         (rc, out)
     }
 }
@@ -94,7 +94,7 @@ fn each_entry_reads_back_as_the_catalog_states_it() {
     let this = unsafe { zext_message_catalog_loan(&owned) };
     unsafe {
         assert_eq!(zext_message_catalog_len(this), 2);
-        assert_eq!(zext_message_catalog_supervision_start_delay(this), 750);
+        assert_eq!(zext_message_catalog_get_supervision_start_delay(this), 750);
 
         let mut index = usize::MAX;
         let key = CString::new("demo/catalog/map").unwrap();
@@ -111,26 +111,26 @@ fn each_entry_reads_back_as_the_catalog_states_it() {
         );
         let name = CString::new("south").unwrap();
         assert_eq!(
-            zext_message_catalog_node(this, name.as_ptr(), &mut index),
+            zext_message_catalog_find_node(this, name.as_ptr(), &mut index),
             Z_OK
         );
         assert_eq!(index, SOUTH);
         let nobody = CString::new("east").unwrap();
         assert_eq!(
-            zext_message_catalog_node(this, nobody.as_ptr(), &mut index),
+            zext_message_catalog_find_node(this, nobody.as_ptr(), &mut index),
             ZEXT_ERR_NOT_FOUND
         );
 
         assert_eq!(
-            zext_message_catalog_direction(this, POSE, NORTH),
+            zext_message_catalog_get_direction(this, POSE, NORTH),
             ZEXT_MESSAGE_PUBLISHES
         );
         assert_eq!(
-            zext_message_catalog_direction(this, POSE, SOUTH),
+            zext_message_catalog_get_direction(this, POSE, SOUTH),
             ZEXT_MESSAGE_SUBSCRIBES
         );
-        assert_eq!(zext_message_catalog_direction(this, POSE, 7), 0);
-        assert_eq!(zext_message_catalog_direction(this, 7, NORTH), 0);
+        assert_eq!(zext_message_catalog_get_direction(this, POSE, 7), 0);
+        assert_eq!(zext_message_catalog_get_direction(this, 7, NORTH), 0);
     }
 
     let (rc, pose) = entry(&owned, POSE);
@@ -276,12 +276,12 @@ mod e2e {
         unsafe {
             let mut from_catalog: zext_owned_e2e_sender_t = std::mem::zeroed();
             assert_eq!(
-                zext_message_catalog_e2e_sender_new(
+                zext_e2e_sender_from_catalog(
+                    &mut from_catalog,
                     this,
                     POSE,
                     NORTH,
                     std::ptr::null(),
-                    &mut from_catalog,
                     std::ptr::null_mut()
                 ),
                 Z_OK
@@ -308,11 +308,11 @@ mod e2e {
 
             let mut rx_catalog: zext_owned_e2e_receiver_t = std::mem::zeroed();
             assert_eq!(
-                zext_message_catalog_e2e_receiver_new(
+                zext_e2e_receiver_from_catalog(
+                    &mut rx_catalog,
                     this,
                     POSE,
                     SOUTH,
-                    &mut rx_catalog,
                     std::ptr::null_mut()
                 ),
                 Z_OK
@@ -357,14 +357,7 @@ mod e2e {
             let mut tx: zext_owned_e2e_sender_t = std::mem::zeroed();
             let mut refusal: z_owned_string_t = std::mem::zeroed();
             let mut sender = |index: usize, node: usize, refusal: &mut z_owned_string_t| {
-                zext_message_catalog_e2e_sender_new(
-                    this,
-                    index,
-                    node,
-                    std::ptr::null(),
-                    &mut tx,
-                    refusal,
-                )
+                zext_e2e_sender_from_catalog(&mut tx, this, index, node, std::ptr::null(), refusal)
             };
             assert_eq!(
                 sender(POSE, SOUTH, &mut refusal),
@@ -385,12 +378,12 @@ mod e2e {
             zext_e2e_sender_options_default(&mut options);
             options.rollover = 9;
             assert_eq!(
-                zext_message_catalog_e2e_sender_new(
+                zext_e2e_sender_from_catalog(
+                    &mut tx,
                     this,
                     POSE,
                     NORTH,
                     &options,
-                    &mut tx,
                     std::ptr::null_mut()
                 ),
                 Z_EINVAL
@@ -398,16 +391,16 @@ mod e2e {
 
             let mut rx: zext_owned_e2e_receiver_t = std::mem::zeroed();
             assert_eq!(
-                zext_message_catalog_e2e_receiver_new(this, POSE, NORTH, &mut rx, &mut refusal),
+                zext_e2e_receiver_from_catalog(&mut rx, this, POSE, NORTH, &mut refusal),
                 Z_ERR_CONFIG_INVALID_VALUE
             );
             assert!(take(&mut refusal).contains("does not subscribe"));
             assert_eq!(
-                zext_message_catalog_e2e_receiver_new(
+                zext_e2e_receiver_from_catalog(
+                    &mut rx,
                     std::ptr::null(),
                     POSE,
                     SOUTH,
-                    &mut rx,
                     std::ptr::null_mut()
                 ),
                 Z_ERR_NULL
@@ -450,17 +443,17 @@ mod e2e {
         unsafe {
             let mut rx: zext_owned_e2e_receiver_t = std::mem::zeroed();
             assert_eq!(
-                zext_message_catalog_e2e_receiver_new(this, 0, 2, &mut rx, std::ptr::null_mut()),
+                zext_e2e_receiver_from_catalog(&mut rx, this, 0, 2, std::ptr::null_mut()),
                 Z_OK
             );
             let mut west: zext_owned_e2e_sender_t = std::mem::zeroed();
             assert_eq!(
-                zext_message_catalog_e2e_sender_new(
+                zext_e2e_sender_from_catalog(
+                    &mut west,
                     this,
                     0,
                     1,
                     std::ptr::null(),
-                    &mut west,
                     std::ptr::null_mut()
                 ),
                 Z_OK
@@ -498,7 +491,7 @@ mod e2e {
         unsafe {
             let mut rx: zext_owned_e2e_receiver_t = std::mem::zeroed();
             assert_eq!(
-                zext_message_catalog_e2e_receiver_new(this, 0, 2, &mut rx, std::ptr::null_mut()),
+                zext_e2e_receiver_from_catalog(&mut rx, this, 0, 2, std::ptr::null_mut()),
                 wz_capi_pico::result::ZEXT_ERR_UNSUPPORTED
             );
             assert!(!zext_internal_e2e_receiver_check(&rx));
@@ -622,7 +615,7 @@ mod supervision {
         let _program = crate::programs::admit();
         let mut owned = catalog(SYNTHETIC).expect("read");
         let this = unsafe { zext_message_catalog_loan(&owned) };
-        let delay = unsafe { zext_message_catalog_supervision_start_delay(this) };
+        let delay = unsafe { zext_message_catalog_get_supervision_start_delay(this) };
         let clock = ModelClock(AtomicU32::new(1_000));
         let (by_catalog, by_hand) = (Losses::default(), Losses::default());
         let mut program_time = time_base(&clock);
@@ -637,7 +630,7 @@ mod supervision {
             );
             let mut rows = 0usize;
             assert_eq!(
-                zext_message_catalog_supervision_rows(
+                zext_message_catalog_get_supervision_rows(
                     this,
                     POSE,
                     SOUTH,

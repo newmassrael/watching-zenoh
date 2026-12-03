@@ -63,7 +63,7 @@ use crate::e2e::{
 };
 use crate::ffi::{guard_val, guarded};
 use crate::message_catalog::{
-    zext_loaned_message_catalog_t, zext_message_catalog_entry, zext_message_entry_t,
+    zext_loaned_message_catalog_t, zext_message_catalog_get_entry, zext_message_entry_t,
 };
 #[cfg(feature = "proto-text")]
 use crate::proto_file::{proto_files, zext_proto_file_t};
@@ -606,7 +606,7 @@ pub unsafe extern "C" fn zext_message_payload_new(
         }
         (*this_).handle = core::ptr::null_mut();
         let mut entry = zext_message_entry_t::default();
-        let found = zext_message_catalog_entry(catalog, index, &mut entry);
+        let found = zext_message_catalog_get_entry(catalog, index, &mut entry);
         if found != Z_OK {
             return found;
         }

@@ -201,7 +201,7 @@ fn key_is_the_catalogs(p: &Payload, catalog: *const zext_loaned_message_catalog_
     let mut entry = zext_message_entry_t::default();
     // SAFETY: `catalog` is a live loaned catalog; `entry` is writable.
     assert_eq!(
-        unsafe { zext_message_catalog_entry(catalog, index, &mut entry) },
+        unsafe { zext_message_catalog_get_entry(catalog, index, &mut entry) },
         Z_OK
     );
     // SAFETY: `p` is a live payload.
