@@ -389,7 +389,7 @@ fn a_dead_ask_member_does_not_end_the_window() {
 }
 
 /// With no ask member the group socket asks, the floor a host whose interface enumeration fails
-/// still scouts on.
+/// still scouts on where the session's `scout-group-socket` policy opens the group socket.
 #[cfg(feature = "scout-group-socket")]
 #[test]
 fn the_group_socket_asks_when_nothing_else_can() {

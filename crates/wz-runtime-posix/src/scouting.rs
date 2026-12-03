@@ -12,10 +12,11 @@
 //! `_z_udp_unicast_interface_iterator_next(&iter)`), and reads on those links alone.
 //!
 //! The group socket (joined, bound on the group port) is a RECEIVE member beside them and not a
-//! condition of the window, a behaviour zenoh-pico does not have: it hears a Hello sent to the
-//! group rather than to the asker, and a host that lists no interface asks on it alone, as a
-//! floor. A window whose group socket cannot be bound goes on with the ask sockets. Without the
-//! switch a window has its ask sockets alone, and one with none has no member and ends at once,
+//! condition of the window, a behaviour zenoh-pico does not have, so a window opens it only under
+//! the session's `scout-group-socket` policy: it hears a Hello sent to the group rather than to
+//! the asker, and a host that lists no interface asks on it alone, as a floor. A window whose
+//! group socket cannot be bound goes on with the ask sockets. With the policy off, or without the
+//! switch, a window has its ask sockets alone, and one with none has no member and ends at once,
 //! as zenoh-pico's scout fails with no link (`vendor/zenoh-pico/src/session/scout.c` @
 //! `return _z_scout_links_size(&scout->_links) > 0 ? _Z_RES_OK : _Z_ERR_TRANSPORT_OPEN_FAILED;`).
 //!
