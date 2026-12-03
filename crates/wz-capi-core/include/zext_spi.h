@@ -22,7 +22,10 @@
  * to the size of the struct it was compiled with; the library refuses a
  * struct smaller than its own version's with Z_EINVAL and writes nothing, and
  * otherwise writes the fields of its version and sets struct_size to the
- * bytes it wrote. Nothing one side allocates is freed by the other.
+ * bytes it wrote; a field its struct's paragraph names as written by
+ * struct_size is written only into a struct whose struct_size covers it, and
+ * read only where the struct_size written covers it. Nothing one side
+ * allocates is freed by the other.
  *
  * ONE LIBRARY OR TWO. The doors of the additional features are in this
  * library (the default build) or in a library of their own beside it, built
@@ -64,7 +67,7 @@ extern "C" {
  * a field always at the end of its struct: a caller written against major M
  * and minor N runs over a library of major M and minor N or later. */
 #define ZEXT_INTERFACE_MAJOR 1
-#define ZEXT_INTERFACE_MINOR 5
+#define ZEXT_INTERFACE_MINOR 6
 
 /* ================================================ types */
 
@@ -81,10 +84,17 @@ typedef struct zext_interface_version_t {
  * true): its replay policies (replay-reply-shape, replay-serve-holds-sends,
  * replay-live-before-answer), whether a get it asks may be addressed to one
  * node (targeted-query on, in a build whose domain of it holds on), how many
- * queries one querier of it may have in flight (0 for no bound), and how many
+ * queries one querier of it may have in flight (0 for no bound), how many
  * frames one instance's ring of a replay cache made on it may keep
- * (REPLAY_DEPTH_MAX, 0 for no bound; added in minor version 1). 32 bytes on a
- * 64-bit target, 20 on a 32-bit one. */
+ * (REPLAY_DEPTH_MAX, 0 for no bound; added in minor version 1), and whether
+ * it holds a key it declares, asks or sends to the outbound key gate
+ * (outbound-key-canon on, in a build that has the gate; a door that judges a
+ * key before it reaches the session judges it then, and only then; added in
+ * minor version 6). 40 bytes on a 64-bit target, 28 on a 32-bit one.
+ * outbound_key_canon is written by struct_size: a struct of the 32 or 20
+ * bytes that end at replay_depth_max is answered without it, its struct_size
+ * then those bytes, and a caller whose struct_size comes back short of it, a
+ * library of an earlier minor version included, reads the gate as off. */
 typedef struct zext_session_facts_t {
     size_t struct_size;
     bool closed;
@@ -95,6 +105,8 @@ typedef struct zext_session_facts_t {
     uint8_t reserved[3]; /* zero */
     size_t querier_max_pending_queries;
     size_t replay_depth_max;
+    bool outbound_key_canon;
+    uint8_t reserved_tail[7]; /* zero */
 } zext_session_facts_t;
 
 /* What the library says of the process's runtime: the rows its limits lend
@@ -173,7 +185,8 @@ zext_additional_interface(zext_interface_version_t *out);
 #endif
 
 /* What the library says of a session. Z_OK; ZEXT_ERR_NULL for a NULL out, a
- * NULL session or the gravestone; Z_EINVAL as above. */
+ * NULL session or the gravestone; Z_EINVAL for a struct_size short of
+ * replay_depth_max's end, nothing written. */
 #if ((defined(WZ_FEATURE_E2E_SENDER) && WZ_FEATURE_E2E_SENDER == 1) || \
     (defined(WZ_FEATURE_E2E_RECEIVER) && WZ_FEATURE_E2E_RECEIVER == 1) || \
     (defined(WZ_FEATURE_E2E_SUPERVISION) && \

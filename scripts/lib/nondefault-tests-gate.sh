@@ -423,7 +423,15 @@ multicast-transport,scout,query,queryable,liveliness,liveliness-get,advanced,mul
 unstable-api,connectivity,shared-key-ids,object-pool|files::key_ids::"
     "wz-capi-pico|lane|-default,engine-tokio,serial-drive-own-thread,rx-busy-poll,link-udp,peer,\
 multicast-transport,scout,query,queryable,liveliness,liveliness-get,advanced,multi-thread,\
-unstable-api,connectivity,replay-cache,object-pool|files::replay_cache_doors::"
+unstable-api,connectivity,replay-cache,config-policy,outbound-key-canon,object-pool|\
+files::replay_cache_doors::"
+    # A session's outbound key policy at its door and at its faces on the tokio engine
+    # (`files::outbound_key_policy_faces::`): the whole-crate legs above name neither the gate nor,
+    # beside it, the policy's selection, so the file is named here with both. NOT YET MEASURED.
+    "wz-capi-pico|lane|-default,engine-tokio,serial-drive-own-thread,rx-busy-poll,link-udp,peer,\
+multicast-transport,scout,query,queryable,liveliness,liveliness-get,advanced,multi-thread,\
+unstable-api,connectivity,config-policy,outbound-key-canon,object-pool|\
+files::outbound_key_policy_faces::"
     "wz-capi-pico|lane|-default,engine-tokio,serial-drive-own-thread,rx-busy-poll,link-udp,peer,\
 multicast-transport,scout,query,queryable,liveliness,liveliness-get,advanced,multi-thread,\
 unstable-api,connectivity,placed-channels,object-pool|placed_channel"
@@ -697,9 +705,9 @@ object-pool|files::ext_handles_across_threads::"
     # default build does not name), an arena the memory cannot give pico's out of memory and a
     # session limit over the build's value an invalid value; the limits key recorded unread
     # (`config::tests::`, gated `not(feature = "config-limits")`); and the doors without the
-    # outbound key gate (`outbound-key-canon`), which read the session core's switch, so a key not
-    # in canon form or one a zenoh-pico peer's canonizer aborts on is declared, asked and sent as it
-    # is held
+    # outbound key gate (`outbound-key-canon`), whose sessions hold no key to it whatever their
+    # policy states, so a key not in canon form or one a zenoh-pico peer's canonizer aborts on is
+    # declared, asked and sent as it is held
     # (`keyexpr::door_reading_tests::`), and a view past the key bound is read as it is held while
     # a stored key is still refused past it (`keyexpr::bound_tests::`). The pools' door is left out,
     # as the whole-crate legs leave it, so the library is tested in the form that ships.
@@ -2608,6 +2616,55 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
         transport-keepalive,\
         tx-lend-only\
         |session_actions::bundle_tests::unicast_transport::a_peers_max_links_close_is_a_refused_link_only_where_links_are_admitted"
+    # A session's outbound key gate as it states it (`SessionInitParams::key_gate`), over the bundle
+    # with the token declaration (`declare-token`): a key refused only under `Canon`. NOT YET
+    # MEASURED.
+    "wz-session-core|hook|\
+        session-unicast,\
+        codec-init-body,\
+        codec-open-body,\
+        codec-close,\
+        rx-in-place,\
+        declare-token\
+        |session_actions::bundle_tests::a_session_judges_the_keys_it_declares_only_under_its_canon_gate"
+    # The same without the gate (`outbound-key-canon`), every other default spelled out: no key is
+    # refused under either value. NOT YET MEASURED.
+    "wz-session-core|hook|\
+        -default,\
+        alloc,\
+        keyexpr-wildcard-single,\
+        keyexpr-wildcard-double,\
+        keyexpr-dollar-star,\
+        keyexpr-includes,\
+        request-put-del,\
+        log,\
+        south-subregions,\
+        handshake-regions,\
+        interest-answer,\
+        interest-future,\
+        accept-cookie,\
+        policy-selection,\
+        tx-probe,\
+        tx-expiry-run,\
+        tx-fragment-credit,\
+        tx-held-wait,\
+        multicast-locator-keys,\
+        link-wire-reports,\
+        query-replies-with-final,\
+        declaration-sync-watch,\
+        link-admission,\
+        publish-statements,\
+        ext-body-rules,\
+        scouting-ext-read-past,\
+        key-matching-listener,\
+        shared-application-half,\
+        session-unicast,\
+        codec-init-body,\
+        codec-open-body,\
+        codec-close,\
+        rx-in-place,\
+        declare-token\
+        |session_actions::bundle_tests::a_session_judges_the_keys_it_declares_only_under_its_canon_gate"
     # The COMPACT initial-sequence-number derivation, a row of its own because
     # `initial-sn-compact` is a selector, not an addition: it swaps the SHAKE
     # derivation for the FNV-1a and SplitMix64 one and compiles the tests of the

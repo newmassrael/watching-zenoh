@@ -192,7 +192,7 @@ pub mod ext_interface {
     /// The major version of the interface these doors were written against.
     pub const ZEXT_INTERFACE_MAJOR: u16 = 1;
     /// The minor version of the interface these doors were written against.
-    pub const ZEXT_INTERFACE_MINOR: u16 = 5;
+    pub const ZEXT_INTERFACE_MINOR: u16 = 6;
 
     /// What `replay_reply_shape` of the session facts says.
     pub type zext_replay_shape_kind_t = u8;
@@ -230,6 +230,8 @@ pub mod ext_interface {
         pub reserved: [u8; 3],
         pub querier_max_pending_queries: usize,
         pub replay_depth_max: usize,
+        pub outbound_key_canon: bool,
+        pub reserved_tail: [u8; 7],
     }
 
     /// What the core says of the process's runtime (`zext_runtime_facts_t`).

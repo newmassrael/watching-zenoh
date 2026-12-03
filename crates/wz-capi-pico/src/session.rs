@@ -809,7 +809,7 @@ pub(crate) unsafe fn declaration_prologue<'a, 'k>(
     if matches!(on_closed, OnClosed::Refuse) && handle.is_closed() {
         return Err(Z_ERR_SESSION_CLOSED);
     }
-    let key = crate::keyexpr::outbound_keyexpr(keyexpr)?;
+    let key = crate::keyexpr::outbound_keyexpr(keyexpr, handle.ext.key_gate())?;
     Ok((handle, key))
 }
 
@@ -3157,6 +3157,9 @@ unsafe fn open_on_tokio(zs: *mut z_owned_session_t, request: OpenRequest) -> ZRe
             },
             session_policy: policy,
             session_limits: limits,
+            // The gate the session's `outbound-key-canon` policy states, which its doors read
+            // too (`PicoSessionExt::key_gate`): off, as zenoh-pico sends the text its key holds.
+            key_gate: wz_session_core::session_init_params::OutboundKeyGate::of_policy(&policy),
             // pico's configuration states no limit of a node, so a node its open runs holds the
             // build's.
             runtime_limits: wz_session_core::limits::RuntimeLimits::defaults(),

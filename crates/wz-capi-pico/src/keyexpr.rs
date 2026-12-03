@@ -19,6 +19,7 @@ use wz_session_core::keyexpr_canon::{
     canonize_parts_as, CanonKey, KeyexprCanonError, KeyexprDialect, PartsForm, PartsRefusal,
 };
 use wz_session_core::link_restriction::{LinkRestriction, RowLinks};
+use wz_session_core::session_init_params::OutboundKeyGate;
 use wz_session_core::WhatAmI;
 
 use crate::abi::{
@@ -80,20 +81,22 @@ pub(crate) unsafe fn keyexpr_str<'a>(ke: *const z_loaned_keyexpr_t) -> Option<&'
 /// The key a declaration or a get names, read where the caller holds it: `Z_EINVAL` when it
 /// is null or not UTF-8, and otherwise refused as [`outbound_key`] refuses it, unless the
 /// constructor that made it proved both of what that judges ([`PROVEN`]), which is read and not
-/// judged again. A build without the outbound key gate reads every key as it is held. Judged here, before
-/// anything is declared or asked, because a session declares and asks per face at its best, and
-/// would swallow a refusal of one face. One body every such door calls, so the gate and its codes
-/// are not copied into each.
+/// judged again. A session whose `gate` judges no key (its `outbound-key-canon` policy off, or a
+/// build without the gate) reads every key as it is held. Judged here, before anything is declared
+/// or asked, because a session declares and asks per face at its best, and would swallow a refusal
+/// of one face. One body every such door calls, so the gate and its codes are not copied into
+/// each.
 ///
 /// # Safety
 /// As [`keyexpr_str`].
 #[inline(never)]
 pub(crate) unsafe fn outbound_keyexpr<'a>(
     ke: *const z_loaned_keyexpr_t,
+    gate: OutboundKeyGate,
 ) -> Result<&'a str, ZResult> {
     let key = keyexpr_str(ke).ok_or(Z_EINVAL)?;
     if proof_of(ke) != PROVEN {
-        outbound_key(key)?;
+        outbound_key(key, gate)?;
     }
     Ok(key)
 }
@@ -103,7 +106,8 @@ pub(crate) unsafe fn outbound_keyexpr<'a>(
 const PROVEN_CANON: usize = 0b01;
 
 /// The bit slot 2 of a key's loan carries besides when the outbound gate for a zenoh-pico peer
-/// admitted the text too ([`pico_safe_key`]), so [`outbound_key`] would admit it whole.
+/// admitted the text too ([`pico_safe_key`] under [`OutboundKeyGate::Canon`]), so
+/// [`outbound_key`] would admit it whole under either gate.
 const PROVEN_PICO_SAFE: usize = 0b10;
 
 /// Both marks: a key the checked constructors proved all that [`outbound_key`] judges.
@@ -117,8 +121,10 @@ const _: () =
 /// What a checked constructor proves of `text`, a text the canon judgement admitted
 /// ([`judge_canon`]) or the canonizer wrote, as slot 2 of the key's loan keeps it: nothing for a
 /// text past the build's bound, which [`canon_key`] refuses; [`PROVEN_CANON`] otherwise, with
-/// [`PROVEN_PICO_SAFE`] when the pico-safe gate admits it, as a build without the gate admits
-/// every text. Judged where the key is made, as
+/// [`PROVEN_PICO_SAFE`] when the canon gate admits it, as a build without the gate admits
+/// every text. What is proved is the canon gate's judgement whatever gate a session holds keys
+/// to: a session that holds them to none admits a key the canon gate admits. Judged where the
+/// key is made, as
 /// zenoh-pico judges its checked view once where it is made, so an operation on the key does not
 /// walk it again. Out of line: the constructors' body ([`key_from`]) and the canonizing store
 /// ([`store_canonized`]) mark through it.
@@ -127,7 +133,7 @@ fn proof_of_canon(text: &str) -> usize {
     if !fits(text) {
         return 0;
     }
-    match pico_safe_key(text) {
+    match pico_safe_key(text, OutboundKeyGate::Canon) {
         Ok(()) => PROVEN,
         Err(_) => PROVEN_CANON,
     }
@@ -146,31 +152,31 @@ unsafe fn proof_of(ke: *const z_loaned_keyexpr_t) -> usize {
     }
 }
 
-/// The judgement of a key a declaration or a get names, the outbound key gate wz's own session
-/// applies per face: refused as [`written_key`] refuses it, and then as [`pico_safe_key`] does.
-pub(crate) fn outbound_key(key: &str) -> Result<(), ZResult> {
-    written_key(key)?;
-    pico_safe_key(key)
+/// The judgement of a key a declaration or a get names under the session's `gate`, the one its
+/// own session applies per face: refused as [`written_key`] refuses it, and then as
+/// [`pico_safe_key`] does.
+pub(crate) fn outbound_key(key: &str, gate: OutboundKeyGate) -> Result<(), ZResult> {
+    written_key(key, gate)?;
+    pico_safe_key(key, gate)
 }
 
-/// The judgement of a key a put or a delete names, the canon half of the outbound key gate, the
-/// session judging no push's key: refused as [`canon_key`] refuses it. A build without the gate
-/// (`wz_session_core::keyexpr_canon::OUTBOUND_KEY_GATE`, the one switch of the doors and the
-/// session) admits every key, as zenoh-pico sends the text its key holds.
-pub(crate) fn written_key(key: &str) -> Result<(), ZResult> {
-    if !wz_session_core::keyexpr_canon::OUTBOUND_KEY_GATE {
+/// The judgement of a key a put or a delete names, the canon half of the session's `gate`, the
+/// session judging no push's key: refused as [`canon_key`] refuses it where the gate judges keys
+/// ([`OutboundKeyGate::judges`]). A session whose gate judges none admits every key, as
+/// zenoh-pico sends the text its key holds.
+pub(crate) fn written_key(key: &str, gate: OutboundKeyGate) -> Result<(), ZResult> {
+    if !gate.judges() {
         return Ok(());
     }
     canon_key(key).map(|_| ())
 }
 
-/// The other half of the outbound key gate: `Z_EINVAL` for a key in canon form that a
-/// zenoh-pico peer's canonizer aborts on. A build without the gate admits every key. The
-/// judgement and its switch are the session core's (`keyexpr_canon::outbound_key_gate`), which
-/// the extension doors read where it is too, so this maps its refusal to the ABI's code and
-/// decides nothing of its own.
-pub(crate) fn pico_safe_key(key: &str) -> Result<(), ZResult> {
-    wz_session_core::keyexpr_canon::outbound_key_gate(key).map_err(|_| Z_EINVAL)
+/// The other half of the session's `gate`: `Z_EINVAL` for a key in canon form that a
+/// zenoh-pico peer's canonizer aborts on, where the gate judges keys. The judgement is the session
+/// core's (`OutboundKeyGate::judge`), the one its session applies per face, so this maps its
+/// refusal to the ABI's code and decides nothing of its own.
+pub(crate) fn pico_safe_key(key: &str, gate: OutboundKeyGate) -> Result<(), ZResult> {
+    gate.judge(key).map_err(|_| Z_EINVAL)
 }
 
 /// The one judgement of a caller's key text that every door making, declaring or sending a key
@@ -2328,23 +2334,28 @@ mod door_reading_tests {
         view
     }
 
-    /// What the outbound key gate answers of a key it refuses with `code`, in a build with the
-    /// gate; a build without it reads `text` as the key holds it.
-    fn gated(code: ZResult, text: &str) -> Result<&str, ZResult> {
-        if wz_session_core::keyexpr_canon::OUTBOUND_KEY_GATE {
+    /// What a session's `gate` answers of a key it refuses with `code` where it judges keys; a
+    /// gate that judges none (`AsHeld`, or any gate of a build without the gate) reads `text` as
+    /// the key holds it.
+    fn gated(gate: OutboundKeyGate, code: ZResult, text: &str) -> Result<&str, ZResult> {
+        if gate.judges() {
             Err(code)
         } else {
             Ok(text)
         }
     }
 
+    /// The two gates a session holds its keys to, each judged in turn.
+    const GATES: [OutboundKeyGate; 2] = [OutboundKeyGate::Canon, OutboundKeyGate::AsHeld];
+
     /// The key a declaration or a get names is read through one gate: a canon key is read where
     /// it lies; a key not in canon form is `Z_EINVAL`, whether no canonizing makes a key of it
     /// (an empty chunk) or canonizing would rewrite it (a lone `$*` chunk, a `*` after `**`); a
-    /// canon key a pico peer's canonizer aborts on, and no key, are `Z_EINVAL`. A build
-    /// without the gate reads each key as it is held, and no key is `Z_EINVAL` all the same.
+    /// canon key a pico peer's canonizer aborts on, and no key, are `Z_EINVAL`. That is
+    /// under the canon gate; a session that holds its keys to none, and every session of a build
+    /// without the gate, reads each key as it is held, and no key is `Z_EINVAL` all the same.
     /// Turned red by [`outbound_key`] without [`canon_key`], which passes the keys canonizing
-    /// would rewrite, or by a door judging a key in a build without the gate.
+    /// would rewrite, or by a door judging a key the session's gate leaves unjudged.
     #[test]
     fn the_outbound_gate_reads_a_canon_key_and_refuses_the_rest() {
         let canon = unchecked(c"demo/a/**");
@@ -2352,27 +2363,36 @@ mod door_reading_tests {
         let lone_dollar_star = unchecked(c"demo/$*");
         let star_after_double = unchecked(c"demo/**/*");
         let pico_aborts = unchecked(c"**/c/*");
-        // SAFETY: views of this frame, and a null pointer.
-        unsafe {
-            let read = outbound_keyexpr(z_view_keyexpr_loan(&canon)).expect("a canon key");
-            assert_eq!(read, "demo/a/**");
-            assert_eq!(read.as_ptr(), canon._start, "read where the view holds it");
-            for (refused, text) in [
-                (&empty_chunk, "demo//a"),
-                (&lone_dollar_star, "demo/$*"),
-                (&star_after_double, "demo/**/*"),
-            ] {
+        for gate in GATES {
+            // SAFETY: views of this frame, and a null pointer.
+            unsafe {
+                let read =
+                    outbound_keyexpr(z_view_keyexpr_loan(&canon), gate).expect("a canon key");
+                assert_eq!(read, "demo/a/**");
+                assert_eq!(read.as_ptr(), canon._start, "read where the view holds it");
+                for (refused, text) in [
+                    (&empty_chunk, "demo//a"),
+                    (&lone_dollar_star, "demo/$*"),
+                    (&star_after_double, "demo/**/*"),
+                ] {
+                    assert_eq!(
+                        outbound_keyexpr(z_view_keyexpr_loan(refused), gate),
+                        gated(gate, Z_EINVAL, text),
+                        "{gate:?}"
+                    );
+                }
                 assert_eq!(
-                    outbound_keyexpr(z_view_keyexpr_loan(refused)),
-                    gated(Z_EINVAL, text)
+                    outbound_keyexpr(z_view_keyexpr_loan(&pico_aborts), gate),
+                    gated(gate, Z_EINVAL, "**/c/*"),
+                    "{gate:?}"
                 );
+                assert_eq!(outbound_keyexpr(core::ptr::null(), gate), Err(Z_EINVAL));
             }
-            assert_eq!(
-                outbound_keyexpr(z_view_keyexpr_loan(&pico_aborts)),
-                gated(Z_EINVAL, "**/c/*")
-            );
-            assert_eq!(outbound_keyexpr(core::ptr::null()), Err(Z_EINVAL));
         }
+        assert!(
+            !OutboundKeyGate::AsHeld.judges(),
+            "no session of AsHeld judges"
+        );
     }
 
     /// The owned constructors refuse a text not in canon form with `Z_EINVAL`, the code the
@@ -2454,8 +2474,9 @@ mod door_reading_tests {
     /// other key as before: a view of a text not in canon form made unchecked is `Z_EINVAL`, and
     /// a canon key the pico-safe gate refuses is `Z_EINVAL` though its view was made checked.
     /// The mark is what is read: a view marked by hand over a text not in canon form is not walked.
-    /// A build without the gate reads every key as it is held. Turned red by [`outbound_keyexpr`]
-    /// trusting a key with no mark or with the canon mark alone, or judging a marked one again.
+    /// A session whose gate judges no key reads every key as it is held. Turned red by
+    /// [`outbound_keyexpr`] trusting a key with no mark or with the canon mark alone, or judging a
+    /// marked one again.
     #[test]
     fn the_outbound_gate_reads_a_marked_key_and_judges_the_rest() {
         let mut marked = unchecked(c"x");
@@ -2469,26 +2490,31 @@ mod door_reading_tests {
                 z_view_keyexpr_from_str(&mut marked, c"demo/a/**".as_ptr()),
                 Z_OK
             );
-            let read = outbound_keyexpr(z_view_keyexpr_loan(&marked)).expect("a marked key");
-            assert_eq!(read, "demo/a/**");
-            assert_eq!(read.as_ptr(), marked._start, "read where the view holds it");
             assert_eq!(
                 z_view_keyexpr_from_str(&mut canon_only, c"**/c/*".as_ptr()),
                 Z_OK
             );
-            assert_eq!(
-                outbound_keyexpr(z_view_keyexpr_loan(&canon_only)),
-                gated(Z_EINVAL, "**/c/*")
-            );
-            assert_eq!(
-                outbound_keyexpr(z_view_keyexpr_loan(&off_canon)),
-                gated(Z_EINVAL, "demo//a")
-            );
-            assert_eq!(
-                outbound_keyexpr(z_view_keyexpr_loan(&forged)),
-                Ok("demo//a"),
-                "a marked key is read, not judged"
-            );
+            for gate in GATES {
+                let read =
+                    outbound_keyexpr(z_view_keyexpr_loan(&marked), gate).expect("a marked key");
+                assert_eq!(read, "demo/a/**");
+                assert_eq!(read.as_ptr(), marked._start, "read where the view holds it");
+                assert_eq!(
+                    outbound_keyexpr(z_view_keyexpr_loan(&canon_only), gate),
+                    gated(gate, Z_EINVAL, "**/c/*"),
+                    "{gate:?}"
+                );
+                assert_eq!(
+                    outbound_keyexpr(z_view_keyexpr_loan(&off_canon), gate),
+                    gated(gate, Z_EINVAL, "demo//a"),
+                    "{gate:?}"
+                );
+                assert_eq!(
+                    outbound_keyexpr(z_view_keyexpr_loan(&forged), gate),
+                    Ok("demo//a"),
+                    "{gate:?}: a marked key is read, not judged"
+                );
+            }
         }
     }
 
@@ -2514,7 +2540,7 @@ mod door_reading_tests {
             assert_eq!(z_view_keyexpr_from_str(&mut view, c"**/c/*".as_ptr()), Z_OK);
             assert_eq!(
                 proof_of(z_view_keyexpr_loan(&view)),
-                if wz_session_core::keyexpr_canon::OUTBOUND_KEY_GATE {
+                if OutboundKeyGate::Canon.judges() {
                     PROVEN_CANON
                 } else {
                     PROVEN
@@ -3645,11 +3671,11 @@ mod bound_tests {
 
     /// The bound is the owned key's, not the view's: a key past it is out of memory for the
     /// owned constructor, while a view of it and the judgement alone answer what the canon walk
-    /// answers of it on this profile; the view carries no mark, so the outbound gate, in a build
-    /// that has it, still refuses it, and a build without it reads the key as the view holds it,
-    /// as zenoh-pico sends a view's text. Turned red by the view or the judgement held to the bound
-    /// of a stored key, which answers them out of memory, by a view past the bound marked as
-    /// proved, and by the gate's answer in a build without the gate.
+    /// answers of it on this profile; the view carries no mark, so a session's canon gate, in a
+    /// build that has it, still refuses it, and a session that holds its keys to none reads the
+    /// key as the view holds it, as zenoh-pico sends a view's text. Turned red by the view or the
+    /// judgement held to the bound of a stored key, which answers them out of memory, by a view
+    /// past the bound marked as proved, and by a gate that judges where it judges no key.
     #[test]
     fn a_key_past_the_bound_is_refused_only_where_it_is_stored() {
         let past = key_of(MAX_KEYEXPR_BYTES + 1);
@@ -3673,14 +3699,17 @@ mod bound_tests {
                 "no mark past the bound"
             );
             if walked {
-                assert_eq!(
-                    outbound_keyexpr(z_view_keyexpr_loan(&view)),
-                    if wz_session_core::keyexpr_canon::OUTBOUND_KEY_GATE {
-                        Err(Z_ERR_SYSTEM_OUT_OF_MEMORY)
-                    } else {
-                        Ok(past.as_str())
-                    }
-                );
+                for gate in [OutboundKeyGate::Canon, OutboundKeyGate::AsHeld] {
+                    assert_eq!(
+                        outbound_keyexpr(z_view_keyexpr_loan(&view), gate),
+                        if gate.judges() {
+                            Err(Z_ERR_SYSTEM_OUT_OF_MEMORY)
+                        } else {
+                            Ok(past.as_str())
+                        },
+                        "{gate:?}"
+                    );
+                }
             }
             assert_eq!(
                 z_keyexpr_is_canon(past.as_ptr().cast(), past.len()),

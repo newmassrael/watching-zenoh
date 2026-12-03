@@ -264,6 +264,53 @@ pub struct SessionInitParams {
     /// Where the build allows each limit one value the snapshot holds no byte, and a field of no
     /// size adds no padding to the bundle: its alignment is a `usize`'s, under the `u64` fields'.
     pub limits: SessionLimits,
+    /// What the session holds a key it declares to before any face is told it
+    /// ([`OutboundKeyGate`]): the creator states it, the tokio engine's sessions zenoh's
+    /// [`OutboundKeyGate::Canon`], so no reader of the session judges a key by the build alone.
+    pub key_gate: OutboundKeyGate,
+}
+
+/// What a session holds a key it declares to before any face is told it, in a build with the
+/// outbound key gate (the session core's `outbound-key-canon`). A build without the gate sends
+/// every key as it is held, whatever a session states.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutboundKeyGate {
+    /// A key not in canon form is refused, as zenoh refuses one where a key is made, and so is a
+    /// canon key a zenoh-pico peer's canonizer aborts on
+    /// ([`crate::keyexpr_canon::check_outbound_keyexpr_pico_safe`]).
+    Canon,
+    /// Every key is sent as the program holds it, as zenoh-pico sends the text its key holds.
+    AsHeld,
+}
+
+impl OutboundKeyGate {
+    /// The gate of a session whose ABI leaves it to the session's `outbound-key-canon` policy, as
+    /// the zenoh-pico ABI does on either engine: [`Self::Canon`] where the policy is on,
+    /// [`Self::AsHeld`], zenoh-pico's behaviour, where it is off.
+    pub const fn of_policy(policy: &SessionPolicy) -> Self {
+        if policy.outbound_key_canon() {
+            Self::Canon
+        } else {
+            Self::AsHeld
+        }
+    }
+
+    /// Whether a session under this gate judges the keys it declares, in this build.
+    pub const fn judges(self) -> bool {
+        cfg!(feature = "outbound-key-canon") && matches!(self, Self::Canon)
+    }
+
+    /// The judgement of `key`, a key's whole text or the suffix a keyexpr declaration names, under
+    /// this gate: what [`crate::keyexpr_canon::check_outbound_keyexpr_pico_safe`] answers where
+    /// the session judges keys ([`Self::judges`]), and every key admitted elsewhere.
+    #[cfg(feature = "storage-profile")]
+    pub fn judge(self, key: &str) -> Result<(), crate::keyexpr_canon::OutboundKeyexprError> {
+        if self.judges() {
+            crate::keyexpr_canon::check_outbound_keyexpr_pico_safe(key)
+        } else {
+            Ok(())
+        }
+    }
 }
 
 /// Upstream's default `transport/link/rx/max_message_size`, 1 GiB
@@ -938,6 +985,42 @@ mod shape_tests {
         let shaped = configured.shape(true, 65535, 65535).pipeline;
         assert_eq!(shaped.batching_time_limit_us, 3_000);
         assert_eq!(shaped.allocation, crate::link::QueueAllocation::Init);
+    }
+}
+
+#[cfg(test)]
+mod key_gate_tests {
+    use super::OutboundKeyGate;
+    use crate::policy::{OutboundKeyCanon, SessionPolicy};
+
+    /// A session whose ABI leaves the gate to its policy holds keys to it only where the policy
+    /// is on: the defaults state zenoh-pico's `off`, and each value the build's domain admits
+    /// gives its own gate.
+    #[test]
+    fn a_policy_gives_the_canon_gate_only_where_it_is_on() {
+        let mut policy = SessionPolicy::defaults();
+        assert!(
+            !policy.outbound_key_canon(),
+            "upstream's off is the default"
+        );
+        assert_eq!(OutboundKeyGate::of_policy(&policy), OutboundKeyGate::AsHeld);
+        let mut stated = 0;
+        for value in [OutboundKeyCanon::Off, OutboundKeyCanon::On] {
+            if policy.select_outbound_key_canon(value).is_ok() {
+                stated += 1;
+                let canon = matches!(value, OutboundKeyCanon::On);
+                assert_eq!(
+                    OutboundKeyGate::of_policy(&policy),
+                    if canon {
+                        OutboundKeyGate::Canon
+                    } else {
+                        OutboundKeyGate::AsHeld
+                    },
+                    "{value:?}"
+                );
+            }
+        }
+        assert!(stated >= 1, "the default is in the domain");
     }
 }
 

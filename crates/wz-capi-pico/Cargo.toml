@@ -931,14 +931,17 @@ scouting-ext-read-past = [
     "wz-capi-coop?/scouting-ext-read-past",
     "wz-session-core/carries-scouting-ext-read-past",
 ]
-# `outbound-key-canon`: the outbound key gate (contract switch C32): a key a door declares, asks
-# or sends is refused (`Z_EINVAL`) when it is not in canon form, and so is one a door declares or
-# asks when a zenoh-pico peer's canonizer aborts on it, before anything is declared, as the session
-# refuses it per face. On in a build that names nothing and off in the zenoh-pico
-# preset, which declares and sends the text a key holds. The session core's feature of the same
-# name, which the doors read (`keyexpr_canon::OUTBOUND_KEY_GATE`), so the doors' refusal and the
-# session's are one switch; the tokio engine's runtime takes the session core with its defaults,
-# so a build of that engine keeps the gate whatever is named.
+# `outbound-key-canon`: the outbound key gate (contract switch C32): in a session whose
+# `outbound-key-canon` policy is on, a key a door declares, asks or sends is refused
+# (`Z_EINVAL`) when it is not in canon form, and so is one a door declares or asks when a
+# zenoh-pico peer's canonizer aborts on it, before anything is declared, as the session refuses
+# it per face. The feature puts `on` in the policy's domain; the policy is off by default, as
+# zenoh-pico declares and sends the text a key holds. On in a build that names nothing and off in
+# the zenoh-pico preset. The doors read the session's gate (`PicoSessionExt::key_gate`) and its
+# open states the same gate in each of its sessions' parameters, on either engine, so the doors'
+# refusal and the session's are one judgement; the tokio engine's runtime takes the session core
+# with its defaults, so a build of that engine compiles the gate whatever is named, and holds a
+# session to it only where the policy says so.
 outbound-key-canon = [
     "wz-session-core/outbound-key-canon",
     "wz-capi-core?/outbound-key-canon",

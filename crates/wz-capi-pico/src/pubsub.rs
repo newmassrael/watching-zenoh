@@ -3783,7 +3783,7 @@ unsafe fn session_write(
         let Some(ke) = keyexpr_str(keyexpr) else {
             return Z_EINVAL;
         };
-        if let Err(code) = crate::keyexpr::written_key(ke) {
+        if let Err(code) = crate::keyexpr::written_key(ke, state.ext.key_gate()) {
             return code;
         }
         let engine = engine_ref(state);

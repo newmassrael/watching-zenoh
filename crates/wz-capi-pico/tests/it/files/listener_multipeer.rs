@@ -561,55 +561,98 @@ fn listener_survives_a_peer_disconnect_and_keeps_accepting() {
     }
 }
 
+/// A session that listens on `port` under `outbound-key-canon = canon`; `None` when the
+/// build's domain of the policy does not hold the value. A build without the doors that state a
+/// policy opens its sessions under the build's default alone.
+unsafe fn open_listen_under(port: u16, canon: bool) -> Option<z_owned_session_t> {
+    let endpoint = CString::new(format!("tcp/127.0.0.1:{port}")).unwrap();
+    let mut cfg: z_owned_config_t = std::mem::zeroed();
+    assert_eq!(z_config_default(&mut cfg), Z_OK);
+    assert_eq!(
+        zp_config_insert(
+            z_config_loan_mut(&mut cfg),
+            Z_CONFIG_LISTEN_KEY,
+            endpoint.as_ptr()
+        ),
+        Z_OK
+    );
+    #[cfg(feature = "config-policy")]
+    let stated = wz_capi_pico::config_policy::zext_config_set_policy(
+        z_config_loan_mut(&mut cfg),
+        c"outbound-key-canon".as_ptr(),
+        if canon { c"on" } else { c"off" }.as_ptr(),
+    ) == Z_OK;
+    #[cfg(not(feature = "config-policy"))]
+    let stated = canon == wz_session_core::policy::SessionPolicy::defaults().outbound_key_canon();
+    if !stated {
+        wz_capi_pico::z_config_drop(z_config_move(&mut cfg));
+        return None;
+    }
+    let mut session: z_owned_session_t = std::mem::zeroed();
+    assert_eq!(
+        z_open(&mut session, z_config_move(&mut cfg), std::ptr::null()),
+        Z_OK,
+        "listener z_open failed"
+    );
+    Some(session)
+}
+
 #[test]
 fn declare_subscriber_rejects_a_pico_unsafe_keyexpr() {
     let _program = crate::programs::admit();
-    // A non-canonical / pico-unsafe keyexpr (the `**/c/*` three-family bug) must
-    // be rejected with Z_EINVAL up front — NOT silently recorded as a dead
-    // subscription that never matches yet reports Z_OK. The moved closure must
-    // still be consumed on the error path (its C drop runs), per pico's
-    // z_move consume-on-all-paths contract. A build without the outbound key gate
-    // declares the key as it is held, as zenoh-pico does, and its session sends it:
-    // the subscriber holds the closure until it is undeclared.
-    let port = free_port();
-    let dropped = Arc::new(AtomicUsize::new(0));
+    // A non-canonical / pico-unsafe keyexpr (the `**/c/*` three-family bug) must be rejected
+    // with Z_EINVAL up front by a session whose `outbound-key-canon` policy is on — NOT
+    // silently recorded as a dead subscription that never matches yet reports Z_OK. The moved
+    // closure must still be consumed on the error path (its C drop runs), per pico's z_move
+    // consume-on-all-paths contract. A session whose policy is off, and every session of a build
+    // without the outbound key gate, declares the key as it is held, as zenoh-pico does, and its
+    // session sends it: the subscriber holds the closure until it is undeclared.
+    let mut opened = 0;
+    for canon in [false, true] {
+        let port = free_port();
+        let dropped = Arc::new(AtomicUsize::new(0));
 
-    unsafe {
-        let mut listener = open_listen(port);
+        unsafe {
+            let Some(mut listener) = open_listen_under(port, canon) else {
+                continue;
+            };
+            opened += 1;
 
-        let ctx = Box::into_raw(Box::new(DropCountCtx {
-            drops: dropped.clone(),
-        })) as *mut c_void;
-        let mut closure = std::mem::zeroed();
-        assert_eq!(
-            z_closure_sample(&mut closure, Some(on_sample_noop), Some(on_drop_count), ctx),
-            Z_OK
-        );
-        let mut ke: z_view_keyexpr_t = std::mem::zeroed();
-        assert_eq!(z_view_keyexpr_from_str(&mut ke, c"**/c/*".as_ptr()), Z_OK);
-        let mut sub: z_owned_subscriber_t = std::mem::zeroed();
-        let rc = z_declare_subscriber(
-            z_session_loan(&listener),
-            &mut sub,
-            z_view_keyexpr_loan(&ke),
-            z_closure_sample_move(&mut closure),
-            std::ptr::null(),
-        );
-        let gated = wz_session_core::keyexpr_canon::OUTBOUND_KEY_GATE;
-        assert_eq!(
-            rc,
-            if gated { Z_EINVAL } else { Z_OK },
-            "a pico-unsafe keyexpr must be rejected, not silently recorded"
-        );
-        if !gated {
-            assert_eq!(z_undeclare_subscriber(z_subscriber_move(&mut sub)), Z_OK);
+            let ctx = Box::into_raw(Box::new(DropCountCtx {
+                drops: dropped.clone(),
+            })) as *mut c_void;
+            let mut closure = std::mem::zeroed();
+            assert_eq!(
+                z_closure_sample(&mut closure, Some(on_sample_noop), Some(on_drop_count), ctx),
+                Z_OK
+            );
+            let mut ke: z_view_keyexpr_t = std::mem::zeroed();
+            assert_eq!(z_view_keyexpr_from_str(&mut ke, c"**/c/*".as_ptr()), Z_OK);
+            let mut sub: z_owned_subscriber_t = std::mem::zeroed();
+            let rc = z_declare_subscriber(
+                z_session_loan(&listener),
+                &mut sub,
+                z_view_keyexpr_loan(&ke),
+                z_closure_sample_move(&mut closure),
+                std::ptr::null(),
+            );
+            let gated = canon && cfg!(feature = "outbound-key-canon");
+            assert_eq!(
+                rc,
+                if gated { Z_EINVAL } else { Z_OK },
+                "outbound-key-canon {canon}: a pico-unsafe keyexpr must be rejected under the gate"
+            );
+            if !gated {
+                assert_eq!(z_undeclare_subscriber(z_subscriber_move(&mut sub)), Z_OK);
+            }
+            assert_eq!(
+                dropped.load(Ordering::SeqCst),
+                1,
+                "the moved closure must be consumed (C drop runs) on the reject path"
+            );
+
+            close_session(&mut listener);
         }
-        assert_eq!(
-            dropped.load(Ordering::SeqCst),
-            1,
-            "the moved closure must be consumed (C drop runs) on the reject path"
-        );
-
-        close_session(&mut listener);
     }
+    assert!(opened >= 1, "the build's default opens");
 }

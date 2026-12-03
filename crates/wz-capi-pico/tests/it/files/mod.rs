@@ -47,6 +47,7 @@ mod noncanon_keys_refused;
 mod open_in_turn;
 mod open_refuses_a_refused_clock;
 mod open_scouts_for_a_locator;
+mod outbound_key_policy_faces;
 mod payload_release;
 mod placed_channel_doors;
 mod publisher_declared_options_roundtrip;

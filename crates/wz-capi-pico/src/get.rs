@@ -1486,7 +1486,7 @@ pub(crate) unsafe fn asked_on_session<'a, 'k>(
 ) -> Result<(&'a EngineHold, &'k str), ZResult> {
     let handle = crate::session::open_session_handle(zs)?;
     crate::session::count_in_session(zs, closure);
-    let ke = crate::keyexpr::outbound_keyexpr(keyexpr)?;
+    let ke = crate::keyexpr::outbound_keyexpr(keyexpr, handle.ext.key_gate())?;
     Ok((crate::session::engine_held(handle), ke))
 }
 
