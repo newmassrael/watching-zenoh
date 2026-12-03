@@ -78,8 +78,9 @@ const _: () = assert!(
 /// `base` is aligned to [`ZEXT_SESSION_REGION_ALIGN`] and starts at least
 /// [`ZEXT_SESSION_REGION_HEAD_BYTES`] readable bytes.
 unsafe fn head_is_zero(base: *const c_void) -> bool {
+    const WORDS: usize = ZEXT_SESSION_REGION_HEAD_BYTES / size_of::<usize>();
     let words = base.cast::<AtomicUsize>();
-    (0..ZEXT_SESSION_REGION_HEAD_BYTES / size_of::<usize>()).all(|at| {
+    (0..WORDS).all(|at| {
         // SAFETY: the caller's: word `at` lies in the head, aligned for a word.
         unsafe { &*words.add(at) }.load(Ordering::Acquire) == 0
     })
