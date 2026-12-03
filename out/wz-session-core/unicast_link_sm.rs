@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: 4993c1600377d6c8c5e88dd4d26bffae95ef106c0e729bd87236a4551e22f7ea
+// source-hash: 0d3c7e9bceb7597aeff00485a6aebbfbb754257e46943a6dd723fef3a47abea2
 // source: unicast_link.scxml
 
 
@@ -2168,6 +2168,10 @@ compile_error!("feature `ext-pubsub-serde-codec` requires `alloc`, which this bu
 compile_error!("feature `interest-future` requires `interest-answer`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "link-admission", not(feature = "alloc")))]
 compile_error!("feature `link-admission` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "link-settings", not(feature = "alloc")))]
+compile_error!("feature `link-settings` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "link-settings", not(feature = "codec-open-body")))]
+compile_error!("feature `link-settings` requires `codec-open-body`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "liveliness-get", not(feature = "codec-declare")))]
 compile_error!("feature `liveliness-get` requires `codec-declare`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "liveliness-get", not(feature = "rx-control")))]

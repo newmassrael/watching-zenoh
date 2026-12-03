@@ -28,6 +28,15 @@ checked file by file.
   name as the export directory and the import library record it) are not a finding.
 * In an ELF, a symbol table (`.symtab`) or a debug section: a shipped library keeps its exports
   (`.dynsym`) alone, and its debug information is kept apart (owner, 2026-12-01).
+* In a shipped text a program or a tool reads (a header, a configuration document; `text_findings`),
+  besides the rules above: the core's own name (`wz` as a word in any case, the repository's name
+  in either spelling), in prose, in a code span or in a JSON document's key alike, a directory of
+  the source tree a citation names (`vendor/`, `docs/`, `deploy/`), and the name of a file the
+  package ships under another name (wz's extension header renamed by the package). A vendor keyword
+  of a shipped schema is in the extension's public namespace (`x-zext-`), so the core's name in one
+  is a finding. The core's name is no finding as a part of an upper-case identifier of the interface
+  (`WZ_FEATURE_<ID>`, its family `WZ_FEATURE_*`), in the library's own names, and in the licence
+  tag a file is under.
 * The compiler's message for a value of a type that has none (`attempted to instantiate uninhabited
   type`): an unoptimised build keeps it wherever its code declares such a value made, naming the
   type by its crate's path, and no type that has no value may reach such code in any image (owner,
@@ -86,9 +95,24 @@ TOOLCHAIN_LIBRARY = re.compile(
 #: its code declares one made (`MaybeUninit::assume_init` of such a type), the type named after it.
 UNINHABITED = re.compile(r"attempted to instantiate uninhabited type")
 UNINHABITED_KIND = "the compiler's message for a value of a type that has none"
-#: The names of the engine's machines, `wz-<word>` standing alone (not inside a longer word such
-#: as a schema keyword).
-INTERNAL_PATTERNS: tuple[str, ...] = (r"(?<![A-Za-z0-9_-])wz-[a-z][a-z0-9]*(?:-[a-z0-9]+)*",)
+#: The names of the engine's machines, `wz-<word>` standing alone (not inside a longer word), and a
+#: vendor keyword in the core's name (`x-<core>-<word>`), whose public namespace is the extension's.
+INTERNAL_PATTERNS: tuple[str, ...] = (r"(?<![A-Za-z0-9_-])(?:x-)?wz-[a-z][a-z0-9]*(?:-[a-z0-9]+)*",)
+
+
+#: The core's own names, which a shipped text does not hold in its prose (`text_findings`): its
+#: short name as a word, in any case, and its repository's name in either spelling.
+CORE_NAMES: tuple[str, ...] = (r"(?<![A-Za-z0-9])wz(?![A-Za-z0-9])", r"watching[-_]zenoh")
+CORE_NAME_KIND = "a name of the core"
+#: The directories of the source tree a citation in a shipped text names; the ones every shipped
+#: file is held to (`PATH_RULES`) are found there already.
+SOURCE_DIRECTORY = re.compile(r"(?<![A-Za-z0-9_.-])(?:vendor|docs|deploy)[\\/][A-Za-z0-9_.-]")
+SOURCE_DIRECTORY_KIND = "a directory of the source tree"
+ABSENT_KIND = "a file the package ships under another name"
+#: An upper-case identifier of the interface, which a program reads as one word.
+API_IDENTIFIER = re.compile(r"[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+")
+#: The licence a file is under, stated as the licensor states it.
+SPDX_LICENSE = re.compile(r"\bSPDX-License-Identifier:")
 
 
 @dataclass(frozen=True)
@@ -225,6 +249,78 @@ def path_findings(path: pathlib.Path, rule: Rule, root: pathlib.Path | None = No
     return findings(path.read_bytes(), rule, name)
 
 
+def _in_interface_identifier(run: str, match: re.Match[str]) -> bool:
+    """Whether `match` is a part, not the whole, of an upper-case identifier of the interface in
+    `run`, or of its family (the prefix and a star)."""
+    start, end = match.span()
+    while start > 0 and (run[start - 1].isalnum() or run[start - 1] == "_"):
+        start -= 1
+    while end < len(run) and (run[end].isalnum() or run[end] == "_"):
+        end += 1
+    token = run[start:end]
+    if token != match.group() and API_IDENTIFIER.fullmatch(token):
+        return True
+    return (run[end:end + 1] == "*" and token.endswith("_")
+            and bool(API_IDENTIFIER.fullmatch(token[:-1])))
+
+
+@functools.lru_cache(maxsize=None)
+def _file_pattern(name: str) -> re.Pattern[str]:
+    """`name` standing as a file name: no letter, digit or `_` on either side."""
+    return re.compile(r"(?<![A-Za-z0-9_])" + re.escape(name) + r"(?![A-Za-z0-9_])")
+
+
+def text_run_findings(run: str, own: Iterable[str] = (),
+                      absent: Iterable[str] = ()) -> list[tuple[str, str]]:
+    """(rule, what matched) of one run of a shipped text: a directory of the source tree, a name of
+    the core (`own`, the library's own names, apart), and a file name of `absent`, the files the
+    package ships under another name."""
+    out: list[tuple[str, str]] = []
+    match = SOURCE_DIRECTORY.search(run)
+    if match:
+        out.append((SOURCE_DIRECTORY_KIND, match.group()))
+    if not SPDX_LICENSE.search(run):
+        spans = _own_spans(run, own)
+        for pattern in CORE_NAMES:
+            for match in re.finditer(pattern, run, re.I):
+                if not _inside(match.span(), spans) and not _in_interface_identifier(run, match):
+                    out.append((CORE_NAME_KIND, match.group()))
+                    break
+    for name in absent:
+        if _file_pattern(name).search(run):
+            out.append((ABSENT_KIND, name))
+    return out
+
+
+def text_findings(data: bytes, what: str, own: Iterable[str] = (),
+                  absent: Iterable[str] = ()) -> list[str]:
+    """The findings of the shipped text named `what` (`text_run_findings`), read run by run as
+    every shipped file is, past `SHOWN` of a rule counted."""
+    own, absent = tuple(own), tuple(absent)
+    out: list[str] = []
+    counted: dict[str, int] = {}
+    for run in runs(data):
+        for rule_kind, matched in text_run_findings(run, own, absent):
+            counted[rule_kind] = counted.get(rule_kind, 0) + 1
+            if counted[rule_kind] <= SHOWN:
+                out.append(f"{what}: {rule_kind}: {matched!r} in {run.strip()[:120]!r}")
+    out += [f"{what}: {rule_kind}: {count - SHOWN} more" for rule_kind, count in counted.items() if count > SHOWN]
+    return out
+
+
+def text_path_findings(path: pathlib.Path, root: pathlib.Path | None = None, own: Iterable[str] = (),
+                       absent: Iterable[str] = ()) -> list[str]:
+    """`text_findings` of a file, or of every file under a directory, each named by its path from
+    `root` (the path itself when not given)."""
+    if path.is_dir():
+        out: list[str] = []
+        for child in sorted(p for p in path.rglob("*") if p.is_file()):
+            out += text_path_findings(child, root or path, own, absent)
+        return out
+    name = path.relative_to(root).as_posix() if root is not None else str(path)
+    return text_findings(path.read_bytes(), name, own, absent)
+
+
 def patched_copy(pkg: Mapping) -> bool:
     """Whether a path package is a published crate carried with a patch (`WZ-PATCH.md` beside its
     manifest), whose name is the published crate's."""
@@ -311,9 +407,11 @@ def selftest() -> int:
     expect("an internal name is found, in either encoding",
            one(b"\x00wz-session-core\x00", "an internal name")
            and one("x wz-session-core".encode("utf-16-le"), "an internal name"))
-    expect("a machine's name standing alone is internal, inside a keyword it is not",
+    expect("a machine's name standing alone and a vendor keyword in the core's name are internal, a "
+           "keyword in the extension's namespace is not",
            findings(b"\x00wz-session-unicast\x00", rule, "f") == ["f: an internal name: 'wz-session-unicast'"]
-           and findings(b"\x00x-wz-refusals\x00", rule, "f") == [])
+           and findings(b"\x00x-wz-refusals\x00", rule, "f") == ["f: an internal name: 'x-wz-refusals'"]
+           and findings(b"\x00x-zext-refusals\x00", rule, "f") == [])
     crate = Rule(internal=("ring",))
     expect("a crate's name inside a longer word is not that name, joined by a separator it is",
            findings(b"\x00the string during spring\x00", crate, "f") == []
@@ -385,6 +483,53 @@ def selftest() -> int:
     }
     expect("the internal names are the graph's path packages in both spellings, not registry ones",
            internal_names(graph, "wz-a") == ("wz-a", "wz_a"))
+    def kinds(found: list[str]) -> list[str]:
+        return [f.split(": ")[1] for f in found if not f.endswith(" more")]
+
+    licensed = (b"/*\n * SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0\n"
+                b" * under WZ_FEATURE_E2E_SENDER, or the WZ_FEATURE_* family, `x-zext-range` names\n"
+                b" * wz_capi_pico.dll, the library's own\n */\n")
+    expect("a header's interface identifiers, a keyword in the extension's namespace, the library's own "
+           "name and the licence tag are no finding of a shipped text",
+           text_findings(licensed, "h", own=("wz_capi_pico",)) == [])
+    expect("the core's name in prose is found in any case, and so is the repository's",
+           kinds(text_findings(b"what wz adds\x00the WZ library\x00see watching_zenoh\x00", "h"))
+           == [CORE_NAME_KIND] * 3)
+    expect("the core's name in a code span is found, alone or inside a longer name",
+           kinds(text_findings(b"see `wz` here\n", "h")) == [CORE_NAME_KIND]
+           and kinds(text_findings(b"the keywords prefixed `x-wz-` are rules\n", "h")) == [CORE_NAME_KIND]
+           and kinds(text_findings(b"the `x-wz-*` keywords\n", "h")) == [CORE_NAME_KIND]
+           and text_findings(b"the keywords prefixed `x-zext-` are rules\n", "h") == [])
+    expect("a shipped schema's vendor keyword in the core's name is found, in the extension's namespace "
+           "it is not, and a value is read as a key is",
+           kinds(text_findings(b'  "x-wz-foo": "the scope",\n', "j")) == [CORE_NAME_KIND]
+           and text_findings(b'  "x-zext-foo": "the scope",\n', "j") == []
+           and kinds(text_findings(b'  "description": "as wz reads it",\n', "j")) == [CORE_NAME_KIND])
+    expect("a directory of the source tree a citation names is found, a header's include path is not",
+           kinds(text_findings(b" * (`vendor/zenoh-pico/CMakeLists.txt` @\n * rule H3 of docs/design/z.md\n", "h"))
+           == [SOURCE_DIRECTORY_KIND] * 2
+           and text_findings(b"#include <zenoh-pico/config.h>\n", "h") == [])
+    expect("a file the package ships under another name is found by that name, not inside a longer one",
+           kinds(text_findings(b" * a program includes zext.h after zenoh-pico.h\n", "h", absent=("zext.h",)))
+           == [ABSENT_KIND]
+           and text_findings(b" * zext_spi.h, INCLUDE_ZEXT_H\n", "h", absent=("zext.h",)) == []
+           and text_findings(b" * a program includes zext.h\n", "h") == [])
+    with tempfile.TemporaryDirectory() as tmp:
+        top = pathlib.Path(tmp)
+        (top / "include").mkdir()
+        (top / "config").mkdir()
+        (top / "include" / "a.h").write_text("/* what wz adds */\n", encoding="utf-8")
+        (top / "config" / "c.schema.json").write_text('{"x-zext-foo": "a value"}\n', encoding="utf-8")
+        (top / "config" / "d.json5").write_text('{"x-zext-key": "as wz reads it"}\n', encoding="utf-8")
+        (top / "config" / "e.schema.json").write_text('{"x-wz-foo": "a value"}\n', encoding="utf-8")
+        found = text_path_findings(top, top)
+        expect("a directory of shipped texts is read file by file: a schema's keyword in the core's name "
+               "and the core's name in a value are found, a keyword in the extension's namespace is not",
+               len(found) == 3 and found[0].startswith(f"config/d.json5: {CORE_NAME_KIND}: ")
+               and found[1].startswith(f"config/e.schema.json: {CORE_NAME_KIND}: ")
+               and found[2].startswith(f"include/a.h: {CORE_NAME_KIND}: ")
+               and path_findings(top / "config", Rule(), top)
+               == ["config/e.schema.json: an internal name: 'x-wz-foo'"])
     print(f"  shipped-names selftest: {ok}/{ok + bad} arm(s) pass")
     return 0 if bad == 0 else 1
 

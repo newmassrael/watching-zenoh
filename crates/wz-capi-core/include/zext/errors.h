@@ -6,8 +6,8 @@
  *
  * A door answers a z_result_t: Z_OK (0), a positive code where its text says
  * so (zenoh-pico's Z_CHANNEL_DISCONNECTED, Z_CHANNEL_NODATA), or a negative
- * one. Every code a door can answer has a public name (rule E1 of
- * docs/design/zext-conventions.md): zenoh-pico's own (Z_OK, Z_EINVAL,
+ * one. Every code a door can answer has a public name (rule E1):
+ * zenoh-pico's own (Z_OK, Z_EINVAL,
  * Z_ETIMEDOUT, Z_ERR_CANCELLED, ...) or one of this table. The text of a door
  * names codes only by those names.
  *

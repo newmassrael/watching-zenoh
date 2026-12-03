@@ -182,7 +182,7 @@ impl<const BODY: usize> AdminReplyArena<BODY> {
     #[allow(clippy::too_many_arguments)]
     pub fn answer<'a, S, M, L>(
         &mut self,
-        view: &dyn wz_session_core::query_sink::QueryView,
+        view: &wz_session_core::query_sink::QueryRef<'_>,
         out: &mut dyn wz_session_core::query_sink::ReplyOut,
         node: AdminNodeFacts<'a, S, M, L>,
         declarations: &[AdminDeclaration],
@@ -224,7 +224,7 @@ impl<const BODY: usize> AdminReplyArena<BODY> {
     #[allow(clippy::too_many_arguments)]
     pub fn serve_leg(
         &mut self,
-        view: &dyn wz_session_core::query_sink::QueryView,
+        view: &wz_session_core::query_sink::QueryRef<'_>,
         out: &mut dyn wz_session_core::query_sink::ReplyOut,
         zid_hex: &str,
         whatami: &str,
@@ -256,7 +256,7 @@ impl<const BODY: usize> AdminReplyArena<BODY> {
     #[allow(clippy::too_many_arguments)]
     pub fn serve_leg_sent(
         &mut self,
-        view: &dyn wz_session_core::query_sink::QueryView,
+        view: &wz_session_core::query_sink::QueryRef<'_>,
         out: &mut dyn wz_session_core::query_sink::ReplyOut,
         zid_hex: &str,
         whatami: &str,
@@ -301,7 +301,7 @@ mod tests {
     use alloc::string::String;
     use alloc::vec;
     use alloc::vec::Vec;
-    use wz_session_core::query_sink::{AnswerParts, BorrowedQuery, ErrParts, QueryView, ReplyOut};
+    use wz_session_core::query_sink::{AnswerParts, ErrParts, QueryRef, ReplyOut};
     use wz_session_core::sample::QosLevel;
 
     /// A reply sink that keeps what it was given, for a test to read.
@@ -342,18 +342,8 @@ mod tests {
         }
     }
 
-    fn query(keyexpr: &str) -> impl QueryView + '_ {
-        BorrowedQuery {
-            keyexpr,
-            parameters: None,
-            attachment: None,
-            source_info: None,
-            payload: None,
-            encoding: None,
-            rid: 1,
-            is_local: false,
-            qos: QosLevel::DEFAULT,
-        }
+    fn query(keyexpr: &str) -> QueryRef<'_> {
+        QueryRef::new(1, keyexpr, QosLevel::DEFAULT)
     }
 
     /// The node every test here asks about: zid `a1b2`, a peer, one locator.

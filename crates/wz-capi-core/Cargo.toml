@@ -452,8 +452,8 @@ config-limits = []
 # carries the capability's name.
 multicast-locator-keys = []
 # The query plane's behaviour zenoh-pico does not have (`wz-capi-pico/query-replies-with-final`):
-# the tokio engine's runtime takes the session core with its defaults, which hold a query's
-# replies for its Final, so the feature only carries the capability's name.
+# this engine raises no hold of a query's replies for its Final whatever is named, so the feature
+# only carries the capability's name, and the policy is off in every build of it.
 query-replies-with-final = []
 # A group's send socket that holds the datagram it had no room for
 # (`wz-capi-pico/multicast-send-hold`): this engine's group writes from a task of its own whatever
@@ -704,10 +704,12 @@ tls-mbedtls = ["link-tls"]
 # The tls/ link, which a secure channel provides (`deploy/wz-config.toml`): every capability is one
 # of the core's, and this one turns nothing on here.
 link-tls = []
-# A hold of every link's transmit admission for a test, and a session opened with its
-# declarations: doors the cooperative engine of the pico ABI keeps and the model answers
-# unsupported, features here because every capability is one of the core's.
-transmit-hold = ["multi-thread"]
+# wz's test hooks, the doors of `zext_testing.h`, never on in a release; a hold of every link's
+# transmit admission behind one of them, and a session opened with its declarations: doors the
+# cooperative engine of the pico ABI keeps and the model answers unsupported, features here because
+# every capability is one of the core's.
+testing-doors = []
+transmit-hold = ["multi-thread", "testing-doors"]
 open-declared = []
 # The node at the far end of each message's link, which the cooperative engine of the pico ABI
 # names and the model answers unsupported.

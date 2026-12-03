@@ -12,7 +12,7 @@
 //! (`io/zenoh-links/zenoh-link-unixpipe/src/unix/unicast.rs` @ `static PIPE_INVITATION: &[u8] = &[0xDE, 0xAD, 0xBE, 0xEF];`).
 //! Each end then reads the FIFO it holds the lock of and writes the other, and the batches cross
 //! it as over any stream, behind their length (`is_streamed`), through the stream link
-//! ([`StreamDriver`]) over a [`PipeStream`].
+//! ([`StreamFlow`]) over a [`PipeStream`].
 //!
 //! Both handshakes step without waiting: a dial is asked again until it is made
 //! ([`SessionLinks::begin_initiator`]), and a listener takes one invitation at a time, as
@@ -42,7 +42,7 @@ use crate::session_drive::{
     UnixpipeLocator, WaitOn,
 };
 use crate::stream_link::{
-    link_over_in, stream_ends_fit, StreamDriver, StreamEnds, StreamSocket, STREAM_RX_CAPACITY,
+    link_over_in, stream_ends_fit, StreamEnds, StreamFlow, StreamSocket, STREAM_RX_CAPACITY,
 };
 
 /// The mode a link's FIFOs are created with when its locator names none: owner only.
@@ -279,7 +279,7 @@ impl Reading {
 
 /// The link over a pair of FIFOs, as a stack of the heap profile holds it: placed by the stack the
 /// unixpipe links wrap as one of its own ([`PlacesLink`]).
-pub type PipeDriver<N> = StreamDriver<<N as CountKind>::Flag>;
+pub type PipeDriver<N> = StreamFlow<<N as CountKind>::Flag>;
 
 /// The kind a unixpipe link is to the stack that places it.
 type PipeKindOf<N> = PipeKind<PipeDriver<N>>;
@@ -636,7 +636,7 @@ where
 }
 
 /// A dial of [`UnixpipeLinks`]: the stack's, or a unixpipe one.
-// Held by value in its face's row of the dials, as `ip_stack::IpDial` is: not boxed.
+// Held by value in its face's row of the dials, as `ip_stack::LinkDial` is: not boxed.
 #[allow(clippy::large_enum_variant)]
 pub enum UnixpipeLinksDial<D, O: FifoOpen, T, N: CountKind = OneTask> {
     /// A dial of the stack the unixpipe links stand beside.

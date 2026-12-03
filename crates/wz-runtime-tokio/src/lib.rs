@@ -686,13 +686,12 @@ pub use wz_session_core::attachment;
 /// `&dyn SampleView` rather than the owned `&Sample`).
 pub use wz_session_core::sink;
 
-/// R311gb-3b — query-dispatch seam: the `QueryView` inbound accessor
-/// contract, the `ReplyOut` outbound emit contract, the `QuerySink` DIP
-/// trait, and the `alloc` `BoxedQuerySink` closure adapter. Re-exported
-/// so AP consumers name `crate::query_sink::{QueryView, ReplyOut}` in the
-/// `declare_queryable` closure (the registry now hands the handler a
-/// `&dyn QueryView` and a `&mut dyn ReplyOut`, replacing the owned
-/// `&QueryEvent` and `&mut ReplyEmitter`).
+/// The query-dispatch seam: the `QueryRef` record a handler reads the query
+/// from, the `ReplyOut` outbound emit contract, the `QuerySink` DIP trait,
+/// and the `alloc` `BoxedQuerySink` closure adapter. Re-exported so AP
+/// consumers name `crate::query_sink::{QueryRef, ReplyOut}` in the
+/// `declare_queryable` closure, which is handed a `&QueryRef<'_>` and a
+/// `&mut dyn ReplyOut`.
 pub use wz_session_core::query_sink;
 
 /// The session lifecycle as a QUERY: close a session and be answered with a
@@ -1274,7 +1273,7 @@ pub mod pubsub;
 // the `QueryResponder` internal type, the `QueryReply` accumulator
 // enum, and the supporting types are always defined regardless of
 // the `query-queryable` feature so that the model-B query seam
-// contracts (`query_sink::QueryView` / `query_sink::ReplyOut`)
+// contracts (`query_sink::QueryRef` / `query_sink::ReplyOut`)
 // and the type-ungated `Session::declare_queryable{_aliased}`
 // Result-form signatures compile unconditionally. The wire-emit
 // terminal step (`QueryReply::into_response`) remains cfg-gated on

@@ -30,13 +30,14 @@ observes when the capability is compiled in and the program does nothing new.
 | build-time | the layout of a type the program allocates, the header arm, or the engine | cannot; chosen by the build |
 | config-driven | nothing beyond upstream's own configuration key, which already defaults to upstream's value | no |
 
-### 2.1 Doors (55)
+### 2.1 Doors (56)
 
 raweth-transport (an endpoint scheme), advanced, clock-source, event-ring, supervision,
 resource-snapshot, pool-monitor, session-memory, declarations-synced-event,
 remote-declaration-watch, connectivity, link-event-cause, link-facts, admin-space
 (`zp_start_admin_space`, and `auto_start_admin_space` defaults off), session-step, config-drive,
-redeclare, transmit-hold (test-only: not shipped, owner 2026-12-03), open-declared, get-to-peer,
+redeclare, testing-doors and transmit-hold (wz's test hooks, `zext_testing.h`: in no release,
+owner 2026-12-03), open-declared, get-to-peer,
 get-options, callbacks-refused, locality-check, encoding-parts, publication-options,
 publisher-settings, tls-mbedtls (an endpoint scheme), e2e-sender, e2e-receiver, e2e-sender-demux,
 instance-key, segment-sender, e2e-supervision, replay-cache, message-catalog, message-payload,
@@ -203,7 +204,7 @@ names `standard` on a pico build moves the acceptor to zenoh's.
 
 `host-peer-ext` keeps every capability it names and adds the behaviour capabilities it lacks
 (multicast-declarations, local-subscriber, local-queryable, scout-group-socket,
-scout-rx-verdicts), less `transmit-hold`; it states no
+scout-rx-verdicts), less `testing-doors` and `transmit-hold`; it states no
 behaviour policy, so a session opens as zenoh-pico's. Because the release library has
 `config-policy` and `config-document`, rule 3 does not turn them on.
 
@@ -229,6 +230,27 @@ Each policy enters with a pair of tests that name each of its values, in one bui
 the capability: off gives zenoh-pico's behaviour, on gives the extension. A third asserts that a
 build without the capability refuses a statement of `on` by name, where the crate has such a
 build in its test matrix.
+
+### 4.7 What the tokio engine runs one way
+
+The pico ABI's tokio engine (`engine-tokio`) runs five of section 3's behaviours one way whatever
+a session states. Each of those policies states that value (its `[policy.engine_fixed]` table). A
+pico build on that engine allows that value alone and defaults to it: the session core's
+`fixed-by-engine-tokio`, which `engine-tokio` forwards, held by `wz_config.py --check`. A config
+that states the other value is refused at its open with `Z_ERR_CONFIG_INVALID_VALUE`, and so is
+a profile that states it (`standard`, `fixed-keys`, `extended`). The cooperative engine follows
+each policy. The zenoh-c ABI carries none of these capabilities, and its sessions read none of
+these policies.
+
+- tx-probe: on. Each face is written by a task of its own, so a send never waits for another
+  face's slot.
+- tx-stream-owed: on. A stream link writes through a queue of its own.
+- dial-in-flight: on. A dial connects on a task of its own.
+- dial-address-reader: on. The engine reads the address an endpoint writes with its own reader of
+  locators (`dial_locator_on` in `crates/wz-runtime-tokio/src/session_open.rs`). Only a name
+  reaches the resolver (`dial_tcp_host`).
+- query-replies-with-final: off. Nothing on the engine raises the reply hold:
+  `SessionLinkActions::hold_replies` has no caller in `wz-runtime-tokio` or `wz-capi-core`.
 
 ## 5. Order of the work
 

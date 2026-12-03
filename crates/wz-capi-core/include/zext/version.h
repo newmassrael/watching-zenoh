@@ -28,8 +28,8 @@ extern "C" {
 
 /* ================================================ constants
  *
- * THE VERSION (rules V1, V2 and V5 of docs/design/zext-conventions.md). A
- * program sees two numbers of this library and no other.
+ * THE VERSION (rules V1, V2 and V5). A program sees two numbers of this
+ * library and no other.
  *
  * ZEXT_ABI_MAJOR names the library's file: <name>-1.dll on Windows, the
  * SONAME lib<name>.so.1 elsewhere. It moves only when a door or a struct
@@ -49,7 +49,7 @@ extern "C" {
  * answered by zext_version_info, below, whose description gives the check a
  * program makes at start-up. */
 #define ZEXT_ABI_MAJOR 1
-#define ZEXT_ABI_REVISION 12
+#define ZEXT_ABI_REVISION 13
 
 /* THE LAYOUT. A switch of zenoh-pico's that changes the size of a struct a
  * program allocates makes the library one arm of the header among several,
@@ -222,6 +222,7 @@ typedef uint32_t zext_capability_t;
 #define ZEXT_CAP_ADVANCED_PERIODIC_AT_DECLARE ((zext_capability_t)101)
 #define ZEXT_CAP_MULTICAST_BESIDE_UNICAST ((zext_capability_t)102)
 #define ZEXT_CAP_DECLARATION_REFUSAL_EXCLUDES ((zext_capability_t)103)
+#define ZEXT_CAP_TESTING_DOORS ((zext_capability_t)104)
 
 /* ================================================ types */
 

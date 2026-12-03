@@ -39,7 +39,7 @@ extra `-I` (H2).
 | `zext/catalog.h` | the message catalog |
 | `zext/payload.h` | instance keyer, payload schema, message payload |
 | `zext_spi.h` | the core-to-extension interface (H3); shipped for extension libraries, not included by `zext.h` |
-| `zext_testing.h` | test-only doors (H4); not shipped |
+| `zext_testing.h` | test-only doors (H4), behind `testing-doors`; not shipped, in no release |
 
 The include guard of `zext.h` stays `ZEXT_H`. A sub-header's guard is
 `INCLUDE_ZEXT_<NAME>_H`, zenoh-pico's own form; it lies outside the ABI
@@ -197,9 +197,15 @@ whatever the major; it records `<name>-<major>.dll`, the file the program
 loads. Cargo names a `cdylib` by its target, which holds no `-`, so the
 package links the one library twice
 (`scripts/lib/pico_windows_package.py`, `named_link`): the second link
-reads a module-definition file of the first link's exports, each data export
-marked `DATA`, whose `LIBRARY` is `<name>-<major>.dll`. The packaging
-refuses a second link whose export table differs from the first's, and its
+writes `<name>-<major>.dll` itself (`/OUT`, given after rustc's own), with
+`/IMPLIB` and `/PDB` keeping `<name>.lib` and `<name>.pdb`. The export
+directory records the output file's name under both linkers: lld-link
+(`rust-lld`, which links the released DLL) takes it from `/OUT` alone, and
+MSVC's link.exe ignores a `LIBRARY` name that differs (LNK4070). The second
+link also reads a module-definition file of the first link's exports, each
+data export marked `DATA`, whose `LIBRARY` is the same `<name>-<major>.dll`.
+The packaging reads the second link's files where it wrote them, and
+refuses one whose export table differs from the first's, and its
 package check refuses a DLL whose export directory, or whose import
 library's entries, name another file than the one it ships as. The symbols
 keep the name the link wrote (`<name>.pdb`). The split form, which no
@@ -390,8 +396,11 @@ macros compiles in every build. A new handle is added to `zext/handles.h` in
 four places: its tags and doors declared again by tag, its forwarders, the
 C11 lists and the C++ overloads.
 
-**Precedent.** zenoh-pico's `z_loan` / `z_move` / `z_drop` (its
-`api/macros.h`).
+**Precedent.** zenoh-pico's `z_loan` / `z_move` / `z_drop`, with `_Generic`
+in C (`vendor/zenoh-pico/include/zenoh-pico/api/macros.h` @
+`#define z_loan(x) _Generic((x),`) and overloads in C++
+(`vendor/zenoh-pico/include/zenoh-pico/api/macros.h` @
+`inline const z_loaned_keyexpr_t* z_loan(const z_owned_keyexpr_t& x)`).
 
 ### L4. Drop, release, advance
 
@@ -457,8 +466,13 @@ mixes the two orders.
 which a bare pointer pair cannot. One order per kind lets a reader see which
 kind it is.
 
-**Precedent.** zenoh-pico's `z_closure_sample(&c, call, drop, ctx)`; COM
-vtables and Linux `file_operations` (the object first).
+**Precedent.** zenoh-pico's `z_closure_sample(&c, call, drop, ctx)`
+(`vendor/zenoh-pico/include/zenoh-pico/api/primitives.h` @
+`z_result_t z_closure_sample(z_owned_closure_sample_t *closure,`), whose
+closure has the owned, loaned and moved forms
+(`vendor/zenoh-pico/include/zenoh-pico/api/types.h` @
+`_Z_OWNED_TYPE_VALUE(_z_closure_sample_t, closure_sample)`); COM vtables and
+Linux `file_operations` (the object first).
 
 ### C2. One time abstraction
 
@@ -573,7 +587,11 @@ then a union of per-kind structs.
 
 **Rule.** Every struct is laid out with no compiler-inserted padding, on
 every target the ABI names. A gap is an explicit `reserved_*` member, which
-the program must set to zero. The gate checks this (G2).
+the program must set to zero, and a door refuses a struct handed to it with a
+reserved byte set (`ZEXT_ERR_UNSUPPORTED`), so a later revision that gives
+the byte a meaning never reads an old program's garbage as a request. The gate
+checks the layout (G2), and `pico_option_field_reader_gate.py` that every
+reserved member of an options struct is read.
 
 **Rationale.** Implicit padding differs between targets and carries stack
 garbage across the boundary. An explicit member can later become a field.
@@ -657,8 +675,16 @@ OpenSSL 3's `core_dispatch.h` for providers.
 ### H4. Test-only doors live in `zext_testing.h`
 
 **Rule.** A door that exists so a test can force a state
-(`zext_session_hold_transmit`) is declared in `zext_testing.h`. That
-header is not shipped, and its doors are not in the release export set.
+(`zext_session_hold_transmit`) is a test hook of wz, not its product API: it
+is declared in `zext_testing.h`, inside `#if WZ_FEATURE_TESTING_DOORS`, and
+exported only by a build with the capability `testing-doors` (default off,
+`deploy/wz-config.toml`), which the capability of every such door implies
+(`transmit-hold`, the engine's hold behind that door). wz's own test builds
+turn it on in the legs that call the doors; no release has it, which
+`wz_config.py --check` holds: a release profile that turns on `testing-doors`
+or a capability that implies it is refused, as is such a capability on by
+default. The header is in no package and is not `#include`d by `zext.h`, and
+the release-proof ledger has no row of its doors.
 
 ### H5. Stability classes and a Requires line
 
@@ -696,7 +722,10 @@ convention keeps an x86 program built with `/Gz` from calling the library
 wrongly.
 
 **Precedent.** Vulkan's `VKAPI_ATTR` / `VKAPI_CALL`; Win32's `WINAPI`;
-zlib's `ZEXPORT`.
+zlib's `ZEXPORT`. zenoh-pico marks none of its functions: its Windows DLL
+exports every symbol of its build
+(`vendor/zenoh-pico/CMakeLists.txt` @ `set(CMAKE_WINDOWS_EXPORT_ALL_SYMBOLS ON)`),
+and a program reaches them through the linker's stubs.
 
 ### G1. Every function is in the gate's population
 
@@ -768,7 +797,7 @@ A parameter written as `zext_loaned_X_t *` without `const` is an L1 change.
 | `zext_session_task_run` | zext/session.h | as today | - | Z_FEATURE_MULTI_THREAD, session-step | W2-session |
 | `zext_session_task_cancel` | zext/session.h | as today | - | Z_FEATURE_MULTI_THREAD, session-step | W2-session |
 | `zext_session_history_queryables` | zext/session.h | `z_result_t zext_session_set_history_queryables(const z_loaned_session_t *session, size_t share)` | L7 | Z_FEATURE_QUERYABLE | W2-session |
-| `zext_session_hold_transmit` | zext_testing.h | as today | H4 | Z_FEATURE_MULTI_THREAD, transmit-hold | W2-session |
+| `zext_session_hold_transmit` | zext_testing.h | as today | H4 | testing-doors (hold: transmit-hold, Z_FEATURE_MULTI_THREAD) | W2-session |
 | `zext_open_declared` | zext/session.h | `z_result_t zext_open(z_owned_session_t *session, z_moved_config_t *config, const z_open_options_t *options, const zext_open_options_t *ext)` | N1 N2 (declarations in ext, zext_declaration_t a tagged union) | open-declared | W2-session |
 | `zext_close_declared` | zext/session.h | `z_result_t zext_close(z_loaned_session_t *session, const z_close_options_t *options, const zext_close_options_t *ext)` | N1 N2 | open-declared | W2-session |
 | `zext_session_step` | zext/session.h | `z_result_t zext_session_step(const z_loaned_session_t *session, uint32_t timeout_ms, zext_session_step_report_t *report)` | N1 (report NULL: no report) | Z_FEATURE_MULTI_THREAD, session-step | W2-session |

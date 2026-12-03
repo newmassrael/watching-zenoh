@@ -285,8 +285,8 @@ use {
     query::{CoopHolder, Onward, QueryPlane, QueryableRow},
     wz_capi_port::QueryableSink,
     wz_session_core::query::QueryResponder,
+    wz_session_core::query_sink::QueryRef,
     wz_session_core::query_sink::ReplyError,
-    wz_session_core::query_sink::{ProvenQuery, QueryView},
     wz_session_core::reply_stage::ReplyParts,
     wz_session_core::session_tables::QueryableHandle,
 };
@@ -581,7 +581,7 @@ pub struct OpenPersistence {
     pub connect: OpenRetry,
     /// Whether the open fails when an endpoint to dial is not reached by then: the session
     /// that listens fails with [`OpenError::PartialConnectivity`], as does one whose endpoints
-    /// dialled besides the dial role's ([`DialSet::Every`]) are not all reached (pico's
+    /// dialled besides the dial role's (`DialSet::Every`) are not all reached (pico's
     /// `Z_CONFIG_CONNECT_EXIT_ON_FAILURE_KEY`). A session that only dials fails with
     /// [`OpenError::Unreachable`] whatever this says.
     pub connect_required: bool,
@@ -6908,7 +6908,7 @@ impl wz_session_core::query::QueryDelivered<RoundDelivery, QueryableHandle> for 
         cx: &mut RoundDelivery,
         _id: QueryableHandle,
         row: RowAccess<'_, QueryableRow>,
-        query: &ProvenQuery<'_>,
+        query: &QueryRef<'_>,
         _responder: &mut QueryResponder<'_>,
     ) {
         // The callback is the program's and never runs under the session's lock: the query is
@@ -15310,20 +15310,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// on the Final is let go. A queryable undeclared since lets go of the hold all the same. The
     /// caller ends the call.
     #[cfg(feature = "queryable")]
-    fn run_queryable(&self, call: &QueryableCall, query: &dyn QueryView, generation: u64) {
+    fn run_queryable(&self, call: &QueryableCall, query: &QueryRef<'_>, generation: u64) {
         let mut onward = Onward::to(self, generation);
         if !call.retired() {
             let answer = query::answering::Answer {
                 engine: self as *const Self as usize,
                 generation,
-                rid: query.rid(),
+                rid: query.rid,
             };
             query::answering::HEADS.answering(answer, || {
                 let mut responder = query::responder_for(
-                    query.rid(),
-                    query.keyexpr(),
-                    query.parameters(),
-                    query.qos(),
+                    query.rid,
+                    query.keyexpr,
+                    query.parameters,
+                    query.qos,
                     self.reply_keys,
                     &mut onward,
                 );
@@ -15335,12 +15335,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 call.ask(query, &mut responder, &holder);
             });
         }
-        self.answer(
-            generation,
-            query.rid(),
-            query::Release::Hold,
-            onward.raised(),
-        );
+        self.answer(generation, query.rid, query::Release::Hold, onward.raised());
     }
 
     /// One put of the session, the body every put goes through: a publish with options
@@ -19472,9 +19467,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     fn hand_own_get(&self, asked: query::Asked, get: &query::OwnGet<'_>) {
         // A callback that steps the session or asks a get from inside one of these hands out
         // nothing itself, as one inside a delivery does.
+        let get = get.record();
         self.deliveries.within(|_| {
             for call in asked {
-                self.run_queryable(&call, get, query::LOCAL_QUERY);
+                self.run_queryable(&call, &get, query::LOCAL_QUERY);
                 self.end_own_call(call);
             }
         });
@@ -21918,7 +21914,7 @@ where
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>
     crate::round::AnswersQueries<crate::calls::CoopCalls> for CoopEngine<L, C>
 {
-    fn answer_query(&self, call: &QueryableCall, query: &dyn QueryView, generation: u64) {
+    fn answer_query(&self, call: &QueryableCall, query: &QueryRef<'_>, generation: u64) {
         self.run_queryable(call, query, generation);
     }
 }

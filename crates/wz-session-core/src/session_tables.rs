@@ -648,7 +648,7 @@ pub trait PeerDeclarations {
 
     /// [`Self::declares`] of the faces whose peer is the node `node` names alone, compared as
     /// [`crate::peer_target::names_node`] compares a node: what a write filter addressed to one
-    /// node counts ([`SessionTables::address_write_filter`]). `false` where no face's peer is
+    /// node counts (`SessionTables::address_write_filter`). `false` where no face's peer is
     /// that node, or where the faces' peers said nothing of who they are.
     fn declares_at(&self, plane: Plane, key: &str, node: &[u8]) -> bool;
 

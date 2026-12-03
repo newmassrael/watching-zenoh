@@ -26,7 +26,8 @@ than the tree does:
   default. The example and test rows are exactly the programs of those directories (the tests'
   with the C++ programs of `tests/cpp`). The door rows
   claim every `zext_*` function `zext.h` declares through the `zext/` headers it includes, and
-  `zext_spi.h` and `zext_testing.h` beside it (`EXT_APART`), every `#if` arm kept.
+  `zext_spi.h` beside it (`EXT_APART`), every `#if` arm kept. The test doors of `zext_testing.h`
+  are no door of a release (rule H4 of docs/design/zext-conventions.md) and claim no row.
 * LANES. Every source file and workflow job a lane names exists, every program pattern matches a
   file, and `release form` is `yes` exactly when the host is Windows, the form `nostd`, the
   profile a release library's (`host-peer-ext-admin` or `host-peer-ext-admin-st`), the library
@@ -70,8 +71,10 @@ PICO = ROOT / "vendor" / "zenoh-pico"
 EXT = ROOT / "crates" / "wz-capi-core" / "include" / "zext.h"
 # The headers beside zext.h that declare doors a release library exports too, which zext.h does not
 # include: the interface the additional doors read the core through (rule H3 of
-# docs/design/zext-conventions.md) and the doors a test asks for.
-EXT_APART = ("zext_spi.h", "zext_testing.h")
+# docs/design/zext-conventions.md). `zext_testing.h` is not one: its doors are wz's test hooks, which
+# no release profile builds and no package ships (rule H4), so the ledger of a release has no row of
+# them.
+EXT_APART = ("zext_spi.h",)
 
 PUBLIC = re.compile(r"(?:z|zp|ze)_\w+")
 MACRO = re.compile(r"^\s*#\s*define\s+((?:z|zp|ze)_\w+)", re.M)

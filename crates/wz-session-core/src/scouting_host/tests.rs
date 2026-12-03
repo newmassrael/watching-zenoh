@@ -117,16 +117,26 @@ fn a_hellos_unknown_mandatory_extension_is_the_presets_to_refuse() {
     let mandatory = hello_with_ext(0x15);
     for rule in [ScoutingExtRule::ReadPast, ScoutingExtRule::Refuse] {
         assert!(
-            read_hello(&plain, rule).is_some(),
+            read_hello(&plain, rule, crate::ext_admit::ChainRules::BUILD).is_some(),
             "{rule:?} refused a Hello whose extension is not mandatory"
         );
     }
     assert!(
-        read_hello(&mandatory, ScoutingExtRule::ReadPast).is_some(),
+        read_hello(
+            &mandatory,
+            ScoutingExtRule::ReadPast,
+            crate::ext_admit::ChainRules::BUILD
+        )
+        .is_some(),
         "the zenoh preset reads past a mandatory extension of a Hello"
     );
     assert!(
-        read_hello(&mandatory, ScoutingExtRule::Refuse).is_none(),
+        read_hello(
+            &mandatory,
+            ScoutingExtRule::Refuse,
+            crate::ext_admit::ChainRules::BUILD
+        )
+        .is_none(),
         "the zenoh-pico preset refuses a Hello carrying a mandatory extension"
     );
 }
@@ -154,7 +164,7 @@ fn a_windows_reads_of_a_hello_follow_their_rule() {
         "zenoh-pico's until asked"
     );
     for rule in [ScoutingExtRule::ReadPast, ScoutingExtRule::Refuse] {
-        table.read_chains_by(rule);
+        table.read_chains_by(rule, crate::ext_admit::ChainRules::BUILD);
         table.clear();
         assert_eq!(table.chains(), rule, "a cleared table keeps its rule");
         // A survey: the Hellos advertise no locator, which a lookup would not take.
@@ -171,6 +181,57 @@ fn a_windows_reads_of_a_hello_follow_their_rule() {
             );
         }
         assert!(table.stage(&plain, false), "{rule:?}");
+    }
+}
+
+/// A table judges each Hello's chain by the rules its host asks for, zenoh-pico's until it asks:
+/// a Hello carrying an entry of the reserved encoding with the `M` bit clear is taken under
+/// zenoh-pico's rules and refused under C33's, under either scouting rule, and one taken reads
+/// back by the rules it was taken by. Turned red by a read or a table that judges a Hello's chain
+/// by `ChainRules::BUILD` and not by the rules it is handed.
+#[cfg(feature = "ext-body-rules")]
+#[test]
+fn a_windows_reads_of_a_hello_judge_its_chain_by_the_rules_asked() {
+    use self::hello_table::HelloTable;
+    use self::window::HelloRecord;
+    use crate::ext_admit::ChainRules;
+
+    let reserved = hello_with_ext(0x6F);
+    let mut table = alloc::boxed::Box::new(HelloTable::new());
+    assert_eq!(
+        table.chain_rules(),
+        ChainRules::Pico,
+        "zenoh-pico's until asked"
+    );
+    for rule in [ScoutingExtRule::ReadPast, ScoutingExtRule::Refuse] {
+        assert!(
+            read_hello(&reserved, rule, ChainRules::Pico).is_some(),
+            "{rule:?}"
+        );
+        assert!(
+            read_hello(&reserved, rule, ChainRules::Body).is_none(),
+            "{rule:?}"
+        );
+        for (rules, taken) in [(ChainRules::Pico, true), (ChainRules::Body, false)] {
+            table.read_chains_by(rule, rules);
+            table.clear();
+            assert_eq!(
+                table.chain_rules(),
+                rules,
+                "a cleared table keeps its rules"
+            );
+            assert_eq!(table.stage(&reserved, false), taken, "{rule:?} {rules:?}");
+            if taken {
+                table.commit();
+                assert!(
+                    table
+                        .first()
+                        .and_then(|hello| hello.read(&mut []))
+                        .is_some(),
+                    "a Hello taken under its rules reads back by them"
+                );
+            }
+        }
     }
 }
 

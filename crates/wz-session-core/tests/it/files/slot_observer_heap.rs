@@ -45,7 +45,7 @@ use wz_session_core::network_message::NetworkMessage;
 use wz_session_core::observer::ApplicationLayerObserver;
 use wz_session_core::peer_tables::{lend_peer_pools, PeerPoolRows, PeerRows, PeerTables};
 use wz_session_core::push_build::build_push_aliased;
-use wz_session_core::query_sink::{BoxedQuerySink, QueryView, ReplyOut};
+use wz_session_core::query_sink::{BoxedQuerySink, QueryRef, ReplyOut};
 use wz_session_core::reply_sink::BoxedReplySink;
 use wz_session_core::reply_stage::ReplyStage;
 use wz_session_core::request_build::build_request_query;
@@ -68,6 +68,7 @@ fn lend(messages: Vec<NetworkMessage>, mut each: impl FnMut(IterationEvent<'_, '
         })
         .collect();
     lend_batch(
+        wz_session_core::ext_admit::ChainRules::BUILD,
         &batch,
         true,
         0,
@@ -166,13 +167,13 @@ impl LivelinessGetPrune for Sent {
 
 /// A queryable that answers with two replies on the key it was asked, the payloads naming it.
 fn two_replies() -> BoxedQuerySink {
-    BoxedQuerySink::new(|query: &dyn QueryView, out: &mut dyn ReplyOut| {
+    BoxedQuerySink::new(|query: &QueryRef<'_>, out: &mut dyn ReplyOut| {
         let _ = out.send(wz_session_core::query_sink::AnswerParts::keyed(
-            query.keyexpr(),
+            query.keyexpr,
             b"first",
         ));
         let _ = out.send(wz_session_core::query_sink::AnswerParts::keyed(
-            query.keyexpr(),
+            query.keyexpr,
             b"second",
         ));
     })

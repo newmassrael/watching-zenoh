@@ -71,7 +71,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use wz_session_core::query_sink::{QueryView, ReplyOut};
+use wz_session_core::query_sink::{QueryRef, ReplyOut};
 // The fallback stamp is now produced by `timestamp_source::FallbackStamp`
 // (the §5.18 source seam); `TimestampHint` is referenced directly only by
 // the tests below.
@@ -325,7 +325,7 @@ where
         let queryable = session.declare_queryable(
             keyexpr,
             QueryableOptions::default().with_complete(storage_queryable_complete(config.complete)),
-            move |view: &dyn QueryView, out: &mut dyn ReplyOut| {
+            move |view: &QueryRef<'_>, out: &mut dyn ReplyOut| {
                 let guard = query_state.lock().expect("storage state mutex poisoned");
                 guard.answer_into(view, out);
             },
@@ -443,7 +443,6 @@ impl From<QueryableError> for StorageServiceError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wz_session_core::query_sink::BorrowedQuery;
     use wz_session_core::sample::Sample;
     use wz_storage::storage_backend::StorageInsertionResult;
 
@@ -524,18 +523,8 @@ mod tests {
         }
     }
 
-    fn query(keyexpr: &str) -> BorrowedQuery<'_> {
-        BorrowedQuery {
-            keyexpr,
-            parameters: None,
-            attachment: None,
-            source_info: None,
-            payload: None,
-            encoding: None,
-            rid: 1,
-            is_local: false,
-            qos: wz_session_core::sample::QosLevel::DEFAULT,
-        }
+    fn query(keyexpr: &str) -> QueryRef<'_> {
+        QueryRef::new(1, keyexpr, wz_session_core::sample::QosLevel::DEFAULT)
     }
 
     #[test]

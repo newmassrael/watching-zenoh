@@ -25,6 +25,7 @@ pub trait LentIngress {
     }
 
     /// A Declare: `false` drops it.
+    #[cfg(feature = "codec-declare")]
     fn declare(&mut self, _declare: &mut wz_codecs::declare::DeclareView<'_>) -> bool {
         true
     }

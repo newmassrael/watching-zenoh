@@ -7200,7 +7200,7 @@ mod multicast_face_tests {
     use wz_runtime_tokio::locality::Locality;
     use wz_runtime_tokio::multicast_glue::MulticastParams;
     #[cfg(feature = "queryable")]
-    use wz_runtime_tokio::query_sink::{QueryView, ReplyOut};
+    use wz_runtime_tokio::query_sink::{QueryRef, ReplyOut};
     #[cfg(feature = "queryable")]
     use wz_runtime_tokio::reply_sink::ReplyView;
     use wz_runtime_tokio::runtime_impl::TokioTime;
@@ -7504,7 +7504,7 @@ mod multicast_face_tests {
     #[cfg(feature = "queryable")]
     fn answering_queryable() -> wz_capi_port::QueryableSink {
         wz_capi_port::QueryableSink::shared(
-            |_query: &dyn QueryView,
+            |_query: &QueryRef<'_>,
              out: &mut dyn ReplyOut,
              _holder: &dyn wz_capi_port::QueryHolder| {
                 {

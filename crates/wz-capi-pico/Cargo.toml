@@ -174,6 +174,9 @@ default = [
 # declared key expressions on the session for every link (`session-keeps-keyexprs`).
 engine-tokio = [
     "dep:wz-capi-core",
+    # The policies this engine runs one way whatever a session states (`engine_fixed`): their
+    # domains allow that value alone, so a config that states the other is refused at its open.
+    "wz-session-core/fixed-by-engine-tokio",
     "dep:tokio",
     "dep:wz-host-sync",
     "wz-host-sync/std",
@@ -986,7 +989,7 @@ multicast-locator-keys = [
 # are. Off, each reply leaves as its callback makes it and the Final after them, possibly in a
 # later frame, as zenoh-pico's `_z_send_reply` sends each. The cooperative engine holds them only
 # while the session's policy of the same name is on; off, the default, it sends them as zenoh-pico
-# does. The tokio engine holds them whatever is named.
+# does. The tokio engine holds none whatever is named, and refuses a statement of the policy on.
 query-replies-with-final = [
     "wz-capi-core?/query-replies-with-final",
     "wz-capi-coop?/query-replies-with-final",
@@ -1196,11 +1199,15 @@ link-event-cause = ["connectivity", "wz-capi-core?/link-event-cause"]
 # the end that opened it and whether both ends told each other their declarations. Off by
 # default, as zenoh-pico's link has no room for either.
 link-facts = ["connectivity", "wz-capi-core?/link-facts", "wz-capi-coop?/link-facts"]
-# `transmit-hold`: `zext_session_hold_transmit`, a hold of every link's transmit admission kept by
-# the calling thread across its calls, for a test that makes another thread's sends find their links
-# held. Named by no release profile; the cooperative engine keeps the hold in its multi-threaded
-# arm, and every other build answers the door unsupported.
-transmit-hold = ["multi-thread", "wz-capi-core?/transmit-hold", "wz-capi-coop?/transmit-hold"]
+# `testing-doors`: wz's test hooks, the doors of `zext_testing.h` (`zext_session_hold_transmit`),
+# which exist so a test can force a state of a session. Never on in a release: `wz_config.py
+# --check` refuses it in every release profile, and the package ships no `zext_testing.h`.
+testing-doors = ["wz-capi-core?/testing-doors"]
+# `transmit-hold`: the hold of every link's transmit admission that `zext_session_hold_transmit`
+# takes, kept by the calling thread across its calls, for a test that makes another thread's sends
+# find their links held. The cooperative engine keeps the hold in its multi-threaded arm; every
+# other build with `testing-doors` answers the door unsupported.
+transmit-hold = ["multi-thread", "testing-doors", "wz-capi-core?/transmit-hold", "wz-capi-coop?/transmit-hold"]
 # `open-declared`: `zext_open` and `zext_close`, a session opened with its
 # declarations as one step, so each link's first telling of the session's declarations carries
 # the whole set, and closed with them. Off by default, as zenoh-pico has no such door; the
@@ -1454,6 +1461,7 @@ pinning-lock = [
     "get-to-peer",
     "callbacks-refused",
     "get-options",
+    "testing-doors",
     "transmit-hold",
     "open-declared",
     "declaration-refusal-excludes",
