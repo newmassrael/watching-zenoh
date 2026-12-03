@@ -410,7 +410,7 @@ z_result_t zext_interface_bytes_view(const z_loaned_bytes_t *bytes,
  * Z_OK once body returned; ZEXT_ERR_NULL for a NULL body, which runs nothing;
  * ZEXT_ERR_SYSTEM_OUT_OF_MEMORY, running nothing, when the library marks the
  * threads in callbacks in a table of fixed room (a build without std) and
- * other threads fill it (zext_callbacks_refused). */
+ * other threads fill it (zext_callbacks_get_refused). */
 z_result_t zext_interface_run_in_callback(void (*body)(void *context),
                                             void *context);
 
@@ -455,7 +455,7 @@ uint16_t zext_interface_major_1(void);
  * of those capabilities, in whichever library holds the doors.
  *
  * Z_OK when the core answers the same major version and the same or a later
- * minor one; ZEXT_ERR_UNSUPPORTED (-3) when it does not, out written all the
+ * minor one; ZEXT_ERR_UNSUPPORTED (-10) when it does not, out written all the
  * same with the version the doors need; ZEXT_ERR_NULL for a NULL out; Z_EINVAL
  * for a struct_size smaller than the struct, nothing written. */
 z_result_t zext_additional_interface(zext_interface_version_t *out);
