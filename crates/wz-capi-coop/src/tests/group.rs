@@ -1049,14 +1049,13 @@ fn each_groups_row_is_marked_at_its_join_and_walked_by_the_groups_read() {
     SessionDrive::close(&*first);
 }
 
-/// A group joined at the open is the row of the face table at the place its tables name, holding
-/// no link of the faces' with its life `Idle`, found by the key of its row of the table of groups
-/// its face record holds, and a put on the group moves no row: the group is a face row whose kind
-/// is its column. CONTROL: the dial role's place holds no group. Turned red by a join that holds
-/// the group apart from the face table (`Core::join_groups` without its row built in the face
-/// table's free place by `Face::group_in`), a record that holds no key of the group's row
-/// (`Face::group`), a row placed elsewhere than its tables' place, or a row built with a link or
-/// a life past `Idle` (`Face::group_in`).
+/// A group joined at the open is the row of the face table at the place after the dial role's,
+/// whose kind is a group's, holding no face record with its life `Idle`, its row of the table of
+/// groups found from that place, and a put on the group moves no row: the group is a face row
+/// whose kind is its column. CONTROL: the dial role's place holds no group. Turned red by a join
+/// that holds the group apart from the face table (`Core::join_groups` taking no place of kind
+/// `FaceKind::Group`), a group's place that holds a face record (a link made idle for it), a row
+/// placed elsewhere than `group::group_place` names, or a life past `Idle`.
 #[test]
 fn a_joined_group_is_the_face_row_at_its_place_and_holds_no_link() {
     let network = Arc::new(Network::default());
@@ -1070,6 +1069,10 @@ fn a_joined_group_is_the_face_row_at_its_place_and_holds_no_link() {
     let (place, named, rests) = rows[0];
     assert!(place > 0, "CONTROL: the dial role's place holds no group");
     assert_eq!(
+        place, 1,
+        "the config's first group lies at the place after the dial role's"
+    );
+    assert_eq!(
         place, named,
         "the group's row lies at the place its tables name"
     );
@@ -1081,6 +1084,51 @@ fn a_joined_group_is_the_face_row_at_its_place_and_holds_no_link() {
         "a put on the group moves no row of the table"
     );
     SessionDrive::close(&*first);
+}
+
+/// A session whose one transport is a group holds a transport from its open to its close, in
+/// either form of the engine: the round form reads it from the kind of the group's place, which
+/// holds no face record. Turned red by a reading of the face records alone
+/// (`TransportState::holds_transport` without its kind arm).
+#[test]
+fn a_session_that_joins_a_group_holds_a_transport() {
+    let network = Arc::new(Network::default());
+    let member = open_member(&network, 1, member_config(1, GROUP)).expect("the member joins");
+    assert!(
+        SessionEngine::has_transport(&*member),
+        "its group is its transport"
+    );
+    SessionDrive::close(&*member);
+    assert!(
+        !SessionEngine::has_transport(&*member),
+        "CONTROL: a closed session holds none"
+    );
+}
+
+/// A joined group is not one of the faces `max_faces` counts: its place holds no face record, so
+/// a member admitting one face besides the dial role's still has room for it. CONTROL: a member
+/// admitting none is full with the dial role's alone. Turned red by a group's place that holds a
+/// face record (`FacePlaces::faces` counting it).
+#[cfg(feature = "listen")]
+#[test]
+fn a_group_is_not_counted_among_max_faces() {
+    let network = Arc::new(Network::default());
+    let admitting = |member: u8, faces: usize| CoopConfig {
+        max_faces: faces,
+        ..member_config(member, GROUP)
+    };
+    let one = open_member(&network, 1, admitting(1, 1)).expect("the member joins");
+    assert!(
+        !one.faces_full_now(),
+        "the group leaves the one face admitted free"
+    );
+    SessionDrive::close(&*one);
+    let none = open_member(&network, 2, admitting(2, 0)).expect("CONTROL: the member joins");
+    assert!(
+        none.faces_full_now(),
+        "CONTROL: the dial role's face fills a member admitting none"
+    );
+    SessionDrive::close(&*none);
 }
 
 /// What a member's group received is in the session's message reading, and stays there when the
@@ -2046,7 +2094,12 @@ mod mapped {
 
     /// A get on a group told the session's keyexprs names its key by the declaration the group
     /// was told, as a put does: once the declaration has left, nothing the member sends carries
-    /// the key's text again, the query included.
+    /// the key's text again, the query included. A member that comes up asks for the keyexprs held
+    /// and is answered from the table with each key's text, as zenoh-pico answers it
+    /// (`vendor/zenoh-pico/src/session/interest.c` @
+    /// `ret = _z_interest_send_decl_resource(zn, id, NULL, restr_key_opt);`), so the key is
+    /// declared before the second comes up and the get waits for that answer, read off the
+    /// datagrams: the members knowing each other says nothing of the ask that follows a JOIN.
     #[cfg(feature = "query")]
     #[test]
     fn a_get_by_a_declared_keyexpr_names_its_key_by_the_declaration() {
@@ -2058,15 +2111,18 @@ mod mapped {
 
         let network = Arc::new(Network::default());
         let first = open_mapped(&network, 1).expect("the first joins");
-        let second = open_mapped(&network, 2).expect("the second joins");
         SessionDrive::start_read_task(&*first).expect("the first's read task starts");
-        SessionDrive::start_read_task(&*second).expect("the second's read task starts");
-        until_members_know_each_other(&first, &second);
         let id = first
             .acquire_keyexpr("demo/mapped/q")
             .expect("a session with ids left declares a keyexpr")
             .mapping_id();
-        eventually("the declaration to leave", || {
+        // The first told the group the key while it was alone: what carries the key from the
+        // first after this is its answer to the second's ask.
+        network.datagrams.lock().unwrap().clear();
+        let second = open_mapped(&network, 2).expect("the second joins");
+        SessionDrive::start_read_task(&*second).expect("the second's read task starts");
+        until_members_know_each_other(&first, &second);
+        eventually("the first to answer the second's ask", || {
             carried(&network, 1, b"mapped/q")
         });
         network.datagrams.lock().unwrap().clear();

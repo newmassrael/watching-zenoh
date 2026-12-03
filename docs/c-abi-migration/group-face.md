@@ -260,6 +260,59 @@ own state, as "the link is placed" is the link column's. A union keyed by the ma
 presence bits beside it, before that split, would be a step G5 writes again; G4 leaves the two
 columns as they are and G5 makes the one.
 
+### 5.4 G1 read against main `027519cb22`, and what it still owes
+
+Read 2026-12-03 on main `027519cb22` (lane `g1-1203`). What G1's row names, and where each stands:
+
+| G1 names | state on main | held by |
+|---|---|---|
+| the row's kind column | built: `FaceKind::Group` in the face table's kind column, written by `FaceTable::take` at the join (`crates/wz-session-core/src/face_table.rs` @ `pub enum FaceKind {`); the read's published word `RowKind::Group` (`face_read.rs`) | U1 K3, `006a5e9458` |
+| `TransportState::groups`, the `GroupRows` index, `TransportFaces::Groups` | gone | `b4f45d29b0` |
+| `DirectFace::holds_group` | gone | U1 S1a |
+| the record's handle column | built as a stored key: `Face::group: Option<GroupKey>` in every face's record | `b4f45d29b0` |
+| `Face::group_in`'s idle link and idle life | still there: a group's place holds a link record made with `Link::Idle` and the key, read as a link that never came up | **G1 below** |
+| the walks ask the kind | no: `TransportFaces::is_group` reads the record's key (`holds_transport`, `face_step`); `faces_full` counts the group's record as a face; the work form's `links_settle` asks the table of groups' joins | **G1 below** |
+| `group_at`, `group_at_mut` | the one lookup of a group by its face's place, through the record's key | kept, body changed below |
+
+`ArenaPart::GroupRows` in `arena.rs` is the memory of the table of groups, which 3.3 keeps; it is not the
+second index G1's row deletes, and it stays.
+
+What G1 still does, each held by the test named:
+
+1. **The kind column is the one owner of "this place is a group".** `TransportFaces::is_group` and its
+   engine impl go. `FacePlaces` (`wz-runtime-coop/src/faces.rs`) reads a place's kind off the face
+   table (`FacePlaces::kind`), and `TransportState::holds_transport` asks it. `face_step`'s group arm
+   goes: a group's place holds no record (2), so the work form's `poll_face` stops at it before any
+   input is read. The work form's `links_settle` asks the kind, not `GroupTable::joins`, so a group
+   whose join was let go of and waits to be joined again keeps the links unsettled. A session whose
+   transport is a group holds a transport (`a_session_that_joins_a_group_holds_a_transport`, red if
+   `holds_transport` reads records alone).
+2. **A group's place holds no link record.** `Face::group_in` and `Face::group` go; the place's record
+   column stays free (`TablePlace::free`), so no walk of the faces (`faces`, `placed`) reaches a group
+   and none gives it a link's input or counts it among `max_faces`. `FacePlaces::vacant` refuses a
+   group's place, so no face is put where a group lies
+   (`a_groups_place_is_read_as_a_group_and_lent_to_no_face` in `faces.rs`, red if `vacant` reads no
+   kind). A member that listens beside its group takes `max_faces` faces beside the dial role's,
+   the group not among them (`a_group_is_not_counted_among_max_faces`, red on main, where the group's
+   record fills the one face `max_faces` of one admits; CONTROL: `max_faces` of none is full).
+3. **The handle is the place.** The table of groups is the face table's subtype table (3.3), and a
+   subtype row shares its supertype row's key: the group in row `k` of the config's groups lies at
+   face place `FIRST_GROUP_PLACE + k` (`FIRST_GROUP_PLACE` is 1, the place after the dial role's),
+   taken at the open before any other face, and its row of the table of groups is found from the
+   place (`GroupTable::key_at`). No record holds a key, so a key and a place cannot disagree; a join
+   whose place is held is refused before the stack is asked. The carrier form of D2
+   (`d2-multicast-one-transport.md` 2.1, its `GROUP_PLACE` of 1 and its one-row table) is this rule
+   with one group. `group_at` and `group_at_mut` stay the one lookup: the place's kind `Group`,
+   then the row its place names; they read no record.
+   (`a_joined_group_is_the_face_row_at_its_place_and_holds_no_link`, now red if the place holds a
+   record, lies elsewhere than `1 + k`, or its kind is not `Group`.)
+4. **The group row's life** (`FaceRow::life`, the session core's column) is written idle at the join
+   and given no input by any walk. It is not deleted here: G4 makes it the rejoin's life ("the
+   rejoin the row's life"), so its deletion as idle moves to G4, where it gains its use.
+
+Out of G1, unchanged: the read's marks word and its writers (U1 r2 makes `FaceTable` their one
+writer), the group's read slot (G5), its send state (G2).
+
 ## 6. What main measures at each tip
 
 - Twin and client totals and areas (the client unchanged to the byte at every step).
