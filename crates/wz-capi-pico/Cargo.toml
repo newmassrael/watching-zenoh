@@ -929,8 +929,10 @@ advanced-source-retention = [
 # each sample with `z_timestamp_new`). On in a build that names nothing, which has had it with
 # `advanced`, and off in the zenoh-pico preset: there a session holds no clock, so a sample takes
 # the system clock's time ordered by the session's last time given, `trusted-only` withholds
-# nothing, and the library links neither the clock nor its standing. The tokio engine holds the
-# clock with `advanced` whatever is named; `clock-source` brings its own.
+# nothing, and the library links neither the clock nor its standing. A session holds the clock
+# only under its policy of that name, off by default as zenoh-pico's publisher stamps from the
+# system clock. The tokio engine compiles the clock with `advanced` whatever is named, and its
+# session too holds it only under the policy; `clock-source` brings its own.
 advanced-node-clock = [
     "wz-capi-core?/advanced-node-clock",
     "wz-node-time?/time-hlc",

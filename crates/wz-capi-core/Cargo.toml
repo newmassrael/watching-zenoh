@@ -432,8 +432,8 @@ multicast-send-hold = []
 # the capability's name.
 advanced-source-retention = []
 # The node clock an advanced publisher stamps from (`wz-capi-pico/advanced-node-clock`): this
-# engine's `advanced` holds it through `timestamping` whatever is named, so the feature only
-# carries the capability's name.
+# engine's `advanced` compiles it through `timestamping` whatever is named, and a pico session
+# holds it by its policy, so the feature only carries the capability's name.
 advanced-node-clock = []
 # The advanced cache's reading of zenoh's whole `_time` grammar
 # (`wz-capi-pico/advanced-time-grammar`): this engine's cache reads the grammar whatever is named,
