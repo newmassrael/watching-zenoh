@@ -12453,6 +12453,24 @@
         "The timing policies and dial-address-reader stated as engine-fixed values.",
         "Responder, heap Hello list, observer and capture still read the build."
       ]
+    },
+    "Round 4887": {
+      "decision_summary": "- The ABI gate reads docs/abi/releases.toml on the floor interpreter.",
+      "changes_bullets": [
+        "capi_abi_baseline_gate reads the ledger with wz_config.read_decl_toml.",
+        "A duplicated tempfile import removed."
+      ],
+      "verification_bullets": [
+        "python_floor_lint: 0 findings over 299 scripts.",
+        "capi_abi_baseline_gate --selftest PASS and --check PASS revision 13."
+      ],
+      "impact_refs": [
+        "watching-zenoh/what-it-does",
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "pico_option_field_reader_gate: 62 fields of the R0 options read through traits."
+      ]
     }
   },
   "inventory_entries": {
