@@ -1,0 +1,53 @@
+# Layer C1bzr's crate weights: seconds of `cargo doc` per reduced configuration, by crate.
+# `reduced_docs_gate.py measure` deals the configurations to the shards with them (`deal`); they
+# decide only the balance, never which configurations are measured. A crate missing here weighs
+# the median. Refresh from a run's shard logs, which print `C1bzr: <crate>, <n> configuration(s),
+# <s>s` per crate: `python3 scripts/lib/reduced_docs_gate.py weights <log>...` (a crate the logs
+# do not print keeps its line).
+# Seeded from the four completed shard logs of hosted run 46700106111 (shards 0, 3, 7, 8), dealt
+# one configuration in turn to each shard: a crate's first configuration in a shard paid for
+# checking its dependencies, so a crate with few configurations reads heavy here.
+lwip-sys 9.0
+wz 38.3
+wz-admin 7.0
+wz-ap-demo 16.3
+wz-app-frame 6.0
+wz-app-schema 6.0
+wz-capi-c 17.5
+wz-capi-coop 10.0
+wz-capi-core 14.3
+wz-capi-pico 9.5
+wz-capi-pico-ext 0.0
+wz-capi-port 6.0
+wz-capture 12.3
+wz-codecs 2.7
+wz-codecs-test-support 2.7
+wz-ext-pubsub 7.6
+wz-host-sync 1.0
+wz-link-lwip 5.5
+wz-mcu-multicast-e2e 9.5
+wz-mcu-session-acceptor 9.0
+wz-node-time 6.5
+wz-replay 18.0
+wz-runtime-coop 7.2
+wz-runtime-core 1.0
+wz-runtime-posix 7.2
+wz-runtime-tokio 15.4
+wz-runtime-tokio-test-support 11.0
+wz-runtime-zephyr 4.5
+wz-session-core 6.7
+wz-session-lwip 10.3
+wz-session-mcu 8.5
+wz-session-wire-fixtures 1.0
+wz-storage 5.5
+wz-tls-mbedtls 7.0
+wz-tls-pem 0.0
+wz-tls-record 10.0
+zenoh 26.4
+zenoh-buffers 1.0
+zenoh-collections 1.0
+zenoh-config 11.0
+zenoh-keyexpr 7.0
+zenoh-protocol 11.5
+zenoh-result 1.0
+zenoh-shm 26.0

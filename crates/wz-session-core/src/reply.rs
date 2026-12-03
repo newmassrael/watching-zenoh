@@ -3961,19 +3961,25 @@ mod tests {
         }
     }
 
-    /// The stack a Response carries reaches the application as a reply's, with the fact that it
-    /// came in over a link; a reply of the session's own queryable has the stack it was staged
-    /// with and was not routed; the copy a consolidating sink keeps has both.
+    /// The stack a reply was delivered with, and whether it came in over a link.
     #[cfg(feature = "pubsub-ts-stack")]
-    #[test]
-    fn a_reply_is_delivered_with_the_timestamp_stack_of_its_response() {
+    type Delivered = (Option<crate::ts_stack::TsStack>, bool);
+
+    /// A table whose pending query records each reply it is handed, and that record.
+    #[cfg(feature = "pubsub-ts-stack")]
+    type RecordingTable = (
+        ReplyRegistry<ConsolidatingSink<BoxedReplySink>>,
+        Arc<Mutex<Vec<Delivered>>>,
+    );
+
+    /// A stack with one point recorded, and a table whose one pending query, rid 9, records the
+    /// stack and the routing of each reply it is handed.
+    #[cfg(feature = "pubsub-ts-stack")]
+    fn stack_and_recording_table() -> (crate::ts_stack::TsStack, RecordingTable) {
         use crate::ts_stack::{point, TsStack};
 
         let mut stack = TsStack::new(point::SEND | point::RECEIVE);
         stack.record(point::SEND, vec![3, 1, 4], false);
-
-        /// The stack a reply was delivered with, and whether it came in over a link.
-        type Delivered = (Option<TsStack>, bool);
         let seen: Arc<Mutex<Vec<Delivered>>> = Arc::new(Mutex::new(Vec::new()));
         let log = seen.clone();
         let mut reg = ReplyRegistry::new();
@@ -3990,7 +3996,15 @@ mod tests {
             |_| {},
         )
         .expect("no quota is stated on this table");
+        (stack, (reg, seen))
+    }
 
+    /// The stack a Response carries reaches the application as a reply's, with the fact that it
+    /// came in over a link, and a Response with none delivers none.
+    #[cfg(feature = "pubsub-ts-stack")]
+    #[test]
+    fn a_reply_is_delivered_with_the_timestamp_stack_of_its_response() {
+        let (stack, (mut reg, seen)) = stack_and_recording_table();
         let response = crate::response_build::ResponseReplyBuilder::new(
             9,
             crate::wire_key::WireKey::literal("a/b").expect("a literal key"),
@@ -4003,6 +4017,19 @@ mod tests {
         let plain = response_reply_del(9, "clear/me");
         reg.dispatch_response(&plain, &HashMap::new());
 
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec![(Some(stack), true), (None, true)]
+        );
+    }
+
+    /// A reply of the session's own queryable has the stack it was staged with and was not
+    /// routed, and the copy a consolidating sink keeps has both. Only a build with a queryable
+    /// stages one.
+    #[cfg(all(feature = "pubsub-ts-stack", feature = "query-queryable"))]
+    #[test]
+    fn a_local_reply_is_delivered_with_the_timestamp_stack_it_was_staged_with() {
+        let (stack, (mut reg, seen)) = stack_and_recording_table();
         let staged = QueryReply::Reply {
             rid: 9,
             keyexpr_literal: "a/b".to_string(),
@@ -4021,14 +4048,7 @@ mod tests {
         let kept = InboundReply::from_view(&local);
         assert_eq!(kept.stamp, local.stamp);
 
-        assert_eq!(
-            *seen.lock().unwrap(),
-            vec![
-                (Some(stack.clone()), true),
-                (None, true),
-                (Some(stack), false),
-            ]
-        );
+        assert_eq!(*seen.lock().unwrap(), vec![(Some(stack), false)]);
     }
 
     #[test]

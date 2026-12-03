@@ -326,6 +326,9 @@ pub mod dns;
 pub mod session_table_json;
 #[cfg(all(test, feature = "dissect"))]
 mod session_table_tests;
+// A connection read off two capture interfaces, through the whole dissection.
+#[cfg(test)]
+mod tcp_copies_tests;
 pub mod tcp_facts;
 pub mod tls_handshake;
 // Captures of upstream software outside the calibration corpus
@@ -396,6 +399,10 @@ mod row_plane;
 mod selector_path_tests;
 #[cfg(all(test, feature = "dissect", feature = "network-codecs"))]
 mod selector_row_tests;
+// The `iface` terms over a row's facts, and over a capture's documents where
+// the dissection feature renders them.
+#[cfg(test)]
+mod selector_iface_tests;
 // The selector a field document's node offers: the sentence that filters by,
 // adds or excludes the field it shows, written by the grammar that reads it.
 // Ungated with [`filter`]: in a build without `dissect` no path is declared and
@@ -5757,6 +5764,8 @@ mod message_list_census {
             released_frames: _,
             chain_bytes_lost: _,
             decryption_secrets: _,
+            // The names of the capture's interfaces: a table, not a list.
+            interface_names: _,
             // R2171 — a COORDINATE, not a list: one past the highest packet
             // index fed in, so a caller resuming after a capture file knows
             // where the file stopped. Nothing decoded is held here.
@@ -7162,6 +7171,11 @@ pub struct Dissection {
     /// only have fixed it by parsing the file a second time itself, which is a
     /// second reader of the same bytes and the drift this crate keeps closing.
     decryption_secrets: Vec<pcapng::DecryptionSecrets>,
+    /// Every interface the capture's Interface Description Blocks numbered, with
+    /// its section and the name it stated, as the walk met them: what a
+    /// selector's `iface` term reads a packet's interface id against. Empty for
+    /// a classic pcap, which names no interface, and for a live tap.
+    interface_names: Vec<pcapng::InterfaceName>,
     /// R2171 (open-debt item 547) — one past the highest `packet_index` any
     /// push has carried, and zero for a dissection nothing was fed.
     ///
@@ -7255,6 +7269,7 @@ impl Default for Dissection {
             released_frames: DroppedFrameCensus::default(),
             chain_bytes_lost: 0,
             decryption_secrets: Vec::new(),
+            interface_names: Vec::new(),
             next_packet_index: 0,
             row_evidence: alloc::collections::BTreeMap::new(),
             touched: Vec::new(),
@@ -8110,24 +8125,59 @@ impl Dissection {
     /// row terms read as undecided), which cannot happen while the enumeration
     /// is what it is and is stated rather than assumed.
     pub(crate) fn list_zenoh_words(&self) -> Vec<Option<session_table::ZenohVerdict>> {
+        let word = |e: zenoh_evidence::ZenohEvidence| session_table::ZenohVerdict::of(&e);
+        self.per_list(
+            |f| word(f.zenoh_evidence()),
+            |d| word(d.zenoh_evidence()),
+            Some(word(self.serial_zenoh_evidence())),
+        )
+    }
+
+    /// The capture interfaces each list's flow was read off, direction `A`
+    /// then `B` ([`filter::DirectionInterfaces`]), one per list of
+    /// [`Self::message_lists_with_origin`] and in its order, as the flows hold
+    /// them now: what a selector's `iface` term reads. The serial line's list
+    /// is `None`: its directions are told apart by interface, and no interface
+    /// is kept for it as a flow's are.
+    pub(crate) fn list_interfaces(&self) -> Vec<Option<[filter::DirectionInterfaces; 2]>> {
+        let of = |facts: &ip_facts::FlowFacts| {
+            let [a, b] = facts.halves();
+            [
+                filter::DirectionInterfaces::of(&a.interfaces),
+                filter::DirectionInterfaces::of(&b.interfaces),
+            ]
+        };
+        self.per_list(
+            |f| of(f.ingest.ip_facts()),
+            |d| of(d.ingest.ip_facts()),
+            None,
+        )
+    }
+
+    /// One value per list of [`Self::message_lists_with_origin`], in its
+    /// order, read off the table the list came out of: `stream` of the k-th
+    /// stream flow for the k-th `Stream` list, `datagram` of a datagram flow
+    /// for its `Datagram` list and the QUIC lists that follow it, and `serial`
+    /// for the serial line's. A list the tables cannot account for is `None`,
+    /// which cannot happen while the enumeration is what it is.
+    fn per_list<T: Clone>(
+        &self,
+        stream: impl Fn(&FlowDissection) -> T,
+        datagram: impl Fn(&DatagramDissection) -> T,
+        serial: Option<T>,
+    ) -> Vec<Option<T>> {
         let mut streams = self.flows.iter();
         let mut datagrams = self.datagram_flows.iter();
-        let word = |e: zenoh_evidence::ZenohEvidence| session_table::ZenohVerdict::of(&e);
-        let mut datagram: Option<session_table::ZenohVerdict> = None;
+        let mut last: Option<T> = None;
         self.message_lists_with_origin()
             .map(|(_, origin, _)| match origin {
-                MessageListOrigin::Stream => {
-                    streams.next().map(FlowDissection::zenoh_evidence).map(word)
-                }
+                MessageListOrigin::Stream => streams.next().map(&stream),
                 MessageListOrigin::Datagram => {
-                    datagram = datagrams
-                        .next()
-                        .map(DatagramDissection::zenoh_evidence)
-                        .map(word);
-                    datagram
+                    last = datagrams.next().map(&datagram);
+                    last.clone()
                 }
-                MessageListOrigin::QuicStream(_) | MessageListOrigin::QuicDatagram => datagram,
-                MessageListOrigin::Serial => Some(word(self.serial_zenoh_evidence())),
+                MessageListOrigin::QuicStream(_) | MessageListOrigin::QuicDatagram => last.clone(),
+                MessageListOrigin::Serial => serial.clone(),
             })
             .collect()
     }
@@ -8585,6 +8635,12 @@ impl Dissection {
     /// protocol's block as a TLS key log and report it as an empty one.
     pub fn decryption_secrets(&self) -> &[pcapng::DecryptionSecrets] {
         &self.decryption_secrets
+    }
+
+    /// Every interface the capture's IDBs numbered, with its section and the
+    /// name it stated, in the order the walk met them.
+    pub fn interface_names(&self) -> &[pcapng::InterfaceName] {
+        &self.interface_names
     }
 
     /// Record that a decryption pass over this dissection held key material:
@@ -9915,10 +9971,13 @@ impl Dissection {
             &segment.checksums,
             segment.rst,
         );
-        // A vsock record rides this path too, with no TCP header to read.
-        if segment.flow.link() == link::LinkKind::Tcp {
-            self.flows[idx].ingest.observe_tcp(&segment, ts_nanos);
-        }
+        // A vsock record rides this path too, with no TCP header to read and
+        // no second interface to have been read off.
+        let sighting = if segment.flow.link() == link::LinkKind::Tcp {
+            self.flows[idx].ingest.observe_tcp(&segment, ts_nanos)
+        } else {
+            tcp::Sighting::Sent
+        };
         self.advance_clock(idx, ts_nanos, FlowKind::Stream);
         let flow = &mut self.flows[idx];
         // Item 252 — recorded for every segment, a pure ACK included: a
@@ -9926,23 +9985,28 @@ impl Dissection {
         // evidence of a second path as one carrying bytes, and gating on
         // payload would make the answer depend on what the peer had to say.
         flow.carriers.observe(&segment.tunnel);
-        let direction = if segment.from_low {
-            Direction::A
-        } else {
-            Direction::B
-        };
-        // The instant the segment's bytes will be known by: THIS packet's, or
-        // where the packet carried none, the flow's clock as it stands (sticky,
-        // for the reason `the_capture_clock_is_sticky_and_an_unstamped_packet_\
-        // inherits_it` states). Read AFTER the clock moved, so a stamped packet
-        // gives its own.
-        let at_ns = flow.session.observed_at_nanos();
-        let before = flow.assembler(direction).len();
-        match direction {
-            Direction::A => flow.low_to_high.push_located(&segment, at_ns, at),
-            Direction::B => flow.high_to_low.push_located(&segment, at_ns, at),
-        };
-        flow.deliver_from(direction, before);
+        // A copy read off another interface repeats bytes the stream already
+        // took from the transmission it copies: handed to the assembler it would
+        // count as a retransmission the sender never made.
+        if sighting == tcp::Sighting::Sent {
+            let direction = if segment.from_low {
+                Direction::A
+            } else {
+                Direction::B
+            };
+            // The instant the segment's bytes will be known by: THIS packet's, or
+            // where the packet carried none, the flow's clock as it stands (sticky,
+            // for the reason `the_capture_clock_is_sticky_and_an_unstamped_packet_\
+            // inherits_it` states). Read AFTER the clock moved, so a stamped packet
+            // gives its own.
+            let at_ns = flow.session.observed_at_nanos();
+            let before = flow.assembler(direction).len();
+            match direction {
+                Direction::A => flow.low_to_high.push_located(&segment, at_ns, at),
+                Direction::B => flow.high_to_low.push_located(&segment, at_ns, at),
+            };
+            flow.deliver_from(direction, before);
+        }
         flow.last_activity = packet_index;
         // R311y713 (§B4) — and the CAPTURE INSTANT beside the file position.
         // `or` and not assignment: a source that stamps some packets and not
@@ -10839,6 +10903,7 @@ impl Dissection {
         // R311y661 (§1.2a) — the file's own key material, carried instead of
         // discarded. See `Dissection::decryption_secrets`.
         out.decryption_secrets = file.decryption_secrets.clone();
+        out.interface_names = file.interface_names.clone();
         // R311y607 — carried BEFORE the packets, so a caller that stops early
         // still learns the capture was incomplete.
         out.capture_reported_drops = Some(file.reported_drops.clone());
@@ -11321,6 +11386,12 @@ impl Dissection {
                         .capture_reported_drops
                         .get_or_insert_with(pcapng::DropLedger::new)
                         .note_block_increment(dropped),
+                    CaptureEvent::Interface(i) => {
+                        dissection.interface_names.push(pcapng::InterfaceName {
+                            section: first_section + i.section,
+                            ..i
+                        })
+                    }
                 }
                 core::ops::ControlFlow::Continue(())
             })
@@ -11579,6 +11650,7 @@ impl CaptureCursor {
                         pcapng::PcapngYieldRef::PacketBlockDrops { dropped, .. } => {
                             on(CaptureEvent::Drops(dropped))
                         }
+                        pcapng::PcapngYieldRef::Interface(i) => on(CaptureEvent::Interface(i)),
                     })
                     .map_err(CaptureError::Pcapng)?;
                 Ok(match walk {
@@ -11682,6 +11754,8 @@ pub enum CaptureEvent<'a> {
     /// A drop count taken from an obsolete Packet Block — an INCREMENT, not a
     /// total (pcapng only).
     Drops(u64),
+    /// An Interface Description Block's interface and name (pcapng only).
+    Interface(pcapng::InterfaceName),
 }
 
 /// Why [`CaptureCursor::walk`] stopped.

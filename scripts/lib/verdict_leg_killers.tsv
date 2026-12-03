@@ -1,0 +1,116 @@
+# Layer C0mut's prior killers: for each mutant (a leg and its operator, or a predicate threshold),
+# the test that killed it when last asked and cargo's rerun words for that test's binary.
+# `verdict_leg_mutation.py` asks this test ALONE before the mutant's suite; a row that no longer
+# kills, names a test or target that is gone, or is missing falls back to the suite, so the rows
+# decide how fast a mutant is settled, never whether it is killed.
+# Refresh from a run's log, whose kill lines name the killer and its binary:
+# `python3 scripts/lib/verdict_leg_mutation.py --killers-from <log>...` (a mutant the logs do not
+# name keeps its row).
+# Seeded from the kill lines of hosted run 46700106111 (all four shards), which named one failing
+# test but not its binary; each named test is in the library of the crate whose source defines it,
+# `quic_pass_tests` in wz-analyze's and every other in wz-capture's.
+AbandonedChains	boundary	-p wz-capture --lib	datagram_tests::a_chain_still_open_when_the_capture_ends_is_abandoned_and_said_so
+AbandonedChains	sever	-p wz-capture --lib	datagram_tests::a_chain_still_open_when_the_capture_ends_is_abandoned_and_said_so
+AbandonedChains	widen	-p wz-capture --lib	agg::tests::a_hand_folded_plane_cannot_decide_an_elapsed_term
+BoundsDiscarded	sever	-p wz-capture --lib	datagram_tests::a_chain_that_leaves_with_an_evicted_flow_is_counted_as_its_own_cause
+BoundsDiscarded	widen	-p wz-capture --lib	agg::tests::a_hand_folded_plane_cannot_decide_an_elapsed_term
+ChecksumsUncorroborated	sever	-p wz-capture --lib	report::tests::a_capture_no_checksum_corroborates_is_not_complete_but_offload_is
+ChecksumsUncorroborated	widen	-p wz-capture --lib	agg::tests::a_hand_folded_plane_cannot_decide_an_elapsed_term
+Desyncs	boundary	-p wz-capture --lib	datagram_tests::a_dropped_packet_reaches_the_observer_and_it_resynchronises
+Desyncs	sever	-p wz-capture --lib	datagram_tests::a_dropped_packet_reaches_the_observer_and_it_resynchronises
+Desyncs	widen	-p wz-capture --lib	agg::tests::a_hand_folded_plane_cannot_decide_an_elapsed_term
+Dissection.unfinished_fragment_chains/s.evicted	predicate	-p wz-capture --lib	report::tests::a_chain_the_cap_dropped_reaches_the_verdict
+Dissection.unfinished_fragment_chains/s.expired	predicate	-p wz-capture --lib	report::tests::a_chain_the_deadline_took_reaches_the_verdict
+Dissection.unfinished_fragment_chains/self.open_fragment_chains()	predicate	-p wz-capture --lib	report::tests::a_fragment_chain_that_never_completes_is_a_shortfall
+DissectionHealth.transport_uncorroborated/invalid	predicate	-p wz-capture --lib	report::tests::a_capture_no_checksum_corroborates_is_not_complete_but_offload_is
+DissectionHealth.transport_uncorroborated/partial	predicate	-p wz-capture --lib	report::tests::a_capture_of_offloaded_segments_reads_partial_and_never_invalid
+DissectionHealth.transport_uncorroborated/valid	predicate	-p wz-capture --lib	report::tests::a_capture_no_checksum_corroborates_is_not_complete_but_offload_is
+EncryptedFlowsUnopened	boundary	-p wz-capture --lib	tls_flow_tests::a_capture_that_began_mid_session_is_still_recognised_as_encrypted
+EncryptedFlowsUnopened	sever	-p wz-capture --lib	tls_flow_tests::a_capture_that_began_mid_session_is_still_recognised_as_encrypted
+EncryptedFlowsUnopened	widen	-p wz-capture --lib	agg::tests::a_hand_folded_plane_cannot_decide_an_elapsed_term
+ExchangeGaps	sever	-p wz-capture --lib	report::tests::an_orphan_reply_names_the_exchange_planes_gap
+ExchangeGaps	widen	-p wz-capture --lib	report::tests::a_batch_that_will_not_decompress_names_every_plane_it_shortens
+ExchangeGaps.is_clean/non_monotonic	predicate	-p wz-capture --lib	report::tests::each_exchange_gap_counter_is_witnessed_at_exactly_one
+ExchangeGaps.is_clean/orphan_responses	predicate	-p wz-capture --lib	report::tests::each_exchange_gap_counter_is_witnessed_at_exactly_one
+ExchangeGaps.is_clean/unattributed_requests	predicate	-p wz-capture --lib	report::tests::one_selector_narrows_every_plane_of_the_report
+ExchangeGaps.is_clean/unstamped	predicate	-p wz-capture --lib	report::tests::each_exchange_gap_counter_is_witnessed_at_exactly_one
+ExchangeUndecided	sever	-p wz-capture --lib	report::tests::one_undecided_plane_makes_the_page_a_floor_when_it_is_the_only_plane
+ExchangeUndecided	widen	-p wz-capture --lib	report::tests::a_batch_that_will_not_decompress_names_every_plane_it_shortens
+ExchangeUnread	sever	-p wz-capture --lib	report::tests::a_batch_that_will_not_decompress_names_every_plane_it_shortens
+ExchangeUnread	widen	-p wz-capture --lib	report::tests::an_orphan_reply_names_the_exchange_planes_gap
+ExchangesUnclosed	boundary	-p wz-capture --lib	report::tests::an_incomplete_capture_says_so_in_both_renderings
+ExchangesUnclosed	sever	-p wz-capture --lib	report::tests::an_incomplete_capture_says_so_in_both_renderings
+ExchangesUnclosed	widen	-p wz-capture --lib	report::tests::a_batch_that_will_not_decompress_names_every_plane_it_shortens
+ExpiredChains	boundary	-p wz-capture --lib	datagram_tests::a_chain_abandoned_on_this_readers_deadline_reaches_the_verdict
+ExpiredChains	sever	-p wz-capture --lib	datagram_tests::a_chain_abandoned_on_this_readers_deadline_reaches_the_verdict
+ExpiredChains	widen	-p wz-capture --lib	agg::tests::a_hand_folded_plane_cannot_decide_an_elapsed_term
+FragmentChainsEvicted	boundary	-p wz-capture --lib	report::tests::a_chain_the_cap_dropped_reaches_the_verdict
+FragmentChainsEvicted	sever	-p wz-capture --lib	report::tests::a_chain_the_cap_dropped_reaches_the_verdict
+FragmentChainsEvicted	widen	-p wz-capture --lib	agg::tests::a_hand_folded_plane_cannot_decide_an_elapsed_term
+FragmentChainsExpired	boundary	-p wz-capture --lib	report::tests::a_chain_the_deadline_took_reaches_the_verdict
+FragmentChainsExpired	sever	-p wz-capture --lib	report::tests::a_chain_the_deadline_took_reaches_the_verdict
+FragmentChainsExpired	widen	-p wz-capture --lib	agg::tests::a_hand_folded_plane_cannot_decide_an_elapsed_term
+FragmentChainsOpenAtEnd	boundary	-p wz-capture --lib	report::tests::a_fragment_chain_that_never_completes_is_a_shortfall
+FragmentChainsOpenAtEnd	sever	-p wz-capture --lib	report::tests::a_fragment_chain_that_never_completes_is_a_shortfall
+FragmentChainsOpenAtEnd	widen	-p wz-capture --lib	agg::tests::a_hand_folded_plane_cannot_decide_an_elapsed_term
+GapsForced	boundary	-p wz-capture --lib	datagram_tests::a_dropped_packet_reaches_the_observer_and_it_resynchronises
+GapsForced	sever	-p wz-capture --lib	datagram_tests::a_dropped_packet_reaches_the_observer_and_it_resynchronises
+GapsForced	widen	-p wz-capture --lib	agg::tests::a_hand_folded_plane_cannot_decide_an_elapsed_term
+PacketsSkipped	boundary	-p wz-capture --lib	report::tests::a_chain_deeper_than_the_walk_is_not_reported_as_an_unopened_tunnel
+PacketsSkipped	sever	-p wz-capture --lib	datagram_tests::each_bound_counter_is_witnessed_at_exactly_one
+PacketsSkipped	widen	-p wz-capture --lib	agg::tests::a_hand_folded_plane_cannot_decide_an_elapsed_term
+PayloadGaps	sever	-p wz-capture --lib	report::tests::a_batch_that_will_not_decompress_names_every_plane_it_shortens
+PayloadGaps	widen	-p wz-capture --lib	report::tests::a_payload_contradiction_is_a_finding_and_not_an_incompleteness
+PayloadUndecided	sever	-p wz-capture --lib	report::tests::one_undecided_plane_makes_the_page_a_floor_when_it_is_the_only_plane
+PayloadUndecided	widen	-p wz-capture --lib	report::tests::a_batch_that_will_not_decompress_names_every_plane_it_shortens
+QuicBytesNobodyDecodes	boundary	-p wz-capture --lib	report::tests::a_quic_decryption_plane_alone_moves_the_verdict_and_both_renderings
+QuicBytesNobodyDecodes	sever	-p wz-analyze --lib	quic_pass_tests::the_zenoh_inside_a_quic_stream_is_decoded_and_no_longer_counts_as_unread
+QuicBytesNobodyDecodes	widen	-p wz-analyze --lib	quic_pass_tests::a_zenoh_batch_inside_an_rfc_9221_datagram_is_decoded
+QuicFlowsUnopened	boundary	-p wz-capture --lib	report::tests::a_quic_decryption_plane_alone_moves_the_verdict_and_both_renderings
+QuicFlowsUnopened	sever	-p wz-capture --lib	report::tests::a_quic_decryption_plane_alone_moves_the_verdict_and_both_renderings
+QuicFlowsUnopened	widen	-p wz-capture --lib	agg::tests::a_hand_folded_plane_cannot_decide_an_elapsed_term
+QuicWalkStopped	boundary	-p wz-capture --lib	report::tests::a_quic_decryption_plane_alone_moves_the_verdict_and_both_renderings
+QuicWalkStopped	sever	-p wz-capture --lib	report::tests::a_quic_decryption_plane_alone_moves_the_verdict_and_both_renderings
+QuicWalkStopped	widen	-p wz-capture --lib	agg::tests::a_hand_folded_plane_cannot_decide_an_elapsed_term
+Selection.is_decisive/undecided	predicate	-p wz-capture --lib	agg::tests::a_hand_folded_plane_cannot_decide_an_elapsed_term
+SkipCensus.bytes_absent/encapsulation_too_deep	predicate	-p wz-capture --lib	datagram_tests::every_member_of_the_held_class_has_something_that_judges_it
+SkipCensus.bytes_absent/gre_payload	predicate	-p wz-capture --lib	datagram_tests::every_member_of_the_held_class_has_something_that_judges_it
+SkipCensus.bytes_absent/ipv4_fragment	predicate	-p wz-capture --lib	datagram_tests::every_member_of_the_held_class_has_something_that_judges_it
+SkipCensus.bytes_absent/ipv6_extension_chain	predicate	-p wz-capture --lib	datagram_tests::every_member_of_the_held_class_has_something_that_judges_it
+SkipCensus.bytes_absent/ipv6_fragment	predicate	-p wz-capture --lib	datagram_tests::every_member_of_the_held_class_has_something_that_judges_it
+SkipCensus.bytes_absent/truncated	predicate	-p wz-capture --lib	datagram_tests::every_member_of_the_held_class_has_something_that_judges_it
+SkipCensus.bytes_absent/unsupported_link_type	predicate	-p wz-capture --lib	datagram_tests::a_link_type_this_build_cannot_read_is_named_and_arp_is_not_it
+SkipCensus.bytes_absent/unwalked_encapsulation	predicate	-p wz-capture --lib	datagram_tests::every_member_of_the_held_class_has_something_that_judges_it
+SnMissing	boundary	-p wz-capture --lib	datagram_tests::frames_the_sender_numbered_and_this_capture_lacks_reach_the_verdict
+SnMissing	sever	-p wz-capture --lib	datagram_tests::frames_the_sender_numbered_and_this_capture_lacks_reach_the_verdict
+SnMissing	widen	-p wz-capture --lib	agg::tests::a_hand_folded_plane_cannot_decide_an_elapsed_term
+ThroughputGaps	sever	-p wz-capture --lib	report::tests::a_batch_that_will_not_decompress_names_every_plane_it_shortens
+ThroughputGaps	widen	-p wz-capture --lib	agg::tests::a_hand_folded_plane_cannot_decide_an_elapsed_term
+ThroughputGaps.is_clean/halted_batches+unparsed_bytes	predicate	-p wz-capture --lib	report::tests::a_halted_batch_reaches_every_plane_at_exactly_one
+ThroughputGaps.is_clean/undecompressible_batches	predicate	-p wz-capture --lib	agg::tests::a_batch_this_build_cannot_decompress_is_counted_rather_than_missing
+ThroughputGaps.is_clean/unresolvable_fragments	predicate	-p wz-capture --lib	agg::tests::a_fragment_with_no_resolution_is_counted_rather_than_dropped
+ThroughputUndecided	sever	-p wz-capture --lib	agg::tests::a_hand_folded_plane_cannot_decide_an_elapsed_term
+ThroughputUndecided	widen	-p wz-capture --lib	report::tests::a_batch_that_will_not_decompress_names_every_plane_it_shortens
+UnaccountedBatchBytes	boundary	-p wz-capture --lib	datagram_tests::an_unwalkable_batch_tail_reaches_the_capture_layer_on_both_links
+UnaccountedBatchBytes	sever	-p wz-capture --lib	datagram_tests::an_unwalkable_batch_tail_reaches_the_capture_layer_on_both_links
+UnaccountedBatchBytes	widen	-p wz-capture --lib	agg::tests::a_hand_folded_plane_cannot_decide_an_elapsed_term
+UnresolvedRecords	boundary	-p wz-capture --lib	report::tests::a_reference_to_an_undeclared_keyexpr_makes_the_capture_a_floor
+UnresolvedRecords	sever	-p wz-capture --lib	report::tests::a_reference_to_an_undeclared_keyexpr_makes_the_capture_a_floor
+UnresolvedRecords	widen	-p wz-capture --lib	agg::tests::a_hand_folded_plane_cannot_decide_an_elapsed_term
+UnsizedPayloads	boundary	-p wz-capture --lib	report::tests::an_unsizable_payload_reaches_the_document_and_the_verdict
+UnsizedPayloads	sever	-p wz-capture --lib	report::tests::an_unsizable_payload_reaches_the_document_and_the_verdict
+UnsizedPayloads	widen	-p wz-capture --lib	agg::tests::a_hand_folded_plane_cannot_decide_an_elapsed_term
+WsDesyncs	boundary	-p wz-capture --lib	ws_flow_tests::a_structural_desync_mid_segment_does_not_end_the_flow
+WsDesyncs	sever	-p wz-capture --lib	ws_flow_tests::a_structural_desync_mid_segment_does_not_end_the_flow
+WsDesyncs	widen	-p wz-capture --lib	agg::tests::a_hand_folded_plane_cannot_decide_an_elapsed_term
+drops.any/flows	predicate	-p wz-capture --lib	datagram_tests::a_chain_that_leaves_with_an_evicted_flow_is_counted_as_its_own_cause
+drops.any/frames	predicate	-p wz-capture --lib	datagram_tests::each_bound_counter_is_witnessed_at_exactly_one
+drops.any/scout_askers	predicate	-p wz-capture --lib	datagram_tests::forgetting_an_asker_is_counted_because_it_changes_a_later_reading
+drops.any/scouting	predicate	-p wz-capture --lib	datagram_tests::each_bound_counter_is_witnessed_at_exactly_one
+drops.any/skipped	predicate	-p wz-capture --lib	datagram_tests::each_bound_counter_is_witnessed_at_exactly_one
+drops.any/stream_bytes	predicate	-p wz-capture --lib	datagram_tests::each_bound_counter_is_witnessed_at_exactly_one
+layer_uncorroborated/failure-and-partial-both	predicate	-p wz-capture --lib	report::tests::a_capture_no_checksum_corroborates_is_not_complete_but_offload_is
+layer_uncorroborated/invalid-needs-two	predicate	-p wz-capture --lib	report::tests::a_capture_no_checksum_corroborates_is_not_complete_but_offload_is
+layer_uncorroborated/judged-not-required	predicate	-p wz-capture --lib	agg::tests::a_hand_folded_plane_cannot_decide_an_elapsed_term
+layer_uncorroborated/partial-needs-two	predicate	-p wz-capture --lib	report::tests::one_offloaded_segment_alone_leaves_the_layer_uncorroborated
+layer_uncorroborated/valid-forgives-one	predicate	-p wz-capture --lib	report::tests::a_capture_no_checksum_corroborates_is_not_complete_but_offload_is

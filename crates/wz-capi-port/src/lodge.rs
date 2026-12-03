@@ -666,7 +666,7 @@ impl<T, C: Counts> Drop for WeakRef<T, C> {
 /// holder that keeps another's value takes no memory for it when the value is lodged. A copy is one
 /// more count; a drop lets one go, and the last lets the value go as its own count says.
 #[derive(Clone)]
-pub struct Kept(KeptForm);
+pub struct Kept(core::mem::ManuallyDrop<KeptForm>);
 
 /// The count a [`Kept`] holds. Copying one is all it is read for: the copy is one more count of
 /// the same value, and dropping a form lets its count go.
@@ -700,26 +700,38 @@ unsafe impl Sync for LodgedCount {}
 impl Kept {
     /// One count of `value`, in a box of its own.
     pub fn shared(value: Arc<dyn Send + Sync>) -> Self {
-        Self(KeptForm::Shared(value))
+        Self(core::mem::ManuallyDrop::new(KeptForm::Shared(value)))
     }
 
     /// The count `count` is, of a value lodged where its maker put it.
     pub fn lodged<T: Send + Sync>(count: Strong<T>) -> Self {
-        Self(KeptForm::Lodged(LodgedCount {
-            // SAFETY: `into_raw` gives up a count of a lodging, which is never null.
-            raw: unsafe { NonNull::new_unchecked(Strong::into_raw(count)) },
-            retain: retain_raw::<T>,
-            release: release_raw::<T>,
-        }))
+        Self(core::mem::ManuallyDrop::new(KeptForm::Lodged(
+            LodgedCount {
+                // SAFETY: `into_raw` gives up a count of a lodging, which is never null.
+                raw: unsafe { NonNull::new_unchecked(Strong::into_raw(count)) },
+                retain: retain_raw::<T>,
+                release: release_raw::<T>,
+            },
+        )))
     }
 }
 
 impl core::fmt::Debug for Kept {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.write_str(match self.0 {
+        f.write_str(match *self.0 {
             KeptForm::Shared(_) => "Kept::Shared",
             KeptForm::Lodged(_) => "Kept::Lodged",
         })
+    }
+}
+
+// One body for every holder's drop: a key, a declaration's record and an entity's row each hold a
+// count, and the release of either form inlined into each was most of their drop glue.
+impl Drop for Kept {
+    #[inline(never)]
+    fn drop(&mut self) {
+        // SAFETY: the form is dropped once, here, and nothing reads it after.
+        unsafe { core::mem::ManuallyDrop::drop(&mut self.0) };
     }
 }
 
