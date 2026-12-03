@@ -5032,6 +5032,23 @@ def policy_value_rust(pol: dict) -> list[str]:
     else:
         out.append("    const BOUNDARY: Option<&'static str> = None;")
     out += ["", "    fn index(self) -> usize {", f"        {self_index}", "    }", "}", ""]
+    if carrier is not None:
+        # The domain the build states, before its carrier is read: what a test of the carrier
+        # holds `DOMAIN` to, so that it reads no `WZ_POLICY_*` of its own.
+        out += [f"impl {name} {{",
+                f"    /// The domain the build states of `{pol['id']}`, read as though it carried",
+                f"    /// `{carrier}`: [`PolicyValue::DOMAIN`] where it does; where it does not,",
+                "    /// that domain is the first value, upstream's, alone.",
+                "    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(",
+                "        &["]
+        for value in values:
+            out += rust_domain_entry(rust_word(policy_allows_symbol(pol, value)))
+        out += ["        ],",
+                f"        {default_index},",
+                "        DEFAULTS_ONLY,",
+                "    );",
+                "}",
+                ""]
     return (out + rust_stated_assert(pol) + [""] + rust_default_assert(name, pol["id"], index)
             + policy_field_rust(pol))
 
