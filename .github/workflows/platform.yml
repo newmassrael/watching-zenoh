@@ -1580,6 +1580,7 @@ jobs:
           WZ_PACKAGE_ARCH: ${{ matrix.arch }}
           WZ_PACKAGE_OUT: ${{ steps.package.outputs.directory }}
         run: |
+          # the package's C programs under AddressSanitizer
           out="$(cygpath -u "$WZ_PACKAGE_OUT")"
           set -- "$out"/*-windows-"$WZ_PACKAGE_ARCH"-*.zip
           if [ "$#" -ne 1 ] || [ ! -f "$1" ]; then

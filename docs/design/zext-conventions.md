@@ -270,7 +270,7 @@ still a send; internal locking is not visible in the type.
 
 **Precedent.** zenoh-pico's send takes the const loan although it moves the
 publisher's sequence number:
-`vendor/zenoh-pico/include/zenoh-pico/api/primitives.h @ z_result_t z_publisher_put(const z_loaned_publisher_t *pub`.
+`vendor/zenoh-pico/include/zenoh-pico/api/primitives.h` @ `z_result_t z_publisher_put(const z_loaned_publisher_t *pub`.
 Its `z_config_loan_mut` serves `zp_config_insert`, a setter. Rust's
 `&mut` against `&` with interior mutability.
 
