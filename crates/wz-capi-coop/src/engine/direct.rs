@@ -5741,6 +5741,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// (`Self::read_owed`): what the group's tests ask, so built where they are (`tests::group`).
     #[cfg(all(
         test,
+        feature = "std",
         not(wz_round),
         feature = "group",
         feature = "app-transport",
@@ -5755,6 +5756,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// move, so built where they are (`tests::group`).
     #[cfg(all(
         test,
+        feature = "std",
         not(wz_round),
         feature = "group",
         feature = "app-transport",
@@ -7064,7 +7066,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             let up_before = self.faces_brought_up.load(Ordering::Acquire);
             let faces = FacesMark::new(self);
             for face in self.direct.walked() {
-                #[cfg(test)]
+                #[cfg(all(test, feature = "std"))]
                 self.takes.place_keeps.fetch_add(1, Ordering::Relaxed);
                 // SAFETY: `face.site` is the place of the face `face.kept` lies in, which lies in
                 // the engine's place until the engine drops; `faces` lets go of every hold it
@@ -7083,7 +7085,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     faces: ManuallyDrop::new(faces),
                 });
             }
-            #[cfg(test)]
+            #[cfg(all(test, feature = "std"))]
             self.takes
                 .faces_walked_again
                 .fetch_add(1, Ordering::Relaxed);
@@ -8536,6 +8538,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// listener test (`tests::listen`), so built where it is.
     #[cfg(all(
         test,
+        feature = "std",
         not(wz_round),
         wz_face_places,
         feature = "listen",

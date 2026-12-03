@@ -26,7 +26,7 @@ use wz_session_core::slot_observer::ObserverRegionRows;
 #[cfg(not(wz_face_spans))]
 use super::described::FaceRowRows;
 use super::described::{AppRowsAt, APP_LINES};
-#[cfg(test)]
+#[cfg(all(test, not(wz_face_spans)))]
 use super::FaceRow;
 use super::{AppHold, CoopSinks};
 #[cfg(not(wz_face_spans))]
@@ -185,6 +185,7 @@ impl<Rec: 'static> RegistryRegion<Rec> {
 
 #[cfg(all(test, feature = "std"))]
 mod tests {
+    use super::super::FaceRow;
     use super::*;
     use crate::arena::{ArenaPlan, PlanShape};
     use crate::region::StateRegion;
