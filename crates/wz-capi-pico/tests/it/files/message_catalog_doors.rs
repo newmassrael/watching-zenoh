@@ -143,7 +143,10 @@ fn each_entry_reads_back_as_the_catalog_states_it() {
         ZEXT_MESSAGE_HAS_PERIOD | ZEXT_MESSAGE_HAS_PROTECTION | ZEXT_MESSAGE_HAS_SUPERVISION
     );
     assert_eq!(pose.period_ms, 40);
-    assert_eq!((pose.supervision_factor, pose.supervision_awaited), (4, 1));
+    assert_eq!(
+        (pose.supervision_factor, pose.supervision_awaited),
+        (4, true)
+    );
     assert_eq!((pose.replay_depth, pose.senders), (0, 0));
 
     let (rc, map) = entry(&owned, MAP);

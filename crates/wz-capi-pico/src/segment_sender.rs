@@ -86,6 +86,8 @@ pub struct zext_segment_result_t {
     /// The bytes of the struct the program was compiled with; the door sets it to the bytes it
     /// wrote.
     pub struct_size: usize,
+    /// Zero; `struct_size` takes 8 bytes on every target (none where a word is 8 bytes).
+    pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
     /// The transfer number every piece carried; 0 when the message was refused before any piece.
     pub transfer: u64,
     /// How many pieces the message was cut into; 0 when it was refused.
@@ -99,12 +101,22 @@ impl Default for zext_segment_result_t {
     fn default() -> Self {
         Self {
             struct_size: core::mem::size_of::<Self>(),
+            reserved_size: [0; 8 - core::mem::size_of::<usize>()],
             transfer: 0,
             pieces: 0,
             sent: 0,
         }
     }
 }
+
+// `transfer` at one offset on every target, and no byte the C struct leaves to padding.
+const _: () = {
+    use core::mem::{offset_of, size_of};
+    assert!(offset_of!(zext_segment_result_t, reserved_size) == size_of::<usize>());
+    assert!(offset_of!(zext_segment_result_t, transfer) == 8);
+    assert!(offset_of!(zext_segment_result_t, pieces) == 16);
+    assert!(size_of::<zext_segment_result_t>() == 16 + 2 * size_of::<usize>());
+};
 
 // SAFETY: `#[repr(C)]`, `struct_size` first.
 unsafe impl SizedOut for zext_segment_result_t {
@@ -335,6 +347,7 @@ unsafe fn split_reporting(
                 transfer,
                 pieces,
                 sent: pieces,
+                ..zext_segment_result_t::default()
             },
         ),
         Err(SplitError::Refused(why)) => {
@@ -362,6 +375,7 @@ unsafe fn split_reporting(
                     transfer,
                     pieces,
                     sent,
+                    ..zext_segment_result_t::default()
                 },
             )
         }

@@ -28,6 +28,8 @@ pub struct zext_encoding_parts_t {
     pub struct_size: usize,
     /// The encoding's id.
     pub id: u16,
+    /// Zero, written so; with `id` it fills the word before `mime` on every target.
+    pub reserved: [u8; 6],
     /// The id's text in the library's table, static and not NUL-terminated; null for an id the
     /// table does not name.
     pub mime: *const c_char,
@@ -38,6 +40,16 @@ pub struct zext_encoding_parts_t {
     /// The bytes of `schema`; 0 when it is null.
     pub schema_len: usize,
 }
+
+// No byte the C struct leaves to padding, on a target of either word.
+const _: () = {
+    use core::mem::{offset_of, size_of};
+    let word = size_of::<usize>();
+    assert!(offset_of!(zext_encoding_parts_t, id) == word);
+    assert!(offset_of!(zext_encoding_parts_t, reserved) == word + 2);
+    assert!(offset_of!(zext_encoding_parts_t, mime) == word + 8);
+    assert!(size_of::<zext_encoding_parts_t>() == 5 * word + 8);
+};
 
 // SAFETY: `#[repr(C)]`, `struct_size` first; the struct took its size when it was made, so its base
 // is the whole of it.
@@ -63,6 +75,7 @@ pub(crate) fn parts_of(packed_id: u32, schema: Option<&[u8]>) -> zext_encoding_p
     zext_encoding_parts_t {
         struct_size: 0,
         id,
+        reserved: [0; 6],
         mime,
         mime_len,
         schema,
@@ -120,6 +133,7 @@ mod tests {
         zext_encoding_parts_t {
             struct_size: core::mem::size_of::<zext_encoding_parts_t>(),
             id: 0xA5A5,
+            reserved: [0xA5; 6],
             mime: core::ptr::null(),
             mime_len: 0,
             schema: core::ptr::null(),

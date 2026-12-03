@@ -514,6 +514,7 @@ mod sessions {
         zext_encoding_parts_t {
             struct_size: core::mem::size_of::<zext_encoding_parts_t>(),
             id: 0xA5A5,
+            reserved: [0xA5; 6],
             mime: core::ptr::null(),
             mime_len: 0,
             schema: core::ptr::null(),
