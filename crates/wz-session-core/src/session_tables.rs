@@ -2728,6 +2728,11 @@ pub struct SessionTables<F: RowCallbacks, P: Storage = Profile> {
     /// What decides which keys a peer's message may be on, asked before any subscriber is looked
     /// up ([`Self::set_key_gate`]).
     key_gate: KeyGate<'static>,
+    /// Whether a peer's subscriber Interest is answered without a row of it kept (the session's
+    /// `interest-future` policy off, [`Self::keep_interests`]): `false`, keeping them, for tables
+    /// told nothing, as their zero bytes are.
+    #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
+    drops_interests: bool,
     keyexprs: Keyexprs<P>,
     /// The one table of entities: the subscribers, the liveliness subscribers, the tokens and the
     /// queryables, one table of rows of any of those kinds.
@@ -3479,6 +3484,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             declared_epoch: 0,
             memo,
             key_gate: KeyGate::of_build(),
+            #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
+            drops_interests: false,
             keyexprs: SlotMap::new(),
             subscribers: SlotMap::new(),
             subscriber_bounds: SubscriberBounds::UNBOUND,
@@ -3697,6 +3704,15 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             self.declared_epoch = self.declared_epoch.wrapping_add(1);
         }
         undeclared
+    }
+
+    /// Keep a row of each subscriber Interest a peer asks, for its FUTURE half and its AGGREGATE
+    /// form, or answer it by subscription and keep nothing of it, as zenoh-pico's multicast answer
+    /// does, as `keeps` says: the session's `interest-future` policy, told by the session's
+    /// creator before a peer asks one. Tables told nothing keep them.
+    #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
+    pub fn keep_interests(&mut self, keeps: bool) {
+        self.drops_interests = !keeps;
     }
 
     /// Hold each table to the rows `rows` gives it, under the build's bound.
@@ -6139,6 +6155,8 @@ impl<F: RowCallbacks> SessionTables<F, crate::bounded::OnUse> {
             // `MATCH_MEMO_FIXED_SLOTS`, none unless the image asks for them.
             memo: MatchMemo::new(0),
             key_gate: KeyGate::of_build(),
+            #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
+            drops_interests: false,
             keyexprs: SlotMap::counted(rows.keyexprs),
             subscribers: SlotMap::counted(Self::subscriber_rows(rows)),
             subscriber_bounds: SubscriberBounds::of(rows),
@@ -6437,6 +6455,11 @@ impl<F: RowCallbacks, P: Storage> crate::pubsub::LocalSubscribers for SessionTab
 
     fn has_local_matching(&self, key: &str) -> bool {
         any_local_match(&self.subscribers, key)
+    }
+
+    #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
+    fn keeps_interests(&self) -> bool {
+        !self.drops_interests
     }
 
     #[cfg(feature = "shared-application-half")]

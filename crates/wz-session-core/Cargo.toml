@@ -1241,8 +1241,9 @@ interest-answer = []
 # (`zenoh/src/net/routing/hat/peer/interests.rs` @ `fn route_interest(`); zenoh-pico keeps none, its
 # answer reads neither the FUTURE nor the AGGREGATE flag (`vendor/zenoh-pico/src/session/interest.c`
 # @ `z_result_t _z_interest_process_interest(`), and a later declaration reaches its group as every
-# declaration does. Every crate that names `interest-answer` for a node's links names this beside
-# it; a group's `session-multicast` does not, so the zenoh-pico preset's group answers what is
+# declaration does. Tables that hold the session's policy keep them only while its
+# `interest-future` policy is on (`SessionTables::keep_interests`; tables told nothing keep them).
+# Every crate that names `interest-answer` for a node's links names this beside it; a group's `session-multicast` does not, so the zenoh-pico preset's group answers what is
 # declared now and keeps no row. Gate-only.
 interest-future = ["interest-answer"]
 declare-queryable = ["codec-declare"]

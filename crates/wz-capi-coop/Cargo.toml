@@ -363,10 +363,11 @@ interest-answer = ["interest-future", "wz-session-core/interest-answer"]
 # turns it on for the links; for a group's members it is a capability of its own, which the
 # zenoh-pico preset leaves off, as zenoh-pico's multicast answer keeps nothing of an Interest
 # (`vendor/zenoh-pico/src/session/interest.c` @ `z_result_t _z_interest_process_interest(`) and a
-# later declaration reaches the group as every declaration does. Off, a group's member is answered
-# what is declared now, one declaration for each subscription and the `DeclareFinal`, and the
-# engine keeps and reconciles no Interest (`wz_interest_future`, build.rs, read as
-# `wz_interest_answer` is).
+# later declaration reaches the group as every declaration does. The session keeps them only while
+# its policy of the same name is on. Off, or with the policy off, a peer is answered what is
+# declared now, one declaration for each subscription and the `DeclareFinal`, and nothing of its
+# Interest is kept; without it the engine compiles no reconcile of kept Interests
+# (`wz_interest_future`, build.rs, read as `wz_interest_answer` is).
 interest-future = ["wz-session-core/interest-future"]
 # The send's behaviours that zenoh-pico's transport does not have, each the session core's feature
 # of the same name: on in this crate's own build, and named by the pico ABI's capabilities of the

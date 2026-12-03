@@ -8829,6 +8829,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         self.session.gets.own.replies.set_key_gate(gate);
     }
 
+    /// Tell the session's tables whether they keep a row of each subscriber Interest a peer asks,
+    /// as the session's `interest-future` policy says; off, as zenoh-pico's multicast answer, an
+    /// Interest is answered by subscription and nothing of it is kept. Before the first link is
+    /// opened, so no peer asks one first.
+    #[cfg(wz_interest_future)]
+    fn keep_peer_interests(&mut self) {
+        let keeps = self.policy.interest_future();
+        tables_mut(&mut self.session.app).keep_interests(keeps);
+    }
+
     /// Tell the set of face `face`, in its record, what each link it is opened over states: the
     /// answer its session gives a query of its peer whose key its tables cannot resolve, the
     /// session's policy, and, where the link was handed them (`reads_key_ids`), the key ids every
@@ -12806,6 +12816,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let core = &mut held.0;
         #[cfg(feature = "key-set-closed")]
         core.install_key_gates();
+        #[cfg(wz_interest_future)]
+        core.keep_peer_interests();
         core.open_ports()?;
         // Each group's link is a task of its own, its place apart from any read's row.
         core.join_groups(|_, _| Ok(()))?;

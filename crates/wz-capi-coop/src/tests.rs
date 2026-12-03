@@ -1698,19 +1698,43 @@ fn a_stepped_client_session_declares_receives_and_publishes() {
     });
 }
 
+/// A session open to `router` that keeps its peers' subscriber Interests (the `interest-future`
+/// policy on, which upstream leaves off), or `None` where the build's domain holds only off.
+#[cfg(feature = "interest-answer")]
+fn open_keeping_interests(router: &Router) -> Option<EngineHold<Engine>> {
+    let config = config(router);
+    let mut policy = crate::engine::resolve_policy(&config);
+    policy
+        .select_interest_future(wz_session_core::policy::InterestFuture::On)
+        .ok()?;
+    Some(
+        Engine::open_with_policy(
+            host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
+            PosixClock,
+            PosixEntropy,
+            config,
+            policy,
+        )
+        .expect("the session opens"),
+    )
+}
+
 /// A subscriber the program declares after a peer asked for the session's subscribers, current and
-/// future, is told to that peer in answer to its Interest by the declaration itself: the session is
-/// not stepped after it, so no record, keep-alive or lease check of the link's can stage the
-/// answer. The CONTROL is the declaration itself, which reaches the peer unstepped too, so what
-/// the session sends outside a step is seen. Turned red by an answer staged only by the next event
-/// of the link's session. A build answers a link's Interest only with this crate's
-/// `interest-answer`, whatever the session core answers for the groups.
+/// future, is told to that peer in answer to its Interest by the declaration itself, under the
+/// `interest-future` policy on: the session is not stepped after it, so no record, keep-alive or
+/// lease check of the link's can stage the answer. The CONTROL is the declaration itself, which
+/// reaches the peer unstepped too, so what the session sends outside a step is seen. Turned red by
+/// an answer staged only by the next event of the link's session. A build answers a link's
+/// Interest only with this crate's `interest-answer`, whatever the session core answers for the
+/// groups.
 #[cfg(feature = "interest-answer")]
 #[test]
 fn a_subscriber_declared_after_a_peers_interest_is_answered_by_the_declaration() {
     const INTEREST: u64 = 41;
     let router = Router::start(CatchAll::None);
-    let engine = open(&router);
+    let Some(engine) = open_keeping_interests(&router) else {
+        return;
+    };
     router.send(Command::AskSubscribers(INTEREST, "demo/**"));
     until(&engine, "the session to answer the Interest", || {
         router.seen(|s| s.interest_finals.contains(&INTEREST))
@@ -1748,6 +1772,45 @@ fn a_subscriber_declared_after_a_peers_interest_is_answered_by_the_declaration()
     unstepped("the answer to the Interest", &|s| {
         s.subscriber_answers.contains(&INTEREST)
     });
+}
+
+/// Under the `interest-future` policy off, the default, a session keeps nothing of a peer's
+/// subscriber Interest, as zenoh-pico's answer does: the Interest is answered by what is declared
+/// at once and its Final, and a subscriber declared after it reaches the peer as every declaration
+/// does, not as an answer to the Interest. The CONTROL is the declaration, which reaches the peer.
+/// Turned red by a session that keeps the Interest whatever its policy.
+#[cfg(feature = "interest-answer")]
+#[test]
+fn a_subscriber_declared_after_a_peers_interest_answers_nothing_under_the_policy_off() {
+    const INTEREST: u64 = 42;
+    let router = Router::start(CatchAll::None);
+    let engine = open(&router);
+    router.send(Command::AskSubscribers(INTEREST, "demo/**"));
+    until(&engine, "the session to answer the Interest", || {
+        router.seen(|s| s.interest_finals.contains(&INTEREST))
+    });
+    let declared_before = router.seen(|s| s.subscribers.len());
+    engine
+        .declare_entity_on_wire(
+            "demo/a",
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: SubscriberSink::shared(|_: &dyn SampleView| {}),
+            },
+        )
+        .expect("the session declares the subscriber");
+    until(&engine, "CONTROL: the declaration", || {
+        router.seen(|s| s.subscribers.len() > declared_before)
+    });
+    for _ in 0..20 {
+        let _ = SessionDrive::read(&*engine, false);
+    }
+    assert!(
+        !router.seen(|s| s.subscriber_answers.contains(&INTEREST)),
+        "a later subscriber is no answer to the Interest"
+    );
 }
 
 /// The engine's halves of the answer to a peer's Interest are compiled where the session core's

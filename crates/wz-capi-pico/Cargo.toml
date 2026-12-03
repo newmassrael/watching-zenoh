@@ -1024,7 +1024,8 @@ interest-answer = [
 # `interest-future`: what the answer to a peer's subscriber Interest keeps, a row through which a
 # subscription declared later is announced to that peer and an aggregate Interest is answered under
 # its own key (`wz-capi-coop`'s `interest-future`). `interest-answer` turns it on for the links;
-# for a group's members it is this capability alone. Off, a group's member is answered what is
+# for a group's members it is this capability alone. The session keeps the row only while its
+# policy of the same name is on. Off, or with the policy off, a peer is answered what is
 # declared now, one declaration for each subscription and the `DeclareFinal`, and nothing of its
 # Interest is kept, as zenoh-pico's multicast answer is; a later declaration reaches the group as
 # every declaration does. The tokio engine's runtime keeps whatever is named.
