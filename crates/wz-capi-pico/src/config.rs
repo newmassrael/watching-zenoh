@@ -76,8 +76,9 @@ pub const Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_BASE64_KEY: u8 = 0x4E;
 /// pico `Z_CONFIG_TLS_LISTEN_CERTIFICATE_BASE64_KEY` (config.h.in:171) — inline form
 /// of [`Z_CONFIG_TLS_LISTEN_CERTIFICATE_KEY`].
 pub const Z_CONFIG_TLS_LISTEN_CERTIFICATE_BASE64_KEY: u8 = 0x50;
-/// pico `Z_CONFIG_TLS_ENABLE_MTLS_KEY` (config.h.in:172) — `"true"` turns on MUTUAL
-/// TLS: the dialer presents a client cert, and a listener requires one.
+/// pico `Z_CONFIG_TLS_ENABLE_MTLS_KEY` (config.h.in:172) — a value pico reads as yes
+/// (`"true"`, `"1"`, anything not opening with `0`/`n`/`f`) turns on MUTUAL TLS: the
+/// dialer presents a client cert, and a listener requires one. Off when absent.
 pub const Z_CONFIG_TLS_ENABLE_MTLS_KEY: u8 = 0x51;
 /// pico `Z_CONFIG_TLS_CONNECT_PRIVATE_KEY_KEY` (config.h.in:173) — FILE PATH of the
 /// private key an mTLS DIALER presents.
@@ -91,10 +92,11 @@ pub const Z_CONFIG_TLS_CONNECT_CERTIFICATE_KEY: u8 = 0x54;
 /// pico `Z_CONFIG_TLS_CONNECT_CERTIFICATE_BASE64_KEY` (config.h.in:176) — inline form
 /// of [`Z_CONFIG_TLS_CONNECT_CERTIFICATE_KEY`].
 pub const Z_CONFIG_TLS_CONNECT_CERTIFICATE_BASE64_KEY: u8 = 0x55;
-/// pico `Z_CONFIG_TLS_VERIFY_NAME_ON_CONNECT_KEY` (config.h.in:177) — `"true"`
-/// requires the peer cert's SAN to match the dialed host. pico's DEFAULT is
-/// `false`, and the stock examples depend on it: they dial a numeric
-/// `tls/127.0.0.1:<port>` while their bundled cert names `localhost`.
+/// pico `Z_CONFIG_TLS_VERIFY_NAME_ON_CONNECT_KEY` (config.h.in:177) — whether the peer
+/// cert must name the dialed host. pico checks unless the value reads as no (opens with
+/// `0`/`n`/`N`/`f`/`F`); an absent key checks. The stock examples state `"false"`
+/// themselves, as they dial a numeric `tls/127.0.0.1:<port>` while their bundled cert
+/// names `localhost`.
 pub const Z_CONFIG_TLS_VERIFY_NAME_ON_CONNECT_KEY: u8 = 0x56;
 
 /// pico `Z_CONFIG_CONNECT_TIMEOUT_KEY` (unstable API): how long the open tries the locators it

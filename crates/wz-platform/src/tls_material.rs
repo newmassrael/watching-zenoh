@@ -42,10 +42,12 @@ pub struct CapiTlsConfig {
     /// leaves a `tls/...` dial without TLS material, which the runtime reports
     /// as an unsupported dial rather than silently dialing in the clear.
     pub root_ca_pem: Option<Vec<u8>>,
-    /// Whether the peer cert's SAN must match the dialed host (pico
-    /// `Z_CONFIG_TLS_VERIFY_NAME_ON_CONNECT_KEY`). pico's own default is
-    /// `false`, and the stock examples rely on it: they dial a numeric
-    /// `tls/127.0.0.1:<port>` while their bundled cert names `localhost`.
+    /// Whether the peer cert must name the dialed host (pico
+    /// `Z_CONFIG_TLS_VERIFY_NAME_ON_CONNECT_KEY`, zenoh's `verify_name_on_connect`). Both
+    /// upstreams check the name unless told not to; the stock pico examples state `"false"`
+    /// themselves, as they dial a numeric `tls/127.0.0.1:<port>` while their bundled cert names
+    /// `localhost`. [`Default`] leaves it `false` as part of the cert-free value a non-TLS open
+    /// passes; an edge that reads TLS keys states it itself.
     pub verify_name_on_connect: bool,
     /// The client cert a MUTUAL-TLS dial presents (pico
     /// `Z_CONFIG_TLS_CONNECT_CERTIFICATE{,_BASE64}_KEY` + its private key),

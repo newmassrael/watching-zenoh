@@ -163,6 +163,22 @@ pub(crate) fn engine_endpoint(endpoint: &str) -> &str {
     endpoint
 }
 
+/// pico's reading of a TLS key's yes or no (`vendor/zenoh-pico/src/link/transport/upper/tls_stream.c`
+/// @ `static bool _z_opt_is_true(const char *val) {`): an empty value is yes, and a value is no
+/// when it opens with `0`, `n`, `N`, `f` or `F`, whatever follows. So `"1"` and `"yes"` turn a
+/// key on, and `"off"` does too.
+#[cfg(any(
+    feature = "transport-link-tls",
+    feature = "transport-link-quic",
+    feature = "tls-mbedtls"
+))]
+fn opt_is_true(value: &str) -> bool {
+    !matches!(
+        value.as_bytes().first(),
+        Some(b'0' | b'n' | b'N' | b'f' | b'F')
+    )
+}
+
 /// The twelve keys of one link as pico reads them after its merge: the locator's value of a key
 /// when it states one, the session's otherwise.
 #[cfg(any(
@@ -210,9 +226,12 @@ impl<'a> Keys<'a> {
         self.cfg.get(key)
     }
 
-    /// Whether the link is mutual TLS: on when the key reads `"true"`.
+    /// Whether the link is mutual TLS: off unless the key turns it on
+    /// (`vendor/zenoh-pico/src/link/transport/upper/tls_stream.c` @
+    /// `if (mtls_opt != NULL && _z_opt_is_true(mtls_opt)) {`).
     fn mutual(&self) -> bool {
-        self.get(Z_CONFIG_TLS_ENABLE_MTLS_KEY) == Some("true")
+        self.get(Z_CONFIG_TLS_ENABLE_MTLS_KEY)
+            .is_some_and(opt_is_true)
     }
 }
 
@@ -304,7 +323,9 @@ fn roots_pem(keys: &Keys<'_>) -> Result<Option<Vec<u8>>, crate::result::ZResult>
 /// (`vendor/zenoh-pico/src/link/transport/upper/tls_stream.c` @
 /// `z_result_t ret_client = _z_tls_load_client_cert(sock->_tls_ctx, config);`), so a link without
 /// it presents no client certificate whatever the keys name. The dial checks the server's name
-/// when the key reads `"true"`.
+/// unless the key says not to: pico's default is to check
+/// (`vendor/zenoh-pico/src/link/transport/upper/tls_stream.c` @ `bool verify_name = true;`), and
+/// the key turns it off only when its value reads as no ([`opt_is_true`]).
 #[cfg(any(
     feature = "transport-link-tls",
     feature = "transport-link-quic",
@@ -332,7 +353,9 @@ fn resolve(
     };
     Ok(wz_platform::tls_material::CapiTlsConfig {
         root_ca_pem: roots_pem(keys)?,
-        verify_name_on_connect: keys.get(Z_CONFIG_TLS_VERIFY_NAME_ON_CONNECT_KEY) == Some("true"),
+        verify_name_on_connect: keys
+            .get(Z_CONFIG_TLS_VERIFY_NAME_ON_CONNECT_KEY)
+            .is_none_or(opt_is_true),
         connect_cert_pem,
         connect_key_pem,
         listen_cert_pem: pem_of(source(
@@ -541,6 +564,74 @@ mod tests {
         tls.endpoints
             .iter()
             .find(|own| own.role == role && own.endpoint == endpoint)
+    }
+
+    /// pico's yes and no: a value is no when it opens with `0`, `n`, `N`, `f` or `F`, and every
+    /// other value, the empty one too, is yes. Turned red by a reading that takes only `"true"`.
+    #[test]
+    fn a_value_is_no_when_it_opens_as_pico_reads_no() {
+        for no in ["false", "False", "0", "no", "N", "nope", "f"] {
+            assert!(!opt_is_true(no), "{no}");
+        }
+        for yes in ["true", "1", "yes", "on", "off", "", "TRUE"] {
+            assert!(opt_is_true(yes), "{yes}");
+        }
+    }
+
+    /// The dial checks the server's name when the key is absent and when it reads as yes, and
+    /// not when it reads as no. Turned red by the `verify_name_on_connect` line of [`resolve`]
+    /// reading an absent key as no.
+    #[test]
+    fn the_name_is_checked_unless_the_key_reads_as_no() {
+        let verifies = |cfg: &ConfigState| session_tls(cfg).unwrap().session.verify_name_on_connect;
+        assert!(verifies(&config(&[])), "pico checks the name by default");
+        for yes in ["true", "1", "yes"] {
+            assert!(verifies(&config(&[(
+                Z_CONFIG_TLS_VERIFY_NAME_ON_CONNECT_KEY,
+                yes
+            )])));
+        }
+        for no in ["false", "0", "no"] {
+            assert!(!verifies(&config(&[(
+                Z_CONFIG_TLS_VERIFY_NAME_ON_CONNECT_KEY,
+                no
+            )])));
+        }
+    }
+
+    /// Mutual TLS is on for a value pico reads as yes, `"1"` among them, and only then are the
+    /// client's chain and key read. Turned red by [`Keys::mutual`] comparing with `"true"`.
+    #[test]
+    fn mutual_tls_is_on_for_a_value_pico_reads_as_yes() {
+        let client = [
+            (Z_CONFIG_TLS_CONNECT_CERTIFICATE_BASE64_KEY, OWN_B64),
+            (Z_CONFIG_TLS_CONNECT_PRIVATE_KEY_BASE64_KEY, OWN_B64),
+        ];
+        let off = session_tls(&config(&client)).unwrap().session;
+        assert!(!off.require_client_auth);
+        assert_eq!(
+            off.client_auth_pair(),
+            None,
+            "no client certificate without mTLS"
+        );
+        for yes in ["1", "true", "yes"] {
+            let mut keys = client.to_vec();
+            keys.push((Z_CONFIG_TLS_ENABLE_MTLS_KEY, yes));
+            let on = session_tls(&config(&keys)).unwrap().session;
+            assert!(on.require_client_auth, "{yes}");
+            assert_eq!(
+                on.client_auth_pair(),
+                Some((b"OWN".as_slice(), b"OWN".as_slice()))
+            );
+        }
+        let mut keys = client.to_vec();
+        keys.push((Z_CONFIG_TLS_ENABLE_MTLS_KEY, "0"));
+        assert!(
+            !session_tls(&config(&keys))
+                .unwrap()
+                .session
+                .require_client_auth
+        );
     }
 
     /// A chain or a key given both ways is read from its base64 form, as pico's loaders read it,
