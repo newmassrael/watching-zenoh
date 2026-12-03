@@ -1526,6 +1526,73 @@ same order.
   form, with and without `multicast-beside-unicast`.
 
 
+### 5.12 S1h read against `5a8b7dead0`, and its acceptance
+
+S1h is the step of section 5.7's table that writes nothing of the work form (`wz_round`): S3 deletes
+`Core` and `CoreLock`, which the work form's open and group poll stand on (`engine.rs` @
+`fn open_links(&self, until: OpenUntil)` under `#[cfg(wz_round)]`, `fn poll_groups`), and what is
+left of S1f and S1g (`life_turn`, `pump_turn` as `SessionState::look` and the walk) moves the face
+records out of `LinkSupervisor`, which both forms hold; both wait for D6.5b. S1h is the tokio host's.
+
+**The read, item by item.**
+
+- Tokio reads a link one `LinkEvent` a read (`session_glue.rs` @ `fn read(`):
+  `UnicastRx::dispatch_event` into a `DriveSink` (the records counted for the turn's budget) around
+  the sink the host's intake hands (`RecordIntake::read_unit`; a face of the router's,
+  `FaceForwarder::read_unit`, hands the router's `FaceRead`, one run of the tables a frame). Those
+  three are the tokio host's `EventSink` impls (`HostSink`, `DriveSink`, `router_forward.rs`'s
+  `FaceRead`); a test's `Door` is a fourth.
+- The tokio link pushes: a datagram arrives as `LinkEvent::Rx` from the read task's select, and the
+  receive holds nothing for a take. Its walk's input is therefore `ReadInput::Batch`, the input
+  `FaceRead::walk` already takes from an owner that read the datagram (`SessionPump::walk_datagram`).
+- The tokio host judges records (its ingress: `EventSink::judges`, `EventSink::admit`, with
+  `alloc`). `RecordHand` states no judgement and `HandSink` forwards none: the cooperative hand
+  judges nothing. A hand that is the tokio host's must.
+- `EventSink` and `walk_lent` stay: the session core's own walk (`drive.rs`, `multicast_rx.rs`,
+  `multicast_member_scope.rs`) and the group's step (`GroupStep::read_one`, the MCU pump's too)
+  hand records through them. S1h removes the tokio host's impls, not the trait.
+
+**The change.**
+
+1. `wz_session_core::face_read`: `RecordHand::judges` and `RecordHand::admit` (with `alloc`),
+   defaulting as `EventSink`'s do; `HandSink` forwards both; a hand lent as an object is a hand
+   (`impl<H: RecordHand + ?Sized> RecordHand for &mut H`). `PushedRx` (with `rx-in-place` and
+   `alloc`): the receive of a link that hands its datagrams up, a `UnicastRx` lent with its session's
+   actions and engine; `walk_datagram` is `UnicastRx::dispatch_datagram`; it holds nothing
+   (`take_held` and `holds_input` false), serves nothing inside a walk (the drive loop's own
+   deadlines serve the session), and is established when the session's handshake completed.
+2. `wz-runtime-tokio`: `RecordIntake::read_unit` and `FaceForwarder::read_unit` hand a
+   `&mut dyn RecordHand`; `HostSink`, `DriveSink` and the router's `FaceRead` are hands.
+   `SessionDrive::read` walks a `LinkEvent::Rx` by `FaceRead::walk(ReadInput::Batch)` over
+   `PushedRx`; `Ready` and `Lost` stay the events their dispatch hands. Removed: the three
+   `EventSink` impls. What each record costs the turn (`DriveSink::units`) is unchanged.
+
+**Acceptance.**
+
+- The host's judgement reaches it through the walk: new test
+  `a_hosts_judgement_is_asked_through_the_walk` (`face_read/walk.rs`, with `alloc`): a hand that
+  judges and refuses every record is handed none of a batch `FaceRead::walk` reads through
+  `HandSink`; CONTROL: a hand that judges nothing is handed each. Red if `HandSink` forwards no
+  `judges` or `admit` (every record handed).
+- A tokio read of a datagram is a unit of the face's walk: new test
+  `a_drive_read_of_a_datagram_is_one_unit_of_the_faces_walk` (`session_glue.rs`): a read of one
+  `LinkEvent::Rx` holding a frame of two Pushes hands both records to the hand and costs two units;
+  a read of `Lost` hands its outcome as an event and costs one. Red if the read dispatches
+  outside the walk with a sink of its own (no unit counted by the walk).
+- Kept behaviour, pinned by the tests that pin it now: the ingress refuses what the intake refuses
+  (`session_glue.rs` @ `impl RecordIntake for Refuses`, `tests/it/files/session_ingress_acl_e2e.rs`);
+  a router's frame routed under one run of the tables (`router_forward/table_sharing_tests.rs`,
+  `tests/router_hot_path_cost.rs`); the drive loop's turn budget (`DriveSink::units` tests).
+- Checked per crate: `wz-session-core` (`session-unicast`, `rx-in-place`, with and without
+  `alloc`), `wz-runtime-tokio` (default and its router features), `wz-capi-core` (its
+  `RecordIntake` impls), `wz-capi-coop` (`HandSink` and the hand's defaults).
+
+**Interlock.** `cut-hang-1203` (`d99243498a`) makes `EventSink::lend_rejoined` and
+`end_rejoined` required and writes them on every sink, the tokio host's and `HandSink` among them.
+S1h turns those sinks into hands. Whichever lands second carries the pair onto the other's form:
+after cut-hang, `RecordHand` gains the pair and `HandSink` forwards it in S1h; before it, cut-hang
+writes them on `HandSink` forwarding to `RecordHand`. The main session orders the two.
+
 ## 6. Interlocks with other lanes (what the main session plans the merges by)
 
 | lane, step | the seam | how U1 takes it |
