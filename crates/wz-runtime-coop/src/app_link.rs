@@ -953,7 +953,10 @@ enum AppDialing<N: CountKind> {
     Pending(PendingAppLink<N>),
 }
 
-impl<N: CountKind> PendingDial<AppPump<N>, N> for AppDial<N> {
+impl<N: CountKind> PendingDial<AppPump<N>, N> for AppDial<N>
+where
+    N::Flag: HoldsSocket<AppStreamSocket>,
+{
     fn poll(&mut self) -> Option<Result<OpenedLink<AppPump<N>, N>, LinkOpenError>> {
         match &mut self.0 {
             AppDialing::Made(made) => made.poll(),
@@ -983,7 +986,10 @@ struct PendingAppLink<N: CountKind> {
     cells: N::Cells,
 }
 
-impl<N: CountKind> PendingDial<AppPump<N>, N> for PendingAppLink<N> {
+impl<N: CountKind> PendingDial<AppPump<N>, N> for PendingAppLink<N>
+where
+    N::Flag: HoldsSocket<AppStreamSocket>,
+{
     fn poll(&mut self) -> Option<Result<OpenedLink<AppPump<N>, N>, LinkOpenError>> {
         let held = self.held.as_ref()?;
         let handle = held.handle;
@@ -1650,7 +1656,10 @@ impl<N: CountKind> AppLinks<N> {
     }
 }
 
-impl<N: CountKind> SessionLinks<N> for AppLinks<N> {
+impl<N: CountKind> SessionLinks<N> for AppLinks<N>
+where
+    N::Flag: HoldsSocket<AppStreamSocket>,
+{
     type Pump = AppPump<N>;
 
     type Dial = AppDial<N>;
@@ -1885,7 +1894,10 @@ struct AppLinkListener<N: CountKind> {
     cells: N::Cells,
 }
 
-impl<N: CountKind> LinkListener<AppPump<N>, N> for AppLinkListener<N> {
+impl<N: CountKind> LinkListener<AppPump<N>, N> for AppLinkListener<N>
+where
+    N::Flag: HoldsSocket<AppStreamSocket>,
+{
     fn local(&self) -> Locator {
         Locator::tcp(self.listener.local())
     }

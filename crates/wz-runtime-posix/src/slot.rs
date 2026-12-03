@@ -16,11 +16,11 @@
 #[cfg(unix)]
 use crate::net::PosixUdpSocket;
 #[cfg(unix)]
-use crate::stream::{PosixTcpDial, PosixTcpSocket};
+use crate::stream::PosixTcpDial;
 #[cfg(windows)]
 use crate::windows::net::WindowsUdpSocket;
 #[cfg(windows)]
-use crate::windows::stream::{WindowsTcpDial, WindowsTcpSocket};
+use crate::windows::stream::WindowsTcpDial;
 
 /// The host's sockets as a stack of the slot profile's session host, made with
 /// `PosixStack::new(local, rx, tx, PosixTcpDial)`. The image states how long its datagram links
