@@ -161,6 +161,7 @@ crates/wz-capi-pico/tests/link_roundtrip/mod.rs	system	clock	one sample across e
 crates/wz-capi-pico/tests/no_heap_after_open.rs	pending	clock,thread	what sessions through the C doors allocate after their open, over the host loopback; waits on or reads the wall clock; runs threads of its own
 crates/wz-capi-pico/tests/observation_links.rs	pending	clock	the instruments of the observation plane through the C doors, in a process of their own; waits on or reads the wall clock
 crates/wz-capi-pico/tests/open_heap.rs	pending	clock	what sessions through the C doors allocate to open, over the host loopback; waits on or reads the wall clock
+crates/wz-capi-pico/tests/region_pages.rs	system	clock,process	the resident pages of a listening peer's reservation, read from the process's own page tables as clients, each a process of its own, dial it and leave: the pages the host gives one process are its subject; waits on or reads the wall clock; runs a process of its own
 crates/wz-capi-pico/tests/snapshot_admin_space.rs	pending	clock	sessions through the C doors over the host loopback; waits on or reads the wall clock
 crates/wz-capi-pico/tests/snapshot_doors.rs	pending	clock	the resource snapshot through the C doors; waits on or reads the wall clock
 crates/wz-capi-pico/tests/stability.rs	system	clock,thread	worker threads under load over a transport the program supplies, bounded in time: the host scheduler under load is its subject; waits on or reads the wall clock; runs threads of its own

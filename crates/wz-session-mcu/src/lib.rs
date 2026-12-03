@@ -249,6 +249,7 @@ pub mod admin_fixed;
 #[cfg(all(
     feature = "adminspace-core",
     feature = "adminspace-write",
+    feature = "held-sessions",
     not(feature = "session-slot")
 ))]
 pub mod admin_node;

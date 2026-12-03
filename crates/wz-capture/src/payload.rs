@@ -2005,7 +2005,7 @@ impl PayloadFold {
     ) -> Self {
         // The selector's `zid` terms are read against THIS capture's zids first;
         // see `crate::agg::aggregate_grouped`.
-        let resolved = filter.resolved_against(grouping.named_zids());
+        let resolved = grouping.resolve(filter);
         let mut census = PayloadCensus::new();
         census.capture_origin_ms = dissection.capture_origin_ms();
         Self {
@@ -2137,8 +2137,8 @@ impl PayloadFold {
 
 #[cfg(feature = "network-codecs")]
 impl crate::ordered_fold::OrderedFold for PayloadFold {
-    fn reads_flow_word(&self) -> bool {
-        self.filter.reads_flow_word()
+    fn moving_facts(&self) -> crate::filter::MovingFacts {
+        self.filter.moving_facts()
     }
 
     fn reads_tree(&self) -> bool {

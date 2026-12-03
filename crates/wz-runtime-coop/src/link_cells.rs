@@ -1309,6 +1309,25 @@ impl<T: ?Sized, N: CountKind> CellOwner<T, N> {
         // SAFETY: an owner keeps its cell, so the head is live for as long as the owner is.
         unsafe { self.head.as_ref() }
     }
+
+    /// The owner as the address of its cell's head, its drop left to [`release_owned`]: what an
+    /// owner whose value a later holder lets go of hands that holder.
+    #[cfg(feature = "held-sessions")]
+    pub(crate) fn into_head(self) -> *mut () {
+        let this = core::mem::ManuallyDrop::new(self);
+        this.head.as_ptr().cast()
+    }
+}
+
+/// Drop the value of the cell whose head is at `head` and give the cell back, as its owner's drop
+/// does: the drop [`CellOwner::into_head`] left.
+///
+/// # Safety
+/// `head` is what `CellOwner::into_head` answered for an owner counted by `N`, run once.
+#[cfg(feature = "held-sessions")]
+pub(crate) unsafe fn release_owned<N: CountKind>(head: *mut ()) {
+    // SAFETY: the caller's: the owner's head, whose value was placed and not dropped.
+    unsafe { release::<N>(NonNull::new_unchecked(head.cast())) }
 }
 
 impl<T: ?Sized, N: CountKind> Deref for CellOwner<T, N> {

@@ -2639,7 +2639,12 @@ pub(crate) fn control_extent(bytes: &[u8]) -> Option<Result<usize, InboundParseE
         // The owned decode of an OAM is the heap profile's (`parse_unit_into`): a build without
         // one reads the id as no message, and so does the caller's fallback.
         #[cfg(feature = "alloc")]
-        wire_const::T_MID_OAM => extent_of(bytes, refuse_oam),
+        wire_const::T_MID_OAM => extent_of(bytes, |cursor| {
+            refuse_oam(
+                cursor,
+                &mut crate::ext_admit::transport_read_hook(wire_const::T_MID_OAM),
+            )
+        }),
         _ => return None,
     };
     Some(read)

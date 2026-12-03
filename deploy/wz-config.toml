@@ -3211,6 +3211,33 @@ zenoh = "none"
 reason = "No key of upstream's configuration bounds it: the declaration watch is a door of wz, which no upstream library has; the default holds four, a watch of each kind of entity and one to spare."
 
 [[limit]]
+id = "PLAN_SLOTS"
+kconfig = "WZ_LIMIT_PLAN_SLOTS"
+kind = "bound"
+open_count = true
+driven = "local"
+on_heap = "advisory"
+default = 4
+storage = "both"
+scope = "session"
+binding_heap = "open"
+binding_fixed = "open"
+read = "snapshot"
+wire = "none"
+help = '''
+The operations of a session of the C ABI's cooperative engine that write to
+its faces at once: each decides what it sends under the session's lock into
+one of these slots, reserved when the session opens, and writes it to each
+face after the lock. The program's threads that call the session at once are
+what fills them, not its faces. One that finds every slot taken waits for one
+when it blocks, and is refused and counted when it may be dropped.
+'''
+
+[limit.upstream]
+zenoh = "none"
+reason = "No key of upstream's configuration bounds it: zenoh and zenoh-pico send each operation on the calling thread under the transport's locks, so as many operations write at once as threads call; the default holds four threads that declare, answer and ask at once."
+
+[[limit]]
 id = "MAX_TRANSPORT_EVENTS_LISTENERS"
 kconfig = "WZ_LIMIT_MAX_TRANSPORT_EVENTS_LISTENERS"
 kind = "bound"

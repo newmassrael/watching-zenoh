@@ -332,8 +332,9 @@ pub struct JoinBaseline {
     /// message (R311ks; zenoh-pico `entry->_lease = msg->_lease`,
     /// multicast/rx.c:393/456).
     pub lease_ms: u64,
-    /// The announcer's node role, from the JOIN's whatami wire field. `None` if
-    /// the wire code is unrecognized. Stored per slot, where the member view
+    /// The announcer's node role, from the JOIN's whatami wire field: one the
+    /// protocol defines, as the judge refuses a Join of any other
+    /// ([`crate::multicast_join::judge_join`]). Stored per slot, where the member view
     /// ([`MulticastDispatcher::members`]) reports it and the Designated-Router
     /// election (`router_member_zids`, §5.21 I3b) filters on it.
     ///
@@ -342,7 +343,7 @@ pub struct JoinBaseline {
     /// record carries the role in every build
     /// (`io/zenoh-transport/src/multicast/transport.rs` @ `whatami: p.whatami,`),
     /// and the admin `sessions[]` row it feeds is owed wherever a group is.
-    pub whatami: Option<WhatAmI>,
+    pub whatami: WhatAmI,
 }
 
 /// R2859 — one live member of the group, as [`MulticastDispatcher::members`]
@@ -353,9 +354,8 @@ pub struct JoinBaseline {
 pub struct MulticastMember {
     /// The zid the member's JOIN announced.
     pub peer: MulticastPeerId,
-    /// The role its latest JOIN announced, `None` for a wire code this node
-    /// does not recognize.
-    pub whatami: Option<WhatAmI>,
+    /// The role its latest JOIN announced.
+    pub whatami: WhatAmI,
     /// The address its datagrams come from, which is how the table keys it.
     /// Upstream records the same address as the member's locator and reports
     /// it as the `dst` of the member's one link.
@@ -762,7 +762,7 @@ impl<W: WordCell> PeerSlot<W> {
     fn as_member(&self) -> Option<MulticastMember> {
         Some(MulticastMember {
             peer: MulticastPeerId::from_wire(self.rx.zid()?),
-            whatami: self.rx.whatami(),
+            whatami: self.rx.whatami()?,
             locator: self.src?,
         })
     }
@@ -939,8 +939,9 @@ pub struct MulticastDispatcher<
     ))]
     member_tags: Option<crate::multicast_member_scope::MemberTags>,
     /// The members that left holding declarations, kept whole until the host takes their
-    /// undeclarations ([`Self::lend_member_retractions`]): each departure is one row moved here,
-    /// and its undeclarations are read off it when they are handed.
+    /// undeclarations ([`Self::lend_member_retractions`]): a row each, as many rows as the
+    /// members have, since a member that left keeps its place among them until its
+    /// undeclarations are handed (`Self::has_room`), so no departure finds every row taken.
     #[cfg(all(
         feature = "alloc",
         feature = "codec-declare",
@@ -949,7 +950,7 @@ pub struct MulticastDispatcher<
         feature = "codec-close",
         feature = "storage-profile"
     ))]
-    departed: alloc::vec::Vec<crate::multicast_member_scope::MemberDeclarations>,
+    departed: PeerRows<Option<crate::multicast_member_scope::MemberDeclarations>, MAX_PEERS, Grow>,
     /// Whether a member was admitted, or restated its lease, since the host last asked
     /// ([`Self::take_lapse_rearm`]): the first lapse of a member (`Self::lapse_due_ms`) may have
     /// come earlier than the due the host holds. A receipt only moves a lapse later and sets
@@ -1516,7 +1517,18 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
                 feature = "codec-close",
                 feature = "storage-profile"
             ))]
-            addr_of_mut!((*at).departed).write(alloc::vec::Vec::new());
+            PeerRows::init_in(
+                &mut *addr_of_mut!((*at).departed).cast::<MaybeUninit<
+                    PeerRows<
+                        Option<crate::multicast_member_scope::MemberDeclarations>,
+                        MAX_PEERS,
+                        Grow,
+                    >,
+                >>(),
+                |row| {
+                    row.write(None);
+                },
+            );
             addr_of_mut!((*at).lapse_rearmed).write(false);
             &mut *at
         };
@@ -1604,8 +1616,41 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
         if let Some(member) =
             departing.filter(crate::multicast_member_scope::MemberDeclarations::owes_retractions)
         {
-            self.departed.push(member);
+            let held = self.hold_departed(member);
+            debug_assert!(
+                held.is_ok(),
+                "a member that left found every departed row taken"
+            );
         }
+    }
+
+    /// Hold the declarations of a member that left in the first free row of the departed, or in
+    /// a row added past them where the table grows; `Err` hands them back when every row is
+    /// taken.
+    #[cfg(all(
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
+    fn hold_departed(
+        &mut self,
+        member: crate::multicast_member_scope::MemberDeclarations,
+    ) -> Result<(), crate::multicast_member_scope::MemberDeclarations> {
+        if let Some(row) = self.departed.iter_mut().find(|row| row.is_none()) {
+            *row = Some(member);
+            return Ok(());
+        }
+        let mut member = Some(member);
+        // SAFETY: the closure writes a whole row.
+        unsafe {
+            self.departed.grow_with(|row| {
+                row.write(member.take());
+            })
+        };
+        member.map_or(Ok(()), Err)
     }
 
     /// The declarations of the member at `src`, by which a lent Declare it sent is scoped (the
@@ -1628,8 +1673,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
             .ok()
     }
 
-    /// The declarations of the member that left first of those whose undeclarations are not handed
-    /// yet, taken out: what a build whose group lends its records hands, each lent as the Declare a
+    /// The declarations of a member that left whose undeclarations are not handed yet, the one in
+    /// the lowest row, taken out: what a build whose group lends its records hands, each lent as the Declare a
     /// frame read in place carries, once the table is no longer held
     /// ([`Self::lend_member_retractions`] hands them all).
     #[cfg(all(
@@ -1643,26 +1688,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
     pub(crate) fn take_departed(
         &mut self,
     ) -> Option<crate::multicast_member_scope::MemberDeclarations> {
-        if self.departed.is_empty() {
-            return None;
-        }
-        Some(self.take_first_departed())
-    }
-
-    /// The first of the departed members' declarations, taken out of a list that holds one: out
-    /// of line, as a member leaves seldom and the read asks after every step.
-    #[cfg(all(
-        feature = "alloc",
-        feature = "codec-declare",
-        feature = "codec-frame",
-        feature = "codec-join",
-        feature = "codec-close",
-        feature = "storage-profile"
-    ))]
-    #[cold]
-    #[inline(never)]
-    fn take_first_departed(&mut self) -> crate::multicast_member_scope::MemberDeclarations {
-        self.departed.remove(0)
+        self.departed.iter_mut().find_map(Option::take)
     }
 
     /// Install the admission gate over this group's inbound messages (call on the owned
@@ -1690,10 +1716,20 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
         self.ingress_gate.as_ref()
     }
 
-    /// Whether the table admits one more member: the members that stand are fewer than
-    /// [`Self::member_cap`].
+    /// Whether the table admits one more member: the members that stand, with those that left
+    /// whose undeclarations are not handed yet, are fewer than [`Self::member_cap`].
     fn has_room(&self) -> bool {
-        self.active_peers() < self.member_cap()
+        let held = self.active_peers();
+        #[cfg(all(
+            feature = "alloc",
+            feature = "codec-declare",
+            feature = "codec-frame",
+            feature = "codec-join",
+            feature = "codec-close",
+            feature = "storage-profile"
+        ))]
+        let held = held.saturating_add(self.departed.iter().filter(|row| row.is_some()).count());
+        held < self.member_cap()
     }
 
     /// Count a JOIN turned away for want of room.
@@ -2209,7 +2245,10 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
             *member_tags = config
                 .scope_members
                 .then(crate::multicast_member_scope::MemberTags::new);
-            departed.clear();
+            for row in departed.iter_mut() {
+                *row = None;
+            }
+            departed.shed_grown();
         }
         *lapse_rearmed = false;
     }
@@ -3028,7 +3067,7 @@ mod tests {
             next_sn_reliable: 0,
             next_sn_best_effort: 0,
             lease_ms: 5_000,
-            whatami: None,
+            whatami: WhatAmI::Peer,
         }
     }
 
@@ -3123,12 +3162,12 @@ mod tests {
         assert!(d.members().eq([
             MulticastMember {
                 peer: MulticastPeerId::from_wire(&[0xA1]),
-                whatami: Some(WhatAmI::Client),
+                whatami: WhatAmI::Client,
                 locator: SRC_A,
             },
             MulticastMember {
                 peer: MulticastPeerId::from_wire(&[0xB2, 0xB3]),
-                whatami: Some(WhatAmI::Router),
+                whatami: WhatAmI::Router,
                 locator: SRC_B,
             },
         ]));
@@ -3143,7 +3182,7 @@ mod tests {
             .filter(|m| m.locator == SRC_A)
             .eq([MulticastMember {
                 peer: MulticastPeerId::from_wire(&[0xC4]),
-                whatami: Some(WhatAmI::Peer),
+                whatami: WhatAmI::Peer,
                 locator: SRC_A,
             }]));
 
@@ -4177,7 +4216,7 @@ mod tests {
             next_sn_reliable: 42,
             next_sn_best_effort: 7,
             lease_ms: 5_000,
-            whatami: None,
+            whatami: WhatAmI::Peer,
         };
         assert_eq!(
             d.ingest_join(ZID_A, SRC_A, baseline, 0),
@@ -4208,7 +4247,7 @@ mod tests {
             next_sn_reliable: 10,
             next_sn_best_effort: 100,
             lease_ms: 5_000,
-            whatami: None,
+            whatami: WhatAmI::Peer,
         };
         d.ingest_join(ZID_A, SRC_A, baseline, 0);
         assert_eq!(
@@ -4273,7 +4312,7 @@ mod tests {
             next_sn_reliable: 0,
             next_sn_best_effort: 0,
             lease_ms: 5_000,
-            whatami: None,
+            whatami: WhatAmI::Peer,
         };
         d.ingest_join(ZID_A, SRC_A, baseline, 0);
         assert_eq!(
@@ -4301,7 +4340,7 @@ mod tests {
             next_sn_reliable: 1,
             next_sn_best_effort: 0,
             lease_ms: 5_000,
-            whatami: None,
+            whatami: WhatAmI::Peer,
         };
         assert_eq!(
             d.ingest_join(ZID_A, SRC_A, rejoin, 5),
@@ -4351,7 +4390,7 @@ mod tests {
             next_sn_reliable: 42,
             next_sn_best_effort: 0,
             lease_ms: 5_000,
-            whatami: None,
+            whatami: WhatAmI::Peer,
         };
         assert_eq!(
             d.ingest_join(ZID_A, SRC_A, baseline, 0),
@@ -4395,7 +4434,7 @@ mod tests {
             next_sn_reliable: 0x7F,
             next_sn_best_effort: 0,
             lease_ms: 5_000,
-            whatami: None,
+            whatami: WhatAmI::Peer,
         };
         assert_eq!(
             d.ingest_join(ZID_A, SRC_A, baseline, 0),
@@ -4462,7 +4501,7 @@ mod tests {
             next_sn_reliable: 10,
             next_sn_best_effort: 100,
             lease_ms: 5_000,
-            whatami: None,
+            whatami: WhatAmI::Peer,
         };
         d.ingest_join(ZID_A, SRC_A, baseline, 0);
         assert!(matches!(
@@ -4774,7 +4813,7 @@ mod tests {
                 next_sn_reliable: 5,
                 next_sn_best_effort: 0,
                 lease_ms: 5_000,
-                whatami: None,
+                whatami: WhatAmI::Peer,
             };
             d.ingest_join(ZID_A, SRC_A, baseline, 0);
             let mut r = reasm();
@@ -5502,7 +5541,7 @@ mod tests {
     /// member view reports the role in every build).
     fn sn0_whatami(w: WhatAmI) -> JoinBaseline {
         JoinBaseline {
-            whatami: Some(w),
+            whatami: w,
             ..sn0()
         }
     }
@@ -5966,12 +6005,90 @@ mod tests {
             "the subscriber is scoped under the member"
         );
         let tag = member.tag();
-        d.departed.push(member);
+        assert!(d.hold_departed(member).is_ok(), "a free row holds it");
         assert_eq!(
             lend(&mut d),
             [(RecordKind::Declare, tag)],
             "its subscriber's undeclaration, under its tag"
         );
         assert!(lend(&mut d).is_empty(), "taken once");
+    }
+
+    /// A table that does not grow holds a departed member in each of its rows and hands one past
+    /// them back; they are taken lowest row first, and a row taken is free again. Turned red by a
+    /// departure that takes a row already held, or one held past the rows.
+    #[cfg(all(
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
+    #[test]
+    fn a_fixed_table_holds_a_departure_per_row_and_refuses_one_past_them() {
+        let mut d = MulticastDispatcher::<2>::new(MulticastConfig::new(5_000).scoping_members());
+        let mut tags = crate::multicast_member_scope::MemberTags::new();
+        assert!(d.hold_departed(tags.admit()).is_ok());
+        assert!(d.hold_departed(tags.admit()).is_ok());
+        let past = d
+            .hold_departed(tags.admit())
+            .expect_err("both rows are held");
+        assert_eq!(past.tag(), 3, "the refused member is handed back whole");
+        assert_eq!(d.take_departed().map(|member| member.tag()), Some(1));
+        assert!(d.hold_departed(past).is_ok(), "the row taken is free again");
+        assert_eq!(d.take_departed().map(|member| member.tag()), Some(3));
+        assert_eq!(d.take_departed().map(|member| member.tag()), Some(2));
+        assert!(d.take_departed().is_none(), "each is taken once");
+    }
+
+    /// A table that grows adds a departed row past its fixed ones rather than refuse one, and a
+    /// renewal lets them all go. Turned red by a growing table that refuses a departure.
+    #[cfg(all(
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
+    #[test]
+    fn a_growing_table_adds_a_departed_row_past_its_fixed_ones() {
+        let mut d = running_growing::<1>(MulticastConfig::new(5_000).scoping_members());
+        let mut tags = crate::multicast_member_scope::MemberTags::new();
+        for _ in 0..3 {
+            assert!(d.hold_departed(tags.admit()).is_ok(), "a row is added");
+        }
+        assert_eq!(d.take_departed().map(|member| member.tag()), Some(1));
+        d.renew(MulticastConfig::new(5_000).scoping_members());
+        assert!(
+            d.take_departed().is_none(),
+            "a renewed table lets the rest go"
+        );
+    }
+
+    /// A member that left keeps its place among the members until its undeclarations are handed,
+    /// so the departed rows, as many as the members', always have one for the next departure.
+    /// Turned red by a table whose room counts only the members that stand.
+    #[cfg(all(
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
+    #[test]
+    fn a_departed_member_keeps_its_place_until_its_undeclarations_are_handed() {
+        let mut d = running_with::<1>(MulticastConfig::new(5_000).scoping_members());
+        let member = crate::multicast_member_scope::MemberTags::new().admit();
+        assert!(d.hold_departed(member).is_ok());
+        assert_eq!(
+            d.ingest_join(ZID_A, SRC_A, sn0(), 0),
+            JoinOutcome::Refused(JoinRefuse::PeerTableFull),
+            "the one place is the departed member's"
+        );
+        assert!(d.take_departed().is_some());
+        assert_eq!(d.ingest_join(ZID_A, SRC_A, sn0(), 1), JoinOutcome::Admitted);
     }
 }

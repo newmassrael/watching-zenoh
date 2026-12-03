@@ -68,11 +68,13 @@ pub trait SerialDevice: Sized {
         None
     }
 
-    /// What a thread other than the link's waits on for room on this line; `None` when the
-    /// platform gives none.
+    /// What a thread other than the link's waits on for room on this line: by default the handle
+    /// [`Self::input_wait`] names, since a handle names the line and the wait made on it
+    /// ([`crate::session_drive::LinkWaits::wait_room`]) asks for room; `None` when the platform
+    /// gives none.
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     fn room_wait(&self) -> Option<WaitOn> {
-        None
+        self.input_wait()
     }
 }
 

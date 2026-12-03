@@ -637,7 +637,7 @@ impl SelectionFold {
                 ambiguities: Vec::new(),
             };
         }
-        let resolved = filter.resolved_against(grouping.named_zids());
+        let resolved = grouping.resolve(filter);
         if resolved.is_ambiguous() {
             return Self {
                 judged: true,
@@ -726,10 +726,10 @@ impl SelectionFold {
 }
 
 impl OrderedFold for SelectionFold {
-    fn reads_flow_word(&self) -> bool {
+    fn moving_facts(&self) -> crate::filter::MovingFacts {
         self.planes
             .as_ref()
-            .is_some_and(|p| p.filter.reads_flow_word())
+            .map_or_else(Default::default, |p| p.filter.moving_facts())
     }
 
     fn reads_tree(&self) -> bool {
