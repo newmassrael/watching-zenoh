@@ -1635,17 +1635,19 @@ mod tests {
         // SAFETY: a slot is plain words the subscriber writes before it reads them.
         let mut slots: [zext_replay_publisher_slot_t; 2] = unsafe { core::mem::zeroed() };
         let mut held = [0u8; 2 * (4 + 16)];
-        let mut options = zext_replay_subscriber_options_t::default();
-        options.slots = slots.as_mut_ptr();
-        options.slot_count = slots.len();
-        options.held = held.as_mut_ptr();
-        options.held_len = held.len();
-        options.held_cell = 16;
-        options.depth = 4;
-        options.progress_ms = 100;
-        options.round_ms = 1000;
-        options.clock = Some(programs_time::now_ms);
-        options.clock_context = time_context;
+        let options = zext_replay_subscriber_options_t {
+            slots: slots.as_mut_ptr(),
+            slot_count: slots.len(),
+            held: held.as_mut_ptr(),
+            held_len: held.len(),
+            held_cell: 16,
+            depth: 4,
+            progress_ms: 100,
+            round_ms: 1000,
+            clock: Some(programs_time::now_ms),
+            clock_context: time_context,
+            ..zext_replay_subscriber_options_t::default()
+        };
 
         // SAFETY: every pointer is a local of this frame or the world's live session; the storage
         // outlives the subscriber, the receiver is moved in.
