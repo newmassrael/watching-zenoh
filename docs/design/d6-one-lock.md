@@ -135,16 +135,26 @@ One raw lock trait, `wz_host_sync::RawMutex` in `lock_api`'s shape (`lock`, `try
 `const INIT`), has two bodies: `RawLock`, a futex word on unix and the address wait on Windows, and
 `Flag`, the lock of a build of one thread (Y3). `HostLock` names the body a build takes: `RawLock` on
 a host, `Flag` with `one-thread` or on a target with no host. `RawLock`'s word gains the hand-off: bit 0 held, bit 1 handed,
-the bits above a count of the threads asleep on it.
+bit 2 awaited (set only beside handed), the bits above a count of the threads asleep on it; and the
+lock gains a second word, `taken`, the count of handed words taken while a thread awaited them.
 
 - Take, in line: a compare-exchange of 0 to held. Out of line (`lock_contended`): a bounded spin on
-  that exchange, then count itself in and sleep on the word; on each wake, take a handed word (clear
-  handed, count itself out) or a free one (set held, count itself out), else sleep again.
+  that exchange, then take a free word, or count itself in a held one and sleep on the word; on
+  each wake, take a handed word (clear handed and awaited, count itself out), else sleep again.
+- A thread that finds the word handed neither takes it nor counts itself in: it reads `taken`,
+  marks the word awaited and sleeps on `taken`; the take of a marked word moves `taken` and wakes
+  every thread on it, which then read the word again. A thread counted into a handed word slept on
+  a value that came back once the hand-over was taken and the lock handed again, after a release
+  whose one wake found it not yet asleep, and every thread could end asleep with the lock handed to
+  none (Miri's held-by-threads run found it); one asleep on the word uncounted could take the wake
+  the release meant for a counted sleeper. The mark's exchange is what orders the read of `taken`
+  before the take that moves it.
 - Release, in line: a compare-exchange of held to 0. Out of line, when that fails because the count
   is not zero: set handed and wake one sleeper. A handed word is taken only by a thread that returns
   from a sleep, so a thread that has just released, or one still spinning, cannot take it.
 - Invariant: a count above zero means the word is held or handed, so a release never strands a
-  handed word with no sleeper to take it. A try takes only a free word.
+  handed word with no sleeper to take it; a counted thread sleeps only on a held value, and an
+  awaiting one only on `taken`. A try takes only a free word.
 - `RawCondvar` is unchanged: its wait releases through the same release, so a woken waiter's
   re-take is fair too.
 
@@ -472,7 +482,7 @@ Each step is one commit or a short series, builds in every form (`threads` and n
 
 | step | change | deletes | tests (red when) |
 |---|---|---|---|
-| D6.1 | the hand-off in `RawLock` (4.1) | nothing yet | `a_contended_release_hands_the_lock_to_its_sleeper`: a holder, a sleeper counted on the word, the release, the releaser's try refused until the sleeper has taken it (red when the out-of-line release frees the word); `an_uncontended_release_frees_the_word`: a try after a release with no sleeper takes it (red when the release hands off with a zero count); `a_holder_that_takes_again_at_once_waits_behind_its_sleeper`: a holder releases and takes again at once with a sleeper counted, and the sleeper holds the lock first (red when the release frees the word); `a_sleeper_counts_itself_on_the_lock_and_its_release_wakes_it` restating the contended test on the count; Miri on the module |
+| D6.1 | the hand-off in `RawLock` (4.1) | nothing yet | `a_contended_release_hands_the_lock_to_its_sleeper`: a holder, a sleeper counted on the word, the release, the releaser's try refused until the sleeper has taken it (red when the out-of-line release frees the word); `an_uncontended_release_frees_the_word`: a try after a release with no sleeper takes it (red when the release hands off with a zero count); `a_holder_that_takes_again_at_once_waits_behind_its_sleeper`: a holder releases and takes again at once with a sleeper counted, and the sleeper holds the lock first (red when the release frees the word); `a_sleeper_counts_itself_on_the_lock_and_its_release_wakes_it` restating the contended test on the count; `a_thread_that_finds_the_lock_handed_awaits_its_take_uncounted`: a word handed to a sleeper, a thread that comes marks it awaited without counting itself, and the take wakes it (red when a thread counts itself into a handed word); `a_take_of_a_handed_word_nobody_awaits_wakes_nobody`; Miri on the module and `held-by-threads` |
 | D6.2 | the session monitor: `CoreLock` over `RawLock` and `RawCondvar`, after PO's state cell | `SessionTurns`, `InTurns`, `take_in_turn`, `TURN_LOOK_MS` | `a_take_as_one_call_waits_its_turn_as_a_take_in_line_does` restated: a program's call waiting while the read task releases and takes again in a loop is handed the lock at the next release (red when 4.1's release frees the word); `a_wait_on_the_session_lets_the_lock_go`: a waiter on `changed` and a second thread that takes the monitor meanwhile (red when the wait keeps the lock) |
 | D6.3 | the seat and the session's waits on the monitor (4.2, 4.2.1), after U1 lands its seat | the seat's `Mutex<bool>`, `Condvar` and bound (`most_ms`); the waits' own locks and conditions (`back`, `let_go`, `vacated`, the read task's stop) | `a_read_beside_the_seated_reader_answers_at_once`: the read task seated, a second read returns without reading and without waiting (red when the read waits on the monitor for the seat); `a_let_go_is_told_to_a_waiting_call` (red when the hold that lets go does not tell `changed`) |
 | D6.4 | the side tables under the monitor (4.2), with PO's placement | their locks | the tables' existing tests, unchanged |
