@@ -222,13 +222,15 @@ pub(super) struct GroupKey(usize);
 pub(super) struct GroupKey;
 
 /// The place of the face table the first group's face lies at, the one after the dial role's: the
-/// group in row `k` of the config's groups lies at `FIRST_GROUP_PLACE + k` ([`group_place`]),
+/// group in row `k` of the config's groups lies at `FIRST_GROUP_PLACE + k` (`group_place`),
 /// taken at the open before any other face. A subtype row shares its supertype row's key, so the
 /// table of groups needs no key stored in any face's record.
 pub(super) const FIRST_GROUP_PLACE: usize = 1;
 
 /// The place of the face table the group in row `row` of the config's groups lies at; `None` past
-/// the address space.
+/// the address space. A session whose transport is its one group reads its place as
+/// `FIRST_GROUP_PLACE` itself.
+#[cfg(any(feature = "multicast-beside-unicast", all(test, not(wz_round))))]
 pub(super) const fn group_place(row: usize) -> Option<usize> {
     FIRST_GROUP_PLACE.checked_add(row)
 }
