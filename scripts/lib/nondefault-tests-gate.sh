@@ -1148,6 +1148,10 @@ policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it"
         fixed-by-engine-tokio,policy-selection,carries-tx-probe,carries-tx-stream-owed,\
         carries-dial-in-flight,carries-dial-address-reader,carries-query-replies-with-final|\
 policy::tests::a_policy_the_tokio_engine_runs_one_way_is_that_value_alone_in_its_builds"
+    # A session of an ABI that stands in for an original opens at that original's own value of a
+    # policy where the build's domain holds it, as a build that selects policies does.
+    "wz-session-core|hook|policy-selection|\
+policy::tests::a_session_of_an_original_opens_at_that_originals_own_values"
     # The process's one snapshot of its runtime limits (`process-runtime`): stated before its first
     # machine, refused after, and agreed with by an open (`process_limits::snapshot::`).
     "wz-session-core|hook|process-runtime|process_limits::snapshot::"

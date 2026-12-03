@@ -522,6 +522,15 @@ impl<P: PolicyValue, const HELD: usize> Bound<P, HELD> {
         }
     }
 
+    /// `value`, which the caller has found inside the build's domain: what the generated
+    /// `SessionPolicy::of_original` holds an original's own value in, where `select`, which
+    /// reads the domain through a trait method, is not a `const fn`.
+    pub(crate) const fn inside(value: P) -> Self {
+        Self {
+            value: [value; HELD],
+        }
+    }
+
     /// The build's default, which the domain always holds. Read by the generated
     /// `SessionPolicy::from_build`, the one place a snapshot starts from the build.
     pub(crate) const fn build_default() -> Self {

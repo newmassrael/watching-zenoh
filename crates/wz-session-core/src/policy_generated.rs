@@ -1109,6 +1109,43 @@ impl Default for WriteFilterScope {
     }
 }
 
+/// An upstream implementation an ABI stands in for: the sessions that ABI opens start from
+/// that implementation's own behaviour ([`SessionPolicy::of_original`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Original {
+    /// `zenoh-pico`.
+    ZenohPico,
+    /// `zenoh-c`.
+    ZenohC,
+    /// `zenoh`.
+    Zenoh,
+}
+
+impl Original {
+    /// The original as the declaration names it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::ZenohPico => "zenoh-pico",
+            Self::ZenohC => "zenoh-c",
+            Self::Zenoh => "zenoh",
+        }
+    }
+}
+
+/// Each policy whose value in an original's own build is not its declared default: the
+/// policy, the original and that value.
+pub const ORIGINAL_DEFAULTS: &[(&str, Original, &str)] =
+    &[("handshake-cookie", Original::ZenohPico, "fixed")];
+
+/// The value `original`'s own build gives the policy named `policy` where it is not the
+/// policy's declared default; `None` where it is, or where no policy is so named.
+pub fn original_default(policy: &str, original: Original) -> Option<&'static str> {
+    ORIGINAL_DEFAULTS
+        .iter()
+        .find(|(id, of, _)| *id == policy && *of == original)
+        .map(|(_, _, value)| *value)
+}
+
 /// The value of every policy, as one snapshot: what a creator resolved and handed the machines of
 /// its scope. A machine reads a policy only through the accessor of its field, never from the
 /// build. Each value lies inside the build's domain of its policy ([`PolicyValue::DOMAIN`]), and a
@@ -1436,6 +1473,16 @@ impl SessionPolicy {
     /// does not call it; it reads the snapshot its creator handed it.
     pub const fn defaults() -> Self {
         Self::from_build()
+    }
+
+    /// The snapshot an ABI that stands in for `original` opens its sessions from: each policy
+    /// at that original's own value where it has one the build's domain holds and the build's
+    /// environment states none (the policy's `of_original`), else the build default.
+    pub const fn of_original(original: Original) -> Self {
+        Self {
+            handshake_cookie: Bound::inside(HandshakeCookie::of_original(original)),
+            ..Self::from_build()
+        }
     }
 
     /// `multicast-loopback` as this snapshot holds it.
@@ -4592,6 +4639,24 @@ impl PolicyValue for HandshakeCookie {
 
     fn index(self) -> usize {
         self as usize
+    }
+}
+
+impl HandshakeCookie {
+    /// The value a session of an ABI that stands in for `original` opens at: what the
+    /// build's environment states, else that original's own where the build's domain
+    /// holds it, else the build default.
+    pub const fn of_original(original: Original) -> Self {
+        let own = match original {
+            Original::ZenohPico => Self::Fixed,
+            _ => Self::DEFAULT,
+        };
+        let stated = option_env!("WZ_POLICY_HANDSHAKE_COOKIE").is_some();
+        if !stated && Self::DOMAIN.contains_index(own as usize) {
+            own
+        } else {
+            Self::DEFAULT
+        }
     }
 }
 

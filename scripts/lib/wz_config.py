@@ -696,17 +696,18 @@ def validate_policy_images(data: dict) -> list[str]:
 
 def validate_policy_capabilities(data: dict) -> list[str]:
     """A policy that turns on the behaviour a capability's code carries (`capability`), and a
-    policy whose value in an original's own build is not its `default` (`pico_default`).
+    policy whose value in an original's own build is not its `default` (`original_default`).
 
-    A carried policy is a bool, so its `off` is upstream's behaviour whether the code is in the
-    build or not, and one policy turns on one capability. It is read from the host tree, where its
-    Kconfig depends on the capability's symbol; an image's own `Kconfig.policies` has no capability
-    symbol, so an image does not name one (`[[policy_image]]`). An original's own value is one of
-    the policy's values and not its `default`, which would state it twice, and only a choice has
-    one: a bool is off in every original's own build (C2).
+    A carried policy is a bool, so its `off` is the value of a build without the code, and one
+    policy turns on one capability. It is read from the host tree, where its Kconfig depends on the
+    capability's symbol; an image's own `Kconfig.policies` has no capability symbol, so an image
+    does not name one (`[[policy_image]]`). An original's own value is one of the policy's values
+    and not its `default`, which would state it twice; a carried policy is `on` in an original's
+    own build only where the capability reaches that original's ABI, so its build can carry it.
     """
     out: list[str] = []
     caps = {c.get("id") for c in data.get("capability", [])}
+    cap_abis = {c.get("id"): c.get("abis", []) for c in data.get("capability", [])}
     carried: dict[str, str] = {}
     for pol in data.get("policy", []):
         pid = pol.get("id", "?")
@@ -723,17 +724,7 @@ def validate_policy_capabilities(data: dict) -> list[str]:
                            f"`{carried[cid]}` already")
             else:
                 carried[cid] = pid
-        for original, key in ORIGINAL_POLICY_DEFAULT_KEYS.items():
-            if key not in pol:
-                continue
-            if pol.get("kind") != "choice":
-                out.append(f"policy `{pid}`: `{key}` is stated only by a choice; a bool is off "
-                           f"in {original}'s own build")
-            elif pol[key] not in pol.get("choices", []):
-                out.append(f"policy `{pid}`: `{key}` {pol[key]!r} is not one of its choices")
-            elif pol[key] == pol.get("default"):
-                out.append(f"policy `{pid}`: `{key}` is its `default`; state it only where "
-                           f"{original}'s own build differs")
+        out += original_default_problems(pid, pol, cap_abis)
     carrying = set(carried.values())
     for row in data.get("policy_image", []):
         if row.get("policy") in carrying:
@@ -1545,7 +1536,7 @@ def pico_value_env(decl: dict, text: str, macros: dict[str, str]) -> tuple[list[
     switches map to, each where the header's number differs from the limit's default, and the
     problems (`pico_limit_values`); then the `WZ_POLICY_<NAME>=<value>` of each policy whose
     value in the header's build is not its default (`header_policy_value`): zenoh-pico's own
-    (`pico_default`), which a header states nothing of and the drop-in runs as zenoh-pico does,
+    (`original_default`), which a header states nothing of and the drop-in runs as zenoh-pico does,
     as the zenoh-pico defconfig chooses it, and `on` for a carried policy whose capability the
     header turns on."""
     defaults = {lim["id"]: lim["default"] for lim in decl["limits"]}
@@ -2227,7 +2218,7 @@ POLICY_KINDS = ("bool", "choice")
 POLICY_ID_RE = re.compile(r"[a-z][a-z0-9]*(-[a-z0-9]+)*")
 POLICY_KEYS = {"id", "kind", "kconfig", "choices", "default", "upstream", "since", "help",
                "scope", "binding", "mutability", "boundary", "wire", "wire_codes", "capability",
-               "pico_default", "engine_fixed"}
+               "original_default", "engine_fixed"}
 
 
 def policy_binding_problems(pid: str, pol: dict) -> list[str]:
@@ -2313,10 +2304,11 @@ CARRIER_FEATURE_PREFIX = "carries-"
 # capabilities these policies turn on, and its sessions read none of them.
 ENGINE_FIXED_SELECTORS = {"tokio": ("pico", "engine-tokio")}
 ENGINE_FIXED_FEATURE_PREFIX = "fixed-by-engine-"
-# The key of a policy that states an original's own value where it is not the policy's `default`:
-# a policy read by more than one ABI defaults to one original's behaviour, and the other original's
-# own build (its defconfig, its statement) has its own.
-ORIGINAL_POLICY_DEFAULT_KEYS = {"zenoh-pico": "pico_default"}
+# The table of a policy that states an original's own value where it is not the policy's
+# `default`, keyed by the original (`BASE_ABI`): a policy read by more than one ABI is declared at
+# one original's behaviour, and each other original's own build (its defconfig, its statement, the
+# session an ABI that stands in for it opens, `SessionPolicy::of_original`) has its own.
+ORIGINAL_DEFAULT_KEY = "original_default"
 
 
 def carrier_feature(pol: dict) -> str | None:
@@ -2341,10 +2333,9 @@ def engine_fixed_value(pol: dict, abi: str, engine: str) -> str | None:
 
 
 def original_policy_default(pol: dict, original: str) -> str:
-    """The value `original`'s own default build gives `pol`: the policy's `default`, upstream's
-    behaviour, unless the policy states that original's own (`ORIGINAL_POLICY_DEFAULT_KEYS`)."""
-    key = ORIGINAL_POLICY_DEFAULT_KEYS.get(original)
-    return pol.get(key, pol["default"]) if key is not None else pol["default"]
+    """The value `original`'s own default build gives `pol`: the policy's `default`, unless the
+    policy states that original's own (`ORIGINAL_DEFAULT_KEY`)."""
+    return (pol.get(ORIGINAL_DEFAULT_KEY) or {}).get(original, pol["default"])
 
 
 def header_policy_value(pol: dict, features: list[str]) -> str:
@@ -2540,6 +2531,36 @@ def wire_code_problems(pid: str, pol: dict, choices: list) -> list[str]:
     if len(set(values)) != len(values):
         return [f"{where}: two of its choices have the same wire code"]
     return []
+
+
+def original_default_problems(pid: str, pol: dict, cap_abis: dict[str, list]) -> list[str]:
+    """What is wrong with a policy's `original_default`: a table of an original (`BASE_ABI`) to
+    the value its own build gives the policy, one of the policy's values and not its `default`;
+    `on` of a carried policy only for an original whose ABI the capability reaches
+    (`cap_abis`, each capability's `abis`)."""
+    if ORIGINAL_DEFAULT_KEY not in pol:
+        return []
+    where = f"policy `{pid}`"
+    own = pol[ORIGINAL_DEFAULT_KEY]
+    if not isinstance(own, dict) or not own:
+        return [f"{where}: `{ORIGINAL_DEFAULT_KEY}` is a table of an original to its own value"]
+    values = (["off", "on"] if pol.get("kind") == "bool"
+              else [str(c) for c in pol.get("choices", [])])
+    out: list[str] = []
+    for original, value in sorted(own.items()):
+        if original not in BASE_ABI:
+            out.append(f"{where}: `{ORIGINAL_DEFAULT_KEY}` names {original!r}, which is no "
+                       f"original ({', '.join(BASE_ABI)})")
+        elif value not in values:
+            out.append(f"{where}: {original}'s value {value!r} is not one of its values")
+        elif value == pol.get("default"):
+            out.append(f"{where}: {original}'s value is its `default`; state it only where "
+                       f"{original}'s own build differs")
+        elif ("capability" in pol and value == "on"
+              and BASE_ABI[original] not in cap_abis.get(pol["capability"], [])):
+            out.append(f"{where}: {original}'s value is on, and capability "
+                       f"{pol['capability']!r} does not reach its ABI ({BASE_ABI[original]})")
+    return out
 
 
 def engine_fixed_problems(pid: str, pol: dict) -> list[str]:
@@ -4845,6 +4866,7 @@ def emit_rust_policies(decl: dict) -> str:
         out += ["    }", "}", "",
                 f"impl Default for {name} {{", BUILD_DEFAULT_DOC, "    fn default() -> Self {",
                 "        Self::DEFAULT", "    }", "}", ""]
+    out += original_rust(pols)
     out += ["/// The value of every policy, as one snapshot: what a creator resolved and handed the machines of"]
     if pols:
         out += ["/// its scope. A machine reads a policy only through the accessor of its field, never from the",
@@ -4876,6 +4898,7 @@ def emit_rust_policies(decl: dict) -> str:
             "    pub const fn defaults() -> Self {",
             "        Self::from_build()",
             "    }"]
+    out += session_of_original_rust(pols)
     for pol in pols:
         out += policy_accessors_rust(pol)
     out += ["}", "", "impl Default for SessionPolicy {", "    fn default() -> Self {",
@@ -4884,6 +4907,105 @@ def emit_rust_policies(decl: dict) -> str:
         out += [""] + policy_value_rust(pol)
     out += [""] + policy_table_rust(pols) + profiles_rust(pols, profiles)
     return "\n".join(out) + "\n"
+
+
+def original_rust(pols: list[dict]) -> list[str]:
+    """`Original`, the originals an ABI stands in for (`BASE_ABI`); `ORIGINAL_DEFAULTS`, each
+    policy's value in an original's own build where it is not its declared default
+    (`ORIGINAL_DEFAULT_KEY`); and `original_default`, which reads it; followed by a blank line."""
+    out = ["/// An upstream implementation an ABI stands in for: the sessions that ABI opens start from",
+           "/// that implementation's own behaviour ([`SessionPolicy::of_original`]).",
+           "#[derive(Clone, Copy, Debug, PartialEq, Eq)]", "pub enum Original {"]
+    for original in BASE_ABI:
+        out += [f"    /// `{original}`.", f"    {camel(original)},"]
+    out += ["}", "", "impl Original {", "    /// The original as the declaration names it.",
+            "    pub const fn id(self) -> &'static str {", "        match self {"]
+    out += [f"            Self::{camel(original)} => {rust_word(original)}," for original in BASE_ABI]
+    out += ["        }", "    }", "}", "",
+            "/// Each policy whose value in an original's own build is not its declared default: the",
+            "/// policy, the original and that value."]
+    rows = [[rust_word(pol["id"]), f"Original::{camel(original)}", rust_word(value)]
+            for pol in pols for original, value in own_defaults(pol).items()]
+    out += rust_const_rows("pub const ORIGINAL_DEFAULTS: &[(&str, Original, &str)] =", rows)
+    out += ["",
+            "/// The value `original`'s own build gives the policy named `policy` where it is not the",
+            "/// policy's declared default; `None` where it is, or where no policy is so named.",
+            "pub fn original_default(policy: &str, original: Original) -> Option<&'static str> {",
+            "    ORIGINAL_DEFAULTS",
+            "        .iter()",
+            "        .find(|(id, of, _)| *id == policy && *of == original)",
+            "        .map(|(_, _, value)| *value)",
+            "}", ""]
+    return out
+
+
+def rust_const_rows(head: str, rows: list[list[str]]) -> list[str]:
+    """`<head> &[<rows>];`, a slice of tuples, as rustfmt lays it out: on one line when it fits; else
+    the slice alone on the next line when its rows fit rustfmt's array width; else one row a line
+    (`rust_tuple_rows`)."""
+    inner = ", ".join(f"({', '.join(row)})" for row in rows)
+    one = f"{head} &[{inner}];"
+    if len(inner) <= RUST_ARRAY_WIDTH and len(one) <= RUST_MAX_WIDTH:
+        return [one]
+    if len(inner) <= RUST_ARRAY_WIDTH and len(f"    &[{inner}];") <= RUST_MAX_WIDTH:
+        return [head, f"    &[{inner}];"]
+    return [f"{head} &["] + rust_tuple_rows(rows) + ["];"]
+
+
+def own_defaults(pol: dict) -> dict[str, str]:
+    """The originals whose own build gives `pol` a value other than its declared default, and that
+    value (`ORIGINAL_DEFAULT_KEY`), in the order of `BASE_ABI`."""
+    own = pol.get(ORIGINAL_DEFAULT_KEY) or {}
+    return {original: own[original] for original in BASE_ABI if original in own}
+
+
+def session_of_original_rust(pols: list[dict]) -> list[str]:
+    """`SessionPolicy::of_original`: the snapshot an ABI that stands in for an original opens its
+    sessions from; preceded by a blank line."""
+    out = ["",
+           "    /// The snapshot an ABI that stands in for `original` opens its sessions from: each policy",
+           "    /// at that original's own value where it has one the build's domain holds and the build's",
+           "    /// environment states none (the policy's `of_original`), else the build default.",
+           "    pub const fn of_original(original: Original) -> Self {"]
+    owned = [pol for pol in pols if own_defaults(pol)]
+    if not owned:
+        return out + ["        let _ = original;", "        Self::from_build()", "    }"]
+    inits = [f"{snake(p['id'])}: Bound::inside({camel(p['id'])}::of_original(original))"
+             for p in owned]
+    return (out + ["        Self {"] + [f"            {init}," for init in inits]
+            + ["            ..Self::from_build()", "        }", "    }"])
+
+
+def policy_of_original_rust(pol: dict) -> list[str]:
+    """The `of_original` of a policy an original's own build gives another value than its
+    declared default: that value where the build's domain holds it and the build's environment
+    states none, else the build default; followed by a blank line. Nothing for another policy."""
+    own = own_defaults(pol)
+    if not own:
+        return []
+    name, index = camel(pol["id"]), rust_value_index(pol)
+    held = f"own {index}" if index.startswith("as ") else f"own{index}"
+    out = [f"impl {name} {{",
+           "    /// The value a session of an ABI that stands in for `original` opens at: what the",
+           "    /// build's environment states, else that original's own where the build's domain",
+           "    /// holds it, else the build default.",
+           "    pub const fn of_original(original: Original) -> Self {",
+           "        let own = match original {"]
+    out += [f"            Original::{camel(original)} => Self::{camel(value)},"
+            for original, value in own.items()]
+    if len(own) < len(BASE_ABI):
+        out.append("            _ => Self::DEFAULT,")
+    out += ["        };",
+            f"        let stated = option_env!({rust_word(pol['kconfig'])}).is_some();",
+            f"        if !stated && Self::DOMAIN.contains_index({held}) {{",
+            "            own",
+            "        } else {",
+            "            Self::DEFAULT",
+            "        }",
+            "    }",
+            "}",
+            ""]
+    return out
 
 
 def rust_static_array(head: str, items: list[str], indent: str = "") -> list[str]:
@@ -5189,6 +5311,7 @@ def policy_value_rust(pol: dict) -> list[str]:
                 "    );",
                 "}",
                 ""]
+    out += policy_of_original_rust(pol)
     return (out + rust_stated_assert(pol) + [""] + rust_default_assert(name, pol["id"], index)
             + rust_engine_fixed_asserts(pol) + policy_field_rust(pol))
 
@@ -5340,6 +5463,14 @@ def original_values(decl: dict, original: str) -> dict[str, bool]:
             if original in upstream_families(cap)}
 
 
+def policy_kconfig_line(pol: dict, value: str) -> str:
+    """The defconfig line that chooses `value` of `pol`: a bool's own symbol, a choice's symbol of
+    that value."""
+    if pol["kind"] == "bool":
+        return f"CONFIG_{pol['kconfig']}={'y' if value == 'on' else 'n'}"
+    return f"CONFIG_{pol['kconfig']}_{snake(value).upper()}=y"
+
+
 def emit_defconfig(decl: dict, original: str) -> str:
     """`original`'s own default build in wz's switches: its choices on the global axes, and every
     capability it is judged for whose value differs from the Kconfig default."""
@@ -5367,8 +5498,7 @@ def emit_defconfig(decl: dict, original: str) -> str:
            if original_policy_default(pol, original) != pol["default"]]
     if own:
         out.append(f"# The policies whose behaviour in {original}'s own build is not their default.")
-        out += [f"CONFIG_{pol['kconfig']}_{snake(original_policy_default(pol, original)).upper()}=y"
-                for pol in own]
+        out += [policy_kconfig_line(pol, original_policy_default(pol, original)) for pol in own]
     return "\n".join(out) + "\n"
 
 
@@ -6235,7 +6365,7 @@ def original_differences(decl: dict, original: str, kconf) -> list[str]:
             and kconf.syms[LIMIT_PRESET_SWITCH].tri_value != 2:
         out.append(f"{LIMIT_PRESET_SWITCH} is off, and {original}'s own build holds the limits it "
                    f"bounds itself at its own bound")
-    # C2: an original's own build departs from itself nowhere, so no policy is on in it.
+    # C2: an original's own build departs from itself nowhere: each policy is at its own value.
     for pol in decl["policies"]:
         value = resolved_policy(kconf, pol)
         own = original_policy_default(pol, original)
@@ -6733,7 +6863,8 @@ def cmd_selftest() -> int:
            == (["WZ_LIMIT_MCAST=1024"], []))
     own_pico = dict(value_decl, policies=[{"id": "p-mode", "kconfig": "WZ_POLICY_P_MODE",
                                             "kind": "choice", "choices": ["a", "b"],
-                                            "default": "a", "pico_default": "b"},
+                                            "default": "a",
+                                            "original_default": {"zenoh-pico": "b"}},
                                            {"id": "p-flag", "kconfig": "WZ_POLICY_P_FLAG",
                                             "kind": "bool", "default": "off"}])
     expect("a header's build states each policy whose zenoh-pico value is not its default",
@@ -7421,7 +7552,7 @@ def cmd_selftest() -> int:
            and header_policy_value(carried_bool, ["a", *POLICY_SELECTION_CAPS]) == "off"
            and header_policy_value(carried_bool, []) == "off"
            and header_policy_value({"kind": "choice", "choices": ["x", "y"], "default": "x",
-                                    "pico_default": "y"}, ["a"]) == "y")
+                                    "original_default": {"zenoh-pico": "y"}}, ["a"]) == "y")
     expect("a Kconfig result is not read as a pico header",
            pico_header_statement(decl, "CONFIG_WZ_CAP_QUERY=y\n", identity_macros, ".config")[0]
            is None)
@@ -7747,21 +7878,33 @@ Close early.
                                                         {"pico": {"engine-tokio": []}}))
            and any("names an engine no policy states a value of" in p
                    for p in check_engine_fixed_features(cpdecl, {"fixed-by-engine-tokio": []}, {})))
-    # An original's own value of a policy where it is not the policy's default (`pico_default`).
-    own_text = with_policy.replace('default = "os-default"\n', 'default = "os-default"\npico_default = "off"\n')
+    # An original's own value of a policy where it is not the policy's default (`original_default`).
+    def with_own(text: str, pid: str, own: dict) -> dict:
+        raw = read_decl_toml(text)
+        next(p for p in raw["policy"] if p["id"] == pid)[ORIGINAL_DEFAULT_KEY] = own
+        return raw
+
+    def own_refused(pid: str, own: dict, words: str, text: str = with_policy) -> bool:
+        return any(words in p for p in validate_decl(with_own(text, pid, own)))
+
     expect("a choice that states zenoh-pico's own value validates",
-           validate_decl(read_decl_toml(own_text)) == [])
-    expect("zenoh-pico's own value that is the policy's default is refused",
-           policy_refused('default = "os-default"\n', 'default = "os-default"\npico_default = "os-default"\n',
-                          "`pico_default` is its `default`"))
-    expect("zenoh-pico's own value that is no value of the policy is refused",
-           policy_refused('default = "os-default"\n', 'default = "os-default"\npico_default = "loud"\n',
-                          "`pico_default` 'loud' is not one of its choices"))
-    expect("a bool that states zenoh-pico's own value is refused",
-           policy_refused('kconfig = "WZ_POLICY_EAGER_FLUSH"\n',
-                          'kconfig = "WZ_POLICY_EAGER_FLUSH"\npico_default = "on"\n',
-                          "`pico_default` is stated only by a choice"))
-    odecl = decl_of(read_decl_toml(own_text))
+           validate_decl(with_own(with_policy, "wire-mode", {"zenoh-pico": "off"})) == [])
+    expect("an original's own value that is the policy's default is refused",
+           own_refused("wire-mode", {"zenoh-c": "os-default"}, "zenoh-c's value is its `default`"))
+    expect("an original's own value that is no value of the policy is refused",
+           own_refused("wire-mode", {"zenoh-pico": "loud"},
+                       "zenoh-pico's value 'loud' is not one of its values"))
+    expect("a table that names no original is refused",
+           own_refused("wire-mode", {"zenoh-rs": "off"}, "names 'zenoh-rs', which is no original"))
+    expect("an `original_default` that is not a table is refused",
+           own_refused("wire-mode", "off", "is a table of an original to its own value"))
+    expect("a bool states an original's own value, read from its subtable",
+           validate_decl(read_decl_toml(
+               with_policy + '\n[policy.original_default]\nzenoh = "on"\n')) == []
+           and next(p for p in decl_of(read_decl_toml(
+               with_policy + '\n[policy.original_default]\nzenoh = "on"\n'))["policies"]
+               if p["id"] == "eager-flush")[ORIGINAL_DEFAULT_KEY] == {"zenoh": "on"})
+    odecl = decl_of(with_own(with_policy, "wire-mode", {"zenoh-pico": "off"}))
     omode = next(p for p in odecl["policies"] if p["id"] == "wire-mode")
     expect("an original's own value of a policy is the policy's default unless it states its own",
            original_policy_default(omode, "zenoh-pico") == "off"
@@ -7772,6 +7915,48 @@ Close early.
            and "WZ_POLICY" not in emit_defconfig(odecl, "zenoh")
            and "WZ_POLICY" not in emit_defconfig(odecl, "zenoh-c")
            and "WZ_POLICY" not in emit_defconfig(pdecl, "zenoh-pico"))
+    bdecl = decl_of(with_own(with_policy, "eager-flush", {"zenoh": "on", "zenoh-c": "on"}))
+    expect("a bool's own value in an original's defconfig is its own symbol, y for on",
+           "\nCONFIG_WZ_POLICY_EAGER_FLUSH=y\n" in emit_defconfig(bdecl, "zenoh")
+           and "\nCONFIG_WZ_POLICY_EAGER_FLUSH=y\n" in emit_defconfig(bdecl, "zenoh-c")
+           and "WZ_POLICY_EAGER_FLUSH" not in emit_defconfig(bdecl, "zenoh-pico"))
+    expect("a carried policy is on in an original's own build where its capability reaches that "
+           "original's ABI, and refused where it does not",
+           validate_decl(with_own(carried_text, "eager-flush", {"zenoh": "on"})) == []
+           and own_refused("eager-flush", {"zenoh-c": "on"},
+                           "zenoh-c's value is on, and capability 'a' does not reach its ABI (c)",
+                           carried_text))
+    orust = emit_rust_policies(odecl)
+    brust = emit_rust_policies(bdecl)
+    expect("the originals are one enum, and each policy's own value in an original's build is a row "
+           "the session core reads",
+           "pub enum Original {\n    /// `zenoh-pico`.\n    ZenohPico,\n    /// `zenoh-c`.\n    ZenohC,\n"
+           "    /// `zenoh`.\n    Zenoh,\n}\n" in orust
+           and 'pub const ORIGINAL_DEFAULTS: &[(&str, Original, &str)] =\n'
+               '    &[("wire-mode", Original::ZenohPico, "off")];\n' in orust
+           and "pub const ORIGINAL_DEFAULTS: &[(&str, Original, &str)] = &[];\n"
+               in emit_rust_policies(pdecl))
+    expect("a policy with an original's own value opens at it where the build states none and its "
+           "domain holds it; every other original takes the build default",
+           "impl WireMode {\n" in orust
+           and "    pub const fn of_original(original: Original) -> Self {\n"
+               "        let own = match original {\n"
+               "            Original::ZenohPico => Self::Off,\n"
+               "            _ => Self::DEFAULT,\n"
+               "        };\n"
+               '        let stated = option_env!("WZ_POLICY_WIRE_MODE").is_some();\n'
+               "        if !stated && Self::DOMAIN.contains_index(own as usize) {\n"
+               "            own\n" in orust
+           and "            Original::Zenoh => Self::On,\n" in brust
+           and "            Original::ZenohC => Self::On,\n" in brust
+           and "of_original(original: Original) -> Self {\n        let own" not in emit_rust_policies(pdecl))
+    expect("a session of an original starts each policy with an own value from it, and every other "
+           "from the build",
+           "            wire_mode: Bound::inside(WireMode::of_original(original)),\n" in orust
+           and "            ..Self::from_build()\n        }\n" in orust
+           and "eager_flush: Bound::inside" not in orust
+           and "    pub const fn of_original(original: Original) -> Self {\n"
+               "        let _ = original;\n        Self::from_build()\n" in emit_rust_policies(pdecl))
     kpolicies = emit_kconfig_policies(pdecl)
     expect("a choice policy is a Kconfig choice that defaults to upstream's value",
            "choice WZ_POLICY_WIRE_MODE\n\tprompt \"wire-mode\"\n\tdefault WZ_POLICY_WIRE_MODE_OS_DEFAULT" in kpolicies

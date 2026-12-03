@@ -6400,8 +6400,11 @@ cite = ["`commons/zenoh-config/src/lib.rs` @ `/// Number of keep-alive messages 
 # build, an MCU image's, decides by its capabilities alone, as before the policy existed, and its
 # domain of one value holds no byte.
 #
-# `pico_default` states zenoh-pico's own behaviour where it is not the `default`, which is then
-# zenoh's: zenoh-pico's defconfig states it, so a build of the pico preset behaves as zenoh-pico.
+# `[policy.original_default]` states an original's own behaviour where it is not the `default`,
+# keyed by the original (zenoh, zenoh-c, zenoh-pico): that original's defconfig states it, and an
+# ABI that stands in for it opens its sessions at it (`SessionPolicy::of_original`), so a build
+# of a preset, and a plain build of its ABI, behave as that original. Each value cites the
+# upstream line that makes it so.
 [[policy]]
 id = "multicast-loopback"
 kind = "choice"
@@ -7185,10 +7188,6 @@ kind = "choice"
 kconfig = "WZ_POLICY_HANDSHAKE_COOKIE"
 choices = ["stateless", "fixed"]
 default = "stateless"
-# zenoh-pico's acceptor answers with an empty cookie and keeps what it negotiated until the
-# OpenSyn (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
-# `_z_t_msg_make_init_ack(mode, *local_zid, cookie)`), as `fixed` does with no cookie configured.
-pico_default = "fixed"
 upstream = "Puts what an acceptor negotiated into its InitAck cookie, sealed and bound to the handshake, keeps nothing of the accept until the OpenSyn, and admits an OpenSyn only when it echoes that cookie."
 scope = "link"
 binding = "open"
@@ -7211,6 +7210,12 @@ accept times out. Under `fixed` the cookie binds nothing to the handshake: a
 peer that knows the value can open, as one that echoes the cookie can under
 `stateless`.
 '''
+
+[policy.original_default]
+# zenoh-pico's acceptor answers with an empty cookie and keeps what it negotiated until the
+# OpenSyn (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
+# `_z_t_msg_make_init_ack(mode, *local_zid, cookie)`), as `fixed` does with no cookie configured.
+zenoh-pico = "fixed"
 
 [[policy]]
 id = "key-wire-form"
@@ -8515,3 +8520,4 @@ image = "zephyr-admin-node"
 policy = "declaration-sync-pacing"
 image = "zephyr-admin-node"
 requires = "WZ_ROLE_CLIENT && WZ_FIXED_MEMORY"
+
