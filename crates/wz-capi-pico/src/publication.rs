@@ -275,7 +275,7 @@ pub struct zext_put_options_t {
     pub destination: *const z_id_t,
     /// An attachment the put carries, MOVED in and spent whenever the struct is read.
     pub attachment: *mut z_moved_bytes_t,
-    /// Where what became of the put is written before the door returns; null for nowhere.
+    /// Where what became of the put is written before the door returns; null for no report.
     pub report: *mut zext_send_report_t,
     /// Zero; the struct ends on an 8-byte boundary on every target.
     pub reserved_tail: [u8; 8 - core::mem::size_of::<usize>()],
@@ -297,7 +297,7 @@ pub struct zext_delete_options_t {
     /// An attachment the delete carries, which the wire's Del carries and zenoh-pico's options
     /// have no member for, MOVED in and spent whenever the struct is read.
     pub attachment: *mut z_moved_bytes_t,
-    /// Where what became of the delete is written before the door returns; null for nowhere.
+    /// Where what became of the delete is written before the door returns; null for no report.
     pub report: *mut zext_send_report_t,
 }
 
@@ -316,7 +316,7 @@ pub struct zext_publisher_put_options_t {
     pub destination: *const z_id_t,
     /// An attachment the put carries, MOVED in and spent whenever the struct is read.
     pub attachment: *mut z_moved_bytes_t,
-    /// Where what became of the put is written before the door returns; null for nowhere.
+    /// Where what became of the put is written before the door returns; null for no report.
     pub report: *mut zext_send_report_t,
 }
 
@@ -335,7 +335,7 @@ pub struct zext_publisher_delete_options_t {
     pub destination: *const z_id_t,
     /// An attachment the delete carries, MOVED in and spent whenever the struct is read.
     pub attachment: *mut z_moved_bytes_t,
-    /// Where what became of the delete is written before the door returns; null for nowhere.
+    /// Where what became of the delete is written before the door returns; null for no report.
     pub report: *mut zext_send_report_t,
 }
 

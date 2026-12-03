@@ -246,6 +246,35 @@ struct ReadOptions {
     refused: ZResult,
 }
 
+#[cfg(any(
+    feature = "get-options",
+    feature = "get-to-peer",
+    feature = "switch-doors"
+))]
+impl ReadOptions {
+    /// What `options` ask, refused when they set a fallback, a reserved byte or a member of a
+    /// capability the build lacks.
+    fn of(options: &zext_get_options_t) -> Self {
+        let unread = options.fallback != 0
+            || options.reserved != [0; 7]
+            || options.reserved_size.iter().any(|byte| *byte != 0)
+            || (cfg!(not(feature = "get-options")) && options.ended.is_some())
+            || (cfg!(not(feature = "switch-doors")) && options.links.slots != 0);
+        let refused = if unread {
+            crate::result::ZEXT_ERR_UNSUPPORTED
+        } else {
+            Z_OK
+        };
+        Self {
+            ended: options.ended,
+            destination: options.destination,
+            #[cfg(feature = "switch-doors")]
+            links: options.links,
+            refused,
+        }
+    }
+}
+
 /// `zext_get`'s options at `ext`, or the size rule's code the door refuses options it cannot
 /// read with; none for NULL. Options read that set a fallback, which no engine of this build asks,
 /// a reserved byte, or a member of a capability the build lacks (`ended` without `get-options`, a
@@ -265,23 +294,7 @@ unsafe fn read_options(ext: *const zext_get_options_t) -> Result<Option<ReadOpti
     }
     // SAFETY: the caller's.
     let options = unsafe { crate::sized_in::read_in(ext) }?;
-    let unread = options.fallback != 0
-        || options.reserved != [0; 7]
-        || options.reserved_size.iter().any(|byte| *byte != 0)
-        || (cfg!(not(feature = "get-options")) && options.ended.is_some())
-        || (cfg!(not(feature = "switch-doors")) && options.links.slots != 0);
-    let refused = if unread {
-        crate::result::ZEXT_ERR_UNSUPPORTED
-    } else {
-        Z_OK
-    };
-    Ok(Some(ReadOptions {
-        ended: options.ended,
-        destination: options.destination,
-        #[cfg(feature = "switch-doors")]
-        links: options.links,
-        refused,
-    }))
+    Ok(Some(ReadOptions::of(&options)))
 }
 
 /// The end a door's call settles its get with when it answered `code`: refused for an error,

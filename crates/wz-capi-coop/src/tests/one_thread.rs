@@ -365,9 +365,7 @@ mod listen {
     #[cfg(feature = "link-admission")]
     #[test]
     fn a_second_dial_to_a_node_of_one_thread_is_refused() {
-        let Some(policy) = admitting() else {
-            return;
-        };
+        let policy = admitting();
         let (listener, endpoint) = listening_under(0xa1, policy);
         let dialler = client_under(&endpoint, 0xc1, policy);
         eventually("the first link", || {

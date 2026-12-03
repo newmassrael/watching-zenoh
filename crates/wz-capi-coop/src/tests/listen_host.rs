@@ -797,11 +797,8 @@ fn a_move_made_as_a_read_gathers_its_wait_leaves_the_gets_answered() {
                 allowed_origin: Locality::Any,
                 sink: QueryableSink::shared(
                     |query: &dyn QueryView, out: &mut dyn ReplyOut, _holder: &dyn QueryHolder| {
-                        out.send(wz_session_core::query_sink::AnswerParts::keyed(
-                            query.keyexpr(),
-                            b"a",
-                        ))
-                        .expect("a reply on the query's key");
+                        out.send(AnswerParts::keyed(query.keyexpr(), b"a"))
+                            .expect("a reply on the query's key");
                     },
                 ),
             },

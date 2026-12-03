@@ -1502,23 +1502,29 @@ fn open_with_policy(
 }
 
 /// The policies of a session that admits its links (`link-admission` on), which upstream leaves
-/// off, or `None` where the build's domain has no such value.
-#[cfg(feature = "link-admission")]
-fn admitting() -> Option<wz_session_core::policy::SessionPolicy> {
+/// off. Its users are `one_face` and the listener's tests of `one_thread`.
+#[cfg(all(
+    feature = "link-admission",
+    any(
+        not(feature = "threads"),
+        all(feature = "query", feature = "queryable")
+    )
+))]
+fn admitting() -> wz_session_core::policy::SessionPolicy {
     let mut policy = wz_session_core::policy::SessionPolicy::defaults();
     policy
         .select_link_admission(wz_session_core::policy::LinkAdmission::On)
-        .ok()?;
-    Some(policy)
+        .expect("a build carrying link-admission admits it on");
+    policy
 }
 
-/// The policy a session opened on `config` runs under, with its own put reaching its own
+/// The policy a session opened on `opening` runs under, with its own put reaching its own
 /// subscribers and its own get its own queryables, as far as the build carries each
 /// (`local-subscriber` and `local-queryable` on, which upstream leaves off): what a test of that
 /// delivery opens under.
 #[cfg(any(feature = "local-subscriber", feature = "local-queryable"))]
-fn delivering_locally(config: &CoopConfig) -> wz_session_core::policy::SessionPolicy {
-    let mut policy = crate::engine::resolve_policy(config);
+fn delivering_locally(opening: &CoopConfig) -> wz_session_core::policy::SessionPolicy {
+    let mut policy = crate::engine::resolve_policy(opening);
     #[cfg(feature = "local-subscriber")]
     policy
         .select_local_subscriber(wz_session_core::policy::LocalSubscriber::On)
@@ -1761,25 +1767,22 @@ fn a_stepped_client_session_declares_receives_and_publishes() {
 }
 
 /// A session open to `router` whose links answer their peers' Interests (the `interest-answer`
-/// policy on, which upstream leaves off, and nothing else selected), or `None` where the build's
-/// domain holds only off.
+/// policy on, which upstream leaves off, and nothing else selected).
 #[cfg(feature = "interest-answer")]
-fn open_answering(router: &Router) -> Option<EngineHold<Engine>> {
+fn open_answering(router: &Router) -> EngineHold<Engine> {
     let config = config(router);
     let mut policy = crate::engine::resolve_policy(&config);
     policy
         .select_interest_answer(wz_session_core::policy::InterestAnswer::On)
-        .ok()?;
-    Some(
-        Engine::open_with_policy(
-            host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
-            PosixClock,
-            PosixEntropy,
-            config,
-            policy,
-        )
-        .expect("the session opens"),
+        .expect("a build carrying interest-answer admits it on");
+    Engine::open_with_policy(
+        host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
+        PosixClock,
+        PosixEntropy,
+        config,
+        policy,
     )
+    .expect("the session opens")
 }
 
 /// A subscriber the program declares after a peer asked for the session's subscribers, current and
@@ -1795,9 +1798,7 @@ fn open_answering(router: &Router) -> Option<EngineHold<Engine>> {
 fn a_subscriber_declared_after_a_peers_interest_is_answered_by_the_declaration() {
     const INTEREST: u64 = 41;
     let router = Router::start(CatchAll::None);
-    let Some(engine) = open_answering(&router) else {
-        return;
-    };
+    let engine = open_answering(&router);
     router.send(Command::AskSubscribers(INTEREST, "demo/**"));
     until(&engine, "the session to answer the Interest", || {
         router.seen(|s| s.interest_finals.contains(&INTEREST))
@@ -5256,9 +5257,12 @@ mod face_routers;
 mod face_table;
 #[cfg(feature = "connectivity")]
 mod faces;
+// Two ends over a stream of the simulated world, each handed to it.
+#[cfg(all(feature = "link-facts", feature = "listen"))]
+mod link_facts;
 // Two ends over loopback, each stepped by its read task.
 #[cfg(all(feature = "link-facts", feature = "listen", feature = "threads"))]
-mod link_facts;
+mod link_facts_host;
 // The second face is dialled beside the dial role's (`attach_face`).
 #[cfg(feature = "listen")]
 mod filter_scope;
