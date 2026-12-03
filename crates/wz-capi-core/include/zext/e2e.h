@@ -75,7 +75,7 @@ typedef struct zext_stream_slot_t {
 typedef int8_t ZEXT_CALL zext_stream_clock_fn(void *context, uint32_t *now_ms);
 
 /* One loss, as the callback reads it: 40 bytes on a 64-bit target, 24 on a
- * 32-bit one. It and the value it points to are valid only for the call. */
+ * 32-bit one, with no padding. It and the value it points to are valid only for the call. */
 typedef struct zext_stream_loss_t {
   size_t struct_size;   /* the bytes the library filled (THE STRUCTS A
                            CALLBACK IS HANDED, at zext_decl_event_t in
@@ -84,7 +84,7 @@ typedef struct zext_stream_loss_t {
   uint32_t sender;      /* the sender it was added with */
   uint8_t errors;       /* the stream's error count, this loss included */
   uint8_t node_errors;  /* the node's error count, this loss included */
-  uint16_t reserved;    /* zero */
+  uint8_t reserved[sizeof(size_t) - 2]; /* zero; value at one word */
   const uint8_t *value; /* under last-value the stream's last payload; NULL
                            under status-only or when none was kept */
   size_t value_len;
@@ -276,10 +276,14 @@ typedef struct zext_moved_e2e_sender_t {
 
 typedef struct zext_e2e_sender_options_t {
   size_t struct_size; /* sizeof this struct, set by the program */
+#if SIZE_MAX == 0xFFFFFFFFu
+  uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
+#endif
   uint64_t first_counter; /* the first frame of every stream carries it */
   size_t streams;         /* how many streams, at least 1 */
   zext_e2e_rollover_t rollover; /* ZEXT_E2E_ROLLOVER_* */
   bool crc_cache;         /* keep each stream's last frame */
+  uint8_t reserved[sizeof(size_t) - 2]; /* zero */
 } zext_e2e_sender_options_t;
 
 /* One stream, a first counter of 0, refuse after the largest, no cache. */
@@ -396,12 +400,16 @@ typedef struct zext_moved_e2e_receiver_t {
 
 typedef struct zext_e2e_receiver_options_t {
   size_t struct_size; /* sizeof this struct, set by the program */
+#if SIZE_MAX == 0xFFFFFFFFu
+  uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
+#endif
   uint64_t max_gap;       /* the largest gap, at most the profile's ceiling;
                              0 for the profile's own */
   const uint64_t *senders; /* the bound list, BORROWED for the call */
   size_t senders_len;
   size_t streams;         /* streams, or sender slots, at least 1 */
   uint8_t keying;         /* ZEXT_E2E_KEYING_* */
+  uint8_t reserved[sizeof(size_t) - 1]; /* zero */
 } zext_e2e_receiver_options_t;
 
 /* One stream named by the program, the profile's gap. */
@@ -414,6 +422,9 @@ zext_e2e_receiver_options_default(zext_e2e_receiver_options_t *this_);
  * payload_len bytes, whatever the status. */
 typedef struct zext_e2e_verdict_t {
   size_t struct_size; /* sizeof this struct, set by the program */
+#if SIZE_MAX == 0xFFFFFFFFu
+  uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
+#endif
   uint8_t status;    /* ZEXT_E2E_OK ... _UNSLOTTED */
   uint8_t failed;    /* ZEXT_E2E_FAILED_* bits */
   uint8_t has;       /* ZEXT_E2E_HAS_* bits */
@@ -431,6 +442,9 @@ typedef struct zext_e2e_verdict_t {
   size_t stream;     /* the stream or slot it was judged in */
   size_t payload_offset;
   size_t payload_len;
+#if SIZE_MAX == 0xFFFFFFFFu
+  uint32_t reserved_tail; /* zero; the size a whole number of 8 bytes */
+#endif
 } zext_e2e_verdict_t;
 
 /* A receiver of profile_json's frames, made as options says (NULL: the

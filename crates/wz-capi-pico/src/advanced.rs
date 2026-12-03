@@ -1953,10 +1953,20 @@ pub unsafe extern "C" fn ze_sample_miss_listener_drop(
 pub struct zext_advanced_subscriber_losses_t {
     /// The bytes of the struct the program was compiled with; the bytes written, once written.
     pub struct_size: usize,
+    /// Zero: `struct_size` takes 8 bytes on every target, so the fields after it lie at one offset
+    /// on every target.
+    pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
     /// The samples of no source lost since the subscriber was declared: a hole is told to the
     /// miss listeners by its source, which these have none of. Saturates.
     pub unattributed: u64,
 }
+
+// The C header's layout, with no padding, on every target.
+const _: () = {
+    use core::mem::{offset_of, size_of};
+    assert!(offset_of!(zext_advanced_subscriber_losses_t, unattributed) == 8);
+    assert!(size_of::<zext_advanced_subscriber_losses_t>() == 16);
+};
 
 // SAFETY: `#[repr(C)]`, `struct_size` first.
 unsafe impl crate::sized::SizedOut for zext_advanced_subscriber_losses_t {
@@ -1999,6 +2009,7 @@ pub unsafe extern "C" fn zext_advanced_subscriber_losses(
                 .load(Ordering::Acquire)
         };
         out.put(&zext_advanced_subscriber_losses_t {
+            reserved_size: [0; 8 - core::mem::size_of::<usize>()],
             struct_size: 0,
             unattributed,
         });
@@ -3312,6 +3323,7 @@ mod tests {
             door, Z_EINVAL,
         );
         let mut out = zext_advanced_subscriber_losses_t {
+            reserved_size: [0; 8 - core::mem::size_of::<usize>()],
             struct_size: core::mem::size_of::<zext_advanced_subscriber_losses_t>(),
             unattributed: 7,
         };
@@ -3818,6 +3830,7 @@ mod tests {
         released: &std::sync::atomic::AtomicUsize,
     ) -> crate::history_storage::zext_history_storage_t {
         crate::history_storage::zext_history_storage_t {
+            reserved: [0; core::mem::size_of::<usize>() - 1],
             struct_size: core::mem::size_of::<crate::history_storage::zext_history_storage_t>(),
             bytes: words.as_mut_ptr().cast(),
             len: core::mem::size_of_val(words),
@@ -4936,6 +4949,7 @@ mod tests {
         // The losses door reads the count the place keeps for the part, from none.
         let losses = || {
             let mut out = zext_advanced_subscriber_losses_t {
+                reserved_size: [0; 8 - core::mem::size_of::<usize>()],
                 struct_size: core::mem::size_of::<zext_advanced_subscriber_losses_t>(),
                 unattributed: u64::MAX,
             };
@@ -5025,6 +5039,7 @@ mod tests {
         };
 
         let unknown = zext_history_storage_t {
+            reserved: [0; core::mem::size_of::<usize>() - 1],
             overflow: 2,
             ..whole
         };
@@ -5035,6 +5050,7 @@ mod tests {
 
         let least = zext_advanced_subscriber_storage_size(1, 0);
         let short = zext_history_storage_t {
+            reserved: [0; core::mem::size_of::<usize>() - 1],
             len: least - 8,
             ..whole
         };
@@ -5065,6 +5081,7 @@ mod tests {
         drop(held);
 
         let unsized_ = zext_history_storage_t {
+            reserved: [0; core::mem::size_of::<usize>() - 1],
             struct_size: 4,
             ..whole
         };

@@ -125,6 +125,9 @@ pub struct zext_replay_publisher_counts_t {
     /// The bytes of the struct the program was compiled with; the door sets it to the bytes it
     /// wrote.
     pub struct_size: usize,
+    /// Zero: `struct_size` takes 8 bytes on every target, so the fields after it lie at one offset
+    /// on every target.
+    pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
     /// Frames recorded.
     pub recorded: u64,
     /// Held event frames given up.
@@ -135,10 +138,19 @@ pub struct zext_replay_publisher_counts_t {
     pub answers: u64,
 }
 
+// The C header's layout, with no padding, on every target.
+const _: () = {
+    use core::mem::{offset_of, size_of};
+    assert!(offset_of!(zext_replay_publisher_counts_t, recorded) == 8);
+    assert!(offset_of!(zext_replay_publisher_counts_t, answers) == 32);
+    assert!(size_of::<zext_replay_publisher_counts_t>() == 40);
+};
+
 impl Default for zext_replay_publisher_counts_t {
     /// Nothing counted, in a struct of this build's size.
     fn default() -> Self {
         Self {
+            reserved_size: [0; 8 - core::mem::size_of::<usize>()],
             struct_size: core::mem::size_of::<Self>(),
             recorded: 0,
             deferred_overwritten: 0,
@@ -167,16 +179,36 @@ unsafe impl SizedOut for zext_replay_publisher_counts_t {
 pub struct zext_replay_serve_options_t {
     /// The bytes of the struct the program was compiled with (`crate::sized_options`).
     pub struct_size: usize,
+    /// Zero: `struct_size` takes 8 bytes on every target, so the fields after it lie at one offset
+    /// on every target.
+    pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
     pub segment_profile: *const c_char,
     pub segment_values: *const c_char,
     pub first_transfer: u64,
     pub chunk_bytes: usize,
+    /// Zero: the size a whole number of 8 bytes on a 32-bit target, where it has 4 bytes; none
+    /// on a 64-bit one.
+    pub reserved_tail: [u8; 8 - core::mem::size_of::<usize>()],
 }
+
+// The C header's layout, with no padding, on every target: a word of W bytes.
+const _: () = {
+    use core::mem::{offset_of, size_of};
+    const W: usize = size_of::<usize>();
+    assert!(offset_of!(zext_replay_serve_options_t, segment_profile) == 8);
+    assert!(offset_of!(zext_replay_serve_options_t, segment_values) == 8 + W);
+    assert!(offset_of!(zext_replay_serve_options_t, first_transfer) == 8 + 2 * W);
+    assert!(offset_of!(zext_replay_serve_options_t, chunk_bytes) == 16 + 2 * W);
+    assert!(offset_of!(zext_replay_serve_options_t, reserved_tail) == 16 + 3 * W);
+    assert!(size_of::<zext_replay_serve_options_t>() == 24 + 2 * W);
+};
 
 impl Default for zext_replay_serve_options_t {
     /// No profile, no values, the first transfer 0 and no chunk, in a struct of this build's size.
     fn default() -> Self {
         Self {
+            reserved_size: [0; 8 - core::mem::size_of::<usize>()],
+            reserved_tail: [0; 8 - core::mem::size_of::<usize>()],
             struct_size: core::mem::size_of::<Self>(),
             segment_profile: core::ptr::null(),
             segment_values: core::ptr::null(),
@@ -941,6 +973,7 @@ pub unsafe extern "C" fn zext_replay_publisher_counts(
             None => return Z_ERR_NULL,
         };
         out.put(&zext_replay_publisher_counts_t {
+            reserved_size: [0; 8 - core::mem::size_of::<usize>()],
             struct_size: 0,
             recorded: counts.recorded,
             deferred_overwritten: counts.deferred_overwritten,

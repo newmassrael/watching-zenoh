@@ -60,7 +60,22 @@ pub struct zext_history_storage_t {
     pub release_context: *mut c_void,
     /// `ZEXT_HISTORY_EVICT_OLDEST` or `ZEXT_HISTORY_REFUSE_NEW`.
     pub overflow: u8,
+    /// Zero.
+    pub reserved: [u8; core::mem::size_of::<usize>() - 1],
 }
+
+// The C header's layout, with no padding, on every target: a word of W bytes.
+const _: () = {
+    use core::mem::{offset_of, size_of};
+    const W: usize = size_of::<usize>();
+    assert!(offset_of!(zext_history_storage_t, bytes) == W);
+    assert!(offset_of!(zext_history_storage_t, len) == 2 * W);
+    assert!(offset_of!(zext_history_storage_t, release) == 3 * W);
+    assert!(offset_of!(zext_history_storage_t, release_context) == 4 * W);
+    assert!(offset_of!(zext_history_storage_t, overflow) == 5 * W);
+    assert!(offset_of!(zext_history_storage_t, reserved) == 5 * W + 1);
+    assert!(size_of::<zext_history_storage_t>() == 6 * W);
+};
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are a valid struct: null bytes
 // (which the doors refuse), no release, and the oldest let go.
@@ -328,6 +343,7 @@ mod tests {
         released: &Released,
     ) -> zext_history_storage_t {
         zext_history_storage_t {
+            reserved: [0; core::mem::size_of::<usize>() - 1],
             struct_size: core::mem::size_of::<zext_history_storage_t>(),
             bytes: words.as_mut_ptr().cast::<u8>().wrapping_add(offset).cast(),
             len,

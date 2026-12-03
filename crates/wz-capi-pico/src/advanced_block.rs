@@ -1564,6 +1564,7 @@ mod engine_tests {
     /// `released`.
     fn lent(words: &mut [u64], overflow: u8, released: &Released) -> HistoryStorage {
         let storage = crate::history_storage::zext_history_storage_t {
+            reserved: [0; core::mem::size_of::<usize>() - 1],
             struct_size: core::mem::size_of::<crate::history_storage::zext_history_storage_t>(),
             bytes: words.as_mut_ptr().cast(),
             len: words.len() * 8,

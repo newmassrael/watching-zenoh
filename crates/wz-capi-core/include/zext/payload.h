@@ -54,13 +54,12 @@ extern "C" {
  * over as bytes. A build with the proto-text capability (WZ_FEATURE_PROTO_TEXT
  * of the config.h of the library's build) also reads the files' text itself,
  * through zext_proto_file_t; a build without it links no text reader, and
- * those declarations are not made.
+ * the doors that read text are not declared.
  *
  * OWNERSHIP AND THREADS. As for the end-to-end doors. The judging and
  * protecting doors hold the keyer's lock, then the receiver's or the
  * sender's. Part of the unstable surface. */
 
-#if defined(WZ_FEATURE_PROTO_TEXT) && WZ_FEATURE_PROTO_TEXT == 1
 /* One .proto file: the name other files import it by, and its text, both
  * NUL-terminated UTF-8, borrowed for the call. Its size is fixed with this
  * header, as an array of files the program allocates is strided by it: a
@@ -69,7 +68,6 @@ typedef struct zext_proto_file_t {
   const char *name;
   const char *text;
 } zext_proto_file_t;
-#endif
 
 typedef struct zext_owned_instance_keyer_t {
   void *_handle;
@@ -106,6 +104,9 @@ typedef struct zext_instance_keyer_options_t {
 
 typedef struct zext_instance_key_t {
   size_t struct_size; /* sizeof this struct, set by the program */
+#if SIZE_MAX == 0xFFFFFFFFu
+  uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
+#endif
   uint8_t status;   /* ZEXT_INSTANCE_KEY_* */
   uint8_t reported; /* 1 when this drop carries the report of the drops since
                        the last one */
@@ -114,6 +115,9 @@ typedef struct zext_instance_key_t {
   uint32_t field;   /* for _ABSENT and _NOT_LISTED, in the description's order */
   uint64_t dropped; /* when reported, the drops since the last report */
   size_t instance;  /* for _INDEXED */
+#if SIZE_MAX == 0xFFFFFFFFu
+  uint32_t reserved_tail; /* zero; the size a whole number of 8 bytes */
+#endif
 } zext_instance_key_t;
 
 #if defined(WZ_FEATURE_INSTANCE_KEY) && WZ_FEATURE_INSTANCE_KEY == 1

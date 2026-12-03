@@ -66,7 +66,19 @@ pub struct zext_channel_options_t {
     pub capacity: usize,
     /// `ZEXT_CHANNEL_FULL_REFUSE` or `ZEXT_CHANNEL_FULL_DROP_OLDEST`.
     pub full: zext_channel_full_t,
+    /// Zero.
+    pub reserved: [u8; core::mem::size_of::<usize>() - 1],
 }
+
+// The C header's layout, with no padding, on every target: a word of W bytes.
+const _: () = {
+    use core::mem::{offset_of, size_of};
+    const W: usize = size_of::<usize>();
+    assert!(offset_of!(zext_channel_options_t, capacity) == W);
+    assert!(offset_of!(zext_channel_options_t, full) == 2 * W);
+    assert!(offset_of!(zext_channel_options_t, reserved) == 2 * W + 1);
+    assert!(size_of::<zext_channel_options_t>() == 3 * W);
+};
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all zero bytes a value (a capacity of 0, which a door
 // refuses, and the refusing policy).
@@ -94,7 +106,22 @@ pub struct zext_channel_counts_t {
     pub not_kept: u64,
     /// Whether the callback has been dropped.
     pub closed: bool,
+    /// Zero.
+    pub reserved: [u8; 7],
 }
+
+// The C header's layout, with no padding, on every target: a word of W bytes.
+const _: () = {
+    use core::mem::{offset_of, size_of};
+    const W: usize = size_of::<usize>();
+    assert!(offset_of!(zext_channel_counts_t, capacity) == W);
+    assert!(offset_of!(zext_channel_counts_t, most_held) == 3 * W);
+    assert!(offset_of!(zext_channel_counts_t, taken) == 4 * W);
+    assert!(offset_of!(zext_channel_counts_t, not_kept) == 4 * W + 24);
+    assert!(offset_of!(zext_channel_counts_t, closed) == 4 * W + 32);
+    assert!(offset_of!(zext_channel_counts_t, reserved) == 4 * W + 33);
+    assert!(size_of::<zext_channel_counts_t>() == 4 * W + 40);
+};
 
 // SAFETY: `#[repr(C)]` and `struct_size` first.
 unsafe impl SizedOut for zext_channel_counts_t {
@@ -783,6 +810,7 @@ unsafe fn counts(
         let value = {
             let state = placed.state.lock();
             zext_channel_counts_t {
+                reserved: [0; 7],
                 struct_size: 0,
                 capacity: placed.capacity,
                 held: state.len,
@@ -810,6 +838,7 @@ pub unsafe extern "C" fn zext_channel_options_default(options: *mut zext_channel
         write_default(
             options,
             &zext_channel_options_t {
+                reserved: [0; core::mem::size_of::<usize>() - 1],
                 struct_size: size_of::<zext_channel_options_t>(),
                 capacity: DEFAULT_CAPACITY,
                 full: ZEXT_CHANNEL_FULL_REFUSE,
@@ -1077,6 +1106,7 @@ mod tests {
 
     fn options(capacity: usize, full: zext_channel_full_t) -> zext_channel_options_t {
         zext_channel_options_t {
+            reserved: [0; core::mem::size_of::<usize>() - 1],
             struct_size: size_of::<zext_channel_options_t>(),
             capacity,
             full,

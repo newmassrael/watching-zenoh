@@ -144,6 +144,9 @@ pub type zext_replay_clock_fn = unsafe extern "C" fn(context: *mut c_void, now_m
 pub struct zext_replay_sample_t {
     /// The bytes of this struct the library filled: its size.
     pub struct_size: usize,
+    /// Zero: `struct_size` takes 8 bytes on every target, so the fields after it lie at one offset
+    /// on every target.
+    pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
     /// The frame as it arrived, valid only for the call.
     pub frame: *const u8,
     /// Its length.
@@ -160,7 +163,22 @@ pub struct zext_replay_sample_t {
     pub reserved: u8,
     /// That publisher's zenoh id, zero past `zid_len`.
     pub zid: [u8; ZID_MAX],
+    /// Zero.
+    pub reserved_tail: u32,
 }
+
+// The C header's layout, with no padding, on every target: a word of W bytes.
+const _: () = {
+    use core::mem::{offset_of, size_of};
+    const W: usize = size_of::<usize>();
+    assert!(offset_of!(zext_replay_sample_t, frame) == 8);
+    assert!(offset_of!(zext_replay_sample_t, len) == 8 + W);
+    assert!(offset_of!(zext_replay_sample_t, verdict) == 8 + 2 * W);
+    assert!(offset_of!(zext_replay_sample_t, from_replay) == 80 + 4 * W);
+    assert!(offset_of!(zext_replay_sample_t, zid) == 84 + 4 * W);
+    assert!(offset_of!(zext_replay_sample_t, reserved_tail) == 100 + 4 * W);
+    assert!(size_of::<zext_replay_sample_t>() == 104 + 4 * W);
+};
 
 /// What the subscriber hands each sample to, with the program's context.
 pub type zext_replay_deliver_fn =
@@ -239,6 +257,9 @@ pub struct zext_replay_subscriber_counts_t {
     /// The bytes of the struct the program was compiled with; the door sets it to the bytes it
     /// wrote.
     pub struct_size: usize,
+    /// Zero: `struct_size` takes 8 bytes on every target, so the fields after it lie at one offset
+    /// on every target.
+    pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
     /// Replies of an abandoned round's query, dropped.
     pub late_replies: u64,
     /// Replies of no query in flight, dropped.
@@ -264,10 +285,19 @@ pub struct zext_replay_subscriber_counts_t {
     pub declarations_lost: u64,
 }
 
+// The C header's layout, with no padding, on every target.
+const _: () = {
+    use core::mem::{offset_of, size_of};
+    assert!(offset_of!(zext_replay_subscriber_counts_t, late_replies) == 8);
+    assert!(offset_of!(zext_replay_subscriber_counts_t, declarations_lost) == 80);
+    assert!(size_of::<zext_replay_subscriber_counts_t>() == 88);
+};
+
 impl Default for zext_replay_subscriber_counts_t {
     /// Nothing counted, in a struct of this build's size.
     fn default() -> Self {
         Self {
+            reserved_size: [0; 8 - core::mem::size_of::<usize>()],
             struct_size: core::mem::size_of::<Self>(),
             late_replies: 0,
             unknown_replies: 0,
@@ -446,6 +476,8 @@ impl State {
             Err(_) => (zext_e2e_verdict_t::default(), 0),
         };
         let mut sample = zext_replay_sample_t {
+            reserved_tail: 0,
+            reserved_size: [0; 8 - core::mem::size_of::<usize>()],
             struct_size: core::mem::size_of::<zext_replay_sample_t>(),
             frame: frame.as_ptr(),
             len: frame.len(),
@@ -1172,6 +1204,7 @@ pub unsafe extern "C" fn zext_replay_subscriber_counts(
         };
         let counts = round.counts();
         out.put(&zext_replay_subscriber_counts_t {
+            reserved_size: [0; 8 - core::mem::size_of::<usize>()],
             struct_size: 0,
             late_replies: counts.late_replies,
             unknown_replies: counts.unknown_replies,

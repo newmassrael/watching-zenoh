@@ -100,6 +100,9 @@ typedef struct zext_replay_shape_t {
 
 typedef struct zext_replay_publisher_counts_t {
   size_t struct_size; /* sizeof this struct, set by the program */
+#if SIZE_MAX == 0xFFFFFFFFu
+  uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
+#endif
   uint64_t recorded;
   uint64_t deferred_overwritten;
   uint64_t periodic_replaced;
@@ -114,10 +117,16 @@ typedef struct zext_replay_publisher_counts_t {
  * largest number the field holds. */
 typedef struct zext_replay_serve_options_t {
   size_t struct_size; /* sizeof this struct, set by the program */
+#if SIZE_MAX == 0xFFFFFFFFu
+  uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
+#endif
   const char *segment_profile;
   const char *segment_values;
   uint64_t first_transfer;
   size_t chunk_bytes;
+#if SIZE_MAX == 0xFFFFFFFFu
+  uint32_t reserved_tail; /* zero; the size a whole number of 8 bytes */
+#endif
 } zext_replay_serve_options_t;
 
 typedef struct zext_owned_replay_publisher_t {
@@ -219,6 +228,9 @@ typedef int8_t ZEXT_CALL zext_replay_clock_fn(void *context, uint32_t *now_ms);
  * zext_decl_event_t in routing.h). */
 typedef struct zext_replay_sample_t {
   size_t struct_size;
+#if SIZE_MAX == 0xFFFFFFFFu
+  uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
+#endif
   const uint8_t *frame;
   size_t len;
   zext_e2e_verdict_t verdict; /* zero but its struct_size when judged is 0 */
@@ -227,6 +239,7 @@ typedef struct zext_replay_sample_t {
   uint8_t zid_len;              /* the replying publisher; 0 when live */
   uint8_t reserved;
   uint8_t zid[16];
+  uint32_t reserved_tail; /* zero */
 } zext_replay_sample_t;
 
 typedef void ZEXT_CALL
@@ -254,6 +267,9 @@ typedef struct zext_replay_subscriber_options_t {
 
 typedef struct zext_replay_subscriber_counts_t {
   size_t struct_size; /* sizeof this struct, set by the program */
+#if SIZE_MAX == 0xFFFFFFFFu
+  uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
+#endif
   uint64_t late_replies;
   uint64_t unknown_replies;
   uint64_t duplicates;

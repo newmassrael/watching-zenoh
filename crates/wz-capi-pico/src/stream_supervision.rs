@@ -95,14 +95,28 @@ pub struct zext_stream_loss_t {
     pub errors: u8,
     /// The node's error count, this loss included; it stops at 255.
     pub node_errors: u8,
-    /// Zero.
-    pub reserved: u16,
+    /// Zero: `value` lies at a whole word on every target.
+    pub reserved: [u8; core::mem::size_of::<usize>() - 2],
     /// Under `last-value`, the payload the stream last carried, valid only during the call; null
     /// under `status-only` and when no payload was kept.
     pub value: *const u8,
     /// The length of `value`; 0 when it is null.
     pub value_len: usize,
 }
+
+// The C header's layout, with no padding, on every target: a word of W bytes.
+const _: () = {
+    use core::mem::{offset_of, size_of};
+    const W: usize = size_of::<usize>();
+    assert!(offset_of!(zext_stream_loss_t, stream) == W);
+    assert!(offset_of!(zext_stream_loss_t, sender) == W + 4);
+    assert!(offset_of!(zext_stream_loss_t, errors) == W + 8);
+    assert!(offset_of!(zext_stream_loss_t, node_errors) == W + 9);
+    assert!(offset_of!(zext_stream_loss_t, reserved) == W + 10);
+    assert!(offset_of!(zext_stream_loss_t, value) == 2 * W + 8);
+    assert!(offset_of!(zext_stream_loss_t, value_len) == 3 * W + 8);
+    assert!(size_of::<zext_stream_loss_t>() == 4 * W + 8);
+};
 
 impl zext_stream_loss_t {
     fn of(loss: &Loss<'_>) -> Self {
@@ -117,7 +131,7 @@ impl zext_stream_loss_t {
             sender: loss.sender,
             errors: loss.errors,
             node_errors: loss.node_errors,
-            reserved: 0,
+            reserved: [0; core::mem::size_of::<usize>() - 2],
             value,
             value_len,
         }
@@ -860,7 +874,10 @@ mod tests {
             offset_of!(zext_stream_loss_t, value_len) + size_of::<usize>() <= told.struct_size,
             "every member is filled"
         );
-        assert_eq!((told.stream, told.value_len, told.reserved), (2, 3, 0));
+        assert_eq!(
+            (told.stream, told.value_len, told.reserved),
+            (2, 3, [0; core::mem::size_of::<usize>() - 2])
+        );
     }
 
     /// A row's size is the header's, and a loss is sized by its first field, a `size_t`, its last

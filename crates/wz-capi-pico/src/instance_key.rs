@@ -120,6 +120,9 @@ pub struct zext_instance_key_t {
     /// The bytes of the struct the program was compiled with; a door sets it to the bytes it
     /// wrote.
     pub struct_size: usize,
+    /// Zero: `struct_size` takes 8 bytes on every target, so the fields after it lie at one offset
+    /// on every target.
+    pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
     /// A `ZEXT_INSTANCE_KEY_*` status.
     pub status: u8,
     /// 1 when this drop carries the report of the drops since the last one (`dropped`).
@@ -134,17 +137,35 @@ pub struct zext_instance_key_t {
     pub dropped: u64,
     /// For `_INDEXED`, the instance.
     pub instance: usize,
+    /// Zero: the size a whole number of 8 bytes on a 32-bit target, where it has 4 bytes; none
+    /// on a 64-bit one.
+    pub reserved_tail: [u8; 8 - core::mem::size_of::<usize>()],
 }
+
+// The C header's layout, with no padding, on every target: a word of W bytes.
+const _: () = {
+    use core::mem::{offset_of, size_of};
+    const W: usize = size_of::<usize>();
+    assert!(offset_of!(zext_instance_key_t, status) == 8);
+    assert!(offset_of!(zext_instance_key_t, reserved) == 11);
+    assert!(offset_of!(zext_instance_key_t, field) == 12);
+    assert!(offset_of!(zext_instance_key_t, dropped) == 16);
+    assert!(offset_of!(zext_instance_key_t, instance) == 24);
+    assert!(offset_of!(zext_instance_key_t, reserved_tail) == 24 + W);
+    assert!(size_of::<zext_instance_key_t>() == 32);
+};
 
 impl Default for zext_instance_key_t {
     /// Nothing said, in a struct of this build's size.
     fn default() -> Self {
         Self {
+            reserved_size: [0; 8 - core::mem::size_of::<usize>()],
+            reserved_tail: [0; 8 - core::mem::size_of::<usize>()],
+            reserved: 0,
             struct_size: core::mem::size_of::<Self>(),
             status: 0,
             reported: 0,
             last: 0,
-            reserved: 0,
             field: 0,
             dropped: 0,
             instance: 0,
@@ -245,6 +266,8 @@ fn dropped(sample: Dropped) -> zext_instance_key_t {
 /// The C form of a sample indexed as `instance`.
 fn indexed(instance: usize, last: u8) -> zext_instance_key_t {
     zext_instance_key_t {
+        reserved_tail: [0; 8 - core::mem::size_of::<usize>()],
+        reserved_size: [0; 8 - core::mem::size_of::<usize>()],
         status: ZEXT_INSTANCE_KEY_INDEXED,
         last,
         instance,
@@ -941,6 +964,8 @@ mod tests {
     fn a_judgement_with_a_short_struct_writes_neither() {
         use crate::e2e_receiver::zext_e2e_verdict_t;
         let mut verdict = zext_e2e_verdict_t {
+            reserved_tail: [0; 8 - core::mem::size_of::<usize>()],
+            reserved_size: [0; 8 - core::mem::size_of::<usize>()],
             counter: 7,
             ..zext_e2e_verdict_t::default()
         };
@@ -966,6 +991,8 @@ mod tests {
             "the full verdict was not written either"
         );
         let mut key = zext_instance_key_t {
+            reserved_tail: [0; 8 - core::mem::size_of::<usize>()],
+            reserved_size: [0; 8 - core::mem::size_of::<usize>()],
             field: 7,
             ..zext_instance_key_t::default()
         };
