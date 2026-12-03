@@ -158,8 +158,53 @@ then Windows x64 by the same ratio as today.
 - **Read after config-policy's A.** The open's walk of a plan moved with `runtime-plan` from
   config-policy's row to this one: 29,724 to 49,844 over config-policy (72,236 to 72,300 over
   host-peer, the library itself unchanged). A document states limits, which size the session's
-  arena, so the walk is this door's; its cost is read again here: the arena's walk (6,473) and the
-  engine's opens over a counted plan (6,827).
+  arena, so the walk is this door's.
+
+#### 3.3.1 Acceptance: what the row must read, and why
+
+- **Target.** Linux at most 20,000 over config-policy. The Windows rows of int-dll-1202 read
+  1.062 (x64, 31,576) and 0.871 (x86, 25,888) of the Linux 29,724 of the same build, so 20,000 is
+  about 21,240 on x64 (budget 22,000, 760 to spare) and about 17,420 on x86 (budget 20,000). The
+  ratio is read again on the commit that reaches the target; a ratio that moved past 1.10 moves
+  the Linux target down to keep x64 under 22,000.
+- **What the 49,844 is, at `a52b7fef64`** (bodies of the door's library less config-policy's):
+
+  | part | bytes | bodies |
+  |---|---:|---|
+  | the document's reader | 10,059 | `DocumentRows::read` 6,019, `read_limits` 2,928, `next_member` 777, `read_owned_address` 335 |
+  | the composition | 7,409 | `compose_document` 3,946, `compose` 2,233, `compose_snapshots` 1,230 |
+  | the open's walk of a plan | about 7,350 | `ArenaPlan::lay_out` 2,244, `RegionSet::admitted::<Counted>` 1,665, `lend_session` +1,412, `entity_rows` 745, `pool_rows` 601, `count` 395, the rest of `arena` about 1,300, `assemble` -1,001 |
+  | the JSON5 lexer | about 6,900 | `skip_value` 2,396, `walk_string_body` 1,826, `number` 633, `number_as_u64` 591, `eq_str` and its writer 563, `member_name` 411, `skip_trivia` 312, `string` 225 |
+  | the limits' tables | 6,488 | `SESSION_LIMITS` 5,112, `RUNTIME_LIMITS` 720, `CAPACITY_LIMITS` 656 (`.data.rel.ro`, 72 bytes a row) |
+  | the runtime limits' door | 2,010 | `zext_runtime_limits_document` |
+  | the owned address | about 1,800 | `parse_owned_address` 1,082, `core::fmt::write` 424, `AddressText` 288 |
+  | other doors and reach | about 3,800 | `z_scout` +850, `z_config_default` +806, `LimitSet::is_empty` 501, `zext_config_document` 301, `process_limits::snapshot::state` 263, ... |
+
+- **Steps, each with its expected Linux delta.**
+  - **CD1, one resolution written in place.** The open, the doors and the runtime limits' door
+    resolve a document as `resolve_under_into` resolves the doors' statements: the profile, the
+    document's statements, the caller's, then the limits, each written where its snapshot lies,
+    the first refusal answered. No `Resolved` record of origins and no `Refusals` are made, so
+    `compose_document`, `compose` and `compose_limits` leave the library (the record stays the
+    tests' and the zenoh-c ABI's). About -5 KB.
+  - **CD2, the limits' rows without pointers.** A row of a limit's table holds its id as an
+    offset and a length into one string of the ids, its capacity and its word in the integers they
+    fit, so the tables are `.rodata` of about 16 bytes a row and need no relocation (on Windows
+    each pointer of `.rdata` carries a base relocation too). About -4.5 KB.
+  - **CD3, one reader of a member.** `read` and `read_limits` read the `zext` member and its
+    `limits` member through one walk of a member's statements, which the runtime limits' door
+    shares. About -4 KB.
+  - **CD4, the owned address without `core::fmt`.** About -0.8 KB.
+  - Together about -14 KB: about 35.5 KB, which is not the target.
+- **The rest, a choice for the main session.** About 15.5 KB more comes only from the two parts no
+  step above touches: the open's walk of a plan (7.35 KB) and the lexer (6.9 KB). Either (a) a
+  config whose document states a limit opens in a region the build laid out at the limit's
+  ceiling, its tables then lent no further than the stated counts, so no plan is walked at the
+  open (a host's pages a session does not use are never resident; an image's allocator would hold
+  the ceiling's bytes), or (b) the walk at the open and the lexer stay, and the budget is read
+  again against them. Neither is taken by this lane without that decision.
+- **Confirmation.** Linux: section 5's reading, the door's library less config-policy's, after
+  each step; Windows: the row, read by the main session on the tip of the last step.
 
 ### 3.4 time-base (Linux 15,776; budget 5,000 / 5,000)
 
@@ -212,7 +257,41 @@ then Windows x64 by the same ratio as today.
   holds the 3.8 KB to 7,000 (5.9 KB at today's Windows ratio): the watch is a plane of its own
   beside the session's entities, with its own rows, room, copy of events and catch-up walk. The
   structural step is the watch as an entity of the session's tables whose events go through the
-  round every other entity's do; it is a design of its own, not started here.
+  delivery every other entity's do; it is a design of its own, written below.
+
+#### 3.5.1 Acceptance: the watch as an entity of the session, in the one-lock direct form
+
+The round form goes (D6.5b): a session's records are handed out as they are read, under the one
+lock of the session, and a call is made after the lock with the callback taken out of its row,
+as the matching listeners' are (`CoopEngine::owed_matching`). The watch is written for that form
+alone.
+
+- **Target.** Linux at most 4,850 over host-peer. The Windows rows of int-dll-1202 read 1.443
+  (x64, 15,560) and 1.309 (x86, 14,116) of the Linux 10,784, the most of the nine, because the
+  watch is many small bodies, each with its unwind data: 4,850 is about 7,000 on x64 and about
+  6,350 on x86. Fewer bodies lower the ratio; it is read again on the commit.
+- **Design.**
+  - A watch is a row of the session's tables (`SessionTables`), declared and undeclared through
+    the entity path the doors of the other entities take (`Kind::DeclWatch`), so
+    `zext_decl_watch_declare` and `zext_decl_watch_drop` are the entity doors' shape (a kind,
+    a sink, a place) and no table of its own (`DeclWatches`, `Table`, `Row`, `Cell`) is
+    linked.
+  - The events a row is owed lie in the row: a small ring of the events of one message (two: a
+    declaration or retraction and the end of the initial declarations) and a count of those lost,
+    written under the session's lock by the observers as the dispatch applies a `Declare`.
+  - The delivery after a read takes the first row owed an event, its sink out of the row, under
+    the lock, and calls it after the lock: one walk shared with the matching listeners, generic
+    over the row, so the delivery's growth is a call and a row type, not a second walk.
+  - The catch-up of a new watch is the same delivery reading the peers' tables a declaration a
+    call, as now; the copy of the key into a room of the watches' own goes, the key read where
+    the row's ring holds it.
+- **Expected.** The doors about 1,000 (from 2,828), the observers about 600 (from 1,097), the
+  delivery about 1,500 (from about 3,600 inlined in the delivery's closure), the catch-up about
+  900, the sink 373: about 4,400.
+- **Confirmation.** Linux, on the tip that removes the round form: no `DeclWatches` and no
+  `decl_watch::Told` in the library, `hand_out` and the delivery the base build's size plus
+  the shared walk's instance; the watch's tests (`engine::decl_watch`'s, the pico doors') pass
+  unchanged; Windows: the row.
 
 ### 3.6 device-requires (Linux 9,960; budget 4,000 / 4,000)
 
