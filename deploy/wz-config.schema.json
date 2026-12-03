@@ -380,7 +380,7 @@
               "x-wz-wire": "visible"
             },
             "handshake-stray-message": {
-              "description": "What a unicast establishment does with an Init or an Open that is not the message its current step awaits: an InitAck repeated after the OpenSyn went out, an InitSyn repeated after the InitAck went out, or any other out of its step.",
+              "description": "What a unicast establishment does with an Init or an Open that is not the message its current step awaits: an InitAck repeated after the OpenSyn went out, an InitSyn repeated after the InitAck went out, or any other out of its step, and an OpenSyn whose cookie the acceptor refuses (`handshake-cookie`), which is the message its step awaits carrying what the step does not take.",
               "enum": [
                 "fail",
                 "ignore",
