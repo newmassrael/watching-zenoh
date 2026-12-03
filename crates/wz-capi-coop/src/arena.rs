@@ -1213,7 +1213,7 @@ const TX_BASIS: &str = "PICO_UNICAST_BATCH_BYTES";
 /// and a frame of the other reliability closes it. A stream link keeps the slot of a frame it has
 /// not written whole until it has, so the next frame asks for room within its message's wait,
 /// which writes it (`wait_for_room`), and a message that asks for a slot meanwhile writes it first
-/// (`StreamDriver::tx_slot_acquire` in `wz-runtime-coop`).
+/// (`StreamFlow::tx_slot_acquire` in `wz-runtime-coop`).
 pub const LINK_TX_SLOTS: usize = 1;
 
 // A link of a pool holds one slot at a time (`wz_runtime_coop::link_region::TxRegion`).

@@ -38,7 +38,7 @@ use crate::session_drive::{
     WaitOn, WsLocator,
 };
 use crate::stream_link::{
-    stream_ends_fit, StreamDial, StreamDriver, StreamFraming, StreamListen, StreamSocket,
+    stream_ends_fit, StreamDial, StreamFlow, StreamFraming, StreamListen, StreamSocket,
 };
 use crate::udp_link::SERVICE_WAIT_MS;
 
@@ -62,7 +62,7 @@ type Stream<O> = <<O as WsOpen>::Dial as StreamDial>::Stream;
 /// The `ws/` link over the connections `O` opens, for sessions that count as `N` does: the stream
 /// link under WebSocket framing, which the stack the WebSocket links wrap places as one of its own
 /// ([`PlacesLink`]).
-pub type WsDriverOf<N> = StreamDriver<<N as CountKind>::Flag>;
+pub type WsDriverOf<N> = StreamFlow<<N as CountKind>::Flag>;
 
 /// The kind a `ws/` link of `O` is to the stack that places it.
 type WsKindOf<N> = WsKind<WsDriverOf<N>>;

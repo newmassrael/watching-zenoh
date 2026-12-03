@@ -242,6 +242,11 @@ pub mod link_cells;
 #[cfg(feature = "session-unicast")]
 pub mod stream_link;
 
+// The session's link over one platform socket, whatever its protocol: a datagram socket's flow or
+// a stream's, the one type a session names for a unicast link.
+#[cfg(feature = "session-unicast")]
+pub mod link_body;
+
 // The two links above as one network stack: a dial names its protocol, and the stack opens that
 // link, into the session slots on the slot profile (`IpStack`) and as the session shell's links on
 // the heap profile (`IpLinks`).

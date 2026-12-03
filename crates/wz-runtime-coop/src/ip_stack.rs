@@ -28,14 +28,8 @@ use core::net::{IpAddr, SocketAddr};
 use wz_session_core::byte_cells::ByteSource;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use wz_session_core::group_locator::GroupLocator;
-use wz_session_core::link::{
-    BoxedLinkDriver, LinkEnds, LinkSendOutcome, LostCause, RoomAnswer, RoomWait, TxSlot,
-    TxSlotGrant,
-};
-#[cfg(feature = "alloc")]
-use wz_session_core::link::{LinkSubject, RxFrame};
-use wz_session_core::qos::Priority;
-use wz_session_core::reliability::Reliability;
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+use wz_session_core::link::BoxedLinkDriver;
 #[cfg(feature = "session-slot")]
 use wz_session_core::session_slot::SlotDriver;
 
@@ -57,6 +51,7 @@ use crate::ip_link::SerialKind;
 use crate::ip_link::WsKind;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::ip_link::{AddedKind, AddedKinds, ClosedSet, IpLink, LinkSet, OwnedOpenSet, PlacesLink};
+use crate::link_body::LinkBody;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::link_cells::{CellClaim, CellRc, CellSource, CountKind, OneTask};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
@@ -69,6 +64,7 @@ use crate::link_storage::{RxRegion, TxRegion};
     feature = "dial-in-flight"
 ))]
 use crate::session_drive::PendingDial;
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::session_drive::SessionDatagramLink;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::session_drive::WaitOn;
@@ -95,11 +91,13 @@ use crate::stream_link::StreamListen;
 use crate::stream_link::StreamSocket;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::stream_link::STREAM_RX_CAPACITY;
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+use crate::udp_link::DatagramFlow;
+use crate::udp_link::DatagramSocket;
 #[cfg(feature = "session-slot")]
 use crate::udp_link::UdpStack;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::udp_link::{bind_refused, datagram_ends_fit, dial_bind, UDP_RX_CAPACITY};
-use crate::udp_link::{DatagramSocket, UdpDriver};
 #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
 use crate::udp_link::{LinkSocket, PortPeer, UdpPort};
 
@@ -142,73 +140,13 @@ where
 {
 }
 
-/// The link of one session over a platform's datagram sockets `U` and its streams: a datagram, a
-/// stream or a secure stream link, as its dial named. Every stream link is the one
-/// [`StreamDriver`](crate::stream_link::StreamDriver), whatever its socket, its receive buffer and
-/// the memory it encodes its frames into lent by the image's byte tables. The slot profile's link,
-/// a value in a session slot; the heap profile holds each driver behind its own table instead
-/// (`OwnedHeapLink`).
-///
-/// Laid out by its primitive representation (`repr(u8)`), as the heap profile's `IpLink` is: each
-/// variant is a C struct of the tag and the variant's field, so a stream link is written where the
-/// session's slot keeps the driver (`IpDriver::write_variant`) rather than built in the frame of
-/// the dial and moved there.
-// The datagram and the stream links differ in size; clippy weighs the variants by size and calls
-// that a large difference. Boxing either would put the one live link on a heap the slot profile
-// does not have.
-#[allow(clippy::large_enum_variant)]
-#[repr(u8)]
-pub enum IpDriver {
-    /// A `udp/` link.
-    Udp(UdpDriver) = DRIVER_UDP,
-    /// A `tcp/` link.
-    Tcp(crate::stream_link::StreamDriver) = DRIVER_TCP,
-    /// A `tls/` link: the stream link over a secure channel.
-    Tls(crate::stream_link::StreamDriver) = DRIVER_TLS,
-    /// A `ws/` link: the stream link over a plain stream, each batch one WebSocket message.
-    #[cfg(feature = "ws")]
-    Ws(crate::stream_link::StreamDriver) = DRIVER_WS,
-}
-
-/// The discriminant of [`IpDriver::Udp`].
-const DRIVER_UDP: u8 = 0;
-/// The discriminant of [`IpDriver::Tcp`].
-const DRIVER_TCP: u8 = 1;
-/// The discriminant of [`IpDriver::Tls`].
-const DRIVER_TLS: u8 = 2;
-/// The discriminant of `IpDriver::Ws`.
-#[cfg(feature = "ws")]
-const DRIVER_WS: u8 = 3;
-
-#[cfg(feature = "session-slot")]
-impl IpDriver {
-    /// The variant `tag` written in `place`: its field by `make`, where the field lies, then its
-    /// tag. What a dial makes in the slot it claimed, so the link is no value of the dial's frame,
-    /// beneath which a `tls/` dial runs its handshake.
-    ///
-    /// # Safety
-    /// `tag` is the discriminant of the variant whose field is a `V`, and `make` leaves a whole
-    /// `V` at the place it is handed, which is what the makers of a link in place do
-    /// ([`link_over_in`]).
-    unsafe fn write_variant<V>(
-        place: &mut core::mem::MaybeUninit<Self>,
-        tag: u8,
-        make: impl FnOnce(&mut core::mem::MaybeUninit<V>) -> &mut V,
-    ) {
-        let base = place.as_mut_ptr().cast::<u8>();
-        // SAFETY: a variant of a `repr(u8)` enum is a C struct of its tag and its field, so a field
-        // of `V` lies `align_of::<V>()` bytes in, inside the place and aligned for `V`; `make`
-        // leaves a whole `V` there and `tag` names that variant (the caller's contract), so the
-        // place holds a whole value once the tag is written.
-        unsafe {
-            let field = &mut *base
-                .add(core::mem::align_of::<V>())
-                .cast::<core::mem::MaybeUninit<V>>();
-            let _made: &mut V = make(field);
-            base.write(tag);
-        }
-    }
-}
+/// The link of one session over a platform's datagram sockets and its streams, the slot profile's
+/// link, a value in a session slot: a datagram, a stream or a secure stream link, as its dial
+/// named, one body whatever the socket ([`LinkBody`]), its receive buffer and the memory it
+/// encodes its frames into lent by the image's byte tables. A stream link is written where the
+/// session's slot keeps it ([`LinkBody::stream_in`]) rather than built in the frame of the dial and
+/// moved there. The heap profile holds each link behind its own table instead (`OwnedHeapLink`).
+pub type IpDriver = LinkBody;
 
 /// A link of the heap profile's stack ([`IpLinks`]), as the session shell's pump reads it: the
 /// datagram or stream driver the dial named, behind one pointer, each read going through the
@@ -278,176 +216,6 @@ impl<K, N: CountKind> LinkCell<K, N> {
         make: impl FnOnce(&mut core::mem::MaybeUninit<K>) -> &mut K,
     ) -> Result<CellRc<K, N>, LinkOpenError> {
         self.0.made(make).ok_or(LinkOpenError::Exhausted)
-    }
-}
-
-/// Every method of the three links, answered by the one this driver is.
-macro_rules! either {
-    ($self:ident, $link:ident => $body:expr) => {
-        match $self {
-            IpDriver::Udp($link) => $body,
-            IpDriver::Tcp($link) => $body,
-            IpDriver::Tls($link) => $body,
-            #[cfg(feature = "ws")]
-            IpDriver::Ws($link) => $body,
-        }
-    };
-}
-
-impl BoxedLinkDriver for IpDriver {
-    fn send_blocking(&self, bytes: &[u8], reliability: Reliability) -> LinkSendOutcome {
-        either!(self, link => link.send_blocking(bytes, reliability))
-    }
-
-    // Forwarded, or every session over this driver would find room on a stream that has none.
-    fn wait_for_room(&self, priority: Priority, wait: RoomWait) -> RoomAnswer {
-        either!(self, link => link.wait_for_room(priority, wait))
-    }
-
-    fn tx_slot_acquire(&self, want: usize, priority: Priority) -> Option<TxSlotGrant> {
-        either!(self, link => link.tx_slot_acquire(want, priority))
-    }
-
-    fn tx_slot_storage(&self, slot: TxSlot) -> (*mut u8, usize) {
-        either!(self, link => link.tx_slot_storage(slot))
-    }
-
-    fn tx_slot_send(
-        &self,
-        slot: TxSlot,
-        start: usize,
-        len: usize,
-        reliability: Reliability,
-        priority: Priority,
-    ) -> LinkSendOutcome {
-        either!(self, link => link.tx_slot_send(slot, start, len, reliability, priority))
-    }
-
-    fn tx_slot_abort(&self, slot: TxSlot) {
-        either!(self, link => link.tx_slot_abort(slot))
-    }
-
-    #[cfg(feature = "session-unicast-accept")]
-    fn tx_slot_spare(&self) -> bool {
-        either!(self, link => link.tx_slot_spare())
-    }
-
-    #[cfg(feature = "session-unicast-accept")]
-    fn tx_slot_claimable(&self) -> bool {
-        either!(self, link => link.tx_slot_claimable())
-    }
-
-    fn open_blocking(&self) {
-        either!(self, link => link.open_blocking())
-    }
-
-    fn close_blocking(&self) {
-        either!(self, link => link.close_blocking())
-    }
-
-    fn link_ends(&self) -> Option<LinkEnds<'_>> {
-        either!(self, link => link.link_ends())
-    }
-
-    /// The kind of link it is, which a connectivity plane reports (whether the link is streamed,
-    /// and how reliable). The NICs its address sits on are not resolved here, so they read as
-    /// undetermined and not as none: an answer a link that does not ask the platform cannot give.
-    #[cfg(feature = "alloc")]
-    fn link_subject(&self) -> Option<&LinkSubject> {
-        either!(self, link => link.link_subject())
-    }
-
-    fn peer_credential_zid(
-        &self,
-    ) -> Option<[u8; wz_session_core::credential_identity::CREDENTIAL_ZID_BYTES]> {
-        either!(self, link => link.peer_credential_zid())
-    }
-
-    fn batch_length_prefixed(&self) -> bool {
-        either!(self, link => link.batch_length_prefixed())
-    }
-
-    fn link_mtu(&self) -> usize {
-        either!(self, link => link.link_mtu())
-    }
-
-    fn link_rx_capacity(&self) -> usize {
-        either!(self, link => link.link_rx_capacity())
-    }
-}
-
-impl SessionDatagramLink for IpDriver {
-    fn service(&self) {
-        either!(self, link => link.service())
-    }
-
-    fn service_within(&self, max_wait_ms: u64) {
-        either!(self, link => link.service_within(max_wait_ms))
-    }
-
-    fn uses_wake_budget(&self) -> bool {
-        either!(self, link => link.uses_wake_budget())
-    }
-
-    #[cfg(feature = "alloc")]
-    fn try_recv(&self) -> Option<RxFrame> {
-        either!(self, link => link.try_recv())
-    }
-
-    fn recv_with(&self, f: &mut dyn FnMut(&[u8])) -> bool {
-        either!(self, link => link.recv_with(f))
-    }
-
-    fn lost(&self) -> Option<LostCause> {
-        either!(self, link => link.lost())
-    }
-
-    fn take_rx_dropped(&self) -> usize {
-        either!(self, link => link.take_rx_dropped())
-    }
-
-    fn holds_input(&self) -> bool {
-        either!(self, link => link.holds_input())
-    }
-
-    #[cfg(feature = "session-unicast-accept")]
-    fn waits_for_buffer(&self) -> bool {
-        either!(self, link => link.waits_for_buffer())
-    }
-
-    fn owes_write(&self) -> bool {
-        either!(self, link => link.owes_write())
-    }
-
-    fn owes_write_if_free(&self) -> Option<bool> {
-        either!(self, link => link.owes_write_if_free())
-    }
-
-    #[cfg(feature = "session-unicast-accept")]
-    fn write_owed_now(&self) {
-        either!(self, link => link.write_owed_now())
-    }
-
-    fn keeps_input(&self) -> bool {
-        either!(self, link => link.keeps_input())
-    }
-
-    fn keep(&self) {
-        either!(self, link => link.keep())
-    }
-
-    fn lends_until_next_receive(&self) -> bool {
-        either!(self, link => link.lends_until_next_receive())
-    }
-
-    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-    fn input_wait(&self) -> Option<WaitOn> {
-        either!(self, link => link.input_wait())
-    }
-
-    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-    fn room_wait(&self) -> Option<WaitOn> {
-        either!(self, link => link.room_wait())
     }
 }
 
@@ -587,49 +355,32 @@ impl<N: CountKind> Default for LinkPlace<N> {
 
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 impl<N: CountKind> LinkPlace<N> {
-    /// The `tcp/` link over the connected `socket`, over the buffers `rx` and `tx`, as a stack of
-    /// datagram sockets `U`, plain streams `S` and secure channels `T` opens it, read as the set
-    /// `F` reads its links: refused when the build's rows do not name both its ends, written where
-    /// it lies, in a cell when the stack was lent some, and waited on by its owner when the stack
-    /// says so. Out of line: a
-    /// dial, a dial made later and a port's accept each open one, and one body serves them.
+    /// The stream link over the connected `socket` (a `tcp/` link over a plain stream, a `tls/`
+    /// one over a secure channel), over the buffers `rx` and `tx`, read as the set `F` reads its
+    /// links: refused when the build's rows do not name both its ends, written where it lies, in a
+    /// cell when the stack was lent some, and waited on by its owner when the stack says so. Out of
+    /// line: a dial, a dial made later and a port's accept each open one, and one body serves them.
     #[inline(never)]
-    fn tcp<S, F>(&self, socket: S, rx: RxOf<N>, tx: TxOf<N>) -> SetOpened<N, F>
+    fn stream<S, F>(&self, socket: S, rx: RxOf<N>, tx: TxOf<N>) -> SetOpened<N, F>
     where
         S: StreamSocket + 'static,
         N::Flag: HoldsSocket<S>,
         F: LinkSet<N>,
     {
         let fits = stream_ends_fit(&socket);
-        IpLink::<N, F::Added>::open_tcp::<F>(&self.cells, fits, |place| {
-            let link = link_over_in(place, socket, rx, tx);
-            if self.owner_waits {
-                link.wait_by_owner();
-            }
-            link
+        IpLink::<N, F::Added>::open_link::<F>(&self.cells, fits, |place| {
+            LinkBody::stream_in(place, |flow| {
+                let flow = link_over_in(flow, socket, rx, tx);
+                if self.owner_waits {
+                    flow.wait_by_owner();
+                }
+                flow
+            })
         })
     }
 
-    /// [`Self::tcp`] for a `tls/` link over the secure channel `channel`.
-    #[inline(never)]
-    fn tls<T, F>(&self, channel: T, rx: RxOf<N>, tx: TxOf<N>) -> SetOpened<N, F>
-    where
-        T: StreamSocket + 'static,
-        N::Flag: HoldsSocket<T>,
-        F: LinkSet<N>,
-    {
-        let fits = stream_ends_fit(&channel);
-        IpLink::<N, F::Added>::open_tls::<F>(&self.cells, fits, |place| {
-            let link = link_over_in(place, channel, rx, tx);
-            if self.owner_waits {
-                link.wait_by_owner();
-            }
-            link
-        })
-    }
-
-    /// The `udp/` link over `socket`, over the buffers `rx` and `tx`, as [`Self::tcp`] opens a
-    /// stream's: its replies go to `peer` (a dial's end), or to whoever first opens a session when
+    /// The `udp/` link over `socket`, over the buffers `rx` and `tx`, as [`Self::stream`] opens
+    /// a stream's: its replies go to `peer` (a dial's end), or to whoever first opens a session when
     /// there is none (an acceptor's). In a build that listens on `udp/` the socket is held as the
     /// link socket a port's peer's link holds too (`LinkSocket`), so every datagram link is one
     /// driver. Left to the compiler to inline: a build that only dials has one caller, and a body
@@ -649,12 +400,14 @@ impl<N: CountKind> LinkPlace<N> {
         #[cfg(feature = "udp-listen")]
         let socket = LinkSocket::<U, N::Shared, N::Ports>::Own(socket);
         let fits = datagram_ends_fit(&socket, peer);
-        IpLink::<N, F::Added>::open_udp::<F>(&self.cells, fits, |place| {
-            let link = UdpDriver::with_peer_in(place, socket, peer, rx, tx);
-            if self.owner_waits {
-                link.wait_by_owner();
-            }
-            link
+        IpLink::<N, F::Added>::open_link::<F>(&self.cells, fits, |place| {
+            LinkBody::datagram_in(place, |flow| {
+                let flow = DatagramFlow::with_peer_in(flow, socket, peer, rx, tx);
+                if self.owner_waits {
+                    flow.wait_by_owner();
+                }
+                flow
+            })
         })
     }
 
@@ -675,12 +428,14 @@ impl<N: CountKind> LinkPlace<N> {
     {
         let share = LinkSocket::<U, N::Shared, N::Ports>::Port(share);
         let fits = datagram_ends_fit(&share, Some(peer));
-        IpLink::<N, F::Added>::open_udp::<F>(&self.cells, fits, |place| {
-            let link = UdpDriver::with_peer_in(place, share, Some(peer), rx, tx);
-            if self.owner_waits {
-                link.wait_by_owner();
-            }
-            link
+        IpLink::<N, F::Added>::open_link::<F>(&self.cells, fits, |place| {
+            LinkBody::datagram_in(place, |flow| {
+                let flow = DatagramFlow::with_peer_in(flow, share, Some(peer), rx, tx);
+                if self.owner_waits {
+                    flow.wait_by_owner();
+                }
+                flow
+            })
         })
     }
 }
@@ -877,13 +632,13 @@ where
             LinkProto::Tcp => {
                 let (rx, tx) = self.shape.buffers(STREAM_RX_CAPACITY)?;
                 let socket = self.dial.dial(ip.at)?;
-                self.shape.place.tcp::<D::Stream, F>(socket, rx, tx)
+                self.shape.place.stream::<D::Stream, F>(socket, rx, tx)
             }
             LinkProto::Tls if !L::CARRIED => Err(LinkOpenError::Unsupported),
             LinkProto::Tls => {
                 let (rx, tx) = self.shape.buffers(STREAM_RX_CAPACITY)?;
                 let channel = self.tls.dial(ip.at)?;
-                self.shape.place.tls::<L::Stream, F>(channel, rx, tx)
+                self.shape.place.stream::<L::Stream, F>(channel, rx, tx)
             }
         }
     }
@@ -1315,12 +1070,14 @@ where
             IpDialing::Tcp(stream) => {
                 let place = stream.place;
                 let connected = stream.connected()?;
-                Some(connected.and_then(|(socket, (rx, tx))| place.tcp::<S, F>(socket, rx, tx)))
+                Some(connected.and_then(|(socket, (rx, tx))| place.stream::<S, F>(socket, rx, tx)))
             }
             IpDialing::Tls(stream) => {
                 let place = stream.place;
                 let connected = stream.connected()?;
-                Some(connected.and_then(|(channel, (rx, tx))| place.tls::<T, F>(channel, rx, tx)))
+                Some(
+                    connected.and_then(|(channel, (rx, tx))| place.stream::<T, F>(channel, rx, tx)),
+                )
             }
         }
     }
@@ -1483,7 +1240,7 @@ where
         // As the `tcp/` listener's: the connection is off the port before the buffers are claimed,
         // so one the session's tables have none left for is closed, not left queued.
         let (rx, tx) = self.shape.buffers(STREAM_RX_CAPACITY)?;
-        self.shape.place.tls::<T, F>(channel, rx, tx).map(Some)
+        self.shape.place.stream::<T, F>(channel, rx, tx).map(Some)
     }
 
     fn input_wait(&self) -> Option<WaitOn> {
@@ -1523,7 +1280,7 @@ where
         // The connection is off the port before the buffers are claimed, so one the session's
         // tables have none left for is closed, not left queued, as `IpAcceptor` closes it.
         let (rx, tx) = self.shape.buffers(STREAM_RX_CAPACITY)?;
-        self.shape.place.tcp::<S, F>(stream, rx, tx).map(Some)
+        self.shape.place.stream::<S, F>(stream, rx, tx).map(Some)
     }
 
     fn input_wait(&self) -> Option<WaitOn> {
@@ -1693,30 +1450,18 @@ where
         match ip.proto {
             LinkProto::Udp if !U::CARRIED => return Err(LinkOpenError::Unsupported),
             LinkProto::Udp => {
-                out.write(IpDriver::Udp(self.udp.bind_initiator(ip.at)?));
+                out.write(LinkBody::Datagram(self.udp.bind_initiator(ip.at)?));
             }
             LinkProto::Tcp => {
                 let (rx, tx) = self.claim()?;
                 let socket = named(self.dial.dial(ip.at)?)?;
-                // SAFETY: `DRIVER_TCP` is the discriminant of `Tcp`, whose field is the link
-                // `link_over_in` writes whole.
-                unsafe {
-                    IpDriver::write_variant(out, DRIVER_TCP, |place| {
-                        link_over_in(place, socket, rx, tx)
-                    });
-                }
+                LinkBody::stream_in(out, |place| link_over_in(place, socket, rx, tx));
             }
             LinkProto::Tls if !L::CARRIED => return Err(LinkOpenError::Unsupported),
             LinkProto::Tls => {
                 let (rx, tx) = self.claim()?;
                 let channel = named(self.tls.dial(ip.at)?)?;
-                // SAFETY: `DRIVER_TLS` is the discriminant of `Tls`, whose field is the link
-                // `link_over_in` writes whole.
-                unsafe {
-                    IpDriver::write_variant(out, DRIVER_TLS, |place| {
-                        link_over_in(place, channel, rx, tx)
-                    });
-                }
+                LinkBody::stream_in(out, |place| link_over_in(place, channel, rx, tx));
             }
         }
         Ok(())
@@ -1815,7 +1560,7 @@ where
             return Err(LinkOpenError::Exhausted);
         };
         let (rx, tx) = (RxRegion::table(rx), TxRegion::whole(tx));
-        Ok(Some(IpDriver::Tcp(link_over(stream, rx, tx))))
+        Ok(Some(LinkBody::Stream(link_over(stream, rx, tx))))
     }
 }
 
@@ -1870,7 +1615,7 @@ where
             return Err(LinkOpenError::Exhausted);
         };
         let (rx, tx) = (RxRegion::table(rx), TxRegion::whole(tx));
-        Ok(Some(IpDriver::Tls(link_over(stream, rx, tx))))
+        Ok(Some(LinkBody::Stream(link_over(stream, rx, tx))))
     }
 }
 
@@ -1946,8 +1691,16 @@ mod tests {
     use core::ffi::c_int;
     #[cfg(feature = "session-slot")]
     use wz_session_core::byte_cells::ByteCells;
+    #[cfg(feature = "session-slot")]
+    use wz_session_core::link::BoxedLinkDriver;
     #[cfg(any(feature = "alloc", feature = "session-slot"))]
     use wz_session_core::link::LinkEndsText;
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    use wz_session_core::link::{LinkSendOutcome, RxFrame, TxSlot, TxSlotGrant};
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    use wz_session_core::qos::Priority;
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    use wz_session_core::reliability::Reliability;
 
     use core::net::{Ipv4Addr, Ipv6Addr};
 
@@ -2151,7 +1904,7 @@ mod tests {
         let tls = stack
             .bind(Locator::tls(ROUTER))
             .expect("a secure stream link");
-        assert!(matches!(tls, IpDriver::Tls(_)));
+        assert!(matches!(tls, LinkBody::Stream(_)));
         assert!(
             tls.batch_length_prefixed(),
             "the channel carries the stream framing"
@@ -2193,7 +1946,7 @@ mod tests {
             .expect("a secure stream link");
         // SAFETY: `bind_in` answered `Ok`, so it wrote the place.
         let tls = unsafe { place.assume_init() };
-        assert!(matches!(tls, IpDriver::Tls(_)));
+        assert!(matches!(tls, LinkBody::Stream(_)));
         assert_eq!(tls.peer_credential_zid(), Some(PROVEN));
         let mut next = core::mem::MaybeUninit::uninit();
         assert!(
@@ -2209,7 +1962,7 @@ mod tests {
             .expect("the buffers came back with the link");
         // SAFETY: as above.
         let tcp = unsafe { next.assume_init() };
-        assert!(matches!(tcp, IpDriver::Tcp(_)));
+        assert!(matches!(tcp, LinkBody::Stream(_)));
     }
 
     #[cfg(feature = "session-slot")]
@@ -2248,7 +2001,7 @@ mod tests {
     fn a_dial_opens_the_link_of_the_protocol_it_names() {
         let mut stack = IpStack::<Datagrams, Dial>::new(NODE, &RX, &TX, Dial);
         let udp = stack.bind(Locator::udp(ROUTER)).expect("a datagram link");
-        assert!(matches!(udp, IpDriver::Udp(_)));
+        assert!(matches!(udp, LinkBody::Datagram(_)));
         assert!(!udp.batch_length_prefixed());
         assert_eq!(
             udp.link_endpoints().as_ref().map(|ends| ends.dst.as_str()),
@@ -2256,7 +2009,7 @@ mod tests {
         );
         drop(udp);
         let tcp = stack.bind(Locator::tcp(ROUTER)).expect("a stream link");
-        assert!(matches!(tcp, IpDriver::Tcp(_)));
+        assert!(matches!(tcp, LinkBody::Stream(_)));
         assert!(tcp.batch_length_prefixed(), "a stream frames its batches");
         assert_eq!(
             tcp.link_endpoints().as_ref().map(|ends| ends.dst.as_str()),
@@ -2390,7 +2143,7 @@ mod tests {
             .accept()
             .expect("the port is sound")
             .expect("a connection waited");
-        assert!(matches!(link, IpDriver::Tcp(_)));
+        assert!(matches!(link, LinkBody::Stream(_)));
         assert!(link.batch_length_prefixed(), "a stream frames its batches");
         let ends = link.link_endpoints().expect("a connection knows both ends");
         assert_eq!(ends.dst.as_str(), "tcp/10.0.0.7:52000");
@@ -2404,8 +2157,8 @@ mod tests {
     #[cfg(feature = "session-slot")]
     static SECURE_ACCEPT_TX: ByteCells<34, 1> = ByteCells::new();
 
-    /// The secure listener's connection is the stack's `tls/` link, not its `tcp/` one: the
-    /// session host runs the driver the stack names, and that is the variant a `tls/` dial opens.
+    /// The secure listener's connection is the stack's stream link over the channel, the link a
+    /// `tls/` dial opens, and a full node takes the next one off the port and counts it.
     #[cfg(feature = "session-slot")]
     #[test]
     fn an_accepted_secure_channel_is_the_tls_link_a_dial_opens() {
@@ -2418,7 +2171,7 @@ mod tests {
             .accept()
             .expect("the port is sound")
             .expect("a connection waited");
-        assert!(matches!(link, IpDriver::Tls(_)));
+        assert!(matches!(link, LinkBody::Stream(_)));
         assert!(link.batch_length_prefixed(), "a stream frames its batches");
         assert_eq!(link.link_rx_capacity(), 66);
         assert_eq!(acceptor.refused(), 0);
@@ -2485,7 +2238,7 @@ mod tests {
             .accept()
             .expect("the buffers came back")
             .expect("the third connection still waited, the second was not left queued");
-        assert!(matches!(third, IpDriver::Tcp(_)));
+        assert!(matches!(third, LinkBody::Stream(_)));
         assert_eq!(
             acceptor.refused(),
             1,
@@ -3344,8 +3097,8 @@ mod tests {
     }
 
     /// Links closed by their build are read and sent through as the stack's one type: a `udp/`
-    /// dial is the `Udp` variant and a `tcp/` one the `Tcp` variant, each field where the
-    /// variant's layout puts it, and the sink the session sends through owns the whole link the
+    /// dial is the stack's own link over its datagram flow and a `tcp/` one over its stream flow,
+    /// each field where the variant's layout puts it, and the sink the session sends through owns the whole link the
     /// pump reads, whose sends each answer as the variant's. Links left open pump the variant
     /// behind its own table instead, beside the whole link their sink owns. Turned red by a variant
     /// written under another tag, by a field written anywhere but `align_of` of it into the link,
@@ -3365,13 +3118,21 @@ mod tests {
             .expect("a datagram link");
         // SAFETY: the copy is read while the opened link, which holds its sink, lives.
         let whole = unsafe { datagram.pump().reference() };
-        let IpLink::Udp(driver) = &*whole else {
-            panic!("a udp/ dial is the stack's Udp link");
+        let IpLink::Unicast(body) = &*whole else {
+            panic!("a udp/ dial is the stack's own link");
+        };
+        let LinkBody::Datagram(flow) = body else {
+            panic!("a udp/ dial is a datagram flow");
         };
         assert_eq!(
-            core::ptr::from_ref(driver) as usize - CellRef::as_ptr(&whole) as usize,
-            core::mem::align_of_val(driver),
+            core::ptr::from_ref(body) as usize - CellRef::as_ptr(&whole) as usize,
+            core::mem::align_of_val(body),
             "the variant's field lies where the variant's layout puts it"
+        );
+        assert_eq!(
+            core::ptr::from_ref(flow) as usize - core::ptr::from_ref(body) as usize,
+            core::mem::align_of_val(flow),
+            "the flow lies where the link's layout puts it"
         );
         assert!(
             core::ptr::eq(
@@ -3386,12 +3147,16 @@ mod tests {
             .expect("a stream link");
         // SAFETY: the copy is read while the opened link, which holds its sink, lives.
         let whole = unsafe { stream.pump().reference() };
-        let IpLink::Tcp(driver) = &*whole else {
-            panic!("a tcp/ dial is the stack's Tcp link");
+        let IpLink::Unicast(body @ LinkBody::Stream(flow)) = &*whole else {
+            panic!("a tcp/ dial is the stack's own link over a stream flow");
         };
         assert_eq!(
-            core::ptr::from_ref(driver) as usize - CellRef::as_ptr(&whole) as usize,
-            core::mem::align_of_val(driver)
+            core::ptr::from_ref(body) as usize - CellRef::as_ptr(&whole) as usize,
+            core::mem::align_of_val(body)
+        );
+        assert_eq!(
+            core::ptr::from_ref(flow) as usize - core::ptr::from_ref(body) as usize,
+            core::mem::align_of_val(flow)
         );
         assert!(core::ptr::eq(
             core::ptr::from_ref(&**stream.sink()),
@@ -3484,8 +3249,8 @@ mod tests {
                 .tx_slot_acquire(0, Priority::DEFAULT)
                 .expect("a slot the link lends");
             let variant: &dyn BoxedLinkDriver = match &*whole {
-                IpLink::Udp(driver) => driver,
-                IpLink::Tcp(driver) => driver,
+                IpLink::Unicast(LinkBody::Datagram(flow)) => flow,
+                IpLink::Unicast(LinkBody::Stream(flow)) => flow,
                 _ => panic!("a udp/ or tcp/ dial is the stack's own link"),
             };
             assert_eq!(

@@ -2,8 +2,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The links a heap profile's IP stack opens ([`crate::ip_stack::IpLinks`]) as one closed type,
-//! [`IpLink`]: a sum over the stack's protocols, each link placed in its cell as one of its
-//! variants. Where nothing adds a link to the stack's set, the session reads the link as this type
+//! [`IpLink`]: the stack's own link, one body whatever its protocol ([`LinkBody`]), or the kind a
+//! set adds, each link placed in its cell as one of its variants. Where nothing adds a link to the stack's set, the session reads the link as this type
 //! and calls a link's methods with a tag test and the variant's body, not through a table
 //! ([`ClosedSet`]), and its actions send through it so too; where a stack wrapping this one adds
 //! links of its own, the session reads each link behind its variant's table and sends through it
@@ -31,59 +31,47 @@ use wz_session_core::qos::Priority;
 use wz_session_core::reliability::Reliability;
 
 use crate::ip_stack::heap_link;
+use crate::link_body::{write_tagged, LinkBody};
 use crate::link_cells::{CellOwner, CellRc, CellRef, CountKind, HeapCells};
 use crate::link_storage::{LinkStores, RxOf, TxOf, TxStore};
 use crate::session_drive::{
     DynLink, HeldLink, HoldsLink, LinkOpenError, OpenedLink, SessionDatagramLink, SessionLinks,
     SharedPump, WaitOn,
 };
-use crate::stream_link::StreamDriver;
-use crate::udp_link::UdpDriver;
 
-/// The discriminant of [`IpLink::Udp`].
-const UDP: u8 = 0;
-/// The discriminant of [`IpLink::Tcp`].
-const TCP: u8 = 1;
-/// The discriminant of [`IpLink::Tls`].
-const TLS: u8 = 2;
+/// The discriminant of [`IpLink::Unicast`].
+const UNICAST: u8 = 0;
 /// The discriminant of [`IpLink::Added`].
-const ADDED: u8 = 3;
+const ADDED: u8 = 1;
 
-/// A `udp/` link of [`IpLink`]: a dial's or an acceptor's over a socket of its own.
-///
-/// In a build that listens on `udp/` the socket is a [`LinkSocket`](crate::udp_link::LinkSocket):
-/// a socket of its own, or a port's peer's share of the port, so the driver is one body for both
-/// kinds and a port's peer is no variant of its own.
-pub type UdpOf<N> = UdpDriver<<N as CountKind>::Flag>;
-
-/// A stream link of [`IpLink`]: a `tcp/` link over a plain stream, a `tls/` one over a secure
-/// channel, the one driver whatever the socket.
-pub type StreamOf<N> = StreamDriver<<N as CountKind>::Flag>;
+/// A link the stack opens, of [`IpLink`]: a `udp/` link (a dial's, an acceptor's, or, in a build
+/// that listens on `udp/`, a port's peer's over its share of the port), a `tcp/` link over a plain
+/// stream or a `tls/` one over a secure channel, one body whatever the protocol and the socket.
+pub type BodyOf<N> = LinkBody<<N as CountKind>::Flag>;
 
 /// A link of an IP stack over its datagram sockets and its streams, counted as `N` counts a
-/// session's handles: the variant is the protocol its dial or its port named, or the one kind of link `X` the set it is read
-/// through adds beside the stack's ([`Self::Added`]). One value in one cell, so a stack's links
+/// session's handles: a link the stack opened, whatever the protocol its dial or its port named
+/// ([`Self::Unicast`]), or the one kind of link `X` the set it is read through adds beside the
+/// stack's ([`Self::Added`]). One value in one cell, so a stack's links
 /// are one type and one table of each trait where they are read behind one.
 ///
 /// Laid out by its primitive representation (`repr(u8)`): each variant is a C struct of the tag
 /// and the variant's field, so the field of a variant of type `V` lies `align_of::<V>()` bytes
 /// past the start, which is what lets a link be written where its cell holds it rather than built
 /// in a frame and moved there.
-// The variants differ in size as their drivers do; clippy weighs that as a large difference. Boxing the larger variant
-// would put each link on the heap a second time, beside the cell the session lent it.
+// The variants differ in size as their links do; clippy weighs that as a large difference. Boxing
+// the larger variant would put each link on the heap a second time, beside the cell the session
+// lent it.
 #[allow(clippy::large_enum_variant)]
 #[repr(u8)]
 pub enum IpLink<N, X = NoLink>
 where
     N: CountKind,
 {
-    /// A `udp/` link a dial or a port's acceptor opened, or, in a build that listens on `udp/`,
-    /// the link of a peer a port told apart from the others.
-    Udp(UdpOf<N>) = UDP,
-    /// A `tcp/` link.
-    Tcp(StreamOf<N>) = TCP,
-    /// A `tls/` link: the stream link over a secure channel.
-    Tls(StreamOf<N>) = TLS,
+    /// A link the stack opened: a `udp/` link a dial or a port's acceptor opened, or the link of a
+    /// peer a port told apart from the others; a `tcp/` link, or a `tls/` one over a secure
+    /// channel.
+    Unicast(BodyOf<N>) = UNICAST,
     /// A link the stack does not open, of the kind the set it is read through adds
     /// ([`LinkSet::Added`]): made and placed by the set's composer ([`HoldsLink::hold`]), never
     /// one where the set adds [`NoLink`].
@@ -104,9 +92,7 @@ enum Stores<'a, B, T: TxStore, X> {
 macro_rules! on_variant {
     ($self:ident, $link:ident => $body:expr) => {
         match $self {
-            IpLink::Udp($link) => $body,
-            IpLink::Tcp($link) => $body,
-            IpLink::Tls($link) => $body,
+            IpLink::Unicast($link) => $body,
             IpLink::Added($link) => $body,
         }
     };
@@ -117,39 +103,17 @@ where
     N: CountKind,
     X: SessionDatagramLink + BoxedLinkDriver + 'static,
 {
-    /// The `udp/` link `make` writes in a cell of `cells` (the heap's when none is lent), as the
-    /// set `F` hands it to the session: refused [`LinkOpenError::Unsupported`] when `fits` says the
-    /// rows of the build do not name both its ends, [`LinkOpenError::Exhausted`] past the cells.
+    /// The link `make` writes in a cell of `cells` (the heap's when none is lent), as the set `F`
+    /// hands it to the session: refused [`LinkOpenError::Unsupported`] when `fits` says the rows
+    /// of the build do not name both its ends, [`LinkOpenError::Exhausted`] past the cells.
     #[inline]
-    pub(crate) fn open_udp<F: LinkSet<N>>(
+    pub(crate) fn open_link<F: LinkSet<N>>(
         cells: &N::Cells,
         fits: bool,
-        make: impl FnOnce(&mut MaybeUninit<UdpOf<N>>) -> &mut UdpOf<N>,
+        make: impl FnOnce(&mut MaybeUninit<BodyOf<N>>) -> &mut BodyOf<N>,
     ) -> Result<OpenedLink<F::Pump<Self>, N>, LinkOpenError> {
-        // SAFETY: `UDP` is the discriminant of the variant whose field is a `UdpOf`.
-        unsafe { Self::open_as::<_, F>(cells, fits, UDP, make) }
-    }
-
-    /// [`Self::open_udp`] for a `tcp/` link.
-    #[inline]
-    pub(crate) fn open_tcp<F: LinkSet<N>>(
-        cells: &N::Cells,
-        fits: bool,
-        make: impl FnOnce(&mut MaybeUninit<StreamOf<N>>) -> &mut StreamOf<N>,
-    ) -> Result<OpenedLink<F::Pump<Self>, N>, LinkOpenError> {
-        // SAFETY: `TCP` is the discriminant of the variant whose field is a `StreamOf`.
-        unsafe { Self::open_as::<_, F>(cells, fits, TCP, make) }
-    }
-
-    /// [`Self::open_udp`] for a `tls/` link.
-    #[inline]
-    pub(crate) fn open_tls<F: LinkSet<N>>(
-        cells: &N::Cells,
-        fits: bool,
-        make: impl FnOnce(&mut MaybeUninit<StreamOf<N>>) -> &mut StreamOf<N>,
-    ) -> Result<OpenedLink<F::Pump<Self>, N>, LinkOpenError> {
-        // SAFETY: `TLS` is the discriminant of the variant whose field is a `StreamOf`.
-        unsafe { Self::open_as::<_, F>(cells, fits, TLS, make) }
+        // SAFETY: `UNICAST` is the discriminant of the variant whose field is a `BodyOf`.
+        unsafe { Self::open_as::<_, F>(cells, fits, UNICAST, make) }
     }
 
     /// The link `make` writes as the variant `tag` in a claimed cell, and the two handles the
@@ -205,32 +169,6 @@ where
     }
 }
 
-/// The variant `tag` of the `repr(u8)` enum `E` written in `place`: its field, a `V`, by
-/// `make`, where the field lies, then its tag.
-///
-/// # Safety
-/// `E` is a `repr(u8)` enum whose variant `tag` has one field, of type `V`, and `make` leaves a
-/// whole `V` at the place it is handed.
-unsafe fn write_tagged<E, V>(
-    place: &mut MaybeUninit<E>,
-    tag: u8,
-    make: impl FnOnce(&mut MaybeUninit<V>) -> &mut V,
-) -> &mut E {
-    let base = place.as_mut_ptr().cast::<u8>();
-    // SAFETY: a variant of a `repr(u8)` enum is a C struct of its tag and its field, so a field of
-    // `V` lies `align_of::<V>()` bytes in, inside the place and aligned for `V`; `make` leaves a
-    // whole `V` there and `tag` names that variant (the caller's contract), so the place holds a
-    // whole value once the tag is written.
-    unsafe {
-        let field = &mut *base
-            .add(core::mem::align_of::<V>())
-            .cast::<MaybeUninit<V>>();
-        let _made: &mut V = make(field);
-        base.write(tag);
-        place.assume_init_mut()
-    }
-}
-
 /// Where the field of a variant of the `repr(u8)` enum `whole` points at lies, a `V`
 /// (`write_tagged`).
 ///
@@ -259,9 +197,7 @@ where
     #[inline]
     fn stores(&self) -> Stores<'_, RxOf<N>, TxOf<N>, X> {
         match self {
-            IpLink::Udp(link) => Stores::Own(link.stores()),
-            IpLink::Tcp(link) => Stores::Own(link.stores()),
-            IpLink::Tls(link) => Stores::Own(link.stores()),
+            IpLink::Unicast(link) => Stores::Own(link.stores()),
             IpLink::Added(link) => Stores::Added(link),
         }
     }
@@ -350,7 +286,7 @@ where
 }
 
 /// The sends of the link, answered by the variant it is: the methods any variant states for
-/// itself, as [`crate::ip_stack::IpDriver`] answers them, the rest the trait's own.
+/// itself, as [`LinkBody`] answers them, the rest the trait's own.
 // Each entry is out of line: a session sends through the link from many places (every lease it
 // lets go of gives its slot back here) and reads its ends, its bounds and its close where it sets
 // it up or ends it, none of them on the walk of its input, and each carries a call instead of the
@@ -362,21 +298,17 @@ where
 {
     // The copying send over the link's own type (`crate::link_storage::send_copied`), not the
     // variant's: the slot entries are reached as this type's, and no table of a variant is built
-    // for the send. Each variant checks the answer as its own send would.
+    // for the send. The stack's link checks the answer as its flow's own send would.
     // A link the set adds sends as it sends itself: a serial line's frames its bytes, which no
     // slot of the walk would.
     #[inline(never)]
     fn send_blocking(&self, bytes: &[u8], reliability: Reliability) -> LinkSendOutcome {
-        if let IpLink::Added(link) = self {
-            return link.send_blocking(bytes, reliability);
-        }
+        let link = match self {
+            IpLink::Unicast(link) => link,
+            IpLink::Added(link) => return link.send_blocking(bytes, reliability),
+        };
         let sent = crate::link_storage::send_copied(self, bytes, reliability, Priority::DEFAULT);
-        match self {
-            IpLink::Udp(link) => link.check_copied(sent),
-            IpLink::Tcp(link) => link.copied(sent),
-            IpLink::Tls(link) => link.copied(sent),
-            IpLink::Added(_) => sent,
-        }
+        link.checked_copy(sent)
     }
 
     // Forwarded, or every session over this link would find room on a stream that has none.
