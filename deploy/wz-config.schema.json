@@ -1791,7 +1791,7 @@
           "additionalProperties": false
         },
         "entity-links": {
-          "description": "The set of links an entity declared with none takes: the first row whose key expression includes the entity's key gives its slots (the switch-doors capability of the pico ABI).",
+          "description": "The set of links an entity declared with none takes: the first row whose key expression includes the entity's key gives its slots (the entity-link-table capability of the pico ABI).",
           "type": "array",
           "items": {
             "type": "object",

@@ -312,6 +312,15 @@ link-admission = ["listen", "wz-runtime-coop/link-admission"]
 # refuses every set by name and its rows and faces keep no byte of one, as the zenoh-pico preset
 # builds it.
 link-sets = ["wz-session-core/link-sets", "wz-session-core/publish-statements"]
+# `filter-links`: a write filter answered link by link (`SessionEngine::write_filter_links`): on
+# which faces and groups that are up a peer declared what the filter counts, and to which a write of
+# its entity goes now, each by the slot `link-sets` numbers it with. Without it the engine answers
+# none, as the port provides, and the build keeps no byte of the answer.
+filter-links = ["link-sets"]
+# `set-reads`: the set of links an entity, or a write filter's entity, was declared on, read off
+# its row (`SessionEngine::entity_link_set`, `SessionEngine::write_filter_link_set`). Without it
+# the engine reads none back, as the port provides.
+set-reads = ["link-sets"]
 # `admission-retry`: a publish that states a bounded retry for links with no room (policy
 # `publisher-admission-retry`), as the tokio engine carries one out: the faces are offered the
 # frame without waiting, and when none took it the publisher waits with nothing of the session

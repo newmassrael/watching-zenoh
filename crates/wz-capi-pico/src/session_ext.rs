@@ -66,6 +66,7 @@ pub(crate) struct PicoSessionExt {
     /// facts states of them. Kept in the builds whose doors read it, and no other.
     #[cfg(any(
         feature = "get-to-peer",
+        feature = "publish-retry",
         feature = "publication-options",
         all(
             feature = "query",
@@ -98,7 +99,7 @@ pub(crate) struct PicoSessionExt {
     pub(crate) limits: SessionLimits,
     /// The rows of the config the session was opened from that give an entity declared with no
     /// set of links its set (`crate::link_table`).
-    #[cfg(feature = "switch-doors")]
+    #[cfg(feature = "entity-link-table")]
     pub(crate) entity_links: crate::link_table::LinkTable,
 }
 
@@ -147,6 +148,7 @@ impl PicoSessionExt {
             feature = "advanced",
             feature = "clock-source",
             feature = "get-to-peer",
+            feature = "publish-retry",
             feature = "publication-options",
             all(
                 feature = "query",
@@ -207,6 +209,7 @@ impl PicoSessionExt {
             admin_space: crate::admin_space::AdminSpaceSlot::new(None),
             #[cfg(any(
                 feature = "get-to-peer",
+                feature = "publish-retry",
                 feature = "publication-options",
                 all(
                     feature = "query",
@@ -234,14 +237,14 @@ impl PicoSessionExt {
                 )
             ))]
             limits,
-            #[cfg(feature = "switch-doors")]
+            #[cfg(feature = "entity-link-table")]
             entity_links: crate::link_table::LinkTable::EMPTY,
         })
     }
 
     /// The same session, whose entities declared with no set of links take the set of the first
     /// row of `table` that includes their key.
-    #[cfg(feature = "switch-doors")]
+    #[cfg(feature = "entity-link-table")]
     pub(crate) fn with_entity_links(mut self, table: crate::link_table::LinkTable) -> Self {
         self.entity_links = table;
         self

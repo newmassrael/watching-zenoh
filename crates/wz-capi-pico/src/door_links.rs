@@ -5,7 +5,8 @@
 //! door of `switch-doors` stated and the session's policy admitted, or the code its refusal
 //! answers, which the shared body answers once it has consumed what the call moved in. Every
 //! upstream door hands [`DoorLinks::NONE`]. A build without `switch-doors` keeps no byte of it,
-//! and every body reads no set. A publish's retry is handed the same way ([`DoorRetry`]).
+//! and every body reads no set. A publish's retry is handed the same way ([`DoorRetry`]), by a
+//! door of `publish-retry`; a build without it keeps no byte of the retry.
 
 use wz_session_core::admission_retry::AdmissionRetry;
 use wz_session_core::link_restriction::LinkRestriction;
@@ -47,36 +48,36 @@ impl DoorLinks {
     }
 }
 
-/// The retry a `*_with_retry` door of `switch-doors` stated and the session's policy admitted
+/// The retry a `*_with_retry` door of `publish-retry` stated and the session's policy admitted
 /// (`crate::publish_retry`), or the code of its refusal, handed to the body the door shares with
 /// its upstream twin as [`DoorLinks`] is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct DoorRetry {
-    #[cfg(feature = "switch-doors")]
+    #[cfg(feature = "publish-retry")]
     stated: Result<Option<AdmissionRetry>, ZResult>,
 }
 
 impl DoorRetry {
     /// No retry: what every upstream door hands.
     pub(crate) const NONE: Self = Self {
-        #[cfg(feature = "switch-doors")]
+        #[cfg(feature = "publish-retry")]
         stated: Ok(None),
     };
 
     /// What a `*_with_retry` door admitted, or the code it was refused with.
-    #[cfg(feature = "switch-doors")]
+    #[cfg(feature = "publish-retry")]
     pub(crate) const fn of(stated: Result<Option<AdmissionRetry>, ZResult>) -> Self {
         Self { stated }
     }
 
     /// The retry the publish is made with, or the code the door answers, before anything is
-    /// sent: none in a build without `switch-doors`, whose doors state none.
+    /// sent: none in a build without `publish-retry`, whose doors state none.
     pub(crate) const fn admitted(self) -> Result<Option<AdmissionRetry>, ZResult> {
-        #[cfg(feature = "switch-doors")]
+        #[cfg(feature = "publish-retry")]
         {
             self.stated
         }
-        #[cfg(not(feature = "switch-doors"))]
+        #[cfg(not(feature = "publish-retry"))]
         {
             let _ = self;
             Ok(None)
@@ -96,7 +97,7 @@ mod tests {
 
     /// A door's admitted retry and its refusal are handed on as they were made. Turned red by an
     /// `of` that drops either.
-    #[cfg(feature = "switch-doors")]
+    #[cfg(feature = "publish-retry")]
     #[test]
     fn a_doors_retry_and_its_refusal_are_handed_on() {
         let retry = AdmissionRetry::new(2, 5).expect("a retry with both numbers set");

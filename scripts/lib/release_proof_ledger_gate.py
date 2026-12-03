@@ -53,6 +53,7 @@ import tempfile
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import drop_in_header_gate as dig  # noqa: E402  the one reader of zenoh-pico's header
 import upstream_switch_map as usm  # noqa: E402  the one reader of zenoh-pico's switches
+import wz_config  # noqa: E402  the declaration, whose rows say which switches Windows' port has not
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 LEDGER = ROOT / "docs" / "release-proof-pico-windows.md"
@@ -341,8 +342,19 @@ def check(text: str, pops: dict, root: pathlib.Path) -> list[str]:
             findings.append(f"{where}: pico default '{row['pico default']}' is not on or off")
         elif default is not None and (row["pico default"] == "on") != (default == "1"):
             findings.append(f"{where}: pico default {row['pico default']}, but zenoh-pico's CMake sets {default}")
+        # The column states the declaration's `upstream_absent_on` of the switch's row: the
+        # Windows platforms named there, all of them or none, as the column is one for both widths.
+        absent = pops["windows_absent"].get(switch)
         if row["pico on Windows"] not in ("yes", "no"):
             findings.append(f"{where}: pico on Windows '{row['pico on Windows']}' is not yes or no")
+        elif absent is not None and absent != pops["windows"]:
+            findings.append(f"{where}: the declaration's row names {sorted(absent)} of the Windows "
+                            f"platforms {sorted(pops['windows'])} in upstream_absent_on, and the "
+                            f"column is one for all of them")
+        elif (row["pico on Windows"] == "no") != (absent is not None):
+            findings.append(f"{where}: pico on Windows '{row['pico on Windows']}', and the declaration's "
+                            f"row {'names' if absent else 'does not name'} the Windows platforms in "
+                            f"upstream_absent_on (deploy/wz-config.toml), which the column states")
         elif row["pico on Windows"] == "no" and row["status"] != "n/a":
             findings.append(f"{where}: zenoh-pico has no such feature on Windows, so it reads n/a, not {row['status']}")
         cited = lane_list(row["lanes"], where, findings)
@@ -430,6 +442,13 @@ def populations(root: pathlib.Path, pico: pathlib.Path, ext: pathlib.Path) -> tu
         findings.append(str(exc))
         switches = set()
     defaults = usm.cmake_defaults(usm.pico_cmake_text(pico))
+    try:
+        decl = wz_config.load_decl(root / "deploy" / "wz-config.toml")
+    except ValueError as exc:
+        findings.append(f"the declaration does not validate, so which switches Windows' port has "
+                        f"not is unread: {exc}")
+        decl = {"platforms": [], "switches": []}
+    windows = {p["id"] for p in decl["platforms"] if p["os"] == "windows"}
     examples = {p.relative_to(root).as_posix() for d in EXAMPLE_DIRS for p in (pico / d).glob("*.c")}
     tests = {p.relative_to(root).as_posix() for p in (pico / "tests").iterdir()
              if p.is_file() and p.suffix in TEST_SUFFIXES}
@@ -438,6 +457,10 @@ def populations(root: pathlib.Path, pico: pathlib.Path, ext: pathlib.Path) -> tu
         "api": api,
         "switches": {s for s in switches if s.startswith("Z_FEATURE_")},
         "switch_defaults": {k: v for k, v in defaults.items() if k.startswith("Z_FEATURE_")},
+        "windows": windows,
+        "windows_absent": {row["switch"]: set(row["upstream_absent_on"]) & windows
+                           for row in decl["switches"] if row.get("original") == "zenoh-pico"
+                           and set(row.get("upstream_absent_on", [])) & windows},
         "examples": examples,
         "tests": tests,
         "ext": ext_doors(ext.read_text(encoding="utf-8")),
@@ -538,6 +561,8 @@ def fixture_pops() -> dict:
         "api": {"z_put", "z_put_options_default", "z_open", "z_open_options_default"},
         "switches": {"Z_FEATURE_X", "Z_FEATURE_Y"},
         "switch_defaults": {"Z_FEATURE_X": "1", "Z_FEATURE_Y": "0"},
+        "windows": {"win-a", "win-b"},
+        "windows_absent": {"Z_FEATURE_Y": {"win-a", "win-b"}},
         "examples": {"ex/z_put.c"},
         "tests": {"ts/z_api_t.c", "ts/z_priv.c"},
         "ext": {"zext_a1", "zext_a2", "zext_b"},
@@ -624,6 +649,13 @@ def cmd_selftest() -> int:
                has(run(set_cell("switches", 0, "pico default", "off")), "but zenoh-pico's CMake sets 1"))
         expect("a switch zenoh-pico refuses on Windows reads n/a",
                has(run(set_cell("switches", 1, "status", "none")), "reads n/a, not none"))
+        expect("the column states the declaration's absence on Windows, both ways",
+               has(run(set_cell("switches", 1, "pico on Windows", "yes")), "row names the Windows")
+               and has(run(pops_change=lambda p: p["windows_absent"].pop("Z_FEATURE_Y")),
+                       "row does not name the Windows"))
+        expect("an absence on one Windows width alone is a finding, the column being one for both",
+               has(run(pops_change=lambda p: p["windows_absent"].update(Z_FEATURE_Y={"win-a"})),
+                   "column is one for all of them"))
         expect("an example whose cited lane does not run it",
                has(run(set_cell("examples", 0, "lanes", "L01, L02")), "cites L01, which does not run it"))
         expect("an example of zenoh-pico with no row",

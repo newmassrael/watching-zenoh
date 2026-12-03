@@ -21,15 +21,19 @@ header's SIZED STRUCTS rule (`docs/design/zext-abi-extensibility.md` section 1,
 
 | Item | Door | Capability |
 |---|---|---|
-| 1. A key expression declared on some links | `zext_declare_keyexpr_on_links` | `switch-doors` |
-| 2a. An entity's set read back | `zext_{publisher,subscriber,queryable,querier,liveliness_token,keyexpr}_link_set` | `switch-doors` |
-| 2b. A set given by a table of the config | `zext_config_entity_links` | `switch-doors` |
-| 3. Whether a key is routed, per link | `zext_publisher_get_matching_links`, `zext_querier_get_matching_links` | `switch-doors` |
+| 1. A key expression declared on some links | `zext_declare_keyexpr_on_links`, `zext_keyexpr_link_set` | `keyexpr-on-links` |
+| 2a. An entity's set read back | `zext_{publisher,subscriber,queryable,querier,liveliness_token}_link_set` | `link-set-reads` |
+| 2b. A set given by a table of the config | `zext_config_entity_links` | `entity-link-table` |
+| 3. Whether a key is routed, per link | `zext_publisher_get_matching_links`, `zext_querier_get_matching_links` | `matching-links` |
 | 4. Local declarations against a closed key set | every engine's declaration asks the session's key gate; `zext_config_key_set` | policy `key-set`, `key-set-closed` |
 | 5. A token's state | `zext_liveliness_token_state` | `token-state` |
 
-Items 1 to 3 are the same capability as the doors they extend: they are the questions and the
-statements of one policy, `entity-link-restriction`, and a program that has one has the others.
+Items 1 to 3 are the questions and the statements of one policy, `entity-link-restriction`, and
+were first laid under `switch-doors`, the capability of the doors they extend. Each is now a
+capability of its own (2026-12-03), so each has a size budget of its own on the release DLL and
+`switch-doors` keeps the doors that state a set alone; items 1, 2a and 2b imply `switch-doors`,
+whose sets they declare, read or give, and item 3 names the links by the same slots without
+stating a set, so it selects the cooperative engine's `link-sets` itself.
 Item 5 is a capability of its own, `token-state`: one capability per door family, as wz's other
 zext doors are, so a program that reads where a token stands states no set to have the door. Its
 answer names the links that hold the token by slot, so on the cooperative engine it selects the
@@ -189,7 +193,8 @@ z_result_t zext_config_entity_links(z_loaned_config_t *config,
   `links` the slots as whole numbers, each row judged as this door judges it, and a slot past 63
   or named twice refused. The config owns the rows it reads; rows the door lends replace them, as
   a door's statement replaces the document's, and `z_open` refuses the document's rows under the
-  policy off as it refuses lent ones. A build without `switch-doors` refuses the member by name.
+  policy off as it refuses lent ones. A build without `entity-link-table` refuses the member by
+  name.
   This door is the form every build has.
 
 **Both engines.** The table is read by the C ABI, before the declaration reaches an engine: the

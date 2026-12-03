@@ -3,7 +3,9 @@
 
 //! What a program reads of the links of its session (policy `entity-link-restriction`), wz's own
 //! and declared in `zext.h` beside the doors that state a set (`crate::link_sets`): a publisher's
-//! or a querier's write filter answered link by link, and the set an entity was declared on.
+//! or a querier's write filter answered link by link (`matching-links`), the set an entity was
+//! declared on (`link-set-reads`) and the set a key was declared on (`keyexpr-on-links`), each a
+//! capability of its own.
 //! Where a liveliness token stands is a door family of its own (`crate::token_state`).
 //!
 //! Every answer names a link by the slot a set names it by, so a program compares what it reads
@@ -11,22 +13,31 @@
 //! written here is sized by the program (`crate::sized`): judged before anything else, and
 //! written no further than its `struct_size`.
 
+#[cfg(any(feature = "link-set-reads", feature = "keyexpr-on-links"))]
 use wz_session_core::link_restriction::LinkRestriction;
 
+#[cfg(feature = "keyexpr-on-links")]
 use crate::abi::z_loaned_keyexpr_t;
+#[cfg(feature = "link-set-reads")]
 use crate::entity_handle::{entity_of, EntityHandle};
+#[cfg(feature = "keyexpr-on-links")]
 use crate::keyexpr::DeclaredKeyexpr;
-use crate::link_sets::zext_link_set_t;
-use crate::result::{
-    ZResult, ZEXT_ERR_UNSUPPORTED, Z_ERR_INVALID, Z_ERR_NULL, Z_ERR_SESSION_CLOSED, Z_OK,
-};
+use crate::link_slots::zext_link_set_t;
+#[cfg(feature = "keyexpr-on-links")]
+use crate::result::Z_ERR_INVALID;
+use crate::result::{ZResult, Z_ERR_NULL, Z_OK};
+#[cfg(any(feature = "matching-links", feature = "link-set-reads"))]
+use crate::result::{ZEXT_ERR_UNSUPPORTED, Z_ERR_SESSION_CLOSED};
+#[cfg(any(feature = "matching-links", feature = "link-set-reads"))]
 use crate::session::EngineHold;
 use crate::sized::{Out, SizedOut};
+#[cfg(any(feature = "matching-links", feature = "link-set-reads"))]
 use crate::write_filter::FilterOn;
 
 /// What `engine` answers (`answer`) of an entity of its session, as a read door answers it:
 /// `Z_ERR_SESSION_CLOSED` once the session is closed, whatever the engine still keeps, and
 /// `ZEXT_ERR_UNSUPPORTED` for no answer from an open one, which keeps none in this build.
+#[cfg(any(feature = "matching-links", feature = "link-set-reads"))]
 fn read_of<T>(engine: &EngineHold, answer: impl FnOnce() -> Option<T>) -> Result<T, ZResult> {
     if wz_capi_port::SessionEngine::is_closed(EngineHold::as_ref(engine)) {
         return Err(Z_ERR_SESSION_CLOSED);
@@ -40,6 +51,7 @@ fn read_of<T>(engine: &EngineHold, answer: impl FnOnce() -> Option<T>) -> Result
 /// where it asks for one), and to which links a write of it (a get, for a querier) goes now, its
 /// set and the session's `write-filter-scope` applied. Sized by the program (`struct_size`
 /// first); the whole struct is its base.
+#[cfg(feature = "matching-links")]
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct zext_matching_links_t {
@@ -56,6 +68,7 @@ pub struct zext_matching_links_t {
 }
 
 // SAFETY: `#[repr(C)]`, `struct_size` first.
+#[cfg(feature = "matching-links")]
 unsafe impl SizedOut for zext_matching_links_t {
     const BASE: usize = core::mem::size_of::<Self>();
 }
@@ -65,6 +78,7 @@ unsafe impl SizedOut for zext_matching_links_t {
 ///
 /// # Safety
 /// `out` must be null or a struct of `struct_size` writable bytes.
+#[cfg(feature = "matching-links")]
 unsafe fn matching_links(filter: Option<FilterOn<'_>>, out: *mut zext_matching_links_t) -> ZResult {
     // SAFETY: the caller's.
     let out = match unsafe { Out::of(out) } {
@@ -107,6 +121,7 @@ unsafe fn matching_links(filter: Option<FilterOn<'_>>, out: *mut zext_matching_l
 /// # Safety
 /// `publisher` must be null or a live loaned publisher; `out` null or a struct of `struct_size`
 /// writable bytes.
+#[cfg(feature = "matching-links")]
 #[no_mangle]
 pub unsafe extern "C" fn zext_publisher_get_matching_links(
     publisher: *const crate::pubsub::z_loaned_publisher_t,
@@ -125,6 +140,7 @@ pub unsafe extern "C" fn zext_publisher_get_matching_links(
 /// # Safety
 /// `querier` must be null or a live loaned querier; `out` null or a struct of `struct_size`
 /// writable bytes.
+#[cfg(feature = "matching-links")]
 #[no_mangle]
 pub unsafe extern "C" fn zext_querier_get_matching_links(
     querier: *const crate::querier::z_loaned_querier_t,
@@ -139,6 +155,7 @@ pub unsafe extern "C" fn zext_querier_get_matching_links(
 /// The set of links an entity was declared on, as the `zext_*_link_set` doors write it: whether
 /// it states a set, and the set. Sized by the program (`struct_size` first); the whole struct is
 /// its base.
+#[cfg(any(feature = "link-set-reads", feature = "keyexpr-on-links"))]
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct zext_entity_links_t {
@@ -151,6 +168,7 @@ pub struct zext_entity_links_t {
 }
 
 // SAFETY: `#[repr(C)]`, `struct_size` first.
+#[cfg(any(feature = "link-set-reads", feature = "keyexpr-on-links"))]
 unsafe impl SizedOut for zext_entity_links_t {
     const BASE: usize = core::mem::size_of::<Self>();
 }
@@ -158,12 +176,14 @@ unsafe impl SizedOut for zext_entity_links_t {
 /// What an entity's set is read off: the session's record of its row (a subscriber, a liveliness
 /// subscriber, a queryable, a token), or the record of its write filter, which keeps the set every
 /// write (every get, for a querier) of a publisher or a querier is limited to.
+#[cfg(feature = "link-set-reads")]
 #[derive(Clone, Copy)]
 enum SetHolder<'a> {
     Row(&'a EntityHandle),
     Filter(FilterOn<'a>),
 }
 
+#[cfg(feature = "link-set-reads")]
 impl SetHolder<'_> {
     fn engine(&self) -> &EngineHold {
         match self {
@@ -188,6 +208,7 @@ impl SetHolder<'_> {
 ///
 /// # Safety
 /// `out` must be null or a struct of `struct_size` writable bytes.
+#[cfg(feature = "link-set-reads")]
 unsafe fn entity_links(holder: Option<SetHolder<'_>>, out: *mut zext_entity_links_t) -> ZResult {
     // SAFETY: the caller's.
     let out = match unsafe { Out::of(out) } {
@@ -204,6 +225,7 @@ unsafe fn entity_links(holder: Option<SetHolder<'_>>, out: *mut zext_entity_link
 }
 
 /// Write `links` into `out` as the set doors write a set: `Z_OK`.
+#[cfg(any(feature = "link-set-reads", feature = "keyexpr-on-links"))]
 fn put_links(out: &Out<zext_entity_links_t>, links: LinkRestriction) -> ZResult {
     let slots = match links {
         LinkRestriction::Only(slots) => slots,
@@ -230,6 +252,7 @@ fn put_links(out: &Out<zext_entity_links_t>, links: LinkRestriction) -> ZResult 
 /// # Safety
 /// `keyexpr` must be null or a live loaned key; `out` null or a struct of `struct_size` writable
 /// bytes.
+#[cfg(feature = "keyexpr-on-links")]
 #[no_mangle]
 pub unsafe extern "C" fn zext_keyexpr_link_set(
     keyexpr: *const z_loaned_keyexpr_t,
@@ -257,6 +280,7 @@ pub unsafe extern "C" fn zext_keyexpr_link_set(
 ///
 /// # Safety
 /// `block` is null or a live block of such an entity.
+#[cfg(feature = "link-set-reads")]
 unsafe fn row_holder<'a>(block: *const core::ffi::c_void) -> Option<SetHolder<'a>> {
     // SAFETY: the caller's.
     unsafe { entity_of(block) }.map(SetHolder::Row)
@@ -274,6 +298,7 @@ unsafe fn row_holder<'a>(block: *const core::ffi::c_void) -> Option<SetHolder<'a
 /// # Safety
 /// `publisher` must be null or a live loaned publisher; `out` null or a struct of `struct_size`
 /// writable bytes.
+#[cfg(feature = "link-set-reads")]
 #[no_mangle]
 pub unsafe extern "C" fn zext_publisher_link_set(
     publisher: *const crate::pubsub::z_loaned_publisher_t,
@@ -297,6 +322,7 @@ pub unsafe extern "C" fn zext_publisher_link_set(
 /// # Safety
 /// `subscriber` must be null or a live loaned subscriber; `out` null or a struct of
 /// `struct_size` writable bytes.
+#[cfg(feature = "link-set-reads")]
 #[no_mangle]
 pub unsafe extern "C" fn zext_subscriber_link_set(
     subscriber: *const crate::pubsub::z_loaned_subscriber_t,
@@ -314,6 +340,7 @@ pub unsafe extern "C" fn zext_subscriber_link_set(
 /// # Safety
 /// `queryable` must be null or a live loaned queryable; `out` null or a struct of `struct_size`
 /// writable bytes.
+#[cfg(feature = "link-set-reads")]
 #[no_mangle]
 pub unsafe extern "C" fn zext_queryable_link_set(
     queryable: *const crate::query::z_loaned_queryable_t,
@@ -331,6 +358,7 @@ pub unsafe extern "C" fn zext_queryable_link_set(
 /// # Safety
 /// `querier` must be null or a live loaned querier; `out` null or a struct of `struct_size`
 /// writable bytes.
+#[cfg(feature = "link-set-reads")]
 #[no_mangle]
 pub unsafe extern "C" fn zext_querier_link_set(
     querier: *const crate::querier::z_loaned_querier_t,
@@ -353,6 +381,7 @@ pub unsafe extern "C" fn zext_querier_link_set(
 /// # Safety
 /// `token` must be null or a live loaned token; `out` null or a struct of `struct_size` writable
 /// bytes.
+#[cfg(feature = "link-set-reads")]
 #[no_mangle]
 pub unsafe extern "C" fn zext_liveliness_token_link_set(
     token: *const crate::liveliness::z_loaned_liveliness_token_t,
@@ -373,6 +402,7 @@ mod tests {
     /// A struct of no publisher or querier is refused `Z_ERR_NULL` and left as it was, and one
     /// short of the struct is refused `Z_EINVAL` before the entity is read, untouched. Turned red
     /// by a door that reads the entity first, or writes before it judges the struct.
+    #[cfg(feature = "matching-links")]
     #[test]
     fn a_short_struct_or_no_entity_is_refused_and_nothing_is_written() {
         let doors: [fn(*mut zext_matching_links_t) -> ZResult; 2] = [
@@ -405,19 +435,26 @@ mod tests {
     /// Every set door refuses a struct of no entity `Z_ERR_NULL` and one short of the struct
     /// `Z_EINVAL`, before the entity is read, and writes nothing either way. Turned red by a door
     /// that reads the entity first, or writes before it judges the struct.
+    #[cfg(any(feature = "link-set-reads", feature = "keyexpr-on-links"))]
     #[test]
     fn a_set_door_refuses_a_short_struct_or_no_entity_and_writes_nothing() {
         // SAFETY (each door): a null entity is the case under test; `at` is null or the test's
-        // struct.
-        let doors: [fn(*mut zext_entity_links_t) -> ZResult; 6] = [
+        // struct. The doors are those of the build: an entity's set's and a key's set's.
+        let doors: &[fn(*mut zext_entity_links_t) -> ZResult] = &[
+            #[cfg(feature = "link-set-reads")]
             |at| unsafe { zext_publisher_link_set(core::ptr::null(), at) },
+            #[cfg(feature = "link-set-reads")]
             |at| unsafe { zext_subscriber_link_set(core::ptr::null(), at) },
+            #[cfg(feature = "link-set-reads")]
             |at| unsafe { zext_queryable_link_set(core::ptr::null(), at) },
+            #[cfg(feature = "link-set-reads")]
             |at| unsafe { zext_querier_link_set(core::ptr::null(), at) },
+            #[cfg(feature = "link-set-reads")]
             |at| unsafe { zext_liveliness_token_link_set(core::ptr::null(), at) },
+            #[cfg(feature = "keyexpr-on-links")]
             |at| unsafe { zext_keyexpr_link_set(core::ptr::null(), at) },
         ];
-        for door in doors {
+        for &door in doors {
             a_short_struct_is_refused_untouched::<zext_entity_links_t, _>(door, Z_EINVAL);
             let mut out = zext_entity_links_t {
                 struct_size: core::mem::size_of::<zext_entity_links_t>(),
@@ -437,7 +474,10 @@ mod tests {
         not(feature = "engine-tokio"),
         feature = "peer",
         feature = "config-policy",
-        feature = "config-limits"
+        feature = "config-limits",
+        feature = "matching-links",
+        feature = "link-set-reads",
+        feature = "keyexpr-on-links"
     ))]
     mod sessions {
         use core::sync::atomic::AtomicUsize;

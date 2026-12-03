@@ -67,7 +67,8 @@ use crate::write_filter::PicoSession;
 /// `place` is the object of a live advanced publisher's place whose block is `block`.
 #[cfg(all(
     test,
-    feature = "switch-doors",
+    feature = "entity-link-table",
+    feature = "link-set-reads",
     not(feature = "engine-tokio"),
     feature = "peer",
     feature = "config-policy",

@@ -754,6 +754,14 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         # `zext_link_set_from_slots` and the eight `zext_*_on_links` doors, and the
         # `zext_link_set_t` they take, declared in `zext.h`; off by default, as upstream has no
         # such doors.
+        # `publish-retry` gates `pub mod publish_retry`, whose public items are wz's own doors
+        # `zext_put_with_retry`, `zext_delete_with_retry` and their publisher twins, and the
+        # `zext_admission_retry_t` they take; `matching-links`, `link-set-reads` and
+        # `keyexpr-on-links` each gate `pub mod link_reads`, whose public items are the doors that
+        # read a write filter link by link, an entity's set and a key's set, and the structs they
+        # write; `entity-link-table` gates `pub mod link_table`, whose public items are
+        # `zext_config_entity_links` and the row it takes. All declared in `zext.h`; off by default,
+        # as upstream has no such doors.
         # `placed-channels` gates `pub mod placed_channel`, whose public items are wz's own doors
         # `zext_channel_options_default`, `zext_channel_storage_held` and, for each of the sample,
         # query and reply kinds, `zext_channel_*_bytes`, `_place`, `_try_recv`, `_recv`, `_counts`,
@@ -792,15 +800,19 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 "e2e-sender-demux",
                 "e2e-supervision",
                 "encoding-parts",
+                "entity-link-table",
                 "event-ring",
                 "get-options",
                 "instance-key",
                 "key-set-closed",
+                "keyexpr-on-links",
                 "link-event-cause",
                 "link-facts",
                 "link-peer",
+                "link-set-reads",
                 "link-settings",
                 "locality-check",
+                "matching-links",
                 "message-catalog",
                 "message-payload",
                 "object-pool",
@@ -809,6 +821,7 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 "placed-channels",
                 "proto-text",
                 "publication-options",
+                "publish-retry",
                 "publisher-settings",
                 "remote-declaration-watch",
                 "replay-cache",

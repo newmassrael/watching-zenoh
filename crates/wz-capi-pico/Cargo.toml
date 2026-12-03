@@ -488,11 +488,9 @@ link-settings = [
 # implies `unstable-api` and the planes its doors declare on. A put states its set in its options
 # (`wz-session-core`'s `publish-statements`). The cooperative engine numbers its links and honours
 # a set only with its `link-sets`, which this selects where that engine is the build's; the tokio
-# engine honours one in every build. The doors `zext_put_with_retry`, `zext_delete_with_retry` and
-# their publisher twins state a bounded retry for links with no room (policy
-# `publisher-admission-retry`), which the
-# cooperative engine carries out with its `admission-retry` on the arm whose faces' legs are sent
-# apart and refuses by name on any other; the tokio engine carries one out in every build.
+# engine honours one in every build. The doors a program reads a set back by, a key declared on a
+# set, a write filter answered link by link, a config's table of sets and a publish's retry are
+# capabilities of their own, below.
 switch-doors = [
     "unstable-api",
     "query",
@@ -501,7 +499,6 @@ switch-doors = [
     "wz-session-core/publish-statements",
     "wz-capi-core?/switch-doors",
     "wz-capi-coop?/link-sets",
-    "wz-capi-coop?/admission-retry",
 ]
 # `key-set-closed`: `zext_config_key_set`, the closed key set a program states for the sessions a
 # config opens, and the session's `key-set` policy honoured as its open resolved it. wz's own,
@@ -515,6 +512,48 @@ key-set-closed = [
     "wz-capi-core?/key-set-closed",
     "wz-capi-coop?/key-set-closed",
 ]
+# `publish-retry`: `zext_put_with_retry`, `zext_delete_with_retry` and their publisher twins, a put or
+# a delete with a bounded retry for links with no room (policy `publisher-admission-retry`). wz's
+# own, which zenoh-pico has not, so off as the reference build is, and part of the unstable
+# surface. A publish states its retry in its options (`wz-session-core`'s `publish-statements`);
+# the cooperative engine carries one out with its `admission-retry` on the arm whose faces' legs
+# are sent apart and refuses it by name on any other; the tokio engine carries one out in every
+# build. It states no set of links, so it selects none of `switch-doors`.
+publish-retry = [
+    "unstable-api",
+    "wz-session-core/publish-statements",
+    "wz-capi-core?/publish-retry",
+    "wz-capi-coop?/admission-retry",
+]
+# `keyexpr-on-links`: `zext_declare_keyexpr_on_links` and `zext_keyexpr_link_set`, a key expression
+# declared to the nodes behind a set of links alone, and its set read back. wz's own and part of
+# the unstable surface; a set is `switch-doors`', which it implies. The declaration's body is the
+# one every key declaration takes, so the engine carries nothing of its own for it.
+keyexpr-on-links = ["switch-doors", "wz-capi-core?/keyexpr-on-links"]
+# `matching-links`: `zext_publisher_get_matching_links` and `zext_querier_get_matching_links`, a
+# publisher's or a querier's write filter answered link by link. wz's own and part of the unstable
+# surface: it implies `unstable-api` and the query plane its querier door reads. Its answer names
+# links by slot, which the cooperative engine numbers with its `link-sets`, and answers with its
+# `filter-links`, selected here where that engine is the build's; the tokio engine answers in every
+# build. It states no set, so it selects none of `switch-doors`.
+matching-links = [
+    "unstable-api",
+    "query",
+    "wz-capi-core?/matching-links",
+    "wz-capi-coop?/filter-links",
+]
+# `link-set-reads`: `zext_publisher_link_set`, `zext_subscriber_link_set`, `zext_queryable_link_set`,
+# `zext_querier_link_set` and `zext_liveliness_token_link_set`, the set of links each entity was
+# declared on, read back. wz's own and part of the unstable surface; a set is `switch-doors`',
+# which it implies. The cooperative engine reads a set off its rows with its `set-reads`,
+# selected here where that engine is the build's; the tokio engine reads one in every build.
+link-set-reads = ["switch-doors", "wz-capi-core?/link-set-reads", "wz-capi-coop?/set-reads"]
+# `entity-link-table`: `zext_config_entity_links` and a config document's `zext/entity-links`
+# (with `config-document`), a table of a config that gives an entity declared with no set the set
+# of the first row whose key includes its key. wz's own and part of the unstable surface; a set is
+# `switch-doors`', which it implies. The table is read by this ABI before a declaration reaches
+# an engine, so neither engine carries anything of its own for it.
+entity-link-table = ["switch-doors", "wz-capi-core?/entity-link-table"]
 # `token-state`: `zext_liveliness_token_state`, where a liveliness token stands with the peers of
 # the links it may use. wz's own, which zenoh-pico has not, so off as the reference build is, and
 # part of the unstable surface: it implies `unstable-api` and the liveliness plane. Its answer
@@ -1128,7 +1167,12 @@ transport-link-quic = ["engine-tokio", "dep:wz-tls-pem", "wz-capi-core/transport
 # twelve `Z_CONFIG_TLS_*` keys into real dial/accept material; without it the
 # `tls/` scheme still parses but bind and dial return a feature-gated
 # `Unsupported`, so the keys are inert rather than misleading.
-transport-link-tls = ["engine-tokio", "dep:wz-tls-pem", "wz-capi-core/transport-link-tls"]
+transport-link-tls = ["engine-tokio", "dep:wz-tls-pem", "wz-capi-core/transport-link-tls", "link-tls"]
+# The `tls/` link, dial and accept, as zenoh-pico's `Z_FEATURE_LINK_TLS` names it: the capability that
+# switch maps to (`deploy/wz-config.toml`). It carries no code: a secure channel provides the link
+# and turns it on, `tls-mbedtls` on the cooperative engine or `transport-link-tls` on the tokio one,
+# and a build that names it with neither is refused (`src/lib.rs`).
+link-tls = ["wz-capi-core?/link-tls"]
 # The `tls/` link on the COOPERATIVE engine (step T4 of L6, docs/capi-pico-on-coop-engine.md): the
 # same twelve `Z_CONFIG_TLS_*` keys as `transport-link-tls`, resolved once to PEM bytes, run over
 # the Mbed TLS channel the cooperative engine's stack is given (`wz-capi-coop`'s `tls::HostTls`),
@@ -1140,7 +1184,7 @@ transport-link-tls = ["engine-tokio", "dep:wz-tls-pem", "wz-capi-core/transport-
 # them) and resolved by `wz-tls-pem` without `std`, so the library links none. It is a capability
 # (`deploy/wz-config.toml`), which also declares the TLS memory doors in `zext.h`; the weak forward
 # to the core is the one every capability carries and turns nothing on.
-tls-mbedtls = ["os-host", "dep:wz-tls-pem", "wz-capi-coop/tls-mbedtls", "wz-capi-core?/tls-mbedtls"]
+tls-mbedtls = ["os-host", "dep:wz-tls-pem", "wz-capi-coop/tls-mbedtls", "wz-capi-core?/tls-mbedtls", "link-tls"]
 # The `ws/` link, dial and accept: zenoh-pico's `Z_FEATURE_LINK_WS` (default 0; upstream builds
 # it only for emscripten, while this ABI runs on a host runtime). With it a `ws/` endpoint under
 # `Z_CONFIG_CONNECT_KEY` or `Z_CONFIG_LISTEN_KEY` dials or binds. It selects no engine: the tokio
@@ -1185,6 +1229,11 @@ pinning-lock = [
     "segment-sender",
     "shared-key-ids",
     "switch-doors",
+    "publish-retry",
+    "keyexpr-on-links",
+    "matching-links",
+    "link-set-reads",
+    "entity-link-table",
     "e2e-supervision",
     "e2e-sender",
     "e2e-receiver",
@@ -1264,6 +1313,7 @@ pinning-lock = [
     "transport-link-unixpipe",
     "transport-link-quic",
     "transport-link-tls",
+    "link-tls",
     "tls-mbedtls",
     "transport-link-ws",
     "transport-link-serial",

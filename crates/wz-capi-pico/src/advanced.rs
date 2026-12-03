@@ -696,7 +696,7 @@ pub(crate) unsafe fn declare_advanced_publisher(
         };
         let block_options = advanced_publisher_options(options);
         // The set its session's config gives the publisher's key, which every part of it takes.
-        #[cfg(feature = "switch-doors")]
+        #[cfg(feature = "entity-link-table")]
         let block_options = BlockOptions {
             links: handle
                 .ext
@@ -1570,9 +1570,9 @@ unsafe fn declare_subscriber_state(
         )))
     };
     // The set its session's config gives the subscriber's key, which every entity of it takes.
-    #[cfg(feature = "switch-doors")]
+    #[cfg(feature = "entity-link-table")]
     let links = handle.ext.entity_links.entity_set(ke, LinkRestriction::Any);
-    #[cfg(not(feature = "switch-doors"))]
+    #[cfg(not(feature = "entity-link-table"))]
     let links = LinkRestriction::Any;
     // pico builds this subscriber from plain entities, each declaring and naming its key the way
     // its own entry point does, derived from the caller's key.
@@ -3377,7 +3377,8 @@ mod tests {
     /// (`ze_declare_advanced_publisher`) or a part declared on every link (`Block::begin`,
     /// `Block::declare_rest`).
     #[cfg(all(
-        feature = "switch-doors",
+        feature = "entity-link-table",
+        feature = "link-set-reads",
         not(feature = "engine-tokio"),
         feature = "peer",
         feature = "config-policy",

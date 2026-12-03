@@ -131,7 +131,7 @@ fn refused(why: OpenRefused) -> Refused {
             "the open refuses this config: its session's key-set is one this build or engine does \
              not install"
         }
-        #[cfg(feature = "switch-doors")]
+        #[cfg(feature = "entity-link-table")]
         OpenRefused::EntityLinks => {
             "the open refuses this config: it gives entities sets of links and its session's \
              entity-link-restriction is off"

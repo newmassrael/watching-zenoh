@@ -406,7 +406,7 @@ config WZ_POLICY_PUBLISHER_ADMISSION_RETRY
 	  payload too long to be offered without waiting is sent as a publish that states
 	  no retry sends it, and a publish from shared memory, which is never offered
 	  without waiting, is refused when it states a retry. The cooperative engine
-	  reads it in a build with its admission-retry, which the switch-doors
+	  reads it in a build with its admission-retry, which the publish-retry
 	  capability selects, that takes faces on its ports and sends each face's leg
 	  apart; there a chain of fragments longer than a link's queue is refused on that
 	  link, since only a send that waits for room can begin it. Every other

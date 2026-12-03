@@ -1437,7 +1437,7 @@ pub(crate) enum OpenRefused {
     /// A table of entity link sets (`zext_config_entity_links`, or `zext/entity-links` of the
     /// config's document) on a session whose `entity-link-restriction` is off, which would limit
     /// no entity.
-    #[cfg(feature = "switch-doors")]
+    #[cfg(feature = "entity-link-table")]
     EntityLinks,
     /// A closed key set this session would not ask ([`key_set_refused`]): a set stated
     /// (`zext_config_key_set`) on a session whose `key-set` is open, or a `closed` this build or
@@ -1472,7 +1472,7 @@ impl OpenRefused {
             Self::Group => crate::result::Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN,
             #[cfg(not(feature = "engine-tokio"))]
             Self::Endpoint(code) => code,
-            #[cfg(feature = "switch-doors")]
+            #[cfg(feature = "entity-link-table")]
             Self::EntityLinks => crate::result::Z_ERR_CONFIG_INVALID_VALUE,
         }
     }
@@ -1551,7 +1551,7 @@ pub(crate) fn read_open<'cfg>(
     let policy = resolve_open(cfg, stated).map_err(OpenRefused::Resolution)?;
     // A table that gives entities their sets, lent or stated by the document, asks for the
     // policy that lets an entity have one.
-    #[cfg(feature = "switch-doors")]
+    #[cfg(feature = "entity-link-table")]
     if crate::link_table::LinkTable::stated_by(cfg) && !policy.entity_link_restriction() {
         return Err(OpenRefused::EntityLinks);
     }
@@ -1747,7 +1747,7 @@ unsafe fn open_request(
     let time_base = cfg.time_base.clone();
     // Read off the config before the cooperative engine's request takes the config over.
     let dial_whatami = open.dial_whatami;
-    #[cfg(feature = "switch-doors")]
+    #[cfg(feature = "entity-link-table")]
     let entity_links = crate::link_table::LinkTable::of_config(cfg);
     #[cfg(all(feature = "key-set-closed", not(feature = "engine-tokio")))]
     let key_set = cfg.key_set;
@@ -1810,7 +1810,7 @@ unsafe fn open_request(
         key_ids,
         #[cfg(feature = "time-base")]
         time_base,
-        #[cfg(feature = "switch-doors")]
+        #[cfg(feature = "entity-link-table")]
         entity_links,
         #[cfg(all(feature = "key-set-closed", not(feature = "engine-tokio")))]
         key_set,
@@ -3024,7 +3024,7 @@ pub(crate) struct OpenRequest {
     time_base: Option<wz_node_time::time_base::TimeBaseHold>,
     /// The rows that give an entity declared with no set of links its set, which the session keeps
     /// with its handle.
-    #[cfg(feature = "switch-doors")]
+    #[cfg(feature = "entity-link-table")]
     entity_links: crate::link_table::LinkTable,
     /// The closed key set the config states, which the engine holds before its open installs
     /// the session's gate.
@@ -3070,7 +3070,7 @@ unsafe fn open_on_tokio(zs: *mut z_owned_session_t, request: OpenRequest) -> ZRe
         key_ids,
         #[cfg(feature = "time-base")]
         time_base,
-        #[cfg(feature = "switch-doors")]
+        #[cfg(feature = "entity-link-table")]
         entity_links,
     } = request;
     let (policy, limits) = (snapshots.policy(), snapshots.limits());
@@ -3275,7 +3275,7 @@ unsafe fn open_on_tokio(zs: *mut z_owned_session_t, request: OpenRequest) -> ZRe
                 drive.close();
                 return crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
             };
-            #[cfg(feature = "switch-doors")]
+            #[cfg(feature = "entity-link-table")]
             let ext = ext.with_entity_links(entity_links);
             // The session's own clock, which pico always gives, was refused: the bound
             // `UHLC_MAX_DELTA_MS` states is one it does not honour. The open fails as it does for
@@ -4951,7 +4951,7 @@ unsafe fn open_on_coop(
         drive.close();
         return crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
     };
-    #[cfg(feature = "switch-doors")]
+    #[cfg(feature = "entity-link-table")]
     let ext = ext.with_entity_links(request.entity_links);
     // A refused session clock fails the open as the tokio engine's does, the engine's session
     // closed first.

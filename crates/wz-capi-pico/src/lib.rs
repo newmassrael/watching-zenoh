@@ -216,6 +216,18 @@ compile_error!(
      line in src/coop_host.rs: drop the feature from this library, or give that file the \
      target's serial lines"
 );
+// `link-tls` is the tls/ link zenoh-pico's `Z_FEATURE_LINK_TLS` names, and carries no code of its
+// own: a secure channel provides it. A build that names it with none would have the switch on and
+// no link behind it, so it is refused by name.
+#[cfg(all(
+    feature = "link-tls",
+    not(any(feature = "tls-mbedtls", feature = "transport-link-tls"))
+))]
+compile_error!(
+    "wz-capi-pico: `link-tls` is the tls/ link a secure channel provides, and this build names \
+     none: add `tls-mbedtls` (the cooperative engine) or `transport-link-tls` (the tokio engine), \
+     or drop `link-tls`"
+);
 #[cfg(all(
     feature = "transport-link-tls",
     any(feature = "os-host", feature = "os-zephyr")
@@ -586,17 +598,26 @@ mod link_properties;
 // surface.
 #[cfg(feature = "link-settings")]
 pub mod link_settings;
+// What a program reads of its session's links: wz doors (`zext.h`) of the unstable surface, each
+// family a capability of its own (a write filter link by link, an entity's or a key's set).
+#[cfg(any(
+    feature = "matching-links",
+    feature = "link-set-reads",
+    feature = "keyexpr-on-links"
+))]
+pub mod link_reads;
 // An entity limited to a set of links: wz doors (`zext.h`) of the unstable surface, refused
 // while the session's `entity-link-restriction` policy is off.
-// What a program reads of its session's links: wz doors (`zext.h`) of the unstable surface.
-#[cfg(feature = "switch-doors")]
-pub mod link_reads;
 #[cfg(feature = "switch-doors")]
 pub mod link_sets;
-#[cfg(any(feature = "switch-doors", feature = "token-state"))]
+#[cfg(any(
+    feature = "switch-doors",
+    feature = "token-state",
+    feature = "matching-links"
+))]
 mod link_slots;
 // The table of a config that gives an entity declared with no set of links its set.
-#[cfg(feature = "switch-doors")]
+#[cfg(feature = "entity-link-table")]
 pub mod link_table;
 #[cfg(feature = "liveliness")]
 pub mod liveliness;
@@ -648,7 +669,7 @@ mod process_pool;
 pub mod proto_file;
 // A put or a delete with a bounded retry for links with no room: wz doors (`zext.h`) of the
 // unstable surface, refused while the session's `publisher-admission-retry` policy is off.
-#[cfg(feature = "switch-doors")]
+#[cfg(feature = "publish-retry")]
 pub mod publish_retry;
 pub mod pubsub;
 pub mod qos;
@@ -738,7 +759,9 @@ mod sim_world;
     feature = "session-memory",
     feature = "event-ring",
     feature = "segment-sender",
-    feature = "switch-doors",
+    feature = "matching-links",
+    feature = "link-set-reads",
+    feature = "keyexpr-on-links",
     feature = "token-state",
     feature = "session-step",
     all(
@@ -764,7 +787,7 @@ mod sized;
     feature = "link-settings",
     feature = "time-base",
     feature = "segment-sender",
-    feature = "switch-doors",
+    feature = "publish-retry",
     feature = "get-options",
     feature = "remote-declaration-watch",
     feature = "declarations-synced-event",

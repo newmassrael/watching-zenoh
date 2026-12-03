@@ -1494,9 +1494,9 @@ z_result_t zext_liveliness_get(const z_loaned_session_t *session,
  * groups the session joins is slot 32 + k. A link no slot names (a port past
  * row 30, a group past row 31) is used by an entity that states no set only.
  * Part of the unstable surface, and present only in a build with the
- * switch-doors or the token-state capability. The 64 slots are fixed: a set of more links is a
- * new type with doors of its own, as a stream's slot rows are, and this one
- * keeps its size and meaning. */
+ * switch-doors, the token-state or the matching-links capability. The 64
+ * slots are fixed: a set of more links is a new type with doors of its own,
+ * as a stream's slot rows are, and this one keeps its size and meaning. */
 typedef struct {
   uint64_t slots;
 } zext_link_set_t;
@@ -1569,7 +1569,23 @@ z_result_t zext_put_on_links(const z_loaned_session_t *session,
                                const zext_link_set_t *links);
 #endif
 
-/* ---- A put's bounded retry for links with no room (switch-doors) -------- */
+/* ---- A key declared on a set of links (keyexpr-on-links) ---------------- */
+
+#if defined(WZ_FEATURE_KEYEXPR_ON_LINKS) && WZ_FEATURE_KEYEXPR_ON_LINKS == 1
+/* z_declare_keyexpr, the declaration told to the nodes behind the links of the
+ * set only: a declaration apart from one of the same key on other links or on
+ * none, shared by a later declaration of the key on the same set alone. An
+ * entity declared on the key names it by the declaration only where the
+ * entity's own set lies within this one; a put or a get, which may go to any
+ * link, names the key whole. declared is written on Z_OK alone. The refusals
+ * are the ones above. */
+z_result_t zext_declare_keyexpr_on_links(const z_loaned_session_t *session,
+                                           z_owned_keyexpr_t *declared,
+                                           const z_loaned_keyexpr_t *keyexpr,
+                                           const zext_link_set_t *links);
+#endif
+
+/* ---- A put's bounded retry for links with no room (publish-retry) ------- */
 
 /* A bounded retry of a put or a delete that no link has room for (policy
  * publisher-admission-retry). Sized as every zext struct the library reads:
@@ -1577,7 +1593,7 @@ z_result_t zext_put_on_links(const z_loaned_session_t *session,
  * struct_size under it is Z_EINVAL, and a longer struct is taken only while
  * every byte past this library's is zero, else ZEXT_ERR_UNSUPPORTED. Every
  * member is required, so the struct has no default door. Part of the unstable
- * surface, and present only in a build with the switch-doors capability. */
+ * surface, and present only in a build with the publish-retry capability. */
 typedef struct zext_admission_retry_t {
   size_t struct_size;
   uint32_t attempts; /* further passes after the first, 1..255 */
@@ -1605,7 +1621,7 @@ typedef struct zext_admission_retry_t {
  * it, and the call answers ZEXT_ERR_UNSUPPORTED; a link offered the put
  * earlier in the same pass keeps what it took. A chain the queue holds whole
  * is offered as a frame is. */
-#if defined(WZ_FEATURE_SWITCH_DOORS) && WZ_FEATURE_SWITCH_DOORS == 1
+#if defined(WZ_FEATURE_PUBLISH_RETRY) && WZ_FEATURE_PUBLISH_RETRY == 1
 z_result_t zext_put_with_retry(const z_loaned_session_t *session,
                                const z_loaned_keyexpr_t *keyexpr,
                                z_moved_bytes_t *payload,
@@ -1634,19 +1650,9 @@ z_result_t zext_publisher_delete_with_retry(
     const z_loaned_publisher_t *publisher,
     const z_publisher_delete_options_t *options,
     const zext_admission_retry_t *retry);
-
-/* z_declare_keyexpr, the declaration told to the nodes behind the links of the
- * set only: a declaration apart from one of the same key on other links or on
- * none, shared by a later declaration of the key on the same set alone. An
- * entity declared on the key names it by the declaration only where the
- * entity's own set lies within this one; a put or a get, which may go to any
- * link, names the key whole. declared is written on Z_OK alone. The refusals
- * are the ones above. */
-z_result_t zext_declare_keyexpr_on_links(const z_loaned_session_t *session,
-                                           z_owned_keyexpr_t *declared,
-                                           const z_loaned_keyexpr_t *keyexpr,
-                                           const zext_link_set_t *links);
 #endif
+
+/* ---- A write filter answered link by link (matching-links) -------------- */
 
 /* A publisher's or a querier's write filter answered link by link, as
  * zext_publisher_get_matching_links and zext_querier_get_matching_links
@@ -1673,16 +1679,17 @@ typedef struct zext_matching_links_t {
  * link. Z_OK; Z_ERR_NULL for a NULL entity or out; Z_EINVAL for a
  * struct_size short of the struct; Z_ERR_SESSION_CLOSED once the entity's
  * session is closed; ZEXT_ERR_UNSUPPORTED for an engine that answers no
- * link apart. A refusal writes nothing. */
-#if defined(WZ_FEATURE_SWITCH_DOORS) && WZ_FEATURE_SWITCH_DOORS == 1 && \
-    defined(Z_FEATURE_QUERY) && Z_FEATURE_QUERY == 1 && \
-    defined(Z_FEATURE_QUERYABLE) && Z_FEATURE_QUERYABLE == 1 && \
-    defined(Z_FEATURE_LIVELINESS) && Z_FEATURE_LIVELINESS == 1
+ * link apart. A refusal writes nothing. Present only in a build with the
+ * matching-links capability. */
+#if defined(WZ_FEATURE_MATCHING_LINKS) && WZ_FEATURE_MATCHING_LINKS == 1 && \
+    defined(Z_FEATURE_QUERY) && Z_FEATURE_QUERY == 1
 z_result_t zext_publisher_get_matching_links(
     const z_loaned_publisher_t *publisher, zext_matching_links_t *out);
 z_result_t zext_querier_get_matching_links(const z_loaned_querier_t *querier,
                                              zext_matching_links_t *out);
 #endif
+
+/* ---- The set an entity was declared on (link-set-reads) ----------------- */
 
 /* The set of links an entity was declared on: restricted is false for one its
  * door was handed no set (or its upstream twin declared), which reaches every
@@ -1699,8 +1706,8 @@ typedef struct zext_entity_links_t {
  * Z_OK; Z_ERR_NULL for a NULL entity or out; Z_EINVAL for a struct_size short
  * of the struct; Z_ERR_SESSION_CLOSED once the entity's session is closed;
  * ZEXT_ERR_UNSUPPORTED for an engine that keeps no set. A refusal writes
- * nothing. */
-#if defined(WZ_FEATURE_SWITCH_DOORS) && WZ_FEATURE_SWITCH_DOORS == 1 && \
+ * nothing. Present only in a build with the link-set-reads capability. */
+#if defined(WZ_FEATURE_LINK_SET_READS) && WZ_FEATURE_LINK_SET_READS == 1 && \
     defined(Z_FEATURE_QUERY) && Z_FEATURE_QUERY == 1 && \
     defined(Z_FEATURE_QUERYABLE) && Z_FEATURE_QUERYABLE == 1 && \
     defined(Z_FEATURE_LIVELINESS) && Z_FEATURE_LIVELINESS == 1
@@ -1722,11 +1729,14 @@ z_result_t zext_liveliness_token_link_set(
  * declared with no set. Z_OK; Z_ERR_NULL for a NULL key or out; Z_EINVAL for a
  * struct_size short of the struct; Z_ERR_INVALID for a key that holds no
  * declaration (a view, a key made with no session, an entity's key). A
- * refusal writes nothing. */
-#if defined(WZ_FEATURE_SWITCH_DOORS) && WZ_FEATURE_SWITCH_DOORS == 1
+ * refusal writes nothing. Present only in a build with the keyexpr-on-links
+ * capability. */
+#if defined(WZ_FEATURE_KEYEXPR_ON_LINKS) && WZ_FEATURE_KEYEXPR_ON_LINKS == 1
 z_result_t zext_keyexpr_link_set(const z_loaned_keyexpr_t *keyexpr,
                                    zext_entity_links_t *out);
 #endif
+
+/* ---- A config's table of sets (entity-link-table) ----------------------- */
 
 /* A table of a config that gives an entity its set when the call that
  * declares it states none (its upstream call, or a *_on_links door handed a
@@ -1751,13 +1761,14 @@ z_result_t zext_keyexpr_link_set(const z_loaned_keyexpr_t *keyexpr,
  * 63 or named twice refuse the document. The config owns the rows it reads;
  * rows this call lends replace them, as a door's statement replaces the
  * document's, and z_open refuses the document's rows under the policy off as
- * it refuses lent ones. */
+ * it refuses lent ones. Present only in a build with the entity-link-table
+ * capability. */
 typedef struct zext_entity_links_row_t {
   const char *keyexpr;
   zext_link_set_t links;
 } zext_entity_links_row_t;
 
-#if defined(WZ_FEATURE_SWITCH_DOORS) && WZ_FEATURE_SWITCH_DOORS == 1
+#if defined(WZ_FEATURE_ENTITY_LINK_TABLE) && WZ_FEATURE_ENTITY_LINK_TABLE == 1
 z_result_t zext_config_entity_links(z_loaned_config_t *config,
                                       const zext_entity_links_row_t *rows,
                                       size_t count);

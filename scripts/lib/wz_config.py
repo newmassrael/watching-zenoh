@@ -446,9 +446,10 @@ def load_decl(path: pathlib.Path = DECL) -> dict:
     return decl_of(read_decl_toml(path.read_text(encoding="utf-8")))
 
 
-def decl_of(data: dict) -> dict:
-    """A read declaration, validated, in the shape the derivations take."""
-    problems = validate_decl(data)
+def decl_of(data: dict, sources: dict[str, str] | None = None) -> dict:
+    """A read declaration, validated, in the shape the derivations take; `sources` as
+    `validate_decl` takes them."""
+    problems = validate_decl(data, sources)
     if problems:
         raise ValueError("; ".join(problems))
     caps = {c["id"]: c for c in data["capability"]}
@@ -479,7 +480,9 @@ def decl_of(data: dict) -> dict:
     }
 
 
-def validate_decl(data: dict) -> list[str]:
+def validate_decl(data: dict, sources: dict[str, str] | None = None) -> list[str]:
+    """What is wrong with a read declaration. `sources`: the lib.rs of each ABI crate, by ABI, the
+    code a capability that rides on others is held to (`rider_findings`); None reads the tree's."""
     out: list[str] = []
     if data.get("schema_version") != SCHEMA_VERSION:
         out.append(f"schema_version is {data.get('schema_version')!r}, this reader is {SCHEMA_VERSION}")
@@ -495,7 +498,7 @@ def validate_decl(data: dict) -> list[str]:
     out += validate_assessed_packages(data)
     out += validate_package_features(data)
     out += validate_parity(data)
-    out += validate_caps(data)
+    out += validate_caps(data, sources)
     out += validate_platforms(data)
     out += validate_artifacts(data)
     out += validate_limits(data["limit"])
@@ -681,7 +684,81 @@ def validate_policy_images(data: dict) -> list[str]:
     return out
 
 
-def validate_caps(data: dict) -> list[str]:
+def provider_findings(cap: dict, caps: dict) -> list[str]:
+    """What is wrong with a capability's `provided_by`: the capabilities that bring what it names
+    and turn it on, so it has no code of its own and is never on without one of them (Kconfig's
+    `depends on`). Each is declared and implies it, and it is off by default, since only a provider
+    turns it on."""
+    cid, providers = cap["id"], cap["provided_by"]
+    if (not isinstance(providers, list) or not providers
+            or not all(isinstance(p, str) for p in providers) or len(set(providers)) != len(providers)):
+        return [f"{cid}: provided_by is not a list of distinct capability ids"]
+    out: list[str] = []
+    for provider in providers:
+        if provider not in caps:
+            out.append(f"{cid} is provided by `{provider}`, which is not declared")
+        elif cid not in caps[provider]["implies"]:
+            out.append(f"{cid} is provided by `{provider}`, which does not imply it")
+    if cap.get("default", "on") != "off":
+        out.append(f"{cid} is on only through a provider, so it is off by default")
+    return out
+
+
+# The cfg a capability that rides on others (`rides_on_any`) gates its code under in an ABI crate's
+# lib.rs: all(feature = "<it>", any(feature = "<host>", ...)), the hosts the declaration states.
+RIDER_CFG_RE = re.compile(r'#\[cfg\(all\(\s*feature\s*=\s*"([a-z0-9-]+)"\s*,\s*any\(([^()]*)\)\s*,?\s*\)\)\]')
+FEATURE_NAME_RE = re.compile(r'feature\s*=\s*"([a-z0-9-]+)"')
+
+
+def abi_lib_sources(abis: list[str]) -> dict[str, str]:
+    """The lib.rs of each ABI crate of `abis`, by ABI, as the tree holds it."""
+    out = {}
+    for abi in abis:
+        lib = MANIFESTS[abi].parent / "src" / "lib.rs"
+        if lib.is_file():
+            out[abi] = lib.read_text(encoding="utf-8")
+    return out
+
+
+def rider_findings(cap: dict, caps: dict, sources: dict[str, str]) -> list[str]:
+    """What is wrong with a capability's `rides_on_any`: the capabilities beside one of which its
+    code is built, so alone it builds nothing (`proto-text`'s doors read a schema only for the
+    instance keys' and the message payloads' doors). Each host is declared, is neither the
+    capability nor one it implies (it rides on a host, never turns one on), and the hosts are, as a
+    set, those of every cfg of the form all(feature = "<it>", any(...)) in the lib.rs of its ABI
+    crates (`sources`, by ABI), of which there is at least one."""
+    cid, hosts = cap["id"], cap["rides_on_any"]
+    if (not isinstance(hosts, list) or not hosts
+            or not all(isinstance(h, str) for h in hosts) or len(set(hosts)) != len(hosts)):
+        return [f"{cid}: rides_on_any is not a list of distinct capability ids"]
+    out: list[str] = []
+    implied: set[str] = set()
+    todo = list(cap["implies"])
+    while todo:
+        dep = todo.pop()
+        if dep not in implied and dep in caps:
+            implied.add(dep)
+            todo += caps[dep]["implies"]
+    for host in hosts:
+        if host not in caps:
+            out.append(f"{cid} rides on `{host}`, which is not declared")
+        elif host == cid or host in implied:
+            out.append(f"{cid} rides on `{host}`, which it is or turns on: a host is one it is built "
+                       f"beside, never one it brings")
+    gates = [(abi, set(FEATURE_NAME_RE.findall(m.group(2))))
+             for abi in cap["abis"] for m in RIDER_CFG_RE.finditer(sources.get(abi, ""))
+             if m.group(1) == cid]
+    if not gates:
+        out.append(f"{cid} rides on {', '.join(hosts)}, and no lib.rs of its ABI crates gates code "
+                   f"under all(feature = \"{cid}\", any(...))")
+    for abi, named in gates:
+        if named != set(hosts):
+            out.append(f"{cid}: the {abi} crate's lib.rs builds it beside {', '.join(sorted(named))}, "
+                       f"and rides_on_any states {', '.join(hosts)}")
+    return out
+
+
+def validate_caps(data: dict, sources: dict[str, str] | None = None) -> list[str]:
     out: list[str] = []
     caps = {c["id"]: c for c in data["capability"]}
     ids = [c["id"] for c in data["capability"]]
@@ -708,6 +785,10 @@ def validate_caps(data: dict) -> list[str]:
             if abi == "core" or abi not in c["abis"]:
                 out.append(f"{c['id']}: default_off_abis names `{abi}`, which is not an ABI the "
                            "capability is exported by")
+        if "provided_by" in c:
+            out += provider_findings(c, caps)
+        if "rides_on_any" in c:
+            out += rider_findings(c, caps, abi_lib_sources(c["abis"]) if sources is None else sources)
         if c.get("default_off_abis") and c.get("default", "on") == "off":
             out.append(f"{c['id']}: default_off_abis is stated for a capability that is off by "
                        "default everywhere")
@@ -1338,7 +1419,8 @@ def validate_upstream_defaults(cap: dict) -> list[str]:
     return out
 
 
-SWITCH_KEYS = {"original", "switch", "class", "anchor", "note", "macro", "sense"}
+SWITCH_KEYS = {"original", "switch", "class", "anchor", "note", "macro", "sense", "upstream_absent_on",
+               "absent_reason"}
 # The originals whose build switches are rows here; the zenoh crate's cargo features are
 # `upstream_feature_census.py`'s.
 SWITCH_ORIGINALS = ("zenoh-pico", "zenoh-c")
@@ -1428,6 +1510,33 @@ def pico_switches(decl: dict, cid: str) -> tuple[list[str], str]:
     return list(cap.get("pico_flags_all", [])), "all"
 
 
+def absent_findings(where: str, row: dict, platforms: set[str]) -> list[str]:
+    """What is wrong with a switch row's `upstream_absent_on`: the declared platforms (their ids)
+    whose port of zenoh-pico has no such switch, so zenoh-pico built for one of them has it off
+    whatever is asked (`pico_reference`), and `absent_reason`, which cites where that port says so
+    in the anchored form the upstream citation gate resolves at the pin. Only an on/off switch of
+    zenoh-pico states it: a value switch has a number on every port, and a zenoh-c row has no
+    anchored form of its source here."""
+    import upstream_citation_anchor_gate as anchors
+    absent = row.get("upstream_absent_on")
+    if absent is None:
+        return [f"{where}: absent_reason with no upstream_absent_on"] if "absent_reason" in row else []
+    out: list[str] = []
+    if (not isinstance(absent, list) or not absent or not all(isinstance(p, str) for p in absent)
+            or len(set(absent)) != len(absent)):
+        return [f"{where}: upstream_absent_on is not a list of distinct platform ids"]
+    for platform in absent:
+        if platform not in platforms:
+            out.append(f"{where}: upstream_absent_on names {platform!r}, which no [[platform]] declares")
+    if row.get("original") != "zenoh-pico" or not str(row.get("switch", "")).startswith("Z_FEATURE_"):
+        out.append(f"{where}: only an on/off switch of zenoh-pico states upstream_absent_on")
+    reason = row.get("absent_reason")
+    if not isinstance(reason, str) or not anchors.PICO_ANCHOR_CITE.search(reason):
+        out.append(f"{where}: absent_reason does not cite zenoh-pico's source in the anchored form "
+                   f"(`{anchors.PICO_ROOT}/<path>` @ `<needle>`)")
+    return out
+
+
 def validate_switches(data: dict) -> list[str]:
     """The rows' shape, and how the capabilities read them. What each anchor names is held by
     `upstream_switch_map.py`, which asks cargo for the drop-ins' features."""
@@ -1457,6 +1566,7 @@ def validate_switches(data: dict) -> list[str]:
             out.append(f"{where}: only a zenoh-c `maps` row names a macro, and it is Z_FEATURE_*")
         if "sense" in row and (row["sense"] != "inverse" or "macro" not in row):
             out.append(f"{where}: sense is only \"inverse\", on a row that names its macro")
+        out += absent_findings(where, row, {p.get("id") for p in data.get("platform", [])})
         key = (row.get("original"), row.get("switch"))
         if key in seen:
             out.append(f"{where} has two rows -- two answers to one question")
@@ -2456,8 +2566,34 @@ def read_config(decl: dict, text: str) -> set[str]:
 
 
 def features_for(decl: dict, abi: str, on: set[str]) -> list[str]:
-    """The `--features` list of `abi` for the capabilities `on`, implications included."""
+    """The `--features` list of `abi` for the capabilities `on`, implications included.
+
+    A capability a provider brings (`provided_by`) carries no code of its own, so one asked with
+    none of its providers is refused by name (C9): a pico header that states its zenoh-pico switch
+    alone would otherwise build a library with the switch on and no link behind it, which the
+    crate refuses only at its compile (`compile_error!`, the last guard). A capability that rides
+    on others (`rides_on_any`) builds its code only beside one of them, so one asked with none of
+    its hosts is refused by name as well: alone it would build a library with nothing of it."""
     have = closure(decl["caps"], on)
+    for cid in decl["order"]:
+        providers = decl["caps"][cid].get("provided_by")
+        if cid in have and providers and not set(providers) & have:
+            flags, _ = pico_switches(decl, cid)
+            asked = " or ".join([*flags, decl["caps"][cid]["kconfig"]])
+            ways = "; ".join(f"{p}: {wz_feature_macro(p)} 1 in a pico header, "
+                             f"CONFIG_{decl['caps'][p]['kconfig']}=y in a configuration"
+                             for p in providers)
+            raise PresetError(f"`{cid}` is asked for ({asked}) and nothing provides it: it carries "
+                              f"no code of its own, so turn a provider on with it ({ways})")
+        hosts = decl["caps"][cid].get("rides_on_any")
+        if cid in have and hosts and not set(hosts) & have:
+            flags, _ = pico_switches(decl, cid)
+            asked = " or ".join([*flags, decl["caps"][cid]["kconfig"]])
+            ways = "; ".join(f"{h}: {wz_feature_macro(h)} 1 in a pico header, "
+                             f"CONFIG_{decl['caps'][h]['kconfig']}=y in a configuration" for h in hosts)
+            raise PresetError(f"`{cid}` is asked for ({asked}) with none of the capabilities it rides "
+                              f"on: its code is built only beside one of them, so alone it builds "
+                              f"nothing; turn one on with it ({ways})")
     mine = [cid for cid in decl["order"] if abi in decl["caps"][cid]["abis"] and cid in have]
     return list(decl["base"][abi]) + mine
 
@@ -2628,7 +2764,16 @@ def enabled_features(feats: dict, start: list[str]) -> set[str]:
     return out
 
 
-def pico_reference(decl: dict, enabled: set[str]) -> dict[str, int]:
+def platform_of_triple(decl: dict, triple: str) -> str:
+    """The id of the declared platform whose target is `triple`; a triple no platform names is
+    refused, as a reference for a target the declaration does not know cannot say what its port has."""
+    for platform in decl["platforms"]:
+        if platform["triple"] == triple:
+            return platform["id"]
+    raise ValueError(f"no [[platform]] of the declaration is the target {triple}")
+
+
+def pico_reference(decl: dict, enabled: set[str], triple: str | None = None) -> dict[str, int]:
     """The zenoh-pico build that carries what a wz-capi-pico build with the features `enabled`
     carries: every pico switch the declaration answers, set from that answer.
 
@@ -2636,9 +2781,14 @@ def pico_reference(decl: dict, enabled: set[str]) -> dict[str, int]:
     smaller for a reason that is not the comparison's), `never` is off (wz has no such plane to
     be compared with), and `maps` is on exactly when the build has the row's feature. A switch
     the declaration calls `n/a` is not wz's to set: the reference keeps upstream's default.
+    Built for the target `triple`, a switch zenoh-pico's port for that platform has not
+    (`upstream_absent_on`) is off whatever the build has, so the reference is one zenoh-pico
+    builds there and wz's plane over it is held apart; with no target the switches are the
+    declaration's alone, as a header of wz's own states them.
     This is the denominator a size ratio is taken against, derived and never written by hand:
     a hand-written one is how the ratios of rounds 3393 to 3395 came to rest on a build nobody
     recorded."""
+    platform = None if triple is None else platform_of_triple(decl, triple)
     out: dict[str, int] = {}
     for row in decl["switches"]:
         if row.get("original") != "zenoh-pico":
@@ -2648,7 +2798,9 @@ def pico_reference(decl: dict, enabled: set[str]) -> dict[str, int]:
         if not row["switch"].startswith("Z_FEATURE_"):
             continue
         cls = row["class"]
-        if cls == "always":
+        if platform in row.get("upstream_absent_on", []):
+            out[row["switch"]] = 0
+        elif cls == "always":
             out[row["switch"]] = 1
         elif cls == "never":
             out[row["switch"]] = 0
@@ -2972,6 +3124,10 @@ def emit_kconfig_capabilities(decl: dict) -> str:
         lines.append(f"config {cap['kconfig']}")
         lines.append(f'\tbool "{cid}"')
         lines.append("\tdefault y" if default_on(cap, KCONFIG_ABI) else "\tdefault n")
+        if cap.get("provided_by"):
+            lines.append("\tdepends on " + " || ".join(caps[p]["kconfig"] for p in cap["provided_by"]))
+        if cap.get("rides_on_any"):
+            lines.append("\tdepends on " + " || ".join(caps[h]["kconfig"] for h in cap["rides_on_any"]))
         for dep in cap["implies"]:
             lines.append(f"\tselect {caps[dep]['kconfig']}")
         lines.append("\thelp")
@@ -3611,14 +3767,14 @@ def emit_config_schema(decl: dict) -> str:
             },
             "additionalProperties": False,
         }
-    # `zext/entity-links`, read by the pico ABI's document door in a build with the `switch-doors`
-    # capability: the rows `zext_config_entity_links` is lent, each a canonical key expression and
+    # `zext/entity-links`, read by the pico ABI's document door in a build with the
+    # `entity-link-table` capability: the rows `zext_config_entity_links` is lent, each a canonical key expression and
     # the slots of its set, which the reader judges as that door does (a slot below 64, each once).
     if any(pol["id"] == "entity-link-restriction" for pol in decl["policies"]):
         members["entity-links"] = {
             "description": ("The set of links an entity declared with none takes: the first row "
                             "whose key expression includes the entity's key gives its slots "
-                            "(the switch-doors capability of the pico ABI)."),
+                            "(the entity-link-table capability of the pico ABI)."),
             "type": "array",
             "items": {
                 "type": "object",
@@ -7896,6 +8052,96 @@ def cmd_selftest() -> int:
            row_refused(with_row.replace('class = "maps"', 'class = "maybe"'), "class")
            and row_refused(with_row.replace('anchor = "wz-capi-pico/a"\n', ""), "anchor"))
     expect("two rows for one switch are refused", row_refused(with_row + row, "two rows"))
+    # A switch the port of a platform has not: the reference built for that target has it off.
+    cite = "`vendor/zenoh-pico/src/link/transport/upper/tls_stream.c` @ `#include <sys/socket.h>`"
+    absent = with_row.replace('note = "a"\n', f'note = "a"\nupstream_absent_on = ["linux-x"]\n'
+                              f'absent_reason = "{cite}"\n')
+    expect("a row absent on a declared platform, its reason in the anchored form, validates",
+           validate_decl(read_decl_toml(absent)) == [])
+    expect("an absence on an undeclared platform, with no reason, or with a reason in no anchored "
+           "form is refused, as is a reason with no absence",
+           row_refused(absent.replace('["linux-x"]', '["linux-y"]'), "no [[platform]] declares")
+           and row_refused(absent[: absent.index("absent_reason")], "anchored form")
+           and row_refused(absent.replace(" @ `#include <sys/socket.h>`", ""), "anchored form")
+           and row_refused(absent.replace('upstream_absent_on = ["linux-x"]\n', ""), "no upstream_absent_on"))
+    absent_decl = decl_of(read_decl_toml(absent))
+
+    def unknown_target(decl: dict) -> str:
+        try:
+            pico_reference(decl, {"a"}, "x86_64-pc-windows-msvc")
+        except ValueError as exc:
+            return str(exc)
+        return ""
+
+    expect("the reference for a target whose port has not the switch has it off, with no target as "
+           "the build has it, and a target no platform names is refused",
+           pico_reference(absent_decl, {"a"}, "x86_64-unknown-linux-gnu")["Z_FEATURE_A"] == 0
+           and pico_reference(absent_decl, {"a"})["Z_FEATURE_A"] == 1
+           and "no [[platform]]" in unknown_target(absent_decl))
+    # A capability a provider brings and turns on, which is never on without one.
+    provided = SAMPLE.replace('implies = []\nos_needs = ["sockets-udp"]',
+                              'implies = ["b"]\nos_needs = ["sockets-udp"]', 1).replace(
+        "[[platform]]", '[[capability]]\nid = "b"\nkconfig = "WZ_CAP_B"\ndefault = "off"\n'
+        'abis = ["core", "pico"]\nupstream_off = ["zenoh-pico"]\nimplies = []\nos_needs = []\n'
+        'provided_by = ["a"]\nhelp = "B."\n\n[[platform]]', 1)
+    expect("a capability provided by one that implies it validates, and Kconfig holds it to its "
+           "providers", validate_decl(read_decl_toml(provided)) == []
+           and "\tdepends on WZ_CAP_A\n" in emit_kconfig_capabilities(decl_of(read_decl_toml(provided))))
+    expect("a provider that does not imply it, one not declared, and a provided capability on by "
+           "default are refused",
+           row_refused(provided.replace('implies = ["b"]', "implies = []"), "does not imply it")
+           and row_refused(provided.replace('provided_by = ["a"]', 'provided_by = ["z"]'), "not declared")
+           and row_refused(provided.replace('kconfig = "WZ_CAP_B"\ndefault = "off"', 'kconfig = "WZ_CAP_B"'),
+                           "off by default"))
+    provided_decl = decl_of(read_decl_toml(provided))
+
+    def provider_refusal(on: set[str]) -> str:
+        try:
+            features_for(provided_decl, "pico", on)
+        except PresetError as exc:
+            return str(exc)
+        return ""
+
+    expect("a provided capability asked with no provider (a pico header's switch alone) is refused "
+           "by name with the provider's macro, and with its provider it is built",
+           "nothing provides it" in provider_refusal({"b"}) and "WZ_FEATURE_A 1" in provider_refusal({"b"})
+           and provider_refusal({"a"}) == "" and features_for(provided_decl, "pico", {"a"})[-2:] == ["a", "b"])
+    # A capability that rides on another: its code is built only beside it, which it never turns on.
+    riding = SAMPLE.replace("[[platform]]", '[[capability]]\nid = "b"\nkconfig = "WZ_CAP_B"\n'
+                            'default = "off"\nabis = ["core", "pico"]\nupstream_off = ["zenoh-pico"]\n'
+                            'implies = []\nos_needs = []\nrides_on_any = ["a"]\nhelp = "B."\n\n[[platform]]', 1)
+    riding_caps = {c["id"]: c for c in read_decl_toml(riding)["capability"]}
+    gated = '#[cfg(all(\n    feature = "b",\n    any(feature = "a")\n))]\nmod beside_a;\n'
+    expect("a capability whose lib.rs gates it beside its hosts, as it states them, validates, and "
+           "Kconfig holds it to them",
+           rider_findings(riding_caps["b"], riding_caps, {"pico": gated}) == []
+           and validate_decl(read_decl_toml(riding), {"pico": gated}) == []
+           and "\tdepends on WZ_CAP_A\n" in emit_kconfig_capabilities(
+               decl_of(read_decl_toml(riding), {"pico": gated})))
+    expect("hosts other than the cfg's, no cfg at all, a host not declared and a host it brings are "
+           "refused",
+           any("builds it beside z" in f for f in rider_findings(
+               riding_caps["b"], riding_caps, {"pico": gated.replace('feature = "a"', 'feature = "z"')}))
+           and any("no lib.rs" in f for f in rider_findings(riding_caps["b"], riding_caps, {}))
+           and any("no lib.rs" in p for p in validate_decl(read_decl_toml(riding), {"pico": "mod m;\n"}))
+           and any("not declared" in f for f in rider_findings(
+               {**riding_caps["b"], "rides_on_any": ["z"]}, riding_caps, {"pico": gated}))
+           and any("never one it brings" in f for f in rider_findings(
+               {**riding_caps["b"], "implies": ["a"]}, riding_caps, {"pico": gated})))
+    riding_decl = decl_of(read_decl_toml(riding), {"pico": gated})
+
+    def rider_refusal(on: set[str]) -> str:
+        try:
+            features_for(riding_decl, "pico", on)
+        except PresetError as exc:
+            return str(exc)
+        return ""
+
+    expect("a capability asked with none of the capabilities it rides on is refused by name with "
+           "their macros, and beside one it is built",
+           "rides on" in rider_refusal({"b"}) and "WZ_FEATURE_A 1" in rider_refusal({"b"})
+           and rider_refusal({"a", "b"}) == ""
+           and {"a", "b"} <= set(features_for(riding_decl, "pico", {"a", "b"})))
     expect("a macro on a zenoh-pico row, or a sense with no macro, is refused",
            row_refused(with_row.replace('note = "a"', 'note = "a"\nmacro = "Z_FEATURE_A"'), "names a macro")
            and row_refused(with_row.replace('note = "a"', 'note = "a"\nsense = "inverse"'), "sense"))

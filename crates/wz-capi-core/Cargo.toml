@@ -358,6 +358,17 @@ rx-callback-offload = []
 # unconditionally (`SharedSession`'s `*_on_links`, the options of a publish and a query), so this
 # feature only carries the capability's name, as `lifecycle-doors` does.
 switch-doors = []
+# The pico ABI's doors of a publish's retry (`wz-capi-pico/publish-retry`), a key declared on a set
+# of links (`keyexpr-on-links`), a write filter answered link by link (`matching-links`), an
+# entity's set read back (`link-set-reads`) and a config's table of sets (`entity-link-table`).
+# The model has each unconditionally (`SharedSession`'s `*_on_links`, `write_filter_links`,
+# `entity_link_set`, the options of a publish), so these features only carry the capabilities'
+# names.
+publish-retry = []
+keyexpr-on-links = []
+matching-links = []
+link-set-reads = []
+entity-link-table = []
 # Where a liveliness token stands with the peers of its links, the pico ABI's
 # `zext_liveliness_token_state`. The model keeps the record under `liveliness`
 # (`SharedSession::token_state`), so this feature only carries the capability's name.
@@ -652,8 +663,11 @@ publication-options = ["unstable-api"]
 publisher-settings = ["unstable-api", "encoding-parts"]
 # The tls/ link of the cooperative engine and the doors that place its TLS library's memory
 # (`deploy/wz-config.toml`, off by default). Only the cooperative engine has it, so the pico crate
-# forwards it weakly and this feature turns nothing on.
-tls-mbedtls = []
+# forwards it weakly and this feature turns nothing on but the link it provides.
+tls-mbedtls = ["link-tls"]
+# The tls/ link, which a secure channel provides (`deploy/wz-config.toml`): every capability is one
+# of the core's, and this one turns nothing on here.
+link-tls = []
 # A hold of every link's transmit admission for a test, and a session opened with its
 # declarations: doors the cooperative engine of the pico ABI keeps and the model answers
 # unsupported, features here because every capability is one of the core's.

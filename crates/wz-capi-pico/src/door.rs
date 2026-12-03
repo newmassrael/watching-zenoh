@@ -311,7 +311,7 @@ unsafe fn declare_entity(
         }
     };
     // A door that stated no set takes the one its session's config gives the key, if any.
-    #[cfg(feature = "switch-doors")]
+    #[cfg(feature = "entity-link-table")]
     let links = handle.ext.entity_links.entity_set(ke, links);
     let engine = crate::session::engine_held(handle);
     // SAFETY: the caller's: the session was found open above, and its handle outlives the hold.
