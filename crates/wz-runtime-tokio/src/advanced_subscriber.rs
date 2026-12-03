@@ -218,11 +218,13 @@ use wz_ext_pubsub::advanced_contract::AdvancedContract;
 #[cfg(feature = "ext-pubsub-advanced-history")]
 pub use wz_ext_pubsub::advanced_subscriber::options::HistoryConfig;
 use wz_ext_pubsub::advanced_subscriber::options::Kept;
+#[cfg(feature = "ext-pubsub-advanced-recovery")]
+pub use wz_ext_pubsub::advanced_subscriber::options::PeriodicJobs;
+#[cfg(feature = "ext-pubsub-advanced-recovery")]
+pub use wz_ext_pubsub::advanced_subscriber::options::RecoveryConfig;
 pub use wz_ext_pubsub::advanced_subscriber::options::{
     AdvancedSubscriberOptions, DeclarationForms, EntityForm, FormsHandle, SubscriberDetection,
 };
-#[cfg(feature = "ext-pubsub-advanced-recovery")]
-pub use wz_ext_pubsub::advanced_subscriber::options::{PeriodicJobs, RecoveryConfig};
 #[cfg(feature = "ext-pubsub-advanced-history")]
 use wz_ext_pubsub::advanced_subscriber::plans::history_selector;
 #[cfg(feature = "ext-pubsub-advanced-recovery")]

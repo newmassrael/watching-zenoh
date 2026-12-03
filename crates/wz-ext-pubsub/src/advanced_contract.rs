@@ -15,8 +15,10 @@ pub enum AdvancedContract {
     /// zenoh's (`zenoh-ext`).
     #[default]
     Zenoh,
-    /// zenoh-pico's (`vendor/zenoh-pico/src/api/advanced_publisher.c` and
-    /// `advanced_subscriber.c`).
+    /// zenoh-pico's (`vendor/zenoh-pico/src/api/advanced_publisher.c` @
+    /// `z_result_t ze_declare_advanced_publisher(` and
+    /// `vendor/zenoh-pico/src/api/advanced_subscriber.c` @
+    /// `z_result_t ze_declare_advanced_subscriber(`).
     ZenohPico,
 }
 

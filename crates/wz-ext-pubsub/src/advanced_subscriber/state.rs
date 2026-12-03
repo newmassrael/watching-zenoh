@@ -1070,7 +1070,7 @@ struct Outlet<'a> {
     miss_handlers: &'a mut MissHandlers,
     #[cfg(feature = "engine-host")]
     stage: Option<Stage<'a>>,
-    /// Whether a source's periodic job may be asked for now: the machine runs one per sequenced
+    /// Whether a source's periodic job may start at this moment: the machine runs one per sequenced
     /// source (`State::source_jobs`), and under zenoh-pico's contract no history get is out, as
     /// zenoh-pico starts none while one is; zenoh starts it the history get out or not.
     #[cfg(feature = "advanced-recovery")]

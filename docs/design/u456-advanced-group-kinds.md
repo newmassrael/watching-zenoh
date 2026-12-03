@@ -114,8 +114,9 @@ U6-1; U4-12 with U1; U4-13 last.
 ### 1.4 Read on main at `027519cb22` (2026-12-03): what is code, the contract, what is left
 
 The advanced pub/sub of the zenoh-pico C ABI (`wz-capi-pico`, the pico preset) is held to zenoh-pico
-1.10.2's advanced publisher and subscriber, read in `vendor/zenoh-pico/src/api/advanced_publisher.c` and
-`advanced_subscriber.c` (cited below as `pub.c` and `sub.c`, by line at the pin). A guarantee stronger
+1.10.2's advanced publisher and subscriber, read in `vendor/zenoh-pico/src/api/advanced_publisher.c` @
+`z_result_t ze_declare_advanced_publisher(` and `vendor/zenoh-pico/src/api/advanced_subscriber.c` @
+`z_result_t ze_declare_advanced_subscriber(` (cited below as `pub.c` and `sub.c`, by line at the pin). A guarantee stronger
 than zenoh-pico's is a switch, off in the pico preset. The Rust and zenoh-c hosts keep zenoh's contract;
 where the two contracts differ the difference is data the door hands to the one body (as
 `ReplyKeyDialect` in `wz-session-core/src/reply_acceptance.rs` is), not a second body.
@@ -212,7 +213,8 @@ Order: U4-14, U4-15, U4-16 (the pico door alone); U4-19; U4-17; U4-21 (a) and (b
 the same seam; U4-20; U4-13 after D3-4; U4-12 with U1 P2.
 
 **The reading of U4-20.** The subscriber's machine at `0a393d829e` read against both upstreams at
-the pinned 1.10.2: `P` is zenoh-pico's `vendor/zenoh-pico/src/api/advanced_subscriber.c`, `Z` is
+the pinned 1.10.2: `P` is zenoh-pico's `vendor/zenoh-pico/src/api/advanced_subscriber.c` @
+`z_result_t ze_declare_advanced_subscriber(`, `Z` is
 zenoh's `zenoh-ext-1.10.2/src/advanced_subscriber.rs` (the cargo registry's copy, the last arm of
 the one resolver's chain), retransmission on and off:
 
