@@ -157,6 +157,10 @@ UNITS: tuple[Unit, ...] = (
     Unit("lane-arena-round", "wz-capi-coop", "args", ("--features", "threads"), lanes=MIRI,
          filters=("tests::arena::",), env=("WZ_COOP_VALUE_LOCKS=off",)),
     Unit("host-os", "wz-platform", "args", (), lanes=MIRI, filters=("os::",)),
+    # A value of its own lock in the form of threads: a try on a value another thread holds is
+    # refused, and the guard's hand-back across threads is read by the interpreter.
+    Unit("held-by-threads", "wz-runtime-coop", "args", ("--features", "alloc,session-unicast,host-lock,std"),
+         lanes=MIRI, filters=("sync::held_by_threads_tests::",)),
     # The host's lock word: a release that finds a sleeper counted hands the lock over instead of
     # freeing it, and only a thread back from its sleep takes a handed word. Read by the
     # interpreter on the tests that sleep, wake and hand over across threads.
