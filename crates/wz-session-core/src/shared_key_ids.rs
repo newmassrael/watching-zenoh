@@ -249,11 +249,54 @@ pub(crate) fn dictionary_faults<'a>(
 /// entries, by id or by key, is this one sort. A sort is compiled once for each element type and
 /// comparator it is given; a comparator handed over as `dyn` is one type, so the sort is compiled
 /// once for all of them, where a closure comparing in place was a sort of its own each.
+///
+/// A heapsort: a dictionary is sorted once, when it is handed over, so what it needs is the bound
+/// (O(n log n) comparisons, no memory beyond the places) and not speed. `slice::sort_unstable_by`
+/// gives the same bound by a tuned quicksort that links about 7 KB of bodies for this one element
+/// type, more than the rest of the dictionary's checks.
 #[inline(never)]
 fn sorted_places(len: usize, order: &dyn Fn(usize, usize) -> Ordering) -> Vec<usize> {
     let mut places: Vec<usize> = (0..len).collect();
-    places.sort_unstable_by(|a, b| order(*a, *b));
+    for root in (0..len / 2).rev() {
+        sift_down(&mut places, root, order);
+    }
+    for end in (1..len).rev() {
+        places.swap(0, end);
+        if let Some(heap) = places.get_mut(..end) {
+            sift_down(heap, 0, order);
+        }
+    }
     places
+}
+
+/// Move the place at `root` down the heap `places` (each node at or after its children in
+/// `order`) until neither child is after it.
+fn sift_down(places: &mut [usize], mut root: usize, order: &dyn Fn(usize, usize) -> Ordering) {
+    loop {
+        let Some(mut child) = root.checked_mul(2).and_then(|twice| twice.checked_add(1)) else {
+            return;
+        };
+        let Some(&left) = places.get(child) else {
+            return;
+        };
+        let mut after = left;
+        if let Some((right_at, right)) = child
+            .checked_add(1)
+            .and_then(|at| places.get(at).map(|&right| (at, right)))
+            .filter(|&(_, right)| order(left, right).is_lt())
+        {
+            child = right_at;
+            after = right;
+        }
+        let Some(&at) = places.get(root) else {
+            return;
+        };
+        if !order(at, after).is_lt() {
+            return;
+        }
+        places.swap(root, child);
+        root = child;
+    }
 }
 
 /// One entry: an id and the key it names.
@@ -1284,6 +1327,40 @@ mod tests {
     use super::*;
     use alloc::string::ToString;
     use alloc::vec;
+
+    /// The places of `values` in ascending order of their values, by `sorted_places`.
+    fn sorted_by_value(values: &[u32]) -> Vec<u32> {
+        sorted_places(values.len(), &|a, b| values[a].cmp(&values[b]))
+            .into_iter()
+            .map(|at| values[at])
+            .collect()
+    }
+
+    #[test]
+    fn the_places_are_sorted_ascending_whatever_order_they_came_in() {
+        let cases: [&[u32]; 7] = [
+            &[],
+            &[5],
+            &[2, 1],
+            &[1, 2, 3, 4, 5, 6, 7, 8],
+            &[8, 7, 6, 5, 4, 3, 2, 1],
+            &[3, 1, 3, 2, 1, 3, 2],
+            &[9, 0, 4, 4, 17, 2, 33, 1, 0, 12, 5],
+        ];
+        for values in cases {
+            let mut expected = values.to_vec();
+            expected.sort_unstable();
+            assert_eq!(sorted_by_value(values), expected, "sorting {values:?}");
+        }
+    }
+
+    #[test]
+    fn every_place_is_in_the_sort_once() {
+        let values = [4u32, 4, 1, 4, 0, 1];
+        let mut places = sorted_places(values.len(), &|a, b| values[a].cmp(&values[b]));
+        places.sort_unstable();
+        assert_eq!(places, [0, 1, 2, 3, 4, 5]);
+    }
 
     /// A synthetic dictionary: a pattern, a key that is a prefix of others, and a key below it.
     fn dictionary() -> KeyIds {
